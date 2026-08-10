@@ -177,10 +177,10 @@ def _block_directories(root: Path, block_regex: re.Pattern[str]) -> dict[int, Pa
     return found
 
 
-def source_tree_identity(root: Path) -> str:
+def source_tree_identity(root: Path, *, survey: SurveyLayoutSpec | None = None) -> str:
     """Hash the campaign's path/size/mtime inventory without streaming hundreds of GB."""
 
-    layout = resolve_layout(root)
+    layout = resolve_layout(root, survey=survey)
     roots = [layout.processed, layout.control, layout.daily_reports]
     records: list[dict[str, object]] = []
     for selected in roots:

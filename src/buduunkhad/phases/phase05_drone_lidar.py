@@ -60,8 +60,8 @@ class Phase05DroneLidar(Phase):
         "08_QAQC_and_Confidence",
     ]
     gate_condition = (
-        "Acquired survey products inventoried, spatial products verified in EPSG:32647, "
-        "and usable terrain/GIS handoff produced."
+        "Acquired survey products inventoried, spatial products verified in the project target "
+        "CRS, and usable terrain/GIS handoff produced."
     )
 
     def __init__(self) -> None:
@@ -75,6 +75,7 @@ class Phase05DroneLidar(Phase):
         self._survey_spec = phase05_drone.DEFAULT_SURVEY_LAYOUT
         self._final_dem: phase05_drone.RasterMetadata | None = None
         self._built_mosaic: Path | None = None
+        self._notes: list[str] = []
 
     def run(self, ctx: RunContext) -> PhaseResult:
         self.__init__()
@@ -179,7 +180,9 @@ class Phase05DroneLidar(Phase):
                     "project": ctx.config.project.name,
                     "run_id": ctx.run_id,
                     "source_root": str(survey.layout.root),
-                    "source_tree_identity": phase05_drone.source_tree_identity(survey.layout.root),
+                    "source_tree_identity": phase05_drone.source_tree_identity(
+                        survey.layout.root, survey=spec
+                    ),
                     "identity_basis": "relative path, byte size and filesystem modification time",
                     "block_count": len(survey.blocks),
                     "control_file_count": len(survey.control_files),
@@ -265,6 +268,8 @@ class Phase05DroneLidar(Phase):
                 handoff,
             )
         )
+        for note in self._notes:
+            result.log(note)
         missing_clouds = sum(block.point_cloud is None for block in survey.blocks)
         result.log(
             f"inventoried {len(survey.blocks)} blocks; {missing_clouds} missing point cloud(s); "
@@ -406,7 +411,19 @@ class Phase05DroneLidar(Phase):
         return path
 
     def _phase04_prospects(self, ctx: RunContext) -> Path | None:
-        phase04 = ctx.phase_dir("04")
+        from buduunkhad.core.run_storage import RunStorageError
+
+        try:
+            phase04 = ctx.phase_dir("04")
+        except RunStorageError:
+            # Phase 04 is an optional predecessor: its prospects are drawn into the field-planning
+            # package as an overlay. An exploration area whose campaign is processed before any
+            # desktop ranking exists still gets a complete survey result, with the overlay absent.
+            self._notes.append(
+                "No Phase 04 prospects were available; the field-planning package carries the "
+                "survey products without a desktop-ranking overlay."
+            )
+            return None
         for path in sorted(phase04.rglob("*.gpkg")):
             try:
                 if "prospect_candidate_areas" in vector_io.list_gpkg_layers(path):

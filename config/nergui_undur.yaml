@@ -1,0 +1,78 @@
+# =============================================================================
+# Nergui Undur / XV-023099 exploration pipeline - project configuration
+# -----------------------------------------------------------------------------
+# The engine runs every exploration area; this is the second one. Identity comes
+# from the licence cadastre record (Nergui_undur.shp): AREANAME "Nergui undur",
+# licence ID 23099, granted 2025-11-17, expiring 2028-11-17, 17,665.95 ha.
+#
+# Only Phase 05 is executable today: no raw archive has been registered, so the
+# input register below is intentionally empty rather than populated with guesses.
+# Phase 05 does not read the registered archive, and the raw preflight is scoped
+# to phases that do.
+# =============================================================================
+
+project:
+  name: Nergui Undur
+  project_code: "XV-023099"     # licence ID 23099, formatted as Buduunkhad's XV-023222
+  license_code: "L23099"
+  # Compact code used in GIS data-layer filenames (XV023099_Nergui_Undur_...).
+  data_prefix_code: "XV023099"
+
+crs:
+  # The acquired campaign and the licence boundary are both UTM zone 49N. This is a
+  # different zone from Buduunkhad (32647) - the areas are ~1,500 km apart.
+  target_epsg: 32649
+  target_name: "WGS 84 / UTM Zone 49N"
+  source_geographic_epsg: 4326
+
+paths:
+  # Per-machine roots override these; storage is namespaced by the project slug.
+  raw_root: "data/00_Raw_Files_Archive"
+  output_root: "outputs"
+  runs_root: "runs"
+  # Stated explicitly because the shared BUDUUNKHAD_* environment roots are machine-wide and
+  # otherwise point this area at Buduunkhad's archive and campaign.
+  raw_archive: "C:/MINING_PIPELINE_INPUTS/nergui-undur/raw"
+  phase05_source: "C:/MINING_PIPELINE_INPUTS/sant"
+
+input_register:
+  # Empty: no raw archive has been registered for this licence yet. Phase 05 works
+  # from the acquired campaign root, not from registered inputs.
+  path: "config/nergui_undur_register.csv"
+
+boundary:
+  # No registered raw input carries the boundary yet; the cadastre shapefile is the
+  # source. Buffers match the adopted methodology rings.
+  input_no: 0
+  buffers_m: [500, 1000, 5000, 10000, 20000, 25000]
+
+# The acquired campaign delivers nine N-numbered groups directly under the campaign
+# root, with no full-area DEM mosaic - Phase 05 merges one from the group DEMs.
+phase05_survey:
+  block_pattern: '^N(\d+)$'
+  expected_block_count: 9
+  final_dem_prefix: "03_"
+
+evidence_groups: []
+
+# The adopted thirteen-layer master schema, identical across exploration areas.
+master_gpkg_layers:
+  - { name: license_boundary, geometry: MultiPolygon }
+  - { name: geology_units_polygon, geometry: MultiPolygon }
+  - { name: faults_structures_line, geometry: LineString }
+  - { name: intrusive_contacts_line, geometry: LineString }
+  - { name: mineral_occurrences_point, geometry: Point }
+  - { name: stream_sediment_anomaly_polygon, geometry: MultiPolygon }
+  - { name: heavy_mineral_anomaly_polygon, geometry: MultiPolygon }
+  - { name: lineament_interpretation_line, geometry: LineString }
+  - { name: preliminary_prospect_polygon, geometry: MultiPolygon }
+  - { name: target_polygon, geometry: MultiPolygon }
+  - { name: field_observation_point, geometry: Point }
+  - { name: sample_point, geometry: Point }
+  - { name: pXRF_reading_table, geometry: None }
+
+confidence_levels: ["High", "Medium", "Low", "Needs verification"]
+
+versioning:
+  default_version: 1
+  draft_suffix: "_DRAFT"

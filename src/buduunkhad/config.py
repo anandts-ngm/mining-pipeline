@@ -100,6 +100,17 @@ class ProjectMeta(BaseModel):
         return normalized
 
     @property
+    def filename_token(self) -> str:
+        """The project name as it appears inside a deliverable filename.
+
+        The naming convention has no spaces (``XV023222_Buduunkhad_...``). A single-word area hid
+        that assumption; a two-word one such as "Nergui Undur" would otherwise put a space in every
+        delivered filename and layer prefix.
+        """
+
+        return re.sub(r"\s+", "_", self.name.strip())
+
+    @property
     def storage_slug(self) -> str:
         if self.slug is not None:
             return self.slug
@@ -127,6 +138,12 @@ class PathsConfig(BaseModel):
     raw_root: Path
     output_root: Path
     runs_root: Path
+    #: Absolute per-project source locations. The shared BUDUUNKHAD_* environment roots are
+    #: machine-wide, so once the engine runs more than one exploration area they would point every
+    #: project at whichever area was configured last. A project that states its own absolute source
+    #: here owns it; a project that says nothing keeps the environment behaviour unchanged.
+    raw_archive: Path | None = None
+    phase05_source: Path | None = None
 
 
 class RegisterConfig(BaseModel):
@@ -551,8 +568,13 @@ class ProjectConfig(BaseModel):
         if version == "legacy":
             data.pop("ai", None)
             # Additive engine capability, like ``ai``: a project that says nothing about its
-            # campaign layout gets the defaults, and the legacy serialized shape is unchanged.
+            # campaign layout or its own source locations gets the previous behaviour, and the
+            # legacy serialized shape is unchanged.
             data.pop("phase05_survey", None)
+            paths = data.get("paths")
+            if isinstance(paths, dict):
+                paths.pop("raw_archive", None)
+                paths.pop("phase05_source", None)
         elif version != "ai-v1":
             raise ValueError(f"unsupported config serialization version: {version!r}")
         return data
@@ -561,6 +583,8 @@ class ProjectConfig(BaseModel):
 
     @property
     def raw_root(self) -> Path:
+        if self.paths.raw_archive is not None:
+            return Path(self.paths.raw_archive).expanduser()
         override = os.environ.get(RAW_ROOT_ENV)
         if override:
             return Path(override).expanduser()
@@ -630,6 +654,8 @@ class ProjectConfig(BaseModel):
     def phase05_source_root(self) -> Path | None:
         """Read-only acquired drone/LiDAR campaign selected for Phase 05."""
 
+        if self.paths.phase05_source is not None:
+            return Path(self.paths.phase05_source).expanduser()
         value = os.environ.get(PHASE05_SOURCE_ROOT_ENV)
         return Path(value).expanduser() if value else None
 
@@ -663,12 +689,12 @@ class ProjectConfig(BaseModel):
     @property
     def data_prefix(self) -> str:
         """Prefix for GIS data layers, e.g. ``XV023222_Buduunkhad``."""
-        return f"{self.project.data_prefix_code}_{self.project.name}"
+        return f"{self.project.data_prefix_code}_{self.project.filename_token}"
 
     @property
     def register_prefix(self) -> str:
         """Prefix for admin registers/logs, e.g. ``XV-023222_Buduunkhad``."""
-        return f"{self.project.project_code}_{self.project.name}"
+        return f"{self.project.project_code}_{self.project.filename_token}"
 
     def _resolve(self, p: Path) -> Path:
         return p if p.is_absolute() else (self.base_dir / p)
@@ -676,11 +702,16 @@ class ProjectConfig(BaseModel):
     @field_validator("evidence_groups")
     @classmethod
     def _check_group_total(cls, v: list[EvidenceGroup]) -> list[EvidenceGroup]:
-        # Must equal the number of register rows (78 methodology inputs + the SAS
-        # hand-interpreted 1:25k scan reconciled from the real archive = 79).
-        total = sum(g.count for g in v)
-        if total != 79:
-            raise ValueError(f"evidence_groups counts sum to {total}, expected 79")
+        # How many inputs an area registers is a property of that area, not of the engine: this
+        # once pinned Buduunkhad's 79 and rejected every other exploration area. The real invariant
+        # is that the declared groups agree with the register, which _validate_register_groups
+        # checks name by name and count by count on load.
+        numbers = [g.group_no for g in v]
+        if len(set(numbers)) != len(numbers):
+            raise ValueError("evidence_groups contain duplicate group numbers")
+        negative = [g.name for g in v if g.count < 0]
+        if negative:
+            raise ValueError(f"evidence_groups declare a negative count: {sorted(negative)}")
         return v
 
 
@@ -718,7 +749,10 @@ def load_register(path: Path) -> list[InputRecord]:
 
 def _validate_register(records: list[InputRecord]) -> None:
     if not records:
-        raise ValueError("Input register is empty")
+        # A header-only register is a truthful statement that an exploration area has registered
+        # no raw inputs yet, which is the state of any area whose campaign arrives before its
+        # archive. A file that is missing or has no header still fails in load_register.
+        return
     # Numbering must be contiguous from 1 (count is whatever the register holds:
     # 78 methodology inputs + the reconciled SAS hand-interpreted scan = 79).
     n = len(records)

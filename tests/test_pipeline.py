@@ -669,10 +669,31 @@ def test_missing_data_message_flags_incomplete_walk(raw_archive):
     assert "found" in text  # surfaces the walk-vs-manifest count
 
 
-def test_phase05_real_run_requires_exact_phase04_binding(raw_archive):
+def test_phase05_binds_phase04_exactly_when_one_is_offered(raw_archive):
+    # Phase 04 is an optional predecessor: its prospects are an overlay on the field-planning
+    # package, so an exploration area whose campaign is processed before any desktop ranking still
+    # runs. What must not happen is a *supplied* binding being accepted loosely.
     config, register, _raw = raw_archive
-    with pytest.raises(RuntimeError, match=r"predecessor-run selectors.*missing=\['04'\]"):
-        run_pipeline(config, register, only=["05"], dry_run=False)
+    with pytest.raises(RuntimeError):
+        run_pipeline(
+            config,
+            register,
+            only=["05"],
+            dry_run=False,
+            input_phase_runs={"04": "019f0000-0000-7000-8000-000000000000"},
+        )
+
+
+def test_phase05_without_phase04_fails_on_data_not_on_the_binding(raw_archive):
+    # Without a Phase 04 binding the run must get past dependency resolution and fail only because
+    # the synthetic fixture configures no drone campaign. A phase failure is recorded on the
+    # manifest rather than raised, so the distinction is visible there.
+    config, register, _raw = raw_archive
+    manifest = run_pipeline(config, register, only=["05"], dry_run=False)
+    assert "predecessor-run selectors" not in manifest.error
+    assert manifest.phases[0].phase_id == "05"
+    assert manifest.phases[0].status == "error"
+    assert "BUDUUNKHAD_PHASE05_SOURCE_ROOT" in str(manifest.phases[0].error)
 
 
 def test_default_run_ids_are_uuidv7_and_distinct_in_the_same_second():

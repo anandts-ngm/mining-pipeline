@@ -106,6 +106,13 @@ PHASE_INPUT_DEPENDENCIES: dict[str, frozenset[str]] = {
     "02": frozenset({"00", "01"}),
     "03": frozenset({"00", "01"}),
     "04": frozenset({"01", "03"}),
+}
+
+# Predecessors a phase will read when they are available and run without when they are not. Phase
+# 05 draws Phase 04 prospects into its field-planning package as an overlay, but the survey products
+# do not depend on them: an exploration area whose campaign is processed before any desktop ranking
+# exists still produces a complete Phase 05 result, with the overlay absent and recorded as absent.
+PHASE_OPTIONAL_INPUT_DEPENDENCIES: dict[str, frozenset[str]] = {
     "05": frozenset({"04"}),
 }
 
@@ -576,10 +583,20 @@ def _execution_identity(
         "execution_policy_sha256": execution_policy.policy_sha256,
     }
     if "05" in selected_phases and not dry_run:
-        from buduunkhad.core.phase05_drone import source_tree_identity
+        from buduunkhad.core.phase05_drone import SurveyLayoutSpec, source_tree_identity
 
+        configured = config.phase05_survey
         identity["phase05_source_inventory_sha256"] = (
-            source_tree_identity(config.phase05_source_root)
+            source_tree_identity(
+                config.phase05_source_root,
+                survey=SurveyLayoutSpec(
+                    block_pattern=configured.block_pattern,
+                    expected_block_count=configured.expected_block_count,
+                    original_exports_prefix=configured.original_exports_prefix,
+                    colour_ortho_prefix=configured.colour_ortho_prefix,
+                    final_dem_prefix=configured.final_dem_prefix,
+                ),
+            )
             if config.phase05_source_root is not None
             else _sha256_json({"phase05_source": "not-configured"})
         )
@@ -635,13 +652,14 @@ def _required_external_phases(
     dry_run: bool,
     execution_modes: Mapping[str, ExecutionMode],
     pending_gate_rules: tuple[PendingSourceGateRule, ...],
+    dependencies: Mapping[str, frozenset[str]] = PHASE_INPUT_DEPENDENCIES,
 ) -> dict[str, ExecutionMode | None]:
     if dry_run:
         return {}
     available: set[str] = set()
     required: dict[str, ExecutionMode | None] = {}
     for phase_id in selected_ids:
-        for dependency in PHASE_INPUT_DEPENDENCIES.get(phase_id, frozenset()):
+        for dependency in dependencies.get(phase_id, frozenset()):
             if dependency not in available:
                 pending_mode = _pending_source_mode(
                     pending_gate_rules,
@@ -663,14 +681,20 @@ def _resolve_source_phases(
     runs_root: Path,
     required: Mapping[str, ExecutionMode | None],
     selectors: Mapping[str, str],
+    *,
+    optional: Mapping[str, ExecutionMode | None] | None = None,
 ) -> tuple[ResolvedSourcePhase, ...]:
-    if set(selectors) != set(required):
-        missing = sorted(set(required) - set(selectors))
-        extra = sorted(set(selectors) - set(required))
+    permitted = set(required) | set(optional or {})
+    missing = sorted(set(required) - set(selectors))
+    extra = sorted(set(selectors) - permitted)
+    if missing or extra:
         raise RunStorageError(
-            "predecessor-run selectors must exactly match external phase dependencies "
+            "predecessor-run selectors must cover every external phase dependency "
             f"(missing={missing}, unexpected={extra})"
         )
+    # An optional predecessor that was not selected simply does not resolve; the consuming phase
+    # records its absence rather than the run failing.
+    required = {**{k: v for k, v in (optional or {}).items() if k in selectors}, **required}
     resolved: list[ResolvedSourcePhase] = []
     for phase_id, source_run_id in sorted(selectors.items()):
         pending_mode = required[phase_id]
@@ -1031,6 +1055,13 @@ def run_pipeline(
         execution_modes=execution_modes,
         pending_gate_rules=policy_registry.pending_source_gate_rules,
     )
+    optional_sources = _required_external_phases(
+        selected_ids,
+        dry_run=dry_run,
+        execution_modes=execution_modes,
+        pending_gate_rules=policy_registry.pending_source_gate_rules,
+        dependencies=PHASE_OPTIONAL_INPUT_DEPENDENCIES,
+    )
     source_selectors = dict(input_phase_runs or {})
     if run_id in source_selectors.values():
         raise RunStorageError("a run cannot use itself as a predecessor source")
@@ -1038,6 +1069,7 @@ def run_pipeline(
         config.runs_root,
         required_sources,
         source_selectors,
+        optional=optional_sources,
     )
     source_phase_bindings = tuple(item.binding for item in resolved_source_phases)
     selected_manifest_ids = tuple(evidence_manifest_ids or ())
@@ -1319,6 +1351,7 @@ def run_pipeline(
                     config.runs_root,
                     required_sources,
                     source_selectors,
+                    optional=optional_sources,
                 )
                 if tuple(item.binding for item in refreshed_sources) != source_phase_bindings:
                     raise RunStorageError(
