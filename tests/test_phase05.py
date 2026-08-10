@@ -153,7 +153,19 @@ def test_phase05_postflight_slice_produces_real_outputs(project, monkeypatch):
         xml = ET.fromstring(archive.read(member))
     generator = xml.find("./mapViewDocks3D/view/qgis3d/terrain/generator")
     assert generator is not None
-    assert generator.get("layer") == "Drone DTM_buduunkhad"
+    assert generator.get("layer") == "Drone DTM_mining_pipeline"
+    # The 3D view must open usable: a saved camera (otherwise QGIS starts looking straight down,
+    # which a 3D panel adds nothing over) and vertical exaggeration (this terrain is kilometres
+    # wide and tens of metres high, so at true scale it reads as flat).
+    scene = xml.find("./mapViewDocks3D/view/qgis3d")
+    assert scene is not None
+    terrain_element = scene.find("./terrain")
+    assert terrain_element is not None
+    assert float(terrain_element.get("elevation-scale") or 0) > 1.0
+    camera = scene.find("./camera")
+    assert camera is not None
+    assert float(camera.get("pitch") or 0) > 0.0
+    assert float(camera.get("dist") or 0) > 0.0
 
 
 def test_phase05_source_identity_detects_metadata_change(project):

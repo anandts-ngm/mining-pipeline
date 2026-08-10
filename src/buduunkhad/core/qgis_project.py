@@ -125,9 +125,15 @@ def point_symbol(color_rgba: str, size_mm: float):
     )
 
 
+#: Suffix that makes a layer id unique to this engine without naming any one project. It was the
+#: project name until the engine ran a second exploration area, at which point every Nergui Undur
+#: layer carried a Buduunkhad id.
+_LAYER_ID_SUFFIX = "mining_pipeline"
+
+
 def _layer_id(name: str) -> str:
     """Deterministic QGIS layer id (uuid-free so re-runs produce identical XML)."""
-    return f"{name}_buduunkhad"
+    return f"{name}_{_LAYER_ID_SUFFIX}"
 
 
 def _srs_element(epsg: int) -> ET.Element:
@@ -175,6 +181,7 @@ def write_layered_qgz(
     layers: list[QgzLayer],
     initial_extent: QgzExtent | None = None,
     terrain_layer_name: str | None = None,
+    terrain_exaggeration: float = 2.0,
     qgis_version: str = "3.34.0",
 ) -> Path:
     """Write a .qgz whose project contains ``layers`` top-to-bottom in tree order.
@@ -279,12 +286,14 @@ def write_layered_qgz(
                 "camera-navigation-mode": "1",
             },
         )
+        # A drone survey spans kilometres and rises tens of metres, so at true scale the terrain
+        # reads as flat and the structural expression the survey was flown for is invisible.
         terrain = ET.SubElement(
             scene,
             "terrain",
             {
                 "type": "dem",
-                "elevation-scale": "1",
+                "elevation-scale": f"{terrain_exaggeration:g}",
                 "elevation-offset": "0",
                 "terrain-rendering-enabled": "1",
             },
@@ -294,6 +303,28 @@ def write_layered_qgz(
             "generator",
             {"layer": terrain_layer_id, "resolution": "16", "skirt-height": "10"},
         )
+        if initial_extent is not None:
+            # Without a saved camera QGIS opens the scene looking straight down, which is the one
+            # view a 3D panel adds nothing over the 2D canvas. Place it south of centre, raised and
+            # tilted, so relief is legible the moment the view opens.
+            centre_x = (initial_extent.xmin + initial_extent.xmax) / 2.0
+            centre_y = (initial_extent.ymin + initial_extent.ymax) / 2.0
+            span = max(
+                initial_extent.xmax - initial_extent.xmin,
+                initial_extent.ymax - initial_extent.ymin,
+            )
+            ET.SubElement(
+                scene,
+                "camera",
+                {
+                    "x": f"{centre_x:.3f}",
+                    "y": f"{centre_y:.3f}",
+                    # QGIS orbits the look-at point at this distance; pitch tilts off vertical.
+                    "dist": f"{max(span, 1.0) * 0.9:.3f}",
+                    "pitch": "60",
+                    "yaw": "0",
+                },
+            )
 
     ET.indent(qgis)
     qgs_xml = ET.tostring(qgis, encoding="unicode", xml_declaration=True)
