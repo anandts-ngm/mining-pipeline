@@ -31,12 +31,31 @@ class Phase05DataError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class SurveyLayoutSpec:
+    """How one project's campaign is laid out. Mirrors ``config.Phase05SurveyConfig``."""
+
+    block_pattern: str = r"^B(\d+)(?:_|$)"
+    expected_block_count: int | None = None
+    original_exports_prefix: str = "01_"
+    colour_ortho_prefix: str = "02_"
+    final_dem_prefix: str = "03_"
+
+    @property
+    def block_regex(self) -> re.Pattern[str]:
+        return re.compile(self.block_pattern, re.IGNORECASE)
+
+
+DEFAULT_SURVEY_LAYOUT = SurveyLayoutSpec()
+
+
+@dataclass(frozen=True)
 class Phase05Layout:
     root: Path
     processed: Path
     original_exports: Path
     colour_orthos: Path | None
-    final_dem_directory: Path
+    #: ``None`` when the campaign supplies no full-area mosaic; Phase 05 builds one.
+    final_dem_directory: Path | None
     control: Path | None
     daily_reports: Path | None
 
@@ -103,33 +122,59 @@ class DroneBlock:
 class DroneSurvey:
     layout: Phase05Layout
     blocks: tuple[DroneBlock, ...]
-    final_dem: RasterMetadata
+    #: `None` when the campaign supplies no mosaic; the phase builds one before terrain products.
+    final_dem: RasterMetadata | None
     control_files: tuple[Path, ...]
     daily_report_files: tuple[Path, ...]
 
 
-def resolve_layout(root: Path) -> Phase05Layout:
-    """Resolve the existing numbered campaign tree without depending on exact spacing."""
+def resolve_layout(root: Path, *, survey: SurveyLayoutSpec | None = None) -> Phase05Layout:
+    """Resolve the existing campaign tree without depending on exact spacing.
 
+    Exports may sit in a prefixed subdirectory or directly in the processed root, and the full-area
+    DEM mosaic may be absent — a campaign delivered as per-block exports has none, and Phase 05
+    builds it. Only the block directories themselves are non-negotiable.
+    """
+
+    spec = survey or DEFAULT_SURVEY_LAYOUT
     root = Path(root).expanduser().resolve(strict=True)
     if not root.is_dir():
         raise Phase05DataError(f"Phase 05 source root is not a directory: {root}")
     processed = _numbered_child(root, 2) or root
-    original = _prefix_child(processed, "01_")
-    final_dem = _prefix_child(processed, "03_")
-    if original is None or final_dem is None:
+    original = _prefix_child(processed, spec.original_exports_prefix)
+    if original is None and _block_directories(processed, spec.block_regex):
+        original = processed
+    if original is None:
         raise Phase05DataError(
-            "Phase 05 processed data must contain 01_* original exports and 03_* final DEM"
+            f"Phase 05 processed data contains no {spec.original_exports_prefix}* export directory "
+            f"and no block directory matching {spec.block_pattern!r}: {processed}"
         )
     return Phase05Layout(
         root=root,
         processed=processed,
         original_exports=original,
-        colour_orthos=_prefix_child(processed, "02_"),
-        final_dem_directory=final_dem,
+        colour_orthos=_prefix_child(processed, spec.colour_ortho_prefix),
+        final_dem_directory=_prefix_child(processed, spec.final_dem_prefix),
         control=_numbered_child(root, 4),
         daily_reports=_numbered_child(root, 5),
     )
+
+
+def _block_directories(root: Path, block_regex: re.Pattern[str]) -> dict[int, Path]:
+    """Map block number to directory for every child whose name matches the block pattern."""
+
+    found: dict[int, Path] = {}
+    for path in sorted(root.iterdir()):
+        if not path.is_dir():
+            continue
+        match = block_regex.match(path.name)
+        if match is None:
+            continue
+        number = int(match.group(1))
+        if number in found:
+            raise Phase05DataError(f"duplicate processed block {path.name}: {path}")
+        found[number] = path
+    return found
 
 
 def source_tree_identity(root: Path) -> str:
@@ -168,21 +213,20 @@ def validate_source_separation(root: Path, *writable_roots: Path) -> None:
             )
 
 
-def inspect_survey(root: Path, *, target_epsg: int) -> DroneSurvey:
-    """Inspect all B-numbered processed blocks and the final DEM using header-only reads."""
+def inspect_survey(
+    root: Path, *, target_epsg: int, survey: SurveyLayoutSpec | None = None
+) -> DroneSurvey:
+    """Inspect every processed block and the final DEM using header-only reads."""
 
-    layout = resolve_layout(root)
+    spec = survey or DEFAULT_SURVEY_LAYOUT
+    layout = resolve_layout(root, survey=spec)
     colour = _colour_ortho_index(layout.colour_orthos)
-    block_dirs: dict[int, Path] = {}
-    for path in layout.original_exports.iterdir():
-        match = _BLOCK.match(path.name) if path.is_dir() else None
-        if match is not None:
-            number = int(match.group(1))
-            if number in block_dirs:
-                raise Phase05DataError(f"duplicate processed block B{number}: {path}")
-            block_dirs[number] = path
+    block_dirs = _block_directories(layout.original_exports, spec.block_regex)
     if not block_dirs:
-        raise Phase05DataError("Phase 05 processed export contains no B-numbered blocks")
+        raise Phase05DataError(
+            f"Phase 05 processed export contains no block directory matching "
+            f"{spec.block_pattern!r}: {layout.original_exports}"
+        )
 
     blocks: list[DroneBlock] = []
     for number, directory in sorted(block_dirs.items()):
@@ -213,7 +257,9 @@ def inspect_survey(root: Path, *, target_epsg: int) -> DroneSurvey:
         blocks.append(
             DroneBlock(
                 block_number=number,
-                block_id=f"B{number}",
+                # The directory name is the block's real identity. Deriving it from a fixed "B"
+                # prefix renamed Sant's N-numbered groups to B-numbered ones in every deliverable.
+                block_id=directory.name,
                 sensor=sensor,
                 source_directory=directory,
                 dem=inspect_raster(dem_path, layout.root) if dem_path else None,
@@ -227,17 +273,20 @@ def inspect_survey(root: Path, *, target_epsg: int) -> DroneSurvey:
             )
         )
 
-    final_candidates = sorted(layout.final_dem_directory.rglob("*.tif"))
-    if len(final_candidates) != 1:
-        raise Phase05DataError(
-            "Phase 05 final DEM directory must contain exactly one GeoTIFF "
-            f"(found {len(final_candidates)})"
-        )
-    final_dem = inspect_raster(final_candidates[0], layout.root)
-    if final_dem.open_status != "pass" or final_dem.epsg != target_epsg:
-        raise Phase05DataError(
-            f"Phase 05 final DEM must open in EPSG:{target_epsg}: {final_dem.error or final_dem.epsg}"
-        )
+    final_dem: RasterMetadata | None = None
+    if layout.final_dem_directory is not None:
+        final_candidates = sorted(layout.final_dem_directory.rglob("*.tif"))
+        if len(final_candidates) != 1:
+            raise Phase05DataError(
+                "Phase 05 final DEM directory must contain exactly one GeoTIFF "
+                f"(found {len(final_candidates)})"
+            )
+        final_dem = inspect_raster(final_candidates[0], layout.root)
+        if final_dem.open_status != "pass" or final_dem.epsg != target_epsg:
+            raise Phase05DataError(
+                f"Phase 05 final DEM must open in EPSG:{target_epsg}: "
+                f"{final_dem.error or final_dem.epsg}"
+            )
     return DroneSurvey(
         layout=layout,
         blocks=tuple(blocks),
@@ -438,6 +487,58 @@ def coverage_geodataframe(survey: DroneSurvey, *, target_epsg: int):
     return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         rows, geometry="geometry", crs=f"EPSG:{target_epsg}"
     )
+
+
+def build_full_area_dem(
+    blocks: tuple[DroneBlock, ...], destination: Path, *, target_epsg: int
+) -> RasterMetadata:
+    """Merge the delivered per-block bare-earth DEMs into the full-area mosaic.
+
+    A campaign exported per block supplies no mosaic, yet every terrain product is derived from
+    one. Merging the delivered DEMs is the truthful way to obtain it: the blocks already share a
+    grid, so nothing is resampled and no elevation is invented in the gaps between them.
+    """
+
+    import rasterio
+    from rasterio.merge import merge
+
+    usable = [
+        block.dem for block in blocks if block.dem is not None and block.dem.open_status == "pass"
+    ]
+    if not usable:
+        raise Phase05DataError("no block DEM could be opened; a full-area mosaic cannot be built")
+    mismatched = tuple(item.relative_path for item in usable if item.epsg != target_epsg)
+    if mismatched:
+        raise Phase05DataError(
+            f"every block DEM must be EPSG:{target_epsg} to merge; "
+            f"{len(mismatched)} differ, first: {mismatched[0]}"
+        )
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="p05-mosaic-") as temp:
+        plain = Path(temp) / "mosaic.tif"
+        datasets = [rasterio.open(item.path) for item in usable]
+        try:
+            merge(
+                datasets,
+                dst_path=plain,
+                dst_kwds={"compress": "DEFLATE", "predictor": 3, "tiled": True},
+            )
+        finally:
+            for dataset in datasets:
+                dataset.close()
+        raster_writers.write_cog(
+            plain,
+            destination,
+            compress="DEFLATE",
+            predictor="3",
+            overview_resampling="AVERAGE",
+        )
+    merged = inspect_raster(destination, destination.parent)
+    if merged.open_status != "pass" or merged.epsg != target_epsg:
+        raise Phase05DataError(
+            f"built full-area DEM is unusable: {merged.error or f'EPSG:{merged.epsg}'}"
+        )
+    return merged
 
 
 def write_terrain_products(

@@ -48,6 +48,7 @@ class Phase05DroneLidar(Phase):
     name = "DJI Matrice 400 Drone / LiDAR / Photogrammetry Survey"
     mode = "orchestrate"
     input_numbers = [*range(9, 23), *range(75, 79)]
+    consumes_raw_archive = False
     custom_subfolders = [
         "01_Source_Inventory",
         "02_Flight_and_Control_Records",
@@ -71,6 +72,9 @@ class Phase05DroneLidar(Phase):
         self._interpretation_path: Path | None = None
         self._project_path: Path | None = None
         self._prospect_count = 0
+        self._survey_spec = phase05_drone.DEFAULT_SURVEY_LAYOUT
+        self._final_dem: phase05_drone.RasterMetadata | None = None
+        self._built_mosaic: Path | None = None
 
     def run(self, ctx: RunContext) -> PhaseResult:
         self.__init__()
@@ -115,9 +119,19 @@ class Phase05DroneLidar(Phase):
             ctx.config.runs_root,
             ctx.config.results_root,
         )
+        configured = ctx.config.phase05_survey
+        spec = phase05_drone.SurveyLayoutSpec(
+            block_pattern=configured.block_pattern,
+            expected_block_count=configured.expected_block_count,
+            original_exports_prefix=configured.original_exports_prefix,
+            colour_ortho_prefix=configured.colour_ortho_prefix,
+            final_dem_prefix=configured.final_dem_prefix,
+        )
+        self._survey_spec = spec
         survey = phase05_drone.inspect_survey(
             source_root,
             target_epsg=ctx.config.target_epsg,
+            survey=spec,
         )
         self._survey = survey
         self._block_rows = phase05_drone.block_rows(
@@ -131,6 +145,28 @@ class Phase05DroneLidar(Phase):
             sheet_title="Drone blocks",
             widths=[12, 10, 8, 45, 45, 45, 45, 14, 45, 16, 18, 45, 16, 35, 35, 35, 12],
         )
+        # Every terrain product derives from the full-area DEM. A campaign exported per block
+        # supplies none, so it is merged from the delivered block DEMs before anything else.
+        final_dem = survey.final_dem
+        if final_dem is None:
+            final_dem = phase05_drone.build_full_area_dem(
+                survey.blocks,
+                root
+                / "03_Raster_Products"
+                / ctx.data_name(
+                    "Drone_DEM_Mosaic",
+                    crs_or_param=f"EPSG{ctx.config.target_epsg}",
+                    ext="tif",
+                ),
+                target_epsg=ctx.config.target_epsg,
+            )
+            self._built_mosaic = final_dem.path
+            result.log(
+                f"merged a full-area DEM from {len(survey.blocks)} block DEM(s); the campaign "
+                "supplied no mosaic"
+            )
+        self._final_dem = final_dem
+
         source_record = (
             root
             / "01_Source_Inventory"
@@ -148,8 +184,8 @@ class Phase05DroneLidar(Phase):
                     "block_count": len(survey.blocks),
                     "control_file_count": len(survey.control_files),
                     "daily_report_file_count": len(survey.daily_report_files),
-                    "final_dem": survey.final_dem.relative_path,
-                    "final_dem_size_bytes": survey.final_dem.size_bytes,
+                    "final_dem": final_dem.relative_path,
+                    "final_dem_size_bytes": final_dem.size_bytes,
                     "limitations": [
                         "Large campaign assets are read in place and are not duplicated in the run.",
                         "The metadata identity avoids a full 624 GB content hash; exported derivatives are fully sealed.",
@@ -196,7 +232,7 @@ class Phase05DroneLidar(Phase):
             ext="tif",
         )
         self._terrain_outputs = phase05_drone.write_terrain_products(
-            survey.final_dem.path,
+            final_dem.path,
             dtm_output=dtm,
             hillshade_output=hillshade,
             slope_output=slope,
@@ -212,7 +248,7 @@ class Phase05DroneLidar(Phase):
             slope=slope,
             coverage_path=self._coverage_path,
             interpretation_path=self._interpretation_path,
-            extent=survey.final_dem.bounds,
+            extent=final_dem.bounds,
         )
         handoff = self._write_handoff_report(ctx, root, dry_run=False)
 
@@ -221,6 +257,7 @@ class Phase05DroneLidar(Phase):
                 register_path,
                 source_record,
                 self._coverage_path,
+                *((self._built_mosaic,) if self._built_mosaic is not None else ()),
                 *self._terrain_outputs,
                 self._interpretation_path,
                 flight_plan,
@@ -245,11 +282,16 @@ class Phase05DroneLidar(Phase):
             )
             return report
         assert self._survey is not None
+        expected = self._survey_spec.expected_block_count
+        found = len(self._survey.blocks)
         report.add(
             "Acquired block inventory",
-            "Every B-numbered processed block is represented once in the block register.",
-            decision=Decision.PASS if len(self._survey.blocks) == 79 else Decision.FAIL,
-            note=f"{len(self._survey.blocks)} block(s) found.",
+            "Every processed block is represented once in the block register.",
+            decision=Decision.PASS if expected is None or found == expected else Decision.FAIL,
+            note=(
+                f"{found} block(s) found matching {self._survey_spec.block_pattern!r}"
+                + (f"; {expected} expected." if expected is not None else "; no count configured.")
+            ),
         )
         invalid_rasters = sum(
             bool(row["raster_failures"] or row["crs_mismatches"]) for row in self._block_rows

@@ -1231,8 +1231,16 @@ def run_pipeline(
                 )
             )
 
-            # Real runs require raw data + an unchanged read-only archive; dry runs do not.
-            if not dry_run:
+            # Real runs require raw data + an unchanged read-only archive; dry runs do not. Phases
+            # that never open the archive are not held to it either: Phase 05 reads the acquired
+            # campaign and Phase 04 reads upstream phase outputs, so a run selecting only those
+            # would otherwise be blocked by an archive neither of them touches.
+            reads_raw = any(phase.consumes_raw_archive for phase in selected)
+            if not dry_run and not reads_raw:
+                logger.info(
+                    "Raw-archive preflight skipped: no selected phase reads the registered archive."
+                )
+            if not dry_run and reads_raw:
                 present_names = set(raw_guard.unique_basename_index(config.raw_root))
                 missing = [r.filename for r in register if r.filename not in present_names]
                 if missing:

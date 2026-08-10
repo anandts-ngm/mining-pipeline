@@ -169,6 +169,32 @@ class GpkgLayer(BaseModel):
         return self.geometry.lower() not in ("none", "")
 
 
+class Phase05SurveyConfig(BaseModel):
+    """How one project's acquired drone campaign is laid out on disk.
+
+    Exploration areas are flown and exported differently: Buduunkhad delivers B-numbered blocks
+    under a numbered ``2. Processed`` tree with a supplied full-area DEM mosaic, while Sant delivers
+    N-numbered groups directly under the campaign root with no mosaic. The defaults reproduce the
+    Buduunkhad layout so a project that says nothing about Phase 05 behaves exactly as before.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: Regex matching a block directory name; group 1 must capture the block number.
+    block_pattern: str = r"^B(\d+)(?:_|$)"
+    #: Blocks the campaign is expected to contain. ``None`` means "however many are present".
+    expected_block_count: int | None = None
+    #: Directory-name prefixes inside the processed tree. ``original_exports`` may be absent when
+    #: block directories sit directly in the processed root.
+    original_exports_prefix: str = "01_"
+    colour_ortho_prefix: str = "02_"
+    final_dem_prefix: str = "03_"
+
+    @property
+    def block_regex(self) -> re.Pattern[str]:
+        return re.compile(self.block_pattern, re.IGNORECASE)
+
+
 class VersioningConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -458,6 +484,7 @@ class ProjectConfig(BaseModel):
     master_gpkg_layers: list[GpkgLayer]
     confidence_levels: list[str]
     versioning: VersioningConfig = Field(default_factory=VersioningConfig)
+    phase05_survey: Phase05SurveyConfig = Field(default_factory=Phase05SurveyConfig)
     ai: AIConfig = Field(default_factory=AIConfig)
 
     # Filled in by the loader; not part of the YAML.
@@ -523,6 +550,9 @@ class ProjectConfig(BaseModel):
         version = context.get("config_serialization_version", "legacy")
         if version == "legacy":
             data.pop("ai", None)
+            # Additive engine capability, like ``ai``: a project that says nothing about its
+            # campaign layout gets the defaults, and the legacy serialized shape is unchanged.
+            data.pop("phase05_survey", None)
         elif version != "ai-v1":
             raise ValueError(f"unsupported config serialization version: {version!r}")
         return data

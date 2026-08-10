@@ -191,6 +191,11 @@ class Phase(ABC):
     name: str = ""
     mode: Mode = "build"
     input_numbers: list[int] = []
+    #: Whether the phase reads the registered raw archive. ``input_numbers`` records which inputs a
+    #: phase is *about* and is not a reliable answer: Phases 04 and 05 both declare numbers while
+    #: reading only upstream phase outputs and the acquired campaign respectively. The raw-archive
+    #: preflight is scoped by this flag so a phase that never opens the archive is not blocked by it.
+    consumes_raw_archive: bool = True
     #: Methodology decision-gate / next-phase condition text.
     gate_condition: str = ""
     #: Override the standard subfolder set if the methodology specifies a custom tree.

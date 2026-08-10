@@ -214,6 +214,7 @@ class Phase04ProspectRanking(Phase):
     name = "Preliminary Prospect Delineation and Ranking"
     mode = "build"
     input_numbers = [*range(1, 9), *range(47, 79)]
+    consumes_raw_archive = False
     gate_condition = (
         "Automated candidate ranking completed; A/B advance to targeted validation planning, "
         "while C/D retain explicit data gaps."
