@@ -206,6 +206,22 @@ class Phase05SurveyConfig(BaseModel):
     original_exports_prefix: str = "01_"
     colour_ortho_prefix: str = "02_"
     final_dem_prefix: str = "03_"
+    #: Resolution of the full-area orthomosaic, in metres. The per-block orthos remain the master
+    #: detail source; merging them at the delivered ~1.7 cm would produce an 80 GB raster nobody
+    #: opens, so the full-area product is a coarser context layer that records its own resampling.
+    ortho_preview_resolution_m: float = 0.10
+    #: Resolution of the full-area surface model, in metres. Built on the terrain grid so the two
+    #: subtract directly into an object-height model.
+    surface_resolution_m: float = 0.50
+    #: Contour interval for the drone terrain, in metres. Phase 02 uses 20 m against a 12.5 m
+    #: regional DEM; a 0.5 m drone DTM carries structure two orders of magnitude finer.
+    contour_interval_m: float = 1.0
+    #: Cells that must drain through a pixel before it is called a channel. At 0.5 m this is an
+    #: area threshold: 40,000 cells is 1 ha. Phase 02's 1,000 would be 250 m² here and would render
+    #: every rill as a stream.
+    drainage_threshold_cells: int = 40_000
+    #: Smallest watershed retained, in hectares.
+    min_basin_area_ha: float = 1.0
 
     @property
     def block_regex(self) -> re.Pattern[str]:

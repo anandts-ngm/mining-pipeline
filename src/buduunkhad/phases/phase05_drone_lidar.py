@@ -77,6 +77,10 @@ class Phase05DroneLidar(Phase):
         self._built_mosaic: Path | None = None
         self._notes: list[str] = []
         self._terrain_stack: tuple[Path, ...] = ()
+        self._surface_outputs: tuple[Path, ...] = ()
+        self._mosaics: dict[str, phase05_drone.MosaicResult] = {}
+        self._drainage_path: Path | None = None
+        self._drainage_counts: dict[str, int] = {}
 
     def run(self, ctx: RunContext) -> PhaseResult:
         self.__init__()
@@ -267,6 +271,53 @@ class Phase05DroneLidar(Phase):
         self._terrain_stack = phase05_drone.write_terrain_stack(final_dem.path, stack_paths)
         result.log(f"derived {len(self._terrain_stack)} terrain rasters from the bare-earth DEM")
 
+        def _raster(name: str) -> Path:
+            return raster_dir / ctx.data_name(
+                name, crs_or_param=f"EPSG{ctx.config.target_epsg}", ext="tif"
+            )
+
+        # Surface model on the terrain's own grid, so the two subtract into an object-height model
+        # without resampling either.
+        surface = phase05_drone.build_mosaic(
+            tuple(block.dsm for block in survey.blocks if block.dsm is not None),
+            _raster("Drone_DSM"),
+            target_epsg=ctx.config.target_epsg,
+            resolution=final_dem.x_resolution,
+            resampling="bilinear",
+            label="DSM",
+            bounds=final_dem.bounds,
+        )
+        height = phase05_drone.write_object_height(
+            surface.raster.path, final_dem.path, _raster("Drone_Object_Height")
+        )
+        ortho = phase05_drone.build_mosaic(
+            tuple(
+                block.preferred_ortho
+                for block in survey.blocks
+                if block.preferred_ortho is not None
+            ),
+            _raster("Drone_Orthomosaic"),
+            target_epsg=ctx.config.target_epsg,
+            resolution=configured.ortho_preview_resolution_m,
+            resampling="average",
+            label="orthomosaic",
+        )
+        self._mosaics = {"surface": surface, "orthomosaic": ortho}
+        self._surface_outputs = (surface.raster.path, height, ortho.raster.path)
+        result.log(
+            f"merged a {ortho.output_resolution_m:g} m orthomosaic from {ortho.source_count} block "
+            f"ortho(s) at {ortho.source_resolution_m:.4f} m; the per-block exports remain master"
+        )
+
+        self._drainage_path = self._write_drainage(ctx, root, final_dem.path)
+        if self._drainage_path is not None:
+            counts = self._drainage_counts
+            result.log(
+                f"derived drainage: {counts['contours']} contour(s) at "
+                f"{configured.contour_interval_m:g} m, {counts['channels']} channel(s), "
+                f"{counts['watersheds']} watershed(s)"
+            )
+
         self._interpretation_path = self._write_interpretation_package(ctx, root, coverage)
         flight_plan = self._write_coverage_map(ctx, root, coverage)
         self._project_path = self._write_qgis_project(
@@ -292,6 +343,7 @@ class Phase05DroneLidar(Phase):
             coverage_path=self._coverage_path,
             interpretation_path=self._interpretation_path,
             extent=final_dem.bounds,
+            drainage_path=self._drainage_path,
         )
         handoff = self._write_handoff_report(ctx, root, dry_run=False)
 
@@ -303,6 +355,8 @@ class Phase05DroneLidar(Phase):
                 *((self._built_mosaic,) if self._built_mosaic is not None else ()),
                 *self._terrain_outputs,
                 *self._terrain_stack,
+                *self._surface_outputs,
+                *((self._drainage_path,) if self._drainage_path is not None else ()),
                 self._interpretation_path,
                 flight_plan,
                 self._project_path,
@@ -473,6 +527,67 @@ class Phase05DroneLidar(Phase):
                 continue
         return None
 
+    def _write_drainage(self, ctx: RunContext, root: Path, terrain: Path) -> Path | None:
+        """Contours, channels and watersheds from the drone terrain.
+
+        Drainage on a 0.5 m surface is read structurally: channels that run straight, turn sharply
+        or align across catchments follow something in the rock. The layers are geometry, not an
+        interpretation — a channel is a candidate for structural control, not evidence of it.
+        """
+
+        import tempfile
+
+        from buduunkhad.core import hydrology
+
+        wbt = hydrology.find_whitebox()
+        if wbt is None:
+            self._notes.append(
+                "Drainage skipped: WhiteboxTools is unavailable (pip install whitebox)."
+            )
+            return None
+        configured = ctx.config.phase05_survey
+        path = (
+            root
+            / "05_GIS_and_3D"
+            / ctx.data_name(
+                "Drone_Drainage",
+                crs_or_param=f"EPSG{ctx.config.target_epsg}",
+                ext="gpkg",
+            )
+        )
+        params = hydrology.HydrologyParams(
+            contour_interval_m=configured.contour_interval_m,
+            stream_threshold_cells=configured.drainage_threshold_cells,
+            min_basin_area_ha=configured.min_basin_area_ha,
+        )
+        try:
+            with tempfile.TemporaryDirectory(prefix="p05-wbt-") as temp:
+                # WhiteboxTools' GeoTIFF reader rejects the floating-point predictor the delivered
+                # DTM is compressed with, and reports success while producing nothing. Hand it a
+                # plain copy rather than weaken the deliverable's compression.
+                readable = Path(temp) / "terrain_for_hydrology.tif"
+                phase05_drone.write_plain_copy(terrain, readable)
+                contours, streams, basins = hydrology.build_hydrology(
+                    readable, Path(temp), wbt=wbt, params=params
+                )
+        except Exception as exc:  # noqa: BLE001 - a drainage failure must not lose the survey
+            self._notes.append(f"Drainage skipped: {type(exc).__name__}: {exc}")
+            return None
+        path.unlink(missing_ok=True)
+        for layer, frame in (
+            ("drone_contours", contours),
+            ("drone_drainage_line", streams),
+            ("drone_watershed_polygon", basins),
+        ):
+            if frame is not None and len(frame):
+                vector_io.write_layer(frame, path, layer=layer, mode="a")
+        self._drainage_counts = {
+            "contours": len(contours) if contours is not None else 0,
+            "channels": len(streams) if streams is not None else 0,
+            "watersheds": len(basins) if basins is not None else 0,
+        }
+        return path if path.is_file() else None
+
     def _write_coverage_map(self, ctx: RunContext, root: Path, coverage) -> Path:
         path = (
             root / "07_Final_Deliverables" / (f"{ctx.config.register_prefix}_Drone_Flight_Plan.pdf")
@@ -516,6 +631,7 @@ class Phase05DroneLidar(Phase):
         interpretation_path: Path,
         extent: tuple[float, float, float, float],
         extra_terrain: dict[str, Path] | None = None,
+        drainage_path: Path | None = None,
     ) -> Path:
         path = (
             root
@@ -563,6 +679,35 @@ class Phase05DroneLidar(Phase):
                     provider="gdal",
                 )
                 for name, value in sorted((extra_terrain or {}).items())
+            ),
+            *(
+                [
+                    qgis_project.QgzLayer(
+                        "Drone drainage",
+                        source(drainage_path, "drone_drainage_line"),
+                        "LineString",
+                        symbol=qgis_project.line_symbol("30,120,220,255", 0.4),
+                        group="Drainage",
+                    ),
+                    qgis_project.QgzLayer(
+                        "Drone watersheds",
+                        source(drainage_path, "drone_watershed_polygon"),
+                        "MultiPolygon",
+                        symbol=qgis_project.polygon_outline("120,120,120,255", 0.3),
+                        visible=False,
+                        group="Drainage",
+                    ),
+                    qgis_project.QgzLayer(
+                        "Drone contours",
+                        source(drainage_path, "drone_contours"),
+                        "LineString",
+                        symbol=qgis_project.line_symbol("150,110,60,255", 0.2),
+                        visible=False,
+                        group="Drainage",
+                    ),
+                ]
+                if drainage_path is not None
+                else []
             ),
             qgis_project.QgzLayer(
                 "Drone block coverage",

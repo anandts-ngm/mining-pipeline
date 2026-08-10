@@ -437,6 +437,9 @@ def block_rows(survey: DroneSurvey, *, target_epsg: int) -> list[dict[str, objec
             gaps.append("raster open failure")
         if wrong_crs:
             gaps.append("raster CRS mismatch")
+        cloud_crs, cloud_gap = resolved_point_cloud_crs(block, target_epsg=target_epsg)
+        if cloud_gap and cloud_gap not in gaps:
+            gaps.append(cloud_gap)
         preferred = block.preferred_ortho
         rows.append(
             {
@@ -450,7 +453,7 @@ def block_rows(survey: DroneSurvey, *, target_epsg: int) -> list[dict[str, objec
                 "colour_corrected_ortho": block.colour_ortho is not None,
                 "point_cloud_path": block.point_cloud.relative_path if block.point_cloud else "",
                 "point_count": block.point_cloud.point_count if block.point_cloud else "",
-                "point_cloud_crs": block.point_cloud.crs_authority if block.point_cloud else "",
+                "point_cloud_crs": cloud_crs,
                 "quality_report_path": (
                     block.quality_report.relative_to(survey.layout.root).as_posix()
                     if block.quality_report
@@ -464,6 +467,47 @@ def block_rows(survey: DroneSurvey, *, target_epsg: int) -> list[dict[str, objec
             }
         )
     return rows
+
+
+def _apply_tiling(profile: dict[str, Any], width: int, height: int, *, size: int = 512) -> None:
+    """Tile a raster profile only where GDAL will accept it.
+
+    GDAL requires tile dimensions to be multiples of 16, so a fixed tile size fails outright on a
+    raster smaller than one tile. Survey mosaics are far larger than this and always tile; the
+    small synthetic rasters the tests build do not.
+    """
+
+    if width >= size and height >= size:
+        profile.update(tiled=True, blockxsize=size, blockysize=size)
+        return
+    profile.update(tiled=False)
+    profile.pop("blockxsize", None)
+    profile.pop("blockysize", None)
+
+
+def resolved_point_cloud_crs(block: DroneBlock, *, target_epsg: int) -> tuple[str, str]:
+    """The CRS a block's point cloud is read in, and any gap that reading leaves.
+
+    A cloud that declares its own CRS is taken at its word. One that declares none is read as the
+    project CRS only when its own coordinates land inside the block's raster footprint — which is
+    evidence, not an assumption, and is recorded as inherited so nobody later mistakes it for a
+    declaration the file actually carries.
+    """
+
+    cloud = block.point_cloud
+    if cloud is None:
+        return "", "missing point cloud"
+    if cloud.crs_authority:
+        return cloud.crs_authority, ""
+    footprint = block.dem or block.dsm or block.dom
+    if cloud.bounds is None or footprint is None or footprint.open_status != "pass":
+        return "", "point cloud declares no CRS and no footprint could confirm one"
+    minx, miny, _minz, maxx, maxy, _maxz = cloud.bounds
+    left, bottom, right, top = footprint.bounds
+    inside = left <= minx and miny >= bottom and maxx <= right and maxy <= top
+    if not inside or footprint.epsg != target_epsg:
+        return "", "point cloud declares no CRS and does not sit inside its own block footprint"
+    return f"EPSG:{target_epsg} (inherited)", "point cloud declares no CRS"
 
 
 def coverage_geodataframe(survey: DroneSurvey, *, target_epsg: int):
@@ -487,6 +531,166 @@ def coverage_geodataframe(survey: DroneSurvey, *, target_epsg: int):
     return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         rows, geometry="geometry", crs=f"EPSG:{target_epsg}"
     )
+
+
+@dataclass(frozen=True)
+class MosaicResult:
+    """A merged full-area raster and the honest description of how it was made."""
+
+    raster: RasterMetadata
+    source_count: int
+    source_resolution_m: float
+    output_resolution_m: float
+    resampled: bool
+
+    @property
+    def provenance(self) -> dict[str, object]:
+        return {
+            "source_block_count": self.source_count,
+            "source_resolution_m": round(self.source_resolution_m, 4),
+            "output_resolution_m": round(self.output_resolution_m, 4),
+            "resampled": self.resampled,
+            "is_master_data": not self.resampled,
+        }
+
+
+def build_mosaic(
+    sources: tuple[RasterMetadata, ...],
+    destination: Path,
+    *,
+    target_epsg: int,
+    resolution: float | None = None,
+    resampling: str = "nearest",
+    label: str = "raster",
+    bounds: tuple[float, float, float, float] | None = None,
+) -> MosaicResult:
+    """Merge per-block rasters into one full-area product.
+
+    ``resolution`` coarser than the source makes this a preview, not master data: an orthomosaic at
+    the delivered 1.7 cm would be 81 GB over this campaign, which is not a deliverable anyone opens.
+    The per-block exports remain the master; the returned provenance says so, so a coarser product
+    can never be presented as a finer survey.
+    """
+
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.merge import merge
+
+    usable = [item for item in sources if item.open_status == "pass"]
+    if not usable:
+        raise Phase05DataError(f"no block {label} could be opened; no mosaic can be built")
+    mismatched = tuple(item.relative_path for item in usable if item.epsg != target_epsg)
+    if mismatched:
+        raise Phase05DataError(
+            f"every block {label} must be EPSG:{target_epsg} to merge; "
+            f"{len(mismatched)} differ, first: {mismatched[0]}"
+        )
+    native = min(item.x_resolution for item in usable)
+    output_res = float(resolution) if resolution else native
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="p05-mosaic-") as temp:
+        plain = Path(temp) / "mosaic.tif"
+        datasets = [rasterio.open(item.path) for item in usable]
+        try:
+            merge(
+                datasets,
+                dst_path=plain,
+                res=(output_res, output_res) if resolution else None,
+                # Passing the terrain grid's own extent makes surface and terrain products share a
+                # pixel lattice, so a height model is a straight subtraction with no resampling.
+                bounds=bounds,
+                resampling=Resampling[resampling],
+                dst_kwds={"compress": "DEFLATE"},
+            )
+        finally:
+            for dataset in datasets:
+                dataset.close()
+        raster_writers.write_cog(
+            plain, destination, compress="DEFLATE", overview_resampling="AVERAGE"
+        )
+    merged = inspect_raster(destination, destination.parent)
+    if merged.open_status != "pass" or merged.epsg != target_epsg:
+        raise Phase05DataError(
+            f"built {label} mosaic is unusable: {merged.error or f'EPSG:{merged.epsg}'}"
+        )
+    return MosaicResult(
+        raster=merged,
+        source_count=len(usable),
+        source_resolution_m=native,
+        output_resolution_m=merged.x_resolution,
+        resampled=merged.x_resolution > native * 1.001,
+    )
+
+
+def write_plain_copy(source: Path, destination: Path) -> Path:
+    """Copy a raster without compression predictors, for tools that cannot read them.
+
+    WhiteboxTools' GeoTIFF reader rejects PREDICTOR=3 — and reports success while writing nothing,
+    so the failure surfaces as a missing output rather than an error. Delivered rasters keep the
+    predictor because it compresses elevation well; consumers that cannot read it get this instead.
+    """
+
+    import rasterio
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with rasterio.open(source) as reader:
+        profile = dict(reader.profile, driver="GTiff", compress="DEFLATE")
+        profile.pop("predictor", None)
+        _apply_tiling(profile, reader.width, reader.height)
+        with rasterio.open(destination, "w", **profile) as writer:
+            for index in reader.indexes:
+                for _block, window in reader.block_windows(index):
+                    writer.write(reader.read(index, window=window), index, window=window)
+    return destination
+
+
+def write_object_height(surface: Path, terrain: Path, destination: Path) -> Path:
+    """Surface minus terrain: the height of vegetation, structures and standing objects.
+
+    Both inputs must share a grid, which is why the surface mosaic is built on the terrain's own
+    extent and resolution. Negative values are clamped away rather than reported: a surface below
+    the bare earth is a artefact of independent interpolation, not an object of negative height.
+    """
+
+    import numpy as np
+    import rasterio
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="p05-dz-") as temp:
+        plain = Path(temp) / "height.tif"
+        with rasterio.open(surface) as top, rasterio.open(terrain) as base:
+            if (top.width, top.height) != (base.width, base.height):
+                raise Phase05DataError(
+                    "object height needs a shared grid: surface "
+                    f"{top.width}x{top.height} vs terrain {base.width}x{base.height}"
+                )
+            profile = dict(
+                base.profile,
+                driver="GTiff",
+                count=1,
+                dtype="float32",
+                nodata=-9999.0,
+                compress="DEFLATE",
+                predictor=3,
+            )
+            # GDAL requires tile dimensions to be multiples of 16 and at least as large as the
+            # raster, so a fixed tile size fails on anything small. Tile only where it helps.
+            _apply_tiling(profile, base.width, base.height)
+            with rasterio.open(plain, "w", **profile) as target:
+                for _index, window in base.block_windows(1):
+                    a = top.read(1, window=window, masked=True)
+                    b = base.read(1, window=window, masked=True)
+                    height = np.ma.filled(a - b, np.nan)
+                    invalid = ~np.isfinite(height)
+                    target.write(
+                        np.where(invalid, -9999.0, np.clip(height, 0.0, None)).astype("float32"),
+                        1,
+                        window=window,
+                    )
+        raster_writers.write_cog(
+            plain, destination, compress="DEFLATE", predictor="3", overview_resampling="AVERAGE"
+        )
+    return destination
 
 
 def build_full_area_dem(
@@ -521,7 +725,7 @@ def build_full_area_dem(
             merge(
                 datasets,
                 dst_path=plain,
-                dst_kwds={"compress": "DEFLATE", "predictor": 3, "tiled": True},
+                dst_kwds={"compress": "DEFLATE", "predictor": 3},
             )
         finally:
             for dataset in datasets:
@@ -602,7 +806,8 @@ def write_terrain_stack(
         halo = max([*lrm_px.values(), tpi_px, 1]) + 1
 
         profile = source.profile.copy()
-        profile.update(driver="GTiff", count=1, tiled=True, blockxsize=512, blockysize=512)
+        profile.update(driver="GTiff", count=1)
+        _apply_tiling(profile, source.width, source.height)
         float_profile = dict(
             profile, dtype="float32", nodata=-9999.0, compress="DEFLATE", predictor=3
         )
@@ -710,7 +915,8 @@ def write_terrain_products(
         tempfile.TemporaryDirectory(prefix="p05-terrain-") as temp,
     ):
         profile = source.profile.copy()
-        profile.update(driver="GTiff", count=1, tiled=True, blockxsize=512, blockysize=512)
+        profile.update(driver="GTiff", count=1)
+        _apply_tiling(profile, source.width, source.height)
         plain_hillshade = Path(temp) / "hillshade.tif"
         plain_slope = Path(temp) / "slope.tif"
         hillshade_profile = dict(profile, dtype="uint8", nodata=0, compress="DEFLATE")
