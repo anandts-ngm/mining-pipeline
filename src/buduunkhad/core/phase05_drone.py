@@ -541,6 +541,149 @@ def build_full_area_dem(
     return merged
 
 
+#: Illumination directions for the multi-azimuth hillshade set. A single azimuth hides every
+#: lineament running parallel to it, which is exactly the structure the survey is flown to find.
+TERRAIN_AZIMUTHS: tuple[float, ...] = (45.0, 135.0, 225.0, 315.0)
+#: Local-relief windows in metres. Different structural features express at different scales.
+LRM_RADII_M: tuple[float, ...] = (10.0, 25.0, 50.0)
+#: Topographic position index window in metres.
+TPI_RADIUS_M: float = 5.0
+
+
+def terrain_stack_keys(
+    *,
+    azimuths: tuple[float, ...] = TERRAIN_AZIMUTHS,
+    lrm_radii_m: tuple[float, ...] = LRM_RADII_M,
+) -> tuple[str, ...]:
+    """Product keys ``write_terrain_stack`` emits, in a stable order."""
+
+    return (
+        *(f"hillshade_{int(a):03d}" for a in azimuths),
+        "slope",
+        "aspect",
+        "curvature_profile",
+        "curvature_plan",
+        "tpi",
+        *(f"lrm_{int(r):02d}m" for r in lrm_radii_m),
+        "tri",
+        "roughness",
+    )
+
+
+def write_terrain_stack(
+    source_dem: Path,
+    destinations: dict[str, Path],
+    *,
+    azimuths: tuple[float, ...] = TERRAIN_AZIMUTHS,
+    lrm_radii_m: tuple[float, ...] = LRM_RADII_M,
+    tpi_radius_m: float = TPI_RADIUS_M,
+) -> tuple[Path, ...]:
+    """Derive the structural terrain stack from one DEM in a single bounded-memory pass.
+
+    Every product is computed per block from a halo-padded read, so peak memory follows the block
+    size rather than the mosaic: the Buduunkhad DEM is 208 Mpx, which no whole-array derivation
+    would survive. The halo is sized to the widest analysis window so a cell near a block edge sees
+    the same neighbourhood it would in a whole-array computation.
+    """
+
+    import numpy as np
+    import rasterio
+    from rasterio.windows import Window
+
+    source_dem = Path(source_dem)
+    with (
+        rasterio.open(source_dem) as source,
+        tempfile.TemporaryDirectory(prefix="p05-terrain-stack-") as temp,
+    ):
+        xres, yres = abs(float(source.res[0])), abs(float(source.res[1]))
+        cell = (xres + yres) / 2.0
+        lrm_px = {r: max(1, int(round(r / cell))) for r in lrm_radii_m}
+        tpi_px = max(1, int(round(tpi_radius_m / cell)))
+        halo = max([*lrm_px.values(), tpi_px, 1]) + 1
+
+        profile = source.profile.copy()
+        profile.update(driver="GTiff", count=1, tiled=True, blockxsize=512, blockysize=512)
+        float_profile = dict(
+            profile, dtype="float32", nodata=-9999.0, compress="DEFLATE", predictor=3
+        )
+        shade_profile = dict(profile, dtype="uint8", nodata=0, compress="DEFLATE")
+
+        keys = terrain_stack_keys(azimuths=azimuths, lrm_radii_m=lrm_radii_m)
+        missing = [key for key in keys if key not in destinations]
+        if missing:
+            raise Phase05DataError(f"terrain stack is missing destinations for: {missing}")
+
+        plain = {key: Path(temp) / f"{key}.tif" for key in keys}
+        handles = {
+            key: rasterio.open(
+                path,
+                "w",
+                **(shade_profile if key.startswith("hillshade_") else float_profile),
+            )
+            for key, path in plain.items()
+        }
+        try:
+            for _index, window in source.block_windows(1):
+                padded = Window(
+                    window.col_off - halo,  # ty: ignore[too-many-positional-arguments]
+                    window.row_off - halo,
+                    window.width + 2 * halo,
+                    window.height + 2 * halo,
+                )
+                elevation = source.read(1, window=padded, boundless=True, masked=True)
+                invalid = np.ma.getmaskarray(elevation)
+                values = elevation.astype("float64").filled(np.nan)
+                mean = np.nanmean(values)
+                values = np.where(np.isnan(values), mean if np.isfinite(mean) else 0.0, values)
+                inner = (slice(halo, -halo), slice(halo, -halo))
+                invalid_inner = invalid[inner]
+
+                computed: dict[str, np.ndarray] = {}
+                for azimuth in azimuths:
+                    computed[f"hillshade_{int(azimuth):03d}"] = dem.hillshade(
+                        values, xres, yres, azimuth=azimuth
+                    )[inner]
+                computed["slope"] = dem.slope_degrees(values, xres, yres)[inner]
+                computed["aspect"] = dem.aspect_degrees(values, xres, yres)[inner]
+                prof, plan = dem.curvature(values, xres, yres)
+                computed["curvature_profile"] = prof[inner]
+                computed["curvature_plan"] = plan[inner]
+                computed["tpi"] = dem.local_relief(values, tpi_px)[inner]
+                for radius, pixels in lrm_px.items():
+                    computed[f"lrm_{int(radius):02d}m"] = dem.local_relief(values, pixels)[inner]
+                computed["tri"] = dem.terrain_ruggedness_index(values)[inner]
+                computed["roughness"] = dem.roughness(values)[inner]
+
+                for key, array in computed.items():
+                    if key.startswith("hillshade_"):
+                        handles[key].write(
+                            np.where(invalid_inner, 0, array).astype("uint8"), 1, window=window
+                        )
+                    else:
+                        handles[key].write(
+                            np.where(invalid_inner, -9999.0, array).astype("float32"),
+                            1,
+                            window=window,
+                        )
+        finally:
+            for handle in handles.values():
+                handle.close()
+
+        written: list[Path] = []
+        for key in keys:
+            destination = destinations[key]
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            raster_writers.write_cog(
+                plain[key],
+                destination,
+                compress="DEFLATE",
+                predictor=None if key.startswith("hillshade_") else "3",
+                overview_resampling="AVERAGE",
+            )
+            written.append(destination)
+    return tuple(written)
+
+
 def write_terrain_products(
     source_dem: Path,
     *,

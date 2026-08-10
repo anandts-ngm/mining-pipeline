@@ -107,6 +107,54 @@ def terrain_ruggedness_index(z: np.ndarray) -> np.ndarray:
     return np.sqrt(ss).astype("float32")
 
 
+def _box_mean(z: np.ndarray, radius: int) -> np.ndarray:
+    """Mean over a square window of side ``2 * radius + 1``.
+
+    Uses a summed-area table so cost is independent of the window size: the structural windows the
+    methodology asks for reach 100 px at 0.5 m, where a naive per-cell loop is unusable.
+    """
+
+    if radius < 1:
+        return z.astype("float32")
+    padded = np.pad(z.astype("float64"), radius, mode="edge")
+    integral = np.pad(padded.cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+    rows, cols = z.shape
+    size = 2 * radius + 1
+    total = (
+        integral[size : size + rows, size : size + cols]
+        - integral[0:rows, size : size + cols]
+        - integral[size : size + rows, 0:cols]
+        + integral[0:rows, 0:cols]
+    )
+    return (total / float(size * size)).astype("float32")
+
+
+def local_relief(z: np.ndarray, radius: int) -> np.ndarray:
+    """Elevation minus its neighbourhood mean.
+
+    At a small radius this is the topographic position index; at a larger one the same measure is
+    the local relief model, which is why both are computed here. Positive is locally high (ridge,
+    scarp crest, resistant outcrop), negative locally low (gully, valley, recessive unit).
+    """
+
+    return (z.astype("float32") - _box_mean(z, radius)).astype("float32")
+
+
+def roughness(z: np.ndarray) -> np.ndarray:
+    """Wilson (2007) roughness: the elevation range across the 3x3 neighbourhood."""
+
+    padded = np.pad(z.astype("float64"), 1, mode="edge")
+    rows, cols = z.shape
+    stack = np.stack(
+        [
+            padded[1 + dr : 1 + dr + rows, 1 + dc : 1 + dc + cols]
+            for dr in (-1, 0, 1)
+            for dc in (-1, 0, 1)
+        ]
+    )
+    return (stack.max(axis=0) - stack.min(axis=0)).astype("float32")
+
+
 def curvature(z: np.ndarray, xres: float, yres: float) -> tuple[np.ndarray, np.ndarray]:
     """Zevenbergen-Thorne (1987) profile and plan curvature (float32, flat cells -> 0)."""
     cell = (abs(xres) + abs(yres)) / 2.0

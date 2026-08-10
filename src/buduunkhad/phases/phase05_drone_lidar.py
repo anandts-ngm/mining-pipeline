@@ -76,6 +76,7 @@ class Phase05DroneLidar(Phase):
         self._final_dem: phase05_drone.RasterMetadata | None = None
         self._built_mosaic: Path | None = None
         self._notes: list[str] = []
+        self._terrain_stack: tuple[Path, ...] = ()
 
     def run(self, ctx: RunContext) -> PhaseResult:
         self.__init__()
@@ -224,22 +225,47 @@ class Phase05DroneLidar(Phase):
             crs_or_param=f"EPSG{ctx.config.target_epsg}",
             ext="tif",
         )
-        hillshade = raster_dir / ctx.data_name(
-            "Drone_DTM_Hillshade",
-            crs_or_param=f"EPSG{ctx.config.target_epsg}",
-            ext="tif",
-        )
-        slope = raster_dir / ctx.data_name(
-            "Drone_DTM_SlopeDeg",
-            crs_or_param=f"EPSG{ctx.config.target_epsg}",
-            ext="tif",
-        )
-        self._terrain_outputs = phase05_drone.write_terrain_products(
+        # The bare-earth surface itself; every derivative below is computed from it.
+        raster_writers.write_cog(
             final_dem.path,
-            dtm_output=dtm,
-            hillshade_output=hillshade,
-            slope_output=slope,
+            dtm,
+            compress="DEFLATE",
+            predictor="3",
+            overview_resampling="AVERAGE",
         )
+        self._terrain_outputs = (dtm,)
+        # Structural reading of terrain needs more than one illumination and one derivative type:
+        # a single hillshade hides every lineament parallel to its azimuth.
+        stack_labels = {
+            "slope": "SlopeDeg",
+            "aspect": "Aspect",
+            "curvature_profile": "Curvature_Profile",
+            "curvature_plan": "Curvature_Plan",
+            "tpi": "TPI",
+            "tri": "TRI",
+            "roughness": "Roughness",
+        }
+
+        def _stack_name(key: str) -> str:
+            if key.startswith("hillshade_"):
+                label = f"Hillshade_{key.split('_')[1]}deg"
+            elif key.startswith("lrm_"):
+                label = f"LRM_{key.split('_')[1]}"
+            else:
+                label = stack_labels[key]
+            return f"Drone_DTM_{label}"
+
+        stack_paths = {
+            key: raster_dir
+            / ctx.data_name(
+                _stack_name(key),
+                crs_or_param=f"EPSG{ctx.config.target_epsg}",
+                ext="tif",
+            )
+            for key in phase05_drone.terrain_stack_keys()
+        }
+        self._terrain_stack = phase05_drone.write_terrain_stack(final_dem.path, stack_paths)
+        result.log(f"derived {len(self._terrain_stack)} terrain rasters from the bare-earth DEM")
 
         self._interpretation_path = self._write_interpretation_package(ctx, root, coverage)
         flight_plan = self._write_coverage_map(ctx, root, coverage)
@@ -247,8 +273,22 @@ class Phase05DroneLidar(Phase):
             ctx,
             root,
             dtm=dtm,
-            hillshade=hillshade,
-            slope=slope,
+            hillshade=stack_paths["hillshade_315"],
+            slope=stack_paths["slope"],
+            extra_terrain={
+                "Drone hillshade 045": stack_paths["hillshade_045"],
+                "Drone hillshade 135": stack_paths["hillshade_135"],
+                "Drone hillshade 225": stack_paths["hillshade_225"],
+                "Drone aspect": stack_paths["aspect"],
+                "Drone profile curvature": stack_paths["curvature_profile"],
+                "Drone plan curvature": stack_paths["curvature_plan"],
+                "Drone TPI": stack_paths["tpi"],
+                "Drone LRM 10 m": stack_paths["lrm_10m"],
+                "Drone LRM 25 m": stack_paths["lrm_25m"],
+                "Drone LRM 50 m": stack_paths["lrm_50m"],
+                "Drone TRI": stack_paths["tri"],
+                "Drone roughness": stack_paths["roughness"],
+            },
             coverage_path=self._coverage_path,
             interpretation_path=self._interpretation_path,
             extent=final_dem.bounds,
@@ -262,6 +302,7 @@ class Phase05DroneLidar(Phase):
                 self._coverage_path,
                 *((self._built_mosaic,) if self._built_mosaic is not None else ()),
                 *self._terrain_outputs,
+                *self._terrain_stack,
                 self._interpretation_path,
                 flight_plan,
                 self._project_path,
@@ -474,6 +515,7 @@ class Phase05DroneLidar(Phase):
         coverage_path: Path,
         interpretation_path: Path,
         extent: tuple[float, float, float, float],
+        extra_terrain: dict[str, Path] | None = None,
     ) -> Path:
         path = (
             root
@@ -508,6 +550,19 @@ class Phase05DroneLidar(Phase):
                 visible=False,
                 group="Terrain",
                 provider="gdal",
+            ),
+            # Loaded but hidden: a geologist switches illuminations and derivatives on one at a
+            # time, and twelve visible rasters would obscure the very structure they are for.
+            *(
+                qgis_project.QgzLayer(
+                    name,
+                    source(value),
+                    "Raster",
+                    visible=False,
+                    group="Terrain derivatives",
+                    provider="gdal",
+                )
+                for name, value in sorted((extra_terrain or {}).items())
             ),
             qgis_project.QgzLayer(
                 "Drone block coverage",

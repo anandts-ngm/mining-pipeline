@@ -111,8 +111,27 @@ def test_phase05_postflight_slice_produces_real_outputs(project, monkeypatch):
     report = phase.qaqc(ctx)
 
     assert result.status == "ok"
-    assert len(result.outputs) == 10
     assert all(path.is_file() for path in result.outputs)
+    # Name the structural terrain products rather than pinning a count: a magic number says nothing
+    # about whether a geologist received the illuminations and derivatives the reading depends on.
+    produced = {path.name for path in result.outputs}
+    for token in (
+        "Drone_DTM_Hillshade_045deg",
+        "Drone_DTM_Hillshade_135deg",
+        "Drone_DTM_Hillshade_225deg",
+        "Drone_DTM_Hillshade_315deg",
+        "Drone_DTM_SlopeDeg",
+        "Drone_DTM_Aspect",
+        "Drone_DTM_Curvature_Profile",
+        "Drone_DTM_Curvature_Plan",
+        "Drone_DTM_TPI",
+        "Drone_DTM_LRM_10m",
+        "Drone_DTM_LRM_25m",
+        "Drone_DTM_LRM_50m",
+        "Drone_DTM_TRI",
+        "Drone_DTM_Roughness",
+    ):
+        assert any(token in name for name in produced), f"missing terrain product: {token}"
     assert not report.has_failures
     assert all(item.decision in {Decision.PASS, Decision.NA} for item in report.items)
     source = phase05_drone.inspect_survey(campaign, target_epsg=32647)
