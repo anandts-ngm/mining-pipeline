@@ -173,6 +173,7 @@ class Phase05DroneLidar(Phase):
             )
         self._final_dem = final_dem
 
+        tree_identity = phase05_drone.source_tree_identity(survey.layout.root, survey=spec)
         source_record = (
             root
             / "01_Source_Inventory"
@@ -185,9 +186,7 @@ class Phase05DroneLidar(Phase):
                     "project": ctx.config.project.name,
                     "run_id": ctx.run_id,
                     "source_root": str(survey.layout.root),
-                    "source_tree_identity": phase05_drone.source_tree_identity(
-                        survey.layout.root, survey=spec
-                    ),
+                    "source_tree_identity": tree_identity,
                     "identity_basis": "relative path, byte size and filesystem modification time",
                     "block_count": len(survey.blocks),
                     "control_file_count": len(survey.control_files),
@@ -290,24 +289,6 @@ class Phase05DroneLidar(Phase):
         height = phase05_drone.write_object_height(
             surface.raster.path, final_dem.path, _raster("Drone_Object_Height")
         )
-        ortho = phase05_drone.build_mosaic(
-            tuple(
-                block.preferred_ortho
-                for block in survey.blocks
-                if block.preferred_ortho is not None
-            ),
-            _raster("Drone_Orthomosaic"),
-            target_epsg=ctx.config.target_epsg,
-            resolution=configured.ortho_preview_resolution_m,
-            resampling="average",
-            label="orthomosaic",
-        )
-        self._mosaics = {"surface": surface, "orthomosaic": ortho}
-        self._surface_outputs = (surface.raster.path, height, ortho.raster.path)
-        result.log(
-            f"merged a {ortho.output_resolution_m:g} m orthomosaic from {ortho.source_count} block "
-            f"ortho(s) at {ortho.source_resolution_m:.4f} m; the per-block exports remain master"
-        )
 
         self._drainage_path = self._write_drainage(ctx, root, final_dem.path)
         if self._drainage_path is not None:
@@ -320,6 +301,29 @@ class Phase05DroneLidar(Phase):
 
         self._interpretation_path = self._write_interpretation_package(ctx, root, coverage)
         flight_plan = self._write_coverage_map(ctx, root, coverage)
+
+        # Last of the products: the source orthos carry no overviews, so merging them means
+        # decompressing every full-resolution pixel - by far the longest step, and nothing else
+        # derives from the result. Everything a geologist needs to start is already written by here.
+        ortho = phase05_drone.build_mosaic(
+            tuple(
+                block.preferred_ortho
+                for block in survey.blocks
+                if block.preferred_ortho is not None
+            ),
+            _raster("Drone_Orthomosaic"),
+            target_epsg=ctx.config.target_epsg,
+            resolution=configured.ortho_preview_resolution_m,
+            resampling="average",
+            label="orthomosaic",
+            reuse=self._sealed_ortho_for(ctx, tree_identity),
+        )
+        self._mosaics = {"surface": surface, "orthomosaic": ortho}
+        self._surface_outputs = (surface.raster.path, height, ortho.raster.path)
+        result.log(
+            f"merged a {ortho.output_resolution_m:g} m orthomosaic from {ortho.source_count} block "
+            f"ortho(s) at {ortho.source_resolution_m:.4f} m; the per-block exports remain master"
+        )
         self._project_path = self._write_qgis_project(
             ctx,
             root,
@@ -526,6 +530,42 @@ class Phase05DroneLidar(Phase):
             except Exception:  # noqa: BLE001 - unrelated GeoPackages are not prospect inputs
                 continue
         return None
+
+    def _sealed_ortho_for(self, ctx: RunContext, tree_identity: str) -> Path | None:
+        """A previously sealed orthomosaic built from this exact campaign, if one exists.
+
+        The identity covers every source path, size and modification time, so a match means the
+        merge would read the same bytes and produce the same raster. Any change to the campaign -
+        a re-export, an added block - changes the identity and forces a rebuild.
+        """
+
+        sealed = (
+            ctx.config.output_root / f"05_Phase_5_{self.name.replace(' / ', '_').replace(' ', '_')}"
+        )
+        record = (
+            sealed
+            / "01_Source_Inventory"
+            / (f"{ctx.config.register_prefix}_Drone_Source_Inventory.json")
+        )
+        candidate = (
+            sealed
+            / "03_Raster_Products"
+            / ctx.data_name(
+                "Drone_Orthomosaic", crs_or_param=f"EPSG{ctx.config.target_epsg}", ext="tif"
+            )
+        )
+        if not record.is_file() or not candidate.is_file():
+            return None
+        try:
+            previous = json.loads(record.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if previous.get("source_tree_identity") != tree_identity:
+            return None
+        self._notes.append(
+            "Reused the sealed orthomosaic: the campaign is byte-identical to the run that built it."
+        )
+        return candidate
 
     def _write_drainage(self, ctx: RunContext, root: Path, terrain: Path) -> Path | None:
         """Contours, channels and watersheds from the drone terrain.

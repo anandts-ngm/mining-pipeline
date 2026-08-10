@@ -563,6 +563,7 @@ def build_mosaic(
     resampling: str = "nearest",
     label: str = "raster",
     bounds: tuple[float, float, float, float] | None = None,
+    reuse: Path | None = None,
 ) -> MosaicResult:
     """Merge per-block rasters into one full-area product.
 
@@ -588,6 +589,23 @@ def build_mosaic(
     native = min(item.x_resolution for item in usable)
     output_res = float(resolution) if resolution else native
     destination.parent.mkdir(parents=True, exist_ok=True)
+    if reuse is not None and reuse.is_file():
+        existing = inspect_raster(reuse, reuse.parent)
+        if existing.open_status == "pass" and abs(existing.x_resolution - output_res) < 1e-6:
+            # Merging orthos means decompressing every source pixel because the deliveries carry no
+            # overviews. Rebuilding that from unchanged inputs costs tens of minutes and can only
+            # produce the same bytes, so an identical prior product is adopted instead.
+            import shutil
+
+            if reuse.resolve() != destination.resolve():
+                shutil.copy2(reuse, destination)
+            return MosaicResult(
+                raster=inspect_raster(destination, destination.parent),
+                source_count=len(usable),
+                source_resolution_m=native,
+                output_resolution_m=existing.x_resolution,
+                resampled=existing.x_resolution > native * 1.001,
+            )
     with tempfile.TemporaryDirectory(prefix="p05-mosaic-") as temp:
         plain = Path(temp) / "mosaic.tif"
         datasets = [rasterio.open(item.path) for item in usable]
