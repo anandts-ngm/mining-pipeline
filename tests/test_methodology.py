@@ -141,7 +141,11 @@ def test_methodology_authority_and_all_phase_records_are_typed() -> None:
             assert source.repository_copy in tracked_paths
             assert source.repository_copy_sha256 == hashlib.sha256(copy.read_bytes()).hexdigest()
             assert source.repository_copy_size_bytes == copy.stat().st_size
-            assert source.repository_snapshot_sha256 == METHODOLOGY_SNAPSHOT_SHA256
+            # A snapshot attestation is optional: it is evidence the mirror was taken from a
+            # specific verified snapshot, which a document post-dating every snapshot cannot
+            # have. When one is claimed it must be the snapshot this repository verified.
+            if source.repository_snapshot_sha256 is not None:
+                assert source.repository_snapshot_sha256 == METHODOLOGY_SNAPSHOT_SHA256
     requirement_ids: set[str] = set()
     for number in range(6):
         phase = load_phase_methodology(f"{number:02d}")
@@ -283,7 +287,13 @@ def test_repository_methodology_copies_match_the_exact_policy_catalog() -> None:
             ]
         )
         assert source.repository_copy_size_bytes == (repository_root / path).stat().st_size
-        assert source.repository_snapshot_sha256 == METHODOLOGY_SNAPSHOT_SHA256
+        if source.repository_snapshot_sha256 is not None:
+            assert source.repository_snapshot_sha256 == METHODOLOGY_SNAPSHOT_SHA256
+        else:
+            # Not snapshot-attested, so it must say what is still owed: an unverified mirror
+            # that records no outstanding action reads as though it were fully provenanced.
+            assert source.existence_verified is False
+            assert source.remaining_actions
 
     by_id = {source.source_id: source for source in authority.sources}
     assert by_id["methodology.master-v5-v6"].authority_status == "obsolete"

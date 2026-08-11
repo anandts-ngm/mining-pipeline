@@ -94,7 +94,10 @@ def test_fixture_exceptions_are_exact_not_directory_wide() -> None:
 
 
 def test_reviewed_methodology_documents_are_exact_path_and_hash_exceptions() -> None:
-    assert len(APPROVED_METHODOLOGY_DOCUMENTS) == 13
+    # A deliberate tripwire, not a fact about the domain: every entry here is an exception to the
+    # rule that production documents stay out of the repository, so one must never appear without
+    # someone choosing to add it. Raise the count only alongside a new registered source.
+    assert len(APPROVED_METHODOLOGY_DOCUMENTS) == 14
     assert artifact_violations(REPOSITORY_ROOT, APPROVED_METHODOLOGY_DOCUMENTS) == ()
 
 

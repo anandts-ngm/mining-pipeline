@@ -143,6 +143,25 @@ sources:
     existence_verified_by: Anand Tsogtjargal
     existence_evidence_reference: connected-google-drive-read-only-metadata-verification::2026-07-17T07:55:05Z
     superseding_contract: METH-DISC-069 makes methodology.master-v9 authoritative for Phase 05; parameters found only in this guide remain non-authoritative until separately approved.
+  # Byte-pinned but NOT snapshot-attested. This SOP post-dates the verified 2026-07-20 snapshot,
+  # so it carries no repository_snapshot_sha256: the only honest alternative would be to claim it
+  # came from a snapshot it was not part of. Its SHA-256 and size are measured from the mirror in
+  # this repository and are exact; nothing about where it came from has been independently
+  # verified, which is what existence_verified: false records. remaining_actions states what is
+  # still owed before this source can carry any authority.
+  - source_id: phase05.integrated-sop-v1.1
+    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::phase05-integrated-drone-sop-v1.1
+    role: phase-source
+    authority_status: reference-only
+    expected_document: Drone_Data_Integrated_Phase5_SOP_v1.1_Detailed.docx
+    repository_copy: docs/methodology/phase_05/Drone_Data_Integrated_Phase5_SOP_v1.1_Detailed.docx.md
+    repository_copy_sha256: 36b01a18eddb16abea9c2893a9e0a851126a0a6bd13254afd5bd0bccc19f59e1
+    repository_copy_size_bytes: 93722
+    existence_verified: false
+    remaining_actions:
+      - Locate the source document in the workflow docs root and record its external_file_id.
+      - Record existence_verified_by and existence_verified_at from a named human verification.
+      - Decide whether this SOP supersedes phase05.guide or supplements it, and record the outcome.
   - source_id: phase05.drone-integrated-sop
     external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::phase05-drone-data-integrated-sop
     role: phase-source

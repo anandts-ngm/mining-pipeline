@@ -188,6 +188,9 @@ APPROVED_METHODOLOGY_DOCUMENTS: Mapping[PurePosixPath, str] = MappingProxyType(
             "docs/methodology/phase_05/Phase_5_Drone_LiDAR_Photogrammetry_Detailed_Guide_MN.docx.md"
         ): "bc86aea413c2507f1e1e0c1a8cd25c2a8825ab528cb62cbaa5e39e516657f963",
         PurePosixPath(
+            "docs/methodology/phase_05/Drone_Data_Integrated_Phase5_SOP_v1.1_Detailed.docx.md"
+        ): "36b01a18eddb16abea9c2893a9e0a851126a0a6bd13254afd5bd0bccc19f59e1",
+        PurePosixPath(
             "docs/methodology/phase_06/"
             "Phase_6_Recon_Mapping_and_pXRF_Field_Screening_Detailed_Guide_MN.docx"
         ): "71433eee7c1cdf972e0b7ab48bdc8ab0539068fd3e8d73502d55473d0fe7e40f",

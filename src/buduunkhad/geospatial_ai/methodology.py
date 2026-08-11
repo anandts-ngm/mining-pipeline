@@ -84,10 +84,14 @@ class MethodologySource(BaseModel):
             if any(value is not None for value in copy_facts):
                 raise ValueError("repository-copy identity requires repository_copy")
         else:
-            if not all(value is not None for value in copy_facts):
-                raise ValueError(
-                    "repository_copy requires SHA-256, byte size, and snapshot SHA-256"
-                )
+            # SHA-256 and byte size identify the mirror itself and are always measurable.
+            # repository_snapshot_sha256 is different in kind: it is evidence that the mirror was
+            # taken from a specific verified snapshot. A document that post-dates every verified
+            # snapshot has no such evidence, and demanding the field would force a source to
+            # claim provenance it does not have. It stays optional, and a mirror without one is
+            # byte-pinned but not snapshot-attested.
+            if self.repository_copy_sha256 is None or self.repository_copy_size_bytes is None:
+                raise ValueError("repository_copy requires SHA-256 and byte size")
             copy_path = PurePosixPath(self.repository_copy)
             if (
                 copy_path.is_absolute()
