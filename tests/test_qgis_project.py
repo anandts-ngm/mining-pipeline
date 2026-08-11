@@ -353,6 +353,14 @@ def test_terrain_is_declared_as_a_project_property(tmp_path):
     terrain = root.find("./mapViewDocks3D/view/qgis3d/terrain")
     assert terrain is not None
     assert float(terrain.get("exaggeration") or "nan") == pytest.approx(2.0)
+    # A restored scene keeps its own terrain rather than adopting the project's provider, so the
+    # DEM has to be named here too - and as an attribute of <terrain>. Putting the layer on the
+    # generator is the QGIS 3 arrangement, which loads as flat ground without complaint.
+    generator = terrain.find("./generator")
+    assert generator is not None
+    assert generator.get("type") == "dem"
+    assert generator.get("layer") is None
+    assert terrain.get("layer") == "Drone DTM_mining_pipeline"
 
     # The ground is textured with whatever the scene renders, so the visible rasters are draped.
     draped = [node.get("id") for node in terrain.findall("./layers/layer")]

@@ -521,9 +521,9 @@ def write_layered_qgz(
     if terrain_layer_name is not None:
         if terrain_layer_id is None:
             raise ValueError("QGIS 3D terrain layer is not present in the project")
-        # Terrain is a property of the *project*, not of the 3D view. The per-view
-        # ``<terrain type="dem">`` element of QGIS 3 is read back as flat ground by QGIS 4, which
-        # is a silent failure: the view opens, and shows a plane.
+        # The project's elevation model, which drives the profile tool and any 3D view created
+        # later. A restored 3D view does *not* take its terrain from here - it keeps whatever its
+        # own scene element holds - so the scene below must name the DEM as well.
         elevation = ET.SubElement(qgis, "ElevationProperties", {"FilterInvertSlider": "0"})
         provider = ET.SubElement(elevation, "terrainProvider", {"type": "raster"})
         ET.SubElement(
@@ -582,19 +582,24 @@ def write_layered_qgz(
         )
         crs_element = ET.SubElement(scene, "crs")
         crs_element.append(_srs_element(epsg))
-        # A drone survey spans kilometres and rises tens of metres, so at true scale the terrain
-        # reads as flat and the structural expression the survey was flown for is invisible.
+        # The scene carries its own terrain, and the DEM is named by an attribute here rather than
+        # on the generator - the QGIS 3 arrangement, where the generator held the layer, loads as
+        # flat ground. A drone survey also spans kilometres while rising tens of metres, so at
+        # true scale the relief the survey was flown for is invisible.
         terrain = ET.SubElement(
             scene,
             "terrain",
             {
                 "elevation-offset": "0",
                 "exaggeration": f"{terrain_exaggeration:g}",
+                "layer": terrain_layer_id,
                 "map-theme": "",
                 "max-ground-error": "1",
                 "max-terrain-error": "3",
+                "resolution": "16",
                 "shading-enabled": "0",
                 "show-labels": "0",
+                "skirt-height": "10",
                 "terrain-rendering-enabled": "1",
                 "texture-size": "512",
             },
@@ -602,8 +607,7 @@ def write_layered_qgz(
         draped = ET.SubElement(terrain, "layers")
         for layer_id in draped_layer_ids:
             ET.SubElement(draped, "layer", {"id": layer_id})
-        # The generator is resolved from the project's terrain provider on load.
-        ET.SubElement(terrain, "generator", {"type": "flat"})
+        ET.SubElement(terrain, "generator", {"type": "dem"})
         # Without a saved pose QGIS opens the scene looking straight down, which is the one view a
         # 3D panel adds nothing over the 2D canvas. Orbit the scene origin, raised and tilted, so
         # relief is legible the moment the view opens.

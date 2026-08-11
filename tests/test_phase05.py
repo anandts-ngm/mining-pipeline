@@ -168,6 +168,12 @@ def test_phase05_postflight_slice_produces_real_outputs(project, monkeypatch):
     terrain_element = view.find("./qgis3d/terrain")
     assert terrain_element is not None
     assert float(terrain_element.get("exaggeration") or 0) > 1.0
+    # A restored scene keeps its own terrain, so the DEM must be named on the scene as well as in
+    # the project's elevation properties, or the view opens on flat ground.
+    assert terrain_element.get("layer") == "Drone DTM_mining_pipeline"
+    generator_element = terrain_element.find("./generator")
+    assert generator_element is not None
+    assert generator_element.get("type") == "dem"
     pose = view.find("./camera-pose")
     assert pose is not None
     assert float(pose.get("pitch") or 0) > 0.0
