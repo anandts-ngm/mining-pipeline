@@ -160,9 +160,17 @@ def test_legacy_serialization_shape_excludes_ai_by_default() -> None:
 
 
 def test_project_yaml_bytes_remain_at_the_legacy_baseline() -> None:
+    """The reference area config changes only on purpose.
+
+    Buduunkhad's config is the fixture every legacy-serialization test reads, so an incidental
+    edit to it moves the baseline those tests compare against. Pinning the bytes makes any change
+    deliberate: update this hash in the same commit that changes the file, and check the legacy
+    dump above still matches.
+    """
+
     content = Path("config/areas/buduunkhad.yaml").read_bytes()
     assert hashlib.sha256(content).hexdigest() == (
-        "7d4796c895db32e1f3e5e637379dc0126673e4e0fd4595372ad02c4cd9200296"
+        "6c6a6598f605f73a59b289bb6fdb54d94bb6fd045082eb03e54142552c8500ce"
     )
 
 

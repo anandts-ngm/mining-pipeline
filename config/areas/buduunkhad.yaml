@@ -41,6 +41,18 @@ raw_manifest:
   # local raw_root and never writes to the protected source archive.
   path: "config/raw_manifest.csv"
 
+# The acquired campaign delivers 79 B-numbered blocks, matching the default block pattern.
+#
+# phase05_source is deliberately absent. A local copy is staged at
+# C:/MINING_PIPELINE_INPUTS/buduunkhad/buduunkhad in the standard per-block layout, but it is
+# incomplete: it carries dom.tif and cloud_merged.laz for all 79 blocks and no dem.tif or
+# dsm.tif. Every terrain product, the drainage, the object-height model and the 3D view derive
+# from the bare-earth DEM, so pointing Phase 05 at that copy today would fail rather than
+# degrade. The source stays on the acquired campaign until the DEM and DSM are copied down,
+# after which this becomes a one-line change.
+phase05_survey:
+  expected_block_count: 79
+
 boundary:
   # Primary spatial boundary input (the license polygon).
   input_no: 8
