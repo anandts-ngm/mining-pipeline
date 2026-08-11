@@ -274,3 +274,50 @@ def test_upload_results_rejects_unsafe_project_directory_name(raw_archive):
     with pytest.raises(ResultsUploadError, match="safe directory name"):
         upload_results_view(curated.root, upload_root)
     assert not upload_root.exists()
+
+
+def test_reader_written_sidecars_do_not_fail_verification(raw_archive):
+    """Opening the results must not break them.
+
+    The curated view is both the verified copy and the copy a geologist opens, and opening it
+    writes to it: GDAL caches raster statistics beside a raster as ``<name>.aux.xml`` the first
+    time QGIS renders it. Failing the integrity check because someone looked at the data would
+    make the check something to route around.
+    """
+
+    config, register, _raw = raw_archive
+    run = run_pipeline(config, register, only=["00", "01"], dry_run=False)
+    curated = materialize_results_view(
+        project_name=config.project.name,
+        storage_path=str(config.storage_path),
+        raw_root=config.raw_root,
+        output_root=config.output_root,
+        runs_root=config.runs_root,
+        results_root=config.base_dir / "results",
+        run_id=run.run_id,
+    )
+    upload_root = config.base_dir / "drive-upload"
+    first = upload_results_view(curated.root, upload_root)
+
+    # QGIS renders a delivered raster; GDAL writes its statistics cache alongside it.
+    delivered = next(first.destination.rglob("*.gpkg"), None) or next(
+        path for path in first.destination.rglob("*") if path.is_file()
+    )
+    delivered.with_suffix(delivered.suffix + ".aux.xml").write_text(
+        "<PAMDataset></PAMDataset>", encoding="utf-8"
+    )
+
+    # Re-uploading the same view still verifies rather than reporting a changed inventory.
+    again = upload_results_view(curated.root, upload_root)
+    assert again.destination == first.destination
+
+
+def test_a_declared_output_is_never_excused_as_a_sidecar(tmp_path):
+    """The exemption applies only to files the manifest never declared."""
+
+    from buduunkhad.core.results_upload import _is_reader_artifact
+
+    assert _is_reader_artifact(Path("x/Drone_DTM.tif.aux.xml"))
+    assert _is_reader_artifact(Path("x/desktop.ini"))
+    assert not _is_reader_artifact(Path("x/Drone_DTM.tif"))
+    assert not _is_reader_artifact(Path("x/report.docx"))

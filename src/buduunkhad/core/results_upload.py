@@ -151,6 +151,23 @@ def _verified_source_manifest(root: Path) -> ResultsViewManifest:
         return manifest
 
 
+def _is_reader_artifact(path: Path) -> bool:
+    """Whether a file was written by something *reading* the results rather than producing them.
+
+    The curated view is both the verified copy and the copy people open, and opening it writes to
+    it: Google Drive drops ``desktop.ini`` into every folder, and GDAL caches raster statistics
+    beside the raster as ``<name>.aux.xml`` the first time QGIS renders it. Neither is a
+    deliverable, and failing the integrity check because a geologist looked at the data would
+    make the check something to work around.
+
+    Only files absent from the manifest reach this test, so a declared output can never be
+    excused by it: a deliverable that goes missing or changes still fails.
+    """
+
+    name = path.name.casefold()
+    return name == "desktop.ini" or name.endswith(".aux.xml")
+
+
 def _verify_uploaded(root: Path, expected_manifest: ResultsViewManifest) -> None:
     manifest = _load_uploaded_manifest(root)
     if manifest != expected_manifest:
@@ -160,8 +177,12 @@ def _verify_uploaded(root: Path, expected_manifest: ResultsViewManifest) -> None
     for path in root.rglob("*"):
         if path.is_symlink():
             raise ResultsUploadError(f"uploaded results contain a symlink: {path}")
-        if path.is_file() and path.name.casefold() != "desktop.ini":
-            observed.add(path.relative_to(root).as_posix())
+        if not path.is_file():
+            continue
+        relative = path.relative_to(root).as_posix()
+        if relative not in expected and _is_reader_artifact(path):
+            continue
+        observed.add(relative)
     if observed != expected:
         raise ResultsUploadError(
             "uploaded results file inventory changed "
