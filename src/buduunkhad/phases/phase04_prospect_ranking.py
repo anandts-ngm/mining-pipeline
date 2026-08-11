@@ -36,10 +36,10 @@ from pathlib import Path
 from shapely.geometry.base import BaseGeometry
 
 from buduunkhad.core import naming, pdf_map, registers, vector_io
+from buduunkhad.core.deposit_models import DEPOSIT_MODELS
 from buduunkhad.core.evidence_manifest import EvidenceExecutionMode, EvidenceRole
 from buduunkhad.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
 from buduunkhad.phases.base import Phase, PhaseResult, RunContext
-from buduunkhad.phases.phase03_geology_synthesis import DEPOSIT_MODELS
 
 # Preliminary-prospect status stamp (invariant #8: never ore proof).
 PROSPECT_VALIDATION = "Preliminary — not ore proof"

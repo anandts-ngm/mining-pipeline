@@ -271,14 +271,14 @@ def deposit_model_assessment(
     """Create a structured 03A proposal from exact accepted evidence manifests."""
 
     from buduunkhad.config import load_config
-    from buduunkhad.core.evidence_manifest import EvidenceAuthorityResolver
-    from buduunkhad.core.phase03_science import (
+    from buduunkhad.core.deposit_models import (
         DepositModelCriterionScore,
         DepositModelEvidenceGroup,
         create_deposit_model_assessment,
         write_deposit_model_assessment_workbook,
         write_phase03_science_record,
     )
+    from buduunkhad.core.evidence_manifest import EvidenceAuthorityResolver
 
     try:
         project = load_config(config)
@@ -343,7 +343,7 @@ def deposit_model_critique(
 ) -> None:
     """Create an independent critique bound to one exact 03A assessment."""
 
-    from buduunkhad.core.phase03_science import (
+    from buduunkhad.core.deposit_models import (
         CritiqueConclusion,
         CritiqueOrigin,
         create_deposit_model_critique,
@@ -386,7 +386,7 @@ def deposit_model_review(
 ) -> None:
     """Record the project geologist's decision on one exact assessment and critique."""
 
-    from buduunkhad.core.phase03_science import (
+    from buduunkhad.core.deposit_models import (
         ScientificReviewDecision,
         create_deposit_model_review,
         write_phase03_science_record,
@@ -433,7 +433,7 @@ def phase03_handoff(
     """Resolve a Phase 03 scientific handoff from exact sealed evidence and human reviews."""
 
     from buduunkhad.config import load_config
-    from buduunkhad.core.phase03_science import (
+    from buduunkhad.core.deposit_models import (
         resolve_phase03_scientific_handoff,
         write_phase03_science_record,
     )
@@ -474,7 +474,7 @@ def phase04_activation_candidate(
 ) -> None:
     """Bind one Phase 03 handoff to an exact reference set and calibration report."""
 
-    from buduunkhad.core.phase04_authoritative import (
+    from buduunkhad.core.prospect_scoring import (
         create_phase04_activation_candidate,
         write_phase04_record,
     )
@@ -509,7 +509,7 @@ def phase04_activation_attest(
 ) -> None:
     """Review one exact Phase 04 calibration/activation candidate."""
 
-    from buduunkhad.core.phase04_authoritative import (
+    from buduunkhad.core.prospect_scoring import (
         Phase04ActivationDecision,
         Phase04ActivationRole,
         create_phase04_activation_review,
@@ -550,7 +550,7 @@ def phase04_activation_resolve(
 ) -> None:
     """Resolve Phase 04 activation after revalidating calibration and both reviews."""
 
-    from buduunkhad.core.phase04_authoritative import (
+    from buduunkhad.core.prospect_scoring import (
         resolve_phase04_activation,
         write_phase04_record,
     )
@@ -582,7 +582,7 @@ def phase04_scorecard(
 ) -> None:
     """Bind human-reviewed geometry and ranged score judgments to exact prospect bytes."""
 
-    from buduunkhad.core.phase04_authoritative import (
+    from buduunkhad.core.prospect_scoring import (
         ProspectScore,
         create_phase04_scorecard,
         write_phase04_record,
@@ -632,7 +632,7 @@ def phase04_run(
     """Produce measured and ranked human-reviewed prospect-polygon outputs."""
 
     from buduunkhad.config import load_config
-    from buduunkhad.core.phase04_authoritative import run_phase04_authoritative
+    from buduunkhad.core.prospect_scoring import run_phase04_authoritative
     from buduunkhad.geospatial_ai.path_safety import StorageRoots
 
     try:

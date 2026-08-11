@@ -11,7 +11,7 @@ import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
-from buduunkhad.core import phase05_drone, vector_io
+from buduunkhad.core import drone_survey, vector_io
 from buduunkhad.core.execution_policy import ExecutionMode, resolve_execution_policy
 from buduunkhad.core.qaqc import Decision
 from buduunkhad.phases.base import RunContext
@@ -134,7 +134,7 @@ def test_phase05_postflight_slice_produces_real_outputs(project, monkeypatch):
         assert any(token in name for name in produced), f"missing terrain product: {token}"
     assert not report.has_failures
     assert all(item.decision in {Decision.PASS, Decision.NA} for item in report.items)
-    source = phase05_drone.inspect_survey(campaign, target_epsg=32647)
+    source = drone_survey.inspect_survey(campaign, target_epsg=32647)
     assert len(source.blocks) == 79
     assert sum(block.point_cloud is None for block in source.blocks) == 1
     interpretation = next(path for path in result.outputs if "Structure_Outcrop" in path.name)
@@ -206,10 +206,10 @@ def test_phase05_postflight_slice_produces_real_outputs(project, monkeypatch):
 def test_phase05_source_identity_detects_metadata_change(project):
     _config, _register, work = project
     campaign = _campaign(work / "campaign")
-    before = phase05_drone.source_tree_identity(campaign)
+    before = drone_survey.source_tree_identity(campaign)
     report = campaign / "5.Daily_report" / "daily-01.pdf"
     report.write_bytes(report.read_bytes() + b"changed")
-    assert phase05_drone.source_tree_identity(campaign) != before
+    assert drone_survey.source_tree_identity(campaign) != before
 
 
 def test_phase05_is_an_automated_real_execution_mode():

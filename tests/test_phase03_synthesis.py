@@ -13,8 +13,8 @@ import pytest
 
 from buduunkhad.core import paths, vector_io
 from buduunkhad.core.gates import GateStatus
-from buduunkhad.core.phase03_sources import load_phase03_source_traceability
 from buduunkhad.core.qaqc import Decision
+from buduunkhad.core.source_traceability import load_phase03_source_traceability
 from buduunkhad.phases.base import RunContext
 from buduunkhad.phases.phase00_archive import Phase00Archive
 from buduunkhad.phases.phase01_data_audit import Phase01DataAudit

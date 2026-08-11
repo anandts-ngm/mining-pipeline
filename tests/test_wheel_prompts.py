@@ -38,8 +38,8 @@ def test_installed_wheel_loads_packaged_prompt_registry(tmp_path: Path) -> None:
         "buduunkhad/core/boundary_validation.py",
         "buduunkhad/core/evidence_manifest.py",
         "buduunkhad/core/georeference.py",
-        "buduunkhad/core/phase03_science.py",
-        "buduunkhad/core/phase04_authoritative.py",
+        "buduunkhad/core/deposit_models.py",
+        "buduunkhad/core/prospect_scoring.py",
         "buduunkhad/geospatial_ai/phase03_source_workflow.py",
         "buduunkhad/readiness_cli.py",
         "buduunkhad/prompt_data/registry.yaml",
@@ -107,8 +107,8 @@ from buduunkhad.core.evidence_manifest import (
 )
 from buduunkhad.core.execution_policy import ExecutionMode, load_execution_policy
 from buduunkhad.core.georeference import GEOREFERENCE_ACCEPTANCE_FORMAT_VERSION
-from buduunkhad.core.phase03_science import PHASE03_HANDOFF_FORMAT_VERSION
-from buduunkhad.core.phase04_authoritative import PHASE04_RESULT_FORMAT_VERSION
+from buduunkhad.core.deposit_models import PHASE03_HANDOFF_FORMAT_VERSION
+from buduunkhad.core.prospect_scoring import PHASE04_RESULT_FORMAT_VERSION
 from buduunkhad.core.publication_manifest import PUBLICATION_MANIFEST_FORMAT_VERSION
 from buduunkhad.core.run_storage import (
     RUN_MANIFEST_FORMAT_VERSION,

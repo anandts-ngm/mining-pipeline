@@ -54,7 +54,7 @@ implementation_coverage:
     adopted_behavior: Build the twelve-folder Phase 03 workspace, bind all 28 registered Phase 03 source working copies to their exact Phase 00 identities, generate 5/10/20/25 km context rings, and normalize the registered occurrence source without treating context as proof.
     implementation_refs:
       - src/buduunkhad/phases/phase03_geology_synthesis.py::Phase03GeologySynthesis.run
-      - src/buduunkhad/core/phase03_sources.py::create_phase03_source_traceability
+      - src/buduunkhad/core/source_traceability.py::create_phase03_source_traceability
     output_refs:
       - 03_Phase_3_Geological_Metallogenic_and_CMCS_Synthesis/12_Phase3_QAQC_and_Handover/XV-023222_Buduunkhad_Phase3_Source_Traceability.json
       - 03_Phase_3_Geological_Metallogenic_and_CMCS_Synthesis/08_CMCS_MRPAM_Buffer_Check_5km_10km_20km_25km/XV023222_Buduunkhad_CMCS_MRPAM_Buffer_5km_10km_20km_25km_EPSG32647_v01.gpkg
@@ -162,9 +162,9 @@ implementation_coverage:
     resolution_refs: [METH-DISC-023, METH-DISC-062, METH-DISC-067]
     adopted_behavior: Validate the exact eight-criterion 100-point 03A rubric, bind every positive proposal to accepted evidence, keep critique and geologist review separate, and resolve scientific handoff only against accepted boundary, georeferences, reviewed required-role evidence and the exact reviewed assessment.
     implementation_refs:
-      - src/buduunkhad/core/phase03_science.py::create_deposit_model_assessment
-      - src/buduunkhad/core/phase03_science.py::resolve_phase03_scientific_handoff
-      - src/buduunkhad/core/phase03_science.py::write_deposit_model_assessment_workbook
+      - src/buduunkhad/core/deposit_models.py::create_deposit_model_assessment
+      - src/buduunkhad/core/deposit_models.py::resolve_phase03_scientific_handoff
+      - src/buduunkhad/core/deposit_models.py::write_deposit_model_assessment_workbook
     output_refs:
       - Phase03_Deposit_Model_Assessment.json
       - Phase03_Deposit_Model_Assessment.xlsx
@@ -176,7 +176,7 @@ implementation_coverage:
       - Missing evidence scores zero, positive points cite accepted evidence, and correlated evidence cannot be double-counted.
       - Only an accepted project-geologist decision and all exact prerequisite records can resolve the handoff.
     test_refs:
-      - tests/test_phase03_science.py::test_model_chain_separates_proposal_critique_and_geologist_decision
-      - tests/test_phase03_science.py::test_model_assessment_requires_exact_eight_criterion_rubric
-      - tests/test_phase03_science.py::test_phase03_handoff_resolves_exact_reviews_and_required_roles
+      - tests/test_deposit_models.py::test_model_chain_separates_proposal_critique_and_geologist_decision
+      - tests/test_deposit_models.py::test_model_assessment_requires_exact_eight_criterion_rubric
+      - tests/test_deposit_models.py::test_phase03_handoff_resolves_exact_reviews_and_required_roles
     status: implemented-with-review

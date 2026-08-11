@@ -10,6 +10,12 @@ import pytest
 from shapely.geometry import LineString, Point, box
 
 from buduunkhad.ai.fingerprint import sha256_file
+from buduunkhad.core.deposit_models import (
+    GeoreferenceAcceptanceBinding,
+    Phase03ScientificHandoff,
+    ScientificRecordBinding,
+    write_phase03_science_record,
+)
 from buduunkhad.core.evidence_manifest import (
     EvidenceExecutionMode,
     EvidenceLifecycleState,
@@ -21,13 +27,7 @@ from buduunkhad.core.evidence_manifest import (
     ResolvedEvidence,
 )
 from buduunkhad.core.execution_policy import ExecutionMode
-from buduunkhad.core.phase03_science import (
-    GeoreferenceAcceptanceBinding,
-    Phase03ScientificHandoff,
-    ScientificRecordBinding,
-    write_phase03_science_record,
-)
-from buduunkhad.core.phase04_authoritative import (
+from buduunkhad.core.prospect_scoring import (
     CriterionScore,
     Phase04ActivationDecision,
     Phase04ActivationRole,
@@ -339,11 +339,11 @@ def test_phase04_activation_and_output_path_are_review_bound(
         execution_mode=ExecutionMode.SUPPORT_EVIDENCE,
     )
     monkeypatch.setattr(
-        "buduunkhad.core.phase04_authoritative.resolve_source_phase",
+        "buduunkhad.core.prospect_scoring.resolve_source_phase",
         lambda *args, **kwargs: source,
     )
     monkeypatch.setattr(
-        "buduunkhad.core.phase04_authoritative.EvidenceAuthorityResolver.resolve_selected",
+        "buduunkhad.core.prospect_scoring.EvidenceAuthorityResolver.resolve_selected",
         lambda self, manifest_ids: evidence,
     )
     runs_root = tmp_path / "pipeline-runs"

@@ -7,7 +7,7 @@ Decompressing a block is the expensive step, so one pass produces the surface mo
 return-density grid and the classification census together rather than reading three times.
 
 Point data needs ``laspy`` (with ``lazrs`` for the compressed ``.laz`` delivery format), which
-is an optional extra.  Header-only inspection does not: :func:`buduunkhad.core.phase05_drone.
+is an optional extra.  Header-only inspection does not: :func:`buduunkhad.core.drone_survey.
 inspect_las` parses the public header block, and that block is byte-identical in LAS and LAZ.
 """
 

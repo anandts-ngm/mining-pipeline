@@ -21,16 +21,16 @@ from pydantic import (
 )
 
 from buduunkhad.ai.fingerprint import sha256_value
+from buduunkhad.core.deposit_models import (
+    Phase03ScientificHandoff,
+    load_phase03_scientific_handoff,
+)
 from buduunkhad.core.evidence_manifest import (
     EvidenceAuthorityResolver,
     EvidenceManifestBinding,
     EvidenceRole,
     ResolvedEvidence,
     evidence_bindings,
-)
-from buduunkhad.core.phase03_science import (
-    Phase03ScientificHandoff,
-    load_phase03_scientific_handoff,
 )
 from buduunkhad.core.run_artifacts import (
     canonical_relative_path,

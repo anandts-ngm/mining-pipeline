@@ -7,7 +7,7 @@ import pytest
 import rasterio
 
 from buduunkhad.core import raster_writers
-from buduunkhad.core.phase05_pointcloud import (
+from buduunkhad.core.point_cloud import (
     GROUND_CLASSIFICATION,
     PointCloudError,
     PointCloudGrid,

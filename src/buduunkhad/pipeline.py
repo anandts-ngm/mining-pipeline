@@ -583,7 +583,7 @@ def _execution_identity(
         "execution_policy_sha256": execution_policy.policy_sha256,
     }
     if "05" in selected_phases and not dry_run:
-        from buduunkhad.core.phase05_drone import SurveyLayoutSpec, source_tree_identity
+        from buduunkhad.core.drone_survey import SurveyLayoutSpec, source_tree_identity
 
         configured = config.phase05_survey
         identity["phase05_source_inventory_sha256"] = (

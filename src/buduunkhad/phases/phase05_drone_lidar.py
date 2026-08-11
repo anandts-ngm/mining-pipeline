@@ -12,8 +12,8 @@ import os
 from pathlib import Path
 
 from buduunkhad.core import (
+    drone_survey,
     pdf_map,
-    phase05_drone,
     qgis_project,
     raster_writers,
     registers,
@@ -65,20 +65,20 @@ class Phase05DroneLidar(Phase):
     )
 
     def __init__(self) -> None:
-        self._survey: phase05_drone.DroneSurvey | None = None
+        self._survey: drone_survey.DroneSurvey | None = None
         self._block_rows: list[dict[str, object]] = []
         self._terrain_outputs: tuple[Path, ...] = ()
         self._coverage_path: Path | None = None
         self._interpretation_path: Path | None = None
         self._project_path: Path | None = None
         self._prospect_count = 0
-        self._survey_spec = phase05_drone.DEFAULT_SURVEY_LAYOUT
-        self._final_dem: phase05_drone.RasterMetadata | None = None
+        self._survey_spec = drone_survey.DEFAULT_SURVEY_LAYOUT
+        self._final_dem: drone_survey.RasterMetadata | None = None
         self._built_mosaic: Path | None = None
         self._notes: list[str] = []
         self._terrain_stack: tuple[Path, ...] = ()
         self._surface_outputs: tuple[Path, ...] = ()
-        self._mosaics: dict[str, phase05_drone.MosaicResult] = {}
+        self._mosaics: dict[str, drone_survey.MosaicResult] = {}
         self._drainage_path: Path | None = None
         self._drainage_counts: dict[str, int] = {}
 
@@ -115,18 +115,18 @@ class Phase05DroneLidar(Phase):
 
         source_root = ctx.config.phase05_source_root
         if source_root is None:
-            raise phase05_drone.Phase05DataError(
+            raise drone_survey.Phase05DataError(
                 "Phase 05 requires BUDUUNKHAD_PHASE05_SOURCE_ROOT pointing to the acquired "
                 "Drone campaign directory"
             )
-        phase05_drone.validate_source_separation(
+        drone_survey.validate_source_separation(
             source_root,
             ctx.config.output_root,
             ctx.config.runs_root,
             ctx.config.results_root,
         )
         configured = ctx.config.phase05_survey
-        spec = phase05_drone.SurveyLayoutSpec(
+        spec = drone_survey.SurveyLayoutSpec(
             block_pattern=configured.block_pattern,
             expected_block_count=configured.expected_block_count,
             original_exports_prefix=configured.original_exports_prefix,
@@ -134,13 +134,13 @@ class Phase05DroneLidar(Phase):
             final_dem_prefix=configured.final_dem_prefix,
         )
         self._survey_spec = spec
-        survey = phase05_drone.inspect_survey(
+        survey = drone_survey.inspect_survey(
             source_root,
             target_epsg=ctx.config.target_epsg,
             survey=spec,
         )
         self._survey = survey
-        self._block_rows = phase05_drone.block_rows(
+        self._block_rows = drone_survey.block_rows(
             survey,
             target_epsg=ctx.config.target_epsg,
         )
@@ -155,7 +155,7 @@ class Phase05DroneLidar(Phase):
         # supplies none, so it is merged from the delivered block DEMs before anything else.
         final_dem = survey.final_dem
         if final_dem is None:
-            final_dem = phase05_drone.build_full_area_dem(
+            final_dem = drone_survey.build_full_area_dem(
                 survey.blocks,
                 root
                 / "03_Raster_Products"
@@ -173,7 +173,7 @@ class Phase05DroneLidar(Phase):
             )
         self._final_dem = final_dem
 
-        tree_identity = phase05_drone.source_tree_identity(survey.layout.root, survey=spec)
+        tree_identity = drone_survey.source_tree_identity(survey.layout.root, survey=spec)
         source_record = (
             root
             / "01_Source_Inventory"
@@ -205,12 +205,12 @@ class Phase05DroneLidar(Phase):
             encoding="utf-8",
         )
 
-        coverage = phase05_drone.coverage_geodataframe(
+        coverage = drone_survey.coverage_geodataframe(
             survey,
             target_epsg=ctx.config.target_epsg,
         )
         if coverage.empty:
-            raise phase05_drone.Phase05DataError("no valid block coverage could be derived")
+            raise drone_survey.Phase05DataError("no valid block coverage could be derived")
         self._coverage_path = (
             root
             / "05_GIS_and_3D"
@@ -265,9 +265,9 @@ class Phase05DroneLidar(Phase):
                 crs_or_param=f"EPSG{ctx.config.target_epsg}",
                 ext="tif",
             )
-            for key in phase05_drone.terrain_stack_keys()
+            for key in drone_survey.terrain_stack_keys()
         }
-        self._terrain_stack = phase05_drone.write_terrain_stack(final_dem.path, stack_paths)
+        self._terrain_stack = drone_survey.write_terrain_stack(final_dem.path, stack_paths)
         result.log(f"derived {len(self._terrain_stack)} terrain rasters from the bare-earth DEM")
 
         def _raster(name: str) -> Path:
@@ -277,7 +277,7 @@ class Phase05DroneLidar(Phase):
 
         # Surface model on the terrain's own grid, so the two subtract into an object-height model
         # without resampling either.
-        surface = phase05_drone.build_mosaic(
+        surface = drone_survey.build_mosaic(
             tuple(block.dsm for block in survey.blocks if block.dsm is not None),
             _raster("Drone_DSM"),
             target_epsg=ctx.config.target_epsg,
@@ -286,7 +286,7 @@ class Phase05DroneLidar(Phase):
             label="DSM",
             bounds=final_dem.bounds,
         )
-        height = phase05_drone.write_object_height(
+        height = drone_survey.write_object_height(
             surface.raster.path, final_dem.path, _raster("Drone_Object_Height")
         )
 
@@ -305,7 +305,7 @@ class Phase05DroneLidar(Phase):
         # Last of the products: the source orthos carry no overviews, so merging them means
         # decompressing every full-resolution pixel - by far the longest step, and nothing else
         # derives from the result. Everything a geologist needs to start is already written by here.
-        ortho = phase05_drone.build_mosaic(
+        ortho = drone_survey.build_mosaic(
             tuple(
                 block.preferred_ortho
                 for block in survey.blocks
@@ -499,7 +499,7 @@ class Phase05DroneLidar(Phase):
         if prospect_source is not None:
             prospects = vector_io.read_layer(prospect_source, "prospect_candidate_areas")
             if prospects.crs is None:
-                raise phase05_drone.Phase05DataError("Phase 04 prospect layer has no CRS")
+                raise drone_survey.Phase05DataError("Phase 04 prospect layer has no CRS")
             prospects = prospects.to_crs(epsg=ctx.config.target_epsg)
             if not prospects.empty:
                 vector_io.write_layer(
@@ -608,7 +608,7 @@ class Phase05DroneLidar(Phase):
                 # DTM is compressed with, and reports success while producing nothing. Hand it a
                 # plain copy rather than weaken the deliverable's compression.
                 readable = Path(temp) / "terrain_for_hydrology.tif"
-                phase05_drone.write_plain_copy(terrain, readable)
+                drone_survey.write_plain_copy(terrain, readable)
                 contours, streams, basins = hydrology.build_hydrology(
                     readable, Path(temp), wbt=wbt, params=params
                 )
@@ -699,9 +699,9 @@ class Phase05DroneLidar(Phase):
                 # Bare ground is most of a surface-minus-terrain model and is legitimately zero, so
                 # the usual 98th percentile lands below a metre and clips away every object the
                 # layer exists to show. Stretch into the tail, which is the content.
-                _, tall = phase05_drone.display_range(value, lower=0.0, upper=99.9)
+                _, tall = drone_survey.display_range(value, lower=0.0, upper=99.9)
                 return qgis_project.pseudocolor_style(0.0, max(tall, 1.0), ramp="height")
-            low, high = phase05_drone.display_range(value)
+            low, high = drone_survey.display_range(value)
             if "curvature" in name or "TPI" in name or "LRM" in name:
                 return qgis_project.diverging_style(max(abs(low), abs(high)))
             if name == "Drone slope":

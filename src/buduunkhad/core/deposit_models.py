@@ -46,6 +46,18 @@ PHASE03_REQUIRED_EVIDENCE_ROLES = frozenset(
     }
 )
 
+#: The candidate deposit models the methodology carries, each with the confidence vocabulary the
+#: source documents use for it. This is domain data rather than phase logic: Phase 03 proposes
+#: against these models and Phase 04 ranks against them, so neither phase can own the list.
+DEPOSIT_MODELS: list[tuple[str, str]] = [
+    ("Au-Cu hydrothermal vein", "High / Moderate / Low"),
+    ("Intrusion-related Cu-Au-Mo", "Moderate"),
+    ("Skarn / contact metasomatic", "Moderate / Low"),
+    ("Polymetallic vein", "Moderate / Low"),
+    ("VMS possibility", "Conceptual"),
+    ("Heavy mineral / placer", "Contextual"),
+]
+
 DEPOSIT_MODEL_SCORING_CRITERIA: tuple[tuple[str, str, int], ...] = (
     ("favorable-geology", "Favorable geology / host lithology", 20),
     ("structure-contact", "Intrusive / contact / structure control", 15),

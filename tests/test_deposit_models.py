@@ -11,22 +11,7 @@ from buduunkhad.core.boundary_validation import (
     BoundFileIdentity,
     write_boundary_authority_record,
 )
-from buduunkhad.core.evidence_manifest import (
-    EvidenceExecutionMode,
-    EvidenceLifecycleState,
-    EvidenceOrigin,
-    EvidenceRecord,
-    EvidenceRole,
-    EvidenceSourceKind,
-    ResolvedEvidence,
-)
-from buduunkhad.core.execution_policy import ExecutionMode
-from buduunkhad.core.georeference import (
-    GeoreferenceAcceptanceRecord,
-    GeoreferenceFileIdentity,
-    write_georeference_record,
-)
-from buduunkhad.core.phase03_science import (
+from buduunkhad.core.deposit_models import (
     DEPOSIT_MODEL_SCORING_CRITERIA,
     CritiqueConclusion,
     CritiqueOrigin,
@@ -44,6 +29,21 @@ from buduunkhad.core.phase03_science import (
     resolve_phase03_scientific_handoff,
     write_deposit_model_assessment_workbook,
     write_phase03_science_record,
+)
+from buduunkhad.core.evidence_manifest import (
+    EvidenceExecutionMode,
+    EvidenceLifecycleState,
+    EvidenceOrigin,
+    EvidenceRecord,
+    EvidenceRole,
+    EvidenceSourceKind,
+    ResolvedEvidence,
+)
+from buduunkhad.core.execution_policy import ExecutionMode
+from buduunkhad.core.georeference import (
+    GeoreferenceAcceptanceRecord,
+    GeoreferenceFileIdentity,
+    write_georeference_record,
 )
 from buduunkhad.core.run_storage import ResolvedSourcePhase, SourcePhaseBinding
 
@@ -336,11 +336,11 @@ def test_phase03_handoff_resolves_exact_reviews_and_required_roles(
         execution_mode=ExecutionMode.SUPPORT_EVIDENCE,
     )
     monkeypatch.setattr(
-        "buduunkhad.core.phase03_science.resolve_source_phase",
+        "buduunkhad.core.deposit_models.resolve_source_phase",
         lambda *args, **kwargs: source,
     )
     monkeypatch.setattr(
-        "buduunkhad.core.phase03_science.EvidenceAuthorityResolver.resolve_selected",
+        "buduunkhad.core.deposit_models.EvidenceAuthorityResolver.resolve_selected",
         lambda self, manifest_ids: resolved,
     )
     runs_root = tmp_path / "runs"

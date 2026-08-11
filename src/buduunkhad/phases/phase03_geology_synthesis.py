@@ -21,6 +21,13 @@ from pathlib import Path
 
 from buduunkhad.ai.fingerprint import sha256_value
 from buduunkhad.core import naming, pdf_map, registers, vector_io
+from buduunkhad.core.deposit_models import (
+    DEPOSIT_MODEL_SCORING_CRITERIA,
+    DEPOSIT_MODELS,
+    CriterionEvidence,
+    deposit_model_total,
+    score_deposit_models,
+)
 from buduunkhad.core.evidence_manifest import (
     EvidenceExecutionMode,
     EvidenceOrigin,
@@ -29,18 +36,12 @@ from buduunkhad.core.evidence_manifest import (
     phase03_target_accepts,
 )
 from buduunkhad.core.gates import GateDecision, evaluate_gate
-from buduunkhad.core.phase03_science import (
-    DEPOSIT_MODEL_SCORING_CRITERIA,
-    CriterionEvidence,
-    deposit_model_total,
-    score_deposit_models,
-)
-from buduunkhad.core.phase03_sources import (
+from buduunkhad.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
+from buduunkhad.core.source_traceability import (
     Phase03SourceTraceability,
     create_phase03_source_traceability,
     write_phase03_source_traceability,
 )
-from buduunkhad.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
 from buduunkhad.phases.base import Phase, PhaseResult, RunContext
 
 # Historical-only stamp required on every Phase 03 feature (guide §03.1 / master 03A).
@@ -135,16 +136,6 @@ def _declared_source_scale(gdf) -> str:
             return next(iter(values))
     return ""
 
-
-# 6 candidate deposit models (03A) pre-seeded into the evidence table.
-DEPOSIT_MODELS: list[tuple[str, str]] = [
-    ("Au-Cu hydrothermal vein", "High / Moderate / Low"),
-    ("Intrusion-related Cu-Au-Mo", "Moderate"),
-    ("Skarn / contact metasomatic", "Moderate / Low"),
-    ("Polymetallic vein", "Moderate / Low"),
-    ("VMS possibility", "Conceptual"),
-    ("Heavy mineral / placer", "Contextual"),
-]
 
 # 100-point scoring rubric (Step 10; identical in both docs).
 SCORING_CRITERIA: list[tuple[str, int]] = [
