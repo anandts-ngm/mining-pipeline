@@ -328,6 +328,13 @@ class Phase03GeologySynthesis(Phase):
     id = "03"
     name = "Geological, Metallogenic and CMCS Synthesis (incl. 03A Deposit Model)"
     mode = "orchestrate"
+    # Input 79 is absent deliberately, not by oversight. The register names Phase 03 as its
+    # owner, but 79 is the hand-interpreted 1:25,000 geology scan and its methodology action is
+    # "scan QA/QC; georeference; digitize" — work that must happen before any phase can read it,
+    # through the AI georeferencing workflow it is not yet registered with. This set is also
+    # pinned as the sealed Phase 03 source-traceability contract, so adding an input nothing
+    # processes would invalidate every record already sealed under it. See the exception recorded
+    # in tests/test_config.py.
     input_numbers = [*range(1, 9), *range(53, 73)]
     gate_condition = (
         "Geology/structure/occurrence/prospectivity/metallogenic context from #1-8,#53-72 in "

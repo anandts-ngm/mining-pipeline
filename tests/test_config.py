@@ -285,3 +285,55 @@ def test_area_config_extends_must_resolve_to_a_sibling(tmp_path):
     orphan.write_text("extends: no-such-licence\n", encoding="utf8")
     with pytest.raises(FileNotFoundError, match="not beside it"):
         load_config(orphan)
+
+
+#: Registered inputs whose owning phase deliberately does not claim them, with the reason. An
+#: entry here is a recorded gap, not a dismissal: it keeps the input visible while making any
+#: *other* input that falls through fail loudly.
+KNOWN_UNCLAIMED_INPUTS = {
+    79: (
+        "Hand-interpreted 1:25,000 geology scan. Its methodology action is scan QA/QC, "
+        "georeferencing and digitising - work that must happen before any phase can read it, "
+        "via the AI georeferencing workflow it is not yet registered with. Phase 03's input set "
+        "is additionally pinned as the sealed source-traceability contract, so claiming an input "
+        "nothing processes would invalidate every record already sealed under it."
+    ),
+}
+
+
+def test_every_registered_input_is_claimed_by_the_phase_that_owns_it():
+    """The register names an owning phase per input; that phase must be about it.
+
+    ``primary_phase`` is the register's statement of who owns an input and ``input_numbers`` is
+    the phase's statement of what it is about. When they disagree an input falls through the
+    pipeline: archived, audited, then accounted for by nobody, with nothing saying so.
+
+    Input 79 is the one such case and is recorded above with its reason rather than silently
+    tolerated. Closing it properly means registering the scan with the georeferencing workflow so
+    a phase can genuinely consume it - not widening a set to cover a file nothing reads.
+    """
+
+    from buduunkhad.config import load_config, load_register
+    from buduunkhad.pipeline import PHASE_CLASSES
+
+    repository_root = Path(__file__).resolve().parents[1]
+    config = load_config(repository_root / "config" / "areas" / "buduunkhad.yaml")
+    register = load_register(config.register_path)
+
+    declared: dict[str, set[int]] = {}
+    for phase_class in PHASE_CLASSES:
+        phase = phase_class()
+        declared[phase.id] = set(phase.input_numbers)
+
+    unclaimed = {
+        record.no: record.primary_phase
+        for record in register
+        if record.primary_phase in declared
+        and declared[record.primary_phase]
+        and record.no not in declared[record.primary_phase]
+    }
+    assert set(unclaimed) == set(KNOWN_UNCLAIMED_INPUTS), (
+        "a registered input is owned by a phase that does not claim it; either the phase should "
+        "be about it or the gap must be recorded in KNOWN_UNCLAIMED_INPUTS with its reason: "
+        f"{unclaimed}"
+    )
