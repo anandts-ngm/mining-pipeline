@@ -19,7 +19,7 @@ survey_area:
 
 paths:
   # The acquired campaign for this survey area.
-  phase05_source: "C:/MINING_PIPELINE_INPUTS/sant"
+  phase05_source: "C:/MINING_PIPELINE_INPUTS/nergui-undur/sant"
 
 # Sant delivers nine N-numbered groups directly under the campaign root, with no
 # full-area DEM mosaic - Phase 05 merges one from the group DEMs.
