@@ -7,6 +7,7 @@ minimal runtime environments, while the degradation paths remain environment-ind
 from __future__ import annotations
 
 from importlib import import_module
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -126,3 +127,71 @@ def test_phase02_vector_products_degrade_gracefully(raw_archive, monkeypatch):
     assert hydro.decision.value == "N/A"
     assert lin.decision.value == "N/A"
     assert phase.gate(report, ctx).status is GateStatus.GO
+
+
+def test_illumination_family_folds_reciprocal_azimuths():
+    """Opposite azimuths are one look direction, not two.
+
+    A slope break is bright-then-dark under 135 and dark-then-bright under 315; an edge detector
+    finds it in both. Counting that as two independent confirmations satisfies the consensus
+    rule without meeting it, so the two must land in one family.
+    """
+
+    from buduunkhad.core.lineaments import illumination_family
+
+    assert illumination_family(Path("dem_Hillshade_Az135_v01.tif")) == illumination_family(
+        Path("dem_Hillshade_Az315_v01.tif")
+    )
+    assert illumination_family(Path("dem_Hillshade_Az045_v01.tif")) != illumination_family(
+        Path("dem_Hillshade_Az135_v01.tif")
+    )
+    # Phase 05 writes the azimuth a different way; both spellings must resolve.
+    assert illumination_family(Path("Drone_DTM_Hillshade_045deg.tif")) == illumination_family(
+        Path("alos_Hillshade_Az225_v01.tif")
+    )
+    # An unreadable azimuth stays its own family rather than silently merging evidence.
+    assert illumination_family(Path("mystery.tif")) == "file:mystery"
+
+
+@pytest.mark.skipif(_skimage_missing(), reason="scikit-image not installed")
+def test_reciprocal_azimuths_alone_cannot_corroborate(tmp_path):
+    """Two hillshades that are one illumination axis must not satisfy the consensus rule."""
+
+    from buduunkhad.core.lineaments import LineamentError, extract_lineaments
+
+    base = np.full((200, 200), 128, dtype="uint8")
+    rr, cc = np.mgrid[0:200, 0:200]
+    band = np.abs(rr - cc) < 6
+    a = base.copy()
+    a[band] = 20
+    b = base.copy()
+    b[band] = 30
+    paths = [
+        _write_raster(tmp_path / "hs_az135.tif", a),
+        _write_raster(tmp_path / "hs_az315.tif", b),
+    ]
+    with pytest.raises(LineamentError, match="independent illumination axes"):
+        extract_lineaments(paths)
+
+
+@pytest.mark.skipif(_skimage_missing(), reason="scikit-image not installed")
+def test_lineaments_record_the_support_each_segment_earned(tmp_path):
+    """``evidence_axes`` must describe the segment, not the size of the input."""
+
+    from buduunkhad.core.lineaments import extract_lineaments
+
+    base = np.full((200, 200), 128, dtype="uint8")
+    rr, cc = np.mgrid[0:200, 0:200]
+    band = np.abs(rr - cc) < 6
+    a = base.copy()
+    a[band] = 20
+    b = base.copy()
+    b[band] = 30
+    paths = [
+        _write_raster(tmp_path / "hs_az045.tif", a),
+        _write_raster(tmp_path / "hs_az135.tif", b),
+    ]
+    gdf = extract_lineaments(paths)
+    assert len(gdf) >= 1
+    assert set(gdf["n_illumination_axes"]) == {2}
+    assert (gdf["evidence_axes"] >= 2).all()
