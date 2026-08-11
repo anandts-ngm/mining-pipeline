@@ -1093,3 +1093,119 @@ def _files_below(root: Path | None) -> tuple[Path, ...]:
         for path in sorted(root.rglob("*"))
         if path.is_file() and path.name.casefold() not in _IGNORED_NAMES
     )
+
+
+#: Thresholds for drafting candidate bedrock exposure from the terrain stack. Absolute rather
+#: than percentile-based, deliberately: a percentile always flags some fixed share of the survey
+#: whether or not any rock is exposed, which manufactures a result. With absolute limits, terrain
+#: carrying no steep, rough, uncovered ground yields nothing — which is the honest answer.
+OUTCROP_MIN_SLOPE_DEG: float = 30.0
+OUTCROP_MIN_ROUGHNESS_M: float = 0.15
+OUTCROP_MAX_OBJECT_HEIGHT_M: float = 0.5
+#: Smallest patch worth recording, in square metres. Below roughly this a "candidate outcrop" is
+#: a boulder or a processing artefact, not an exposure a geologist would walk to.
+OUTCROP_MIN_AREA_M2: float = 50.0
+
+
+def draft_outcrop_candidates(
+    slope: Path,
+    roughness: Path,
+    object_height: Path,
+    *,
+    target_epsg: int,
+    min_slope_deg: float = OUTCROP_MIN_SLOPE_DEG,
+    min_roughness_m: float = OUTCROP_MIN_ROUGHNESS_M,
+    max_object_height_m: float = OUTCROP_MAX_OBJECT_HEIGHT_M,
+    min_area_m2: float = OUTCROP_MIN_AREA_M2,
+):
+    """Candidate bedrock exposure, drafted from terrain form rather than from colour.
+
+    Exposed rock on this kind of terrain is steep, rough at the sub-metre scale, and carries
+    nothing above the ground surface. Each of the three signals alone is common — a steep grass
+    slope, a rough ploughed flat, bare soil — but their intersection is a reasonable first pass
+    at where bedrock reaches the surface, and all three come from products the survey already
+    produces.
+
+    It is a *candidate* layer and cannot be otherwise: this reads shape, not composition, so a
+    quarry face, a road cut, a scree apron and a rubble pile all satisfy it. Confirming an
+    exposure and identifying its lithology is field geology.
+    """
+
+    import geopandas as gpd
+    import numpy as np
+    import rasterio
+    from rasterio import features
+    from shapely.geometry import shape
+
+    with rasterio.open(slope) as slope_reader:
+        slope_values = slope_reader.read(1, masked=True)
+        transform = slope_reader.transform
+    with rasterio.open(roughness) as roughness_reader:
+        roughness_values = roughness_reader.read(1, masked=True)
+    with rasterio.open(object_height) as height_reader:
+        height_values = height_reader.read(1, masked=True)
+
+    shapes = {slope_values.shape, roughness_values.shape, height_values.shape}
+    if len(shapes) != 1:
+        raise Phase05DataError(f"outcrop inputs are on different grids: {sorted(shapes)}")
+
+    candidate = (
+        (slope_values >= min_slope_deg)
+        & (roughness_values >= min_roughness_m)
+        & (height_values <= max_object_height_m)
+    )
+    mask = np.ma.filled(candidate, False).astype("uint8")
+    if not mask.any():
+        return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {
+                name: []
+                for name in (
+                    "feature_id",
+                    "area_m2",
+                    "mean_slope_deg",
+                    "interpretation",
+                    "criteria",
+                    "validation_status",
+                    "limitation",
+                    "geometry",
+                )
+            },
+            geometry="geometry",
+            crs=f"EPSG:{target_epsg}",
+        )
+
+    criteria = (
+        f"slope >= {min_slope_deg:g} deg AND roughness >= {min_roughness_m:g} m "
+        f"AND object height <= {max_object_height_m:g} m"
+    )
+    records: list[dict[str, object]] = []
+    geometries = []
+    for geometry, value in features.shapes(mask, mask=mask.astype(bool), transform=transform):
+        if not value:
+            continue
+        polygon = shape(geometry)
+        if polygon.area < min_area_m2:
+            continue
+        window = features.geometry_mask(
+            [polygon], out_shape=slope_values.shape, transform=transform, invert=True
+        )
+        patch = np.ma.masked_array(slope_values, mask=~window | np.ma.getmaskarray(slope_values))
+        records.append(
+            {
+                "area_m2": round(polygon.area, 1),
+                "mean_slope_deg": round(float(patch.mean()), 1) if patch.count() else 0.0,
+                "interpretation": "candidate",
+                "criteria": criteria,
+                "validation_status": "Machine draft — requires geologist review",
+                "limitation": (
+                    "Derived from terrain form only; a quarry face, road cut, scree apron or "
+                    "rubble pile satisfies the same criteria. Lithology requires field work."
+                ),
+                "geometry": polygon,
+            }
+        )
+        geometries.append(polygon)
+    records.sort(key=lambda item: -float(str(item["area_m2"])))
+    for order, record in enumerate(records, start=1):
+        record["feature_id"] = f"OUT-{order:04d}"
+    return gpd.GeoDataFrame(records, geometry="geometry", crs=f"EPSG:{target_epsg}")  # ty: ignore[no-matching-overload]

@@ -7,6 +7,7 @@ from xml.etree import ElementTree as ET
 
 import geopandas as gpd
 import numpy as np
+import pytest
 import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import box
@@ -241,3 +242,74 @@ def test_drone_hillshades_are_four_independent_looks():
     assert len(families) == len(TERRAIN_AZIMUTHS)
     # The conventional north-west illumination stays the default view.
     assert 315.0 in TERRAIN_AZIMUTHS
+
+
+def _terrain_raster(path, values):
+    import rasterio
+    from rasterio.transform import from_origin
+
+    profile = {
+        "driver": "GTiff",
+        "height": values.shape[0],
+        "width": values.shape[1],
+        "count": 1,
+        "dtype": "float32",
+        "crs": "EPSG:32649",
+        "transform": from_origin(670000, 5447000, 1.0, 1.0),
+        "nodata": -9999.0,
+    }
+    with rasterio.open(path, "w", **profile) as target:
+        target.write(values.astype("float32"), 1)
+    return path
+
+
+def test_outcrop_draft_needs_all_three_signals(tmp_path):
+    """Steep, rough and uncovered together — any one alone is ordinary ground.
+
+    A steep grass slope, a rough ploughed flat and bare soil are each common; their
+    intersection is a reasonable first pass at exposed rock.
+    """
+
+    from buduunkhad.core.drone_survey import draft_outcrop_candidates
+
+    shape = (40, 40)
+    slope = np.full(shape, 5.0)
+    roughness = np.full(shape, 0.01)
+    height = np.zeros(shape)
+    # One patch satisfies all three.
+    slope[5:20, 5:20] = 45.0
+    roughness[5:20, 5:20] = 0.4
+    # A steep patch that is covered by vegetation must not qualify.
+    slope[25:35, 25:35] = 50.0
+    roughness[25:35, 25:35] = 0.4
+    height[25:35, 25:35] = 3.0
+
+    outcrops = draft_outcrop_candidates(
+        _terrain_raster(tmp_path / "slope.tif", slope),
+        _terrain_raster(tmp_path / "rough.tif", roughness),
+        _terrain_raster(tmp_path / "height.tif", height),
+        target_epsg=32649,
+    )
+    assert len(outcrops) == 1
+    assert outcrops.iloc[0]["area_m2"] == pytest.approx(225.0)
+    assert outcrops.iloc[0]["interpretation"] == "candidate"
+    assert "field work" in outcrops.iloc[0]["limitation"]
+
+
+def test_outcrop_draft_returns_nothing_rather_than_something(tmp_path):
+    """Terrain with no exposed rock must yield an empty layer.
+
+    The thresholds are absolute for this reason. A percentile rule would flag a fixed share of
+    every survey whether or not any rock is exposed, which manufactures a result.
+    """
+
+    from buduunkhad.core.drone_survey import draft_outcrop_candidates
+
+    shape = (30, 30)
+    outcrops = draft_outcrop_candidates(
+        _terrain_raster(tmp_path / "slope.tif", np.full(shape, 3.0)),
+        _terrain_raster(tmp_path / "rough.tif", np.full(shape, 0.01)),
+        _terrain_raster(tmp_path / "height.tif", np.zeros(shape)),
+        target_epsg=32649,
+    )
+    assert outcrops.empty

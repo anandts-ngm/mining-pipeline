@@ -70,6 +70,17 @@ def illumination_family(path: Path) -> str:
     return f"axis:{azimuth % 180:03d}"
 
 
+def azimuth_difference(first: float, second: float) -> float:
+    """Smallest angle between two undirected azimuths, in degrees.
+
+    A lineament has an orientation but no direction of travel, so 010 and 170 differ by 20
+    degrees rather than 160.
+    """
+
+    delta = abs(first - second) % 180.0
+    return min(delta, 180.0 - delta)
+
+
 def _consensus_support(
     hillshade_paths: list[Path],
     *,
@@ -349,3 +360,94 @@ def extract_curvilinear_lineaments(
         )
         geoms.append(simplified)
     return gpd.GeoDataFrame(records, geometry=geoms, crs=crs)  # ty: ignore[no-matching-overload]
+
+
+#: Two candidate lineaments closer in orientation than this are usually one feature detected
+#: twice, and their "crossing" is an artefact of that duplication rather than a structural node.
+MIN_INTERSECTION_ANGLE_DEG = 25.0
+
+
+def lineament_intersections(lines, *, min_angle_deg: float = MIN_INTERSECTION_ANGLE_DEG):
+    """Points where two differently-oriented lineament candidates cross.
+
+    An intersection of two structural trends is where the most information sits per metre walked:
+    cross-cutting relationships establish relative age, and dilational jogs at intersections are
+    a common host for mineralisation. That makes these the defensible machine-drafted field
+    check points — their positions follow from the geometry rather than from a judgement about
+    what the lines are.
+
+    Near-parallel crossings are excluded. Two lines a few degrees apart are usually one feature
+    the detector found twice, so recording where they touch would invent a node.
+    """
+
+    import geopandas as gpd
+    from shapely.geometry import MultiPoint, Point
+
+    columns = [
+        "feature_id",
+        "azimuth_a",
+        "azimuth_b",
+        "angle_deg",
+        "evidence_axes_min",
+        "validation_status",
+        "limitation",
+        "geometry",
+    ]
+    crs = getattr(lines, "crs", None)
+
+    def _empty():
+        return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {name: [] for name in columns}, geometry="geometry", crs=crs
+        )
+
+    if lines is None or len(lines) < 2:
+        return _empty()
+
+    index = lines.sindex
+    records: list[dict[str, object]] = []
+    seen: set[tuple[int, int]] = set()
+    for position in range(len(lines)):
+        row = lines.iloc[position]
+        for neighbour in index.query(row.geometry, predicate="intersects"):
+            neighbour = int(neighbour)
+            if neighbour == position:
+                continue
+            pair = (min(position, neighbour), max(position, neighbour))
+            if pair in seen:
+                continue
+            seen.add(pair)
+            other = lines.iloc[neighbour]
+            angle = azimuth_difference(float(row["azimuth_deg"]), float(other["azimuth_deg"]))
+            if angle < min_angle_deg:
+                continue
+            crossing = row.geometry.intersection(other.geometry)
+            if crossing.is_empty:
+                continue
+            points = list(crossing.geoms) if isinstance(crossing, MultiPoint) else [crossing]
+            for point in points:
+                node = point if isinstance(point, Point) else point.centroid
+                records.append(
+                    {
+                        "azimuth_a": round(float(row["azimuth_deg"]), 1),
+                        "azimuth_b": round(float(other["azimuth_deg"]), 1),
+                        "angle_deg": round(angle, 1),
+                        # An intersection is only as corroborated as its weaker line.
+                        "evidence_axes_min": int(
+                            min(row.get("evidence_axes", 0), other.get("evidence_axes", 0))
+                        ),
+                        "validation_status": DRAFT_VALIDATION,
+                        "limitation": (
+                            "Crossing of two machine-drafted lineament candidates; neither line "
+                            "is a mapped structure until reviewed"
+                        ),
+                        "geometry": node,
+                    }
+                )
+    if not records:
+        return _empty()
+    # Widest crossings first: a near-orthogonal intersection of two trends is the most
+    # informative place to stand, and a reviewer working down the list should start there.
+    ordered = sorted(records, key=lambda item: -float(str(item["angle_deg"])))
+    for order, record in enumerate(ordered, start=1):
+        record["feature_id"] = f"INT-{order:04d}"
+    return gpd.GeoDataFrame(records, geometry="geometry", crs=crs).reindex(columns=columns)  # ty: ignore[no-matching-overload]

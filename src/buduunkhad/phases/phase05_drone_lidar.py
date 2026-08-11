@@ -84,6 +84,10 @@ class Phase05DroneLidar(Phase):
         self._drainage_counts: dict[str, int] = {}
         self._terrain_stack_by_key: dict[str, Path] = {}
         self._structure_line_count = 0
+        self._outcrop_count = 0
+        self._field_point_count = 0
+        self._sample_point_count = 0
+        self._object_height_path: Path | None = None
 
     def run(self, ctx: RunContext) -> PhaseResult:
         self.__init__()
@@ -293,6 +297,8 @@ class Phase05DroneLidar(Phase):
         height = drone_survey.write_object_height(
             surface.raster.path, final_dem.path, _raster("Drone_Object_Height")
         )
+        # The outcrop draft needs it: bare rock carries nothing above the ground surface.
+        self._object_height_path = height
 
         self._drainage_path = self._write_drainage(ctx, root, final_dem.path)
         if self._drainage_path is not None:
@@ -483,16 +489,26 @@ class Phase05DroneLidar(Phase):
             "notes": "str:254",
         }
         crs_wkt = CRS.from_epsg(ctx.config.target_epsg).to_wkt()
-        drafted = self._draft_structure_lines(ctx, path)
+        # Each layer is drafted where the survey supports it. Whatever a draft cannot produce is
+        # still created empty below: a geologist digitises into these layers, and an absent layer
+        # is a broken project rather than an empty one.
+        structures = self._draft_structure_lines(ctx, path)
+        outcrops = self._draft_outcrop_candidates(ctx, path)
+        drafted = {
+            "structure_interpretation_line": structures is not None,
+            "outcrop_interpretation_polygon": outcrops is not None,
+            **self._draft_field_targets(ctx, path, structures, outcrops),
+        }
         empty_layers = [
-            ("outcrop_interpretation_polygon", "MultiPolygon"),
-            ("field_observation_point", "Point"),
-            ("sample_planning_point", "Point"),
+            (name, geometry)
+            for name, geometry in (
+                ("structure_interpretation_line", "LineString"),
+                ("outcrop_interpretation_polygon", "MultiPolygon"),
+                ("field_observation_point", "Point"),
+                ("sample_planning_point", "Point"),
+            )
+            if not drafted.get(name)
         ]
-        if not drafted:
-            # The layer must exist even with nothing in it: a geologist digitises into it, and an
-            # absent layer is a broken project rather than an empty one.
-            empty_layers.insert(0, ("structure_interpretation_line", "LineString"))
         for name, geometry in empty_layers:
             with fiona.open(
                 path,
@@ -520,7 +536,7 @@ class Phase05DroneLidar(Phase):
                 self._prospect_count = len(prospects)
         return path
 
-    def _draft_structure_lines(self, ctx: RunContext, path: Path) -> bool:
+    def _draft_structure_lines(self, ctx: RunContext, path: Path):
         """Trace lineament candidates from the illumination set into the structure layer.
 
         These are candidates for structural control and nothing more. The traced geometry is
@@ -536,20 +552,20 @@ class Phase05DroneLidar(Phase):
         shades = [path for key, path in self._terrain_stack_by_key.items() if "hillshade" in key]
         if len(shades) < 2:
             self._notes.append("structure draft skipped: fewer than 2 hillshades available")
-            return False
+            return None
         try:
             traced = lineaments.extract_curvilinear_lineaments(sorted(shades))
         except lineaments.LineamentError as exc:
             self._notes.append(f"structure draft skipped: {exc}")
-            return False
+            return None
         except Exception as exc:  # noqa: BLE001 - a draft product must not fail the phase
             self._notes.append(f"structure draft skipped: {type(exc).__name__}: {exc}")
-            return False
+            return None
         if traced.empty:
             self._notes.append(
                 "structure draft: no lineament agreed across independent illumination axes"
             )
-            return False
+            return None
 
         traced = traced.copy()
         traced["feature_id"] = [f"LIN-{order:04d}" for order in range(1, len(traced) + 1)]
@@ -571,7 +587,122 @@ class Phase05DroneLidar(Phase):
             f"structure draft: {len(traced)} lineament candidate(s) traced across "
             f"{int(traced['n_illumination_axes'].iloc[0])} independent illumination axes"
         )
-        return True
+        return traced
+
+    def _draft_outcrop_candidates(self, ctx: RunContext, path: Path):
+        """Draft candidate bedrock exposure from the terrain stack.
+
+        Steep, sub-metre-rough ground carrying nothing above the surface is a reasonable first
+        pass at where rock reaches daylight, and all three signals come from products this phase
+        already writes. It reads shape rather than composition, so it stays a candidate layer.
+        """
+
+        slope = self._terrain_stack_by_key.get("slope")
+        roughness = self._terrain_stack_by_key.get("roughness")
+        height = self._object_height_path
+        if slope is None or roughness is None or height is None:
+            self._notes.append("outcrop draft skipped: slope, roughness or object height missing")
+            return None
+        try:
+            outcrops = drone_survey.draft_outcrop_candidates(
+                slope, roughness, height, target_epsg=ctx.config.target_epsg
+            )
+        except Exception as exc:  # noqa: BLE001 - a draft product must not fail the phase
+            self._notes.append(f"outcrop draft skipped: {type(exc).__name__}: {exc}")
+            return None
+        if outcrops.empty:
+            self._notes.append(
+                "outcrop draft: no ground met the steep, rough and uncovered criteria"
+            )
+            return None
+        vector_io.write_layer(outcrops, path, layer="outcrop_interpretation_polygon", mode="w")
+        self._outcrop_count = len(outcrops)
+        self._notes.append(
+            f"outcrop draft: {len(outcrops)} candidate exposure(s) totalling "
+            f"{outcrops.area.sum() / 10_000:.2f} ha"
+        )
+        return outcrops
+
+    def _draft_field_targets(self, ctx: RunContext, path: Path, structures, outcrops) -> dict:
+        """Where the drafts say a field day is best spent.
+
+        Two derivations, both geometric rather than interpretive. Field observation points are
+        the crossings of differently-oriented lineament candidates: cross-cutting relationships
+        establish relative age, and intersections concentrate the most information per metre
+        walked. Sample planning points are where a candidate structure meets candidate exposure —
+        structure with rock actually visible at it is where a sample can be taken at all.
+
+        Neither asserts that anything is mineralised. They rank where to look, nothing more.
+        """
+
+        import geopandas as gpd
+
+        drafted = {"field_observation_point": False, "sample_planning_point": False}
+        if structures is None or structures.empty:
+            self._notes.append("field targets skipped: no structure candidates to work from")
+            return drafted
+
+        crossings = lineaments.lineament_intersections(structures)
+        if not crossings.empty:
+            vector_io.write_layer(crossings, path, layer="field_observation_point", mode="w")
+            drafted["field_observation_point"] = True
+            self._field_point_count = len(crossings)
+            self._notes.append(
+                f"field targets: {len(crossings)} lineament intersection(s) proposed for checking"
+            )
+        else:
+            self._notes.append("field targets: no lineament candidates cross at a usable angle")
+
+        if outcrops is None or outcrops.empty:
+            self._notes.append("sample planning skipped: no candidate exposure to sample")
+            return drafted
+
+        # Where a drafted structure actually crosses drafted exposure.
+        joined = gpd.sjoin(
+            structures[["feature_id", "geometry"]].rename(columns={"feature_id": "structure_id"}),
+            outcrops[["feature_id", "geometry"]].rename(columns={"feature_id": "outcrop_id"}),
+            predicate="intersects",
+            how="inner",
+        )
+        if joined.empty:
+            self._notes.append("sample planning: no candidate structure meets candidate exposure")
+            return drafted
+
+        by_outcrop = outcrops.set_index("feature_id").geometry
+        records = []
+        for _position, row in joined.iterrows():
+            overlap = row.geometry.intersection(by_outcrop.loc[row["outcrop_id"]])
+            if overlap.is_empty:
+                continue
+            records.append(
+                {
+                    "structure_id": row["structure_id"],
+                    "outcrop_id": row["outcrop_id"],
+                    "interpretation": "candidate",
+                    "validation_status": "Machine draft — requires geologist review",
+                    "limitation": (
+                        "Proposed because a machine-drafted structure meets machine-drafted "
+                        "exposure; neither is confirmed, and this is not evidence of "
+                        "mineralisation"
+                    ),
+                    "geometry": overlap.centroid,
+                }
+            )
+        if not records:
+            return drafted
+        for order, record in enumerate(records, start=1):
+            record["feature_id"] = f"SMP-{order:04d}"
+        samples = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            records, geometry="geometry", crs=f"EPSG:{ctx.config.target_epsg}"
+        )
+        vector_io.write_layer(samples, path, layer="sample_planning_point", mode="w")
+        drafted["sample_planning_point"] = True
+        self._sample_point_count = len(samples)
+        self._notes.append(
+            f"sample planning: {len(samples)} point(s) where a candidate structure meets "
+            "candidate exposure"
+        )
+        return drafted
 
     def _phase04_prospects(self, ctx: RunContext) -> Path | None:
         from buduunkhad.core.run_storage import RunStorageError

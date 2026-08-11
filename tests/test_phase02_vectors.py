@@ -242,3 +242,49 @@ def test_curvilinear_tracing_keeps_a_bend_as_one_feature(tmp_path):
     # And Hough, on the same input, cannot express it as one feature.
     straight = extract_lineaments(paths, params=LineamentParams(min_length_m=100.0))
     assert longest["length_m"] > straight["length_m"].max()
+
+
+def test_intersections_require_a_real_angle_between_trends():
+    """Near-parallel lines crossing are one feature found twice, not a structural node."""
+
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    from buduunkhad.core.lineaments import lineament_intersections
+
+    def _frame(rows):
+        return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            rows, geometry="geometry", crs="EPSG:32647"
+        )
+
+    crossing = _frame(
+        [
+            {
+                "azimuth_deg": 0.0,
+                "evidence_axes": 3,
+                "geometry": LineString([(0, -100), (0, 100)]),
+            },
+            {
+                "azimuth_deg": 90.0,
+                "evidence_axes": 2,
+                "geometry": LineString([(-100, 0), (100, 0)]),
+            },
+        ]
+    )
+    nodes = lineament_intersections(crossing)
+    assert len(nodes) == 1
+    assert nodes.iloc[0]["angle_deg"] == pytest.approx(90.0)
+    # An intersection is only as corroborated as its weaker line.
+    assert nodes.iloc[0]["evidence_axes_min"] == 2
+
+    near_parallel = _frame(
+        [
+            {"azimuth_deg": 0.0, "evidence_axes": 3, "geometry": LineString([(0, -100), (0, 100)])},
+            {
+                "azimuth_deg": 5.0,
+                "evidence_axes": 3,
+                "geometry": LineString([(-5, -100), (5, 100)]),
+            },
+        ]
+    )
+    assert lineament_intersections(near_parallel).empty
