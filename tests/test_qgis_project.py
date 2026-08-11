@@ -12,9 +12,13 @@ from buduunkhad.core.qgis_project import (
     QgzExtent,
     QgzLayer,
     copy_qgz_rebased,
+    diverging_style,
+    gray_style,
     line_symbol,
     polygon_outline,
+    pseudocolor_style,
     read_qgz_layers,
+    rgb_style,
     write_layered_qgz,
 )
 
@@ -196,4 +200,176 @@ def test_copy_qgz_rebased_can_require_every_datasource_to_be_curated(tmp_path):
             source_project,
             tmp_path / "results" / "project.qgz",
             require_mapped_sources=True,
+        )
+
+
+def _project_xml(path: Path) -> ET.Element:
+    with zipfile.ZipFile(path) as archive:
+        member = next(name for name in archive.namelist() if name.endswith(".qgs"))
+        return ET.fromstring(archive.read(member))
+
+
+def test_raster_layers_carry_an_explicit_stretch(tmp_path):
+    """QGIS supplies no contrast enhancement of its own.
+
+    A raster layer written without a ``<pipe>`` reads back with the renderer stretched across the
+    entire float range, so a band holding a few hundred metres of relief renders as one flat
+    grey. The stretch has to be in the project.
+    """
+
+    project = write_layered_qgz(
+        tmp_path / "styled.qgz",
+        epsg=32649,
+        title="Styled",
+        layers=[
+            QgzLayer(
+                name="Elevation",
+                source="dtm.tif",
+                geometry="Raster",
+                provider="gdal",
+                raster_style=pseudocolor_style(925.0, 1131.0, ramp="terrain"),
+            ),
+            QgzLayer(
+                name="Hillshade",
+                source="hs.tif",
+                geometry="Raster",
+                provider="gdal",
+                raster_style=gray_style(0.0, 255.0),
+            ),
+            QgzLayer(
+                name="Ortho",
+                source="ortho.tif",
+                geometry="Raster",
+                provider="gdal",
+                raster_style=rgb_style(),
+            ),
+        ],
+    )
+
+    root = _project_xml(project)
+    kinds = {}
+    for layer in root.iter("maplayer"):
+        renderer = layer.find("./pipe/rasterrenderer")
+        assert renderer is not None
+        kinds[layer.findtext("layername")] = renderer.get("type")
+    assert kinds == {
+        "Elevation": "singlebandpseudocolor",
+        "Hillshade": "singlebandgray",
+        "Ortho": "multibandcolor",
+    }
+
+    ramp = root.find(
+        ".//rasterrenderer[@type='singlebandpseudocolor']/rastershader/colorrampshader"
+    )
+    assert ramp is not None
+    stops = [float(item.get("value") or "nan") for item in ramp.findall("item")]
+    assert stops[0] == pytest.approx(925.0)
+    assert stops[-1] == pytest.approx(1131.0)
+    assert stops == sorted(stops)
+
+    grey = root.find(".//rasterrenderer[@type='singlebandgray']/contrastEnhancement")
+    assert grey is not None
+    assert grey.findtext("algorithm") == "StretchToMinimumMaximum"
+    assert float(grey.findtext("maxValue") or "nan") == pytest.approx(255.0)
+
+
+def test_diverging_style_puts_zero_on_the_neutral_centre():
+    """Signed residuals must be stretched symmetrically.
+
+    An asymmetric stretch moves zero off the ramp's neutral colour, which paints flat ground as
+    a consistent rise or hollow — the opposite of what a local-relief model is read for.
+    """
+
+    style = diverging_style(13.8)
+    assert style.minimum == pytest.approx(-13.8)
+    assert style.maximum == pytest.approx(13.8)
+    midpoint = style.ramp[len(style.ramp) // 2]
+    assert midpoint[0] == pytest.approx(0.5)
+
+
+def test_raster_style_rejects_a_degenerate_stretch():
+    with pytest.raises(ValueError, match="maximum must exceed"):
+        gray_style(5.0, 5.0)
+
+
+def test_a_raster_style_belongs_to_a_raster_layer(tmp_path):
+    with pytest.raises(ValueError, match="GDAL raster"):
+        write_layered_qgz(
+            tmp_path / "bad.qgz",
+            epsg=32649,
+            title="Bad",
+            layers=[
+                QgzLayer(
+                    name="Vector",
+                    source="v.gpkg|layername=v",
+                    geometry="Polygon",
+                    raster_style=gray_style(0.0, 1.0),
+                )
+            ],
+        )
+
+
+def test_terrain_is_declared_as_a_project_property(tmp_path):
+    """QGIS takes 3D terrain from the project, not from the view.
+
+    The per-view ``<terrain type="dem">`` element is read back as flat ground, which fails
+    silently: the 3D panel opens, and shows a plane.
+    """
+
+    project = write_layered_qgz(
+        tmp_path / "terrain.qgz",
+        epsg=32649,
+        title="Terrain",
+        layers=[
+            QgzLayer(
+                name="Drone DTM",
+                source="dtm.tif",
+                geometry="Raster",
+                provider="gdal",
+                visible=False,
+                raster_style=pseudocolor_style(900.0, 1100.0, ramp="terrain"),
+            ),
+            QgzLayer(
+                name="Drone hillshade",
+                source="hs.tif",
+                geometry="Raster",
+                provider="gdal",
+                raster_style=gray_style(0.0, 255.0),
+            ),
+        ],
+        initial_extent=QgzExtent(670000.0, 5444000.0, 674000.0, 5448000.0),
+        terrain_layer_name="Drone DTM",
+        terrain_exaggeration=2.0,
+    )
+
+    root = _project_xml(project)
+    provider = root.find('./ElevationProperties/terrainProvider[@type="raster"]/TerrainProvider')
+    assert provider is not None
+    assert provider.get("layer") == "Drone DTM_mining_pipeline"
+    assert provider.get("layerSource") == "dtm.tif"
+    # The project's own elevation model stays in true metres; only the 3D view exaggerates.
+    assert float(provider.get("scale") or "nan") == pytest.approx(1.0)
+
+    terrain = root.find("./mapViewDocks3D/view/qgis3d/terrain")
+    assert terrain is not None
+    assert float(terrain.get("exaggeration") or "nan") == pytest.approx(2.0)
+
+    # The ground is textured with whatever the scene renders, so the visible rasters are draped.
+    draped = [node.get("id") for node in terrain.findall("./layers/layer")]
+    assert draped == ["Drone hillshade_mining_pipeline"]
+
+    pose = root.find("./mapViewDocks3D/view/camera-pose")
+    assert pose is not None
+    assert float(pose.get("pitch") or "nan") > 0.0
+    assert float(pose.get("dist") or "nan") > 0.0
+
+
+def test_terrain_layer_must_exist_in_the_project(tmp_path):
+    with pytest.raises(ValueError, match="not present"):
+        write_layered_qgz(
+            tmp_path / "missing-terrain.qgz",
+            epsg=32649,
+            title="Missing",
+            layers=_layers(),
+            terrain_layer_name="Nowhere",
         )

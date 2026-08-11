@@ -35,6 +35,120 @@ GEOMETRY_ATTR = {
 }
 
 
+#: Colour ramps as (position in 0-1, ``#rrggbb``) stops, interpolated across a layer's stretch.
+RASTER_RAMPS: dict[str, tuple[tuple[float, str], ...]] = {
+    # Low ground green through dry tan to bare rock and ridge.
+    "terrain": (
+        (0.0, "#1a4f2a"),
+        (0.3, "#7fa653"),
+        (0.55, "#d8c98a"),
+        (0.8, "#9c6b3f"),
+        (1.0, "#f2efe9"),
+    ),
+    # Flat to steep. Steep ground is where structure crops out, so it must read loudest.
+    "slope": (
+        (0.0, "#ffffcc"),
+        (0.25, "#fed976"),
+        (0.5, "#fd8d3c"),
+        (0.75, "#e31a1c"),
+        (1.0, "#800026"),
+    ),
+    # Signed residuals - white at zero, so a hollow and a rise are told apart at a glance.
+    "diverging": (
+        (0.0, "#2166ac"),
+        (0.25, "#92c5de"),
+        (0.5, "#f7f7f7"),
+        (0.75, "#f4a582"),
+        (1.0, "#b2182b"),
+    ),
+    # Magnitude with no sign.
+    "intensity": (
+        (0.0, "#440154"),
+        (0.25, "#3b528b"),
+        (0.5, "#21918c"),
+        (0.75, "#5ec962"),
+        (1.0, "#fde725"),
+    ),
+    # Compass direction: the ends must meet, or north reads as two different colours.
+    "aspect": (
+        (0.0, "#e41a1c"),
+        (0.25, "#a6d854"),
+        (0.5, "#1fbfc3"),
+        (0.75, "#3b6fd4"),
+        (1.0, "#e41a1c"),
+    ),
+    # Height above ground.
+    "height": (
+        (0.0, "#ffffe5"),
+        (0.3, "#d9f0a3"),
+        (0.6, "#78c679"),
+        (0.85, "#238443"),
+        (1.0, "#004529"),
+    ),
+}
+
+
+@dataclass(frozen=True)
+class RasterStyle:
+    """How one raster band maps to colour, written as an explicit stretch.
+
+    A project that omits this leaves QGIS to build a renderer with no contrast enhancement,
+    which stretches a float32 band across the whole float range: terrain spanning 200 m then
+    renders as a single flat grey, and so does every derivative. The stretch is therefore
+    computed from the data and written out, never left to the reader to discover.
+
+    ``kind`` is ``gray`` (single band, black to white), ``pseudocolor`` (single band through
+    ``ramp``) or ``rgb`` (three bands as colour). ``minimum``/``maximum`` bound the stretch.
+    """
+
+    kind: str
+    minimum: float = 0.0
+    maximum: float = 255.0
+    ramp: tuple[tuple[float, str], ...] = ()
+    red_band: int = 1
+    green_band: int = 2
+    blue_band: int = 3
+
+    def __post_init__(self) -> None:
+        if self.kind not in {"gray", "pseudocolor", "rgb"}:
+            raise ValueError(f"unknown raster style kind: {self.kind}")
+        if not (math.isfinite(self.minimum) and math.isfinite(self.maximum)):
+            raise ValueError("raster style bounds must be finite")
+        if self.maximum <= self.minimum:
+            raise ValueError("raster style maximum must exceed its minimum")
+        if self.kind == "pseudocolor" and len(self.ramp) < 2:
+            raise ValueError("a pseudocolor raster style needs at least two ramp stops")
+
+
+def gray_style(minimum: float, maximum: float) -> RasterStyle:
+    """Black-to-white stretch - the right reading for a hillshade."""
+    return RasterStyle(kind="gray", minimum=minimum, maximum=maximum)
+
+
+def pseudocolor_style(minimum: float, maximum: float, *, ramp: str) -> RasterStyle:
+    """Single band through a named ramp in :data:`RASTER_RAMPS`."""
+    return RasterStyle(
+        kind="pseudocolor", minimum=minimum, maximum=maximum, ramp=RASTER_RAMPS[ramp]
+    )
+
+
+def diverging_style(magnitude: float) -> RasterStyle:
+    """Signed residuals stretched symmetrically, so zero lands on the ramp's neutral centre.
+
+    An asymmetric stretch would put zero off-centre and colour flat ground as though it
+    were a consistent rise or hollow.
+    """
+    span = abs(magnitude) or 1.0
+    return RasterStyle(
+        kind="pseudocolor", minimum=-span, maximum=span, ramp=RASTER_RAMPS["diverging"]
+    )
+
+
+def rgb_style(*, minimum: float = 0.0, maximum: float = 255.0) -> RasterStyle:
+    """Three-band natural colour, as an orthomosaic is meant to be read."""
+    return RasterStyle(kind="rgb", minimum=minimum, maximum=maximum)
+
+
 @dataclass(frozen=True)
 class QgzLayer:
     """One vector layer entry in the generated project.
@@ -43,7 +157,9 @@ class QgzLayer:
     ``../06_Master_GeoPackage_Schema/Master.gpkg|layername=license_boundary``.
     ``geometry`` uses the config vocabulary (keys of :data:`GEOMETRY_ATTR`).
     ``symbol`` is an optional ("fill"|"line", properties) pair for a deterministic
-    single-symbol renderer; layers without one get QGIS defaults on open. ``subset_string``
+    single-symbol renderer; layers without one get QGIS defaults on open. ``raster_style``
+    plays the same role for a GDAL raster and is not optional in practice - see
+    :class:`RasterStyle`. ``subset_string``
     provides an ordinary QGIS layer filter, ``epsg`` may override the project CRS for a
     source layer such as a georeferenced review preview, and ``read_only`` prevents ordinary
     edits through the generated project. Read-only project metadata remains defense in depth;
@@ -60,6 +176,7 @@ class QgzLayer:
     subset_string: str | None = None
     epsg: int | None = None
     read_only: bool = False
+    raster_style: RasterStyle | None = None
 
 
 @dataclass(frozen=True)
@@ -173,6 +290,124 @@ def _renderer_element(symbol: tuple[str, dict[str, str]]) -> ET.Element:
     return renderer
 
 
+def _min_max_origin() -> ET.Element:
+    element = ET.Element("minMaxOrigin")
+    ET.SubElement(element, "limits").text = "MinMax"
+    ET.SubElement(element, "extent").text = "WholeRaster"
+    ET.SubElement(element, "statAccuracy").text = "Estimated"
+    ET.SubElement(element, "cumulativeCutLower").text = "0.02"
+    ET.SubElement(element, "cumulativeCutUpper").text = "0.98"
+    ET.SubElement(element, "stdDevFactor").text = "2"
+    return element
+
+
+def _contrast_enhancement(tag: str, minimum: float, maximum: float) -> ET.Element:
+    element = ET.Element(tag)
+    ET.SubElement(element, "minValue").text = f"{minimum:.6f}"
+    ET.SubElement(element, "maxValue").text = f"{maximum:.6f}"
+    ET.SubElement(element, "algorithm").text = "StretchToMinimumMaximum"
+    return element
+
+
+def _raster_pipe_element(style: RasterStyle) -> ET.Element:
+    """The ``<pipe>`` QGIS expects on a raster layer, carrying an explicit stretch."""
+
+    pipe = ET.Element("pipe")
+    if style.kind == "gray":
+        renderer = ET.SubElement(
+            pipe,
+            "rasterrenderer",
+            {
+                "alphaBand": "-1",
+                "gradient": "BlackToWhite",
+                "grayBand": "1",
+                "nodataColor": "",
+                "opacity": "1",
+                "type": "singlebandgray",
+            },
+        )
+        renderer.append(_min_max_origin())
+        renderer.append(_contrast_enhancement("contrastEnhancement", style.minimum, style.maximum))
+    elif style.kind == "pseudocolor":
+        renderer = ET.SubElement(
+            pipe,
+            "rasterrenderer",
+            {
+                "alphaBand": "-1",
+                "band": "1",
+                "classificationMax": f"{style.maximum:.6f}",
+                "classificationMin": f"{style.minimum:.6f}",
+                "nodataColor": "",
+                "opacity": "1",
+                "type": "singlebandpseudocolor",
+            },
+        )
+        renderer.append(_min_max_origin())
+        shader = ET.SubElement(renderer, "rastershader")
+        ramp = ET.SubElement(
+            shader,
+            "colorrampshader",
+            {
+                "classificationMode": "1",
+                "clip": "0",
+                "colorRampType": "INTERPOLATED",
+                "labelPrecision": "2",
+                "maximumValue": f"{style.maximum:.6f}",
+                "minimumValue": f"{style.minimum:.6f}",
+            },
+        )
+        span = style.maximum - style.minimum
+        for position, colour in style.ramp:
+            value = style.minimum + position * span
+            ET.SubElement(
+                ramp,
+                "item",
+                {
+                    "alpha": "255",
+                    "color": colour,
+                    "label": f"{value:.2f}",
+                    "value": f"{value:.6f}",
+                },
+            )
+    else:
+        renderer = ET.SubElement(
+            pipe,
+            "rasterrenderer",
+            {
+                "alphaBand": "-1",
+                "blueBand": str(style.blue_band),
+                "greenBand": str(style.green_band),
+                "nodataColor": "",
+                "opacity": "1",
+                "redBand": str(style.red_band),
+                "type": "multibandcolor",
+            },
+        )
+        renderer.append(_min_max_origin())
+        for tag in ("red", "green", "blue"):
+            renderer.append(
+                _contrast_enhancement(f"{tag}ContrastEnhancement", style.minimum, style.maximum)
+            )
+    ET.SubElement(pipe, "brightnesscontrast", {"brightness": "0", "contrast": "0", "gamma": "1"})
+    ET.SubElement(
+        pipe,
+        "huesaturation",
+        {
+            "colorizeBlue": "128",
+            "colorizeGreen": "128",
+            "colorizeOn": "0",
+            "colorizeRed": "255",
+            "colorizeStrength": "100",
+            "grayscaleMode": "0",
+            "invertColors": "0",
+            "saturation": "0",
+        },
+    )
+    ET.SubElement(pipe, "rasterresampler", {"maxOversampling": "2"})
+    ET.SubElement(pipe, "resamplingStage").text = "resamplingFilter"
+    return pipe
+
+
 def write_layered_qgz(
     path: Path,
     *,
@@ -224,6 +459,8 @@ def write_layered_qgz(
     layer_order = ET.SubElement(qgis, "layerorder")
     groups: dict[str, ET.Element] = {}
     terrain_layer_id: str | None = None
+    terrain_layer_source: str = ""
+    draped_layer_ids: list[str] = []
 
     for lyr in layers:
         geometry_attr = GEOMETRY_ATTR[lyr.geometry]
@@ -232,6 +469,11 @@ def write_layered_qgz(
             if lyr.provider != "gdal":
                 raise ValueError("QGIS 3D terrain layer must be a GDAL raster")
             terrain_layer_id = lid
+            terrain_layer_source = lyr.source
+        if lyr.provider == "gdal" and lyr.visible:
+            # The 3D scene textures the ground with whatever it renders, so the layers already
+            # chosen as visible in 2D are the ones draped over the terrain.
+            draped_layer_ids.append(lid)
         layer_group = groups.get(lyr.group)
         if layer_group is None:
             layer_group = ET.SubElement(
@@ -270,61 +512,113 @@ def write_layered_qgz(
         ET.SubElement(maplayer, "provider", {"encoding": "UTF-8"}).text = lyr.provider
         if lyr.symbol is not None and geometry_attr not in {"No geometry", "Raster"}:
             maplayer.append(_renderer_element(lyr.symbol))
+        if lyr.raster_style is not None:
+            if lyr.provider != "gdal":
+                raise ValueError("a raster style belongs to a GDAL raster layer")
+            maplayer.append(_raster_pipe_element(lyr.raster_style))
         ET.SubElement(layer_order, "layer", {"id": lid})
 
     if terrain_layer_name is not None:
         if terrain_layer_id is None:
             raise ValueError("QGIS 3D terrain layer is not present in the project")
-        views = ET.SubElement(qgis, "mapViewDocks3D")
-        view = ET.SubElement(views, "view", {"name": "Drone terrain 3D"})
-        scene = ET.SubElement(
-            view,
-            "qgis3d",
+        # Terrain is a property of the *project*, not of the 3D view. The per-view
+        # ``<terrain type="dem">`` element of QGIS 3 is read back as flat ground by QGIS 4, which
+        # is a silent failure: the view opens, and shows a plane.
+        elevation = ET.SubElement(qgis, "ElevationProperties", {"FilterInvertSlider": "0"})
+        provider = ET.SubElement(elevation, "terrainProvider", {"type": "raster"})
+        ET.SubElement(
+            provider,
+            "TerrainProvider",
             {
-                "field-of-view": "45",
-                "projection-type": "1",
-                "camera-navigation-mode": "1",
+                "layer": terrain_layer_id,
+                "layerName": terrain_layer_name,
+                "layerProvider": "gdal",
+                "layerSource": terrain_layer_source,
+                "offset": "0",
+                # True metres. The 3D view exaggerates for legibility below; the project's
+                # elevation model must stay honest so the profile tool reports real heights.
+                "scale": "1",
             },
         )
+
+        centre_x = centre_y = 0.0
+        span = 1.0
+        if initial_extent is not None:
+            centre_x = (initial_extent.xmin + initial_extent.xmax) / 2.0
+            centre_y = (initial_extent.ymin + initial_extent.ymax) / 2.0
+            span = max(
+                initial_extent.xmax - initial_extent.xmin,
+                initial_extent.ymax - initial_extent.ymin,
+                1.0,
+            )
+
+        views = ET.SubElement(qgis, "mapViewDocks3D")
+        view = ET.SubElement(views, "view", {"name": "Drone terrain 3D"})
+        scene = ET.SubElement(view, "qgis3d")
+        # A scene origin keeps rendering maths near zero; UTM eastings and northings are large
+        # enough that using them directly costs visible precision.
+        ET.SubElement(scene, "origin", {"x": f"{centre_x:.3f}", "y": f"{centre_y:.3f}", "z": "0"})
+        if initial_extent is not None:
+            ET.SubElement(
+                scene,
+                "extent",
+                {
+                    "showIn2dView": "0",
+                    "xMin": f"{initial_extent.xmin:.3f}",
+                    "xMax": f"{initial_extent.xmax:.3f}",
+                    "yMin": f"{initial_extent.ymin:.3f}",
+                    "yMax": f"{initial_extent.ymax:.3f}",
+                },
+            )
+        ET.SubElement(
+            scene,
+            "camera",
+            {
+                "camera-movement-speed": "5",
+                "camera-navigation-mode": "terrain-based-navigation",
+                "field-of-view": "45",
+                "projection-type": "1",
+            },
+        )
+        crs_element = ET.SubElement(scene, "crs")
+        crs_element.append(_srs_element(epsg))
         # A drone survey spans kilometres and rises tens of metres, so at true scale the terrain
         # reads as flat and the structural expression the survey was flown for is invisible.
         terrain = ET.SubElement(
             scene,
             "terrain",
             {
-                "type": "dem",
-                "elevation-scale": f"{terrain_exaggeration:g}",
                 "elevation-offset": "0",
+                "exaggeration": f"{terrain_exaggeration:g}",
+                "map-theme": "",
+                "max-ground-error": "1",
+                "max-terrain-error": "3",
+                "shading-enabled": "0",
+                "show-labels": "0",
                 "terrain-rendering-enabled": "1",
+                "texture-size": "512",
             },
         )
+        draped = ET.SubElement(terrain, "layers")
+        for layer_id in draped_layer_ids:
+            ET.SubElement(draped, "layer", {"id": layer_id})
+        # The generator is resolved from the project's terrain provider on load.
+        ET.SubElement(terrain, "generator", {"type": "flat"})
+        # Without a saved pose QGIS opens the scene looking straight down, which is the one view a
+        # 3D panel adds nothing over the 2D canvas. Orbit the scene origin, raised and tilted, so
+        # relief is legible the moment the view opens.
         ET.SubElement(
-            terrain,
-            "generator",
-            {"layer": terrain_layer_id, "resolution": "16", "skirt-height": "10"},
+            view,
+            "camera-pose",
+            {
+                "x": "0",
+                "y": "0",
+                "z": "0",
+                "dist": f"{span * 0.9:.3f}",
+                "pitch": "60",
+                "heading": "0",
+            },
         )
-        if initial_extent is not None:
-            # Without a saved camera QGIS opens the scene looking straight down, which is the one
-            # view a 3D panel adds nothing over the 2D canvas. Place it south of centre, raised and
-            # tilted, so relief is legible the moment the view opens.
-            centre_x = (initial_extent.xmin + initial_extent.xmax) / 2.0
-            centre_y = (initial_extent.ymin + initial_extent.ymax) / 2.0
-            span = max(
-                initial_extent.xmax - initial_extent.xmin,
-                initial_extent.ymax - initial_extent.ymin,
-            )
-            ET.SubElement(
-                scene,
-                "camera",
-                {
-                    "x": f"{centre_x:.3f}",
-                    "y": f"{centre_y:.3f}",
-                    # QGIS orbits the look-at point at this distance; pitch tilts off vertical.
-                    "dist": f"{max(span, 1.0) * 0.9:.3f}",
-                    "pitch": "60",
-                    "yaw": "0",
-                },
-            )
 
     ET.indent(qgis)
     qgs_xml = ET.tostring(qgis, encoding="unicode", xml_declaration=True)

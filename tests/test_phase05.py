@@ -151,21 +151,50 @@ def test_phase05_postflight_slice_produces_real_outputs(project, monkeypatch):
     with zipfile.ZipFile(project_path) as archive:
         member = next(name for name in archive.namelist() if name.endswith(".qgs"))
         xml = ET.fromstring(archive.read(member))
-    generator = xml.find("./mapViewDocks3D/view/qgis3d/terrain/generator")
-    assert generator is not None
-    assert generator.get("layer") == "Drone DTM_mining_pipeline"
-    # The 3D view must open usable: a saved camera (otherwise QGIS starts looking straight down,
-    # which a 3D panel adds nothing over) and vertical exaggeration (this terrain is kilometres
-    # wide and tens of metres high, so at true scale it reads as flat).
-    scene = xml.find("./mapViewDocks3D/view/qgis3d")
-    assert scene is not None
-    terrain_element = scene.find("./terrain")
+    # Terrain is a property of the project, not of the 3D view: QGIS reads a per-view
+    # <terrain type="dem"> back as flat ground, so a project that only declares it there opens a
+    # 3D panel showing a plane.
+    provider = xml.find('./ElevationProperties/terrainProvider[@type="raster"]/TerrainProvider')
+    assert provider is not None
+    assert provider.get("layer") == "Drone DTM_mining_pipeline"
+    # The elevation model itself stays in true metres so the profile tool reports real heights.
+    assert float(provider.get("scale") or 0) == 1.0
+
+    # The 3D view must open usable: a saved camera pose (otherwise QGIS starts looking straight
+    # down, which a 3D panel adds nothing over) and vertical exaggeration (this terrain is
+    # kilometres wide and tens of metres high, so at true scale it reads as flat).
+    view = xml.find("./mapViewDocks3D/view")
+    assert view is not None
+    terrain_element = view.find("./qgis3d/terrain")
     assert terrain_element is not None
-    assert float(terrain_element.get("elevation-scale") or 0) > 1.0
-    camera = scene.find("./camera")
-    assert camera is not None
-    assert float(camera.get("pitch") or 0) > 0.0
-    assert float(camera.get("dist") or 0) > 0.0
+    assert float(terrain_element.get("exaggeration") or 0) > 1.0
+    pose = view.find("./camera-pose")
+    assert pose is not None
+    assert float(pose.get("pitch") or 0) > 0.0
+    assert float(pose.get("dist") or 0) > 0.0
+
+    # Every raster must carry its own stretch. Without one QGIS renders a float band across the
+    # whole float range, and terrain spanning a couple of hundred metres arrives as flat grey.
+    rasters = [layer for layer in xml.iter("maplayer") if layer.get("type") == "raster"]
+    assert rasters
+    for layer in rasters:
+        renderer = layer.find("./pipe/rasterrenderer")
+        assert renderer is not None, f"{layer.findtext('layername')} has no renderer"
+        bounds = [
+            float(node.text or "nan")
+            for tag in ("minValue", "maxValue")
+            for node in renderer.iter(tag)
+        ]
+        ramp = renderer.find("./rastershader/colorrampshader")
+        if ramp is not None:
+            bounds += [
+                float(ramp.get("minimumValue") or "nan"),
+                float(ramp.get("maximumValue") or "nan"),
+            ]
+        assert bounds, f"{layer.findtext('layername')} has no stretch"
+        assert all(abs(value) < 1e30 for value in bounds), (
+            f"{layer.findtext('layername')} stretches over the whole float range"
+        )
 
 
 def test_phase05_source_identity_detects_metadata_change(project):

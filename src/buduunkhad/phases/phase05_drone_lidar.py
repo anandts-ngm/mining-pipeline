@@ -346,6 +346,8 @@ class Phase05DroneLidar(Phase):
             },
             coverage_path=self._coverage_path,
             interpretation_path=self._interpretation_path,
+            orthomosaic=ortho.raster.path,
+            object_height=height,
             extent=final_dem.bounds,
             drainage_path=self._drainage_path,
         )
@@ -672,6 +674,8 @@ class Phase05DroneLidar(Phase):
         extent: tuple[float, float, float, float],
         extra_terrain: dict[str, Path] | None = None,
         drainage_path: Path | None = None,
+        orthomosaic: Path | None = None,
+        object_height: Path | None = None,
     ) -> Path:
         path = (
             root
@@ -683,42 +687,73 @@ class Phase05DroneLidar(Phase):
             relative = os.path.relpath(value, path.parent).replace("\\", "/")
             return f"{relative}|layername={layer}" if layer else relative
 
+        def style(name: str, value: Path) -> qgis_project.RasterStyle:
+            """Symbology chosen for what the product means, stretched to what it contains."""
+            if "hillshade" in name:
+                # A byte illumination: the full 0-255 range is the reading.
+                return qgis_project.gray_style(0.0, 255.0)
+            if name == "Drone aspect":
+                # A full compass circle regardless of which directions this terrain happens to face.
+                return qgis_project.pseudocolor_style(0.0, 360.0, ramp="aspect")
+            if name == "Drone object height":
+                # Bare ground is most of a surface-minus-terrain model and is legitimately zero, so
+                # the usual 98th percentile lands below a metre and clips away every object the
+                # layer exists to show. Stretch into the tail, which is the content.
+                _, tall = phase05_drone.display_range(value, lower=0.0, upper=99.9)
+                return qgis_project.pseudocolor_style(0.0, max(tall, 1.0), ramp="height")
+            low, high = phase05_drone.display_range(value)
+            if "curvature" in name or "TPI" in name or "LRM" in name:
+                return qgis_project.diverging_style(max(abs(low), abs(high)))
+            if name == "Drone slope":
+                # Slope starts at flat: a stretch beginning at the 2nd percentile would colour
+                # gentle ground as though it were already dipping.
+                return qgis_project.pseudocolor_style(0.0, max(high, 1.0), ramp="slope")
+            if name in {"Drone TRI", "Drone roughness"}:
+                return qgis_project.pseudocolor_style(low, high, ramp="intensity")
+            return qgis_project.pseudocolor_style(low, high, ramp="terrain")
+
+        def raster_layer(
+            name: str, value: Path, *, group: str, visible: bool
+        ) -> qgis_project.QgzLayer:
+            return qgis_project.QgzLayer(
+                name,
+                source(value),
+                "Raster",
+                visible=visible,
+                group=group,
+                provider="gdal",
+                raster_style=style(name, value),
+            )
+
         layers = [
-            qgis_project.QgzLayer(
-                "Drone DTM",
-                source(dtm),
-                "Raster",
-                visible=False,
-                group="Terrain",
-                provider="gdal",
-            ),
-            qgis_project.QgzLayer(
-                "Drone hillshade",
-                source(hillshade),
-                "Raster",
-                group="Terrain",
-                provider="gdal",
-            ),
-            qgis_project.QgzLayer(
-                "Drone slope",
-                source(slope),
-                "Raster",
-                visible=False,
-                group="Terrain",
-                provider="gdal",
-            ),
+            raster_layer("Drone DTM", dtm, group="Terrain", visible=False),
+            raster_layer("Drone hillshade", hillshade, group="Terrain", visible=True),
+            raster_layer("Drone slope", slope, group="Terrain", visible=False),
             # Loaded but hidden: a geologist switches illuminations and derivatives on one at a
             # time, and twelve visible rasters would obscure the very structure they are for.
             *(
-                qgis_project.QgzLayer(
-                    name,
-                    source(value),
-                    "Raster",
-                    visible=False,
-                    group="Terrain derivatives",
-                    provider="gdal",
-                )
+                raster_layer(name, value, group="Terrain derivatives", visible=False)
                 for name, value in sorted((extra_terrain or {}).items())
+            ),
+            *(
+                [raster_layer("Drone object height", object_height, group="Surface", visible=False)]
+                if object_height is not None
+                else []
+            ),
+            *(
+                [
+                    qgis_project.QgzLayer(
+                        "Drone orthomosaic",
+                        source(orthomosaic),
+                        "Raster",
+                        visible=False,
+                        group="Imagery",
+                        provider="gdal",
+                        raster_style=qgis_project.rgb_style(),
+                    )
+                ]
+                if orthomosaic is not None
+                else []
             ),
             *(
                 [
