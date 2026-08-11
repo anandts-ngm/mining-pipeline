@@ -116,7 +116,7 @@ def test_changed_methodology_document_loses_its_exception(tmp_path: Path) -> Non
 
 
 def test_unlisted_methodology_docx_remains_forbidden(tmp_path: Path) -> None:
-    path = PurePosixPath("docs/methodology/phase_02/unreviewed.docx")
+    path = PurePosixPath("docs/methodology/buduunkhad/phase_02/unreviewed.docx")
     candidate = tmp_path / Path(path.as_posix())
     candidate.parent.mkdir(parents=True)
     candidate.write_bytes(b"unreviewed")

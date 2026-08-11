@@ -166,56 +166,56 @@ APPROVED_SYNTHETIC_FIXTURES: Mapping[PurePosixPath, str] = MappingProxyType({})
 APPROVED_METHODOLOGY_DOCUMENTS: Mapping[PurePosixPath, str] = MappingProxyType(
     {
         PurePosixPath(
-            "docs/methodology/master/"
+            "docs/methodology/buduunkhad/master/"
             "XV-023222_Buduunkhad_Exploration_Workflow_Methodology_78Inputs_v9_25km_"
             "Clickable_TOC_PageNumbers.docx.md"
         ): "ea4493c405f8b27af8fd3e627d7004c3743c5e96137b8dd13eaa9ccdbdb7fa7c",
         PurePosixPath(
-            "docs/methodology/phase_01/XV-023222_Buduunkhad_Phase1_Methodology.docx.md"
+            "docs/methodology/buduunkhad/phase_01/XV-023222_Buduunkhad_Phase1_Methodology.docx.md"
         ): "535655ff469eca6f902c7dd79a86f56dd862f5234d3c29d4349de13829fbe82a",
         PurePosixPath(
-            "docs/methodology/phase_02/Phase_2_Remote_Sensing_Preprocessing_Guide_MN.docx.md"
+            "docs/methodology/buduunkhad/phase_02/Phase_2_Remote_Sensing_Preprocessing_Guide_MN.docx.md"
         ): "da12cb24944acb60c3576cd6e070a41992be1e3f3b8c0f945331e65b1958abde",
         PurePosixPath(
-            "docs/methodology/phase_03/"
+            "docs/methodology/buduunkhad/phase_03/"
             "Phase_3_Geological_Metallogenic_and_CMCS_Synthesis_Guide_MN.docx.md"
         ): "850df54b1bb36b0aaf0521374659409bebd0b9fa5da4d56ffd1f1206139f9c55",
         PurePosixPath(
-            "docs/methodology/phase_04/"
+            "docs/methodology/buduunkhad/phase_04/"
             "Phase_4_Preliminary_Prospect_Delineation_and_Ranking_Guide_MN.docx.md"
         ): "837472748a4a8caadfe93499f6ebdd8620766b9d9021a9b56458b68fcc46d5a6",
         PurePosixPath(
-            "docs/methodology/phase_05/Phase_5_Drone_LiDAR_Photogrammetry_Detailed_Guide_MN.docx.md"
+            "docs/methodology/buduunkhad/phase_05/Phase_5_Drone_LiDAR_Photogrammetry_Detailed_Guide_MN.docx.md"
         ): "bc86aea413c2507f1e1e0c1a8cd25c2a8825ab528cb62cbaa5e39e516657f963",
         PurePosixPath(
-            "docs/methodology/phase_05/Drone_Data_Integrated_Phase5_SOP_v1.1_Detailed.docx.md"
+            "docs/methodology/buduunkhad/phase_05/Drone_Data_Integrated_Phase5_SOP_v1.1_Detailed.docx.md"
         ): "36b01a18eddb16abea9c2893a9e0a851126a0a6bd13254afd5bd0bccc19f59e1",
         PurePosixPath(
-            "docs/methodology/phase_06/"
+            "docs/methodology/buduunkhad/phase_06/"
             "Phase_6_Recon_Mapping_and_pXRF_Field_Screening_Detailed_Guide_MN.docx"
         ): "71433eee7c1cdf972e0b7ab48bdc8ab0539068fd3e8d73502d55473d0fe7e40f",
         PurePosixPath(
-            "docs/methodology/phase_07/"
+            "docs/methodology/buduunkhad/phase_07/"
             "Phase_7_Rock_Chip_Channel_Verification_Sampling_Guide_MN.docx"
         ): "95e040dbe1a4c1bb5d99ddced1d555e6aef632c844070b59b40143864eb071e1",
         PurePosixPath(
-            "docs/methodology/phase_08/"
+            "docs/methodology/buduunkhad/phase_08/"
             "Phase_8_Orientation_Soil_StreamSediment_HeavyMineral_Check_Detailed_Guide_MN.docx"
         ): "d01817cfc34c3b4c117828551f9854d0d5978092337d9186364340f44023410a",
         PurePosixPath(
-            "docs/methodology/phase_09/"
+            "docs/methodology/buduunkhad/phase_09/"
             "Phase_9_Systematic_Soil_Grid_Laboratory_QAQC_Detailed_Guide_MN.docx"
         ): "2c58418831d81be2b4e6b665707074668f8080bd15cbe39a3bbf0ba8c0012737",
         PurePosixPath(
-            "docs/methodology/phase_10/"
+            "docs/methodology/buduunkhad/phase_10/"
             "Phase_10_Integrated_Interpretation_Final_Target_Ranking_Guide_MN.docx"
         ): "cab3d4b2f0e28b833894469df28311a6c32ebacb924ec4d2ae27f5f5ee59af4a",
         PurePosixPath(
-            "docs/methodology/phase_11/"
+            "docs/methodology/buduunkhad/phase_11/"
             "Phase_11_Follow_Up_Trench_Geophysics_Scout_Drill_Planning_Guide_MN.docx"
         ): "ee3d9dd4a1cb28541926fb1a8319c30cd884d20f8774762a0303506df74eda69",
         PurePosixPath(
-            "docs/methodology/phase_99/99_Final_Deliverables_Detailed_Guide_MN.docx"
+            "docs/methodology/buduunkhad/phase_99/99_Final_Deliverables_Detailed_Guide_MN.docx"
         ): "dc20825afaff3cd5cc4c8f0d22913af4177a9abe3e2ff7f11289b2417e812fe7",
     }
 )

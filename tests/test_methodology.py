@@ -340,7 +340,7 @@ def test_repository_copy_requires_complete_portable_identity() -> None:
         "external_reference": "BUDUUNKHAD_WORKFLOW_DOCS_ROOT::phase04-synthetic",
         "authority_status": "reference-only",
         "expected_document": "guide.docx",
-        "repository_copy": "docs/methodology/phase_04/guide.docx",
+        "repository_copy": "docs/methodology/buduunkhad/phase_04/guide.docx",
         "existence_verified": False,
     }
     with pytest.raises(ValidationError, match="requires SHA-256"):
