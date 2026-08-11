@@ -799,7 +799,17 @@ def build_full_area_dem(
 
 #: Illumination directions for the multi-azimuth hillshade set. A single azimuth hides every
 #: lineament running parallel to it, which is exactly the structure the survey is flown to find.
-TERRAIN_AZIMUTHS: tuple[float, ...] = (45.0, 135.0, 225.0, 315.0)
+#:
+#: These four are chosen to be four *independent* looks. Azimuths 180 degrees apart light the same
+#: slope break from opposite sides and are one look between them, so the previous
+#: 045/135/225/315 set spent four rasters to buy two axes: 045 with 225, and 135 with 315. Every
+#: azimuth here folds to a distinct axis modulo 180, which doubles the corroborating evidence
+#: available to lineament extraction at exactly the same cost.
+#:
+#: 315 is kept deliberately rather than replaced by 135. Illumination from the north-west is the
+#: cartographic convention, and relief lit from the south-east reads inside-out to most people —
+#: so the conventional view is retained and the redundancy is spent elsewhere.
+TERRAIN_AZIMUTHS: tuple[float, ...] = (0.0, 45.0, 90.0, 315.0)
 #: Local-relief windows in metres. Different structural features express at different scales.
 LRM_RADII_M: tuple[float, ...] = (10.0, 25.0, 50.0)
 #: Topographic position index window in metres.

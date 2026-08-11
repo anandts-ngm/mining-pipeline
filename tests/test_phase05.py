@@ -116,9 +116,13 @@ def test_phase05_postflight_slice_produces_real_outputs(project, monkeypatch):
     # about whether a geologist received the illuminations and derivatives the reading depends on.
     produced = {path.name for path in result.outputs}
     for token in (
+        # Four illumination directions that fold to four *distinct* axes modulo 180. The set
+        # was 045/135/225/315, which spent four rasters on two axes because reciprocal
+        # illuminations are one look. 315 is kept: north-west light is the cartographic
+        # convention and relief lit from the south-east reads inside-out.
+        "Drone_DTM_Hillshade_000deg",
         "Drone_DTM_Hillshade_045deg",
-        "Drone_DTM_Hillshade_135deg",
-        "Drone_DTM_Hillshade_225deg",
+        "Drone_DTM_Hillshade_090deg",
         "Drone_DTM_Hillshade_315deg",
         "Drone_DTM_SlopeDeg",
         "Drone_DTM_Aspect",
@@ -215,3 +219,25 @@ def test_phase05_source_identity_detects_metadata_change(project):
 def test_phase05_is_an_automated_real_execution_mode():
     binding = resolve_execution_policy(["05"], dry_run=False)
     assert binding.phase_modes[0].execution_mode is ExecutionMode.AUTOMATED
+
+
+def test_drone_hillshades_are_four_independent_looks():
+    """Corroboration counts illumination axes, not files.
+
+    Azimuths 180 degrees apart light the same slope break from opposite sides, so the previous
+    045/135/225/315 set bought only two independent looks for four rasters — the weakest
+    corroboration the consensus rule can be given, at full cost.
+    """
+
+    from pathlib import Path as _Path
+
+    from buduunkhad.core.drone_survey import TERRAIN_AZIMUTHS
+    from buduunkhad.core.lineaments import illumination_family
+
+    families = {
+        illumination_family(_Path(f"x_Hillshade_{int(azimuth):03d}deg.tif"))
+        for azimuth in TERRAIN_AZIMUTHS
+    }
+    assert len(families) == len(TERRAIN_AZIMUTHS)
+    # The conventional north-west illumination stays the default view.
+    assert 315.0 in TERRAIN_AZIMUTHS

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from buduunkhad.core import (
     drone_survey,
+    lineaments,
     pdf_map,
     qgis_project,
     raster_writers,
@@ -81,6 +82,8 @@ class Phase05DroneLidar(Phase):
         self._mosaics: dict[str, drone_survey.MosaicResult] = {}
         self._drainage_path: Path | None = None
         self._drainage_counts: dict[str, int] = {}
+        self._terrain_stack_by_key: dict[str, Path] = {}
+        self._structure_line_count = 0
 
     def run(self, ctx: RunContext) -> PhaseResult:
         self.__init__()
@@ -268,6 +271,7 @@ class Phase05DroneLidar(Phase):
             for key in drone_survey.terrain_stack_keys()
         }
         self._terrain_stack = drone_survey.write_terrain_stack(final_dem.path, stack_paths)
+        self._terrain_stack_by_key = dict(stack_paths)
         result.log(f"derived {len(self._terrain_stack)} terrain rasters from the bare-earth DEM")
 
         def _raster(name: str) -> Path:
@@ -331,9 +335,9 @@ class Phase05DroneLidar(Phase):
             hillshade=stack_paths["hillshade_315"],
             slope=stack_paths["slope"],
             extra_terrain={
+                "Drone hillshade 000": stack_paths["hillshade_000"],
                 "Drone hillshade 045": stack_paths["hillshade_045"],
-                "Drone hillshade 135": stack_paths["hillshade_135"],
-                "Drone hillshade 225": stack_paths["hillshade_225"],
+                "Drone hillshade 090": stack_paths["hillshade_090"],
                 "Drone aspect": stack_paths["aspect"],
                 "Drone profile curvature": stack_paths["curvature_profile"],
                 "Drone plan curvature": stack_paths["curvature_plan"],
@@ -479,12 +483,17 @@ class Phase05DroneLidar(Phase):
             "notes": "str:254",
         }
         crs_wkt = CRS.from_epsg(ctx.config.target_epsg).to_wkt()
-        for name, geometry in (
-            ("structure_interpretation_line", "LineString"),
+        drafted = self._draft_structure_lines(ctx, path)
+        empty_layers = [
             ("outcrop_interpretation_polygon", "MultiPolygon"),
             ("field_observation_point", "Point"),
             ("sample_planning_point", "Point"),
-        ):
+        ]
+        if not drafted:
+            # The layer must exist even with nothing in it: a geologist digitises into it, and an
+            # absent layer is a broken project rather than an empty one.
+            empty_layers.insert(0, ("structure_interpretation_line", "LineString"))
+        for name, geometry in empty_layers:
             with fiona.open(
                 path,
                 "w",
@@ -510,6 +519,59 @@ class Phase05DroneLidar(Phase):
                 )
                 self._prospect_count = len(prospects)
         return path
+
+    def _draft_structure_lines(self, ctx: RunContext, path: Path) -> bool:
+        """Trace lineament candidates from the illumination set into the structure layer.
+
+        These are candidates for structural control and nothing more. The traced geometry is
+        deterministic; whether a line is a fault, a dyke margin, a track or a drainage course is
+        geology, so every feature carries the machine-draft stamp and ``interpretation`` stays
+        "candidate". Nothing here may be read as a mapped structure.
+
+        Fails soft. A survey that yields no agreed lineaments, or an environment without
+        scikit-image, still produces a complete Phase 05 - it produces an empty layer for the
+        geologist to digitise into, which is what the phase did for every survey until now.
+        """
+
+        shades = [path for key, path in self._terrain_stack_by_key.items() if "hillshade" in key]
+        if len(shades) < 2:
+            self._notes.append("structure draft skipped: fewer than 2 hillshades available")
+            return False
+        try:
+            traced = lineaments.extract_curvilinear_lineaments(sorted(shades))
+        except lineaments.LineamentError as exc:
+            self._notes.append(f"structure draft skipped: {exc}")
+            return False
+        except Exception as exc:  # noqa: BLE001 - a draft product must not fail the phase
+            self._notes.append(f"structure draft skipped: {type(exc).__name__}: {exc}")
+            return False
+        if traced.empty:
+            self._notes.append(
+                "structure draft: no lineament agreed across independent illumination axes"
+            )
+            return False
+
+        traced = traced.copy()
+        traced["feature_id"] = [f"LIN-{order:04d}" for order in range(1, len(traced) + 1)]
+        # Confidence is the corroboration the line earned, not a judgement about what it is.
+        traced["confidence"] = traced["evidence_axes"].map(
+            lambda axes: f"{int(axes)} of {int(traced['n_illumination_axes'].iloc[0])} axes"
+        )
+        traced["interpretation"] = "candidate"
+        traced["notes"] = traced.apply(
+            lambda row: (
+                f"sinuosity {row['sinuosity']:.2f}; azimuth {row['azimuth_deg']:.0f} deg; "
+                "candidate for structural control - requires field validation"
+            ),
+            axis=1,
+        )
+        vector_io.write_layer(traced, path, layer="structure_interpretation_line", mode="w")
+        self._structure_line_count = len(traced)
+        self._notes.append(
+            f"structure draft: {len(traced)} lineament candidate(s) traced across "
+            f"{int(traced['n_illumination_axes'].iloc[0])} independent illumination axes"
+        )
+        return True
 
     def _phase04_prospects(self, ctx: RunContext) -> Path | None:
         from buduunkhad.core.run_storage import RunStorageError
