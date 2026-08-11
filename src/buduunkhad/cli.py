@@ -73,7 +73,9 @@ evidence_app = typer.Typer(
 )
 app.add_typer(evidence_app, name="evidence")
 
-_CONFIG_OPT = typer.Option("config/project.yaml", "--config", "-c", help="Path to project.yaml.")
+_CONFIG_OPT = typer.Option(
+    "config/areas/buduunkhad.yaml", "--config", "-c", help="Path to project.yaml."
+)
 
 
 def _echo_manifest(manifest, runs_root: Path) -> None:
@@ -115,6 +117,7 @@ def _curate_and_upload_results(
     roots = StorageRoots.from_environment(raw_root=cfg.raw_root, project_root=cfg.project_root)
     result = materialize_results_view(
         project_name=cfg.project.name,
+        storage_path=str(cfg.storage_path),
         raw_root=cfg.raw_root,
         output_root=cfg.output_root,
         runs_root=cfg.runs_root,

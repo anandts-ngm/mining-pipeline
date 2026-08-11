@@ -1,7 +1,7 @@
 """Typed configuration and input-register loading.
 
 Everything the pipeline needs to know that is *not* derivable from the data lives
-in ``config/project.yaml`` (constants/paths) and ``config/input_register.csv`` (the
+in ``config/areas/buduunkhad.yaml`` (constants/paths) and ``config/input_register.csv`` (the
 79 raw inputs). Both are validated here on load so we fail early and clearly.
 """
 
@@ -13,7 +13,7 @@ import re
 from collections.abc import Mapping
 from decimal import Decimal
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Self
 
 import yaml
@@ -118,6 +118,30 @@ class ProjectMeta(BaseModel):
         if not _PROJECT_SLUG.fullmatch(derived):
             raise ValueError("project name cannot form a safe storage slug; configure project.slug")
         return derived
+
+
+class SurveyArea(BaseModel):
+    """A named area flown or worked inside a licence, such as Sant inside Nergui Undur.
+
+    A sub-area is not a licence of its own: it inherits the licence identity, CRS and cadastre of
+    its parent, and exists to keep one campaign's products separable from the licence's other
+    work. Its only job here is to name itself and supply the directory it occupies.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    slug: str
+
+    @field_validator("slug")
+    @classmethod
+    def _valid_slug(cls, value: str) -> str:
+        if not _PROJECT_SLUG.fullmatch(value):
+            raise ValueError(
+                "survey area slug must use 1-64 lowercase ASCII letters, digits, or internal "
+                "hyphens"
+            )
+        return value
 
 
 class CRSConfig(BaseModel):
@@ -518,10 +542,23 @@ class ProjectConfig(BaseModel):
     confidence_levels: list[str]
     versioning: VersioningConfig = Field(default_factory=VersioningConfig)
     phase05_survey: Phase05SurveyConfig = Field(default_factory=Phase05SurveyConfig)
+    survey_area: SurveyArea | None = None
     ai: AIConfig = Field(default_factory=AIConfig)
 
     # Filled in by the loader; not part of the YAML.
     base_dir: Path
+
+    @property
+    def storage_path(self) -> PurePosixPath:
+        """Where this area's work and deliverables live, relative to a storage root.
+
+        A licence occupies one directory. A survey area flown inside a licence — Sant inside
+        Nergui Undur — nests beneath it, so a sub-area's outputs sit with the licence they belong
+        to instead of appearing as a sibling licence of their own.
+        """
+
+        base = PurePosixPath(self.project.storage_slug)
+        return base / self.survey_area.slug if self.survey_area is not None else base
 
     @classmethod
     def model_construct(
@@ -587,6 +624,9 @@ class ProjectConfig(BaseModel):
             # campaign layout or its own source locations gets the previous behaviour, and the
             # legacy serialized shape is unchanged.
             data.pop("phase05_survey", None)
+            # Likewise additive: a licence config declares no survey area, so the legacy shape is
+            # unchanged for every project that existed before areas could nest.
+            data.pop("survey_area", None)
             paths = data.get("paths")
             if isinstance(paths, dict):
                 paths.pop("raw_archive", None)
@@ -683,7 +723,7 @@ class ProjectConfig(BaseModel):
         if value:
             return Path(value).expanduser()
         base = os.environ.get(PIPELINE_WORK_ROOT_ENV)
-        return Path(base).expanduser() / self.project.storage_slug if base else None
+        return Path(base).expanduser() / self.storage_path if base else None
 
     @property
     def _environment_project_root(self) -> Path | None:
@@ -829,8 +869,67 @@ def load_ai_config(config_path: Path | str) -> AIConfig:
     return AIConfig.model_validate(data["ai"])
 
 
+#: Maximum depth of ``extends`` chaining. One level covers licence -> survey area, which is the
+#: only relationship the cadastre expresses; a deeper chain would be a sign the config is being
+#: used to model something it should not.
+_MAX_EXTENDS_DEPTH = 4
+
+
+def _repository_base_dir(config_path: Path) -> Path:
+    """The repository root, against which relative config paths resolve.
+
+    Area configs live at ``config/areas/<area>.yaml`` but older ones sat directly in ``config/``,
+    so the root is found by walking up to the directory containing ``config/`` rather than by
+    counting parents. Counting is what made the location load-bearing in the first place.
+    """
+
+    resolved = config_path.resolve()
+    for parent in resolved.parents:
+        if parent.name == "config":
+            return parent.parent
+    return resolved.parent.parent
+
+
+def _merge_area_documents(base: dict, override: dict) -> dict:
+    """Overlay a survey area's document onto the licence it extends.
+
+    Merges one level deep per mapping so an area can override a single path — its own Phase 05
+    source, say — without restating the licence's whole ``paths`` block.
+    """
+
+    merged = dict(base)
+    for key, value in override.items():
+        existing = merged.get(key)
+        if isinstance(existing, dict) and isinstance(value, dict):
+            merged[key] = _merge_area_documents(existing, value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _load_area_document(config_path: Path, *, depth: int = 0) -> dict:
+    """Read one area config, resolving ``extends`` against its sibling licence config."""
+
+    if depth > _MAX_EXTENDS_DEPTH:
+        raise ValueError(f"area config extends chain is too deep: {config_path}")
+    with config_path.open(encoding="utf-8") as handle:
+        data = yaml.safe_load(handle) or {}
+    parent_name = data.pop("extends", None)
+    if parent_name is None:
+        return data
+    parent_path = config_path.parent / f"{parent_name}.yaml"
+    if not parent_path.exists():
+        raise FileNotFoundError(
+            f"{config_path.name} extends {parent_name!r}, which is not beside it: {parent_path}"
+        )
+    if parent_path.resolve() == config_path.resolve():
+        raise ValueError(f"area config extends itself: {config_path}")
+    parent = _load_area_document(parent_path, depth=depth + 1)
+    return _merge_area_documents(parent, data)
+
+
 def load_config(
-    config_path: Path | str = "config/project.yaml",
+    config_path: Path | str = "config/areas/buduunkhad.yaml",
     *,
     ai_config_path: Path | str | None = None,
 ) -> ProjectConfig:
@@ -842,10 +941,9 @@ def load_config(
     config_path = Path(config_path)
     if not config_path.exists():
         raise FileNotFoundError(f"Project config not found: {config_path}")
-    with config_path.open(encoding="utf-8") as f:
-        data = yaml.safe_load(f)
+    data = _load_area_document(config_path)
 
-    base_dir = config_path.resolve().parent.parent
+    base_dir = _repository_base_dir(config_path)
     data["base_dir"] = base_dir
     config = ProjectConfig.model_validate(data)
     if ai_config_path is not None:

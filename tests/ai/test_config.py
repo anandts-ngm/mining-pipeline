@@ -22,7 +22,7 @@ from buduunkhad.config import (
 
 
 def test_unchanged_project_yaml_loads_with_offline_legacy_defaults() -> None:
-    config = load_config(Path("config/project.yaml"))
+    config = load_config(Path("config/areas/buduunkhad.yaml"))
     assert config.ai.profile is ExecutionProfile.LEGACY
     assert config.ai.enabled is False
     assert config.ai.provider is AIProviderSelection.DISABLED
@@ -39,7 +39,7 @@ def test_unchanged_project_yaml_loads_with_offline_legacy_defaults() -> None:
 def test_standalone_openai_profile_is_explicit_and_does_not_change_default() -> None:
     ai = load_ai_config(Path("config/ai.openai.yaml"))
     config = load_config(
-        Path("config/project.yaml"),
+        Path("config/areas/buduunkhad.yaml"),
         ai_config_path=Path("config/ai.openai.yaml"),
     )
 
@@ -71,7 +71,7 @@ def test_standalone_openai_profile_is_explicit_and_does_not_change_default() -> 
         "source-materials-2013-50k",
     )
     assert config.ai == ai
-    assert load_config(Path("config/project.yaml")).ai.profile is ExecutionProfile.LEGACY
+    assert load_config(Path("config/areas/buduunkhad.yaml")).ai.profile is ExecutionProfile.LEGACY
 
 
 def test_phase03_ai_workflow_supports_explicit_unique_source_batches() -> None:
@@ -139,7 +139,7 @@ def test_standalone_ai_profile_rejects_project_fields_and_credentials(tmp_path: 
 
 
 def test_legacy_serialization_shape_excludes_ai_by_default() -> None:
-    config = load_config(Path("config/project.yaml"))
+    config = load_config(Path("config/areas/buduunkhad.yaml"))
     snapshot_path = Path("tests/fixtures/legacy_project_config.json")
     expected = json.loads(snapshot_path.read_text(encoding="utf-8"))
     python_dump = _normalize_legacy_dump(config.model_dump())
@@ -160,14 +160,14 @@ def test_legacy_serialization_shape_excludes_ai_by_default() -> None:
 
 
 def test_project_yaml_bytes_remain_at_the_legacy_baseline() -> None:
-    content = Path("config/project.yaml").read_bytes()
+    content = Path("config/areas/buduunkhad.yaml").read_bytes()
     assert hashlib.sha256(content).hexdigest() == (
         "7d4796c895db32e1f3e5e637379dc0126673e4e0fd4595372ad02c4cd9200296"
     )
 
 
 def test_hybrid_configuration_is_optional_and_typed() -> None:
-    config = load_config(Path("config/project.yaml"))
+    config = load_config(Path("config/areas/buduunkhad.yaml"))
     hybrid = config.ai.model_copy(
         update={
             "profile": ExecutionProfile.HYBRID,
@@ -200,7 +200,7 @@ def test_enabled_openai_requires_explicit_reasoning_effort() -> None:
 
 
 def test_ai_config_copy_and_reload_paths_revalidate_security_fields() -> None:
-    ai = load_config(Path("config/project.yaml")).ai
+    ai = load_config(Path("config/areas/buduunkhad.yaml")).ai
     for operation in (
         lambda: ai.model_copy(update={"concurrency": 0}),
         lambda: ai.copy(update={"concurrency": 0}),
@@ -225,7 +225,7 @@ def test_project_config_revalidates_security_sensitive_ai_updates_on_every_publi
     update: dict[str, object],
     message: str,
 ) -> None:
-    config = load_config(Path("config/project.yaml"))
+    config = load_config(Path("config/areas/buduunkhad.yaml"))
     ai_values = config.ai.model_dump(mode="python") | update
     project_values = config.model_dump(
         mode="python", context={"config_serialization_version": "ai-v1"}
@@ -245,7 +245,7 @@ def test_project_config_revalidates_security_sensitive_ai_updates_on_every_publi
 
 
 def test_ai_review_policy_allows_owner_directed_automation() -> None:
-    config = load_config(Path("config/project.yaml"))
+    config = load_config(Path("config/areas/buduunkhad.yaml"))
     review_policy = config.ai.review_policy.model_validate(
         {
             "require_named_reviewer": False,
@@ -264,7 +264,7 @@ def test_project_config_unvalidated_construction_apis_fail_explicitly() -> None:
 
 
 def test_project_config_revalidates_tampered_existing_nested_ai_instance() -> None:
-    config = load_config(Path("config/project.yaml")).model_copy()
+    config = load_config(Path("config/areas/buduunkhad.yaml")).model_copy()
     tampered_ai = config.ai.model_copy()
     object.__setattr__(tampered_ai, "external_data_allowed", True)
     object.__setattr__(config, "ai", tampered_ai)
@@ -281,7 +281,7 @@ def test_only_live_provider_choices_are_user_configurable() -> None:
 
 
 def test_unknown_ai_serialization_version_fails() -> None:
-    config = load_config(Path("config/project.yaml"))
+    config = load_config(Path("config/areas/buduunkhad.yaml"))
     with pytest.raises(ValueError, match="unsupported config serialization version"):
         config.model_dump(context={"config_serialization_version": "ai-v2"})
 

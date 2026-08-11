@@ -273,12 +273,15 @@ def project():
 
     work = _short_workdir()
     cfg_dir = work / "config"
-    cfg_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy(REPO_ROOT / "config" / "project.yaml", cfg_dir / "project.yaml")
+    area_dir = cfg_dir / "areas"
+    area_dir.mkdir(parents=True, exist_ok=True)
+    # Mirrors the repository layout: area configs live under config/areas/, and paths inside them
+    # resolve against the directory holding config/, not against a fixed number of parents.
+    shutil.copy(REPO_ROOT / "config" / "areas" / "buduunkhad.yaml", area_dir / "buduunkhad.yaml")
     shutil.copy(REPO_ROOT / "config" / "input_register.csv", cfg_dir / "input_register.csv")
     shutil.copy(REPO_ROOT / "config" / "raw_manifest.csv", cfg_dir / "raw_manifest.csv")
 
-    config = load_config(cfg_dir / "project.yaml")
+    config = load_config(area_dir / "buduunkhad.yaml")
     register = load_register(config.register_path)
     try:
         yield config, register, work

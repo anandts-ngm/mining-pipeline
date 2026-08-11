@@ -59,9 +59,9 @@ def upload_results_view(
         protected_root = _comparison_root(protected, "protected root")
         _reject_overlap(protected_root, destination_candidate)
     manifest = _verified_source_manifest(source)
-    directory_name = _project_directory_name(manifest.project_name)
+    directory = _storage_directory(manifest)
     destination_root = _external_root(destination_candidate)
-    destination = destination_root / directory_name
+    destination = destination_root / directory
     if destination.exists():
         try:
             existing = _load_uploaded_manifest(destination)
@@ -216,6 +216,24 @@ def _reject_overlap(source: Path, destination: Path) -> None:
         raise ResultsUploadError(
             f"curated results and upload roots must not overlap: {source} ; {destination}"
         )
+
+
+def _storage_directory(manifest) -> Path:
+    """The relative directory this view occupies beneath a storage root.
+
+    A survey area nests inside its licence — ``nergui-undur/sant`` — so this is a path rather
+    than a single component, and every component is validated separately. Views written before
+    areas were nested carry no storage path and fall back to the project name, which is also why
+    the mirror used to be a display name with a space in it.
+    """
+
+    declared = getattr(manifest, "storage_path", None)
+    if not declared:
+        return Path(_project_directory_name(manifest.project_name))
+    parts = declared.split("/")
+    if not parts or any(part in {"", ".", ".."} for part in parts):
+        raise ResultsUploadError(f"results storage path is not a safe directory: {declared!r}")
+    return Path(*[_project_directory_name(part) for part in parts])
 
 
 def _project_directory_name(project_name: str) -> str:

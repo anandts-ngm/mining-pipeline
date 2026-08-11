@@ -204,7 +204,7 @@ discrepancies:
     approver: historical-unknown
     resolved_on: historical-unknown
     effective_version: v0.1.0
-    implementation_evidence: config/project.yaml master_gpkg_layers.
+    implementation_evidence: config/areas/buduunkhad.yaml master_gpkg_layers.
     migration_source: METHODOLOGY_DISCREPANCIES.md (01-5)
   - discrepancy_id: METH-DISC-015
     subject: buffer-creation-ownership
@@ -266,7 +266,7 @@ discrepancies:
     approver: historical-unknown
     resolved_on: "2026-07-06"
     effective_version: v0.3.2 (coverage deliverables v0.3.3)
-    implementation_evidence: config/project.yaml boundary buffers include 25000 m; Phase 03 CMCS rings 5/10/20/25 km; 25 km coverage-check register emitted.
+    implementation_evidence: config/areas/buduunkhad.yaml boundary buffers include 25000 m; Phase 03 CMCS rings 5/10/20/25 km; 25 km coverage-check register emitted.
     migration_source: METHODOLOGY_DISCREPANCIES.md (02-1, H-1 re-decision)
   - discrepancy_id: METH-DISC-019
     subject: phase02-folder-structure
@@ -540,7 +540,7 @@ discrepancies:
     subject: basemap-buffer-policy
     compared_sources:
       - phase02.basemap-qgis402-guide
-      - config/project.yaml
+      - config/areas/buduunkhad.yaml
       - src/buduunkhad/phases/phase02_remote_sensing.py
     statement: The basemap guide permits alternative 500 m or 1 km processing buffers, while current handling varies by registered basemap asset and no adopted record assigns one option to each asset.
     operational_impact: Buffer choice changes the published extent and can make otherwise identical basemap processing non-reproducible.

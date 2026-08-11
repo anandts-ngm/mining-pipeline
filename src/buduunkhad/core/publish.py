@@ -822,7 +822,7 @@ def _assemble_publication(
     )
     publish_root = _require_root(publish_root_candidate, "publication root", create=True)
     config_path = _require_link_free_path(
-        Path(project_config_path or "config/project.yaml"), "project configuration"
+        Path(project_config_path or "config/areas/buduunkhad.yaml"), "project configuration"
     )
     if not config_path.is_file():
         raise PublishError(f"authoritative project configuration is unavailable: {config_path}")
@@ -1058,7 +1058,7 @@ def publish(
         if run_id is not None and runs_root is not None:
             existing = verify_publication_package(final)
             source_manifest = Path(runs_root) / run_id / "run_manifest.json"
-            config_path = Path(project_config_path or "config/project.yaml")
+            config_path = Path(project_config_path or "config/areas/buduunkhad.yaml")
             current_source_sha256 = _sha256(source_manifest) if source_manifest.is_file() else ""
             current_config_sha256 = _sha256(config_path) if config_path.is_file() else ""
             if (

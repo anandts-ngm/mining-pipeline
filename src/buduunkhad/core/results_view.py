@@ -128,6 +128,10 @@ class ResultsPhase(_StrictModel):
 class _ResultsViewIdentity(_StrictModel):
     format_version: Literal["1.1.0"] = RESULTS_VIEW_FORMAT_VERSION
     project_name: NonEmpty
+    #: Where this area's deliverables sit beneath a storage root, as a relative POSIX path:
+    #: ``buduunkhad`` for a licence, ``nergui-undur/sant`` for a survey area inside one.
+    #: Optional so a view written before areas were nested still reads back.
+    storage_path: NonEmpty | None = None
     source_run_id: NonEmpty
     source_run_manifest_sha256: Sha256
     source_finished_at: datetime
@@ -209,6 +213,7 @@ class _PlannedResult:
 def materialize_results_view(
     *,
     project_name: str,
+    storage_path: str | None = None,
     raw_root: Path,
     output_root: Path,
     runs_root: Path,
@@ -311,6 +316,7 @@ def materialize_results_view(
         )
         manifest = ResultsViewManifest.create(
             project_name=project_name,
+            storage_path=storage_path,
             source_run_id=run_id,
             source_run_manifest_sha256=sha256_file(manifest_path),
             source_finished_at=_finished_at(data),

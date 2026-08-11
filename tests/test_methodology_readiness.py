@@ -71,7 +71,7 @@ def test_methodology_status_cli_uses_configured_manifest_without_raw_access(proj
     _config, _register, work = project
     result = CliRunner().invoke(
         app,
-        ["methodology-status", "--config", str(work / "config" / "project.yaml")],
+        ["methodology-status", "--config", str(work / "config" / "areas" / "buduunkhad.yaml")],
     )
     assert result.exit_code == 0, result.stdout
     payload = json.loads(result.stdout)

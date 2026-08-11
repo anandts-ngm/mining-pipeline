@@ -236,3 +236,52 @@ def test_phase_dirs_cover_workflow():
     assert PHASE_DIRS["01"] == "01_Phase_1_Data_Audit_and_Master_GIS_Setup"
     assert PHASE_DIRS["99"] == "99_Final_Deliverables"
     assert len(PHASE_DIRS) == 13
+
+
+def test_a_survey_area_nests_inside_the_licence_it_extends(monkeypatch, tmp_path):
+    """Sant is a campaign inside Nergui Undur, not a licence of its own.
+
+    It inherits every identity fact from the licence — restating them is how two files describing
+    one licence drift apart — and contributes only what is true of the survey area: the campaign
+    flown and its layout. Its storage nests beneath the licence rather than sitting beside it.
+    """
+
+    from buduunkhad.config import PIPELINE_WORK_ROOT_ENV, load_config
+
+    areas = Path(__file__).resolve().parents[1] / "config" / "areas"
+    licence = load_config(areas / "nergui-undur.yaml")
+    sant = load_config(areas / "nergui-undur-sant.yaml")
+
+    # Identity is inherited, not restated.
+    assert sant.project.name == licence.project.name
+    assert sant.project.project_code == licence.project.project_code
+    assert sant.target_epsg == licence.target_epsg
+    assert sant.master_gpkg_layers == licence.master_gpkg_layers
+
+    # The survey area contributes what is true only of itself.
+    assert sant.survey_area is not None
+    assert sant.survey_area.slug == "sant"
+    assert licence.survey_area is None
+    assert sant.phase05_survey.expected_block_count == 9
+    assert licence.phase05_survey.expected_block_count is None
+
+    assert sant.storage_path.as_posix() == "nergui-undur/sant"
+    assert licence.storage_path.as_posix() == "nergui-undur"
+
+    monkeypatch.setenv(PIPELINE_WORK_ROOT_ENV, str(tmp_path))
+    assert (
+        load_config(areas / "nergui-undur-sant.yaml").project_root
+        == tmp_path / "nergui-undur" / "sant"
+    )
+    assert load_config(areas / "nergui-undur.yaml").project_root == tmp_path / "nergui-undur"
+
+
+def test_area_config_extends_must_resolve_to_a_sibling(tmp_path):
+    from buduunkhad.config import load_config
+
+    areas = tmp_path / "config" / "areas"
+    areas.mkdir(parents=True)
+    orphan = areas / "orphan.yaml"
+    orphan.write_text("extends: no-such-licence\n", encoding="utf8")
+    with pytest.raises(FileNotFoundError, match="not beside it"):
+        load_config(orphan)

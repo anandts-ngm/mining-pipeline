@@ -1,0 +1,29 @@
+# =============================================================================
+# Sant - a flown survey area inside the Nergui Undur licence (XV-023099)
+# -----------------------------------------------------------------------------
+# Sant is not a licence. It is one campaign area within Nergui Undur, so every
+# identity fact - licence code, cadastre, CRS, master schema - is inherited from
+# the licence config rather than restated here. Restating them is how two files
+# describing one licence drift apart.
+#
+# What belongs here is only what is true of Sant and not of the licence: the
+# campaign that was flown, and how that campaign is laid out on disk. Its work
+# and deliverables nest under the licence at <root>/nergui-undur/sant.
+# =============================================================================
+
+extends: nergui-undur
+
+survey_area:
+  name: Sant
+  slug: sant
+
+paths:
+  # The acquired campaign for this survey area.
+  phase05_source: "C:/MINING_PIPELINE_INPUTS/sant"
+
+# Sant delivers nine N-numbered groups directly under the campaign root, with no
+# full-area DEM mosaic - Phase 05 merges one from the group DEMs.
+phase05_survey:
+  block_pattern: '^N(\d+)$'
+  expected_block_count: 9
+  final_dem_prefix: "03_"

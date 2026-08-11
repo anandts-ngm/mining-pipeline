@@ -1608,7 +1608,7 @@ def _write_manifest(layout: RunLayout, manifest: RunManifest) -> Path:
 
 
 def load_project(
-    config_path: Path | str = "config/project.yaml",
+    config_path: Path | str = "config/areas/buduunkhad.yaml",
     *,
     ai_config_path: Path | str | None = None,
 ) -> tuple[ProjectConfig, list[InputRecord]]:

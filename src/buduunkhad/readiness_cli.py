@@ -266,7 +266,7 @@ def deposit_model_assessment(
         dir_okay=False,
         help="Optional rendered 03A review workbook bound to the assessment ID.",
     ),
-    config: Path = typer.Option("config/project.yaml", "--config", "-c"),
+    config: Path = typer.Option("config/areas/buduunkhad.yaml", "--config", "-c"),
 ) -> None:
     """Create a structured 03A proposal from exact accepted evidence manifests."""
 
@@ -428,7 +428,7 @@ def phase03_handoff(
     unresolved_gap: list[str] | None = typer.Option(None, "--unresolved-gap"),
     limitation: list[str] = typer.Option(..., "--limitation"),
     output: Path = typer.Option(..., "--output", dir_okay=False),
-    config: Path = typer.Option("config/project.yaml", "--config", "-c"),
+    config: Path = typer.Option("config/areas/buduunkhad.yaml", "--config", "-c"),
 ) -> None:
     """Resolve a Phase 03 scientific handoff from exact sealed evidence and human reviews."""
 
@@ -627,7 +627,7 @@ def phase04_run(
     prospect_layer: str = typer.Option(..., "--prospect-layer"),
     scorecard: Path = typer.Option(..., "--scorecard", exists=True, dir_okay=False),
     evidence_manifest: list[str] = typer.Option(..., "--evidence-manifest"),
-    config: Path = typer.Option("config/project.yaml", "--config", "-c"),
+    config: Path = typer.Option("config/areas/buduunkhad.yaml", "--config", "-c"),
 ) -> None:
     """Produce measured and ranked human-reviewed prospect-polygon outputs."""
 

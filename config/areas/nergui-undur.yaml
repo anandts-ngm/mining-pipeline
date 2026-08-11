@@ -31,27 +31,19 @@ paths:
   output_root: "outputs"
   runs_root: "runs"
   # Stated explicitly because the shared BUDUUNKHAD_* environment roots are machine-wide and
-  # otherwise point this area at Buduunkhad's archive and campaign.
+  # otherwise point this area at Buduunkhad's archive.
   raw_archive: "C:/MINING_PIPELINE_INPUTS/nergui-undur/raw"
-  phase05_source: "C:/MINING_PIPELINE_INPUTS/sant"
 
 input_register:
   # Empty: no raw archive has been registered for this licence yet. Phase 05 works
   # from the acquired campaign root, not from registered inputs.
-  path: "config/nergui_undur_register.csv"
+  path: "config/nergui-undur_register.csv"
 
 boundary:
   # No registered raw input carries the boundary yet; the cadastre shapefile is the
   # source. Buffers match the adopted methodology rings.
   input_no: 0
   buffers_m: [500, 1000, 5000, 10000, 20000, 25000]
-
-# The acquired campaign delivers nine N-numbered groups directly under the campaign
-# root, with no full-area DEM mosaic - Phase 05 merges one from the group DEMs.
-phase05_survey:
-  block_pattern: '^N(\d+)$'
-  expected_block_count: 9
-  final_dem_prefix: "03_"
 
 evidence_groups: []
 

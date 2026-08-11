@@ -200,7 +200,7 @@ def test_ai_first_phase03_attaches_review_outputs_to_exact_pipeline_run(
 ) -> None:
     legacy_config, register, _raw_root = raw_archive
     config = load_config(
-        legacy_config.base_dir / "config" / "project.yaml",
+        legacy_config.base_dir / "config" / "areas" / "buduunkhad.yaml",
         ai_config_path=Path("config/ai.openai.yaml"),
     )
     short_base = (
@@ -338,7 +338,7 @@ def test_ai_first_phase03_batch_keeps_each_source_in_a_separate_attempt(
 ) -> None:
     legacy_config, register, _raw_root = raw_archive
     config = load_config(
-        legacy_config.base_dir / "config" / "project.yaml",
+        legacy_config.base_dir / "config" / "areas" / "buduunkhad.yaml",
         ai_config_path=Path("config/ai.openai.yaml"),
     )
     workflow = config.ai.phase03_workflow

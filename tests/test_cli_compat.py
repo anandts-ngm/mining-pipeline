@@ -66,7 +66,7 @@ def test_ai_help_is_additive_and_keeps_execution_steps_separate() -> None:
 
 def test_list_and_info_preserve_legacy_contract(project) -> None:
     config, _register, work = project
-    config_path = work / "config" / "project.yaml"
+    config_path = work / "config" / "areas" / "buduunkhad.yaml"
     listed = runner.invoke(app, ["list"])
     assert listed.exit_code == 0
     assert "Registered phases (00 -> 99)" in listed.stdout
@@ -80,7 +80,7 @@ def test_list_and_info_preserve_legacy_contract(project) -> None:
 
 def test_validate_synthetic_configuration(raw_archive) -> None:
     _config, _register, _raw_root = raw_archive
-    config_path = _raw_root.parent.parent / "config" / "project.yaml"
+    config_path = _raw_root.parent.parent / "config" / "areas" / "buduunkhad.yaml"
     result = runner.invoke(app, ["validate", "--config", str(config_path)])
     assert result.exit_code == 0
     assert "all 79 raw inputs present" in result.stdout
@@ -88,7 +88,7 @@ def test_validate_synthetic_configuration(raw_archive) -> None:
 
 def test_run_dry_run_uses_legacy_defaults(project) -> None:
     _config, _register, work = project
-    config_path = work / "config" / "project.yaml"
+    config_path = work / "config" / "areas" / "buduunkhad.yaml"
     result = runner.invoke(app, ["run", "--config", str(config_path), "--dry-run"])
     assert result.exit_code == 0
     assert "dry_run=True" in result.stdout
@@ -98,7 +98,7 @@ def test_run_dry_run_uses_legacy_defaults(project) -> None:
 
 def test_run_automatically_loads_a_sibling_ai_profile(project, monkeypatch) -> None:
     _config, _register, work = project
-    config_path = work / "config" / "project.yaml"
+    config_path = work / "config" / "areas" / "buduunkhad.yaml"
     shutil.copy(Path("config/ai.openai.yaml"), config_path.with_name("ai.openai.yaml"))
     captured = {}
 
@@ -150,7 +150,7 @@ def test_multi_source_live_ai_requires_explicit_source_before_pipeline(
 ) -> None:
     config, register, work = project
     configured_ai = load_config(
-        Path("config/project.yaml"), ai_config_path=Path("config/ai.openai.yaml")
+        Path("config/areas/buduunkhad.yaml"), ai_config_path=Path("config/ai.openai.yaml")
     ).ai
     workflow = configured_ai.phase03_workflow
     assert workflow is not None
@@ -191,7 +191,7 @@ def test_multi_source_live_ai_requires_explicit_source_before_pipeline(
         [
             "run",
             "--config",
-            str(work / "config" / "project.yaml"),
+            str(work / "config" / "areas" / "buduunkhad.yaml"),
             "--only",
             "03",
             "--ai",
@@ -207,7 +207,7 @@ def test_multi_source_live_ai_requires_explicit_source_before_pipeline(
 
 def test_cli_generic_override_fails_closed_without_creating_run(project) -> None:
     config, _register, work = project
-    config_path = work / "config" / "project.yaml"
+    config_path = work / "config" / "areas" / "buduunkhad.yaml"
     result = runner.invoke(
         app,
         ["run", "--config", str(config_path), "--dry-run", "--override"],
@@ -229,7 +229,7 @@ def test_manual_evidence_registration_requires_actor_and_reason() -> None:
 
 def test_info_honors_existing_environment_path_overrides(project, monkeypatch) -> None:
     _config, _register, work = project
-    config_path = work / "config" / "project.yaml"
+    config_path = work / "config" / "areas" / "buduunkhad.yaml"
     raw_override = Path(work) / "env-raw"
     output_override = Path(work) / "env-output"
     monkeypatch.setenv(RAW_ROOT_ENV, str(raw_override))
@@ -242,7 +242,7 @@ def test_info_honors_existing_environment_path_overrides(project, monkeypatch) -
 
 def test_real_run_automatically_uploads_curated_results(raw_archive, monkeypatch) -> None:
     _config, _register, raw_root = raw_archive
-    config_path = raw_root.parent.parent / "config" / "project.yaml"
+    config_path = raw_root.parent.parent / "config" / "areas" / "buduunkhad.yaml"
     upload_root = raw_root.parent.parent / "drive-results"
     mirror_root = raw_root.parent.parent / "local-results"
     monkeypatch.setenv(RESULTS_MIRROR_ROOT_ENV, str(mirror_root))
@@ -256,16 +256,19 @@ def test_real_run_automatically_uploads_curated_results(raw_archive, monkeypatch
     assert result.exit_code == 0, result.stdout
     assert "local results mirror:" in result.stdout
     assert "Google Drive results:" in result.stdout
-    assert [path.name for path in mirror_root.iterdir() if path.is_dir()] == ["Buduunkhad"]
-    assert [path.name for path in upload_root.iterdir() if path.is_dir()] == ["Buduunkhad"]
-    assert (mirror_root / "Buduunkhad" / "run-summary.json").read_bytes() == (
-        upload_root / "Buduunkhad" / "run-summary.json"
+    # The storage slug, not the display name. Work directories were already slugged while
+    # deliverables used the display name, so one area appeared under two spellings — and a
+    # two-word area put a space in every delivered path.
+    assert [path.name for path in mirror_root.iterdir() if path.is_dir()] == ["buduunkhad"]
+    assert [path.name for path in upload_root.iterdir() if path.is_dir()] == ["buduunkhad"]
+    assert (mirror_root / "buduunkhad" / "run-summary.json").read_bytes() == (
+        upload_root / "buduunkhad" / "run-summary.json"
     ).read_bytes()
 
 
 def test_no_upload_still_refreshes_the_local_results_mirror(raw_archive, monkeypatch) -> None:
     _config, _register, raw_root = raw_archive
-    config_path = raw_root.parent.parent / "config" / "project.yaml"
+    config_path = raw_root.parent.parent / "config" / "areas" / "buduunkhad.yaml"
     mirror_root = raw_root.parent.parent / "local-results"
     drive_root = raw_root.parent.parent / "drive-results"
     monkeypatch.setenv(RESULTS_MIRROR_ROOT_ENV, str(mirror_root))
@@ -289,7 +292,7 @@ def test_drive_failure_preserves_the_verified_local_mirror(
     from buduunkhad.core.results_upload import ResultsUploadError
 
     _config, _register, raw_root = raw_archive
-    config_path = raw_root.parent.parent / "config" / "project.yaml"
+    config_path = raw_root.parent.parent / "config" / "areas" / "buduunkhad.yaml"
     mirror_root = raw_root.parent.parent / "local-results"
     drive_root = raw_root.parent.parent / "drive-results"
     monkeypatch.setenv(RESULTS_MIRROR_ROOT_ENV, str(mirror_root))
@@ -318,7 +321,7 @@ def test_failed_run_exit_and_message_do_not_depend_on_upload_root(
     monkeypatch,
 ) -> None:
     _config, _register, raw_root = raw_archive
-    config_path = raw_root.parent.parent / "config" / "project.yaml"
+    config_path = raw_root.parent.parent / "config" / "areas" / "buduunkhad.yaml"
     upload_root = raw_root.parent.parent / "drive-results"
 
     def failed_qaqc(self, ctx):  # noqa: ARG001
@@ -347,7 +350,7 @@ def test_failed_run_exit_and_message_do_not_depend_on_upload_root(
 
 def test_controlled_gate_stop_still_curates_results(project, monkeypatch) -> None:
     _config, _register, work = project
-    config_path = work / "config" / "project.yaml"
+    config_path = work / "config" / "areas" / "buduunkhad.yaml"
     upload_root = work / "drive-results"
     monkeypatch.setenv(RESULTS_UPLOAD_ROOT_ENV, str(upload_root))
     manifest = RunManifest(
@@ -380,7 +383,7 @@ def test_controlled_gate_stop_still_curates_results(project, monkeypatch) -> Non
 
 def test_phase03_live_ai_requires_explicit_run_flag(project, monkeypatch) -> None:
     _config, _register, work = project
-    config_path = work / "config" / "project.yaml"
+    config_path = work / "config" / "areas" / "buduunkhad.yaml"
     shutil.copy(Path("config/ai.openai.yaml"), config_path.with_name("ai.openai.yaml"))
     manifest = RunManifest(
         run_id="offline-by-default",
@@ -401,7 +404,7 @@ def test_phase03_live_ai_requires_explicit_run_flag(project, monkeypatch) -> Non
 
 def test_phase03_live_ai_rejects_standing_environment_approver(project, monkeypatch) -> None:
     _config, _register, work = project
-    config_path = work / "config" / "project.yaml"
+    config_path = work / "config" / "areas" / "buduunkhad.yaml"
     shutil.copy(Path("config/ai.openai.yaml"), config_path.with_name("ai.openai.yaml"))
     monkeypatch.setenv("BUDUUNKHAD_AI_EGRESS_APPROVER", "standing-approval-is-not-run-scoped")
 
