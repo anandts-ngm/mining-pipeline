@@ -195,3 +195,50 @@ def test_lineaments_record_the_support_each_segment_earned(tmp_path):
     assert len(gdf) >= 1
     assert set(gdf["n_illumination_axes"]) == {2}
     assert (gdf["evidence_axes"] >= 2).all()
+
+
+@pytest.mark.skipif(_skimage_missing(), reason="scikit-image not installed")
+def test_curvilinear_tracing_keeps_a_bend_as_one_feature(tmp_path):
+    """The reason this detector exists.
+
+    A fault trace bends. A Hough transform answers "where are the straight lines", so it either
+    fragments a curve into chords or misses it; the traced detector should return the same
+    feature once, carrying its shape.
+    """
+
+    from buduunkhad.core.lineaments import (
+        CurvilinearParams,
+        LineamentParams,
+        extract_curvilinear_lineaments,
+        extract_lineaments,
+    )
+
+    # A quarter-arc: strongly curved, but a single continuous feature.
+    size = 300
+    rr, cc = np.mgrid[0:size, 0:size]
+    radius = np.hypot(rr - 20, cc - 20)
+    arc = np.abs(radius - 200) < 3
+    a = np.full((size, size), 128, dtype="uint8")
+    a[arc] = 20
+    b = np.full((size, size), 128, dtype="uint8")
+    b[arc] = 30
+    paths = [
+        _write_raster(tmp_path / "hs_az045.tif", a),
+        _write_raster(tmp_path / "hs_az135.tif", b),
+    ]
+
+    traced = extract_curvilinear_lineaments(
+        paths, params=CurvilinearParams(min_length_m=100.0, simplify_tolerance_m=5.0)
+    )
+    assert len(traced) >= 1
+    longest = traced.loc[traced["length_m"].idxmax()]
+
+    # It bends: many vertices, and a traced length longer than end-to-end. A perfectly straight
+    # trace is exactly 1.0; a circular arc of ~55 degrees is ~1.04, which is what a clipped
+    # quarter-arc split at its junctions produces here.
+    assert longest["vertex_count"] > 4
+    assert longest["sinuosity"] > 1.02
+
+    # And Hough, on the same input, cannot express it as one feature.
+    straight = extract_lineaments(paths, params=LineamentParams(min_length_m=100.0))
+    assert longest["length_m"] > straight["length_m"].max()

@@ -70,28 +70,29 @@ def illumination_family(path: Path) -> str:
     return f"axis:{azimuth % 180:03d}"
 
 
-def extract_lineaments(hillshade_paths: list[Path], *, params: LineamentParams = LineamentParams()):
-    """Draft lineament segments from >= 2 co-registered azimuth hillshades.
+def _consensus_support(
+    hillshade_paths: list[Path],
+    *,
+    canny_sigma: float,
+    min_family_support: int,
+):
+    """Per-pixel count of independent illumination axes that saw an edge there.
 
-    Returns a GeoDataFrame of LineStrings (length_m, azimuth_deg, n_azimuths + draft stamps)
-    in the hillshades' CRS.
+    Edges accumulate per illumination *family* rather than per file, so two reciprocal azimuths
+    contribute one mask between them and the returned count is a count of independent looks.
     """
+
     try:
         canny = import_module("skimage.feature").canny
-        probabilistic_hough_line = import_module("skimage.transform").probabilistic_hough_line
     except ImportError as exc:  # pragma: no cover - optional dependency
         raise LineamentError("scikit-image not installed (pip install scikit-image)") from exc
 
-    import geopandas as gpd
     import rasterio
     from affine import Affine
-    from shapely.geometry import LineString
 
     if len(hillshade_paths) < 2:
         raise LineamentError(f"need >= 2 azimuth hillshades, got {len(hillshade_paths)}")
 
-    # Edges are accumulated per illumination family, not per file: two reciprocal azimuths
-    # contribute one mask between them, so the consensus threshold counts independent looks.
     family_edges: dict[str, np.ndarray] = {}
     transform: Affine | None = None
     crs = None
@@ -108,15 +109,15 @@ def extract_lineaments(hillshade_paths: list[Path], *, params: LineamentParams =
         arr[invalid] = float(np.nanmedian(arr[~invalid])) if (~invalid).any() else 0.0
         lo, hi = np.percentile(arr, (2, 98))
         norm = np.clip((arr - lo) / max(hi - lo, 1e-6), 0.0, 1.0)
-        edges = canny(norm, sigma=params.canny_sigma)
+        edges = canny(norm, sigma=canny_sigma)
         edges[invalid] = False
         family = illumination_family(path)
         previous = family_edges.get(family)
         family_edges[family] = edges if previous is None else (previous | edges)
 
-    if len(family_edges) < params.min_family_support:
+    if len(family_edges) < min_family_support:
         raise LineamentError(
-            f"need >= {params.min_family_support} independent illumination axes, got "
+            f"need >= {min_family_support} independent illumination axes, got "
             f"{len(family_edges)} from {len(hillshade_paths)} hillshade(s): "
             f"{sorted(family_edges)}"
         )
@@ -125,6 +126,28 @@ def extract_lineaments(hillshade_paths: list[Path], *, params: LineamentParams =
     support = np.zeros(next(iter(family_edges.values())).shape, dtype="uint8")
     for mask in family_edges.values():
         support += mask.astype("uint8")
+    return support, transform, crs, family_edges
+
+
+def extract_lineaments(hillshade_paths: list[Path], *, params: LineamentParams = LineamentParams()):
+    """Draft lineament segments from >= 2 co-registered azimuth hillshades.
+
+    Returns a GeoDataFrame of LineStrings (length_m, azimuth_deg, n_azimuths + draft stamps)
+    in the hillshades' CRS.
+    """
+    try:
+        probabilistic_hough_line = import_module("skimage.transform").probabilistic_hough_line
+    except ImportError as exc:  # pragma: no cover - optional dependency
+        raise LineamentError("scikit-image not installed (pip install scikit-image)") from exc
+
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    support, transform, crs, family_edges = _consensus_support(
+        hillshade_paths,
+        canny_sigma=params.canny_sigma,
+        min_family_support=params.min_family_support,
+    )
     consensus = support >= params.min_family_support
     segments = probabilistic_hough_line(
         consensus,
@@ -163,4 +186,166 @@ def extract_lineaments(hillshade_paths: list[Path], *, params: LineamentParams =
             }
         )
         geoms.append(line)
+    return gpd.GeoDataFrame(records, geometry=geoms, crs=crs)  # ty: ignore[no-matching-overload]
+
+
+@dataclass(frozen=True)
+class CurvilinearParams:
+    """Settings for tracing lineaments as polylines rather than straight segments."""
+
+    canny_sigma: float = 2.0
+    min_family_support: int = 2
+    #: Skeleton fragments shorter than this are detector noise, not structure.
+    min_length_m: float = 500.0
+    #: Douglas-Peucker tolerance. Large enough to drop the pixel staircase, small enough to keep
+    #: the curvature that distinguishes a fault trace from a straight-line fit to one.
+    simplify_tolerance_m: float = 30.0
+    #: Connected consensus blobs smaller than this never become a line.
+    min_blob_px: int = 24
+
+
+def _drop_small_blobs(mask: np.ndarray, min_px: int) -> np.ndarray:
+    """Remove connected components below ``min_px`` pixels.
+
+    Written out rather than calling ``skimage.morphology.remove_small_objects``: that function's
+    threshold parameter is mid-deprecation and its replacement inverts the boundary condition,
+    so the same call means different things on different supported scikit-image versions. The
+    minimum blob size decides what counts as structure, and it should not drift with a library
+    upgrade.
+    """
+
+    from scipy.ndimage import label
+
+    labelled, count = label(mask, structure=np.ones((3, 3), dtype=np.uint8))
+    if count == 0:
+        return mask
+    sizes = np.bincount(labelled.ravel())
+    keep = sizes >= min_px
+    keep[0] = False  # background
+    return keep[labelled]
+
+
+def _skeleton_polylines(skeleton: np.ndarray) -> list[list[tuple[int, int]]]:
+    """Walk a one-pixel-wide skeleton into ordered pixel chains.
+
+    Junction pixels are removed first, which splits the skeleton where three or more arms meet.
+    What remains is a set of simple chains, each traced from one end to the other. Cutting at
+    junctions is deliberate: a branch point is where two structures cross or a trace forks, and
+    merging them into one polyline would invent a feature that runs through both.
+    """
+
+    from scipy.ndimage import convolve, label
+
+    if not skeleton.any():
+        return []
+    filled = skeleton.astype(np.uint8)
+    neighbours = convolve(filled, np.ones((3, 3), dtype=np.uint8), mode="constant") - filled
+    chains = skeleton & (neighbours < 3)
+    labelled, count = label(chains, structure=np.ones((3, 3), dtype=np.uint8))
+
+    polylines: list[list[tuple[int, int]]] = []
+    for index in range(1, int(count) + 1):
+        pixels = {(int(r), int(c)) for r, c in np.argwhere(labelled == index)}
+        if len(pixels) < 2:
+            continue
+        adjacency = {
+            pixel: [
+                (pixel[0] + dr, pixel[1] + dc)
+                for dr in (-1, 0, 1)
+                for dc in (-1, 0, 1)
+                if (dr or dc) and (pixel[0] + dr, pixel[1] + dc) in pixels
+            ]
+            for pixel in pixels
+        }
+        # Start from an end. A closed loop has none, so any pixel will do.
+        ends = [pixel for pixel, linked in adjacency.items() if len(linked) == 1]
+        start = min(ends) if ends else min(pixels)
+        ordered = [start]
+        seen = {start}
+        current = start
+        while True:
+            step = next((nxt for nxt in adjacency[current] if nxt not in seen), None)
+            if step is None:
+                break
+            ordered.append(step)
+            seen.add(step)
+            current = step
+        if len(ordered) >= 2:
+            polylines.append(ordered)
+    return polylines
+
+
+def extract_curvilinear_lineaments(
+    hillshade_paths: list[Path],
+    *,
+    params: CurvilinearParams = CurvilinearParams(),
+):
+    """Trace lineaments as polylines that follow the terrain rather than straight segments.
+
+    A Hough transform answers "where are the straight lines", which is the wrong question for
+    structure: a fault trace bends, and Hough either fragments it into a dozen chords or misses
+    it. The consensus edges are skeletonised to one-pixel width and walked into polylines
+    instead, so a curving feature is recorded once, with its shape.
+
+    ``sinuosity`` — traced length over end-to-end distance — is carried through because it is
+    what separates the two things this detector cannot tell apart on its own: a drainage line
+    wanders, a fault trace tends straighter. It is a reviewing aid, not a classification.
+
+    Every output is a MACHINE DRAFT, identically to :func:`extract_lineaments`.
+    """
+
+    try:
+        morphology = import_module("skimage.morphology")
+    except ImportError as exc:  # pragma: no cover - optional dependency
+        raise LineamentError("scikit-image not installed (pip install scikit-image)") from exc
+
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    support, transform, crs, family_edges = _consensus_support(
+        hillshade_paths,
+        canny_sigma=params.canny_sigma,
+        min_family_support=params.min_family_support,
+    )
+    consensus = support >= params.min_family_support
+    if params.min_blob_px > 0:
+        consensus = _drop_small_blobs(consensus, params.min_blob_px)
+    skeleton = morphology.skeletonize(consensus)
+
+    pixel_m = abs(float(transform.a))
+    records: list[dict[str, object]] = []
+    geoms = []
+    for chain in _skeleton_polylines(skeleton):
+        points = [
+            cast(tuple[float, float], transform * (column + 0.5, row + 0.5))
+            for row, column in chain
+        ]
+        line = LineString(points)
+        if line.length < params.min_length_m:
+            continue
+        simplified = line.simplify(params.simplify_tolerance_m)
+        if simplified.length < params.min_length_m:
+            continue
+        start, end = simplified.coords[0], simplified.coords[-1]
+        span = math.dist(start, end)
+        azimuth = math.degrees(math.atan2(end[0] - start[0], end[1] - start[1])) % 180.0
+        rows = np.array([row for row, _ in chain])
+        columns = np.array([column for _, column in chain])
+        records.append(
+            {
+                "length_m": round(simplified.length, 1),
+                "straight_length_m": round(span, 1),
+                # 1.0 is a perfectly straight trace; drainage typically runs well above it.
+                "sinuosity": round(simplified.length / span, 3) if span > 0 else 0.0,
+                "azimuth_deg": round(azimuth, 1),
+                "vertex_count": len(simplified.coords),
+                "n_illumination_axes": int(len(family_edges)),
+                "evidence_axes": int(np.median(support[rows, columns])),
+                "pixel_size_m": round(pixel_m, 3),
+                "validation_status": DRAFT_VALIDATION,
+                "limitation": DRAFT_LIMITATION,
+                "source": "multi-azimuth hillshade Canny+skeleton trace (deterministic first pass)",
+            }
+        )
+        geoms.append(simplified)
     return gpd.GeoDataFrame(records, geometry=geoms, crs=crs)  # ty: ignore[no-matching-overload]
