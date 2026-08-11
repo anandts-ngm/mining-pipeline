@@ -13,8 +13,8 @@ from typing import cast
 
 import pytest
 
-from buduunkhad.core.execution_policy import ExecutionMode
-from buduunkhad.core.publication_manifest import (
+from mining_pipeline.core.execution_policy import ExecutionMode
+from mining_pipeline.core.publication_manifest import (
     AGGREGATION_NOTICE,
     PUBLICATION_MANIFEST_FORMAT_VERSION,
     CompatibilityRunManifest,
@@ -25,7 +25,7 @@ from buduunkhad.core.publication_manifest import (
     publication_id_for,
     publication_status_for,
 )
-from buduunkhad.core.publish import (
+from mining_pipeline.core.publish import (
     PublishError,
     _package_file_claims,
     backup_raw_archive,
@@ -482,7 +482,7 @@ def test_publish_copies_versioned_with_index(tmp_path):
 
 def test_publish_flattens_qgz_datasources(tmp_path):
     """The published .qgz must resolve its layers in the flat PhaseNN/ layout."""
-    from buduunkhad.core.qgis_project import QgzLayer, read_qgz_layers, write_layered_qgz
+    from mining_pipeline.core.qgis_project import QgzLayer, read_qgz_layers, write_layered_qgz
 
     out = tmp_path / "out"
     (out / "01_Phase_1_Data_Audit_and_Master_GIS_Setup" / "08_Master_QGIS_Project_Setup").mkdir(
@@ -608,7 +608,7 @@ def test_single_phase_publication_has_bound_provenance(tmp_path, monkeypatch):
     deliverable.write_text("candidate,score\nA,75\n", encoding="utf-8")
     runs = tmp_path / "runs"
     _bind_publication_outputs(runs, out)
-    monkeypatch.setattr("buduunkhad.core.publish._git_commit_sha", lambda _root: "a" * 40)
+    monkeypatch.setattr("mining_pipeline.core.publish._git_commit_sha", lambda _root: "a" * 40)
 
     result = publish(
         out,
@@ -710,7 +710,7 @@ def test_git_metadata_unavailable_is_recorded_truthfully(tmp_path, monkeypatch):
     output.write_text("id\n1\n", encoding="utf-8")
     runs = tmp_path / "runs"
     _bind_publication_outputs(runs, out)
-    monkeypatch.setattr("buduunkhad.core.publish._git_commit_sha", lambda _root: None)
+    monkeypatch.setattr("mining_pipeline.core.publish._git_commit_sha", lambda _root: None)
 
     result = publish(out, tmp_path / "staging", "unknown-git", runs_root=runs)
 
@@ -724,7 +724,7 @@ def test_publication_id_is_stable_for_identical_identity_inputs(tmp_path, monkey
     output.write_text("feature_id\nA\n", encoding="utf-8")
     runs = tmp_path / "runs"
     _bind_publication_outputs(runs, out)
-    monkeypatch.setattr("buduunkhad.core.publish._git_commit_sha", lambda _root: "b" * 40)
+    monkeypatch.setattr("mining_pipeline.core.publish._git_commit_sha", lambda _root: "b" * 40)
 
     first = publish(
         out,
@@ -776,8 +776,8 @@ def test_publication_manifest_leaks_no_paths_roots_or_credentials(tmp_path, monk
     runs = tmp_path / "machine" / "runs"
     _bind_publication_outputs(runs, out)
     secrets = {
-        "BUDUUNKHAD_RAW_ROOT": str(tmp_path / "private-raw"),
-        "BUDUUNKHAD_SNAPSHOT_ROOT": str(tmp_path / "private-snapshot"),
+        "MINING_PIPELINE_RAW_ROOT": str(tmp_path / "private-raw"),
+        "MINING_PIPELINE_SNAPSHOT_ROOT": str(tmp_path / "private-snapshot"),
         "OPENAI" + "_API_KEY": "synthetic-redacted-value",
         "AWS_SECRET" + "_ACCESS_KEY": "synthetic-redacted-aws-value",
     }
@@ -859,7 +859,7 @@ def test_source_output_changed_during_copy_is_rejected(tmp_path, monkeypatch):
             output.write_bytes(b"changed-during-copy")
         return copied
 
-    monkeypatch.setattr("buduunkhad.core.publish.shutil.copy2", copy_then_mutate)
+    monkeypatch.setattr("mining_pipeline.core.publish.shutil.copy2", copy_then_mutate)
 
     with pytest.raises(PublishError, match="source output changed while publishing"):
         publish(out, tmp_path / "staging", "copy-race", runs_root=runs)
@@ -1186,7 +1186,7 @@ def test_publication_identity_changes_for_every_recorded_identity_group(tmp_path
     output.write_bytes(b"master")
     runs = tmp_path / "runs"
     _bind_publication_outputs(runs, out)
-    monkeypatch.setattr("buduunkhad.core.publish._git_commit_sha", lambda _root: "a" * 40)
+    monkeypatch.setattr("mining_pipeline.core.publish._git_commit_sha", lambda _root: "a" * 40)
     result = publish(out, tmp_path / "staging", "identity", runs_root=runs)
     manifest = load_publication_manifest(result.dest)
     phase = manifest.phases[0]
@@ -1264,7 +1264,7 @@ def test_publication_identity_changes_for_every_recorded_identity_group(tmp_path
 
 
 def test_publish_accepts_current_pipeline_run_manifest_contract(raw_archive):
-    from buduunkhad.pipeline import run_pipeline
+    from mining_pipeline.pipeline import run_pipeline
 
     config, register, _raw = raw_archive
     source_run = run_pipeline(config, register, only=["00"], dry_run=False)
@@ -1291,7 +1291,7 @@ def test_publish_accepts_current_pipeline_run_manifest_contract(raw_archive):
 
 
 def test_recomputed_publication_id_cannot_change_source_execution_mode(raw_archive):
-    from buduunkhad.pipeline import run_pipeline
+    from mining_pipeline.pipeline import run_pipeline
 
     config, register, _raw = raw_archive
     source_run = run_pipeline(config, register, only=["00"], dry_run=False)
@@ -1318,7 +1318,7 @@ def test_recomputed_publication_id_cannot_change_source_execution_mode(raw_archi
 
 
 def test_publish_keeps_run_manifest_v2_0_compatibility(raw_archive):
-    from buduunkhad.pipeline import run_pipeline
+    from mining_pipeline.pipeline import run_pipeline
 
     config, register, _raw = raw_archive
     source_run = run_pipeline(config, register, only=["00"], dry_run=False)
@@ -1350,7 +1350,7 @@ def test_publish_keeps_run_manifest_v2_0_compatibility(raw_archive):
 
 
 def test_run_isolated_publication_requires_one_exact_run(raw_archive):
-    from buduunkhad.pipeline import run_pipeline
+    from mining_pipeline.pipeline import run_pipeline
 
     config, register, _raw = raw_archive
     run_pipeline(config, register, only=["00"], dry_run=False)
@@ -1366,8 +1366,8 @@ def test_run_isolated_publication_requires_one_exact_run(raw_archive):
 
 
 def test_exact_run_publication_ignores_mutable_current_view_and_is_idempotent(raw_archive):
-    from buduunkhad.core.paths import phase_dir
-    from buduunkhad.pipeline import run_pipeline
+    from mining_pipeline.core.paths import phase_dir
+    from mining_pipeline.pipeline import run_pipeline
 
     config, register, _raw = raw_archive
     source_run = run_pipeline(config, register, only=["00"], dry_run=False)
@@ -1409,7 +1409,7 @@ def test_exact_run_publication_ignores_mutable_current_view_and_is_idempotent(ra
 
 
 def test_exact_run_publication_mutation_fails_without_partial_package(raw_archive):
-    from buduunkhad.pipeline import run_pipeline
+    from mining_pipeline.pipeline import run_pipeline
 
     config, register, _raw = raw_archive
     source_run = run_pipeline(config, register, only=["00"], dry_run=False)
@@ -1435,7 +1435,7 @@ def test_exact_run_publication_mutation_fails_without_partial_package(raw_archiv
 def test_package_version_authorities_are_synchronized():
     import tomllib
 
-    from buduunkhad import __version__
+    from mining_pipeline import __version__
 
     project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
     assert project["project"]["version"] == __version__ == "0.8.1"
@@ -1445,7 +1445,7 @@ def test_publish_cli_keeps_existing_options_and_adds_repeatable_source_run_selec
     from click import unstyle
     from typer.testing import CliRunner
 
-    from buduunkhad.cli import app
+    from mining_pipeline.cli import app
 
     result = CliRunner().invoke(app, ["publish", "--help"])
     help_text = unstyle(result.stdout)

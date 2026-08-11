@@ -32,9 +32,9 @@ implementation_coverage:
     resolution_refs: [METH-DISC-007, METH-DISC-008, METH-DISC-009]
     adopted_behavior: Hash the complete raw tree, preserve parent-sidecar bundles, copy every registered and supplementary source into the isolated Phase 00 archive, and verify the source tree is unchanged.
     implementation_refs:
-      - src/buduunkhad/phases/phase00_archive.py::Phase00Archive.run
-      - src/buduunkhad/core/raw_guard.py::build_checksum_records
-      - src/buduunkhad/core/sidecars.py::copy_bundle
+      - src/mining_pipeline/phases/phase00_archive.py::Phase00Archive.run
+      - src/mining_pipeline/core/raw_guard.py::build_checksum_records
+      - src/mining_pipeline/core/sidecars.py::copy_bundle
     output_refs:
       - 00_Raw_Files_Archive/<evidence-group>/<source-bundle>
       - 00_Raw_Files_Archive/08_Supplementary_Source_Documents/<source-relative-path>
@@ -60,8 +60,8 @@ implementation_coverage:
     resolution_refs: [METH-DISC-001, METH-DISC-009]
     adopted_behavior: Preserve all 79 registered identities and record exact filenames, source grouping, working-copy state, hashes, gaps, and methodology actions without renumbering the master register.
     implementation_refs:
-      - src/buduunkhad/phases/phase00_archive.py::Phase00Archive._inventory_row
-      - src/buduunkhad/phases/phase00_archive.py::Phase00Archive._catalog_rows
+      - src/mining_pipeline/phases/phase00_archive.py::Phase00Archive._inventory_row
+      - src/mining_pipeline/phases/phase00_archive.py::Phase00Archive._catalog_rows
     output_refs:
       - XV-023222_Buduunkhad_79Input_Master_Inventory.xlsx
       - XV-023222_Buduunkhad_Source_Data_Readme.docx
@@ -80,8 +80,8 @@ implementation_coverage:
     resolution_refs: [METH-DISC-007]
     adopted_behavior: Permit no AI or inferred metadata path to rename, relocate, overwrite, synthesize, or approve a raw source; Phase 00 identity comes only from exact files, manifests, and deterministic hashes.
     implementation_refs:
-      - src/buduunkhad/phases/phase00_archive.py::Phase00Archive.run
-      - src/buduunkhad/core/raw_guard.py::assert_not_raw_write
+      - src/mining_pipeline/phases/phase00_archive.py::Phase00Archive.run
+      - src/mining_pipeline/core/raw_guard.py::assert_not_raw_write
     output_refs:
       - XV-023222_Buduunkhad_Raw_Data_Integrity_Log.xlsx
       - SHA-256_Checksum_Register.csv

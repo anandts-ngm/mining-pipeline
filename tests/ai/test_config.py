@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from buduunkhad.config import (
+from mining_pipeline.config import (
     AIConfig,
     AIPhase03SourceConfig,
     AIPhase03WorkflowConfig,

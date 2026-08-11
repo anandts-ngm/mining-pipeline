@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from buduunkhad.core import dem
+from mining_pipeline.core import dem
 
 
 def test_slope_flat_is_zero():

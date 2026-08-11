@@ -21,26 +21,26 @@ from shapely.affinity import translate
 from shapely.geometry import GeometryCollection, Point, Polygon, mapping, shape
 from typer.testing import CliRunner
 
-from buduunkhad.ai.contracts import AIUsage, RasterTileLocator, TaskType
-from buduunkhad.ai.fingerprint import sha256_file
-from buduunkhad.cli import app
-from buduunkhad.core.qgis_project import read_qgz_layers
-from buduunkhad.core.results_view import materialize_results_view
-from buduunkhad.core.run_storage import (
+from mining_pipeline.ai.contracts import AIUsage, RasterTileLocator, TaskType
+from mining_pipeline.ai.fingerprint import sha256_file
+from mining_pipeline.cli import app
+from mining_pipeline.core.qgis_project import read_qgz_layers
+from mining_pipeline.core.results_view import materialize_results_view
+from mining_pipeline.core.run_storage import (
     RunLayout,
     RunStorageError,
     seal_and_finalize_phase,
 )
-from buduunkhad.geospatial_ai.draft_gpkg import process_validated_response
-from buduunkhad.geospatial_ai.integrated_review import (
+from mining_pipeline.geospatial_ai.draft_gpkg import process_validated_response
+from mining_pipeline.geospatial_ai.integrated_review import (
     build_integrated_phase03_review_project,
 )
-from buduunkhad.geospatial_ai.manifests import (
+from mining_pipeline.geospatial_ai.manifests import (
     ResponseOrigin,
     SavedProviderResponse,
 )
-from buduunkhad.geospatial_ai.path_safety import StorageRoots
-from buduunkhad.geospatial_ai.phase03_handoff import (
+from mining_pipeline.geospatial_ai.path_safety import StorageRoots
+from mining_pipeline.geospatial_ai.phase03_handoff import (
     Phase03EvidenceState,
     Phase03HandoffError,
     Phase03ReviewDecision,
@@ -48,10 +48,10 @@ from buduunkhad.geospatial_ai.phase03_handoff import (
     import_ai_draft_review_package,
     promote_reviewed_evidence,
 )
-from buduunkhad.geospatial_ai.requests import prepare_request_package
-from buduunkhad.geospatial_ai.responses import ingest_saved_response
-from buduunkhad.geospatial_ai.schemas import DraftLayerName
-from buduunkhad.geospatial_ai.tiles import TileParameters
+from mining_pipeline.geospatial_ai.requests import prepare_request_package
+from mining_pipeline.geospatial_ai.responses import ingest_saved_response
+from mining_pipeline.geospatial_ai.schemas import DraftLayerName
+from mining_pipeline.geospatial_ai.tiles import TileParameters
 
 FIXTURE = Path("tests/fixtures/ai_vertical_slice_response.json")
 
@@ -1189,12 +1189,12 @@ def test_phase03_handoff_cli_runs_without_provider_key(
 ) -> None:
     roots = handoff_case.roots
     environment = {
-        "BUDUUNKHAD_RAW_ROOT": roots.raw_root,
-        "BUDUUNKHAD_WORKFLOW_DOCS_ROOT": roots.workflow_docs_root,
-        "BUDUUNKHAD_SNAPSHOT_ROOT": roots.snapshot_root,
-        "BUDUUNKHAD_WORK_ROOT": roots.work_root,
-        "BUDUUNKHAD_EVAL_ROOT": roots.eval_root,
-        "BUDUUNKHAD_PUBLISH_ROOT": roots.publish_root,
+        "MINING_PIPELINE_RAW_ROOT": roots.raw_root,
+        "MINING_PIPELINE_WORKFLOW_DOCS_ROOT": roots.workflow_docs_root,
+        "MINING_PIPELINE_SNAPSHOT_ROOT": roots.snapshot_root,
+        "MINING_PIPELINE_EXACT_WORK_ROOT": roots.work_root,
+        "MINING_PIPELINE_EVAL_ROOT": roots.eval_root,
+        "MINING_PIPELINE_PUBLISH_ROOT": roots.publish_root,
     }
     for name, value in environment.items():
         assert value is not None

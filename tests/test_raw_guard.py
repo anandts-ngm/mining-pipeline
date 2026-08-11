@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from buduunkhad.core import raw_guard
-from buduunkhad.core.raw_guard import RawReadOnlyError
+from mining_pipeline.core import raw_guard
+from mining_pipeline.core.raw_guard import RawReadOnlyError
 
 
 def test_open_raw_refuses_write_modes(tmp_path):

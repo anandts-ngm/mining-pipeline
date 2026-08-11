@@ -5,8 +5,8 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from buduunkhad.cli import app
-from buduunkhad.geospatial_ai.readiness import (
+from mining_pipeline.cli import app
+from mining_pipeline.geospatial_ai.readiness import (
     build_methodology_readiness_report,
     render_methodology_readiness_report,
 )

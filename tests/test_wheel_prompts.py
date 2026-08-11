@@ -13,11 +13,11 @@ import pytest
 
 
 def test_installed_wheel_loads_packaged_prompt_registry(tmp_path: Path) -> None:
-    wheel_value = os.environ.get("BUDUUNKHAD_TEST_WHEEL")
+    wheel_value = os.environ.get("MINING_PIPELINE_TEST_WHEEL")
     if wheel_value is None:
         pytest.skip("exact wheel smoke test is activated by the post-build CI step")
     wheel = Path(wheel_value).resolve()
-    expected_sha256 = os.environ.get("BUDUUNKHAD_TEST_WHEEL_SHA256")
+    expected_sha256 = os.environ.get("MINING_PIPELINE_TEST_WHEEL_SHA256")
     assert wheel.is_file()
     if expected_sha256 is not None:
         assert hashlib.sha256(wheel.read_bytes()).hexdigest() == expected_sha256
@@ -34,42 +34,42 @@ def test_installed_wheel_loads_packaged_prompt_registry(tmp_path: Path) -> None:
     with zipfile.ZipFile(wheel) as archive:
         names = set(archive.namelist())
     expected_resources = {
-        "buduunkhad/core/aster_readiness.py",
-        "buduunkhad/core/boundary_validation.py",
-        "buduunkhad/core/evidence_manifest.py",
-        "buduunkhad/core/georeference.py",
-        "buduunkhad/core/deposit_models.py",
-        "buduunkhad/core/prospect_scoring.py",
-        "buduunkhad/geospatial_ai/phase03_source_workflow.py",
-        "buduunkhad/readiness_cli.py",
-        "buduunkhad/prompt_data/registry.yaml",
-        "buduunkhad/prompt_data/prompt-lock.yaml",
-        "buduunkhad/prompt_data/fixtures/document_extraction/1.0.0/system.txt",
-        "buduunkhad/prompt_data/fixtures/document_extraction/1.0.0/user.txt",
-        "buduunkhad/prompt_data/fixtures/feature_critique/1.0.0/system.txt",
-        "buduunkhad/prompt_data/fixtures/feature_critique/1.0.0/user.txt",
-        "buduunkhad/prompt_data/vertical/geological_feature_proposal/1.0.0/system.txt",
-        "buduunkhad/prompt_data/vertical/geological_feature_proposal/1.0.0/user.txt",
-        "buduunkhad/prompt_data/vertical/legend_extraction/1.0.0/system.txt",
-        "buduunkhad/prompt_data/vertical/legend_extraction/1.0.0/user.txt",
-        "buduunkhad/prompt_data/vertical/map_feature_interpretation/1.0.0/system.txt",
-        "buduunkhad/prompt_data/vertical/map_feature_interpretation/1.0.0/user.txt",
-        "buduunkhad/prompt_data/vertical/feature_critique/1.0.0/system.txt",
-        "buduunkhad/prompt_data/vertical/feature_critique/1.0.0/user.txt",
-        "buduunkhad/schema_data/contracts.json",
-        "buduunkhad/methodology_data/authority.yaml",
-        "buduunkhad/methodology_data/automation_boundaries.yaml",
-        "buduunkhad/methodology_data/automation_readiness.yaml",
-        "buduunkhad/methodology_data/execution_policy.yaml",
-        "buduunkhad/methodology_data/discrepancies.yaml",
-        "buduunkhad/methodology_data/phase00.yaml",
-        "buduunkhad/methodology_data/phase01.yaml",
-        "buduunkhad/methodology_data/phase02.yaml",
-        "buduunkhad/methodology_data/phase02_processing.yaml",
-        "buduunkhad/methodology_data/phase03.yaml",
-        "buduunkhad/methodology_data/phase04.yaml",
-        "buduunkhad/methodology_data/phase04_migration.yaml",
-        "buduunkhad/methodology_data/phase05.yaml",
+        "mining_pipeline/core/aster_readiness.py",
+        "mining_pipeline/core/boundary_validation.py",
+        "mining_pipeline/core/evidence_manifest.py",
+        "mining_pipeline/core/georeference.py",
+        "mining_pipeline/core/deposit_models.py",
+        "mining_pipeline/core/prospect_scoring.py",
+        "mining_pipeline/geospatial_ai/phase03_source_workflow.py",
+        "mining_pipeline/readiness_cli.py",
+        "mining_pipeline/prompt_data/registry.yaml",
+        "mining_pipeline/prompt_data/prompt-lock.yaml",
+        "mining_pipeline/prompt_data/fixtures/document_extraction/1.0.0/system.txt",
+        "mining_pipeline/prompt_data/fixtures/document_extraction/1.0.0/user.txt",
+        "mining_pipeline/prompt_data/fixtures/feature_critique/1.0.0/system.txt",
+        "mining_pipeline/prompt_data/fixtures/feature_critique/1.0.0/user.txt",
+        "mining_pipeline/prompt_data/vertical/geological_feature_proposal/1.0.0/system.txt",
+        "mining_pipeline/prompt_data/vertical/geological_feature_proposal/1.0.0/user.txt",
+        "mining_pipeline/prompt_data/vertical/legend_extraction/1.0.0/system.txt",
+        "mining_pipeline/prompt_data/vertical/legend_extraction/1.0.0/user.txt",
+        "mining_pipeline/prompt_data/vertical/map_feature_interpretation/1.0.0/system.txt",
+        "mining_pipeline/prompt_data/vertical/map_feature_interpretation/1.0.0/user.txt",
+        "mining_pipeline/prompt_data/vertical/feature_critique/1.0.0/system.txt",
+        "mining_pipeline/prompt_data/vertical/feature_critique/1.0.0/user.txt",
+        "mining_pipeline/schema_data/contracts.json",
+        "mining_pipeline/methodology_data/authority.yaml",
+        "mining_pipeline/methodology_data/automation_boundaries.yaml",
+        "mining_pipeline/methodology_data/automation_readiness.yaml",
+        "mining_pipeline/methodology_data/execution_policy.yaml",
+        "mining_pipeline/methodology_data/discrepancies.yaml",
+        "mining_pipeline/methodology_data/phase00.yaml",
+        "mining_pipeline/methodology_data/phase01.yaml",
+        "mining_pipeline/methodology_data/phase02.yaml",
+        "mining_pipeline/methodology_data/phase02_processing.yaml",
+        "mining_pipeline/methodology_data/phase03.yaml",
+        "mining_pipeline/methodology_data/phase04.yaml",
+        "mining_pipeline/methodology_data/phase04_migration.yaml",
+        "mining_pipeline/methodology_data/phase05.yaml",
     }
     assert expected_resources <= names
     subprocess.run(
@@ -94,28 +94,28 @@ def test_installed_wheel_loads_packaged_prompt_registry(tmp_path: Path) -> None:
     target_repr = repr(str(target))
     script = f"""
 from pathlib import Path
-import buduunkhad
-from buduunkhad.ai.prompts import PromptRegistry, default_schema_registry
-from buduunkhad.core.boundary_validation import (
+import mining_pipeline
+from mining_pipeline.ai.prompts import PromptRegistry, default_schema_registry
+from mining_pipeline.core.boundary_validation import (
     BOUNDARY_ACCEPTANCE_FORMAT_VERSION,
     BOUNDARY_REVIEW_FORMAT_VERSION,
     BOUNDARY_VALIDATION_FORMAT_VERSION,
 )
-from buduunkhad.core.evidence_manifest import (
+from mining_pipeline.core.evidence_manifest import (
     EVIDENCE_CATALOG_FORMAT_VERSION,
     EVIDENCE_MANIFEST_FORMAT_VERSION,
 )
-from buduunkhad.core.execution_policy import ExecutionMode, load_execution_policy
-from buduunkhad.core.georeference import GEOREFERENCE_ACCEPTANCE_FORMAT_VERSION
-from buduunkhad.core.deposit_models import PHASE03_HANDOFF_FORMAT_VERSION
-from buduunkhad.core.prospect_scoring import PHASE04_RESULT_FORMAT_VERSION
-from buduunkhad.core.publication_manifest import PUBLICATION_MANIFEST_FORMAT_VERSION
-from buduunkhad.core.run_storage import (
+from mining_pipeline.core.execution_policy import ExecutionMode, load_execution_policy
+from mining_pipeline.core.georeference import GEOREFERENCE_ACCEPTANCE_FORMAT_VERSION
+from mining_pipeline.core.deposit_models import PHASE03_HANDOFF_FORMAT_VERSION
+from mining_pipeline.core.prospect_scoring import PHASE04_RESULT_FORMAT_VERSION
+from mining_pipeline.core.publication_manifest import PUBLICATION_MANIFEST_FORMAT_VERSION
+from mining_pipeline.core.run_storage import (
     RUN_MANIFEST_FORMAT_VERSION,
     SUPPORTED_RUN_MANIFEST_FORMAT_VERSIONS,
     SourcePhaseBinding,
 )
-from buduunkhad.geospatial_ai.methodology import (
+from mining_pipeline.geospatial_ai.methodology import (
     load_authority_registry,
     load_automation_readiness,
     load_discrepancy_registry,
@@ -124,7 +124,7 @@ from buduunkhad.geospatial_ai.methodology import (
     load_phase_methodology,
 )
 
-assert str(Path(buduunkhad.__file__).resolve()).startswith(str(Path({target_repr}).resolve()))
+assert str(Path(mining_pipeline.__file__).resolve()).startswith(str(Path({target_repr}).resolve()))
 registry = PromptRegistry.load_packaged(schema_registry=default_schema_registry())
 prompt = registry.get("fixture.document-extraction", "1.0.0")
 critic = registry.get("fixture.feature-critique", "1.0.0")
@@ -150,7 +150,7 @@ assert all(
     for phase in (phase00, phase01, phase02)
 )
 assert phase05.phase_id == "05"
-assert buduunkhad.__version__ == "0.8.1"
+assert mining_pipeline.__version__ == "0.8.1"
 assert BOUNDARY_VALIDATION_FORMAT_VERSION == "1.0.0"
 assert BOUNDARY_REVIEW_FORMAT_VERSION == "1.0.0"
 assert BOUNDARY_ACCEPTANCE_FORMAT_VERSION == "1.0.0"

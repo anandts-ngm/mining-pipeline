@@ -10,8 +10,8 @@ import pytest
 import rasterio
 from rasterio.transform import from_origin
 
-from buduunkhad.geospatial_ai.path_safety import PathSafetyError, StorageRoots
-from buduunkhad.geospatial_ai.snapshots import (
+from mining_pipeline.geospatial_ai.path_safety import PathSafetyError, StorageRoots
+from mining_pipeline.geospatial_ai.snapshots import (
     import_phase03_snapshot_source,
     load_snapshot_import_authority,
     verify_phase03_snapshot_source,

@@ -6,7 +6,7 @@ from datetime import timedelta, timezone
 import pytest
 from pydantic import ValidationError
 
-from buduunkhad.ai.artifacts import (
+from mining_pipeline.ai.artifacts import (
     AIArtifact,
     AIArtifactContentRecord,
     ArtifactContractError,
@@ -15,14 +15,14 @@ from buduunkhad.ai.artifacts import (
     build_artifact,
     validate_artifact_authority,
 )
-from buduunkhad.ai.catalog import (
+from mining_pipeline.ai.catalog import (
     ArtifactIdentityCollisionError,
     ArtifactResolutionError,
     InMemoryArtifactCatalog,
     InMemoryProvenanceResolver,
     InMemorySourceAssetCatalog,
 )
-from buduunkhad.ai.contracts import (
+from mining_pipeline.ai.contracts import (
     AIJobStatus,
     AIResponse,
     AIResponseStatus,
@@ -37,13 +37,13 @@ from buduunkhad.ai.contracts import (
     SourceReference,
     TaskType,
 )
-from buduunkhad.ai.fingerprint import (
+from mining_pipeline.ai.fingerprint import (
     canonical_value_from_text,
     request_fingerprint,
     sha256_bytes,
     sha256_value,
 )
-from buduunkhad.ai.prompts import default_schema_registry
+from mining_pipeline.ai.prompts import default_schema_registry
 
 
 def _payload(scenario) -> DocumentExtraction:

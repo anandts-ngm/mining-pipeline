@@ -50,7 +50,7 @@ jobs:
         run: |
           rm -rf dist
           python -m build --wheel --no-isolation
-          mapfile -t wheels < <(find dist -maxdepth 1 -type f -name 'buduunkhad-*.whl' -print)
+          mapfile -t wheels < <(find dist -maxdepth 1 -type f -name 'mining_pipeline-*.whl' -print)
           test "${#wheels[@]}" -eq 1
           wheel="${wheels[0]}"
           sha256="$(sha256sum "$wheel" | cut -d ' ' -f 1)"
@@ -59,11 +59,11 @@ jobs:
 
       - name: Inspect wheel and smoke-test packaged prompts
         env:
-          BUDUUNKHAD_TEST_WHEEL: ${{ github.workspace }}/${{ steps.wheel.outputs.path }}
-          BUDUUNKHAD_TEST_WHEEL_SHA256: ${{ steps.wheel.outputs.sha256 }}
+          MINING_PIPELINE_TEST_WHEEL: ${{ github.workspace }}/${{ steps.wheel.outputs.path }}
+          MINING_PIPELINE_TEST_WHEEL_SHA256: ${{ steps.wheel.outputs.sha256 }}
         run: |
-          echo "$BUDUUNKHAD_TEST_WHEEL_SHA256  $BUDUUNKHAD_TEST_WHEEL" | sha256sum --check
-          python -m zipfile -l "$BUDUUNKHAD_TEST_WHEEL"
+          echo "$MINING_PIPELINE_TEST_WHEEL_SHA256  $MINING_PIPELINE_TEST_WHEEL" | sha256sum --check
+          python -m zipfile -l "$MINING_PIPELINE_TEST_WHEEL"
           pytest -q tests/test_wheel_prompts.py
 
       - name: Git diff check
@@ -126,7 +126,7 @@ jobs:
         run: |
           rm -rf dist
           python -m build --wheel --no-isolation
-          mapfile -t wheels < <(find dist -maxdepth 1 -type f -name 'buduunkhad-*.whl' -print)
+          mapfile -t wheels < <(find dist -maxdepth 1 -type f -name 'mining_pipeline-*.whl' -print)
           test "${#wheels[@]}" -eq 1
           wheel="${wheels[0]}"
           sha256="$(sha256sum "$wheel" | cut -d ' ' -f 1)"
@@ -135,8 +135,8 @@ jobs:
 
       - name: Run focused contracts and exact-wheel smoke test at the floor
         env:
-          BUDUUNKHAD_TEST_WHEEL: ${{ github.workspace }}/${{ steps.minimum-wheel.outputs.path }}
-          BUDUUNKHAD_TEST_WHEEL_SHA256: ${{ steps.minimum-wheel.outputs.sha256 }}
+          MINING_PIPELINE_TEST_WHEEL: ${{ github.workspace }}/${{ steps.minimum-wheel.outputs.path }}
+          MINING_PIPELINE_TEST_WHEEL_SHA256: ${{ steps.minimum-wheel.outputs.sha256 }}
         run: |
           python -c "import pydantic; assert pydantic.__version__.startswith('2.7.'), pydantic.__version__"
           pytest -q \
@@ -180,7 +180,7 @@ jobs:
         run: |
           PYTHON_BIN="$(command -v python)"
           sudo git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          sudo env "PATH=$PATH" BUDUUNKHAD_PROCESS_NETWORK_ISOLATED=1 \
+          sudo env "PATH=$PATH" MINING_PIPELINE_PROCESS_NETWORK_ISOLATED=1 \
             unshare --net -- "$PYTHON_BIN" -m pytest -q \
             tests/ai tests/test_ai_vertical_slice.py \
             tests/test_network_policy.py tests/test_repository_policy.py

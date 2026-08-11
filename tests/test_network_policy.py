@@ -79,7 +79,7 @@ def test_sequential_pytest_sessions_cannot_leave_guard_disabled(tmp_path: Path) 
     repository = Path(__file__).resolve().parents[1]
     probe = repository / "tests" / "network_guard_sequence_probe.py"
     env = os.environ.copy()
-    env["BUDUUNKHAD_NETWORK_SEQUENCE_PROBE"] = "1"
+    env["MINING_PIPELINE_NETWORK_SEQUENCE_PROBE"] = "1"
     env["PYTHONPATH"] = str(repository / "src")
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", str(probe)],
@@ -95,7 +95,7 @@ def test_sequential_pytest_sessions_cannot_leave_guard_disabled(tmp_path: Path) 
 def test_embedded_pytest_main_does_not_leak_network_monkeypatch(monkeypatch) -> None:
     repository = Path(__file__).resolve().parents[1]
     probe = repository / "tests" / "network_guard_sequence_probe.py"
-    monkeypatch.setenv("BUDUUNKHAD_NETWORK_SEQUENCE_PROBE", "1")
+    monkeypatch.setenv("MINING_PIPELINE_NETWORK_SEQUENCE_PROBE", "1")
     exit_code = pytest.main(
         [
             "-q",
@@ -112,7 +112,7 @@ def test_embedded_pytest_main_does_not_leak_network_monkeypatch(monkeypatch) -> 
 
 
 @pytest.mark.skipif(
-    os.environ.get("BUDUUNKHAD_PROCESS_NETWORK_ISOLATED") != "1",
+    os.environ.get("MINING_PIPELINE_PROCESS_NETWORK_ISOLATED") != "1",
     reason="exercised only inside the Linux CI network namespace",
 )
 def test_linux_process_isolation_blocks_subprocess_dns_and_connection() -> None:

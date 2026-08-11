@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from buduunkhad.core.execution_policy import (
+from mining_pipeline.core.execution_policy import (
     AuthorizationAction,
     ExecutionAuthorization,
     ExecutionMode,

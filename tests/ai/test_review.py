@@ -8,7 +8,7 @@ from typing import cast
 import pytest
 from pydantic import ValidationError
 
-from buduunkhad.ai.artifacts import (
+from mining_pipeline.ai.artifacts import (
     AIArtifact,
     ArtifactContractError,
     ArtifactValidatedEvent,
@@ -21,14 +21,14 @@ from buduunkhad.ai.artifacts import (
     ValidationRejectionBasis,
     validate_artifact_authority,
 )
-from buduunkhad.ai.catalog import (
+from mining_pipeline.ai.catalog import (
     ArtifactIdentityCollisionError,
     ArtifactResolutionError,
     InMemoryValidationAttestationCatalog,
     ProvenanceResolver,
 )
-from buduunkhad.ai.contracts import CritiqueVerdict, ReviewStatus
-from buduunkhad.ai.review import (
+from mining_pipeline.ai.contracts import CritiqueVerdict, ReviewStatus
+from mining_pipeline.ai.review import (
     InMemoryReviewerAuthorizer,
     ReviewTransitionError,
     approve_artifact,

@@ -7,14 +7,14 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
-from buduunkhad.ai.artifacts import (
+from mining_pipeline.ai.artifacts import (
     AIArtifact,
     ArtifactRejectedEvent,
     HumanApprovalAttestation,
     HumanRejectionBasis,
     ReviewerAuthorization,
 )
-from buduunkhad.ai.contracts import (
+from mining_pipeline.ai.contracts import (
     AIJob,
     AIJobStatus,
     AIRequest,
@@ -33,7 +33,7 @@ from buduunkhad.ai.contracts import (
     TaskType,
     ensure_supported_pydantic,
 )
-from buduunkhad.ai.fingerprint import request_fingerprint
+from mining_pipeline.ai.fingerprint import request_fingerprint
 
 
 def test_review_states_are_exact() -> None:

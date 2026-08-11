@@ -9,8 +9,8 @@ import pytest
 import rasterio
 from rasterio.transform import from_origin
 
-from buduunkhad.core import crs as crs_mod
-from buduunkhad.core import dem, raster_writers
+from mining_pipeline.core import crs as crs_mod
+from mining_pipeline.core import dem, raster_writers
 
 
 def _raster(

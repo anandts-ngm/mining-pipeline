@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from buduunkhad.ai.artifacts import (
+from mining_pipeline.ai.artifacts import (
     ActorConfigurationIdentity,
     AIArtifact,
     ArtifactReference,
@@ -19,13 +19,13 @@ from buduunkhad.ai.artifacts import (
     ValidatorRegistration,
     build_artifact,
 )
-from buduunkhad.ai.catalog import (
+from mining_pipeline.ai.catalog import (
     InMemoryArtifactCatalog,
     InMemoryProvenanceResolver,
     InMemorySourceAssetCatalog,
     InMemoryValidationAttestationCatalog,
 )
-from buduunkhad.ai.contracts import (
+from mining_pipeline.ai.contracts import (
     AIJob,
     AIJobStatus,
     AIRequest,
@@ -43,14 +43,18 @@ from buduunkhad.ai.contracts import (
     SourceReference,
     TaskType,
 )
-from buduunkhad.ai.fingerprint import (
+from mining_pipeline.ai.fingerprint import (
     canonical_json_text,
     request_fingerprint,
     sha256_bytes,
     sha256_value,
 )
-from buduunkhad.ai.prompts import PromptRegistry, default_schema_registry
-from buduunkhad.ai.review import InMemoryReviewerAuthorizer, approve_artifact, validate_artifact
+from mining_pipeline.ai.prompts import PromptRegistry, default_schema_registry
+from mining_pipeline.ai.review import (
+    InMemoryReviewerAuthorizer,
+    approve_artifact,
+    validate_artifact,
+)
 from tests.support import DeterministicTestProvider, test_response_id
 
 SHA_A = "a" * 64

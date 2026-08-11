@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from buduunkhad.core import sidecars
+from mining_pipeline.core import sidecars
 
 
 def test_is_sidecar():

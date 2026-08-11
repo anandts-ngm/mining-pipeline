@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from buduunkhad.core.georeference import (
+from mining_pipeline.core.georeference import (
     GcpMeasurement,
     GeoreferenceError,
     GeoreferenceMeasurementStatus,

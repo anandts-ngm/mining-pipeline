@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from buduunkhad.runtime_env import LocalEnvError, load_repository_env
+from mining_pipeline.runtime_env import LocalEnvError, load_repository_env
 
 _OPENAI_KEY_NAME = "OPENAI_" + "API_KEY"
 _FILE_KEY = "sk-" + "project-file-" + "value"
@@ -58,7 +58,7 @@ def test_repository_env_rejects_malformed_values(tmp_path: Path, content: str) -
 def test_repository_env_rejects_noncredential_variables(tmp_path: Path) -> None:
     config = _config(tmp_path)
     (tmp_path / ".env").write_text(
-        "BUDUUNKHAD_WORK_ROOT=C:/redirected\n",
+        "MINING_PIPELINE_EXACT_WORK_ROOT=C:/redirected\n",
         encoding="utf-8",
     )
 

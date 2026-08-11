@@ -11,7 +11,7 @@ import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
-from buduunkhad.core import raster_writers, sentinel
+from mining_pipeline.core import raster_writers, sentinel
 
 
 def _write_band(path: Path, value: int, *, scl: bool = False) -> Path:

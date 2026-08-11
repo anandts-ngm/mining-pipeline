@@ -46,9 +46,9 @@ implementation_coverage:
     resolution_refs: [METH-DISC-019, METH-DISC-025, METH-DISC-071]
     adopted_behavior: Reproject and clip each supported raster against the exact adopted Phase 01 AOI, preserve product-appropriate resolution and nodata, write valid EPSG:32647 COGs, and retain source and processing metadata on every output row.
     implementation_refs:
-      - src/buduunkhad/phases/phase02_remote_sensing.py::Phase02RemoteSensing._do_passthrough
-      - src/buduunkhad/core/raster_writers.py::write_cog
-      - src/buduunkhad/core/raster_writers.py::is_cog
+      - src/mining_pipeline/phases/phase02_remote_sensing.py::Phase02RemoteSensing._do_passthrough
+      - src/mining_pipeline/core/raster_writers.py::write_cog
+      - src/mining_pipeline/core/raster_writers.py::is_cog
     output_refs:
       - 02_Phase_2_Remote_Sensing_Preprocessing/<product-workflow>/<derived-raster>.tif
       - XV-023222_Buduunkhad_RemoteSensing_QAQC_Log.xlsx
@@ -72,10 +72,10 @@ implementation_coverage:
     resolution_refs: [METH-DISC-053]
     adopted_behavior: Apply the versioned 5 km terrain profile, generate deterministic elevation, multi-azimuth hillshade, slope, aspect, ruggedness, curvature and flow-accumulation COGs, and build 20 m contours plus controlled hydrology from the primary ALOS DEM.
     implementation_refs:
-      - src/buduunkhad/phases/phase02_remote_sensing.py::Phase02RemoteSensing._do_dem_elev
-      - src/buduunkhad/phases/phase02_remote_sensing.py::Phase02RemoteSensing._do_hydrology
-      - src/buduunkhad/core/dem.py::derive_terrain
-      - src/buduunkhad/core/hydrology.py::build_hydrology
+      - src/mining_pipeline/phases/phase02_remote_sensing.py::Phase02RemoteSensing._do_dem_elev
+      - src/mining_pipeline/phases/phase02_remote_sensing.py::Phase02RemoteSensing._do_hydrology
+      - src/mining_pipeline/core/dem.py::derive_terrain
+      - src/mining_pipeline/core/hydrology.py::build_hydrology
     output_refs:
       - XV023222_Buduunkhad_ALOS-PALSAR_DEM_12p5m_<5km-buffer>_EPSG32647_v01.tif
       - XV023222_Buduunkhad_Terrain_Derivatives_Index_v01.xlsx
@@ -101,9 +101,9 @@ implementation_coverage:
     resolution_refs: [METH-DISC-064, METH-DISC-071, METH-DISC-073]
     adopted_behavior: Process the registered received derivatives without claiming raw bands, and independently process the exact Phase-00-checksummed L2A SAFE archive using BOA scale/offset metadata, aligned B02/B03/B04/B08/B11/B12 and SCL on the adopted 10 m, 1 km-buffer EPSG:32647 grid.
     implementation_refs:
-      - src/buduunkhad/phases/phase02_remote_sensing.py::Phase02RemoteSensing._do_sentinel_safe
-      - src/buduunkhad/core/sentinel.py::resolve_safe_archive
-      - src/buduunkhad/core/sentinel.py::process_safe_archive
+      - src/mining_pipeline/phases/phase02_remote_sensing.py::Phase02RemoteSensing._do_sentinel_safe
+      - src/mining_pipeline/core/sentinel.py::resolve_safe_archive
+      - src/mining_pipeline/core/sentinel.py::process_safe_archive
     output_refs:
       - XV023222_Buduunkhad_Sentinel2_NaturalRGB_EPSG32647_v01.tif
       - XV023222_Buduunkhad_Sentinel2_Geology_RGB_B12_B08_B03_EPSG32647_v01.tif
@@ -132,10 +132,10 @@ implementation_coverage:
     resolution_refs: [METH-DISC-020, METH-DISC-021, METH-DISC-056, METH-DISC-061, METH-DISC-063]
     adopted_behavior: Validate the exact HDF and its subdatasets before use, extract and align supported bands, emit individually traceable indices, anomaly masks, score and polygon support products, and exclude the historical combined weighted formula with undocumented structure and lithology inputs.
     implementation_refs:
-      - src/buduunkhad/phases/phase02_remote_sensing.py::Phase02RemoteSensing._run_aster_chain
-      - src/buduunkhad/core/aster.py::compute_indices
-      - src/buduunkhad/core/aster.py::score_targets
-      - src/buduunkhad/core/aster_readiness.py::validate_aster_readiness
+      - src/mining_pipeline/phases/phase02_remote_sensing.py::Phase02RemoteSensing._run_aster_chain
+      - src/mining_pipeline/core/aster.py::compute_indices
+      - src/mining_pipeline/core/aster.py::score_targets
+      - src/mining_pipeline/core/aster_readiness.py::validate_aster_readiness
     output_refs:
       - XV023222_Buduunkhad_ASTER_<individual-index>_EPSG32647_v01.tif
       - XV023222_Buduunkhad_ASTER_<anomaly-mask>_EPSG32647_v01.tif
@@ -165,9 +165,9 @@ implementation_coverage:
     resolution_refs: [METH-DISC-049, METH-DISC-056, METH-DISC-074]
     adopted_behavior: Inventory the exact PAN and Blue/Green/Red/NIR bundle with RPC/EPH/TXT sidecars, orthorectify against registered ALOS DEM input 12 on the adopted 1 km AOI, and emit 1 m PAN, 4 m multispectral, RGB, false-colour, NDVI, Brovey pansharpening and machine-draft interpretation locally.
     implementation_refs:
-      - src/buduunkhad/phases/phase02_remote_sensing.py::Phase02RemoteSensing._do_kompsat_inventory
-      - src/buduunkhad/phases/phase02_remote_sensing.py::Phase02RemoteSensing._do_kompsat_processing
-      - src/buduunkhad/core/kompsat.py::process_bundle
+      - src/mining_pipeline/phases/phase02_remote_sensing.py::Phase02RemoteSensing._do_kompsat_inventory
+      - src/mining_pipeline/phases/phase02_remote_sensing.py::Phase02RemoteSensing._do_kompsat_processing
+      - src/mining_pipeline/core/kompsat.py::process_bundle
     output_refs:
       - XV023222_Buduunkhad_KOMPSAT2_PAN_Orthorectified_EPSG32647_v01.tif
       - XV023222_Buduunkhad_KOMPSAT2_MS_BandStack_BGRNIR_EPSG32647_v01.tif
@@ -196,8 +196,8 @@ implementation_coverage:
     resolution_refs: [METH-DISC-052, METH-DISC-065]
     adopted_behavior: Reproject registered input 75 at full extent as district context and input 76 against the 1 km AOI as detailed surface context, preserving both as visual-reference products without positive prospectivity meaning.
     implementation_refs:
-      - src/buduunkhad/phases/phase02_remote_sensing.py::Phase02RemoteSensing._do_passthrough
-      - src/buduunkhad/core/raster_writers.py::write_cog
+      - src/mining_pipeline/phases/phase02_remote_sensing.py::Phase02RemoteSensing._do_passthrough
+      - src/mining_pipeline/core/raster_writers.py::write_cog
     output_refs:
       - XV023222_Buduunkhad_GoogleMaps_BasemapImagery_RGB_2p4m_<full-extent>_EPSG32647_v01.tif
       - XV023222_Buduunkhad_HighResolution_RGB_SurfaceBasemap_0p15m_<1km-buffer>_EPSG32647_v01.tif
@@ -218,8 +218,8 @@ implementation_coverage:
     resolution_refs: []
     adopted_behavior: Permit deterministic machine lineament drafts and bounded AI interpretation proposals, but require AI_DRAFT lifecycle state and retain deterministic validation and qualified review boundaries before any accepted scientific use.
     implementation_refs:
-      - src/buduunkhad/phases/phase02_remote_sensing.py::Phase02RemoteSensing._do_lineaments
-      - src/buduunkhad/ai/artifacts.py::AIArtifact
+      - src/mining_pipeline/phases/phase02_remote_sensing.py::Phase02RemoteSensing._do_lineaments
+      - src/mining_pipeline/ai/artifacts.py::AIArtifact
     output_refs:
       - XV023222_Buduunkhad_DEM_Lineament_Draft_EPSG32647_v01.gpkg
       - AI_DRAFT review package

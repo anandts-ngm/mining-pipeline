@@ -8,7 +8,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from buduunkhad.core.qgis_project import (
+from mining_pipeline.core.qgis_project import (
     QgzExtent,
     QgzLayer,
     copy_qgz_rebased,

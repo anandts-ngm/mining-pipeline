@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from buduunkhad.geospatial_ai.methodology import (
+from mining_pipeline.geospatial_ai.methodology import (
     HISTORICAL_UNKNOWN,
     DiscrepancyRegistry,
     MethodologyDiscrepancy,
@@ -23,7 +23,7 @@ from buduunkhad.geospatial_ai.methodology import (
     load_phase_methodology,
     load_phase_methodology_from_checkout,
 )
-from buduunkhad.repository_policy import APPROVED_METHODOLOGY_DOCUMENTS
+from mining_pipeline.repository_policy import APPROVED_METHODOLOGY_DOCUMENTS
 
 REQUIRED_DISCREPANCY_IDS = {f"METH-DISC-{number:03d}" for number in range(1, 79)}
 METHODOLOGY_SNAPSHOT_SHA256 = "05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd"
@@ -134,7 +134,7 @@ def test_methodology_authority_and_all_phase_records_are_typed() -> None:
             assert source.external_reference is None
         else:
             assert source.external_reference is not None
-            assert source.external_reference.startswith("BUDUUNKHAD_WORKFLOW_DOCS_ROOT::")
+            assert source.external_reference.startswith("MINING_PIPELINE_WORKFLOW_DOCS_ROOT::")
         if source.repository_copy is not None:
             copy = repository_root / source.repository_copy
             assert copy.is_file() and not copy.is_symlink()
@@ -186,7 +186,7 @@ def test_external_authority_can_record_evidence_without_changing_authority() -> 
         {
             "source_id": "phase04.synthetic",
             "role": "phase-source",
-            "external_reference": "BUDUUNKHAD_WORKFLOW_DOCS_ROOT::phase04-synthetic",
+            "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::phase04-synthetic",
             "authority_status": "adopted",
             "existence_verified": True,
             "external_file_id": "drive-file-id-123",
@@ -206,7 +206,7 @@ def test_external_existence_verification_requires_complete_evidence() -> None:
     base = {
         "source_id": "phase04.synthetic",
         "role": "phase-source",
-        "external_reference": "BUDUUNKHAD_WORKFLOW_DOCS_ROOT::phase04-synthetic",
+        "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::phase04-synthetic",
         "authority_status": "adopted",
         "existence_verified": True,
     }
@@ -316,7 +316,7 @@ def test_unverified_external_id_does_not_claim_existence() -> None:
         {
             "source_id": "phase04.synthetic",
             "role": "phase-source",
-            "external_reference": "BUDUUNKHAD_WORKFLOW_DOCS_ROOT::phase04-synthetic",
+            "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::phase04-synthetic",
             "authority_status": "adopted",
             "existence_verified": False,
             "external_file_id": "drive-file-id-123",
@@ -337,7 +337,7 @@ def test_repository_copy_requires_complete_portable_identity() -> None:
     base = {
         "source_id": "phase04.synthetic",
         "role": "phase-source",
-        "external_reference": "BUDUUNKHAD_WORKFLOW_DOCS_ROOT::phase04-synthetic",
+        "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::phase04-synthetic",
         "authority_status": "reference-only",
         "expected_document": "guide.docx",
         "repository_copy": "docs/methodology/buduunkhad/phase_04/guide.docx",
@@ -875,8 +875,8 @@ def test_operational_readiness_preserves_real_evidence_and_owner_accepted_gaps()
 
 
 def test_phase02_processing_decisions_are_exact_and_support_only() -> None:
-    from buduunkhad.core.hydrology import HydrologyParams
-    from buduunkhad.phases import phase02_remote_sensing
+    from mining_pipeline.core.hydrology import HydrologyParams
+    from mining_pipeline.phases import phase02_remote_sensing
 
     contract = load_phase02_processing_contract()
     assert contract.scientific_use == "support-evidence-only"

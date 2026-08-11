@@ -12,19 +12,19 @@ import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import LineString, box
 
-from buduunkhad.geospatial_ai.path_safety import StorageRoots
-from buduunkhad.geospatial_ai.phase03_source_workflow import (
+from mining_pipeline.geospatial_ai.path_safety import StorageRoots
+from mining_pipeline.geospatial_ai.phase03_source_workflow import (
     Phase03SourceWorkflowError,
     load_phase03_overlap_review,
     load_phase03_source_workflow,
     prepare_phase03_source_workflow,
     review_phase03_draft_overlaps,
 )
-from buduunkhad.geospatial_ai.stitching import (
+from mining_pipeline.geospatial_ai.stitching import (
     OverlapReviewCandidate,
     review_candidate_overlaps,
 )
-from buduunkhad.geospatial_ai.tiles import TileParameters
+from mining_pipeline.geospatial_ai.tiles import TileParameters
 
 TARGET_CRS = "EPSG:32647"
 

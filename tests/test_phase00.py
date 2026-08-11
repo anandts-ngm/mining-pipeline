@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from buduunkhad.core import paths
-from buduunkhad.core.gates import GateStatus
-from buduunkhad.core.raw_guard import RawIntegrityError
-from buduunkhad.core.registers import read_checksum_register_csv
-from buduunkhad.phases.base import RunContext
-from buduunkhad.phases.phase00_archive import Phase00Archive
+from mining_pipeline.core import paths
+from mining_pipeline.core.gates import GateStatus
+from mining_pipeline.core.raw_guard import RawIntegrityError
+from mining_pipeline.core.registers import read_checksum_register_csv
+from mining_pipeline.phases.base import RunContext
+from mining_pipeline.phases.phase00_archive import Phase00Archive
 
 
 def _ctx(config, register, *, dry_run=False, override=False):
@@ -54,7 +54,7 @@ def test_phase00_real_run(raw_archive):
 
 def test_phase00_raw_is_untouched(raw_archive):
     config, register, raw_root = raw_archive
-    from buduunkhad.core import raw_guard
+    from mining_pipeline.core import raw_guard
 
     before = {r.relative_path: r.sha256 for r in raw_guard.build_checksum_records(raw_root)}
     ctx = _ctx(config, register)

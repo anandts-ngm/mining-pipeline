@@ -12,7 +12,7 @@ from typing import Literal, cast
 import pytest
 from pydantic import Field, PrivateAttr, RootModel, computed_field, model_serializer
 
-from buduunkhad.ai.contracts import (
+from mining_pipeline.ai.contracts import (
     AIUsage,
     CanonicalJSONValue,
     DocumentExtraction,
@@ -22,7 +22,7 @@ from buduunkhad.ai.contracts import (
     ReviewStatus,
     TaskType,
 )
-from buduunkhad.ai.providers import (
+from mining_pipeline.ai.providers import (
     AIProviderError,
     AnthropicProvider,
     OpenAIProvider,
@@ -36,8 +36,8 @@ from buduunkhad.ai.providers import (
     prohibit_provider_approval,
     validate_provider_output_contract,
 )
-from buduunkhad.ai.providers.openai import _strict_output_schema
-from buduunkhad.geospatial_ai.schemas import (
+from mining_pipeline.ai.providers.openai import _strict_output_schema
+from mining_pipeline.geospatial_ai.schemas import (
     FeatureCritiqueBatch,
     GeologicalFeatureProposalBatch,
     LegendExtraction,
@@ -161,11 +161,11 @@ def _call(provider: str) -> ProviderCall:
 
 
 def test_production_provider_exports_contain_only_live_neutral_boundary() -> None:
-    providers = importlib.import_module("buduunkhad.ai.providers")
+    providers = importlib.import_module("mining_pipeline.ai.providers")
     assert not hasattr(providers, "FakeAIProvider")
     assert not hasattr(providers, "ReplayAIProvider")
-    assert not (Path("src/buduunkhad/ai/providers") / "fake.py").exists()
-    assert not (Path("src/buduunkhad/ai/providers") / "replay.py").exists()
+    assert not (Path("src/mining_pipeline/ai/providers") / "fake.py").exists()
+    assert not (Path("src/mining_pipeline/ai/providers") / "replay.py").exists()
 
 
 def test_provider_sdks_are_not_imported_by_application_imports() -> None:

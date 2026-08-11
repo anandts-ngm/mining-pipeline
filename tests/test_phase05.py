@@ -12,11 +12,11 @@ import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
-from buduunkhad.core import drone_survey, vector_io
-from buduunkhad.core.execution_policy import ExecutionMode, resolve_execution_policy
-from buduunkhad.core.qaqc import Decision
-from buduunkhad.phases.base import RunContext
-from buduunkhad.phases.phase05_drone_lidar import Phase05DroneLidar
+from mining_pipeline.core import drone_survey, vector_io
+from mining_pipeline.core.execution_policy import ExecutionMode, resolve_execution_policy
+from mining_pipeline.core.qaqc import Decision
+from mining_pipeline.phases.base import RunContext
+from mining_pipeline.phases.phase05_drone_lidar import Phase05DroneLidar
 
 
 def _raster(path: Path, *, x: float, bands: int = 1, dtype: str = "float32") -> Path:
@@ -72,7 +72,7 @@ def _campaign(root: Path) -> Path:
         if number != 69:
             _las(block / "cloud_merged.las")
     _raster(colours / "Ortho_B1.tif", x=314_010, bands=4, dtype="uint8")
-    _raster(final / "BUDUUNKHAD_FULL_AREA_DEM_MOSAIC_FINAL.tif", x=314_000)
+    _raster(final / "MINING_PIPELINE_FULL_AREA_DEM_MOSAIC_FINAL.tif", x=314_000)
     control = root / "4. Conrol point"
     control.mkdir(parents=True)
     (control / "control-certificate.pdf").write_bytes(b"%PDF control")
@@ -102,7 +102,7 @@ def _phase04_output(config) -> None:
 def test_phase05_postflight_slice_produces_real_outputs(project, monkeypatch):
     config, register, work = project
     campaign = _campaign(work / "campaign")
-    monkeypatch.setenv("BUDUUNKHAD_PHASE05_SOURCE_ROOT", str(campaign))
+    monkeypatch.setenv("MINING_PIPELINE_PHASE05_SOURCE_ROOT", str(campaign))
     _phase04_output(config)
     phase = Phase05DroneLidar()
     ctx = RunContext(config=config, register=register, run_id="phase05-test")
@@ -232,8 +232,8 @@ def test_drone_hillshades_are_four_independent_looks():
 
     from pathlib import Path as _Path
 
-    from buduunkhad.core.drone_survey import TERRAIN_AZIMUTHS
-    from buduunkhad.core.lineaments import illumination_family
+    from mining_pipeline.core.drone_survey import TERRAIN_AZIMUTHS
+    from mining_pipeline.core.lineaments import illumination_family
 
     families = {
         illumination_family(_Path(f"x_Hillshade_{int(azimuth):03d}deg.tif"))
@@ -270,7 +270,7 @@ def test_outcrop_draft_needs_all_three_signals(tmp_path):
     intersection is a reasonable first pass at exposed rock.
     """
 
-    from buduunkhad.core.drone_survey import draft_outcrop_candidates
+    from mining_pipeline.core.drone_survey import draft_outcrop_candidates
 
     shape = (40, 40)
     slope = np.full(shape, 5.0)
@@ -303,7 +303,7 @@ def test_outcrop_draft_returns_nothing_rather_than_something(tmp_path):
     every survey whether or not any rock is exposed, which manufactures a result.
     """
 
-    from buduunkhad.core.drone_survey import draft_outcrop_candidates
+    from mining_pipeline.core.drone_survey import draft_outcrop_candidates
 
     shape = (30, 30)
     outcrops = draft_outcrop_candidates(

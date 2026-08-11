@@ -1,6 +1,6 @@
 format_version: 1.3.0
 # Methodology source authority registry. External documents are addressed only through
-# stable BUDUUNKHAD_WORKFLOW_DOCS_ROOT identifiers — never machine-specific paths.
+# stable MINING_PIPELINE_WORKFLOW_DOCS_ROOT identifiers — never machine-specific paths.
 # existence_verified records whether the external document's presence was independently
 # verified; a registered identifier alone is not verification. repository_copy points at
 # an exact byte-bound source mirror from the recorded verified snapshot where one exists.
@@ -11,7 +11,7 @@ sources:
     authority_status: adopted
     existence_verified: true
   - source_id: methodology.master-v9
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::approved-master-methodology
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-master-methodology
     role: methodology-source
     authority_status: adopted
     expected_document: XV-023222_Buduunkhad_Exploration_Workflow_Methodology_78Inputs_v9_25km_Clickable_TOC_PageNumbers.docx
@@ -25,7 +25,7 @@ sources:
     existence_verified_by: Anand Tsogtjargal
     existence_evidence_reference: connected-google-drive-read-only-metadata-verification::2026-07-17T07:55:05Z
   - source_id: methodology.master-v5-v6
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::superseded-master-v5-v6
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::superseded-master-v5-v6
     role: methodology-source
     authority_status: obsolete
     expected_document: XV-023222_Buduunkhad_Exploration_Workflow_Methodology_78Inputs_v6_Phasewise_File_Processing_Output_Matrix.docx
@@ -36,7 +36,7 @@ sources:
     existence_evidence_reference: verified-local-snapshot-copy::05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd
     superseding_contract: methodology.master-v9
   - source_id: phase01.guide
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::approved-phase01-methodology
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase01-methodology
     role: phase-source
     authority_status: adopted
     expected_document: XV-023222_Buduunkhad_Phase1_Methodology.docx
@@ -50,7 +50,7 @@ sources:
     existence_verified_by: Anand Tsogtjargal
     existence_evidence_reference: connected-google-drive-read-only-metadata-verification::2026-07-17T07:55:05Z
   - source_id: phase02.guide
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::approved-phase02-methodology
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase02-methodology
     role: phase-source
     authority_status: adopted
     expected_document: Phase_2_Remote_Sensing_Preprocessing_Guide_MN.docx
@@ -64,14 +64,14 @@ sources:
     existence_verified_by: Anand Tsogtjargal
     existence_evidence_reference: connected-google-drive-read-only-metadata-verification::2026-07-17T07:55:05Z
   - source_id: phase02.aster-sop
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::approved-aster-sop
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-aster-sop
     role: operator-sop
     authority_status: obsolete
     expected_document: ASTER_QGIS_402_SOP_non_geologist_MN.docx
     existence_verified: false
-    superseding_contract: METH-DISC-063 makes methodology.master-v9 authoritative for the ASTER workflow; the current src/buduunkhad/core/aster.py algorithm remains a frozen repository implementation contract, with dataset readiness tracked by METH-READY-003.
+    superseding_contract: METH-DISC-063 makes methodology.master-v9 authoritative for the ASTER workflow; the current src/mining_pipeline/core/aster.py algorithm remains a frozen repository implementation contract, with dataset readiness tracked by METH-READY-003.
   - source_id: phase02.sentinel-qgis402-guide
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::phase02-sentinel-qgis402-guide
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::phase02-sentinel-qgis402-guide
     role: operator-sop
     authority_status: reference-only
     expected_document: XV023222_Buduunkhad_Sentinel2_QGIS402_Detailed_Guide_v01.docx
@@ -81,7 +81,7 @@ sources:
     existence_verified_by: Codex read-only review
     existence_evidence_reference: verified-local-snapshot-copy::05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd
   - source_id: phase02.basemap-qgis402-guide
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::phase02-basemap-qgis402-guide
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::phase02-basemap-qgis402-guide
     role: operator-sop
     authority_status: reference-only
     expected_document: QGIS_4_0_2_Google_HighResolution_Basemap_Detailed_Guide.docx
@@ -91,7 +91,7 @@ sources:
     existence_verified_by: Codex read-only review
     existence_evidence_reference: verified-local-snapshot-copy::05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd
   - source_id: phase02.dem-qgis402-guide
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::phase02-dem-qgis402-guide
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::phase02-dem-qgis402-guide
     role: operator-sop
     authority_status: reference-only
     expected_document: XV023222_Buduunkhad_QGIS402_DEM_ALOS_PALSAR_ASTERGDEM_Detailed_Guide.docx
@@ -101,7 +101,7 @@ sources:
     existence_verified_by: Codex read-only review
     existence_evidence_reference: verified-local-snapshot-copy::05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd
   - source_id: phase03.guide
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::approved-phase03-methodology
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase03-methodology
     role: phase-source
     authority_status: adopted
     expected_document: Phase_3_Geological_Metallogenic_and_CMCS_Synthesis_Guide_MN.docx
@@ -115,7 +115,7 @@ sources:
     existence_verified_by: Anand Tsogtjargal
     existence_evidence_reference: connected-google-drive-read-only-metadata-verification::2026-07-17T07:55:05Z
   - source_id: phase04.guide
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::approved-phase04-methodology
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase04-methodology
     role: phase-source
     authority_status: adopted
     expected_document: Phase_4_Preliminary_Prospect_Delineation_and_Ranking_Guide_MN.docx
@@ -129,7 +129,7 @@ sources:
     existence_verified_by: Anand Tsogtjargal
     existence_evidence_reference: connected-google-drive-read-only-metadata-verification::2026-07-17T07:55:05Z
   - source_id: phase05.guide
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::approved-phase05-methodology
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase05-methodology
     role: phase-source
     authority_status: reference-only
     expected_document: Phase_5_Drone_LiDAR_Photogrammetry_Detailed_Guide_MN.docx
@@ -150,7 +150,7 @@ sources:
   # verified, which is what existence_verified: false records. remaining_actions states what is
   # still owed before this source can carry any authority.
   - source_id: phase05.integrated-sop-v1.1
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::phase05-integrated-drone-sop-v1.1
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::phase05-integrated-drone-sop-v1.1
     role: phase-source
     authority_status: reference-only
     expected_document: Drone_Data_Integrated_Phase5_SOP_v1.1_Detailed.docx
@@ -163,7 +163,7 @@ sources:
       - Record existence_verified_by and existence_verified_at from a named human verification.
       - Decide whether this SOP supersedes phase05.guide or supplements it, and record the outcome.
   - source_id: phase05.drone-integrated-sop
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::phase05-drone-data-integrated-sop
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::phase05-drone-data-integrated-sop
     role: phase-source
     authority_status: reference-only
     expected_document: Drone_Data_Integrated_Phase5_SOP_v1.1_Detailed.docx
@@ -173,7 +173,7 @@ sources:
       - Supply the external file identifier and verified-snapshot identity so the markdown mirror can be byte-pinned and tracked; it is held in docs/methodology/buduunkhad/phase_05.
       - Decide which recorded thresholds the project owner adopts as production policy under METH-DISC-078.
   - source_id: phase05.flight-template-matrice400
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::phase05-flight-planning-template-matrice400
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::phase05-flight-planning-template-matrice400
     role: operational-template
     authority_status: reference-only
     expected_document: Matrice400_ZenmuseL3_Universal_Flight_Planning_Template.docx
@@ -181,7 +181,7 @@ sources:
     remaining_actions:
       - Verify presence in the external methodology root before the Phase 05 build.
   - source_id: phase05.flight-planning-dji-terra
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::phase05-lidar-flight-planning-guide
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::phase05-lidar-flight-planning-guide
     role: operational-template
     authority_status: reference-only
     expected_document: XV-023222_Phase5_LiDAR_P1_DJI_Terra_QGIS403_Folder_Flight_Planning_Updated.docx
@@ -189,7 +189,7 @@ sources:
     remaining_actions:
       - Verify presence in the external methodology root before the Phase 05 build.
   - source_id: phase06.guide
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::approved-phase06-methodology
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase06-methodology
     role: phase-source
     authority_status: pending-review
     expected_document: Phase_6_Recon_Mapping_and_pXRF_Field_Screening_Detailed_Guide_MN.docx
@@ -205,7 +205,7 @@ sources:
     remaining_actions:
       - Adopt into a phase06 methodology contract when the phase is built.
   - source_id: phase07.guide
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::approved-phase07-methodology
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase07-methodology
     role: phase-source
     authority_status: pending-review
     expected_document: Phase_7_Rock_Chip_Channel_Verification_Sampling_Guide_MN.docx
@@ -221,7 +221,7 @@ sources:
     remaining_actions:
       - Adopt into a phase07 methodology contract when the phase is built.
   - source_id: phase08.guide
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::approved-phase08-methodology
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase08-methodology
     role: phase-source
     authority_status: pending-review
     expected_document: Phase_8_Orientation_Soil_StreamSediment_HeavyMineral_Check_Detailed_Guide_MN.docx
@@ -237,7 +237,7 @@ sources:
     remaining_actions:
       - Adopt into a phase08 methodology contract when the phase is built.
   - source_id: phase09.guide
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::approved-phase09-methodology
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase09-methodology
     role: phase-source
     authority_status: pending-review
     expected_document: Phase_9_Systematic_Soil_Grid_Laboratory_QAQC_Detailed_Guide_MN.docx
@@ -253,7 +253,7 @@ sources:
     remaining_actions:
       - Adopt into a phase09 methodology contract when the phase is built.
   - source_id: phase10.guide
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::approved-phase10-methodology
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase10-methodology
     role: phase-source
     authority_status: pending-review
     expected_document: Phase_10_Integrated_Interpretation_Final_Target_Ranking_Guide_MN.docx
@@ -269,7 +269,7 @@ sources:
     remaining_actions:
       - Adopt into a phase10 methodology contract when the phase is built.
   - source_id: phase11.guide
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::approved-phase11-methodology
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase11-methodology
     role: phase-source
     authority_status: pending-review
     expected_document: Phase_11_Follow_Up_Trench_Geophysics_Scout_Drill_Planning_Guide_MN.docx
@@ -285,7 +285,7 @@ sources:
     remaining_actions:
       - Adopt into a phase11 methodology contract when the phase is built.
   - source_id: phase99.guide
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::approved-phase99-methodology
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase99-methodology
     role: phase-source
     authority_status: pending-review
     expected_document: 99_Final_Deliverables_Detailed_Guide_MN.docx
@@ -301,7 +301,7 @@ sources:
     remaining_actions:
       - Adopt into a phase99 methodology contract when the phase is built.
   - source_id: drive.exploration-workflow-root
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::exploration-workflow-drive-root
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::exploration-workflow-drive-root
     role: methodology-source
     authority_status: reference-only
     external_file_id: 1lKI9SxFot2kQdnULCtXoP2uQ2WHq2krX
@@ -309,7 +309,7 @@ sources:
     remaining_actions:
       - Record a verified snapshot identity before any document under this root is treated as authoritative.
   - source_id: drive.acquisition-data-root
-    external_reference: BUDUUNKHAD_WORKFLOW_DOCS_ROOT::acquisition-data-drive-root
+    external_reference: MINING_PIPELINE_WORKFLOW_DOCS_ROOT::acquisition-data-drive-root
     role: phase-source
     authority_status: reference-only
     external_file_id: 1EhF1o7ilDD8f-u73-fUHO5EXnEjkvlDP

@@ -30,7 +30,7 @@ paths:
   raw_root: "data/00_Raw_Files_Archive"
   output_root: "outputs"
   runs_root: "runs"
-  # Stated explicitly because the shared BUDUUNKHAD_* environment roots are machine-wide and
+  # Stated explicitly because the shared MINING_PIPELINE_* environment roots are machine-wide and
   # otherwise point this area at Buduunkhad's archive.
   raw_archive: "C:/MINING_PIPELINE_INPUTS/nergui-undur/raw"
 

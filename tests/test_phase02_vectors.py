@@ -14,14 +14,14 @@ import pytest
 import rasterio
 from rasterio.transform import from_origin
 
-from buduunkhad.core import hydrology, lineaments
-from buduunkhad.core.gates import GateStatus
-from buduunkhad.core.hydrology import HydrologyParams
-from buduunkhad.core.lineaments import LineamentError, extract_lineaments
-from buduunkhad.phases.base import RunContext
-from buduunkhad.phases.phase00_archive import Phase00Archive
-from buduunkhad.phases.phase01_data_audit import Phase01DataAudit
-from buduunkhad.phases.phase02_remote_sensing import Phase02RemoteSensing
+from mining_pipeline.core import hydrology, lineaments
+from mining_pipeline.core.gates import GateStatus
+from mining_pipeline.core.hydrology import HydrologyParams
+from mining_pipeline.core.lineaments import LineamentError, extract_lineaments
+from mining_pipeline.phases.base import RunContext
+from mining_pipeline.phases.phase00_archive import Phase00Archive
+from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit
+from mining_pipeline.phases.phase02_remote_sensing import Phase02RemoteSensing
 
 
 def _write_raster(path, arr, *, res=12.5, epsg=32647, nodata=None):
@@ -100,7 +100,7 @@ def test_build_hydrology_valley_dem(tmp_path):
 
 def test_phase02_vector_products_degrade_gracefully(raw_archive, monkeypatch):
     """Without whitebox/skimage the phase records notes + N/A QA items and stays GO."""
-    monkeypatch.setenv("BUDUUNKHAD_GDAL_BIN", "")  # keep ASTER on its fallback too
+    monkeypatch.setenv("MINING_PIPELINE_GDAL_BIN", "")  # keep ASTER on its fallback too
     monkeypatch.setattr(hydrology, "find_whitebox", lambda: None)
 
     def _boom(*_a, **_k):
@@ -137,7 +137,7 @@ def test_illumination_family_folds_reciprocal_azimuths():
     rule without meeting it, so the two must land in one family.
     """
 
-    from buduunkhad.core.lineaments import illumination_family
+    from mining_pipeline.core.lineaments import illumination_family
 
     assert illumination_family(Path("dem_Hillshade_Az135_v01.tif")) == illumination_family(
         Path("dem_Hillshade_Az315_v01.tif")
@@ -157,7 +157,7 @@ def test_illumination_family_folds_reciprocal_azimuths():
 def test_reciprocal_azimuths_alone_cannot_corroborate(tmp_path):
     """Two hillshades that are one illumination axis must not satisfy the consensus rule."""
 
-    from buduunkhad.core.lineaments import LineamentError, extract_lineaments
+    from mining_pipeline.core.lineaments import LineamentError, extract_lineaments
 
     base = np.full((200, 200), 128, dtype="uint8")
     rr, cc = np.mgrid[0:200, 0:200]
@@ -178,7 +178,7 @@ def test_reciprocal_azimuths_alone_cannot_corroborate(tmp_path):
 def test_lineaments_record_the_support_each_segment_earned(tmp_path):
     """``evidence_axes`` must describe the segment, not the size of the input."""
 
-    from buduunkhad.core.lineaments import extract_lineaments
+    from mining_pipeline.core.lineaments import extract_lineaments
 
     base = np.full((200, 200), 128, dtype="uint8")
     rr, cc = np.mgrid[0:200, 0:200]
@@ -206,7 +206,7 @@ def test_curvilinear_tracing_keeps_a_bend_as_one_feature(tmp_path):
     feature once, carrying its shape.
     """
 
-    from buduunkhad.core.lineaments import (
+    from mining_pipeline.core.lineaments import (
         CurvilinearParams,
         LineamentParams,
         extract_curvilinear_lineaments,
@@ -250,7 +250,7 @@ def test_intersections_require_a_real_angle_between_trends():
     import geopandas as gpd
     from shapely.geometry import LineString
 
-    from buduunkhad.core.lineaments import lineament_intersections
+    from mining_pipeline.core.lineaments import lineament_intersections
 
     def _frame(rows):
         return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]

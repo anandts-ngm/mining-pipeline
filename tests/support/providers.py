@@ -9,15 +9,19 @@ from typing import TypeVar, cast
 
 from pydantic import ValidationError
 
-from buduunkhad.ai.contracts import (
+from mining_pipeline.ai.contracts import (
     AIRequest,
     AIResponse,
     AIResponseStatus,
     AIUsage,
     FrozenModel,
 )
-from buduunkhad.ai.fingerprint import request_fingerprint, schema_identity_for_model, sha256_value
-from buduunkhad.ai.providers.base import (
+from mining_pipeline.ai.fingerprint import (
+    request_fingerprint,
+    schema_identity_for_model,
+    sha256_value,
+)
+from mining_pipeline.ai.providers.base import (
     AIProviderError,
     ProviderCall,
     ProviderExecutionResolver,

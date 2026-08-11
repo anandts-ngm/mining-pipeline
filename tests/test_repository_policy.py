@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
-from buduunkhad.repository_policy import (
+from mining_pipeline.repository_policy import (
     APPROVED_METHODOLOGY_DOCUMENTS,
     APPROVED_SYNTHETIC_FIXTURES,
     artifact_violations,

@@ -11,7 +11,7 @@ import pytest
 from pydantic import ValidationError
 from shapely.geometry import LineString, Polygon
 
-from buduunkhad.core.evidence_manifest import (
+from mining_pipeline.core.evidence_manifest import (
     EvidenceAuthorityResolver,
     EvidenceCatalogEntry,
     EvidenceExecutionMode,
@@ -25,9 +25,9 @@ from buduunkhad.core.evidence_manifest import (
     register_phase03_promotion_evidence,
     register_pipeline_evidence,
 )
-from buduunkhad.core.run_artifacts import RunOutputArtifact, sha256_file
-from buduunkhad.geospatial_ai.phase03_handoff import PromotedFeature, PromotionAuditEntry
-from buduunkhad.pipeline import run_pipeline
+from mining_pipeline.core.run_artifacts import RunOutputArtifact, sha256_file
+from mining_pipeline.geospatial_ai.phase03_handoff import PromotedFeature, PromotionAuditEntry
+from mining_pipeline.pipeline import run_pipeline
 
 
 def _sealed_pipeline_source(tmp_path: Path) -> tuple[Path, Path, Path]:

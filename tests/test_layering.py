@@ -15,8 +15,8 @@ import ast
 from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-CORE = REPOSITORY_ROOT / "src" / "buduunkhad" / "core"
-PHASES = REPOSITORY_ROOT / "src" / "buduunkhad" / "phases"
+CORE = REPOSITORY_ROOT / "src" / "mining_pipeline" / "core"
+PHASES = REPOSITORY_ROOT / "src" / "mining_pipeline" / "phases"
 
 
 def _modules(directory: Path) -> list[Path]:
@@ -42,7 +42,9 @@ def test_core_never_imports_a_phase() -> None:
     and makes the capability untestable without standing up a run."""
 
     offenders = {
-        path.name: sorted(name for name in _imported_modules(path) if "buduunkhad.phases" in name)
+        path.name: sorted(
+            name for name in _imported_modules(path) if "mining_pipeline.phases" in name
+        )
         for path in _modules(CORE)
     }
     offenders = {name: imports for name, imports in offenders.items() if imports}
@@ -91,7 +93,7 @@ def test_no_phase_imports_another_phase() -> None:
         reached = sorted(
             name
             for name in _imported_modules(path)
-            if "buduunkhad.phases.phase" in name and path.stem not in name
+            if "mining_pipeline.phases.phase" in name and path.stem not in name
         )
         if reached:
             offenders[path.name] = reached

@@ -13,20 +13,20 @@ import rasterio
 from PIL import Image
 from rasterio.transform import from_origin
 
-from buduunkhad.ai.contracts import AIUsage, TaskType
-from buduunkhad.ai.providers import ProviderCall, ProviderExecutionResult
-from buduunkhad.config import AIPhase03SourceConfig, load_config
-from buduunkhad.geospatial_ai.ai_first import (
+from mining_pipeline.ai.contracts import AIUsage, TaskType
+from mining_pipeline.ai.providers import ProviderCall, ProviderExecutionResult
+from mining_pipeline.config import AIPhase03SourceConfig, load_config
+from mining_pipeline.geospatial_ai.ai_first import (
     Phase03AIFirstError,
     load_phase03_ai_batch_manifest,
     load_phase03_ai_first_manifest,
     run_phase03_ai_first,
     run_phase03_ai_first_batch,
 )
-from buduunkhad.geospatial_ai.execution import LiveExecutionError
-from buduunkhad.geospatial_ai.path_safety import StorageRoots
-from buduunkhad.geospatial_ai.snapshots import import_phase03_snapshot_source
-from buduunkhad.pipeline import run_pipeline
+from mining_pipeline.geospatial_ai.execution import LiveExecutionError
+from mining_pipeline.geospatial_ai.path_safety import StorageRoots
+from mining_pipeline.geospatial_ai.snapshots import import_phase03_snapshot_source
+from mining_pipeline.pipeline import run_pipeline
 
 
 class _Phase03Provider:
@@ -214,9 +214,9 @@ def test_ai_first_phase03_attaches_review_outputs_to_exact_pipeline_run(
     request.addfinalizer(lambda: shutil.rmtree(work_root, ignore_errors=True))
     request.addfinalizer(lambda: shutil.rmtree(snapshot_root, ignore_errors=True))
     request.addfinalizer(lambda: shutil.rmtree(output_root, ignore_errors=True))
-    monkeypatch.setenv("BUDUUNKHAD_WORK_ROOT", str(work_root))
-    monkeypatch.setenv("BUDUUNKHAD_SNAPSHOT_ROOT", str(snapshot_root))
-    monkeypatch.setenv("BUDUUNKHAD_OUTPUT_ROOT", str(output_root))
+    monkeypatch.setenv("MINING_PIPELINE_EXACT_WORK_ROOT", str(work_root))
+    monkeypatch.setenv("MINING_PIPELINE_SNAPSHOT_ROOT", str(snapshot_root))
+    monkeypatch.setenv("MINING_PIPELINE_OUTPUT_ROOT", str(output_root))
     roots = StorageRoots.from_environment(
         raw_root=config.raw_root,
         project_root=config.project_root,
@@ -393,9 +393,9 @@ def test_ai_first_phase03_batch_keeps_each_source_in_a_separate_attempt(
     request.addfinalizer(lambda: shutil.rmtree(work_root, ignore_errors=True))
     request.addfinalizer(lambda: shutil.rmtree(snapshot_root, ignore_errors=True))
     request.addfinalizer(lambda: shutil.rmtree(output_root, ignore_errors=True))
-    monkeypatch.setenv("BUDUUNKHAD_WORK_ROOT", str(work_root))
-    monkeypatch.setenv("BUDUUNKHAD_SNAPSHOT_ROOT", str(snapshot_root))
-    monkeypatch.setenv("BUDUUNKHAD_OUTPUT_ROOT", str(output_root))
+    monkeypatch.setenv("MINING_PIPELINE_EXACT_WORK_ROOT", str(work_root))
+    monkeypatch.setenv("MINING_PIPELINE_SNAPSHOT_ROOT", str(snapshot_root))
+    monkeypatch.setenv("MINING_PIPELINE_OUTPUT_ROOT", str(output_root))
     roots = StorageRoots.from_environment(
         raw_root=config.raw_root,
         project_root=config.project_root,

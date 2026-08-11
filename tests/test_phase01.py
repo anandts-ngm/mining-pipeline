@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from buduunkhad.core import paths, vector_io
-from buduunkhad.core.crs import RasterAudit
-from buduunkhad.core.gates import GateStatus
-from buduunkhad.core.qaqc import Decision
-from buduunkhad.phases.base import RunContext
-from buduunkhad.phases.phase00_archive import Phase00Archive
-from buduunkhad.phases.phase01_data_audit import Phase01DataAudit
+from mining_pipeline.core import paths, vector_io
+from mining_pipeline.core.crs import RasterAudit
+from mining_pipeline.core.gates import GateStatus
+from mining_pipeline.core.qaqc import Decision
+from mining_pipeline.phases.base import RunContext
+from mining_pipeline.phases.phase00_archive import Phase00Archive
+from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit
 
 _PHASE1_REQUIRED_DELIVERABLES = {
     "XV-023222_Buduunkhad_Master_GIS_Database.gpkg",
@@ -99,7 +99,7 @@ def test_phase01_real_run(raw_archive):
     assert bgdf.iloc[0]["validation_status"] == "Historical only"
     assert bufgdf.iloc[0]["output_filename"] == buffer_files[0].name
 
-    from buduunkhad.core.boundary_validation import load_boundary_validation_record
+    from mining_pipeline.core.boundary_validation import load_boundary_validation_record
 
     validation_path = pdir / "03_CRS_Check" / f"{prefix}_Licence_Boundary_Validation_Record.json"
     validation = load_boundary_validation_record(validation_path)
@@ -138,7 +138,7 @@ def test_phase01_real_run(raw_archive):
 
     # layered master QGIS project: boundary + buffers on top of the 13 schema layers,
     # with datasources relative to the .qgz that resolve on disk
-    from buduunkhad.core.qgis_project import read_qgz_layers
+    from mining_pipeline.core.qgis_project import read_qgz_layers
 
     qgz = pdir / "08_Master_QGIS_Project_Setup" / f"{prefix}_Master_QGIS_Project.qgz"
     assert qgz.exists()
@@ -221,7 +221,7 @@ def test_phase01_dry_run_creates_schema(project):
     assert {layer.name for layer in config.master_gpkg_layers}.issubset(layers)
 
     # dry-run project carries the schema layers only (no boundary/buffers yet)
-    from buduunkhad.core.qgis_project import read_qgz_layers
+    from mining_pipeline.core.qgis_project import read_qgz_layers
 
     qgz = (
         pdir / "08_Master_QGIS_Project_Setup" / f"{config.register_prefix}_Master_QGIS_Project.qgz"

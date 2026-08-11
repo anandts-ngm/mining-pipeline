@@ -10,7 +10,7 @@ import pytest
 from pydantic import ValidationError
 from shapely.geometry import LineString, Polygon
 
-from buduunkhad.core.evidence_manifest import (
+from mining_pipeline.core.evidence_manifest import (
     EvidenceAuthorityResolver,
     EvidenceExecutionMode,
     EvidenceManifestError,
@@ -18,7 +18,7 @@ from buduunkhad.core.evidence_manifest import (
     EvidenceRole,
     EvidenceSourceKind,
 )
-from buduunkhad.core.local_evidence_intake import register_local_evidence
+from mining_pipeline.core.local_evidence_intake import register_local_evidence
 
 
 def _resolver(tmp_path: Path) -> EvidenceAuthorityResolver:

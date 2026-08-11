@@ -11,8 +11,8 @@ import pytest
 from affine import Affine
 from rasterio.crs import CRS  # ty: ignore[unresolved-import]
 
-from buduunkhad.core import aster
-from buduunkhad.core.aster import (
+from mining_pipeline.core import aster
+from mining_pipeline.core.aster import (
     AsterParams,
     anomaly_threshold,
     compute_indices,
@@ -99,7 +99,7 @@ def test_polygonize_targets_area_filter_and_confidence():
 
 
 def test_write_index_raster_float_and_uint8(tmp_path):
-    from buduunkhad.core import raster_writers
+    from mining_pipeline.core import raster_writers
 
     prof = _profile(shape=(8, 8))
     arr = np.full((8, 8), 1.5, dtype="float32")
@@ -146,10 +146,10 @@ def test_score_targets_stats_mask_changes_threshold_basis():
 
 def test_find_hdf4_gdalwarp_env_override(tmp_path, monkeypatch):
     # empty string explicitly disables discovery
-    monkeypatch.setenv("BUDUUNKHAD_GDAL_BIN", "")
+    monkeypatch.setenv("MINING_PIPELINE_GDAL_BIN", "")
     assert aster.find_hdf4_gdalwarp() is None
     # a directory without gdalwarp.exe -> None
-    monkeypatch.setenv("BUDUUNKHAD_GDAL_BIN", str(tmp_path))
+    monkeypatch.setenv("MINING_PIPELINE_GDAL_BIN", str(tmp_path))
     assert aster.find_hdf4_gdalwarp() is None
     # a directory containing gdalwarp.exe -> that exe
     exe = tmp_path / "gdalwarp.exe"

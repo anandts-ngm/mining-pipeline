@@ -1,0 +1,1211 @@
+"""Post-flight Phase 05 intake, raster QA and bounded terrain processing.
+
+The acquired campaign is much larger than an ordinary phase workspace.  This module therefore
+reads source files in place, records their metadata, and writes only curated derivatives.  It
+never copies the raw photo/LiDAR tree into a run directory.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+import struct
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+from shapely.geometry import box
+
+from mining_pipeline.core import dem, raster_writers
+
+_BLOCK = re.compile(r"^B(\d+)(?:_|$)", re.IGNORECASE)
+_BLOCK_IN_FILE = re.compile(r"(?:^|[_-])B(\d+)(?:[_-]|\.|$)", re.IGNORECASE)
+_IGNORED_NAMES = {"desktop.ini", "thumbs.db"}
+
+
+class Phase05DataError(RuntimeError):
+    """The configured acquired campaign cannot produce a truthful Phase 05 result."""
+
+
+@dataclass(frozen=True)
+class SurveyLayoutSpec:
+    """How one project's campaign is laid out. Mirrors ``config.Phase05SurveyConfig``."""
+
+    block_pattern: str = r"^B(\d+)(?:_|$)"
+    expected_block_count: int | None = None
+    original_exports_prefix: str = "01_"
+    colour_ortho_prefix: str = "02_"
+    final_dem_prefix: str = "03_"
+
+    @property
+    def block_regex(self) -> re.Pattern[str]:
+        return re.compile(self.block_pattern, re.IGNORECASE)
+
+
+DEFAULT_SURVEY_LAYOUT = SurveyLayoutSpec()
+
+
+@dataclass(frozen=True)
+class Phase05Layout:
+    root: Path
+    processed: Path
+    original_exports: Path
+    colour_orthos: Path | None
+    #: ``None`` when the campaign supplies no full-area mosaic; Phase 05 builds one.
+    final_dem_directory: Path | None
+    control: Path | None
+    daily_reports: Path | None
+
+
+@dataclass(frozen=True)
+class RasterMetadata:
+    path: Path
+    relative_path: str
+    size_bytes: int
+    epsg: int | None
+    width: int
+    height: int
+    band_count: int
+    dtype: str
+    nodata: float | int | None
+    x_resolution: float
+    y_resolution: float
+    bounds: tuple[float, float, float, float]
+    open_status: Literal["pass", "fail"]
+    error: str = ""
+
+    @property
+    def geometry(self):
+        return box(*self.bounds) if self.open_status == "pass" else None
+
+
+@dataclass(frozen=True)
+class LasMetadata:
+    path: Path
+    relative_path: str
+    size_bytes: int
+    version: str | None
+    point_format: int | None
+    point_count: int | None
+    bounds: tuple[float, float, float, float, float, float] | None
+    crs_authority: str | None
+    open_status: Literal["pass", "fail"]
+    error: str = ""
+
+
+@dataclass(frozen=True)
+class DroneBlock:
+    block_number: int
+    block_id: str
+    sensor: Literal["L2", "L3", "unknown"]
+    source_directory: Path
+    dem: RasterMetadata | None
+    dsm: RasterMetadata | None
+    dom: RasterMetadata | None
+    colour_ortho: RasterMetadata | None
+    point_cloud: LasMetadata | None
+    quality_report: Path | None
+
+    @property
+    def preferred_ortho(self) -> RasterMetadata | None:
+        return self.colour_ortho or self.dom
+
+    @property
+    def complete_core_products(self) -> bool:
+        return all(value is not None for value in (self.dem, self.dsm, self.dom))
+
+
+@dataclass(frozen=True)
+class DroneSurvey:
+    layout: Phase05Layout
+    blocks: tuple[DroneBlock, ...]
+    #: `None` when the campaign supplies no mosaic; the phase builds one before terrain products.
+    final_dem: RasterMetadata | None
+    control_files: tuple[Path, ...]
+    daily_report_files: tuple[Path, ...]
+
+
+def resolve_layout(root: Path, *, survey: SurveyLayoutSpec | None = None) -> Phase05Layout:
+    """Resolve the existing campaign tree without depending on exact spacing.
+
+    Exports may sit in a prefixed subdirectory or directly in the processed root, and the full-area
+    DEM mosaic may be absent — a campaign delivered as per-block exports has none, and Phase 05
+    builds it. Only the block directories themselves are non-negotiable.
+    """
+
+    spec = survey or DEFAULT_SURVEY_LAYOUT
+    root = Path(root).expanduser().resolve(strict=True)
+    if not root.is_dir():
+        raise Phase05DataError(f"Phase 05 source root is not a directory: {root}")
+    processed = _numbered_child(root, 2) or root
+    original = _prefix_child(processed, spec.original_exports_prefix)
+    if original is None and _block_directories(processed, spec.block_regex):
+        original = processed
+    if original is None:
+        raise Phase05DataError(
+            f"Phase 05 processed data contains no {spec.original_exports_prefix}* export directory "
+            f"and no block directory matching {spec.block_pattern!r}: {processed}"
+        )
+    return Phase05Layout(
+        root=root,
+        processed=processed,
+        original_exports=original,
+        colour_orthos=_prefix_child(processed, spec.colour_ortho_prefix),
+        final_dem_directory=_prefix_child(processed, spec.final_dem_prefix),
+        control=_numbered_child(root, 4),
+        daily_reports=_numbered_child(root, 5),
+    )
+
+
+def _block_directories(root: Path, block_regex: re.Pattern[str]) -> dict[int, Path]:
+    """Map block number to directory for every child whose name matches the block pattern."""
+
+    found: dict[int, Path] = {}
+    for path in sorted(root.iterdir()):
+        if not path.is_dir():
+            continue
+        match = block_regex.match(path.name)
+        if match is None:
+            continue
+        number = int(match.group(1))
+        if number in found:
+            raise Phase05DataError(f"duplicate processed block {path.name}: {path}")
+        found[number] = path
+    return found
+
+
+def source_tree_identity(root: Path, *, survey: SurveyLayoutSpec | None = None) -> str:
+    """Hash the campaign's path/size/mtime inventory without streaming hundreds of GB."""
+
+    layout = resolve_layout(root, survey=survey)
+    roots = [layout.processed, layout.control, layout.daily_reports]
+    records: list[dict[str, object]] = []
+    for selected in roots:
+        if selected is None:
+            continue
+        for path in sorted(selected.rglob("*"), key=lambda item: item.as_posix().casefold()):
+            if not path.is_file() or path.name.casefold() in _IGNORED_NAMES:
+                continue
+            stat = path.stat()
+            records.append(
+                {
+                    "path": path.relative_to(layout.root).as_posix(),
+                    "size_bytes": stat.st_size,
+                    "mtime_ns": stat.st_mtime_ns,
+                }
+            )
+    payload = json.dumps(records, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def validate_source_separation(root: Path, *writable_roots: Path) -> None:
+    """Ensure the read-only campaign cannot be nested inside a pipeline write root."""
+
+    source = Path(root).expanduser().resolve(strict=True)
+    for value in writable_roots:
+        writable = Path(value).expanduser().resolve(strict=False)
+        if source == writable or source in writable.parents or writable in source.parents:
+            raise Phase05DataError(
+                f"Phase 05 source and writable root must not overlap: {source} ; {writable}"
+            )
+
+
+def inspect_survey(
+    root: Path, *, target_epsg: int, survey: SurveyLayoutSpec | None = None
+) -> DroneSurvey:
+    """Inspect every processed block and the final DEM using header-only reads."""
+
+    spec = survey or DEFAULT_SURVEY_LAYOUT
+    layout = resolve_layout(root, survey=spec)
+    colour = _colour_ortho_index(layout.colour_orthos)
+    block_dirs = _block_directories(layout.original_exports, spec.block_regex)
+    if not block_dirs:
+        raise Phase05DataError(
+            f"Phase 05 processed export contains no block directory matching "
+            f"{spec.block_pattern!r}: {layout.original_exports}"
+        )
+
+    blocks: list[DroneBlock] = []
+    for number, directory in sorted(block_dirs.items()):
+        files = tuple(
+            item
+            for item in directory.rglob("*")
+            if item.is_file() and item.name.casefold() not in _IGNORED_NAMES
+        )
+        report = _one_optional(
+            files, lambda path: path.suffix.casefold() == ".pdf", "report", number
+        )
+        sensor = _sensor_from_report(report)
+        dem_path = _one_optional(
+            files, lambda path: path.name.casefold() == "dem.tif", "DEM", number
+        )
+        dsm_path = _one_optional(
+            files, lambda path: path.name.casefold() == "dsm.tif", "DSM", number
+        )
+        dom_path = _one_optional(
+            files, lambda path: path.name.casefold() == "dom.tif", "DOM", number
+        )
+        las_path = _one_optional(
+            files,
+            lambda path: path.suffix.casefold() in {".las", ".laz"},
+            "point cloud",
+            number,
+        )
+        blocks.append(
+            DroneBlock(
+                block_number=number,
+                # The directory name is the block's real identity. Deriving it from a fixed "B"
+                # prefix renamed Sant's N-numbered groups to B-numbered ones in every deliverable.
+                block_id=directory.name,
+                sensor=sensor,
+                source_directory=directory,
+                dem=inspect_raster(dem_path, layout.root) if dem_path else None,
+                dsm=inspect_raster(dsm_path, layout.root) if dsm_path else None,
+                dom=inspect_raster(dom_path, layout.root) if dom_path else None,
+                colour_ortho=(
+                    inspect_raster(colour[number], layout.root) if number in colour else None
+                ),
+                point_cloud=inspect_las(las_path, layout.root) if las_path else None,
+                quality_report=report,
+            )
+        )
+
+    final_dem: RasterMetadata | None = None
+    if layout.final_dem_directory is not None:
+        final_candidates = sorted(layout.final_dem_directory.rglob("*.tif"))
+        if len(final_candidates) != 1:
+            raise Phase05DataError(
+                "Phase 05 final DEM directory must contain exactly one GeoTIFF "
+                f"(found {len(final_candidates)})"
+            )
+        final_dem = inspect_raster(final_candidates[0], layout.root)
+        if final_dem.open_status != "pass" or final_dem.epsg != target_epsg:
+            raise Phase05DataError(
+                f"Phase 05 final DEM must open in EPSG:{target_epsg}: "
+                f"{final_dem.error or final_dem.epsg}"
+            )
+    return DroneSurvey(
+        layout=layout,
+        blocks=tuple(blocks),
+        final_dem=final_dem,
+        control_files=_files_below(layout.control),
+        daily_report_files=_files_below(layout.daily_reports),
+    )
+
+
+def inspect_raster(path: Path, root: Path) -> RasterMetadata:
+    import rasterio
+
+    path = Path(path)
+    relative = path.relative_to(root).as_posix()
+    size = path.stat().st_size
+    try:
+        with rasterio.open(path) as dataset:
+            bounds = dataset.bounds
+            nodata = dataset.nodata
+            return RasterMetadata(
+                path=path,
+                relative_path=relative,
+                size_bytes=size,
+                epsg=dataset.crs.to_epsg() if dataset.crs is not None else None,
+                width=dataset.width,
+                height=dataset.height,
+                band_count=dataset.count,
+                dtype=dataset.dtypes[0],
+                nodata=nodata if nodata is None or math.isfinite(float(nodata)) else None,
+                x_resolution=abs(float(dataset.res[0])),
+                y_resolution=abs(float(dataset.res[1])),
+                bounds=(
+                    float(bounds.left),
+                    float(bounds.bottom),
+                    float(bounds.right),
+                    float(bounds.top),
+                ),
+                open_status="pass",
+            )
+    except Exception as exc:  # noqa: BLE001 - the failure is retained in the survey register
+        return RasterMetadata(
+            path=path,
+            relative_path=relative,
+            size_bytes=size,
+            epsg=None,
+            width=0,
+            height=0,
+            band_count=0,
+            dtype="",
+            nodata=None,
+            x_resolution=0,
+            y_resolution=0,
+            bounds=(0, 0, 0, 0),
+            open_status="fail",
+            error=f"{type(exc).__name__}: {exc}",
+        )
+
+
+def inspect_las(path: Path, root: Path) -> LasMetadata:
+    """Read standard LAS header fields and an optional WKT VLR without loading points."""
+
+    path = Path(path)
+    relative = path.relative_to(root).as_posix()
+    size = path.stat().st_size
+    try:
+        with path.open("rb") as stream:
+            header = stream.read(375)
+            if len(header) < 227 or header[:4] != b"LASF":
+                raise ValueError("not a LAS file or header is truncated")
+            version = f"{header[24]}.{header[25]}"
+            header_size = struct.unpack_from("<H", header, 94)[0]
+            point_offset = struct.unpack_from("<I", header, 96)[0]
+            vlr_count = struct.unpack_from("<I", header, 100)[0]
+            point_format = header[104] & 0x3F
+            legacy_count = struct.unpack_from("<I", header, 107)[0]
+            point_count = legacy_count
+            if version == "1.4" and len(header) >= 255:
+                extended = struct.unpack_from("<Q", header, 247)[0]
+                point_count = extended or legacy_count
+            max_x, min_x, max_y, min_y, max_z, min_z = struct.unpack_from("<6d", header, 179)
+            crs_authority: str | None = None
+            if point_offset <= 16 * 1024 * 1024 and header_size <= point_offset:
+                stream.seek(header_size)
+                for _ in range(vlr_count):
+                    vlr = stream.read(54)
+                    if len(vlr) != 54:
+                        break
+                    record_id = struct.unpack_from("<H", vlr, 18)[0]
+                    payload_size = struct.unpack_from("<H", vlr, 20)[0]
+                    payload = stream.read(payload_size)
+                    if record_id == 2112:
+                        from pyproj import CRS
+
+                        text = payload.rstrip(b"\x00").decode("utf-8", errors="strict")
+                        authority = CRS.from_wkt(text).to_authority()
+                        if authority is not None:
+                            crs_authority = f"{authority[0]}:{authority[1]}"
+            return LasMetadata(
+                path=path,
+                relative_path=relative,
+                size_bytes=size,
+                version=version,
+                point_format=point_format,
+                point_count=point_count,
+                bounds=(min_x, min_y, min_z, max_x, max_y, max_z),
+                crs_authority=crs_authority,
+                open_status="pass",
+            )
+    except Exception as exc:  # noqa: BLE001 - the failure is retained in the survey register
+        return LasMetadata(
+            path=path,
+            relative_path=relative,
+            size_bytes=size,
+            version=None,
+            point_format=None,
+            point_count=None,
+            bounds=None,
+            crs_authority=None,
+            open_status="fail",
+            error=f"{type(exc).__name__}: {exc}",
+        )
+
+
+def block_rows(survey: DroneSurvey, *, target_epsg: int) -> list[dict[str, object]]:
+    rows: list[dict[str, object]] = []
+    for block in survey.blocks:
+        raster_values = (block.dem, block.dsm, block.dom, block.colour_ortho)
+        raster_failures = tuple(
+            value.relative_path
+            for value in raster_values
+            if value is not None and value.open_status == "fail"
+        )
+        wrong_crs = tuple(
+            value.relative_path
+            for value in raster_values
+            if value is not None and value.open_status == "pass" and value.epsg != target_epsg
+        )
+        gaps = []
+        if not block.complete_core_products:
+            gaps.append("missing DEM/DSM/DOM")
+        if block.point_cloud is None:
+            gaps.append("missing point cloud")
+        elif block.point_cloud.open_status == "fail":
+            gaps.append("invalid point cloud header")
+        if block.quality_report is None:
+            gaps.append("missing quality report")
+        if raster_failures:
+            gaps.append("raster open failure")
+        if wrong_crs:
+            gaps.append("raster CRS mismatch")
+        cloud_crs, cloud_gap = resolved_point_cloud_crs(block, target_epsg=target_epsg)
+        if cloud_gap and cloud_gap not in gaps:
+            gaps.append(cloud_gap)
+        preferred = block.preferred_ortho
+        rows.append(
+            {
+                "block_id": block.block_id,
+                "block_number": block.block_number,
+                "sensor": block.sensor,
+                "dem_path": block.dem.relative_path if block.dem else "",
+                "dsm_path": block.dsm.relative_path if block.dsm else "",
+                "dom_path": block.dom.relative_path if block.dom else "",
+                "preferred_ortho_path": preferred.relative_path if preferred else "",
+                "colour_corrected_ortho": block.colour_ortho is not None,
+                "point_cloud_path": block.point_cloud.relative_path if block.point_cloud else "",
+                "point_count": block.point_cloud.point_count if block.point_cloud else "",
+                "point_cloud_crs": cloud_crs,
+                "quality_report_path": (
+                    block.quality_report.relative_to(survey.layout.root).as_posix()
+                    if block.quality_report
+                    else ""
+                ),
+                "core_products_complete": block.complete_core_products,
+                "raster_failures": "; ".join(raster_failures),
+                "crs_mismatches": "; ".join(wrong_crs),
+                "data_gaps": "; ".join(gaps),
+                "status": "pass" if not gaps else "data-gap",
+            }
+        )
+    return rows
+
+
+def _apply_tiling(profile: dict[str, Any], width: int, height: int, *, size: int = 512) -> None:
+    """Tile a raster profile only where GDAL will accept it.
+
+    GDAL requires tile dimensions to be multiples of 16, so a fixed tile size fails outright on a
+    raster smaller than one tile. Survey mosaics are far larger than this and always tile; the
+    small synthetic rasters the tests build do not.
+    """
+
+    if width >= size and height >= size:
+        profile.update(tiled=True, blockxsize=size, blockysize=size)
+        return
+    profile.update(tiled=False)
+    profile.pop("blockxsize", None)
+    profile.pop("blockysize", None)
+
+
+def resolved_point_cloud_crs(block: DroneBlock, *, target_epsg: int) -> tuple[str, str]:
+    """The CRS a block's point cloud is read in, and any gap that reading leaves.
+
+    A cloud that declares its own CRS is taken at its word. One that declares none is read as the
+    project CRS only when its own coordinates land inside the block's raster footprint — which is
+    evidence, not an assumption, and is recorded as inherited so nobody later mistakes it for a
+    declaration the file actually carries.
+    """
+
+    cloud = block.point_cloud
+    if cloud is None:
+        return "", "missing point cloud"
+    if cloud.crs_authority:
+        return cloud.crs_authority, ""
+    footprint = block.dem or block.dsm or block.dom
+    if cloud.bounds is None or footprint is None or footprint.open_status != "pass":
+        return "", "point cloud declares no CRS and no footprint could confirm one"
+    minx, miny, _minz, maxx, maxy, _maxz = cloud.bounds
+    left, bottom, right, top = footprint.bounds
+    inside = left <= minx and miny >= bottom and maxx <= right and maxy <= top
+    if not inside or footprint.epsg != target_epsg:
+        return "", "point cloud declares no CRS and does not sit inside its own block footprint"
+    return f"EPSG:{target_epsg} (inherited)", "point cloud declares no CRS"
+
+
+def coverage_geodataframe(survey: DroneSurvey, *, target_epsg: int):
+    import geopandas as gpd
+
+    rows: list[dict[str, Any]] = []
+    for block in survey.blocks:
+        footprint = block.preferred_ortho or block.dom or block.dsm or block.dem
+        if footprint is None or footprint.open_status != "pass" or footprint.epsg != target_epsg:
+            continue
+        rows.append(
+            {
+                "block_id": block.block_id,
+                "sensor": block.sensor,
+                "ortho_src": "colour-corrected" if block.colour_ortho else "DJI Terra DOM",
+                "point_cloud": block.point_cloud is not None,
+                "data_gap": "" if block.point_cloud is not None else "missing point cloud",
+                "geometry": footprint.geometry,
+            }
+        )
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        rows, geometry="geometry", crs=f"EPSG:{target_epsg}"
+    )
+
+
+@dataclass(frozen=True)
+class MosaicResult:
+    """A merged full-area raster and the honest description of how it was made."""
+
+    raster: RasterMetadata
+    source_count: int
+    source_resolution_m: float
+    output_resolution_m: float
+    resampled: bool
+
+    @property
+    def provenance(self) -> dict[str, object]:
+        return {
+            "source_block_count": self.source_count,
+            "source_resolution_m": round(self.source_resolution_m, 4),
+            "output_resolution_m": round(self.output_resolution_m, 4),
+            "resampled": self.resampled,
+            "is_master_data": not self.resampled,
+        }
+
+
+def build_mosaic(
+    sources: tuple[RasterMetadata, ...],
+    destination: Path,
+    *,
+    target_epsg: int,
+    resolution: float | None = None,
+    resampling: str = "nearest",
+    label: str = "raster",
+    bounds: tuple[float, float, float, float] | None = None,
+    reuse: Path | None = None,
+) -> MosaicResult:
+    """Merge per-block rasters into one full-area product.
+
+    ``resolution`` coarser than the source makes this a preview, not master data: an orthomosaic at
+    the delivered 1.7 cm would be 81 GB over this campaign, which is not a deliverable anyone opens.
+    The per-block exports remain the master; the returned provenance says so, so a coarser product
+    can never be presented as a finer survey.
+    """
+
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.merge import merge
+
+    usable = [item for item in sources if item.open_status == "pass"]
+    if not usable:
+        raise Phase05DataError(f"no block {label} could be opened; no mosaic can be built")
+    mismatched = tuple(item.relative_path for item in usable if item.epsg != target_epsg)
+    if mismatched:
+        raise Phase05DataError(
+            f"every block {label} must be EPSG:{target_epsg} to merge; "
+            f"{len(mismatched)} differ, first: {mismatched[0]}"
+        )
+    native = min(item.x_resolution for item in usable)
+    output_res = float(resolution) if resolution else native
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if reuse is not None and reuse.is_file():
+        existing = inspect_raster(reuse, reuse.parent)
+        if existing.open_status == "pass" and abs(existing.x_resolution - output_res) < 1e-6:
+            # Merging orthos means decompressing every source pixel because the deliveries carry no
+            # overviews. Rebuilding that from unchanged inputs costs tens of minutes and can only
+            # produce the same bytes, so an identical prior product is adopted instead.
+            import shutil
+
+            if reuse.resolve() != destination.resolve():
+                shutil.copy2(reuse, destination)
+            return MosaicResult(
+                raster=inspect_raster(destination, destination.parent),
+                source_count=len(usable),
+                source_resolution_m=native,
+                output_resolution_m=existing.x_resolution,
+                resampled=existing.x_resolution > native * 1.001,
+            )
+    with tempfile.TemporaryDirectory(prefix="p05-mosaic-") as temp:
+        plain = Path(temp) / "mosaic.tif"
+        datasets = [rasterio.open(item.path) for item in usable]
+        try:
+            merge(
+                datasets,
+                dst_path=plain,
+                res=(output_res, output_res) if resolution else None,
+                # Passing the terrain grid's own extent makes surface and terrain products share a
+                # pixel lattice, so a height model is a straight subtraction with no resampling.
+                bounds=bounds,
+                resampling=Resampling[resampling],
+                dst_kwds={"compress": "DEFLATE"},
+            )
+        finally:
+            for dataset in datasets:
+                dataset.close()
+        raster_writers.write_cog(
+            plain, destination, compress="DEFLATE", overview_resampling="AVERAGE"
+        )
+    merged = inspect_raster(destination, destination.parent)
+    if merged.open_status != "pass" or merged.epsg != target_epsg:
+        raise Phase05DataError(
+            f"built {label} mosaic is unusable: {merged.error or f'EPSG:{merged.epsg}'}"
+        )
+    return MosaicResult(
+        raster=merged,
+        source_count=len(usable),
+        source_resolution_m=native,
+        output_resolution_m=merged.x_resolution,
+        resampled=merged.x_resolution > native * 1.001,
+    )
+
+
+def write_plain_copy(source: Path, destination: Path) -> Path:
+    """Copy a raster without compression predictors, for tools that cannot read them.
+
+    WhiteboxTools' GeoTIFF reader rejects PREDICTOR=3 — and reports success while writing nothing,
+    so the failure surfaces as a missing output rather than an error. Delivered rasters keep the
+    predictor because it compresses elevation well; consumers that cannot read it get this instead.
+    """
+
+    import rasterio
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with rasterio.open(source) as reader:
+        profile = dict(reader.profile, driver="GTiff", compress="DEFLATE")
+        profile.pop("predictor", None)
+        _apply_tiling(profile, reader.width, reader.height)
+        with rasterio.open(destination, "w", **profile) as writer:
+            for index in reader.indexes:
+                for _block, window in reader.block_windows(index):
+                    writer.write(reader.read(index, window=window), index, window=window)
+    return destination
+
+
+def display_range(path: Path, *, lower: float = 2.0, upper: float = 98.0) -> tuple[float, float]:
+    """Percentile bounds for displaying a raster, read from its coarsest overview.
+
+    A min/max stretch is at the mercy of a single interpolation spike, which is exactly what a
+    mosaic of independently-processed blocks produces at its seams; the result is a layer whose
+    whole real range sits in one or two shades. Percentiles clip the tails instead.
+
+    The coarsest overview is enough for this — it is a decimated average of the same surface, and
+    reading it costs a few megabytes rather than the whole raster.
+    """
+
+    import numpy as np
+    import rasterio
+
+    with rasterio.open(path) as reader:
+        overviews = reader.overviews(1)
+        factor = overviews[-1] if overviews else 1
+        data = reader.read(
+            1,
+            out_shape=(max(1, reader.height // factor), max(1, reader.width // factor)),
+            masked=True,
+        )
+    values = np.ma.compressed(data.astype("float64"))
+    values = values[np.isfinite(values)]
+    if values.size == 0:
+        return 0.0, 1.0
+    low = float(np.percentile(values, lower))
+    high = float(np.percentile(values, upper))
+    if high <= low:
+        # A constant or near-constant band still has to produce a valid stretch.
+        high = low + max(abs(low) * 1e-6, 1e-6)
+    return low, high
+
+
+def write_object_height(surface: Path, terrain: Path, destination: Path) -> Path:
+    """Surface minus terrain: the height of vegetation, structures and standing objects.
+
+    Both inputs must share a grid, which is why the surface mosaic is built on the terrain's own
+    extent and resolution. Negative values are clamped away rather than reported: a surface below
+    the bare earth is a artefact of independent interpolation, not an object of negative height.
+    """
+
+    import numpy as np
+    import rasterio
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="p05-dz-") as temp:
+        plain = Path(temp) / "height.tif"
+        with rasterio.open(surface) as top, rasterio.open(terrain) as base:
+            if (top.width, top.height) != (base.width, base.height):
+                raise Phase05DataError(
+                    "object height needs a shared grid: surface "
+                    f"{top.width}x{top.height} vs terrain {base.width}x{base.height}"
+                )
+            profile = dict(
+                base.profile,
+                driver="GTiff",
+                count=1,
+                dtype="float32",
+                nodata=-9999.0,
+                compress="DEFLATE",
+                predictor=3,
+            )
+            # GDAL requires tile dimensions to be multiples of 16 and at least as large as the
+            # raster, so a fixed tile size fails on anything small. Tile only where it helps.
+            _apply_tiling(profile, base.width, base.height)
+            with rasterio.open(plain, "w", **profile) as target:
+                for _index, window in base.block_windows(1):
+                    a = top.read(1, window=window, masked=True)
+                    b = base.read(1, window=window, masked=True)
+                    height = np.ma.filled(a - b, np.nan)
+                    invalid = ~np.isfinite(height)
+                    target.write(
+                        np.where(invalid, -9999.0, np.clip(height, 0.0, None)).astype("float32"),
+                        1,
+                        window=window,
+                    )
+        raster_writers.write_cog(
+            plain, destination, compress="DEFLATE", predictor="3", overview_resampling="AVERAGE"
+        )
+    return destination
+
+
+def build_full_area_dem(
+    blocks: tuple[DroneBlock, ...], destination: Path, *, target_epsg: int
+) -> RasterMetadata:
+    """Merge the delivered per-block bare-earth DEMs into the full-area mosaic.
+
+    A campaign exported per block supplies no mosaic, yet every terrain product is derived from
+    one. Merging the delivered DEMs is the truthful way to obtain it: the blocks already share a
+    grid, so nothing is resampled and no elevation is invented in the gaps between them.
+    """
+
+    import rasterio
+    from rasterio.merge import merge
+
+    usable = [
+        block.dem for block in blocks if block.dem is not None and block.dem.open_status == "pass"
+    ]
+    if not usable:
+        raise Phase05DataError("no block DEM could be opened; a full-area mosaic cannot be built")
+    mismatched = tuple(item.relative_path for item in usable if item.epsg != target_epsg)
+    if mismatched:
+        raise Phase05DataError(
+            f"every block DEM must be EPSG:{target_epsg} to merge; "
+            f"{len(mismatched)} differ, first: {mismatched[0]}"
+        )
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="p05-mosaic-") as temp:
+        plain = Path(temp) / "mosaic.tif"
+        datasets = [rasterio.open(item.path) for item in usable]
+        try:
+            merge(
+                datasets,
+                dst_path=plain,
+                dst_kwds={"compress": "DEFLATE", "predictor": 3},
+            )
+        finally:
+            for dataset in datasets:
+                dataset.close()
+        raster_writers.write_cog(
+            plain,
+            destination,
+            compress="DEFLATE",
+            predictor="3",
+            overview_resampling="AVERAGE",
+        )
+    merged = inspect_raster(destination, destination.parent)
+    if merged.open_status != "pass" or merged.epsg != target_epsg:
+        raise Phase05DataError(
+            f"built full-area DEM is unusable: {merged.error or f'EPSG:{merged.epsg}'}"
+        )
+    return merged
+
+
+#: Illumination directions for the multi-azimuth hillshade set. A single azimuth hides every
+#: lineament running parallel to it, which is exactly the structure the survey is flown to find.
+#:
+#: These four are chosen to be four *independent* looks. Azimuths 180 degrees apart light the same
+#: slope break from opposite sides and are one look between them, so the previous
+#: 045/135/225/315 set spent four rasters to buy two axes: 045 with 225, and 135 with 315. Every
+#: azimuth here folds to a distinct axis modulo 180, which doubles the corroborating evidence
+#: available to lineament extraction at exactly the same cost.
+#:
+#: 315 is kept deliberately rather than replaced by 135. Illumination from the north-west is the
+#: cartographic convention, and relief lit from the south-east reads inside-out to most people —
+#: so the conventional view is retained and the redundancy is spent elsewhere.
+TERRAIN_AZIMUTHS: tuple[float, ...] = (0.0, 45.0, 90.0, 315.0)
+#: Local-relief windows in metres. Different structural features express at different scales.
+LRM_RADII_M: tuple[float, ...] = (10.0, 25.0, 50.0)
+#: Topographic position index window in metres.
+TPI_RADIUS_M: float = 5.0
+
+
+def terrain_stack_keys(
+    *,
+    azimuths: tuple[float, ...] = TERRAIN_AZIMUTHS,
+    lrm_radii_m: tuple[float, ...] = LRM_RADII_M,
+) -> tuple[str, ...]:
+    """Product keys ``write_terrain_stack`` emits, in a stable order."""
+
+    return (
+        *(f"hillshade_{int(a):03d}" for a in azimuths),
+        "slope",
+        "aspect",
+        "curvature_profile",
+        "curvature_plan",
+        "tpi",
+        *(f"lrm_{int(r):02d}m" for r in lrm_radii_m),
+        "tri",
+        "roughness",
+    )
+
+
+def write_terrain_stack(
+    source_dem: Path,
+    destinations: dict[str, Path],
+    *,
+    azimuths: tuple[float, ...] = TERRAIN_AZIMUTHS,
+    lrm_radii_m: tuple[float, ...] = LRM_RADII_M,
+    tpi_radius_m: float = TPI_RADIUS_M,
+) -> tuple[Path, ...]:
+    """Derive the structural terrain stack from one DEM in a single bounded-memory pass.
+
+    Every product is computed per block from a halo-padded read, so peak memory follows the block
+    size rather than the mosaic: the Buduunkhad DEM is 208 Mpx, which no whole-array derivation
+    would survive. The halo is sized to the widest analysis window so a cell near a block edge sees
+    the same neighbourhood it would in a whole-array computation.
+    """
+
+    import numpy as np
+    import rasterio
+    from rasterio.windows import Window
+
+    source_dem = Path(source_dem)
+    with (
+        rasterio.open(source_dem) as source,
+        tempfile.TemporaryDirectory(prefix="p05-terrain-stack-") as temp,
+    ):
+        xres, yres = abs(float(source.res[0])), abs(float(source.res[1]))
+        cell = (xres + yres) / 2.0
+        lrm_px = {r: max(1, int(round(r / cell))) for r in lrm_radii_m}
+        tpi_px = max(1, int(round(tpi_radius_m / cell)))
+        halo = max([*lrm_px.values(), tpi_px, 1]) + 1
+
+        profile = source.profile.copy()
+        profile.update(driver="GTiff", count=1)
+        _apply_tiling(profile, source.width, source.height)
+        float_profile = dict(
+            profile, dtype="float32", nodata=-9999.0, compress="DEFLATE", predictor=3
+        )
+        shade_profile = dict(profile, dtype="uint8", nodata=0, compress="DEFLATE")
+
+        keys = terrain_stack_keys(azimuths=azimuths, lrm_radii_m=lrm_radii_m)
+        missing = [key for key in keys if key not in destinations]
+        if missing:
+            raise Phase05DataError(f"terrain stack is missing destinations for: {missing}")
+
+        plain = {key: Path(temp) / f"{key}.tif" for key in keys}
+        handles = {
+            key: rasterio.open(
+                path,
+                "w",
+                **(shade_profile if key.startswith("hillshade_") else float_profile),
+            )
+            for key, path in plain.items()
+        }
+        try:
+            for _index, window in source.block_windows(1):
+                padded = Window(
+                    window.col_off - halo,  # ty: ignore[too-many-positional-arguments]
+                    window.row_off - halo,
+                    window.width + 2 * halo,
+                    window.height + 2 * halo,
+                )
+                elevation = source.read(1, window=padded, boundless=True, masked=True)
+                invalid = np.ma.getmaskarray(elevation)
+                values = elevation.astype("float64").filled(np.nan)
+                mean = np.nanmean(values)
+                values = np.where(np.isnan(values), mean if np.isfinite(mean) else 0.0, values)
+                inner = (slice(halo, -halo), slice(halo, -halo))
+                invalid_inner = invalid[inner]
+
+                computed: dict[str, np.ndarray] = {}
+                for azimuth in azimuths:
+                    computed[f"hillshade_{int(azimuth):03d}"] = dem.hillshade(
+                        values, xres, yres, azimuth=azimuth
+                    )[inner]
+                computed["slope"] = dem.slope_degrees(values, xres, yres)[inner]
+                computed["aspect"] = dem.aspect_degrees(values, xres, yres)[inner]
+                prof, plan = dem.curvature(values, xres, yres)
+                computed["curvature_profile"] = prof[inner]
+                computed["curvature_plan"] = plan[inner]
+                computed["tpi"] = dem.local_relief(values, tpi_px)[inner]
+                for radius, pixels in lrm_px.items():
+                    computed[f"lrm_{int(radius):02d}m"] = dem.local_relief(values, pixels)[inner]
+                computed["tri"] = dem.terrain_ruggedness_index(values)[inner]
+                computed["roughness"] = dem.roughness(values)[inner]
+
+                for key, array in computed.items():
+                    if key.startswith("hillshade_"):
+                        handles[key].write(
+                            np.where(invalid_inner, 0, array).astype("uint8"), 1, window=window
+                        )
+                    else:
+                        handles[key].write(
+                            np.where(invalid_inner, -9999.0, array).astype("float32"),
+                            1,
+                            window=window,
+                        )
+        finally:
+            for handle in handles.values():
+                handle.close()
+
+        written: list[Path] = []
+        for key in keys:
+            destination = destinations[key]
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            raster_writers.write_cog(
+                plain[key],
+                destination,
+                compress="DEFLATE",
+                predictor=None if key.startswith("hillshade_") else "3",
+                overview_resampling="AVERAGE",
+            )
+            written.append(destination)
+    return tuple(written)
+
+
+def write_terrain_products(
+    source_dem: Path,
+    *,
+    dtm_output: Path,
+    hillshade_output: Path,
+    slope_output: Path,
+) -> tuple[Path, Path, Path]:
+    """Create a COG DTM plus bounded-memory hillshade and slope COGs."""
+
+    import numpy as np
+    import rasterio
+    from rasterio.windows import Window
+
+    source_dem = Path(source_dem)
+    raster_writers.write_cog(
+        source_dem,
+        dtm_output,
+        compress="DEFLATE",
+        predictor="3",
+        overview_resampling="AVERAGE",
+    )
+    with (
+        rasterio.open(source_dem) as source,
+        tempfile.TemporaryDirectory(prefix="p05-terrain-") as temp,
+    ):
+        profile = source.profile.copy()
+        profile.update(driver="GTiff", count=1)
+        _apply_tiling(profile, source.width, source.height)
+        plain_hillshade = Path(temp) / "hillshade.tif"
+        plain_slope = Path(temp) / "slope.tif"
+        hillshade_profile = dict(profile, dtype="uint8", nodata=0, compress="DEFLATE")
+        slope_profile = dict(
+            profile, dtype="float32", nodata=-9999.0, compress="DEFLATE", predictor=3
+        )
+        with (
+            rasterio.open(plain_hillshade, "w", **hillshade_profile) as hillshade_target,
+            rasterio.open(plain_slope, "w", **slope_profile) as slope_target,
+        ):
+            for _index, window in source.block_windows(1):
+                padded = Window(
+                    window.col_off - 1,  # ty: ignore[too-many-positional-arguments]
+                    window.row_off - 1,
+                    window.width + 2,
+                    window.height + 2,
+                )
+                elevation = source.read(1, window=padded, boundless=True, masked=True)
+                invalid = np.ma.getmaskarray(elevation)
+                values = elevation.astype("float64").filled(np.nan)
+                mean = np.nanmean(values)
+                values = np.where(np.isnan(values), mean if np.isfinite(mean) else 0.0, values)
+                hs = dem.hillshade(values, source.res[0], source.res[1])[1:-1, 1:-1]
+                sl = dem.slope_degrees(values, source.res[0], source.res[1])[1:-1, 1:-1]
+                invalid_inner = invalid[1:-1, 1:-1]
+                hillshade_target.write(
+                    np.where(invalid_inner, 0, hs).astype("uint8"), 1, window=window
+                )
+                slope_target.write(
+                    np.where(invalid_inner, -9999.0, sl).astype("float32"), 1, window=window
+                )
+        raster_writers.write_cog(
+            plain_hillshade,
+            hillshade_output,
+            compress="DEFLATE",
+            overview_resampling="AVERAGE",
+        )
+        raster_writers.write_cog(
+            plain_slope,
+            slope_output,
+            compress="DEFLATE",
+            predictor="3",
+            overview_resampling="AVERAGE",
+        )
+    return dtm_output, hillshade_output, slope_output
+
+
+def _numbered_child(root: Path, number: int) -> Path | None:
+    prefix = f"{number}."
+    matches = sorted(
+        path for path in root.iterdir() if path.is_dir() and path.name.casefold().startswith(prefix)
+    )
+    if len(matches) > 1:
+        raise Phase05DataError(f"multiple Phase 05 directories start with {prefix!r}")
+    return matches[0] if matches else None
+
+
+def _prefix_child(root: Path, prefix: str) -> Path | None:
+    matches = sorted(
+        path
+        for path in root.iterdir()
+        if path.is_dir() and path.name.casefold().startswith(prefix.casefold())
+    )
+    if len(matches) > 1:
+        raise Phase05DataError(f"multiple Phase 05 directories start with {prefix!r}")
+    return matches[0] if matches else None
+
+
+def _colour_ortho_index(root: Path | None) -> dict[int, Path]:
+    if root is None:
+        return {}
+    result: dict[int, Path] = {}
+    for path in sorted(root.rglob("*.tif")):
+        match = _BLOCK_IN_FILE.search(path.name)
+        if match is None:
+            continue
+        number = int(match.group(1))
+        if number in result:
+            raise Phase05DataError(f"multiple colour-corrected orthos claim B{number}")
+        result[number] = path
+    return result
+
+
+def _one_optional(
+    files: tuple[Path, ...],
+    predicate,
+    label: str,
+    block_number: int,
+) -> Path | None:
+    matches = tuple(path for path in files if predicate(path))
+    if len(matches) > 1:
+        raise Phase05DataError(f"block B{block_number} has multiple {label} files")
+    return matches[0] if matches else None
+
+
+def _sensor_from_report(report: Path | None) -> Literal["L2", "L3", "unknown"]:
+    if report is None:
+        return "unknown"
+    name = report.name.casefold()
+    if "l3" in name:
+        return "L3"
+    if "l2" in name:
+        return "L2"
+    return "unknown"
+
+
+def _files_below(root: Path | None) -> tuple[Path, ...]:
+    if root is None:
+        return ()
+    return tuple(
+        path
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and path.name.casefold() not in _IGNORED_NAMES
+    )
+
+
+#: Thresholds for drafting candidate bedrock exposure from the terrain stack. Absolute rather
+#: than percentile-based, deliberately: a percentile always flags some fixed share of the survey
+#: whether or not any rock is exposed, which manufactures a result. With absolute limits, terrain
+#: carrying no steep, rough, uncovered ground yields nothing — which is the honest answer.
+OUTCROP_MIN_SLOPE_DEG: float = 30.0
+OUTCROP_MIN_ROUGHNESS_M: float = 0.15
+OUTCROP_MAX_OBJECT_HEIGHT_M: float = 0.5
+#: Smallest patch worth recording, in square metres. Below roughly this a "candidate outcrop" is
+#: a boulder or a processing artefact, not an exposure a geologist would walk to.
+OUTCROP_MIN_AREA_M2: float = 50.0
+
+
+def draft_outcrop_candidates(
+    slope: Path,
+    roughness: Path,
+    object_height: Path,
+    *,
+    target_epsg: int,
+    min_slope_deg: float = OUTCROP_MIN_SLOPE_DEG,
+    min_roughness_m: float = OUTCROP_MIN_ROUGHNESS_M,
+    max_object_height_m: float = OUTCROP_MAX_OBJECT_HEIGHT_M,
+    min_area_m2: float = OUTCROP_MIN_AREA_M2,
+):
+    """Candidate bedrock exposure, drafted from terrain form rather than from colour.
+
+    Exposed rock on this kind of terrain is steep, rough at the sub-metre scale, and carries
+    nothing above the ground surface. Each of the three signals alone is common — a steep grass
+    slope, a rough ploughed flat, bare soil — but their intersection is a reasonable first pass
+    at where bedrock reaches the surface, and all three come from products the survey already
+    produces.
+
+    It is a *candidate* layer and cannot be otherwise: this reads shape, not composition, so a
+    quarry face, a road cut, a scree apron and a rubble pile all satisfy it. Confirming an
+    exposure and identifying its lithology is field geology.
+    """
+
+    import geopandas as gpd
+    import numpy as np
+    import rasterio
+    from rasterio import features
+    from shapely.geometry import shape
+
+    with rasterio.open(slope) as slope_reader:
+        slope_values = slope_reader.read(1, masked=True)
+        transform = slope_reader.transform
+    with rasterio.open(roughness) as roughness_reader:
+        roughness_values = roughness_reader.read(1, masked=True)
+    with rasterio.open(object_height) as height_reader:
+        height_values = height_reader.read(1, masked=True)
+
+    shapes = {slope_values.shape, roughness_values.shape, height_values.shape}
+    if len(shapes) != 1:
+        raise Phase05DataError(f"outcrop inputs are on different grids: {sorted(shapes)}")
+
+    candidate = (
+        (slope_values >= min_slope_deg)
+        & (roughness_values >= min_roughness_m)
+        & (height_values <= max_object_height_m)
+    )
+    mask = np.ma.filled(candidate, False).astype("uint8")
+    if not mask.any():
+        return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {
+                name: []
+                for name in (
+                    "feature_id",
+                    "area_m2",
+                    "mean_slope_deg",
+                    "interpretation",
+                    "criteria",
+                    "validation_status",
+                    "limitation",
+                    "geometry",
+                )
+            },
+            geometry="geometry",
+            crs=f"EPSG:{target_epsg}",
+        )
+
+    criteria = (
+        f"slope >= {min_slope_deg:g} deg AND roughness >= {min_roughness_m:g} m "
+        f"AND object height <= {max_object_height_m:g} m"
+    )
+    records: list[dict[str, object]] = []
+    geometries = []
+    for geometry, value in features.shapes(mask, mask=mask.astype(bool), transform=transform):
+        if not value:
+            continue
+        polygon = shape(geometry)
+        if polygon.area < min_area_m2:
+            continue
+        window = features.geometry_mask(
+            [polygon], out_shape=slope_values.shape, transform=transform, invert=True
+        )
+        patch = np.ma.masked_array(slope_values, mask=~window | np.ma.getmaskarray(slope_values))
+        records.append(
+            {
+                "area_m2": round(polygon.area, 1),
+                "mean_slope_deg": round(float(patch.mean()), 1) if patch.count() else 0.0,
+                "interpretation": "candidate",
+                "criteria": criteria,
+                "validation_status": "Machine draft — requires geologist review",
+                "limitation": (
+                    "Derived from terrain form only; a quarry face, road cut, scree apron or "
+                    "rubble pile satisfies the same criteria. Lithology requires field work."
+                ),
+                "geometry": polygon,
+            }
+        )
+        geometries.append(polygon)
+    records.sort(key=lambda item: -float(str(item["area_m2"])))
+    for order, record in enumerate(records, start=1):
+        record["feature_id"] = f"OUT-{order:04d}"
+    return gpd.GeoDataFrame(records, geometry="geometry", crs=f"EPSG:{target_epsg}")  # ty: ignore[no-matching-overload]

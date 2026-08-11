@@ -6,13 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from buduunkhad.core.qgis_project import read_qgz_layers
-from buduunkhad.core.results_view import (
+from mining_pipeline.core.qgis_project import read_qgz_layers
+from mining_pipeline.core.results_view import (
     RESULTS_SUMMARY_NAME,
     ResultsViewError,
     materialize_results_view,
 )
-from buduunkhad.pipeline import run_pipeline
+from mining_pipeline.pipeline import run_pipeline
 
 
 def test_results_view_curates_declared_outputs_and_is_idempotent(raw_archive):

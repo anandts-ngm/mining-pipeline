@@ -9,8 +9,8 @@ from types import SimpleNamespace
 from click import unstyle
 from typer.testing import CliRunner
 
-from buduunkhad.cli import app
-from buduunkhad.config import (
+from mining_pipeline.cli import app
+from mining_pipeline.config import (
     OUTPUT_ROOT_ENV,
     RAW_ROOT_ENV,
     RESULTS_MIRROR_ROOT_ENV,
@@ -18,9 +18,9 @@ from buduunkhad.config import (
     AIPhase03SourceConfig,
     load_config,
 )
-from buduunkhad.core.qaqc import Decision, new_report
-from buduunkhad.phases.phase00_archive import Phase00Archive
-from buduunkhad.pipeline import RunManifest
+from mining_pipeline.core.qaqc import Decision, new_report
+from mining_pipeline.phases.phase00_archive import Phase00Archive
+from mining_pipeline.pipeline import RunManifest
 
 runner = CliRunner()
 
@@ -112,7 +112,7 @@ def test_run_automatically_loads_a_sibling_ai_profile(project, monkeypatch) -> N
             selected_phases=["00"],
         )
 
-    monkeypatch.setattr("buduunkhad.cli.run_pipeline", fake_run)
+    monkeypatch.setattr("mining_pipeline.cli.run_pipeline", fake_run)
     result = runner.invoke(
         app,
         ["run", "--config", str(config_path), "--dry-run", "--only", "00"],
@@ -184,8 +184,8 @@ def test_multi_source_live_ai_requires_explicit_source_before_pipeline(
         called = True
         raise AssertionError("pipeline must not start before explicit source selection")
 
-    monkeypatch.setattr("buduunkhad.cli.load_project", fake_load_project)
-    monkeypatch.setattr("buduunkhad.cli.run_pipeline", fake_run_pipeline)
+    monkeypatch.setattr("mining_pipeline.cli.load_project", fake_load_project)
+    monkeypatch.setattr("mining_pipeline.cli.run_pipeline", fake_run_pipeline)
     result = runner.invoke(
         app,
         [
@@ -288,8 +288,8 @@ def test_drive_failure_preserves_the_verified_local_mirror(
     raw_archive,
     monkeypatch,
 ) -> None:
-    from buduunkhad.core import results_upload as results_upload_module
-    from buduunkhad.core.results_upload import ResultsUploadError
+    from mining_pipeline.core import results_upload as results_upload_module
+    from mining_pipeline.core.results_upload import ResultsUploadError
 
     _config, _register, raw_root = raw_archive
     config_path = raw_root.parent.parent / "config" / "areas" / "buduunkhad.yaml"
@@ -367,8 +367,8 @@ def test_controlled_gate_stop_still_curates_results(project, monkeypatch) -> Non
         calls.append((run_id, upload))
         return SimpleNamespace(root=work / "results" / "latest"), None, None
 
-    monkeypatch.setattr("buduunkhad.cli.run_pipeline", lambda *args, **kwargs: manifest)
-    monkeypatch.setattr("buduunkhad.cli._curate_and_upload_results", fake_curate)
+    monkeypatch.setattr("mining_pipeline.cli.run_pipeline", lambda *args, **kwargs: manifest)
+    monkeypatch.setattr("mining_pipeline.cli._curate_and_upload_results", fake_curate)
 
     result = runner.invoke(
         app,
@@ -394,7 +394,7 @@ def test_phase03_live_ai_requires_explicit_run_flag(project, monkeypatch) -> Non
         stopped_at="03",
     )
 
-    monkeypatch.setattr("buduunkhad.cli.run_pipeline", lambda *args, **kwargs: manifest)
+    monkeypatch.setattr("mining_pipeline.cli.run_pipeline", lambda *args, **kwargs: manifest)
 
     result = runner.invoke(app, ["run", "--config", str(config_path), "--only", "03"])
 
@@ -406,7 +406,7 @@ def test_phase03_live_ai_rejects_standing_environment_approver(project, monkeypa
     _config, _register, work = project
     config_path = work / "config" / "areas" / "buduunkhad.yaml"
     shutil.copy(Path("config/ai.openai.yaml"), config_path.with_name("ai.openai.yaml"))
-    monkeypatch.setenv("BUDUUNKHAD_AI_EGRESS_APPROVER", "standing-approval-is-not-run-scoped")
+    monkeypatch.setenv("MINING_PIPELINE_AI_EGRESS_APPROVER", "standing-approval-is-not-run-scoped")
 
     result = runner.invoke(
         app,

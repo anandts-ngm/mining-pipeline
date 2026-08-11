@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from buduunkhad.ai.contracts import (
+from mining_pipeline.ai.contracts import (
     AIRequest,
     DocumentExtraction,
     FeatureCritique,
@@ -19,13 +19,13 @@ from buduunkhad.ai.contracts import (
     SourceReference,
     TaskType,
 )
-from buduunkhad.ai.fingerprint import request_fingerprint, schema_identity_fingerprint_value
-from buduunkhad.ai.prompts import (
+from mining_pipeline.ai.fingerprint import request_fingerprint, schema_identity_fingerprint_value
+from mining_pipeline.ai.prompts import (
     PromptRegistry,
     PromptSchemaMismatchError,
     default_schema_registry,
 )
-from buduunkhad.ai.schema_identity import (
+from mining_pipeline.ai.schema_identity import (
     LEGACY_SCHEMA_FINGERPRINT_ALGORITHM,
     SEMANTIC_SCHEMA_FINGERPRINT_ALGORITHM,
     SchemaFingerprintError,
@@ -33,7 +33,7 @@ from buduunkhad.ai.schema_identity import (
     semantic_schema_document,
     semantic_schema_sha256,
 )
-from buduunkhad.geospatial_ai.schemas import (
+from mining_pipeline.geospatial_ai.schemas import (
     FeatureCritiqueBatch,
     GeologicalFeatureProposalBatch,
     LegendExtraction,

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from buduunkhad.config import InputRecord
-from buduunkhad.core.ingest import (
+from mining_pipeline.config import InputRecord
+from mining_pipeline.core.ingest import (
     DEFAULT_SIZE_THRESHOLD_MB,
     ManifestEntry,
     RawSource,

@@ -42,9 +42,9 @@ implementation_coverage:
     resolution_refs: [METH-DISC-013, METH-DISC-025, METH-DISC-055, METH-DISC-066]
     adopted_behavior: Audit all 79 registered working copies, inspect every supported raster for CRS, dimensions, resolution, extent, nodata, band count and transform risk, and record confidence and gaps without treating a filename or overlay as acceptance evidence.
     implementation_refs:
-      - src/buduunkhad/phases/phase01_data_audit.py::Phase01DataAudit._audit_rasters
-      - src/buduunkhad/phases/phase01_data_audit.py::Phase01DataAudit._phase1_inventory_rows
-      - src/buduunkhad/phases/phase01_data_audit.py::Phase01DataAudit._data_gap_rows
+      - src/mining_pipeline/phases/phase01_data_audit.py::Phase01DataAudit._audit_rasters
+      - src/mining_pipeline/phases/phase01_data_audit.py::Phase01DataAudit._phase1_inventory_rows
+      - src/mining_pipeline/phases/phase01_data_audit.py::Phase01DataAudit._data_gap_rows
     output_refs:
       - XV-023222_Buduunkhad_Phase1_File_Inventory.xlsx
       - XV-023222_Buduunkhad_CRS_Georeference_QAQC_Log.xlsx
@@ -70,9 +70,9 @@ implementation_coverage:
     resolution_refs: [METH-DISC-015, METH-DISC-018, METH-DISC-057]
     adopted_behavior: Import the exact registered licence boundary, reproject it to EPSG:32647, generate the adopted 500 m, 1 km, 5 km, 10 km, 20 km and 25 km rings, and seal exact-source topology and measurement findings separately from human acceptance.
     implementation_refs:
-      - src/buduunkhad/phases/phase01_data_audit.py::Phase01DataAudit._import_boundary_and_buffers
-      - src/buduunkhad/core/boundary_validation.py::create_boundary_validation_record
-      - src/buduunkhad/core/vector_io.py::buffer_rings
+      - src/mining_pipeline/phases/phase01_data_audit.py::Phase01DataAudit._import_boundary_and_buffers
+      - src/mining_pipeline/core/boundary_validation.py::create_boundary_validation_record
+      - src/mining_pipeline/core/vector_io.py::buffer_rings
     output_refs:
       - XV023222_Buduunkhad_L23222_LicenseBoundary_EPSG32647_v01.gpkg
       - XV023222_Buduunkhad_Project_Buffer500m_1km_5km_10km_20km_25km_EPSG32647.gpkg
@@ -100,11 +100,11 @@ implementation_coverage:
     resolution_refs: [METH-DISC-010, METH-DISC-011, METH-DISC-012, METH-DISC-014, METH-DISC-016]
     adopted_behavior: Use the master's folder and thirteen-layer schema as authority, add the guide's useful inventory, gap, index-map, desktop-summary and Phase-2-readiness deliverables, and write a portable layered QGIS project with relative data sources.
     implementation_refs:
-      - src/buduunkhad/phases/phase01_data_audit.py::Phase01DataAudit.run
-      - src/buduunkhad/phases/phase01_data_audit.py::Phase01DataAudit._write_master_project
-      - src/buduunkhad/phases/phase01_data_audit.py::Phase01DataAudit._write_handoff_outputs
-      - src/buduunkhad/core/vector_io.py::create_master_gpkg
-      - src/buduunkhad/core/qgis_project.py::write_layered_qgz
+      - src/mining_pipeline/phases/phase01_data_audit.py::Phase01DataAudit.run
+      - src/mining_pipeline/phases/phase01_data_audit.py::Phase01DataAudit._write_master_project
+      - src/mining_pipeline/phases/phase01_data_audit.py::Phase01DataAudit._write_handoff_outputs
+      - src/mining_pipeline/core/vector_io.py::create_master_gpkg
+      - src/mining_pipeline/core/qgis_project.py::write_layered_qgz
     output_refs:
       - XV-023222_Buduunkhad_Master_GIS_Database.gpkg
       - XV-023222_Buduunkhad_Master_QGIS_Project.qgz
@@ -131,9 +131,9 @@ implementation_coverage:
     resolution_refs: [METH-DISC-028, METH-DISC-055, METH-DISC-066]
     adopted_behavior: Phase 01 identifies scans, records georeference requirements and prepares QA/QC and gap structures; exact source-bound GCP, transform, residual, visual review and acceptance records are completed under Phase 03 rather than inferred or fabricated here.
     implementation_refs:
-      - src/buduunkhad/phases/phase01_data_audit.py::Phase01DataAudit._phase1_inventory_rows
-      - src/buduunkhad/phases/phase01_data_audit.py::Phase01DataAudit._data_gap_rows
-      - src/buduunkhad/core/georeference.py::create_georeference_record
+      - src/mining_pipeline/phases/phase01_data_audit.py::Phase01DataAudit._phase1_inventory_rows
+      - src/mining_pipeline/phases/phase01_data_audit.py::Phase01DataAudit._data_gap_rows
+      - src/mining_pipeline/core/georeference.py::create_georeference_record
     output_refs:
       - XV-023222_Buduunkhad_CRS_Georeference_QAQC_Log.xlsx
       - XV-023222_Buduunkhad_Data_Gap_Register.xlsx

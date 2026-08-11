@@ -12,8 +12,8 @@ from __future__ import annotations
 import openpyxl
 import pytest
 
-from buduunkhad.core import paths, vector_io
-from buduunkhad.core.evidence_manifest import (
+from mining_pipeline.core import paths, vector_io
+from mining_pipeline.core.evidence_manifest import (
     EvidenceExecutionMode,
     EvidenceLifecycleState,
     EvidenceOrigin,
@@ -22,13 +22,16 @@ from buduunkhad.core.evidence_manifest import (
     EvidenceSourceKind,
     ResolvedEvidence,
 )
-from buduunkhad.core.gates import GateStatus
-from buduunkhad.core.run_artifacts import sha256_file
-from buduunkhad.phases.base import RunContext
-from buduunkhad.phases.phase00_archive import Phase00Archive
-from buduunkhad.phases.phase01_data_audit import Phase01DataAudit
-from buduunkhad.phases.phase03_geology_synthesis import EVIDENCE_FIELDS, Phase03GeologySynthesis
-from buduunkhad.phases.phase04_prospect_ranking import (
+from mining_pipeline.core.gates import GateStatus
+from mining_pipeline.core.run_artifacts import sha256_file
+from mining_pipeline.phases.base import RunContext
+from mining_pipeline.phases.phase00_archive import Phase00Archive
+from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit
+from mining_pipeline.phases.phase03_geology_synthesis import (
+    EVIDENCE_FIELDS,
+    Phase03GeologySynthesis,
+)
+from mining_pipeline.phases.phase04_prospect_ranking import (
     ACCESS_NEAR_M,
     GRID_CELL_M,
     OCCURRENCE_NEAR_M,

@@ -10,11 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from buduunkhad.core import raw_guard
-from buduunkhad.core.gates import GateDecision, GateStatus, evaluate_gate
-from buduunkhad.core.paths import PHASE_DIRS, phase_dir
-from buduunkhad.core.qaqc import Decision, new_report
-from buduunkhad.pipeline import (
+from mining_pipeline.core import raw_guard
+from mining_pipeline.core.gates import GateDecision, GateStatus, evaluate_gate
+from mining_pipeline.core.paths import PHASE_DIRS, phase_dir
+from mining_pipeline.core.qaqc import Decision, new_report
+from mining_pipeline.pipeline import (
     MissingRawDataError,
     build_registry,
     run_pipeline,
@@ -83,7 +83,7 @@ def test_later_phase_reads_sealed_predecessor_not_compatibility_view(raw_archive
     assert result.source_phases[0].source_run_id == source.run_id
     assert result.phases[0].phase_id == "01"
     assert result.phases[0].status == "ok"
-    from buduunkhad.core.boundary_validation import load_boundary_validation_record
+    from mining_pipeline.core.boundary_validation import load_boundary_validation_record
 
     validation_path = next(
         config.runs_root / result.run_id / artifact.path
@@ -106,7 +106,7 @@ def test_later_phase_reads_sealed_predecessor_not_compatibility_view(raw_archive
 
 
 def test_predecessor_mutation_during_phase_execution_is_detected(raw_archive, monkeypatch):
-    from buduunkhad.pipeline import PHASE_CLASSES
+    from mining_pipeline.pipeline import PHASE_CLASSES
 
     config, register, _raw = raw_archive
     source = run_pipeline(config, register, only=["00"], dry_run=False)
@@ -353,7 +353,7 @@ def test_runner_completes_automated_phase03_and_phase04_with_visible_data_gaps(r
 
 
 def test_retired_override_fails_before_creating_a_run(raw_archive):
-    from buduunkhad.core.execution_policy import ExecutionPolicyError
+    from mining_pipeline.core.execution_policy import ExecutionPolicyError
 
     config, register, _raw = raw_archive
     run_id = "retired-override"
@@ -370,7 +370,7 @@ def test_retired_override_fails_before_creating_a_run(raw_archive):
 
 
 def test_automated_mode_does_not_hide_deterministic_qaqc_failures(raw_archive, monkeypatch):
-    from buduunkhad.phases.phase01_data_audit import Phase01DataAudit
+    from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit
 
     config, register, _raw = raw_archive
     failure_item = "Phase 1 handoff scaffold emitted"
@@ -421,7 +421,7 @@ def test_phase04_can_bind_a_completed_automated_phase03_source(raw_archive):
 
 
 def test_phase04_rejects_a_failed_phase03_source(raw_archive, monkeypatch):
-    from buduunkhad.phases.phase03_geology_synthesis import Phase03GeologySynthesis
+    from mining_pipeline.phases.phase03_geology_synthesis import Phase03GeologySynthesis
 
     config, register, _raw = raw_archive
 
@@ -454,7 +454,7 @@ def test_phase04_rejects_a_blocked_phase03_source_without_pending_items(
     raw_archive,
     monkeypatch,
 ):
-    from buduunkhad.phases.phase03_geology_synthesis import Phase03GeologySynthesis
+    from mining_pipeline.phases.phase03_geology_synthesis import Phase03GeologySynthesis
 
     config, register, _raw = raw_archive
 
@@ -489,7 +489,7 @@ def test_phase04_rejects_a_blocked_phase03_source_without_pending_items(
 
 
 def test_successful_run_manifest_seals_every_publishable_output_and_runner_qaqc(raw_archive):
-    from buduunkhad.core.run_artifacts import sha256_file
+    from mining_pipeline.core.run_artifacts import sha256_file
 
     config, register, _raw = raw_archive
     manifest = run_pipeline(config, register, only=["00"], dry_run=False)
@@ -519,7 +519,7 @@ def test_successful_run_manifest_seals_every_publishable_output_and_runner_qaqc(
     ]
     assert set(artifacts) <= {artifact.path for artifact in phase.sealed_files}
     assert (config.output_root / PHASE_DIRS["00"]).is_dir()
-    assert (config.output_root / ".buduunkhad-current-view.json").is_file()
+    assert (config.output_root / ".mining_pipeline-current-view.json").is_file()
     assert set(manifest.execution_identity) == {
         "source_inventory_sha256",
         "input_register_sha256",
@@ -533,7 +533,7 @@ def test_successful_run_manifest_seals_every_publishable_output_and_runner_qaqc(
 
 
 def test_run_artifact_sealing_rejects_duplicate_portable_paths(tmp_path):
-    from buduunkhad.core.run_artifacts import ArtifactSealError, seal_output_artifacts
+    from mining_pipeline.core.run_artifacts import ArtifactSealError, seal_output_artifacts
 
     output = tmp_path / "01_Phase" / "master.csv"
     output.parent.mkdir(parents=True)
@@ -588,13 +588,13 @@ def test_unexpected_missing_still_fails(raw_archive):
 
 
 def test_unexpected_gap_requires_exact_expiring_acknowledgement(raw_archive):
-    from buduunkhad.core import raw_guard, registers
-    from buduunkhad.core.execution_policy import (
+    from mining_pipeline.core import raw_guard, registers
+    from mining_pipeline.core.execution_policy import (
         AuthorizationAction,
         ExecutionAuthorization,
         ExecutionMode,
     )
-    from buduunkhad.pipeline import _sha256_json, baseline_checksum_path
+    from mining_pipeline.pipeline import _sha256_json, baseline_checksum_path
 
     config, register, raw_root = raw_archive
     source = run_pipeline(config, register, only=["00"], dry_run=False)
@@ -693,11 +693,11 @@ def test_phase05_without_phase04_fails_on_data_not_on_the_binding(raw_archive):
     assert "predecessor-run selectors" not in manifest.error
     assert manifest.phases[0].phase_id == "05"
     assert manifest.phases[0].status == "error"
-    assert "BUDUUNKHAD_PHASE05_SOURCE_ROOT" in str(manifest.phases[0].error)
+    assert "MINING_PIPELINE_PHASE05_SOURCE_ROOT" in str(manifest.phases[0].error)
 
 
 def test_default_run_ids_are_uuidv7_and_distinct_in_the_same_second():
-    from buduunkhad.core.run_storage import generate_run_id
+    from mining_pipeline.core.run_storage import generate_run_id
 
     instant = datetime(2026, 7, 22, 8, 0, tzinfo=UTC)
     first = generate_run_id(now=instant, entropy="0" * 32)
@@ -709,7 +709,7 @@ def test_default_run_ids_are_uuidv7_and_distinct_in_the_same_second():
 
 
 def test_project_execution_lock_rejects_a_second_writer(project):
-    from buduunkhad.core.run_storage import ExecutionLockError, ProjectExecutionLock
+    from mining_pipeline.core.run_storage import ExecutionLockError, ProjectExecutionLock
 
     config, register, _tmp = project
     with ProjectExecutionLock(config.runs_root, "first-run"):
@@ -720,7 +720,7 @@ def test_project_execution_lock_rejects_a_second_writer(project):
 
 
 def test_pipeline_rejects_overlapping_execution_and_compatibility_roots(project):
-    from buduunkhad.core.run_storage import RunStorageError
+    from mining_pipeline.core.run_storage import RunStorageError
 
     config, register, _tmp = project
     unsafe_paths = config.paths.model_copy(update={"runs_root": config.paths.output_root})
@@ -753,7 +753,7 @@ def test_resume_of_completed_run_verifies_and_does_not_repeat_outputs(raw_archiv
 
 
 def test_resume_rejects_mutation_after_sealing(raw_archive):
-    from buduunkhad.pipeline import ResumeError
+    from mining_pipeline.pipeline import ResumeError
 
     config, register, _raw = raw_archive
     original = run_pipeline(config, register, only=["00"], dry_run=False)
@@ -772,7 +772,7 @@ def test_resume_rejects_mutation_after_sealing(raw_archive):
 
 
 def test_resume_detects_mutated_run_local_working_copy(raw_archive):
-    from buduunkhad.pipeline import ResumeError
+    from mining_pipeline.pipeline import ResumeError
 
     config, register, _raw = raw_archive
     original = run_pipeline(config, register, only=["00"], dry_run=False)
@@ -796,7 +796,7 @@ def test_resume_detects_mutated_run_local_working_copy(raw_archive):
 
 
 def test_resume_rejects_file_added_after_phase_sealing(raw_archive):
-    from buduunkhad.pipeline import ResumeError
+    from mining_pipeline.pipeline import ResumeError
 
     config, register, _raw = raw_archive
     original = run_pipeline(config, register, only=["00"], dry_run=False)
@@ -815,7 +815,7 @@ def test_resume_rejects_file_added_after_phase_sealing(raw_archive):
 
 
 def test_resume_discards_partial_stage_and_restarts_only_incomplete_phase(project, monkeypatch):
-    from buduunkhad.phases.base import Phase, PhaseResult
+    from mining_pipeline.phases.base import Phase, PhaseResult
 
     class InterruptedPhase(Phase):
         id = "00"
@@ -839,7 +839,7 @@ def test_resume_discards_partial_stage_and_restarts_only_incomplete_phase(projec
             report.add("complete", "fresh output", decision=Decision.PASS)
             return report
 
-    monkeypatch.setattr("buduunkhad.pipeline.build_registry", lambda: [InterruptedPhase()])
+    monkeypatch.setattr("mining_pipeline.pipeline.build_registry", lambda: [InterruptedPhase()])
     config, register, _tmp = project
     first = run_pipeline(config, register, only=["00"], dry_run=True, run_id="interrupted-run")
     run_dir = config.runs_root / first.run_id
@@ -865,7 +865,7 @@ def test_resume_discards_partial_stage_and_restarts_only_incomplete_phase(projec
 
 
 def test_resume_rejects_methodology_contract_drift(project):
-    from buduunkhad.pipeline import ResumeError
+    from mining_pipeline.pipeline import ResumeError
 
     config, register, _tmp = project
     original = run_pipeline(config, register, only=["00"], dry_run=True)
@@ -885,13 +885,15 @@ def test_resume_rejects_methodology_contract_drift(project):
 
 
 def test_resume_rejects_execution_environment_drift(project, monkeypatch):
-    from buduunkhad.pipeline import ResumeError
+    from mining_pipeline.pipeline import ResumeError
 
     config, register, _tmp = project
     original = run_pipeline(config, register, only=["00"], dry_run=True)
     changed_environment = dict(original.execution_environment)
     changed_environment["package:rasterio"] = "changed-after-run"
-    monkeypatch.setattr("buduunkhad.pipeline.execution_environment", lambda: changed_environment)
+    monkeypatch.setattr(
+        "mining_pipeline.pipeline.execution_environment", lambda: changed_environment
+    )
 
     with pytest.raises(ResumeError, match="resume identity differs"):
         run_pipeline(
@@ -905,7 +907,7 @@ def test_resume_rejects_execution_environment_drift(project, monkeypatch):
 
 
 def test_resume_rejects_methodology_mirror_byte_drift(project):
-    from buduunkhad.pipeline import ResumeError
+    from mining_pipeline.pipeline import ResumeError
 
     config, register, _tmp = project
     methodology = config.base_dir / "docs" / "methodology"
@@ -927,7 +929,7 @@ def test_resume_rejects_methodology_mirror_byte_drift(project):
 
 
 def test_initial_manifest_exists_before_first_phase_side_effect(project, monkeypatch):
-    from buduunkhad.phases.base import Phase, PhaseResult
+    from mining_pipeline.phases.base import Phase, PhaseResult
 
     class ManifestObservingPhase(Phase):
         id = "00"
@@ -948,7 +950,9 @@ def test_initial_manifest_exists_before_first_phase_side_effect(project, monkeyp
             report.add("complete", "fresh output", decision=Decision.PASS)
             return report
 
-    monkeypatch.setattr("buduunkhad.pipeline.build_registry", lambda: [ManifestObservingPhase()])
+    monkeypatch.setattr(
+        "mining_pipeline.pipeline.build_registry", lambda: [ManifestObservingPhase()]
+    )
     config, register, _tmp = project
 
     result = run_pipeline(config, register, only=["00"], dry_run=True)
@@ -957,13 +961,13 @@ def test_initial_manifest_exists_before_first_phase_side_effect(project, monkeyp
 
 
 def test_compatibility_promotion_is_idempotent_for_one_sealed_phase(raw_archive):
-    from buduunkhad.core.run_storage import RunLayout, promote_phase_to_current
+    from mining_pipeline.core.run_storage import RunLayout, promote_phase_to_current
 
     config, register, _raw = raw_archive
     manifest = run_pipeline(config, register, only=["00"], dry_run=False)
     phase = manifest.phases[0]
     layout = RunLayout(config.runs_root, manifest.run_id)
-    current_record = config.output_root / ".buduunkhad-current-view.json"
+    current_record = config.output_root / ".mining_pipeline-current-view.json"
     before = current_record.read_bytes()
 
     promoted = promote_phase_to_current(
@@ -981,8 +985,8 @@ def test_compatibility_promotion_is_idempotent_for_one_sealed_phase(raw_archive)
 
 
 def test_compatibility_promotion_ignores_short_lived_unsealed_files(raw_archive, monkeypatch):
-    from buduunkhad.core import run_storage
-    from buduunkhad.core.run_storage import RunLayout, promote_phase_to_current
+    from mining_pipeline.core import run_storage
+    from mining_pipeline.core.run_storage import RunLayout, promote_phase_to_current
 
     config, register, _raw = raw_archive
     manifest = run_pipeline(config, register, only=["00"], dry_run=False)
@@ -1033,15 +1037,15 @@ def test_compatibility_promotion_ignores_short_lived_unsealed_files(raw_archive,
 def test_compatibility_promotion_restores_previous_view_on_metadata_failure(
     raw_archive, monkeypatch
 ):
-    from buduunkhad.core import run_storage
-    from buduunkhad.core.run_storage import RunLayout, promote_phase_to_current
+    from mining_pipeline.core import run_storage
+    from mining_pipeline.core.run_storage import RunLayout, promote_phase_to_current
 
     config, register, _raw = raw_archive
     manifest = run_pipeline(config, register, only=["00"], dry_run=False)
     phase = manifest.phases[0]
     layout = RunLayout(config.runs_root, manifest.run_id)
     destination = config.output_root / PHASE_DIRS["00"]
-    current_record = config.output_root / ".buduunkhad-current-view.json"
+    current_record = config.output_root / ".mining_pipeline-current-view.json"
     previous_files = {
         path.relative_to(destination).as_posix(): path.read_bytes()
         for path in destination.rglob("*")

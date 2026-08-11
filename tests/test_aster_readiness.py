@@ -10,8 +10,8 @@ import rasterio
 from pydantic import ValidationError
 from rasterio.transform import from_origin
 
-from buduunkhad.ai.fingerprint import sha256_value
-from buduunkhad.core.aster_readiness import (
+from mining_pipeline.ai.fingerprint import sha256_value
+from mining_pipeline.core.aster_readiness import (
     AsterFileIdentity,
     AsterRasterValidation,
     AsterReadinessError,
@@ -23,7 +23,7 @@ from buduunkhad.core.aster_readiness import (
     verify_aster_readiness_files,
     write_aster_readiness_record,
 )
-from buduunkhad.core.run_artifacts import sha256_file
+from mining_pipeline.core.run_artifacts import sha256_file
 
 
 def _identity(root, path) -> AsterFileIdentity:

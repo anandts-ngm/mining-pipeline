@@ -7,15 +7,15 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from buduunkhad.ai.contracts import (
+from mining_pipeline.ai.contracts import (
     DocumentExtraction,
     FrozenModel,
     PromptIdentity,
     SchemaIdentity,
     TaskType,
 )
-from buduunkhad.ai.fingerprint import sha256_file
-from buduunkhad.ai.prompts import (
+from mining_pipeline.ai.fingerprint import sha256_file
+from mining_pipeline.ai.prompts import (
     PromptComponentRegistration,
     PromptDeprecatedError,
     PromptHashMismatchError,

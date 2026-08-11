@@ -20,8 +20,8 @@ def test_two_concurrent_pytest_sessions_keep_owned_temporary_roots(
     project,
     tmp_path: Path,
 ) -> None:
-    probe_id = os.environ.get("BUDUUNKHAD_CONCURRENT_PROBE_ID")
-    coordination_value = os.environ.get("BUDUUNKHAD_CONCURRENT_PROBE_DIR")
+    probe_id = os.environ.get("MINING_PIPELINE_CONCURRENT_PROBE_ID")
+    coordination_value = os.environ.get("MINING_PIPELINE_CONCURRENT_PROBE_DIR")
     if probe_id is not None and coordination_value is not None:
         _config, _register, work = project
         coordination = Path(coordination_value)
@@ -46,11 +46,11 @@ def test_two_concurrent_pytest_sessions_keep_owned_temporary_roots(
     coordination = tmp_path / "coordination"
     coordination.mkdir()
     base_env = os.environ.copy()
-    base_env["BUDUUNKHAD_CONCURRENT_PROBE_DIR"] = str(coordination)
+    base_env["MINING_PIPELINE_CONCURRENT_PROBE_DIR"] = str(coordination)
     base_env["PYTHONPATH"] = str(repository / "src")
 
     def start(probe: str) -> subprocess.Popen[str]:
-        env = base_env | {"BUDUUNKHAD_CONCURRENT_PROBE_ID": probe}
+        env = base_env | {"MINING_PIPELINE_CONCURRENT_PROBE_ID": probe}
         return subprocess.Popen(
             [sys.executable, "-m", "pytest", "-q", str(test_file)],
             cwd=repository,

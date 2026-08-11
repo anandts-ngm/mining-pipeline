@@ -8,16 +8,16 @@ from __future__ import annotations
 
 import rasterio
 
-from buduunkhad.core import kompsat, paths, raster_writers
-from buduunkhad.core.aster_readiness import (
+from mining_pipeline.core import kompsat, paths, raster_writers
+from mining_pipeline.core.aster_readiness import (
     AsterReadinessStatus,
     load_aster_readiness_record,
 )
-from buduunkhad.core.gates import GateStatus
-from buduunkhad.phases.base import RunContext
-from buduunkhad.phases.phase00_archive import Phase00Archive
-from buduunkhad.phases.phase01_data_audit import Phase01DataAudit
-from buduunkhad.phases.phase02_remote_sensing import Phase02RemoteSensing
+from mining_pipeline.core.gates import GateStatus
+from mining_pipeline.phases.base import RunContext
+from mining_pipeline.phases.phase00_archive import Phase00Archive
+from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit
+from mining_pipeline.phases.phase02_remote_sensing import Phase02RemoteSensing
 
 
 def _ctx(config, register, *, dry_run=False):
@@ -109,9 +109,9 @@ def test_phase02_real_run(raw_archive):
 
 
 def test_phase02_aster_falls_back_to_method_note_without_gdal(raw_archive, monkeypatch):
-    """With no HDF4-capable gdalwarp (BUDUUNKHAD_GDAL_BIN=''), #73 degrades to the method-note
+    """With no HDF4-capable gdalwarp (MINING_PIPELINE_GDAL_BIN=''), #73 degrades to the method-note
     row — never a failure — and the QA/QC item reads N/A, keeping the gate GO."""
-    monkeypatch.setenv("BUDUUNKHAD_GDAL_BIN", "")
+    monkeypatch.setenv("MINING_PIPELINE_GDAL_BIN", "")
     config, register, _raw = raw_archive
     ctx = _ctx(config, register)
     Phase00Archive().run(ctx)

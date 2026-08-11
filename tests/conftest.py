@@ -155,18 +155,18 @@ def _isolate_external_storage_roots(monkeypatch: pytest.MonkeyPatch) -> None:
     """Synthetic tests must never inherit paths to a real project workspace."""
 
     for name in (
-        "BUDUUNKHAD_PROJECT_ROOT",
-        "BUDUUNKHAD_RAW_ROOT",
-        "BUDUUNKHAD_OUTPUT_ROOT",
-        "BUDUUNKHAD_WORK_ROOT",
-        "BUDUUNKHAD_RESULTS_ROOT",
-        "BUDUUNKHAD_RESULTS_MIRROR_ROOT",
-        "BUDUUNKHAD_RESULTS_UPLOAD_ROOT",
-        "BUDUUNKHAD_PHASE05_SOURCE_ROOT",
-        "BUDUUNKHAD_SNAPSHOT_ROOT",
-        "BUDUUNKHAD_EVAL_ROOT",
-        "BUDUUNKHAD_PUBLISH_ROOT",
-        "BUDUUNKHAD_WORKFLOW_DOCS_ROOT",
+        "MINING_PIPELINE_PROJECT_ROOT",
+        "MINING_PIPELINE_RAW_ROOT",
+        "MINING_PIPELINE_OUTPUT_ROOT",
+        "MINING_PIPELINE_EXACT_WORK_ROOT",
+        "MINING_PIPELINE_RESULTS_ROOT",
+        "MINING_PIPELINE_RESULTS_MIRROR_ROOT",
+        "MINING_PIPELINE_RESULTS_UPLOAD_ROOT",
+        "MINING_PIPELINE_PHASE05_SOURCE_ROOT",
+        "MINING_PIPELINE_SNAPSHOT_ROOT",
+        "MINING_PIPELINE_EVAL_ROOT",
+        "MINING_PIPELINE_PUBLISH_ROOT",
+        "MINING_PIPELINE_WORKFLOW_DOCS_ROOT",
         "MINING_PIPELINE_WORK_ROOT",
         "MINING_PIPELINE_OUTPUTS_ROOT",
         "MINING_PIPELINE_DRIVE_ROOT",
@@ -269,7 +269,7 @@ def make_boundary_kmz(path: Path) -> Path:
 @pytest.fixture
 def project():
     """A temp project: real config + register copied in, paths rooted at a short dir."""
-    from buduunkhad.config import load_config, load_register
+    from mining_pipeline.config import load_config, load_register
 
     work = _short_workdir()
     cfg_dir = work / "config"

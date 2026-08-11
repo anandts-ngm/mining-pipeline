@@ -3,7 +3,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from buduunkhad.repository_policy import APPROVED_METHODOLOGY_DOCUMENTS
+from mining_pipeline.repository_policy import APPROVED_METHODOLOGY_DOCUMENTS
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 

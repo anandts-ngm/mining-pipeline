@@ -40,8 +40,8 @@ implementation_coverage:
       exact identity and explicit evidence role, publish every contributing layer into the evidence
       overlay, and never infer authority from a filename or directory.
     implementation_refs:
-      - src/buduunkhad/phases/phase04_prospect_ranking.py::Phase04ProspectRanking._load_evidence
-      - src/buduunkhad/phases/phase04_prospect_ranking.py::Phase04ProspectRanking._load_attribute_evidence
+      - src/mining_pipeline/phases/phase04_prospect_ranking.py::Phase04ProspectRanking._load_evidence
+      - src/mining_pipeline/phases/phase04_prospect_ranking.py::Phase04ProspectRanking._load_attribute_evidence
     output_refs:
       - 04_Phase_4_Preliminary_Prospect_Delineation_and_Ranking/01_Evidence_Overlay/XV023222_Buduunkhad_Evidence_Overlay_EPSG32647_v01.gpkg
     qaqc_checks:
@@ -65,8 +65,8 @@ implementation_coverage:
       weighted criteria summing to 100, taking deposit-model fit from the sealed Phase 03 03A score
       matrix, and record a criterion with no evidence as an explicit zero rather than an estimate.
     implementation_refs:
-      - src/buduunkhad/phases/phase04_prospect_ranking.py::Phase04ProspectRanking._score_cells
-      - src/buduunkhad/phases/phase04_prospect_ranking.py::Phase04ProspectRanking._load_model_fit
+      - src/mining_pipeline/phases/phase04_prospect_ranking.py::Phase04ProspectRanking._score_cells
+      - src/mining_pipeline/phases/phase04_prospect_ranking.py::Phase04ProspectRanking._load_model_fit
     output_refs:
       - 04_Phase_4_Preliminary_Prospect_Delineation_and_Ranking/03_Scoring_Matrix/XV023222_Buduunkhad_Evidence_Score_Grid_EPSG32647_v01.gpkg
       - 04_Phase_4_Preliminary_Prospect_Delineation_and_Ranking/05_A_B_C_D_Field_Priority/XV-023222_Buduunkhad_Phase4_Legacy_Comparator_Technical_Log_v01.xlsx
@@ -92,8 +92,8 @@ implementation_coverage:
       classify them A/B/C/D from the band thresholds, and emit the ranking table, data-gap register,
       Go/No-Go matrix and ranking map with every product stamped preliminary rather than ore proof.
     implementation_refs:
-      - src/buduunkhad/phases/phase04_prospect_ranking.py::Phase04ProspectRanking._delineate_and_rank
-      - src/buduunkhad/phases/phase04_prospect_ranking.py::Phase04ProspectRanking._build_prospects
+      - src/mining_pipeline/phases/phase04_prospect_ranking.py::Phase04ProspectRanking._delineate_and_rank
+      - src/mining_pipeline/phases/phase04_prospect_ranking.py::Phase04ProspectRanking._build_prospects
     output_refs:
       - 04_Phase_4_Preliminary_Prospect_Delineation_and_Ranking/02_Prospect_Polygon_Delineation/XV023222_Buduunkhad_Prospect_Polygons_EPSG32647_v01.gpkg
       - 04_Phase_4_Preliminary_Prospect_Delineation_and_Ranking/03_Scoring_Matrix/XV-023222_Buduunkhad_Prospect_Ranking_Table_v01.xlsx

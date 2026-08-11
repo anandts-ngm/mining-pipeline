@@ -44,11 +44,11 @@ rejected there.
 
 Command-line entry points
 -------------------------
-    buduunkhad list | info | validate | methodology-status | run | results | publish | backup-raw
-    buduunkhad ai snapshot-create | snapshot-verify | prepare | approve-egress
+    mining_pipeline list | info | validate | methodology-status | run | results | publish | backup-raw
+    mining_pipeline ai snapshot-create | snapshot-verify | prepare | approve-egress
                   | execute | ingest-response | process-response | evaluate
                   | inspect-job
-    buduunkhad ai phase03 import-snapshot-source | prepare-source | run-ai-first
+    mining_pipeline ai phase03 import-snapshot-source | prepare-source | run-ai-first
                          | import-ai-draft | review-overlaps | build-run-review
                          | promote-reviewed
 
@@ -62,21 +62,21 @@ Where things live
   document exception is bound to an exact repository path, SHA-256, byte size
   and verified snapshot identity by the authority and repository-policy contracts.
 - External methodology remains reachable read-only through the
-  BUDUUNKHAD_WORKFLOW_DOCS_ROOT environment root for source reconciliation.
-- Set BUDUUNKHAD_PROJECT_ROOT once to use the standard local `raw`, `snapshots`,
+  MINING_PIPELINE_WORKFLOW_DOCS_ROOT environment root for source reconciliation.
+- Set MINING_PIPELINE_PROJECT_ROOT once to use the standard local `raw`, `snapshots`,
   `work`, `current`, `results`, `evaluation`, and `publish` folders. For a shared
   multi-area installation, set MINING_PIPELINE_WORK_ROOT instead; each project is
   isolated beneath its validated `project.slug`. Existing project-specific root
   variables continue to take precedence.
 - Raw geological data and production outputs are external to Git. The raw archive
   is immutable and checksum-verified. Complete sealed internals stay under
-  `work/runs`; `current` is a compatibility view; `buduunkhad results --run-id ID`
+  `work/runs`; `current` is a compatibility view; `mining_pipeline results --run-id ID`
   atomically creates the small operator-facing `results/latest` view from declared
   outputs only. Repeat `--review-package` and supply `--review-project` when the
   portable view should include verified Phase 03 AI review data. Set
-  MINING_PIPELINE_OUTPUTS_ROOT (or BUDUUNKHAD_RESULTS_MIRROR_ROOT) for a stable
+  MINING_PIPELINE_OUTPUTS_ROOT (or MINING_PIPELINE_RESULTS_MIRROR_ROOT) for a stable
   verified local team view, and MINING_PIPELINE_DRIVE_ROOT (or
-  BUDUUNKHAD_RESULTS_UPLOAD_ROOT) for the matching Google Drive parent. Each area
+  MINING_PIPELINE_RESULTS_UPLOAD_ROOT) for the matching Google Drive parent. Each area
   receives one human-readable directory derived from its manifest-bound project
   name. The Drive copy is made from the verified local mirror when both are
   configured; both retain identical hashes and `view_id`. Use

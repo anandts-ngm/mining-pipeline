@@ -9,14 +9,14 @@ import geopandas as gpd
 import pytest
 from shapely.geometry import LineString, Point, box
 
-from buduunkhad.ai.fingerprint import sha256_file
-from buduunkhad.core.deposit_models import (
+from mining_pipeline.ai.fingerprint import sha256_file
+from mining_pipeline.core.deposit_models import (
     GeoreferenceAcceptanceBinding,
     Phase03ScientificHandoff,
     ScientificRecordBinding,
     write_phase03_science_record,
 )
-from buduunkhad.core.evidence_manifest import (
+from mining_pipeline.core.evidence_manifest import (
     EvidenceExecutionMode,
     EvidenceLifecycleState,
     EvidenceManifestBinding,
@@ -26,8 +26,8 @@ from buduunkhad.core.evidence_manifest import (
     EvidenceSourceKind,
     ResolvedEvidence,
 )
-from buduunkhad.core.execution_policy import ExecutionMode
-from buduunkhad.core.prospect_scoring import (
+from mining_pipeline.core.execution_policy import ExecutionMode
+from mining_pipeline.core.prospect_scoring import (
     CriterionScore,
     Phase04ActivationDecision,
     Phase04ActivationRole,
@@ -42,8 +42,8 @@ from buduunkhad.core.prospect_scoring import (
     verify_phase04_result,
     write_phase04_record,
 )
-from buduunkhad.core.run_storage import ResolvedSourcePhase, SourcePhaseBinding
-from buduunkhad.geospatial_ai.path_safety import StorageRoots
+from mining_pipeline.core.run_storage import ResolvedSourcePhase, SourcePhaseBinding
+from mining_pipeline.geospatial_ai.path_safety import StorageRoots
 
 TARGET_EPSG = 32647
 
@@ -339,11 +339,11 @@ def test_phase04_activation_and_output_path_are_review_bound(
         execution_mode=ExecutionMode.SUPPORT_EVIDENCE,
     )
     monkeypatch.setattr(
-        "buduunkhad.core.prospect_scoring.resolve_source_phase",
+        "mining_pipeline.core.prospect_scoring.resolve_source_phase",
         lambda *args, **kwargs: source,
     )
     monkeypatch.setattr(
-        "buduunkhad.core.prospect_scoring.EvidenceAuthorityResolver.resolve_selected",
+        "mining_pipeline.core.prospect_scoring.EvidenceAuthorityResolver.resolve_selected",
         lambda self, manifest_ids: evidence,
     )
     runs_root = tmp_path / "pipeline-runs"

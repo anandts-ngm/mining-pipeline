@@ -6,10 +6,10 @@
 # itself in editable mode:
 #
 #     conda env create -f environment.yml
-#     conda activate buduunkhad
+#     conda activate mining_pipeline
 #     pip install -e ".[dev]"
 #
-name: buduunkhad
+name: mining_pipeline
 channels:
   - conda-forge
 dependencies:

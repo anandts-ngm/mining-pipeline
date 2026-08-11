@@ -18,7 +18,7 @@ from pyproj import CRS, Transformer
 from rasterio.transform import from_origin
 from shapely.geometry import LineString, Point, Polygon, box, shape
 
-from buduunkhad.ai.contracts import (
+from mining_pipeline.ai.contracts import (
     AIUsage,
     ArtifactSubjectIdentity,
     CanonicalJSONValue,
@@ -26,52 +26,55 @@ from buduunkhad.ai.contracts import (
     RasterTileLocator,
     TaskType,
 )
-from buduunkhad.ai.fingerprint import request_fingerprint, sha256_file, sha256_value
-from buduunkhad.ai.prompts import PromptRegistry, default_schema_registry
-from buduunkhad.ai.providers import (
+from mining_pipeline.ai.fingerprint import request_fingerprint, sha256_file, sha256_value
+from mining_pipeline.ai.prompts import PromptRegistry, default_schema_registry
+from mining_pipeline.ai.providers import (
     ProviderCall,
     ProviderCredentialError,
     ProviderExecutionError,
 )
-from buduunkhad.ai.schema_identity import SEMANTIC_SCHEMA_FINGERPRINT_ALGORITHM
-from buduunkhad.config import (
+from mining_pipeline.ai.schema_identity import SEMANTIC_SCHEMA_FINGERPRINT_ALGORITHM
+from mining_pipeline.config import (
     AIConfig,
     AIProviderSelection,
     ExecutionProfile,
     ReasoningEffort,
     SourceEgressPolicy,
 )
-from buduunkhad.core.qgis_project import read_qgz_layers
-from buduunkhad.geospatial_ai.draft_gpkg import DraftOutputError, process_validated_response
-from buduunkhad.geospatial_ai.evaluation import EvaluationSettings, evaluate_geopackages
-from buduunkhad.geospatial_ai.execution import LiveExecutionError, execute_request_package
-from buduunkhad.geospatial_ai.geometry_validation import (
+from mining_pipeline.core.qgis_project import read_qgz_layers
+from mining_pipeline.geospatial_ai.draft_gpkg import DraftOutputError, process_validated_response
+from mining_pipeline.geospatial_ai.evaluation import EvaluationSettings, evaluate_geopackages
+from mining_pipeline.geospatial_ai.execution import LiveExecutionError, execute_request_package
+from mining_pipeline.geospatial_ai.geometry_validation import (
     GeometryValidationError,
     validate_geometry,
 )
-from buduunkhad.geospatial_ai.ledger import (
+from mining_pipeline.geospatial_ai.ledger import (
     AIJobLedger,
     JobLedgerError,
     LedgerJobCreate,
     LedgerStatus,
 )
-from buduunkhad.geospatial_ai.manifests import (
+from mining_pipeline.geospatial_ai.manifests import (
     EgressDecision,
     EgressDecisionStatus,
     RequestPackageManifest,
     ResponseOrigin,
     SavedProviderResponse,
 )
-from buduunkhad.geospatial_ai.path_safety import PathSafetyError, StorageRoots
-from buduunkhad.geospatial_ai.pixel_world import (
+from mining_pipeline.geospatial_ai.path_safety import PathSafetyError, StorageRoots
+from mining_pipeline.geospatial_ai.pixel_world import (
     PixelWorldError,
     tile_pixel_to_world,
     transform_pixel_geometry,
     transformed_source_extent,
 )
-from buduunkhad.geospatial_ai.qgis_output import write_ai_draft_qgz
-from buduunkhad.geospatial_ai.qgis_process import QgisProcessError, SubprocessQgisProcessAdapter
-from buduunkhad.geospatial_ai.requests import (
+from mining_pipeline.geospatial_ai.qgis_output import write_ai_draft_qgz
+from mining_pipeline.geospatial_ai.qgis_process import (
+    QgisProcessError,
+    SubprocessQgisProcessAdapter,
+)
+from mining_pipeline.geospatial_ai.requests import (
     PreparedReasoningEffort,
     RequestPackageError,
     approve_request_package_egress,
@@ -80,15 +83,15 @@ from buduunkhad.geospatial_ai.requests import (
     validate_package_ledger,
     verify_package_source,
 )
-from buduunkhad.geospatial_ai.responses import ResponseIngestionError, ingest_saved_response
-from buduunkhad.geospatial_ai.schemas import DraftLayerName
-from buduunkhad.geospatial_ai.snapshots import (
+from mining_pipeline.geospatial_ai.responses import ResponseIngestionError, ingest_saved_response
+from mining_pipeline.geospatial_ai.schemas import DraftLayerName
+from mining_pipeline.geospatial_ai.snapshots import (
     create_snapshot_manifest,
     verify_snapshot_manifest,
 )
-from buduunkhad.geospatial_ai.source_assets import register_raster_source
-from buduunkhad.geospatial_ai.stitching import StitchCandidate, deduplicate_candidates
-from buduunkhad.geospatial_ai.tiles import TileParameters
+from mining_pipeline.geospatial_ai.source_assets import register_raster_source
+from mining_pipeline.geospatial_ai.stitching import StitchCandidate, deduplicate_candidates
+from mining_pipeline.geospatial_ai.tiles import TileParameters
 from tests.support.providers import CapturingLiveProvider
 from tests.support.renderers import SyntheticPdfium
 
@@ -696,7 +699,7 @@ def test_pdf_page_can_be_rendered_locally_into_a_keyless_request_package(
     )
     original_import = importlib.import_module
     monkeypatch.setattr(
-        "buduunkhad.geospatial_ai.render.importlib.import_module",
+        "mining_pipeline.geospatial_ai.render.importlib.import_module",
         lambda name: pdfium if name == "pypdfium2" else original_import(name),
     )
     directory, package = prepare_request_package(

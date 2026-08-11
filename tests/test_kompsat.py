@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from buduunkhad.core import kompsat
+from mining_pipeline.core import kompsat
 
 
 def _bundle(root: Path) -> dict[str, Path]:

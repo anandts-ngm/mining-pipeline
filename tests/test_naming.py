@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from buduunkhad.core import naming
+from mining_pipeline.core import naming
 
 DATA_PREFIX = "XV023222_Buduunkhad"
 REG_PREFIX = "XV-023222_Buduunkhad"

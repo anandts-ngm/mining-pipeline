@@ -7,7 +7,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 
 import pytest
 
-from buduunkhad.ai.contracts import (
+from mining_pipeline.ai.contracts import (
     AIRequest,
     AIUsage,
     PageLocator,
@@ -17,7 +17,7 @@ from buduunkhad.ai.contracts import (
     SourceReference,
     TaskType,
 )
-from buduunkhad.ai.fingerprint import (
+from mining_pipeline.ai.fingerprint import (
     CanonicalizationError,
     NaiveDatetimeError,
     canonical_json_bytes,

@@ -7,7 +7,7 @@ import socket
 import pytest
 
 pytestmark = pytest.mark.skipif(
-    os.environ.get("BUDUUNKHAD_NETWORK_SEQUENCE_PROBE") != "1",
+    os.environ.get("MINING_PIPELINE_NETWORK_SEQUENCE_PROBE") != "1",
     reason="run only by the network guard isolation test",
 )
 

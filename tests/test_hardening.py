@@ -7,15 +7,15 @@ from datetime import UTC, datetime
 
 import pytest
 
-from buduunkhad.core import raw_guard, registers, winpath
-from buduunkhad.core.execution_policy import (
+from mining_pipeline.core import raw_guard, registers, winpath
+from mining_pipeline.core.execution_policy import (
     AuthorizationAction,
     ExecutionAuthorization,
     ExecutionMode,
     ExecutionPolicyError,
 )
-from buduunkhad.core.raw_guard import RawIntegrityError
-from buduunkhad.pipeline import (
+from mining_pipeline.core.raw_guard import RawIntegrityError
+from mining_pipeline.pipeline import (
     PathTooLongError,
     _sha256_json,
     baseline_checksum_path,

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from buduunkhad.config import (
+from mining_pipeline.config import (
     OUTPUT_ROOT_ENV,
     PIPELINE_DRIVE_ROOT_ENV,
     PIPELINE_OUTPUTS_ROOT_ENV,
@@ -20,7 +20,7 @@ from buduunkhad.config import (
     WORK_ROOT_ENV,
     ProjectMeta,
 )
-from buduunkhad.core.paths import PHASE_DIRS
+from mining_pipeline.core.paths import PHASE_DIRS
 
 
 def test_config_loads(project):
@@ -66,7 +66,7 @@ def test_register_groups_match(project):
 
 
 def test_register_groups_cross_validation(project):
-    from buduunkhad.config import _validate_register_groups
+    from mining_pipeline.config import _validate_register_groups
 
     config, register, _tmp = project
     _validate_register_groups(register, config.evidence_groups)  # real data agrees -> no raise
@@ -81,7 +81,7 @@ def _write_register(path: Path, rows: list[str]) -> None:
 
 
 def test_register_rejects_duplicate_filename(tmp_path):
-    from buduunkhad.config import load_register
+    from mining_pipeline.config import load_register
 
     reg = tmp_path / "r.csv"
     _write_register(reg, ["1,G,dup.tif,raster,02,,,", "2,G,dup.tif,raster,02,,,"])
@@ -90,7 +90,7 @@ def test_register_rejects_duplicate_filename(tmp_path):
 
 
 def test_manifest_rejects_duplicate_filename(tmp_path):
-    from buduunkhad.core.ingest import load_manifest
+    from mining_pipeline.core.ingest import load_manifest
 
     m = tmp_path / "m.csv"
     m.write_text(
@@ -145,7 +145,7 @@ def test_work_root_env_override_places_runs_below_work_root(project, monkeypatch
 
 def test_project_root_defines_standard_local_layout(project, monkeypatch):
     config, _register, tmp_path = project
-    root = tmp_path / "buduunkhad-project"
+    root = tmp_path / "mining_pipeline-project"
     monkeypatch.setenv(PROJECT_ROOT_ENV, str(root))
     for name in (RAW_ROOT_ENV, OUTPUT_ROOT_ENV, WORK_ROOT_ENV, RESULTS_ROOT_ENV):
         monkeypatch.delenv(name, raising=False)
@@ -246,7 +246,7 @@ def test_a_survey_area_nests_inside_the_licence_it_extends(monkeypatch, tmp_path
     flown and its layout. Its storage nests beneath the licence rather than sitting beside it.
     """
 
-    from buduunkhad.config import PIPELINE_WORK_ROOT_ENV, load_config
+    from mining_pipeline.config import PIPELINE_WORK_ROOT_ENV, load_config
 
     areas = Path(__file__).resolve().parents[1] / "config" / "areas"
     licence = load_config(areas / "nergui-undur.yaml")
@@ -277,7 +277,7 @@ def test_a_survey_area_nests_inside_the_licence_it_extends(monkeypatch, tmp_path
 
 
 def test_area_config_extends_must_resolve_to_a_sibling(tmp_path):
-    from buduunkhad.config import load_config
+    from mining_pipeline.config import load_config
 
     areas = tmp_path / "config" / "areas"
     areas.mkdir(parents=True)
@@ -313,8 +313,8 @@ def test_every_registered_input_is_claimed_by_the_phase_that_owns_it():
     a phase can genuinely consume it - not widening a set to cover a file nothing reads.
     """
 
-    from buduunkhad.config import load_config, load_register
-    from buduunkhad.pipeline import PHASE_CLASSES
+    from mining_pipeline.config import load_config, load_register
+    from mining_pipeline.pipeline import PHASE_CLASSES
 
     repository_root = Path(__file__).resolve().parents[1]
     config = load_config(repository_root / "config" / "areas" / "buduunkhad.yaml")

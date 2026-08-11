@@ -36,7 +36,7 @@ discrepancies:
     subject: phase04-delineation-method
     compared_sources:
       - phase04.guide
-      - src/buduunkhad/phases/phase04_prospect_ranking.py
+      - src/mining_pipeline/phases/phase04_prospect_ranking.py
     statement: Phase 04 methodology describes hand-drawn geological polygons while the current implementation uses a fixed evidence grid.
     operational_impact: Retain the fixed-grid implementation until a separately approved migration replaces it.
     status: unresolved
@@ -48,7 +48,7 @@ discrepancies:
     subject: phase05-implementation-status
     compared_sources:
       - phase05.guide
-      - src/buduunkhad/phases/phase05_drone_lidar.py
+      - src/mining_pipeline/phases/phase05_drone_lidar.py
     statement: Phase 05 has detailed methodology while the current implementation remains a registered stub.
     operational_impact: Do not infer operational thresholds or claim Phase 05 implementation.
     status: unresolved
@@ -60,7 +60,7 @@ discrepancies:
     subject: phase02-weighted-score-input-authority
     compared_sources:
       - phase02.guide
-      - src/buduunkhad/phases/phase02_remote_sensing.py
+      - src/mining_pipeline/phases/phase02_remote_sensing.py
     statement: The historical weighted Phase 02 score depends on structure and lithology inputs whose derivations are not established in the adopted repository contracts.
     operational_impact: Retain the formula as a non-automated historical reference and do not make it authoritative until its input derivations are approved.
     status: unresolved
@@ -74,7 +74,7 @@ discrepancies:
     compared_sources:
       - phase04.guide
       - methodology.master-v9
-      - src/buduunkhad/phases/phase04_prospect_ranking.py
+      - src/mining_pipeline/phases/phase04_prospect_ranking.py
     statement: The master v9 section-5 lifecycle scoring matrix (with field-pXRF and drone criteria) differs from the Phase-4 guide section-6 desktop matrix.
     operational_impact: Preserve the adopted Phase 04 desktop matrix and do not import final-ranking criteria without an approved migration.
     status: resolved
@@ -83,7 +83,7 @@ discrepancies:
     approver: historical-unknown
     resolved_on: "2026-07-06"
     effective_version: v0.6.0
-    implementation_evidence: PROSPECT_CRITERIA in src/buduunkhad/phases/phase04_prospect_ranking.py; model-fit scored from the human-completed 03A matrix; discrete A/B/C class-band delineation.
+    implementation_evidence: PROSPECT_CRITERIA in src/mining_pipeline/phases/phase04_prospect_ranking.py; model-fit scored from the human-completed 03A matrix; discrete A/B/C class-band delineation.
     migration_source: METHODOLOGY_DISCREPANCIES.md (04-1)
   - discrepancy_id: METH-DISC-007
     subject: phase00-existence
@@ -98,7 +98,7 @@ discrepancies:
     approver: historical-unknown
     resolved_on: historical-unknown
     effective_version: v0.1.0
-    implementation_evidence: src/buduunkhad/phases/phase00_archive.py; four Doc-A outputs emitted verbatim; verified at tag v0.1.0.
+    implementation_evidence: src/mining_pipeline/phases/phase00_archive.py; four Doc-A outputs emitted verbatim; verified at tag v0.1.0.
     migration_source: METHODOLOGY_DISCREPANCIES.md (00-1)
   - discrepancy_id: METH-DISC-008
     subject: raw-archive-folder-name
@@ -114,7 +114,7 @@ discrepancies:
     approver: historical-unknown
     resolved_on: historical-unknown
     effective_version: v0.1.0
-    implementation_evidence: core/paths.py; BUDUUNKHAD_RAW_ROOT override; config/raw_manifest.csv basename-plus-file-ID matching.
+    implementation_evidence: core/paths.py; MINING_PIPELINE_RAW_ROOT override; config/raw_manifest.csv basename-plus-file-ID matching.
     migration_source: METHODOLOGY_DISCREPANCIES.md (00-2; doc-vs-reality archive name)
   - discrepancy_id: METH-DISC-009
     subject: checksum-inventory-ownership
@@ -490,7 +490,7 @@ discrepancies:
       - phase02.aster-sop
       - METH-DISC-020
       - METH-DISC-021
-      - src/buduunkhad/core/aster.py
+      - src/mining_pipeline/core/aster.py
     statement: The ASTER SOP is registered as adopted but has not been independently located or byte-bound, and the reference outputs cited by the historical threshold-basis decision have no durable evidence locator in the repository contract.
     operational_impact: The existing ASTER implementation can remain a frozen legacy behavior, but its thresholds cannot be changed or described as independently reproduced from authoritative source evidence.
     status: unresolved
@@ -509,7 +509,7 @@ discrepancies:
       - phase02.sentinel-qgis402-guide
       - config/input_register.csv
       - config/raw_manifest.csv
-      - src/buduunkhad/phases/phase02_remote_sensing.py
+      - src/mining_pipeline/phases/phase02_remote_sensing.py
     statement: The Sentinel operator guide assumes raw L1C/L2A B02-B12 band inputs and describes band-level preprocessing, but the registered workflow inputs are received composites or ratio products and the expected raw Sentinel folder is absent.
     operational_impact: The complete operator-guide workflow cannot be reproduced from the registered inputs; treating received composites as raw bands would fabricate provenance and validation coverage.
     status: unresolved
@@ -541,7 +541,7 @@ discrepancies:
     compared_sources:
       - phase02.basemap-qgis402-guide
       - config/areas/buduunkhad.yaml
-      - src/buduunkhad/phases/phase02_remote_sensing.py
+      - src/mining_pipeline/phases/phase02_remote_sensing.py
     statement: The basemap guide permits alternative 500 m or 1 km processing buffers, while current handling varies by registered basemap asset and no adopted record assigns one option to each asset.
     operational_impact: Buffer choice changes the published extent and can make otherwise identical basemap processing non-reproducible.
     status: unresolved
@@ -555,8 +555,8 @@ discrepancies:
     subject: dem-parameter-authority
     compared_sources:
       - phase02.dem-qgis402-guide
-      - src/buduunkhad/core/hydrology.py
-      - src/buduunkhad/phases/phase02_remote_sensing.py
+      - src/mining_pipeline/core/hydrology.py
+      - src/mining_pipeline/phases/phase02_remote_sensing.py
     statement: The DEM guide offers alternative context buffers, contour intervals and hydrology thresholds, while the implementation uses fixed legacy defaults without a source record selecting those exact values.
     operational_impact: Terrain and drainage products can change materially with buffer, contour and stream-extraction parameters.
     status: unresolved
@@ -570,7 +570,7 @@ discrepancies:
     compared_sources:
       - METH-DISC-018
       - METH-DISC-028
-      - src/buduunkhad/phases/phase01_data_audit.py
+      - src/mining_pipeline/phases/phase01_data_audit.py
     statement: Active Phase 01 text described buffers only through 20 km and said scan georeferencing was performed in Phase 01, while adopted decisions require a 25 km context and assign final geology-scan georeferencing to Phase 03.
     operational_impact: Generated QA/QC and operator guidance can misstate phase ownership even when the underlying buffer output is correct.
     status: unresolved
@@ -584,7 +584,7 @@ discrepancies:
     subject: phase03-evidence-readiness-overstatement
     compared_sources:
       - phase03.guide
-      - src/buduunkhad/phases/phase03_geology_synthesis.py
+      - src/mining_pipeline/phases/phase03_geology_synthesis.py
       - phase03 QA/QC outputs
     statement: Active Phase 03 text called the seventeen-layer GeoPackage authoritative and ready for Phase 04 when the deterministic check can establish only schema presence; layers may be empty while digitizing, georeferencing, the deposit-model matrix and human review remain pending.
     operational_impact: A structurally valid empty package can be mistaken for complete scientific evidence or an approved downstream handoff.
@@ -602,7 +602,7 @@ discrepancies:
       - phase04.guide section 6
       - METH-DISC-003
       - METH-DISC-006
-      - src/buduunkhad/phases/phase04_prospect_ranking.py
+      - src/mining_pipeline/phases/phase04_prospect_ranking.py
     statement: The guide scores human-drawn prospect polygons with ranged criterion judgments, while the implemented legacy comparator scores fixed grid cells using binary evidence presence that awards zero or a criterion's full weight before dissolving cells.
     operational_impact: Matching criterion names and total weights do not make the resulting prospect geometry or scores methodologically equivalent.
     status: unresolved
@@ -784,7 +784,7 @@ discrepancies:
     compared_sources:
       - METH-DISC-037
       - phase02.basemap-qgis402-guide
-      - src/buduunkhad/phases/phase02_remote_sensing.py
+      - src/mining_pipeline/phases/phase02_remote_sensing.py
     statement: The two registered basemap assets need stable, asset-specific extent behavior.
     operational_impact: Basemap output extent becomes reproducible without changing evidence interpretation.
     status: resolved
@@ -801,8 +801,8 @@ discrepancies:
     compared_sources:
       - METH-DISC-038
       - phase02.dem-qgis402-guide
-      - src/buduunkhad/core/hydrology.py
-      - src/buduunkhad/phases/phase02_remote_sensing.py
+      - src/mining_pipeline/core/hydrology.py
+      - src/mining_pipeline/phases/phase02_remote_sensing.py
     statement: Existing DEM processing parameters require an explicit reproducibility contract distinct from scientific adoption.
     operational_impact: Reruns can reproduce the legacy support layers and cannot silently mutate terrain/hydrology parameters.
     status: resolved
@@ -923,7 +923,7 @@ discrepancies:
       - METH-DISC-003
       - methodology.master-v9
       - phase04.guide
-      - src/buduunkhad/phases/phase04_prospect_ranking.py
+      - src/mining_pipeline/phases/phase04_prospect_ranking.py
     statement: Phase 04 needs an authoritative target without silently changing the existing fixed-grid comparator.
     operational_impact: The intended prospect geometry is explicit while current scoring and outputs remain unchanged.
     status: resolved
@@ -940,7 +940,7 @@ discrepancies:
     compared_sources:
       - METH-DISC-005
       - methodology.master-v9
-      - src/buduunkhad/phases/phase02_remote_sensing.py
+      - src/mining_pipeline/phases/phase02_remote_sensing.py
     statement: The historical weighted composite lacks authoritative structure and lithology derivations.
     operational_impact: Automation must not calculate a scientifically misleading composite from undocumented inputs.
     status: resolved
@@ -949,7 +949,7 @@ discrepancies:
     approver: repository-owner directive
     resolved_on: "2026-07-22"
     effective_version: methodology-contracts-v1.4.0
-    implementation_evidence: config/methodology/phase02.yaml and the disabled historical weighted-composite path in src/buduunkhad/phases/phase02_remote_sensing.py.
+    implementation_evidence: config/methodology/phase02.yaml and the disabled historical weighted-composite path in src/mining_pipeline/phases/phase02_remote_sensing.py.
     resolves_discrepancy_ids: [METH-DISC-005]
     related_discrepancy_ids: [METH-DISC-005, METH-DISC-020]
   - discrepancy_id: METH-DISC-062
@@ -957,8 +957,8 @@ discrepancies:
     compared_sources:
       - METH-DISC-031
       - methodology.master-v9
-      - src/buduunkhad/core/gates.py
-      - src/buduunkhad/phases/phase03_geology_synthesis.py
+      - src/mining_pipeline/core/gates.py
+      - src/mining_pipeline/phases/phase03_geology_synthesis.py
     statement: A single gate policy must distinguish deterministic scaffolds from Phase 03's required scientific handoff.
     operational_impact: Downstream workflow cannot consume incomplete Phase 03 scientific evidence merely because automated scaffolding completed.
     status: resolved
@@ -976,7 +976,7 @@ discrepancies:
       - METH-DISC-034
       - methodology.master-v9
       - phase02.aster-sop
-      - src/buduunkhad/core/aster.py
+      - src/mining_pipeline/core/aster.py
     statement: The unlocated standalone ASTER SOP cannot remain an adopted authority over the exact byte-bound master.
     operational_impact: The missing document no longer blocks authority selection, while technical dataset validation remains explicit.
     status: resolved
@@ -1028,7 +1028,7 @@ discrepancies:
     compared_sources:
       - METH-DISC-039
       - methodology.master-v9
-      - src/buduunkhad/phases/phase01_data_audit.py
+      - src/mining_pipeline/phases/phase01_data_audit.py
     statement: Active Phase 01 output wording must reflect the adopted 25 km context and Phase 03 scan-georeferencing ownership.
     operational_impact: Operators receive accurate phase ownership and buffer context without a false georeferencing-completion claim.
     status: resolved
@@ -1046,7 +1046,7 @@ discrepancies:
       - METH-DISC-040
       - methodology.master-v9
       - phase03.guide
-      - src/buduunkhad/phases/phase03_geology_synthesis.py
+      - src/mining_pipeline/phases/phase03_geology_synthesis.py
     statement: Structurally valid Phase 03 files cannot be represented as complete scientific evidence or a downstream-ready handoff.
     operational_impact: Empty or incomplete layers remain useful scaffolds without being promoted through a misleading gate.
     status: resolved
@@ -1064,7 +1064,7 @@ discrepancies:
       - METH-DISC-041
       - methodology.master-v9
       - phase04.guide
-      - src/buduunkhad/phases/phase04_prospect_ranking.py
+      - src/mining_pipeline/phases/phase04_prospect_ranking.py
     statement: The guide's ranged prospect-level scoring and the fixed-grid comparator's binary cell scoring are distinct methods.
     operational_impact: Matching criterion names cannot be mistaken for equivalent geometry or score semantics.
     status: resolved
@@ -1099,7 +1099,7 @@ discrepancies:
       - methodology.master-v9
       - METH-DISC-015
       - config/methodology/phase02_processing.yaml
-      - src/buduunkhad/phases/phase02_remote_sensing.py
+      - src/mining_pipeline/phases/phase02_remote_sensing.py
     statement: The exact master requires Phase 02 Sentinel subsets to use the licence boundary plus either a 500 m or 1 km buffer, while the historical METH-DISC-015 decision and current implementation use the bare licence boundary.
     operational_impact: Bare-boundary clipping removes the master-required context and can truncate supporting remote-sensing evidence at the licence edge.
     status: unresolved
@@ -1112,7 +1112,7 @@ discrepancies:
     evidence_references:
       - methodology.master-v9 Phase 02 step-by-step methodology
       - config/methodology/discrepancies.yaml METH-DISC-015
-      - src/buduunkhad/phases/phase02_remote_sensing.py Sentinel AOI routing
+      - src/mining_pipeline/phases/phase02_remote_sensing.py Sentinel AOI routing
     affected_phases: ["02"]
     blocker_category: parameter-selection
     missing_evidence:
@@ -1123,7 +1123,7 @@ discrepancies:
       - METH-DISC-070
       - methodology.master-v9
       - config/methodology/phase02_processing.yaml
-      - src/buduunkhad/phases/phase02_remote_sensing.py
+      - src/mining_pipeline/phases/phase02_remote_sensing.py
     statement: Phase 02 requires one reproducible Sentinel clip extent selected from the exact master's permitted 500 m or 1 km alternatives.
     operational_impact: The received Sentinel derivatives retain consistent edge context and every run reports the exact adopted clip extent.
     status: resolved
@@ -1141,7 +1141,7 @@ discrepancies:
       - methodology.master-v9
       - METH-DISC-067
       - config/methodology/execution_policy.yaml
-      - src/buduunkhad/pipeline.py
+      - src/mining_pipeline/pipeline.py
     statement: The strict Phase 03 scientific gate correctly blocks handoff, but it also prevented the explicitly non-authoritative Phase 04 legacy comparator from measuring preliminary support evidence.
     operational_impact: Operators could not produce provisional comparator outputs even when Phase 03 deterministic processing completed successfully and every remaining gate item was explicitly pending human or scientific work.
     status: resolved
@@ -1227,7 +1227,7 @@ discrepancies:
     subject: methodology-mirror-format-markdown
     compared_sources:
       - config/methodology/authority.yaml
-      - src/buduunkhad/repository_policy.py
+      - src/mining_pipeline/repository_policy.py
       - docs/methodology
       - AGENTS.md
     statement: The master and Phase 01-04 repository mirrors were byte-pinned DOCX, which the engine cannot read without a document library, while the same content is directly parseable as markdown.
