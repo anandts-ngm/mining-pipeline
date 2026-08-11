@@ -1015,3 +1015,68 @@ def test_phase03_input_numbers():
     phase = Phase03GeologySynthesis()
     assert phase.input_numbers == [*range(1, 9), *range(53, 73)]
     assert 8 in phase.input_numbers
+
+
+def test_source_attributes_survive_the_fixed_evidence_schema(tmp_path):
+    """Lithology must be relocated, not discarded.
+
+    The 14-column evidence schema is a shared contract, so a geology polygon's ``unit_code``,
+    ``Lithology`` and ``age`` are projected away when it is conformed. Dropping them loses the
+    only record of what rock a feature is, so they travel beside the geometry in a companion
+    table keyed by ``feature_id``.
+    """
+
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    from buduunkhad.core import vector_io
+    from buduunkhad.phases.phase03_geology_synthesis import (
+        SOURCE_ATTRIBUTE_LAYER,
+        Phase03GeologySynthesis,
+    )
+
+    phase = Phase03GeologySynthesis()
+    source = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "unit_code": ["Q1-2", "J2"],
+            "Lithology": ["sandstone, siltstone", "biotite granite"],
+            "age": ["Quaternary", "Jurassic"],
+            "index": ["Q1-2", "J2"],
+            # Authoring-GIS bookkeeping: carried by the source, about the record not the ground.
+            "OBJECTID": [1, 2],
+            "SHAPE_Area": [231.96, 395.65],
+            "geometry": [box(0, 0, 1, 1), box(2, 2, 3, 3)],
+        },
+        geometry="geometry",
+        crs="EPSG:32647",
+    )
+
+    prepared = phase._prepare_evidence_gdf(
+        source,
+        "geology_units_50k_polygon",
+        target_epsg=32647,
+        evidence_type="geology",
+        filename="Geology.shp",
+        feature_id_start=1,
+        replace_feature_ids=True,
+    )
+
+    # The geometry layer keeps its fixed schema.
+    assert "Lithology" not in prepared.columns
+    assert "unit_code" not in prepared.columns
+
+    path = tmp_path / "evidence.gpkg"
+    vector_io.write_layer(prepared, path, layer="geology_units_50k_polygon")
+    assert phase._write_source_attributes(path) == SOURCE_ATTRIBUTE_LAYER
+
+    kept = vector_io.read_layer(path, SOURCE_ATTRIBUTE_LAYER)
+    assert len(kept) == 2
+    assert set(kept["feature_id"]) == set(prepared["feature_id"])
+    by_id = {row["feature_id"]: row for _, row in kept.iterrows()}
+    first = by_id[prepared["feature_id"].iloc[0]]
+    assert first["lithology"] == "sandstone, siltstone"
+    assert first["unit_code"] == "Q1-2"
+    assert first["age"] == "Quaternary"
+    # Bookkeeping the authoring GIS wrote about itself is the only thing dropped.
+    assert "objectid" not in kept.columns
+    assert "shape_area" not in kept.columns

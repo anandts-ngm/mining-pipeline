@@ -115,6 +115,16 @@ _OCC_COMMODITY_KEYS = ("агуулга / элемент", "commodity", "element"
 # the first ten characters of a field name: the real Buduunkhad halo layer spells it "main_eleme".
 _ELEMENT_COLUMN_PREFIXES = ("main_elem", "commodit", "element")
 
+#: Columns the authoring GIS writes about the record rather than about the ground. They carry no
+#: geological meaning and are the only source columns the attribute sidecar discards.
+_BOOKKEEPING_COLUMNS = frozenset(
+    {"objectid", "fid", "shape_leng", "shape_length", "shape_area", "shape_le_1"}
+)
+
+#: The companion table holding whatever a source declared that the 14-column evidence schema has
+#: no home for — lithology, map unit, age and any other source field.
+SOURCE_ATTRIBUTE_LAYER = "source_material_attributes"
+
 # Mirrors crs.source_geographic_epsg in project.yaml: the CRS a degree-valued layer is read as when
 # it declares a projected one it cannot possibly be in.
 _GEOGRAPHIC_EPSG = 4326
@@ -394,6 +404,7 @@ class Phase03GeologySynthesis(Phase):
         self._model_scores = None
         self._coordinate_corrections = []
         self._layer_feature_counts = {}
+        self._source_attributes = []
 
     # ------------------------------------------------------------------ #
 
@@ -411,6 +422,12 @@ class Phase03GeologySynthesis(Phase):
             self._build_cmcs_buffer(ctx, pdir, evidence_path, result)
             self._ingest_mineralized_points(ctx, pdir, evidence_path, result)
             self._ingest_human_layers(ctx, evidence_path)
+            sidecar = self._write_source_attributes(evidence_path)
+            if sidecar is not None:
+                self._notes.append(
+                    f"{len(self._source_attributes)} source attribute record(s) kept in "
+                    f"{sidecar}; join to a geometry layer on feature_id"
+                )
             self._refresh_layer_feature_counts(evidence_path)
 
         # ---- templates / registers (dry-run AND real run; occurrence registers now populated) ----
@@ -1002,7 +1019,60 @@ class Phase03GeologySynthesis(Phase):
         if ((reviewers == "") != (review_dates == "")).any():
             raise ValueError("reviewer and review_date must both be present or both be empty")
 
+        self._capture_source_attributes(gdf, layer)
         return gdf[[*EVIDENCE_FIELDS.keys(), "geometry"]]
+
+    def _capture_source_attributes(self, gdf, layer: str) -> None:
+        """Keep what the schema is about to drop, keyed to the feature it describes.
+
+        The 14-column evidence schema is a shared contract and widening it would change every
+        layer built on it, so a geology polygon's ``unit_code``, ``Lithology`` and ``age`` are
+        projected away. Discarding them outright loses the only record of what rock a feature
+        is. They are therefore relocated rather than dropped: the geometry layer keeps its fixed
+        schema, and the source's own attributes travel beside it keyed by ``feature_id``.
+
+        Everything the source declared is kept except the authoring GIS's own bookkeeping — the
+        module cannot know which field a geologist will need, and guessing is how ``Lithology``
+        came to be lost in the first place.
+        """
+
+        schema_columns = {name.casefold() for name in EVIDENCE_FIELDS}
+        extras = [
+            column
+            for column in gdf.columns
+            if column != "geometry"
+            and str(column).casefold() not in schema_columns
+            and str(column).casefold() not in _BOOKKEEPING_COLUMNS
+        ]
+        if not extras:
+            return
+        # strict: a length mismatch would silently attach one feature's lithology to another,
+        # which is worse than losing it.
+        for feature_id, row in zip(
+            gdf["feature_id"].astype(str), gdf[extras].to_dict("records"), strict=True
+        ):
+            values = {
+                str(key).casefold(): "" if value is None else str(value).strip()
+                for key, value in row.items()
+            }
+            if not any(values.values()):
+                continue
+            self._source_attributes.append(
+                {"feature_id": feature_id, "evidence_layer": layer, **values}
+            )
+
+    def _write_source_attributes(self, evidence_path: Path) -> str | None:
+        """Emit the captured attributes as an aspatial companion table."""
+
+        if not self._source_attributes:
+            return None
+        import pandas as pd
+
+        frame = pd.DataFrame(self._source_attributes).fillna("")
+        leading = ["feature_id", "evidence_layer"]
+        ordered = leading + sorted(name for name in frame.columns if name not in leading)
+        vector_io.write_attribute_table(frame[ordered], evidence_path, SOURCE_ATTRIBUTE_LAYER)
+        return SOURCE_ATTRIBUTE_LAYER
 
     # ------------------------------------------------------------------ #
     # schema + template emission

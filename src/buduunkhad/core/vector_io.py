@@ -477,3 +477,26 @@ def write_layer(gdf, path: Path, layer: str, mode: str = "w") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     gdf.to_file(path, layer=layer, driver="GPKG", mode=mode)
     return path
+
+
+def write_attribute_table(frame, path: Path, layer: str, mode: str = "w") -> Path:
+    """Write a geometry-less table into a GeoPackage.
+
+    A GeoPackage holds aspatial tables alongside its feature layers, which is what a companion
+    attribute table wants to be: it carries no geometry of its own and is joined to a feature
+    layer on a key. Keeping it inside the same file means the attributes travel with the
+    features rather than becoming a loose CSV that arrives separately or not at all.
+    """
+
+    import pyogrio
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pyogrio.write_dataframe(
+        frame,
+        path,
+        layer=layer,
+        driver="GPKG",
+        append=mode == "a",
+    )
+    return path
