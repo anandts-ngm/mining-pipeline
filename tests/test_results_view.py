@@ -116,3 +116,62 @@ def test_results_root_overlap_is_rejected_before_creation(raw_archive):
             run_id="019fb1c0-742b-7eb6-bd4a-105cb840e9bd",
         )
     assert not unsafe.exists()
+
+
+def test_delivery_location_is_not_part_of_the_sealed_view_identity():
+    """``view_id`` answers "is this the same view", not "where does it live".
+
+    The same curated bytes delivered to a local mirror and to Drive are one view; the
+    destination is not part of what it is. Folding ``storage_path`` into the sealed identity
+    also silently invalidated every manifest written before nested areas existed, because their
+    view_id was computed without the field — every delivered tree stopped verifying at once.
+    """
+
+    from datetime import UTC, datetime
+
+    from mining_pipeline.core.results_view import ResultsViewManifest
+
+    common = {
+        "project_name": "Nergui Undur",
+        "source_run_id": "019feeba-06af-702d-96e9-c83522a1d9f7",
+        "source_run_manifest_sha256": "a" * 64,
+        "source_finished_at": datetime(2026, 8, 11, 9, 0, tzinfo=UTC),
+        "phases": (
+            {
+                "phase_id": "05",
+                "source_run_id": "019feeba-06af-702d-96e9-c83522a1d9f7",
+                "execution_mode": "automated",
+                "gate_status": "go",
+                "gate_provisional": False,
+                "human_review_or_qaqc_pending": False,
+                "output_count": 1,
+            },
+        ),
+        "files": (
+            {
+                "phase_id": "05",
+                "origin": "pipeline-output",
+                "path": "05_drone_lidar/data/x.tif",
+                "sha256": "b" * 64,
+                "size_bytes": 1,
+                "source_path": "05/x.tif",
+                "source_sha256": "b" * 64,
+                "source_size_bytes": 1,
+                "transformation": None,
+            },
+        ),
+    }
+
+    without = ResultsViewManifest.create(**common)
+    nested = ResultsViewManifest.create(**common, storage_path="nergui-undur/sant")
+    licence = ResultsViewManifest.create(**common, storage_path="buduunkhad")
+
+    assert without.storage_path is None
+    assert nested.storage_path == "nergui-undur/sant"
+    # Same content, three destinations, one identity.
+    assert without.view_id == nested.view_id == licence.view_id
+
+    # And a manifest written before the field existed still validates against its own seal.
+    legacy = without.model_dump(mode="json")
+    legacy.pop("storage_path", None)
+    assert ResultsViewManifest.model_validate(legacy).view_id == without.view_id

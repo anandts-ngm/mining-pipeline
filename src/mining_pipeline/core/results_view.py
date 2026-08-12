@@ -128,10 +128,6 @@ class ResultsPhase(_StrictModel):
 class _ResultsViewIdentity(_StrictModel):
     format_version: Literal["1.1.0"] = RESULTS_VIEW_FORMAT_VERSION
     project_name: NonEmpty
-    #: Where this area's deliverables sit beneath a storage root, as a relative POSIX path:
-    #: ``mining_pipeline`` for a licence, ``nergui-undur/sant`` for a survey area inside one.
-    #: Optional so a view written before areas were nested still reads back.
-    storage_path: NonEmpty | None = None
     source_run_id: NonEmpty
     source_run_manifest_sha256: Sha256
     source_finished_at: datetime
@@ -170,11 +166,19 @@ class _ResultsViewIdentity(_StrictModel):
 
 class ResultsViewManifest(_ResultsViewIdentity):
     view_id: Sha256
+    #: Where this area's deliverables sit beneath a storage root, as a relative POSIX path:
+    #: ``buduunkhad`` for a licence, ``nergui-undur/sant`` for a survey area inside one.
+    #:
+    #: Deliberately outside the sealed identity. ``view_id`` answers "is this the same view",
+    #: and the same curated bytes delivered to a local mirror and to Drive are the same view -
+    #: the destination is not part of what it is. Including it also silently invalidated every
+    #: manifest written before nesting existed, because their view_id was computed without it.
+    storage_path: NonEmpty | None = None
 
     @model_validator(mode="after")
     def _sealed_identity(self) -> ResultsViewManifest:
         identity = _ResultsViewIdentity.model_validate(
-            self.model_dump(mode="python", exclude={"view_id"})
+            self.model_dump(mode="python", exclude={"view_id", "storage_path"})
         )
         if self.view_id != sha256_value(identity):
             raise ValueError("results view identity is invalid")
@@ -182,8 +186,14 @@ class ResultsViewManifest(_ResultsViewIdentity):
 
     @classmethod
     def create(cls, **values: object) -> ResultsViewManifest:
+        declared = values.pop("storage_path", None)
+        storage_path = str(declared) if declared is not None else None
         identity = _ResultsViewIdentity.model_validate(values)
-        return cls(**identity.model_dump(mode="python"), view_id=sha256_value(identity))
+        return cls(
+            **identity.model_dump(mode="python"),
+            view_id=sha256_value(identity),
+            storage_path=storage_path,
+        )
 
 
 class ResultsViewResult(_StrictModel):
