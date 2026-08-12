@@ -27,8 +27,8 @@ class HydrologyParams:
 
     contour_interval_m: float = 20.0
     stream_threshold_cells: int = 1000
-    #: WBT ``Basins`` gives every edge-draining pixel cluster its own basin on a clipped DEM
-    #: (~140k slivers on the 5 km clip); keep only hydrologically meaningful watersheds.
+    #: Smallest catchment worth recording. Below roughly this a subbasin is a headwater sliver
+    #: between two adjacent stream links, not an area anyone would sample.
     min_basin_area_ha: float = 25.0
 
 
@@ -101,7 +101,12 @@ def build_hydrology(
         wbt.raster_streams_to_vector(str(streams_r), str(d8ptr), str(streams_shp)),
         streams_shp,
     )
-    _run("Basins", wbt.basins(str(d8ptr), str(basins_r)), basins_r)
+    # Subbasins, not Basins. ``Basins`` delineates areas draining to the edge of the grid, so on
+    # a clipped DEM it returns one catchment covering almost the whole clip (258 km2 of a 259 km2
+    # area here) plus slivers - which cannot attribute a stream-sediment anomaly to anywhere.
+    # ``Subbasins`` partitions the same area at stream junctions, giving one catchment per stream
+    # link, which is the unit follow-up sampling actually works in.
+    _run("Subbasins", wbt.subbasins(str(d8ptr), str(streams_r), str(basins_r)), basins_r)
     _run(
         "ContoursFromRaster",
         wbt.contours_from_raster(
@@ -126,8 +131,8 @@ def build_hydrology(
         records.append({"basin_id": int(value)})
         geoms.append(shp_shape(geom))
     basins = gpd.GeoDataFrame(records, geometry=geoms, crs=crs)  # ty: ignore[no-matching-overload]
-    # dissolve pixel-polygons of the same basin into single watershed polygons, then drop the
-    # edge-draining slivers (see HydrologyParams.min_basin_area_ha)
+    # dissolve pixel-polygons of the same subbasin into single catchment polygons, then drop
+    # headwater slivers (see HydrologyParams.min_basin_area_ha)
     if len(basins):
         basins = basins.dissolve(by="basin_id", as_index=False)
         basins["area_ha"] = (basins.geometry.area / 10_000.0).round(2)

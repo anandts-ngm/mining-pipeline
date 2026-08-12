@@ -295,6 +295,37 @@ def score_targets(
     return binaries, score, stats
 
 
+#: Support classes for the weighted score. The boundaries are the ones the chain already froze
+#: rather than new numbers: ``score_min`` is the established floor for a pixel being worth
+#: recording at all, and the maximum is every component anomalous at the same pixel. "High"
+#: therefore means all four indices agree there, which is a statement about the evidence and
+#: not about a deposit.
+SUPPORT_CLASS_LABELS: dict[int, str] = {
+    0: "None",
+    1: "Low",
+    2: "Moderate",
+    3: "High",
+}
+_CLASS_NODATA = 255
+
+
+def classify_support(score: np.ndarray, *, params: AsterParams) -> np.ndarray:
+    """Low / Moderate / High alteration-support classes from the weighted score.
+
+    A continuous score answers "how much spectral support is here"; a geologist reading a map
+    needs the bands. Returns uint8 with 255 preserved as nodata outside the imaged swath.
+    """
+
+    maximum = sum(weight for _index, weight in SCORE_COMPONENTS.values())
+    classes = np.zeros(score.shape, dtype="uint8")
+    valid = score != _SCORE_NODATA
+    classes[valid & (score >= 1)] = 1
+    classes[valid & (score >= params.score_min)] = 2
+    classes[valid & (score >= maximum)] = 3
+    classes[~valid] = _CLASS_NODATA
+    return classes
+
+
 def polygonize_targets(
     score: np.ndarray,
     profile,

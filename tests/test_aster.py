@@ -155,3 +155,32 @@ def test_find_hdf4_gdalwarp_env_override(tmp_path, monkeypatch):
     exe = tmp_path / "gdalwarp.exe"
     exe.write_bytes(b"stub")
     assert aster.find_hdf4_gdalwarp() == exe
+
+
+def test_support_classes_use_the_frozen_score_boundaries():
+    """Class boundaries are the thresholds the chain already froze, not new ones.
+
+    ``score_min`` is the established floor for a pixel being worth recording, and the maximum is
+    every component anomalous at the same place — so "High" states that all four indices agree
+    there, which is a claim about evidence rather than about a deposit.
+    """
+
+    import numpy as np
+
+    from mining_pipeline.core.aster import (
+        SCORE_COMPONENTS,
+        AsterParams,
+        classify_support,
+    )
+
+    params = AsterParams()
+    maximum = sum(weight for _index, weight in SCORE_COMPONENTS.values())
+    score = np.array([[0, 1, params.score_min - 1, params.score_min, maximum, 255]], dtype="uint8")
+    classes = classify_support(score, params=params)
+
+    assert classes[0, 0] == 0, "no anomalous component is not support"
+    assert classes[0, 1] == 1, "below the frozen floor is Low"
+    assert classes[0, 2] == 1
+    assert classes[0, 3] == 2, "at the frozen floor is Moderate"
+    assert classes[0, 4] == 3, "every component anomalous is High"
+    assert classes[0, 5] == 255, "nodata outside the imaged swath is preserved"

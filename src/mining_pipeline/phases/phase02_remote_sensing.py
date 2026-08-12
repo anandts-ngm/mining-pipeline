@@ -1233,6 +1233,12 @@ class Phase02RemoteSensing(Phase):
         aster.write_index_raster(score, profile, score_out)
         res.score_files.append(score_out)  # kept last: _do_aster reports it as THE output
 
+        # Methodology deliverable: the Low/Moderate/High class map that turns a continuous
+        # support score into something readable on a map.
+        class_out = score_dir / out_name("ASTER_Alteration_Support_Class")
+        aster.write_index_raster(aster.classify_support(score, params=params), profile, class_out)
+        res.score_files.insert(0, class_out)
+
         gdf = aster.polygonize_targets(score, profile, params=params)
         res.n_targets = len(gdf)
         if len(gdf):
