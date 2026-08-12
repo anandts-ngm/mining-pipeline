@@ -34,6 +34,8 @@ paths:
   # different tree on this machine - same 78 of 79 registered inputs, but 66 extra files. An
   # archive that changes identity because an environment variable was renamed is not an archive.
   raw_archive: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw"
+  # The acquired drone campaign, complete for all 79 blocks.
+  phase05_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/buduunkhad"
 
 input_register:
   # The raw-input register seeded from the methodology (section 1 / 1A / 1B),
@@ -48,14 +50,9 @@ raw_manifest:
   path: "config/raw_manifest.csv"
 
 # The acquired campaign delivers 79 B-numbered blocks, matching the default block pattern.
-#
-# phase05_source is deliberately absent. A local copy is staged at
-# C:/MINING_PIPELINE_INPUTS/buduunkhad/buduunkhad in the standard per-block layout, but it is
-# incomplete: it carries dom.tif and cloud_merged.laz for all 79 blocks and no dem.tif or
-# dsm.tif. Every terrain product, the drainage, the object-height model and the 3D view derive
-# from the bare-earth DEM, so pointing Phase 05 at that copy today would fail rather than
-# degrade. The source stays on the acquired campaign until the DEM and DSM are copied down,
-# after which this becomes a one-line change.
+# All 79 now carry dem.tif, dsm.tif, dom.tif and cloud_merged.laz, so the local copy is a
+# complete campaign and Phase 05 reads it directly. Stated here rather than left to a
+# machine-wide environment variable, for the same reason raw_archive is.
 phase05_survey:
   expected_block_count: 79
 
