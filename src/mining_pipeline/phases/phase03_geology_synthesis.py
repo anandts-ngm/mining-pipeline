@@ -20,7 +20,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from mining_pipeline.ai.fingerprint import sha256_value
-from mining_pipeline.core import naming, pdf_map, registers, vector_io
+from mining_pipeline.core import naming, paths, pdf_map, registers, vector_io
 from mining_pipeline.core.deposit_models import (
     DEPOSIT_MODEL_SCORING_CRITERIA,
     DEPOSIT_MODELS,
@@ -440,21 +440,25 @@ class Phase03GeologySynthesis(Phase):
         # ---- templates / registers (dry-run AND real run; occurrence registers now populated) ----
         self._emit_templates(ctx, pdir, result)
         self._write_context_maps(ctx, pdir, evidence_path, result)
+        project_layers = self._write_synthesis_project(ctx, pdir, evidence_path, result)
 
         if ctx.dry_run:
             self._notes.append("dry-run: templates + empty 17-layer evidence GPKG schema only")
             result.log(
                 "dry-run: 12 folders + all templates + Preliminary_Deposit_Model.docx "
-                f"+ empty {len(self._evidence_layers)}-layer evidence GPKG schema"
+                f"+ empty {len(self._evidence_layers)}-layer evidence GPKG schema "
+                f"+ synthesis project ({project_layers} layer(s))"
             )
             self._write_technical_log(ctx, pdir, result)
             return result
 
         self._write_technical_log(ctx, pdir, result)
+        populated = sum(1 for count in self._layer_feature_counts.values() if count)
         result.log(
             f"CMCS rings={self._cmcs_rings}; mineralized points ingested={self._mineralized_points}; "
             f"human layers ingested={len(self._ingested_layers)}; "
-            f"evidence layers={len(self._evidence_layers)}"
+            f"evidence layers={len(self._evidence_layers)} ({populated} populated); "
+            f"synthesis project={project_layers} layer(s)"
         )
         return result
 
@@ -1382,6 +1386,221 @@ class Phase03GeologySynthesis(Phase):
         )
         result.add_output(cmcs_path)
 
+    # ---- geologist-facing synthesis workspace ----------------------------------- #
+
+    #: Evidence layer -> layer-tree group. The 17 layers are one flat GeoPackage; a geological
+    #: argument is read scale by scale, so the tree restores the order the evidence was gathered
+    #: in - regional context first, local detail next, occurrences and prospectivity last.
+    _SYNTHESIS_GROUPS: dict[str, str] = {
+        "license_boundary": "00_PROJECT_CONTROL",
+        _CMCS_BUFFER_LAYER: "00_PROJECT_CONTROL",
+        "tectonic_terrane_context_polygon": "01_TECTONIC_TERRANE",
+        "metallogenic_zones_polygon": "02_REGIONAL_METALLOGENY",
+        "ore_district_node_context_polygon": "02_REGIONAL_METALLOGENY",
+        "geology_units_200k_polygon": "03_REGIONAL_GEOLOGY_200K",
+        "geology_units_50k_polygon": "04_LOCAL_GEOLOGY_50K",
+        "faults_structures_line": "04_LOCAL_GEOLOGY_50K",
+        "intrusive_contacts_line": "04_LOCAL_GEOLOGY_50K",
+        "dyke_vein_line": "04_LOCAL_GEOLOGY_50K",
+        "mineral_occurrences_point": "05_MINERAL_OCCURRENCES",
+        "mineralized_points_point": "05_MINERAL_OCCURRENCES",
+        "prospectivity_target_zones_polygon": "06_HISTORICAL_PROSPECTIVITY",
+        "source_material_observation_point": "06_HISTORICAL_PROSPECTIVITY",
+        "source_material_route_line": "06_HISTORICAL_PROSPECTIVITY",
+        "source_material_trench_pit_point": "06_HISTORICAL_PROSPECTIVITY",
+        "cmcs_nearest_occurrences_point": "07_CMCS_MRPAM_CONTEXT",
+    }
+
+    #: Symbology per evidence layer: (colour, width/size in mm). Geology polygons read as outlines
+    #: rather than fills because they are stacked under occurrences and structure, and a filled
+    #: 162-unit lithology map hides everything a geologist opened the project to compare it against.
+    _SYNTHESIS_SYMBOLS: dict[str, tuple[str, float]] = {
+        "license_boundary": ("227,26,28,255", 0.8),
+        _CMCS_BUFFER_LAYER: ("120,120,120,255", 0.4),
+        "tectonic_terrane_context_polygon": ("90,60,150,255", 0.7),
+        "metallogenic_zones_polygon": ("102,13,140,255", 0.6),
+        "ore_district_node_context_polygon": ("160,80,180,255", 0.5),
+        "geology_units_200k_polygon": ("140,120,90,255", 0.3),
+        "geology_units_50k_polygon": ("110,90,60,255", 0.3),
+        "faults_structures_line": ("20,20,20,255", 0.5),
+        "intrusive_contacts_line": ("200,60,20,255", 0.5),
+        "dyke_vein_line": ("230,120,20,255", 0.35),
+        "mineral_occurrences_point": ("200,20,20,255", 2.2),
+        "mineralized_points_point": ("240,140,0,255", 2.4),
+        "prospectivity_target_zones_polygon": ("20,140,80,255", 0.7),
+        "source_material_observation_point": ("40,90,190,255", 1.6),
+        "source_material_route_line": ("40,90,190,255", 0.3),
+        "source_material_trench_pit_point": ("120,60,20,255", 1.8),
+        "cmcs_nearest_occurrences_point": ("150,20,150,255", 2.0),
+    }
+
+    #: Phase 02 products carried into 08_PHASE2_SUPPORT: (filename marker, display name, ramp).
+    #: A deliberate handful, not the ~80 Phase 02 emits - this group exists to test a geological
+    #: reading against remote-sensing support, and the full index belongs in the Phase 02 project.
+    _PHASE02_SUPPORT: tuple[tuple[str, str, str | None], ...] = (
+        ("ALOS-PALSAR_DEM_12p5m_UTM47N_Clip5km", "Terrain (ALOS-PALSAR DEM)", "terrain"),
+        ("ALOS-PALSAR_DEM_12p5m_UTM47N_Hillshade_Az315", "Hillshade 315 deg", None),
+        ("ASTER_Alteration_Support_Class", "ASTER alteration support class", "intensity"),
+        ("ASTER_Porphyry_Target_Score", "ASTER alteration score", "intensity"),
+        ("Sentinel2_Geology_RGB_B12_B08_B03", "Sentinel-2 geological composite", "rgb"),
+        ("KOMPSAT2_Pansharpened_Orthobasemap", "KOMPSAT-2 pansharpened basemap", "rgb"),
+    )
+
+    #: Phase 02 vector support: (filename marker, colour, width).
+    _PHASE02_SUPPORT_VECTORS: tuple[tuple[str, str, float], ...] = (
+        ("KOMPSAT2_Lineament_Outcrop_Interpretation", "180,20,180,255", 0.4),
+        ("DEM_Lineament_Draft", "150,60,150,255", 0.3),
+        ("DEM_Drainage_Network", "30,120,220,255", 0.3),
+    )
+
+    def _write_synthesis_project(
+        self,
+        ctx: RunContext,
+        pdir: Path,
+        evidence_path: Path,
+        result: PhaseResult,
+    ) -> int:
+        """The Phase 03 master project: every evidence layer, grouped by scale, over terrain.
+
+        Phase 03's product is an argument, not a dataset - which deposit models the evidence
+        currently supports, and what is missing. A geologist cannot assess that from a flat
+        17-layer GeoPackage plus two PDFs; the layers have to be openable together, in an order
+        that reflects how the evidence stacks, against the Phase 02 remote-sensing support and
+        the terrain the structures sit on.
+        """
+
+        import os
+
+        from mining_pipeline.core import qgis_project
+
+        cfg = ctx.config
+        qgz_path = (
+            pdir
+            / "12_Phase3_QAQC_and_Handover"
+            / (f"{cfg.data_prefix}_Phase3_Geological_Synthesis_Master.qgz")
+        )
+
+        def rel(path: Path) -> str:
+            return Path(os.path.relpath(path, qgz_path.parent)).as_posix()
+
+        layers: list[qgis_project.QgzLayer] = []
+        for layer, geometry, _prefix in EVIDENCE_LAYERS:
+            if layer not in self._evidence_layers:
+                continue
+            count = self._layer_feature_counts.get(layer, 0)
+            colour, size = self._SYNTHESIS_SYMBOLS[layer]
+            if geometry.endswith("Polygon"):
+                symbol = qgis_project.polygon_outline(
+                    colour, size, dash=layer == _CMCS_BUFFER_LAYER
+                )
+            elif geometry.endswith("LineString"):
+                symbol = qgis_project.line_symbol(colour, size)
+            else:
+                symbol = qgis_project.point_symbol(colour, size)
+            layers.append(
+                qgis_project.QgzLayer(
+                    # An empty slot is a Phase 03 finding, not a broken layer - the data-gap
+                    # register says the same thing in a spreadsheet nobody opens next to the map.
+                    name=layer if count else f"{layer} - NO FEATURES",
+                    source=f"{rel(evidence_path)}|layername={layer}",
+                    geometry=geometry,
+                    symbol=symbol,
+                    visible=bool(count) and layer != _CMCS_BUFFER_LAYER,
+                    group=self._SYNTHESIS_GROUPS[layer],
+                )
+            )
+
+        terrain_name = self._append_phase02_support(ctx, layers, rel)
+        qgis_project.write_layered_qgz(
+            qgz_path,
+            epsg=cfg.target_epsg,
+            title=f"{cfg.project.name} Phase 3 Geological Synthesis Master",
+            layers=layers,
+            initial_extent=self._synthesis_extent(evidence_path),
+            terrain_layer_name=terrain_name,
+        )
+        result.add_output(qgz_path)
+        return len(layers)
+
+    def _append_phase02_support(self, ctx: RunContext, layers: list, rel) -> str | None:
+        """Add the Phase 02 support layers, and name the raster the 3D scene drapes onto.
+
+        Phase 03 is the first phase where a 3D view earns its place: draping the 1:50k geology and
+        the structural lines over terrain is how a geologist checks whether a fault trace follows a
+        valley because it controls it or because the interpreter followed the valley. It stays a
+        context view - Phase 03 has no cross sections and no measured geometry, so nothing here
+        implies subsurface shape.
+        """
+
+        from mining_pipeline.core import qgis_project
+        from mining_pipeline.core.drone_survey import display_range
+
+        phase02 = ctx.config.output_root / paths.PHASE_DIRS["02"]
+        if not phase02.is_dir():
+            return None
+        rasters = {p.name: p for p in phase02.rglob("*.tif")}
+        vectors = {p.name: p for p in phase02.rglob("*.gpkg")}
+        terrain_name: str | None = None
+
+        for marker, display, ramp in self._PHASE02_SUPPORT:
+            path = next((p for name, p in sorted(rasters.items()) if marker in name), None)
+            if path is None:
+                continue
+            if ramp == "rgb":
+                style = qgis_project.rgb_style()
+            elif ramp is None:
+                style = qgis_project.gray_style(0.0, 255.0)
+            else:
+                style = qgis_project.pseudocolor_style(*display_range(path), ramp=ramp)
+            if terrain_name is None and "DEM" in marker and "Clip" in marker:
+                terrain_name = display
+            layers.append(
+                qgis_project.QgzLayer(
+                    name=display,
+                    source=rel(path),
+                    geometry="Raster",
+                    provider="gdal",
+                    visible=False,
+                    group="08_PHASE2_SUPPORT",
+                    raster_style=style,
+                )
+            )
+
+        for marker, colour, width in self._PHASE02_SUPPORT_VECTORS:
+            path = next((p for name, p in sorted(vectors.items()) if marker in name), None)
+            if path is None:
+                continue
+            for layer_name in vector_io.list_gpkg_layers(path):
+                gdf = vector_io.read_layer(path, layer_name)
+                if gdf.empty:
+                    continue
+                layers.append(
+                    qgis_project.QgzLayer(
+                        name=layer_name,
+                        source=f"{rel(path)}|layername={layer_name}",
+                        geometry="MultiLineString",
+                        symbol=qgis_project.line_symbol(colour, width),
+                        visible=False,
+                        group="08_PHASE2_SUPPORT",
+                    )
+                )
+        return terrain_name
+
+    def _synthesis_extent(self, evidence_path: Path):
+        """Frame the canvas on the outermost context ring, falling back to the licence."""
+
+        from mining_pipeline.core import qgis_project
+
+        for layer in (_CMCS_BUFFER_LAYER, "license_boundary"):
+            if self._layer_feature_counts.get(layer, 0) == 0:
+                continue
+            bounds = vector_io.read_layer(evidence_path, layer).total_bounds
+            try:
+                return qgis_project.QgzExtent(*(float(value) for value in bounds))
+            except ValueError:
+                continue
+        return None
+
     def _deposit_model_rows(self) -> list[dict[str, object]]:
         return [
             {
@@ -1569,6 +1788,72 @@ class Phase03GeologySynthesis(Phase):
                         "manifests for the empty domains."
                     ),
                     "validation_priority": "High",
+                    "owner": "",
+                    "status": "Open",
+                }
+            )
+        rows.extend(self._empty_layer_gap_rows())
+        return rows
+
+    #: What an unfilled evidence layer costs the Phase 04 argument, and who has to fix it. Keyed by
+    #: layer so the register names the work rather than the schema slot.
+    _EMPTY_LAYER_GAPS: dict[str, tuple[str, str]] = {
+        "tectonic_terrane_context_polygon": (
+            "High",
+            "Digitize the terrane/tectonic-zone boundaries from the 1:500,000 tectonic sources "
+            "so the licence can be placed in a terrane.",
+        ),
+        "geology_units_200k_polygon": (
+            "High",
+            "Digitize the 1:200,000 units from the georeferenced regional sheet; without them the "
+            "1:50,000 mapping has no regional lithological frame.",
+        ),
+        "intrusive_contacts_line": (
+            "High",
+            "Digitize intrusive contacts from the 1:50,000 sheet - intrusion-related Cu-Au-Mo and "
+            "skarn models cannot be scored on contact control without them.",
+        ),
+        "prospectivity_target_zones_polygon": (
+            "Medium",
+            "Digitize the historical prospect polygons from the source reports so Phase 04 ranks "
+            "against prior work instead of restarting from it.",
+        ),
+        "source_material_trench_pit_point": (
+            "Medium",
+            "Capture historical trench/pit locations from the source materials; they are the only "
+            "record of where the ground has already been opened.",
+        ),
+        "cmcs_nearest_occurrences_point": (
+            "Medium",
+            "Load the CMCS/MRPAM occurrence extract for the 25 km context; the rings and the "
+            "nearest-deposit register are both empty of external occurrences without it.",
+        ),
+    }
+
+    def _empty_layer_gap_rows(self) -> list[dict[str, object]]:
+        """One row per unfilled evidence layer.
+
+        The domain-level row above reports a domain as populated when any of its layers has
+        features, so a 162-polygon 1:50,000 map hides an empty 1:200,000 one and an empty intrusive
+        -contacts layer hides behind 411 dykes. Those are exactly the gaps that decide whether a
+        deposit model can be scored on contact control, so the register has to name them one by one.
+        """
+
+        rows: list[dict[str, object]] = []
+        for index, (layer, _geometry, _prefix) in enumerate(EVIDENCE_LAYERS):
+            if layer not in self._EMPTY_LAYER_GAPS:
+                continue
+            if self._layer_feature_counts.get(layer, 0) > 0:
+                continue
+            severity, action = self._EMPTY_LAYER_GAPS[layer]
+            rows.append(
+                {
+                    "gap_id": f"P3-GAP-{100 + index:03d}",
+                    "gap_type": "Evidence layer present in the schema but carrying no features",
+                    "related_input_or_layer": layer,
+                    "severity": severity,
+                    "recommended_action": action,
+                    "validation_priority": severity,
                     "owner": "",
                     "status": "Open",
                 }

@@ -1080,3 +1080,132 @@ def test_source_attributes_survive_the_fixed_evidence_schema(tmp_path):
     # Bookkeeping the authoring GIS wrote about itself is the only thing dropped.
     assert "objectid" not in kept.columns
     assert "shape_area" not in kept.columns
+
+
+def test_phase03_ships_a_grouped_synthesis_project_over_terrain(raw_archive):
+    """Phase 03's argument has to be readable, not just archived.
+
+    The phase computes hundreds of features across 17 layers and, before this, handed them over as
+    one flat GeoPackage and two PDFs. A geologist assessing which deposit model the evidence
+    supports has to see regional metallogeny, 1:50k lithology, structure and occurrences together,
+    in that order - so the master project groups them by scale and role rather than by filename.
+    """
+
+    from mining_pipeline.core import qgis_project
+
+    config, register, _raw = raw_archive
+    _ctx_, _phase, _result = _run_real(config, register)
+    pdir = paths.phase_dir(config.output_root, "03")
+    qgz = (
+        pdir
+        / "12_Phase3_QAQC_and_Handover"
+        / (f"{config.data_prefix}_Phase3_Geological_Synthesis_Master.qgz")
+    )
+    assert qgz.is_file(), "Phase 03 master synthesis project not written"
+
+    entries = qgis_project.read_qgz_layers(qgz)
+    groups = {entry["group"] for entry in entries}
+    assert {
+        "00_PROJECT_CONTROL",
+        "01_TECTONIC_TERRANE",
+        "02_REGIONAL_METALLOGENY",
+        "03_REGIONAL_GEOLOGY_200K",
+        "04_LOCAL_GEOLOGY_50K",
+        "05_MINERAL_OCCURRENCES",
+        "06_HISTORICAL_PROSPECTIVITY",
+        "07_CMCS_MRPAM_CONTEXT",
+    } <= groups
+
+    # Every evidence layer reaches the tree; the licence and the context rings are the frame.
+    names = {entry["name"] for entry in entries}
+    for layer, _geometry, _prefix in EVIDENCE_LAYERS:
+        assert layer in names or f"{layer} - NO FEATURES" in names, layer
+
+
+def test_phase03_project_declares_its_empty_layers_on_the_map(raw_archive):
+    """An unfilled evidence slot is a Phase 03 finding and must read as one.
+
+    A layer that draws nothing looks broken; the data-gap register says otherwise but lives in a
+    spreadsheet. Naming the slot on the layer tree puts the gap where the geologist is looking.
+    """
+
+    from mining_pipeline.core import qgis_project
+
+    config, register, _raw = raw_archive
+    _ctx_, phase, _result = _run_real(config, register)
+    pdir = paths.phase_dir(config.output_root, "03")
+    qgz = (
+        pdir
+        / "12_Phase3_QAQC_and_Handover"
+        / (f"{config.data_prefix}_Phase3_Geological_Synthesis_Master.qgz")
+    )
+    names = {entry["name"] for entry in qgis_project.read_qgz_layers(qgz)}
+    for layer, count in phase._layer_feature_counts.items():
+        expected = layer if count else f"{layer} - NO FEATURES"
+        assert expected in names, f"{layer} ({count} features) labelled wrongly"
+
+
+def test_phase03_data_gap_register_names_each_empty_evidence_layer(raw_archive):
+    """A gap hidden behind a populated sibling layer is a gap the geologist never sees.
+
+    The domain-level row treats a domain as covered when any of its layers has features, so the
+    empty 1:200,000 units hide behind 162 polygons of 1:50,000 mapping and the empty intrusive
+    contacts hide behind 411 dykes. Contact control is a scored deposit-model criterion, so that
+    particular silence is expensive.
+    """
+
+    import openpyxl
+
+    config, register, _raw = raw_archive
+    _ctx_, phase, _result = _run_real(config, register)
+    gap_path = (
+        paths.phase_dir(config.output_root, "03")
+        / "11_Evidence_Scoring_and_DataGap"
+        / f"{config.register_prefix}_Phase3_DataGap_and_Validation_Priority_v01.xlsx"
+    )
+    sheet = openpyxl.load_workbook(gap_path, read_only=True).active
+    header = [cell.value for cell in next(sheet.iter_rows())]
+    column = header.index("related_input_or_layer")
+    reported = {row[column] for row in sheet.iter_rows(min_row=2, values_only=True)}
+
+    empty = {
+        layer for layer in phase._EMPTY_LAYER_GAPS if phase._layer_feature_counts.get(layer, 0) == 0
+    }
+    assert empty, "fixture produced no empty evidence layer to report on"
+    assert empty <= reported, f"unreported empty layers: {sorted(empty - reported)}"
+    # A layer that did get features must not be reported as a gap.
+    for layer, count in phase._layer_feature_counts.items():
+        if count:
+            assert layer not in reported, f"{layer} has {count} features but is listed as a gap"
+
+
+def test_phase03_project_only_references_phase_outputs(raw_archive):
+    """Every datasource must live under the output root, or the curated results view fails.
+
+    Curation rebases each .qgz with ``require_mapped_sources=True``: a datasource with no curated
+    copy raises and takes the whole results view down with it, not just the layer. Phase 01's
+    project hit exactly that by pointing at raw working copies. Phase 03's 08_PHASE2_SUPPORT group
+    reaches into Phase 02 deliberately, so the boundary worth pinning is the output root - a
+    reference to a snapshot or intake directory would be curateable nowhere.
+    """
+
+    from mining_pipeline.core import qgis_project
+
+    config, register, _raw = raw_archive
+    _ctx_, _phase, _result = _run_real(config, register)
+    pdir = paths.phase_dir(config.output_root, "03")
+    qgz = (
+        pdir
+        / "12_Phase3_QAQC_and_Handover"
+        / f"{config.data_prefix}_Phase3_Geological_Synthesis_Master.qgz"
+    )
+    output_root = config.output_root.resolve()
+    for entry in qgis_project.read_qgz_layers(qgz):
+        datasource = entry["datasource"].partition("|")[0]
+        assert datasource, f"{entry['name']} has an empty datasource"
+        resolved = (qgz.parent / datasource).resolve()
+        assert resolved.is_file(), f"{entry['name']} points at a missing file: {resolved}"
+        assert output_root in resolved.parents, (
+            f"{entry['name']} references {resolved}, outside the output root - "
+            "curation has no copy of it and the whole results view would fail"
+        )

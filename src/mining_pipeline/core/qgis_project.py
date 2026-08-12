@@ -26,6 +26,7 @@ from xml.etree import ElementTree as ET
 #: config geometry vocab -> QGIS maplayer ``geometry`` attribute
 GEOMETRY_ATTR = {
     "Point": "Point",
+    "MultiPoint": "Point",
     "LineString": "Line",
     "MultiLineString": "Line",
     "Polygon": "Polygon",
@@ -637,23 +638,35 @@ def write_layered_qgz(
 
 
 def read_qgz_layers(path: Path) -> list[dict[str, str]]:
-    """Parse a .qgz and return its maplayer entries (id / name / datasource / geometry).
+    """Parse a .qgz and return its maplayer entries.
 
-    Used by tests and QA to verify tree/projectlayers consistency without QGIS.
+    Each entry carries id / name / datasource / geometry / subset, plus the ``group`` the layer
+    sits in on the layer tree and whether it is ``checked`` on open. The tree placement is as much
+    a deliverable as the layer list once a project carries dozens of layers, so QA can assert it
+    without QGIS.
     """
     path = Path(path)
     with zipfile.ZipFile(path) as zf:
         qgs_name = next(n for n in zf.namelist() if n.endswith(".qgs"))
         root = ET.fromstring(zf.read(qgs_name))
+    placement: dict[str, tuple[str, str]] = {}
+    for group in root.iter("layer-tree-group"):
+        name = group.get("name") or ""
+        for entry in group.findall("layer-tree-layer"):
+            placement[entry.get("id") or ""] = (name, entry.get("checked") or "")
     out: list[dict[str, str]] = []
     for ml in root.iter("maplayer"):
+        lid = ml.findtext("id") or ""
+        group_name, checked = placement.get(lid, ("", ""))
         out.append(
             {
-                "id": ml.findtext("id") or "",
+                "id": lid,
                 "name": ml.findtext("layername") or "",
                 "datasource": ml.findtext("datasource") or "",
                 "geometry": ml.get("geometry") or ("Raster" if ml.get("type") == "raster" else ""),
                 "subset": ml.findtext("subsetString") or "",
+                "group": group_name,
+                "checked": checked,
             }
         )
     return out
