@@ -133,7 +133,7 @@ def test_interpretation_gpkg_contains_machine_lineaments_and_review_layers(
         dataset.write(rgb)
 
     destination = tmp_path / "interpretation.gpkg"
-    count = kompsat._write_interpretation_gpkg(
+    count, outcrop_count = kompsat._write_interpretation_gpkg(
         source,
         destination,
         target_epsg=32647,
@@ -141,6 +141,9 @@ def test_interpretation_gpkg_contains_machine_lineaments_and_review_layers(
     )
 
     assert count >= 1
+    # Without NDVI and the multispectral stack there is nothing to read exposure from, so the
+    # outcrop layer stays empty rather than falling back to the pansharpened brightness alone.
+    assert outcrop_count == 0
     assert set(fiona.listlayers(destination)) == {
         "lineament_interpretation_line",
         "outcrop_interpretation_polygon",
@@ -243,3 +246,143 @@ def test_kompsat_processing_record_forbids_external_distribution() -> None:
     payload["external_egress_allowed"] = True
     with pytest.raises(ValueError, match="external KOMPSAT distribution"):
         kompsat.KompsatProcessingRecord.model_validate(payload)
+
+
+def _write_raster(path, array, *, dtype, nodata, count=1):
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+
+    data = np.asarray(array, dtype=dtype)
+    if data.ndim == 2:
+        data = data[np.newaxis, :, :]
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        width=data.shape[2],
+        height=data.shape[1],
+        count=count,
+        dtype=dtype,
+        crs="EPSG:32647",
+        transform=from_origin(300000, 5100000, 4, 4),
+        nodata=nodata,
+    ) as dataset:
+        dataset.write(data)
+    return path
+
+
+def test_outcrop_candidates_separate_bare_ground_from_vegetation_water_and_shadow(tmp_path):
+    """The exposure layer must reject the three things that also score low NDVI.
+
+    Vegetation is excluded by NDVI, but water and deep shadow are not - both are dark and both
+    read as unvegetated. Without the brightness floor a shaded valley wall becomes an 'outcrop',
+    which is the opposite of the truth: it is the one place the imagery can tell you nothing.
+    """
+
+    import numpy as np
+
+    size = 200
+    ndvi = np.full((size, size), 0.55, dtype="float32")  # vegetated background
+    brightness = np.full((size, size), 180.0, dtype="float32")
+
+    ndvi[10:70, 10:70] = 0.02  # bare, bright  -> outcrop candidate
+    ndvi[10:70, 100:160] = -0.30  # water: unvegetated but dark
+    brightness[10:70, 100:160] = 12.0
+    ndvi[120:180, 10:70] = 0.03  # shadowed slope: unvegetated but dark
+    brightness[120:180, 10:70] = 8.0
+
+    ndvi_path = _write_raster(tmp_path / "ndvi.tif", ndvi, dtype="float32", nodata=-9999.0)
+    stack = np.repeat(brightness[np.newaxis, :, :], 4, axis=0)
+    ms_path = _write_raster(tmp_path / "ms.tif", stack, dtype="float32", nodata=0.0, count=4)
+
+    polygons = kompsat._draft_outcrop_polygons(ndvi_path, ms_path)
+    assert polygons, "the bright bare patch was not detected"
+
+    # 60x60 cells at 4 m = 240 m square = 57,600 m2. Only that patch should survive.
+    total = sum(polygon.area for polygon in polygons)
+    assert 50_000 <= total <= 65_000, f"unexpected candidate area {total}"
+
+    dark_x = 300000 + 130 * 4  # inside the water block
+    assert not any(
+        polygon.contains_properly(_point(dark_x, 5100000 - 40 * 4)) for polygon in polygons
+    )
+
+
+def _point(x, y):
+    from shapely.geometry import Point
+
+    return Point(x, y)
+
+
+def test_interpretation_gpkg_populates_outcrop_and_leaves_interpretive_layers_empty(tmp_path):
+    """Outcrop is derivable; access tracks and disturbance are not, and stay declared-empty.
+
+    A track, a dry drainage line, a fence and a scree edge are the same thing to a reflectance
+    threshold. Shipping a guess as an access layer would put a field team on a route nobody
+    checked, so those two layers keep their schema and no features.
+    """
+
+    import fiona
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+
+    height = width = 512
+    rows, columns = np.mgrid[0:height, 0:width]
+    diagonal = np.abs(rows - columns) < 8
+    rgb = np.full((3, height, width), 160, dtype="uint8")
+    rgb[:, diagonal] = 20
+    pan = tmp_path / "pansharpened.tif"
+    with rasterio.open(
+        pan,
+        "w",
+        driver="GTiff",
+        width=width,
+        height=height,
+        count=3,
+        dtype="uint8",
+        crs="EPSG:32647",
+        transform=from_origin(300000, 5100000, 1, 1),
+        nodata=0,
+    ) as dataset:
+        dataset.write(rgb)
+
+    ndvi = np.full((height, width), 0.50, dtype="float32")
+    ndvi[100:300, 100:300] = 0.01
+    brightness = np.full((height, width), 150.0, dtype="float32")
+    ndvi_path = _write_raster(tmp_path / "ndvi.tif", ndvi, dtype="float32", nodata=-9999.0)
+    ms_path = _write_raster(
+        tmp_path / "ms.tif",
+        np.repeat(brightness[np.newaxis, :, :], 4, axis=0),
+        dtype="float32",
+        nodata=0.0,
+        count=4,
+    )
+
+    destination = tmp_path / "interpretation.gpkg"
+    lineaments, outcrops = kompsat._write_interpretation_gpkg(
+        pan,
+        destination,
+        target_epsg=32647,
+        source_filename="synthetic-pan.tif",
+        ndvi_path=ndvi_path,
+        multispectral_path=ms_path,
+    )
+    assert lineaments >= 1
+    assert outcrops >= 1
+
+    with fiona.open(destination, layer="outcrop_interpretation_polygon") as layer:
+        features = list(layer)
+        assert len(features) == outcrops
+        for feature in features:
+            props = feature["properties"]
+            assert props["feature_id"].startswith("KOMPSAT-OCR-")
+            assert props["feature_type"] == "machine-exposure-visibility-candidate"
+            assert props["validation_status"] == "Machine draft — requires geologist review"
+            # The claim the layer is allowed to make, stated on every feature.
+            assert "not that rock is there" in props["limitation"]
+
+    for layer_name in ("access_track_line", "disturbance_surface_polygon"):
+        with fiona.open(destination, layer=layer_name) as layer:
+            assert len(layer) == 0, f"{layer_name} must stay a declared digitising slot"

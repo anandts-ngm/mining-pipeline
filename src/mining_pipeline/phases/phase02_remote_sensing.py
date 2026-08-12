@@ -183,6 +183,7 @@ class Phase02RemoteSensing(Phase):
     _kompsat_inventory_note: str
     _kompsat_processing_path: Path | None
     _kompsat_processing_note: str
+    _anomaly_note: str
 
     def __init__(self) -> None:
         self._rows = []
@@ -208,6 +209,7 @@ class Phase02RemoteSensing(Phase):
         self._kompsat_inventory_note = ""
         self._kompsat_processing_path = None
         self._kompsat_processing_note = ""
+        self._anomaly_note = "not attempted"
 
     # ------------------------------------------------------------------ #
 
@@ -322,6 +324,7 @@ class Phase02RemoteSensing(Phase):
         # first-pass lineament draft. Both degrade to a note when their optional dep is absent.
         self._do_hydrology(ctx, dem_reproj_dir, pdir)
         self._do_lineaments(ctx, deriv_dir)
+        self._do_anomaly_stack(ctx, pdir)
 
         registers.write_table_xlsx(
             self._rows, _RS_LOG_COLUMNS, rs_log, sheet_title="RemoteSensing QAQC"
@@ -356,8 +359,91 @@ class Phase02RemoteSensing(Phase):
             + f"; KOMPSAT inventory: {self._kompsat_inventory_note or 'not attempted'}"
             + f"; KOMPSAT processing: {self._kompsat_processing_note or 'not attempted'}"
             + f"; geology QGIS project: {project_layers} layer(s)"
+            + f"; anomaly stack: {self._anomaly_note}"
         )
         return result
+
+    # ---- unified anomaly layer ---------------------------------------- #
+
+    def _do_anomaly_stack(self, ctx: RunContext, pdir: Path) -> None:
+        """Reconcile the separate sensor evidence onto one set of footprints.
+
+        Phase 02 hands over ~80 products, each stamped support-only and each answering a different
+        question. Working out which lines agree on the same ground is mechanical, and doing it by
+        hand in QGIS is how footprints get missed. The layer records what was measured and which
+        lines are present; it deliberately computes no composite score, because weighting the lines
+        against each other is Phase 04's job and Phase 04 is accountable for it.
+        """
+
+        from mining_pipeline.core import anomaly_stack
+
+        source = self._find_output("ASTER_High_Alteration_Support_Polygons", suffix=".gpkg")
+        if source is None:
+            self._anomaly_note = "skipped (no ASTER alteration-support polygons)"
+            return
+        try:
+            anomalies = vector_io.read_layer(source, "aster_high_alteration_support")
+        except Exception as exc:  # pragma: no cover - unreadable source is reported, not fatal
+            self._anomaly_note = f"skipped ({type(exc).__name__})"
+            return
+
+        rasters = []
+        for column, marker, line in (
+            ("sentinel_clay_index_mean", "Sentinel2_ClaySWIRIndex", "sentinel-spectral"),
+            ("sentinel_ferric_index_mean", "Sentinel2_FerricIndex", "sentinel-spectral"),
+            ("slope_deg_mean", "ALOS-PALSAR_DEM_12p5m_UTM47N_SlopeDeg", None),
+        ):
+            path = self._find_output(marker, suffix=".tif")
+            if path is not None:
+                rasters.append(anomaly_stack.EvidenceRaster(column=column, path=path, line=line))
+
+        stacked = anomaly_stack.stack_remote_sensing_anomalies(
+            anomalies,
+            support_class_raster=self._find_output("ASTER_Alteration_Support_Class", suffix=".tif"),
+            evidence_rasters=tuple(rasters),
+            vectors=anomaly_stack.EvidenceLines(
+                lineaments=self._anomaly_vector("Lineament", "lineament"),
+                exposure=self._anomaly_vector("Lineament_Outcrop", "outcrop"),
+            ),
+            target_epsg=ctx.config.target_epsg,
+        )
+        destination = (
+            pdir
+            / "06_RemoteSensing_QAQC"
+            / ctx.data_name(
+                "Phase2_RemoteSensing_Anomalies",
+                crs_or_param=f"EPSG{ctx.config.target_epsg}",
+                ext="gpkg",
+            )
+        )
+        vector_io.write_layer(stacked, destination, layer=anomaly_stack.ANOMALY_LAYER)
+        self._vector_outputs.append(destination)
+        multi = int((stacked["evidence_line_count"] > 1).sum()) if len(stacked) else 0
+        self._anomaly_note = f"{len(stacked)} anomaly footprint(s), {multi} with 2+ evidence lines"
+
+    def _find_output(self, marker: str, *, suffix: str) -> Path | None:
+        """The single emitted product whose filename carries ``marker``."""
+
+        candidates = [
+            path
+            for path in dict.fromkeys(
+                self._outputs + self._aster_extras + self._sentinel_extras + self._vector_outputs
+            )
+            if path.suffix == suffix and marker in path.name
+        ]
+        return sorted(candidates)[0] if candidates else None
+
+    def _anomaly_vector(self, marker: str, layer_marker: str):
+        """Read the first layer matching ``layer_marker`` out of the product named ``marker``."""
+
+        path = self._find_output(marker, suffix=".gpkg")
+        if path is None:
+            return None
+        for layer_name in vector_io.list_gpkg_layers(path):
+            if layer_marker in layer_name:
+                frame = vector_io.read_layer(path, layer_name)
+                return frame if len(frame) else None
+        return None
 
     # ---- geologist-facing workspace ----------------------------------- #
 
@@ -372,6 +458,7 @@ class Phase02RemoteSensing(Phase):
         ("Contours", "06_DRAINAGE"),
         ("Drainage", "06_DRAINAGE"),
         ("Watersheds", "06_DRAINAGE"),
+        ("RemoteSensing_Anomalies", "07_RS_INTERPRETATION"),
         ("Lineament", "07_RS_INTERPRETATION"),
         ("Outcrop", "07_RS_INTERPRETATION"),
         ("GoogleMaps", "01_BASEMAP_REFERENCE"),

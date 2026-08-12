@@ -215,6 +215,9 @@ class KompsatProcessingRecord(BaseModel):
     ndvi_min: float = Field(ge=-1.0, le=1.0)
     ndvi_max: float = Field(ge=-1.0, le=1.0)
     lineament_feature_count: int = Field(ge=0)
+    #: Exposure-visibility candidates. Defaulted so records written before the outcrop pass
+    #: existed still load; a fresh run always states the count.
+    outcrop_feature_count: int = Field(ge=0, default=0)
     licence_record_present: bool
     external_egress_allowed: bool = False
     external_publication_allowed: bool = False
@@ -516,13 +519,87 @@ _INTERPRETATION_PROPERTIES = {
 }
 
 
+#: NDVI at or below this reads as effectively unvegetated on this terrain. Deliberately strict:
+#: the layer's job is to say where rock could be *seen*, and sparse steppe grass over soil already
+#: defeats that.
+OUTCROP_MAX_NDVI = 0.10
+
+#: Water and deep shadow also score low NDVI, and both are the opposite of an exposure. They are
+#: separated by brightness, as a percentile of the scene rather than an absolute digital number,
+#: because KOMPSAT scenes are not radiometrically comparable to each other.
+OUTCROP_MIN_BRIGHTNESS_PERCENTILE = 25.0
+
+#: Below this a patch is not a mappable exposure at KOMPSAT resolution, just pixel noise.
+OUTCROP_MIN_AREA_M2 = 2000.0
+
+
+def _draft_outcrop_polygons(
+    ndvi_path: Path,
+    multispectral_path: Path,
+    *,
+    max_ndvi: float = OUTCROP_MAX_NDVI,
+    min_brightness_percentile: float = OUTCROP_MIN_BRIGHTNESS_PERCENTILE,
+    min_area_m2: float = OUTCROP_MIN_AREA_M2,
+) -> list[Any]:
+    """Candidate exposure-visibility zones, read from reflectance rather than terrain form.
+
+    Phase 05 drafts outcrop from slope, roughness and object height, because LiDAR gives it the
+    shape of the ground. Phase 02 has no LiDAR, so this answers the weaker question the imagery can
+    actually answer: where is the surface unvegetated and lit enough that rock would be visible to
+    an interpreter or a drone camera. That makes it a survey-planning layer first and a geological
+    one second.
+
+    It cannot distinguish bedrock from scree, gravel road, dry riverbed or ploughed soil - all are
+    bright and unvegetated - so every polygon is a candidate for review, never a mapped outcrop.
+    """
+
+    import numpy as np
+    import rasterio
+    from rasterio import features
+    from shapely.geometry import shape
+
+    with rasterio.open(ndvi_path) as ndvi_reader:
+        ndvi = ndvi_reader.read(1)
+        ndvi_nodata = ndvi_reader.nodata
+        transform = ndvi_reader.transform
+        pixel_area = abs(transform.a * transform.e)
+    with rasterio.open(multispectral_path) as ms_reader:
+        if (ms_reader.height, ms_reader.width) != ndvi.shape:
+            raise KompsatProcessingError(
+                "KOMPSAT NDVI and multispectral stack are on different grids"
+            )
+        brightness = ms_reader.read((1, 2, 3)).astype("float32").mean(axis=0)
+
+    valid = brightness > 0
+    if ndvi_nodata is not None:
+        valid &= ndvi != ndvi_nodata
+    if not valid.any():
+        return []
+    threshold = float(np.percentile(brightness[valid], min_brightness_percentile))
+    candidate = valid & (ndvi <= max_ndvi) & (brightness >= threshold)
+
+    polygons = []
+    for geometry, value in features.shapes(
+        candidate.astype("uint8"), mask=candidate, transform=transform
+    ):
+        if not value:
+            continue
+        polygon = shape(geometry)
+        if polygon.area >= min_area_m2 and pixel_area > 0:
+            polygons.append(polygon)
+    polygons.sort(key=lambda item: (-item.area, tuple(round(v, 3) for v in item.bounds)))
+    return polygons
+
+
 def _write_interpretation_gpkg(
     pansharpened_path: Path,
     destination: Path,
     *,
     target_epsg: int,
     source_filename: str,
-) -> int:
+    ndvi_path: Path | None = None,
+    multispectral_path: Path | None = None,
+) -> tuple[int, int]:
     import fiona
     import numpy as np
     import rasterio
@@ -530,6 +607,7 @@ def _write_interpretation_gpkg(
     from pyproj import CRS
     from rasterio.enums import Resampling
     from shapely.geometry import LineString, mapping
+    from shapely.geometry.base import BaseGeometry
     from skimage.feature import canny
     from skimage.transform import probabilistic_hough_line
 
@@ -577,6 +655,40 @@ def _write_interpretation_gpkg(
         ("access_track_line", "LineString"),
         ("disturbance_surface_polygon", "Polygon"),
     )
+    outcrops: list[Any] = []
+    if ndvi_path is not None and multispectral_path is not None:
+        outcrops = _draft_outcrop_polygons(ndvi_path, multispectral_path)
+
+    #: (layer, feature-id prefix, feature_type, basis, action, limitation, geometries).
+    #: access_track_line and disturbance_surface_polygon stay empty on purpose. Tracks and old
+    #: workings are linear or patchy bright features, and so are dry drainage, fence lines, shadow
+    #: edges and scree - an automated pass returns all of them, and an access layer a geologist
+    #: cannot trust for route planning is worse than a declared empty one.
+    populated: dict[str, tuple[str, str, str, str, str, list[Any]]] = {
+        "lineament_interpretation_line": (
+            "KOMPSAT-LIN",
+            "machine-lineament-candidate",
+            "PAN-sharpened RGB Canny and probabilistic Hough",
+            "deterministic image-edge lineament proposal",
+            "May include roads, drainage, shadows or image artefacts; support evidence only",
+            lines,
+        ),
+        "outcrop_interpretation_polygon": (
+            "KOMPSAT-OCR",
+            "machine-exposure-visibility-candidate",
+            (
+                f"NDVI <= {OUTCROP_MAX_NDVI:g} and brightness at or above the scene's "
+                f"{OUTCROP_MIN_BRIGHTNESS_PERCENTILE:g}th percentile"
+            ),
+            "deterministic unvegetated-surface proposal",
+            (
+                "Reflectance only, not terrain form: scree, gravel road, dry riverbed and bare "
+                "soil all qualify. Indicates where rock could be seen, not that rock is there"
+            ),
+            outcrops,
+        ),
+    }
+
     for layer_name, geometry_type in layers:
         with fiona.open(
             destination,
@@ -586,32 +698,34 @@ def _write_interpretation_gpkg(
             schema={"geometry": geometry_type, "properties": _INTERPRETATION_PROPERTIES},
             crs_wkt=crs_wkt,
         ) as layer:
-            if layer_name != "lineament_interpretation_line":
+            entry = populated.get(layer_name)
+            if entry is None:
                 continue
-            for index, geometry in enumerate(lines, start=1):
+            prefix, feature_type, basis, action, limitation, geometries = entry
+            for index, geometry in enumerate(cast(list[BaseGeometry], geometries), start=1):
                 layer.write(
                     {
                         "geometry": mapping(geometry),
                         "properties": {
-                            "feature_id": f"KOMPSAT-LIN-{index:05d}",
-                            "feature_type": "machine-lineament-candidate",
-                            "interpretation_basis": "PAN-sharpened RGB Canny and probabilistic Hough",
+                            "feature_id": f"{prefix}-{index:05d}",
+                            "feature_type": feature_type,
+                            "interpretation_basis": basis,
                             "source_raw_input_no": "24",
                             "source_raw_filename": source_filename,
                             "processing_phase": "02",
                             "processing_software": "mining_pipeline/scikit-image",
-                            "processing_action": "deterministic image-edge lineament proposal",
+                            "processing_action": action,
                             "native_crs": f"EPSG:{target_epsg}",
                             "output_crs": f"EPSG:{target_epsg}",
                             "confidence": "Needs verification",
                             "validation_status": "Machine draft — requires geologist review",
-                            "limitation": "May include roads, drainage, shadows or image artefacts; support evidence only",
+                            "limitation": limitation,
                             "reviewer": "",
                             "reviewed_at": "",
                         },
                     }
                 )
-    return len(lines)
+    return len(lines), len(outcrops)
 
 
 def _output_identity(
@@ -742,11 +856,13 @@ def process_bundle(
             output_paths["ms_stack"],
             output_paths["pansharpened"],
         )
-        lineament_count = _write_interpretation_gpkg(
+        lineament_count, outcrop_count = _write_interpretation_gpkg(
             output_paths["pansharpened"],
             interpretation_path,
             target_epsg=target_epsg,
             source_filename=resolved_images["PAN"].name,
+            ndvi_path=Path(output_paths["ndvi"]),
+            multispectral_path=Path(output_paths["ms_stack"]),
         )
         output_identities = tuple(
             _output_identity(outputs_root, product_id, Path(output_paths[product_id]), target_epsg)
@@ -768,13 +884,15 @@ def process_bundle(
             ndvi_min=ndvi_min,
             ndvi_max=ndvi_max,
             lineament_feature_count=lineament_count,
+            outcrop_feature_count=outcrop_count,
             licence_record_present=licence_record_present,
             limitation=(
                 "Local deterministic support processing authorized by the repository owner. "
                 "The registered EULA file remains absent, so external provider egress and "
-                "external publication remain disabled. Machine lineaments require geological "
-                "review; outcrop, access-track and disturbance layers remain empty rather than "
-                "being fabricated."
+                "external publication remain disabled. Machine lineaments and exposure-visibility "
+                "candidates require geological review; access-track and disturbance layers remain "
+                "empty because reflectance cannot separate a track from dry drainage or a fence "
+                "line, and a route-planning layer that cannot be trusted is worse than none."
             ),
         )
     except KompsatProcessingError:
