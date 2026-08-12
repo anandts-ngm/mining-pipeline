@@ -35,7 +35,7 @@ from pathlib import Path
 
 from shapely.geometry.base import BaseGeometry
 
-from mining_pipeline.core import naming, pdf_map, registers, vector_io
+from mining_pipeline.core import naming, paths, pdf_map, registers, vector_io
 from mining_pipeline.core.deposit_models import DEPOSIT_MODELS
 from mining_pipeline.core.evidence_manifest import EvidenceExecutionMode, EvidenceRole
 from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
@@ -265,10 +265,16 @@ class Phase04ProspectRanking(Phase):
             self._emit_registers(ctx, pdir, result, prospects=[])
             self._write_ranking_map(ctx, pdir, result, prospects=[])
             self._write_method_note(ctx, pdir, result)
+            project_layers = self._write_ranking_project(
+                ctx, pdir, result, prospect_path=self._prospect_path(ctx, pdir)
+            )
             self._notes.append(
                 "dry-run: 5 folders + prospect schema + empty ranking/GoNoGo templates"
             )
-            result.log("dry-run: Phase 04 scaffold + templates (no grid/scoring)")
+            result.log(
+                "dry-run: Phase 04 scaffold + templates (no grid/scoring); "
+                f"ranking project {project_layers} layer(s)"
+            )
             self._write_technical_log(ctx, pdir, result)
             return result
 
@@ -276,12 +282,29 @@ class Phase04ProspectRanking(Phase):
         self._emit_registers(ctx, pdir, result, prospects=prospects)
         self._write_ranking_map(ctx, pdir, result, prospects=prospects)
         self._write_method_note(ctx, pdir, result)
+        project_layers = self._write_ranking_project(
+            ctx, pdir, result, prospect_path=self._prospect_path(ctx, pdir)
+        )
         self._write_technical_log(ctx, pdir, result)
         result.log(
             f"grid cells={self._grid_cells}; candidate prospects={self._n_candidates} "
-            f"(classes {self._class_counts}); data-gap criteria={self._data_gaps}"
+            f"(classes {self._class_counts}); data-gap criteria={self._data_gaps}; "
+            f"ranking project={project_layers} layer(s)"
         )
         return result
+
+    def _prospect_path(self, ctx: RunContext, pdir: Path) -> Path:
+        return (
+            pdir
+            / "02_Prospect_Polygon_Delineation"
+            / naming.data_name(
+                ctx.config.data_prefix,
+                "Prospect_Polygons",
+                crs_or_param=naming.epsg_tag(ctx.config.target_epsg),
+                version=1,
+                ext="gpkg",
+            )
+        )
 
     # ------------------------------------------------------------------ #
     # inputs
@@ -781,6 +804,292 @@ class Phase04ProspectRanking(Phase):
     # ------------------------------------------------------------------ #
     # outputs (registers / schema / notes)
     # ------------------------------------------------------------------ #
+
+    # ---- geologist-facing ranking workspace ---------------------------- #
+
+    #: Evidence-overlay layer -> layer-tree group, in the reading order a prospect is argued in.
+    _OVERLAY_GROUPS: dict[str, str] = {
+        "license_boundary": "00_PROJECT_CONTROL",
+        "buffer_5km_10km_20km_25km": "00_PROJECT_CONTROL",
+        "geology_units_200k_polygon": "01_GEOLOGY",
+        "geology_units_50k_polygon": "01_GEOLOGY",
+        "intrusive_contacts_line": "01_GEOLOGY",
+        "metallogenic_zones_polygon": "01_GEOLOGY",
+        "ore_district_node_context_polygon": "01_GEOLOGY",
+        "tectonic_terrane_context_polygon": "01_GEOLOGY",
+        "faults_structures_line": "02_STRUCTURE",
+        "dyke_vein_line": "02_STRUCTURE",
+        "mineral_occurrences_point": "03_MINERAL_OCCURRENCES",
+        "mineralized_points_point": "03_MINERAL_OCCURRENCES",
+        "cmcs_nearest_occurrences_point": "03_MINERAL_OCCURRENCES",
+        "prospectivity_target_zones_polygon": "03_MINERAL_OCCURRENCES",
+        "source_material_observation_point": "08_ACCESS_SAFETY",
+        "source_material_route_line": "08_ACCESS_SAFETY",
+        "source_material_trench_pit_point": "08_ACCESS_SAFETY",
+    }
+
+    #: Phase 02 support: (filename marker, display name, ramp or "rgb"/None for a grey stretch).
+    _RS_SUPPORT: tuple[tuple[str, str, str, str | None], ...] = (
+        (
+            "ASTER_Alteration_Support_Class",
+            "ASTER alteration support class",
+            "05_REMOTE_SENSING",
+            "intensity",
+        ),
+        ("Sentinel2_Geology_RGB", "Sentinel-2 geological composite", "05_REMOTE_SENSING", "rgb"),
+        (
+            "KOMPSAT2_Pansharpened_Orthobasemap",
+            "KOMPSAT-2 pansharpened basemap",
+            "05_REMOTE_SENSING",
+            "rgb",
+        ),
+        (
+            "ALOS-PALSAR_DEM_12p5m_UTM47N_Clip5km",
+            "Terrain (ALOS-PALSAR DEM)",
+            "06_TERRAIN",
+            "terrain",
+        ),
+        ("ALOS-PALSAR_DEM_12p5m_UTM47N_Hillshade_Az315", "Hillshade 315 deg", "06_TERRAIN", None),
+        ("ALOS-PALSAR_DEM_12p5m_UTM47N_SlopeDeg", "Slope (degrees)", "06_TERRAIN", "slope"),
+    )
+
+    #: Phase 02 vectors: (filename marker, group, colour, width).
+    _RS_SUPPORT_VECTORS: tuple[tuple[str, str, str, float], ...] = (
+        ("RemoteSensing_Anomalies", "05_REMOTE_SENSING", "220,80,20,255", 0.6),
+        ("KOMPSAT2_Lineament_Outcrop", "02_STRUCTURE", "180,20,180,255", 0.4),
+        ("DEM_Lineament_Draft", "02_STRUCTURE", "150,60,150,255", 0.3),
+        ("DEM_Drainage_Network", "06_TERRAIN", "30,120,220,255", 0.3),
+    )
+
+    #: Class -> (display name, outline colour). Separate layers rather than one styled layer:
+    #: a field lead switches on the A prospects and plans around those, and a rule-based style
+    #: cannot be turned off one class at a time.
+    _CLASS_LAYERS: tuple[tuple[str, str, str], ...] = (
+        ("A", "A_PRIORITY (score >= 75)", "200,0,0,255"),
+        ("B", "B_PRIORITY (55-74)", "230,120,0,255"),
+        ("C", "C_DATA_GAP (35-54)", "200,190,0,255"),
+        ("D", "D_LOW_PRIORITY (< 35)", "140,140,140,255"),
+    )
+
+    def _write_ranking_project(
+        self, ctx: RunContext, pdir: Path, result: PhaseResult, *, prospect_path: Path | None
+    ) -> int:
+        """The Evidence Overlay QGIS project - a formally required Phase 04 output.
+
+        Phase 04 answers where to spend the next field day, and that judgement is made by looking
+        at a prospect polygon against the evidence that scored it. Shipping the score as a
+        spreadsheet and the polygons as a GeoPackage leaves the reviewer to rebuild the overlay
+        by hand before they can disagree with a single number.
+        """
+
+        import os
+
+        from mining_pipeline.core import qgis_project
+
+        cfg = ctx.config
+        qgz_path = (
+            pdir
+            / "05_A_B_C_D_Field_Priority"
+            / (f"{cfg.data_prefix}_Phase4_Prospect_Ranking_Master.qgz")
+        )
+
+        def rel(path: Path) -> str:
+            return Path(os.path.relpath(path, qgz_path.parent)).as_posix()
+
+        layers: list[qgis_project.QgzLayer] = []
+        overlay = self._overlay_path(ctx, pdir)
+        if overlay is not None and overlay.is_file():
+            for layer_name in vector_io.list_gpkg_layers(overlay):
+                geometry = self._layer_geometry(overlay, layer_name)
+                if geometry is None:
+                    continue
+                layers.append(
+                    qgis_project.QgzLayer(
+                        name=layer_name,
+                        source=f"{rel(overlay)}|layername={layer_name}",
+                        geometry=geometry,
+                        symbol=self._overlay_symbol(geometry, layer_name),
+                        visible=layer_name == "license_boundary",
+                        group=self._OVERLAY_GROUPS.get(layer_name, "01_GEOLOGY"),
+                    )
+                )
+
+        terrain_name = self._append_rs_support(ctx, layers, rel)
+
+        grid = self._grid_path(ctx, pdir)
+        if grid is not None and grid.is_file():
+            layers.append(
+                qgis_project.QgzLayer(
+                    name="evidence_score_grid",
+                    source=f"{rel(grid)}|layername={_GRID_LAYER}",
+                    geometry="MultiPolygon",
+                    symbol=qgis_project.polygon_outline("90,90,90,255", 0.15),
+                    visible=False,
+                    group="09_PROSPECT_CANDIDATES",
+                )
+            )
+
+        # The prospects last, so they draw on top of everything that scored them.
+        if prospect_path is not None and prospect_path.is_file():
+            for code, display, colour in self._CLASS_LAYERS:
+                layers.append(
+                    qgis_project.QgzLayer(
+                        name=display,
+                        source=f"{rel(prospect_path)}|layername={_PROSPECT_LAYER}",
+                        geometry="MultiPolygon",
+                        symbol=qgis_project.polygon_outline(colour, 0.9),
+                        subset_string=f"prospect_class = '{code}'",
+                        visible=code in ("A", "B"),
+                        group="10_FINAL_PROSPECTS",
+                    )
+                )
+
+        qgis_project.write_layered_qgz(
+            qgz_path,
+            epsg=cfg.target_epsg,
+            title=f"{cfg.project.name} Phase 4 Prospect Ranking Master",
+            layers=layers,
+            initial_extent=self._ranking_extent(),
+            terrain_layer_name=terrain_name,
+        )
+        result.add_output(qgz_path)
+        return len(layers)
+
+    def _append_rs_support(self, ctx: RunContext, layers: list, rel) -> str | None:
+        """Phase 02 remote sensing and terrain, and the raster the 3D review scene drapes onto.
+
+        Phase 04's 3D is target-planning 3D: whether a prospect sits on an intrusive margin,
+        whether a geochemical anomaly is upstream or downstream, whether the ground is exposed
+        enough for a drone to see anything. Fitted planes and strike/dip belong to Phase 05.
+        """
+
+        from mining_pipeline.core import qgis_project
+        from mining_pipeline.core.drone_survey import display_range
+
+        phase02 = ctx.config.output_root / paths.PHASE_DIRS["02"]
+        if not phase02.is_dir():
+            return None
+        rasters = {p.name: p for p in phase02.rglob("*.tif")}
+        vectors = {p.name: p for p in phase02.rglob("*.gpkg")}
+        terrain_name: str | None = None
+
+        for marker, display, group, ramp in self._RS_SUPPORT:
+            path = next((p for name, p in sorted(rasters.items()) if marker in name), None)
+            if path is None:
+                continue
+            if ramp == "rgb":
+                style = qgis_project.rgb_style()
+            elif ramp is None:
+                style = qgis_project.gray_style(0.0, 255.0)
+            else:
+                style = qgis_project.pseudocolor_style(*display_range(path), ramp=ramp)
+            if terrain_name is None and "DEM" in marker and "Clip" in marker:
+                terrain_name = display
+            layers.append(
+                qgis_project.QgzLayer(
+                    name=display,
+                    source=rel(path),
+                    geometry="Raster",
+                    provider="gdal",
+                    visible=False,
+                    group=group,
+                    raster_style=style,
+                )
+            )
+
+        for marker, group, colour, width in self._RS_SUPPORT_VECTORS:
+            path = next((p for name, p in sorted(vectors.items()) if marker in name), None)
+            if path is None:
+                continue
+            for layer_name in vector_io.list_gpkg_layers(path):
+                geometry = self._layer_geometry(path, layer_name)
+                if geometry is None:
+                    continue
+                symbol = (
+                    qgis_project.polygon_outline(colour, width)
+                    if geometry.endswith("Polygon")
+                    else qgis_project.line_symbol(colour, width)
+                )
+                layers.append(
+                    qgis_project.QgzLayer(
+                        name=layer_name,
+                        source=f"{rel(path)}|layername={layer_name}",
+                        geometry=geometry,
+                        symbol=symbol,
+                        visible=False,
+                        group=group,
+                    )
+                )
+        return terrain_name
+
+    @staticmethod
+    def _layer_geometry(path: Path, layer: str) -> str | None:
+        """The layer's geometry type, or None when it holds no drawable feature."""
+
+        import geopandas as gpd
+
+        try:
+            frame = gpd.read_file(path, layer=layer, rows=1)
+        except Exception:
+            return None
+        if frame.empty or frame.geometry.iloc[0] is None:
+            return None
+        return {
+            "Point": "MultiPoint",
+            "MultiPoint": "MultiPoint",
+            "LineString": "MultiLineString",
+            "MultiLineString": "MultiLineString",
+            "Polygon": "MultiPolygon",
+            "MultiPolygon": "MultiPolygon",
+        }.get(frame.geometry.iloc[0].geom_type)
+
+    @staticmethod
+    def _overlay_symbol(geometry: str, layer: str):
+        from mining_pipeline.core import qgis_project
+
+        if geometry.endswith("LineString"):
+            colour = "40,90,190,255" if "route" in layer else "20,20,20,255"
+            return qgis_project.line_symbol(colour, 0.4)
+        if geometry.endswith("Polygon"):
+            colour = "227,26,28,255" if layer == "license_boundary" else "120,110,90,255"
+            return qgis_project.polygon_outline(colour, 0.8 if layer == "license_boundary" else 0.3)
+        return qgis_project.point_symbol("200,20,20,255", 2.0)
+
+    def _overlay_path(self, ctx: RunContext, pdir: Path) -> Path | None:
+        name = naming.data_name(
+            ctx.config.data_prefix,
+            "Evidence_Overlay",
+            crs_or_param=naming.epsg_tag(ctx.config.target_epsg),
+            version=1,
+            ext="gpkg",
+        )
+        return pdir / "01_Evidence_Overlay" / name
+
+    def _grid_path(self, ctx: RunContext, pdir: Path) -> Path | None:
+        name = naming.data_name(
+            ctx.config.data_prefix,
+            "Evidence_Score_Grid",
+            crs_or_param=naming.epsg_tag(ctx.config.target_epsg),
+            version=1,
+            ext="gpkg",
+        )
+        return pdir / "03_Scoring_Matrix" / name
+
+    def _ranking_extent(self):
+        from mining_pipeline.core import qgis_project
+
+        if not self._boundary_geometries:
+            return None
+        bounds = [geometry.bounds for geometry in self._boundary_geometries]
+        try:
+            return qgis_project.QgzExtent(
+                min(b[0] for b in bounds),
+                min(b[1] for b in bounds),
+                max(b[2] for b in bounds),
+                max(b[3] for b in bounds),
+            )
+        except ValueError:
+            return None
 
     def _emit_prospect_schema(
         self, ctx: RunContext, pdir: Path, result: PhaseResult, path: Path | None = None

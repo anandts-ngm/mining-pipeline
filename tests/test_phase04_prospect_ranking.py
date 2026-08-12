@@ -674,3 +674,74 @@ def test_phase04_direct_evidence_loader_fails_closed_for_ai_lifecycle(tmp_path):
         crs="EPSG:32647",
     ).to_file(path, layer="mineral_occurrences_point", driver="GPKG")
     assert Phase04ProspectRanking()._load_evidence(path) == {}
+
+
+def test_phase04_ships_the_evidence_overlay_project_with_class_layers(raw_archive):
+    """The Evidence Overlay QGIS project is a formally required Phase 04 output.
+
+    Phase 04 answers where to spend the next field day, and that is judged by looking at a prospect
+    against the evidence that scored it. Handing over the score as a spreadsheet and the polygons
+    as a GeoPackage makes a reviewer rebuild the overlay before they can disagree with a number.
+    """
+
+    from mining_pipeline.core import qgis_project
+
+    config, register, _raw = raw_archive
+    ctx = _ctx(config, register)
+    _run_to_03(ctx)
+    Phase03GeologySynthesis().run(ctx)
+    phase = Phase04ProspectRanking()
+    phase.prepare(ctx)
+    assert phase.run(ctx).status == "ok"
+
+    pdir = paths.phase_dir(config.output_root, "04")
+    qgz = (
+        pdir
+        / "05_A_B_C_D_Field_Priority"
+        / (f"{config.data_prefix}_Phase4_Prospect_Ranking_Master.qgz")
+    )
+    assert qgz.is_file(), "Phase 04 ranking project not written"
+
+    entries = qgis_project.read_qgz_layers(qgz)
+    groups = {entry["group"] for entry in entries}
+    assert {"00_PROJECT_CONTROL", "10_FINAL_PROSPECTS"} <= groups
+
+    # A/B/C/D are separate layers, not one rule-based style: a field lead switches the A
+    # prospects on and plans around those, which a single styled layer cannot do.
+    final = [entry for entry in entries if entry["group"] == "10_FINAL_PROSPECTS"]
+    assert len(final) == 4
+    assert {entry["subset"] for entry in final} == {
+        "prospect_class = 'A'",
+        "prospect_class = 'B'",
+        "prospect_class = 'C'",
+        "prospect_class = 'D'",
+    }
+    # A and B start visible; C and D are there to be turned on deliberately.
+    visible = {entry["name"]: entry["checked"] for entry in final}
+    assert sum(state == "Qt::Checked" for state in visible.values()) == 2
+
+
+def test_phase04_project_only_references_phase_outputs(raw_archive):
+    """A datasource with no curated copy fails the whole results view, not just its layer."""
+
+    from mining_pipeline.core import qgis_project
+
+    config, register, _raw = raw_archive
+    ctx = _ctx(config, register)
+    _run_to_03(ctx)
+    Phase03GeologySynthesis().run(ctx)
+    phase = Phase04ProspectRanking()
+    phase.prepare(ctx)
+    phase.run(ctx)
+
+    pdir = paths.phase_dir(config.output_root, "04")
+    qgz = (
+        pdir
+        / "05_A_B_C_D_Field_Priority"
+        / (f"{config.data_prefix}_Phase4_Prospect_Ranking_Master.qgz")
+    )
+    output_root = config.output_root.resolve()
+    for entry in qgis_project.read_qgz_layers(qgz):
+        resolved = (qgz.parent / entry["datasource"].partition("|")[0]).resolve()
+        assert resolved.is_file(), f"{entry['name']} points at a missing file: {resolved}"
+        assert output_root in resolved.parents, f"{entry['name']} escapes the output root"
