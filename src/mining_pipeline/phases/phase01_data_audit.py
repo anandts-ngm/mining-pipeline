@@ -19,6 +19,7 @@ from pathlib import Path
 from mining_pipeline.config import InputRecord
 from mining_pipeline.core import (
     boundary_validation,
+    coverage,
     naming,
     pdf_map,
     qgis_project,
@@ -65,6 +66,10 @@ class Phase01DataAudit(Phase):
         self._raster_audits = []
         self._master_layers = []
         self._handoff_paths = []
+        self._coverage_counts: dict[str, int] = {}
+        self._georeferenced_maps: list[tuple[str, Path]] = []
+        self._georeference_crs_conflicts: list[str] = []
+        self._missing_georeferenced: list[str] = []
 
     # ------------------------------------------------------------------ #
 
@@ -145,6 +150,11 @@ class Phase01DataAudit(Phase):
         registers.write_confidence_ranking_xlsx(self._confidence_rows(ctx), conf_path)
         result.add_output(conf_path)
 
+        # ---- 5b. spatial coverage and quality (footprints, not just register rows) ----
+        self._write_coverage_indexes(ctx, pdir, result)
+        self._write_georeferenced_map_index(ctx, pdir, result)
+        self._write_quality_indexes(ctx, pdir, result, gap_rows=self._data_gap_rows(ctx))
+
         # The handoff summary reports the actual portable project layer count, so write
         # the QGIS project before the summary rather than predicting its contents.
         n_qgz_layers = self._write_master_project(ctx, qgz_path, master_path)
@@ -167,7 +177,8 @@ class Phase01DataAudit(Phase):
         result.log(
             f"boundary={'ok' if self._boundary_ok else 'missing'}, buffers={self._n_buffers}, "
             f"rasters audited={len(self._raster_audits)}, master layers={len(self._master_layers)}, "
-            f"qgz layers={n_qgz_layers}, handoff outputs={len(self._handoff_paths)}"
+            f"qgz layers={n_qgz_layers}, handoff outputs={len(self._handoff_paths)}, "
+            f"coverage={self._coverage_counts}"
         )
         return result
 
@@ -360,6 +371,7 @@ class Phase01DataAudit(Phase):
                     source=f"{rel(self._boundary_path)}|layername=license_boundary",
                     geometry="MultiPolygon",
                     symbol=qgis_project.polygon_outline("227,26,28,255", 0.8),
+                    group="00_PROJECT_CONTROL",
                 )
             )
         if self._buffer_path is not None:
@@ -369,8 +381,10 @@ class Phase01DataAudit(Phase):
                     source=f"{rel(self._buffer_path)}|layername=project_buffers",
                     geometry="MultiPolygon",
                     symbol=qgis_project.polygon_outline("120,120,120,255", 0.4, dash=True),
+                    group="00_PROJECT_CONTROL",
                 )
             )
+        layers.extend(self._reference_layers(ctx, rel))
         master_rel = rel(master_path)
         for layer in cfg.master_gpkg_layers:
             layers.append(
@@ -381,8 +395,13 @@ class Phase01DataAudit(Phase):
                     # the master license_boundary duplicates the styled deliverable on
                     # top - keep it in the project but unchecked to avoid double-draw
                     visible=not (layer.name == "license_boundary" and self._boundary_path),
+                    group="20_MASTER_SCHEMA",
                 )
             )
+        # No 3D view here yet: a terrain scene needs a DEM layer in the project, and the only
+        # DEM available to Phase 01 is a raw working copy that cannot be part of a published
+        # project. Regional 3D becomes possible once Phase 01 emits a terrain derivative of its
+        # own; structural 3D stays with Phase 05, which has the drone point clouds.
         qgis_project.write_layered_qgz(
             qgz_path,
             epsg=cfg.target_epsg,
@@ -391,6 +410,336 @@ class Phase01DataAudit(Phase):
             initial_extent=self._project_extent,
         )
         return len(layers)
+
+    def _reference_layers(self, ctx: RunContext, rel) -> list[qgis_project.QgzLayer]:
+        """Terrain, georeferenced maps and the coverage/quality indexes, in reading order.
+
+        The point of Phase 01's project is that a geologist opens it and immediately sees what
+        evidence exists, where, at what scale and how far it can be trusted. That needs the
+        actual maps and their footprints in the tree, not thirteen empty schema layers.
+        """
+
+        epsg = ctx.config.target_epsg
+        pdir = ctx.phase_dir(self.id)
+        found: list[qgis_project.QgzLayer] = []
+
+        # The regional DEM and the six georeferenced legacy maps are deliberately NOT layered
+        # in here. Every datasource in a delivered project must have a curated copy, and those
+        # rasters are a raw working copy and protected snapshot assets respectively - neither is
+        # a Phase 01 output. Referencing them makes the project unpublishable, and copying 2.3 GB
+        # of source imagery into every run is not a decision this phase should take on its own.
+        # What ships instead is where each of them covers: georeferenced_map_index below carries
+        # every map's footprint, source scale, native CRS and CRS-conflict flag.
+
+        coverage_gpkg = (
+            pdir
+            / "02_Metadata_Check"
+            / ctx.data_name("Coverage_Index", crs_or_param=f"EPSG{epsg}", ext="gpkg")
+        )
+        if coverage_gpkg.is_file():
+            for layer, colour in (
+                ("dem_extent_index", "80,140,80,255"),
+                ("satellite_scene_index", "80,110,200,255"),
+            ):
+                found.append(
+                    qgis_project.QgzLayer(
+                        name=layer,
+                        source=f"{rel(coverage_gpkg)}|layername={layer}",
+                        geometry="Polygon",
+                        symbol=qgis_project.polygon_outline(colour, 0.4),
+                        visible=False,
+                        group="40_COVERAGE_INDEX",
+                    )
+                )
+        map_gpkg = (
+            pdir
+            / "04_Raster_Scan_Georeference_QAQC"
+            / ctx.data_name("Georeferenced_Source_Maps", crs_or_param=f"EPSG{epsg}", ext="gpkg")
+        )
+        if map_gpkg.is_file():
+            found.append(
+                qgis_project.QgzLayer(
+                    name="georeferenced_map_index",
+                    source=f"{rel(map_gpkg)}|layername=georeferenced_map_index",
+                    geometry="Polygon",
+                    symbol=qgis_project.polygon_outline("200,120,40,255", 0.5),
+                    group="40_COVERAGE_INDEX",
+                )
+            )
+        quality_gpkg = (
+            pdir
+            / "07_Data_Confidence_Ranking"
+            / ctx.data_name("Data_Quality_Index", crs_or_param=f"EPSG{epsg}", ext="gpkg")
+        )
+        if quality_gpkg.is_file():
+            for layer, colour in (
+                ("data_confidence_index", "60,160,60,255"),
+                ("data_gap_index", "200,60,60,255"),
+            ):
+                found.append(
+                    qgis_project.QgzLayer(
+                        name=layer,
+                        source=f"{rel(quality_gpkg)}|layername={layer}",
+                        geometry="Polygon",
+                        symbol=qgis_project.polygon_outline(colour, 0.4),
+                        visible=False,
+                        group="50_DATA_QUALITY",
+                    )
+                )
+        return found
+
+    # ---- spatial coverage and quality --------------------------------- #
+
+    def _georeferenced_source_entries(self, ctx: RunContext) -> list[coverage.CoverageEntry]:
+        """The human-georeferenced legacy map scans, as coverage entries.
+
+        Rectifying a scan is a human QGIS Georeferencer operation - no phase does it, and none
+        can. What Phase 01 owns is the result: registering each georeferenced map, recording the
+        scale and CRS it carries, and publishing where on the ground it actually covers.
+        """
+
+        workflow = getattr(ctx.config.ai, "phase03_workflow", None)
+        if workflow is None:
+            return []
+        # The configured feature_source is relative to the protected snapshot root that holds
+        # imported source assets, so resolve it there first and fall back to a suffix search -
+        # matching on the declared relative path rather than the bare filename, so a same-named
+        # file elsewhere in the workspace cannot be mistaken for the registered source.
+        project_root = ctx.config.project_root
+        entries: list[coverage.CoverageEntry] = []
+        for source in workflow.sources:
+            declared = Path(source.feature_source)
+            found = None
+            if project_root is not None:
+                exact = project_root / "snapshots" / declared
+                if exact.is_file():
+                    found = exact
+                else:
+                    suffix = declared.as_posix()
+                    found = next(
+                        (
+                            candidate
+                            for candidate in project_root.rglob(declared.name)
+                            if candidate.as_posix().endswith(suffix)
+                        ),
+                        None,
+                    )
+            if found is None:
+                self._missing_georeferenced.append(source.source_id)
+                continue
+            entries.append(
+                coverage.CoverageEntry(
+                    dataset_id=source.source_id,
+                    category="georeferenced-map",
+                    path=found,
+                    source_scale=_scale_from_source_id(source.source_id),
+                    confidence="Needs verification",
+                    note="Human-georeferenced legacy map scan; authority follows its source scale.",
+                )
+            )
+        return entries
+
+    def _raw_raster_entries(
+        self, ctx: RunContext, *, groups: set[str], category: str
+    ) -> list[coverage.CoverageEntry]:
+        """Coverage entries for the registered raw rasters of one evidence-group set."""
+
+        entries: list[coverage.CoverageEntry] = []
+        for rec in sorted(ctx.register, key=lambda r: r.no):
+            if rec.file_type != "raster" or rec.evidence_group not in groups or rec.is_sidecar:
+                continue
+            working_copy = self._working_copy_path(ctx, rec)
+            if not working_copy.exists():
+                continue
+            entries.append(
+                coverage.CoverageEntry(
+                    dataset_id=f"input-{rec.no:02d}",
+                    category=category,
+                    path=working_copy,
+                    confidence=_seed_confidence(rec),
+                    note=_limitation_note(rec),
+                )
+            )
+        return entries
+
+    def _write_coverage_indexes(self, ctx: RunContext, pdir: Path, result: PhaseResult) -> None:
+        """Publish what each dataset covers on the ground, not just that it exists.
+
+        A file inventory answers "do we have terrain data". Only a footprint answers "does it
+        reach the licence", which is the question that decides whether a later phase can run.
+        """
+
+        epsg = ctx.config.target_epsg
+        path = (
+            pdir
+            / "02_Metadata_Check"
+            / ctx.data_name("Coverage_Index", crs_or_param=f"EPSG{epsg}", ext="gpkg")
+        )
+        plan = (
+            (
+                "dem_extent_index",
+                self._raw_raster_entries(ctx, groups={"02_DEM_ALOS_ASTERGDEM"}, category="dem"),
+            ),
+            (
+                "satellite_scene_index",
+                self._raw_raster_entries(
+                    ctx,
+                    groups={"03_KOMPSAT2_MSC_L1G", "07_Basemap_Sentinel2_ASTER"},
+                    category="satellite-scene",
+                ),
+            ),
+        )
+        first = True
+        for layer, entries in plan:
+            frame = coverage.coverage_index(entries, target_epsg=epsg)
+            vector_io.write_layer(frame, path, layer=layer, mode="w" if first else "a")
+            first = False
+            self._coverage_counts[layer] = len(frame)
+        result.add_output(path)
+
+    def _write_georeferenced_map_index(
+        self, ctx: RunContext, pdir: Path, result: PhaseResult
+    ) -> None:
+        """Emit the georeferenced legacy maps as a Phase 01 deliverable."""
+
+        epsg = ctx.config.target_epsg
+        entries = self._georeferenced_source_entries(ctx)
+        frame = coverage.coverage_index(entries, target_epsg=epsg)
+        self._coverage_counts["georeferenced_map_index"] = len(frame)
+        readable = {str(row["filename"]) for row in frame.to_dict("records")}
+        self._georeferenced_maps = [
+            (entry.dataset_id, entry.path) for entry in entries if entry.path.name in readable
+        ]
+        # A map whose declared CRS disagrees with the project CRS cannot be trusted to place
+        # features correctly, so it is recorded rather than quietly drawn over the licence.
+        self._georeference_crs_conflicts = [
+            str(row["dataset_id"])
+            for row in frame.to_dict("records")
+            if not row["declared_crs_matches_target"]
+        ]
+        path = (
+            pdir
+            / "04_Raster_Scan_Georeference_QAQC"
+            / ctx.data_name("Georeferenced_Source_Maps", crs_or_param=f"EPSG{epsg}", ext="gpkg")
+        )
+        vector_io.write_layer(frame, path, layer="georeferenced_map_index")
+        result.add_output(path)
+
+    def _write_quality_indexes(
+        self, ctx: RunContext, pdir: Path, result: PhaseResult, *, gap_rows: list
+    ) -> None:
+        """Data confidence and data gaps as map layers, not only spreadsheet rows.
+
+        A geologist comparing a fault from a 1:500,000 scan with one from the 1:50,000 sheet
+        needs to see that difference on the map. Only datasets with a real footprint appear
+        here - a report or a spreadsheet has no location, and inventing one for it would be
+        worse than leaving it in the register where it already is.
+        """
+
+        import geopandas as gpd
+
+        epsg = ctx.config.target_epsg
+        confidence_by_no: dict[int, dict[str, object]] = {}
+        for row in self._confidence_rows(ctx):
+            number = row.get("no")
+            if isinstance(number, int):
+                confidence_by_no[number] = row
+        gaps_by_no: dict[int, list] = {}
+        for row in gap_rows:
+            number = row.get("no")
+            if isinstance(number, int):
+                gaps_by_no.setdefault(number, []).append(row)
+
+        entries = self._raw_raster_entries(
+            ctx,
+            groups={rec.evidence_group for rec in ctx.register},
+            category="registered-raster",
+        )
+        confidence_rows: list[dict[str, object]] = []
+        gap_geoms: list[dict[str, object]] = []
+        for entry in entries:
+            footprint = coverage.raster_coverage(entry, target_epsg=epsg)
+            if footprint is None:
+                continue
+            number = int(entry.dataset_id.split("-")[1])
+            meta = confidence_by_no.get(number, {})
+            confidence_rows.append(
+                {
+                    "no": number,
+                    "filename": footprint["filename"],
+                    "evidence_group": meta.get("evidence_group", ""),
+                    "data_confidence": meta.get("data_confidence", ""),
+                    "evidence_role": meta.get("evidence_role", ""),
+                    "native_epsg": footprint["native_epsg"],
+                    "limitation_note": meta.get("limitation_note", ""),
+                    "geometry": footprint["geometry"],
+                }
+            )
+            for gap in gaps_by_no.get(number, []):
+                gap_geoms.append(
+                    {
+                        "gap_id": gap.get("gap_id", ""),
+                        "no": number,
+                        "filename": footprint["filename"],
+                        "gap_type": gap.get("gap_type", ""),
+                        "severity": gap.get("severity", ""),
+                        "recommended_action": gap.get("recommended_action", ""),
+                        "geometry": footprint["geometry"],
+                    }
+                )
+
+        path = (
+            pdir
+            / "07_Data_Confidence_Ranking"
+            / ctx.data_name("Data_Quality_Index", crs_or_param=f"EPSG{epsg}", ext="gpkg")
+        )
+        layers = (
+            (
+                "data_confidence_index",
+                confidence_rows,
+                [
+                    "no",
+                    "filename",
+                    "evidence_group",
+                    "data_confidence",
+                    "evidence_role",
+                    "native_epsg",
+                    "limitation_note",
+                    "geometry",
+                ],
+            ),
+            (
+                "data_gap_index",
+                gap_geoms,
+                [
+                    "gap_id",
+                    "no",
+                    "filename",
+                    "gap_type",
+                    "severity",
+                    "recommended_action",
+                    "geometry",
+                ],
+            ),
+        )
+        first = True
+        for layer, rows, columns in layers:
+            frame = (
+                gpd.GeoDataFrame(rows, geometry="geometry", crs=f"EPSG:{epsg}")  # ty: ignore[no-matching-overload]
+                if rows
+                else gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+                    {name: [] for name in columns}, geometry="geometry", crs=f"EPSG:{epsg}"
+                )
+            )
+            vector_io.write_layer(
+                frame.reindex(columns=columns),
+                path,
+                layer=layer,
+                mode="w" if first else "a",
+            )
+            first = False
+            self._coverage_counts[layer] = len(frame)
+        result.add_output(path)
 
     def _audit_rasters(self, ctx: RunContext) -> list[dict[str, object]]:
         rows: list[dict[str, object]] = []
@@ -761,6 +1110,23 @@ class Phase01DataAudit(Phase):
 # --------------------------------------------------------------------------- #
 # module-level helpers
 # --------------------------------------------------------------------------- #
+
+
+#: Map scale each configured legacy source was compiled at. A fault traced from a 1:500,000
+#: sheet carries nowhere near the positional authority of one from the 1:50,000 sheet, and the
+#: coverage layer has to say which it is.
+_SOURCE_SCALES: dict[str, str] = {
+    "regional-geology-1987-200k": "1:200,000",
+    "detailed-geology-2013-50k": "1:50,000",
+    "regional-metallogeny-2020-500k": "1:500,000",
+    "mineral-distribution-2013-100k": "1:100,000",
+    "prospectivity-2013-50k": "1:50,000",
+    "source-materials-2013-50k": "1:50,000",
+}
+
+
+def _scale_from_source_id(source_id: str) -> str:
+    return _SOURCE_SCALES.get(source_id, "")
 
 
 def _raster_audit_findings(audit: crs_mod.RasterAudit) -> tuple[str, ...]:

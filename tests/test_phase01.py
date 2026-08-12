@@ -143,9 +143,21 @@ def test_phase01_real_run(raw_archive):
     qgz = pdir / "08_Master_QGIS_Project_Setup" / f"{prefix}_Master_QGIS_Project.qgz"
     assert qgz.exists()
     entries = read_qgz_layers(qgz)
-    assert len(entries) == 2 + len(config.master_gpkg_layers)
-    assert entries[0]["name"].startswith("License Boundary")
-    assert entries[1]["name"].startswith("Project Buffers")
+    names = [e["name"] for e in entries]
+    assert names[0].startswith("License Boundary")
+    assert names[1].startswith("Project Buffers")
+    # Every master-schema layer is present, and so are the spatial deliverables that make the
+    # project answer "what evidence exists, where, and how far can I trust it" rather than
+    # opening onto thirteen empty tables. Content, not a count: the set grows on purpose.
+    for layer in config.master_gpkg_layers:
+        assert layer.name in names
+    for expected in (
+        "dem_extent_index",
+        "satellite_scene_index",
+        "data_confidence_index",
+        "data_gap_index",
+    ):
+        assert expected in names, f"missing spatial index layer: {expected}"
     for e in entries:
         rel = e["datasource"].split("|", 1)[0]
         assert (qgz.parent / rel).resolve().exists(), f"datasource does not resolve: {rel}"
@@ -182,7 +194,9 @@ def test_phase01_real_run(raw_archive):
     )
     assert "This summary reports deterministic measurements" in summary_text
     assert "Working copies available\n79/79" in summary_text
-    assert f"Portable QGIS project layers\n{2 + len(config.master_gpkg_layers)}" in summary_text
+    # Derived from the project that was actually written, not a fixed number: the summary's
+    # whole claim is that it reports measurements rather than expectations.
+    assert f"Portable QGIS project layers\n{len(entries)}" in summary_text
     assert "placeholder" not in summary_text.casefold()
     assert "does not interpret ore potential or process real raw data" not in summary_text
 
