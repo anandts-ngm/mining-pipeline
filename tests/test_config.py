@@ -337,3 +337,20 @@ def test_every_registered_input_is_claimed_by_the_phase_that_owns_it():
         "be about it or the gap must be recorded in KNOWN_UNCLAIMED_INPUTS with its reason: "
         f"{unclaimed}"
     )
+
+
+def test_synthetic_fixtures_never_read_a_real_archive(project):
+    """The test project must not inherit a machine's real data locations.
+
+    An area config may declare absolute source paths — the raw archive it reads, the acquired
+    campaign it processes — because a machine-wide environment variable is the wrong place for a
+    fact about one licence. Those paths must not follow the config into a synthetic fixture: a
+    test that silently reads the operator's real archive is testing the laptop, not the pipeline.
+    """
+
+    config, _register, work = project
+    assert config.paths.raw_archive is None
+    assert config.paths.phase05_source is None
+    # Every resolved root stays inside the fixture's temporary directory.
+    assert work in config.raw_root.parents or config.raw_root == work
+    assert work in config.output_root.parents or config.output_root == work

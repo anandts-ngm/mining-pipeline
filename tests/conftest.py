@@ -266,6 +266,24 @@ def make_boundary_kmz(path: Path) -> Path:
 # --------------------------------------------------------------------------- #
 
 
+#: Config keys naming an absolute location on the machine the area is operated from — the real
+#: raw archive, the acquired drone campaign. They are removed from the copied config for the same
+#: reason ``_isolate_external_storage_roots`` clears the environment roots: a synthetic test that
+#: silently reads a real archive is not testing the pipeline, it is testing this laptop.
+_MACHINE_SPECIFIC_PATH_KEYS = ("raw_archive", "phase05_source")
+
+
+def _copy_area_config_without_machine_paths(source: Path, destination: Path) -> None:
+    import yaml
+
+    document = yaml.safe_load(source.read_text(encoding="utf-8")) or {}
+    paths = document.get("paths")
+    if isinstance(paths, dict):
+        for key in _MACHINE_SPECIFIC_PATH_KEYS:
+            paths.pop(key, None)
+    destination.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+
+
 @pytest.fixture
 def project():
     """A temp project: real config + register copied in, paths rooted at a short dir."""
@@ -277,7 +295,9 @@ def project():
     area_dir.mkdir(parents=True, exist_ok=True)
     # Mirrors the repository layout: area configs live under config/areas/, and paths inside them
     # resolve against the directory holding config/, not against a fixed number of parents.
-    shutil.copy(REPO_ROOT / "config" / "areas" / "buduunkhad.yaml", area_dir / "buduunkhad.yaml")
+    _copy_area_config_without_machine_paths(
+        REPO_ROOT / "config" / "areas" / "buduunkhad.yaml", area_dir / "buduunkhad.yaml"
+    )
     shutil.copy(REPO_ROOT / "config" / "input_register.csv", cfg_dir / "input_register.csv")
     shutil.copy(REPO_ROOT / "config" / "raw_manifest.csv", cfg_dir / "raw_manifest.csv")
 
