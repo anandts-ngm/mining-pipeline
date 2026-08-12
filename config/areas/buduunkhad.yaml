@@ -28,12 +28,16 @@ paths:
   output_root: "outputs"
   # Per-run logs and manifests.
   runs_root: "runs"
-  # The archive this licence actually reads, stated here rather than left to a machine-wide
-  # environment variable. It was previously supplied by BUDUUNKHAD_RAW_ROOT; when that variable
-  # was renamed, resolution fell back to the standard project layout and silently selected a
-  # different tree on this machine - same 78 of 79 registered inputs, but 66 extra files. An
-  # archive that changes identity because an environment variable was renamed is not an archive.
-  raw_archive: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw"
+  # raw_archive is deliberately NOT set. It was briefly pinned to
+  # C:/MINING_PIPELINE_INPUTS/buduunkhad/raw on the reasoning that an archive should not change
+  # identity when an environment variable is renamed. The reasoning was right and the target was
+  # wrong: that tree holds placeholder stubs for the registered inputs - 0.00 GB of content
+  # against 1.93 GB in the standard project layout - so pinning it pointed the pipeline at an
+  # archive with no data in it. Presence was checked; content was not.
+  #
+  # Resolution therefore falls through to <project_root>/raw, which is where the real archive
+  # lives and what the raw-integrity baseline was recorded against. Pin a path here only after
+  # verifying the bytes, not the filenames.
   # The acquired drone campaign, complete for all 79 blocks.
   phase05_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/buduunkhad"
 

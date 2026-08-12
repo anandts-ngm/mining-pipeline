@@ -28,6 +28,7 @@ from mining_pipeline.core import (
     kompsat,
     lineaments,
     naming,
+    paths,
     raster_writers,
     registers,
     sentinel,
@@ -341,6 +342,7 @@ class Phase02RemoteSensing(Phase):
             result.add_output(self._kompsat_inventory_path)
         if self._kompsat_processing_path is not None:
             result.add_output(self._kompsat_processing_path)
+        project_layers = self._write_geology_project(ctx, pdir, result)
         result.log(
             f"reprojected/clipped {self._reprojected} raster(s) → COG; "
             f"{self._derivatives} terrain derivative(s); {self._skipped} skipped (no overlap); "
@@ -353,8 +355,226 @@ class Phase02RemoteSensing(Phase):
             + f"; Sentinel SAFE: {self._sentinel_safe_note or 'not attempted'}"
             + f"; KOMPSAT inventory: {self._kompsat_inventory_note or 'not attempted'}"
             + f"; KOMPSAT processing: {self._kompsat_processing_note or 'not attempted'}"
+            + f"; geology QGIS project: {project_layers} layer(s)"
         )
         return result
+
+    # ---- geologist-facing workspace ----------------------------------- #
+
+    #: Filename token -> layer-tree group. Phase 02 emits ~80 products; handed over as a flat
+    #: list a geologist has to reassemble them before any interpretation can start.
+    _PROJECT_GROUPS: tuple[tuple[str, str], ...] = (
+        ("Sentinel2_", "02_SENTINEL2"),
+        ("KOMPSAT2_", "04_KOMPSAT2"),
+        ("ASTER-GDEM", "05_TERRAIN"),
+        ("ALOS-PALSAR", "05_TERRAIN"),
+        ("ASTER_", "03_ASTER_ALTERATION"),
+        ("Contours", "06_DRAINAGE"),
+        ("Drainage", "06_DRAINAGE"),
+        ("Watersheds", "06_DRAINAGE"),
+        ("Lineament", "07_RS_INTERPRETATION"),
+        ("Outcrop", "07_RS_INTERPRETATION"),
+        ("GoogleMaps", "01_BASEMAP_REFERENCE"),
+        ("HighResolution", "01_BASEMAP_REFERENCE"),
+        ("GeoreferencedSatelliteRaster", "01_BASEMAP_REFERENCE"),
+    )
+
+    @staticmethod
+    def _project_group(name: str) -> str:
+        for token, group in Phase02RemoteSensing._PROJECT_GROUPS:
+            if token in name:
+                return group
+        return "08_OTHER"
+
+    @staticmethod
+    def _raster_layer_style(path: Path, band_count: int):
+        """Symbology chosen for what the product means.
+
+        Without one QGIS stretches a float band across the whole float range and every
+        alteration index arrives as flat grey - the same failure the Phase 05 project had.
+        """
+
+        from mining_pipeline.core import qgis_project
+        from mining_pipeline.core.drone_survey import display_range
+
+        name = path.name
+        if band_count >= 3:
+            return qgis_project.rgb_style()
+        if "Hillshade" in name:
+            return qgis_project.gray_style(0.0, 255.0)
+        if "Mask" in name or "Binary" in name:
+            return qgis_project.gray_style(0.0, 1.0)
+        if "NDVI" in name or "NDWI" in name:
+            return qgis_project.diverging_style(1.0)
+        if "Curvature" in name:
+            low, high = display_range(path)
+            return qgis_project.diverging_style(max(abs(low), abs(high)))
+        if "Aspect" in name:
+            return qgis_project.pseudocolor_style(0.0, 360.0, ramp="aspect")
+        low, high = display_range(path)
+        if "SlopeDeg" in name:
+            return qgis_project.pseudocolor_style(0.0, max(high, 1.0), ramp="slope")
+        if "DEM" in name and "Clip" in name:
+            return qgis_project.pseudocolor_style(low, high, ramp="terrain")
+        # Alteration and lithology indexes: magnitude, no meaningful sign.
+        return qgis_project.pseudocolor_style(low, high, ramp="intensity")
+
+    def _write_geology_project(self, ctx: RunContext, pdir: Path, result: PhaseResult) -> int:
+        """One QGIS project carrying every Phase 02 product, grouped and styled.
+
+        Phase 02 answers where to look: where alteration support sits, which structures show,
+        where outcrop is exposed and where terrain allows access. That is a reading task, and it
+        needs the layers in one project in a sensible order - not eighty files in six folders.
+        """
+
+        import os
+
+        import rasterio
+
+        from mining_pipeline.core import qgis_project
+
+        qgz_path = (
+            pdir
+            / "06_RemoteSensing_QAQC"
+            / (f"{ctx.config.register_prefix}_Phase2_RemoteSensing_Geology.qgz")
+        )
+
+        def rel(path: Path) -> str:
+            return Path(os.path.relpath(path, qgz_path.parent)).as_posix()
+
+        layers: list[qgis_project.QgzLayer] = []
+        boundary = self._boundary_layer_source(ctx)
+        if boundary is not None:
+            layers.append(
+                qgis_project.QgzLayer(
+                    name="License Boundary",
+                    source=f"{rel(boundary)}|layername=license_boundary",
+                    geometry="MultiPolygon",
+                    symbol=qgis_project.polygon_outline("227,26,28,255", 0.8),
+                    group="00_PROJECT_CONTROL",
+                )
+            )
+
+        rasters = [
+            p
+            for p in dict.fromkeys(self._outputs + self._aster_extras + self._sentinel_extras)
+            if p.suffix == ".tif"
+        ]
+        terrain_name: str | None = None
+        for path in sorted(rasters, key=lambda p: p.name):
+            try:
+                with rasterio.open(path) as reader:
+                    band_count = reader.count
+            except Exception:
+                continue
+            group = self._project_group(path.name)
+            # The clipped DEM is the terrain surface, and it is a Phase 02 output - so unlike
+            # Phase 01 this project can carry a 3D scene without referencing anything it does
+            # not own.
+            is_terrain = "DEM" in path.name and "Clip" in path.name and "ALOS" in path.name
+            name = path.stem.replace(f"{ctx.config.data_prefix}_", "")
+            if is_terrain and terrain_name is None:
+                terrain_name = name
+            layers.append(
+                qgis_project.QgzLayer(
+                    name=name,
+                    source=rel(path),
+                    geometry="Raster",
+                    provider="gdal",
+                    # Only the basemap starts visible: eighty rasters drawn at once is unreadable,
+                    # and a geologist switches one interpretation layer on at a time.
+                    visible=group == "01_BASEMAP_REFERENCE" and "HighResolution" in path.name,
+                    group=group,
+                    raster_style=self._raster_layer_style(path, band_count),
+                )
+            )
+
+        for path in dict.fromkeys(self._aster_extras + self._vector_outputs):
+            if path.suffix != ".gpkg":
+                continue
+            for layer_name in vector_io.list_gpkg_layers(path):
+                geometry = self._vector_geometry(path, layer_name)
+                if geometry is None:
+                    continue
+                layers.append(
+                    qgis_project.QgzLayer(
+                        name=layer_name,
+                        source=f"{rel(path)}|layername={layer_name}",
+                        geometry=geometry,
+                        symbol=self._vector_symbol(geometry, layer_name),
+                        group=self._project_group(path.name),
+                    )
+                )
+
+        qgis_project.write_layered_qgz(
+            qgz_path,
+            epsg=ctx.config.target_epsg,
+            title=f"{ctx.config.project.name} Phase 2 Remote Sensing Geology",
+            layers=layers,
+            initial_extent=self._project_extent_from_boundary(ctx),
+            terrain_layer_name=terrain_name,
+        )
+        result.add_output(qgz_path)
+        return len(layers)
+
+    @staticmethod
+    def _vector_geometry(path: Path, layer: str) -> str | None:
+        import geopandas as gpd
+
+        try:
+            frame = gpd.read_file(path, layer=layer, rows=1)
+        except Exception:
+            return None
+        if frame.empty or frame.geometry.iloc[0] is None:
+            return None
+        return {
+            "Point": "Point",
+            "MultiPoint": "Point",
+            "LineString": "LineString",
+            "MultiLineString": "MultiLineString",
+            "Polygon": "Polygon",
+            "MultiPolygon": "MultiPolygon",
+        }.get(frame.geometry.iloc[0].geom_type)
+
+    @staticmethod
+    def _vector_symbol(geometry: str, layer: str):
+        from mining_pipeline.core import qgis_project
+
+        if geometry in {"LineString", "MultiLineString"}:
+            colour = "30,120,220,255" if "drainage" in layer else "20,20,20,255"
+            return qgis_project.line_symbol(colour, 0.3)
+        if geometry in {"Polygon", "MultiPolygon"}:
+            colour = "200,120,40,255" if "alteration" in layer else "120,120,120,255"
+            return qgis_project.polygon_outline(colour, 0.4)
+        return qgis_project.point_symbol("220,60,20,255", 1.6)
+
+    def _boundary_layer_source(self, ctx: RunContext) -> Path | None:
+        """The Phase 01 licence-boundary deliverable, when this run can see it."""
+
+        phase01 = ctx.config.output_root / paths.PHASE_DIRS["01"] / "05_KMZ_KML_to_GPKG"
+        if not phase01.is_dir():
+            return None
+        return next(iter(sorted(phase01.glob("*LicenseBoundary*.gpkg"))), None)
+
+    def _project_extent_from_boundary(self, ctx: RunContext):
+        """Open the project on the licence, taken from the Phase 01 boundary deliverable."""
+
+        import geopandas as gpd
+
+        from mining_pipeline.core import qgis_project
+
+        source = self._boundary_layer_source(ctx)
+        if source is None:
+            return None
+        try:
+            frame = gpd.read_file(source, layer="license_boundary")
+            minx, miny, maxx, maxy = frame.total_bounds
+            margin = max(maxx - minx, maxy - miny) * 0.1
+            return qgis_project.QgzExtent(
+                minx - margin, miny - margin, maxx + margin, maxy + margin
+            )
+        except Exception:
+            return None
 
     # ------------------------------------------------------------------ #
     # AOI loading (from Phase 01 outputs)
@@ -1004,15 +1224,20 @@ class Phase02RemoteSensing(Phase):
             out = score_dir / out_name(f"ASTER_{short.capitalize()}_Anomaly_Binary")
             aster.write_index_raster(binary, profile, out)
             res.score_files.append(out)
-        score_out = score_dir / out_name("ASTER_Porphyry_Target_Score")
+        # Named for what it measures, not for what it might mean. This phase produces support
+        # evidence: a weighted spectral score over ASTER indices. Calling the raster a porphyry
+        # target score, and 3,562 polygons "porphyry targets", asserts a deposit model that no
+        # remote-sensing product can establish - and a geologist opening the layer reads exactly
+        # what the filename says it is.
+        score_out = score_dir / out_name("ASTER_High_Alteration_Support_Score")
         aster.write_index_raster(score, profile, score_out)
         res.score_files.append(score_out)  # kept last: _do_aster reports it as THE output
 
         gdf = aster.polygonize_targets(score, profile, params=params)
         res.n_targets = len(gdf)
         if len(gdf):
-            poly_out = score_dir / out_name("ASTER_Porphyry_Target_Polygons", ext="gpkg")
-            vector_io.write_layer(gdf, poly_out, layer="aster_porphyry_targets")
+            poly_out = score_dir / out_name("ASTER_High_Alteration_Support_Polygons", ext="gpkg")
+            vector_io.write_layer(gdf, poly_out, layer="aster_high_alteration_support")
             res.polygon_file = poly_out
             self._aster_extras.append(poly_out)
 

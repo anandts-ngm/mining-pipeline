@@ -139,8 +139,8 @@ implementation_coverage:
     output_refs:
       - XV023222_Buduunkhad_ASTER_<individual-index>_EPSG32647_v01.tif
       - XV023222_Buduunkhad_ASTER_<anomaly-mask>_EPSG32647_v01.tif
-      - XV023222_Buduunkhad_ASTER_Porphyry_Target_Score_EPSG32647_v01.tif
-      - XV023222_Buduunkhad_ASTER_Porphyry_Target_Polygons_EPSG32647_v01.gpkg
+      - XV023222_Buduunkhad_ASTER_High_Alteration_Support_Score_EPSG32647_v01.tif
+      - XV023222_Buduunkhad_ASTER_High_Alteration_Support_Polygons_EPSG32647_v01.gpkg
       - XV-023222_Buduunkhad_ASTER_HDF_Readiness_Record.json
       - XV-023222_Buduunkhad_ASTER_Anomaly_Threshold_Register.xlsx
     qaqc_checks:
