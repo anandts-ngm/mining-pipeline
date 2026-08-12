@@ -237,11 +237,15 @@ class Phase04ProspectRanking(Phase):
     _model_wired: bool
     _model_fit: dict[str, object]
     _boundary_geometries: tuple[BaseGeometry, ...]
+    _field_context: dict[str, list[BaseGeometry]]
+    _handover_task_count: int
 
     def __init__(self) -> None:
         self._n_candidates = 0
         self._class_counts = {}
         self._grid_cells = 0
+        self._field_context = {}
+        self._handover_task_count = 0
         self._data_gaps = [k for k, _, avail in PROSPECT_CRITERIA if not avail]
         self._criteria_available = {k: avail for k, _, avail in PROSPECT_CRITERIA}
         self._notes = []
@@ -281,6 +285,9 @@ class Phase04ProspectRanking(Phase):
         prospects = self._delineate_and_rank(ctx, pdir, result)
         self._emit_registers(ctx, pdir, result, prospects=prospects)
         self._write_ranking_map(ctx, pdir, result, prospects=prospects)
+        self._write_field_priority_map(ctx, pdir, result, prospects=prospects)
+        sheets = self._write_prospect_evidence_sheets(ctx, pdir, result, prospects=prospects)
+        self._write_field_registers(ctx, pdir, result, prospects=prospects)
         self._write_method_note(ctx, pdir, result)
         project_layers = self._write_ranking_project(
             ctx, pdir, result, prospect_path=self._prospect_path(ctx, pdir)
@@ -289,9 +296,50 @@ class Phase04ProspectRanking(Phase):
         result.log(
             f"grid cells={self._grid_cells}; candidate prospects={self._n_candidates} "
             f"(classes {self._class_counts}); data-gap criteria={self._data_gaps}; "
-            f"ranking project={project_layers} layer(s)"
+            f"ranking project={project_layers} layer(s); evidence sheets={sheets}; "
+            f"phase 05 tasks={self._handover_task_count}"
         )
         return result
+
+    def _write_field_registers(
+        self, ctx: RunContext, pdir: Path, result: PhaseResult, *, prospects: list[dict]
+    ) -> None:
+        """The access/safety screen and the Phase 05 task list, as separate registers.
+
+        These are kept apart from the ranking table on purpose: the ranking is an assessment of
+        evidence and these are instructions for a field season. Merging them invites a reader to
+        treat a task list as if the evidence behind it had been confirmed.
+        """
+
+        access_rows = self._access_safety_rows(ctx, prospects)
+        access_path = (
+            pdir
+            / "04_Confidence_DataGap_NextAction"
+            / naming.register_name(
+                ctx.config.register_prefix,
+                "Prospect_Access_and_Safety_Assessment",
+                ext="xlsx",
+                version=1,
+            )
+        )
+        registers.write_table_xlsx(
+            access_rows, self._ACCESS_SAFETY_COLUMNS, access_path, sheet_title="Access & Safety"
+        )
+        result.add_output(access_path)
+
+        handover_rows = self._handover_rows(prospects, access_rows)
+        self._handover_task_count = len(handover_rows)
+        handover_path = (
+            pdir
+            / "05_A_B_C_D_Field_Priority"
+            / naming.register_name(
+                ctx.config.register_prefix, "Phase5_Field_Task_Handover", ext="xlsx", version=1
+            )
+        )
+        registers.write_table_xlsx(
+            handover_rows, self._HANDOVER_COLUMNS, handover_path, sheet_title="Phase 5 Tasks"
+        )
+        result.add_output(handover_path)
 
     def _prospect_path(self, ctx: RunContext, pdir: Path) -> Path:
         return (
@@ -560,6 +608,7 @@ class Phase04ProspectRanking(Phase):
             # double-counting the cell into that cluster's max/mean scores.
             joined = gpd.sjoin(sub, clusters, predicate="within", how="left")
             prospects.extend(self._build_prospects(clusters, joined, ev, attr, epsg, licence_area))
+            self._retain_field_context(ev)
         # global rank + ids across all bands (score first, then size)
         prospects.sort(key=lambda r: (r["max_score"], r["area_ha"]), reverse=True)
         for i, r in enumerate(prospects, start=1):
@@ -706,6 +755,31 @@ class Phase04ProspectRanking(Phase):
         cells["score"] = total.astype(int)
         cells["priority"] = cells["score"].map(classify)
         return cells
+
+    #: Evidence layers the field-priority map needs: what a field lead has to see beside the
+    #: prospects to judge a route - what the ground is (structure), what is already known
+    #: (occurrences), and how to get there (routes).
+    _FIELD_CONTEXT_LAYERS: tuple[tuple[str, str], ...] = (
+        ("faults_structures_line", "structures"),
+        ("dyke_vein_line", "structures"),
+        ("mineral_occurrences_point", "occurrences"),
+        ("mineralized_points_point", "occurrences"),
+        ("source_material_route_line", "routes"),
+    )
+
+    def _retain_field_context(self, ev: dict) -> None:
+        """Keep the context geometries the field-priority map draws, once, as they are seen."""
+
+        for layer, bucket in self._FIELD_CONTEXT_LAYERS:
+            frame = ev.get(layer)
+            if frame is None or not len(frame):
+                continue
+            existing = self._field_context.setdefault(bucket, [])
+            existing.extend(
+                geometry
+                for geometry in frame.geometry
+                if isinstance(geometry, BaseGeometry) and not geometry.is_empty
+            )
 
     def _build_prospects(
         self, clusters, joined, ev: dict, attr: dict, epsg: int, licence_area
@@ -1182,6 +1256,408 @@ class Phase04ProspectRanking(Phase):
         for path, columns, rows, title in tables:
             registers.write_table_xlsx(rows, columns, path, sheet_title=title)
             result.add_output(path)
+
+    # ---- field-facing package (map, evidence sheets, Phase 05 tasks) ----- #
+
+    #: Per-class field programme. The ranking map says which prospects matter; these say what a
+    #: team is expected to come back with, which is what makes the class actionable.
+    _FIELD_PROGRAMME: dict[str, tuple[str, ...]] = {
+        "A": (
+            "Drone survey (photogrammetry + terrain) over the prospect polygon",
+            "Reconnaissance mapping traverse across the scoring evidence",
+            "Rock-chip sampling of exposed mineralisation and alteration",
+            "Structural traverse: fault/vein orientation and contact geometry",
+            "Alteration ground-truthing against the remote-sensing support",
+        ),
+        "B": (
+            "Reconnaissance mapping traverse",
+            "Selective rock-chip sampling where exposure allows",
+            "Structural check on the controlling fault or contact",
+        ),
+        "C": ("Targeted data-gap work only; no field programme until the gap closes",),
+        "D": ("No action; retain for reassessment if new evidence arrives",),
+    }
+
+    _EVIDENCE_SHEET_CLASSES = ("A", "B")
+
+    #: Slope above which a prospect is flagged for an access/safety look before a team is sent.
+    #: Not a refusal - steep ground is often the best-exposed ground - but it changes the plan.
+    SAFETY_SLOPE_DEG = 25.0
+
+    #: Beyond this from a mapped route a prospect needs an approach planned rather than driven to.
+    ACCESS_REMOTE_M = 3000.0
+
+    _ACCESS_SAFETY_COLUMNS = [
+        "candidate_id",
+        "prospect_class",
+        "area_ha",
+        "dist_road_m",
+        "access_rating",
+        "mean_slope_deg",
+        "max_slope_deg",
+        "terrain_risk",
+        "assessment_basis",
+        "limitation",
+    ]
+
+    _HANDOVER_COLUMNS = [
+        "candidate_id",
+        "prospect_class",
+        "max_score",
+        "validation_priority",
+        "task_type",
+        "task",
+        "question_to_answer",
+        "dominant_deposit_model",
+        "expected_elements",
+        "access_rating",
+        "terrain_risk",
+    ]
+
+    def _write_field_priority_map(
+        self, ctx: RunContext, pdir: Path, result: PhaseResult, *, prospects: list[dict]
+    ) -> None:
+        """The practical bridge into Phase 05: where to go, past what, and in what order.
+
+        The ranking map answers which prospects scored highest. This one answers the question a
+        field lead actually asks - given a week and a vehicle, what is the route - so it carries
+        the mapped tracks, the known occurrences and the structures alongside the classes.
+        """
+
+        path = (
+            pdir
+            / "05_A_B_C_D_Field_Priority"
+            / f"{ctx.config.data_prefix}_Phase4_Field_Priority_Map.pdf"
+        )
+        layers: list[pdf_map.MapLayer] = []
+        if self._boundary_geometries:
+            layers.append(
+                pdf_map.MapLayer(
+                    name="Licence boundary",
+                    geometries=self._boundary_geometries,
+                    stroke=(0.05, 0.16, 0.55),
+                    line_width=1.8,
+                )
+            )
+        for bucket, name, stroke, width in (
+            ("routes", "Mapped routes/tracks", (0.15, 0.35, 0.75), 1.0),
+            ("structures", "Faults, dykes and veins", (0.25, 0.25, 0.25), 0.5),
+        ):
+            geometries = tuple(self._field_context.get(bucket, ()))
+            if geometries:
+                layers.append(
+                    pdf_map.MapLayer(
+                        name=name, geometries=geometries, stroke=stroke, line_width=width
+                    )
+                )
+        occurrences = tuple(self._field_context.get("occurrences", ()))
+        if occurrences:
+            layers.append(
+                pdf_map.MapLayer(
+                    name="Known occurrences",
+                    geometries=occurrences,
+                    stroke=(0.60, 0.10, 0.60),
+                    line_width=1.4,
+                )
+            )
+        for prospect_class, stroke, fill in (
+            ("C", (0.72, 0.58, 0.00), (0.98, 0.93, 0.66)),
+            ("B", (0.85, 0.35, 0.00), (0.98, 0.80, 0.55)),
+            ("A", (0.70, 0.00, 0.00), (0.96, 0.62, 0.62)),
+        ):
+            geometries = tuple(
+                prospect["_geometry"]
+                for prospect in prospects
+                if prospect.get("prospect_class") == prospect_class
+                and isinstance(prospect.get("_geometry"), BaseGeometry)
+            )
+            if geometries:
+                layers.append(
+                    pdf_map.MapLayer(
+                        name=f"Class {prospect_class} field priority",
+                        geometries=geometries,
+                        stroke=stroke,
+                        fill=fill,
+                        line_width=1.2,
+                    )
+                )
+
+        labels = [
+            pdf_map.MapLabel(
+                x=float(prospect["_geometry"].representative_point().x),
+                y=float(prospect["_geometry"].representative_point().y),
+                text=str(prospect.get("candidate_id", "")),
+            )
+            for prospect in prospects
+            if prospect.get("prospect_class") in self._EVIDENCE_SHEET_CLASSES
+            and isinstance(prospect.get("_geometry"), BaseGeometry)
+            and not prospect["_geometry"].is_empty
+        ][:50]
+
+        counts = {code: 0 for code, *_ in self._CLASS_LAYERS}
+        for prospect in prospects:
+            code = str(prospect.get("prospect_class", ""))
+            if code in counts:
+                counts[code] += 1
+        pdf_map.write_map_pdf(
+            path,
+            title="Phase 4 Field Priority Map",
+            subtitle=(
+                f"{ctx.config.project.project_code} / {ctx.config.project.name} - "
+                f"A:{counts['A']} B:{counts['B']} C:{counts['C']} D:{counts['D']}"
+            ),
+            crs_label=ctx.config.crs.target_authority,
+            run_id=ctx.run_id,
+            layers=tuple(layers),
+            labels=tuple(labels),
+            notes=(
+                "Class A and B prospects are labelled; C is shown for context and D is omitted.",
+                "Routes are historical source-material tracks, not a verified access assessment.",
+            ),
+            footer=f"{PROSPECT_VALIDATION}. Desktop prioritisation for field planning only.",
+            empty_message="No ranked prospects were delineated.",
+        )
+        result.add_output(path)
+
+    def _access_safety_rows(self, ctx: RunContext, prospects: list[dict]) -> list[dict]:
+        """Access and terrain-risk read from distance-to-route and the Phase 02 slope raster.
+
+        This is a desktop screen and nothing more. It measures how far a prospect sits from a
+        *historical* track and how steep its ground is; it does not know whether that track is
+        driveable, whether a river crossing exists, or what the weather does to either.
+        """
+
+        slope = self._slope_statistics(ctx, prospects)
+        rows: list[dict] = []
+        for prospect in prospects:
+            distance = prospect.get("dist_road_m")
+            if distance is None or distance == "":
+                access = "Unknown - no route evidence"
+            elif float(distance) <= self.ACCESS_REMOTE_M:
+                access = "Near a mapped route"
+            else:
+                access = "Remote - approach must be planned"
+            mean_slope, max_slope = slope.get(str(prospect.get("candidate_id")), (None, None))
+            if max_slope is None:
+                risk = "Unknown - no terrain raster"
+            elif max_slope >= self.SAFETY_SLOPE_DEG:
+                risk = "Steep ground present - assess before traverse"
+            else:
+                risk = "No steep-ground flag"
+            rows.append(
+                {
+                    "candidate_id": prospect.get("candidate_id", ""),
+                    "prospect_class": prospect.get("prospect_class", ""),
+                    "area_ha": prospect.get("area_ha", ""),
+                    "dist_road_m": distance if distance is not None else "",
+                    "access_rating": access,
+                    "mean_slope_deg": "" if mean_slope is None else round(mean_slope, 1),
+                    "max_slope_deg": "" if max_slope is None else round(max_slope, 1),
+                    "terrain_risk": risk,
+                    "assessment_basis": (
+                        f"distance to historical route; slope from the Phase 02 DEM at "
+                        f"{self.SAFETY_SLOPE_DEG:g} deg"
+                    ),
+                    "limitation": (
+                        "Desktop screen only: route driveability, crossings, seasonal conditions "
+                        "and ground hazards are unassessed"
+                    ),
+                }
+            )
+        return rows
+
+    def _slope_statistics(
+        self, ctx: RunContext, prospects: list[dict]
+    ) -> dict[str, tuple[float | None, float | None]]:
+        """Mean and maximum slope inside each prospect, when Phase 02 produced a slope raster."""
+
+        phase02 = ctx.config.output_root / paths.PHASE_DIRS["02"]
+        if not phase02.is_dir():
+            return {}
+        candidates = sorted(phase02.rglob("*SlopeDeg*.tif"))
+        if not candidates:
+            return {}
+
+        import numpy as np
+        import rasterio
+        from rasterio.mask import mask as rio_mask
+
+        statistics: dict[str, tuple[float | None, float | None]] = {}
+        with rasterio.open(candidates[0]) as reader:
+            for prospect in prospects:
+                geometry = prospect.get("_geometry")
+                key = str(prospect.get("candidate_id"))
+                if not isinstance(geometry, BaseGeometry) or geometry.is_empty:
+                    statistics[key] = (None, None)
+                    continue
+                try:
+                    window, _transform = rio_mask(reader, [geometry], crop=True, filled=False)
+                except ValueError:
+                    statistics[key] = (None, None)
+                    continue
+                values = np.ma.compressed(window[0])
+                if reader.nodata is not None:
+                    values = values[values != reader.nodata]
+                statistics[key] = (
+                    (float(values.mean()), float(values.max())) if values.size else (None, None)
+                )
+        return statistics
+
+    def _handover_rows(self, prospects: list[dict], access: list[dict]) -> list[dict]:
+        """One row per field task per A/B prospect: what to do and what it must answer."""
+
+        by_id = {str(row["candidate_id"]): row for row in access}
+        rows: list[dict] = []
+        for prospect in prospects:
+            code = str(prospect.get("prospect_class", ""))
+            if code not in self._EVIDENCE_SHEET_CLASSES:
+                continue
+            key = str(prospect.get("candidate_id"))
+            context = by_id.get(key, {})
+            for task in self._FIELD_PROGRAMME.get(code, ()):
+                rows.append(
+                    {
+                        "candidate_id": key,
+                        "prospect_class": code,
+                        "max_score": prospect.get("max_score", ""),
+                        "validation_priority": prospect.get("validation_priority", ""),
+                        "task_type": task.split(" ", 1)[0].rstrip(":"),
+                        "task": task,
+                        "question_to_answer": self._task_question(task, prospect),
+                        "dominant_deposit_model": prospect.get("dominant_deposit_model", ""),
+                        "expected_elements": prospect.get("elements", ""),
+                        "access_rating": context.get("access_rating", ""),
+                        "terrain_risk": context.get("terrain_risk", ""),
+                    }
+                )
+        return rows
+
+    @staticmethod
+    def _task_question(task: str, prospect: dict) -> str:
+        """What the task has to come back with, so the field day has a defined result."""
+
+        model = prospect.get("dominant_deposit_model") or "the candidate model"
+        if task.startswith("Drone"):
+            return "Is there enough exposure and relief for structural and outcrop mapping?"
+        if task.startswith("Reconnaissance"):
+            return f"Does the mapped ground match {model}?"
+        if task.startswith("Rock-chip") or task.startswith("Selective"):
+            return "Does the exposed material carry the elements the desktop score assumed?"
+        if task.startswith("Structural"):
+            return "What controls the mineralisation - a fault, a contact, or a vein set?"
+        if task.startswith("Alteration"):
+            return "Is the remote-sensing alteration real on the ground, and what mineral is it?"
+        return "Close the stated data gap."
+
+    def _write_prospect_evidence_sheets(
+        self, ctx: RunContext, pdir: Path, result: PhaseResult, *, prospects: list[dict]
+    ) -> int:
+        """A one-page summary per A/B prospect: the score, its evidence, its gaps, its next step.
+
+        A ranking table sorts prospects; it does not explain them. A geologist about to argue for
+        or against a prospect needs the score decomposed into the evidence that produced it, on
+        one page, next to what is missing. That is the artefact a review meeting runs on.
+        """
+
+        from docx import Document
+
+        selected = [
+            prospect
+            for prospect in prospects
+            if prospect.get("prospect_class") in self._EVIDENCE_SHEET_CLASSES
+        ]
+        path = (
+            pdir
+            / "05_A_B_C_D_Field_Priority"
+            / f"{ctx.config.data_prefix}_Phase4_Prospect_Evidence_Sheets_v01.docx"
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        document = Document()
+        document.add_heading("Phase 4 Prospect Evidence Sheets", level=1)
+        document.add_paragraph(
+            f"Project: {ctx.config.project.project_code} / {ctx.config.project.name}  |  "
+            f"Licence: {ctx.config.project.license_code}  |  CRS: {ctx.config.crs.target_authority}"
+        )
+        document.add_paragraph(
+            f"One sheet per class A and B prospect ({len(selected)} of {len(prospects)} ranked). "
+            f"{PROSPECT_VALIDATION}."
+        )
+        if not selected:
+            document.add_paragraph("No class A or B prospect was delineated in this run.")
+
+        for prospect in selected:
+            document.add_page_break()
+            document.add_heading(
+                f"{prospect.get('candidate_id', '')} - class {prospect.get('prospect_class', '')}",
+                level=2,
+            )
+            document.add_paragraph(
+                f"Score {prospect.get('max_score', '')}/100 (mean "
+                f"{prospect.get('mean_score', '')})  |  area "
+                f"{prospect.get('area_ha', '')} ha  |  validation priority "
+                f"{prospect.get('validation_priority', '')}"
+            )
+            document.add_paragraph(
+                f"Dominant model: {prospect.get('dominant_deposit_model', 'not assigned')} "
+                f"(confidence {prospect.get('model_confidence', 'unstated')})"
+            )
+
+            document.add_heading("Score by evidence group", level=3)
+            table = document.add_table(rows=1, cols=4)
+            table.style = "Light Grid Accent 1"
+            header = table.rows[0].cells
+            for index, title in enumerate(("Criterion", "Score", "Max", "Scored on")):
+                header[index].text = title
+            for criterion, weight, _default in PROSPECT_CRITERIA:
+                cells = table.add_row().cells
+                scored = prospect.get(f"score_{criterion}", 0)
+                cells[0].text = criterion
+                cells[1].text = str(scored)
+                cells[2].text = str(weight)
+                cells[3].text = (
+                    "evidence present"
+                    if scored
+                    else (
+                        "no evidence at this prospect"
+                        if self._criteria_available.get(criterion)
+                        else "criterion has no evidence source in this run"
+                    )
+                )
+
+            document.add_heading("Proximity", level=3)
+            for label, key in (
+                ("Nearest fault", "dist_fault_m"),
+                ("Nearest dyke/vein", "dist_dyke_m"),
+                ("Nearest occurrence", "dist_occ_m"),
+                ("Nearest mineralized point", "dist_min_point_m"),
+                ("Nearest mapped route", "dist_road_m"),
+            ):
+                value = prospect.get(key)
+                document.add_paragraph(
+                    f"{label}: {'not measured' if value in (None, '') else f'{float(value):,.0f} m'}",
+                    style="List Bullet",
+                )
+            if prospect.get("elements"):
+                document.add_paragraph(f"Elements indicated: {prospect['elements']}")
+
+            document.add_heading("Data gaps", level=3)
+            gaps = [
+                f"{criterion} ({_CRIT_WEIGHT[criterion]} points) has no evidence source in this run"
+                for criterion in self._data_gaps
+            ]
+            if prospect.get("missing_model_evidence"):
+                gaps.append(f"model evidence: {prospect['missing_model_evidence']}")
+            for gap in gaps or ["None recorded beyond the standing desktop limitation."]:
+                document.add_paragraph(gap, style="List Bullet")
+
+            document.add_heading("Recommended next action", level=3)
+            for task in self._FIELD_PROGRAMME.get(str(prospect.get("prospect_class")), ()):
+                document.add_paragraph(task, style="List Bullet")
+            document.add_paragraph(f"Limitation: {PROSPECT_LIMITATION}")
+
+        document.save(str(path))
+        result.add_output(path)
+        return len(selected)
 
     def _write_ranking_map(
         self,

@@ -37,6 +37,7 @@ from mining_pipeline.phases.phase04_prospect_ranking import (
     OCCURRENCE_NEAR_M,
     PHASE04_DESKTOP_MATRIX_LABEL,
     PROSPECT_CRITERIA,
+    PROSPECT_VALIDATION,
     SCORE_THRESHOLD,
     Phase04ProspectRanking,
     classify,
@@ -745,3 +746,150 @@ def test_phase04_project_only_references_phase_outputs(raw_archive):
         resolved = (qgz.parent / entry["datasource"].partition("|")[0]).resolve()
         assert resolved.is_file(), f"{entry['name']} points at a missing file: {resolved}"
         assert output_root in resolved.parents, f"{entry['name']} escapes the output root"
+
+
+def _run_to_04(config, register):
+    """Run through Phase 04 with enough evidence that class A and B prospects actually form.
+
+    The bare synthetic archive scores every cell near zero, so the field-facing deliverables would
+    have nothing to describe. Injecting the geology contact, fault, alteration and geochemistry is
+    what the delineation tests already do to reach the A band.
+    """
+
+    ctx = _ctx(config, register)
+    _run_to_03(ctx)
+    _write_68(ctx, config)
+    Phase03GeologySynthesis().run(ctx)
+    _inject_evidence(config)
+    _inject_attribute_evidence(ctx, config)
+    phase = Phase04ProspectRanking()
+    phase.prepare(ctx)
+    result = phase.run(ctx)
+    assert result.status == "ok"
+    return ctx, phase, paths.phase_dir(config.output_root, "04")
+
+
+def test_phase04_ships_the_field_facing_package(raw_archive):
+    """Ranking says which prospects matter; the field package says what to do about them."""
+
+    config, register, _raw = raw_archive
+    _ctx_value, phase, pdir = _run_to_04(config, register)
+
+    field_map = (
+        pdir / "05_A_B_C_D_Field_Priority" / (f"{config.data_prefix}_Phase4_Field_Priority_Map.pdf")
+    )
+    sheets = (
+        pdir
+        / "05_A_B_C_D_Field_Priority"
+        / (f"{config.data_prefix}_Phase4_Prospect_Evidence_Sheets_v01.docx")
+    )
+    handover = (
+        pdir
+        / "05_A_B_C_D_Field_Priority"
+        / (f"{config.register_prefix}_Phase5_Field_Task_Handover_v01.xlsx")
+    )
+    access = (
+        pdir
+        / "04_Confidence_DataGap_NextAction"
+        / (f"{config.register_prefix}_Prospect_Access_and_Safety_Assessment_v01.xlsx")
+    )
+    for path in (field_map, sheets, handover, access):
+        assert path.is_file(), f"missing Phase 04 deliverable: {path.name}"
+    assert field_map.read_bytes().startswith(b"%PDF-1.4")
+
+
+def test_evidence_sheets_cover_every_a_and_b_prospect_and_decompose_the_score(raw_archive):
+    """A ranking table sorts prospects; it does not explain them.
+
+    The sheet has to break the score back into the criteria that produced it, because that is what
+    a reviewer argues with. A sheet that only restates the total adds nothing to the table.
+    """
+
+    import docx
+
+    config, register, _raw = raw_archive
+    ctx, phase, pdir = _run_to_04(config, register)
+    prospects = vector_io.read_layer(
+        pdir
+        / "02_Prospect_Polygon_Delineation"
+        / (f"{config.data_prefix}_Prospect_Polygons_EPSG{config.target_epsg}_v01.gpkg"),
+        "prospect_candidate_areas",
+    )
+    expected = {
+        str(row["candidate_id"])
+        for _, row in prospects.iterrows()
+        if row["prospect_class"] in ("A", "B")
+    }
+
+    document = docx.Document(
+        str(
+            pdir
+            / "05_A_B_C_D_Field_Priority"
+            / f"{config.data_prefix}_Phase4_Prospect_Evidence_Sheets_v01.docx"
+        )
+    )
+    text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+    headings = {
+        paragraph.text.split(" - ")[0]
+        for paragraph in document.paragraphs
+        if paragraph.style is not None and paragraph.style.name == "Heading 2"
+    }
+    assert expected <= headings, f"prospects with no evidence sheet: {sorted(expected - headings)}"
+
+    # Every criterion is accounted for on every sheet, scored or explicitly not.
+    for table in document.tables:
+        criteria = {row.cells[0].text for row in table.rows[1:]}
+        assert {name for name, _w, _a in PROSPECT_CRITERIA} <= criteria
+    assert PROSPECT_VALIDATION in text
+
+
+def test_phase5_handover_gives_every_task_a_question_to_answer(raw_archive):
+    """A task list without a defined result sends a team out to 'have a look'."""
+
+    config, register, _raw = raw_archive
+    _ctx_value, phase, pdir = _run_to_04(config, register)
+    sheet = openpyxl.load_workbook(
+        pdir
+        / "05_A_B_C_D_Field_Priority"
+        / f"{config.register_prefix}_Phase5_Field_Task_Handover_v01.xlsx",
+        read_only=True,
+    ).active
+    header = [cell.value for cell in next(sheet.iter_rows())]
+    rows = [
+        dict(zip(header, row, strict=True)) for row in sheet.iter_rows(min_row=2, values_only=True)
+    ]
+
+    assert rows, "no Phase 05 tasks emitted"
+    assert {row["prospect_class"] for row in rows} <= {"A", "B"}
+    for row in rows:
+        assert row["question_to_answer"], f"{row['candidate_id']} task has no defined result"
+        assert row["task"]
+    # Class A carries the full programme; class B is a lighter one, and they must differ.
+    a_tasks = {row["task"] for row in rows if row["prospect_class"] == "A"}
+    b_tasks = {row["task"] for row in rows if row["prospect_class"] == "B"}
+    if a_tasks and b_tasks:
+        assert a_tasks != b_tasks
+        assert len(a_tasks) > len(b_tasks)
+
+
+def test_access_and_safety_screen_states_what_it_cannot_know(raw_archive):
+    """Distance to a historical track is not an access assessment, and must not read as one."""
+
+    config, register, _raw = raw_archive
+    _ctx_value, phase, pdir = _run_to_04(config, register)
+    sheet = openpyxl.load_workbook(
+        pdir
+        / "04_Confidence_DataGap_NextAction"
+        / f"{config.register_prefix}_Prospect_Access_and_Safety_Assessment_v01.xlsx",
+        read_only=True,
+    ).active
+    header = [cell.value for cell in next(sheet.iter_rows())]
+    rows = [
+        dict(zip(header, row, strict=True)) for row in sheet.iter_rows(min_row=2, values_only=True)
+    ]
+
+    assert len(rows) == phase._n_candidates
+    for row in rows:
+        assert row["access_rating"]
+        assert row["terrain_risk"]
+        assert "driveability" in row["limitation"]
