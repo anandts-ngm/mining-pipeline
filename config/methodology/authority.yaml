@@ -193,9 +193,9 @@ sources:
     role: phase-source
     authority_status: pending-review
     expected_document: Phase_6_Recon_Mapping_and_pXRF_Field_Screening_Detailed_Guide_MN.docx
-    repository_copy: docs/methodology/buduunkhad/phase_06/Phase_6_Recon_Mapping_and_pXRF_Field_Screening_Detailed_Guide_MN.docx
-    repository_copy_sha256: 71433eee7c1cdf972e0b7ab48bdc8ab0539068fd3e8d73502d55473d0fe7e40f
-    repository_copy_size_bytes: 49495
+    repository_copy: docs/methodology/buduunkhad/phase_06/Phase_6_Recon_Mapping_and_pXRF_Field_Screening_Detailed_Guide_MN.docx.md
+    repository_copy_sha256: 2e037c92d28df2f877bcfe07fc829420bd088ff4ec763b6203ef03acabe5f264
+    repository_copy_size_bytes: 28291
     repository_snapshot_sha256: 05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd
     external_file_id: 1cphSAinA-JsIduphfi5-FmFGNq1K7OWF
     existence_verified: true
@@ -209,9 +209,9 @@ sources:
     role: phase-source
     authority_status: pending-review
     expected_document: Phase_7_Rock_Chip_Channel_Verification_Sampling_Guide_MN.docx
-    repository_copy: docs/methodology/buduunkhad/phase_07/Phase_7_Rock_Chip_Channel_Verification_Sampling_Guide_MN.docx
-    repository_copy_sha256: 95e040dbe1a4c1bb5d99ddced1d555e6aef632c844070b59b40143864eb071e1
-    repository_copy_size_bytes: 50895
+    repository_copy: docs/methodology/buduunkhad/phase_07/Phase_7_Rock_Chip_Channel_Verification_Sampling_Guide_MN.docx.md
+    repository_copy_sha256: 46a2efeb5ed36675a2a19e3d8d0fb6738ecf07078dd7668dac0976b18cd86bc5
+    repository_copy_size_bytes: 32522
     repository_snapshot_sha256: 05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd
     external_file_id: 13uu5wdWrop2XT05ikIJb-m7a2YgoXAEd
     existence_verified: true
@@ -225,9 +225,9 @@ sources:
     role: phase-source
     authority_status: pending-review
     expected_document: Phase_8_Orientation_Soil_StreamSediment_HeavyMineral_Check_Detailed_Guide_MN.docx
-    repository_copy: docs/methodology/buduunkhad/phase_08/Phase_8_Orientation_Soil_StreamSediment_HeavyMineral_Check_Detailed_Guide_MN.docx
-    repository_copy_sha256: d01817cfc34c3b4c117828551f9854d0d5978092337d9186364340f44023410a
-    repository_copy_size_bytes: 50972
+    repository_copy: docs/methodology/buduunkhad/phase_08/Phase_8_Orientation_Soil_StreamSediment_HeavyMineral_Check_Detailed_Guide_MN.docx.md
+    repository_copy_sha256: 41482658794fc25eab6ff7188b2f970a091a8dd8efe0203881fb9bcbead74dce
+    repository_copy_size_bytes: 37529
     repository_snapshot_sha256: 05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd
     external_file_id: 1vSZWXwpO1d36s42mT9WVx79sT35t44DV
     existence_verified: true

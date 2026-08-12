@@ -192,16 +192,16 @@ APPROVED_METHODOLOGY_DOCUMENTS: Mapping[PurePosixPath, str] = MappingProxyType(
         ): "36b01a18eddb16abea9c2893a9e0a851126a0a6bd13254afd5bd0bccc19f59e1",
         PurePosixPath(
             "docs/methodology/buduunkhad/phase_06/"
-            "Phase_6_Recon_Mapping_and_pXRF_Field_Screening_Detailed_Guide_MN.docx"
-        ): "71433eee7c1cdf972e0b7ab48bdc8ab0539068fd3e8d73502d55473d0fe7e40f",
+            "Phase_6_Recon_Mapping_and_pXRF_Field_Screening_Detailed_Guide_MN.docx.md"
+        ): "2e037c92d28df2f877bcfe07fc829420bd088ff4ec763b6203ef03acabe5f264",
         PurePosixPath(
             "docs/methodology/buduunkhad/phase_07/"
-            "Phase_7_Rock_Chip_Channel_Verification_Sampling_Guide_MN.docx"
-        ): "95e040dbe1a4c1bb5d99ddced1d555e6aef632c844070b59b40143864eb071e1",
+            "Phase_7_Rock_Chip_Channel_Verification_Sampling_Guide_MN.docx.md"
+        ): "46a2efeb5ed36675a2a19e3d8d0fb6738ecf07078dd7668dac0976b18cd86bc5",
         PurePosixPath(
             "docs/methodology/buduunkhad/phase_08/"
-            "Phase_8_Orientation_Soil_StreamSediment_HeavyMineral_Check_Detailed_Guide_MN.docx"
-        ): "d01817cfc34c3b4c117828551f9854d0d5978092337d9186364340f44023410a",
+            "Phase_8_Orientation_Soil_StreamSediment_HeavyMineral_Check_Detailed_Guide_MN.docx.md"
+        ): "41482658794fc25eab6ff7188b2f970a091a8dd8efe0203881fb9bcbead74dce",
         PurePosixPath(
             "docs/methodology/buduunkhad/phase_09/"
             "Phase_9_Systematic_Soil_Grid_Laboratory_QAQC_Detailed_Guide_MN.docx"
