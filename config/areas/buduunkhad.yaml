@@ -28,16 +28,16 @@ paths:
   output_root: "outputs"
   # Per-run logs and manifests.
   runs_root: "runs"
-  # raw_archive is deliberately NOT set. It was briefly pinned to
-  # C:/MINING_PIPELINE_INPUTS/buduunkhad/raw on the reasoning that an archive should not change
-  # identity when an environment variable is renamed. The reasoning was right and the target was
-  # wrong: that tree holds placeholder stubs for the registered inputs - 0.00 GB of content
-  # against 1.93 GB in the standard project layout - so pinning it pointed the pipeline at an
-  # archive with no data in it. Presence was checked; content was not.
+  # The archive of record: one copy per registered input, in the evidence-group layout that
+  # input_register.csv binds to, and the tree the Phase 00 SHA-256 baseline was recorded against.
   #
-  # Resolution therefore falls through to <project_root>/raw, which is where the real archive
-  # lives and what the raw-integrity baseline was recorded against. Pin a path here only after
-  # verifying the bytes, not the filenames.
+  # This was briefly unpinned after the tree was found full of placeholder stubs. That read the
+  # symptom as the cause: a test fixture had overwritten it minutes earlier (see the containment
+  # assertion in tests/conftest.py), and the archive has since been restored byte-for-byte against
+  # the baseline. Unpinning made things worse, because resolution then fell through to
+  # <project_root>/raw - a tree that stores the same data twice under two competing folder schemes
+  # and so cannot bind a registered input to a single file at all.
+  raw_archive: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw"
   # The acquired drone campaign, complete for all 79 blocks.
   phase05_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/buduunkhad"
 

@@ -273,6 +273,31 @@ def make_boundary_kmz(path: Path) -> Path:
 _MACHINE_SPECIFIC_PATH_KEYS = ("raw_archive", "phase05_source")
 
 
+#: Roots the synthetic fixtures create files under. Every one must land inside the per-test temp
+#: directory - the ``raw_archive`` fixture in particular materialises 79 placeholder files at
+#: ``config.raw_root``, and on 2026-08-12 a pinned ``paths.raw_archive`` sent exactly that write
+#: into the real Buduunkhad archive. Stripping the two path keys above closes the door that was
+#: actually used; this closes the doorway. A blocklist only defends against the keys someone
+#: remembered to add to it, so assert the property that matters instead: a synthetic test writes
+#: nowhere but its own temp directory.
+_CONTAINED_ROOTS = ("raw_root", "output_root", "runs_root", "evidence_root", "results_root")
+
+
+def _assert_writes_stay_inside(config: object, work: Path) -> None:
+    work = work.resolve()
+    escaped = []
+    for attr in _CONTAINED_ROOTS:
+        root = Path(getattr(config, attr)).resolve()
+        if root != work and work not in root.parents:
+            escaped.append(f"{attr}={root}")
+    if escaped:
+        raise AssertionError(
+            "Test config resolves a write root outside the temp workdir; a synthetic fixture "
+            f"would overwrite real data at: {', '.join(escaped)}. Add the offending key to "
+            "_MACHINE_SPECIFIC_PATH_KEYS so the fixture copy drops it."
+        )
+
+
 def _copy_area_config_without_machine_paths(source: Path, destination: Path) -> None:
     import yaml
 
@@ -302,6 +327,7 @@ def project():
     shutil.copy(REPO_ROOT / "config" / "raw_manifest.csv", cfg_dir / "raw_manifest.csv")
 
     config = load_config(area_dir / "buduunkhad.yaml")
+    _assert_writes_stay_inside(config, work)
     register = load_register(config.register_path)
     try:
         yield config, register, work

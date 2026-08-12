@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from mining_pipeline.core import raw_guard
@@ -72,3 +74,50 @@ def test_build_and_verify_checksums(tmp_path):
     b.unlink()
     result2 = raw_guard.verify_against(raw_root, expected)
     assert "g/b.txt" in result2.missing
+
+
+def test_fixtures_refuse_to_write_outside_their_temp_workdir(tmp_path):
+    """The synthetic fixtures must never resolve a write root onto a real archive.
+
+    On 2026-08-12 a pinned ``paths.raw_archive`` survived into the fixture's config copy, so the
+    ``raw_archive`` fixture wrote 79 placeholder files over the real Buduunkhad archive. Read-only
+    enforcement did not catch it: ``assert_not_raw_write`` guards the pipeline, and this write came
+    from the test suite. The containment assertion is what closes that path, so it is worth a test
+    of its own.
+    """
+
+    from tests import conftest
+
+    class _Config:
+        def __init__(self, raw_root):
+            self.raw_root = raw_root
+            self.output_root = tmp_path / "out"
+            self.runs_root = tmp_path / "runs"
+            self.evidence_root = tmp_path / "evidence"
+            self.results_root = tmp_path / "results"
+
+    conftest._assert_writes_stay_inside(_Config(tmp_path / "raw"), tmp_path)
+
+    escaped = tmp_path.parent / "not-the-workdir" / "raw"
+    with pytest.raises(AssertionError, match="outside the temp workdir"):
+        conftest._assert_writes_stay_inside(_Config(escaped), tmp_path)
+
+
+def test_machine_specific_path_keys_cover_every_pinned_root():
+    """Every path key an area config can pin must be dropped from the fixture's copy."""
+
+    import yaml
+
+    from tests import conftest
+
+    for area in (conftest.REPO_ROOT / "config" / "areas").glob("*.yaml"):
+        pinned = (yaml.safe_load(area.read_text(encoding="utf-8")) or {}).get("paths") or {}
+        absolute = {
+            key
+            for key, value in pinned.items()
+            if isinstance(value, str) and Path(value).is_absolute()
+        }
+        assert absolute <= set(conftest._MACHINE_SPECIFIC_PATH_KEYS), (
+            f"{area.name} pins an absolute path the fixtures do not strip: "
+            f"{sorted(absolute - set(conftest._MACHINE_SPECIFIC_PATH_KEYS))}"
+        )
