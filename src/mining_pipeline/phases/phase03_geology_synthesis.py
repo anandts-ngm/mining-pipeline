@@ -40,6 +40,7 @@ from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport,
 from mining_pipeline.core.source_traceability import (
     Phase03SourceTraceability,
     create_phase03_source_traceability,
+    phase03_source_trace_component,
     write_phase03_source_traceability,
 )
 from mining_pipeline.phases.base import Phase, PhaseResult, RunContext
@@ -507,6 +508,9 @@ class Phase03GeologySynthesis(Phase):
             phase00_source_run_id=ctx.source_run_id_for("00"),
             phase00_root=ctx.phase_dir("00"),
             records=self.records(ctx),
+            # Each area seals its own source set under its own component. Buduunkhad resolves to
+            # the original identifier, so records already sealed under it keep validating.
+            component=phase03_source_trace_component(str(ctx.config.storage_path)),
         )
         folder = pdir / "12_Phase3_QAQC_and_Handover"
         json_path = folder / f"{ctx.config.register_prefix}_Phase3_Source_Traceability.json"
@@ -1889,9 +1893,14 @@ class Phase03GeologySynthesis(Phase):
 
         layers_ok = len(self._evidence_layers) == len(EVIDENCE_LAYERS)
         populated_domains, empty_domains = self._content_domain_status()
-        source_trace_ok = self._source_traceability is not None and len(
-            self._source_traceability.records
-        ) == len(self.input_numbers)
+        # Against the sources this phase actually selected, not against Buduunkhad's pinned count:
+        # an area binding by its register's primary_phase column has a different number of them,
+        # and comparing to 28 failed a traceability record that had bound every one of its inputs.
+        selected_sources = len(self.records(ctx))
+        source_trace_ok = (
+            self._source_traceability is not None
+            and len(self._source_traceability.records) == selected_sources
+        )
         report.add(
             "Exact Phase 03 source traceability recorded",
             RECORDED_ACCEPTANCE,

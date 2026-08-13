@@ -11,6 +11,8 @@ mining_pipeline phase00 / phase01 / ... --dry-run   # run a single phase
 
 from __future__ import annotations
 
+import contextlib
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, cast
@@ -59,6 +61,28 @@ _RUN_ERRORS = (
     ExecutionPolicyError,
 )
 _PHASE_COMMAND_ERRORS = (ValueError,) + _RUN_ERRORS
+
+
+def _use_utf8_console() -> None:
+    """Print filenames as they are, whatever the console's default codepage.
+
+    A Windows console defaults to a legacy codepage - cp1252 here - and Python raises
+    UnicodeEncodeError rather than substituting when a name will not fit in it. Exploration data
+    is not ASCII: one area's geochemistry ships as ``NU26_XRF_нэгдсэн_үр_дүн20260804.xlsx``, and
+    printing a run summary that mentioned it replaced the real error with a codec traceback.
+    Errors are replaced rather than raised, because a console that cannot render a glyph is not a
+    reason to fail a run that has already done its work.
+    """
+
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            # pragma: no cover - a stream that refuses reconfiguration keeps its own encoding
+            with contextlib.suppress(OSError, ValueError):
+                reconfigure(encoding="utf-8", errors="replace")
+
+
+_use_utf8_console()
 
 app = typer.Typer(
     add_completion=False,

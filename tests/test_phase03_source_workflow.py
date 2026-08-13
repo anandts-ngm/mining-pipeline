@@ -258,3 +258,59 @@ def test_overlap_report_is_hash_bound_and_idempotent(roots: StorageRoots) -> Non
     draft.write_bytes(draft.read_bytes() + b"changed")
     with pytest.raises(Phase03SourceWorkflowError, match="draft bytes changed"):
         load_phase03_overlap_review(output, roots=roots, run_id=run_id)
+
+
+def test_a_second_area_seals_its_own_source_set_without_touching_buduunkhad():
+    """Each area binds its own Phase 03 sources under its own component identifier.
+
+    The set and the identifier were both Buduunkhad's, literally - a second area supplying its own
+    inputs was rejected as "incomplete or duplicated". Widening that had to leave Buduunkhad's
+    contract exactly where it was, because every Phase 03 record already sealed under it must keep
+    validating: same component string, same 1-8 and 53-72, same hash.
+    """
+
+    from mining_pipeline.core.source_traceability import (
+        PHASE03_INPUT_NUMBERS,
+        PHASE03_SOURCE_TRACE_COMPONENT,
+        Phase03SourceTraceError,
+        _Phase03SourceTraceIdentity,
+        phase03_source_trace_component,
+    )
+
+    assert phase03_source_trace_component("buduunkhad") == PHASE03_SOURCE_TRACE_COMPONENT
+    assert phase03_source_trace_component("nergui-undur/sant") == (
+        "nergui-undur.sant.phase03.source-traceability-v1"
+    )
+
+    def binding(no: int) -> dict:
+        return {
+            "input_no": no,
+            "evidence_group": "01_Boundary",
+            "filename": f"f{no}.shp",
+            "file_type": "vector",
+            "methodology_action": "",
+            "source_run_id": "run-a",
+            "source_relative_path": f"01_Boundary/f{no}.shp",
+            "source_sha256": "a" * 64,
+            "source_size_bytes": 1,
+        }
+
+    common = {"phase03_run_id": "run-b", "phase00_source_run_id": "run-a"}
+
+    # Buduunkhad's component still demands its exact methodology set.
+    with pytest.raises(ValueError, match="exact inputs 1-8 and 53-72"):
+        _Phase03SourceTraceIdentity.model_validate({**common, "records": [binding(1), binding(2)]})
+    _Phase03SourceTraceIdentity.model_validate(
+        {**common, "records": [binding(n) for n in PHASE03_INPUT_NUMBERS]}
+    )
+
+    # Another area's component admits its own set, still unique and ascending.
+    other = "nergui-undur.sant.phase03.source-traceability-v1"
+    _Phase03SourceTraceIdentity.model_validate(
+        {**common, "component": other, "records": [binding(6), binding(40), binding(77)]}
+    )
+    with pytest.raises(ValueError, match="unique and ascending"):
+        _Phase03SourceTraceIdentity.model_validate(
+            {**common, "component": other, "records": [binding(40), binding(6)]}
+        )
+    assert Phase03SourceTraceError is not None

@@ -428,3 +428,27 @@ def test_phase03_live_ai_rejects_standing_environment_approver(project, monkeypa
 
     assert result.exit_code == 2
     assert "requires --ai-approved-by for this exact run" in result.output
+
+
+def test_console_is_utf8_so_non_ascii_filenames_do_not_mask_the_real_error():
+    """A codepage must not decide whether a run reports its outcome.
+
+    A Windows console defaults to cp1252 and Python raises rather than substituting, so printing a
+    summary that named ``NU26_XRF_нэгдсэн_үр_дүн20260804.xlsx`` replaced a Phase 03 traceability
+    error with a codec traceback. Exploration filenames are not ASCII and the console is not
+    something the pipeline gets to choose.
+    """
+
+    import sys
+
+    from mining_pipeline import cli
+
+    for stream in (sys.stdout, sys.stderr):
+        encoding = getattr(stream, "encoding", "")
+        if encoding:
+            assert encoding.lower().replace("-", "") == "utf8", (
+                f"{stream} is {encoding}; a non-UTF-8 console drops run output"
+            )
+
+    # The reconfiguration must also be safe on a stream that cannot be reconfigured.
+    cli._use_utf8_console()
