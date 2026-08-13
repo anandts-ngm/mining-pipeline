@@ -175,3 +175,94 @@ def test_delivery_location_is_not_part_of_the_sealed_view_identity():
     legacy = without.model_dump(mode="json")
     legacy.pop("storage_path", None)
     assert ResultsViewManifest.model_validate(legacy).view_id == without.view_id
+
+
+def test_compatibility_root_paths_alias_onto_the_curated_copy(tmp_path):
+    """A cross-phase datasource must not fail the whole results view.
+
+    Phase 02's workspace opens on the Phase 01 licence boundary, and the Phase 03 and 04 projects
+    carry Phase 02 support layers. Those references are written relative to the output root, where
+    the phase ran; curation keys the same products by their run-directory path. The rebase found
+    the file, missed it in the mapping, and raised "no curated copy" - which takes down the whole
+    view rather than one layer. A real 00-04 run failed at exactly this point.
+    """
+
+    from mining_pipeline.core import paths
+    from mining_pipeline.core.results_view import (
+        _compatibility_root_aliases,
+        _PlannedResult,
+    )
+
+    runs_root = tmp_path / "runs"
+    output_root = tmp_path / "current"
+    staging = tmp_path / "staging"
+    relative = Path("05_KMZ_KML_to_GPKG") / "boundary.gpkg"
+
+    sealed = runs_root / "run-1" / "phases" / "01" / relative
+    sealed.parent.mkdir(parents=True)
+    sealed.write_bytes(b"sealed")
+    twin = output_root / paths.PHASE_DIRS["01"] / relative
+    twin.parent.mkdir(parents=True)
+    twin.write_bytes(b"sealed")
+
+    destination = staging / "01_master_gis" / "data" / "boundary.gpkg"
+    plan = _PlannedResult(
+        source=sealed.resolve(),
+        destination=destination,
+        phase_id="01",
+        source_path=str(relative),
+        origin="pipeline-output",
+    )
+    targets = {sealed.resolve(): destination}
+
+    aliases = _compatibility_root_aliases(
+        [plan], runs_root=runs_root, output_root=output_root, source_targets=targets
+    )
+    assert aliases == {twin.resolve(): destination}
+
+    # No twin on disk is not an alias; the rebase must still fail loudly for a genuinely
+    # uncurated datasource rather than silently resolving to something else.
+    twin.unlink()
+    assert (
+        _compatibility_root_aliases(
+            [plan], runs_root=runs_root, output_root=output_root, source_targets=targets
+        )
+        == {}
+    )
+
+
+def test_aliases_never_displace_a_directly_curated_source(tmp_path):
+    """The sealed run copy stays authoritative; an alias only adds a second key for it."""
+
+    from mining_pipeline.core import paths
+    from mining_pipeline.core.results_view import (
+        _compatibility_root_aliases,
+        _PlannedResult,
+    )
+
+    runs_root = tmp_path / "runs"
+    output_root = tmp_path / "current"
+    relative = Path("data.gpkg")
+    sealed = runs_root / "run-1" / "phases" / "02" / relative
+    sealed.parent.mkdir(parents=True)
+    sealed.write_bytes(b"x")
+    twin = output_root / paths.PHASE_DIRS["02"] / relative
+    twin.parent.mkdir(parents=True)
+    twin.write_bytes(b"x")
+
+    own = tmp_path / "staging" / "own.gpkg"
+    plan = _PlannedResult(
+        source=sealed.resolve(),
+        destination=own,
+        phase_id="02",
+        source_path=str(relative),
+        origin="pipeline-output",
+    )
+    # The twin is already curated in its own right: it must keep its own destination.
+    existing = tmp_path / "staging" / "already-curated.gpkg"
+    targets = {sealed.resolve(): own, twin.resolve(): existing}
+
+    aliases = _compatibility_root_aliases(
+        [plan], runs_root=runs_root, output_root=output_root, source_targets=targets
+    )
+    assert aliases == {}

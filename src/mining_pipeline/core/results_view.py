@@ -21,6 +21,7 @@ from pydantic import (
 )
 
 from mining_pipeline.ai.fingerprint import sha256_file, sha256_value
+from mining_pipeline.core import paths
 from mining_pipeline.core.execution_policy import ExecutionMode
 from mining_pipeline.core.qgis_project import copy_qgz_rebased
 from mining_pipeline.core.run_artifacts import (
@@ -282,7 +283,18 @@ def materialize_results_view(
         )
         plans.extend(package_plans)
         source_targets = _validate_plans(plans, staging=staging)
-        files = _copy_artifacts(plans, staging=staging, source_targets=source_targets)
+        # Rebasing resolves a project's datasources wherever the project points; copying reads only
+        # the sealed run copy. The aliases belong to the first and must never widen the second.
+        rebase_targets = {
+            **source_targets,
+            **_compatibility_root_aliases(
+                plans,
+                runs_root=runs,
+                output_root=output,
+                source_targets=source_targets,
+            ),
+        }
+        files = _copy_artifacts(plans, staging=staging, source_targets=rebase_targets)
         review_digest: str | None = None
         if review_project is not None:
             review = _review_project_source(review_project, runs_root=runs)
@@ -291,7 +303,7 @@ def materialize_results_view(
             copy_qgz_rebased(
                 review,
                 destination,
-                copied_sources=source_targets,
+                copied_sources=rebase_targets,
                 require_mapped_sources=True,
             )
             if sha256_file(review) != review_digest:
@@ -467,6 +479,50 @@ def _review_package_targets(
     if len(package_ids) != len(set(package_ids)):
         raise ResultsViewError("the same review package was selected more than once")
     return tuple(plans), tuple(sorted(package_ids))
+
+
+def _compatibility_root_aliases(
+    plans: list[_PlannedResult],
+    *,
+    runs_root: Path,
+    output_root: Path,
+    source_targets: dict[Path, Path],
+) -> dict[Path, Path]:
+    """Also key each curated artifact by the compatibility output-root path of the same product.
+
+    A phase project may reference an earlier phase's deliverable - Phase 02's workspace opens on
+    the Phase 01 licence boundary, and the Phase 03 and 04 projects carry Phase 02 support layers.
+    Those references are written relative to the output root, because that is where the phase ran.
+    Curation keys the same products by their run-directory path, so the rebase found the file,
+    failed to find it in the mapping, and reported "no curated copy" - which fails the entire
+    results view rather than one layer.
+
+    The two locations are the same product by construction: ``runs/<id>/phases/NN/<rest>`` is the
+    sealed copy of ``<output_root>/<phase dir>/<rest>``. The alias records that correspondence so
+    the reference rebases onto the curated copy. It deliberately does not compare bytes: the
+    curated copy is the artifact being delivered, so a reference to that product must resolve to
+    it even if a later write left the compatibility tree stale.
+    """
+
+    aliases: dict[Path, Path] = {}
+    for plan in plans:
+        try:
+            relative = plan.source.relative_to(runs_root)
+        except ValueError:
+            continue
+        parts = relative.parts
+        if len(parts) < 4 or parts[1] != "phases":
+            continue
+        phase_directory = paths.PHASE_DIRS.get(parts[2])
+        if phase_directory is None:
+            continue
+        twin = output_root.joinpath(phase_directory, *parts[3:])
+        if not twin.is_file():
+            continue
+        resolved = twin.resolve()
+        if resolved not in source_targets:
+            aliases[resolved] = plan.destination
+    return aliases
 
 
 def _validate_plans(
