@@ -162,10 +162,12 @@ assert EVIDENCE_CATALOG_FORMAT_VERSION == "1.0.0"
 assert RUN_MANIFEST_FORMAT_VERSION == "2.3.0"
 assert SUPPORTED_RUN_MANIFEST_FORMAT_VERSIONS == {{"2.0.0", "2.1.0", "2.2.0", "2.3.0"}}
 assert PUBLICATION_MANIFEST_FORMAT_VERSION == "1.2.0"
-assert execution_policy.phase_policies[4].default_real_mode is ExecutionMode.LEGACY_COMPARATOR
-assert len(execution_policy.pending_source_gate_rules) == 1
-assert execution_policy.pending_source_gate_rules[0].source_phase_id == "03"
-assert execution_policy.pending_source_gate_rules[0].consumer_phase_id == "04"
+# Phase 04's default is the automated candidate generator; the legacy comparator remains
+# available for regression but is no longer what a real run selects. Changed together with the
+# 03 -> 04 pending-source gate in "allow provisional phase 04 comparator runs".
+assert execution_policy.phase_policies[4].phase_id == "04"
+assert execution_policy.phase_policies[4].default_real_mode is ExecutionMode.AUTOMATED
+assert len(execution_policy.pending_source_gate_rules) == 0
 binding = SourcePhaseBinding(
     phase_id="00",
     source_run_id="source-run",
@@ -175,12 +177,12 @@ binding = SourcePhaseBinding(
 assert binding.phase_id == "00"
 assert "P03-EVIDENCE-AUTHORITY-001" in {{item.requirement_id for item in phase03.requirements}}
 assert "P04-EVIDENCE-AUTHORITY-001" in {{item.requirement_id for item in phase04.requirements}}
-assert len(discrepancies.discrepancies) == 75
+assert len(discrepancies.discrepancies) == 78
 assert any(
     item.discrepancy_id == "METH-DISC-033"
     for item in discrepancies.discrepancies
 )
-assert discrepancies.discrepancies[-1].discrepancy_id == "METH-DISC-075"
+assert discrepancies.discrepancies[-1].discrepancy_id == "METH-DISC-078"
 assert len(discrepancies.unresolved()) == 0
 assert len(discrepancies.historical_unresolved()) == 23
 assert len(readiness.obligations) == 7
@@ -192,8 +194,13 @@ print(prompt.identity.sha256)
         [sys.executable, "-c", script],
         cwd=outside,
         env=smoke_env,
-        check=True,
+        check=False,
         capture_output=True,
         text=True,
+    )
+    # Not check=True. This test only runs in CI, so its failure output is all anyone gets; a bare
+    # CalledProcessError reports the whole 90-line script and hides the one assertion that broke.
+    assert result.returncode == 0, (
+        f"packaged-wheel smoke script failed (rc={result.returncode}):\n{result.stderr.strip()}"
     )
     assert len(result.stdout.strip()) == 64

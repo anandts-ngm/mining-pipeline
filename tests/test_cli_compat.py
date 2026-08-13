@@ -25,6 +25,19 @@ from mining_pipeline.pipeline import RunManifest
 runner = CliRunner()
 
 
+def _assert_mirrored_under_the_storage_slug(mirror_root: Path) -> None:
+    """The mirror directory is the lowercase storage slug, checked case-exactly.
+
+    ``(mirror_root / "Buduunkhad" / …).is_file()`` is not this assertion. Windows and macOS
+    resolve that against the real ``buduunkhad`` directory, so two tests kept asserting the
+    display name long after the code moved to the slug and only Linux CI could see it. Comparing
+    the listing makes the check case-exact on every platform.
+    """
+
+    assert [path.name for path in mirror_root.iterdir() if path.is_dir()] == ["buduunkhad"]
+    assert (mirror_root / "buduunkhad" / "run-summary.json").is_file()
+
+
 def test_help_lists_stable_core_commands() -> None:
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
@@ -280,7 +293,7 @@ def test_no_upload_still_refreshes_the_local_results_mirror(raw_archive, monkeyp
     )
 
     assert result.exit_code == 0, result.stdout
-    assert (mirror_root / "Buduunkhad" / "run-summary.json").is_file()
+    _assert_mirrored_under_the_storage_slug(mirror_root)
     assert not drive_root.exists()
 
 
@@ -313,7 +326,7 @@ def test_drive_failure_preserves_the_verified_local_mirror(
     assert result.exit_code == 2
     assert "local mirror remains verified" in result.output
     assert "synthetic Drive outage" in result.output
-    assert (mirror_root / "Buduunkhad" / "run-summary.json").is_file()
+    _assert_mirrored_under_the_storage_slug(mirror_root)
 
 
 def test_failed_run_exit_and_message_do_not_depend_on_upload_root(

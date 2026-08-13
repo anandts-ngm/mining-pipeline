@@ -163,14 +163,19 @@ def test_project_yaml_bytes_remain_at_the_legacy_baseline() -> None:
     """The reference area config changes only on purpose.
 
     Buduunkhad's config is the fixture every legacy-serialization test reads, so an incidental
-    edit to it moves the baseline those tests compare against. Pinning the bytes makes any change
+    edit to it moves the baseline those tests compare against. Pinning the content makes any change
     deliberate: update this hash in the same commit that changes the file, and check the legacy
     dump above still matches.
+
+    Line endings are normalised first. Hashing the raw bytes pinned whichever ending the working
+    copy happened to carry, so the test passed on a CRLF checkout and failed on every LF one - it
+    could not be green on Windows and Linux at the same time. What needs pinning is the content,
+    which is what the repository stores and what ``load_config`` reads.
     """
 
-    content = Path("config/areas/buduunkhad.yaml").read_bytes()
+    content = Path("config/areas/buduunkhad.yaml").read_bytes().replace(b"\r\n", b"\n")
     assert hashlib.sha256(content).hexdigest() == (
-        "65442bcf2a33ec9695228e9b38b9dca0f55eb1c7c348eb64f9359802d514321b"
+        "fa56fc2e748d406787e639243e3739451ae3b64befb383e56203709f7a3833dd"
     )
 
 
