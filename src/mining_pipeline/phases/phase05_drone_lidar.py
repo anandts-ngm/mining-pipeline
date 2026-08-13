@@ -13,14 +13,17 @@ from pathlib import Path
 
 from mining_pipeline.core import (
     drone_survey,
+    lidar_grid,
     lineaments,
     pdf_map,
     qgis_project,
     raster_writers,
     registers,
     vector_io,
+    vrt_mosaic,
 )
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
+from mining_pipeline.core.raw_guard import assert_not_raw_write
 from mining_pipeline.phases.base import Phase, PhaseResult, RunContext
 
 _BLOCK_COLUMNS = [
@@ -88,6 +91,12 @@ class Phase05DroneLidar(Phase):
         self._field_point_count = 0
         self._sample_point_count = 0
         self._object_height_path: Path | None = None
+        self._grid_results: dict[str, lidar_grid.GridResult] = {}
+        #: Per-block gridded DTM/DSM. Separate from ``_terrain_outputs``, which is the single
+        #: campaign DTM the terrain derivatives are built on; these are the per-block pair the
+        #: campaign one is assembled from, and the sealed inventory requires both to be declared.
+        self._block_terrain_outputs: tuple[Path, ...] = ()
+        self._ortho_vrt: vrt_mosaic.VrtResult | None = None
 
     def run(self, ctx: RunContext) -> PhaseResult:
         self.__init__()
@@ -146,6 +155,9 @@ class Phase05DroneLidar(Phase):
             target_epsg=ctx.config.target_epsg,
             survey=spec,
         )
+        # Terrain is regridded from the clouds before anything reads a block raster, so the
+        # register, the mosaic and every derivative describe the same models.
+        survey = self._regrid_terrain_from_point_clouds(ctx, survey, root)
         self._survey = survey
         self._block_rows = drone_survey.block_rows(
             survey,
@@ -334,6 +346,30 @@ class Phase05DroneLidar(Phase):
             f"merged a {ortho.output_resolution_m:g} m orthomosaic from {ortho.source_count} block "
             f"ortho(s) at {ortho.source_resolution_m:.4f} m; the per-block exports remain master"
         )
+
+        # The 0.10 m mosaic is a context layer: at a sixfold decimation it cannot answer whether a
+        # vein reaches the surface. The VRT can - it resolves to the blocks themselves, so a viewer
+        # reads full source detail for whatever is on screen and nothing is resampled down.
+        self._ortho_vrt = vrt_mosaic.build_vrt_mosaic(
+            tuple(
+                block.preferred_ortho.path
+                for block in survey.blocks
+                if block.preferred_ortho is not None
+            ),
+            raster_dir
+            / ctx.data_name(
+                "Drone_Orthomosaic_FullResolution",
+                crs_or_param=f"EPSG{ctx.config.target_epsg}",
+                ext="vrt",
+            ),
+        )
+        if self._ortho_vrt is not None:
+            self._surface_outputs = (*self._surface_outputs, self._ortho_vrt.path)
+            result.log(
+                f"full-resolution virtual mosaic: {self._ortho_vrt.gigapixels:,.1f} Gpx at "
+                f"{self._ortho_vrt.resolution_m:.4f} m over {self._ortho_vrt.source_count} block(s), "
+                f"{self._ortho_vrt.path.stat().st_size / 1024:,.0f} KB"
+            )
         self._project_path = self._write_qgis_project(
             ctx,
             root,
@@ -370,6 +406,7 @@ class Phase05DroneLidar(Phase):
                 self._coverage_path,
                 *((self._built_mosaic,) if self._built_mosaic is not None else ()),
                 *self._terrain_outputs,
+                *self._block_terrain_outputs,
                 *self._terrain_stack,
                 *self._surface_outputs,
                 *((self._drainage_path,) if self._drainage_path is not None else ()),
@@ -467,6 +504,120 @@ class Phase05DroneLidar(Phase):
             note="Scheduled for the next Phase 05 processing slice; per-block sources are inventoried.",
         )
         return report
+
+    def _regrid_terrain_from_point_clouds(self, ctx: RunContext, survey, root: Path):
+        """Replace the delivered per-block DEM/DSM with models gridded from the point clouds.
+
+        The delivered pair could not be used together. Each dem.tif covered two to three times the
+        area its cloud spans - a quarter to a third of it carried data - and each dsm.tif arrived
+        at its own resolution, 0.051 to 0.100 m across neighbouring blocks, against a uniform 0.5 m
+        DEM. Their elevations were sound to about five centimetres; the coverage and the gridding
+        were not, and no downstream resample repairs that.
+
+        Gridding both from the cloud puts them on one grid at one resolution, which is what makes
+        the object-height model a measurement rather than a resampling artefact. A block with no
+        cloud keeps whatever it was delivered, and says so in the register.
+        """
+
+        import dataclasses
+        from concurrent.futures import ProcessPoolExecutor
+
+        resolution = ctx.config.phase05_survey.terrain_grid_resolution_m
+        target = root / "03_Raster_Products" / "01_Block_Terrain"
+        target.mkdir(parents=True, exist_ok=True)
+
+        pending, blocks, regridded = [], [], 0
+        for block in survey.blocks:
+            if block.point_cloud is None or block.point_cloud.open_status == "fail":
+                self._notes.append(
+                    f"{block.block_id}: no readable point cloud; delivered rasters kept"
+                )
+                blocks.append(block)
+                continue
+            pending.append(
+                (
+                    block,
+                    target / f"{block.block_id}_DTM_{resolution:g}m.tif",
+                    target / f"{block.block_id}_DSM_{resolution:g}m.tif",
+                )
+            )
+
+        # One block's gridding never looks at another's, so the only shared resource is the disk.
+        # Serially this is seven seconds a block; across a campaign that is the difference between
+        # a coffee and a lunch.
+        workers = min(vrt_mosaic.worker_count(), max(1, len(pending)))
+        if pending:
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                futures = {
+                    pool.submit(
+                        lidar_grid.grid_point_cloud,
+                        block.point_cloud.path,
+                        dtm_path=dtm_path,
+                        dsm_path=dsm_path,
+                        resolution=resolution,
+                        target_epsg=ctx.config.target_epsg,
+                    ): (block, dtm_path, dsm_path)
+                    for block, dtm_path, dsm_path in pending
+                }
+                written: list[Path] = []
+                for future, (block, dtm_path, dsm_path) in futures.items():
+                    self._grid_results[block.block_id] = future.result()
+                    written.extend((dtm_path, dsm_path))
+                    regridded += 1
+                    blocks.append(
+                        dataclasses.replace(
+                            block,
+                            dem=drone_survey.inspect_raster(dtm_path, root),
+                            dsm=drone_survey.inspect_raster(dsm_path, root),
+                        )
+                    )
+            self._block_terrain_outputs = tuple(sorted(written))
+            blocks.sort(key=lambda item: item.block_number)
+            self._notes.append(f"block terrain gridded across {workers} worker process(es)")
+            if ctx.config.phase05_survey.write_terrain_to_campaign:
+                self._mirror_terrain_to_campaign(ctx, blocks)
+        if regridded:
+            mean_cover = sum(r.dtm_coverage for r in self._grid_results.values()) / regridded
+            self._notes.append(
+                f"gridded {regridded} block terrain pair(s) from point clouds at {resolution:g} m; "
+                f"mean DTM coverage {mean_cover:.1%}"
+            )
+        # A campaign mosaic built from the delivered rasters no longer describes these blocks.
+        return dataclasses.replace(survey, blocks=tuple(blocks), final_dem=None)
+
+    def _mirror_terrain_to_campaign(self, ctx: RunContext, blocks: list) -> None:
+        """Place each block's gridded terrain beside the cloud it was derived from.
+
+        A block directory holds what that block is: the point cloud, the orthophoto, and the
+        terrain the cloud implies. Anything reading a block then reads a complete one without
+        knowing where this pipeline keeps its outputs. The sealed copy under the run stays the
+        deliverable of record - this is a mirror, refreshed on every run so it cannot go stale.
+
+        The registered raw archive is explicitly excluded. That tree is checksummed against a
+        baseline and must stay byte-stable; the campaign directory is not and does not.
+        """
+
+        import shutil
+
+        raw_root = ctx.raw_root
+        written = 0
+        for block in blocks:
+            for source, name in ((block.dem, "dtm.tif"), (block.dsm, "dsm.tif")):
+                if source is None or not source.path.is_file():
+                    continue
+                target = block.source_directory / name
+                assert_not_raw_write(target, raw_root)
+                # A campaign laid out inside the output root - as the synthetic fixtures are -
+                # makes the mirror its own source; copying a file onto itself fails on Windows
+                # rather than being a no-op.
+                if target.resolve() == source.path.resolve():
+                    continue
+                shutil.copy2(source.path, target)
+                written += 1
+        if written:
+            self._notes.append(
+                f"mirrored {written} terrain raster(s) into the campaign block directories"
+            )
 
     def _write_interpretation_package(self, ctx: RunContext, root: Path, coverage) -> Path:
         import fiona

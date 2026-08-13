@@ -313,3 +313,39 @@ def test_outcrop_draft_returns_nothing_rather_than_something(tmp_path):
         target_epsg=32649,
     )
     assert outcrops.empty
+
+
+def test_phase05_declares_every_publishable_file_it_writes(project, monkeypatch):
+    """Whatever the phase leaves in its directory must also be in ``result.outputs``.
+
+    A real Sant run failed sealing with eighteen unrecorded block terrain rasters: the gridding
+    step wrote them and never declared them. The end-to-end test above missed it because its
+    synthetic clouds are unreadable, so the gridding branch never ran. Comparing the declared set
+    against the written set catches the whole class rather than that one step, and needs no
+    fixture to keep in sync with whatever the phase produces next.
+    """
+
+    from mining_pipeline.core.run_artifacts import is_publishable_relative
+
+    config, register, work = project
+    campaign = _campaign(work / "campaign")
+    monkeypatch.setenv("MINING_PIPELINE_PHASE05_SOURCE_ROOT", str(campaign))
+    _phase04_output(config)
+    phase = Phase05DroneLidar()
+    ctx = RunContext(config=config, register=register, run_id="phase05-inventory")
+
+    phase.prepare(ctx)
+    result = phase.run(ctx)
+
+    root = ctx.phase_dir(phase.id).resolve()
+    declared = {
+        path.resolve().relative_to(root).as_posix()
+        for path in result.outputs
+        if path.resolve().is_relative_to(root)
+    }
+    written = {
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*")
+        if path.is_file() and is_publishable_relative(path.relative_to(root))
+    }
+    assert not (written - declared), f"written but never declared: {sorted(written - declared)}"

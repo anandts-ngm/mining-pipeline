@@ -68,6 +68,14 @@ class InputRecord(BaseModel):
     methodology_action: str = ""
     is_sidecar: bool = False
     parent_file: str = ""
+    #: What Phase 02 should do with this raster, when it is one.
+    #:
+    #: ``file_type`` says "raster" for an elevation model, a hillshade, a multispectral composite
+    #: and a basemap alike, so Phase 02 told them apart by input number - sets describing
+    #: Buduunkhad's register. A second area whose numbers happened to land in those sets inherited
+    #: another licence's routing and per-band tuning by coincidence. Stating the role here is the
+    #: register saying what a file is for; blank leaves the legacy numbering in charge.
+    processing_role: str = ""
 
     @field_validator("primary_phase", mode="before")
     @classmethod
@@ -253,6 +261,18 @@ class Phase05SurveyConfig(BaseModel):
     #: Resolution of the full-area surface model, in metres. Built on the terrain grid so the two
     #: subtract directly into an object-height model.
     surface_resolution_m: float = 0.50
+    #: Cell size for the DTM and DSM gridded from each block's point cloud, in metres. At the
+    #: campaign's ~130 points/m2 a 0.5 m cell averages roughly 32 returns, and 0.25 m remains well
+    #: supported if finer micro-relief is wanted.
+    terrain_grid_resolution_m: float = 0.5
+    #: Write each block's gridded DTM/DSM back beside the point cloud it came from.
+    #:
+    #: The campaign directory is the source of truth for a block: its cloud, its orthophoto, and
+    #: now the terrain those imply. Keeping them together means anything reading a block reads a
+    #: complete one, rather than having to know where this pipeline happens to put its outputs.
+    #: The sealed copy under the run remains the deliverable; this is a mirror of it. Never
+    #: applies to the registered raw archive, which stays byte-stable under its checksum baseline.
+    write_terrain_to_campaign: bool = True
     #: Contour interval for the drone terrain, in metres. Phase 02 uses 20 m against a 12.5 m
     #: regional DEM; a 0.5 m drone DTM carries structure two orders of magnitude finer.
     contour_interval_m: float = 1.0
