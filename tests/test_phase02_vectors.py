@@ -288,3 +288,45 @@ def test_intersections_require_a_real_angle_between_trends():
         ]
     )
     assert lineament_intersections(near_parallel).empty
+
+
+def test_working_dem_normalizes_positive_nodata(tmp_path):
+    """int16 nodata 32767 must not survive into the surface WhiteboxTools fills.
+
+    The clipped ALOS DEM is int16/32767 with about a third of its bounding box nodata. Read as
+    terrain, that walls the real ground into one huge depression: the shipped run came back with a
+    filled surface spanning 1673..98303 m and contours that were 98.6% spurious.
+    """
+
+    arr = np.full((40, 40), 32767, dtype="int16")
+    arr[10:30, 10:30] = np.arange(1500, 1900, dtype="int16").reshape(20, 20)
+    dem = _write_raster(tmp_path / "dem.tif", arr, nodata=32767)
+
+    low, high = hydrology._working_dem(dem, tmp_path / "work.tif")
+
+    assert (low, high) == (1500.0, 1899.0)
+    with rasterio.open(tmp_path / "work.tif") as ds:
+        assert ds.dtypes[0] == "float32"
+        assert ds.nodata == hydrology._WORKING_NODATA
+        band = ds.read(1, masked=True)
+    assert band.max() == 1899.0
+    assert int(band.mask.sum()) == arr.size - 400
+
+
+def test_fill_guard_rejects_a_surface_outside_its_source_range(tmp_path):
+    """The guard, not the eye, is what catches nodata-as-terrain next time."""
+
+    filled = _write_raster(
+        tmp_path / "filled.tif",
+        np.full((10, 10), 98303.0, dtype="float32"),
+        nodata=hydrology._WORKING_NODATA,
+    )
+    with pytest.raises(hydrology.HydrologyError, match="outside its source range"):
+        hydrology._assert_fill_preserved_terrain(filled, 1509.0, 2170.0)
+
+    ok = _write_raster(
+        tmp_path / "ok.tif",
+        np.full((10, 10), 1600.0, dtype="float32"),
+        nodata=hydrology._WORKING_NODATA,
+    )
+    hydrology._assert_fill_preserved_terrain(ok, 1509.0, 2170.0)

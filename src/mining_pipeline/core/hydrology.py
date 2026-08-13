@@ -20,6 +20,12 @@ class HydrologyError(RuntimeError):
     """Raised when the hydrology chain cannot run (whitebox missing/failed, bad DEM)."""
 
 
+#: Nodata for the working copy handed to WhiteboxTools. Negative and far below any real elevation,
+#: so a tool that ignored the tag entirely would produce visibly wrong output rather than quietly
+#: plausible output - which is exactly how the 32767 defect survived (see :func:`_working_dem`).
+_WORKING_NODATA = -9999.0
+
+
 @dataclass(frozen=True)
 class HydrologyParams:
     """Deterministic defaults; the stream threshold follows the DEM guide's 12.5 m row
@@ -45,6 +51,68 @@ def find_whitebox():
         return wbt
     except Exception:  # noqa: BLE001 - optional dependency, any failure -> unavailable
         return None
+
+
+def _working_dem(dem_path: Path, destination: Path) -> tuple[float, float]:
+    """Write a float32 copy with an unmistakable nodata, and return the true elevation range.
+
+    The clipped DEM arrives as int16 with nodata 32767, and roughly a third of the bounding box is
+    nodata because the clip follows the licence polygon rather than a rectangle. WhiteboxTools read
+    those 32767s as terrain: the real ground then looked like one enormous depression walled in at
+    32767, ``FillDepressions`` flooded it, and the filled surface came back spanning 1673 to 98303 m
+    against a true 1509 to 2170. Every product downstream of the fill inherited that - contours came
+    out 98.6% spurious and took seventeen minutes to trace, and the flow directions behind the
+    drainage network and watersheds were computed on a valley floor flooded 164 m deep.
+
+    Casting to float32 with a negative nodata removes the ambiguity: 32767 is a plausible elevation
+    in millimetres or centimetres and -9999 is not plausible as anything.
+    """
+
+    import numpy as np
+    import rasterio
+
+    with rasterio.open(dem_path) as source:
+        band = source.read(1, masked=True)
+        profile = source.profile.copy()
+    mask = np.ma.getmaskarray(band)
+    if mask.all():
+        raise HydrologyError(f"DEM {Path(dem_path).name} has no valid cells")
+    values = np.asarray(band.data, dtype="float32")
+    # Untiled: this is a scratch copy WhiteboxTools reads once, and a COG profile inherited from
+    # the source carries a tile size that GDAL rejects on small rasters.
+    profile.update(driver="GTiff", dtype="float32", nodata=_WORKING_NODATA, compress="DEFLATE")
+    for key in ("tiled", "blockxsize", "blockysize", "interleave"):
+        profile.pop(key, None)
+    with rasterio.open(destination, "w", **profile) as target:
+        target.write(np.where(mask, _WORKING_NODATA, values).astype("float32"), 1)
+    valid = values[~mask]
+    return float(valid.min()), float(valid.max())
+
+
+def _assert_fill_preserved_terrain(filled: Path, low: float, high: float) -> None:
+    """Fail loudly if depression filling left the surface outside its own DEM's range.
+
+    Filling raises sinks, so the minimum may rise and the maximum must not move. A result outside
+    the source range means nodata was consumed as terrain - the defect this guard exists for was
+    invisible for as long as nothing checked, because a corrupted surface still produces contours
+    and catchments that look like contours and catchments.
+    """
+
+    import numpy as np
+    import rasterio
+
+    with rasterio.open(filled) as source:
+        band = source.read(1, masked=True)
+    valid = np.asarray(band.compressed(), dtype="float64")
+    if valid.size == 0:
+        raise HydrologyError("FillDepressions produced no valid cells")
+    # One interval of headroom: filling is allowed to raise sinks, not to invent new summits.
+    if valid.max() > high + 1.0 or valid.min() < low - 1.0:
+        raise HydrologyError(
+            f"FillDepressions left the DEM outside its source range: "
+            f"filled {valid.min():.0f}..{valid.max():.0f} vs source {low:.0f}..{high:.0f} "
+            "(nodata almost certainly read as terrain)"
+        )
 
 
 def build_hydrology(
@@ -84,7 +152,12 @@ def build_hydrology(
         if ret != 0 or not out.exists():
             raise HydrologyError(f"WhiteboxTools {tool} failed (ret={ret}, missing {out.name})")
 
-    _run("FillDepressions", wbt.fill_depressions(str(dem_path), str(filled)), filled)
+    # Every tool below reads the filled surface, so the nodata normalization has to happen before
+    # the fill rather than anywhere later.
+    working = workdir / "dem_input.tif"
+    low, high = _working_dem(dem_path, working)
+    _run("FillDepressions", wbt.fill_depressions(str(working), str(filled)), filled)
+    _assert_fill_preserved_terrain(filled, low, high)
     _run("D8Pointer", wbt.d8_pointer(str(filled), str(d8ptr)), d8ptr)
     _run(
         "D8FlowAccumulation",
