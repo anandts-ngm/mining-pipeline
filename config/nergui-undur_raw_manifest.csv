@@ -1,0 +1,89 @@
+no,evidence_group,filename,file_type,is_sidecar,parent_file,drive_file_id,drive_size_bytes,drive_theme_folder,match_status
+1,01_Boundary,Nergui_undur.shp,vector,false,,1fl_Sx1BQVrFcB2T_nc_M8HVMTkjUFe1j,6236,01_Boundary,matched
+2,01_Boundary,Nergui_undur.cpg,sidecar,true,Nergui_undur.shp,1nO5p3USNS0Az87rM7HcHxzKyTfUHq1eL,5,01_Boundary,matched
+3,01_Boundary,Nergui_undur.dbf,sidecar,true,Nergui_undur.shp,1NmYac-_gIjynVcVJMe0fevrKhN2vXThy,1159,01_Boundary,matched
+4,01_Boundary,Nergui_undur.prj,sidecar,true,Nergui_undur.shp,1vOuCBLdTaqMfG5RWd8ljX3KKFpJcBBUK,402,01_Boundary,matched
+5,01_Boundary,Nergui_undur.shx,sidecar,true,Nergui_undur.shp,1JuHCGKXdpTO1WWD_WZTWx3zI-McoPlgM,108,01_Boundary,matched
+6,01_Boundary,SANT.shp,vector,false,,1MEqv4Fn_SyTFpHA-H0TQTsCFt57z2SoI,300,01_Boundary,matched
+7,01_Boundary,SANT.cpg,sidecar,true,SANT.shp,1QP3CgecQkR_yK7XMvxryyDeNPTU2Cnmq,5,01_Boundary,matched
+8,01_Boundary,SANT.dbf,sidecar,true,SANT.shp,1VeoL4uDGD7zcysRSzV2n7kKdDL0akbIb,507,01_Boundary,matched
+9,01_Boundary,SANT.prj,sidecar,true,SANT.shp,1fvaSMihPogXXyqg04SijPNcA5_jAZBlY,402,01_Boundary,matched
+10,01_Boundary,SANT.shx,sidecar,true,SANT.shp,1Bm79cN7zamkA7ynma10nzEKrBkkix0nD,108,01_Boundary,matched
+11,02_Topography,Alos_Palsar_DEM_12.5m.tif,raster,false,,1ZsGF-A60JcfOuB_FyYYh5etHTkyZ_ouE,5117116,02_Topography,matched
+12,03_Geology,34.jpg,image_scan,false,,1q2m597pSIc2FQ9Uy6_Zd9ekclN1NVFvL,9967505,03_Geology,matched
+13,03_Geology,Nergui_undur_2026.gpkg,vector,false,,1pjpLP399x-AKlV2xOzaLofpfW1Fz7yy6,2191360,03_Geology,matched
+14,03_Geology,Alteratio_Si.shp,vector,false,,,7772,,local-only
+15,03_Geology,Alteratio_Si.cpg,sidecar,true,Alteratio_Si.shp,,5,,local-only
+16,03_Geology,Alteratio_Si.dbf,sidecar,true,Alteratio_Si.shp,,459,,local-only
+17,03_Geology,Alteratio_Si.prj,sidecar,true,Alteratio_Si.shp,,402,,local-only
+18,03_Geology,Alteratio_Si.shx,sidecar,true,Alteratio_Si.shp,,124,,local-only
+19,03_Geology,Sulfide_zone.shp,vector,false,,,572,,local-only
+20,03_Geology,Sulfide_zone.cpg,sidecar,true,Sulfide_zone.shp,,5,,local-only
+21,03_Geology,Sulfide_zone.dbf,sidecar,true,Sulfide_zone.shp,,179,,local-only
+22,03_Geology,Sulfide_zone.prj,sidecar,true,Sulfide_zone.shp,,402,,local-only
+23,03_Geology,Sulfide_zone.shx,sidecar,true,Sulfide_zone.shp,,108,,local-only
+24,03_Geology,Thrust_faults.shp,vector,false,,,1084,,local-only
+25,03_Geology,Thrust_faults.cpg,sidecar,true,Thrust_faults.shp,,5,,local-only
+26,03_Geology,Thrust_faults.dbf,sidecar,true,Thrust_faults.shp,,210,,local-only
+27,03_Geology,Thrust_faults.prj,sidecar,true,Thrust_faults.shp,,402,,local-only
+28,03_Geology,Thrust_faults.shx,sidecar,true,Thrust_faults.shp,,108,,local-only
+29,03_Geology,AlteratioN_Argilic.shp,vector,false,,,6572,,local-only
+30,03_Geology,Sant_geology.shp,vector,false,,1sAn6_WMvwoffVIO8uF9pxVA46IZH-i-Q,86436,03_Geology,matched
+31,03_Geology,Sant_geology.cpg,sidecar,true,Sant_geology.shp,1WWYYHNyeZJlu77HS9btksBeqltF8Ftz0,5,03_Geology,matched
+32,03_Geology,Sant_geology.dbf,sidecar,true,Sant_geology.shp,1hOvSAFVm-wTMtLWzrLcWlLIrHjvYCPqy,1285,03_Geology,matched
+33,03_Geology,Sant_geology.prj,sidecar,true,Sant_geology.shp,15NdPu0znH7NZetPHAmlGkocRk86MdgEH,402,03_Geology,matched
+34,03_Geology,Sant_geology.shx,sidecar,true,Sant_geology.shp,1_y0BK_U3fypuK-8u29Q1vhDLOW1YnoP0,220,03_Geology,matched
+35,03_Geology,Sant_Geology_Final_Map_20260811.jpg,image_scan,false,,,441462,03_Geology,local-only
+36,03_Geology,Sant_Geology_Integrated_20260811.gpkg,vector,false,,,311296,03_Geology,local-only
+37,04_Geochemistry,NU26_all_sampling.xlsx,table,false,,,1589204,,local-only
+38,04_Geochemistry,NU26_XRF_нэгдсэн_үр_дүн20260804.xlsx,table,false,,1E_ccuC4r7x_7Dje4l0lCHy5llom8RCjB,1297570,04_Geochemistry,matched
+39,04_Geochemistry,NU26_Au_fire_assay_15.csv,table,false,,1Uo52b4EpCjNl-8ioBLZwN4EKlwUaTgzk,1035,04_Geochemistry,matched
+40,04_Geochemistry,NU26_SGS_ICM40B_batch_109.csv,table,false,,1lGfGTIiE__0k_DSZte2XBELKSpNiLhE-,10104,04_Geochemistry,matched
+41,04_Geochemistry,NU26_SGS_submission_list.xlsx,table,false,,1AfT17ekVvxxZLCwBWDZ1m1jFOXpQfumf,17196,04_Geochemistry,matched
+42,04_Geochemistry,NU26_сарнилын_хүрээ_UTM49N.csv,table,false,,18z0Syv5U6ttdgRzW7JtjMdcv1kv0VtgZ,593956,04_Geochemistry,matched
+43,06_Remote_Sensing,Advanced_Argillic_B04_B06_LicenseOnly.tif,raster,false,,,353767,,local-only
+44,06_Remote_Sensing,Carbonate_MgOH_B08_B09_LicenseOnly.tif,raster,false,,,335183,,local-only
+45,06_Remote_Sensing,Chlorite_Epidote_MgOH_B07_B08_LicenseOnly.tif,raster,false,,,342419,,local-only
+46,06_Remote_Sensing,Clay_AlOH_B05_B06_LicenseOnly.tif,raster,false,,,353611,,local-only
+47,06_Remote_Sensing,Ferric_Iron_B02_B01_LicenseOnly.tif,raster,false,,,547112,,local-only
+48,06_Remote_Sensing,NDVI_B03N_B02_LicenseOnly.tif,raster,false,,,578680,,local-only
+49,06_Remote_Sensing,Quartz_Rich_B14_B12_LicenseOnly.tif,raster,false,,,528999,,local-only
+50,06_Remote_Sensing,Silica_B13_B12_LicenseOnly.tif,raster,false,,,523900,,local-only
+51,06_Remote_Sensing,Advanced_Argillic_B04_B06_WorkingArea.tif,raster,false,,,1203301,,local-only
+52,06_Remote_Sensing,Carbonate_MgOH_B08_B09_WorkingArea.tif,raster,false,,,1056926,,local-only
+53,06_Remote_Sensing,Chlorite_Epidote_MgOH_B07_B08_WorkingArea.tif,raster,false,,,1080253,,local-only
+54,06_Remote_Sensing,Clay_AlOH_B05_B06_WorkingArea.tif,raster,false,,,1150683,,local-only
+55,06_Remote_Sensing,Ferric_Iron_B02_B01_WorkingArea.tif,raster,false,,,2051679,,local-only
+56,06_Remote_Sensing,NDVI_B03N_B02_WorkingArea.tif,raster,false,,,2174495,,local-only
+57,06_Remote_Sensing,Quartz_Rich_B14_B12_WorkingArea.tif,raster,false,,,1949334,,local-only
+58,06_Remote_Sensing,Silica_B13_B12_WorkingArea.tif,raster,false,,,1926138,,local-only
+59,06_Remote_Sensing,threshold_values_MN.csv,table,false,,,1649,,local-only
+60,06_Remote_Sensing,NerguiUndur_SantUul_B01_F01_Survey_Metadata_M400_L3_2026.xlsx,table,false,,CONTROL / UAV SURVEY METADATA; supporting provenance and QA evidence.,197684,06_Remote_Sensing,matched
+61,06_Remote_Sensing,NerguiUndur_SantUul_B01_F02_Survey_Metadata_M400_L3_2026.xlsx,table,false,,CONTROL / UAV SURVEY METADATA; supporting provenance and QA evidence.,94841,06_Remote_Sensing,matched
+62,06_Remote_Sensing,NerguiUndur_SantUul_B02_F01_Survey_Metadata_M400_L3_2026.xlsx,table,false,,CONTROL / UAV SURVEY METADATA; supporting provenance and QA evidence.,110146,06_Remote_Sensing,matched
+63,06_Remote_Sensing,NerguiUndur_SantUul_B02_F02_Survey_Metadata_M400_L3_2026.xlsx,table,false,,CONTROL / UAV SURVEY METADATA; supporting provenance and QA evidence.,142396,06_Remote_Sensing,matched
+64,06_Remote_Sensing,NerguiUndur_SantUul_B02_F03_Survey_Metadata_M400_L3_2026.xlsx,table,false,,CONTROL / UAV SURVEY METADATA; supporting provenance and QA evidence.,47158,06_Remote_Sensing,matched
+65,06_Remote_Sensing,NerguiUndur_SantUul_B03_Survey_Metadata_M400_L3_2026.xlsx,table,false,,CONTROL / UAV SURVEY METADATA; supporting provenance and QA evidence.,277497,06_Remote_Sensing,matched
+66,06_Remote_Sensing,NerguiUndur_SantUul_B04_Survey_Metadata_M400_L3_2026.xlsx,table,false,,CONTROL / UAV SURVEY METADATA; supporting provenance and QA evidence.,306763,06_Remote_Sensing,matched
+67,06_Remote_Sensing,NerguiUndur_SantUul_B05_F01_Survey_Metadata_M400_L3_2026.xlsx,table,false,,CONTROL / UAV SURVEY METADATA; supporting provenance and QA evidence.,22232,06_Remote_Sensing,matched
+68,06_Remote_Sensing,NerguiUndur_SantUul_B05_F02_Survey_Metadata_M400_L3_2026.xlsx,table,false,,CONTROL / UAV SURVEY METADATA; supporting provenance and QA evidence.,231134,06_Remote_Sensing,matched
+69,06_Remote_Sensing,NerguiUndur_SantUul_B05_F03_Survey_Metadata_M400_L3_2026.xlsx,table,false,,CONTROL / UAV SURVEY METADATA; supporting provenance and QA evidence.,35694,06_Remote_Sensing,matched
+70,06_Remote_Sensing,NerguiUndur_SantUul_B05_F04_Survey_Metadata_M400_L3_2026.xlsx,table,false,,CONTROL / UAV SURVEY METADATA; supporting provenance and QA evidence.,79296,06_Remote_Sensing,matched
+71,06_Remote_Sensing,NerguiUndur_SantUul_B06_Survey_Metadata_M400_L3_2026.xlsx,table,false,,CONTROL / UAV SURVEY METADATA; supporting provenance and QA evidence.,398178,06_Remote_Sensing,matched
+72,06_Remote_Sensing,NerguiUndur_SantUul_B07_Survey_Metadata_M400_L3_2026.xlsx,table,false,,CONTROL / UAV SURVEY METADATA; supporting provenance and QA evidence.,280978,06_Remote_Sensing,matched
+73,06_Remote_Sensing,NerguiUndur_SantUul_B08_Survey_Metadata_M400_L3_2026.xlsx,table,false,,CONTROL / UAV SURVEY METADATA; supporting provenance and QA evidence.,314897,06_Remote_Sensing,matched
+74,06_Remote_Sensing,NerguiUndur_SantUul_B09_Survey_Metadata_M400_L3_2026.xlsx,table,false,,CONTROL / UAV SURVEY METADATA; supporting provenance and QA evidence.,305459,06_Remote_Sensing,matched
+75,06_Remote_Sensing,T49UFQ_20250527_Geo.tif,raster,false,,,218825386,,local-only
+76,06_Remote_Sensing,T49UFQ_20250527_Lith.tif,raster,false,,,536599641,,local-only
+77,06_Remote_Sensing,T49UFQ_20250527_True.tif,raster,false,,,218825381,,local-only
+78,07_Previous_Exploration,Sant_geochem.gpkg,vector,false,,,4124672,,local-only
+79,07_Previous_Exploration,sant_historical_DH50_spectral_assays.csv,table,false,,,2135,,local-only
+80,07_Previous_Exploration,sant_historical_drillhole_collars.csv,table,false,,,599,,local-only
+81,07_Previous_Exploration,sant_historical_drillhole_geology_intervals.csv,table,false,,,3083,,local-only
+82,07_Previous_Exploration,sources.csv,table,false,,,898,,local-only
+83,07_Previous_Exploration,1NU_XV023099_F3694_tsoonog_burtgel_updated__1_ (1).xlsx,table,false,,,266413,,local-only
+84,07_Previous_Exploration,Old_well.shp,vector,false,,,232,,local-only
+85,07_Previous_Exploration,Old_well.cpg,sidecar,true,Old_well.shp,,5,,local-only
+86,07_Previous_Exploration,Old_well.dbf,sidecar,true,Old_well.shp,,5008,,local-only
+87,07_Previous_Exploration,Old_well.prj,sidecar,true,Old_well.shp,,402,,local-only
+88,07_Previous_Exploration,Old_well.shx,sidecar,true,Old_well.shp,,124,,local-only

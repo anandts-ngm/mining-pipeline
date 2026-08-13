@@ -78,7 +78,23 @@ _SENTINEL = {74, 77, 78}  # received composites/ratio stacks -> reproject+clip(1
 _BASEMAP_NOCLIP = {75}  # 2.4 m Google basemap -> reproject only
 _BASEMAP_CLIP = {76}  # 0.15 m high-res basemap -> reproject + clip 1 km
 _KOMPSAT_BANDS = {24, 28, 32, 36, 40}
-_ASTER_HDF = {73}  # frozen support chain when HDF4-capable gdalwarp exists, else method note
+#: Buduunkhad's ASTER granule. Retained because that chain's outputs are byte-pinned against this
+#: exact input number, but membership is no longer decided by it: an area that registers its ASTER
+#: source at a different number, or registers no primary granule at all, is answered by
+#: :func:`_is_aster_primary_source` instead.
+_ASTER_HDF = {73}
+
+
+def _is_aster_primary_source(rec: object) -> bool:
+    """Whether a registered input is a primary ASTER granule this phase can process.
+
+    The band maths needs the granule, not a picture of its result. An area that arrives with
+    alteration indices already computed elsewhere has no primary source here, and saying so is
+    different from saying the chain failed.
+    """
+
+    return getattr(rec, "file_type", "") == "hdf" or getattr(rec, "no", None) in _ASTER_HDF
+
 
 _DEM_CLIP_M = 5000
 _SENTINEL_CLIP_M = 1000
@@ -242,8 +258,8 @@ class Phase02RemoteSensing(Phase):
         sentinel_dir = pdir / "01_Sentinel2_SNAP13" / "06_Export_EPSG32647"
         basemap_dir = pdir / "05_Basemap_Google_HighRes" / "02_Reproject_Clip"
 
-        for rec in sorted(ctx.records_by_numbers(self.input_numbers), key=lambda r: r.no):
-            if rec.no in _ASTER_HDF:
+        for rec in sorted(self.records(ctx), key=lambda r: r.no):
+            if _is_aster_primary_source(rec):
                 self._rows.append(self._do_aster(ctx, rec, pdir, dem_aoi))
                 continue
             if rec.no in _KOMPSAT_BANDS:
@@ -1552,17 +1568,36 @@ class Phase02RemoteSensing(Phase):
                 "acceptable: ASTER is support evidence."
             ),
         )
-        report.add(
-            "ASTER exact-source technical readiness recorded",
-            RECORDED_ACCEPTANCE,
-            decision=Decision.PASS if self._aster_readiness_path is not None else Decision.FAIL,
-            note=(
-                f"Machine-readable result: {self._aster_readiness_status.value}; "
-                "technical readiness remains distinct from geological acceptance."
-                if self._aster_readiness_status is not None
-                else "No exact-source ASTER readiness record was emitted."
-            ),
-        )
+        # An area that registers no primary ASTER granule is not an area whose ASTER chain failed.
+        # Sant arrives with alteration indices already computed elsewhere: there is no granule to
+        # establish readiness over, and reporting that absence as a failure would block a phase
+        # that has nothing left to do.
+        aster_primary_registered = any(_is_aster_primary_source(rec) for rec in self.records(ctx))
+        if not aster_primary_registered:
+            report.add(
+                "ASTER exact-source technical readiness recorded",
+                RECORDED_ACCEPTANCE,
+                decision=Decision.NA,
+                note=(
+                    "No primary ASTER granule is registered for this area; any ASTER index present "
+                    "is a received derivative computed outside this pipeline, and its readiness is "
+                    "the responsibility of whoever produced it."
+                ),
+            )
+        else:
+            report.add(
+                "ASTER exact-source technical readiness recorded",
+                RECORDED_ACCEPTANCE,
+                decision=(
+                    Decision.PASS if self._aster_readiness_path is not None else Decision.FAIL
+                ),
+                note=(
+                    f"Machine-readable result: {self._aster_readiness_status.value}; "
+                    "technical readiness remains distinct from geological acceptance."
+                    if self._aster_readiness_status is not None
+                    else "No exact-source ASTER readiness record was emitted."
+                ),
+            )
         hydro_ok = self._hydrology_note and not self._hydrology_note.startswith(
             ("skipped", "failed")
         )

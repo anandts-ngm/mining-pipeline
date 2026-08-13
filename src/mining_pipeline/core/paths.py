@@ -8,6 +8,7 @@ sensible standard set.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 # Ordered phase id -> top-level folder name (exactly per the methodology).
@@ -98,3 +99,50 @@ def build_full_tree(output_root: Path) -> list[Path]:
     """Create the full 00-99 phase tree. Returns the list of phase directories."""
     ensure_dir(output_root)
     return [build_phase_tree(output_root, pid) for pid in PHASE_DIRS]
+
+
+#: Win32's extended-length opt-out, spelled out as its four characters so no quoting layer between
+#: here and the filesystem can quietly eat one of them - which is exactly how it first shipped
+#: as a three-character prefix that Windows rejected as invalid syntax.
+_EXTENDED_PREFIX = "\\" + "\\" + "?" + "\\"
+
+
+def windows_long_path(path: Path) -> str:
+    r"""A path Windows will accept past its 260-character limit.
+
+    Win32 refuses a path over ``MAX_PATH`` unless the machine sets ``LongPathsEnabled``, which is
+    off by default and is not something a pipeline can assume. The ``\\?\`` prefix opts a single
+    call out of that limit. It only applies to a fully-qualified path with no ``.`` or ``..``
+    segments and no forward slashes, so the path is resolved first.
+
+    This is not hypothetical depth: mirroring one exploration area's raw sub-paths under the
+    Phase 00 archive produced a 265-character target, and the copy failed with a bare
+    "the system cannot find the path specified" that names no length at all.
+    """
+
+    resolved = Path(path).resolve()
+    if os.name != "nt":
+        return str(resolved)
+    text = str(resolved)
+    return text if text.startswith(_EXTENDED_PREFIX) else _EXTENDED_PREFIX + text
+
+
+def make_long_dirs(path: Path) -> None:
+    r"""``mkdir -p`` that survives a directory path past Windows' 260-character limit.
+
+    ``os.makedirs`` cannot be handed an extended-length path: it recurses on ``os.path.split``
+    and eventually tries to create the ``\?`` prefix itself, which is not a directory. Creating
+    one level at a time from the anchor keeps every individual call under the prefix instead.
+    """
+
+    resolved = Path(path).resolve()
+    if os.name != "nt":
+        resolved.mkdir(parents=True, exist_ok=True)
+        return
+    current = Path(resolved.anchor)
+    for part in resolved.relative_to(resolved.anchor).parts:
+        current = current / part
+        try:
+            os.mkdir(windows_long_path(current))
+        except FileExistsError:
+            continue

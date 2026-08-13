@@ -274,7 +274,9 @@ def select_phases(
 
 def validate_raw_inputs(register: list[InputRecord], raw_root: Path) -> list[str]:
     """Return the registered filenames that are absent from ``raw_root``."""
-    present = set(raw_guard.unique_basename_index(raw_root))
+    present = set(
+        raw_guard.unique_basename_index(raw_root, required={r.filename for r in register})
+    )
     return [r.filename for r in register if r.filename not in present]
 
 
@@ -530,7 +532,9 @@ def _code_identity() -> str:
 
 
 def _source_inventory_identity(config: ProjectConfig, register: list[InputRecord]) -> str:
-    index = raw_guard.unique_basename_index(config.raw_root)
+    index = raw_guard.unique_basename_index(
+        config.raw_root, required={item.filename for item in register}
+    )
     records: list[dict[str, object]] = []
     for item in sorted(register, key=lambda value: value.no):
         path = index.get(item.filename)
@@ -1048,7 +1052,11 @@ def run_pipeline(
     used_authorization_ids: set[str] = set()
     validate_execution_roots(config.raw_root, config.output_root, config.runs_root)
     if not dry_run:
-        raw_guard.unique_basename_index(config.raw_root)
+        # Ambiguity only matters for the names the register has to bind; a shared README
+        # in two subject folders is not an input and must not refuse the archive.
+        raw_guard.unique_basename_index(
+            config.raw_root, required={item.filename for item in register}
+        )
     required_sources = _required_external_phases(
         selected_ids,
         dry_run=dry_run,
@@ -1273,7 +1281,11 @@ def run_pipeline(
                     "Raw-archive preflight skipped: no selected phase reads the registered archive."
                 )
             if not dry_run and reads_raw:
-                present_names = set(raw_guard.unique_basename_index(config.raw_root))
+                present_names = set(
+                    raw_guard.unique_basename_index(
+                        config.raw_root, required={r.filename for r in register}
+                    )
+                )
                 missing = [r.filename for r in register if r.filename not in present_names]
                 if missing:
                     acknowledged = _acknowledged_absent(config)
@@ -1463,7 +1475,13 @@ def run_pipeline(
                         outcome.outputs = []
                     else:
                         finalized_outputs, artifacts, sealed_files = seal_and_finalize_phase(
-                            layout, phase.id, declared_outputs
+                            layout,
+                            phase.id,
+                            declared_outputs,
+                            # Phase 00 mirrors registered raw inputs into directories named after
+                            # this area's evidence groups. They are copies of raw, not
+                            # deliverables, and only the area config knows what they are called.
+                            working_copy_dirs=[group.name for group in config.evidence_groups],
                         )
                         finalized = True
                         outcome.outputs = [

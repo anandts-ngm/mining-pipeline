@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
-from typing import Self
+from typing import Literal, Self
 
 import yaml
 from pydantic import (
@@ -178,6 +178,18 @@ class RegisterConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     path: Path
+    #: How a phase decides which registered inputs are its own.
+    #:
+    #: ``pinned`` uses the numeric ranges each phase declares. Those ranges describe one specific
+    #: register - Buduunkhad's - where inputs 9-46 happen to be its satellite and DEM rasters and
+    #: 53-72 its geology documents. Phase 03's set is additionally sealed into its
+    #: source-traceability contract, so it cannot be recomputed without invalidating records
+    #: already sealed under it.
+    #:
+    #: ``primary_phase`` uses the register's own ``primary_phase`` column instead. A second
+    #: exploration area has different inputs in a different order, and binding it by another
+    #: area's numbering would hand each phase whatever files happened to land in that range.
+    phase_binding: Literal["pinned", "primary_phase"] = "pinned"
 
 
 class RawManifestConfig(BaseModel):

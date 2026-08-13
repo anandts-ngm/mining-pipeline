@@ -8,7 +8,7 @@ the raw files' SHA-256 checksums are unchanged from the archived register.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
@@ -79,8 +79,18 @@ def iter_files(root: Path) -> Iterator[Path]:
     yield from sorted(p for p in Path(root).rglob("*") if p.is_file())
 
 
-def unique_basename_index(raw_root: Path) -> dict[str, Path]:
-    """Resolve one raw path per basename, rejecting an ambiguous archive."""
+def unique_basename_index(
+    raw_root: Path, *, required: Collection[str] | None = None
+) -> dict[str, Path]:
+    """Resolve one raw path per basename, rejecting an ambiguous archive.
+
+    ``required`` limits the ambiguity check to the basenames that actually have to bind - the
+    register's filenames. Without it the check demands global uniqueness, so an archive is refused
+    outright because two subject folders each ship a ``README.md``, or because two passport
+    sidecars describe different files of the same name. Neither is an input, and neither makes a
+    registered input ambiguous. A colliding name outside ``required`` is simply left unbound rather
+    than resolved to an arbitrary one of its candidates.
+    """
 
     root = Path(raw_root)
     if not root.is_dir():
@@ -88,7 +98,13 @@ def unique_basename_index(raw_root: Path) -> dict[str, Path]:
     grouped: dict[str, list[Path]] = {}
     for path in iter_files(root):
         grouped.setdefault(path.name.casefold(), []).append(path)
-    collisions = {name: paths for name, paths in grouped.items() if len(paths) > 1}
+    ambiguous = {name for name, paths in grouped.items() if len(paths) > 1}
+    if required is not None:
+        wanted = {str(name).casefold() for name in required}
+        for name in ambiguous - wanted:
+            grouped.pop(name, None)
+        ambiguous &= wanted
+    collisions = {name: grouped[name] for name in ambiguous}
     if collisions:
         examples = []
         for paths in list(collisions.values())[:10]:

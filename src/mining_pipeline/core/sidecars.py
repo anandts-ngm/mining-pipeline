@@ -27,6 +27,17 @@ SIDECAR_SUFFIXES: tuple[str, ...] = (
     ".rrd",
     ".prj",
     ".txt",
+    # ESRI shapefile components. The list above grew around one area's raster inputs, where .prj
+    # was the only companion that mattered. A shapefile is not one file: without .shx and .dbf it
+    # does not open at all, so copying the .shp alone produced a working copy of nothing.
+    ".shx",
+    ".dbf",
+    ".cpg",
+    ".sbn",
+    ".sbx",
+    ".qix",
+    ".shp.xml",
+    ".qmd",
 )
 
 # World-file suffix -> the image extension it belongs to.

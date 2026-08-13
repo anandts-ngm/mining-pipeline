@@ -235,8 +235,16 @@ class Phase(ABC):
     # ---- helpers for subclasses ------------------------------------------ #
 
     def records(self, ctx: RunContext) -> list[InputRecord]:
-        """Inputs assigned to this phase (by ``input_numbers``, else primary_phase)."""
-        if self.input_numbers:
+        """Inputs assigned to this phase.
+
+        ``input_numbers`` describes one register - Buduunkhad's - where 9-46 are its satellite and
+        DEM rasters and 53-72 its geology documents. Those ranges say nothing about another area's
+        inputs, so an area whose register declares ``phase_binding: primary_phase`` is bound by its
+        own ``primary_phase`` column instead. Buduunkhad keeps the pinned numbers, which Phase 03
+        additionally seals into its source-traceability contract.
+        """
+
+        if self.input_numbers and ctx.config.input_register.phase_binding == "pinned":
             return ctx.records_by_numbers(self.input_numbers)
         return ctx.records_for_phase(self.id)
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from pathlib import Path, PurePosixPath
 from typing import Final
 
@@ -13,6 +13,11 @@ DELIVERABLE_SUFFIXES: Final[frozenset[str]] = frozenset(
     {".gpkg", ".qgz", ".xlsx", ".csv", ".docx", ".pdf", ".md", ".json", ".tif"}
 )
 
+#: Directories holding unmodified copies of registered raw inputs rather than deliverables.
+#: The evidence-group names below are Buduunkhad's. A second area names its groups
+#: differently, so its Phase 00 copies fell outside this set and were classified as
+#: publishable deliverables - which then failed the seal as undeclared outputs. Callers
+#: that know the area pass its configured group names through ``extra``.
 WORKING_COPY_DIRS: Final[frozenset[str]] = frozenset(
     {
         "01_Tectonic_Terrane_KMZ",
@@ -70,12 +75,16 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def is_working_copy(relative: Path) -> bool:
-    return any(part in WORKING_COPY_DIRS for part in relative.parts)
+def is_working_copy(relative: Path, *, extra: Collection[str] = ()) -> bool:
+    known = WORKING_COPY_DIRS if not extra else WORKING_COPY_DIRS | {str(name) for name in extra}
+    return any(part in known for part in relative.parts)
 
 
-def is_publishable_relative(relative: Path) -> bool:
-    return not is_working_copy(relative) and relative.suffix.lower() in DELIVERABLE_SUFFIXES
+def is_publishable_relative(relative: Path, *, extra: Collection[str] = ()) -> bool:
+    return (
+        not is_working_copy(relative, extra=extra)
+        and relative.suffix.lower() in DELIVERABLE_SUFFIXES
+    )
 
 
 def has_symlink_component(path: Path) -> bool:

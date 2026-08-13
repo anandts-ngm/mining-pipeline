@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+import mining_pipeline
 from mining_pipeline.core import raw_guard
 from mining_pipeline.core.raw_guard import RawReadOnlyError
 
@@ -121,3 +122,32 @@ def test_machine_specific_path_keys_cover_every_pinned_root():
             f"{area.name} pins an absolute path the fixtures do not strip: "
             f"{sorted(absolute - set(conftest._MACHINE_SPECIFIC_PATH_KEYS))}"
         )
+
+
+def test_every_basename_index_call_scopes_itself_to_the_register():
+    """An unscoped call refuses an archive because two folders share a README.
+
+    ``unique_basename_index`` exists to bind *registered* inputs unambiguously, but its default
+    demands uniqueness across every file in the tree. Nergui Undur ships a per-file passport beside
+    each input and a README in several subject folders, so one unscoped call site was enough to
+    refuse the whole archive - and it was missed twice because it sat below a truncated grep.
+    """
+
+    import re
+
+    package = Path(mining_pipeline.__file__).parent
+    unscoped: list[str] = []
+    for module in sorted(package.rglob("*.py")):
+        if module.name == "raw_guard.py":
+            continue  # the definition and its own docstring
+        text = module.read_text(encoding="utf-8")
+        for match in re.finditer(r"unique_basename_index\((.*?)\)\s*\)?", text, re.S):
+            args = match.group(1)
+            if "required" not in args:
+                line = text[: match.start()].count("\n") + 1
+                unscoped.append(f"{module.relative_to(package).as_posix()}:{line}")
+
+    assert not unscoped, (
+        "unique_basename_index called without required=; a shared README would refuse the "
+        f"archive at: {', '.join(unscoped)}"
+    )

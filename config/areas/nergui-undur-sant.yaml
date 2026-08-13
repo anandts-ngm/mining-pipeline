@@ -27,3 +27,8 @@ phase05_survey:
   block_pattern: '^N(\d+)$'
   expected_block_count: 9
   final_dem_prefix: "03_"
+
+boundary:
+  # Sant is the flown 389.99 ha area inside the licence, so its AOI - not the 17,665.95 ha
+  # cadastre polygon - is what every Sant product is clipped and buffered against.
+  input_no: 6

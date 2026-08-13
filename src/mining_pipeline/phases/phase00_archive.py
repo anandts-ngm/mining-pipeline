@@ -11,7 +11,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from mining_pipeline.core import raw_guard, registers, sidecars
+from mining_pipeline.core import paths, raw_guard, registers, sidecars
 from mining_pipeline.core.ingest import RawSource, load_manifest
 from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
 from mining_pipeline.core.raw_guard import assert_not_raw_write
@@ -79,7 +79,9 @@ class Phase00Archive(Phase):
 
         # --- real run --------------------------------------------------- #
         raw_root = ctx.raw_root
-        index = raw_guard.unique_basename_index(raw_root)
+        index = raw_guard.unique_basename_index(
+            raw_root, required={rec.filename for rec in ctx.register}
+        )
 
         # 1. checksums of the originals (integrity baseline)
         self._checksums = raw_guard.build_checksum_records(raw_root)
@@ -133,8 +135,10 @@ class Phase00Archive(Phase):
                 continue  # a register-listed input (parent or sidecar) — copied above
             target = supp_dir / f.relative_to(raw_root)  # preserve the raw sub-path
             assert_not_raw_write(target, raw_root)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(f, target)
+            # Mirroring a deep raw sub-path under the archive root can exceed Windows' 260-char
+            # limit; one area's tree reaches 265. Both the mkdir and the copy need the opt-out.
+            paths.make_long_dirs(target.parent)
+            shutil.copy2(f, paths.windows_long_path(target))
             self._supplementary += 1
 
         # 3. verify raw archive unchanged after all copying

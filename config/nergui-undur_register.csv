@@ -1,1 +1,89 @@
 no,evidence_group,filename,file_type,primary_phase,methodology_action,is_sidecar,parent_file
+1,01_Boundary,Nergui_undur.shp,vector,01,Import boundary; validate CRS; reproject to target; derive buffer rings.,false,
+2,01_Boundary,Nergui_undur.cpg,sidecar,01,Shapefile companion; kept with its parent.,true,Nergui_undur.shp
+3,01_Boundary,Nergui_undur.dbf,sidecar,01,Shapefile companion; kept with its parent.,true,Nergui_undur.shp
+4,01_Boundary,Nergui_undur.prj,sidecar,01,Shapefile companion; kept with its parent.,true,Nergui_undur.shp
+5,01_Boundary,Nergui_undur.shx,sidecar,01,Shapefile companion; kept with its parent.,true,Nergui_undur.shp
+6,01_Boundary,SANT.shp,vector,01,Import boundary; validate CRS; reproject to target; derive buffer rings.,false,
+7,01_Boundary,SANT.cpg,sidecar,01,Shapefile companion; kept with its parent.,true,SANT.shp
+8,01_Boundary,SANT.dbf,sidecar,01,Shapefile companion; kept with its parent.,true,SANT.shp
+9,01_Boundary,SANT.prj,sidecar,01,Shapefile companion; kept with its parent.,true,SANT.shp
+10,01_Boundary,SANT.shx,sidecar,01,Shapefile companion; kept with its parent.,true,SANT.shp
+11,02_Topography,Alos_Palsar_DEM_12.5m.tif,raster,02,Reproject/clip to AOI; write COG; record source resolution and CRS.,false,
+12,03_Geology,34.jpg,image_scan,03,Conform to the evidence schema; stamp provenance; historical-only validation status.,false,
+13,03_Geology,Nergui_undur_2026.gpkg,vector,03,Conform to the evidence schema; stamp provenance; historical-only validation status.,false,
+14,03_Geology,Alteratio_Si.shp,vector,03,Conform to the evidence schema; stamp provenance; historical-only validation status.,false,
+15,03_Geology,Alteratio_Si.cpg,sidecar,03,Shapefile companion; kept with its parent.,true,Alteratio_Si.shp
+16,03_Geology,Alteratio_Si.dbf,sidecar,03,Shapefile companion; kept with its parent.,true,Alteratio_Si.shp
+17,03_Geology,Alteratio_Si.prj,sidecar,03,Shapefile companion; kept with its parent.,true,Alteratio_Si.shp
+18,03_Geology,Alteratio_Si.shx,sidecar,03,Shapefile companion; kept with its parent.,true,Alteratio_Si.shp
+19,03_Geology,Sulfide_zone.shp,vector,03,Conform to the evidence schema; stamp provenance; historical-only validation status.,false,
+20,03_Geology,Sulfide_zone.cpg,sidecar,03,Shapefile companion; kept with its parent.,true,Sulfide_zone.shp
+21,03_Geology,Sulfide_zone.dbf,sidecar,03,Shapefile companion; kept with its parent.,true,Sulfide_zone.shp
+22,03_Geology,Sulfide_zone.prj,sidecar,03,Shapefile companion; kept with its parent.,true,Sulfide_zone.shp
+23,03_Geology,Sulfide_zone.shx,sidecar,03,Shapefile companion; kept with its parent.,true,Sulfide_zone.shp
+24,03_Geology,Thrust_faults.shp,vector,03,Conform to the evidence schema; stamp provenance; historical-only validation status.,false,
+25,03_Geology,Thrust_faults.cpg,sidecar,03,Shapefile companion; kept with its parent.,true,Thrust_faults.shp
+26,03_Geology,Thrust_faults.dbf,sidecar,03,Shapefile companion; kept with its parent.,true,Thrust_faults.shp
+27,03_Geology,Thrust_faults.prj,sidecar,03,Shapefile companion; kept with its parent.,true,Thrust_faults.shp
+28,03_Geology,Thrust_faults.shx,sidecar,03,Shapefile companion; kept with its parent.,true,Thrust_faults.shp
+29,03_Geology,AlteratioN_Argilic.shp,vector,03,Conform to the evidence schema; stamp provenance; historical-only validation status.,false,
+30,03_Geology,Sant_geology.shp,vector,03,Conform to the evidence schema; stamp provenance; historical-only validation status.,false,
+31,03_Geology,Sant_geology.cpg,sidecar,03,Shapefile companion; kept with its parent.,true,Sant_geology.shp
+32,03_Geology,Sant_geology.dbf,sidecar,03,Shapefile companion; kept with its parent.,true,Sant_geology.shp
+33,03_Geology,Sant_geology.prj,sidecar,03,Shapefile companion; kept with its parent.,true,Sant_geology.shp
+34,03_Geology,Sant_geology.shx,sidecar,03,Shapefile companion; kept with its parent.,true,Sant_geology.shp
+35,03_Geology,Sant_Geology_Final_Map_20260811.jpg,image_scan,03,Conform to the evidence schema; stamp provenance; historical-only validation status.,false,
+36,03_Geology,Sant_Geology_Integrated_20260811.gpkg,vector,03,Conform to the evidence schema; stamp provenance; historical-only validation status.,false,
+37,04_Geochemistry,NU26_all_sampling.xlsx,table,03,Conform to the evidence schema; stamp provenance; historical-only validation status.,false,
+38,04_Geochemistry,NU26_XRF_нэгдсэн_үр_дүн20260804.xlsx,table,03,Conform to the evidence schema; stamp provenance; historical-only validation status.,false,
+39,04_Geochemistry,NU26_Au_fire_assay_15.csv,table,03,Conform to the evidence schema; stamp provenance; historical-only validation status.,false,
+40,04_Geochemistry,NU26_SGS_ICM40B_batch_109.csv,table,03,Conform to the evidence schema; stamp provenance; historical-only validation status.,false,
+41,04_Geochemistry,NU26_SGS_submission_list.xlsx,table,03,Conform to the evidence schema; stamp provenance; historical-only validation status.,false,
+42,04_Geochemistry,NU26_сарнилын_хүрээ_UTM49N.csv,table,03,Conform to the evidence schema; stamp provenance; historical-only validation status.,false,
+43,06_Remote_Sensing,Advanced_Argillic_B04_B06_LicenseOnly.tif,raster,02,Reproject/clip to AOI; write COG; record source resolution and CRS.,false,
+44,06_Remote_Sensing,Carbonate_MgOH_B08_B09_LicenseOnly.tif,raster,02,Reproject/clip to AOI; write COG; record source resolution and CRS.,false,
+45,06_Remote_Sensing,Chlorite_Epidote_MgOH_B07_B08_LicenseOnly.tif,raster,02,Reproject/clip to AOI; write COG; record source resolution and CRS.,false,
+46,06_Remote_Sensing,Clay_AlOH_B05_B06_LicenseOnly.tif,raster,02,Reproject/clip to AOI; write COG; record source resolution and CRS.,false,
+47,06_Remote_Sensing,Ferric_Iron_B02_B01_LicenseOnly.tif,raster,02,Reproject/clip to AOI; write COG; record source resolution and CRS.,false,
+48,06_Remote_Sensing,NDVI_B03N_B02_LicenseOnly.tif,raster,02,Reproject/clip to AOI; write COG; record source resolution and CRS.,false,
+49,06_Remote_Sensing,Quartz_Rich_B14_B12_LicenseOnly.tif,raster,02,Reproject/clip to AOI; write COG; record source resolution and CRS.,false,
+50,06_Remote_Sensing,Silica_B13_B12_LicenseOnly.tif,raster,02,Reproject/clip to AOI; write COG; record source resolution and CRS.,false,
+51,06_Remote_Sensing,Advanced_Argillic_B04_B06_WorkingArea.tif,raster,02,Reproject/clip to AOI; write COG; record source resolution and CRS.,false,
+52,06_Remote_Sensing,Carbonate_MgOH_B08_B09_WorkingArea.tif,raster,02,Reproject/clip to AOI; write COG; record source resolution and CRS.,false,
+53,06_Remote_Sensing,Chlorite_Epidote_MgOH_B07_B08_WorkingArea.tif,raster,02,Reproject/clip to AOI; write COG; record source resolution and CRS.,false,
+54,06_Remote_Sensing,Clay_AlOH_B05_B06_WorkingArea.tif,raster,02,Reproject/clip to AOI; write COG; record source resolution and CRS.,false,
+55,06_Remote_Sensing,Ferric_Iron_B02_B01_WorkingArea.tif,raster,02,Reproject/clip to AOI; write COG; record source resolution and CRS.,false,
+56,06_Remote_Sensing,NDVI_B03N_B02_WorkingArea.tif,raster,02,Reproject/clip to AOI; write COG; record source resolution and CRS.,false,
+57,06_Remote_Sensing,Quartz_Rich_B14_B12_WorkingArea.tif,raster,02,Reproject/clip to AOI; write COG; record source resolution and CRS.,false,
+58,06_Remote_Sensing,Silica_B13_B12_WorkingArea.tif,raster,02,Reproject/clip to AOI; write COG; record source resolution and CRS.,false,
+59,06_Remote_Sensing,threshold_values_MN.csv,table,02,Reproject/clip to AOI; write COG; record source resolution and CRS.,false,
+60,06_Remote_Sensing,NerguiUndur_SantUul_B01_F01_Survey_Metadata_M400_L3_2026.xlsx,table,05,Campaign provenance record; inventoried by the Phase 05 survey register.,false,
+61,06_Remote_Sensing,NerguiUndur_SantUul_B01_F02_Survey_Metadata_M400_L3_2026.xlsx,table,05,Campaign provenance record; inventoried by the Phase 05 survey register.,false,
+62,06_Remote_Sensing,NerguiUndur_SantUul_B02_F01_Survey_Metadata_M400_L3_2026.xlsx,table,05,Campaign provenance record; inventoried by the Phase 05 survey register.,false,
+63,06_Remote_Sensing,NerguiUndur_SantUul_B02_F02_Survey_Metadata_M400_L3_2026.xlsx,table,05,Campaign provenance record; inventoried by the Phase 05 survey register.,false,
+64,06_Remote_Sensing,NerguiUndur_SantUul_B02_F03_Survey_Metadata_M400_L3_2026.xlsx,table,05,Campaign provenance record; inventoried by the Phase 05 survey register.,false,
+65,06_Remote_Sensing,NerguiUndur_SantUul_B03_Survey_Metadata_M400_L3_2026.xlsx,table,05,Campaign provenance record; inventoried by the Phase 05 survey register.,false,
+66,06_Remote_Sensing,NerguiUndur_SantUul_B04_Survey_Metadata_M400_L3_2026.xlsx,table,05,Campaign provenance record; inventoried by the Phase 05 survey register.,false,
+67,06_Remote_Sensing,NerguiUndur_SantUul_B05_F01_Survey_Metadata_M400_L3_2026.xlsx,table,05,Campaign provenance record; inventoried by the Phase 05 survey register.,false,
+68,06_Remote_Sensing,NerguiUndur_SantUul_B05_F02_Survey_Metadata_M400_L3_2026.xlsx,table,05,Campaign provenance record; inventoried by the Phase 05 survey register.,false,
+69,06_Remote_Sensing,NerguiUndur_SantUul_B05_F03_Survey_Metadata_M400_L3_2026.xlsx,table,05,Campaign provenance record; inventoried by the Phase 05 survey register.,false,
+70,06_Remote_Sensing,NerguiUndur_SantUul_B05_F04_Survey_Metadata_M400_L3_2026.xlsx,table,05,Campaign provenance record; inventoried by the Phase 05 survey register.,false,
+71,06_Remote_Sensing,NerguiUndur_SantUul_B06_Survey_Metadata_M400_L3_2026.xlsx,table,05,Campaign provenance record; inventoried by the Phase 05 survey register.,false,
+72,06_Remote_Sensing,NerguiUndur_SantUul_B07_Survey_Metadata_M400_L3_2026.xlsx,table,05,Campaign provenance record; inventoried by the Phase 05 survey register.,false,
+73,06_Remote_Sensing,NerguiUndur_SantUul_B08_Survey_Metadata_M400_L3_2026.xlsx,table,05,Campaign provenance record; inventoried by the Phase 05 survey register.,false,
+74,06_Remote_Sensing,NerguiUndur_SantUul_B09_Survey_Metadata_M400_L3_2026.xlsx,table,05,Campaign provenance record; inventoried by the Phase 05 survey register.,false,
+75,06_Remote_Sensing,T49UFQ_20250527_Geo.tif,raster,02,Reproject/clip to AOI; write COG; record source resolution and CRS.,false,
+76,06_Remote_Sensing,T49UFQ_20250527_Lith.tif,raster,02,Reproject/clip to AOI; write COG; record source resolution and CRS.,false,
+77,06_Remote_Sensing,T49UFQ_20250527_True.tif,raster,02,Reproject/clip to AOI; write COG; record source resolution and CRS.,false,
+78,07_Previous_Exploration,Sant_geochem.gpkg,vector,03,Conform to the evidence schema; stamp provenance; historical-only validation status.,false,
+79,07_Previous_Exploration,sant_historical_DH50_spectral_assays.csv,table,03,Conform to the evidence schema; stamp provenance; historical-only validation status.,false,
+80,07_Previous_Exploration,sant_historical_drillhole_collars.csv,table,03,Conform to the evidence schema; stamp provenance; historical-only validation status.,false,
+81,07_Previous_Exploration,sant_historical_drillhole_geology_intervals.csv,table,03,Conform to the evidence schema; stamp provenance; historical-only validation status.,false,
+82,07_Previous_Exploration,sources.csv,table,03,Conform to the evidence schema; stamp provenance; historical-only validation status.,false,
+83,07_Previous_Exploration,1NU_XV023099_F3694_tsoonog_burtgel_updated__1_ (1).xlsx,table,03,Conform to the evidence schema; stamp provenance; historical-only validation status.,false,
+84,07_Previous_Exploration,Old_well.shp,vector,03,Conform to the evidence schema; stamp provenance; historical-only validation status.,false,
+85,07_Previous_Exploration,Old_well.cpg,sidecar,03,Shapefile companion; kept with its parent.,true,Old_well.shp
+86,07_Previous_Exploration,Old_well.dbf,sidecar,03,Shapefile companion; kept with its parent.,true,Old_well.shp
+87,07_Previous_Exploration,Old_well.prj,sidecar,03,Shapefile companion; kept with its parent.,true,Old_well.shp
+88,07_Previous_Exploration,Old_well.shx,sidecar,03,Shapefile companion; kept with its parent.,true,Old_well.shp

@@ -8,7 +8,7 @@ import os
 import re
 import shutil
 import uuid
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from contextlib import AbstractContextManager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -286,6 +286,8 @@ def seal_and_finalize_phase(
     layout: RunLayout,
     phase_id: str,
     outputs: Iterable[Path],
+    *,
+    working_copy_dirs: Collection[str] = (),
 ) -> tuple[
     tuple[Path, ...],
     tuple[RunOutputArtifact, ...],
@@ -307,7 +309,7 @@ def seal_and_finalize_phase(
         except ArtifactSealError as exc:
             raise RunStorageError(str(exc)) from exc
         relative = candidate.relative_to(stage.resolve())
-        if is_publishable_relative(relative):
+        if is_publishable_relative(relative, extra=working_copy_dirs):
             declared_publishable.add(relative.as_posix())
     discovered_publishable: set[str] = set()
     for candidate in stage.rglob("*"):
@@ -315,7 +317,7 @@ def seal_and_finalize_phase(
             raise RunStorageError(f"phase staging contains a symlink: {candidate}")
         if candidate.is_file():
             relative = candidate.relative_to(stage)
-            if is_publishable_relative(relative):
+            if is_publishable_relative(relative, extra=working_copy_dirs):
                 discovered_publishable.add(relative.as_posix())
     if declared_publishable != discovered_publishable:
         missing = sorted(discovered_publishable - declared_publishable)
