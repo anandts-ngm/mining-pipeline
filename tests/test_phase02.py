@@ -6,6 +6,8 @@ real-run test runs Phase 00 (working copies) and Phase 01 (buffers + boundary) f
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import rasterio
 
 from mining_pipeline.core import kompsat, paths, raster_writers
@@ -229,3 +231,57 @@ def test_phase02_dry_run(project):
     # method notes + handover artifacts still scaffolded
     assert list((pdir / "01_Sentinel2_SNAP13" / "04_Indices").glob("*.md"))
     assert list((pdir / "06_RemoteSensing_QAQC").glob("*RemoteSensing_QAQC_Report*.docx"))
+
+
+def test_raster_routing_follows_the_declared_role_not_another_area_numbering():
+    """``file_type`` says "raster" for a DEM, a hillshade, a composite and a basemap alike.
+
+    Phase 02 told them apart with sets of input numbers describing Buduunkhad's register, so a
+    second area whose numbering overlapped inherited another licence's routing and its per-band
+    tuning by coincidence - two Sentinel rasters were filed under the Google basemap folder. The
+    register now states the role; the legacy sets remain only where those numbers are that
+    register's.
+    """
+
+    from mining_pipeline.config import load_register
+    from mining_pipeline.phases.phase02_remote_sensing import (
+        _ASTER_HDF,
+        _BASEMAP_CLIP,
+        _BASEMAP_NOCLIP,
+        _DEM_ELEV,
+        _DEM_SUPPORT,
+        _KOMPSAT_BANDS,
+        _SENTINEL,
+        _processing_role,
+    )
+
+    legacy = {
+        "dem-elevation": _DEM_ELEV,
+        "dem-support": _DEM_SUPPORT,
+        "sentinel-composite": _SENTINEL,
+        "basemap-full": _BASEMAP_NOCLIP,
+        "basemap-clip": _BASEMAP_CLIP,
+        "aster-granule": _ASTER_HDF,
+        "kompsat-band": _KOMPSAT_BANDS,
+    }
+
+    # Buduunkhad's declared roles must reproduce its legacy sets exactly; the refactor changes
+    # where the answer comes from, not what it is.
+    for record in load_register(Path("config/input_register.csv")):
+        expected = next((name for name, nums in legacy.items() if record.no in nums), "")
+        assert _processing_role(record, legacy_numbering=True) == expected, record.filename
+
+    # An area binding by its own register gets no role from a colliding number.
+    class _Rec:
+        no = 74  # Buduunkhad's Sentinel composite
+        processing_role = ""
+
+    assert _processing_role(_Rec(), legacy_numbering=True) == "sentinel-composite"
+    assert _processing_role(_Rec(), legacy_numbering=False) == ""
+
+    # A declared role always wins, whatever the number happens to be.
+    class _Declared:
+        no = 74
+        processing_role = "received-alteration"
+
+    assert _processing_role(_Declared(), legacy_numbering=True) == "received-alteration"

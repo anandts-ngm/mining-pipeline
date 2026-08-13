@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import logging
+import time
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -39,6 +42,30 @@ class RunContext:
     source_phase_dirs: dict[str, Path] = field(default_factory=dict)
     source_phase_run_ids: dict[str, str] = field(default_factory=dict)
     execution_modes: dict[str, ExecutionMode] = field(default_factory=dict)
+    step_seconds: dict[str, float] = field(default_factory=dict)
+
+    # ---- profiling -------------------------------------------------------- #
+
+    @contextmanager
+    def step(self, label: str) -> Iterator[None]:
+        """Time one named unit of work, to the run log and to :attr:`step_seconds`.
+
+        Without this the only evidence of where a phase spends its time is the mtime of the file
+        each step happens to write last, which charges every step with the cost of whatever ran
+        before it. That misattribution is not a small one: it put the cost of Phase 02's raster
+        work on the contour step, which actually takes about a second.
+
+        Repeated labels accumulate, so a per-record step reports the total across records rather
+        than only its final pass.
+        """
+
+        start = time.perf_counter()
+        try:
+            yield
+        finally:
+            elapsed = time.perf_counter() - start
+            self.step_seconds[label] = self.step_seconds.get(label, 0.0) + elapsed
+            self.logger.info("step %s | %.1fs", label, elapsed)
 
     # ---- derived paths ---------------------------------------------------- #
 

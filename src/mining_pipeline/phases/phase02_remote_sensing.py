@@ -85,6 +85,36 @@ _KOMPSAT_BANDS = {24, 28, 32, 36, 40}
 _ASTER_HDF = {73}
 
 
+def _processing_role(rec: object, *, legacy_numbering: bool) -> str:
+    """What Phase 02 should do with this raster.
+
+    ``file_type`` is "raster" for an elevation model, a hillshade, a Sentinel composite and a
+    basemap alike, so the role came from sets of input numbers describing Buduunkhad's register.
+    A register that states the role answers for itself. One that does not keeps the legacy sets,
+    but only where those numbers mean what they meant - an area binding by its own primary_phase
+    column must not inherit another licence's routing because its numbering happens to overlap.
+    """
+
+    declared = str(getattr(rec, "processing_role", "") or "").strip()
+    if declared:
+        return declared
+    if not legacy_numbering:
+        return ""
+    number = getattr(rec, "no", None)
+    for role, numbers in (
+        ("aster-granule", _ASTER_HDF),
+        ("kompsat-band", _KOMPSAT_BANDS),
+        ("dem-elevation", _DEM_ELEV),
+        ("dem-support", _DEM_SUPPORT),
+        ("sentinel-composite", _SENTINEL),
+        ("basemap-full", _BASEMAP_NOCLIP),
+        ("basemap-clip", _BASEMAP_CLIP),
+    ):
+        if number in numbers:
+            return role
+    return ""
+
+
 def _is_aster_primary_source(rec: object) -> bool:
     """Whether a registered input is a primary ASTER granule this phase can process.
 
@@ -258,89 +288,118 @@ class Phase02RemoteSensing(Phase):
         sentinel_dir = pdir / "01_Sentinel2_SNAP13" / "06_Export_EPSG32647"
         basemap_dir = pdir / "05_Basemap_Google_HighRes" / "02_Reproject_Clip"
 
+        # Per-input tuning below is keyed by Buduunkhad's input numbers, so it applies only where
+        # those numbers are that register's.
+        legacy_numbering = ctx.config.input_register.phase_binding == "pinned"
         for rec in sorted(self.records(ctx), key=lambda r: r.no):
-            if _is_aster_primary_source(rec):
-                self._rows.append(self._do_aster(ctx, rec, pdir, dem_aoi))
-                continue
-            if rec.no in _KOMPSAT_BANDS:
-                self._rows.append(
-                    self._note_row(ctx, rec, "KOMPSAT band → exact-bundle RPC+DEM processing")
-                )
-                continue
-            if rec.file_type != "raster":
-                continue  # sidecars / browse / thumbnail / pdf
+            role = _processing_role(rec, legacy_numbering=legacy_numbering)
+            tuning_no = rec.no if legacy_numbering else None
+            with ctx.step(f"raster:{role}"):
+                if role == "aster-granule" or _is_aster_primary_source(rec):
+                    self._rows.append(self._do_aster(ctx, rec, pdir, dem_aoi))
+                    continue
+                if role == "kompsat-band":
+                    self._rows.append(
+                        self._note_row(ctx, rec, "KOMPSAT band → exact-bundle RPC+DEM processing")
+                    )
+                    continue
+                if rec.file_type != "raster":
+                    continue  # sidecars / browse / thumbnail / pdf
 
-            if rec.no in _DEM_ELEV:
-                self._rows.append(
-                    self._do_dem_elev(ctx, rec, dem_aoi, dem_reproj_dir, deriv_dir, epsg)
-                )
-            elif rec.no in _DEM_SUPPORT:
-                self._rows.append(
-                    self._do_passthrough(
-                        ctx,
-                        rec,
-                        aoi=dem_aoi,
-                        dest_dir=deriv_dir,
-                        epsg=epsg,
-                        clip_label=f"{_DEM_CLIP_M // 1000}km",
-                        compress="DEFLATE",
-                        categorical=rec.no in _DEM_CATEGORICAL,
-                        nodata_fallback=_SUPPORT_NODATA_FALLBACK.get(rec.no),
+                if role == "dem-elevation":
+                    self._rows.append(
+                        self._do_dem_elev(ctx, rec, dem_aoi, dem_reproj_dir, deriv_dir, epsg)
                     )
-                )
-            elif rec.no in _SENTINEL:
-                self._rows.append(
-                    self._do_passthrough(
-                        ctx,
-                        rec,
-                        aoi=sentinel_aoi,
-                        dest_dir=sentinel_dir,
-                        epsg=epsg,
-                        clip_label=f"{_SENTINEL_CLIP_M // 1000}km",
-                        compress="DEFLATE",
-                        categorical=False,
-                        band_subset=_SENTINEL_BAND_SUBSET.get(rec.no),
-                        nodata_fallback=_SENTINEL_NODATA_FALLBACK.get(rec.no),
+                elif role == "received-alteration":
+                    # An alteration index computed elsewhere. It is reprojected and clipped like any
+                    # other support raster, but it belongs with the ASTER products it is one of, not
+                    # under terrain derivatives - and nothing here recomputed it, which its
+                    # provenance has to keep saying.
+                    self._rows.append(
+                        self._do_passthrough(
+                            ctx,
+                            rec,
+                            aoi=dem_aoi,
+                            dest_dir=pdir / "02_ASTER_Workflow_v5" / "04_Index_Calculation",
+                            epsg=epsg,
+                            clip_label=f"{_DEM_CLIP_M // 1000}km",
+                            compress="DEFLATE",
+                            categorical=False,
+                        )
                     )
-                )
-            elif rec.no in _BASEMAP_NOCLIP:
-                self._rows.append(
-                    self._do_passthrough(
-                        ctx,
-                        rec,
-                        aoi=None,
-                        dest_dir=basemap_dir,
-                        epsg=epsg,
-                        clip_label="Full",
-                        compress="ZSTD",
-                        categorical=False,
-                        require_aoi=False,
+                elif role == "dem-support":
+                    self._rows.append(
+                        self._do_passthrough(
+                            ctx,
+                            rec,
+                            aoi=dem_aoi,
+                            dest_dir=deriv_dir,
+                            epsg=epsg,
+                            clip_label=f"{_DEM_CLIP_M // 1000}km",
+                            compress="DEFLATE",
+                            categorical=tuning_no in _DEM_CATEGORICAL,
+                            nodata_fallback=_SUPPORT_NODATA_FALLBACK.get(tuning_no),
+                        )
                     )
-                )
-            elif rec.no in _BASEMAP_CLIP:
-                self._rows.append(
-                    self._do_passthrough(
-                        ctx,
-                        rec,
-                        aoi=basemap_aoi,
-                        dest_dir=basemap_dir,
-                        epsg=epsg,
-                        clip_label=f"{_BASEMAP_CLIP_M // 1000}km",
-                        compress="ZSTD",
-                        categorical=False,
+                elif role == "sentinel-composite":
+                    self._rows.append(
+                        self._do_passthrough(
+                            ctx,
+                            rec,
+                            aoi=sentinel_aoi,
+                            dest_dir=sentinel_dir,
+                            epsg=epsg,
+                            clip_label=f"{_SENTINEL_CLIP_M // 1000}km",
+                            compress="DEFLATE",
+                            categorical=False,
+                            band_subset=_SENTINEL_BAND_SUBSET.get(tuning_no),
+                            nodata_fallback=_SENTINEL_NODATA_FALLBACK.get(tuning_no),
+                        )
                     )
-                )
+                elif role == "basemap-full":
+                    self._rows.append(
+                        self._do_passthrough(
+                            ctx,
+                            rec,
+                            aoi=None,
+                            dest_dir=basemap_dir,
+                            epsg=epsg,
+                            clip_label="Full",
+                            compress="ZSTD",
+                            categorical=False,
+                            require_aoi=False,
+                        )
+                    )
+                elif role == "basemap-clip":
+                    self._rows.append(
+                        self._do_passthrough(
+                            ctx,
+                            rec,
+                            aoi=basemap_aoi,
+                            dest_dir=basemap_dir,
+                            epsg=epsg,
+                            clip_label=f"{_BASEMAP_CLIP_M // 1000}km",
+                            compress="ZSTD",
+                            categorical=False,
+                        )
+                    )
 
-        self._do_sentinel_safe(ctx, pdir, sentinel_aoi)
-        self._do_kompsat_inventory(ctx, pdir)
-        self._do_kompsat_processing(ctx, pdir, sentinel_aoi)
+        with ctx.step("sentinel-safe"):
+            self._do_sentinel_safe(ctx, pdir, sentinel_aoi)
+        with ctx.step("kompsat-inventory"):
+            self._do_kompsat_inventory(ctx, pdir)
+        with ctx.step("kompsat-processing"):
+            self._do_kompsat_processing(ctx, pdir, sentinel_aoi)
 
         # Post-loop vector products derived from the clipped DEM + its hillshades: the
         # contour/drainage/watershed package (guide §04.5, previously method-note-only) and the
         # first-pass lineament draft. Both degrade to a note when their optional dep is absent.
-        self._do_hydrology(ctx, dem_reproj_dir, pdir)
-        self._do_lineaments(ctx, deriv_dir)
-        self._do_anomaly_stack(ctx, pdir)
+        with ctx.step("hydrology"):
+            self._do_hydrology(ctx, dem_reproj_dir, pdir)
+        with ctx.step("lineaments"):
+            self._do_lineaments(ctx, deriv_dir)
+        with ctx.step("anomaly-stack"):
+            self._do_anomaly_stack(ctx, pdir)
 
         registers.write_table_xlsx(
             self._rows, _RS_LOG_COLUMNS, rs_log, sheet_title="RemoteSensing QAQC"
@@ -361,7 +420,8 @@ class Phase02RemoteSensing(Phase):
             result.add_output(self._kompsat_inventory_path)
         if self._kompsat_processing_path is not None:
             result.add_output(self._kompsat_processing_path)
-        project_layers = self._write_geology_project(ctx, pdir, result)
+        with ctx.step("geology-project"):
+            project_layers = self._write_geology_project(ctx, pdir, result)
         result.log(
             f"reprojected/clipped {self._reprojected} raster(s) → COG; "
             f"{self._derivatives} terrain derivative(s); {self._skipped} skipped (no overlap); "
@@ -1717,15 +1777,22 @@ _KOMPSAT_NOTE = (
 )
 
 _HYDRO_NOTE = (
-    "# Phase 02 — Contour / drainage network / watershed (orchestrated)\n\n"
+    "# Phase 02 — Contour / drainage network / watershed (computed)\n\n"
     "The pipeline produces the raster terrain derivatives (multi-azimuth hillshade, slope,\n"
-    "aspect, TRI, profile/plan curvature, flow-accumulation) in 04_Terrain_Derivatives. The\n"
-    "**vector** products below use SAGA/GRASS hydrology + gdal_contour in QGIS 4.0.2 (not\n"
-    "available in the pipeline runtime):\n\n"
-    "- Contour (gpkg): interval 10 m (5 m low relief / 20–25 m high), attribute `elev`.\n"
-    "- Drainage network (gpkg): Fill sinks → Flow direction → Flow accumulation → Channel\n"
-    "  network (threshold ~1000 cells for 12.5 m DEM; 100–1000 for 30 m).\n"
-    "- Watershed / catchments (gpkg) + pour points at drainage outlets.\n"
+    "aspect, TRI, profile/plan curvature, flow-accumulation) in 04_Terrain_Derivatives, and the\n"
+    "**vector** products below from the clipped ALOS-PALSAR 12.5 m DEM using WhiteboxTools:\n\n"
+    "- Contour (gpkg): interval 20 m, attribute `HEIGHT`.\n"
+    "- Drainage network (gpkg): FillDepressions → D8Pointer → D8FlowAccumulation →\n"
+    "  ExtractStreams (threshold 1000 cells at 12.5 m) → RasterStreamsToVector.\n"
+    "- Watershed / catchments (gpkg): Subbasins, one catchment per stream link, slivers below\n"
+    "  25 ha dropped. Subbasins rather than Basins: on a clipped DEM the latter returns a single\n"
+    "  catchment covering nearly the whole clip, which cannot localize a stream-sediment anomaly.\n"
+    "  Pour points are not produced.\n\n"
+    "The DEM is cast to float32 with nodata -9999 before filling. As delivered it is int16 with\n"
+    "nodata 32767 and roughly a third of its bounding box nodata, which WhiteboxTools read as\n"
+    "terrain: the ground became one walled depression, filling flooded it, and every product\n"
+    "downstream of the fill was wrong. A range check on the filled surface now fails the phase\n"
+    "rather than shipping that.\n"
     "Used in Phase 8 stream-sediment / heavy-mineral follow-up.\n" + _SUPPORT_FOOTER
 )
 
