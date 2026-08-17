@@ -863,9 +863,11 @@ def test_source_output_changed_during_copy_is_rejected(tmp_path, monkeypatch):
 
     with pytest.raises(PublishError, match="source output changed while publishing"):
         publish(out, tmp_path / "staging", "copy-race", runs_root=runs)
-    assert not (
-        tmp_path / "staging" / "Buduunkhad_Deliverables_copy-race" / "publication_manifest.json"
-    ).exists()
+    # Globbed rather than named: the folder carries the publishing area's register prefix, and the
+    # assertion is that no area left a manifest behind, not that one particular area did not.
+    assert not list(
+        (tmp_path / "staging").glob("*Deliverables_copy-race/publication_manifest.json")
+    )
 
 
 def test_incorrect_source_artifact_size_is_rejected(tmp_path):
@@ -1428,7 +1430,7 @@ def test_exact_run_publication_mutation_fails_without_partial_package(raw_archiv
             run_id=source_run.run_id,
         )
 
-    assert not (publish_root / "Buduunkhad_Deliverables_tampered-run").exists()
+    assert not list(publish_root.glob("*Deliverables_tampered-run"))
     assert not list(publish_root.glob(".p-*"))
 
 
@@ -1455,3 +1457,59 @@ def test_publish_cli_keeps_existing_options_and_adds_repeatable_source_run_selec
     assert "--supersedes" in help_text
     assert "--source-run" in help_text
     assert "--run-id" in help_text
+
+
+def test_publication_folder_is_named_for_the_publishing_area():
+    """Two areas must not publish into one folder named after whichever came first.
+
+    The name was the constant ``Buduunkhad_Deliverables_<label>`` regardless of who was
+    publishing, so Sant's package would have landed inside a folder named for Buduunkhad. The
+    register prefix is what every deliverable filename in the package already carries.
+    """
+
+    from mining_pipeline.core.publish import _deliverables_dir_name
+
+    buduunkhad = _deliverables_dir_name(Path("config/areas/buduunkhad.yaml"), "r1")
+    sant = _deliverables_dir_name(Path("config/areas/nergui-undur-sant.yaml"), "r1")
+
+    assert buduunkhad == "XV-023222_Buduunkhad_Deliverables_r1"
+    assert sant == "XV-023099_Nergui_Undur_Deliverables_r1"
+    assert buduunkhad != sant
+    # An unreadable configuration must not borrow some other area's identity.
+    assert _deliverables_dir_name(Path("no/such/area.yaml"), "r1") == "Deliverables_r1"
+
+
+def test_staging_and_install_agree_on_the_publication_folder(tmp_path, monkeypatch):
+    """The installer looks for exactly the directory the assembler wrote.
+
+    These are two call sites that have to produce one string. They were two literals; a rename
+    that reached one and missed the other would leave publish unable to find its own staging.
+    """
+
+    from mining_pipeline.core import publish as publish_module
+
+    seen: list[str] = []
+    original = publish_module._deliverables_dir_name
+
+    def recording(project_config_path: Path | None, label: str) -> str:
+        name = original(project_config_path, label)
+        seen.append(name)
+        return name
+
+    monkeypatch.setattr(publish_module, "_deliverables_dir_name", recording)
+    out = tmp_path / "out"
+    out.mkdir()
+    _make_output(out)
+    runs = tmp_path / "runs"
+    _bind_publication_outputs(runs, out)
+    publish(
+        out,
+        tmp_path / "publish",
+        "agree",
+        runs_root=runs,
+        project_config_path=Path("config/areas/nergui-undur-sant.yaml"),
+    )
+
+    assert len(seen) >= 2, "both the install and the assembly should derive the name"
+    assert len(set(seen)) == 1, f"call sites disagreed on the folder name: {sorted(set(seen))}"
+    assert seen[0].startswith("XV-023099_Nergui_Undur_Deliverables_")

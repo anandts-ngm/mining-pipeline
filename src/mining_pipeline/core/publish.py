@@ -773,6 +773,44 @@ def _git_commit_sha(repository_root: Path) -> str | None:
     return value
 
 
+#: Stands in when a caller names no configuration. Every CLI path passes one explicitly, so this
+#: only covers direct library calls - but it is one area's file serving as a general default, which
+#: is the arrangement that produced the folder-naming defect below. Named here so there is one
+#: place to change rather than two literals to keep in step.
+_FALLBACK_PROJECT_CONFIG = Path("config/areas/buduunkhad.yaml")
+
+
+def _default_project_config(project_config_path: Path | None) -> Path:
+    return (
+        Path(project_config_path) if project_config_path is not None else _FALLBACK_PROJECT_CONFIG
+    )
+
+
+def _deliverables_dir_name(project_config_path: Path | None, label: str) -> str:
+    """The publication folder name, taken from the area rather than from a constant.
+
+    This was ``Buduunkhad_Deliverables_{label}`` whichever area was publishing, so a second
+    licence's package landed inside a folder named after the first - the same shape of defect as an
+    engine that hard-codes one area's input numbers. The register prefix is what every deliverable
+    filename inside the package already carries, so the folder now agrees with its own contents.
+
+    Both the staging assembly and the atomic install derive the name here. They must agree: the
+    installer looks for exactly the directory the assembler wrote, and two literals kept in step by
+    hand is precisely how they would stop agreeing.
+
+    An unreadable configuration falls back to an area-neutral name. A wrong area name is worse than
+    no area name, and publication provenance is recorded from the configuration itself regardless.
+    """
+
+    from mining_pipeline.config import load_config
+
+    try:
+        prefix = load_config(_default_project_config(project_config_path)).register_prefix
+    except Exception:  # noqa: BLE001 - naming a folder must not be what fails a publication
+        return f"Deliverables_{label}"
+    return f"{prefix}_Deliverables_{label}"
+
+
 def _assemble_publication(
     output_root: Path,
     publish_root: Path,
@@ -822,7 +860,7 @@ def _assemble_publication(
     )
     publish_root = _require_root(publish_root_candidate, "publication root", create=True)
     config_path = _require_link_free_path(
-        Path(project_config_path or "config/areas/buduunkhad.yaml"), "project configuration"
+        _default_project_config(project_config_path), "project configuration"
     )
     if not config_path.is_file():
         raise PublishError(f"authoritative project configuration is unavailable: {config_path}")
@@ -831,7 +869,7 @@ def _assemble_publication(
         configuration_sha256=_sha256(config_path),
     )
 
-    dest = publish_root / f"Buduunkhad_Deliverables_{label}"
+    dest = publish_root / _deliverables_dir_name(project_config_path, label)
     if dest.is_symlink() or has_symlink_component(dest):
         raise PublishError(f"publication destination must not use a symlink: {dest}")
     if dest.exists() and any(dest.iterdir()) and not overwrite:
@@ -1051,14 +1089,14 @@ def publish(
         ("runs root", checked_runs_root),
         ("publication root", root),
     )
-    final = root / f"Buduunkhad_Deliverables_{label}"
+    final = root / _deliverables_dir_name(project_config_path, label)
     if final.is_symlink() or has_symlink_component(final):
         raise PublishError(f"publication destination must not use a symlink: {final}")
     if final.exists() and any(final.iterdir()) and not overwrite:
         if run_id is not None and runs_root is not None:
             existing = verify_publication_package(final)
             source_manifest = Path(runs_root) / run_id / "run_manifest.json"
-            config_path = Path(project_config_path or "config/areas/buduunkhad.yaml")
+            config_path = _default_project_config(project_config_path)
             current_source_sha256 = _sha256(source_manifest) if source_manifest.is_file() else ""
             current_config_sha256 = _sha256(config_path) if config_path.is_file() else ""
             if (
