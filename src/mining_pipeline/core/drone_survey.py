@@ -239,9 +239,17 @@ def inspect_survey(
             files, lambda path: path.suffix.casefold() == ".pdf", "report", number
         )
         sensor = _sensor_from_report(report)
+        # ``dtm.tif`` first: that is the bare-earth model gridded from this block's own point
+        # cloud, and it is the one to trust where both exist. ``dem.tif`` is what DJI Terra
+        # delivers, and a campaign that still holds delivered rasters must keep working.
+        #
+        # Both names are read because the terrain regridding writes ``dtm.tif`` beside the cloud
+        # while the inspector only knew ``dem.tif``. Every block then reported no terrain until
+        # regridding replaced it mid-run - harmless for the run itself, but it left the campaign
+        # directory unable to describe itself to anything that read it afterwards.
         dem_path = _one_optional(
-            files, lambda path: path.name.casefold() == "dem.tif", "DEM", number
-        )
+            files, lambda path: path.name.casefold() == "dtm.tif", "DTM", number
+        ) or _one_optional(files, lambda path: path.name.casefold() == "dem.tif", "DEM", number)
         dsm_path = _one_optional(
             files, lambda path: path.name.casefold() == "dsm.tif", "DSM", number
         )

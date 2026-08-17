@@ -349,3 +349,32 @@ def test_phase05_declares_every_publishable_file_it_writes(project, monkeypatch)
         if path.is_file() and is_publishable_relative(path.relative_to(root))
     }
     assert not (written - declared), f"written but never declared: {sorted(written - declared)}"
+
+
+def test_survey_reads_the_derived_dtm_and_prefers_it_over_a_delivered_dem(tmp_path):
+    """A block whose terrain was regridded still describes itself.
+
+    The regridding writes ``dtm.tif`` beside the cloud, while the inspector only recognised
+    ``dem.tif`` — the name DJI Terra delivers and the one we deleted. Every block in both live
+    campaigns therefore reported no terrain at all: harmless mid-run, because regridding replaces
+    it, but it left the campaign directory unable to describe itself to anything reading it after
+    the run.
+    """
+
+    export = tmp_path / "2. Processed" / "01_DJI_TERRA_ORIGINAL_EXPORT_DO_NOT_EDIT"
+    for number, names in ((1, ("dtm.tif",)), (2, ("dem.tif",)), (3, ("dtm.tif", "dem.tif"))):
+        block = export / f"B{number}_export"
+        for offset, name in enumerate(names):
+            _raster(block / name, x=314_000 + number * 10 + offset)
+        _las(block / "cloud_merged.las")
+
+    survey = drone_survey.inspect_survey(tmp_path, target_epsg=32647)
+    found = {block.block_number: block.dem for block in survey.blocks}
+
+    assert found[1] is not None, "a regridded block reports no terrain"
+    assert found[1].path.name == "dtm.tif"
+    assert found[2] is not None, "a delivered campaign must keep working"
+    assert found[2].path.name == "dem.tif"
+    # Where both exist the derived one wins: it is gridded from this block's own point cloud.
+    assert found[3] is not None
+    assert found[3].path.name == "dtm.tif"
