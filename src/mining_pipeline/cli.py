@@ -223,6 +223,71 @@ def info(config: Path = _CONFIG_OPT) -> None:
     typer.echo(f"Master layers:  {len(cfg.master_gpkg_layers)}")
 
 
+@app.command("intake")
+def intake(
+    source: Path = typer.Option(..., "--source", "-s", help="Delivery directory to survey."),
+    config: Path = _CONFIG_OPT,
+    out: Path | None = typer.Option(
+        None, "--out", help="Where to write the proposal CSV. Defaults beside the work root."
+    ),
+    verify_content: bool = typer.Option(
+        False,
+        "--verify-content",
+        help=(
+            "Hash the delivery as well as the archive. Definitive, but reads every byte - on a "
+            "network mount that costs the whole transfer. Default matches on name and size."
+        ),
+    ),
+) -> None:
+    """Survey a delivery against this area's raw archive and propose what to register.
+
+    Reports only. Nothing is copied and nothing is registered - deciding what counts as an input is
+    a judgement about the data, and a delivery containing a spreadsheet named "delete" is saying
+    something no checksum can.
+    """
+
+    from mining_pipeline.core.intake import Disposition, survey, write_proposal
+
+    cfg, _register = load_project(config)
+    source = Path(source)
+    if not source.is_dir():
+        typer.secho(f"Source is not a directory: {source}", fg="red")
+        raise typer.Exit(1)
+
+    typer.echo(f"Surveying {source}")
+    typer.echo(f"  against  {cfg.raw_root}")
+    proposal = survey(source, cfg.raw_root, verify_content=verify_content)
+
+    counts = proposal.counts
+    typer.echo("")
+    for label, colour in (
+        (Disposition.NEW, "green"),
+        (Disposition.RENAMED, "yellow"),
+        (Disposition.DUPLICATE, "yellow"),
+        (Disposition.EXCLUDED, None),
+        (Disposition.REGISTERED, None),
+    ):
+        typer.secho(f"  {label.value:<32} {counts[label.value]:>6}", fg=colour)
+    typer.echo("")
+    typer.echo(f"  new content: {proposal.new_bytes / 1e9:.2f} GB")
+
+    conflicts = [c for c in proposal.of(Disposition.NEW) if c.matches]
+    if conflicts:
+        typer.echo("")
+        typer.secho(
+            f"  {len(conflicts)} file(s) share a name with something already held but differ "
+            "in content - resolve before registering:",
+            fg="red",
+        )
+        for candidate in conflicts[:10]:
+            typer.echo(f"      {candidate.relative}")
+
+    destination = out or (cfg.runs_root.parent / f"intake_proposal_{source.name}.csv")
+    written = write_proposal(proposal, destination)
+    typer.echo("")
+    typer.secho(f"Proposal: {written}", fg="cyan")
+
+
 @app.command("validate")
 def validate(config: Path = _CONFIG_OPT) -> None:
     """Check that every registered raw input is present under raw_root."""

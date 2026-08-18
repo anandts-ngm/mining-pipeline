@@ -188,3 +188,7 @@ coverage.xml
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Working product catalogue. Tracked Markdown is restricted to AGENTS.md and the
+# byte-pinned methodology mirrors (see tests/test_pr1_scope.py).
+docs/phase05_products.md
