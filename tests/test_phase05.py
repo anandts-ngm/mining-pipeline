@@ -378,3 +378,63 @@ def test_survey_reads_the_derived_dtm_and_prefers_it_over_a_delivered_dem(tmp_pa
     # Where both exist the derived one wins: it is gridded from this block's own point cloud.
     assert found[3] is not None
     assert found[3].path.name == "dtm.tif"
+
+
+def _cloud_with_scan_angle(path: Path, half_fov: int) -> Path:
+    """A tiny real LAZ whose extreme scan angle names the payload that recorded it."""
+
+    import laspy
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    header = laspy.LasHeader(version="1.2", point_format=3)
+    header.scales = np.array([0.001, 0.001, 0.001])
+    header.offsets = np.array([314_000.0, 5_096_000.0, 0.0])
+    las = laspy.LasData(header)
+    count = 200
+    las.x = np.linspace(314_000, 314_010, count)
+    las.y = np.linspace(5_096_000, 5_096_010, count)
+    las.z = np.full(count, 1700.0)
+    las.classification = np.full(count, 2, dtype="uint8")
+    las.scan_angle_rank = np.linspace(-half_fov, half_fov, count).astype("int8")
+    las.write(str(path))
+    return path
+
+
+def test_sensor_is_read_from_the_cloud_when_no_quality_report_exists(tmp_path):
+    """Buduunkhad ships no reports, and it is not a single-payload campaign.
+
+    The flight log records 191 L2 flights against 28 L3, so treating the campaign as homogeneous
+    misstates the one thing that is not comparable between payloads: intensity. With no report to
+    read a name from, the beam geometry in the cloud is the evidence — the L3 sweeps 80 degrees and
+    the L2 about 72.
+    """
+
+    assert (
+        drone_survey._sensor_from_scan_angle(_cloud_with_scan_angle(tmp_path / "l3.laz", 40))
+        == "L3"
+    )
+    assert (
+        drone_survey._sensor_from_scan_angle(_cloud_with_scan_angle(tmp_path / "l2.laz", 36))
+        == "L2"
+    )
+    # An unfamiliar sweep is reported as unknown rather than guessed into one of two answers.
+    assert (
+        drone_survey._sensor_from_scan_angle(_cloud_with_scan_angle(tmp_path / "x.laz", 22))
+        == "unknown"
+    )
+    assert drone_survey._sensor_from_scan_angle(None) == "unknown"
+    assert drone_survey._sensor_from_scan_angle(tmp_path / "absent.laz") == "unknown"
+
+
+def test_quality_report_outranks_the_scan_angle_heuristic(tmp_path):
+    """A named report is a statement; the scan angle is an inference. The statement wins."""
+
+    export = tmp_path / "2. Processed" / "01_DJI_TERRA_ORIGINAL_EXPORT_DO_NOT_EDIT"
+    block = export / "B1_export"
+    _raster(block / "dtm.tif", x=314_000)
+    _cloud_with_scan_angle(block / "cloud_merged.laz", 36)  # geometry says L2
+    (block / "B1_L3_report.pdf").write_bytes(b"%PDF synthetic")  # report says L3
+
+    survey = drone_survey.inspect_survey(tmp_path, target_epsg=32647)
+
+    assert survey.blocks[0].sensor == "L3"

@@ -238,7 +238,8 @@ def inspect_survey(
         report = _one_optional(
             files, lambda path: path.suffix.casefold() == ".pdf", "report", number
         )
-        sensor = _sensor_from_report(report)
+        # Resolved after the point cloud is located, because the cloud is the fallback source.
+        sensor: Literal["L2", "L3", "unknown"] = _sensor_from_report(report)
         # ``dtm.tif`` first: that is the bare-earth model gridded from this block's own point
         # cloud, and it is the one to trust where both exist. ``dem.tif`` is what DJI Terra
         # delivers, and a campaign that still holds delivered rasters must keep working.
@@ -262,6 +263,8 @@ def inspect_survey(
             "point cloud",
             number,
         )
+        if sensor == "unknown":
+            sensor = _sensor_from_scan_angle(las_path)
         blocks.append(
             DroneBlock(
                 block_number=number,
@@ -1091,6 +1094,39 @@ def _sensor_from_report(report: Path | None) -> Literal["L2", "L3", "unknown"]:
     if "l2" in name:
         return "L2"
     return "unknown"
+
+
+#: Half-FOV in whole degrees, as it appears in ``scan_angle_rank``. The Zenmuse L3 sweeps 80
+#: degrees and the L2 about 72, so the extreme scan angle a cloud contains names the payload that
+#: recorded it.
+_SENSOR_BY_HALF_FOV: dict[int, Literal["L2", "L3"]] = {40: "L3", 36: "L2"}
+
+
+def _sensor_from_scan_angle(cloud: Path | None) -> Literal["L2", "L3", "unknown"]:
+    """Identify the payload from the beam geometry the cloud itself records.
+
+    Buduunkhad ships no quality reports across 79 blocks, so the report-name route returns
+    "unknown" for the whole campaign - and the campaign is not one payload: the flight log shows
+    191 L2 flights against 28 L3. Treating a mixed campaign as homogeneous matters most for
+    intensity, which is not comparable between two different sensors.
+
+    The scan angle is decisive where a filename is absent. It also settles a case the flight log
+    could not: B9 was flown by both payloads, and the delivered cloud reaches 36 degrees, so it is
+    the L2 pass. Evidence from the file beats a tally of what flew overhead.
+    """
+
+    if cloud is None:
+        return "unknown"
+    try:
+        import laspy
+        import numpy as np
+
+        with laspy.open(cloud) as reader:
+            chunk = next(reader.chunk_iterator(1_000_000))
+            extreme = int(np.abs(np.asarray(chunk.scan_angle_rank).astype("int32")).max())
+    except Exception:  # noqa: BLE001 - an unreadable cloud is reported by the survey register
+        return "unknown"
+    return _SENSOR_BY_HALF_FOV.get(extreme, "unknown")
 
 
 def _files_below(root: Path | None) -> tuple[Path, ...]:
