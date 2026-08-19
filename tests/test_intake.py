@@ -130,3 +130,45 @@ def test_missing_archive_makes_every_file_new_rather_than_failing(tmp_path):
     assert (
         survey(delivery, tmp_path / "does-not-exist").candidates[0].disposition is Disposition.NEW
     )
+
+
+def test_a_second_held_root_stops_the_campaign_reading_as_new(tmp_path):
+    """An area keeps data in more than one tree, and a delivery normally contains both.
+
+    Surveying Buduunkhad against the raw archive alone reported 116,260 camera frames and every
+    per-block raster as new, because those live under the campaign root rather than under raw.
+    The hand-written filters written to suppress them leaked three times; naming the other root is
+    what removes the need for them.
+    """
+
+    raw = tmp_path / "raw"
+    _file(raw / "register.csv", b"REGISTER")
+    campaign = tmp_path / "campaign"
+    _file(campaign / "B1" / "dom.tif", b"ORTHO-BYTES")
+
+    delivery = tmp_path / "delivery"
+    _file(delivery / "5. Drone" / "B1" / "dom.tif", b"ORTHO-BYTES")
+    _file(delivery / "lab" / "assay.csv", b"ASSAY")
+
+    without = {
+        c.path.name: c.disposition for c in survey(delivery, raw, verify_content=True).candidates
+    }
+    assert without["dom.tif"] is Disposition.NEW, "precondition: raw alone cannot see the campaign"
+
+    with_campaign = survey(delivery, raw, also_held=[campaign], verify_content=True)
+    dispositions = {c.path.name: c.disposition for c in with_campaign.candidates}
+
+    assert dispositions["dom.tif"] is Disposition.REGISTERED
+    assert dispositions["assay.csv"] is Disposition.NEW
+    assert with_campaign.new_bytes == len(b"ASSAY")
+
+
+def test_index_spans_every_root_it_is_given(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    _file(a / "one.txt", b"ONE")
+    _file(b / "two.txt", b"TWO")
+
+    by_name, by_hash = index_existing(a, b, tmp_path / "absent")
+
+    assert set(by_name) == {"one.txt", "two.txt"}
+    assert set(by_hash.values()) == {"one.txt", "two.txt"}

@@ -254,9 +254,14 @@ def intake(
         typer.secho(f"Source is not a directory: {source}", fg="red")
         raise typer.Exit(1)
 
+    # The acquired campaign is held outside the raw archive, and a delivery normally contains it.
+    # Counting it as held is what keeps the survey from reporting the whole campaign as new.
+    also_held = tuple(p for p in (cfg.phase05_source_root,) if p is not None)
     typer.echo(f"Surveying {source}")
     typer.echo(f"  against  {cfg.raw_root}")
-    proposal = survey(source, cfg.raw_root, verify_content=verify_content)
+    for extra in also_held:
+        typer.echo(f"           {extra}")
+    proposal = survey(source, cfg.raw_root, also_held=also_held, verify_content=verify_content)
 
     counts = proposal.counts
     typer.echo("")

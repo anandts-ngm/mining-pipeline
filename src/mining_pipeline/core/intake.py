@@ -110,8 +110,14 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def index_existing(raw_root: Path) -> tuple[dict[str, Path], dict[str, str]]:
-    """Index what the area already holds, by basename and by content hash.
+def index_existing(*roots: Path) -> tuple[dict[str, Path], dict[str, str]]:
+    """Index everything the area already holds, by basename and by content hash.
+
+    Several roots, not one, because an area keeps its data in more than one place: the registered
+    raw archive and the acquired campaign are separate trees, and a delivery contains both kinds.
+    Indexing only the archive reported 116,260 camera frames and every per-block raster as new
+    when all of them were already on disk under the campaign root - and the hand-written filters
+    that were then needed to suppress them leaked three separate times.
 
     Both indexes are needed and neither is sufficient. Basename catches the ordinary case cheaply.
     Content catches the case that actually causes trouble: the same bytes delivered again under a
@@ -120,14 +126,15 @@ def index_existing(raw_root: Path) -> tuple[dict[str, Path], dict[str, str]]:
 
     by_name: dict[str, Path] = {}
     by_hash: dict[str, str] = {}
-    root = Path(raw_root)
-    if not root.is_dir():
-        return by_name, by_hash
-    for path in root.rglob("*"):
-        if not path.is_file() or path.name.casefold() in _IGNORED_NAMES:
+    for root in roots:
+        root = Path(root)
+        if not root.is_dir():
             continue
-        by_name.setdefault(path.name.casefold(), path)
-        by_hash.setdefault(sha256_file(path), path.name)
+        for path in root.rglob("*"):
+            if not path.is_file() or path.name.casefold() in _IGNORED_NAMES:
+                continue
+            by_name.setdefault(path.name.casefold(), path)
+            by_hash.setdefault(sha256_file(path), path.name)
     return by_name, by_hash
 
 
@@ -135,10 +142,15 @@ def survey(
     source_root: Path,
     raw_root: Path,
     *,
+    also_held: Iterable[Path] = (),
     exclusion_patterns: Iterable[str] = DEFAULT_EXCLUSION_PATTERNS,
     verify_content: bool = False,
 ) -> IntakeProposal:
-    """Classify every file under ``source_root`` against what ``raw_root`` already holds.
+    """Classify every file under ``source_root`` against what this area already holds.
+
+    ``also_held`` names the other roots that count as held - the acquired campaign above all. A
+    delivery is usually the producer's whole working tree, so it contains the campaign as well as
+    anything new, and a survey that only knows the raw archive calls the campaign new.
 
     The archive is always hashed: it is local disk and cheap. The delivery is not, by default, and
     that asymmetry is the point. A delivery usually sits on a network mount, so hashing it means
@@ -153,7 +165,7 @@ def survey(
 
     patterns = [re.compile(p, re.IGNORECASE) for p in exclusion_patterns]
     source_root = Path(source_root)
-    by_name, by_hash = index_existing(raw_root)
+    by_name, by_hash = index_existing(raw_root, *also_held)
     by_name_size = {(name, path.stat().st_size): path.name for name, path in by_name.items()}
 
     seen_in_delivery: dict[str, str] = {}
