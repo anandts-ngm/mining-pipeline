@@ -169,8 +169,8 @@ class Phase02RemoteSensing(Phase):
     mode = "build"
     input_numbers = [*range(9, 47), *range(73, 79)]
     gate_condition = (
-        "Remote-sensing rasters reprojected/clipped to EPSG:32647, written as valid COGs, "
-        "labelled support evidence; QA/QC passed."
+        "Remote-sensing rasters reprojected/clipped to the project target CRS, written as valid "
+        "COGs, labelled support evidence; QA/QC passed."
     )
     custom_subfolders = [
         "00_Input_Working_Copy",
@@ -249,6 +249,8 @@ class Phase02RemoteSensing(Phase):
         self._aster_extras = []
         self._hydrology_note = ""
         self._primary_dem_path = None
+        #: Raster records the register routed to this phase, whatever became of them.
+        self._raster_candidates = 0
         self._lineaments_note = ""
         self._vector_outputs = []
         self._sentinel_safe_processed = False
@@ -297,6 +299,8 @@ class Phase02RemoteSensing(Phase):
         for rec in sorted(self.records(ctx), key=lambda r: r.no):
             role = _processing_role(rec, legacy_numbering=legacy_numbering)
             tuning_no = rec.no if legacy_numbering else None
+            if rec.file_type == "raster":
+                self._raster_candidates += 1
             with ctx.step(f"raster:{role}"):
                 if role == "aster-granule" or _is_aster_primary_source(rec):
                     self._rows.append(self._do_aster(ctx, rec, pdir, dem_aoi))
@@ -1598,12 +1602,34 @@ class Phase02RemoteSensing(Phase):
             return report
 
         any_fail = any(r.get("decision") == "Fail" for r in self._rows)
+        # Producing nothing is not the same as nothing going wrong. This item read the failure
+        # count alone, so a phase that routed no raster at all passed it: the register's
+        # processing_role column was never parsed, Sant reprojected zero rasters across several
+        # runs, and every one of them gated go while the note printed three honest zeros. What
+        # separates a real zero from a broken one is whether the register offered any raster.
+        produced_nothing = self._raster_candidates > 0 and self._reprojected == 0
+        if produced_nothing or any_fail:
+            decision = Decision.FAIL
+        elif self._raster_candidates == 0:
+            decision = Decision.NA
+        else:
+            decision = Decision.PASS
+        note = (
+            f"{self._reprojected} reprojected/clipped; {self._skipped} skipped (no overlap); "
+            f"{self._failed} failed."
+        )
+        if produced_nothing:
+            note = (
+                f"the register routes {self._raster_candidates} raster(s) to this phase and none "
+                f"were processed. {note}"
+            )
+        elif self._raster_candidates == 0:
+            note = "the register routes no raster to this phase."
         report.add(
             f"Rasters reprojected/clipped to EPSG:{ctx.config.target_epsg} (per-product buffer)",
             RECORDED_ACCEPTANCE,
-            decision=Decision.FAIL if any_fail else Decision.PASS,
-            note=f"{self._reprojected} reprojected/clipped; {self._skipped} skipped (no overlap); "
-            f"{self._failed} failed.",
+            decision=decision,
+            note=note,
         )
         cogs_ok = all(raster_writers.is_cog(p) for p in self._outputs)
         report.add(
