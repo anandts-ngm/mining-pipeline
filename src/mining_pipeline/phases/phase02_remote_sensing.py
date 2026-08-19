@@ -220,6 +220,8 @@ class Phase02RemoteSensing(Phase):
     _aster_readiness_path: Path | None
     _aster_extras: list[Path]  # non-COG ASTER outputs (polygons gpkg, threshold register)
     _hydrology_note: str  # "" until attempted; then a produced/skipped summary
+    #: The clipped elevation DEM this run produced, set by the dem-elevation role.
+    _primary_dem_path: Path | None
     _lineaments_note: str
     _vector_outputs: list[Path]  # hydrology/lineament GPKGs (not COGs)
     _sentinel_safe_processed: bool
@@ -246,6 +248,7 @@ class Phase02RemoteSensing(Phase):
         self._aster_readiness_path = None
         self._aster_extras = []
         self._hydrology_note = ""
+        self._primary_dem_path = None
         self._lineaments_note = ""
         self._vector_outputs = []
         self._sentinel_safe_processed = False
@@ -1120,6 +1123,12 @@ class Phase02RemoteSensing(Phase):
             return row
         cfg = ctx.config
         dem_path = reproj_dir / str(row["output"])
+        # Remember it rather than re-deriving it later from a filename. The vector hydrology used
+        # to find this raster by globbing "*ALOS-PALSAR_DEM*Clip*", which is one area's naming:
+        # a second licence writing "Alos_Palsar_DEM" matched nothing, so its contours, drainage
+        # and watersheds were silently skipped while the phase still gated go.
+        if self._primary_dem_path is None:
+            self._primary_dem_path = dem_path
         dem_desc = _output_desc(rec.filename, cfg.data_prefix)
 
         def name(suffix: str) -> Path:
@@ -1437,7 +1446,10 @@ class Phase02RemoteSensing(Phase):
 
     def _primary_clipped_dem(self, dem_reproj_dir: Path) -> Path | None:
         """The clipped ALOS-PALSAR 12.5 m DEM COG (the primary DEM for vector products)."""
-        hits = sorted(dem_reproj_dir.glob("*ALOS-PALSAR_DEM*Clip*_v01.tif"))
+        if self._primary_dem_path is not None and self._primary_dem_path.is_file():
+            return self._primary_dem_path
+        # Fallback for a run that reused an earlier phase directory rather than producing one.
+        hits = sorted(dem_reproj_dir.glob("*DEM*Clip*_v01.tif"))
         return hits[0] if hits else None
 
     def _do_hydrology(self, ctx: RunContext, dem_reproj_dir: Path, pdir: Path) -> None:

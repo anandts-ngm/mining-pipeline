@@ -15,6 +15,10 @@ project:
   name: Nergui Undur
   project_code: "XV-023099"     # licence ID 23099, formatted as Buduunkhad's XV-023222
   license_code: "L23099"
+  # Stated rather than derived. Deriving it from the name yields "nergui-undur", which reads as a
+  # different word from the nine zone directories underneath it - urtiin_gol, kheseg_uul, sant_2 -
+  # and every one of those is an underscore. One separator for the whole licence.
+  slug: nergui_undur
   # Compact code used in GIS data-layer filenames (XV023099_Nergui_Undur_...).
   data_prefix_code: "XV023099"
 
@@ -34,12 +38,13 @@ paths:
   raw_root: "data/00_Raw_Files_Archive"
   output_root: "outputs"
   runs_root: "runs"
-  # Stated explicitly because the shared MINING_PIPELINE_* environment roots are machine-wide and
-  # otherwise point this area at Buduunkhad's archive.
-  raw_archive: "C:/MINING_PIPELINE_INPUTS/nergui-undur/raw"
+  # No licence-level archive. The licence divides into nine zones and each registers its own -
+  # what is on disk today is Sant's, declared in the Sant config rather than here, because a
+  # licence-level path would make one zone's data look like every zone's.
+  raw_archive: "C:/MINING_PIPELINE_INPUTS/nergui_undur/sant/raw"
 
 input_register:
-  path: "config/nergui-undur_register.csv"
+  path: "config/nergui_undur_register.csv"
   # Bind each phase by this register's own primary_phase column. The numeric ranges the phase
   # classes declare describe Buduunkhad's register - 9-46 are its satellite and DEM rasters,
   # 53-72 its geology documents - and mean nothing here.
@@ -50,7 +55,7 @@ raw_manifest:
   # source folder ships. Boundary validation binds the licence polygon to a specific external
   # file, so it cannot run without this. 38 of 88 inputs carry a passport; the rest are recorded
   # local-only rather than given an invented identity.
-  path: "config/nergui-undur_raw_manifest.csv"
+  path: "config/nergui_undur_raw_manifest.csv"
 
 boundary:
   # The cadastre polygon: ID 23099, "Nergui undur", 17,665.95 ha, already EPSG:32649.

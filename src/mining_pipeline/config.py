@@ -48,7 +48,11 @@ RESULTS_UPLOAD_ROOT_ENV = "MINING_PIPELINE_RESULTS_UPLOAD_ROOT"
 #: Read-only root containing the acquired Phase 05 drone/LiDAR campaign.
 PHASE05_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE05_SOURCE_ROOT"
 
-_PROJECT_SLUG = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
+#: A slug becomes a directory name, so it is restricted to what is safe on every filesystem the
+#: pipeline writes to. Underscores are permitted because the licence areas use them: Nergui Undur
+#: divides into nine zones - urtiin_gol, kheseg_uul, sant_2, khargant_2 - and a hyphen-only rule
+#: would force each of them to be spelled one way on disk and another way everywhere else.
+_PROJECT_SLUG = re.compile(r"^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$")
 
 # --------------------------------------------------------------------------- #
 # Register model
@@ -833,6 +837,7 @@ def load_register(path: Path) -> list[InputRecord]:
                     methodology_action=row.get("methodology_action", "").strip(),
                     is_sidecar=row.get("is_sidecar", "").strip().lower() in _BOOL_TRUE,
                     parent_file=row.get("parent_file", "").strip(),
+                    processing_role=row.get("processing_role", "").strip(),
                 )
             )
     _validate_register(records)

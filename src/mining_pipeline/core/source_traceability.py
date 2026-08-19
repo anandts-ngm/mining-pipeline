@@ -84,7 +84,9 @@ class _Phase03SourceTraceIdentity(_StrictModel):
     phase00_source_run_id: NonEmpty
     records: tuple[Phase03SourceBinding, ...] = Field(min_length=1)
     component: Annotated[
-        str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9.\-]*\.phase03\.source-traceability-v1$")
+        # Underscores are admitted because the component is built from the storage path, and a
+        # licence that divides into zones spells them with underscores - nergui_undur/sant.
+        str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9._\-]*\.phase03\.source-traceability-v1$")
     ] = PHASE03_SOURCE_TRACE_COMPONENT
 
     @model_validator(mode="after")

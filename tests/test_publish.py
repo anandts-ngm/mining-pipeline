@@ -1470,7 +1470,7 @@ def test_publication_folder_is_named_for_the_publishing_area():
     from mining_pipeline.core.publish import _deliverables_dir_name
 
     buduunkhad = _deliverables_dir_name(Path("config/areas/buduunkhad.yaml"), "r1")
-    sant = _deliverables_dir_name(Path("config/areas/nergui-undur-sant.yaml"), "r1")
+    sant = _deliverables_dir_name(Path("config/areas/nergui_undur-sant.yaml"), "r1")
 
     assert buduunkhad == "XV-023222_Buduunkhad_Deliverables_r1"
     assert sant == "XV-023099_Nergui_Undur_Deliverables_r1"
@@ -1507,7 +1507,7 @@ def test_staging_and_install_agree_on_the_publication_folder(tmp_path, monkeypat
         tmp_path / "publish",
         "agree",
         runs_root=runs,
-        project_config_path=Path("config/areas/nergui-undur-sant.yaml"),
+        project_config_path=Path("config/areas/nergui_undur-sant.yaml"),
     )
 
     assert len(seen) >= 2, "both the install and the assembly should derive the name"

@@ -163,11 +163,11 @@ def test_delivery_location_is_not_part_of_the_sealed_view_identity():
     }
 
     without = ResultsViewManifest.create(**common)
-    nested = ResultsViewManifest.create(**common, storage_path="nergui-undur/sant")
+    nested = ResultsViewManifest.create(**common, storage_path="nergui_undur/sant")
     licence = ResultsViewManifest.create(**common, storage_path="buduunkhad")
 
     assert without.storage_path is None
-    assert nested.storage_path == "nergui-undur/sant"
+    assert nested.storage_path == "nergui_undur/sant"
     # Same content, three destinations, one identity.
     assert without.view_id == nested.view_id == licence.view_id
 

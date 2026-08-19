@@ -200,7 +200,7 @@ def test_generic_work_base_isolates_multiple_exploration_areas(project, monkeypa
         update={
             "project": ProjectMeta(
                 name="Nergui Undur",
-                slug="nergui-undur",
+                slug="nergui_undur",
                 project_code="EXAMPLE-002",
                 license_code="EXAMPLE-LICENCE",
                 data_prefix_code="EXAMPLE002",
@@ -209,7 +209,7 @@ def test_generic_work_base_isolates_multiple_exploration_areas(project, monkeypa
     )
 
     assert config.project_root == work_base / "buduunkhad"
-    assert second.project_root == work_base / "nergui-undur"
+    assert second.project_root == work_base / "nergui_undur"
     assert config.runs_root != second.runs_root
     assert config.raw_root != second.raw_root
 
@@ -249,8 +249,8 @@ def test_a_survey_area_nests_inside_the_licence_it_extends(monkeypatch, tmp_path
     from mining_pipeline.config import PIPELINE_WORK_ROOT_ENV, load_config
 
     areas = Path(__file__).resolve().parents[1] / "config" / "areas"
-    licence = load_config(areas / "nergui-undur.yaml")
-    sant = load_config(areas / "nergui-undur-sant.yaml")
+    licence = load_config(areas / "nergui_undur.yaml")
+    sant = load_config(areas / "nergui_undur-sant.yaml")
 
     # Identity is inherited, not restated.
     assert sant.project.name == licence.project.name
@@ -265,15 +265,15 @@ def test_a_survey_area_nests_inside_the_licence_it_extends(monkeypatch, tmp_path
     assert sant.phase05_survey.expected_block_count == 9
     assert licence.phase05_survey.expected_block_count is None
 
-    assert sant.storage_path.as_posix() == "nergui-undur/sant"
-    assert licence.storage_path.as_posix() == "nergui-undur"
+    assert sant.storage_path.as_posix() == "nergui_undur/sant"
+    assert licence.storage_path.as_posix() == "nergui_undur"
 
     monkeypatch.setenv(PIPELINE_WORK_ROOT_ENV, str(tmp_path))
     assert (
-        load_config(areas / "nergui-undur-sant.yaml").project_root
-        == tmp_path / "nergui-undur" / "sant"
+        load_config(areas / "nergui_undur-sant.yaml").project_root
+        == tmp_path / "nergui_undur" / "sant"
     )
-    assert load_config(areas / "nergui-undur.yaml").project_root == tmp_path / "nergui-undur"
+    assert load_config(areas / "nergui_undur.yaml").project_root == tmp_path / "nergui_undur"
 
 
 def test_area_config_extends_must_resolve_to_a_sibling(tmp_path):

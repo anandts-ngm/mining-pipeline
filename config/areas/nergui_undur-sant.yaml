@@ -8,18 +8,20 @@
 #
 # What belongs here is only what is true of Sant and not of the licence: the
 # campaign that was flown, and how that campaign is laid out on disk. Its work
-# and deliverables nest under the licence at <root>/nergui-undur/sant.
+# and deliverables nest under the licence at <root>/nergui_undur/sant.
 # =============================================================================
 
-extends: nergui-undur
+extends: nergui_undur
 
 survey_area:
   name: Sant
   slug: sant
 
 paths:
-  # The acquired campaign for this survey area.
-  phase05_source: "C:/MINING_PIPELINE_INPUTS/nergui-undur/sant"
+  # Sant's own archive and campaign. Both sit under the zone directory rather than beside the
+  # licence, because Nergui Undur has nine zones and only this one has been flown and registered.
+  raw_archive: "C:/MINING_PIPELINE_INPUTS/nergui_undur/sant/raw"
+  phase05_source: "C:/MINING_PIPELINE_INPUTS/nergui_undur/sant/sant"
 
 # Sant delivers nine N-numbered groups directly under the campaign root, with no
 # full-area DEM mosaic - Phase 05 merges one from the group DEMs.

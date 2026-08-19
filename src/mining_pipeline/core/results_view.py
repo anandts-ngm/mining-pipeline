@@ -168,7 +168,7 @@ class _ResultsViewIdentity(_StrictModel):
 class ResultsViewManifest(_ResultsViewIdentity):
     view_id: Sha256
     #: Where this area's deliverables sit beneath a storage root, as a relative POSIX path:
-    #: ``buduunkhad`` for a licence, ``nergui-undur/sant`` for a survey area inside one.
+    #: ``buduunkhad`` for a licence, ``nergui_undur/sant`` for a survey area inside one.
     #:
     #: Deliberately outside the sealed identity. ``view_id`` answers "is this the same view",
     #: and the same curated bytes delivered to a local mirror and to Drive are the same view -

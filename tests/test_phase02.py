@@ -285,3 +285,31 @@ def test_raster_routing_follows_the_declared_role_not_another_area_numbering():
         processing_role = "received-alteration"
 
     assert _processing_role(_Declared(), legacy_numbering=True) == "received-alteration"
+
+
+def test_register_loader_carries_the_declared_processing_role(tmp_path):
+    """A role the register states must survive being loaded, or it routes nothing.
+
+    The column was added to both registers and Phase 02 reads ``rec.processing_role``, but the CSV
+    loader never populated it - so every record arrived blank. Buduunkhad hid this because it binds
+    by pinned numbering and falls back to the legacy number sets; Sant, binding by primary_phase,
+    has no fallback and reprojected zero rasters while its gate still reported go.
+    """
+
+    from mining_pipeline.config import load_register
+
+    path = tmp_path / "register.csv"
+    path.write_text(
+        "no,evidence_group,filename,file_type,primary_phase,methodology_action,"
+        "is_sidecar,parent_file,processing_role\n"
+        "1,02_Topography,dem.tif,raster,02,Clip,false,,dem-elevation\n"
+        "2,06_Remote_Sensing,composite.tif,raster,02,Clip,false,,\n",
+        encoding="utf-8",
+    )
+
+    records = load_register(path)
+
+    assert records[0].processing_role == "dem-elevation"
+    # A blank column stays blank rather than becoming a guess; that is what hands routing back to
+    # the legacy numbering for an area that still relies on it.
+    assert records[1].processing_role == ""

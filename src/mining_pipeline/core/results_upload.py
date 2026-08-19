@@ -242,7 +242,7 @@ def _reject_overlap(source: Path, destination: Path) -> None:
 def _storage_directory(manifest) -> Path:
     """The relative directory this view occupies beneath a storage root.
 
-    A survey area nests inside its licence — ``nergui-undur/sant`` — so this is a path rather
+    A survey area nests inside its licence — ``nergui_undur/sant`` — so this is a path rather
     than a single component, and every component is validated separately. Views written before
     areas were nested carry no storage path and fall back to the project name, which is also why
     the mirror used to be a display name with a space in it.

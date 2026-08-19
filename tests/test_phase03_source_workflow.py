@@ -278,8 +278,8 @@ def test_a_second_area_seals_its_own_source_set_without_touching_buduunkhad():
     )
 
     assert phase03_source_trace_component("buduunkhad") == PHASE03_SOURCE_TRACE_COMPONENT
-    assert phase03_source_trace_component("nergui-undur/sant") == (
-        "nergui-undur.sant.phase03.source-traceability-v1"
+    assert phase03_source_trace_component("nergui_undur/sant") == (
+        "nergui_undur.sant.phase03.source-traceability-v1"
     )
 
     def binding(no: int) -> dict:
@@ -305,7 +305,7 @@ def test_a_second_area_seals_its_own_source_set_without_touching_buduunkhad():
     )
 
     # Another area's component admits its own set, still unique and ascending.
-    other = "nergui-undur.sant.phase03.source-traceability-v1"
+    other = "nergui_undur.sant.phase03.source-traceability-v1"
     _Phase03SourceTraceIdentity.model_validate(
         {**common, "component": other, "records": [binding(6), binding(40), binding(77)]}
     )
