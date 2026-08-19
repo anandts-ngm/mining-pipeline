@@ -121,15 +121,35 @@ def _restore_network_originals() -> None:
         setattr(owner, name, original)
 
 
+#: Short root for every temporary tree the suite creates, pytest's own included.
+_TEST_BASE_ROOT = Path.home() / ".bkt_tests"
+
 # Activate while conftest itself is importing, before application or test modules load.
 _install_network_denial()
 
 
-def pytest_configure() -> None:
-    """Activate before test-module collection while leaving subprocess pipes untouched."""
+def pytest_configure(config) -> None:
+    """Activate before test-module collection while leaving subprocess pipes untouched.
+
+    Also shortens pytest's own temp root. The default sits at
+    ``.../AppData/Local/Temp/pytest-of-<user>/pytest-<n>/<test-name-N>``, which is 109 characters
+    before a test writes anything, and running distributed inserts another ``popen-gwN`` segment
+    on top. Real input filenames here are long enough that the total crosses the Windows 260-char
+    limit and GDAL fails to create a raster - the same MAX_PATH edge ``_short_workdir`` exists to
+    avoid, reached instead by tests that use the stock ``tmp_path``. Rooting it near home costs 46
+    characters and lets the suite run across workers.
+    """
     global _CONFIGURE_DEPTH
     _CONFIGURE_DEPTH += 1
     _install_network_denial()
+    if config.option.basetemp is None:
+        # Keyed by process, exactly as _SESSION_BASE is. pytest clears an explicitly given
+        # basetemp when a session starts, so a fixed shared path lets two concurrent sessions
+        # delete each other's temporary trees - which is the failure
+        # test_two_concurrent_pytest_sessions_keep_owned_temporary_roots exists to catch, and did.
+        base = _TEST_BASE_ROOT / f"pt{os.getpid():x}"
+        base.mkdir(parents=True, exist_ok=True)
+        config.option.basetemp = str(base)
 
 
 def pytest_unconfigure() -> None:
@@ -174,7 +194,6 @@ def _isolate_external_storage_roots(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
-_TEST_BASE_ROOT = Path.home() / ".bkt_tests"
 _SESSION_BASE = _TEST_BASE_ROOT / f"s{os.getpid():x}"
 
 

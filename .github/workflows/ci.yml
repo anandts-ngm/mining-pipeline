@@ -42,7 +42,7 @@ jobs:
         run: ty check --python "$(which python)"
 
       - name: Pytest
-        run: pytest -q
+        run: pytest -q -n 8
 
       - name: Build wheel without isolation
         id: wheel
