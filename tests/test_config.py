@@ -354,3 +354,16 @@ def test_synthetic_fixtures_never_read_a_real_archive(project):
     # Every resolved root stays inside the fixture's temporary directory.
     assert work in config.raw_root.parents or config.raw_root == work
     assert work in config.output_root.parents or config.output_root == work
+
+
+def test_block_range_must_be_ascending():
+    """A reversed range would silently reject every block in the zone it describes."""
+
+    from pydantic import ValidationError
+
+    from mining_pipeline.config import Phase05SurveyConfig
+
+    assert Phase05SurveyConfig(block_range=(10, 24)).block_range == (10, 24)
+    assert Phase05SurveyConfig().block_range is None
+    with pytest.raises(ValidationError, match="ascending"):
+        Phase05SurveyConfig(block_range=(24, 10))

@@ -253,6 +253,23 @@ class Phase05SurveyConfig(BaseModel):
     block_pattern: str = r"^B(\d+)(?:_|$)"
     #: Blocks the campaign is expected to contain. ``None`` means "however many are present".
     expected_block_count: int | None = None
+    #: Inclusive block numbers this zone owns, as ``[first, last]``. ``None`` accepts any.
+    #:
+    #: Nergui Undur numbers its blocks once across the whole licence and then divides them between
+    #: nine zones - 1-9 sant, 10-24 urtiin_gol, 25-31 kheseg_uul, and so on - while each zone keeps
+    #: its own directory. Numbering that spans zones and directories that do not means a pattern
+    #: alone cannot tell whose block a directory is: ``^N(\d+)$`` matches N10 just as readily under
+    #: sant as under urtiin_gol. Stating the range makes a misfiled block a failure rather than a
+    #: silently adopted one.
+    block_range: tuple[int, int] | None = None
+
+    @field_validator("block_range")
+    @classmethod
+    def _ordered_range(cls, value: tuple[int, int] | None) -> tuple[int, int] | None:
+        if value is not None and value[0] > value[1]:
+            raise ValueError(f"block_range must be ascending, got {value}")
+        return value
+
     #: Directory-name prefixes inside the processed tree. ``original_exports`` may be absent when
     #: block directories sit directly in the processed root.
     original_exports_prefix: str = "01_"

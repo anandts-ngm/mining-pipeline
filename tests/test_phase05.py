@@ -438,3 +438,44 @@ def test_quality_report_outranks_the_scan_angle_heuristic(tmp_path):
     survey = drone_survey.inspect_survey(tmp_path, target_epsg=32647)
 
     assert survey.blocks[0].sensor == "L3"
+
+
+def test_a_block_from_another_zone_is_refused_rather_than_adopted(tmp_path):
+    r"""The licence numbers blocks once and then divides them between zones.
+
+    Nergui Undur runs 1-9 sant, 10-24 urtiin_gol, 25-31 kheseg_uul and so on, while each zone keeps
+    its own directory. Numbering that spans zones and directories that do not means the pattern
+    cannot tell whose block a directory is - ``^N(\d+)$`` matches N10 as readily under sant as
+    under urtiin_gol. Only the range knows.
+    """
+
+    import dataclasses
+
+    export = tmp_path / "2. Processed" / "01_DJI_TERRA_ORIGINAL_EXPORT_DO_NOT_EDIT"
+    for number in (1, 2, 10):
+        block = export / f"B{number}_export"
+        _raster(block / "dtm.tif", x=314_000 + number * 10)
+        _las(block / "cloud_merged.las")
+
+    spec = dataclasses.replace(drone_survey.DEFAULT_SURVEY_LAYOUT, block_range=(1, 9))
+    with pytest.raises(drone_survey.Phase05DataError, match=r"outside this area's range 1-9"):
+        drone_survey.inspect_survey(tmp_path, target_epsg=32647, survey=spec)
+
+    # Without a range the same tree is accepted, which is exactly the silence the range removes.
+    accepted = drone_survey.inspect_survey(tmp_path, target_epsg=32647)
+    assert {b.block_number for b in accepted.blocks} == {1, 2, 10}
+
+
+def test_a_range_that_covers_the_zone_accepts_it(tmp_path):
+    import dataclasses
+
+    export = tmp_path / "2. Processed" / "01_DJI_TERRA_ORIGINAL_EXPORT_DO_NOT_EDIT"
+    for number in (10, 24):
+        block = export / f"B{number}_export"
+        _raster(block / "dtm.tif", x=314_000 + number * 10)
+        _las(block / "cloud_merged.las")
+
+    spec = dataclasses.replace(drone_survey.DEFAULT_SURVEY_LAYOUT, block_range=(10, 24))
+    survey = drone_survey.inspect_survey(tmp_path, target_epsg=32647, survey=spec)
+
+    assert {b.block_number for b in survey.blocks} == {10, 24}

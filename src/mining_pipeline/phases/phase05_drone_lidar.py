@@ -145,6 +145,7 @@ class Phase05DroneLidar(Phase):
         spec = drone_survey.SurveyLayoutSpec(
             block_pattern=configured.block_pattern,
             expected_block_count=configured.expected_block_count,
+            block_range=configured.block_range,
             original_exports_prefix=configured.original_exports_prefix,
             colour_ortho_prefix=configured.colour_ortho_prefix,
             final_dem_prefix=configured.final_dem_prefix,

@@ -36,6 +36,8 @@ class SurveyLayoutSpec:
 
     block_pattern: str = r"^B(\d+)(?:_|$)"
     expected_block_count: int | None = None
+    #: Inclusive block numbers this zone owns. See ``config.Phase05SurveyConfig.block_range``.
+    block_range: tuple[int, int] | None = None
     original_exports_prefix: str = "01_"
     colour_ortho_prefix: str = "02_"
     final_dem_prefix: str = "03_"
@@ -227,6 +229,16 @@ def inspect_survey(
             f"Phase 05 processed export contains no block directory matching "
             f"{spec.block_pattern!r}: {layout.original_exports}"
         )
+
+    if spec.block_range is not None:
+        low, high = spec.block_range
+        stray = sorted(n for n in block_dirs if not low <= n <= high)
+        if stray:
+            raise Phase05DataError(
+                f"blocks {stray} are outside this area's range {low}-{high}: "
+                f"{layout.original_exports}. The licence numbers blocks once across all zones, so "
+                "a directory here holding another zone's number is misfiled, not extra."
+            )
 
     blocks: list[DroneBlock] = []
     for number, directory in sorted(block_dirs.items()):
