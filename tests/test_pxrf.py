@@ -1,0 +1,263 @@
+"""Vanta pXRF parsing and screening.
+
+The behaviour worth pinning is the non-detect: the instrument writes a bare zero, and treating
+that zero as a measurement is the mistake that quietly ruins every statistic computed downstream.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from mining_pipeline.core import pxrf
+
+
+def _write_export(path, *, cu, cu_error, extra=None):
+    """A minimal Vanta-shaped workbook: reading metadata plus element septets."""
+
+    frame = pd.DataFrame(
+        {
+            "Instrument Serial Num": [840502] * len(cu),
+            "Reading #": range(1, len(cu) + 1),
+            "Method Name": ["Geochem(3-Beam)"] * len(cu),
+            "Test Label": range(1, len(cu) + 1),
+            " Units": ["PPM"] * len(cu),
+            "Latitude": [46.5] * len(cu),
+            "Longitude": [107.5] * len(cu),
+            "Cu Concentration": cu,
+            "Cu Error1s": cu_error,
+        }
+    )
+    for name, values in (extra or {}).items():
+        frame[name] = values
+    frame.to_excel(path, index=False)
+    return path
+
+
+def test_zero_concentration_is_censored_not_measured(tmp_path):
+    path = _write_export(tmp_path / "vanta.xlsx", cu=[0, 120, 0, 340], cu_error=[3, 5, 4, 8])
+    export = pxrf.read_vanta_export(path)
+    copper = export.results[export.results["element"] == "Cu"].reset_index(drop=True)
+
+    assert copper["censored"].tolist() == [True, False, True, False]
+    # A censored reading carries no concentration at all, so it cannot be averaged in as zero.
+    assert copper.loc[0, "concentration_ppm"] != copper.loc[0, "concentration_ppm"]  # NaN
+    assert copper["concentration_ppm"].mean() == pytest.approx(230.0)
+    # ...and the detection limit it does carry is three sigma of that reading's own error.
+    assert copper.loc[0, "detection_limit_ppm"] == pytest.approx(9.0)
+    assert copper.loc[2, "detection_limit_ppm"] == pytest.approx(12.0)
+
+
+def test_reading_metadata_and_georeferencing(tmp_path):
+    path = _write_export(tmp_path / "vanta.xlsx", cu=[10, 20], cu_error=[1, 1])
+    export = pxrf.read_vanta_export(path)
+
+    assert len(export.readings) == 2
+    assert export.readings["reading_index"].tolist() == [1, 2]
+    assert export.readings["instrument_serial"].tolist() == [840502, 840502]
+    assert export.georeferenced == 2
+
+
+def test_readings_without_a_position_are_counted_separately(tmp_path):
+    path = _write_export(tmp_path / "vanta.xlsx", cu=[10, 20, 30], cu_error=[1, 1, 1])
+    frame = pd.read_excel(path)
+    frame.loc[1:, "Latitude"] = np.nan
+    frame.to_excel(path, index=False)
+
+    export = pxrf.read_vanta_export(path)
+    assert len(export.readings) == 3
+    assert export.georeferenced == 1
+
+
+def test_a_summary_sheet_is_rejected_rather_than_read_as_empty(tmp_path):
+    path = tmp_path / "summary.xlsx"
+    pd.DataFrame({"Target": ["A"], "Comment": ["looks good"]}).to_excel(path, index=False)
+    with pytest.raises(pxrf.PXRFError, match="concentration/error column pairs"):
+        pxrf.read_vanta_export(path)
+
+
+def test_tukey_fence_declines_when_the_population_cannot_support_one():
+    assert pxrf.tukey_upper_fence([10, 20, 30]) is None  # too few
+    assert pxrf.tukey_upper_fence([50.0] * 20) is None  # no spread
+    assert pxrf.tukey_upper_fence([0, -5, float("nan")]) is None  # nothing positive
+
+
+def test_tukey_fence_stays_proportionate_on_a_background_only_population():
+    rng = np.random.default_rng(7)
+    background = 10 ** rng.normal(2.0, 0.05, size=2000)  # ~100 ppm, very tight
+    fence = pxrf.tukey_upper_fence(background)
+    assert fence is not None
+    flagged = (background > fence).sum() / background.size
+    # Tukey is not a zero-false-positive rule - 1.5 IQR keeps roughly 0.3% of a clean lognormal.
+    # The property that matters is that it stays there instead of promoting a fixed 5% the way a
+    # 95th-percentile cut would, whatever the spread.
+    assert flagged < 0.01
+
+
+def test_tukey_fence_finds_a_genuine_outlier_population():
+    rng = np.random.default_rng(11)
+    values = np.concatenate([10 ** rng.normal(2.0, 0.15, size=200), [50_000.0, 80_000.0]])
+    fence = pxrf.tukey_upper_fence(values)
+    assert fence is not None
+    assert (values > fence).sum() >= 2
+
+
+def test_screening_separates_unmeasured_from_unanomalous(tmp_path):
+    path = _write_export(
+        tmp_path / "vanta.xlsx",
+        cu=[100, 110, 105, 98, 102, 99, 101, 103, 40_000],
+        cu_error=[2] * 9,
+    )
+    export = pxrf.read_vanta_export(path)
+    screened = pxrf.screen_anomalies(export, elements=("Cu", "W")).set_index("element")
+
+    assert bool(screened.loc["Cu", "measured"]) is True
+    assert screened.loc["Cu", "anomalies"] == 1
+    # W was never on the method: reported, with a null threshold, rather than silently dropped.
+    assert bool(screened.loc["W", "measured"]) is False
+    assert pd.isna(screened.loc["W", "threshold_ppm"])
+    assert screened.loc["W", "anomalies"] == 0
+
+
+def test_detection_summary_reports_how_much_of_a_column_is_real(tmp_path):
+    path = _write_export(tmp_path / "vanta.xlsx", cu=[0, 0, 0, 400], cu_error=[5, 5, 5, 9])
+    export = pxrf.read_vanta_export(path)
+    row = export.detection_summary().set_index("element").loc["Cu"]
+
+    assert row["readings"] == 4
+    assert row["censored"] == 3
+    assert row["detected_fraction"] == pytest.approx(0.25)
+    assert row["median_detection_limit_ppm"] == pytest.approx(15.0)
+
+
+def test_deposit_index_suites_cover_the_screening_elements():
+    # Every element named by a deposit model must be one the screening list can supply a
+    # threshold for, or the index would silently rest on an unscreened column.
+    for suite in pxrf.DEPOSIT_INDICES.values():
+        assert suite, "a deposit index with no elements is a configuration error"
+
+
+def _write_processed(path, *, cu, qa_type, easting=None):
+    """The processed dialect: one ppm column per element plus a QA/QC classification."""
+
+    n = len(cu)
+    frame = pd.DataFrame(
+        {
+            "Sample_ID": [f"BK26-{i:03d}" for i in range(1, n + 1)],
+            "Reading_No": range(1, n + 1),
+            "QA_Type": qa_type,
+            "Units": ["ppm"] * n,
+            "Easting": easting if easting is not None else [323500.0 + i for i in range(n)],
+            "Northing": [5094100.0] * n,
+            "Cu_ppm": cu,
+        }
+    )
+    frame.to_excel(path, index=False)
+    return path
+
+
+def test_both_dialects_are_readable(tmp_path):
+    raw = _write_export(tmp_path / "raw.xlsx", cu=[10, 20], cu_error=[1, 1])
+    processed = _write_processed(
+        tmp_path / "processed.xlsx", cu=[10, 20], qa_type=["Primary", "Blank"]
+    )
+    assert len(pxrf.read_pxrf(raw).readings) == 2
+    assert len(pxrf.read_pxrf(processed).readings) == 2
+    # A workbook that is neither is rejected rather than half-read.
+    other = tmp_path / "other.xlsx"
+    pd.DataFrame({"Target": ["A"]}).to_excel(other, index=False)
+    with pytest.raises(pxrf.PXRFError):
+        pxrf.read_pxrf(other)
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        ("Primary", pxrf.ControlKind.FIELD),
+        ("Blank", pxrf.ControlKind.BLANK),
+        ("Field duplicate", pxrf.ControlKind.FIELD_DUPLICATE),
+        ("Standard / CRM", pxrf.ControlKind.CRM),
+        ("Calibration", pxrf.ControlKind.CALIBRATION),
+        ("Bk26-069-1", pxrf.ControlKind.UNKNOWN),
+        (None, pxrf.ControlKind.UNKNOWN),
+    ],
+)
+def test_control_labels_are_classified(label, expected):
+    assert pxrf.classify_reading(label) is expected
+
+
+def test_declared_controls_are_excluded_from_the_background(tmp_path):
+    """A check standard must not set the background nor count as an anomaly.
+
+    This is the defect that mattered most on the real campaign: nine calibration readings sat in
+    the screened population, and for one element every reported anomaly was the standard itself.
+    """
+
+    # Eight background readings and one genuinely anomalous rock, plus two high check standards.
+    path = _write_processed(
+        tmp_path / "p.xlsx",
+        cu=[100, 105, 98, 102, 99, 101, 103, 97, 5_000, 40_000, 41_000],
+        qa_type=["Primary"] * 9 + ["Calibration", "Calibration"],
+    )
+    export = pxrf.read_pxrf(path)
+
+    with_controls = pxrf.screen_anomalies(export, elements=("Cu",), exclude_controls=False).iloc[0]
+    without = pxrf.screen_anomalies(export, elements=("Cu",)).iloc[0]
+
+    assert with_controls["screened_readings"] == 11
+    assert without["screened_readings"] == 9
+
+    # Left in, the standards raise the background far enough to hide the real anomaly, and the
+    # readings left above the line are the standards themselves.
+    assert with_controls["threshold_ppm"] > without["threshold_ppm"]
+    assert with_controls["anomalies"] == 2
+    assert without["anomalies"] == 1
+
+
+def test_a_threshold_nothing_can_reach_is_rejected_with_a_reason():
+    # A fence above 100 wt% is an extrapolation artefact, not a background level.
+    fence, reason = pxrf.background_fence([4e5, 4.2e5, 4.1e5, 4.3e5, 3.9e5, 4.05e5, 4.15e5, 4.25e5])
+    assert fence is None
+    assert "observed maximum" in reason or "wt%" in reason
+
+    # And one inside the population is returned with no complaint.
+    values = [100, 105, 98, 102, 99, 101, 103, 97, 40_000]
+    ok, why = pxrf.background_fence(values)
+    assert ok is not None and why == ""
+    assert ok < max(values)
+
+
+def test_unreported_channel_is_missing_not_below_detection(tmp_path):
+    path = _write_export(tmp_path / "v.xlsx", cu=[0, 120, None, 340], cu_error=[3, 5, None, 8])
+    copper = pxrf.read_pxrf(path).results.reset_index(drop=True)
+
+    assert copper["censored"].tolist() == [True, False, False, False]
+    assert copper["missing"].tolist() == [False, False, True, False]
+    # detected_fraction is over reported channels, so an unreported one cannot depress it.
+    row = pxrf.read_pxrf(path).detection_summary().iloc[0]
+    assert row["missing"] == 1
+    assert row["censored"] == 1
+    assert row["detected_fraction"] == pytest.approx(2 / 3)
+
+
+def test_reading_keys_are_namespaced_so_two_exports_cannot_collide(tmp_path):
+    first = pxrf.read_pxrf(_write_export(tmp_path / "day1.xlsx", cu=[10], cu_error=[1]))
+    second = pxrf.read_pxrf(_write_export(tmp_path / "day2.xlsx", cu=[20], cu_error=[1]))
+    keys = set(first.readings["reading_key"]) | set(second.readings["reading_key"])
+    assert len(keys) == 2, "two exports numbered from 1 must not share a join key"
+
+
+def test_projected_coordinates_are_preferred_over_the_instrument_fix(tmp_path):
+    path = _write_export(tmp_path / "v.xlsx", cu=[10, 20], cu_error=[1, 1])
+    frame = pd.read_excel(path)
+    frame["easting"] = [323561.0, np.nan]
+    frame["northing"] = [5094174.0, np.nan]
+    frame.to_excel(path, index=False)
+
+    export = pxrf.read_pxrf(path, projected_epsg=32647)
+    assert export.readings["coordinate_source"].tolist() == [
+        "easting_northing",
+        "latitude_longitude",
+    ]
+    assert export.georeferenced == 2

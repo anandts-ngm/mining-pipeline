@@ -62,7 +62,7 @@ def test_readiness_report_groups_open_obligations_by_phase() -> None:
     assert phases["05"].implementation_status == "partially-implemented"
     assert phases["05"].status == "conditional-data-gaps"
     assert phases["04"].implementation_status == "automated"
-    assert phases["06"].implementation_status == "stub"
+    assert phases["06"].implementation_status == "partially-implemented"
     assert phases["06"].status == "no-open-operational-obligations"
     assert not phases["06"].obligation_ids
 

@@ -40,6 +40,15 @@ paths:
   raw_archive: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw"
   # The acquired drone campaign, complete for all 79 blocks.
   phase05_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/buduunkhad"
+  # The recon field campaign, in two parts. The QField archives and the pXRF workbooks live in
+  # different folders, and the folder that contains both also contains deleted archives
+  # (DELETE.zip and friends) and QField templates - 99 archives where 13 are the campaign.
+  phase06_capture_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/BK26_Qfield_Raw_data"
+  phase06_pxrf_sources:
+    # The raw instrument exports: per-channel counting error, so a detection limit per reading.
+    - "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/pXRF_FieldReadings"
+    # The processed workbook: the only place the CRM/blank/duplicate classification exists.
+    - "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/2026-06-08-BK26-227-364.xlsx"
 
 input_register:
   # The raw-input register seeded from the methodology (section 1 / 1A / 1B),

@@ -97,14 +97,14 @@ boundaries:
   - phase_id: "06"
     automation_category: field-acquisition
     deterministic_authority:
-      - pXRF and observation data ingest plus QA/QC math, when built.
+      - pXRF and observation data ingest plus QA/QC math.
     human_review_boundary:
       - Geological observation and ground-truthing.
     ai_prohibited:
       - Treating pXRF or reconnaissance readings as decision evidence.
     blocking_dependencies:
       - Physical field mapping and pXRF screening.
-    status: stub
+    status: partially-implemented
     migration_source: AUTOMATION_ASSESSMENT.md (2026-07-07)
   - phase_id: "07"
     automation_category: field-acquisition

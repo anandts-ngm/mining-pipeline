@@ -289,7 +289,13 @@ def make_boundary_kmz(path: Path) -> Path:
 #: raw archive, the acquired drone campaign. They are removed from the copied config for the same
 #: reason ``_isolate_external_storage_roots`` clears the environment roots: a synthetic test that
 #: silently reads a real archive is not testing the pipeline, it is testing this laptop.
-_MACHINE_SPECIFIC_PATH_KEYS = ("raw_archive", "phase05_source")
+_MACHINE_SPECIFIC_PATH_KEYS = (
+    "raw_archive",
+    "phase05_source",
+    "phase06_source",
+    "phase06_capture_source",
+    "phase06_pxrf_sources",
+)
 
 
 #: Roots the synthetic fixtures create files under. Every one must land inside the per-test temp
