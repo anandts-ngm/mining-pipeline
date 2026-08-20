@@ -559,6 +559,19 @@ class Phase04ProspectRanking(Phase):
         # features into a file that survives between runs (a re-run must not double the overlay).
         overlay_path.unlink(missing_ok=True)
         for name, g in ev.items():
+            # Phase 03's evidence package is not uniformly spatial: alongside the geometry layers
+            # it carries the source-material attribute table, which joins to the observation
+            # points and has no geometry of its own. Reprojecting it is meaningless and raises,
+            # which is what stopped this phase the first time real evidence reached it - every
+            # earlier run had empty layers, so the loop never met a table. The table is not lost
+            # by being skipped here; it stays in the Phase 03 evidence GeoPackage, which is where
+            # a join would read it from anyway.
+            if not isinstance(g, gpd.GeoDataFrame):
+                self._notes.append(
+                    f"evidence overlay: '{name}' is a non-spatial attribute table "
+                    f"({len(g)} row(s)); kept in the Phase 03 evidence package, not drawn here."
+                )
+                continue
             vector_io.write_layer(g.to_crs(epsg=epsg), overlay_path, layer=name, mode="a")
         if overlay_path.exists():
             result.add_output(overlay_path)
