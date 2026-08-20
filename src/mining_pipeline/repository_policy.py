@@ -204,19 +204,19 @@ APPROVED_METHODOLOGY_DOCUMENTS: Mapping[PurePosixPath, str] = MappingProxyType(
         ): "41482658794fc25eab6ff7188b2f970a091a8dd8efe0203881fb9bcbead74dce",
         PurePosixPath(
             "docs/methodology/buduunkhad/phase_09/"
-            "Phase_9_Systematic_Soil_Grid_Laboratory_QAQC_Detailed_Guide_MN.docx"
-        ): "2c58418831d81be2b4e6b665707074668f8080bd15cbe39a3bbf0ba8c0012737",
+            "Phase_9_Systematic_Soil_Grid_Laboratory_QAQC_Detailed_Guide_MN.docx.md"
+        ): "2a4e040c2ef6b7ed5ed6cd058e217dbef24813b17aa35771fb11cce468b0d757",
         PurePosixPath(
             "docs/methodology/buduunkhad/phase_10/"
-            "Phase_10_Integrated_Interpretation_Final_Target_Ranking_Guide_MN.docx"
-        ): "cab3d4b2f0e28b833894469df28311a6c32ebacb924ec4d2ae27f5f5ee59af4a",
+            "Phase_10_Integrated_Interpretation_Final_Target_Ranking_Guide_MN.docx.md"
+        ): "8c3bae7ba24c508750bd906a424de7a973adfe93689d7321b22c191616ad820f",
         PurePosixPath(
             "docs/methodology/buduunkhad/phase_11/"
-            "Phase_11_Follow_Up_Trench_Geophysics_Scout_Drill_Planning_Guide_MN.docx"
-        ): "ee3d9dd4a1cb28541926fb1a8319c30cd884d20f8774762a0303506df74eda69",
+            "Phase_11_Follow_Up_Trench_Geophysics_Scout_Drill_Planning_Guide_MN.docx.md"
+        ): "8e15247f1447d4311c2684a2b78b8ff14df99e5adf815ce350fa0934088627ac",
         PurePosixPath(
-            "docs/methodology/buduunkhad/phase_99/99_Final_Deliverables_Detailed_Guide_MN.docx"
-        ): "dc20825afaff3cd5cc4c8f0d22913af4177a9abe3e2ff7f11289b2417e812fe7",
+            "docs/methodology/buduunkhad/phase_99/99_Final_Deliverables_Detailed_Guide_MN.docx.md"
+        ): "3e125e124ede180cd8ef1fe1c2c9012452165bf3495a942e9a83b26d1ae51775",
     }
 )
 

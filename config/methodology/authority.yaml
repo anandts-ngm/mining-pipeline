@@ -241,9 +241,9 @@ sources:
     role: phase-source
     authority_status: pending-review
     expected_document: Phase_9_Systematic_Soil_Grid_Laboratory_QAQC_Detailed_Guide_MN.docx
-    repository_copy: docs/methodology/buduunkhad/phase_09/Phase_9_Systematic_Soil_Grid_Laboratory_QAQC_Detailed_Guide_MN.docx
-    repository_copy_sha256: 2c58418831d81be2b4e6b665707074668f8080bd15cbe39a3bbf0ba8c0012737
-    repository_copy_size_bytes: 50650
+    repository_copy: docs/methodology/buduunkhad/phase_09/Phase_9_Systematic_Soil_Grid_Laboratory_QAQC_Detailed_Guide_MN.docx.md
+    repository_copy_sha256: 2a4e040c2ef6b7ed5ed6cd058e217dbef24813b17aa35771fb11cce468b0d757
+    repository_copy_size_bytes: 36177
     repository_snapshot_sha256: 05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd
     external_file_id: 1zjPWbXfR11rMfqF_9L13D99g6u1PvNfm
     existence_verified: true
@@ -257,9 +257,9 @@ sources:
     role: phase-source
     authority_status: pending-review
     expected_document: Phase_10_Integrated_Interpretation_Final_Target_Ranking_Guide_MN.docx
-    repository_copy: docs/methodology/buduunkhad/phase_10/Phase_10_Integrated_Interpretation_Final_Target_Ranking_Guide_MN.docx
-    repository_copy_sha256: cab3d4b2f0e28b833894469df28311a6c32ebacb924ec4d2ae27f5f5ee59af4a
-    repository_copy_size_bytes: 51856
+    repository_copy: docs/methodology/buduunkhad/phase_10/Phase_10_Integrated_Interpretation_Final_Target_Ranking_Guide_MN.docx.md
+    repository_copy_sha256: 8c3bae7ba24c508750bd906a424de7a973adfe93689d7321b22c191616ad820f
+    repository_copy_size_bytes: 37057
     repository_snapshot_sha256: 05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd
     external_file_id: 1YRLm_4SXOvMz8BO1NRvVv7Jn7nIKGSAo
     existence_verified: true
@@ -273,9 +273,9 @@ sources:
     role: phase-source
     authority_status: pending-review
     expected_document: Phase_11_Follow_Up_Trench_Geophysics_Scout_Drill_Planning_Guide_MN.docx
-    repository_copy: docs/methodology/buduunkhad/phase_11/Phase_11_Follow_Up_Trench_Geophysics_Scout_Drill_Planning_Guide_MN.docx
-    repository_copy_sha256: ee3d9dd4a1cb28541926fb1a8319c30cd884d20f8774762a0303506df74eda69
-    repository_copy_size_bytes: 46418
+    repository_copy: docs/methodology/buduunkhad/phase_11/Phase_11_Follow_Up_Trench_Geophysics_Scout_Drill_Planning_Guide_MN.docx.md
+    repository_copy_sha256: 8e15247f1447d4311c2684a2b78b8ff14df99e5adf815ce350fa0934088627ac
+    repository_copy_size_bytes: 21640
     repository_snapshot_sha256: 05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd
     external_file_id: 1uUpG-5ySCVrgtjEh62ySulaszREWf6dN
     existence_verified: true
@@ -289,9 +289,9 @@ sources:
     role: phase-source
     authority_status: pending-review
     expected_document: 99_Final_Deliverables_Detailed_Guide_MN.docx
-    repository_copy: docs/methodology/buduunkhad/phase_99/99_Final_Deliverables_Detailed_Guide_MN.docx
-    repository_copy_sha256: dc20825afaff3cd5cc4c8f0d22913af4177a9abe3e2ff7f11289b2417e812fe7
-    repository_copy_size_bytes: 47285
+    repository_copy: docs/methodology/buduunkhad/phase_99/99_Final_Deliverables_Detailed_Guide_MN.docx.md
+    repository_copy_sha256: 3e125e124ede180cd8ef1fe1c2c9012452165bf3495a942e9a83b26d1ae51775
+    repository_copy_size_bytes: 26339
     repository_snapshot_sha256: 05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd
     external_file_id: 1GlYTv_v4StNTv9fyag41g-WT0g4v27-O
     existence_verified: true
