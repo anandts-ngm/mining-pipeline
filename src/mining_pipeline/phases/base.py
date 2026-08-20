@@ -16,6 +16,7 @@ from mining_pipeline.core import naming, paths
 from mining_pipeline.core.evidence_manifest import (
     EvidenceExecutionMode,
     EvidenceRole,
+    PhaseEvidenceProduct,
     ResolvedEvidence,
 )
 from mining_pipeline.core.execution_policy import ExecutionMode
@@ -198,6 +199,9 @@ class PhaseResult:
     status: str = "ok"  # ok | dry-run | stub
     outputs: list[Path] = field(default_factory=list)
     messages: list[str] = field(default_factory=list)
+    #: Outputs to register as evidence once the phase seals. Declared here rather than as a class
+    #: attribute because output filenames carry the area's prefix and are only known at run time.
+    evidence_products: list[PhaseEvidenceProduct] = field(default_factory=list)
 
     def add_output(self, path: Path) -> None:
         self.outputs.append(Path(path))

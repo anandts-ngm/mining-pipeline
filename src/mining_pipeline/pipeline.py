@@ -25,7 +25,10 @@ from mining_pipeline.core.evidence_manifest import (
     EvidenceAuthorityResolver,
     EvidenceManifestBinding,
     EvidenceManifestError,
+    EvidenceOrigin,
+    PhaseEvidenceProduct,
     evidence_bindings,
+    register_pipeline_evidence,
 )
 from mining_pipeline.core.execution_policy import (
     AuthorizationAction,
@@ -997,6 +1000,59 @@ def _close_logger(logger: logging.Logger) -> None:
     logger.handlers.clear()
 
 
+def _register_phase_evidence(
+    *,
+    config,
+    run_id: str,
+    phase_id: str,
+    products,
+    logger,
+) -> None:
+    """Register a sealed phase's declared products as support evidence.
+
+    Registration is best-effort and never fails the run: the phase's own outputs are already
+    sealed, and refusing to finalise a good run because a downstream convenience could not be
+    catalogued would trade a real product for a bookkeeping one. Each failure is logged with the
+    product that caused it, so a silently unregistered layer is still visible in the run log.
+    """
+
+    if not products:
+        return
+    sealed_root = f"phases/{phase_id}"
+    for product in products:
+        try:
+            register_pipeline_evidence(
+                runs_root=config.runs_root,
+                evidence_root=config.evidence_root,
+                target_epsg=config.target_epsg,
+                source_run_id=run_id,
+                artifact_path=f"{sealed_root}/{product.relative_path}",
+                layer_name=product.layer_name,
+                evidence_role=product.evidence_role,
+                origin=EvidenceOrigin.DETERMINISTIC_PIPELINE,
+                eligible_phases=product.eligible_phases,
+                eligible_modes=product.eligible_modes,
+                target_layer_name=product.target_layer_name,
+                limitations=product.limitations,
+                registered_by="owner-approved",
+                registration_reason=product.registration_reason,
+            )
+        except Exception as exc:  # noqa: BLE001 - a catalogue failure must not lose a sealed run
+            logger.warning(
+                "phase %s evidence not registered (%s): %s",
+                phase_id,
+                product.relative_path,
+                exc,
+            )
+        else:
+            logger.info(
+                "phase %s registered evidence: %s [%s]",
+                phase_id,
+                product.relative_path,
+                product.evidence_role.value,
+            )
+
+
 def run_pipeline(
     config: ProjectConfig,
     register: list[InputRecord],
@@ -1110,6 +1166,8 @@ def run_pipeline(
     with ProjectExecutionLock(config.runs_root, run_id):
         layout.initialize(resume=resume)
         logger = _setup_logger(layout, append=resume)
+        # Evidence a phase publishes for later phases, held until the run manifest closes.
+        pending_evidence: list[tuple[str, tuple[PhaseEvidenceProduct, ...]]] = []
         environment = execution_environment()
         identity = _execution_identity(
             config,
@@ -1492,6 +1550,9 @@ def run_pipeline(
                         outcome.sealed_files = list(sealed_files)
                         if not dry_run:
                             outcome.output_artifacts = list(artifacts)
+                            pending_evidence.append(
+                                (phase.id, tuple(getattr(result, "evidence_products", ())))
+                            )
                             promote_phase_to_current(
                                 layout,
                                 phase.id,
@@ -1586,6 +1647,17 @@ def run_pipeline(
             manifest.finished_at = datetime.now(UTC).isoformat()
             try:
                 _write_manifest(layout, manifest)
+                # Only now. A pipeline-run evidence record binds the source run's manifest, and
+                # that manifest is not a valid authority until it carries finished_at - so a
+                # product declared at seal time can only be catalogued after the run closes.
+                for evidence_phase_id, products in pending_evidence:
+                    _register_phase_evidence(
+                        config=config,
+                        run_id=run_id,
+                        phase_id=evidence_phase_id,
+                        products=products,
+                        logger=logger,
+                    )
             finally:
                 _close_logger(logger)
 

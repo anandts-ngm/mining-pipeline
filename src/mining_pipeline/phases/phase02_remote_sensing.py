@@ -35,6 +35,11 @@ from mining_pipeline.core import (
     vector_io,
 )
 from mining_pipeline.core import crs as crs_mod
+from mining_pipeline.core.evidence_manifest import (
+    EvidenceExecutionMode,
+    EvidenceRole,
+    PhaseEvidenceProduct,
+)
 from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
 from mining_pipeline.geospatial_ai.methodology import load_phase02_processing_contract
 from mining_pipeline.phases.base import Phase, PhaseResult, RunContext
@@ -419,6 +424,7 @@ class Phase02RemoteSensing(Phase):
             result.add_output(p)
         for p in self._aster_extras:
             result.add_output(p)
+        self._declare_alteration_evidence(pdir, result)
         for p in self._vector_outputs:
             result.add_output(p)
         for p in self._sentinel_extras:
@@ -1177,6 +1183,42 @@ class Phase02RemoteSensing(Phase):
         note = f"{len(written)} terrain layer(s)" + (f"; {'; '.join(skipped)}" if skipped else "")
         row["derivative"] = note
         return row
+
+    def _declare_alteration_evidence(self, pdir: Path, result: PhaseResult) -> None:
+        """Publish the ASTER alteration polygons as Phase 03/04 support evidence.
+
+        These polygons are the only remote-sensing input the Phase 04 criterion can score, and
+        for as long as registration was a manual step they were catalogued against whichever run
+        a person last happened to register - so the criterion scored zero while the pipeline
+        produced the layer on every run. Declaring it here means the current run's own output is
+        what a later phase reads.
+        """
+
+        source = self._find_output("ASTER_High_Alteration_Support_Polygons", suffix=".gpkg")
+        if source is None or not source.is_file():
+            return
+        result.evidence_products.append(
+            PhaseEvidenceProduct(
+                relative_path=source.relative_to(pdir).as_posix(),
+                layer_name="aster_high_alteration_support",
+                evidence_role=EvidenceRole.ALTERATION_SUPPORT,
+                # Phase 04 admits remote sensing only as a legacy comparator; the record must say
+                # so explicitly or EvidenceRecord refuses it.
+                eligible_phases=("03", "04"),
+                eligible_modes=(
+                    EvidenceExecutionMode.LEGACY_COMPARATOR,
+                    EvidenceExecutionMode.SUPPORT_EVIDENCE,
+                ),
+                limitations=(
+                    "Machine-derived from ASTER band ratios; alteration mineralogy is inferred "
+                    "from spectral response and has not been confirmed in the field.",
+                ),
+                registration_reason=(
+                    "Phase 02 registers its own ASTER high-alteration support polygons so the "
+                    "remote-sensing criterion scores this run's evidence."
+                ),
+            )
+        )
 
     def _write_handover(
         self,

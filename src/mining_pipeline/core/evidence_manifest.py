@@ -58,6 +58,28 @@ NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)
 PhaseId = Literal["03", "04"]
 
 
+@dataclass(frozen=True)
+class PhaseEvidenceProduct:
+    """An output a phase publishes as evidence for later phases.
+
+    Declared by the producing phase with the path it actually wrote, because output filenames
+    carry the area's own prefix and cannot be hardcoded. Registering at seal time is what keeps a
+    downstream phase reading the current run's evidence instead of whichever run last had a human
+    register it by hand - the failure that left the remote-sensing criterion scoring zero against
+    alteration polygons the pipeline had produced three times over.
+    """
+
+    #: Path to the artifact, relative to the sealed phase directory.
+    relative_path: str
+    layer_name: str
+    evidence_role: EvidenceRole
+    eligible_phases: tuple[str, ...]
+    eligible_modes: tuple[EvidenceExecutionMode, ...]
+    target_layer_name: str | None = None
+    limitations: tuple[str, ...] = ()
+    registration_reason: str = "Machine registration of a sealed phase product as support evidence."
+
+
 class EvidenceManifestError(ValueError):
     """Evidence authority cannot be resolved without ambiguity or mutation."""
 
