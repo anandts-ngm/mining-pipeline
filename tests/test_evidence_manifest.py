@@ -719,3 +719,85 @@ def test_phase03_promotion_registration_preserves_handoff_boundary(tmp_path: Pat
     assert geology.reviewed_at == reviewed_at
     assert structure.reviewers == ("Second qualified geologist",)
     assert structure.reviewed_at == structure_reviewed_at
+
+
+def test_discovery_finds_catalogued_evidence_for_the_requested_phases(tmp_path: Path) -> None:
+    """Registered evidence must reach a run without anyone naming it.
+
+    Selection used to default to nothing, so Phase 03 read a full catalogue, ingested none of it,
+    and sealed seventeen empty layers behind a passing gate. Phase 04 then scored the licence
+    boundary and delineated no prospects at all.
+    """
+
+    runs_root, _authority, _artifact = _sealed_pipeline_source(tmp_path)
+    evidence_root = tmp_path / "evidence"
+    resolver = EvidenceAuthorityResolver(
+        runs_root=runs_root, evidence_root=evidence_root, target_epsg=32647
+    )
+    manifest = register_pipeline_evidence(
+        runs_root=runs_root,
+        evidence_root=evidence_root,
+        target_epsg=32647,
+        source_run_id="source-run",
+        artifact_path="phases/03/support.gpkg",
+        layer_name="support_polygon",
+        evidence_role=EvidenceRole.GEOLOGY,
+        origin=EvidenceOrigin.HUMAN_DIGITIZED,
+        eligible_phases=("03",),
+        eligible_modes=(EvidenceExecutionMode.SUPPORT_EVIDENCE,),
+        target_layer_name="geology_units_50k_polygon",
+        registered_by="test-suite",
+        registration_reason="Exercise evidence discovery.",
+    )
+
+    assert resolver.discover_eligible(["03"]) == (manifest.manifest_id,)
+    # Eligibility is per phase: a run that does not include 03 must not pick this up.
+    assert resolver.discover_eligible(["04"]) == ()
+    assert resolver.discover_eligible(["00", "01", "02", "03"]) == (manifest.manifest_id,)
+
+
+def test_discovery_skips_evidence_it_cannot_resolve(tmp_path: Path) -> None:
+    """Admission is by resolving the record, not by reading the catalogue.
+
+    A record whose artifact has moved or whose bytes no longer match must drop out here rather
+    than fail the run later, because discovery is what every run now depends on.
+    """
+
+    runs_root, _authority, artifact = _sealed_pipeline_source(tmp_path)
+    evidence_root = tmp_path / "evidence"
+    resolver = EvidenceAuthorityResolver(
+        runs_root=runs_root, evidence_root=evidence_root, target_epsg=32647
+    )
+    manifest = register_pipeline_evidence(
+        runs_root=runs_root,
+        evidence_root=evidence_root,
+        target_epsg=32647,
+        source_run_id="source-run",
+        artifact_path="phases/03/support.gpkg",
+        layer_name="support_polygon",
+        evidence_role=EvidenceRole.GEOLOGY,
+        origin=EvidenceOrigin.HUMAN_DIGITIZED,
+        eligible_phases=("03",),
+        eligible_modes=(EvidenceExecutionMode.SUPPORT_EVIDENCE,),
+        target_layer_name="geology_units_50k_polygon",
+        registered_by="test-suite",
+        registration_reason="Exercise evidence discovery.",
+    )
+    assert resolver.discover_eligible(["03"]) == (manifest.manifest_id,)
+
+    artifact.unlink()
+    assert resolver.discover_eligible(["03"]) == ()
+
+
+def test_a_project_with_no_catalogue_discovers_nothing_rather_than_raising(tmp_path: Path) -> None:
+    """No catalogue is an ordinary starting state; a corrupt one is not."""
+
+    resolver = EvidenceAuthorityResolver(
+        runs_root=tmp_path / "runs", evidence_root=tmp_path / "evidence", target_epsg=32647
+    )
+    assert resolver.discover_eligible(["03"]) == ()
+
+    (tmp_path / "evidence").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "evidence" / "evidence_catalog.jsonl").write_text("{not json", encoding="utf-8")
+    with pytest.raises(EvidenceManifestError):
+        resolver.discover_eligible(["03"])

@@ -12,7 +12,7 @@ import json
 import os
 import re
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -543,6 +543,40 @@ class EvidenceAuthorityResolver:
             authorization_record_id=authorization_record_id,
         )
         return destination / EVIDENCE_MANIFEST_FILENAME
+
+    def discover_eligible(self, phase_ids: Iterable[str]) -> tuple[str, ...]:
+        """Every catalogued manifest that resolves cleanly and serves one of ``phase_ids``.
+
+        Selection used to default to nothing, so a phase read a complete evidence catalogue,
+        ingested none of it and sealed empty layers behind a passing gate. Discovery makes the
+        default "everything that resolves" instead, leaving an explicit selection to mean
+        "only these" - which is what reproducing an exact historical run needs.
+
+        A manifest is admitted by being resolved, not by being inspected: the same call the run
+        makes, so a record whose artifact has moved, whose bytes no longer match, or whose source
+        run was sealed under a superseded execution policy is skipped here rather than failing the
+        run later. Skipping is silent by design at this level; the caller reports the count it got.
+        """
+
+        # A project with no catalogue file has registered no evidence yet, which is an ordinary
+        # starting state and not a broken authority. A catalogue that exists but does not parse is
+        # a real fault and still raises, because silently treating corruption as emptiness is how
+        # evidence goes missing without anyone noticing.
+        if not (self.evidence_root / EVIDENCE_CATALOG_FILENAME).is_file():
+            return ()
+
+        wanted = {str(phase) for phase in phase_ids}
+        eligible: list[str] = []
+        for entry in self._load_catalog():
+            try:
+                resolved = self.resolve_selected((entry.manifest_id,))
+            except (EvidenceManifestError, ArtifactSealError, OSError, ValueError):
+                continue
+            if any(set(item.record.eligible_phases) & wanted for item in resolved):
+                eligible.append(entry.manifest_id)
+        # Deduplicated because one manifest may be catalogued more than once across amendments,
+        # and sorted so a run's evidence selection is reproducible from the catalogue alone.
+        return tuple(sorted(set(eligible)))
 
     def _load_catalog(self) -> tuple[EvidenceCatalogEntry, ...]:
         path = self.evidence_root / EVIDENCE_CATALOG_FILENAME

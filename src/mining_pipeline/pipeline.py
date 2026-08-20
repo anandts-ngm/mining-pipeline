@@ -1081,20 +1081,20 @@ def run_pipeline(
         optional=optional_sources,
     )
     source_phase_bindings = tuple(item.binding for item in resolved_source_phases)
-    selected_manifest_ids = tuple(evidence_manifest_ids or ())
-    evidence_resolver = (
-        EvidenceAuthorityResolver(
-            runs_root=config.runs_root,
-            evidence_root=config.evidence_root,
-            target_epsg=config.target_epsg,
-        )
-        if selected_manifest_ids
-        else None
+    evidence_resolver = EvidenceAuthorityResolver(
+        runs_root=config.runs_root,
+        evidence_root=config.evidence_root,
+        target_epsg=config.target_epsg,
+    )
+    # An explicit selection means "only these", which is what reproducing an exact historical run
+    # needs. No selection means "everything the catalogue can resolve for these phases", not
+    # "nothing" - the previous default let a phase read a full evidence catalogue, ingest none of
+    # it, and seal empty layers behind a passing gate.
+    selected_manifest_ids = tuple(evidence_manifest_ids or ()) or (
+        evidence_resolver.discover_eligible(selected_ids)
     )
     resolved_evidence = (
-        evidence_resolver.resolve_selected(selected_manifest_ids)
-        if evidence_resolver is not None
-        else ()
+        evidence_resolver.resolve_selected(selected_manifest_ids) if selected_manifest_ids else ()
     )
     irrelevant = [
         item.record.evidence_id

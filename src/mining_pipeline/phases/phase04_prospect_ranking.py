@@ -216,8 +216,9 @@ class Phase04ProspectRanking(Phase):
     input_numbers = [*range(1, 9), *range(47, 79)]
     consumes_raw_archive = False
     gate_condition = (
-        "Automated candidate ranking completed; A/B advance to targeted validation planning, "
-        "while C/D retain explicit data gaps."
+        "Candidate prospects delineated and ranked from the resolved evidence; A/B advance to "
+        "targeted validation planning, while C/D retain explicit data gaps. A run that resolves "
+        "evidence and still ranks nothing does not pass."
     )
     custom_subfolders = [
         "01_Evidence_Overlay",
@@ -1849,14 +1850,31 @@ class Phase04ProspectRanking(Phase):
             decision=Decision.PASS if self._grid_cells else Decision.FAIL,
             note=f"{self._grid_cells} grid cells scored on the {PHASE04_DESKTOP_MATRIX_LABEL}.",
         )
+        # Ranking nothing is only an acceptable outcome when there was nothing to rank. With
+        # evidence resolved and still no candidate, the phase has produced a placeholder from a
+        # populated archive - which is a failure to raise, not a result to seal. For a year this
+        # item reported PENDING either way, and a summary line reading "04 ok gate=go" hid a
+        # prospect layer with no prospects in it.
+        evidence_count = len(ctx.resolved_evidence)
         report.add(
             "Prospect polygons delineated and A/B/C/D class assigned",
             RECORDED_ACCEPTANCE,
-            decision=Decision.PASS if self._n_candidates else Decision.PENDING,
+            decision=(
+                Decision.PASS
+                if self._n_candidates
+                else (Decision.FAIL if evidence_count else Decision.PENDING)
+            ),
             note=(
                 f"{self._n_candidates} candidate prospect(s): {self._class_counts}."
                 if self._n_candidates
-                else "No cell reached the candidate threshold on current (sparse desktop) evidence."
+                else (
+                    f"No cell reached the candidate threshold although {evidence_count} evidence "
+                    "record(s) resolved; the scoring inputs reached the grid but produced nothing "
+                    "rankable, which is a defect rather than a finding about the ground."
+                    if evidence_count
+                    else "No evidence resolved for this run, so no cell could be scored above "
+                    "background; register or supply evidence before reading this as a result."
+                )
             ),
         )
         report.add(

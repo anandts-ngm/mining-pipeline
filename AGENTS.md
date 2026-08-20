@@ -54,6 +54,16 @@ Where the acquisition exists, run the phase. Ingest what is on disk, extend the 
 
 Report readiness by what exists, not by what is catalogued. "Not registered", "not yet curated", "no manifest selected", "staged rather than sealed", and "routed to the wrong phase" are all states to resolve, and describing them as blockers misstates the position: they say the bookkeeping is behind, not that the work cannot be done.
 
+## Registered inputs are used by default
+
+Every input that resolves is consumed unless something explicitly narrows the selection. A selection that defaults to nothing is a defect: it lets a phase read a complete archive, ingest none of it, and report success.
+
+An empty output is a claim about the ground. Where a phase writes an empty layer, scores a zero criterion or ranks nothing, it must first establish that the input was genuinely absent — and if the input resolved, that is a failure to be raised, not a result to be sealed. Gate conditions carry the count, so a summary line cannot read as success while the product is empty.
+
+Before reporting an input as absent, resolve it exactly as the consuming code resolves it. Paths are relative to different roots depending on the record that carries them, identifiers are validated for form as well as value, and a diagnostic that resolves them its own way will report absence that does not exist. Confirm the path the code would open, then say what is there.
+
+Phase 04 delineated zero prospects across every run for weeks. The evidence was digitised, registered and on disk the whole time; the phase ingests only manifests named on the command line, nothing named them, and seventeen empty layers sealed behind a passing gate. Supplying them scored the same ground at 98/100.
+
 ## Missing data
 
 Do not fabricate unavailable physical or source data.
