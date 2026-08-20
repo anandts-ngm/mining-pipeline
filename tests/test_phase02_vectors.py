@@ -73,10 +73,101 @@ def test_extract_lineaments_finds_straight_feature(tmp_path):
     assert gdf.crs is not None and gdf.crs.to_epsg() == 32647
 
 
+def test_skeleton_polylines_traces_a_simple_chain():
+    skeleton = np.zeros((20, 20), dtype=bool)
+    skeleton[5, 3:12] = True
+    chains = lineaments._skeleton_polylines(skeleton)
+
+    assert len(chains) == 1
+    assert len(chains[0]) == 9
+    # Traced end to end rather than returned as an unordered pixel set.
+    assert chains[0][0] == (5, 3)
+    assert chains[0][-1] == (5, 11)
+
+
+def test_skeleton_polylines_stay_linear_in_the_number_of_chains(tmp_path):
+    """Cost must follow the skeleton, not the grid it sits on.
+
+    Comparing the labelled array against each label in turn is the natural way to write this and
+    costs one full scan per component. On Phase 02's regional grid that is invisible; on Phase
+    05's 223-megapixel drone terrain with tens of thousands of chains it ran for an hour without
+    finishing. A grid this size with this many chains takes well under a second when each
+    component is read from its own bounding box, and roughly two minutes when it is not.
+    """
+
+    import time
+
+    rng = np.random.default_rng(3)
+    skeleton = np.zeros((3000, 3000), dtype=bool)
+    # Rows three apart: under 8-connectivity two chains on adjacent rows would label as one
+    # component, which would make the expected count a function of the random draw.
+    rows = range(0, 3000, 3)
+    for row in rows:
+        col = int(rng.integers(0, 2960))
+        skeleton[row, col : col + 9] = True
+    expected = len(list(rows))
+
+    started = time.perf_counter()
+    chains = lineaments._skeleton_polylines(skeleton)
+    elapsed = time.perf_counter() - started
+
+    assert len(chains) == expected
+    assert all(len(chain) == 9 for chain in chains)
+    # Two orders of magnitude of headroom over the linear implementation, and still far below
+    # what a scan-per-component would need at this size.
+    assert elapsed < 20.0, f"skeleton tracing took {elapsed:.1f}s; it should be near-instant"
+
+
 def test_extract_lineaments_requires_two_hillshades(tmp_path):
     p = _write_raster(tmp_path / "hs.tif", np.full((50, 50), 100, dtype="uint8"))
     with pytest.raises(LineamentError):
         extract_lineaments([p])
+
+
+def test_aggregation_factor_only_coarsens():
+    # A target at or below the DEM's own cell size must leave the surface alone rather than
+    # resample it upward, which would invent detail the survey never measured.
+    assert hydrology._aggregation_factor(0.5, 2.0) == 4
+    assert hydrology._aggregation_factor(0.5, None) == 1
+    assert hydrology._aggregation_factor(12.5, 2.0) == 1
+    assert hydrology._aggregation_factor(0.5, 0.5) == 1
+
+
+@pytest.mark.skipif(hydrology.find_whitebox() is None, reason="whitebox not installed")
+def test_contour_resolution_coarsens_contours_and_leaves_streams_alone(tmp_path):
+    """The point of the setting: fewer contour vertices, identical flow routing.
+
+    Tracing a fine grid is what made Phase 05 unusable - 558 levels over a 0.5 m drone DTM ran
+    past forty minutes without finishing. Coarsening only the contour surface has to buy that
+    back without moving the channels, which are still routed on every cell.
+    """
+
+    rr, cc = np.mgrid[0:120, 0:120]
+    dem = (np.abs(cc - 60) * 2.0 + rr * 0.5).astype("float32")
+    dem_path = _write_raster(tmp_path / "dem.tif", dem)
+    wbt = hydrology.find_whitebox()
+
+    def build(work, resolution):
+        return hydrology.build_hydrology(
+            dem_path,
+            tmp_path / work,
+            wbt=wbt,
+            params=HydrologyParams(
+                contour_interval_m=20.0,
+                stream_threshold_cells=50,
+                contour_resolution_m=resolution,
+            ),
+        )
+
+    fine_contours, fine_streams, _ = build("native", None)
+    coarse_contours, coarse_streams, _ = build("coarse", 50.0)  # 4x the 12.5 m cell
+
+    def vertices(frame):
+        return sum(len(g.coords) for g in frame.geometry if g is not None)
+
+    assert len(coarse_contours) >= 1
+    assert vertices(coarse_contours) < vertices(fine_contours)
+    assert vertices(coarse_streams) == vertices(fine_streams)
 
 
 @pytest.mark.skipif(hydrology.find_whitebox() is None, reason="whitebox not installed")

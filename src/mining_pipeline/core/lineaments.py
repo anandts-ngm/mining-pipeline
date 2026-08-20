@@ -245,7 +245,7 @@ def _skeleton_polylines(skeleton: np.ndarray) -> list[list[tuple[int, int]]]:
     merging them into one polyline would invent a feature that runs through both.
     """
 
-    from scipy.ndimage import convolve, label
+    from scipy.ndimage import convolve, find_objects, label
 
     if not skeleton.any():
         return []
@@ -254,11 +254,21 @@ def _skeleton_polylines(skeleton: np.ndarray) -> list[list[tuple[int, int]]]:
     chains = skeleton & (neighbours < 3)
     labelled, count = label(chains, structure=np.ones((3, 3), dtype=np.uint8))
 
+    # ``find_objects`` returns each component's bounding box in one pass. Comparing the whole
+    # labelled array against each label in turn instead - the obvious way to write this - costs
+    # one full scan per component, which is invisible on a 12.5 m regional grid and quadratic on
+    # a drone one: at 223 megapixels and tens of thousands of chains it never finishes.
+    boxes = find_objects(labelled)
+
     polylines: list[list[tuple[int, int]]] = []
-    for index in range(1, int(count) + 1):
-        pixels = {(int(r), int(c)) for r, c in np.argwhere(labelled == index)}
-        if len(pixels) < 2:
+    for index, box in enumerate(boxes, start=1):
+        if box is None:
             continue
+        row0, col0 = box[0].start, box[1].start
+        local = np.argwhere(labelled[box] == index)
+        if len(local) < 2:
+            continue
+        pixels = {(int(r) + row0, int(c) + col0) for r, c in local}
         adjacency = {
             pixel: [
                 (pixel[0] + dr, pixel[1] + dc)

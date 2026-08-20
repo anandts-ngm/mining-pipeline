@@ -32,10 +32,25 @@ class HydrologyParams:
     (500–2000 cells → 1000)."""
 
     contour_interval_m: float = 20.0
+    #: Cell size the contours are traced on, in metres; ``None`` keeps the DEM's own.
+    #:
+    #: Flow routing wants every cell it can get, but contouring does not. On a 0.5 m drone DTM a
+    #: line traced at native resolution follows vehicle ruts and gridding noise, and costs an hour
+    #: to yield a layer too dense to draw. Coarsening only the contour surface leaves the
+    #: hydrology exact and makes the cartography legible.
+    contour_resolution_m: float | None = None
     stream_threshold_cells: int = 1000
     #: Smallest catchment worth recording. Below roughly this a subbasin is a headwater sliver
     #: between two adjacent stream links, not an area anyone would sample.
     min_basin_area_ha: float = 25.0
+
+
+def _aggregation_factor(native_m: float, target_m: float | None) -> int:
+    """Cells to average into one before contouring; 1 contours the DEM as it stands."""
+
+    if not target_m or native_m <= 0:
+        return 1
+    return max(1, round(target_m / native_m))
 
 
 def find_whitebox():
@@ -139,6 +154,7 @@ def build_hydrology(
     workdir.mkdir(parents=True, exist_ok=True)
     with rasterio.open(dem_path) as ds:
         crs = ds.crs
+        native_res_m = float(max(abs(ds.res[0]), abs(ds.res[1])))
 
     filled = workdir / "dem_filled.tif"
     d8ptr = workdir / "d8_pointer.tif"
@@ -180,10 +196,20 @@ def build_hydrology(
     # ``Subbasins`` partitions the same area at stream junctions, giving one catchment per stream
     # link, which is the unit follow-up sampling actually works in.
     _run("Subbasins", wbt.subbasins(str(d8ptr), str(streams_r), str(basins_r)), basins_r)
+    contour_source = filled
+    factor = _aggregation_factor(native_res_m, params.contour_resolution_m)
+    if factor > 1:
+        coarse = workdir / "dem_for_contours.tif"
+        _run(
+            "AggregateRaster",
+            wbt.aggregate_raster(str(filled), str(coarse), agg_factor=factor, type="mean"),
+            coarse,
+        )
+        contour_source = coarse
     _run(
         "ContoursFromRaster",
         wbt.contours_from_raster(
-            str(filled), str(contours_shp), interval=params.contour_interval_m
+            str(contour_source), str(contours_shp), interval=params.contour_interval_m
         ),
         contours_shp,
     )

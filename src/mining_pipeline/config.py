@@ -47,6 +47,7 @@ RESULTS_MIRROR_ROOT_ENV = "MINING_PIPELINE_RESULTS_MIRROR_ROOT"
 RESULTS_UPLOAD_ROOT_ENV = "MINING_PIPELINE_RESULTS_UPLOAD_ROOT"
 #: Read-only root containing the acquired Phase 05 drone/LiDAR campaign.
 PHASE05_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE05_SOURCE_ROOT"
+PHASE06_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE06_SOURCE_ROOT"
 
 #: A slug becomes a directory name, so it is restricted to what is safe on every filesystem the
 #: pipeline writes to. Underscores are permitted because the licence areas use them: Nergui Undur
@@ -184,6 +185,17 @@ class PathsConfig(BaseModel):
     #: here owns it; a project that says nothing keeps the environment behaviour unchanged.
     raw_archive: Path | None = None
     phase05_source: Path | None = None
+    #: Deprecated single root for Phase 06. One root cannot serve both halves of the recon
+    #: campaign: pointed at the capture folder it hides the pXRF workbooks, and pointed at their
+    #: shared parent it sweeps in deleted archives and QField templates as though they were
+    #: deliveries. Kept so existing configs load; prefer the two keys below.
+    phase06_source: Path | None = None
+    #: The QField sync archives, and nothing else.
+    phase06_capture_source: Path | None = None
+    #: Where pXRF workbooks live. Directories are searched; individual files are taken as given.
+    #: A list because the instrument's raw exports and the processed QA/QC workbook are filed
+    #: apart, and the QA/QC classification only exists in the latter.
+    phase06_pxrf_sources: tuple[Path, ...] = ()
 
 
 class RegisterConfig(BaseModel):
@@ -294,9 +306,19 @@ class Phase05SurveyConfig(BaseModel):
     #: The sealed copy under the run remains the deliverable; this is a mirror of it. Never
     #: applies to the registered raw archive, which stays byte-stable under its checksum baseline.
     write_terrain_to_campaign: bool = True
-    #: Contour interval for the drone terrain, in metres. Phase 02 uses 20 m against a 12.5 m
-    #: regional DEM; a 0.5 m drone DTM carries structure two orders of magnitude finer.
-    contour_interval_m: float = 1.0
+    #: Contour interval for the drone terrain, in metres.
+    #:
+    #: The temptation is to match the interval to the grid — the DTM resolves 0.5 m, so contour
+    #: every metre. That reads the survey's precision as if it were relief worth drawing. Over
+    #: this campaign's 559 m of relief a 1 m interval is 558 levels traced through rutting and
+    #: scrub, which took over an hour and would have produced roughly ten million vertices: a
+    #: layer that is slower to open than to re-derive. 5 m gives about 110 levels, the density a
+    #: 1:5,000 sheet is drawn at, and the full-resolution DTM remains in the deliverable for
+    #: anything that actually needs 0.5 m.
+    contour_interval_m: float = 5.0
+    #: Cell size the contours are traced on, in metres. Coarsening the surface first is what makes
+    #: the lines smooth rather than merely fewer; flow routing still uses the native grid.
+    contour_resolution_m: float = 2.0
     #: Cells that must drain through a pixel before it is called a channel. At 0.5 m this is an
     #: area threshold: 40,000 cells is 1 ha. Phase 02's 1,000 would be 250 m² here and would render
     #: every rill as a stream.
@@ -688,6 +710,9 @@ class ProjectConfig(BaseModel):
             if isinstance(paths, dict):
                 paths.pop("raw_archive", None)
                 paths.pop("phase05_source", None)
+                paths.pop("phase06_source", None)
+                paths.pop("phase06_capture_source", None)
+                paths.pop("phase06_pxrf_sources", None)
         elif version != "ai-v1":
             raise ValueError(f"unsupported config serialization version: {version!r}")
         return data
@@ -771,6 +796,32 @@ class ProjectConfig(BaseModel):
             return Path(self.paths.phase05_source).expanduser()
         value = os.environ.get(PHASE05_SOURCE_ROOT_ENV)
         return Path(value).expanduser() if value else None
+
+    @property
+    def phase06_source_root(self) -> Path | None:
+        """Read-only recon field capture set selected for Phase 06."""
+
+        if self.paths.phase06_source is not None:
+            return Path(self.paths.phase06_source).expanduser()
+        value = os.environ.get(PHASE06_SOURCE_ROOT_ENV)
+        return Path(value).expanduser() if value else None
+
+    @property
+    def phase06_capture_root(self) -> Path | None:
+        """The QField archive set, falling back to the deprecated single root."""
+
+        if self.paths.phase06_capture_source is not None:
+            return Path(self.paths.phase06_capture_source).expanduser()
+        return self.phase06_source_root
+
+    @property
+    def phase06_pxrf_roots(self) -> tuple[Path, ...]:
+        """Every place a pXRF workbook may be found, in declaration order."""
+
+        if self.paths.phase06_pxrf_sources:
+            return tuple(Path(value).expanduser() for value in self.paths.phase06_pxrf_sources)
+        root = self.phase06_source_root
+        return (root,) if root is not None else ()
 
     @property
     def project_root(self) -> Path | None:

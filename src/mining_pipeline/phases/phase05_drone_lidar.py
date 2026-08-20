@@ -944,6 +944,7 @@ class Phase05DroneLidar(Phase):
         )
         params = hydrology.HydrologyParams(
             contour_interval_m=configured.contour_interval_m,
+            contour_resolution_m=configured.contour_resolution_m,
             stream_threshold_cells=configured.drainage_threshold_cells,
             min_basin_area_ha=configured.min_basin_area_ha,
         )

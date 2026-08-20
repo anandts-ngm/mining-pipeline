@@ -212,3 +212,30 @@ def test_subset_cog_bands_keeps_named_bands(tmp_path):
 
 if __name__ == "__main__":  # pragma: no cover
     pytest.main([__file__, "-q"])
+
+
+def test_cog_writes_are_bigtiff_so_campaign_products_do_not_fail_at_4gb(tmp_path, monkeypatch):
+    """A classic TIFF cannot address past 4 GB, and only finds out mid-write.
+
+    Phase 05's orthomosaic is 93,195 x 59,895 pixels over four bands - 22 GB uncompressed. The
+    driver reported the overflow as a bare ``RasterioIOError: Write failed`` and discarded the
+    partial file, after the merge had already run to completion. Nothing smaller than a campaign
+    product reaches the limit, so the option has to be asserted rather than exercised.
+    """
+
+    import rasterio.shutil as rio_shutil  # ty: ignore[unresolved-import]
+
+    from mining_pipeline.core import raster_writers
+
+    captured: dict[str, str] = {}
+
+    def _capture(_src, _dst, **opts):
+        captured.update(opts)
+
+    monkeypatch.setattr(rio_shutil, "copy", _capture)
+    raster_writers.write_cog(
+        tmp_path / "in.tif", tmp_path / "out.tif", compress="DEFLATE", predictor="3"
+    )
+
+    assert captured["BIGTIFF"] == "YES"
+    assert captured["COMPRESS"] == "DEFLATE"

@@ -641,7 +641,8 @@ def build_mosaic(
                 # pixel lattice, so a height model is a straight subtraction with no resampling.
                 bounds=bounds,
                 resampling=Resampling[resampling],
-                dst_kwds={"compress": "DEFLATE"},
+                # See raster_writers.write_cog: past 4 GB a classic TIFF fails mid-write.
+                dst_kwds={"compress": "DEFLATE", "BIGTIFF": "YES"},
             )
         finally:
             for dataset in datasets:
@@ -1163,6 +1164,37 @@ OUTCROP_MAX_OBJECT_HEIGHT_M: float = 0.5
 OUTCROP_MIN_AREA_M2: float = 50.0
 
 
+def _windowed_patch(values, polygon, transform, features):
+    """``values`` inside ``polygon``, read from the polygon's bounding box.
+
+    Returns a masked array covering only the polygon's own window, or ``None`` when the polygon
+    falls outside the grid. Keeping the read local is what makes a per-candidate statistic cost
+    the candidate rather than the campaign.
+    """
+
+    import numpy as np
+    from affine import Affine
+    from rasterio import windows
+
+    height, width = values.shape
+    bounds = windows.from_bounds(*polygon.bounds, transform=transform)
+    row_off = max(0, int(np.floor(bounds.row_off)))
+    col_off = max(0, int(np.floor(bounds.col_off)))
+    row_end = min(height, int(np.ceil(bounds.row_off + bounds.height)) + 1)
+    col_end = min(width, int(np.ceil(bounds.col_off + bounds.width)) + 1)
+    if row_end <= row_off or col_end <= col_off:
+        return None
+
+    local = values[row_off:row_end, col_off:col_end]
+    # What ``rasterio.windows.transform`` does, without building a Window: shifting the origin by
+    # the window's offset is the whole of it.
+    local_transform = transform * Affine.translation(col_off, row_off)
+    inside = features.geometry_mask(
+        [polygon], out_shape=local.shape, transform=local_transform, invert=True
+    )
+    return np.ma.masked_array(local, mask=~inside | np.ma.getmaskarray(local))
+
+
 def draft_outcrop_candidates(
     slope: Path,
     roughness: Path,
@@ -1242,10 +1274,13 @@ def draft_outcrop_candidates(
         polygon = shape(geometry)
         if polygon.area < min_area_m2:
             continue
-        window = features.geometry_mask(
-            [polygon], out_shape=slope_values.shape, transform=transform, invert=True
-        )
-        patch = np.ma.masked_array(slope_values, mask=~window | np.ma.getmaskarray(slope_values))
+        # Rasterise the candidate against its own bounding box, not the whole grid. Masking the
+        # full array once per candidate is invisible on a 12.5 m regional raster and quadratic on
+        # a 0.5 m drone one - at 223 megapixels and a few thousand candidates it becomes the
+        # dominant cost of the phase. The mean slope of a patch only needs the patch.
+        patch = _windowed_patch(slope_values, polygon, transform, features)
+        if patch is None:
+            continue
         records.append(
             {
                 "area_m2": round(polygon.area, 1),

@@ -296,6 +296,51 @@ def test_outcrop_draft_needs_all_three_signals(tmp_path):
     assert "field work" in outcrops.iloc[0]["limitation"]
 
 
+def test_outcrop_mean_slope_matches_a_whole_grid_mask(tmp_path):
+    """The windowed read must agree with masking the entire grid, patch for patch.
+
+    The mean is computed from each candidate's own bounding box rather than from a mask the size
+    of the raster. That is purely a cost change and must not move a single number, so this pins
+    the equivalence against the obvious-but-quadratic formulation.
+    """
+
+    import numpy as np
+    import rasterio
+    from rasterio.features import geometry_mask
+
+    from mining_pipeline.core.drone_survey import draft_outcrop_candidates
+
+    shape = (60, 60)
+    slope = np.full(shape, 5.0)
+    roughness = np.full(shape, 0.01)
+    height = np.zeros(shape)
+    # Three separate patches at different slopes, in different corners.
+    for (r0, c0), value in (((4, 4), 40.0), ((4, 40), 55.0), ((40, 20), 70.0)):
+        slope[r0 : r0 + 12, c0 : c0 + 12] = value
+        roughness[r0 : r0 + 12, c0 : c0 + 12] = 0.4
+    # Give one patch internal variation so a mean is not trivially its only value.
+    slope[4:10, 4:10] = 33.0
+
+    slope_path = _terrain_raster(tmp_path / "slope.tif", slope)
+    outcrops = draft_outcrop_candidates(
+        slope_path,
+        _terrain_raster(tmp_path / "rough.tif", roughness),
+        _terrain_raster(tmp_path / "height.tif", height),
+        target_epsg=32649,
+    )
+    assert len(outcrops) == 3
+
+    with rasterio.open(slope_path) as source:
+        values = source.read(1, masked=True)
+        transform = source.transform
+    for row in outcrops.itertuples():
+        whole = geometry_mask(
+            [row.geometry], out_shape=values.shape, transform=transform, invert=True
+        )
+        expected = np.ma.masked_array(values, mask=~whole | np.ma.getmaskarray(values)).mean()
+        assert row.mean_slope_deg == pytest.approx(round(float(expected), 1))
+
+
 def test_outcrop_draft_returns_nothing_rather_than_something(tmp_path):
     """Terrain with no exposed rock must yield an empty layer.
 

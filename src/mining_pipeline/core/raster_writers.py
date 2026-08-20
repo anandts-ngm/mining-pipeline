@@ -69,6 +69,12 @@ def write_cog(
         "BLOCKSIZE": str(blocksize),
         "COMPRESS": compress,
         "OVERVIEW_RESAMPLING": overview_resampling,
+        # A classic TIFF cannot address beyond 4 GB, and the driver only discovers that once the
+        # write crosses it - reported as a bare "Write failed" with the partial file discarded.
+        # Campaign-scale products pass 4 GB routinely: this project's orthomosaic is 5.6 gigapixels.
+        # YES rather than IF_NEEDED because a compressed write cannot know its final size in
+        # advance, which is exactly when IF_NEEDED guesses wrong.
+        "BIGTIFF": "YES",
     }
     if predictor is not None:
         opts["PREDICTOR"] = str(predictor)
