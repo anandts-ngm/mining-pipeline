@@ -110,7 +110,11 @@ error-on-warning = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+# loadgroup so xdist_group is honoured. WhiteboxTools keeps one settings.json inside its own
+# installed package and the binary writes it on every invocation, so two workers each running a
+# WBT tool race on that single file and one of them fails intermittently. Grouping the tests that
+# shell out to it onto a single worker removes the race without serialising the whole suite.
+addopts = "-q --dist loadgroup"
 filterwarnings = [
     "ignore::DeprecationWarning",
 ]

@@ -95,6 +95,26 @@ def _score_matrix_name(cfg: Any) -> str:
     )
 
 
+def _prospect_polygons_name(cfg: Any) -> str:
+    return naming.data_name(
+        cfg.data_prefix,
+        "Prospect_Polygons",
+        crs_or_param=naming.epsg_tag(cfg.target_epsg),
+        version=1,
+        ext="gpkg",
+    )
+
+
+def _drone_interpretation_name(cfg: Any) -> str:
+    return naming.data_name(
+        cfg.data_prefix,
+        "Drone_Structure_Outcrop_Interpretation",
+        crs_or_param=naming.epsg_tag(cfg.target_epsg),
+        version=1,
+        ext="gpkg",
+    )
+
+
 #: Every cross-phase dependency in the pipeline. ``required=False`` means the consumer produces a
 #: legitimately complete result without it; ``required=True`` means its absence is a defect the
 #: consumer currently absorbs in silence.
@@ -164,6 +184,37 @@ HANDOFFS: tuple[PhaseHandoff, ...] = (
         rationale=(
             "Carried into the synthesis project's 08_PHASE2_SUPPORT group and the 3D terrain. A "
             "synthesis built before Phase 02 runs is still a complete geological argument."
+        ),
+    ),
+    PhaseHandoff(
+        consumer="06",
+        producer="04",
+        label="Preliminary prospect polygons",
+        subfolder="02_Prospect_Polygon_Delineation",
+        layer="prospect_candidate_areas",
+        filename=_prospect_polygons_name,
+        required=False,
+        rationale=(
+            "The targets recon is sent to check. Phase 06 exists to decide whether ground "
+            "geology supports them, so without this the traverse has nothing to be measured "
+            "against and no target can be upgraded or downgraded. Optional because a campaign "
+            "may be walked before any desktop ranking exists."
+        ),
+    ),
+    PhaseHandoff(
+        consumer="06",
+        producer="05",
+        label="Drone structural and outcrop interpretation",
+        subfolder="05_GIS_and_3D",
+        layer="structure_interpretation_line",
+        filename=_drone_interpretation_name,
+        required=False,
+        rationale=(
+            "Every lineament Phase 05 drafts is stamped 'candidate for structural control - "
+            "requires field validation'. Phase 06 carries the 100-plus field strike/dip readings "
+            "that would validate them, and until this seam exists the two never meet: the drone "
+            "asks a question the field answers, in different files. Optional because recon does "
+            "not depend on a drone survey having flown."
         ),
     ),
     PhaseHandoff(

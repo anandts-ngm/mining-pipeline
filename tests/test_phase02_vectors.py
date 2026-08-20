@@ -133,6 +133,7 @@ def test_aggregation_factor_only_coarsens():
     assert hydrology._aggregation_factor(0.5, 0.5) == 1
 
 
+@pytest.mark.xdist_group("whitebox")
 @pytest.mark.skipif(hydrology.find_whitebox() is None, reason="whitebox not installed")
 def test_contour_resolution_coarsens_contours_and_leaves_streams_alone(tmp_path):
     """The point of the setting: fewer contour vertices, identical flow routing.
@@ -170,6 +171,7 @@ def test_contour_resolution_coarsens_contours_and_leaves_streams_alone(tmp_path)
     assert vertices(coarse_streams) == vertices(fine_streams)
 
 
+@pytest.mark.xdist_group("whitebox")
 @pytest.mark.skipif(hydrology.find_whitebox() is None, reason="whitebox not installed")
 def test_build_hydrology_valley_dem(tmp_path):
     # a V-valley draining down-rows: streams along the valley, contours across the slope

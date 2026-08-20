@@ -92,6 +92,10 @@ def test_required_and_optional_split_is_deliberate():
         ("03", "02", "Remote-sensing support layers"),
         ("04", "02", "Remote-sensing support layers"),
         ("05", "04", "Prospect candidate polygons"),
+        # Recon can be walked before any desktop ranking exists, and does not depend on a drone
+        # survey having flown - but where either is present, Phase 06 is what validates it.
+        ("06", "04", "Preliminary prospect polygons"),
+        ("06", "05", "Drone structural and outcrop interpretation"),
     }
     # Every optional seam must say why its absence is acceptable.
     for handoff in HANDOFFS:
