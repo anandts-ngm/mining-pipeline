@@ -999,6 +999,7 @@ class Phase04ProspectRanking(Phase):
                         symbol=self._overlay_symbol(geometry, layer_name),
                         visible=layer_name == "license_boundary",
                         group=self._OVERLAY_GROUPS.get(layer_name, "01_GEOLOGY"),
+                        hide_when_closer_than=self._regional_scale_floor(overlay, layer_name),
                     )
                 )
 
@@ -1162,6 +1163,43 @@ class Phase04ProspectRanking(Phase):
             ext="gpkg",
         )
         return pdir / "03_Scoring_Matrix" / name
+
+    #: A layer reaching more than this many times the licence's width is regional context: it is
+    #: about the setting rather than the ground being ranked.
+    _REGIONAL_EXTENT_RATIO = 3.0
+
+    #: Regional context stops drawing when the view is closer than 1:this. The licence is roughly
+    #: 9 km across, which fills a screen at about 1:22,000, so at the scale the project opens on
+    #: nothing regional is drawn; pull out past 1:60,000 and it returns. Chosen from the licence's
+    #: own size rather than a house default, because the point is to match this map.
+    _REGIONAL_SCALE_FLOOR = 60_000
+
+    def _regional_scale_floor(self, overlay: Path, layer_name: str) -> int | None:
+        """Scale below which a regional layer should stop drawing, or ``None`` for local ones.
+
+        Measured from the layer rather than listed by name. Faults, metallogenic zones and
+        ore-district nodes all reach far outside the licence, but which layers do is a property of
+        the evidence a project happens to hold, and a hand-maintained list would be wrong for the
+        next area. A layer is regional if it is wide compared to the licence, whatever it is.
+        """
+
+        if not self._boundary_geometries:
+            return None
+        try:
+            frame = vector_io.read_layer(overlay, layer_name)
+        except Exception:  # noqa: BLE001 - an unreadable layer keeps QGIS defaults
+            return None
+        if frame is None or not len(frame) or getattr(frame, "geometry", None) is None:
+            return None
+        bounds = frame.total_bounds
+        licence_width = max(
+            geometry.bounds[2] - geometry.bounds[0] for geometry in self._boundary_geometries
+        )
+        if licence_width <= 0:
+            return None
+        if (bounds[2] - bounds[0]) <= licence_width * self._REGIONAL_EXTENT_RATIO:
+            return None
+        return self._REGIONAL_SCALE_FLOOR
 
     def _ranking_extent(self):
         from mining_pipeline.core import qgis_project

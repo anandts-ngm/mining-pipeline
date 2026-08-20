@@ -178,6 +178,17 @@ class QgzLayer:
     epsg: int | None = None
     read_only: bool = False
     raster_style: RasterStyle | None = None
+    #: Scale denominator below which the layer stops drawing - i.e. it disappears as you zoom
+    #: *in* past 1:this. Regional context set this so it does not sprawl across a licence-scale
+    #: map, and reappears when the view is pulled out far enough for it to mean something.
+    #:
+    #: Named for what it does because QGIS's own vocabulary inverts: it stores this as
+    #: ``maxScale``, the "maximum scale", which is the *smallest* denominator and the most
+    #: zoomed-in bound. The pair below is written into those attributes at serialization.
+    hide_when_closer_than: int | None = None
+    #: Scale denominator above which the layer stops drawing - it disappears as you zoom *out*
+    #: past 1:this. QGIS stores it as ``minScale``.
+    hide_when_further_than: int | None = None
 
 
 @dataclass(frozen=True)
@@ -499,6 +510,12 @@ def write_layered_qgz(
             "type": "raster" if lyr.provider == "gdal" else "vector",
             "autoRefreshEnabled": "0",
         }
+        if lyr.hide_when_closer_than is not None or lyr.hide_when_further_than is not None:
+            attributes["hasScaleBasedVisibilityFlag"] = "1"
+            # QGIS reads maxScale as the zoomed-in bound and minScale as the zoomed-out bound.
+            # Zero and a very large number are its own "no limit" sentinels.
+            attributes["maxScale"] = str(lyr.hide_when_closer_than or 0)
+            attributes["minScale"] = str(lyr.hide_when_further_than or 100000000)
         if lyr.provider != "gdal":
             attributes["geometry"] = geometry_attr
         maplayer = ET.SubElement(project_layers, "maplayer", attributes)
