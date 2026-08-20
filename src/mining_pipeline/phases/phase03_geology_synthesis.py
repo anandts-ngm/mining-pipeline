@@ -454,6 +454,12 @@ class Phase03GeologySynthesis(Phase):
             return result
 
         self._write_technical_log(ctx, pdir, result)
+        # These were collected and never emitted, so every skip this phase recorded - a buffer it
+        # could not build, a registered input it passed over, evidence it declined to ingest twice
+        # - was invisible in the run log and in the outputs. A phase that decides not to use
+        # something has to say so where someone will read it.
+        for note in self._notes:
+            result.log(note)
         populated = sum(1 for count in self._layer_feature_counts.values() if count)
         result.log(
             f"CMCS rings={self._cmcs_rings}; mineralized points ingested={self._mineralized_points}; "
@@ -833,6 +839,15 @@ class Phase03GeologySynthesis(Phase):
         layer_names = {name for name, _geom, _pref in EVIDENCE_LAYERS}
         reserved = {_CMCS_BUFFER_LAYER, _MINERALIZED_LAYER, "license_boundary"}
         next_feature_number: dict[str, int] = {}
+        # One source layer is often catalogued more than once, each registration copying the
+        # geometry into its own intake artifact - so the bytes differ while the ground does not,
+        # and selection cannot tell them apart. Appending both put 33 faults in as 66 and 80
+        # observations as 160, and the scoring grid rewarded a cell once per copy.
+        #
+        # Geometry alone is the key. The provenance columns this phase stamps - feature id,
+        # source group, limitation - are deliberately different for each registration, so any
+        # comparison that included them would find nothing to collapse.
+        written_geometry: dict[str, set[bytes]] = {}
         selected = ctx.evidence_for("03", mode=EvidenceExecutionMode.SUPPORT_EVIDENCE)
         for resolved in selected:
             record = resolved.record
@@ -884,8 +899,20 @@ class Phase03GeologySynthesis(Phase):
                 feature_id_start=feature_id_start,
                 replace_feature_ids=True,
             )
-            next_feature_number[target] = feature_id_start + len(gdf)
-            vector_io.write_layer(gdf, evidence_path, layer=target, mode="a")
+            seen = written_geometry.setdefault(target, set())
+            signature = gdf.geometry.to_wkb()
+            fresh = gdf[~signature.isin(seen)]
+            repeated = len(gdf) - len(fresh)
+            if repeated:
+                self._notes.append(
+                    f"{target}: dropped {repeated} feature(s) from {record.evidence_id} already "
+                    "present from an earlier registration of the same geometry."
+                )
+            if not len(fresh):
+                continue
+            seen.update(signature[~signature.isin(seen)])
+            next_feature_number[target] = feature_id_start + len(fresh)
+            vector_io.write_layer(fresh, evidence_path, layer=target, mode="a")
             if target not in self._ingested_layers:
                 self._ingested_layers.append(target)
 

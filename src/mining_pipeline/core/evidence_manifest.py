@@ -589,13 +589,35 @@ class EvidenceAuthorityResolver:
 
         wanted = {str(phase) for phase in phase_ids}
         eligible: list[str] = []
-        for entry in self._load_catalog():
+        # One source layer is often catalogued more than once - re-registered as its limitations
+        # or eligibility were revised, each registration appending a new manifest. Selecting all
+        # of them makes a consumer that concatenates its inputs count the same ground twice: on
+        # this project 33 faults arrived as 66 and 80 observations as 160, and the scoring grid
+        # rewarded a cell once per copy. Identical artifact bytes under the same layer and role
+        # are the same evidence, so only the newest registration of each is admitted.
+        claimed: set[tuple[str, str, str | None, str]] = set()
+        # Newest first: the catalogue is append-only, so a later entry is the current statement of
+        # what that evidence is.
+        for entry in reversed(self._load_catalog()):
             try:
                 resolved = self.resolve_selected((entry.manifest_id,))
             except (EvidenceManifestError, ArtifactSealError, OSError, ValueError):
                 continue
-            if any(set(item.record.eligible_phases) & wanted for item in resolved):
-                eligible.append(entry.manifest_id)
+            if not any(set(item.record.eligible_phases) & wanted for item in resolved):
+                continue
+            signatures = {
+                (
+                    item.record.artifact_sha256,
+                    item.record.layer_name,
+                    item.record.target_layer_name,
+                    item.record.evidence_role.value,
+                )
+                for item in resolved
+            }
+            if signatures <= claimed:
+                continue
+            claimed |= signatures
+            eligible.append(entry.manifest_id)
         # Deduplicated because one manifest may be catalogued more than once across amendments,
         # and sorted so a run's evidence selection is reproducible from the catalogue alone.
         return tuple(sorted(set(eligible)))
