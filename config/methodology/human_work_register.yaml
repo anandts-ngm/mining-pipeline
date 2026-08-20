@@ -1,0 +1,98 @@
+format_version: 1.0.0
+# Inputs that no amount of code can produce, and the human act that would close each one.
+#
+# This register exists because "empty layer" had become ambiguous. A layer could be empty because
+# the acquisition does not exist, because it exists only as a paper scan, or - for most of this
+# project's history - because registered evidence was never selected into the run. Only the first
+# two are human work. The third was a defect, and is fixed: evidence selection now defaults to
+# every catalogued manifest a run can resolve.
+#
+# Every entry below was verified by listing the source directory, not inferred from a layer being
+# empty. An entry leaves this register when its evidence is registered, not when someone judges
+# the gap unimportant.
+#
+# gap_kind:
+#   NOT_MACHINE_READABLE  the source exists as a raster scan or PDF; it must be georeferenced and
+#                         digitised before any code can read geometry from it
+#   NOT_ACQUIRED          no source of any kind is held for this area
+#   EXTERNAL_LOOKUP       the authority is a third-party service, not a file we hold
+
+areas:
+  - area: buduunkhad
+    verified_on: "2026-08-20"
+    verified_against:
+      - C:/MINING_PIPELINE_INPUTS/buduunkhad/raw
+      - phase 03 evidence package, run 01a01dc2-1f09-713f-8ef9-7603806bd577
+    gaps:
+      - target_layer: geology_units_200k_polygon
+        evidence_role: geology
+        gap_kind: NOT_MACHINE_READABLE
+        source_held:
+          - 05_Geology_Mineral_Prospectivity/1987_MN_L47-XIX_GeologicalMap_1-200000_v01_raw-scan.jpg
+          - 05_Geology_Mineral_Prospectivity/1987_MN_L47-XIX_GeologicalMap_Legend_1-200000_v01_raw-scan.jpg
+        human_action: >-
+          Georeference the 1987 1:200,000 sheet and digitise its geological units, then register
+          the result as geology evidence. The 1:50,000 sheet is already digitised and carries 162
+          polygons; this is the regional context around it.
+        blocks: Phase 04 geology criterion resolves at the 50k scale only.
+
+      - target_layer: intrusive_contacts_line
+        evidence_role: structure
+        gap_kind: NOT_MACHINE_READABLE
+        source_held:
+          - 05_Geology_Mineral_Prospectivity/1987_MN_L47-XIX_GeologicalMap_1-200000_v01_raw-scan.jpg
+          - 05_Geology_Mineral_Prospectivity/2013_MN_Namalzakh_L47-74-A_GeologicalMap_1-50000_v01_raw-scan.jpg
+        human_action: >-
+          Digitise intrusive contacts from the geological sheets and register them as structure
+          evidence.
+        blocks: >-
+          Highest-value gap on this area. The dominant deposit model is intrusion-related Cu, so
+          the intrusive contact is the single most diagnostic geometry still missing; faults and
+          dykes are digitised (66 and 411 features) while the contacts they cut are not.
+
+      - target_layer: prospectivity_target_zones_polygon
+        evidence_role: prospect-target
+        gap_kind: NOT_MACHINE_READABLE
+        source_held:
+          - 05_Geology_Mineral_Prospectivity/1987_MN_L47-XIX_MineralResourcesMap_1-200000_v01_raw-scan.jpg
+          - 05_Geology_Mineral_Prospectivity/2013_MN_Namalzakh_L47-73-74_MineralDistributionPatternMap_1-100000_v01_raw-scan.jpg
+        human_action: >-
+          Digitise the historical prospectivity and mineral-distribution zones, then register them.
+        blocks: >-
+          Nothing hard. Phase 04 delineates its own candidates from the evidence grid; these zones
+          would be a historical comparator against that result, not an input to it.
+
+      - target_layer: tectonic_terrane_context_polygon
+        evidence_role: geology
+        gap_kind: NOT_MACHINE_READABLE
+        source_held:
+          - 01_Tectonic_Terrane_KMZ/Regional_Tectonic_Subdivision_Map_of_Mongolia_Tumurtogoo_2017_Buduunkhad_Project_in_Ulaanshand_Zone.jpg
+          - 01_Tectonic_Terrane_KMZ/Mongolia_Tectonic_Terrane_Map_Project_Area_Lake_Island_Arc_Terrane.jpg
+        human_action: >-
+          Digitise the terrane boundary that contains the licence from the Tumurtogoo 2017
+          subdivision, or obtain the published vector, and register it.
+        blocks: >-
+          Regional context only. The directory name promises a KMZ, but the only KMZ it holds is
+          the licence boundary - the terrane material is all raster.
+
+      - target_layer: source_material_trench_pit_point
+        evidence_role: occurrence
+        gap_kind: NOT_ACQUIRED
+        source_held: []
+        human_action: >-
+          None available. No trench or pit record of any kind is held for this area; a recursive
+          search of the raw archive for trench, shurf and pit returns nothing. This closes when
+          Phase 11 trenching is executed, not before.
+        blocks: Nothing at Phase 03/04. Phase 11 owns the acquisition.
+
+      - target_layer: cmcs_nearest_occurrences_point
+        evidence_role: occurrence
+        gap_kind: EXTERNAL_LOOKUP
+        source_held: []
+        human_action: >-
+          Query the MRPAM CMCS portal for occurrences within the 5/10/20/25 km rings and register
+          the extract with the date it was pulled. The register and buffer geometry are already
+          produced; only the third-party occurrence list is absent.
+        blocks: >-
+          Phase 04 CMCS criterion scores from the digitised occurrence layers instead, so this
+          reduces confidence in the regional comparison rather than preventing it.
