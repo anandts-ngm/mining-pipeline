@@ -46,6 +46,14 @@ They do not block the pipeline and do not require additional human approval.
 
 Where metadata requires an approval state, record the result as owner-approved or automated as appropriate. Do not invent a person's identity, signature, timestamp, measurement, observation, or source data.
 
+## Bookkeeping is not a precondition
+
+A register entry, manifest row, evidence-manifest selection, catalogue record, or curated folder layout describes data. It does not create it, and its absence is not a data gap.
+
+Where the acquisition exists, run the phase. Ingest what is on disk, extend the bookkeeping to match what was ingested, and produce the outputs. A file that is present but unregistered is a registration task to be completed in passing, never a reason to stop.
+
+Report readiness by what exists, not by what is catalogued. "Not registered", "not yet curated", "no manifest selected", "staged rather than sealed", and "routed to the wrong phase" are all states to resolve, and describing them as blockers misstates the position: they say the bookkeeping is behind, not that the work cannot be done.
+
 ## Missing data
 
 Do not fabricate unavailable physical or source data.
