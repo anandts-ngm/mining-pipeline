@@ -44,13 +44,11 @@ def test_execution_policy_covers_every_registered_phase_and_current_boundaries()
     assert tuple(by_phase) == tuple(f"{value:02d}" for value in range(12)) + ("99",)
     assert all(
         by_phase[phase].default_real_mode is ExecutionMode.AUTOMATED
-        for phase in ("00", "01", "02", "03", "04", "05", "06", "07")
+        for phase in ("00", "01", "02", "03", "04", "05", "06", "07", "08")
     )
     # Everything still unbuilt must stay unreachable: a phase acquires a real mode in the same
     # change that implements it, never before.
-    assert all(
-        by_phase[phase].default_real_mode is None for phase in ("08", "09", "10", "11", "99")
-    )
+    assert all(by_phase[phase].default_real_mode is None for phase in ("09", "10", "11", "99"))
     assert {
         phase_id: tuple(
             readiness for block in policy.blocked_modes for readiness in block.readiness_ids

@@ -128,7 +128,7 @@ boundaries:
       - Setting anomaly thresholds without an approved expert record.
     blocking_dependencies:
       - Physical orientation sampling experiment.
-    status: stub
+    status: partially-implemented
     migration_source: AUTOMATION_ASSESSMENT.md (2026-07-07)
   - phase_id: "09"
     automation_category: field-acquisition

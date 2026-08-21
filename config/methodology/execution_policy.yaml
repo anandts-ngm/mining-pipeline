@@ -34,8 +34,8 @@ phase_policies:
     permitted_real_modes: [automated]
     blocked_modes: []
   - phase_id: "08"
-    default_real_mode: null
-    permitted_real_modes: []
+    default_real_mode: automated
+    permitted_real_modes: [automated]
     blocked_modes: []
   - phase_id: "09"
     default_real_mode: null

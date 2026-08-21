@@ -124,6 +124,33 @@ areas:
           The assay import covers one certificate (UB123243, one sample); the principal rock-chip
           batch's laboratory values remain unusable until their certificate is delivered.
 
+      - target_layer: soil_orientation_horizon_and_mesh_tests
+        evidence_role: geochemical-anomaly
+        gap_kind: NOT_ACQUIRED
+        source_held: []
+        human_action: >-
+          Run the orientation tests the methodology asks for: per-station depth profiles, A/B/C
+          horizon splits and -80/-120/-180 mesh fractions. The 418-sample soil survey used the B
+          horizon throughout, varied depth only between places, and recorded material
+          descriptions where mesh fractions belong - so the method decision matrix carries
+          UNTESTED for horizon and mesh, and COVERAGE_ONLY for depth.
+        blocks: >-
+          The Phase 08 recommended-method decision on horizon, depth and mesh; Phase 09's grid
+          design inherits assumptions instead of evidence until these are run.
+
+      - target_layer: stream_sediment_sampling
+        evidence_role: geochemical-anomaly
+        gap_kind: NOT_ACQUIRED
+        source_held:
+          - raw/04_HeavyMineral_StreamSediment_Field/1987_MN_L47-XIX_StreamSedimentSamplingResultsMap_Polyelement_1-200000_v01_raw-scan.jpg
+        human_action: >-
+          Execute stream-sediment sampling (the journal is an unfilled template), or digitise the
+          1987 stream-sediment and heavy-mineral result maps so historical anomalies gain
+          geometry. Follow-up points cannot be derived from evidence that has none.
+        blocks: >-
+          Phase 08's stream-sediment follow-up points and catchment source interpretation; the
+          drainage leg of Phase 09 targeting.
+
       - target_layer: cmcs_nearest_occurrences_point
         evidence_role: occurrence
         gap_kind: EXTERNAL_LOOKUP

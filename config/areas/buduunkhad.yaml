@@ -55,6 +55,12 @@ paths:
   phase07_journal_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/all sampling.xlsx"
   phase07_geochem_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/3. Geochemistry"
   phase07_photo_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/pXRF_FieldReadings/Daily_Vanta_data/RC_Photo"
+  # The orientation-geochemistry record: the same project workbook (soil, stream and pan
+  # journals live beside the rock-chip sheets), the certificates, and the processed pXRF
+  # workbook whose sample series the soil laboratory batch re-measured.
+  phase08_journal_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/all sampling.xlsx"
+  phase08_geochem_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/3. Geochemistry"
+  phase08_pxrf_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/2026-06-08-BK26-227-364.xlsx"
 
 input_register:
   # The raw-input register seeded from the methodology (section 1 / 1A / 1B),

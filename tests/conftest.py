@@ -298,6 +298,9 @@ _MACHINE_SPECIFIC_PATH_KEYS = (
     "phase07_journal_source",
     "phase07_geochem_source",
     "phase07_photo_source",
+    "phase08_journal_source",
+    "phase08_geochem_source",
+    "phase08_pxrf_source",
 )
 
 

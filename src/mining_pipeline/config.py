@@ -202,6 +202,12 @@ class PathsConfig(BaseModel):
     phase07_geochem_source: Path | None = None
     #: Where sample photographs live; filenames are sample identifiers.
     phase07_photo_source: Path | None = None
+    #: The sampling journal workbook Phase 08 reads its soil/stream/pan sheets from.
+    phase08_journal_source: Path | None = None
+    #: The geochemistry tree carrying the laboratory certificates.
+    phase08_geochem_source: Path | None = None
+    #: The processed pXRF workbook paired against the laboratory.
+    phase08_pxrf_source: Path | None = None
 
 
 class RegisterConfig(BaseModel):
@@ -722,6 +728,9 @@ class ProjectConfig(BaseModel):
                 paths.pop("phase07_journal_source", None)
                 paths.pop("phase07_geochem_source", None)
                 paths.pop("phase07_photo_source", None)
+                paths.pop("phase08_journal_source", None)
+                paths.pop("phase08_geochem_source", None)
+                paths.pop("phase08_pxrf_source", None)
         elif version != "ai-v1":
             raise ValueError(f"unsupported config serialization version: {version!r}")
         return data
@@ -840,6 +849,24 @@ class ProjectConfig(BaseModel):
         if self.paths.phase07_photo_source is None:
             return None
         return Path(self.paths.phase07_photo_source).expanduser()
+
+    @property
+    def phase08_journal_root(self) -> Path | None:
+        if self.paths.phase08_journal_source is None:
+            return None
+        return Path(self.paths.phase08_journal_source).expanduser()
+
+    @property
+    def phase08_geochem_root(self) -> Path | None:
+        if self.paths.phase08_geochem_source is None:
+            return None
+        return Path(self.paths.phase08_geochem_source).expanduser()
+
+    @property
+    def phase08_pxrf_root(self) -> Path | None:
+        if self.paths.phase08_pxrf_source is None:
+            return None
+        return Path(self.paths.phase08_pxrf_source).expanduser()
 
     @property
     def phase06_pxrf_roots(self) -> tuple[Path, ...]:
