@@ -1,0 +1,108 @@
+"""Structural rules that hold only while a test holds them.
+
+The repo's working pattern is three layers: ``core/`` transforms data and knows nothing about
+runs, ``products/`` renders deliverables and knows nothing about runs either, and ``phases/``
+orchestrate. Each rule here exists because its violation already happened once and cost a day:
+phases grew their own copies of document rendering, god-modules accumulated until a 2,000-line
+phase hid a never-emitted notes list, and the same raster anti-pattern was written three times
+because no shared home existed for it.
+
+Two of these are ratchets. A ratchet pins today's offenders and permits only shrinkage, because
+demanding an immediate fix of five modules blocks the rule from ever landing, while permitting
+one new offender quietly repeals it.
+"""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parents[1] / "src" / "mining_pipeline"
+
+
+def _imports(path: Path) -> set[str]:
+    names: set[str] = set()
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            names.add(node.module)
+    return names
+
+
+def test_products_render_data_and_know_nothing_about_runs() -> None:
+    """A product writer takes plain data and a path.
+
+    The moment one reads a RunContext or reaches into a phase, content and rendering re-entangle
+    and the writer stops being reusable by the next phase - which is the whole reason the layer
+    exists.
+    """
+
+    for path in sorted((SRC / "products").glob("*.py")):
+        imported = _imports(path)
+        offenders = {
+            name
+            for name in imported
+            if name.startswith(("mining_pipeline.phases", "mining_pipeline.pipeline"))
+        }
+        assert not offenders, f"{path.name} imports the orchestration layer: {sorted(offenders)}"
+        # Names in code, not words in prose: the docstring explaining the rule may say
+        # "RunContext"; the code must never touch one.
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        used = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)} | {
+            node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
+        }
+        assert "RunContext" not in used, f"{path.name} uses RunContext"
+
+
+def test_direct_docx_rendering_in_phases_only_ever_shrinks() -> None:
+    """Phases declare reports through ``products.report_docx``; they do not render by hand.
+
+    Ratchet: these four predate the products layer and are migrated as each is next touched.
+    Removing a name here is progress; adding one reintroduces the copy-paste this layer removed.
+    Phase 06 is the template for what the migration looks like.
+    """
+
+    allowed = {
+        "phase01_data_audit.py",
+        "phase03_geology_synthesis.py",
+        "phase04_prospect_ranking.py",
+        "phase05_drone_lidar.py",
+    }
+    offenders = {
+        path.name
+        for path in (SRC / "phases").glob("*.py")
+        if any(name == "docx" or name.startswith("docx.") for name in _imports(path))
+    }
+    assert offenders <= allowed, (
+        f"new direct docx rendering in phases: {sorted(offenders - allowed)}; "
+        "declare the report through mining_pipeline.products.report_docx instead"
+    )
+
+
+def test_phase_modules_stop_growing() -> None:
+    """Per-module line budgets: current size plus slack, ratcheting down as modules are split.
+
+    A phase module is orchestration - resolve inputs, call core, call products, declare outputs.
+    The existing giants are grandfathered at their current size so the budget can land at all;
+    the default for any module not named here is what a phase should cost once core/ and
+    products/ carry the weight.
+    """
+
+    grandfathered = {
+        "phase01_data_audit.py": 1500,
+        "phase02_remote_sensing.py": 1980,
+        "phase03_geology_synthesis.py": 2250,
+        "phase04_prospect_ranking.py": 2050,
+        "phase05_drone_lidar.py": 1300,
+    }
+    default_budget = 800
+    for path in sorted((SRC / "phases").glob("phase*.py")):
+        lines = len(path.read_text(encoding="utf-8").splitlines())
+        budget = grandfathered.get(path.name, default_budget)
+        assert lines <= budget, (
+            f"{path.name} is {lines} lines against a budget of {budget}. Move data work into "
+            "core/, rendering into products/, and if the budget is genuinely too small, raising "
+            "it is a deliberate edit here - not a side effect."
+        )

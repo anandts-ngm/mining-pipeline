@@ -454,12 +454,6 @@ class Phase03GeologySynthesis(Phase):
             return result
 
         self._write_technical_log(ctx, pdir, result)
-        # These were collected and never emitted, so every skip this phase recorded - a buffer it
-        # could not build, a registered input it passed over, evidence it declined to ingest twice
-        # - was invisible in the run log and in the outputs. A phase that decides not to use
-        # something has to say so where someone will read it.
-        for note in self._notes:
-            result.log(note)
         populated = sum(1 for count in self._layer_feature_counts.values() if count)
         result.log(
             f"CMCS rings={self._cmcs_rings}; mineralized points ingested={self._mineralized_points}; "

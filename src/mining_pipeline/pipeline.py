@@ -1461,6 +1461,9 @@ def run_pipeline(
                     ctx.active_phase_id = phase.id
                     phase.prepare(ctx)
                     result = phase.run(ctx)
+                    for note in phase.pending_notes():
+                        if note not in result.messages:
+                            result.log(note)
                     after_sources = _resolve_source_phases(
                         config.runs_root,
                         required_sources,

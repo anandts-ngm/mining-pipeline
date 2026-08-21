@@ -190,5 +190,7 @@ coverage.xml
 Thumbs.db
 
 # Working product catalogue. Tracked Markdown is restricted to AGENTS.md and the
-# byte-pinned methodology mirrors (see tests/test_pr1_scope.py).
+# byte-pinned methodology mirrors (see tests/test_pr1_scope.py). Ignored wherever it
+# lives: it was moved once already and a path-specific rule silently stopped applying.
 docs/phase05_products.md
+docs/**/phase05_products.md

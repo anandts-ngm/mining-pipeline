@@ -20,6 +20,7 @@ from pathlib import Path
 from mining_pipeline.core import field_mapping, pxrf, vector_io
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
 from mining_pipeline.phases.base import Phase, PhaseResult, RunContext
+from mining_pipeline.products import report_docx
 
 
 class Phase06DataError(Exception):
@@ -114,8 +115,6 @@ class Phase06ReconPXRF(Phase):
         result.add_output(self._write_source_inventory(ctx, root, capture_root, dataset, exports))
         result.add_output(self._write_qaqc_report(ctx, root))
         result.add_output(self._write_recon_report(ctx, root))
-        for note in self._notes:
-            result.log(note)
         return result
 
     def _read_campaign(self, ctx: RunContext, source: Path):
@@ -324,134 +323,139 @@ class Phase06ReconPXRF(Phase):
         return path
 
     def _write_qaqc_report(self, ctx: RunContext, root: Path) -> Path:
-        from docx import Document
-
-        path = (
-            root
-            / "05_pXRF_QAQC_CRM_Blank_Duplicate"
-            / (f"{ctx.config.data_prefix}_pXRF_QAQC_Report_v01.docx")
-        )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        document = Document()
-        document.add_heading("Phase 6 pXRF QA/QC Report", level=1)
-        document.add_paragraph(
-            f"Project: {ctx.config.project.project_code} / {ctx.config.project.name}  |  "
-            f"Licence: {ctx.config.project.license_code}  |  run {ctx.run_id}"
-        )
-        document.add_heading("Readings", level=2)
-        document.add_paragraph(
-            f"{self._readings} reading(s) ingested, {self._georeferenced} carrying a position. "
-            f"Instrument serial(s): {', '.join(self._instruments) or 'not recorded'}."
-        )
-
-        document.add_heading("Control samples", level=2)
+        controls: list[report_docx.Block] = []
         if self._control_counts:
-            document.add_paragraph(
-                "Reading kinds declared by the source workbooks: "
-                + ", ".join(
-                    f"{kind} {count}" for kind, count in sorted(self._control_counts.items())
+            controls.append(
+                report_docx.Paragraph(
+                    "Reading kinds declared by the source workbooks: "
+                    + ", ".join(
+                        f"{kind} {count}" for kind, count in sorted(self._control_counts.items())
+                    )
+                    + f". {self._unclassified} reading(s) carry no QA/QC label and were screened "
+                    "as ground; a mislabelled control among them would raise the background."
                 )
-                + f". {self._unclassified} reading(s) carry no QA/QC label and were screened as "
-                "ground; a mislabelled control among them would raise the background."
             )
         if self._controls_identifiable:
-            document.add_paragraph(
-                "Control readings are identified, so CRM, blank and duplicate readings are "
-                "separated from the screened population and reported here. Recovery against the "
-                "certified values remains outstanding: the certificates are recorded in the "
-                "project sampling workbook (sheet 03_QAQC_Etalon) rather than with the readings, "
-                "and no recovery figure has been estimated in their absence."
+            controls.append(
+                report_docx.Paragraph(
+                    "Control readings are identified, so CRM, blank and duplicate readings are "
+                    "separated from the screened population and reported here. Recovery against "
+                    "the certified values remains outstanding: the certificates are recorded in "
+                    "the project sampling workbook (sheet 03_QAQC_Etalon) rather than with the "
+                    "readings, and no recovery figure has been estimated in their absence."
+                )
             )
         else:
-            document.add_paragraph(
-                "The export identifies no control readings - every reading is labelled with its "
-                "sequence number only, and no separate pXRF QA/QC log accompanies the data. The "
-                "CRM recovery, blank contamination and field duplicate checks required by the "
-                "methodology therefore cannot be evaluated for this campaign. They are recorded "
-                "as unavailable; no recovery or bias figure has been estimated in their place. "
-                "To close this, the field team should label control readings on the instrument "
-                "or keep a QA/QC log that maps reading numbers to control types."
+            controls.append(
+                report_docx.Paragraph(
+                    "The export identifies no control readings - every reading is labelled with "
+                    "its sequence number only, and no separate pXRF QA/QC log accompanies the "
+                    "data. The CRM recovery, blank contamination and field duplicate checks "
+                    "required by the methodology therefore cannot be evaluated for this campaign. "
+                    "They are recorded as unavailable; no recovery or bias figure has been "
+                    "estimated in their place. To close this, the field team should label control "
+                    "readings on the instrument or keep a QA/QC log that maps reading numbers to "
+                    "control types."
+                )
             )
         if len(self._instruments) < 2:
-            document.add_paragraph(
-                "Only one instrument is present in the data, so the Vanta-versus-Titan "
-                "systematic bias comparison in section 7.5 does not apply to this campaign."
+            controls.append(
+                report_docx.Paragraph(
+                    "Only one instrument is present in the data, so the Vanta-versus-Titan "
+                    "systematic bias comparison in section 7.5 does not apply to this campaign."
+                )
             )
 
-        document.add_heading("Screening", level=2)
+        screening: tuple[report_docx.Block, ...]
         if self._screening is None or self._screening.empty:
-            document.add_paragraph("No screening was performed.")
+            screening = (report_docx.Paragraph("No screening was performed."),)
         else:
-            table = document.add_table(rows=1, cols=5)
-            header = table.rows[0].cells
-            for index, label in enumerate(
-                ("Element", "Detections", "Threshold ppm", "Anomalies", "Max ppm")
-            ):
-                header[index].text = label
-            for row in self._screening.itertuples():
-                cells = table.add_row().cells
-                cells[0].text = str(row.element)
-                cells[1].text = str(row.detections)
-                cells[2].text = (
-                    f"{row.threshold_ppm:,.0f}"
-                    if row.screenable
-                    else f"not screened - {row.reason}"
-                )
-                cells[3].text = str(row.anomalies) if row.screenable else "-"
-                cells[4].text = "-" if not row.detections else f"{row.max_ppm:,.0f}"
-            document.add_paragraph(
-                "Thresholds are the Tukey upper fence on log concentrations of detected readings. "
-                "Non-detects are excluded rather than substituted, so an element detected in few "
-                "readings reports no threshold instead of a misleadingly low one."
+            screening = (
+                report_docx.Table(
+                    header=("Element", "Detections", "Threshold ppm", "Anomalies", "Max ppm"),
+                    rows=tuple(
+                        (
+                            str(row.element),
+                            str(row.detections),
+                            (
+                                f"{row.threshold_ppm:,.0f}"
+                                if row.screenable
+                                else f"not screened - {row.reason}"
+                            ),
+                            str(row.anomalies) if row.screenable else "-",
+                            "-" if not row.detections else f"{row.max_ppm:,.0f}",
+                        )
+                        for row in self._screening.itertuples()
+                    ),
+                ),
+                report_docx.Paragraph(
+                    "Thresholds are the Tukey upper fence on log concentrations of detected "
+                    "readings. Non-detects are excluded rather than substituted, so an element "
+                    "detected in few readings reports no threshold instead of a misleadingly "
+                    "low one."
+                ),
             )
-        document.save(str(path))
-        return path
+
+        report = report_docx.Report(
+            title="Phase 6 pXRF QA/QC Report",
+            subtitle=(
+                f"Project: {ctx.config.project.project_code} / {ctx.config.project.name}  |  "
+                f"Licence: {ctx.config.project.license_code}  |  run {ctx.run_id}",
+            ),
+            sections=(
+                report_docx.Section(
+                    "Readings",
+                    (
+                        report_docx.Paragraph(
+                            f"{self._readings} reading(s) ingested, {self._georeferenced} "
+                            "carrying a position. Instrument serial(s): "
+                            f"{', '.join(self._instruments) or 'not recorded'}."
+                        ),
+                    ),
+                ),
+                report_docx.Section("Control samples", tuple(controls)),
+                report_docx.Section("Screening", screening),
+            ),
+        )
+        return report_docx.write_report(
+            report,
+            root
+            / "05_pXRF_QAQC_CRM_Blank_Duplicate"
+            / (f"{ctx.config.data_prefix}_pXRF_QAQC_Report_v01.docx"),
+        )
 
     def _write_recon_report(self, ctx: RunContext, root: Path) -> Path:
-        from docx import Document
+        coverage = report_docx.Bullets(
+            tuple(f"{kind.replace('_', ' ')}: {count}" for kind, count in self._counts.items())
+        )
 
-        path = (
-            root / "07_Recon_Report" / (f"{ctx.config.data_prefix}_Recon_Mapping_Report_v01.docx")
-        )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        document = Document()
-        document.add_heading("Phase 6 Recon Mapping Report", level=1)
-        document.add_paragraph(
-            f"Project: {ctx.config.project.project_code} / {ctx.config.project.name}  |  "
-            f"Licence: {ctx.config.project.license_code}  |  "
-            f"CRS: {ctx.config.crs.target_authority}  |  run {ctx.run_id}"
-        )
-        document.add_heading("Field coverage", level=2)
-        for kind, count in self._counts.items():
-            document.add_paragraph(f"{kind.replace('_', ' ')}: {count}", style="List Bullet")
-        document.add_heading("Screening result", level=2)
         if self._screening is None or self._screening.empty:
-            document.add_paragraph("No pXRF screening was performed for this campaign.")
+            screening = report_docx.Paragraph("No pXRF screening was performed for this campaign.")
         else:
             anomalous = self._screening[self._screening["anomalies"] > 0]
             if anomalous.empty:
-                document.add_paragraph(
+                screening = report_docx.Paragraph(
                     "No element exceeded its background threshold. On these readings the ground "
                     "screened is at background for every element the method measures."
                 )
             else:
-                document.add_paragraph(
+                screening = report_docx.Paragraph(
                     "Elements carrying readings above their background threshold: "
                     + ", ".join(
                         f"{row.element} ({row.anomalies})" for row in anomalous.itertuples()
                     )
                     + "."
                 )
-        document.add_heading("Gold", level=2)
+
         gold_measured = self._screening is not None and "Au" in (
             self._screening["element"].tolist()
         )
-        document.add_paragraph(
-            "Portable XRF gold is not decision-grade evidence. Detection limits sit far above the "
-            "concentrations that matter, the nugget effect makes a single reading unrepresentative, "
-            "and matrix effects bias the result; gold must be confirmed by laboratory assay. "
-            "Vector on the pathfinder association instead - As, Sb, Bi, Cu, Pb, Zn, Mn, Fe, S as "
-            "the deposit model directs."
+        gold = report_docx.Paragraph(
+            "Portable XRF gold is not decision-grade evidence. Detection limits sit far above "
+            "the concentrations that matter, the nugget effect makes a single reading "
+            "unrepresentative, and matrix effects bias the result; gold must be confirmed by "
+            "laboratory assay. Vector on the pathfinder association instead - As, Sb, Bi, Cu, "
+            "Pb, Zn, Mn, Fe, S as the deposit model directs."
             + (
                 ""
                 if not gold_measured
@@ -460,11 +464,24 @@ class Phase06ReconPXRF(Phase):
             )
         )
 
-        document.add_heading("Notes", level=2)
-        for note in self._notes:
-            document.add_paragraph(note, style="List Bullet")
-        document.save(str(path))
-        return path
+        report = report_docx.Report(
+            title="Phase 6 Recon Mapping Report",
+            subtitle=(
+                f"Project: {ctx.config.project.project_code} / {ctx.config.project.name}  |  "
+                f"Licence: {ctx.config.project.license_code}  |  "
+                f"CRS: {ctx.config.crs.target_authority}  |  run {ctx.run_id}",
+            ),
+            sections=(
+                report_docx.Section("Field coverage", (coverage,)),
+                report_docx.Section("Screening result", (screening,)),
+                report_docx.Section("Gold", (gold,)),
+                report_docx.Section("Notes", (report_docx.Bullets(tuple(self._notes)),)),
+            ),
+        )
+        return report_docx.write_report(
+            report,
+            root / "07_Recon_Report" / (f"{ctx.config.data_prefix}_Recon_Mapping_Report_v01.docx"),
+        )
 
     # -- qaqc -----------------------------------------------------------------------------
 

@@ -242,6 +242,18 @@ class Phase(ABC):
             else paths.subfolders_for(self.id)
         )
 
+    def pending_notes(self) -> tuple[str, ...]:
+        """Notes a phase collected in ``self._notes`` during :meth:`run`.
+
+        Most phases gather skip decisions, dedup counts and data-gap remarks in an instance list
+        as they work, because the methods doing the work do not hold the result. The pipeline
+        merges these into the run record after ``run`` returns, so a phase cannot collect notes
+        and lose them - which happened: Phase 03 recorded every skipped buffer and passed-over
+        input for its entire life without one of them reaching a log or an output.
+        """
+
+        return tuple(getattr(self, "_notes", ()))
+
     def prepare(self, ctx: RunContext) -> None:
         """Create the phase's folder tree. Safe to call repeatedly."""
         phase_root = ctx.phase_dir(self.id)
