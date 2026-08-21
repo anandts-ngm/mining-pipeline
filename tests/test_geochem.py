@@ -1,0 +1,117 @@
+"""Shared geochemical statistics.
+
+The fence itself is exercised through ``tests/test_pxrf.py`` (pxrf delegates here); these pin
+the shared machinery the lab-assay phases will inherit.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from mining_pipeline.core import geochem
+
+
+def test_substitution_is_per_reading_and_names_its_convention():
+    values = pd.Series([np.nan, 120.0, np.nan])
+    limits = pd.Series([9.0, 15.0, 12.0])
+
+    half = geochem.substitute_censored(
+        values, limits, convention=geochem.CensorConvention.HALF_DETECTION_LIMIT
+    )
+    assert half.tolist() == [4.5, 120.0, 6.0]
+    full = geochem.substitute_censored(
+        values, limits, convention=geochem.CensorConvention.DETECTION_LIMIT
+    )
+    assert full.tolist() == [9.0, 120.0, 12.0]
+    zero = geochem.substitute_censored(values, limits, convention=geochem.CensorConvention.ZERO)
+    assert zero.tolist() == [0.0, 120.0, 0.0]
+
+    with pytest.raises(ValueError, match="same length"):
+        geochem.substitute_censored(values, limits[:2], convention=geochem.CensorConvention.ZERO)
+
+
+def _tidy(element: str, detected: list[float], censored: int = 0) -> pd.DataFrame:
+    rows: list[dict[str, object]] = [
+        {"element": element, "value_ppm": v, "censored": False} for v in detected
+    ]
+    rows += [{"element": element, "value_ppm": None, "censored": True}] * censored
+    return pd.DataFrame(rows)
+
+
+def test_element_thresholds_reports_unusable_with_the_reason():
+    background = list(np.random.default_rng(3).normal(100, 10, size=40))
+    tidy = pd.concat(
+        [
+            _tidy("Cu", [*background, 40_000.0], censored=5),
+            _tidy("Ag", [5.0, 6.0], censored=60),  # too few detections
+        ]
+    )
+    table = geochem.element_thresholds(tidy, elements=("Cu", "Ag", "W")).set_index("element")
+
+    assert bool(table.loc["Cu", "usable"])
+    assert table.loc["Cu", "fence_ppm"] < 40_000.0
+    assert table.loc["Cu", "detections"] == 41 and table.loc["Cu", "readings"] == 46
+
+    assert not table.loc["Ag", "usable"]
+    assert "too few" in table.loc["Ag", "reason"]
+    # Unmeasured is a third state again, reported rather than dropped.
+    assert not table.loc["W", "usable"]
+    assert table.loc["W", "reason"] == "element not measured"
+
+
+def test_flag_anomalies_writes_null_not_false_where_no_threshold_exists():
+    thresholds = pd.DataFrame(
+        [
+            {"element": "Cu", "usable": True, "fence_ppm": 500.0},
+            {"element": "Ag", "usable": False, "fence_ppm": None},
+        ]
+    )
+    wide = pd.DataFrame({"Cu_ppm": [100.0, 900.0], "Ag_ppm": [1.0, 2.0]})
+    flagged = geochem.flag_anomalies(wide, thresholds)
+
+    assert flagged["Cu_anomalous"].tolist() == [False, True]
+    # "Not screened" must not read as "not anomalous".
+    assert flagged["Ag_anomalous"].isna().all()
+
+
+def test_deposit_index_requires_the_whole_suite():
+    rng = np.random.default_rng(5)
+    wide = pd.DataFrame(
+        {
+            "Cu_ppm": 10 ** rng.normal(2, 0.3, 50),
+            "Mo_ppm": 10 ** rng.normal(1, 0.3, 50),
+        }
+    )
+    index = geochem.deposit_index(wide, ("Cu", "Mo"))
+    assert index is not None and len(index) == 50
+
+    # An absent element makes the index a different quantity wearing the same name.
+    assert geochem.deposit_index(wide, ("Cu", "Mo", "S")) is None
+    # So does one with no spread.
+    wide["S_ppm"] = 100.0
+    assert geochem.deposit_index(wide, ("Cu", "Mo", "S")) is None
+
+    # A row missing one pathfinder carries NaN, not a mean of what happened to be present.
+    wide2 = wide[["Cu_ppm", "Mo_ppm"]].copy()
+    wide2.loc[0, "Mo_ppm"] = np.nan
+    partial = geochem.deposit_index(wide2, ("Cu", "Mo"))
+    assert partial is not None
+    assert np.isnan(partial.iloc[0]) and not np.isnan(partial.iloc[1])
+
+
+def test_log_spearman_uses_detected_values_and_element_names():
+    rng = np.random.default_rng(7)
+    base = 10 ** rng.normal(2, 0.4, 200)
+    wide = pd.DataFrame(
+        {
+            "Cu_ppm": base,
+            "Mo_ppm": base * (1 + rng.normal(0, 0.05, 200)),  # strongly co-varying
+            "Pb_ppm": 10 ** rng.normal(1, 0.4, 200),  # independent
+        }
+    )
+    matrix = geochem.log_spearman_matrix(wide)
+    assert list(matrix.columns) == ["Cu", "Mo", "Pb"]
+    assert matrix.loc["Cu", "Mo"] > 0.9
+    assert abs(matrix.loc["Cu", "Pb"]) < 0.3

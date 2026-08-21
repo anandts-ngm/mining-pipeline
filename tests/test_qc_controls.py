@@ -1,0 +1,178 @@
+"""Control-sample arithmetic, pinned against the register's real grammar."""
+
+from __future__ import annotations
+
+import pandas as pd
+import pytest
+
+from mining_pipeline.core import qc_controls
+
+
+def _register(tmp_path, rows):
+    """The project register's shape: four banner rows, then the header at row five."""
+
+    frame = pd.DataFrame(rows)
+    path = tmp_path / "sampling.xlsx"
+    with pd.ExcelWriter(path) as writer:
+        frame.to_excel(writer, sheet_name="03_QAQC_Эталон", index=False, startrow=4)
+    return path
+
+
+def test_certified_values_are_parsed_from_the_certificate_prose(tmp_path):
+    path = _register(
+        tmp_path,
+        [
+            {
+                "CRM/Blank code": "Oreos 502d",
+                "Certified value": "Au 0.499 ppm; Cu 0.776 wt.%; Mo 249 ppm",
+                "Tolerance / 2SD": "2SD: Au 0.477-0.522; Cu 0.730-0.821; Mo IND",
+                "Certificate No.": "COA-1599-OREAS502d-R1",
+            },
+            {  # the register repeats a standard once per insertion; one truth each
+                "CRM/Blank code": "Oreos 502d",
+                "Certified value": "Au 0.499 ppm; Cu 0.776 wt.%; Mo 249 ppm",
+                "Tolerance / 2SD": "2SD: Au 0.477-0.522; Cu 0.730-0.821; Mo IND",
+                "Certificate No.": "COA-1599-OREAS502d-R1",
+            },
+            {
+                "CRM/Blank code": "Oreos 21f",
+                "Certified value": "Au <1 ppb; Cu 4.90 ppm",
+                "Tolerance / 2SD": "2SD: Au IND; Cu 3.89-5.92",
+                "Certificate No.": "COA-1607-OREAS21f-R0",
+            },
+            {  # a field-duplicate bookkeeping row contributes nothing rather than raising
+                "CRM/Blank code": "dub",
+                "Certified value": float("nan"),
+                "Tolerance / 2SD": "Compare with linked original sample",
+                "Certificate No.": float("nan"),
+            },
+        ],
+    )
+    certified = qc_controls.read_certified_values(path)
+    by_key = {(c.code, c.element): c for c in certified}
+    assert len(certified) == 5
+
+    copper = by_key[("Oreos 502d", "Cu")]
+    assert copper.value_ppm == pytest.approx(7760.0)  # 0.776 wt.% in ppm
+    assert copper.low_2sd_ppm == pytest.approx(7300.0)
+    assert copper.sd1_ppm == pytest.approx(227.5)
+
+    gold = by_key[("Oreos 502d", "Au")]
+    assert gold.value_ppm == pytest.approx(0.499)
+    assert gold.certificate == "COA-1599-OREAS502d-R1"
+
+    blank_gold = by_key[("Oreos 21f", "Au")]
+    assert blank_gold.value_ppm is None  # "<1 ppb" is a bound, not a concentration
+    assert blank_gold.upper_limit_ppm == pytest.approx(0.001)
+    assert blank_gold.sd1_ppm is None  # IND
+
+    molybdenum = by_key[("Oreos 502d", "Mo")]
+    assert molybdenum.value_ppm == pytest.approx(249.0)
+    assert molybdenum.sd1_ppm is None
+
+
+def _certified(**overrides) -> qc_controls.CertifiedValue:
+    values = {
+        "code": "STD-1",
+        "element": "Cu",
+        "value_ppm": 1000.0,
+        "upper_limit_ppm": None,
+        "low_2sd_ppm": 900.0,
+        "high_2sd_ppm": 1100.0,
+        "certificate": None,
+    }
+    values.update(overrides)
+    return qc_controls.CertifiedValue(**values)
+
+
+def test_crm_verdicts_follow_the_certificate_windows():
+    certified = (_certified(),)  # sd1 = 50
+    measured = pd.DataFrame(
+        [
+            {"code": "STD-1", "element": "Cu", "value_ppm": 1090.0},  # within 2SD
+        ]
+    )
+    row = qc_controls.crm_assessment(measured, certified).iloc[0]
+    assert row["verdict"] == "PASS" and "2SD" in row["criterion"]
+
+    warning = qc_controls.crm_assessment(
+        pd.DataFrame([{"code": "STD-1", "element": "Cu", "value_ppm": 1130.0}]), certified
+    ).iloc[0]
+    assert warning["verdict"] == "WARNING"  # between 2 and 3 SD
+
+    fail = qc_controls.crm_assessment(
+        pd.DataFrame([{"code": "STD-1", "element": "Cu", "value_ppm": 1200.0}]), certified
+    ).iloc[0]
+    assert fail["verdict"] == "FAIL"
+    assert fail["bias_pct"] == pytest.approx(20.0)
+
+
+def test_crm_without_a_window_falls_back_to_the_named_bias_rule():
+    certified = (_certified(low_2sd_ppm=None, high_2sd_ppm=None),)
+    passing = qc_controls.crm_assessment(
+        pd.DataFrame([{"code": "STD-1", "element": "Cu", "value_ppm": 1250.0}]), certified
+    ).iloc[0]
+    assert passing["verdict"] == "PASS" and "±30%" in passing["criterion"]
+
+    failing = qc_controls.crm_assessment(
+        pd.DataFrame([{"code": "STD-1", "element": "Cu", "value_ppm": 1400.0}]), certified
+    ).iloc[0]
+    assert failing["verdict"] == "FAIL"
+
+
+def test_blank_upper_bound_and_uncertified_element_are_their_own_verdicts():
+    certified = (
+        _certified(
+            code="BLANK-1",
+            element="Au",
+            value_ppm=None,
+            upper_limit_ppm=0.001,
+            low_2sd_ppm=None,
+            high_2sd_ppm=None,
+        ),
+    )
+    measured = pd.DataFrame(
+        [
+            {"code": "BLANK-1", "element": "Au", "value_ppm": 0.0005},
+            {"code": "BLANK-1", "element": "Zn", "value_ppm": 12.0},
+        ]
+    )
+    table = qc_controls.crm_assessment(measured, certified).set_index("element")
+    assert table.loc["Au", "verdict"] == "PASS"
+    assert "upper bound" in table.loc["Au", "criterion"]
+    # A control measured for an element its certificate never states is a finding, not a drop.
+    assert table.loc["Zn", "verdict"] == "NOT_CERTIFIED"
+
+
+def test_duplicate_rpd_bands_and_the_unassessable_pair():
+    pairs = pd.DataFrame(
+        [
+            {"element": "Cu", "original_ppm": 100.0, "duplicate_ppm": 110.0},  # ~9.5%
+            {"element": "Cu", "original_ppm": 100.0, "duplicate_ppm": 145.0},  # ~36.7%
+            {"element": "Cu", "original_ppm": 100.0, "duplicate_ppm": 300.0},  # 100%
+            {"element": "Cu", "original_ppm": 0.0, "duplicate_ppm": 0.0},
+            {"element": "Cu", "original_ppm": None, "duplicate_ppm": 50.0},
+        ]
+    )
+    out = qc_controls.duplicate_rpd(pairs)
+    assert out["verdict"].tolist() == [
+        "GOOD",
+        "WARNING",
+        "INVESTIGATE",
+        "UNASSESSABLE",
+        "UNASSESSABLE",
+    ]
+    assert out.loc[0, "rpd_pct"] == pytest.approx(200 * 10 / 210)
+
+
+def test_insertion_rate_reports_each_control_kind_against_its_own_denominator():
+    table = qc_controls.insertion_rate(139, {"blank": 7, "crm": 6, "field_duplicate": 7}).set_index(
+        "control_kind"
+    )
+    # 139 primaries at one-in-20 requires 7; blanks and duplicates meet it, CRMs do not.
+    assert bool(table.loc["blank", "meets_rate"]) and bool(
+        table.loc["field_duplicate", "meets_rate"]
+    )
+    assert not bool(table.loc["crm", "meets_rate"])
+    assert table.loc["crm", "required_at_one_in"] == 7
+    assert table.loc["blank", "rate_pct"] == pytest.approx(7 / 139 * 100)

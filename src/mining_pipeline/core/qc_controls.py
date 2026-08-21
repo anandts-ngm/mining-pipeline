@@ -1,0 +1,252 @@
+"""Control-sample arithmetic: CRM recovery, blank contamination, duplicates, insertion rates.
+
+Three campaigns need exactly this - pXRF field screening, rock-chip lab batches and the soil
+grid - and the maths is identical in each: compare a measured control against what it is
+certified to be, compare a duplicate against its original, and count whether enough controls
+were inserted at all. What differs per campaign is only where the labels live, and the readers
+own that.
+
+Certified values arrive as prose. The project's sampling workbook records them the way a
+certificate prints them - ``"Au 0.499 ppm; Cu 0.776 wt.%"`` with a tolerance line
+``"2SD: Au 0.477-0.522; Cu 0.730-0.821"`` and ``IND`` where the certificate declines to state
+one - so the parser here speaks that grammar and normalises everything to ppm.
+
+Verdict conventions are stamped onto every row they produce, because neither is methodology:
+the two-and-three-sigma CRM windows follow the certificates' own tolerance statements, and the
+30% duplicate tolerance follows the campaign's ``BK26_CRM_30pct_QC`` convention. A consumer
+reading a verdict can always see which rule made it.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+__all__ = [
+    "CertifiedValue",
+    "crm_assessment",
+    "duplicate_rpd",
+    "insertion_rate",
+    "read_certified_values",
+]
+
+#: Concentration units the certificates use, as multiples of one ppm.
+_PPM_PER_UNIT: dict[str, float] = {"ppm": 1.0, "ppb": 0.001, "wt.%": 10_000.0, "%": 10_000.0}
+
+#: ``"Au 0.499 ppm"`` / ``"Au <1 ppb"`` / ``"Cu 0.776 wt.%"`` inside a semicolon-separated list.
+_CERTIFIED_TERM = re.compile(
+    r"(?P<element>[A-Z][a-z]?)\s*(?P<censor><?)\s*(?P<value>\d+(?:\.\d+)?)\s*"
+    r"(?P<unit>wt\.?%|ppm|ppb|%)?"
+)
+
+#: ``"Au 0.477-0.522"`` or ``"Au IND"`` inside the tolerance list, after its ``2SD:`` prefix.
+_TOLERANCE_TERM = re.compile(
+    r"(?P<element>[A-Z][a-z]?)\s+(?:(?P<low>\d+(?:\.\d+)?)\s*-\s*(?P<high>\d+(?:\.\d+)?)|IND)"
+)
+
+
+@dataclass(frozen=True)
+class CertifiedValue:
+    """One element of one reference material, in ppm.
+
+    A blank's ``"<1 ppb"`` becomes an ``upper_limit_ppm`` with no value: the certificate is
+    stating a bound, not a concentration, and carrying it as a value would let a blank check
+    compute a recovery against a number that was never measured.
+    """
+
+    code: str
+    element: str
+    value_ppm: float | None
+    upper_limit_ppm: float | None
+    low_2sd_ppm: float | None
+    high_2sd_ppm: float | None
+    certificate: str | None
+
+    @property
+    def sd1_ppm(self) -> float | None:
+        """One standard deviation, recovered from the certificate's own 2SD window."""
+
+        if self.low_2sd_ppm is None or self.high_2sd_ppm is None:
+            return None
+        return (self.high_2sd_ppm - self.low_2sd_ppm) / 4.0
+
+
+def read_certified_values(
+    path: str | Path, *, sheet: str = "03_QAQC_Эталон", header_row: int = 4
+) -> tuple[CertifiedValue, ...]:
+    """Every certified element the project's QA/QC register declares, normalised to ppm.
+
+    Rows without a certified-value string (field duplicates, unfilled templates) contribute
+    nothing rather than raising: the register mixes control declarations with bookkeeping rows,
+    and the caller's question is "what standards exist", not "is every row a standard".
+    """
+
+    import pandas as pd
+
+    frame = pd.read_excel(path, sheet_name=sheet, header=header_row)
+    records: list[CertifiedValue] = []
+    seen: set[tuple[str, str]] = set()
+    for _, row in frame.iterrows():
+        code = row.get("CRM/Blank code")
+        value_text = row.get("Certified value")
+        if not isinstance(code, str) or not isinstance(value_text, str):
+            continue
+        code = code.strip()
+        certificate = row.get("Certificate No.")
+        certificate = certificate.strip() if isinstance(certificate, str) else None
+        tolerance_text = row.get("Tolerance / 2SD")
+        tolerances = _parse_tolerances(tolerance_text if isinstance(tolerance_text, str) else "")
+        for matched in _CERTIFIED_TERM.finditer(value_text):
+            element = matched["element"]
+            if (code, element) in seen:
+                continue  # the register repeats a standard once per insertion; one truth each
+            seen.add((code, element))
+            factor = _PPM_PER_UNIT.get((matched["unit"] or "ppm").replace("wt%", "wt.%"), 1.0)
+            quantity = float(matched["value"]) * factor
+            low, high = tolerances.get(element, (None, None))
+            records.append(
+                CertifiedValue(
+                    code=code,
+                    element=element,
+                    value_ppm=None if matched["censor"] else quantity,
+                    upper_limit_ppm=quantity if matched["censor"] else None,
+                    # The tolerance list omits units; the certificate states them in the same
+                    # unit as the value, so the value's factor applies.
+                    low_2sd_ppm=low * factor if low is not None else None,
+                    high_2sd_ppm=high * factor if high is not None else None,
+                    certificate=certificate,
+                )
+            )
+    return tuple(records)
+
+
+def _parse_tolerances(text: str) -> dict[str, tuple[float | None, float | None]]:
+    out: dict[str, tuple[float | None, float | None]] = {}
+    for matched in _TOLERANCE_TERM.finditer(text):
+        if matched["low"] is None:  # IND - the certificate declines to state a window
+            out[matched["element"]] = (None, None)
+        else:
+            out[matched["element"]] = (float(matched["low"]), float(matched["high"]))
+    return out
+
+
+def crm_assessment(
+    measured, certified: tuple[CertifiedValue, ...], *, bias_limit_pct: float = 30.0
+):
+    """Per (standard, element): recovery against the certificate, with the rule that judged it.
+
+    ``measured`` is one row per control reading with ``code``, ``element`` and ``value_ppm``.
+    Verdicts follow the certificate where it speaks: inside the 2SD window is PASS, inside 3SD
+    is WARNING, beyond is FAIL - the convention the methodology's laboratory guide states. Where
+    the certificate gives no window, the campaign's ±30% bias rule applies; where it gives only
+    an upper bound (a blank), staying under it is the whole test. An element measured against a
+    standard that never certified it is NOT_CERTIFIED, not silently dropped - reading a control
+    for the wrong analyte is itself a finding.
+    """
+
+    import pandas as pd
+
+    by_key = {(item.code.casefold(), item.element): item for item in certified}
+    rows = []
+    for (code, element), group in measured.groupby(["code", "element"]):
+        values = pd.to_numeric(group["value_ppm"], errors="coerce").dropna()
+        if values.empty:
+            continue
+        mean = float(values.mean())
+        record = by_key.get((str(code).casefold(), str(element)))
+        row = {
+            "code": code,
+            "element": element,
+            "readings": int(len(values)),
+            "mean_ppm": mean,
+            "certified_ppm": record.value_ppm if record else None,
+            "bias_pct": None,
+            "verdict": "NOT_CERTIFIED",
+            "criterion": "no certified value for this element on this standard",
+        }
+        if record is None:
+            rows.append(row)
+            continue
+        if record.value_ppm is not None:
+            row["bias_pct"] = (mean - record.value_ppm) / record.value_ppm * 100.0
+            sd1 = record.sd1_ppm
+            if sd1:
+                offset = abs(mean - record.value_ppm)
+                if offset <= 2 * sd1:
+                    row["verdict"] = "PASS"
+                elif offset <= 3 * sd1:
+                    row["verdict"] = "WARNING"
+                else:
+                    row["verdict"] = "FAIL"
+                row["criterion"] = "certificate 2SD window; 2-3SD warning, beyond 3SD failure"
+            else:
+                row["verdict"] = "PASS" if abs(row["bias_pct"]) <= bias_limit_pct else "FAIL"
+                row["criterion"] = (
+                    f"±{bias_limit_pct:g}% bias (campaign convention; certificate states no 2SD)"
+                )
+        elif record.upper_limit_ppm is not None:
+            row["verdict"] = "PASS" if mean <= record.upper_limit_ppm else "FAIL"
+            row["criterion"] = (
+                f"certified upper bound {record.upper_limit_ppm:g} ppm (blank contamination)"
+            )
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def duplicate_rpd(pairs, *, good_pct: float = 30.0, investigate_pct: float = 50.0):
+    """Relative percent difference per duplicate pair: ``200|a-b| / (a+b)``.
+
+    ``pairs`` carries ``element``, ``original_ppm`` and ``duplicate_ppm``. Pairs where either
+    side is missing, or both are zero, get a null RPD and an UNASSESSABLE verdict - dividing by
+    the pair's own sum makes both cases arithmetic nonsense, not evidence of repeatability
+    either way. Verdict bands follow the methodology's duplicate guidance: to ``good_pct`` GOOD,
+    to ``investigate_pct`` WARNING, beyond INVESTIGATE.
+    """
+
+    import pandas as pd
+
+    frame = pairs.copy()
+    original = pd.to_numeric(frame["original_ppm"], errors="coerce")
+    duplicate = pd.to_numeric(frame["duplicate_ppm"], errors="coerce")
+    total = original + duplicate
+    rpd = (200.0 * (original - duplicate).abs() / total).where(total > 0)
+    frame["rpd_pct"] = rpd
+    frame["verdict"] = pd.Series(pd.NA, index=frame.index, dtype="object").mask(
+        rpd.notna() & (rpd <= good_pct), "GOOD"
+    )
+    frame["verdict"] = frame["verdict"].mask(
+        rpd.notna() & (rpd > good_pct) & (rpd <= investigate_pct), "WARNING"
+    )
+    frame["verdict"] = frame["verdict"].mask(rpd.notna() & (rpd > investigate_pct), "INVESTIGATE")
+    frame["verdict"] = frame["verdict"].fillna("UNASSESSABLE")
+    return frame
+
+
+def insertion_rate(primaries: int, controls: dict[str, int], *, one_in: int = 20):
+    """Per control kind: how the insertion rate compares to the one-in-N the methodology asks.
+
+    Each kind is reported against its own denominator rather than blended into one percentage,
+    because "10% QA/QC overall" can hide a campaign that inserted duplicates faithfully and no
+    blanks at all.
+    """
+
+    import math
+
+    import pandas as pd
+
+    rows = []
+    for kind, count in sorted(controls.items()):
+        required = math.ceil(primaries / one_in) if primaries else 0
+        rows.append(
+            {
+                "control_kind": kind,
+                "inserted": int(count),
+                "primaries": int(primaries),
+                "rate_pct": (count / primaries * 100.0) if primaries else None,
+                "required_at_one_in": required,
+                "meets_rate": count >= required,
+                "criterion": f"one control per {one_in} primary samples",
+            }
+        )
+    return pd.DataFrame(rows)

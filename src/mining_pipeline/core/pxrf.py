@@ -156,9 +156,6 @@ _CONTROL_PATTERNS: tuple[tuple[str, ControlKind], ...] = (
     ("primary", ControlKind.FIELD),
 )
 
-#: Below this many detections a population cannot describe its own background.
-_MIN_DETECTIONS_FOR_FENCE = 8
-
 
 def canonical_element(token: str) -> str:
     """One spelling per element, whichever dialect wrote it.
@@ -464,41 +461,16 @@ def read_pxrf(path: str | Path, *, projected_epsg: int | None = None) -> VantaEx
 
 
 def background_fence(values, *, ceiling_ppm: float = PHYSICAL_CEILING_PPM):
-    """``(fence, reason)`` - the Tukey upper fence, or ``None`` with why it could not be used.
+    """``(fence, reason)`` - delegated to :func:`mining_pipeline.core.geochem.background_fence`.
 
-    A percentile threshold promotes a fixed share of any population to "anomalous" - the 95th
-    always finds 5%, whether or not the ground carries anything. Tukey's fence is a property of
-    the spread instead. It is not a zero-false-positive rule: on a clean lognormal background it
-    still keeps a few tenths of a percent. What it buys is proportionality - that fraction stays
-    put as the background tightens, and rises to meet a genuine outlier population.
-
-    Logs because geochemical populations are lognormal. The two rejections matter as much as the
-    fence: one above a physical ceiling, and one above everything the population contains, are
-    both thresholds nothing can cross, and publishing either as a background level invites the
-    reader to conclude the ground is quiet when the test simply could not fire.
+    The fence was worked out here first, against this instrument's data; it moved to ``geochem``
+    when the lab-assay phases needed the same statistics, and this name stays so pXRF callers and
+    their tests keep one import.
     """
 
-    import numpy as np
+    from mining_pipeline.core.geochem import background_fence as _fence
 
-    array = np.asarray(values, dtype="float64")
-    finite = array[np.isfinite(array) & (array > 0)]
-    if finite.size < _MIN_DETECTIONS_FOR_FENCE:
-        return None, f"only {finite.size} detection(s); too few to describe a background"
-    logged = np.log10(finite)
-    q1, q3 = np.percentile(logged, [25, 75])
-    spread = float(q3 - q1)
-    if spread <= 0:
-        return None, "every detection has the same value; no spread to fence"
-    fence = float(10 ** (q3 + 1.5 * spread))
-    observed_max = float(finite.max())
-    if fence > ceiling_ppm:
-        return None, f"fence {fence:,.0f} ppm exceeds {ceiling_ppm:,.0f} ppm (100 wt%)"
-    if fence >= observed_max:
-        return None, (
-            f"fence {fence:,.0f} ppm is at or above the observed maximum {observed_max:,.0f} ppm; "
-            "no reading could exceed it"
-        )
-    return fence, ""
+    return _fence(values, ceiling_ppm=ceiling_ppm)
 
 
 def tukey_upper_fence(values) -> float | None:

@@ -261,6 +261,12 @@ class Phase06ReconPXRF(Phase):
         attributes = located.merge(wide, on="reading_key", how="left")
         projected = attributes["coordinate_source"] == "easting_northing"
         frame = _points_from_mixed_coordinates(attributes, projected, ctx.config.target_epsg)
+        # Control readings stay on the map - where a standard was read is QA context - but they
+        # can never be anomalies. The campaign's calibration coin is 316 stainless, and one such
+        # reading reached this layer through the instrument's own GPS fix carrying two percent
+        # molybdenum; against a ground threshold of tens of ppm it published as the strongest Mo
+        # "anomaly" on the property.
+        is_control = frame["control_kind"].isin({kind.value for kind in pxrf.CONTROL_KINDS})
         for row in screening.itertuples():
             column = f"{row.element}_ppm"
             # ``screenable`` rather than a null test: the threshold column is float64, so a
@@ -269,9 +275,14 @@ class Phase06ReconPXRF(Phase):
             if column not in frame.columns:
                 continue
             if not row.screenable:
-                frame[f"{row.element}_anomalous"] = pd.NA
+                # Typed nullable boolean, not a bare NA object column: OGR writes an object
+                # column as TEXT, and a map filter comparing strings called "False" truthy is
+                # exactly the kind of quiet wrongness this layer exists to avoid.
+                frame[f"{row.element}_anomalous"] = pd.array([pd.NA] * len(frame), dtype="boolean")
                 continue
-            frame[f"{row.element}_anomalous"] = frame[column] > row.threshold_ppm
+            flags = (frame[column] > row.threshold_ppm).astype("boolean")
+            flags[is_control] = pd.NA
+            frame[f"{row.element}_anomalous"] = flags
         path = (
             root
             / "03_pXRF_VantaM_Primary"
