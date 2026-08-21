@@ -79,6 +79,33 @@ def test_preflight_skipped_when_enabled(project):
     )
 
 
+def test_preflight_models_only_selected_phase_outputs(project):
+    config, register, _tmp = project
+
+    assert (
+        preflight_path_lengths(
+            config,
+            register,
+            dry_run=False,
+            logger=LOG,
+            selected_phases=["07"],
+            limit=10,
+            enabled=False,
+        )
+        == []
+    )
+    with pytest.raises(PathTooLongError):
+        preflight_path_lengths(
+            config,
+            register,
+            dry_run=False,
+            logger=LOG,
+            selected_phases=["00"],
+            limit=10,
+            enabled=False,
+        )
+
+
 # --------------------------------------------------------------------------- #
 # raw-integrity baseline
 # --------------------------------------------------------------------------- #
@@ -132,6 +159,21 @@ def test_raw_integrity_requires_exact_data_custodian_transition(raw_archive):
     assert manifest.phases[0].phase_id == "00"
     assert manifest.used_authorization_ids == [authorization.authorization_id]
     assert manifest.phases[0].authorization_ids == [authorization.authorization_id]
+    assert [binding.phase_id for binding in manifest.source_phases] == ["00"]
+
+
+def test_raw_integrity_ignores_tampered_mutable_current_baseline(raw_archive):
+    config, register, raw_root = raw_archive
+    first = run_pipeline(config, register, only=["00"], dry_run=False)
+    assert first.source_phases == []
+
+    target = next(raw_root.rglob("*.tif"))
+    target.write_bytes(b"TAMPERED CONTENT")
+    forged_current = raw_guard.build_checksum_records(raw_root)
+    registers.write_checksum_register_csv(forged_current, baseline_checksum_path(config))
+
+    with pytest.raises(RawIntegrityError):
+        run_pipeline(config, register, only=["00"], dry_run=False)
 
 
 def test_first_real_run_has_no_baseline(raw_archive):

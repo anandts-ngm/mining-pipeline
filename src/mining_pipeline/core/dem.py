@@ -3,8 +3,8 @@
 Pure-numpy implementations (Horn's 3x3 method for gradients) so Phase 02 produces
 real terrain layers with no heavy optional dependency. Flow accumulation is a
 straightforward D8 (steepest-descent, processed in descending-elevation order, no
-depression filling) - good for the foundation; swap in WhiteboxTools/richdem (the
-``[dem]`` extra) for large production DEMs.
+depression filling) - good for the foundation; use WhiteboxTools (the ``[dem]``
+extra) for large production DEMs.
 """
 
 from __future__ import annotations
@@ -20,6 +20,18 @@ MAX_CELLS_FOR_FLOW = 4_000_000
 _NBRS = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
 _SQRT2 = math.sqrt(2.0)
 _NBR_DIST = [_SQRT2, 1.0, _SQRT2, 1.0, 1.0, _SQRT2, 1.0, _SQRT2]
+
+
+def fill_nan_with_mean(values: np.ndarray) -> np.ndarray:
+    """Replace NaNs with the finite mean, or zero when a block has no data."""
+
+    invalid = np.isnan(values)
+    if not invalid.any():
+        return values
+    valid = values[~invalid]
+    mean = float(valid.mean()) if valid.size else 0.0
+    fill = mean if np.isfinite(mean) else 0.0
+    return np.where(invalid, fill, values)
 
 
 def _horn_gradients(z: np.ndarray, xres: float, yres: float) -> tuple[np.ndarray, np.ndarray]:
@@ -242,8 +254,7 @@ def derive_terrain(dem_path: Path, outputs: dict[str, Path]) -> tuple[list[Path]
     z, xres, yres, profile = _read_elevation(dem_path)
     invalid = np.isnan(z)
     if invalid.any():
-        mean = np.nanmean(z)
-        z = np.where(invalid, mean if np.isfinite(mean) else 0.0, z)
+        z = fill_nan_with_mean(z)
 
     written: list[Path] = []
     skipped: list[str] = []

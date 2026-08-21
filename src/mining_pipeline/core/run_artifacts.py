@@ -10,8 +10,20 @@ from typing import Final
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 DELIVERABLE_SUFFIXES: Final[frozenset[str]] = frozenset(
-    {".gpkg", ".qgz", ".xlsx", ".csv", ".docx", ".pdf", ".md", ".json", ".tif"}
+    {
+        ".gpkg",
+        ".qgz",
+        ".xlsx",
+        ".csv",
+        ".docx",
+        ".pdf",
+        ".md",
+        ".json",
+        ".tif",
+        ".vrt",
+    }
 )
+_LEGACY_SEALED_ONLY_DELIVERABLE_SUFFIXES: Final[frozenset[str]] = frozenset({".vrt"})
 
 #: Directories holding unmodified copies of registered raw inputs rather than deliverables.
 #: The evidence-group names below are Buduunkhad's. A second area names its groups
@@ -63,6 +75,46 @@ class RunOutputArtifact(BaseModel):
     size_bytes: int = Field(ge=0)
 
     _path_is_relative = field_validator("path")(canonical_relative_path)
+
+
+def reconcile_declared_output_artifacts(
+    declared_paths: Iterable[str],
+    output_artifacts: Iterable[RunOutputArtifact],
+    sealed_files: Iterable[RunOutputArtifact],
+) -> tuple[RunOutputArtifact, ...]:
+    """Validate a completed output inventory and recover the historical VRT omission.
+
+    Early manifests sealed portable VRT mosaics but did not classify them as deliverables.
+    Recovery is intentionally limited to a declared ``.vrt`` whose exact byte identity is
+    already present in the immutable sealed-file inventory.
+    """
+
+    declared = tuple(canonical_relative_path(path) for path in declared_paths)
+    outputs = tuple(output_artifacts)
+    sealed = tuple(sealed_files)
+    output_map = {item.path: item for item in outputs}
+    sealed_map = {item.path: item for item in sealed}
+    declared_set = set(declared)
+    if (
+        len(declared_set) != len(declared)
+        or len(output_map) != len(outputs)
+        or len(sealed_map) != len(sealed)
+        or not set(output_map) <= declared_set
+    ):
+        raise ArtifactSealError("completed artifact inventory is inconsistent")
+
+    missing = declared_set - set(output_map)
+    if any(
+        PurePosixPath(path).suffix.lower() not in _LEGACY_SEALED_ONLY_DELIVERABLE_SUFFIXES
+        or path not in sealed_map
+        for path in missing
+    ):
+        raise ArtifactSealError("completed artifact inventory is inconsistent")
+
+    reconciled = output_map | {path: sealed_map[path] for path in missing}
+    if any(sealed_map.get(path) != artifact for path, artifact in reconciled.items()):
+        raise ArtifactSealError("completed artifact inventory is inconsistent")
+    return tuple(sorted(reconciled.values(), key=lambda artifact: artifact.path))
 
 
 def sha256_file(path: Path) -> str:

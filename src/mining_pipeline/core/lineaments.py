@@ -45,6 +45,7 @@ class LineamentError(RuntimeError):
 class LineamentParams:
     canny_sigma: float = 2.0
     min_family_support: int = 2  # edge must appear under >= this many independent look directions
+    edge_tolerance_px: int = 1
     hough_threshold: int = 10
     hough_line_length_px: int = 40  # ~500 m at 12.5 m pixels
     hough_line_gap_px: int = 3
@@ -86,11 +87,13 @@ def _consensus_support(
     *,
     canny_sigma: float,
     min_family_support: int,
+    edge_tolerance_px: int,
 ):
-    """Per-pixel count of independent illumination axes that saw an edge there.
+    """Spatially tolerant count of illumination axes that saw an edge.
 
     Edges accumulate per illumination *family* rather than per file, so two reciprocal azimuths
-    contribute one mask between them and the returned count is a count of independent looks.
+    contribute one mask between them. Canny traces the same break on slightly different pixels as
+    illumination moves, so each mask receives a small pixel tolerance before axes are compared.
     """
 
     try:
@@ -103,6 +106,8 @@ def _consensus_support(
 
     if len(hillshade_paths) < 2:
         raise LineamentError(f"need >= 2 azimuth hillshades, got {len(hillshade_paths)}")
+    if edge_tolerance_px < 0:
+        raise LineamentError("edge_tolerance_px must be non-negative")
 
     family_edges: dict[str, np.ndarray] = {}
     transform: Affine | None = None
@@ -122,6 +127,16 @@ def _consensus_support(
         norm = np.clip((arr - lo) / max(hi - lo, 1e-6), 0.0, 1.0)
         edges = canny(norm, sigma=canny_sigma)
         edges[invalid] = False
+        if edge_tolerance_px:
+            from scipy.ndimage import maximum_filter
+
+            edges = maximum_filter(
+                edges,
+                size=2 * edge_tolerance_px + 1,
+                mode="constant",
+                cval=False,
+            )
+            edges[invalid] = False
         family = illumination_family(path)
         previous = family_edges.get(family)
         family_edges[family] = edges if previous is None else (previous | edges)
@@ -158,6 +173,7 @@ def extract_lineaments(hillshade_paths: list[Path], *, params: LineamentParams =
         hillshade_paths,
         canny_sigma=params.canny_sigma,
         min_family_support=params.min_family_support,
+        edge_tolerance_px=params.edge_tolerance_px,
     )
     consensus = support >= params.min_family_support
     segments = probabilistic_hough_line(
@@ -206,6 +222,9 @@ class CurvilinearParams:
 
     canny_sigma: float = 2.0
     min_family_support: int = 2
+    #: Canny moves a slope-break edge slightly as illumination changes; compare axes within this
+    #: small pixel radius rather than demanding an identical raster cell.
+    edge_tolerance_px: int = 1
     #: Skeleton fragments shorter than this are detector noise, not structure.
     min_length_m: float = 500.0
     #: Douglas-Peucker tolerance. Large enough to drop the pixel staircase, small enough to keep
@@ -327,6 +346,7 @@ def extract_curvilinear_lineaments(
         hillshade_paths,
         canny_sigma=params.canny_sigma,
         min_family_support=params.min_family_support,
+        edge_tolerance_px=params.edge_tolerance_px,
     )
     consensus = support >= params.min_family_support
     if params.min_blob_px > 0:
@@ -377,7 +397,12 @@ def extract_curvilinear_lineaments(
 MIN_INTERSECTION_ANGLE_DEG = 25.0
 
 
-def lineament_intersections(lines, *, min_angle_deg: float = MIN_INTERSECTION_ANGLE_DEG):
+def lineament_intersections(
+    lines,
+    *,
+    min_angle_deg: float = MIN_INTERSECTION_ANGLE_DEG,
+    tolerance_m: float = 0.0,
+):
     """Points where two differently-oriented lineament candidates cross.
 
     An intersection of two structural trends is where the most information sits per metre walked:
@@ -399,6 +424,8 @@ def lineament_intersections(lines, *, min_angle_deg: float = MIN_INTERSECTION_AN
         "azimuth_b",
         "angle_deg",
         "evidence_axes_min",
+        "separation_m",
+        "match_tolerance_m",
         "validation_status",
         "limitation",
         "geometry",
@@ -412,13 +439,16 @@ def lineament_intersections(lines, *, min_angle_deg: float = MIN_INTERSECTION_AN
 
     if lines is None or len(lines) < 2:
         return _empty()
+    if tolerance_m < 0:
+        raise ValueError("tolerance_m must be non-negative")
 
     index = lines.sindex
     records: list[dict[str, object]] = []
     seen: set[tuple[int, int]] = set()
     for position in range(len(lines)):
         row = lines.iloc[position]
-        for neighbour in index.query(row.geometry, predicate="intersects"):
+        query_geometry = row.geometry.buffer(tolerance_m) if tolerance_m else row.geometry
+        for neighbour in index.query(query_geometry, predicate="intersects"):
             neighbour = int(neighbour)
             if neighbour == position:
                 continue
@@ -431,9 +461,20 @@ def lineament_intersections(lines, *, min_angle_deg: float = MIN_INTERSECTION_AN
             if angle < min_angle_deg:
                 continue
             crossing = row.geometry.intersection(other.geometry)
+            separation = 0.0
             if crossing.is_empty:
-                continue
-            points = list(crossing.geoms) if isinstance(crossing, MultiPoint) else [crossing]
+                if tolerance_m == 0:
+                    continue
+                from shapely.geometry import LineString
+                from shapely.ops import nearest_points
+
+                on_first, on_second = nearest_points(row.geometry, other.geometry)
+                separation = float(on_first.distance(on_second))
+                if separation > tolerance_m:
+                    continue
+                points = [LineString((on_first, on_second)).interpolate(0.5, normalized=True)]
+            else:
+                points = list(crossing.geoms) if isinstance(crossing, MultiPoint) else [crossing]
             for point in points:
                 node = point if isinstance(point, Point) else point.centroid
                 records.append(
@@ -445,10 +486,12 @@ def lineament_intersections(lines, *, min_angle_deg: float = MIN_INTERSECTION_AN
                         "evidence_axes_min": int(
                             min(row.get("evidence_axes", 0), other.get("evidence_axes", 0))
                         ),
+                        "separation_m": round(separation, 3),
+                        "match_tolerance_m": round(tolerance_m, 3),
                         "validation_status": DRAFT_VALIDATION,
                         "limitation": (
-                            "Crossing of two machine-drafted lineament candidates; neither line "
-                            "is a mapped structure until reviewed"
+                            "Crossing or resolution-tolerant junction of two machine-drafted "
+                            "lineament candidates; neither line is mapped structure until reviewed"
                         ),
                         "geometry": node,
                     }

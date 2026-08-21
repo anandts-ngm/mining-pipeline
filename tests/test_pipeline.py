@@ -66,10 +66,79 @@ def test_predecessor_rejects_forged_execution_environment(raw_archive):
         )
 
 
-def test_later_phase_reads_sealed_predecessor_not_compatibility_view(raw_archive):
+def test_predecessor_rejects_forged_phase_input_identity(raw_archive):
+    from mining_pipeline.core.run_storage import resolve_source_phase
+
     config, register, _raw = raw_archive
     source = run_pipeline(config, register, only=["00"], dry_run=False)
+    path = config.runs_root / source.run_id / "run_manifest.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["execution_identity"]["phase_inputs_sha256"] = "f" * 64
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="phase-input identity is inconsistent"):
+        resolve_source_phase(
+            config.runs_root,
+            "00",
+            source.run_id,
+            require_advance=True,
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("execution_status", "failed"),
+        ("evidence_status", "complete"),
+        ("advance_allowed", False),
+        ("ingest_failures", [{"source": "broken.xlsx"}]),
+    ],
+)
+def test_predecessor_rejects_incoherent_v3_phase_state(raw_archive, field, value):
+    from mining_pipeline.core.run_storage import resolve_source_phase
+
+    config, register, _raw = raw_archive
+    source = run_pipeline(config, register, only=["00"], dry_run=False)
+    path = config.runs_root / source.run_id / "run_manifest.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["phases"][0][field] = value
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="v3 phase state is inconsistent"):
+        resolve_source_phase(
+            config.runs_root,
+            "00",
+            source.run_id,
+            require_advance=True,
+        )
+
+
+def test_resume_rejects_incoherent_v3_phase_state(raw_archive):
+    from mining_pipeline.pipeline import ResumeError
+
+    config, register, _raw = raw_archive
+    source = run_pipeline(config, register, only=["00"], dry_run=False)
+    path = config.runs_root / source.run_id / "run_manifest.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["phases"][0]["advance_allowed"] = False
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    with pytest.raises(ResumeError, match="v3 phase state is inconsistent"):
+        run_pipeline(
+            config,
+            register,
+            only=["00"],
+            dry_run=False,
+            run_id=source.run_id,
+            resume=True,
+        )
+
+
+def test_later_phase_reads_sealed_predecessor_not_raw_or_compatibility_view(raw_archive):
+    config, register, raw_root = raw_archive
+    source = run_pipeline(config, register, only=["00"], dry_run=False)
     shutil.rmtree(phase_dir(config.output_root, "00"))
+    shutil.rmtree(raw_root)
 
     result = run_pipeline(
         config,
@@ -192,6 +261,123 @@ def test_manifest_written_on_startup_abort(project):
     assert data["error"], "startup error not recorded in manifest"
 
 
+def test_input_snapshot_startup_failure_closes_logger_and_records_manifest(project, monkeypatch):
+    import mining_pipeline.pipeline as pipeline_module
+    from mining_pipeline.engine.input_snapshot import InputSnapshotError
+
+    config, register, _tmp = project
+    run_id = "snapshot-startup-failure"
+
+    def fail_snapshot(*args, **kwargs):  # noqa: ARG001
+        raise InputSnapshotError("synthetic snapshot failure")
+
+    monkeypatch.setattr(pipeline_module, "_build_phase_input_snapshots", fail_snapshot)
+    with pytest.raises(InputSnapshotError, match="synthetic snapshot failure"):
+        run_pipeline(
+            config,
+            register,
+            only=["00"],
+            dry_run=True,
+            run_id=run_id,
+        )
+
+    manifest_path = config.runs_root / run_id / "run_manifest.json"
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert data["error"] == "InputSnapshotError: synthetic snapshot failure"
+    assert data["finished_at"]
+    assert data["phases"] == []
+    assert data["input_snapshots"] == []
+    assert pipeline_module.logging.getLogger("mining_pipeline").handlers == []
+    (config.runs_root / run_id / "logs" / "run.log").unlink()
+
+
+def test_code_identity_startup_failure_closes_logger_and_records_snapshots(project, monkeypatch):
+    import mining_pipeline.pipeline as pipeline_module
+    from mining_pipeline.engine.code_identity import CodeIdentityError
+
+    config, register, _tmp = project
+    run_id = "identity-startup-failure"
+
+    def fail_identity(*args, **kwargs):  # noqa: ARG001
+        raise CodeIdentityError("synthetic code identity failure")
+
+    monkeypatch.setattr(pipeline_module, "_code_identity", fail_identity)
+    with pytest.raises(CodeIdentityError, match="synthetic code identity failure"):
+        run_pipeline(
+            config,
+            register,
+            only=["00"],
+            dry_run=True,
+            run_id=run_id,
+        )
+
+    manifest_path = config.runs_root / run_id / "run_manifest.json"
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert data["error"] == "CodeIdentityError: synthetic code identity failure"
+    assert [item["phase_id"] for item in data["input_snapshots"]] == ["00"]
+    assert data["execution_identity"] == {}
+    assert pipeline_module.logging.getLogger("mining_pipeline").handlers == []
+    (config.runs_root / run_id / "logs" / "run.log").unlink()
+
+
+def test_unrecordable_new_startup_failure_removes_empty_run(project, monkeypatch):
+    import mining_pipeline.pipeline as pipeline_module
+    from mining_pipeline.engine.input_snapshot import InputSnapshotError
+
+    config, register, _tmp = project
+    run_id = "unrecordable-startup-failure"
+
+    def fail_snapshot(*args, **kwargs):  # noqa: ARG001
+        raise InputSnapshotError("synthetic snapshot failure")
+
+    def fail_manifest(*args, **kwargs):  # noqa: ARG001
+        raise OSError("synthetic manifest write failure")
+
+    monkeypatch.setattr(pipeline_module, "_build_phase_input_snapshots", fail_snapshot)
+    monkeypatch.setattr(pipeline_module, "_write_manifest", fail_manifest)
+    with pytest.raises(InputSnapshotError, match="synthetic snapshot failure"):
+        run_pipeline(
+            config,
+            register,
+            only=["00"],
+            dry_run=True,
+            run_id=run_id,
+        )
+
+    assert not (config.runs_root / run_id).exists()
+    assert pipeline_module.logging.getLogger("mining_pipeline").handlers == []
+
+
+def test_resume_startup_validation_failure_preserves_manifest_and_closes_logger(
+    project, monkeypatch
+):
+    import mining_pipeline.pipeline as pipeline_module
+    from mining_pipeline.pipeline import ResumeError
+
+    config, register, _tmp = project
+    original = run_pipeline(config, register, only=["00"], dry_run=True)
+    manifest_path = config.runs_root / original.run_id / "run_manifest.json"
+    recorded_manifest = manifest_path.read_bytes()
+
+    def fail_resume_validation(*args, **kwargs):  # noqa: ARG001
+        raise ResumeError("synthetic resume validation failure")
+
+    monkeypatch.setattr(pipeline_module, "_load_resume_manifest", fail_resume_validation)
+    with pytest.raises(ResumeError, match="synthetic resume validation failure"):
+        run_pipeline(
+            config,
+            register,
+            only=["00"],
+            dry_run=True,
+            run_id=original.run_id,
+            resume=True,
+        )
+
+    assert manifest_path.read_bytes() == recorded_manifest
+    assert pipeline_module.logging.getLogger("mining_pipeline").handlers == []
+    (config.runs_root / original.run_id / "logs" / "run.log").unlink()
+
+
 def test_gate_provisional_on_pending():
     report = new_report("03", "Test")
     report.add("done", "ok", decision=Decision.PASS)
@@ -254,7 +440,7 @@ def test_dry_run_builds_full_tree_and_manifest(project):
     assert man_path.exists()
     data = json.loads(man_path.read_text())
     assert data["dry_run"] is True
-    assert data["manifest_format_version"] == "2.3.0"
+    assert data["manifest_format_version"] == "3.0.0"
     assert data["execution_environment"]["python_version"]
     assert data["execution_environment"]["operating_system"]
     assert data["execution_environment"]["gdal"]
@@ -264,6 +450,7 @@ def test_dry_run_builds_full_tree_and_manifest(project):
     ] * 13
     assert all(phase["execution_mode"] == "scaffold" for phase in data["phases"])
     assert data["evidence_manifests"] == []
+    assert [item["phase_id"] for item in data["input_snapshots"]] == data["selected_phases"]
     assert data["run_layout_version"] == "run-isolated-v1"
     assert len(data["phases"]) == 13
     assert all(not phase["output_artifacts"] for phase in data["phases"])
@@ -276,16 +463,19 @@ def test_automated_manifest_records_review_only_pending_items_as_data_gaps(raw_a
 
     p00 = next(p for p in manifest.phases if p.phase_id == "00")
     assert p00.qaqc_passed is True
-    assert p00.qaqc_pending is False
-    assert p00.gate_provisional is False
+    assert p00.qaqc_pending is True
+    assert p00.gate_provisional is True
+    assert p00.evidence_status == "data_gap"
+    assert p00.advance_allowed is True
 
     # the field is machine-readable in the written manifest, not just on the dataclass
     man_path = config.runs_root / manifest.run_id / "run_manifest.json"
     data = json.loads(man_path.read_text(encoding="utf-8"))
     d00 = next(p for p in data["phases"] if p["phase_id"] == "00")
     assert d00["qaqc_passed"] is True
-    assert d00["qaqc_pending"] is False
-    assert d00["pending_human_review_or_qaqc_count"] == 0
+    assert d00["qaqc_pending"] is True
+    assert d00["pending_human_review_or_qaqc_count"] == 1
+    assert d00["evidence_status"] == "data_gap"
 
 
 def test_resume_keeps_run_manifest_v2_0_compatibility(raw_archive):
@@ -301,6 +491,7 @@ def test_resume_keeps_run_manifest_v2_0_compatibility(raw_archive):
     data.pop("execution_policy")
     data.pop("authorizations")
     data.pop("used_authorization_ids")
+    data.pop("input_snapshots")
     for phase in data["phases"]:
         phase.pop("execution_mode")
         phase.pop("authorization_ids")
@@ -339,8 +530,10 @@ def test_runner_completes_automated_phase03_and_phase04_with_visible_data_gaps(r
     phase04 = manifest.phases[-1]
     assert phase03.gate_status == GateStatus.GO.value
     assert not phase03.gate_overridden
-    assert not phase03.qaqc_pending
-    assert phase03.pending_human_review_or_qaqc_count == 0
+    assert phase03.qaqc_pending
+    assert phase03.gate_provisional
+    assert phase03.evidence_status == "data_gap"
+    assert phase03.pending_human_review_or_qaqc_count == 6
     assert phase04.execution_mode.value == "automated"
     assert phase04.status == "ok"
     assert len([path for path in phase03.outputs if path.endswith("_Phase03_QAQC_Log.xlsx")]) == 1
@@ -440,7 +633,7 @@ def test_phase04_rejects_a_failed_phase03_source(raw_archive, monkeypatch):
     assert source.stopped_at == "03"
     assert source.error
 
-    with pytest.raises(RuntimeError, match="failed or incomplete runs cannot provide"):
+    with pytest.raises(RuntimeError, match="source Phase 03 did not complete successfully"):
         run_pipeline(
             config,
             register,
@@ -448,6 +641,51 @@ def test_phase04_rejects_a_failed_phase03_source(raw_archive, monkeypatch):
             dry_run=False,
             input_phase_runs={"01": source.run_id, "03": source.run_id},
         )
+
+
+def test_v3_completed_phase_remains_a_source_when_later_phase_fails(raw_archive, monkeypatch):
+    from mining_pipeline.core.execution_policy import (
+        AuthorizationAction,
+        ExecutionAuthorization,
+        ExecutionMode,
+    )
+    from mining_pipeline.core.run_storage import resolve_source_phase
+    from mining_pipeline.phases.phase03_geology_synthesis import Phase03GeologySynthesis
+
+    config, register, _raw = raw_archive
+
+    def failed_qaqc(self, ctx):  # noqa: ARG001
+        report = new_report("03", "Geological synthesis")
+        report.add("Synthetic deterministic failure", "Must pass", decision=Decision.FAIL)
+        return report
+
+    monkeypatch.setattr(Phase03GeologySynthesis, "qaqc", failed_qaqc)
+    source = run_pipeline(config, register, only=["00", "01", "03"], dry_run=False)
+    unused_later_authorization = ExecutionAuthorization.create(
+        action=AuthorizationAction.DATA_GAP_ACKNOWLEDGEMENT,
+        actor="data-custodian-test",
+        authorization_reference="UNUSED-LATER-PHASE",
+        reason="Declared for the failed later phase and never reached.",
+        subject="raw-input:not-reached.tif",
+        recorded_at=datetime.now(UTC),
+        scope_phase_ids=("03",),
+        validity="until-expiry",
+        expires_at=datetime.now(UTC) + timedelta(days=1),
+        resulting_permitted_mode=ExecutionMode.AUTOMATED,
+    )
+    manifest_path = config.runs_root / source.run_id / "run_manifest.json"
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    data["authorizations"].append(unused_later_authorization.model_dump(mode="json"))
+    manifest_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    resolved = resolve_source_phase(
+        config.runs_root,
+        "01",
+        source.run_id,
+        require_advance=True,
+    )
+    assert resolved.binding.phase_id == "01"
+    assert resolved.binding.source_run_id == source.run_id
 
 
 def test_phase04_rejects_a_blocked_phase03_source_without_pending_items(
@@ -529,6 +767,7 @@ def test_successful_run_manifest_seals_every_publishable_output_and_runner_qaqc(
         "environment_sha256",
         "parameters_sha256",
         "execution_policy_sha256",
+        "phase_inputs_sha256",
     }
 
 
@@ -541,6 +780,34 @@ def test_run_artifact_sealing_rejects_duplicate_portable_paths(tmp_path):
 
     with pytest.raises(ArtifactSealError, match="duplicated"):
         seal_output_artifacts(tmp_path, [output, output])
+
+
+def test_run_artifact_sealing_classifies_portable_vrt(tmp_path):
+    from mining_pipeline.core.run_artifacts import seal_output_artifacts
+
+    output = tmp_path / "03_Raster_Products" / "portable.vrt"
+    output.parent.mkdir(parents=True)
+    output.write_text('<VRTDataset rasterXSize="1" rasterYSize="1"/>', encoding="utf-8")
+
+    artifacts = seal_output_artifacts(tmp_path, [output])
+
+    assert [artifact.path for artifact in artifacts] == ["03_Raster_Products/portable.vrt"]
+
+
+def test_artifact_reconciliation_keeps_legacy_recovery_narrow():
+    from mining_pipeline.core.run_artifacts import (
+        ArtifactSealError,
+        RunOutputArtifact,
+        reconcile_declared_output_artifacts,
+    )
+
+    pdf = RunOutputArtifact(path="phases/05/report.pdf", sha256="a" * 64, size_bytes=1)
+    vrt = RunOutputArtifact(path="phases/05/portable.vrt", sha256="b" * 64, size_bytes=1)
+
+    with pytest.raises(ArtifactSealError, match="inconsistent"):
+        reconcile_declared_output_artifacts([pdf.path], (), (pdf,))
+    with pytest.raises(ArtifactSealError, match="inconsistent"):
+        reconcile_declared_output_artifacts([vrt.path], (), ())
 
 
 def test_real_run_without_data_fails_loudly(project):
@@ -587,54 +854,11 @@ def test_unexpected_missing_still_fails(raw_archive):
         run_pipeline(config, register, only=["00"], dry_run=False)
 
 
-def test_unexpected_gap_requires_exact_expiring_acknowledgement(raw_archive):
-    from mining_pipeline.core import raw_guard, registers
-    from mining_pipeline.core.execution_policy import (
-        AuthorizationAction,
-        ExecutionAuthorization,
-        ExecutionMode,
-    )
-    from mining_pipeline.pipeline import _sha256_json, baseline_checksum_path
-
+def test_phase01_does_not_require_raw_gap_or_identity_authorizations(raw_archive):
     config, register, raw_root = raw_archive
     source = run_pipeline(config, register, only=["00"], dry_run=False)
     boundary = next(r for r in register if r.no == config.boundary.input_no)
     (raw_root / boundary.evidence_group / boundary.filename).unlink()
-    now = datetime.now(UTC)
-    authorization = ExecutionAuthorization.create(
-        action=AuthorizationAction.DATA_GAP_ACKNOWLEDGEMENT,
-        actor="data-custodian-test",
-        authorization_reference="TEST-GAP-001",
-        reason="Exercise an exact synthetic missing-input acknowledgement.",
-        subject=f"raw-input:{boundary.filename}",
-        recorded_at=now,
-        scope_phase_ids=("01",),
-        validity="until-expiry",
-        expires_at=now + timedelta(days=1),
-        resulting_permitted_mode=ExecutionMode.AUTOMATED,
-    )
-    path = config.base_dir / "data-gap-acknowledgement.json"
-    path.write_text(authorization.model_dump_json(indent=2) + "\n", encoding="utf-8")
-    old = registers.read_checksum_register_csv(baseline_checksum_path(config))
-    current = {
-        item.relative_path: item.sha256
-        for item in raw_guard.build_checksum_records(config.raw_root)
-    }
-    transition = ExecutionAuthorization.create(
-        action=AuthorizationAction.RAW_IDENTITY_TRANSITION,
-        actor="data-custodian-test",
-        authorization_reference="TEST-RAW-002",
-        reason="Bind the synthetic missing-input test to the exact changed archive.",
-        subject="raw-archive",
-        old_identity_sha256=_sha256_json(old),
-        new_identity_sha256=_sha256_json(current),
-        recorded_at=now,
-        scope_phase_ids=("01",),
-        validity="until-superseded",
-        resulting_permitted_mode=ExecutionMode.AUTOMATED,
-    )
-    transition_path = config.base_dir / "raw-transition-for-gap.json"
-    transition_path.write_text(transition.model_dump_json(indent=2) + "\n", encoding="utf-8")
 
     manifest = run_pipeline(
         config,
@@ -642,15 +866,11 @@ def test_unexpected_gap_requires_exact_expiring_acknowledgement(raw_archive):
         only=["01"],
         dry_run=False,
         input_phase_runs={"00": source.run_id},
-        authorization_paths=[path, transition_path],
     )
 
-    assert set(manifest.used_authorization_ids) == {
-        authorization.authorization_id,
-        transition.authorization_id,
-    }
-    assert set(manifest.phases[0].authorization_ids) == set(manifest.used_authorization_ids)
-    assert any("explicitly acknowledged" in warning for warning in manifest.warnings)
+    assert manifest.phases[0].status == "ok"
+    assert manifest.used_authorization_ids == []
+    assert not any("raw input gap" in warning for warning in manifest.warnings)
 
 
 def test_missing_data_message_flags_incomplete_walk(raw_archive):
@@ -694,6 +914,70 @@ def test_phase05_without_phase04_fails_on_data_not_on_the_binding(raw_archive):
     assert manifest.phases[0].phase_id == "05"
     assert manifest.phases[0].status == "error"
     assert "MINING_PIPELINE_PHASE05_SOURCE_ROOT" in str(manifest.phases[0].error)
+
+
+def test_optional_source_binding_is_rechecked_after_phase_run(project, monkeypatch):
+    import mining_pipeline.pipeline as pipeline_module
+    from mining_pipeline.core.execution_policy import ExecutionMode
+    from mining_pipeline.core.qaqc import Decision, new_report
+    from mining_pipeline.core.run_storage import ResolvedSourcePhase, SourcePhaseBinding
+    from mining_pipeline.phases.base import PhaseResult
+    from mining_pipeline.phases.phase05_drone_lidar import Phase05DroneLidar
+
+    config, register, tmp_path = project
+    source_run_id = "019f0000-0000-7000-8000-000000000000"
+    source = ResolvedSourcePhase(
+        binding=SourcePhaseBinding(
+            phase_id="04",
+            source_run_id=source_run_id,
+            source_manifest_sha256="a" * 64,
+            source_phase_sha256="b" * 64,
+        ),
+        phase_dir=tmp_path / "sealed-phase04",
+        output_artifacts=(),
+        sealed_files=(),
+        gate_status="go",
+        gate_provisional=False,
+        execution_mode=ExecutionMode.AUTOMATED,
+    )
+    source.phase_dir.mkdir()
+    calls = []
+
+    def resolve_sources(_runs_root, required, selectors, *, optional=None):
+        calls.append(optional)
+        assert required == {}
+        assert selectors == {"04": source_run_id}
+        assert optional == {"04": None}
+        return (source,)
+
+    def run(self, ctx):
+        result = PhaseResult(self.id, status="ok")
+        output = ctx.phase_dir(self.id) / "proof.txt"
+        output.write_text("completed", encoding="utf-8")
+        result.add_output(output)
+        return result
+
+    def qaqc(self, _ctx):
+        report = new_report(self.id, self.name)
+        report.add("Execution", "Phase completed.", decision=Decision.PASS)
+        return report
+
+    monkeypatch.setattr(pipeline_module, "_resolve_source_phases", resolve_sources)
+    monkeypatch.setattr(Phase05DroneLidar, "run", run)
+    monkeypatch.setattr(Phase05DroneLidar, "qaqc", qaqc)
+    monkeypatch.setattr(Phase05DroneLidar, "required_products", ())
+
+    manifest = run_pipeline(
+        config,
+        register,
+        only=["05"],
+        dry_run=False,
+        input_phase_runs={"04": source_run_id},
+    )
+
+    assert manifest.phases[0].status == "ok"
+    assert len(calls) >= 3
+    assert all(call == {"04": None} for call in calls)
 
 
 def test_default_run_ids_are_uuidv7_and_distinct_in_the_same_second():
@@ -839,7 +1123,9 @@ def test_resume_discards_partial_stage_and_restarts_only_incomplete_phase(projec
             report.add("complete", "fresh output", decision=Decision.PASS)
             return report
 
-    monkeypatch.setattr("mining_pipeline.pipeline.build_registry", lambda: [InterruptedPhase()])
+    monkeypatch.setattr(
+        "mining_pipeline.pipeline.build_registry", lambda *_args: [InterruptedPhase()]
+    )
     config, register, _tmp = project
     first = run_pipeline(config, register, only=["00"], dry_run=True, run_id="interrupted-run")
     run_dir = config.runs_root / first.run_id
@@ -864,15 +1150,93 @@ def test_resume_discards_partial_stage_and_restarts_only_incomplete_phase(projec
     assert not (run_dir / "staging" / "00").exists()
 
 
-def test_resume_rejects_methodology_contract_drift(project):
-    from mining_pipeline.pipeline import ResumeError
+def test_phase_ingest_failures_are_preserved_in_manifest_and_resume(project, monkeypatch):
+    from mining_pipeline.core.ingestion import IngestFailure
+    from mining_pipeline.phases.base import Phase, PhaseResult
 
+    class AccountingPhase(Phase):
+        id = "00"
+        name = "Input-accounting synthetic phase"
+        mode = "build"
+
+        def run(self, ctx):
+            output = ctx.phase_dir("00") / "result.csv"
+            output.write_text("complete", encoding="utf-8")
+            return PhaseResult("00", status="dry-run", outputs=[output])
+
+        def qaqc(self, ctx):
+            del ctx
+            report = new_report("00", self.name)
+            report.add("complete", "fresh output", decision=Decision.PASS)
+            return report
+
+        def ingest_failures(self):
+            return (
+                IngestFailure(
+                    source=Path("broken.xlsx"),
+                    input_kind="workbook",
+                    stage="parse",
+                    error="invalid workbook",
+                ),
+            )
+
+    monkeypatch.setattr(
+        "mining_pipeline.pipeline.build_registry", lambda *_args: [AccountingPhase()]
+    )
+    config, register, _tmp = project
+    result = run_pipeline(config, register, only=["00"], dry_run=True)
+
+    assert result.phases[0].ingest_failures == [
+        {
+            "source": "broken.xlsx",
+            "input_kind": "workbook",
+            "stage": "parse",
+            "layer": None,
+            "error": "invalid workbook",
+        }
+    ]
+    resumed = run_pipeline(
+        config,
+        register,
+        only=["00"],
+        dry_run=True,
+        run_id=result.run_id,
+        resume=True,
+    )
+    assert resumed.as_dict() == result.as_dict()
+
+
+def test_resume_ignores_project_local_methodology_shadow(project):
     config, register, _tmp = project
     original = run_pipeline(config, register, only=["00"], dry_run=True)
     methodology = config.base_dir / "config" / "methodology"
     methodology.mkdir()
-    (methodology / "contract.yaml").write_text("version: 1\n", encoding="utf-8")
+    (methodology / "authority.yaml").write_text("version: 1\n", encoding="utf-8")
 
+    resumed = run_pipeline(
+        config,
+        register,
+        only=["00"],
+        dry_run=True,
+        run_id=original.run_id,
+        resume=True,
+    )
+    assert resumed.run_id == original.run_id
+
+
+def test_resume_rejects_runtime_methodology_byte_drift(project, monkeypatch):
+    import mining_pipeline.pipeline as pipeline_module
+    from mining_pipeline.pipeline import ResumeError
+
+    config, register, _tmp = project
+    original = run_pipeline(config, register, only=["00"], dry_run=True)
+    original_reader = pipeline_module.methodology_resource_bytes
+
+    def changed_resource(filename):
+        payload = original_reader(filename)
+        return payload + (b"\n# changed" if filename == "authority.yaml" else b"")
+
+    monkeypatch.setattr(pipeline_module, "methodology_resource_bytes", changed_resource)
     with pytest.raises(ResumeError, match="resume identity differs"):
         run_pipeline(
             config,
@@ -906,9 +1270,7 @@ def test_resume_rejects_execution_environment_drift(project, monkeypatch):
         )
 
 
-def test_resume_rejects_methodology_mirror_byte_drift(project):
-    from mining_pipeline.pipeline import ResumeError
-
+def test_resume_ignores_unloaded_methodology_mirror_byte_drift(project):
     config, register, _tmp = project
     methodology = config.base_dir / "docs" / "methodology"
     methodology.mkdir(parents=True)
@@ -917,15 +1279,15 @@ def test_resume_rejects_methodology_mirror_byte_drift(project):
     original = run_pipeline(config, register, only=["00"], dry_run=True)
     mirror.write_bytes(b"changed methodology")
 
-    with pytest.raises(ResumeError, match="resume identity differs"):
-        run_pipeline(
-            config,
-            register,
-            only=["00"],
-            dry_run=True,
-            run_id=original.run_id,
-            resume=True,
-        )
+    resumed = run_pipeline(
+        config,
+        register,
+        only=["00"],
+        dry_run=True,
+        run_id=original.run_id,
+        resume=True,
+    )
+    assert resumed.run_id == original.run_id
 
 
 def test_initial_manifest_exists_before_first_phase_side_effect(project, monkeypatch):
@@ -951,7 +1313,7 @@ def test_initial_manifest_exists_before_first_phase_side_effect(project, monkeyp
             return report
 
     monkeypatch.setattr(
-        "mining_pipeline.pipeline.build_registry", lambda: [ManifestObservingPhase()]
+        "mining_pipeline.pipeline.build_registry", lambda *_args: [ManifestObservingPhase()]
     )
     config, register, _tmp = project
 

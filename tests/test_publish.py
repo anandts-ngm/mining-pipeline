@@ -1287,9 +1287,9 @@ def test_publish_accepts_current_pipeline_run_manifest_contract(raw_archive):
         output.source_path.endswith("_Phase00_QAQC_Log.xlsx")
         for output in manifest.phases[0].outputs
     )
-    assert manifest.phases[0].human_review_or_qaqc_pending is False
+    assert manifest.phases[0].human_review_or_qaqc_pending is True
     assert manifest.phases[0].execution_mode.value == "automated"
-    assert manifest.package_status == "APPROVED"
+    assert manifest.package_status == "HUMAN_REVIEW_PENDING"
 
 
 def test_recomputed_publication_id_cannot_change_source_execution_mode(raw_archive):

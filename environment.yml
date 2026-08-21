@@ -21,7 +21,10 @@ dependencies:
   - shapely>=2.0
   - pyproj>=3.6
   - numpy>=1.26
+  - scipy>=1.11
+  - affine>=2.4
   - pandas>=2.1
+  - pyogrio>=0.7
   - openpyxl>=3.1
   - python-docx>=1.1
   - pydantic>=2.7
@@ -35,7 +38,6 @@ dependencies:
   # step above rather than from conda-forge.
   - pre-commit>=3.7
   # --- optional, for Phase 02 DEM derivatives ---
-  - richdem
   - whitebox_tools
   # --- optional, for Phase 05 point-cloud reading ---
   # The delivered clouds are compressed LAZ. laspy needs its lazrs backend to open them;

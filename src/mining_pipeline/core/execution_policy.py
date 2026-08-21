@@ -11,6 +11,7 @@ import json
 import re
 from datetime import UTC, datetime
 from enum import StrEnum
+from functools import lru_cache
 from importlib import resources
 from pathlib import Path
 from typing import Annotated, Literal, Self
@@ -339,6 +340,7 @@ def _policy_bytes() -> bytes:
             raise ExecutionPolicyError("execution-policy resource is unavailable") from exc
 
 
+@lru_cache(maxsize=1)
 def load_execution_policy() -> ExecutionPolicyRegistry:
     payload = _policy_bytes()
     try:

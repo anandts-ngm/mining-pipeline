@@ -1,91 +1,44 @@
-# =============================================================================
-# Buduunkhad / XV-023222 exploration pipeline - project configuration
-# -----------------------------------------------------------------------------
-# These are the load-bearing project constants from the methodology. Treat them
-# as ground truth; do not invent values. Paths can be overridden per machine.
-# =============================================================================
+schema_version: "2.0.0"
 
 project:
   name: Buduunkhad
-  project_code: "XV-023222"     # used in admin/register filenames (XV-023222_...)
+  project_code: "XV-023222"
   license_code: "L23222"
-  # Compact code used in GIS data-layer filenames (XV023222_Buduunkhad_...).
   data_prefix_code: "XV023222"
 
 crs:
-  # Standard CRS for ALL final deliverables.
   target_epsg: 32647
   target_name: "WGS 84 / UTM Zone 47N"
-  # CRS the raw license-boundary KMZ is assumed to be in (validated on import).
   source_geographic_epsg: 4326
 
 paths:
-  # Root of the read-only raw archive (the 79 inputs). The pipeline NEVER writes
-  # here. Point this at the synced Google Drive folder once it is available
-  # locally. Relative paths resolve against the repo root.
   raw_root: "data/00_Raw_Files_Archive"
-  # Everything the pipeline generates goes under this control/output root.
   output_root: "outputs"
-  # Per-run logs and manifests.
   runs_root: "runs"
-  # The archive of record: one copy per registered input, in the evidence-group layout that
-  # input_register.csv binds to, and the tree the Phase 00 SHA-256 baseline was recorded against.
-  #
-  # This was briefly unpinned after the tree was found full of placeholder stubs. That read the
-  # symptom as the cause: a test fixture had overwritten it minutes earlier (see the containment
-  # assertion in tests/conftest.py), and the archive has since been restored byte-for-byte against
-  # the baseline. Unpinning made things worse, because resolution then fell through to
-  # <project_root>/raw - a tree that stores the same data twice under two competing folder schemes
-  # and so cannot bind a registered input to a single file at all.
   raw_archive: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw"
-  # The acquired drone campaign, complete for all 79 blocks.
   phase05_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/buduunkhad"
-  # The recon field campaign, in two parts. The QField archives and the pXRF workbooks live in
-  # different folders, and the folder that contains both also contains deleted archives
-  # (DELETE.zip and friends) and QField templates - 99 archives where 13 are the campaign.
   phase06_capture_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/BK26_Qfield_Raw_data"
   phase06_pxrf_sources:
-    # The raw instrument exports: per-channel counting error, so a detection limit per reading.
     - "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/pXRF_FieldReadings"
-    # The processed workbook: the only place the CRM/blank/duplicate classification exists.
     - "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/2026-06-08-BK26-227-364.xlsx"
-  # The rock-chip campaign, in three parts: the sampling journals (one workbook, one sheet per
-  # mode), the geochemistry tree carrying lab submissions and SGS certificates, and the
-  # photographs whose filenames are sample identifiers.
   phase07_journal_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/all sampling.xlsx"
   phase07_geochem_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/3. Geochemistry"
   phase07_photo_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/pXRF_FieldReadings/Daily_Vanta_data/RC_Photo"
-  # The orientation-geochemistry record: the same project workbook (soil, stream and pan
-  # journals live beside the rock-chip sheets), the certificates, and the processed pXRF
-  # workbook whose sample series the soil laboratory batch re-measured.
   phase08_journal_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/all sampling.xlsx"
   phase08_geochem_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/3. Geochemistry"
   phase08_pxrf_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/2026-06-08-BK26-227-364.xlsx"
 
 input_register:
-  # The raw-input register seeded from the methodology (section 1 / 1A / 1B),
-  # reconciled against the real archive (78 methodology inputs + the SAS
-  # hand-interpreted 1:25k scan = 79).
   path: "config/input_register.csv"
 
 raw_manifest:
-  # Optional: pins each raw input to its canonical Google Drive file ID + size
-  # for provenance and coverage checks; the pipeline still reads bytes from a
-  # local raw_root and never writes to the protected source archive.
   path: "config/raw_manifest.csv"
 
-# The acquired campaign delivers 79 B-numbered blocks, matching the default block pattern.
-# All 79 now carry dem.tif, dsm.tif, dom.tif and cloud_merged.laz, so the local copy is a
-# complete campaign and Phase 05 reads it directly. Stated here rather than left to a
-# machine-wide environment variable, for the same reason raw_archive is.
 phase05_survey:
   expected_block_count: 79
 
 boundary:
-  # Primary spatial boundary input (the license polygon).
   input_no: 8
-  # Buffer rings (metres) generated around the license boundary in Phase 01.
-  # 25 km added per methodology v8/v9 (Phase 3 Step 7/7A near-occurrence coverage buffer).
   buffers_m: [500, 1000, 5000, 10000, 20000, 25000]
 
 evidence_groups:
@@ -97,7 +50,6 @@ evidence_groups:
   - { group_no: 6, name: "06_Regional_Metallogenic_L47B", count: 4 }
   - { group_no: 7, name: "07_Basemap_Sentinel2_ASTER", count: 6 }
 
-# Layers created (empty, typed) in the Phase 01 Master GeoPackage, all EPSG:32647.
 master_gpkg_layers:
   - { name: license_boundary, geometry: MultiPolygon }
   - { name: geology_units_polygon, geometry: MultiPolygon }
@@ -111,10 +63,8 @@ master_gpkg_layers:
   - { name: target_polygon, geometry: MultiPolygon }
   - { name: field_observation_point, geometry: Point }
   - { name: sample_point, geometry: Point }
-  # Non-spatial attribute table (pXRF readings) - no geometry column.
   - { name: pXRF_reading_table, geometry: None }
 
-# Data-confidence vocabulary used in the Phase 01 confidence ranking.
 confidence_levels: ["High", "Medium", "Low", "Needs verification"]
 
 versioning:

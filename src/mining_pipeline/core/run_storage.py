@@ -8,7 +8,7 @@ import os
 import re
 import shutil
 import uuid
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from contextlib import AbstractContextManager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -30,21 +30,36 @@ from mining_pipeline.core.run_artifacts import (
     RunOutputArtifact,
     has_symlink_component,
     is_publishable_relative,
+    reconcile_declared_output_artifacts,
     require_regular_file_under,
     seal_output_artifacts,
     sha256_file,
 )
+from mining_pipeline.engine.input_snapshot import InputSnapshot
 
-RUN_MANIFEST_FORMAT_VERSION: Final[str] = "2.3.0"
+RUN_MANIFEST_FORMAT_VERSION: Final[str] = "3.0.0"
 SUPPORTED_RUN_MANIFEST_FORMAT_VERSIONS: Final[frozenset[str]] = frozenset(
-    {"2.0.0", "2.1.0", "2.2.0", "2.3.0"}
+    {"2.0.0", "2.1.0", "2.2.0", "2.3.0", "3.0.0"}
 )
-POLICY_BOUND_RUN_MANIFEST_FORMAT_VERSIONS: Final[frozenset[str]] = frozenset({"2.2.0", "2.3.0"})
+POLICY_BOUND_RUN_MANIFEST_FORMAT_VERSIONS: Final[frozenset[str]] = frozenset(
+    {"2.2.0", "2.3.0", "3.0.0"}
+)
 RUN_LAYOUT_VERSION: Final[str] = "run-isolated-v1"
 CURRENT_VIEW_FILENAME: Final[str] = ".mining_pipeline-current-view.json"
+CURRENT_VIEW_FORMAT_VERSION: Final[str] = "2.0.0"
+SUPPORTED_CURRENT_VIEW_FORMAT_VERSIONS: Final[frozenset[str]] = frozenset(
+    {"1.0.0", CURRENT_VIEW_FORMAT_VERSION}
+)
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _PHASE_SEQUENCE = tuple(f"{value:02d}" for value in range(12)) + ("99",)
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+
+_V3_EXECUTION_STATUSES = frozenset({"complete", "failed"})
+_V3_EVIDENCE_STATUSES = frozenset({"complete", "data_gap", "invalid"})
+_V3_COMPLETE_PHASE_STATUSES = frozenset({"ok", "dry-run", "stub"})
+_V3_FAILED_PHASE_STATUSES = frozenset({"qaqc-failed", "error", "not-implemented"})
+_INGEST_FAILURE_FIELDS = frozenset({"source", "input_kind", "stage", "layer", "error"})
 
 
 class RunStorageError(RuntimeError):
@@ -53,6 +68,72 @@ class RunStorageError(RuntimeError):
 
 class ExecutionLockError(RunStorageError):
     """Raised when another process owns the project execution lock."""
+
+
+def validate_v3_phase_outcome_record(value: Mapping[str, object]) -> None:
+    """Validate the execution/evidence state added by the v3 run contract."""
+
+    execution_status = value.get("execution_status")
+    evidence_status = value.get("evidence_status")
+    advance_allowed = value.get("advance_allowed")
+    status = value.get("status")
+    error = value.get("error")
+    qaqc_passed = value.get("qaqc_passed")
+    qaqc_pending = value.get("qaqc_pending")
+    pending_count = value.get("pending_human_review_or_qaqc_count")
+    gate = value.get("gate")
+    failures = value.get("ingest_failures")
+    if execution_status not in _V3_EXECUTION_STATUSES:
+        raise ValueError("execution_status is invalid")
+    if evidence_status not in _V3_EVIDENCE_STATUSES:
+        raise ValueError("evidence_status is invalid")
+    if not isinstance(advance_allowed, bool):
+        raise ValueError("advance_allowed is invalid")
+    if not isinstance(status, str) or not isinstance(error, str):
+        raise ValueError("phase status is invalid")
+    if not isinstance(qaqc_passed, bool) or not isinstance(qaqc_pending, bool):
+        raise ValueError("QA/QC state is invalid")
+    if not isinstance(pending_count, int) or isinstance(pending_count, bool) or pending_count < 0:
+        raise ValueError("pending count is invalid")
+    if qaqc_pending is not (pending_count > 0):
+        raise ValueError("pending count contradicts QA/QC state")
+    if not isinstance(gate, dict):
+        raise ValueError("gate is invalid")
+    gate_status = gate.get("status")
+    overridden = gate.get("overridden")
+    provisional = gate.get("provisional")
+    if gate_status not in {"", "go", "no-go", "blocked"}:
+        raise ValueError("gate status is invalid")
+    if not isinstance(overridden, bool) or not isinstance(provisional, bool):
+        raise ValueError("gate flags are invalid")
+    if advance_allowed is not (gate_status == "go" or overridden):
+        raise ValueError("advance_allowed contradicts the gate")
+    if execution_status == "complete":
+        if status not in _V3_COMPLETE_PHASE_STATUSES or error:
+            raise ValueError("completed execution contradicts phase status")
+    elif status not in _V3_FAILED_PHASE_STATUSES:
+        raise ValueError("failed execution contradicts phase status")
+    if execution_status == "failed" and (evidence_status != "invalid" or advance_allowed):
+        raise ValueError("failed execution cannot claim valid or advancing evidence")
+    if evidence_status == "complete" and (not qaqc_passed or qaqc_pending):
+        raise ValueError("complete evidence contradicts QA/QC state")
+    if evidence_status == "invalid" and execution_status == "complete" and qaqc_passed:
+        raise ValueError("invalid evidence contradicts a passing completed execution")
+    if not isinstance(failures, list):
+        raise ValueError("ingest_failures is invalid")
+    for failure in failures:
+        if not isinstance(failure, dict) or set(failure) != _INGEST_FAILURE_FIELDS:
+            raise ValueError("ingest failure record is invalid")
+        failure_record = cast(dict[str, object], failure)
+        if not all(
+            isinstance(failure_record[field], str) and bool(failure_record[field])
+            for field in ("source", "input_kind", "stage", "error")
+        ) or not (failure_record["layer"] is None or isinstance(failure_record["layer"], str)):
+            raise ValueError("ingest failure record is invalid")
+    if failures and evidence_status == "complete":
+        raise ValueError("complete evidence cannot contain ingest failures")
+    if evidence_status == "data_gap" and (not qaqc_passed or not (qaqc_pending or failures)):
+        raise ValueError("data-gap evidence contradicts QA/QC or ingestion state")
 
 
 class SourcePhaseBinding(BaseModel):
@@ -445,7 +526,7 @@ def resolve_source_phase(
     ):
         raise RunStorageError("source run execution identity is malformed")
     execution_environment = data.get("execution_environment")
-    if manifest_version == "2.3.0":
+    if manifest_version in {"2.3.0", "3.0.0"}:
         if (
             not isinstance(execution_environment, dict)
             or not execution_environment
@@ -467,7 +548,10 @@ def resolve_source_phase(
         raise RunStorageError("source run timestamps are out of order")
     if data.get("dry_run") is not False:
         raise RunStorageError("dry runs cannot provide sealed predecessor evidence")
-    if data.get("error") != "":
+    run_error = data.get("error")
+    if not isinstance(run_error, str):
+        raise RunStorageError("source run error state is malformed")
+    if manifest_version != "3.0.0" and run_error != "":
         raise RunStorageError("failed or incomplete runs cannot provide predecessor evidence")
 
     selected = data.get("selected_phases")
@@ -485,6 +569,21 @@ def resolve_source_phase(
         _validate_phase_id(selected_id)
     if [*selected] != sorted(selected, key=_PHASE_SEQUENCE.index):
         raise RunStorageError("source run phase selection is not in workflow order")
+    if manifest_version == "3.0.0":
+        raw_snapshots = data.get("input_snapshots")
+        if not isinstance(raw_snapshots, list):
+            raise RunStorageError("source run input snapshots are malformed")
+        try:
+            snapshots = tuple(InputSnapshot.model_validate(item) for item in raw_snapshots)
+        except ValueError as exc:
+            raise RunStorageError("source run input snapshots are malformed") from exc
+        if tuple(item.phase_id for item in snapshots) != tuple(selected):
+            raise RunStorageError("source run input snapshots do not match phase selection")
+        phase_inputs_identity = _sha256_json_value(
+            {item.phase_id: item.snapshot_sha256 for item in snapshots}
+        )
+        if execution_identity.get("phase_inputs_sha256") != phase_inputs_identity:
+            raise RunStorageError("source run phase-input identity is inconsistent")
 
     policy_modes: dict[str, ExecutionMode] = {}
     authorization_map: dict[str, ExecutionAuthorization] = {}
@@ -513,12 +612,15 @@ def resolve_source_phase(
         policy_modes = {item.phase_id: item.execution_mode for item in policy_binding.phase_modes}
         authorization_map = {item.authorization_id: item for item in authorizations}
         raw_used = data.get("used_authorization_ids")
+        declared_authorization_ids = set(authorization_map)
+        allow_unused = manifest_version == "3.0.0" and bool(run_error)
         if (
             len(authorization_map) != len(authorizations)
             or not isinstance(raw_used, list)
             or not all(isinstance(item, str) for item in raw_used)
             or len(set(raw_used)) != len(raw_used)
-            or set(raw_used) != set(authorization_map)
+            or not set(raw_used) <= declared_authorization_ids
+            or (not allow_unused and set(raw_used) != declared_authorization_ids)
         ):
             raise RunStorageError("source run authorization inventory is inconsistent")
         used_authorization_ids = set(cast(list[str], raw_used))
@@ -537,6 +639,11 @@ def resolve_source_phase(
         _validate_phase_id(raw_phase_id)
         if raw_phase_id in phase_records or raw_phase_id not in selected:
             raise RunStorageError("source run phase identities are duplicated or unselected")
+        if manifest_version == "3.0.0":
+            try:
+                validate_v3_phase_outcome_record(raw_phase)
+            except ValueError as exc:
+                raise RunStorageError("source run v3 phase state is inconsistent") from exc
         phase_records[raw_phase_id] = cast(dict[str, object], raw_phase)
     if list(phase_records) != selected[: len(phase_records)]:
         raise RunStorageError("source run phases are not an ordered prefix of its selection")
@@ -612,17 +719,14 @@ def resolve_source_phase(
         sealed = tuple(RunOutputArtifact.model_validate(item) for item in sealed_raw)
     except ValueError as exc:
         raise RunStorageError("source phase artifact inventory is malformed") from exc
-    output_map = {item.path: item for item in outputs}
-    sealed_map = {item.path: item for item in sealed}
     expected_prefix = ("phases", phase_id)
-    if (
-        len(output_map) != len(outputs)
-        or len(sealed_map) != len(sealed)
-        or len(outputs_list) != len(set(outputs_list))
-        or set(outputs_list) != set(output_map)
-        or any(sealed_map.get(path) != artifact for path, artifact in output_map.items())
-        or any(tuple(Path(item.path).parts[:2]) != expected_prefix for item in sealed)
-    ):
+    try:
+        outputs = reconcile_declared_output_artifacts(
+            cast(list[str], outputs_list), outputs, sealed
+        )
+    except (ArtifactSealError, ValueError) as exc:
+        raise RunStorageError("source phase artifact inventory is inconsistent") from exc
+    if any(tuple(Path(item.path).parts[:2]) != expected_prefix for item in sealed):
         raise RunStorageError("source phase artifact inventory is inconsistent")
     verify_sealed_artifacts(layout, sealed)
 
@@ -650,10 +754,17 @@ def promote_phase_to_current(
     phase_id: str,
     output_root: Path,
     artifacts: Iterable[RunOutputArtifact],
+    predecessor_bindings: Mapping[str, str] | Iterable[SourcePhaseBinding] = (),
 ) -> Path:
-    """Atomically replace one long-named compatibility phase view from a sealed run."""
+    """Replace one compatibility phase view and invalidate stale graph descendants.
+
+    ``predecessor_bindings`` accepts either ``phase_id -> source_run_id`` or the immutable
+    bindings resolved from source manifests. The default keeps callers that do not yet declare
+    lineage compatible while writing the graph-capable current-view format.
+    """
 
     artifact_tuple = tuple(artifacts)
+    predecessors = _normalize_predecessor_bindings(phase_id, predecessor_bindings)
     verify_sealed_artifacts(layout, artifact_tuple)
     source = layout.sealed_phase(phase_id)
     if not source.is_dir() or source.is_symlink() or has_symlink_component(source):
@@ -662,9 +773,17 @@ def promote_phase_to_current(
     if has_symlink_component(root):
         raise RunStorageError(f"compatibility output root must not use a symlink: {root}")
     root.mkdir(parents=True, exist_ok=True)
-    destination = paths.phase_dir(root, phase_id)
+    destination = _compatibility_phase_path(root, phase_id)
+    current_view, invalidated = _updated_current_view(
+        root,
+        phase_id,
+        layout.run_id,
+        artifact_tuple,
+        predecessors,
+    )
     temporary = root / f".promote-{phase_id}-{uuid.uuid4().hex}"
-    backup = root / f".previous-{phase_id}-{uuid.uuid4().hex}"
+    backups: dict[str, Path] = {}
+    installed = False
     try:
         temporary.mkdir()
         prefix = Path("phases") / phase_id
@@ -698,53 +817,208 @@ def promote_phase_to_current(
         # Re-check after copying so a concurrent mutation of any sealed artifact fails before
         # the compatibility view can be installed. Unlisted transient files are never copied.
         verify_sealed_artifacts(layout, artifact_tuple)
-        if destination.exists():
-            os.replace(destination, backup)
+
+        # Move every affected active view aside before committing metadata. This keeps the
+        # previous view recoverable if any directory move or metadata write fails.
+        for affected_phase in (phase_id, *invalidated):
+            affected = _compatibility_phase_path(root, affected_phase)
+            if not affected.exists():
+                continue
+            _require_safe_compatibility_phase_dir(root, affected_phase)
+            backup = root / f".previous-{affected_phase}-{uuid.uuid4().hex}"
+            os.replace(affected, backup)
+            backups[affected_phase] = backup
         try:
             os.replace(temporary, destination)
+            installed = True
         except Exception:
-            if backup.exists() and not destination.exists():
-                os.replace(backup, destination)
             raise
         try:
-            _record_current_view(root, phase_id, layout.run_id, artifact_tuple)
+            _record_current_view(root, current_view)
         except Exception:
-            if destination.exists():
-                shutil.rmtree(destination)
-            if backup.exists():
-                os.replace(backup, destination)
             raise
-        if backup.exists():
-            shutil.rmtree(backup)
+        for backup in backups.values():
+            if backup.exists():
+                # Metadata and active directories are already committed. A transient Windows
+                # handle must not trigger a destructive rollback after that commit; storage
+                # maintenance can report and reclaim the hidden obsolete backup later.
+                with suppress(OSError):
+                    shutil.rmtree(backup)
         return destination
+    except Exception:
+        if installed and destination.exists():
+            _require_safe_compatibility_phase_dir(root, phase_id)
+            shutil.rmtree(destination)
+        for affected_phase, backup in reversed(tuple(backups.items())):
+            affected = _compatibility_phase_path(root, affected_phase)
+            if backup.exists() and not affected.exists():
+                os.replace(backup, affected)
+        raise
     finally:
         if temporary.exists():
             shutil.rmtree(temporary)
-        if backup.exists() and destination.exists():
-            shutil.rmtree(backup)
 
 
-def _record_current_view(
+def _normalize_predecessor_bindings(
+    phase_id: str,
+    bindings: Mapping[str, str] | Iterable[SourcePhaseBinding],
+) -> dict[str, str]:
+    _validate_phase_id(phase_id)
+    if isinstance(bindings, Mapping):
+        items: Iterable[tuple[object, object]] = bindings.items()
+    else:
+        items = ((binding.phase_id, binding.source_run_id) for binding in bindings)
+    normalized: dict[str, str] = {}
+    try:
+        for raw_predecessor, raw_run_id in items:
+            if not isinstance(raw_predecessor, str) or not isinstance(raw_run_id, str):
+                raise RunStorageError("current-view predecessor binding is malformed")
+            _validate_phase_id(raw_predecessor)
+            if raw_predecessor == phase_id:
+                raise RunStorageError("a current-view phase cannot be its own predecessor")
+            run_id = validate_run_id(raw_run_id)
+            previous = normalized.setdefault(raw_predecessor, run_id)
+            if previous != run_id:
+                raise RunStorageError(
+                    f"current-view predecessor {raw_predecessor} has conflicting source runs"
+                )
+    except (AttributeError, TypeError) as exc:
+        raise RunStorageError("current-view predecessor binding is malformed") from exc
+    return dict(sorted(normalized.items()))
+
+
+def _updated_current_view(
     output_root: Path,
     phase_id: str,
     run_id: str,
     artifacts: tuple[RunOutputArtifact, ...],
-) -> None:
-    path = output_root / CURRENT_VIEW_FILENAME
-    data: dict[str, object] = {"format_version": "1.0.0", "phases": {}}
-    if path.exists():
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, ValueError) as exc:
-            raise RunStorageError(f"compatibility current-view record is invalid: {path}") from exc
-        if not isinstance(loaded, dict) or not isinstance(loaded.get("phases"), dict):
-            raise RunStorageError(f"compatibility current-view record is invalid: {path}")
-        data = loaded
+    predecessors: Mapping[str, str],
+) -> tuple[dict[str, object], tuple[str, ...]]:
+    data = _load_current_view(output_root)
+    legacy_phase_ids = set(cast(list[str], data.pop("_legacy_phase_ids", [])))
     phases = cast(dict[str, object], data["phases"])
+
+    invalidated: set[str] = set()
+    # Version 1 recorded no lineage. Retaining any other legacy node would permanently upgrade
+    # unknown lineage to an incorrect claim of independence, especially when the first new
+    # promotion is downstream. Rebuild the mutable projection from this known node onward; sealed
+    # run outputs remain untouched and can repopulate other phases explicitly.
+    invalidated.update(
+        candidate_id for candidate_id in legacy_phase_ids if candidate_id != phase_id
+    )
+    for candidate_id, raw_node in phases.items():
+        node = cast(dict[str, object], raw_node)
+        candidate_predecessors = cast(dict[str, str], node["predecessors"])
+        if candidate_id != phase_id and candidate_predecessors.get(phase_id) not in {None, run_id}:
+            invalidated.add(candidate_id)
+    changed = True
+    while changed:
+        changed = False
+        for candidate_id, raw_node in phases.items():
+            if candidate_id == phase_id or candidate_id in invalidated:
+                continue
+            candidate_predecessors = cast(
+                dict[str, str], cast(dict[str, object], raw_node)["predecessors"]
+            )
+            if invalidated.intersection(candidate_predecessors):
+                invalidated.add(candidate_id)
+                changed = True
+
+    for stale_phase in invalidated:
+        del phases[stale_phase]
     phases[phase_id] = {
         "run_id": run_id,
         "artifact_inventory_sha256": _artifact_inventory_sha256(artifacts),
+        "predecessors": dict(predecessors),
     }
+    _validate_active_current_view_graph(phases)
+    return data, tuple(sorted(invalidated, key=_PHASE_SEQUENCE.index))
+
+
+def _load_current_view(output_root: Path) -> dict[str, object]:
+    path = output_root / CURRENT_VIEW_FILENAME
+    if not path.exists():
+        return {"format_version": CURRENT_VIEW_FORMAT_VERSION, "phases": {}}
+    try:
+        loaded = json.loads(
+            path.read_text(encoding="utf-8"),
+            object_pairs_hook=_unique_json_object,
+        )
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise RunStorageError(f"compatibility current-view record is invalid: {path}") from exc
+    if not isinstance(loaded, dict):
+        raise RunStorageError(f"compatibility current-view record is invalid: {path}")
+    version = loaded.get("format_version")
+    raw_phases = loaded.get("phases")
+    if version not in SUPPORTED_CURRENT_VIEW_FORMAT_VERSIONS or not isinstance(raw_phases, dict):
+        raise RunStorageError(f"compatibility current-view record is invalid: {path}")
+    phases: dict[str, object] = {}
+    for raw_phase_id, raw_node in raw_phases.items():
+        if not isinstance(raw_phase_id, str) or not isinstance(raw_node, dict):
+            raise RunStorageError(f"compatibility current-view record is invalid: {path}")
+        _validate_phase_id(raw_phase_id)
+        run_id = raw_node.get("run_id")
+        inventory_sha256 = raw_node.get("artifact_inventory_sha256")
+        if (
+            not isinstance(run_id, str)
+            or not isinstance(inventory_sha256, str)
+            or _SHA256_RE.fullmatch(inventory_sha256) is None
+        ):
+            raise RunStorageError(f"compatibility current-view record is invalid: {path}")
+        validate_run_id(run_id)
+        raw_predecessors = raw_node.get("predecessors", {}) if version == "2.0.0" else {}
+        if not isinstance(raw_predecessors, dict):
+            raise RunStorageError(f"compatibility current-view record is invalid: {path}")
+        predecessors = _normalize_predecessor_bindings(raw_phase_id, raw_predecessors)
+        phases[raw_phase_id] = {
+            "run_id": run_id,
+            "artifact_inventory_sha256": inventory_sha256,
+            "predecessors": predecessors,
+        }
+    _validate_active_current_view_graph(phases)
+    result: dict[str, object] = {
+        "format_version": CURRENT_VIEW_FORMAT_VERSION,
+        "phases": phases,
+    }
+    if version == "1.0.0":
+        result["_legacy_phase_ids"] = list(phases)
+    return result
+
+
+def _validate_active_current_view_graph(phases: Mapping[str, object]) -> None:
+    for phase_id, raw_node in phases.items():
+        node = cast(dict[str, object], raw_node)
+        predecessors = cast(dict[str, str], node["predecessors"])
+        for predecessor_id, source_run_id in predecessors.items():
+            predecessor = phases.get(predecessor_id)
+            if (
+                predecessor is not None
+                and cast(dict[str, object], predecessor)["run_id"] != source_run_id
+            ):
+                raise RunStorageError(
+                    f"current-view Phase {phase_id} requires Phase {predecessor_id} from "
+                    f"run {source_run_id}, but the active predecessor is from another run"
+                )
+
+
+def _compatibility_phase_path(output_root: Path, phase_id: str) -> Path:
+    _validate_phase_id(phase_id)
+    root = Path(output_root).absolute()
+    destination = paths.phase_dir(root, phase_id).absolute()
+    if destination.parent != root or destination.name != paths.PHASE_DIRS[phase_id]:
+        raise RunStorageError("compatibility phase path is not an exact configured destination")
+    return destination
+
+
+def _require_safe_compatibility_phase_dir(output_root: Path, phase_id: str) -> Path:
+    destination = _compatibility_phase_path(output_root, phase_id)
+    if not destination.is_dir() or destination.is_symlink() or has_symlink_component(destination):
+        raise RunStorageError(f"compatibility phase directory is unsafe: {destination}")
+    return destination
+
+
+def _record_current_view(output_root: Path, data: Mapping[str, object]) -> None:
+    path = output_root / CURRENT_VIEW_FILENAME
     temporary = output_root / f"{CURRENT_VIEW_FILENAME}.{uuid.uuid4().hex}.tmp"
     try:
         temporary.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")

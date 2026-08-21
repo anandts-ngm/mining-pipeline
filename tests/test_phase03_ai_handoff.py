@@ -553,6 +553,14 @@ def test_curated_results_include_portable_verified_ai_review_package(
         "review-package",
         "integrated-project",
     }
+    assert {
+        item.source_run_id for item in result.manifest.files if item.origin == "pipeline-output"
+    } == {pipeline_run_id}
+    assert {
+        item.source_run_id
+        for item in result.manifest.files
+        if item.origin in {"review-package", "integrated-project"}
+    } == {handoff_case.run_id}
     assert len(list(result.root.rglob("*.pgw"))) == len(
         [
             relative

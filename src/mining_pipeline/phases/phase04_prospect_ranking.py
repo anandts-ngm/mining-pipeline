@@ -35,7 +35,7 @@ from pathlib import Path
 
 from shapely.geometry.base import BaseGeometry
 
-from mining_pipeline.core import naming, paths, pdf_map, registers, vector_io
+from mining_pipeline.core import naming, pdf_map, registers, vector_io
 from mining_pipeline.core.deposit_models import DEPOSIT_MODELS
 from mining_pipeline.core.evidence_manifest import EvidenceExecutionMode, EvidenceRole
 from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
@@ -240,6 +240,7 @@ class Phase04ProspectRanking(Phase):
     _boundary_geometries: tuple[BaseGeometry, ...]
     _field_context: dict[str, list[BaseGeometry]]
     _handover_task_count: int
+    _scoring_source_count: int
 
     def __init__(self) -> None:
         self._n_candidates = 0
@@ -247,6 +248,7 @@ class Phase04ProspectRanking(Phase):
         self._grid_cells = 0
         self._field_context = {}
         self._handover_task_count = 0
+        self._scoring_source_count = 0
         self._data_gaps = [k for k, _, avail in PROSPECT_CRITERIA if not avail]
         self._criteria_available = {k: avail for k, _, avail in PROSPECT_CRITERIA}
         self._notes = []
@@ -721,6 +723,11 @@ class Phase04ProspectRanking(Phase):
             "access": _has(_ACCESS_LAYERS),
             "confidence": True,  # §6.9 completeness is always derivable
         }
+        self._scoring_source_count = sum(
+            bool(available)
+            for criterion, available in self._criteria_available.items()
+            if criterion != "confidence"
+        )
         # §6.9 confidence points = evidence completeness across the 7 evidence criteria.
         n_avail = sum(1 for k, v in self._criteria_available.items() if k != "confidence" and v)
         confidence_pts = 5 if n_avail >= 6 else 3 if n_avail >= 4 else 1 if n_avail >= 2 else 0
@@ -1055,8 +1062,8 @@ class Phase04ProspectRanking(Phase):
         from mining_pipeline.core import qgis_project
         from mining_pipeline.core.drone_survey import display_range
 
-        phase02 = ctx.config.output_root / paths.PHASE_DIRS["02"]
-        if not phase02.is_dir():
+        phase02 = ctx.optional_phase_dir("02")
+        if phase02 is None or not phase02.is_dir():
             return None
         rasters = {p.name: p for p in phase02.rglob("*.tif")}
         vectors = {p.name: p for p in phase02.rglob("*.gpkg")}
@@ -1523,8 +1530,8 @@ class Phase04ProspectRanking(Phase):
     ) -> dict[str, tuple[float | None, float | None]]:
         """Mean and maximum slope inside each prospect, when Phase 02 produced a slope raster."""
 
-        phase02 = ctx.config.output_root / paths.PHASE_DIRS["02"]
-        if not phase02.is_dir():
+        phase02 = ctx.optional_phase_dir("02")
+        if phase02 is None or not phase02.is_dir():
             return {}
         candidates = sorted(phase02.rglob("*SlopeDeg*.tif"))
         if not candidates:
@@ -1893,7 +1900,7 @@ class Phase04ProspectRanking(Phase):
         # populated archive - which is a failure to raise, not a result to seal. For a year this
         # item reported PENDING either way, and a summary line reading "04 ok gate=go" hid a
         # prospect layer with no prospects in it.
-        evidence_count = len(ctx.resolved_evidence)
+        evidence_count = self._scoring_source_count + len(ctx.resolved_evidence)
         report.add(
             "Prospect polygons delineated and A/B/C/D class assigned",
             RECORDED_ACCEPTANCE,
@@ -1906,8 +1913,8 @@ class Phase04ProspectRanking(Phase):
                 f"{self._n_candidates} candidate prospect(s): {self._class_counts}."
                 if self._n_candidates
                 else (
-                    f"No cell reached the candidate threshold although {evidence_count} evidence "
-                    "record(s) resolved; the scoring inputs reached the grid but produced nothing "
+                    f"No cell reached the candidate threshold although {evidence_count} scoring "
+                    "source(s) resolved; the inputs reached the grid but produced nothing "
                     "rankable, which is a defect rather than a finding about the ground."
                     if evidence_count
                     else "No evidence resolved for this run, so no cell could be scored above "

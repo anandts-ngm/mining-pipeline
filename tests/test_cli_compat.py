@@ -6,6 +6,7 @@ import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from click import unstyle
 from typer.testing import CliRunner
 
@@ -19,6 +20,8 @@ from mining_pipeline.config import (
     load_config,
 )
 from mining_pipeline.core.qaqc import Decision, new_report
+from mining_pipeline.engine.code_identity import CodeIdentityError
+from mining_pipeline.engine.input_snapshot import InputSnapshotError
 from mining_pipeline.phases.phase00_archive import Phase00Archive
 from mining_pipeline.pipeline import RunManifest
 
@@ -229,6 +232,39 @@ def test_cli_generic_override_fails_closed_without_creating_run(project) -> None
     assert result.exit_code == 2
     assert "--override is retired" in result.stdout
     assert not config.runs_root.exists()
+
+
+@pytest.mark.parametrize(
+    "run_error",
+    [
+        pytest.param(
+            InputSnapshotError("synthetic snapshot failure"),
+            id="input-snapshot",
+        ),
+        pytest.param(
+            CodeIdentityError("synthetic identity failure"),
+            id="code-identity",
+        ),
+    ],
+)
+def test_run_renders_provenance_startup_errors_without_traceback(
+    project, monkeypatch, run_error
+) -> None:
+    _config, _register, work = project
+    config_path = work / "config" / "areas" / "buduunkhad.yaml"
+
+    def fail_run(*args, **kwargs):  # noqa: ARG001
+        raise run_error
+
+    monkeypatch.setattr("mining_pipeline.cli.run_pipeline", fail_run)
+    result = runner.invoke(
+        app,
+        ["run", "--config", str(config_path), "--dry-run", "--only", "00"],
+    )
+
+    assert result.exit_code == 2
+    assert str(run_error) in result.output
+    assert "Traceback" not in result.output
 
 
 def test_manual_evidence_registration_requires_actor_and_reason() -> None:

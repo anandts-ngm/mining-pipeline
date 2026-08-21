@@ -16,6 +16,7 @@ from rasterio.transform import from_origin
 from mining_pipeline.ai.contracts import AIUsage, TaskType
 from mining_pipeline.ai.providers import ProviderCall, ProviderExecutionResult
 from mining_pipeline.config import AIPhase03SourceConfig, load_config
+from mining_pipeline.core.storage_maintenance import audit_storage
 from mining_pipeline.geospatial_ai.ai_first import (
     Phase03AIFirstError,
     load_phase03_ai_batch_manifest,
@@ -433,3 +434,15 @@ def test_ai_first_phase03_batch_keeps_each_source_in_a_separate_attempt(
     assert len({item.ai_run_id for item in batch.sessions}) == 2
     assert all((config.runs_root / item.review_package_path).is_dir() for item in batch.sessions)
     assert load_phase03_ai_batch_manifest(path, roots=roots) == batch
+
+    audit = audit_storage(
+        config.runs_root,
+        short_base / f"audit-current-{config.base_dir.name}",
+        short_base / f"audit-results-{config.base_dir.name}",
+        short_base / f"audit-evidence-{config.base_dir.name}",
+    )
+    assert audit.protection_complete, audit.warnings
+    kinds = {entry.run_id: entry.run_kind for entry in audit.runs}
+    assert kinds[batch.batch_run_id] == "phase03-ai-batch"
+    assert all(kinds[item.ai_run_id] == "phase03-ai" for item in batch.sessions)
+    assert all(item.ai_run_id in audit.protected_run_ids for item in batch.sessions)

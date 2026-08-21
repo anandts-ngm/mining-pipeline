@@ -2,16 +2,25 @@
 
 from __future__ import annotations
 
+import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
+from mining_pipeline.ai.fingerprint import sha256_file
 from mining_pipeline.core.qgis_project import read_qgz_layers
+from mining_pipeline.core.results_upload import upload_results_view
 from mining_pipeline.core.results_view import (
     RESULTS_SUMMARY_NAME,
     ResultsViewError,
+    ResultsViewManifest,
     materialize_results_view,
+    verify_results_view,
 )
+from mining_pipeline.core.run_artifacts import RunOutputArtifact
+from mining_pipeline.core.run_storage import RUN_LAYOUT_VERSION
+from mining_pipeline.core.vrt_mosaic import build_vrt_mosaic
 from mining_pipeline.pipeline import run_pipeline
 
 
@@ -42,7 +51,9 @@ def test_results_view_curates_declared_outputs_and_is_idempotent(raw_archive):
     )
 
     assert result.created is True
+    assert result.manifest.format_version == "1.3.0"
     assert [phase.phase_id for phase in result.manifest.phases] == ["00", "01"]
+    assert {item.source_run_id for item in result.manifest.files} == {run.run_id}
     assert {path.name for path in result.root.iterdir()} == {
         "00_inventory",
         "01_master_gis",
@@ -73,6 +84,255 @@ def test_results_view_curates_declared_outputs_and_is_idempotent(raw_archive):
     )
     assert repeated.created is False
     assert repeated.manifest == result.manifest
+
+    for legacy_version in ("1.1.0", "1.2.0"):
+        legacy_identity = repeated.manifest.model_dump(
+            mode="python",
+            exclude={"view_id", "storage_path"},
+        )
+        legacy_identity["format_version"] = legacy_version
+        legacy = ResultsViewManifest.create(**legacy_identity)
+        legacy_data = legacy.model_dump(mode="json")
+        for item in legacy_data["files"]:
+            item.pop("source_run_id")
+        (result.root / RESULTS_SUMMARY_NAME).write_text(
+            json.dumps(legacy_data, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        verified_legacy = verify_results_view(result.root)
+        assert verified_legacy.view_id == legacy.view_id
+        assert all(item.source_run_id is None for item in verified_legacy.files)
+
+
+def test_v3_results_curate_successful_prefix_but_legacy_failed_run_is_rejected(
+    raw_archive,
+    monkeypatch,
+):
+    from mining_pipeline.core.qaqc import Decision, new_report
+    from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit
+
+    config, register, _raw = raw_archive
+
+    def failed_qaqc(self, ctx):  # noqa: ARG001
+        report = new_report("01", "Data audit")
+        report.add("Synthetic later-phase failure", "Must pass", decision=Decision.FAIL)
+        return report
+
+    monkeypatch.setattr(Phase01DataAudit, "qaqc", failed_qaqc)
+    run = run_pipeline(config, register, only=["00", "01"], dry_run=False)
+
+    assert run.manifest_format_version == "3.0.0"
+    assert run.error
+    result = materialize_results_view(
+        project_name=config.project.name,
+        raw_root=config.raw_root,
+        output_root=config.output_root,
+        runs_root=config.runs_root,
+        results_root=config.base_dir / "partial-v3-results",
+        run_id=run.run_id,
+    )
+
+    assert [phase.phase_id for phase in result.manifest.phases] == ["00"]
+    assert {item.phase_id for item in result.manifest.files} == {"00"}
+    assert {item.source_run_id for item in result.manifest.files} == {run.run_id}
+
+    manifest_path = config.runs_root / run.run_id / "run_manifest.json"
+    legacy = json.loads(manifest_path.read_text(encoding="utf-8"))
+    legacy["manifest_format_version"] = "2.0.0"
+    manifest_path.write_text(json.dumps(legacy, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(ResultsViewError, match="not a complete run-isolated execution"):
+        materialize_results_view(
+            project_name=config.project.name,
+            raw_root=config.raw_root,
+            output_root=config.output_root,
+            runs_root=config.runs_root,
+            results_root=config.base_dir / "partial-v2-results",
+            run_id=run.run_id,
+        )
+
+
+def test_results_view_curates_and_uploads_phase06_to_phase08_outputs(tmp_path):
+    run_id = "results-phases-06-08"
+    runs_root = tmp_path / "runs"
+    artifacts: dict[str, tuple[str, bytes]] = {
+        "06": ("recon_observations.gpkg", b"phase 06 geospatial output"),
+        "07": ("rock_sample_register.xlsx", b"phase 07 sampling output"),
+        "08": ("orientation_decision.json", b'{"phase": "08"}\n'),
+    }
+    phases: list[dict[str, object]] = []
+    for phase_id, (name, content) in artifacts.items():
+        output = runs_root / run_id / "phases" / phase_id / "09_Handover_Package" / name
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(content)
+        artifact = RunOutputArtifact(
+            path=output.relative_to(runs_root / run_id).as_posix(),
+            sha256=sha256_file(output),
+            size_bytes=output.stat().st_size,
+        )
+        sealed = artifact.model_dump(mode="json")
+        phases.append(
+            {
+                "phase_id": phase_id,
+                "name": f"Phase {phase_id}",
+                "mode": "build",
+                "status": "ok",
+                "outputs": [artifact.path],
+                "output_artifacts": [sealed],
+                "sealed_files": [sealed],
+                "qaqc_passed": True,
+                "qaqc_pending": False,
+                "pending_human_review_or_qaqc_count": 0,
+                "gate": {
+                    "status": "go",
+                    "reason": "test fixture",
+                    "overridden": False,
+                    "provisional": False,
+                },
+                "error": "",
+            }
+        )
+
+    run_manifest = {
+        "manifest_format_version": "2.0.0",
+        "run_layout_version": RUN_LAYOUT_VERSION,
+        "run_id": run_id,
+        "started_at": datetime(2026, 8, 21, 9, 0, tzinfo=UTC).isoformat(),
+        "finished_at": datetime(2026, 8, 21, 9, 1, tzinfo=UTC).isoformat(),
+        "dry_run": False,
+        "override": False,
+        "selected_phases": ["06", "07", "08"],
+        "stopped_at": "",
+        "error": "",
+        "warnings": [],
+        "execution_identity": {},
+        "phases": phases,
+    }
+    manifest_path = runs_root / run_id / "run_manifest.json"
+    manifest_path.write_text(json.dumps(run_manifest, indent=2) + "\n", encoding="utf-8")
+
+    raw_root = tmp_path / "raw"
+    raw_root.mkdir()
+    result = materialize_results_view(
+        project_name="Buduunkhad",
+        raw_root=raw_root,
+        output_root=tmp_path / "current",
+        runs_root=runs_root,
+        results_root=tmp_path / "operator-results",
+        run_id=run_id,
+    )
+
+    assert [phase.phase_id for phase in result.manifest.phases] == ["06", "07", "08"]
+    assert {record.path for record in result.manifest.files} == {
+        "06_recon_pxrf/data/recon_observations.gpkg",
+        "07_rock_chip_sampling/reports/rock_sample_register.xlsx",
+        "08_orientation_geochem/reports/orientation_decision.json",
+    }
+    assert verify_results_view(result.root) == result.manifest
+
+    uploaded = upload_results_view(result.root, tmp_path / "external-results")
+    assert uploaded.created is True
+    assert uploaded.manifest == result.manifest
+    assert verify_results_view(uploaded.destination) == result.manifest
+
+
+def test_results_view_recovers_legacy_sealed_vrt_and_rebases_it(tmp_path):
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+
+    run_id = "results-portable-vrt"
+    runs_root = tmp_path / "runs"
+    phase_root = runs_root / run_id / "phases" / "05" / "03_Raster_Products"
+    phase_root.mkdir(parents=True)
+    mosaic = phase_root / "BUD_Drone_Orthomosaic_EPSG32647_v01.tif"
+    with rasterio.open(
+        mosaic,
+        "w",
+        driver="GTiff",
+        width=8,
+        height=8,
+        count=1,
+        dtype="uint8",
+        crs="EPSG:32647",
+        transform=from_origin(314000, 5096000, 0.1, 0.1),
+    ) as target:
+        target.write(np.arange(64, dtype="uint8").reshape(8, 8), 1)
+    vrt = phase_root / "BUD_Drone_Orthomosaic_Portable_0p10m_EPSG32647_v01.vrt"
+    assert build_vrt_mosaic((mosaic,), vrt) is not None
+
+    artifacts = []
+    for path in (mosaic, vrt):
+        artifact = RunOutputArtifact(
+            path=path.relative_to(runs_root / run_id).as_posix(),
+            sha256=sha256_file(path),
+            size_bytes=path.stat().st_size,
+        )
+        artifacts.append(artifact.model_dump(mode="json"))
+    phase = {
+        "phase_id": "05",
+        "name": "Phase 05",
+        "mode": "orchestrate",
+        "status": "ok",
+        "outputs": [item["path"] for item in artifacts],
+        # Historical runs sealed VRT files without classifying them as output artifacts.
+        "output_artifacts": [artifacts[0]],
+        "sealed_files": artifacts,
+        "qaqc_passed": True,
+        "qaqc_pending": False,
+        "pending_human_review_or_qaqc_count": 0,
+        "gate": {
+            "status": "go",
+            "reason": "test fixture",
+            "overridden": False,
+            "provisional": False,
+        },
+        "error": "",
+    }
+    manifest = {
+        "manifest_format_version": "2.0.0",
+        "run_layout_version": RUN_LAYOUT_VERSION,
+        "run_id": run_id,
+        "started_at": datetime(2026, 8, 21, 9, 0, tzinfo=UTC).isoformat(),
+        "finished_at": datetime(2026, 8, 21, 9, 1, tzinfo=UTC).isoformat(),
+        "dry_run": False,
+        "override": False,
+        "selected_phases": ["05"],
+        "stopped_at": "",
+        "error": "",
+        "warnings": [],
+        "execution_identity": {},
+        "phases": [phase],
+    }
+    (runs_root / run_id / "run_manifest.json").write_text(
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+    )
+    raw_root = tmp_path / "raw"
+    raw_root.mkdir()
+    result = materialize_results_view(
+        project_name="Buduunkhad",
+        raw_root=raw_root,
+        output_root=tmp_path / "current",
+        runs_root=runs_root,
+        results_root=tmp_path / "operator-results",
+        run_id=run_id,
+    )
+
+    delivered_vrt = next(result.root.rglob("*.vrt"))
+    delivered_tif = next(result.root.rglob("*.tif"))
+    vrt_record = next(item for item in result.manifest.files if item.path.endswith(".vrt"))
+    assert vrt_record.transformation == "vrt-rebase-v1"
+    source_run = runs_root / run_id
+    source_run.rename(tmp_path / "source-run-removed")
+
+    with rasterio.open(delivered_vrt) as opened:
+        assert opened.read(1).shape == (8, 8)
+    assert delivered_tif.is_file()
+    assert str(source_run) not in delivered_vrt.read_text(encoding="utf-8")
+    assert verify_results_view(result.root) == result.manifest
+    uploaded = upload_results_view(result.root, tmp_path / "external-results")
+    uploaded_vrt = next(uploaded.destination.rglob("*.vrt"))
+    with rasterio.open(uploaded_vrt) as opened:
+        assert opened.read(1).shape == (8, 8)
 
 
 def test_results_view_detects_mutation_of_existing_view(raw_archive):
@@ -131,15 +391,16 @@ def test_delivery_location_is_not_part_of_the_sealed_view_identity():
 
     from mining_pipeline.core.results_view import ResultsViewManifest
 
+    source_run_id = "019feeba-06af-702d-96e9-c83522a1d9f7"
     common = {
         "project_name": "Nergui Undur",
-        "source_run_id": "019feeba-06af-702d-96e9-c83522a1d9f7",
+        "source_run_id": source_run_id,
         "source_run_manifest_sha256": "a" * 64,
         "source_finished_at": datetime(2026, 8, 11, 9, 0, tzinfo=UTC),
         "phases": (
             {
                 "phase_id": "05",
-                "source_run_id": "019feeba-06af-702d-96e9-c83522a1d9f7",
+                "source_run_id": source_run_id,
                 "execution_mode": "automated",
                 "gate_status": "go",
                 "gate_provisional": False,
@@ -151,10 +412,11 @@ def test_delivery_location_is_not_part_of_the_sealed_view_identity():
             {
                 "phase_id": "05",
                 "origin": "pipeline-output",
+                "source_run_id": source_run_id,
                 "path": "05_drone_lidar/data/x.tif",
                 "sha256": "b" * 64,
                 "size_bytes": 1,
-                "source_path": "05/x.tif",
+                "source_path": f"{source_run_id}/05/x.tif",
                 "source_sha256": "b" * 64,
                 "source_size_bytes": 1,
                 "transformation": None,
@@ -170,6 +432,21 @@ def test_delivery_location_is_not_part_of_the_sealed_view_identity():
     assert nested.storage_path == "nergui_undur/sant"
     # Same content, three destinations, one identity.
     assert without.view_id == nested.view_id == licence.view_id
+
+    changed = without.model_dump(mode="json")
+    changed_run_id = "019feeba-06af-702d-96e9-c83522a1d9f8"
+    changed["phases"][0]["source_run_id"] = changed_run_id
+    changed["files"][0]["source_run_id"] = changed_run_id
+    changed["files"][0]["source_path"] = changed["files"][0]["source_path"].replace(
+        source_run_id, changed_run_id
+    )
+    with pytest.raises(ValueError, match="results view identity is invalid"):
+        ResultsViewManifest.model_validate(changed)
+
+    absent_phase = without.model_dump(mode="json")
+    absent_phase["files"][0]["phase_id"] = "03"
+    with pytest.raises(ValueError, match="phase absent from the phase inventory"):
+        ResultsViewManifest.model_validate(absent_phase)
 
     # And a manifest written before the field existed still validates against its own seal.
     legacy = without.model_dump(mode="json")
@@ -210,6 +487,7 @@ def test_compatibility_root_paths_alias_onto_the_curated_copy(tmp_path):
         source=sealed.resolve(),
         destination=destination,
         phase_id="01",
+        source_run_id="run-1",
         source_path=str(relative),
         origin="pipeline-output",
     )
@@ -255,6 +533,7 @@ def test_aliases_never_displace_a_directly_curated_source(tmp_path):
         source=sealed.resolve(),
         destination=own,
         phase_id="02",
+        source_run_id="run-1",
         source_path=str(relative),
         origin="pipeline-output",
     )

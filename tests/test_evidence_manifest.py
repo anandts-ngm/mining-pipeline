@@ -569,6 +569,41 @@ def test_pipeline_records_selected_evidence_and_resume_revalidates_it(raw_archiv
     assert resumed.as_dict() == first.as_dict()
 
 
+def test_pipeline_revalidates_selected_evidence_after_phase_execution(
+    raw_archive, monkeypatch
+) -> None:
+    from mining_pipeline.phases.phase03_geology_synthesis import Phase03GeologySynthesis
+
+    config, register, _raw = raw_archive
+    _runs_root, authority, artifact = _sealed_pipeline_source(config.runs_root.parent)
+    manifest = _manifest(_record(authority, artifact))
+    resolver = EvidenceAuthorityResolver(
+        runs_root=config.runs_root,
+        evidence_root=config.evidence_root,
+        target_epsg=config.target_epsg,
+    )
+    evidence_path = _write_manifest(resolver, manifest)
+    original_run = Phase03GeologySynthesis.run
+
+    def run_then_mutate(self, ctx):
+        result = original_run(self, ctx)
+        evidence_path.write_bytes(evidence_path.read_bytes() + b"\n")
+        return result
+
+    monkeypatch.setattr(Phase03GeologySynthesis, "run", run_then_mutate)
+    result = run_pipeline(
+        config,
+        register,
+        only=["03"],
+        dry_run=True,
+        evidence_manifest_ids=[manifest.manifest_id],
+    )
+
+    assert result.phases[0].status == "error"
+    assert "evidence" in result.phases[0].error.casefold()
+    assert not result.phases[0].sealed_files
+
+
 def test_resume_binds_exact_catalog_admission_event(raw_archive) -> None:
     config, register, _raw = raw_archive
     _runs_root, authority, artifact = _sealed_pipeline_source(config.runs_root.parent)

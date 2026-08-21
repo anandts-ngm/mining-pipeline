@@ -23,6 +23,7 @@ from mining_pipeline.core.evidence_manifest import (
     ResolvedEvidence,
 )
 from mining_pipeline.core.gates import GateStatus
+from mining_pipeline.core.qaqc import Decision
 from mining_pipeline.core.run_artifacts import sha256_file
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase00_archive import Phase00Archive
@@ -376,6 +377,26 @@ def test_phase04_real_run_grid_and_gate(raw_archive):
     assert "advance to targeted validation planning" in phase.gate_condition
     assert "v9 §5 8-criterion matrix" not in method_text
     assert "v9 §5 8-criterion matrix" not in qaqc_text
+
+
+def test_phase04_zero_candidates_fail_when_predecessor_scoring_evidence_loaded(
+    raw_archive,
+):
+    config, register, _raw = raw_archive
+    phase = Phase04ProspectRanking()
+    phase._grid_cells = 10
+    phase._n_candidates = 0
+    phase._scoring_source_count = 2
+
+    report = phase.qaqc(_ctx(config, register))
+    item = next(
+        value
+        for value in report.items
+        if value.item == "Prospect polygons delineated and A/B/C/D class assigned"
+    )
+
+    assert item.decision is Decision.FAIL
+    assert "2 scoring source(s) resolved" in item.note
 
 
 def test_phase04_delineates_prospects(raw_archive):

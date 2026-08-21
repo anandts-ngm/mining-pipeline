@@ -18,6 +18,7 @@ import json
 from pathlib import Path
 
 from mining_pipeline.core import field_mapping, pxrf, vector_io
+from mining_pipeline.core.ingestion import IngestFailure
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
 from mining_pipeline.phases.base import Phase, PhaseResult, RunContext
 from mining_pipeline.products import report_docx
@@ -46,6 +47,7 @@ class Phase06ReconPXRF(Phase):
     id = "06"
     name = "Recon Mapping and Portable XRF Field Screening"
     mode = "orchestrate"
+    consumes_raw_archive = False
     input_numbers = [51, 52, 60, 63, 64]
     software = "QField/QGIS, Olympus Vanta M, Bruker Titan S1"
     output_summary = "Recon traverse, field observations, pXRF register and QA/QC report"
@@ -76,6 +78,12 @@ class Phase06ReconPXRF(Phase):
         self._unclassified = 0
         self._identifier_conflicts: dict[str, tuple[str, ...]] = {}
         self._unrecognised_layers: dict[str, int] = {}
+        self._ingest_failures: list[IngestFailure] = []
+        self._pxrf_candidates = 0
+        self._pxrf_parsed = 0
+
+    def ingest_failures(self) -> tuple[IngestFailure, ...]:
+        return tuple(self._ingest_failures)
 
     # -- run ------------------------------------------------------------------------------
 
@@ -121,6 +129,9 @@ class Phase06ReconPXRF(Phase):
         try:
             dataset = field_mapping.read_campaign(source, target_epsg=ctx.config.target_epsg)
         except field_mapping.FieldMappingError as exc:
+            self._ingest_failures.extend(exc.ingest_failures)
+            for failure in exc.ingest_failures:
+                self._notes.append(f"configured input failed: {failure.note()}")
             raise Phase06DataError(f"recon capture set unreadable: {exc}") from exc
         self._counts = {
             kind: dataset.count(kind)
@@ -149,6 +160,9 @@ class Phase06ReconPXRF(Phase):
                 "capture layers not mapped to a recon product (reported, not ingested): "
                 + ", ".join(f"{name} {count}" for name, count in top)
             )
+        self._ingest_failures.extend(dataset.ingest_failures)
+        for failure in dataset.ingest_failures:
+            self._notes.append(f"configured input failed: {failure.note()}")
         return dataset
 
     def _write_field_packages(self, ctx: RunContext, root: Path, dataset) -> list[Path]:
@@ -177,14 +191,25 @@ class Phase06ReconPXRF(Phase):
         import pandas as pd
 
         parsed = []
+        self._pxrf_candidates = len(exports)
         for path in exports:
             try:
                 parsed.append(pxrf.read_pxrf(path, projected_epsg=ctx.config.target_epsg))
-            except pxrf.PXRFError as exc:
-                self._notes.append(f"pXRF workbook skipped ({path.name}): {exc}")
+            except Exception as exc:  # noqa: BLE001 - account for the bad file and keep good ones
+                failure = IngestFailure.from_exception(
+                    path,
+                    input_kind="pxrf_workbook",
+                    stage="parse",
+                    error=exc,
+                )
+                self._ingest_failures.append(failure)
+                self._notes.append(f"configured input failed: {failure.note()}")
+        self._pxrf_parsed = len(parsed)
         if not parsed:
-            self._notes.append("No Vanta export could be parsed; pXRF screening not attempted.")
-            return []
+            raise Phase06DataError(
+                f"none of {len(exports)} configured pXRF workbook candidate(s) could be parsed: "
+                + "; ".join(failure.note() for failure in self._ingest_failures[-len(exports) :])
+            )
 
         # Rows already carry a source-namespaced ``reading_key``; concatenating on the bare row
         # number would merge two days of readings into one and average different rocks.
@@ -315,9 +340,11 @@ class Phase06ReconPXRF(Phase):
                     "record_counts": self._counts,
                     "repeated_records_dropped": dataset.duplicates,
                     "pxrf_exports": [p.name for p in exports],
+                    "pxrf_exports_parsed": self._pxrf_parsed,
                     "pxrf_readings": self._readings,
                     "pxrf_georeferenced_readings": self._georeferenced,
                     "pxrf_instrument_serials": list(self._instruments),
+                    "ingest_failures": [failure.as_dict() for failure in self._ingest_failures],
                     "limitations": [
                         "Capture archives are read in place and are not duplicated into the run.",
                         "Control samples are identified from the export's own labelling; where "
@@ -523,6 +550,18 @@ class Phase06ReconPXRF(Phase):
             decision=Decision.PASS if self._readings else Decision.FAIL,
             note=f"{self._readings} reading(s).",
         )
+        report.add(
+            "Configured input failures accounted",
+            "Every discovered QField and pXRF candidate parses or is retained as a data gap.",
+            decision=Decision.PENDING if self._ingest_failures else Decision.PASS,
+            note=(
+                f"DATA GAP: {len(self._ingest_failures)} failed candidate/layer read(s); "
+                f"pXRF workbooks parsed {self._pxrf_parsed} of {self._pxrf_candidates}: "
+                + "; ".join(failure.note() for failure in self._ingest_failures[:6])
+                if self._ingest_failures
+                else "all discovered capture and pXRF candidates parsed."
+            ),
+        )
         if self._readings:
             located = self._georeferenced / self._readings
             report.add(
@@ -621,8 +660,10 @@ def _discover_pxrf_workbooks(roots) -> list[Path]:
             continue
         found.extend(
             path
-            for path in sorted(root.rglob("*.xlsx"))
-            if not path.name.startswith("~$")
+            for path in sorted(root.rglob("*"))
+            if path.is_file()
+            and path.suffix.casefold() == ".xlsx"
+            and not path.name.startswith("~$")
             and not any(token in path.name.casefold() for token in skip)
         )
     seen: set[Path] = set()

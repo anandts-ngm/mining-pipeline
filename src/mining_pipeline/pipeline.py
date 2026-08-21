@@ -11,7 +11,7 @@ import hashlib
 import json
 import logging
 import shutil
-from collections.abc import Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -47,7 +47,12 @@ from mining_pipeline.core.execution_policy import (
 from mining_pipeline.core.gates import GateDecision, GateStatus
 from mining_pipeline.core.qaqc import Decision, QAQCReport
 from mining_pipeline.core.raw_guard import RawIntegrityError
-from mining_pipeline.core.run_artifacts import RunOutputArtifact, has_symlink_component, sha256_file
+from mining_pipeline.core.run_artifacts import (
+    ArtifactSealError,
+    RunOutputArtifact,
+    has_symlink_component,
+    reconcile_declared_output_artifacts,
+)
 from mining_pipeline.core.run_storage import (
     POLICY_BOUND_RUN_MANIFEST_FORMAT_VERSIONS,
     RUN_LAYOUT_VERSION,
@@ -65,64 +70,38 @@ from mining_pipeline.core.run_storage import (
     seal_and_finalize_phase,
     validate_execution_roots,
     validate_run_id,
+    validate_v3_phase_outcome_record,
     verify_sealed_artifacts,
 )
+from mining_pipeline.engine.code_identity import CODE_IDENTITY_ALGORITHM, scoped_code_digest
+from mining_pipeline.engine.input_discovery import phase_input_candidates
+from mining_pipeline.engine.input_snapshot import (
+    InputHashCache,
+    InputSnapshot,
+    InputSnapshotError,
+    InputStatus,
+    build_input_snapshot,
+)
+from mining_pipeline.engine.phase_registry import (
+    PHASE_CLASSES as _PHASE_CLASSES,
+)
+from mining_pipeline.engine.phase_registry import (
+    PHASE_ORDER,
+    PHASE_SPECS,
+    build_registry,
+    phase_spec,
+)
+from mining_pipeline.geospatial_ai.methodology import methodology_resource_bytes
 from mining_pipeline.phases.base import Phase, RunContext
-from mining_pipeline.phases.phase00_archive import PHASE as Phase00
-from mining_pipeline.phases.phase01_data_audit import PHASE as Phase01
-from mining_pipeline.phases.phase02_remote_sensing import PHASE as Phase02
-from mining_pipeline.phases.phase03_geology_synthesis import PHASE as Phase03
-from mining_pipeline.phases.phase04_prospect_ranking import PHASE as Phase04
-from mining_pipeline.phases.phase05_drone_lidar import PHASE as Phase05
-from mining_pipeline.phases.phase06_recon_pxrf import PHASE as Phase06
-from mining_pipeline.phases.phase07_rock_chip_sampling import PHASE as Phase07
-from mining_pipeline.phases.phase08_orientation_geochem import PHASE as Phase08
-from mining_pipeline.phases.phase09_soil_grid import PHASE as Phase09
-from mining_pipeline.phases.phase10_integration import PHASE as Phase10
-from mining_pipeline.phases.phase11_followup import PHASE as Phase11
-from mining_pipeline.phases.phase99_deliverables import PHASE as Phase99
 
-# Ordered phase classes (the registry).
-PHASE_CLASSES: list[type[Phase]] = [
-    Phase00,
-    Phase01,
-    Phase02,
-    Phase03,
-    Phase04,
-    Phase05,
-    Phase06,
-    Phase07,
-    Phase08,
-    Phase09,
-    Phase10,
-    Phase11,
-    Phase99,
-]
-
-PHASE_ORDER: list[str] = [c.id for c in PHASE_CLASSES]
-
-# Exact predecessor phases whose run-local artifacts are read by each implemented real phase.
-# A dependency selected earlier in the same run resolves locally; every other dependency requires
-# an explicit source-run binding. Stubs and dry runs have no external predecessor requirements.
+# Compatibility aliases; the metadata registry is the sole source of these relationships.
+PHASE_CLASSES = _PHASE_CLASSES
 PHASE_INPUT_DEPENDENCIES: dict[str, frozenset[str]] = {
-    "01": frozenset({"00"}),
-    "02": frozenset({"00", "01"}),
-    "03": frozenset({"00", "01"}),
-    "04": frozenset({"01", "03"}),
+    spec.id: spec.required_predecessors for spec in PHASE_SPECS if spec.required_predecessors
 }
-
-# Predecessors a phase will read when they are available and run without when they are not. Phase
-# 05 draws Phase 04 prospects into its field-planning package as an overlay, but the survey products
-# do not depend on them: an exploration area whose campaign is processed before any desktop ranking
-# exists still produces a complete Phase 05 result, with the overlay absent and recorded as absent.
 PHASE_OPTIONAL_INPUT_DEPENDENCIES: dict[str, frozenset[str]] = {
-    "05": frozenset({"04"}),
+    spec.id: spec.optional_predecessors for spec in PHASE_SPECS if spec.optional_predecessors
 }
-
-
-def build_registry() -> list[Phase]:
-    """Instantiate every registered phase in workflow order."""
-    return [cls() for cls in PHASE_CLASSES]
 
 
 # --------------------------------------------------------------------------- #
@@ -137,6 +116,10 @@ class PhaseOutcome:
     mode: str
     execution_mode: ExecutionMode
     status: str
+    execution_status: str = "pending"
+    evidence_status: str = "data_gap"
+    advance_allowed: bool = False
+    ingest_failures: list[dict[str, str | None]] = field(default_factory=list)
     outputs: list[str] = field(default_factory=list)
     output_artifacts: list[RunOutputArtifact] = field(default_factory=list)
     sealed_files: list[RunOutputArtifact] = field(default_factory=list)
@@ -160,6 +143,10 @@ class PhaseOutcome:
             "mode": self.mode,
             "execution_mode": self.execution_mode.value,
             "status": self.status,
+            "execution_status": self.execution_status,
+            "evidence_status": self.evidence_status,
+            "advance_allowed": self.advance_allowed,
+            "ingest_failures": self.ingest_failures,
             "outputs": self.outputs,
             "output_artifacts": [
                 artifact.model_dump(mode="json") for artifact in self.output_artifacts
@@ -199,6 +186,7 @@ class RunManifest:
     execution_environment: dict[str, str] = field(default_factory=dict)
     evidence_manifests: list[EvidenceManifestBinding] = field(default_factory=list)
     source_phases: list[SourcePhaseBinding] = field(default_factory=list)
+    input_snapshots: list[InputSnapshot] = field(default_factory=list)
     execution_policy: ExecutionPolicyBinding | None = None
     authorizations: list[ExecutionAuthorization] = field(default_factory=list)
     used_authorization_ids: list[str] = field(default_factory=list)
@@ -219,7 +207,7 @@ class RunManifest:
             "execution_identity": self.execution_identity,
             "phases": [p.as_dict() for p in self.phases],
         }
-        if self.manifest_format_version == "2.3.0":
+        if self.manifest_format_version in {"2.3.0", "3.0.0"}:
             if not self.execution_environment:
                 raise ValueError("run manifest v2.3 requires an execution-environment record")
             value["execution_environment"] = self.execution_environment
@@ -234,6 +222,16 @@ class RunManifest:
             value["execution_policy"] = self.execution_policy.model_dump(mode="json")
             value["authorizations"] = [item.model_dump(mode="json") for item in self.authorizations]
             value["used_authorization_ids"] = self.used_authorization_ids
+        if self.manifest_format_version == "3.0.0":
+            snapshot_phases_match = tuple(item.phase_id for item in self.input_snapshots) == tuple(
+                self.selected_phases
+            )
+            startup_failed = bool(self.error) and not self.phases
+            if not snapshot_phases_match and not startup_failed:
+                raise ValueError("run manifest v3 requires one ordered input snapshot per phase")
+            value["input_snapshots"] = [
+                item.model_dump(mode="json") for item in self.input_snapshots
+            ]
         return value
 
 
@@ -250,6 +248,18 @@ def select_phases(
     only: list[str] | None = None,
 ) -> list[Phase]:
     """Filter the registry by --only or the --from/--to range (inclusive)."""
+    selected_ids = set(select_phase_ids(from_=from_, to=to, only=only))
+    return [phase for phase in registry if phase.id in selected_ids]
+
+
+def select_phase_ids(
+    *,
+    from_: str | None = None,
+    to: str | None = None,
+    only: list[str] | None = None,
+) -> list[str]:
+    """Validate a phase selection using metadata, before importing implementations."""
+
     if only is not None:
         # `only is not None` (not `if only`): an explicitly-empty list — e.g. `--only ,` which the
         # CLI reduces to [] — must error, not fall through to the full-range branch (which would
@@ -261,7 +271,7 @@ def select_phases(
         unknown = wanted - set(PHASE_ORDER)
         if unknown:
             raise SelectionError(f"Unknown phase id(s): {sorted(unknown)}")
-        return [p for p in registry if p.id in wanted]
+        return [phase_id for phase_id in PHASE_ORDER if phase_id in wanted]
 
     if from_ and from_.zfill(2) not in PHASE_ORDER:
         raise SelectionError(f"Unknown phase id: --from {from_}")
@@ -271,8 +281,7 @@ def select_phases(
     end = PHASE_ORDER.index(to.zfill(2)) if to else len(PHASE_ORDER) - 1
     if start > end:
         raise SelectionError(f"--from {from_} comes after --to {to}")
-    selected_ids = PHASE_ORDER[start : end + 1]
-    return [p for p in registry if p.id in selected_ids]
+    return list(PHASE_ORDER[start : end + 1])
 
 
 def validate_raw_inputs(register: list[InputRecord], raw_root: Path) -> list[str]:
@@ -366,23 +375,33 @@ def baseline_checksum_path(config: ProjectConfig) -> Path:
 def verify_raw_integrity(
     config: ProjectConfig,
     *,
+    baseline: ResolvedSourcePhase | None,
     authorizations: tuple[ExecutionAuthorization, ...],
     selected_phases: list[str],
     used_authorization_ids: set[str],
     logger: logging.Logger,
 ) -> raw_guard.IntegrityResult | None:
-    """Verify raw_root against the Phase 00 SHA-256 baseline, if one exists.
+    """Verify raw_root against an immutable sealed Phase 00 baseline, if one exists.
 
     Enforces the read-only invariant across runs: if a raw file changed or vanished
     since it was archived, a real run stops loudly unless exact raw-identity transition records
     cover every selected phase. Returns the result, or ``None`` when there is no baseline yet.
     """
-    expected = registers.read_checksum_register_csv(baseline_checksum_path(config))
-    if not expected:
+    if baseline is None:
         return None
+    checksum_path = baseline.phase_dir / "SHA-256_Checksum_Register.csv"
+    expected = registers.read_checksum_register_csv(checksum_path)
+    if not expected:
+        raise RawIntegrityError(
+            f"sealed Phase 00 baseline {baseline.binding.source_run_id} lacks checksums"
+        )
     result = raw_guard.verify_against(config.raw_root, expected)
     if result.ok:
-        logger.info("Raw integrity OK vs baseline (%d files).", len(expected))
+        logger.info(
+            "Raw integrity OK vs sealed Phase 00 run %s (%d files).",
+            baseline.binding.source_run_id,
+            len(expected),
+        )
         return result
     msg = (
         f"Raw integrity check failed vs baseline: {result.summary()}. "
@@ -418,10 +437,72 @@ def verify_raw_integrity(
     raise RawIntegrityError(msg)
 
 
+def _latest_phase00_baseline(
+    runs_root: Path,
+    *,
+    exclude_run_id: str,
+) -> ResolvedSourcePhase | None:
+    """Return the latest strictly valid sealed Phase 00 run."""
+
+    root = Path(runs_root)
+    if not root.is_dir():
+        return None
+    candidates: list[tuple[datetime, str]] = []
+    for directory in sorted(root.iterdir(), key=lambda path: path.name):
+        if not directory.is_dir() or directory.name == exclude_run_id:
+            continue
+        try:
+            manifest_path = directory / "run_manifest.json"
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            phases = data.get("phases")
+            if not isinstance(phases, list) or not any(
+                isinstance(item, dict)
+                and item.get("phase_id") == "00"
+                and item.get("status") == "ok"
+                for item in phases
+            ):
+                continue
+            finished = datetime.fromisoformat(str(data["finished_at"]))
+            if finished.tzinfo is None:
+                continue
+        except (KeyError, OSError, TypeError, ValueError):
+            continue
+        candidates.append((finished, directory.name))
+    for _finished, candidate_run_id in sorted(candidates, reverse=True):
+        try:
+            return resolve_source_phase(
+                root,
+                "00",
+                candidate_run_id,
+                require_advance=True,
+                require_qaqc_passed=True,
+            )
+        except RunStorageError:
+            continue
+    return None
+
+
+def _resume_phase00_baseline_id(manifest_path: Path) -> str | None:
+    try:
+        data = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        bindings = data.get("source_phases", [])
+        if not isinstance(bindings, list):
+            raise ValueError
+        phase00 = [
+            item for item in bindings if isinstance(item, dict) and item.get("phase_id") == "00"
+        ]
+        if len(phase00) > 1:
+            raise ValueError
+        return str(phase00[0]["source_run_id"]) if phase00 else None
+    except (KeyError, OSError, TypeError, ValueError) as exc:
+        raise ResumeError("resume Phase 00 baseline binding is malformed") from exc
+
+
 def candidate_output_paths(
     config: ProjectConfig,
     register: list[InputRecord],
     *,
+    selected_phases: Collection[str] | None = None,
     execution_root: Path | None = None,
 ) -> list[Path]:
     """Representative paths the pipeline will create (for the length pre-flight).
@@ -429,22 +510,25 @@ def candidate_output_paths(
     Dominated by the 79 working copies (which hold the longest filenames) plus the
     known Phase 01 GIS deliverables.
     """
+    selected = set(PHASE_ORDER if selected_phases is None else selected_phases)
     out: list[Path] = []
     archive = (
         execution_root / "00"
         if execution_root is not None
         else paths.phase_dir(config.output_root, "00")
     )
-    for r in register:
-        out.append(archive / r.evidence_group / r.filename)
+    if "00" in selected:
+        for r in register:
+            out.append(archive / r.evidence_group / r.filename)
     p1 = (
         execution_root / "01"
         if execution_root is not None
         else paths.phase_dir(config.output_root, "01")
     )
-    prefix = config.register_prefix
-    out.append(p1 / "06_Master_GeoPackage_Schema" / f"{prefix}_Master_GIS_Database.gpkg")
-    out.append(p1 / "03_CRS_Check" / f"{prefix}_CRS_Georeference_QAQC_Log.xlsx")
+    if "01" in selected:
+        prefix = config.register_prefix
+        out.append(p1 / "06_Master_GeoPackage_Schema" / f"{prefix}_Master_GIS_Database.gpkg")
+        out.append(p1 / "03_CRS_Check" / f"{prefix}_CRS_Georeference_QAQC_Log.xlsx")
     return out
 
 
@@ -454,6 +538,7 @@ def preflight_path_lengths(
     *,
     dry_run: bool,
     logger: logging.Logger,
+    selected_phases: Collection[str] | None = None,
     limit: int = winpath.WINDOWS_MAX_PATH,
     enabled: bool | None = None,
     execution_root: Path | None = None,
@@ -469,7 +554,13 @@ def preflight_path_lengths(
     if enabled is not False:  # True or None -> do not block
         return []
     hits = winpath.overlength_paths(
-        candidate_output_paths(config, register, execution_root=execution_root), limit=limit
+        candidate_output_paths(
+            config,
+            register,
+            selected_phases=selected_phases,
+            execution_root=execution_root,
+        ),
+        limit=limit,
     )
     if not hits:
         return []
@@ -494,64 +585,62 @@ def _sha256_json(value: object) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def _project_configuration_identity(config: ProjectConfig) -> str:
+def _project_configuration_identity(config: ProjectConfig, selected_phases: list[str]) -> str:
     data = config.model_dump(mode="json", context={"config_serialization_version": "ai-v1"})
     data.pop("base_dir", None)
+    if "05" not in selected_phases:
+        data.pop("phase05_survey", None)
+    if "03" not in selected_phases:
+        data.pop("ai", None)
+    configured_paths = data.get("paths")
+    if isinstance(configured_paths, dict):
+        for phase_id in ("05", "06", "07", "08"):
+            if phase_id not in selected_phases:
+                for key in tuple(configured_paths):
+                    if key.startswith(f"phase{phase_id}"):
+                        configured_paths.pop(key)
     return _sha256_json(data)
 
 
-def _methodology_contract_identity(config: ProjectConfig) -> str:
+def _methodology_contract_identity(selected_phases: list[str]) -> str:
+    """Hash the packaged methodology bytes the selected runtime can load."""
+
+    names = {"authority.yaml", "automation_readiness.yaml", "discrepancies.yaml"}
+    if "02" in selected_phases:
+        names.add("phase02_processing.yaml")
+    if "04" in selected_phases:
+        names.add("phase04_migration.yaml")
     records: list[dict[str, object]] = []
-    for root in (
-        config.base_dir / "config" / "methodology",
-        config.base_dir / "docs" / "methodology",
-    ):
-        if not root.is_dir():
-            continue
-        for path in sorted(value for value in root.rglob("*") if value.is_file()):
-            relative = path.relative_to(config.base_dir).as_posix()
-            records.append(
-                {
-                    "path": relative,
-                    "sha256": sha256_file(path),
-                    "size_bytes": path.stat().st_size,
-                }
-            )
-    return _sha256_json(records)
-
-
-def _code_identity() -> str:
-    root = Path(__file__).resolve().parent
-    records: list[dict[str, object]] = []
-    if root.is_dir():
-        for path in sorted(root.rglob("*.py")):
-            records.append(
-                {
-                    "path": path.relative_to(root).as_posix(),
-                    "sha256": sha256_file(path),
-                }
-            )
-    return f"{__version__}:{_sha256_json(records)}"
-
-
-def _source_inventory_identity(config: ProjectConfig, register: list[InputRecord]) -> str:
-    index = raw_guard.unique_basename_index(
-        config.raw_root, required={item.filename for item in register}
-    )
-    records: list[dict[str, object]] = []
-    for item in sorted(register, key=lambda value: value.no):
-        path = index.get(item.filename)
+    for name in sorted(names):
+        payload = methodology_resource_bytes(name)
         records.append(
             {
-                "no": item.no,
-                "evidence_group": item.evidence_group,
-                "filename": item.filename,
-                "present": path is not None,
-                "sha256": sha256_file(path) if path is not None else None,
-                "size_bytes": path.stat().st_size if path is not None else None,
+                "resource": name,
+                "sha256": hashlib.sha256(payload).hexdigest(),
+                "size_bytes": len(payload),
             }
         )
     return _sha256_json(records)
+
+
+def _code_identity(selected_phases: list[str]) -> str:
+    seeds = {
+        "mining_pipeline.pipeline",
+        "mining_pipeline.phases.base",
+        *(phase_spec(phase_id).module for phase_id in selected_phases),
+    }
+    digest = scoped_code_digest(seeds)
+    return f"{__version__}:{CODE_IDENTITY_ALGORITHM}:{digest}"
+
+
+def _source_inventory_identity(snapshots: tuple[InputSnapshot, ...]) -> str:
+    raw_entries = [
+        entry.model_dump(mode="json")
+        for snapshot in snapshots
+        for entry in snapshot.entries
+        if any(key.startswith("raw:") for key in entry.source_keys)
+    ]
+    return _sha256_json(raw_entries)
 
 
 def _execution_identity(
@@ -565,6 +654,7 @@ def _execution_identity(
     authorizations: tuple[ExecutionAuthorization, ...],
     selected_evidence: tuple[EvidenceManifestBinding, ...] = (),
     source_phases: tuple[SourcePhaseBinding, ...] = (),
+    input_snapshots: tuple[InputSnapshot, ...] = (),
 ) -> dict[str, str]:
     parameters = {
         "selected_phases": selected_phases,
@@ -580,34 +670,18 @@ def _execution_identity(
         parameters["source_phases"] = [item.model_dump(mode="json") for item in source_phases]
     register_data = [item.model_dump(mode="json") for item in register]
     identity = {
-        "source_inventory_sha256": _source_inventory_identity(config, register),
+        "source_inventory_sha256": _source_inventory_identity(input_snapshots),
         "input_register_sha256": _sha256_json(register_data),
-        "project_configuration_sha256": _project_configuration_identity(config),
-        "methodology_contract_sha256": _methodology_contract_identity(config),
-        "code_version": _code_identity(),
+        "project_configuration_sha256": _project_configuration_identity(config, selected_phases),
+        "methodology_contract_sha256": _methodology_contract_identity(selected_phases),
+        "code_version": _code_identity(selected_phases),
         "environment_sha256": _sha256_json(environment),
         "parameters_sha256": _sha256_json(parameters),
         "execution_policy_sha256": execution_policy.policy_sha256,
+        "phase_inputs_sha256": _sha256_json(
+            {item.phase_id: item.snapshot_sha256 for item in input_snapshots}
+        ),
     }
-    if "05" in selected_phases and not dry_run:
-        from mining_pipeline.core.drone_survey import SurveyLayoutSpec, source_tree_identity
-
-        configured = config.phase05_survey
-        identity["phase05_source_inventory_sha256"] = (
-            source_tree_identity(
-                config.phase05_source_root,
-                survey=SurveyLayoutSpec(
-                    block_pattern=configured.block_pattern,
-                    expected_block_count=configured.expected_block_count,
-                    block_range=configured.block_range,
-                    original_exports_prefix=configured.original_exports_prefix,
-                    colour_ortho_prefix=configured.colour_ortho_prefix,
-                    final_dem_prefix=configured.final_dem_prefix,
-                ),
-            )
-            if config.phase05_source_root is not None
-            else _sha256_json({"phase05_source": "not-configured"})
-        )
     if authorizations:
         identity["authorizations_sha256"] = _sha256_json(
             [item.model_dump(mode="json") for item in authorizations]
@@ -623,12 +697,81 @@ def _execution_identity(
     return identity
 
 
+def _build_phase_input_snapshots(
+    config: ProjectConfig,
+    register: list[InputRecord],
+    selected: list[Phase],
+    *,
+    dry_run: bool,
+) -> tuple[InputSnapshot, ...]:
+    raw_names = _selected_raw_names(config, register, selected) if not dry_run else set()
+    raw_index = (
+        raw_guard.unique_basename_index(config.raw_root, required=raw_names) if raw_names else {}
+    )
+    snapshots: list[InputSnapshot] = []
+    cache_path = config.runs_root / ".input-hash-cache.sqlite3"
+    with InputHashCache(cache_path) as cache:
+        for phase in selected:
+            candidates = phase_input_candidates(
+                config,
+                register,
+                phase,
+                raw_index=raw_index,
+                dry_run=dry_run,
+            )
+            snapshots.append(build_input_snapshot(phase.id, candidates, cache=cache))
+    return tuple(snapshots)
+
+
+def _selected_raw_names(
+    config: ProjectConfig, register: list[InputRecord], selected: list[Phase]
+) -> set[str]:
+    names: set[str] = set()
+    for phase in selected:
+        if not phase.consumes_raw_archive:
+            continue
+        if phase.input_numbers and config.input_register.phase_binding == "pinned":
+            wanted = set(phase.input_numbers)
+            names.update(item.filename for item in register if item.no in wanted)
+        else:
+            names.update(item.filename for item in register if item.primary_phase == phase.id)
+    return names
+
+
+def _failed_snapshot_entries(snapshots: tuple[InputSnapshot, ...]) -> list[str]:
+    return [
+        f"Phase {snapshot.phase_id} {','.join(entry.source_keys)}: {entry.reason}"
+        for snapshot in snapshots
+        for entry in snapshot.entries
+        if entry.status is InputStatus.FAILED
+    ]
+
+
+def _phase_predecessor_bindings(
+    phase_id: str,
+    layout: RunLayout,
+    external_bindings: tuple[SourcePhaseBinding, ...],
+) -> dict[str, str]:
+    spec = phase_spec(phase_id)
+    declared = spec.required_predecessors | spec.optional_predecessors
+    external = {item.phase_id: item.source_run_id for item in external_bindings}
+    resolved: dict[str, str] = {}
+    for predecessor in sorted(declared):
+        if layout.sealed_phase(predecessor).is_dir():
+            resolved[predecessor] = layout.run_id
+        elif predecessor in external:
+            resolved[predecessor] = external[predecessor]
+    return resolved
+
+
 def _identity_for_manifest_version(
     identity: Mapping[str, str], format_version: str
 ) -> dict[str, str]:
     value = dict(identity)
-    if format_version != "2.3.0":
+    if format_version not in {"2.3.0", "3.0.0"}:
         value.pop("environment_sha256", None)
+    if format_version != "3.0.0":
+        value.pop("phase_inputs_sha256", None)
     return value
 
 
@@ -759,6 +902,11 @@ def _can_feed_pending_gate_consumer(
 def _phase_outcome_from_dict(
     value: dict[str, Any], *, format_version: str, dry_run: bool
 ) -> PhaseOutcome:
+    if format_version == "3.0.0":
+        try:
+            validate_v3_phase_outcome_record(value)
+        except ValueError as exc:
+            raise ResumeError("run manifest v3 phase state is inconsistent") from exc
     gate = value.get("gate")
     if not isinstance(gate, dict):
         raise ResumeError("run manifest phase gate is malformed")
@@ -774,6 +922,14 @@ def _phase_outcome_from_dict(
         isinstance(item, str) for item in raw_authorizations
     ):
         raise ResumeError("run manifest phase authorization inventory is malformed")
+    raw_ingest_failures = value.get("ingest_failures", [])
+    if not isinstance(raw_ingest_failures, list) or not all(
+        isinstance(item, dict)
+        and all(isinstance(key, str) for key in item)
+        and all(field is None or isinstance(field, str) for field in item.values())
+        for item in raw_ingest_failures
+    ):
+        raise ResumeError("run manifest phase input-failure inventory is malformed")
     if format_version not in POLICY_BOUND_RUN_MANIFEST_FORMAT_VERSIONS and (
         raw_authorizations or "execution_mode" in value or "authorization_ids" in value
     ):
@@ -795,6 +951,15 @@ def _phase_outcome_from_dict(
             mode=str(value["mode"]),
             execution_mode=execution_mode,
             status=str(value["status"]),
+            execution_status=str(value.get("execution_status", "complete")),
+            evidence_status=str(
+                value.get(
+                    "evidence_status",
+                    "data_gap" if value.get("qaqc_pending") is True else "complete",
+                )
+            ),
+            advance_allowed=value.get("advance_allowed", gate.get("status") == "go") is True,
+            ingest_failures=cast(list[dict[str, str | None]], raw_ingest_failures),
             outputs=cast(list[str], outputs),
             output_artifacts=[RunOutputArtifact.model_validate(item) for item in artifacts],
             sealed_files=[RunOutputArtifact.model_validate(item) for item in sealed_files],
@@ -823,7 +988,7 @@ def _load_resume_manifest(layout: RunLayout) -> RunManifest:
         raise ResumeError("run manifest root must be an object")
     format_version = data.get("manifest_format_version")
     if format_version not in SUPPORTED_RUN_MANIFEST_FORMAT_VERSIONS:
-        raise ResumeError("only run-isolated v2 manifests can be resumed")
+        raise ResumeError("run manifest format is unsupported for resume")
     if data.get("run_layout_version") != RUN_LAYOUT_VERSION:
         raise ResumeError("run manifest layout is unsupported for resume")
     if data.get("run_id") != layout.run_id:
@@ -837,6 +1002,7 @@ def _load_resume_manifest(layout: RunLayout) -> RunManifest:
     raw_authorizations = data.get("authorizations", [])
     raw_used_authorizations = data.get("used_authorization_ids", [])
     raw_environment = data.get("execution_environment", {})
+    raw_input_snapshots = data.get("input_snapshots", [])
     if (
         not isinstance(phases, list)
         or not all(isinstance(value, dict) for value in phases)
@@ -852,15 +1018,16 @@ def _load_resume_manifest(layout: RunLayout) -> RunManifest:
         or not isinstance(raw_used_authorizations, list)
         or not all(isinstance(value, str) for value in raw_used_authorizations)
         or not isinstance(raw_environment, dict)
+        or not isinstance(raw_input_snapshots, list)
         or not all(
             isinstance(key, str) and isinstance(value, str)
             for key, value in raw_environment.items()
         )
     ):
         raise ResumeError("run manifest execution identity is malformed")
-    if format_version == "2.3.0" and not raw_environment:
+    if format_version in {"2.3.0", "3.0.0"} and not raw_environment:
         raise ResumeError("run manifest execution environment is missing")
-    if format_version != "2.3.0" and raw_environment:
+    if format_version not in {"2.3.0", "3.0.0"} and raw_environment:
         raise ResumeError("legacy run manifest cannot claim an execution environment")
     try:
         manifest_evidence = [EvidenceManifestBinding.model_validate(item) for item in raw_evidence]
@@ -875,6 +1042,7 @@ def _load_resume_manifest(layout: RunLayout) -> RunManifest:
             if format_version in POLICY_BOUND_RUN_MANIFEST_FORMAT_VERSIONS
             else []
         )
+        input_snapshots = [InputSnapshot.model_validate(item) for item in raw_input_snapshots]
     except ValueError as exc:
         raise ResumeError("run manifest source or evidence binding is malformed") from exc
     source_ids = [item.phase_id for item in source_phases]
@@ -886,6 +1054,16 @@ def _load_resume_manifest(layout: RunLayout) -> RunManifest:
         raw_policy is not None or raw_authorizations or raw_used_authorizations
     ):
         raise ResumeError("legacy run manifest cannot claim execution-policy authorization")
+    if format_version == "3.0.0":
+        if tuple(item.phase_id for item in input_snapshots) != tuple(selected):
+            raise ResumeError("run manifest input snapshots do not match phase selection")
+        expected_phase_inputs_identity = _sha256_json(
+            {item.phase_id: item.snapshot_sha256 for item in input_snapshots}
+        )
+        if identity.get("phase_inputs_sha256") != expected_phase_inputs_identity:
+            raise ResumeError("run manifest phase-input identity is inconsistent")
+    elif input_snapshots:
+        raise ResumeError("legacy run manifest cannot claim phase input snapshots")
     if execution_policy is not None and tuple(
         item.phase_id for item in execution_policy.phase_modes
     ) != tuple(selected):
@@ -940,6 +1118,7 @@ def _load_resume_manifest(layout: RunLayout) -> RunManifest:
         execution_environment=cast(dict[str, str], raw_environment),
         evidence_manifests=manifest_evidence,
         source_phases=source_phases,
+        input_snapshots=input_snapshots,
         execution_policy=execution_policy,
         authorizations=authorizations,
         used_authorization_ids=cast(list[str], raw_used_authorizations),
@@ -998,6 +1177,85 @@ def _close_logger(logger: logging.Logger) -> None:
         handler.flush()
         handler.close()
     logger.handlers.clear()
+
+
+def _discard_uninitialized_run(layout: RunLayout) -> None:
+    """Remove only a newly-created run that cannot carry a startup failure manifest."""
+
+    runs_root = layout.runs_root.resolve()
+    run_dir = layout.run_dir.resolve()
+    try:
+        relative = run_dir.relative_to(runs_root)
+    except ValueError as exc:
+        raise RunStorageError(f"uninitialized run escapes the runs root: {run_dir}") from exc
+    if relative.parts != (layout.run_id,) or run_dir.is_symlink() or has_symlink_component(run_dir):
+        raise RunStorageError(f"uninitialized run is unsafe to discard: {run_dir}")
+    allowed = {
+        "logs",
+        "staging",
+        "phases",
+        "run_manifest.json",
+        ".run_manifest.json.tmp",
+    }
+    unexpected = sorted(path.name for path in run_dir.iterdir() if path.name not in allowed)
+    if unexpected:
+        raise RunStorageError(
+            f"uninitialized run contains unexpected files and was not discarded: {unexpected}"
+        )
+    for empty_root in (layout.staging_root, layout.phases_root):
+        if empty_root.exists() and any(empty_root.iterdir()):
+            raise RunStorageError(
+                f"uninitialized run contains phase data and was not discarded: {empty_root}"
+            )
+    shutil.rmtree(run_dir)
+
+
+def _record_startup_failure(
+    *,
+    layout: RunLayout,
+    logger: logging.Logger,
+    exc: Exception,
+    resume: bool,
+    run_id: str,
+    started_at: str,
+    dry_run: bool,
+    selected_phases: list[str],
+    execution_environment: Mapping[str, str],
+    evidence_manifests: tuple[EvidenceManifestBinding, ...],
+    source_phases: tuple[SourcePhaseBinding, ...],
+    input_snapshots: tuple[InputSnapshot, ...],
+    execution_policy: ExecutionPolicyBinding,
+    authorizations: tuple[ExecutionAuthorization, ...],
+) -> None:
+    """Close startup resources and retain an unambiguous run state."""
+
+    logger.error("Run startup failed: %s: %s", type(exc).__name__, exc)
+    failure_written = resume
+    if not resume:
+        failure_manifest = RunManifest(
+            run_id=run_id,
+            started_at=started_at,
+            finished_at=datetime.now(UTC).isoformat(),
+            dry_run=dry_run,
+            override=False,
+            selected_phases=selected_phases,
+            error=f"{type(exc).__name__}: {exc}",
+            execution_environment=dict(execution_environment),
+            evidence_manifests=list(evidence_manifests),
+            source_phases=list(source_phases),
+            input_snapshots=list(input_snapshots),
+            execution_policy=execution_policy,
+            authorizations=list(authorizations),
+        )
+        try:
+            _write_manifest(layout, failure_manifest)
+        except Exception:  # noqa: BLE001 - exact safe cleanup follows below
+            failure_written = False
+        else:
+            failure_written = True
+    _close_logger(logger)
+    if not failure_written:
+        _discard_uninitialized_run(layout)
 
 
 def _register_phase_evidence(
@@ -1086,10 +1344,8 @@ def run_pipeline(
 
     # Validate the phase selection BEFORE creating the run dir/logger, so a bad --only/--from/--to
     # fails without leaving an orphan run directory (C3).
-    registry = build_registry()
-    selected = select_phases(registry, from_=from_, to=to, only=only)
-
-    selected_ids = [phase.id for phase in selected]
+    selected_ids = select_phase_ids(from_=from_, to=to, only=only)
+    selected = build_registry(selected_ids)
     try:
         requested_modes = {
             phase_id: value if isinstance(value, ExecutionMode) else ExecutionMode(value)
@@ -1108,12 +1364,9 @@ def run_pipeline(
     validate_authorizations_for_run(authorizations, execution_policy)
     used_authorization_ids: set[str] = set()
     validate_execution_roots(config.raw_root, config.output_root, config.runs_root)
-    if not dry_run:
-        # Ambiguity only matters for the names the register has to bind; a shared README
-        # in two subject folders is not an input and must not refuse the archive.
-        raw_guard.unique_basename_index(
-            config.raw_root, required={item.filename for item in register}
-        )
+    selected_raw_names = _selected_raw_names(config, register, selected) if not dry_run else set()
+    if selected_raw_names:
+        raw_guard.unique_basename_index(config.raw_root, required=selected_raw_names)
     required_sources = _required_external_phases(
         selected_ids,
         dry_run=dry_run,
@@ -1128,6 +1381,25 @@ def run_pipeline(
         dependencies=PHASE_OPTIONAL_INPUT_DEPENDENCIES,
     )
     source_selectors = dict(input_phase_runs or {})
+    if not dry_run and "00" in selected_ids:
+        if resume:
+            recorded_baseline_id = _resume_phase00_baseline_id(
+                config.runs_root / run_id / "run_manifest.json"
+            )
+            supplied_baseline_id = source_selectors.get("00")
+            if supplied_baseline_id is not None and supplied_baseline_id != recorded_baseline_id:
+                raise ResumeError("resume Phase 00 baseline selector differs from the run manifest")
+            if recorded_baseline_id is not None:
+                source_selectors["00"] = recorded_baseline_id
+        elif "00" not in source_selectors:
+            latest_baseline = _latest_phase00_baseline(
+                config.runs_root,
+                exclude_run_id=run_id,
+            )
+            if latest_baseline is not None:
+                source_selectors["00"] = latest_baseline.binding.source_run_id
+        if "00" in source_selectors:
+            optional_sources = {**optional_sources, "00": None}
     if run_id in source_selectors.values():
         raise RunStorageError("a run cannot use itself as a predecessor source")
     resolved_source_phases = _resolve_source_phases(
@@ -1137,6 +1409,14 @@ def run_pipeline(
         optional=optional_sources,
     )
     source_phase_bindings = tuple(item.binding for item in resolved_source_phases)
+    raw_baseline = (
+        next(
+            (item for item in resolved_source_phases if item.binding.phase_id == "00"),
+            None,
+        )
+        if "00" in selected_ids
+        else None
+    )
     evidence_resolver = EvidenceAuthorityResolver(
         runs_root=config.runs_root,
         evidence_root=config.evidence_root,
@@ -1168,157 +1448,218 @@ def run_pipeline(
         logger = _setup_logger(layout, append=resume)
         # Evidence a phase publishes for later phases, held until the run manifest closes.
         pending_evidence: list[tuple[str, tuple[PhaseEvidenceProduct, ...]]] = []
-        environment = execution_environment()
-        identity = _execution_identity(
-            config,
-            register,
-            environment=environment,
-            selected_phases=selected_ids,
-            dry_run=dry_run,
-            execution_policy=execution_policy,
-            authorizations=authorizations,
-            selected_evidence=selected_evidence,
-            source_phases=source_phase_bindings,
-        )
-        completed_ids: set[str] = set()
-        if resume:
-            manifest = _load_resume_manifest(layout)
-            if (
-                manifest.selected_phases != selected_ids
-                or manifest.dry_run != dry_run
-                or manifest.override
-                or manifest.execution_identity
-                != _identity_for_manifest_version(identity, manifest.manifest_format_version)
-                or (
-                    manifest.manifest_format_version == "2.3.0"
-                    and manifest.execution_environment != environment
-                )
-                or manifest.evidence_manifests != list(selected_evidence)
-                or manifest.source_phases != list(source_phase_bindings)
-                or (
-                    manifest.manifest_format_version in POLICY_BOUND_RUN_MANIFEST_FORMAT_VERSIONS
-                    and (
-                        manifest.execution_policy != execution_policy
-                        or manifest.authorizations != list(authorizations)
-                    )
-                )
-            ):
-                raise ResumeError(
-                    "resume identity differs from the recorded sources, configuration, "
-                    "methodology, code, or parameters"
-                )
-            used_authorization_ids.update(manifest.used_authorization_ids)
-            retained: list[PhaseOutcome] = []
-            for outcome in manifest.phases:
-                if outcome.phase_id not in selected_ids:
-                    raise ResumeError("run manifest contains an unselected phase")
-                if outcome.status not in {"ok", "dry-run"}:
-                    break
-                if not layout.sealed_phase(outcome.phase_id).is_dir():
-                    raise ResumeError(
-                        f"completed Phase {outcome.phase_id} lacks its finalized directory"
-                    )
-                sealed_map = {artifact.path: artifact for artifact in outcome.sealed_files}
-                output_map = {artifact.path: artifact for artifact in outcome.output_artifacts}
-                inconsistent = (
-                    len(sealed_map) != len(outcome.sealed_files)
-                    or len(output_map) != len(outcome.output_artifacts)
-                    or not set(outcome.outputs) <= set(sealed_map)
-                    or any(
-                        sealed_map.get(path) != artifact for path, artifact in output_map.items()
-                    )
-                )
-                if dry_run:
-                    inconsistent = inconsistent or bool(output_map)
-                else:
-                    inconsistent = inconsistent or set(outcome.outputs) != set(output_map)
-                if inconsistent:
-                    raise ResumeError(
-                        f"completed Phase {outcome.phase_id} has an inconsistent file seal"
-                    )
-                try:
-                    verify_sealed_artifacts(layout, outcome.sealed_files)
-                except RunStorageError as exc:
-                    raise ResumeError(str(exc)) from exc
-                retained.append(outcome)
-                completed_ids.add(outcome.phase_id)
-            expected_prefix = selected_ids[: len(retained)]
-            if [outcome.phase_id for outcome in retained] != expected_prefix:
-                raise ResumeError("completed phases are not a prefix of the selected run")
-            if retained and retained[-1].gate_status == GateStatus.BLOCKED.value:
-                if manifest.error:
-                    for outcome in retained:
-                        if not dry_run:
-                            promote_phase_to_current(
-                                layout,
-                                outcome.phase_id,
-                                config.output_root,
-                                outcome.sealed_files,
-                            )
-                        outcome.error = ""
-                    manifest.error = ""
-                    manifest.finished_at = datetime.now(UTC).isoformat()
-                    _write_manifest(layout, manifest)
-                logger.info("Resume verified a gate-blocked completed run; no work repeated.")
-                _close_logger(logger)
-                return manifest
-            if len(retained) == len(selected):
-                if manifest.error:
-                    for outcome in retained:
-                        if not dry_run:
-                            promote_phase_to_current(
-                                layout,
-                                outcome.phase_id,
-                                config.output_root,
-                                outcome.sealed_files,
-                            )
-                        outcome.error = ""
-                    manifest.error = ""
-                    manifest.stopped_at = ""
-                    manifest.finished_at = datetime.now(UTC).isoformat()
-                    _write_manifest(layout, manifest)
-                logger.info("Resume verified a completed run; no work repeated.")
-                _close_logger(logger)
-                return manifest
-            manifest.phases = retained
-            manifest.stopped_at = ""
-            manifest.finished_at = ""
-            manifest.error = ""
-            for phase_id in selected_ids[len(retained) :]:
-                _discard_partial_stage(layout, phase_id)
-                _discard_unrecorded_finalized_phase(layout, phase_id)
-        else:
-            manifest = RunManifest(
-                run_id=run_id,
-                started_at=datetime.now(UTC).isoformat(),
+        started_at = datetime.now(UTC).isoformat()
+        environment: dict[str, str] = {}
+        input_snapshots: tuple[InputSnapshot, ...] = ()
+        try:
+            environment = execution_environment()
+            input_snapshots = _build_phase_input_snapshots(
+                config,
+                register,
+                selected,
                 dry_run=dry_run,
-                override=False,
-                selected_phases=selected_ids,
-                execution_identity=identity,
-                execution_environment=environment,
-                evidence_manifests=list(selected_evidence),
-                source_phases=list(source_phase_bindings),
-                execution_policy=execution_policy,
-                authorizations=list(authorizations),
             )
+            input_snapshot_by_phase = {item.phase_id: item for item in input_snapshots}
+            identity = _execution_identity(
+                config,
+                register,
+                environment=environment,
+                selected_phases=selected_ids,
+                dry_run=dry_run,
+                execution_policy=execution_policy,
+                authorizations=authorizations,
+                selected_evidence=selected_evidence,
+                source_phases=source_phase_bindings,
+                input_snapshots=input_snapshots,
+            )
+            completed_ids: set[str] = set()
+            if resume:
+                manifest = _load_resume_manifest(layout)
+                if (
+                    manifest.selected_phases != selected_ids
+                    or manifest.dry_run != dry_run
+                    or manifest.override
+                    or _identity_for_manifest_version(
+                        manifest.execution_identity, manifest.manifest_format_version
+                    )
+                    != _identity_for_manifest_version(identity, manifest.manifest_format_version)
+                    or (
+                        manifest.manifest_format_version in {"2.3.0", "3.0.0"}
+                        and manifest.execution_environment != environment
+                    )
+                    or manifest.evidence_manifests != list(selected_evidence)
+                    or manifest.source_phases != list(source_phase_bindings)
+                    or (
+                        manifest.manifest_format_version == "3.0.0"
+                        and manifest.input_snapshots != list(input_snapshots)
+                    )
+                    or (
+                        manifest.manifest_format_version
+                        in POLICY_BOUND_RUN_MANIFEST_FORMAT_VERSIONS
+                        and (
+                            manifest.execution_policy != execution_policy
+                            or manifest.authorizations != list(authorizations)
+                        )
+                    )
+                ):
+                    raise ResumeError(
+                        "resume identity differs from the recorded sources, configuration, "
+                        "methodology, code, or parameters"
+                    )
+                used_authorization_ids.update(manifest.used_authorization_ids)
+                retained: list[PhaseOutcome] = []
+                for outcome in manifest.phases:
+                    if outcome.phase_id not in selected_ids:
+                        raise ResumeError("run manifest contains an unselected phase")
+                    if outcome.status not in {"ok", "dry-run"}:
+                        break
+                    if not layout.sealed_phase(outcome.phase_id).is_dir():
+                        raise ResumeError(
+                            f"completed Phase {outcome.phase_id} lacks its finalized directory"
+                        )
+                    sealed_map = {artifact.path: artifact for artifact in outcome.sealed_files}
+                    output_map = {artifact.path: artifact for artifact in outcome.output_artifacts}
+                    inconsistent = (
+                        len(sealed_map) != len(outcome.sealed_files)
+                        or len(output_map) != len(outcome.output_artifacts)
+                        or not set(outcome.outputs) <= set(sealed_map)
+                        or any(
+                            sealed_map.get(path) != artifact
+                            for path, artifact in output_map.items()
+                        )
+                    )
+                    if dry_run:
+                        inconsistent = inconsistent or bool(output_map)
+                    else:
+                        try:
+                            reconcile_declared_output_artifacts(
+                                outcome.outputs,
+                                outcome.output_artifacts,
+                                outcome.sealed_files,
+                            )
+                        except (ArtifactSealError, ValueError):
+                            inconsistent = True
+                    if inconsistent:
+                        raise ResumeError(
+                            f"completed Phase {outcome.phase_id} has an inconsistent file seal"
+                        )
+                    try:
+                        verify_sealed_artifacts(layout, outcome.sealed_files)
+                    except RunStorageError as exc:
+                        raise ResumeError(str(exc)) from exc
+                    retained.append(outcome)
+                    completed_ids.add(outcome.phase_id)
+                expected_prefix = selected_ids[: len(retained)]
+                if [outcome.phase_id for outcome in retained] != expected_prefix:
+                    raise ResumeError("completed phases are not a prefix of the selected run")
+                if retained and retained[-1].gate_status == GateStatus.BLOCKED.value:
+                    if manifest.error:
+                        for outcome in retained:
+                            if not dry_run:
+                                _promote_phase_compatibility(
+                                    layout,
+                                    outcome.phase_id,
+                                    outcome.sealed_files,
+                                    _phase_predecessor_bindings(
+                                        outcome.phase_id, layout, source_phase_bindings
+                                    ),
+                                    config=config,
+                                    manifest=manifest,
+                                    logger=logger,
+                                )
+                            outcome.error = ""
+                        manifest.error = ""
+                        manifest.finished_at = datetime.now(UTC).isoformat()
+                        _write_manifest(layout, manifest)
+                    logger.info("Resume verified a gate-blocked completed run; no work repeated.")
+                    _close_logger(logger)
+                    return manifest
+                if len(retained) == len(selected):
+                    if manifest.error:
+                        for outcome in retained:
+                            if not dry_run:
+                                _promote_phase_compatibility(
+                                    layout,
+                                    outcome.phase_id,
+                                    outcome.sealed_files,
+                                    _phase_predecessor_bindings(
+                                        outcome.phase_id, layout, source_phase_bindings
+                                    ),
+                                    config=config,
+                                    manifest=manifest,
+                                    logger=logger,
+                                )
+                            outcome.error = ""
+                        manifest.error = ""
+                        manifest.stopped_at = ""
+                        manifest.finished_at = datetime.now(UTC).isoformat()
+                        _write_manifest(layout, manifest)
+                    logger.info("Resume verified a completed run; no work repeated.")
+                    _close_logger(logger)
+                    return manifest
+                manifest.phases = retained
+                manifest.stopped_at = ""
+                manifest.finished_at = ""
+                manifest.error = ""
+                for phase_id in selected_ids[len(retained) :]:
+                    _discard_partial_stage(layout, phase_id)
+                    _discard_unrecorded_finalized_phase(layout, phase_id)
+            else:
+                manifest = RunManifest(
+                    run_id=run_id,
+                    started_at=started_at,
+                    dry_run=dry_run,
+                    override=False,
+                    selected_phases=selected_ids,
+                    execution_identity=identity,
+                    execution_environment=environment,
+                    evidence_manifests=list(selected_evidence),
+                    source_phases=list(source_phase_bindings),
+                    input_snapshots=list(input_snapshots),
+                    execution_policy=execution_policy,
+                    authorizations=list(authorizations),
+                )
 
-        # Persist the immutable run identity before any preflight or phase side effect. A hard
-        # interruption during the first phase therefore leaves enough information to validate the
-        # resume and discard its partial staging instead of creating an orphaned, ambiguous run.
-        _write_manifest(layout, manifest)
+            # Persist the immutable run identity before any preflight or phase side effect. A hard
+            # interruption during the first phase therefore leaves enough information to validate
+            # the resume and discard its partial staging instead of creating an orphaned run.
+            _write_manifest(layout, manifest)
 
-        logger.info(
-            "Run %s | dry_run=%s resume=%s | phases=%s modes=%s",
-            run_id,
-            dry_run,
-            resume,
-            manifest.selected_phases,
-            {phase: mode.value for phase, mode in execution_modes.items()},
-        )
+            logger.info(
+                "Run %s | dry_run=%s resume=%s | phases=%s modes=%s",
+                run_id,
+                dry_run,
+                resume,
+                manifest.selected_phases,
+                {phase: mode.value for phase, mode in execution_modes.items()},
+            )
+        except Exception as exc:
+            _record_startup_failure(
+                layout=layout,
+                logger=logger,
+                exc=exc,
+                resume=resume,
+                run_id=run_id,
+                started_at=started_at,
+                dry_run=dry_run,
+                selected_phases=selected_ids,
+                execution_environment=environment,
+                evidence_manifests=selected_evidence,
+                source_phases=source_phase_bindings,
+                input_snapshots=input_snapshots,
+                execution_policy=execution_policy,
+                authorizations=authorizations,
+            )
+            raise
 
         # The body runs under try/finally so a startup abort still leaves a machine-readable
         # manifest. The lock covers every filesystem mutation and is always released last.
         try:
+            failed_inputs = _failed_snapshot_entries(input_snapshots)
+            if failed_inputs:
+                raise InputSnapshotError(
+                    "configured input inventory failed:\n" + "\n".join(failed_inputs)
+                )
             # Path-length pre-flight runs in both modes so dry-run surfaces the risk early.
             manifest.warnings.extend(
                 preflight_path_lengths(
@@ -1326,6 +1667,7 @@ def run_pipeline(
                     register,
                     dry_run=dry_run,
                     logger=logger,
+                    selected_phases=selected_ids,
                     execution_root=layout.staging_root,
                 )
             )
@@ -1334,7 +1676,8 @@ def run_pipeline(
             # that never open the archive are not held to it either: Phase 05 reads the acquired
             # campaign and Phase 04 reads upstream phase outputs, so a run selecting only those
             # would otherwise be blocked by an archive neither of them touches.
-            reads_raw = any(phase.consumes_raw_archive for phase in selected)
+            raw_phase_ids = [phase.id for phase in selected if phase.consumes_raw_archive]
+            reads_raw = bool(raw_phase_ids)
             if not dry_run and not reads_raw:
                 logger.info(
                     "Raw-archive preflight skipped: no selected phase reads the registered archive."
@@ -1369,7 +1712,7 @@ def run_pipeline(
                         subjects = {item.subject for item in gap_records}
                         fully_covered = all(
                             f"raw-input:{name}" in subjects
-                            and set(selected_ids)
+                            and set(raw_phase_ids)
                             <= {
                                 phase
                                 for item in gap_records
@@ -1389,8 +1732,9 @@ def run_pipeline(
                         )
                 verify_raw_integrity(
                     config,
+                    baseline=raw_baseline,
                     authorizations=authorizations,
-                    selected_phases=selected_ids,
+                    selected_phases=raw_phase_ids,
                     used_authorization_ids=used_authorization_ids,
                     logger=logger,
                 )
@@ -1461,6 +1805,25 @@ def run_pipeline(
                     ctx.active_phase_id = phase.id
                     phase.prepare(ctx)
                     result = phase.run(ctx)
+                    outcome.ingest_failures = [
+                        failure.as_dict() for failure in phase.ingest_failures()
+                    ]
+                    refreshed_input = _build_phase_input_snapshots(
+                        config,
+                        register,
+                        [phase],
+                        dry_run=dry_run,
+                    )[0]
+                    if refreshed_input != input_snapshot_by_phase[phase.id]:
+                        raise InputSnapshotError(
+                            f"Phase {phase.id} configured inputs changed during execution"
+                        )
+                    after_evidence = evidence_resolver.resolve_selected(selected_manifest_ids)
+                    if evidence_bindings(after_evidence) != selected_evidence:
+                        raise EvidenceManifestError(
+                            "selected evidence manifest bytes changed while the phase was running"
+                        )
+                    ctx.resolved_evidence = after_evidence
                     for note in phase.pending_notes():
                         if note not in result.messages:
                             result.log(note)
@@ -1468,19 +1831,31 @@ def run_pipeline(
                         config.runs_root,
                         required_sources,
                         source_selectors,
+                        optional=optional_sources,
                     )
                     if tuple(item.binding for item in after_sources) != source_phase_bindings:
                         raise RunStorageError(
                             "selected predecessor-run bytes changed while the phase was running"
                         )
                     outcome.status = result.status
+                    outcome.execution_status = (
+                        "complete" if result.status in {"ok", "dry-run", "stub"} else result.status
+                    )
                     declared_outputs = list(result.outputs)
                     report = phase.qaqc(ctx)
+                    phase.apply_product_contract(report, ctx)
                     _apply_automated_pending_policy(report, execution_modes[phase.id])
                     qaqc_path = _write_phase_qaqc(ctx, phase, report)
                     declared_outputs.append(qaqc_path)
                     outcome.qaqc_passed = report.passed
                     outcome.qaqc_pending = report.has_pending
+                    outcome.evidence_status = (
+                        "invalid"
+                        if report.has_failures
+                        else "data_gap"
+                        if report.has_pending or outcome.ingest_failures
+                        else "complete"
+                    )
                     outcome.pending_human_review_or_qaqc_count = sum(
                         item.decision is Decision.PENDING for item in report.items
                     )
@@ -1532,8 +1907,11 @@ def run_pipeline(
                     outcome.gate_reason = decision.reason
                     outcome.gate_overridden = decision.overridden
                     outcome.gate_provisional = decision.provisional
+                    outcome.advance_allowed = _can_advance(decision)
                     if not report.passed and not dry_run and not decision.overridden:
                         outcome.status = "qaqc-failed"
+                        outcome.execution_status = "failed"
+                        outcome.evidence_status = "invalid"
                         outcome.outputs = []
                     else:
                         finalized_outputs, artifacts, sealed_files = seal_and_finalize_phase(
@@ -1556,11 +1934,16 @@ def run_pipeline(
                             pending_evidence.append(
                                 (phase.id, tuple(getattr(result, "evidence_products", ())))
                             )
-                            promote_phase_to_current(
+                            _promote_phase_compatibility(
                                 layout,
                                 phase.id,
-                                config.output_root,
                                 outcome.sealed_files,
+                                _phase_predecessor_bindings(
+                                    phase.id, layout, source_phase_bindings
+                                ),
+                                config=config,
+                                manifest=manifest,
+                                logger=logger,
                             )
                     for msg in result.messages:
                         logger.info("Phase %s: %s", phase.id, msg)
@@ -1571,7 +1954,13 @@ def run_pipeline(
                         decision.reason,
                     )
                 except NotImplementedError as exc:
+                    outcome.ingest_failures = [
+                        failure.as_dict() for failure in phase.ingest_failures()
+                    ]
                     outcome.status = "not-implemented"
+                    outcome.execution_status = "failed"
+                    outcome.evidence_status = "invalid"
+                    outcome.advance_allowed = False
                     outcome.outputs = []
                     outcome.output_artifacts = []
                     outcome.sealed_files = []
@@ -1583,8 +1972,13 @@ def run_pipeline(
                     _write_manifest(layout, manifest)
                     break
                 except Exception as exc:  # noqa: BLE001 - record + stop the run
+                    outcome.ingest_failures = [
+                        failure.as_dict() for failure in phase.ingest_failures()
+                    ]
                     if not finalized:
                         outcome.status = "error"
+                        outcome.execution_status = "failed"
+                        outcome.evidence_status = "invalid"
                         outcome.outputs = []
                         outcome.output_artifacts = []
                         outcome.sealed_files = []
@@ -1668,19 +2062,49 @@ def run_pipeline(
 
 
 def _apply_automated_pending_policy(report: QAQCReport, mode: ExecutionMode) -> None:
-    """Keep missing work visible without turning owner-cleared automation into a provisional run."""
+    """Mark automated gaps as non-blocking without rewriting their factual decision."""
 
     if mode is not ExecutionMode.AUTOMATED:
         return
     suffix = "Owner-directed automated execution records this as a data gap, not a gate blocker."
     for item in report.items:
-        if item.decision is Decision.PENDING:
-            item.decision = Decision.NA
+        if item.decision is Decision.PENDING and suffix not in item.note:
             item.note = f"{item.note.rstrip()} {suffix}".strip()
 
 
 def _can_advance(decision: GateDecision) -> bool:
     return decision.status is GateStatus.GO or decision.overridden
+
+
+def _promote_phase_compatibility(
+    layout: RunLayout,
+    phase_id: str,
+    artifacts: Iterable[RunOutputArtifact],
+    predecessor_bindings: Mapping[str, str] | Iterable[SourcePhaseBinding],
+    *,
+    config: ProjectConfig,
+    manifest: RunManifest,
+    logger: logging.Logger,
+) -> Path | None:
+    """Best-effort projection of an already sealed phase into the mutable current view."""
+
+    try:
+        return promote_phase_to_current(
+            layout,
+            phase_id,
+            config.output_root,
+            artifacts,
+            predecessor_bindings,
+        )
+    except Exception as exc:  # noqa: BLE001 - compatibility failure cannot invalidate the seal
+        warning = (
+            f"Phase {phase_id} sealed successfully but was not promoted to the mutable current "
+            f"view: {type(exc).__name__}: {exc}"
+        )
+        if warning not in manifest.warnings:
+            manifest.warnings.append(warning)
+        logger.warning(warning)
+        return None
 
 
 def _write_phase_qaqc(ctx: RunContext, phase: Phase, report) -> Path:

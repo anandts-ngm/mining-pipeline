@@ -5,9 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from mining_pipeline.config import (
+    CURRENT_CONFIG_SCHEMA_VERSION,
+    LOCAL_CONFIG_ENV,
     OUTPUT_ROOT_ENV,
     PIPELINE_DRIVE_ROOT_ENV,
     PIPELINE_OUTPUTS_ROOT_ENV,
@@ -18,13 +21,17 @@ from mining_pipeline.config import (
     RESULTS_ROOT_ENV,
     RESULTS_UPLOAD_ROOT_ENV,
     WORK_ROOT_ENV,
+    Phase05SurveyConfig,
     ProjectMeta,
+    load_config,
+    migrate_config_file,
 )
 from mining_pipeline.core.paths import PHASE_DIRS
 
 
 def test_config_loads(project):
     config, register, _tmp = project
+    assert config.schema_version == CURRENT_CONFIG_SCHEMA_VERSION
     assert config.project.project_code == "XV-023222"
     assert config.project.license_code == "L23222"
     assert config.project.storage_slug == "buduunkhad"
@@ -33,6 +40,79 @@ def test_config_loads(project):
     assert config.register_prefix == "XV-023222_Buduunkhad"
     assert config.boundary.input_no == 8
     assert config.boundary.buffers_m == [500, 1000, 5000, 10000, 20000, 25000]
+    assert config.phase05_survey.write_terrain_to_campaign is False
+    current_dump = config.model_dump(context={"config_serialization_version": "v2"})
+    assert current_dump["schema_version"] == CURRENT_CONFIG_SCHEMA_VERSION
+
+
+def test_legacy_yaml_without_a_schema_version_still_loads(project):
+    _config, _register, work = project
+    source = work / "config" / "areas" / "buduunkhad.yaml"
+    legacy = work / "config" / "areas" / "legacy.yaml"
+    document = yaml.safe_load(source.read_text(encoding="utf-8"))
+    document.pop("schema_version")
+    legacy.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+
+    assert load_config(legacy).schema_version == CURRENT_CONFIG_SCHEMA_VERSION
+
+
+def test_adjacent_local_overlay_changes_only_machine_paths(project):
+    _config, _register, work = project
+    source = work / "config" / "areas" / "buduunkhad.yaml"
+    machine_archive = work / "machine" / "raw"
+    overlay = source.with_name("buduunkhad.local.yaml")
+    overlay.write_text(
+        yaml.safe_dump({"paths": {"raw_archive": str(machine_archive)}}),
+        encoding="utf-8",
+    )
+
+    configured = load_config(source)
+    assert configured.raw_root == machine_archive
+    assert configured.project.project_code == "XV-023222"
+
+    overlay.write_text(yaml.safe_dump({"project": {"name": "Wrong"}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="only 'paths'"):
+        load_config(source)
+
+
+def test_explicit_local_overlay_env_remains_supported(project, monkeypatch):
+    _config, _register, work = project
+    source = work / "config" / "areas" / "buduunkhad.yaml"
+    overlay = source.parent / "operator.yaml"
+    machine_archive = work / "operator" / "raw"
+    overlay.write_text(
+        yaml.safe_dump({"paths": {"raw_archive": str(machine_archive)}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(LOCAL_CONFIG_ENV, overlay.name)
+
+    assert load_config(source).raw_root == machine_archive
+
+
+def test_config_migration_is_deterministic_and_never_overwrites_implicitly(project):
+    _config, _register, work = project
+    source = work / "config" / "areas" / "buduunkhad.yaml"
+    document = yaml.safe_load(source.read_text(encoding="utf-8"))
+    document.pop("schema_version")
+    first_source = source.with_name("legacy-first.yaml")
+    second_source = source.with_name("legacy-second.yaml")
+    legacy_text = yaml.safe_dump(document, sort_keys=False)
+    first_source.write_text(legacy_text, encoding="utf-8")
+    second_source.write_text(legacy_text, encoding="utf-8")
+
+    first = migrate_config_file(first_source)
+    second = migrate_config_file(second_source)
+    assert first.source_schema_version == second.source_schema_version == "legacy"
+    assert first.target_schema_version == CURRENT_CONFIG_SCHEMA_VERSION
+    assert first.destination.read_bytes() == second.destination.read_bytes()
+    migrated = yaml.safe_load(first.destination.read_text(encoding="utf-8"))
+    assert next(iter(migrated)) == "schema_version"
+    assert migrated["schema_version"] == CURRENT_CONFIG_SCHEMA_VERSION
+
+    before = first.destination.read_bytes()
+    with pytest.raises(FileExistsError, match="Refusing to overwrite"):
+        migrate_config_file(first_source)
+    assert first.destination.read_bytes() == before
 
 
 def test_config_rejects_unknown_top_level_and_nested_keys(project):
@@ -46,6 +126,11 @@ def test_config_rejects_unknown_top_level_and_nested_keys(project):
     value["boundary"]["buffers_metres"] = [500]
     with pytest.raises(ValidationError, match="buffers_metres"):
         type(config).model_validate(value)
+
+
+def test_phase05_campaign_mirror_remains_explicitly_configurable():
+    configured = Phase05SurveyConfig.model_validate({"write_terrain_to_campaign": True})
+    assert configured.write_terrain_to_campaign is True
 
 
 def test_register_is_complete(project):

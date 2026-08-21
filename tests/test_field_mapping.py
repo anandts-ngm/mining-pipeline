@@ -165,6 +165,22 @@ def test_reprojection_is_applied_when_asked(tmp_path):
     assert dataset.layers["observation"].crs.to_epsg() == 32647
 
 
+def test_missing_crs_layer_is_excluded_when_target_crs_is_required(tmp_path):
+    _archive(tmp_path, "20260610_11AZ", {"observation": _points(["A1"])})
+    unreferenced = _points(["A2"], start=10).set_crs(None, allow_override=True)
+    with pytest.warns(UserWarning, match="'crs' was not provided"):
+        _archive(tmp_path, "20260611_12AZ", {"observation": unreferenced})
+
+    dataset = fm.read_campaign(tmp_path, target_epsg=32647)
+
+    assert dataset.layers["observation"]["observation_id"].tolist() == ["A1"]
+    assert len(dataset.ingest_failures) == 1
+    failure = dataset.ingest_failures[0]
+    assert failure.layer == "observation"
+    assert failure.stage == "normalise_layer"
+    assert "no declared CRS" in failure.error
+
+
 def test_an_empty_root_is_an_error_rather_than_an_empty_campaign(tmp_path):
     (tmp_path / "empty").mkdir()
     with pytest.raises(fm.FieldMappingError, match="no QField archives"):
@@ -176,6 +192,54 @@ def test_a_corrupt_archive_does_not_lose_the_others(tmp_path):
     (tmp_path / "20260611_XX.zip").write_bytes(b"not a zip at all")
     dataset = fm.read_campaign(tmp_path)
     assert dataset.count("observation") == 1
+    assert len(dataset.ingest_failures) == 1
+    assert dataset.ingest_failures[0].input_kind == "qfield_archive"
+    assert dataset.ingest_failures[0].stage == "open_archive"
+
+
+def test_only_corrupt_archives_are_a_data_error_with_failed_count(tmp_path):
+    (tmp_path / "20260611_XX.zip").write_bytes(b"not a zip at all")
+
+    with pytest.raises(fm.FieldMappingError, match=r"1 failed") as raised:
+        fm.read_campaign(tmp_path)
+    assert raised.value.ingest_failures[0].stage == "open_archive"
+
+
+def test_unreadable_layer_is_retained_while_other_layers_are_ingested(tmp_path, monkeypatch):
+    _archive(
+        tmp_path,
+        "20260610_11AZ",
+        {
+            "observation": _points(["A1"]),
+            "sample": _points(["S1"], id_column="sample_id"),
+        },
+    )
+    original = gpd.read_file
+
+    def selective_read(*args, layer=None, **kwargs):
+        if layer == "observation":
+            raise OSError("synthetic unreadable observation layer")
+        return original(*args, layer=layer, **kwargs)
+
+    monkeypatch.setattr(gpd, "read_file", selective_read)
+    dataset = fm.read_campaign(tmp_path)
+
+    assert dataset.count("observation") == 0
+    assert dataset.count("sample") == 1
+    assert len(dataset.ingest_failures) == 1
+    assert dataset.ingest_failures[0].layer == "observation"
+    assert "synthetic unreadable" in dataset.ingest_failures[0].error
+
+
+def test_no_readable_capture_layer_is_a_data_error(tmp_path, monkeypatch):
+    _archive(tmp_path, "20260610_11AZ", {"observation": _points(["A1"])})
+
+    def unreadable(*_args, **_kwargs):
+        raise OSError("synthetic unreadable database")
+
+    monkeypatch.setattr(gpd, "read_file", unreadable)
+    with pytest.raises(fm.FieldMappingError, match="none of 1 QField capture"):
+        fm.read_campaign(tmp_path)
 
 
 def test_unrecognised_layers_are_reported_rather_than_dropped_in_silence(tmp_path):

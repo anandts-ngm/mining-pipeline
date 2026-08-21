@@ -923,9 +923,7 @@ def write_terrain_stack(
                 )
                 elevation = source.read(1, window=padded, boundless=True, masked=True)
                 invalid = np.ma.getmaskarray(elevation)
-                values = elevation.astype("float64").filled(np.nan)
-                mean = np.nanmean(values)
-                values = np.where(np.isnan(values), mean if np.isfinite(mean) else 0.0, values)
+                values = dem.fill_nan_with_mean(elevation.astype("float64").filled(np.nan))
                 inner = (slice(halo, -halo), slice(halo, -halo))
                 invalid_inner = invalid[inner]
 
@@ -1022,9 +1020,7 @@ def write_terrain_products(
                 )
                 elevation = source.read(1, window=padded, boundless=True, masked=True)
                 invalid = np.ma.getmaskarray(elevation)
-                values = elevation.astype("float64").filled(np.nan)
-                mean = np.nanmean(values)
-                values = np.where(np.isnan(values), mean if np.isfinite(mean) else 0.0, values)
+                values = dem.fill_nan_with_mean(elevation.astype("float64").filled(np.nan))
                 hs = dem.hillshade(values, source.res[0], source.res[1])[1:-1, 1:-1]
                 sl = dem.slope_degrees(values, source.res[0], source.res[1])[1:-1, 1:-1]
                 invalid_inner = invalid[1:-1, 1:-1]

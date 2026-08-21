@@ -115,6 +115,7 @@ SHA-256_Checksum_Register.csv
 .env
 .env.*
 !.env.example
+*.local.yaml
 *.pem
 *.key
 *.p8

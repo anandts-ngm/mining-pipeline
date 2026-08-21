@@ -12,15 +12,17 @@ mining_pipeline phase00 / phase01 / ... --dry-run   # run a single phase
 from __future__ import annotations
 
 import contextlib
+import json
 import sys
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal, Never, cast
 
 import typer
 
 from mining_pipeline.ai_cli import ai_app
-from mining_pipeline.config import ProjectConfig
+from mining_pipeline.config import ProjectConfig, migrate_config_file
 from mining_pipeline.core.evidence_manifest import (
     EvidenceAuthorityResolver,
     EvidenceExecutionMode,
@@ -36,15 +38,24 @@ from mining_pipeline.core.execution_policy import (
 from mining_pipeline.core.local_evidence_intake import register_local_evidence
 from mining_pipeline.core.raw_guard import RawIntegrityError
 from mining_pipeline.core.run_storage import RunStorageError
+from mining_pipeline.core.storage_maintenance import (
+    StorageAudit,
+    StorageMaintenanceError,
+    TreeUsage,
+    apply_storage_gc,
+    audit_storage,
+    plan_storage_gc,
+)
+from mining_pipeline.engine.code_identity import CodeIdentityError
+from mining_pipeline.engine.input_snapshot import InputSnapshotError
+from mining_pipeline.engine.phase_registry import PHASE_SPECS
 from mining_pipeline.pipeline import (
-    PHASE_CLASSES,
     MissingRawDataError,
     PathTooLongError,
     SelectionError,
-    build_registry,
     load_project,
     run_pipeline,
-    select_phases,
+    select_phase_ids,
     validate_raw_inputs,
 )
 from mining_pipeline.readiness_cli import readiness_app
@@ -59,6 +70,8 @@ _RUN_ERRORS = (
     RunStorageError,
     EvidenceManifestError,
     ExecutionPolicyError,
+    InputSnapshotError,
+    CodeIdentityError,
 )
 _PHASE_COMMAND_ERRORS = (ValueError,) + _RUN_ERRORS
 
@@ -96,10 +109,26 @@ evidence_app = typer.Typer(
     help="Verify immutable evidence authority selected by manifest identity.",
 )
 app.add_typer(evidence_app, name="evidence")
+config_app = typer.Typer(
+    add_completion=False,
+    help=(
+        "Inspect and migrate project configuration. Machine paths may live in an adjacent "
+        "<name>.local.yaml path-only overlay."
+    ),
+    no_args_is_help=True,
+)
+app.add_typer(config_app, name="config")
+storage_app = typer.Typer(
+    add_completion=False,
+    help="Audit pipeline storage and explicitly apply safe cleanup plans.",
+    no_args_is_help=True,
+)
+app.add_typer(storage_app, name="storage")
 
 _CONFIG_OPT = typer.Option(
     "config/areas/buduunkhad.yaml", "--config", "-c", help="Path to project.yaml."
 )
+_PHASE_IDS = frozenset(spec.id for spec in PHASE_SPECS)
 
 
 def _echo_manifest(manifest, runs_root: Path) -> None:
@@ -193,9 +222,10 @@ def _curate_and_upload_results(
 def list_phases() -> None:
     """List the registered phases in workflow order."""
     typer.echo("Registered phases (00 -> 99):")
-    for cls in PHASE_CLASSES:
-        built = "BUILD" if cls.mode == "build" else "ORCH "
-        typer.echo(f"  {cls.id}  [{built}]  {cls.name}")
+    for spec in PHASE_SPECS:
+        built = "BUILD" if spec.mode == "build" else "ORCH "
+        status = spec.implementation.value.upper()
+        typer.echo(f"  {spec.id}  [{built}]  [{status:<9}]  {spec.name}")
 
 
 @app.command("info")
@@ -205,6 +235,7 @@ def info(config: Path = _CONFIG_OPT) -> None:
     typer.echo(
         f"Project:        {cfg.project.name} ({cfg.project.project_code} / {cfg.project.license_code})"
     )
+    typer.echo(f"Config schema:  {cfg.schema_version}")
     typer.echo(f"Project slug:   {cfg.project.storage_slug}")
     if cfg.project_root is not None:
         typer.echo(f"Project root:   {cfg.project_root}")
@@ -221,6 +252,260 @@ def info(config: Path = _CONFIG_OPT) -> None:
     typer.echo(f"Register:       {cfg.register_path}  ({len(register)} inputs)")
     typer.echo(f"Buffers (m):    {cfg.boundary.buffers_m}")
     typer.echo(f"Master layers:  {len(cfg.master_gpkg_layers)}")
+    automated = sum(spec.implementation.value == "automated" for spec in PHASE_SPECS)
+    typer.echo(
+        f"Phases:         {len(PHASE_SPECS)} registered "
+        f"({automated} automated, {len(PHASE_SPECS) - automated} stub)"
+    )
+
+
+@config_app.command("migrate")
+def migrate_project_config(
+    config: Path = _CONFIG_OPT,
+    output: Path | None = typer.Option(
+        None,
+        "--output",
+        "-o",
+        help="Destination beside the source; defaults to <name>.v2.yaml.",
+    ),
+    in_place: bool = typer.Option(
+        False,
+        "--in-place",
+        help="Explicitly replace the source using an atomic write.",
+    ),
+    overwrite: bool = typer.Option(
+        False,
+        "--overwrite",
+        help="Allow replacement when --output already exists.",
+    ),
+) -> None:
+    """Write canonical value-only YAML using the current config schema."""
+
+    if in_place and output is not None:
+        typer.secho("--in-place and --output are mutually exclusive", fg="red", err=True)
+        raise typer.Exit(2)
+    destination = config if in_place else output
+    try:
+        result = migrate_config_file(
+            config,
+            destination,
+            overwrite=overwrite or in_place,
+        )
+    except (OSError, ValueError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+    typer.secho(f"Migrated config: {result.destination}", fg="green")
+    typer.echo(
+        f"Schema: {result.source_schema_version} -> {result.target_schema_version}; "
+        f"content changed: {'yes' if result.changed else 'no'}"
+    )
+
+
+def _storage_audit(config: Path) -> StorageAudit:
+    cfg, _register = load_project(config)
+    return audit_storage(
+        cfg.runs_root,
+        cfg.output_root,
+        cfg.results_root,
+        cfg.evidence_root,
+    )
+
+
+def _json_default(value: object) -> str:
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    raise TypeError(f"cannot encode {type(value).__name__} as JSON")
+
+
+def _echo_json(value: object) -> None:
+    typer.echo(
+        json.dumps(
+            value,
+            default=_json_default,
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        )
+    )
+
+
+def _audit_json(audit: StorageAudit) -> dict[str, object]:
+    payload = asdict(audit)
+    payload.update(
+        {
+            "protected_run_ids": audit.protected_run_ids,
+            "active_run_ids": audit.active_run_ids,
+            "orphan_run_ids": tuple(entry.run_id for entry in audit.orphan_runs),
+            "incomplete_staging_run_ids": tuple(entry.run_id for entry in audit.incomplete_staging),
+        }
+    )
+    return payload
+
+
+def _format_bytes(value: int) -> str:
+    amount = float(value)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if amount < 1024.0 or unit == "TiB":
+            return f"{amount:.1f} {unit}"
+        amount /= 1024.0
+    raise AssertionError("unreachable")
+
+
+def _tree_line(label: str, usage: TreeUsage) -> str:
+    state = "missing" if not usage.exists else f"{usage.file_count} files"
+    return f"  {label:<8} {_format_bytes(usage.size_bytes):>11}  {state}"
+
+
+def _abort_storage(exc: Exception) -> Never:
+    typer.secho(str(exc), fg="red", err=True)
+    raise typer.Exit(2) from exc
+
+
+@storage_app.command("audit")
+def storage_audit(
+    config: Path = _CONFIG_OPT,
+    as_json: bool = typer.Option(False, "--json", help="Render the complete audit as JSON."),
+) -> None:
+    """Inspect owned storage and durable run references without changing files."""
+
+    try:
+        audit = _storage_audit(config)
+    except (OSError, ValueError, StorageMaintenanceError) as exc:
+        _abort_storage(exc)
+    if as_json:
+        _echo_json(_audit_json(audit))
+        return
+    typer.echo(f"Storage audit {audit.audit_id}")
+    typer.echo(_tree_line("runs", audit.runs_usage))
+    typer.echo(_tree_line("current", audit.current_usage))
+    typer.echo(_tree_line("results", audit.results_usage))
+    typer.echo(_tree_line("evidence", audit.evidence_usage))
+    typer.echo(f"  protected runs       {len(audit.protected_run_ids)}")
+    typer.echo(f"  unreferenced runs    {len(audit.orphan_runs)}")
+    typer.echo(f"  incomplete staging   {len(audit.incomplete_staging)}")
+    typer.echo(f"  protection complete  {'yes' if audit.protection_complete else 'no'}")
+    for warning in audit.warnings:
+        typer.secho(f"  ! {warning}", fg="yellow")
+    typer.echo("Read-only audit; no files changed.")
+
+
+@storage_app.command("gc")
+def storage_gc(
+    config: Path = _CONFIG_OPT,
+    target: list[str] | None = typer.Option(
+        None,
+        "--target",
+        "--target-id",
+        help="Exact target ID from this plan; repeat to select multiple targets.",
+    ),
+    apply: bool = typer.Option(
+        False,
+        "--apply",
+        help="Delete only the explicitly selected target IDs after revalidation.",
+    ),
+    include_orphan_runs: bool = typer.Option(
+        True,
+        "--orphan-runs/--no-orphan-runs",
+        help="Include unreferenced complete or failed run directories in the plan.",
+    ),
+    include_recoverable_staging: bool = typer.Option(
+        False,
+        "--include-recoverable-staging",
+        help="Include staging from failed, incomplete, or invalid runs in the plan.",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Render the plan and result as JSON."),
+) -> None:
+    """Plan cleanup; deletion requires both --apply and explicit --target IDs."""
+
+    selected = tuple(target or ())
+    if apply and not selected:
+        _abort_storage(ValueError("--apply requires one or more explicit --target IDs"))
+    try:
+        audit = _storage_audit(config)
+        plan = plan_storage_gc(
+            audit,
+            include_orphan_runs=include_orphan_runs,
+            include_recoverable_staging=include_recoverable_staging,
+        )
+        result = apply_storage_gc(plan, target_ids=selected, apply=apply) if selected else None
+    except (OSError, ValueError, StorageMaintenanceError) as exc:
+        _abort_storage(exc)
+    if as_json:
+        _echo_json(
+            {
+                "mutated": bool(result and result.deleted_target_ids),
+                "plan": asdict(plan),
+                "result": asdict(result) if result is not None else None,
+            }
+        )
+        return
+    typer.echo(f"Storage cleanup plan {plan.plan_id}")
+    if not plan.targets:
+        typer.echo("  no eligible targets")
+    for item in plan.targets:
+        marker = "*" if item.target_id in selected else " "
+        typer.echo(
+            f" {marker} {item.target_id:<36} {_format_bytes(item.size_bytes):>11}  {item.reason}"
+        )
+    if result is None:
+        typer.echo("Preview only; pass explicit --target IDs to select from this plan.")
+    elif not apply:
+        typer.echo(
+            f"Preview only; selected {_format_bytes(result.planned_reclaim_bytes)}. "
+            "No files changed."
+        )
+    else:
+        typer.secho(
+            f"Deleted {len(result.deleted_target_ids)} target(s); "
+            f"reclaimed {_format_bytes(result.reclaimed_bytes)}.",
+            fg="green",
+        )
+
+
+@storage_app.command("dedupe")
+def storage_dedupe(
+    config: Path = _CONFIG_OPT,
+    as_json: bool = typer.Option(False, "--json", help="Render the report as JSON."),
+) -> None:
+    """Report potential copy overhead; never hash content or change files."""
+
+    try:
+        audit = _storage_audit(config)
+    except (OSError, ValueError, StorageMaintenanceError) as exc:
+        _abort_storage(exc)
+    completed_staging_bytes = sum(
+        entry.staging_usage.size_bytes
+        for entry in audit.runs
+        if entry.state == "complete" and entry.has_incomplete_staging
+    )
+    compatibility_view_bytes = audit.current_usage.size_bytes + audit.results_usage.size_bytes
+    report = {
+        "audit_id": audit.audit_id,
+        "mode": "report-only",
+        "mutated": False,
+        "content_verified": False,
+        "potential_copy_bytes": {
+            "current_and_results_views": compatibility_view_bytes,
+            "completed_run_staging": completed_staging_bytes,
+        },
+        "note": (
+            "Metadata-only opportunity bounds; equal content is not claimed. "
+            "No files were hashed, linked, moved, or deleted."
+        ),
+    }
+    if as_json:
+        _echo_json(report)
+        return
+    typer.echo("Storage dedupe opportunity report")
+    typer.echo(
+        f"  current/results compatibility views  {_format_bytes(compatibility_view_bytes):>11}"
+    )
+    typer.echo(
+        f"  completed-run staging                {_format_bytes(completed_staging_bytes):>11}"
+    )
+    typer.echo(report["note"])
 
 
 @app.command("intake")
@@ -414,12 +699,7 @@ def publish_deliverables(
     source_runs: dict[str, str] = {}
     for selector in source_run or []:
         phase_id, separator, run_id = selector.partition("=")
-        if (
-            separator != "="
-            or phase_id not in {phase.id for phase in PHASE_CLASSES}
-            or not run_id
-            or phase_id in source_runs
-        ):
+        if separator != "=" or phase_id not in _PHASE_IDS or not run_id or phase_id in source_runs:
             typer.secho(
                 "Each --source-run must be a unique registered PHASE=RUN_ID selector.", fg="red"
             )
@@ -563,10 +843,9 @@ def backup_raw(
 
 def _parse_input_run_selectors(selectors: list[str] | None) -> dict[str, str]:
     result: dict[str, str] = {}
-    known = {phase.id for phase in PHASE_CLASSES}
     for selector in selectors or []:
         phase_id, separator, run_id = selector.partition("=")
-        if separator != "=" or phase_id not in known or not run_id or phase_id in result:
+        if separator != "=" or phase_id not in _PHASE_IDS or not run_id or phase_id in result:
             raise SelectionError(
                 "Each --input-run must be a unique registered predecessor PHASE=RUN_ID selector."
             )
@@ -576,10 +855,9 @@ def _parse_input_run_selectors(selectors: list[str] | None) -> dict[str, str]:
 
 def _parse_phase_mode_selectors(selectors: list[str] | None) -> dict[str, ExecutionMode]:
     result: dict[str, ExecutionMode] = {}
-    known = {phase.id for phase in PHASE_CLASSES}
     for selector in selectors or []:
         phase_id, separator, raw_mode = selector.partition("=")
-        if separator != "=" or phase_id not in known or not raw_mode or phase_id in result:
+        if separator != "=" or phase_id not in _PHASE_IDS or not raw_mode or phase_id in result:
             raise SelectionError("Each --phase-mode must be a unique selected PHASE=MODE selector.")
         try:
             result[phase_id] = ExecutionMode(raw_mode)
@@ -677,13 +955,13 @@ def run(
     cfg, register = load_project(config, ai_config_path=resolved_ai_config)
     only_list = [s.strip() for s in only.split(",") if s.strip()] if only else None
     try:
-        selected = select_phases(build_registry(), from_=from_, to=to, only=only_list)
+        selected_ids = select_phase_ids(from_=from_, to=to, only=only_list)
         ai_selected = (
             not dry_run
             and live_ai
             and cfg.ai.enabled
             and cfg.ai.phase03_workflow is not None
-            and any(phase.id == "03" for phase in selected)
+            and "03" in selected_ids
         )
         if ai_selected and not (ai_approved_by or "").strip():
             raise SelectionError("AI-first Phase 03 requires --ai-approved-by for this exact run")
@@ -779,12 +1057,7 @@ def run(
         except (OSError, ValueError, RuntimeError) as exc:
             typer.secho(f"AI-first Phase 03 failed: {exc}", fg="red", err=True)
             raise typer.Exit(2) from exc
-    elif (
-        not dry_run
-        and not live_ai
-        and cfg.ai.enabled
-        and any(phase.id == "03" for phase in selected)
-    ):
+    elif not dry_run and not live_ai and cfg.ai.enabled and "03" in selected_ids:
         typer.secho(
             "AI-first Phase 03 not executed; use --ai for live provider calls.", fg="yellow"
         )
@@ -1021,8 +1294,8 @@ def import_local_layer_evidence(
 
 
 # Register one command per phase: phase00, phase01, ... phase99.
-for _cls in PHASE_CLASSES:
-    app.command(f"phase{_cls.id}")(_make_phase_command(_cls.id, _cls.name))
+for _spec in PHASE_SPECS:
+    app.command(f"phase{_spec.id}")(_make_phase_command(_spec.id, _spec.name))
 
 
 def main() -> None:  # pragma: no cover - console-script entry

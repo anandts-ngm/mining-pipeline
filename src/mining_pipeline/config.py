@@ -1,9 +1,4 @@
-"""Typed configuration and input-register loading.
-
-Everything the pipeline needs to know that is *not* derivable from the data lives
-in ``config/areas/buduunkhad.yaml`` (constants/paths) and ``config/input_register.csv`` (the
-79 raw inputs). Both are validated here on load so we fail early and clearly.
-"""
+"""Typed project configuration and input-register loading."""
 
 from __future__ import annotations
 
@@ -11,10 +6,12 @@ import csv
 import os
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
-from typing import Literal, Self
+from tempfile import NamedTemporaryFile
+from typing import Literal, Self, cast
 
 import yaml
 from pydantic import (
@@ -28,24 +25,19 @@ from pydantic import (
     model_validator,
 )
 
-#: One per-machine project root can define the standard local storage layout.
+CURRENT_CONFIG_SCHEMA_VERSION = "2.0.0"
+LOCAL_CONFIG_ENV = "MINING_PIPELINE_LOCAL_CONFIG"
+
 PROJECT_ROOT_ENV = "MINING_PIPELINE_PROJECT_ROOT"
-#: Generic bases namespace future exploration areas by their validated project slug.
 PIPELINE_WORK_ROOT_ENV = "MINING_PIPELINE_WORK_ROOT"
 PIPELINE_OUTPUTS_ROOT_ENV = "MINING_PIPELINE_OUTPUTS_ROOT"
 PIPELINE_DRIVE_ROOT_ENV = "MINING_PIPELINE_DRIVE_ROOT"
-#: Specific overrides remain available for non-standard deployments. These name an exact
-#: directory and are NOT namespaced by area, which is the whole difference from the generic
-#: bases above. The work override carries EXACT in its name because dropping the old
-#: BUDUUNKHAD_ prefix would otherwise have collided it with the generic base and silently
-#: shadowed it.
 RAW_ROOT_ENV = "MINING_PIPELINE_RAW_ROOT"
 OUTPUT_ROOT_ENV = "MINING_PIPELINE_OUTPUT_ROOT"
 WORK_ROOT_ENV = "MINING_PIPELINE_EXACT_WORK_ROOT"
 RESULTS_ROOT_ENV = "MINING_PIPELINE_RESULTS_ROOT"
 RESULTS_MIRROR_ROOT_ENV = "MINING_PIPELINE_RESULTS_MIRROR_ROOT"
 RESULTS_UPLOAD_ROOT_ENV = "MINING_PIPELINE_RESULTS_UPLOAD_ROOT"
-#: Read-only root containing the acquired Phase 05 drone/LiDAR campaign.
 PHASE05_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE05_SOURCE_ROOT"
 PHASE06_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE06_SOURCE_ROOT"
 
@@ -310,14 +302,9 @@ class Phase05SurveyConfig(BaseModel):
     #: campaign's ~130 points/m2 a 0.5 m cell averages roughly 32 returns, and 0.25 m remains well
     #: supported if finer micro-relief is wanted.
     terrain_grid_resolution_m: float = 0.5
-    #: Write each block's gridded DTM/DSM back beside the point cloud it came from.
-    #:
-    #: The campaign directory is the source of truth for a block: its cloud, its orthophoto, and
-    #: now the terrain those imply. Keeping them together means anything reading a block reads a
-    #: complete one, rather than having to know where this pipeline happens to put its outputs.
-    #: The sealed copy under the run remains the deliverable; this is a mirror of it. Never
-    #: applies to the registered raw archive, which stays byte-stable under its checksum baseline.
-    write_terrain_to_campaign: bool = True
+    #: Legacy opt-in mirror for gridded DTM/DSM files. Disabled so configured acquisition sources
+    #: remain immutable; sealed run artifacts are the authoritative derived products.
+    write_terrain_to_campaign: bool = False
     #: Contour interval for the drone terrain, in metres.
     #:
     #: The temptation is to match the interval to the grid — the DTM resolves 0.5 m, so contour
@@ -622,6 +609,7 @@ class ProjectConfig(BaseModel):
         extra="forbid", validate_assignment=True, revalidate_instances="always"
     )
 
+    schema_version: Literal["2.0.0"] = CURRENT_CONFIG_SCHEMA_VERSION
     project: ProjectMeta
     crs: CRSConfig
     paths: PathsConfig
@@ -702,7 +690,7 @@ class ProjectConfig(BaseModel):
         handler: SerializerFunctionWrapHandler,
         info: SerializationInfo,
     ) -> dict[str, object]:
-        """Keep the pre-AI serialized shape unless callers opt into ``ai-v1``."""
+        """Keep the original serialized shape unless callers request a versioned shape."""
         data = handler(self)
         project = data.get("project")
         if isinstance(project, dict):
@@ -710,6 +698,7 @@ class ProjectConfig(BaseModel):
         context = info.context or {}
         version = context.get("config_serialization_version", "legacy")
         if version == "legacy":
+            data.pop("schema_version", None)
             data.pop("ai", None)
             # Additive engine capability, like ``ai``: a project that says nothing about its
             # campaign layout or its own source locations gets the previous behaviour, and the
@@ -731,7 +720,7 @@ class ProjectConfig(BaseModel):
                 paths.pop("phase08_journal_source", None)
                 paths.pop("phase08_geochem_source", None)
                 paths.pop("phase08_pxrf_source", None)
-        elif version != "ai-v1":
+        elif version not in {"ai-v1", "v2"}:
             raise ValueError(f"unsupported config serialization version: {version!r}")
         return data
 
@@ -1038,6 +1027,25 @@ def load_ai_config(config_path: Path | str) -> AIConfig:
 _MAX_EXTENDS_DEPTH = 4
 
 
+@dataclass(frozen=True)
+class ConfigMigrationResult:
+    """One deterministic project-config migration."""
+
+    source: Path
+    destination: Path
+    source_schema_version: str
+    target_schema_version: str
+    changed: bool
+
+
+def _read_yaml_mapping(path: Path) -> dict[str, object]:
+    with path.open(encoding="utf-8") as handle:
+        loaded = yaml.safe_load(handle) or {}
+    if not isinstance(loaded, dict) or any(not isinstance(key, str) for key in loaded):
+        raise ValueError(f"project config must be a YAML mapping with string keys: {path}")
+    return loaded
+
+
 def _repository_base_dir(config_path: Path) -> Path:
     """The repository root, against which relative config paths resolve.
 
@@ -1053,7 +1061,9 @@ def _repository_base_dir(config_path: Path) -> Path:
     return resolved.parent.parent
 
 
-def _merge_area_documents(base: dict, override: dict) -> dict:
+def _merge_area_documents(
+    base: dict[str, object], override: Mapping[str, object]
+) -> dict[str, object]:
     """Overlay a survey area's document onto the licence it extends.
 
     Merges one level deep per mapping so an area can override a single path — its own Phase 05
@@ -1064,19 +1074,20 @@ def _merge_area_documents(base: dict, override: dict) -> dict:
     for key, value in override.items():
         existing = merged.get(key)
         if isinstance(existing, dict) and isinstance(value, dict):
-            merged[key] = _merge_area_documents(existing, value)
+            merged[key] = _merge_area_documents(
+                cast(dict[str, object], existing), cast(dict[str, object], value)
+            )
         else:
             merged[key] = value
     return merged
 
 
-def _load_area_document(config_path: Path, *, depth: int = 0) -> dict:
+def _load_area_document(config_path: Path, *, depth: int = 0) -> dict[str, object]:
     """Read one area config, resolving ``extends`` against its sibling licence config."""
 
     if depth > _MAX_EXTENDS_DEPTH:
         raise ValueError(f"area config extends chain is too deep: {config_path}")
-    with config_path.open(encoding="utf-8") as handle:
-        data = yaml.safe_load(handle) or {}
+    data = _read_yaml_mapping(config_path)
     parent_name = data.pop("extends", None)
     if parent_name is None:
         return data
@@ -1091,10 +1102,134 @@ def _load_area_document(config_path: Path, *, depth: int = 0) -> dict:
     return _merge_area_documents(parent, data)
 
 
+def _local_overlay_path(config_path: Path, explicit: Path | str | None) -> Path | None:
+    configured = explicit
+    if configured is None:
+        configured = os.environ.get(LOCAL_CONFIG_ENV) or None
+    if configured is not None:
+        path = Path(configured).expanduser()
+        if not path.is_absolute():
+            path = config_path.parent / path
+        if not path.is_file():
+            raise FileNotFoundError(f"Local config overlay not found: {path}")
+        return path
+
+    candidate = config_path.with_name(f"{config_path.stem}.local{config_path.suffix}")
+    return candidate if candidate.is_file() else None
+
+
+def _load_local_overlay(path: Path) -> dict[str, object]:
+    """Load machine paths without allowing an overlay to change project identity."""
+
+    overlay = _read_yaml_mapping(path)
+    unexpected = set(overlay) - {"paths"}
+    if unexpected:
+        names = ", ".join(sorted(unexpected))
+        raise ValueError(f"local config overlay may contain only 'paths'; found: {names}")
+    paths = overlay.get("paths")
+    if paths is not None and not isinstance(paths, dict):
+        raise ValueError(f"local config overlay 'paths' must be a mapping: {path}")
+    return overlay
+
+
+def migrate_config_document(document: Mapping[str, object]) -> dict[str, object]:
+    """Return the canonical current-schema form of a legacy config document."""
+
+    if any(not isinstance(key, str) for key in document):
+        raise ValueError("project config keys must be strings")
+    source_version = document.get("schema_version")
+    if source_version not in {None, CURRENT_CONFIG_SCHEMA_VERSION}:
+        raise ValueError(f"unsupported project config schema version: {source_version!r}")
+    return {
+        "schema_version": CURRENT_CONFIG_SCHEMA_VERSION,
+        **{key: value for key, value in document.items() if key != "schema_version"},
+    }
+
+
+def _dump_config_document(document: Mapping[str, object]) -> str:
+    return yaml.safe_dump(
+        dict(document),
+        allow_unicode=True,
+        default_flow_style=False,
+        sort_keys=False,
+        width=100,
+    )
+
+
+def _write_migrated_config(path: Path, content: str, *, overwrite: bool) -> None:
+    if not overwrite:
+        with path.open("x", encoding="utf-8", newline="\n") as handle:
+            handle.write(content)
+        return
+
+    temporary_name: str | None = None
+    try:
+        with NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            newline="\n",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            temporary_name = handle.name
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_name, path)
+    finally:
+        if temporary_name is not None:
+            Path(temporary_name).unlink(missing_ok=True)
+
+
+def migrate_config_file(
+    source: Path | str,
+    destination: Path | str | None = None,
+    *,
+    overwrite: bool = False,
+) -> ConfigMigrationResult:
+    """Write a validated, deterministic v2 config without implicit replacement.
+
+    The default destination is ``<source>.v2.yaml`` beside the source. In-place migration
+    therefore requires callers to pass the source as ``destination`` and set ``overwrite=True``.
+    """
+
+    source_path = Path(source)
+    if not source_path.is_file():
+        raise FileNotFoundError(f"Project config not found: {source_path}")
+    destination_path = (
+        Path(destination)
+        if destination is not None
+        else source_path.with_name(f"{source_path.stem}.v2{source_path.suffix}")
+    )
+    if destination_path.parent.resolve() != source_path.parent.resolve():
+        raise ValueError(
+            "migrated configs must stay beside their source so relative paths remain stable"
+        )
+    if destination_path.exists() and not overwrite:
+        raise FileExistsError(f"Refusing to overwrite existing config: {destination_path}")
+
+    load_config(source_path)
+    source_bytes = source_path.read_bytes()
+    source_document = _read_yaml_mapping(source_path)
+    source_version = str(source_document.get("schema_version") or "legacy")
+    content = _dump_config_document(migrate_config_document(source_document))
+    _write_migrated_config(destination_path, content, overwrite=overwrite)
+    return ConfigMigrationResult(
+        source=source_path,
+        destination=destination_path,
+        source_schema_version=source_version,
+        target_schema_version=CURRENT_CONFIG_SCHEMA_VERSION,
+        changed=source_bytes != content.encode("utf-8"),
+    )
+
+
 def load_config(
     config_path: Path | str = "config/areas/buduunkhad.yaml",
     *,
     ai_config_path: Path | str | None = None,
+    local_config_path: Path | str | None = None,
 ) -> ProjectConfig:
     """Load ``project.yaml`` into a validated :class:`ProjectConfig`.
 
@@ -1105,6 +1240,9 @@ def load_config(
     if not config_path.exists():
         raise FileNotFoundError(f"Project config not found: {config_path}")
     data = _load_area_document(config_path)
+    overlay_path = _local_overlay_path(config_path, local_config_path)
+    if overlay_path is not None:
+        data = _merge_area_documents(data, _load_local_overlay(overlay_path))
 
     base_dir = _repository_base_dir(config_path)
     data["base_dir"] = base_dir

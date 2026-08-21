@@ -20,7 +20,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from mining_pipeline.ai.fingerprint import sha256_value
-from mining_pipeline.core import naming, paths, pdf_map, registers, vector_io
+from mining_pipeline.core import naming, pdf_map, registers, vector_io
 from mining_pipeline.core.deposit_models import (
     DEPOSIT_MODEL_SCORING_CRITERIA,
     DEPOSIT_MODELS,
@@ -35,6 +35,7 @@ from mining_pipeline.core.evidence_manifest import (
     ResolvedEvidence,
     phase03_target_accepts,
 )
+from mining_pipeline.core.execution_policy import ExecutionMode
 from mining_pipeline.core.gates import GateDecision, evaluate_gate
 from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
 from mining_pipeline.core.source_traceability import (
@@ -329,6 +330,7 @@ class Phase03GeologySynthesis(Phase):
     id = "03"
     name = "Geological, Metallogenic and CMCS Synthesis (incl. 03A Deposit Model)"
     mode = "orchestrate"
+    consumes_raw_archive = False
     # Input 79 is absent deliberately, not by oversight. The register names Phase 03 as its
     # owner, but 79 is the hand-interpreted 1:25,000 geology scan and its methodology action is
     # "scan QA/QC; georeference; digitize" — work that must happen before any phase can read it,
@@ -367,7 +369,7 @@ class Phase03GeologySynthesis(Phase):
             qaqc,
             condition=self.gate_condition,
             override=False,
-            pending_blocks=True,
+            pending_blocks=ctx.execution_mode_for(self.id) is not ExecutionMode.AUTOMATED,
             pending_override_allowed=False,
         )
 
@@ -1560,8 +1562,8 @@ class Phase03GeologySynthesis(Phase):
         from mining_pipeline.core import qgis_project
         from mining_pipeline.core.drone_survey import display_range
 
-        phase02 = ctx.config.output_root / paths.PHASE_DIRS["02"]
-        if not phase02.is_dir():
+        phase02 = ctx.optional_phase_dir("02")
+        if phase02 is None or not phase02.is_dir():
             return None
         rasters = {p.name: p for p in phase02.rglob("*.tif")}
         vectors = {p.name: p for p in phase02.rglob("*.gpkg")}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from functools import cache, lru_cache
 from importlib import resources
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -852,6 +853,7 @@ class Phase04MigrationContract(BaseModel):
         return self
 
 
+@cache
 def load_phase_methodology(phase_id: str) -> PhaseMethodology:
     if phase_id not in {f"{value:02d}" for value in range(6)}:
         raise MethodologyError(f"unsupported methodology phase: {phase_id}")
@@ -867,20 +869,24 @@ def load_phase_methodology(phase_id: str) -> PhaseMethodology:
     return phase
 
 
+@lru_cache(maxsize=1)
 def load_authority_registry() -> AuthorityRegistry:
     return AuthorityRegistry.model_validate(_load_packaged_yaml("authority.yaml"))
 
 
+@lru_cache(maxsize=1)
 def load_discrepancy_registry() -> DiscrepancyRegistry:
     return DiscrepancyRegistry.model_validate(_load_packaged_yaml("discrepancies.yaml"))
 
 
+@lru_cache(maxsize=1)
 def load_automation_boundaries() -> AutomationBoundariesRegistry:
     return AutomationBoundariesRegistry.model_validate(
         _load_packaged_yaml("automation_boundaries.yaml")
     )
 
 
+@lru_cache(maxsize=1)
 def load_automation_readiness() -> AutomationReadinessRegistry:
     registry = AutomationReadinessRegistry.model_validate(
         _load_packaged_yaml("automation_readiness.yaml")
@@ -978,21 +984,26 @@ def load_phase04_migration_contract() -> Phase04MigrationContract:
     return contract
 
 
-def _load_packaged_yaml(filename: str) -> object:
+def methodology_resource_bytes(filename: str) -> bytes:
+    """Read methodology bytes from the same packaged authority used by runtime loaders."""
+
     try:
         resource = resources.files("mining_pipeline").joinpath("methodology_data", filename)
-        text = resource.read_text(encoding="utf-8")
-    except (FileNotFoundError, UnicodeError, OSError):
+        return resource.read_bytes()
+    except (FileNotFoundError, OSError):
         try:
             checkout = Path(__file__).parents[3] / "config" / "methodology" / filename
-            text = checkout.read_text(encoding="utf-8")
-        except (FileNotFoundError, UnicodeError, OSError) as exc:
+            return checkout.read_bytes()
+        except (FileNotFoundError, OSError) as exc:
             raise MethodologyError(
                 f"packaged methodology resource is unavailable: {filename}"
             ) from exc
+
+
+def _load_packaged_yaml(filename: str) -> object:
     try:
-        return _parse_yaml(text)
-    except yaml.YAMLError as exc:
+        return _parse_yaml(methodology_resource_bytes(filename).decode("utf-8"))
+    except (UnicodeError, yaml.YAMLError) as exc:
         raise MethodologyError(f"packaged methodology YAML is invalid: {filename}") from exc
 
 

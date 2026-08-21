@@ -1,0 +1,279 @@
+"""Configured field and assay candidates cannot disappear behind a successful phase."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pandas as pd
+import pytest
+
+from mining_pipeline.core import rock_sampling
+from mining_pipeline.core.qaqc import Decision
+from mining_pipeline.phases.phase06_recon_pxrf import Phase06DataError, Phase06ReconPXRF
+from mining_pipeline.phases.phase07_rock_chip_sampling import (
+    Phase07DataError,
+    Phase07RockChipSampling,
+)
+from mining_pipeline.phases.phase08_orientation_geochem import (
+    Phase08DataError,
+    Phase08OrientationGeochem,
+)
+
+
+class _PXRFContext:
+    config = SimpleNamespace(target_epsg=32647)
+
+    @staticmethod
+    def data_name(description, *, ext, **_kwargs):
+        return f"{description}.{ext}"
+
+
+def _write_pxrf(path):
+    pd.DataFrame(
+        {
+            "Instrument Serial Num": [840502],
+            "Reading #": [1],
+            "Method Name": ["Geochem(3-Beam)"],
+            "Test Label": [1],
+            " Units": ["PPM"],
+            "Cu Concentration": [120.0],
+            "Cu Error1s": [5.0],
+        }
+    ).to_excel(path, index=False)
+    return path
+
+
+def _write_certificate(path, sample_ids):
+    rows = [
+        f'"{path.stem}      {len(sample_ids)}              42"',
+        "Received 17-Jun-26,",
+        "Reported 05-Jul-26,",
+        '"260617-9","Au"',
+        '"METHOD","FAA505"',
+        '"LDETECTION","0.01"',
+        '"UDETECTION","1000"',
+        '"UNITS","PPM"',
+        *(f'"{sample_id}",1.25' for sample_id in sample_ids),
+    ]
+    path.write_bytes(("\n".join(rows) + "\n").encode("cp1252"))
+    return path
+
+
+def _write_submission(path, sample_ids):
+    pd.DataFrame(
+        {
+            "Дээжийн дугаар": sample_ids,
+            "Багц": [path.stem] * len(sample_ids),
+        }
+    ).to_excel(path, index=False)
+    return path
+
+
+def _item(report, name):
+    return next(item for item in report.items if item.item == name)
+
+
+def test_phase06_refuses_an_existing_set_when_no_pxrf_candidate_parses(tmp_path):
+    invalid = tmp_path / "broken.xlsx"
+    invalid.write_bytes(b"not an Excel workbook")
+    phase = Phase06ReconPXRF()
+
+    with pytest.raises(Phase06DataError, match="none of 1 configured pXRF"):
+        phase._write_pxrf_products(cast(Any, _PXRFContext()), tmp_path, [invalid])
+
+    assert len(phase._ingest_failures) == 1
+    assert phase._ingest_failures[0].source == invalid
+
+
+def test_phase06_retains_corrupt_capture_failure_before_data_error(tmp_path):
+    archive = tmp_path / "20260611_XX.zip"
+    archive.write_bytes(b"not a zip at all")
+    phase = Phase06ReconPXRF()
+
+    with pytest.raises(Phase06DataError, match="recon capture set unreadable"):
+        phase._read_campaign(cast(Any, _PXRFContext()), tmp_path)
+
+    assert phase._ingest_failures[0].source == archive
+    assert phase._ingest_failures[0].stage == "open_archive"
+
+
+def test_phase06_keeps_good_pxrf_output_but_fails_qaqc_for_bad_peer(tmp_path):
+    valid = _write_pxrf(tmp_path / "valid.xlsx")
+    invalid = tmp_path / "broken.xlsx"
+    invalid.write_bytes(b"not an Excel workbook")
+    phase = Phase06ReconPXRF()
+    ctx = cast(Any, _PXRFContext())
+
+    outputs = phase._write_pxrf_products(ctx, tmp_path, [invalid, valid])
+    report = phase.qaqc(ctx)
+
+    assert outputs
+    assert phase._readings == 1
+    item = _item(report, "Configured input failures accounted")
+    assert item.decision is Decision.PENDING
+    assert item.note.startswith("DATA GAP:")
+    assert "broken.xlsx" in item.note
+
+
+def test_phase07_refuses_geochemistry_set_when_no_certificate_parses(tmp_path):
+    (tmp_path / "UB000001.CSV").write_text("not a certificate", encoding="utf-8")
+    ctx: Any = SimpleNamespace(
+        config=SimpleNamespace(phase07_geochem_root=tmp_path, register_prefix="TEST")
+    )
+    journal = pd.DataFrame({"sample_id": ["BK26-001"]})
+    phase = Phase07RockChipSampling()
+
+    with pytest.raises(Phase07DataError, match="none of 1 configured SGS"):
+        phase._read_certificates(ctx, journal)
+
+    assert len(phase._certificate_failures) == 1
+
+
+def test_phase07_mixed_certificates_produce_results_and_failed_qaqc(tmp_path):
+    samples = ["BK26-001", "BK26-002"]
+    _write_certificate(tmp_path / "UB999999.CSV", samples)
+    (tmp_path / "UB000001.CSV").write_text("not a certificate", encoding="utf-8")
+    ctx: Any = SimpleNamespace(
+        config=SimpleNamespace(phase07_geochem_root=tmp_path, register_prefix="TEST")
+    )
+    journal = pd.DataFrame({"sample_id": samples})
+    phase = Phase07RockChipSampling()
+
+    certificates = phase._read_certificates(ctx, journal)
+    report = phase.qaqc(ctx)
+
+    assert [certificate.job for certificate in certificates] == ["UB999999"]
+    item = _item(report, "Configured SGS certificate failures accounted")
+    assert item.decision is Decision.PENDING
+    assert item.note.startswith("DATA GAP:")
+    assert "UB000001.CSV" in item.note
+    workbook = phase._write_assay_import(
+        ctx,
+        tmp_path,
+        certificates,
+        pd.DataFrame(),
+        pd.DataFrame(),
+    )
+    failures = pd.read_excel(workbook, sheet_name="ingest_failures")
+    assert failures["source"].str.endswith("UB000001.CSV").tolist() == [True]
+
+
+def test_phase07_consumes_every_selected_submission_workbook(tmp_path):
+    _write_submission(tmp_path / "Lab_submission_first.xlsx", ["BK26-001"])
+    _write_submission(tmp_path / "LAB_SUBMISSION_second.XLSX", ["BK26-002"])
+    ctx: Any = SimpleNamespace(config=SimpleNamespace(phase07_geochem_root=tmp_path))
+    phase = Phase07RockChipSampling()
+
+    submission = phase._read_submission(ctx)
+
+    assert set(submission["sample_id"]) == {"BK26-001", "BK26-002"}
+    assert set(submission["source_workbook"]) == {
+        "Lab_submission_first.xlsx",
+        "LAB_SUBMISSION_second.XLSX",
+    }
+    assert phase._submission_candidates == 2
+    assert phase._submissions_parsed == 2
+
+
+def test_phase07_photo_index_reads_jpg_and_jpeg_case_insensitively(tmp_path):
+    (tmp_path / "BK26-001.jpg").write_bytes(b"jpg")
+    (tmp_path / "BK26-002.JPEG").write_bytes(b"jpeg")
+
+    photos = rock_sampling.photo_index(tmp_path, {"BK26-001", "BK26-002"})
+
+    assert set(photos["photo"]) == {"BK26-001.jpg", "BK26-002.JPEG"}
+    assert set(photos["sample_id"]) == {"BK26-001", "BK26-002"}
+
+
+def test_phase08_invalid_configured_pxrf_is_a_phase_data_error(tmp_path):
+    source = tmp_path / "orientation.xlsx"
+    source.write_bytes(b"not an Excel workbook")
+    ctx: Any = SimpleNamespace(config=SimpleNamespace(phase08_pxrf_root=source, target_epsg=32647))
+    phase = Phase08OrientationGeochem()
+
+    with pytest.raises(Phase08DataError, match="configured pXRF workbook could not be parsed"):
+        phase._pxrf_wide(ctx)
+
+    assert len(phase._ingest_failures) == 1
+    assert phase._ingest_failures[0].input_kind == "pxrf_workbook"
+
+
+def test_phase08_mixed_certificates_selects_soil_result_and_fails_qaqc(tmp_path):
+    samples = [f"BK26-{index:03d}SS" for index in range(1, 11)]
+    _write_certificate(tmp_path / "UB999999.CSV", samples)
+    (tmp_path / "UB000001.CSV").write_text("not a certificate", encoding="utf-8")
+    ctx: Any = SimpleNamespace(
+        config=SimpleNamespace(phase08_geochem_root=tmp_path, register_prefix="TEST")
+    )
+    soil = pd.DataFrame({"sample_id": samples})
+    phase = Phase08OrientationGeochem()
+
+    certificate = phase._read_lab(ctx, soil)
+    report = phase.qaqc(ctx)
+
+    assert certificate is not None and certificate.job == "UB999999"
+    item = _item(report, "Configured analytical input failures accounted")
+    assert item.decision is Decision.PENDING
+    assert item.note.startswith("DATA GAP:")
+    assert "UB000001.CSV" in item.note
+    workbook = phase._write_comparison_workbook(ctx, tmp_path, None, certificate)
+    failures = pd.read_excel(workbook, sheet_name="ingest_failures")
+    assert failures["source"].str.endswith("UB000001.CSV").tolist() == [True]
+
+
+def test_phase08_combines_every_soil_related_certificate(tmp_path):
+    first = [f"BK26-{index:03d}SS" for index in range(1, 11)]
+    second = [f"BK26-{index:03d}SS" for index in range(11, 21)]
+    _write_certificate(tmp_path / "UB100001.CSV", first)
+    _write_certificate(tmp_path / "UB100002.CSV", second)
+    ctx: Any = SimpleNamespace(config=SimpleNamespace(phase08_geochem_root=tmp_path))
+    soil = pd.DataFrame({"sample_id": [*first, *second]})
+
+    certificate = Phase08OrientationGeochem()._read_lab(ctx, soil)
+
+    assert certificate is not None
+    assert certificate.job == "UB100001 + UB100002"
+    assert set(certificate.sample_ids) == set(first + second)
+    assert set(certificate.results["source_job"]) == {"UB100001", "UB100002"}
+
+
+def test_phase08_refuses_conflicting_duplicate_lab_results(tmp_path):
+    samples = [f"BK26-{index:03d}SS" for index in range(1, 11)]
+    _write_certificate(tmp_path / "UB100001.CSV", samples)
+    second = _write_certificate(tmp_path / "UB100002.CSV", samples)
+    second.write_bytes(second.read_bytes().replace(b",1.25", b",2.50"))
+    ctx: Any = SimpleNamespace(config=SimpleNamespace(phase08_geochem_root=tmp_path))
+    soil = pd.DataFrame({"sample_id": samples})
+
+    with pytest.raises(Phase08DataError, match="conflicting results"):
+        Phase08OrientationGeochem()._read_lab(ctx, soil)
+
+
+def test_phase08_anomaly_thresholds_are_explicitly_pxrf_derived():
+    from mining_pipeline.phases.phase08_orientation_geochem import _pxrf_thresholds
+
+    wide = pd.DataFrame(
+        {
+            "Cu_ppm": [1.0, 1.1, 1.2, 1.3, 1.5, 1.8, 2.0, 50.0],
+            "Au_ppm": [0.01, 0.02, None, 0.01, 0.03, 0.02, 0.01, 0.02],
+        }
+    )
+
+    thresholds = _pxrf_thresholds(wide).set_index("element")
+
+    assert set(thresholds["measurement_method"]) == {"pXRF"}
+    assert thresholds.loc["Cu", "readings"] == 8
+    assert thresholds.loc["Cu", "max_ppm"] == pytest.approx(50.0)
+    assert thresholds.loc["Au", "readings"] == 7
+
+
+def test_phase08_qaqc_reports_pxrf_as_untested_without_a_comparison():
+    phase = Phase08OrientationGeochem()
+
+    report = phase.qaqc(cast(Any, SimpleNamespace()))
+
+    item = _item(report, "Method parameters resolved or declared untested")
+    assert item.decision is Decision.PASS
+    assert "pXRF UNTESTED" in item.note
+    assert "pXRF TESTED" not in item.note

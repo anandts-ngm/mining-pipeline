@@ -122,7 +122,9 @@ from mining_pipeline.geospatial_ai.methodology import (
     load_phase02_processing_contract,
     load_phase04_migration_contract,
     load_phase_methodology,
+    methodology_resource_bytes,
 )
+from mining_pipeline.pipeline import _methodology_contract_identity
 
 assert str(Path(mining_pipeline.__file__).resolve()).startswith(str(Path({target_repr}).resolve()))
 registry = PromptRegistry.load_packaged(schema_registry=default_schema_registry())
@@ -141,6 +143,8 @@ phase04_migration = load_phase04_migration_contract()
 readiness = load_automation_readiness()
 execution_policy = load_execution_policy()
 phase02_processing = load_phase02_processing_contract()
+assert len(methodology_resource_bytes("authority.yaml")) > 100
+assert len(_methodology_contract_identity(["00"])) == 64
 assert prompt.components[0].text
 assert critic.components[0].text
 assert vertical.components[0].text
@@ -159,8 +163,8 @@ assert PHASE03_HANDOFF_FORMAT_VERSION == "1.0.0"
 assert PHASE04_RESULT_FORMAT_VERSION == "1.0.0"
 assert EVIDENCE_MANIFEST_FORMAT_VERSION == "1.0.0"
 assert EVIDENCE_CATALOG_FORMAT_VERSION == "1.0.0"
-assert RUN_MANIFEST_FORMAT_VERSION == "2.3.0"
-assert SUPPORTED_RUN_MANIFEST_FORMAT_VERSIONS == {{"2.0.0", "2.1.0", "2.2.0", "2.3.0"}}
+assert RUN_MANIFEST_FORMAT_VERSION == "3.0.0"
+assert SUPPORTED_RUN_MANIFEST_FORMAT_VERSIONS == {{"2.0.0", "2.1.0", "2.2.0", "2.3.0", "3.0.0"}}
 assert PUBLICATION_MANIFEST_FORMAT_VERSION == "1.2.0"
 # Phase 04's default is the automated candidate generator; the legacy comparator remains
 # available for regression but is no longer what a real run selects. Changed together with the

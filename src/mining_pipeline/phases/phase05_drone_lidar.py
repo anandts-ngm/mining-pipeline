@@ -23,8 +23,7 @@ from mining_pipeline.core import (
     vrt_mosaic,
 )
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
-from mining_pipeline.core.raw_guard import assert_not_raw_write
-from mining_pipeline.phases.base import Phase, PhaseResult, RunContext
+from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
 
 _BLOCK_COLUMNS = [
     "block_id",
@@ -67,6 +66,39 @@ class Phase05DroneLidar(Phase):
         "Acquired survey products inventoried, spatial products verified in the project target "
         "CRS, and usable terrain/GIS handoff produced."
     )
+    required_products = (
+        RequiredProduct(
+            "block asset register", "01_Source_Inventory/*_Drone_Block_Asset_Register.xlsx"
+        ),
+        RequiredProduct("campaign DTM", "03_Raster_Products/*_Drone_DTM_EPSG*_v*.tif"),
+        RequiredProduct("campaign DSM", "03_Raster_Products/*_Drone_DSM_EPSG*_v*.tif"),
+        RequiredProduct(
+            "orthomosaic preview", "03_Raster_Products/*_Drone_Orthomosaic_EPSG*_v*.tif"
+        ),
+        RequiredProduct(
+            "portable orthomosaic VRT",
+            "03_Raster_Products/*_Drone_Orthomosaic_Portable_*m_EPSG*_v*.vrt",
+        ),
+        RequiredProduct("block coverage", "05_GIS_and_3D/*_Drone_Block_Coverage_EPSG*_v*.gpkg"),
+        RequiredProduct(
+            "interpretation package",
+            "05_GIS_and_3D/*_Drone_Structure_Outcrop_Interpretation_EPSG*_v*.gpkg",
+        ),
+        RequiredProduct("coverage map", "07_Final_Deliverables/*_Drone_Flight_Plan.pdf"),
+        RequiredProduct("field QGIS project", "07_Final_Deliverables/*_Drone_3D_Field_Project.qgz"),
+        RequiredProduct(
+            "survey handoff report", "07_Final_Deliverables/*_Drone_Survey_Handoff_Report.docx"
+        ),
+    )
+    non_overridable_qaqc_items = frozenset(
+        {
+            "Full terrain product stack",
+            "Terrain interpretations",
+            "Field observation targets",
+            "Sample planning targets",
+            "DSM and orthomosaic products",
+        }
+    )
 
     def __init__(self) -> None:
         self._survey: drone_survey.DroneSurvey | None = None
@@ -92,9 +124,6 @@ class Phase05DroneLidar(Phase):
         self._sample_point_count = 0
         self._object_height_path: Path | None = None
         self._grid_results: dict[str, lidar_grid.GridResult] = {}
-        #: Per-block gridded DTM/DSM. Separate from ``_terrain_outputs``, which is the single
-        #: campaign DTM the terrain derivatives are built on; these are the per-block pair the
-        #: campaign one is assembled from, and the sealed inventory requires both to be declared.
         self._block_terrain_outputs: tuple[Path, ...] = ()
         self._ortho_vrt: vrt_mosaic.VrtResult | None = None
 
@@ -156,8 +185,6 @@ class Phase05DroneLidar(Phase):
             target_epsg=ctx.config.target_epsg,
             survey=spec,
         )
-        # Terrain is regridded from the clouds before anything reads a block raster, so the
-        # register, the mosaic and every derivative describe the same models.
         survey = self._regrid_terrain_from_point_clouds(ctx, survey, root)
         self._survey = survey
         self._block_rows = drone_survey.block_rows(
@@ -171,8 +198,6 @@ class Phase05DroneLidar(Phase):
             sheet_title="Drone blocks",
             widths=[12, 10, 8, 45, 45, 45, 45, 14, 45, 16, 18, 45, 16, 35, 35, 35, 12],
         )
-        # Every terrain product derives from the full-area DEM. A campaign exported per block
-        # supplies none, so it is merged from the delivered block DEMs before anything else.
         final_dem = survey.final_dem
         if final_dem is None:
             final_dem = drone_survey.build_full_area_dem(
@@ -202,12 +227,15 @@ class Phase05DroneLidar(Phase):
         source_record.write_text(
             json.dumps(
                 {
-                    "format_version": "1.0.0",
+                    "format_version": "1.1.0",
                     "project": ctx.config.project.name,
                     "run_id": ctx.run_id,
                     "source_root": str(survey.layout.root),
-                    "source_tree_identity": tree_identity,
-                    "identity_basis": "relative path, byte size and filesystem modification time",
+                    "source_tree_metadata_identity": tree_identity,
+                    "identity_basis": (
+                        "This phase inventory records a fast metadata identity; the run input "
+                        "snapshot content-hashes every selected campaign file."
+                    ),
                     "block_count": len(survey.blocks),
                     "control_file_count": len(survey.control_files),
                     "daily_report_file_count": len(survey.daily_report_files),
@@ -215,7 +243,7 @@ class Phase05DroneLidar(Phase):
                     "final_dem_size_bytes": final_dem.size_bytes,
                     "limitations": [
                         "Large campaign assets are read in place and are not duplicated in the run.",
-                        "The metadata identity avoids a full 624 GB content hash; exported derivatives are fully sealed.",
+                        "Exported derivatives are sealed in the immutable run directory.",
                     ],
                 },
                 indent=2,
@@ -248,7 +276,6 @@ class Phase05DroneLidar(Phase):
             crs_or_param=f"EPSG{ctx.config.target_epsg}",
             ext="tif",
         )
-        # The bare-earth surface itself; every derivative below is computed from it.
         raster_writers.write_cog(
             final_dem.path,
             dtm,
@@ -257,8 +284,6 @@ class Phase05DroneLidar(Phase):
             overview_resampling="AVERAGE",
         )
         self._terrain_outputs = (dtm,)
-        # Structural reading of terrain needs more than one illumination and one derivative type:
-        # a single hillshade hides every lineament parallel to its azimuth.
         stack_labels = {
             "slope": "SlopeDeg",
             "aspect": "Aspect",
@@ -296,8 +321,6 @@ class Phase05DroneLidar(Phase):
                 name, crs_or_param=f"EPSG{ctx.config.target_epsg}", ext="tif"
             )
 
-        # Surface model on the terrain's own grid, so the two subtract into an object-height model
-        # without resampling either.
         surface = drone_survey.build_mosaic(
             tuple(block.dsm for block in survey.blocks if block.dsm is not None),
             _raster("Drone_DSM"),
@@ -310,7 +333,6 @@ class Phase05DroneLidar(Phase):
         height = drone_survey.write_object_height(
             surface.raster.path, final_dem.path, _raster("Drone_Object_Height")
         )
-        # The outcrop draft needs it: bare rock carries nothing above the ground surface.
         self._object_height_path = height
 
         self._drainage_path = self._write_drainage(ctx, root, final_dem.path)
@@ -325,9 +347,6 @@ class Phase05DroneLidar(Phase):
         self._interpretation_path = self._write_interpretation_package(ctx, root, coverage)
         flight_plan = self._write_coverage_map(ctx, root, coverage)
 
-        # Last of the products: the source orthos carry no overviews, so merging them means
-        # decompressing every full-resolution pixel - by far the longest step, and nothing else
-        # derives from the result. Everything a geologist needs to start is already written by here.
         ortho = drone_survey.build_mosaic(
             tuple(
                 block.preferred_ortho
@@ -339,7 +358,6 @@ class Phase05DroneLidar(Phase):
             resolution=configured.ortho_preview_resolution_m,
             resampling="average",
             label="orthomosaic",
-            reuse=self._sealed_ortho_for(ctx, tree_identity),
         )
         self._mosaics = {"surface": surface, "orthomosaic": ortho}
         self._surface_outputs = (surface.raster.path, height, ortho.raster.path)
@@ -348,18 +366,12 @@ class Phase05DroneLidar(Phase):
             f"ortho(s) at {ortho.source_resolution_m:.4f} m; the per-block exports remain master"
         )
 
-        # The 0.10 m mosaic is a context layer: at a sixfold decimation it cannot answer whether a
-        # vein reaches the surface. The VRT can - it resolves to the blocks themselves, so a viewer
-        # reads full source detail for whatever is on screen and nothing is resampled down.
+        portable_resolution = f"{ortho.output_resolution_m:.2f}".replace(".", "p") + "m"
         self._ortho_vrt = vrt_mosaic.build_vrt_mosaic(
-            tuple(
-                block.preferred_ortho.path
-                for block in survey.blocks
-                if block.preferred_ortho is not None
-            ),
+            (ortho.raster.path,),
             raster_dir
             / ctx.data_name(
-                "Drone_Orthomosaic_FullResolution",
+                f"Drone_Orthomosaic_Portable_{portable_resolution}",
                 crs_or_param=f"EPSG{ctx.config.target_epsg}",
                 ext="vrt",
             ),
@@ -367,9 +379,8 @@ class Phase05DroneLidar(Phase):
         if self._ortho_vrt is not None:
             self._surface_outputs = (*self._surface_outputs, self._ortho_vrt.path)
             result.log(
-                f"full-resolution virtual mosaic: {self._ortho_vrt.gigapixels:,.1f} Gpx at "
-                f"{self._ortho_vrt.resolution_m:.4f} m over {self._ortho_vrt.source_count} block(s), "
-                f"{self._ortho_vrt.path.stat().st_size / 1024:,.0f} KB"
+                f"portable virtual mosaic: {self._ortho_vrt.gigapixels:,.1f} Gpx at "
+                f"{self._ortho_vrt.resolution_m:.2f} m, backed by the included orthomosaic COG"
             )
         self._project_path = self._write_qgis_project(
             ctx,
@@ -456,16 +467,25 @@ class Phase05DroneLidar(Phase):
             decision=Decision.PASS if invalid_rasters == 0 else Decision.FAIL,
             note=f"{invalid_rasters} block(s) contain a raster failure or CRS mismatch.",
         )
+        terrain = (*self._terrain_outputs, *self._terrain_stack)
+        expected_derivatives = len(drone_survey.terrain_stack_keys())
         report.add(
-            "Terrain handoff",
-            "DTM, hillshade and slope are valid sealed Cloud-Optimized GeoTIFFs.",
+            "Full terrain product stack",
+            "The campaign DTM and every configured terrain derivative are non-empty COGs.",
             decision=(
                 Decision.PASS
-                if self._terrain_outputs
-                and all(raster_writers.is_cog(path) for path in self._terrain_outputs)
+                if len(self._terrain_outputs) == 1
+                and len(self._terrain_stack) == expected_derivatives
+                and all(
+                    path.is_file() and path.stat().st_size and raster_writers.is_cog(path)
+                    for path in terrain
+                )
                 else Decision.FAIL
             ),
-            note=f"{len(self._terrain_outputs)} terrain raster(s).",
+            note=(
+                f"{len(self._terrain_outputs)} DTM and {len(self._terrain_stack)}/"
+                f"{expected_derivatives} terrain derivative(s)."
+            ),
         )
         point_cloud_count = sum(block.point_cloud is not None for block in self._survey.blocks)
         invalid_clouds = sum(
@@ -498,13 +518,106 @@ class Phase05DroneLidar(Phase):
             ),
             note=f"{self._prospect_count} Phase 04 prospect polygon(s) embedded.",
         )
-        report.add(
-            "Full-resolution orthomosaic and DSM mosaics",
-            "Master deliverables are generated from the acquired per-block sources.",
-            decision=Decision.NA,
-            note="Scheduled for the next Phase 05 processing slice; per-block sources are inventoried.",
+        required_layers = (
+            "structure_interpretation_line",
+            "outcrop_interpretation_polygon",
+            "field_observation_point",
+            "sample_planning_point",
         )
-        return report
+        layer_counts: dict[str, int] = {}
+        if self._interpretation_path is not None and self._interpretation_path.is_file():
+            available = set(vector_io.list_gpkg_layers(self._interpretation_path))
+            for layer in required_layers:
+                if layer in available:
+                    layer_counts[layer] = len(
+                        vector_io.read_layer(self._interpretation_path, layer)
+                    )
+        structure_count = layer_counts.get("structure_interpretation_line", 0)
+        outcrop_count = layer_counts.get("outcrop_interpretation_polygon", 0)
+        field_count = layer_counts.get("field_observation_point", 0)
+        sample_count = layer_counts.get("sample_planning_point", 0)
+        interpretation_decisions = self._interpretation_decisions(layer_counts)
+        report.add(
+            "Terrain interpretations",
+            "Resolved terrain produces populated structure and outcrop candidate layers.",
+            decision=interpretation_decisions["terrain"],
+            note=(
+                f"structure_interpretation_line={structure_count}; "
+                f"outcrop_interpretation_polygon={outcrop_count}."
+            ),
+        )
+        field_prerequisites = structure_count >= 2
+        report.add(
+            "Field observation targets",
+            "Distinct structure candidates produce at least one resolution-tolerant junction.",
+            decision=interpretation_decisions["field"],
+            note=(
+                f"structure candidates={structure_count}; field_observation_point={field_count}; "
+                f"prerequisites={'met' if field_prerequisites else 'not met'}."
+            ),
+        )
+        sample_prerequisites = bool(structure_count and outcrop_count)
+        report.add(
+            "Sample planning targets",
+            "Structure and outcrop candidates produce at least one co-located sample target.",
+            decision=interpretation_decisions["sample"],
+            note=(
+                f"structure candidates={structure_count}; outcrop candidates={outcrop_count}; "
+                f"sample_planning_point={sample_count}; "
+                f"prerequisites={'met' if sample_prerequisites else 'not met'}."
+            ),
+        )
+        surface = self._mosaics.get("surface")
+        orthomosaic = self._mosaics.get("orthomosaic")
+        mosaics_valid = (
+            surface is not None
+            and orthomosaic is not None
+            and surface.source_count > 0
+            and orthomosaic.source_count > 0
+            and raster_writers.is_cog(surface.raster.path)
+            and raster_writers.is_cog(orthomosaic.raster.path)
+            and self._ortho_vrt is not None
+            and self._ortho_vrt.source_count > 0
+            and self._ortho_vrt.path.is_file()
+            and self._ortho_vrt.path.stat().st_size > 0
+        )
+        report.add(
+            "DSM and orthomosaic products",
+            "Full-area DSM and orthomosaic COGs plus a portable VRT over the included mosaic were produced.",
+            decision=Decision.PASS if mosaics_valid else Decision.FAIL,
+            note=(
+                f"DSM sources={surface.source_count if surface else 0}; orthomosaic sources="
+                f"{orthomosaic.source_count if orthomosaic else 0}; VRT sources="
+                f"{self._ortho_vrt.source_count if self._ortho_vrt else 0}."
+            ),
+        )
+        return self.apply_product_contract(report, ctx)
+
+    @staticmethod
+    def _interpretation_decisions(layer_counts: dict[str, int]) -> dict[str, Decision]:
+        structures = layer_counts.get("structure_interpretation_line", 0)
+        outcrops = layer_counts.get("outcrop_interpretation_polygon", 0)
+        field = layer_counts.get("field_observation_point", 0)
+        samples = layer_counts.get("sample_planning_point", 0)
+        field_ready = structures >= 2
+        sample_ready = bool(structures and outcrops)
+        return {
+            "terrain": Decision.PASS if structures and outcrops else Decision.FAIL,
+            "field": (
+                Decision.PASS
+                if field_ready and field
+                else Decision.FAIL
+                if field_ready
+                else Decision.NA
+            ),
+            "sample": (
+                Decision.PASS
+                if sample_ready and samples
+                else Decision.FAIL
+                if sample_ready
+                else Decision.NA
+            ),
+        }
 
     def _regrid_terrain_from_point_clouds(self, ctx: RunContext, survey, root: Path):
         """Replace the delivered per-block DEM/DSM with models gridded from the point clouds.
@@ -543,9 +656,6 @@ class Phase05DroneLidar(Phase):
                 )
             )
 
-        # One block's gridding never looks at another's, so the only shared resource is the disk.
-        # Serially this is seven seconds a block; across a campaign that is the difference between
-        # a coffee and a lunch.
         workers = min(vrt_mosaic.worker_count(), max(1, len(pending)))
         if pending:
             with ProcessPoolExecutor(max_workers=workers) as pool:
@@ -576,49 +686,17 @@ class Phase05DroneLidar(Phase):
             blocks.sort(key=lambda item: item.block_number)
             self._notes.append(f"block terrain gridded across {workers} worker process(es)")
             if ctx.config.phase05_survey.write_terrain_to_campaign:
-                self._mirror_terrain_to_campaign(ctx, blocks)
+                self._notes.append(
+                    "write_terrain_to_campaign is deprecated and ignored; acquired campaign "
+                    "sources remain immutable"
+                )
         if regridded:
             mean_cover = sum(r.dtm_coverage for r in self._grid_results.values()) / regridded
             self._notes.append(
                 f"gridded {regridded} block terrain pair(s) from point clouds at {resolution:g} m; "
                 f"mean DTM coverage {mean_cover:.1%}"
             )
-        # A campaign mosaic built from the delivered rasters no longer describes these blocks.
         return dataclasses.replace(survey, blocks=tuple(blocks), final_dem=None)
-
-    def _mirror_terrain_to_campaign(self, ctx: RunContext, blocks: list) -> None:
-        """Place each block's gridded terrain beside the cloud it was derived from.
-
-        A block directory holds what that block is: the point cloud, the orthophoto, and the
-        terrain the cloud implies. Anything reading a block then reads a complete one without
-        knowing where this pipeline keeps its outputs. The sealed copy under the run stays the
-        deliverable of record - this is a mirror, refreshed on every run so it cannot go stale.
-
-        The registered raw archive is explicitly excluded. That tree is checksummed against a
-        baseline and must stay byte-stable; the campaign directory is not and does not.
-        """
-
-        import shutil
-
-        raw_root = ctx.raw_root
-        written = 0
-        for block in blocks:
-            for source, name in ((block.dem, "dtm.tif"), (block.dsm, "dsm.tif")):
-                if source is None or not source.path.is_file():
-                    continue
-                target = block.source_directory / name
-                assert_not_raw_write(target, raw_root)
-                # A campaign laid out inside the output root - as the synthetic fixtures are -
-                # makes the mirror its own source; copying a file onto itself fails on Windows
-                # rather than being a no-op.
-                if target.resolve() == source.path.resolve():
-                    continue
-                shutil.copy2(source.path, target)
-                written += 1
-        if written:
-            self._notes.append(
-                f"mirrored {written} terrain raster(s) into the campaign block directories"
-            )
 
     def _write_interpretation_package(self, ctx: RunContext, root: Path, coverage) -> Path:
         import fiona
@@ -641,9 +719,6 @@ class Phase05DroneLidar(Phase):
             "notes": "str:254",
         }
         crs_wkt = CRS.from_epsg(ctx.config.target_epsg).to_wkt()
-        # Each layer is drafted where the survey supports it. Whatever a draft cannot produce is
-        # still created empty below: a geologist digitises into these layers, and an absent layer
-        # is a broken project rather than an empty one.
         structures = self._draft_structure_lines(ctx, path)
         outcrops = self._draft_outcrop_candidates(ctx, path)
         drafted = {
@@ -696,17 +771,18 @@ class Phase05DroneLidar(Phase):
         geology, so every feature carries the machine-draft stamp and ``interpretation`` stays
         "candidate". Nothing here may be read as a mapped structure.
 
-        Fails soft. A survey that yields no agreed lineaments, or an environment without
-        scikit-image, still produces a complete Phase 05 - it produces an empty layer for the
-        geologist to digitise into, which is what the phase did for every survey until now.
+        Extraction failures and zero candidates remain explicit; QA/QC prevents an empty
+        interpretation from being sealed as a successful Phase 05 result.
         """
 
         shades = [path for key, path in self._terrain_stack_by_key.items() if "hillshade" in key]
         if len(shades) < 2:
             self._notes.append("structure draft skipped: fewer than 2 hillshades available")
             return None
+        pixel_size_m = abs(self._final_dem.x_resolution) if self._final_dem is not None else 0.5
+        params = self._drone_lineament_params(pixel_size_m)
         try:
-            traced = lineaments.extract_curvilinear_lineaments(sorted(shades))
+            traced = lineaments.extract_curvilinear_lineaments(sorted(shades), params=params)
         except lineaments.LineamentError as exc:
             self._notes.append(f"structure draft skipped: {exc}")
             return None
@@ -721,7 +797,6 @@ class Phase05DroneLidar(Phase):
 
         traced = traced.copy()
         traced["feature_id"] = [f"LIN-{order:04d}" for order in range(1, len(traced) + 1)]
-        # Confidence is the corroboration the line earned, not a judgement about what it is.
         traced["confidence"] = traced["evidence_axes"].map(
             lambda axes: f"{int(axes)} of {int(traced['n_illumination_axes'].iloc[0])} axes"
         )
@@ -737,9 +812,17 @@ class Phase05DroneLidar(Phase):
         self._structure_line_count = len(traced)
         self._notes.append(
             f"structure draft: {len(traced)} lineament candidate(s) traced across "
-            f"{int(traced['n_illumination_axes'].iloc[0])} independent illumination axes"
+            f"{int(traced['n_illumination_axes'].iloc[0])} independent illumination axes at a "
+            f"{params.min_length_m:g} m minimum length"
         )
         return traced
+
+    @staticmethod
+    def _drone_lineament_params(pixel_size_m: float) -> lineaments.CurvilinearParams:
+        return lineaments.CurvilinearParams(
+            min_length_m=max(50.0, 100.0 * pixel_size_m),
+            simplify_tolerance_m=max(1.5, 3.0 * pixel_size_m),
+        )
 
     def _draft_outcrop_candidates(self, ctx: RunContext, path: Path):
         """Draft candidate bedrock exposure from the terrain stack.
@@ -794,7 +877,11 @@ class Phase05DroneLidar(Phase):
             self._notes.append("field targets skipped: no structure candidates to work from")
             return drafted
 
-        crossings = lineaments.lineament_intersections(structures)
+        pixel_size_m = (
+            float(structures["pixel_size_m"].median()) if "pixel_size_m" in structures else 0.0
+        )
+        match_tolerance_m = 3.0 * pixel_size_m
+        crossings = lineaments.lineament_intersections(structures, tolerance_m=match_tolerance_m)
         if not crossings.empty:
             vector_io.write_layer(crossings, path, layer="field_observation_point", mode="w")
             drafted["field_observation_point"] = True
@@ -809,9 +896,14 @@ class Phase05DroneLidar(Phase):
             self._notes.append("sample planning skipped: no candidate exposure to sample")
             return drafted
 
-        # Where a drafted structure actually crosses drafted exposure.
+        structure_search = structures[["feature_id", "geometry"]].rename(
+            columns={"feature_id": "structure_id"}
+        )
+        if match_tolerance_m:
+            structure_search = structure_search.copy()
+            structure_search.geometry = structure_search.geometry.buffer(match_tolerance_m)
         joined = gpd.sjoin(
-            structures[["feature_id", "geometry"]].rename(columns={"feature_id": "structure_id"}),
+            structure_search,
             outcrops[["feature_id", "geometry"]].rename(columns={"feature_id": "outcrop_id"}),
             predicate="intersects",
             how="inner",
@@ -821,23 +913,35 @@ class Phase05DroneLidar(Phase):
             return drafted
 
         by_outcrop = outcrops.set_index("feature_id").geometry
+        by_structure = structures.set_index("feature_id").geometry
         records = []
         for _position, row in joined.iterrows():
-            overlap = row.geometry.intersection(by_outcrop.loc[row["outcrop_id"]])
+            structure = by_structure.loc[row["structure_id"]]
+            exposure = by_outcrop.loc[row["outcrop_id"]]
+            overlap = structure.intersection(exposure)
+            separation = 0.0
             if overlap.is_empty:
-                continue
+                from shapely.ops import nearest_points
+
+                _on_structure, target = nearest_points(structure, exposure)
+                separation = float(structure.distance(exposure))
+                if separation > match_tolerance_m:
+                    continue
+            else:
+                target = overlap.centroid
             records.append(
                 {
                     "structure_id": row["structure_id"],
                     "outcrop_id": row["outcrop_id"],
                     "interpretation": "candidate",
                     "validation_status": "Machine draft — requires geologist review",
+                    "separation_m": round(separation, 3),
+                    "match_tolerance_m": round(match_tolerance_m, 3),
                     "limitation": (
-                        "Proposed because a machine-drafted structure meets machine-drafted "
-                        "exposure; neither is confirmed, and this is not evidence of "
-                        "mineralisation"
+                        "Proposed where a machine-drafted structure meets or falls within the "
+                        "terrain-grid tolerance of machine-drafted exposure; neither is confirmed"
                     ),
-                    "geometry": overlap.centroid,
+                    "geometry": target,
                 }
             )
         if not records:
@@ -862,9 +966,6 @@ class Phase05DroneLidar(Phase):
         try:
             phase04 = ctx.phase_dir("04")
         except RunStorageError:
-            # Phase 04 is an optional predecessor: its prospects are drawn into the field-planning
-            # package as an overlay. An exploration area whose campaign is processed before any
-            # desktop ranking exists still gets a complete survey result, with the overlay absent.
             self._notes.append(
                 "No Phase 04 prospects were available; the field-planning package carries the "
                 "survey products without a desktop-ranking overlay."
@@ -877,42 +978,6 @@ class Phase05DroneLidar(Phase):
             except Exception:  # noqa: BLE001 - unrelated GeoPackages are not prospect inputs
                 continue
         return None
-
-    def _sealed_ortho_for(self, ctx: RunContext, tree_identity: str) -> Path | None:
-        """A previously sealed orthomosaic built from this exact campaign, if one exists.
-
-        The identity covers every source path, size and modification time, so a match means the
-        merge would read the same bytes and produce the same raster. Any change to the campaign -
-        a re-export, an added block - changes the identity and forces a rebuild.
-        """
-
-        sealed = (
-            ctx.config.output_root / f"05_Phase_5_{self.name.replace(' / ', '_').replace(' ', '_')}"
-        )
-        record = (
-            sealed
-            / "01_Source_Inventory"
-            / (f"{ctx.config.register_prefix}_Drone_Source_Inventory.json")
-        )
-        candidate = (
-            sealed
-            / "03_Raster_Products"
-            / ctx.data_name(
-                "Drone_Orthomosaic", crs_or_param=f"EPSG{ctx.config.target_epsg}", ext="tif"
-            )
-        )
-        if not record.is_file() or not candidate.is_file():
-            return None
-        try:
-            previous = json.loads(record.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        if previous.get("source_tree_identity") != tree_identity:
-            return None
-        self._notes.append(
-            "Reused the sealed orthomosaic: the campaign is byte-identical to the run that built it."
-        )
-        return candidate
 
     def _write_drainage(self, ctx: RunContext, root: Path, terrain: Path) -> Path | None:
         """Contours, channels and watersheds from the drone terrain.
@@ -1036,23 +1101,16 @@ class Phase05DroneLidar(Phase):
         def style(name: str, value: Path) -> qgis_project.RasterStyle:
             """Symbology chosen for what the product means, stretched to what it contains."""
             if "hillshade" in name:
-                # A byte illumination: the full 0-255 range is the reading.
                 return qgis_project.gray_style(0.0, 255.0)
             if name == "Drone aspect":
-                # A full compass circle regardless of which directions this terrain happens to face.
                 return qgis_project.pseudocolor_style(0.0, 360.0, ramp="aspect")
             if name == "Drone object height":
-                # Bare ground is most of a surface-minus-terrain model and is legitimately zero, so
-                # the usual 98th percentile lands below a metre and clips away every object the
-                # layer exists to show. Stretch into the tail, which is the content.
                 _, tall = drone_survey.display_range(value, lower=0.0, upper=99.9)
                 return qgis_project.pseudocolor_style(0.0, max(tall, 1.0), ramp="height")
             low, high = drone_survey.display_range(value)
             if "curvature" in name or "TPI" in name or "LRM" in name:
                 return qgis_project.diverging_style(max(abs(low), abs(high)))
             if name == "Drone slope":
-                # Slope starts at flat: a stretch beginning at the 2nd percentile would colour
-                # gentle ground as though it were already dipping.
                 return qgis_project.pseudocolor_style(0.0, max(high, 1.0), ramp="slope")
             if name in {"Drone TRI", "Drone roughness"}:
                 return qgis_project.pseudocolor_style(low, high, ramp="intensity")
@@ -1075,8 +1133,6 @@ class Phase05DroneLidar(Phase):
             raster_layer("Drone DTM", dtm, group="Terrain", visible=False),
             raster_layer("Drone hillshade", hillshade, group="Terrain", visible=True),
             raster_layer("Drone slope", slope, group="Terrain", visible=False),
-            # Loaded but hidden: a geologist switches illuminations and derivatives on one at a
-            # time, and twelve visible rasters would obscure the very structure they are for.
             *(
                 raster_layer(name, value, group="Terrain derivatives", visible=False)
                 for name, value in sorted((extra_terrain or {}).items())
@@ -1187,6 +1243,10 @@ class Phase05DroneLidar(Phase):
                 ("Control files", len(self._survey.control_files)),
                 ("Daily report files", len(self._survey.daily_report_files)),
                 ("Phase 04 prospect polygons", self._prospect_count),
+                ("Structure candidates", self._structure_line_count),
+                ("Outcrop candidates", self._outcrop_count),
+                ("Field observation targets", self._field_point_count),
+                ("Sample planning targets", self._sample_point_count),
             )
             table = doc.add_table(rows=1, cols=2)
             table.style = "Light Grid Accent 1"
@@ -1200,20 +1260,29 @@ class Phase05DroneLidar(Phase):
             for item in (
                 "Block asset and data-gap register",
                 "Spatial block coverage GeoPackage",
-                "Cloud-Optimized DTM, hillshade and slope",
-                "Structure/outcrop interpretation and field-planning GeoPackage schema",
+                "Cloud-Optimized campaign DTM, DSM, object height and terrain derivatives",
+                "Portable full-area orthomosaic COG and VRT at the configured 0.10 m resolution",
+                "Structure/outcrop interpretation and field-planning GeoPackage with derived counts",
                 "Acquired coverage / flight-record PDF",
                 "QGIS project with a named DTM-backed 3D terrain view",
             ):
                 doc.add_paragraph(item, style="List Bullet")
-            doc.add_heading("Remaining functional products", level=2)
-            for item in (
-                "Build a full-area orthomosaic from selected per-block orthos.",
-                "Build a full-area DSM mosaic.",
-                "Convert per-block LAS to LAZ/COPC when PDAL is installed.",
-                "Populate geological structure/outcrop interpretations from imagery and terrain.",
+            gaps = []
+            missing_clouds = sum(block.point_cloud is None for block in self._survey.blocks)
+            if missing_clouds:
+                gaps.append(f"{missing_clouds} acquired block(s) have no point cloud.")
+            for label, count in (
+                ("structure candidates", self._structure_line_count),
+                ("outcrop candidates", self._outcrop_count),
+                ("field observation targets", self._field_point_count),
+                ("sample planning targets", self._sample_point_count),
             ):
-                doc.add_paragraph(item, style="List Bullet")
+                if count == 0:
+                    gaps.append(f"No {label} were derived; the Phase 05 gate must remain blocked.")
+            if gaps:
+                doc.add_heading("Data gaps", level=2)
+                for item in gaps:
+                    doc.add_paragraph(item, style="List Bullet")
         doc.save(str(path))
         return path
 

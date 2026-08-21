@@ -182,7 +182,11 @@ def photo_index(root: str | Path, known_ids: set[str]):
     import pandas as pd
 
     rows = []
-    for photo in sorted(Path(root).rglob("*.jpg")):
+    for photo in sorted(
+        path
+        for path in Path(root).rglob("*")
+        if path.is_file() and path.suffix.casefold() in {".jpg", ".jpeg"}
+    ):
         stem = sample_ids.normalise(photo.stem)
         candidate = stem if stem in known_ids else _HYPHENATED_KIND.sub(r"\1", stem)
         rows.append(

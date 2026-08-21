@@ -30,6 +30,7 @@ from mining_pipeline.core import (
     sample_ids,
     vector_io,
 )
+from mining_pipeline.core.ingestion import IngestFailure
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
 from mining_pipeline.phases.base import Phase, PhaseResult, RunContext
 from mining_pipeline.products import report_docx
@@ -51,6 +52,7 @@ class Phase08OrientationGeochem(Phase):
     id = "08"
     name = "Orientation Soil / Stream Sediment and Heavy Mineral Check"
     mode = "orchestrate"
+    consumes_raw_archive = False
     input_numbers = [*range(47, 53), 55, 60, 63, 64]
     software = "QField/QGIS, Olympus Vanta M, SGS laboratory"
     output_summary = (
@@ -86,6 +88,14 @@ class Phase08OrientationGeochem(Phase):
         self._stream_rows = 0
         self._regolith_classified = 0
         self._depth_bands = 0
+        self._ingest_failures: list[IngestFailure] = []
+        self._certificate_candidates = 0
+        self._certificates_parsed = 0
+        self._pxrf_configured = False
+        self._pxrf_parsed = False
+
+    def ingest_failures(self) -> tuple[IngestFailure, ...]:
+        return tuple(self._ingest_failures)
 
     # -- run ------------------------------------------------------------------------------
 
@@ -109,14 +119,14 @@ class Phase08OrientationGeochem(Phase):
         depth = orientation_geochem.depth_response(soil, wide, elements=_ELEMENTS[:8])
         self._depth_bands = len(depth)
 
+        if wide is not None:
+            self._thresholds = _pxrf_thresholds(wide)
+
         if wide is not None and lab is not None:
             self._comparison = orientation_geochem.pxrf_lab_comparison(
                 wide, lab.results, elements=_ELEMENTS
             )
             self._crm_lab = self._lab_crm_assessment(ctx, soil, lab)
-            self._thresholds = geochem.element_thresholds(
-                _lab_tidy_for_thresholds(lab), elements=_ELEMENTS
-            )
 
         result.add_output(self._write_soil_register(ctx, root, soil, spacing))
         points = self._write_soil_gpkg(ctx, root, soil, wide)
@@ -168,7 +178,22 @@ class Phase08OrientationGeochem(Phase):
         if source is None or not Path(source).is_file():
             self._notes.append("No pXRF workbook configured; the comparison cannot run.")
             return None
-        export = pxrf.read_pxrf(source, projected_epsg=ctx.config.target_epsg)
+        self._pxrf_configured = True
+        try:
+            export = pxrf.read_pxrf(source, projected_epsg=ctx.config.target_epsg)
+        except Exception as exc:  # noqa: BLE001 - surface the exact configured-file failure
+            failure = IngestFailure.from_exception(
+                source,
+                input_kind="pxrf_workbook",
+                stage="parse",
+                error=exc,
+            )
+            self._ingest_failures.append(failure)
+            self._notes.append(f"configured input failed: {failure.note()}")
+            raise Phase08DataError(
+                f"configured pXRF workbook could not be parsed: {failure.note()}"
+            ) from exc
+        self._pxrf_parsed = True
         wide = (
             export.results.pivot(index="reading_key", columns="element", values="concentration_ppm")
             .add_suffix("_ppm")
@@ -189,20 +214,56 @@ class Phase08OrientationGeochem(Phase):
             self._notes.append("No geochemistry source configured; no laboratory certificate.")
             return None
         journal_ids = set(soil["sample_id"])
-        for path in sorted(Path(root).rglob("UB*.CSV")):
+        candidates = sorted(
+            path
+            for path in Path(root).rglob("*")
+            if path.is_file()
+            and path.name.casefold().startswith("ub")
+            and path.suffix.casefold() == ".csv"
+        )
+        self._certificate_candidates = len(candidates)
+        matching = []
+        for path in candidates:
             try:
                 certificate = assay_lab.read_sgs_certificate(path)
-            except assay_lab.AssayLabError:
+            except Exception as exc:  # noqa: BLE001 - account for the bad file and keep good ones
+                failure = IngestFailure.from_exception(
+                    path,
+                    input_kind="sgs_certificate",
+                    stage="parse",
+                    error=exc,
+                )
+                self._ingest_failures.append(failure)
+                self._notes.append(f"configured input failed: {failure.note()}")
                 continue
+            self._certificates_parsed += 1
             matched = sum(
                 1 for s in certificate.sample_ids if sample_ids.normalise(s) in journal_ids
             )
-            if matched >= 10:
+            if matched:
                 self._notes.append(
                     f"laboratory certificate {certificate.job}: {matched} of "
                     f"{len(certificate.sample_ids)} sample(s) belong to the soil register."
                 )
-                return certificate
+                matching.append((path.name.casefold(), certificate))
+        if candidates and not self._certificates_parsed:
+            raise Phase08DataError(
+                f"none of {len(candidates)} configured SGS certificate candidate(s) could be "
+                "parsed: "
+                + "; ".join(
+                    failure.note()
+                    for failure in self._ingest_failures
+                    if failure.input_kind == "sgs_certificate"
+                )
+            )
+        if matching:
+            matching.sort(key=lambda item: item[0])
+            selected = _combine_lab_certificates([item[1] for item in matching])
+            self._notes.append(
+                f"combined {len(matching)} soil-related laboratory certificate(s) for "
+                f"comparison: {selected.job}."
+            )
+            return selected
         self._notes.append("No laboratory certificate covers the soil register.")
         return None
 
@@ -347,6 +408,10 @@ class Phase08OrientationGeochem(Phase):
                 self._thresholds.to_excel(workbook, sheet_name="element_thresholds", index=False)
             if lab is not None:
                 lab.results.to_excel(workbook, sheet_name="lab_tidy", index=False)
+            pd.DataFrame(
+                [failure.as_dict() for failure in self._ingest_failures],
+                columns=["source", "input_kind", "stage", "layer", "error"],
+            ).to_excel(workbook, sheet_name="ingest_failures", index=False)
         return path
 
     def _write_stream_plan(self, ctx: RunContext, root: Path, stream) -> Path:
@@ -405,7 +470,8 @@ class Phase08OrientationGeochem(Phase):
         )
         path.parent.mkdir(parents=True, exist_ok=True)
         pxrf_row = "untested"
-        if self._comparison is not None:
+        if self._comparison_computed():
+            assert self._comparison is not None
             suitable = self._comparison[self._comparison["verdict"] == "suitable"]["element"]
             lab_only = self._comparison[self._comparison["verdict"] == "laboratory-only"]["element"]
             pxrf_row = (
@@ -451,7 +517,7 @@ class Phase08OrientationGeochem(Phase):
             },
             {
                 "parameter": "pXRF use",
-                "status": "TESTED" if self._comparison is not None else "UNTESTED",
+                "status": "TESTED" if self._comparison_computed() else "UNTESTED",
                 "evidence": pxrf_row,
                 "decision": "per-element verdicts in the comparison workbook",
             },
@@ -511,6 +577,9 @@ class Phase08OrientationGeochem(Phase):
 
     # -- qaqc -----------------------------------------------------------------------------
 
+    def _comparison_computed(self) -> bool:
+        return self._comparison is not None and not self._comparison.empty
+
     def qaqc(self, ctx: RunContext) -> QAQCReport:
         report = new_report(self.id, self.name)
         report.add(
@@ -540,7 +609,10 @@ class Phase08OrientationGeochem(Phase):
                 else "no laboratory-measured standard resolved."
             ),
         )
-        pairs = int(self._comparison["pairs"].max()) if self._comparison is not None else 0
+        comparison = self._comparison
+        pairs = (
+            int(comparison["pairs"].max()) if comparison is not None and not comparison.empty else 0
+        )
         report.add(
             "pXRF-versus-laboratory comparison computed",
             "Per-element suitability verdicts over the samples both measured.",
@@ -548,11 +620,35 @@ class Phase08OrientationGeochem(Phase):
             note=f"up to {pairs} pair(s) per element.",
         )
         report.add(
+            "Configured analytical input failures accounted",
+            "Every analytical input parses or is retained as a data gap.",
+            decision=Decision.PENDING if self._ingest_failures else Decision.PASS,
+            note=(
+                f"DATA GAP: {len(self._ingest_failures)} configured analytical input(s) failed; "
+                f"SGS certificates parsed {self._certificates_parsed} of "
+                f"{self._certificate_candidates}: "
+                + "; ".join(failure.note() for failure in self._ingest_failures[:6])
+                if self._ingest_failures
+                else (
+                    f"SGS certificates parsed {self._certificates_parsed} of "
+                    f"{self._certificate_candidates}; "
+                    + (
+                        "configured pXRF input parsed."
+                        if self._pxrf_parsed
+                        else "pXRF input is not configured (data gap)."
+                    )
+                )
+            ),
+        )
+        report.add(
             "Method parameters resolved or declared untested",
             "The decision matrix carries evidence or 'untested' for every parameter.",
             decision=Decision.PASS,
-            note="horizon UNTESTED, depth COVERAGE_ONLY, mesh UNTESTED, pXRF TESTED, "
-            "spacing EXECUTED_DESIGN.",
+            note=(
+                "horizon UNTESTED, depth COVERAGE_ONLY, mesh UNTESTED, pXRF "
+                f"{'TESTED' if self._comparison_computed() else 'UNTESTED'}, spacing "
+                f"{'EXECUTED_DESIGN' if self._line_count else 'UNTESTED'}."
+            ),
         )
         report.add(
             "Stream sediment and heavy minerals",
@@ -571,15 +667,85 @@ def _subtitle(ctx: RunContext) -> str:
     )
 
 
-def _lab_tidy_for_thresholds(lab):
-    """The certificate's primary analytes in the shape ``geochem.element_thresholds`` reads."""
+def _combine_lab_certificates(certificates):
+    """Merge every soil-related lab job and refuse contradictory duplicate assays."""
 
-    tidy = lab.results[
-        (~lab.results["not_analysed"]) & (lab.results["analyte"] == lab.results["element"])
-    ].copy()
-    tidy = tidy.rename(columns={"value_ppm": "value_ppm"})
-    tidy["value_ppm"] = tidy["value_ppm"].where(~tidy["censored"])
-    return tidy[["element", "value_ppm", "censored"]]
+    import pandas as pd
+
+    if not certificates:
+        raise Phase08DataError("no soil-related laboratory certificate was selected")
+    analytes = {}
+    frames = []
+    for certificate in certificates:
+        for analyte in certificate.analytes:
+            previous = analytes.setdefault(analyte.name, analyte)
+            if previous != analyte:
+                raise Phase08DataError(
+                    f"laboratory jobs disagree on the {analyte.name} analytical contract"
+                )
+        frame = certificate.results.copy()
+        frame["sample_id"] = frame["sample_id"].map(lambda value: sample_ids.normalise(str(value)))
+        frame["source_job"] = certificate.job
+        frames.append(frame)
+    results = pd.concat(frames, ignore_index=True, sort=False)
+    keys = ["sample_id", "analyte", "method"]
+    values = [
+        "element",
+        "value_ppm",
+        "censored",
+        "over_limit",
+        "not_analysed",
+    ]
+    duplicated = results[results.duplicated(keys, keep=False)]
+    for identity, group in duplicated.groupby(keys, dropna=False, sort=True):
+        if len(group[values].drop_duplicates()) > 1:
+            jobs = ", ".join(sorted(set(group["source_job"].astype(str))))
+            raise Phase08DataError(
+                f"laboratory jobs {jobs} report conflicting results for {identity}"
+            )
+    results = results.drop_duplicates([*keys, *values], keep="first").reset_index(drop=True)
+    jobs = tuple(dict.fromkeys(certificate.job for certificate in certificates))
+    batches = tuple(dict.fromkeys(certificate.batch for certificate in certificates))
+    received = tuple(
+        dict.fromkeys(certificate.received for certificate in certificates if certificate.received)
+    )
+    reported = tuple(
+        dict.fromkeys(certificate.reported for certificate in certificates if certificate.reported)
+    )
+    return assay_lab.SgsCertificate(
+        source=certificates[0].source.parent / "combined-soil-certificates",
+        job=" + ".join(jobs),
+        batch=" + ".join(batches),
+        received=" + ".join(received) or None,
+        reported=" + ".join(reported) or None,
+        analytes=tuple(analytes[name] for name in sorted(analytes)),
+        results=results,
+    )
+
+
+def _pxrf_thresholds(wide):
+    """Background fences for the pXRF columns that the spatial layer classifies."""
+
+    import pandas as pd
+
+    columns = [f"{element}_ppm" for element in _ELEMENTS if f"{element}_ppm" in wide.columns]
+    if columns:
+        tidy = (
+            wide[columns]
+            .rename(columns=lambda column: column.removesuffix("_ppm"))
+            .melt(
+                var_name="element",
+                value_name="value_ppm",
+            )
+        )
+        tidy["value_ppm"] = pd.to_numeric(tidy["value_ppm"], errors="coerce")
+        tidy = tidy.dropna(subset=["value_ppm"])
+    else:
+        tidy = pd.DataFrame(columns=["element", "value_ppm"])
+    tidy["censored"] = False
+    thresholds = geochem.element_thresholds(tidy, elements=_ELEMENTS)
+    thresholds.insert(0, "measurement_method", "pXRF")
+    return thresholds
 
 
 PHASE = Phase08OrientationGeochem

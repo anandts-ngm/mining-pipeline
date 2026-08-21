@@ -291,6 +291,45 @@ def test_lineaments_record_the_support_each_segment_earned(tmp_path):
 
 
 @pytest.mark.skipif(_skimage_missing(), reason="scikit-image not installed")
+def test_curvilinear_consensus_tolerates_small_illumination_edge_shift(tmp_path):
+    """The same slope break need not land on the identical pixel under a different light."""
+
+    from mining_pipeline.core.lineaments import CurvilinearParams, extract_curvilinear_lineaments
+
+    size = 240
+    rows, columns = np.mgrid[0:size, 0:size]
+    first = np.full((size, size), 128, dtype="uint8")
+    second = first.copy()
+    first[np.abs(rows - columns) < 5] = 20
+    second[np.abs(rows - columns - 3) < 5] = 25
+    paths = [
+        _write_raster(tmp_path / "hs_az045.tif", first, res=1.0),
+        _write_raster(tmp_path / "hs_az135.tif", second, res=1.0),
+    ]
+
+    exact = extract_curvilinear_lineaments(
+        paths,
+        params=CurvilinearParams(
+            edge_tolerance_px=0,
+            min_length_m=50.0,
+            simplify_tolerance_m=1.0,
+        ),
+    )
+    tolerant = extract_curvilinear_lineaments(
+        paths,
+        params=CurvilinearParams(
+            edge_tolerance_px=1,
+            min_length_m=50.0,
+            simplify_tolerance_m=1.0,
+        ),
+    )
+
+    assert exact.empty
+    assert not tolerant.empty
+    assert (tolerant["evidence_axes"] >= 2).all()
+
+
+@pytest.mark.skipif(_skimage_missing(), reason="scikit-image not installed")
 def test_curvilinear_tracing_keeps_a_bend_as_one_feature(tmp_path):
     """The reason this detector exists.
 
@@ -381,6 +420,25 @@ def test_intersections_require_a_real_angle_between_trends():
         ]
     )
     assert lineament_intersections(near_parallel).empty
+
+    split_at_junction = _frame(
+        [
+            {
+                "azimuth_deg": 90.0,
+                "evidence_axes": 3,
+                "geometry": LineString([(-100, 0), (-1, 0)]),
+            },
+            {
+                "azimuth_deg": 0.0,
+                "evidence_axes": 2,
+                "geometry": LineString([(1, -100), (1, 100)]),
+            },
+        ]
+    )
+    assert lineament_intersections(split_at_junction).empty
+    tolerant = lineament_intersections(split_at_junction, tolerance_m=2.0)
+    assert len(tolerant) == 1
+    assert tolerant.iloc[0]["separation_m"] == pytest.approx(2.0)
 
 
 def test_working_dem_normalizes_positive_nodata(tmp_path):

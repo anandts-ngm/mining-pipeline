@@ -26,6 +26,7 @@ from mining_pipeline.core import (
     rock_sampling,
     vector_io,
 )
+from mining_pipeline.core.ingestion import IngestFailure
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
 from mining_pipeline.phases.base import Phase, PhaseResult, RunContext
 from mining_pipeline.products import report_docx
@@ -58,6 +59,7 @@ class Phase07RockChipSampling(Phase):
     id = "07"
     name = "Rock Chip, Channel and Verification Sampling"
     mode = "orchestrate"
+    consumes_raw_archive = False
     input_numbers = [55, 60, 63, 64, 66, 67, 68]
     software = "QField/QGIS, GPS/GNSS, SGS laboratory"
     output_summary = "Sample register, QA/QC insertion log, lab submission, assay import"
@@ -92,6 +94,15 @@ class Phase07RockChipSampling(Phase):
         self._certificates: list[str] = []
         self._foreign_certificates: list[str] = []
         self._channel_executed = False
+        self._submission_failures: list[IngestFailure] = []
+        self._submission_candidates = 0
+        self._submissions_parsed = 0
+        self._certificate_failures: list[IngestFailure] = []
+        self._certificate_candidates = 0
+        self._certificates_parsed = 0
+
+    def ingest_failures(self) -> tuple[IngestFailure, ...]:
+        return (*self._submission_failures, *self._certificate_failures)
 
     # -- run ------------------------------------------------------------------------------
 
@@ -168,15 +179,47 @@ class Phase07RockChipSampling(Phase):
 
         root = ctx.config.phase07_geochem_root
         candidates = (
-            sorted(Path(root).rglob("Lab_submission*.xlsx")) if root and Path(root).is_dir() else []
+            sorted(
+                path
+                for path in Path(root).rglob("*")
+                if path.is_file()
+                and path.name.casefold().startswith("lab_submission")
+                and path.suffix.casefold() == ".xlsx"
+            )
+            if root and Path(root).is_dir()
+            else []
         )
+        self._submission_candidates = len(candidates)
         if not candidates:
             self._notes.append(
                 "No laboratory submission workbook found below the geochemistry source; "
                 "the register cannot be reconciled against a declaration to the lab."
             )
             return pd.DataFrame(columns=["sample_id", "sample_id_raw", "control_kind", "batch"])
-        submission = rock_sampling.read_lab_submission(candidates[0])
+        frames = []
+        for path in candidates:
+            try:
+                frame = rock_sampling.read_lab_submission(path)
+            except Exception as exc:  # noqa: BLE001 - preserve every configured parse failure
+                failure = IngestFailure.from_exception(
+                    path,
+                    input_kind="lab_submission",
+                    stage="parse",
+                    error=exc,
+                )
+                self._submission_failures.append(failure)
+                self._notes.append(f"configured input failed: {failure.note()}")
+                continue
+            frame["source_workbook"] = path.name
+            frames.append(frame)
+            self._submissions_parsed += 1
+        if not frames:
+            raise Phase07DataError(
+                f"none of {len(candidates)} configured laboratory submission workbook(s) "
+                "could be parsed: "
+                + "; ".join(failure.note() for failure in self._submission_failures[:6])
+            )
+        submission = pd.concat(frames, ignore_index=True, sort=False)
         self._submission_controls = {
             str(kind): int(count)
             for kind, count in submission[submission["control_kind"] != "unknown"]["control_kind"]
@@ -193,12 +236,28 @@ class Phase07RockChipSampling(Phase):
             return []
         journal_ids = set(journal["sample_id"])
         kept = []
-        for path in sorted(Path(root).rglob("UB*.CSV")):
+        candidates = sorted(
+            path
+            for path in Path(root).rglob("*")
+            if path.is_file()
+            and path.name.casefold().startswith("ub")
+            and path.suffix.casefold() == ".csv"
+        )
+        self._certificate_candidates = len(candidates)
+        for path in candidates:
             try:
                 certificate = assay_lab.read_sgs_certificate(path)
-            except assay_lab.AssayLabError as exc:
-                self._notes.append(f"certificate skipped ({path.name}): {exc}")
+            except Exception as exc:  # noqa: BLE001 - account for the bad file and keep good ones
+                failure = IngestFailure.from_exception(
+                    path,
+                    input_kind="sgs_certificate",
+                    stage="parse",
+                    error=exc,
+                )
+                self._certificate_failures.append(failure)
+                self._notes.append(f"configured input failed: {failure.note()}")
                 continue
+            self._certificates_parsed += 1
             matched = sum(
                 1 for sample in certificate.sample_ids if _normalised(sample) in journal_ids
             )
@@ -209,6 +268,11 @@ class Phase07RockChipSampling(Phase):
                 # A certificate whose samples belong to another campaign (the SS soil series
                 # shares the folder) is not this phase's assay data.
                 self._foreign_certificates.append(certificate.job)
+        if candidates and not self._certificates_parsed:
+            raise Phase07DataError(
+                f"none of {len(candidates)} configured SGS certificate candidate(s) could be "
+                "parsed: " + "; ".join(failure.note() for failure in self._certificate_failures[:6])
+            )
         return kept
 
     def _read_photos(self, ctx: RunContext, journal):
@@ -439,6 +503,10 @@ class Phase07RockChipSampling(Phase):
             imported.head(0).to_excel(workbook, sheet_name="import_template", index=False)
             per_sample.to_excel(workbook, sheet_name="reconciliation", index=False)
             extra.to_excel(workbook, sheet_name="extra_in_submission", index=False)
+            pd.DataFrame(
+                [failure.as_dict() for failure in self.ingest_failures()],
+                columns=["source", "input_kind", "stage", "layer", "error"],
+            ).to_excel(workbook, sheet_name="ingest_failures", index=False)
         return path
 
     def _write_report(self, ctx: RunContext, root: Path) -> Path:
@@ -585,6 +653,37 @@ class Phase07RockChipSampling(Phase):
                 + "; principal certificate UB123381 not delivered to the archive."
                 if self._certificates
                 else "no certificate for this campaign is in the archive."
+            ),
+        )
+        report.add(
+            "Configured submission workbooks accounted",
+            "Every selected laboratory submission workbook is parsed into the combined register.",
+            decision=Decision.PENDING if self._submission_failures else Decision.PASS,
+            note=(
+                f"DATA GAP: {self._submissions_parsed} of {self._submission_candidates} parsed; "
+                + "; ".join(failure.note() for failure in self._submission_failures[:6])
+                if self._submission_failures
+                else (
+                    f"{self._submissions_parsed} of {self._submission_candidates} parsed."
+                    if self._submission_candidates
+                    else "no submission workbook exists; this remains an acquisition gap."
+                )
+            ),
+        )
+        report.add(
+            "Configured SGS certificate failures accounted",
+            "Every SGS certificate parses or is retained as a data gap before campaign matching.",
+            decision=Decision.PENDING if self._certificate_failures else Decision.PASS,
+            note=(
+                f"DATA GAP: {self._certificates_parsed} of "
+                f"{self._certificate_candidates} parsed; "
+                + "; ".join(failure.note() for failure in self._certificate_failures[:6])
+                if self._certificate_failures
+                else (
+                    f"{self._certificates_parsed} of {self._certificate_candidates} parsed."
+                    if self._certificate_candidates
+                    else "no SGS certificate candidate exists; this remains an acquisition gap."
+                )
             ),
         )
         return report

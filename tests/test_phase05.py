@@ -137,8 +137,41 @@ def test_phase05_postflight_slice_produces_real_outputs(project, monkeypatch):
         "Drone_DTM_Roughness",
     ):
         assert any(token in name for name in produced), f"missing terrain product: {token}"
-    assert not report.has_failures
-    assert all(item.decision in {Decision.PASS, Decision.NA} for item in report.items)
+    failed = {item.item for item in report.items if item.decision is Decision.FAIL}
+    assert failed == {"Terrain interpretations"}
+    assert not phase.gate(report, ctx).can_advance
+    interpretation_check = next(
+        item for item in report.items if item.item == "Terrain interpretations"
+    )
+    assert "structure_interpretation_line=0" in interpretation_check.note
+    assert "outcrop_interpretation_polygon=0" in interpretation_check.note
+    dependent = {
+        item.item: item.decision
+        for item in report.items
+        if item.item in {"Field observation targets", "Sample planning targets"}
+    }
+    assert dependent == {
+        "Field observation targets": Decision.NA,
+        "Sample planning targets": Decision.NA,
+    }
+    portable_vrt = next(path for path in result.outputs if path.suffix == ".vrt")
+    assert "Orthomosaic_Portable_0p10m" in portable_vrt.name
+    vrt_xml = ET.parse(portable_vrt).getroot()
+    sources = list(vrt_xml.iter("SourceFilename"))
+    assert sources
+    assert {source.get("relativeToVRT") for source in sources} == {"1"}
+    assert all(not Path(source.text or "").is_absolute() for source in sources)
+    assert all(
+        (portable_vrt.parent / (source.text or "")).resolve().is_file() for source in sources
+    )
+    moved_campaign = work / "campaign-source-unavailable"
+    campaign.rename(moved_campaign)
+    try:
+        with rasterio.open(portable_vrt) as opened:
+            assert opened.width > 0 and opened.height > 0
+            opened.read(1, window=((0, 1), (0, 1)))
+    finally:
+        moved_campaign.rename(campaign)
     source = drone_survey.inspect_survey(campaign, target_epsg=32647)
     assert len(source.blocks) == 79
     assert sum(block.point_cloud is None for block in source.blocks) == 1
@@ -220,6 +253,49 @@ def test_phase05_source_identity_detects_metadata_change(project):
 def test_phase05_is_an_automated_real_execution_mode():
     binding = resolve_execution_policy(["05"], dry_run=False)
     assert binding.phase_modes[0].execution_mode is ExecutionMode.AUTOMATED
+
+
+def test_phase05_target_requirements_follow_their_derived_prerequisites():
+    decide = Phase05DroneLidar._interpretation_decisions
+
+    absent = decide({})
+    assert absent == {
+        "terrain": Decision.FAIL,
+        "field": Decision.NA,
+        "sample": Decision.NA,
+    }
+
+    unresolved_targets = decide(
+        {
+            "structure_interpretation_line": 8,
+            "outcrop_interpretation_polygon": 12,
+            "field_observation_point": 0,
+            "sample_planning_point": 0,
+        }
+    )
+    assert unresolved_targets == {
+        "terrain": Decision.PASS,
+        "field": Decision.FAIL,
+        "sample": Decision.FAIL,
+    }
+
+    populated = decide(
+        {
+            "structure_interpretation_line": 8,
+            "outcrop_interpretation_polygon": 12,
+            "field_observation_point": 2,
+            "sample_planning_point": 3,
+        }
+    )
+    assert set(populated.values()) == {Decision.PASS}
+
+
+def test_phase05_lineament_scale_is_drone_resolution_not_regional_dem_scale():
+    params = Phase05DroneLidar._drone_lineament_params(0.5)
+
+    assert params.edge_tolerance_px == 1
+    assert params.min_length_m == pytest.approx(50.0)
+    assert params.simplify_tolerance_m == pytest.approx(1.5)
 
 
 def test_drone_hillshades_are_four_independent_looks():

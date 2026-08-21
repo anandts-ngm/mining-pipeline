@@ -1,15 +1,4 @@
-# =============================================================================
-# Sant - a flown survey area inside the Nergui Undur licence (XV-023099)
-# -----------------------------------------------------------------------------
-# Sant is not a licence. It is one campaign area within Nergui Undur, so every
-# identity fact - licence code, cadastre, CRS, master schema - is inherited from
-# the licence config rather than restated here. Restating them is how two files
-# describing one licence drift apart.
-#
-# What belongs here is only what is true of Sant and not of the licence: the
-# campaign that was flown, and how that campaign is laid out on disk. Its work
-# and deliverables nest under the licence at <root>/nergui_undur/sant.
-# =============================================================================
+schema_version: "2.0.0"
 
 extends: nergui_undur
 
@@ -18,22 +7,14 @@ survey_area:
   slug: sant
 
 paths:
-  # Sant's own archive and campaign. Both sit under the zone directory rather than beside the
-  # licence, because Nergui Undur has nine zones and only this one has been flown and registered.
   raw_archive: "C:/MINING_PIPELINE_INPUTS/nergui_undur/sant/raw"
   phase05_source: "C:/MINING_PIPELINE_INPUTS/nergui_undur/sant/l_drone"
 
-# Sant delivers nine N-numbered groups directly under the campaign root, with no
-# full-area DEM mosaic - Phase 05 merges one from the group DEMs.
 phase05_survey:
   block_pattern: '^N(\d+)$'
   expected_block_count: 9
-  # Sant is zone 1 of nine, and the licence numbers blocks once across all of them. The pattern
-  # alone would adopt urtiin_gol's N10-N24 if they were ever placed here; the range refuses them.
   block_range: [1, 9]
   final_dem_prefix: "03_"
 
 boundary:
-  # Sant is the flown 389.99 ha area inside the licence, so its AOI - not the 17,665.95 ha
-  # cadastre polygon - is what every Sant product is clipped and buffered against.
   input_no: 6

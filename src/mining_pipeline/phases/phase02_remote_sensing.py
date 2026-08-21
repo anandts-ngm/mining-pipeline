@@ -28,7 +28,6 @@ from mining_pipeline.core import (
     kompsat,
     lineaments,
     naming,
-    paths,
     raster_writers,
     registers,
     sentinel,
@@ -172,6 +171,7 @@ class Phase02RemoteSensing(Phase):
     id = "02"
     name = "Remote Sensing Preprocessing"
     mode = "build"
+    consumes_raw_archive = False
     input_numbers = [*range(9, 47), *range(73, 79)]
     gate_condition = (
         "Remote-sensing rasters reprojected/clipped to the project target CRS, written as valid "
@@ -727,7 +727,7 @@ class Phase02RemoteSensing(Phase):
     def _boundary_layer_source(self, ctx: RunContext) -> Path | None:
         """The Phase 01 licence-boundary deliverable, when this run can see it."""
 
-        phase01 = ctx.config.output_root / paths.PHASE_DIRS["01"] / "05_KMZ_KML_to_GPKG"
+        phase01 = ctx.phase_dir("01") / "05_KMZ_KML_to_GPKG"
         if not phase01.is_dir():
             return None
         return next(iter(sorted(phase01.glob("*LicenseBoundary*.gpkg"))), None)

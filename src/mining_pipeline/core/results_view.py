@@ -8,7 +8,7 @@ import shutil
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal, Self, cast
 
 from pydantic import (
@@ -38,19 +38,16 @@ from mining_pipeline.core.run_storage import (
     resolve_source_phase,
     validate_run_id,
 )
+from mining_pipeline.core.vrt_mosaic import VrtMosaicError, copy_vrt_rebased
+from mining_pipeline.engine.phase_registry import PHASE_SPECS
 
-RESULTS_VIEW_FORMAT_VERSION = "1.1.0"
+RESULTS_VIEW_FORMAT_VERSION = "1.3.0"
 RESULTS_SUMMARY_NAME = "run-summary.json"
 RESULTS_LATEST_NAME = "latest"
 RESULTS_PHASE_DIRS = {
-    "00": "00_inventory",
-    "01": "01_master_gis",
-    "02": "02_remote_sensing",
-    "03": "03_geology",
-    "04": "04_prospects",
-    "05": "05_drone_lidar",
+    spec.id: spec.results_dir for spec in PHASE_SPECS if spec.results_dir is not None
 }
-_DATA_SUFFIXES = frozenset({".gpkg", ".tif"})
+_DATA_SUFFIXES = frozenset({".gpkg", ".tif", ".vrt"})
 _PROJECT_SUFFIXES = frozenset({".qgz"})
 
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
@@ -82,25 +79,36 @@ class _StrictModel(BaseModel):
 class ResultsFile(_StrictModel):
     phase_id: str | None
     origin: Literal["pipeline-output", "review-package", "integrated-project"]
+    source_run_id: NonEmpty | None = None
     path: str
     sha256: Sha256
     size_bytes: int = Field(ge=0)
     source_path: NonEmpty
     source_sha256: Sha256
     source_size_bytes: int = Field(ge=0)
-    transformation: Literal["qgz-rebase-v1"] | None = None
+    transformation: Literal["qgz-rebase-v1", "vrt-rebase-v1"] | None = None
 
     @field_validator("phase_id")
     @classmethod
     def _known_phase(cls, value: str | None) -> str | None:
         if value is not None and value not in RESULTS_PHASE_DIRS:
-            raise ValueError("results file phase is outside Phase 00-05")
+            raise ValueError("results file phase is outside Phase 00-08")
         return value
 
     @field_validator("path", "source_path")
     @classmethod
     def _portable_path(cls, value: str) -> str:
         return canonical_relative_path(value)
+
+    @field_validator("source_run_id")
+    @classmethod
+    def _safe_source_run_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        try:
+            return validate_run_id(value)
+        except RunStorageError as exc:
+            raise ValueError("results file source run identity is unsafe") from exc
 
     @model_validator(mode="after")
     def _coherent_origin(self) -> ResultsFile:
@@ -122,12 +130,12 @@ class ResultsPhase(_StrictModel):
     @classmethod
     def _known_phase(cls, value: str) -> str:
         if value not in RESULTS_PHASE_DIRS:
-            raise ValueError("results phase is outside Phase 00-05")
+            raise ValueError("results phase is outside Phase 00-08")
         return value
 
 
 class _ResultsViewIdentity(_StrictModel):
-    format_version: Literal["1.1.0"] = RESULTS_VIEW_FORMAT_VERSION
+    format_version: Literal["1.1.0", "1.2.0", "1.3.0"] = RESULTS_VIEW_FORMAT_VERSION
     project_name: NonEmpty
     source_run_id: NonEmpty
     source_run_manifest_sha256: Sha256
@@ -152,8 +160,25 @@ class _ResultsViewIdentity(_StrictModel):
             phase.phase_id: sum(file.phase_id == phase.phase_id for file in self.files)
             for phase in self.phases
         }
+        file_phase_ids = {file.phase_id for file in self.files if file.phase_id is not None}
+        if not file_phase_ids <= set(phase_ids):
+            raise ValueError("results files reference a phase absent from the phase inventory")
         if any(phase.output_count != counts[phase.phase_id] for phase in self.phases):
             raise ValueError("results phase output count is inconsistent")
+        phase_runs = {phase.phase_id: phase.source_run_id for phase in self.phases}
+        for file in self.files:
+            if self.format_version == "1.3.0" and file.source_run_id is None:
+                raise ValueError("results file source run identity is required")
+            if file.source_run_id is None:
+                continue
+            if PurePosixPath(file.source_path).parts[0] != file.source_run_id:
+                raise ValueError("results file source path contradicts its source run")
+            if (
+                file.origin == "pipeline-output"
+                and file.phase_id is not None
+                and phase_runs.get(file.phase_id) != file.source_run_id
+            ):
+                raise ValueError("pipeline result source run contradicts its phase provenance")
         has_review = any(file.phase_id is None for file in self.files)
         if has_review != (self.review_project_source_sha256 is not None):
             raise ValueError("results review-project identity is incomplete")
@@ -181,7 +206,7 @@ class ResultsViewManifest(_ResultsViewIdentity):
         identity = _ResultsViewIdentity.model_validate(
             self.model_dump(mode="python", exclude={"view_id", "storage_path"})
         )
-        if self.view_id != sha256_value(identity):
+        if self.view_id != _view_identity_sha256(identity):
             raise ValueError("results view identity is invalid")
         return self
 
@@ -192,9 +217,19 @@ class ResultsViewManifest(_ResultsViewIdentity):
         identity = _ResultsViewIdentity.model_validate(values)
         return cls(
             **identity.model_dump(mode="python"),
-            view_id=sha256_value(identity),
+            view_id=_view_identity_sha256(identity),
             storage_path=storage_path,
         )
+
+
+def _view_identity_sha256(identity: _ResultsViewIdentity) -> str:
+    payload = identity.model_dump(mode="python")
+    if identity.format_version in {"1.1.0", "1.2.0"}:
+        payload["files"] = tuple(
+            {key: value for key, value in item.items() if key != "source_run_id"}
+            for item in cast(tuple[dict[str, object], ...], payload["files"])
+        )
+    return sha256_value(payload)
 
 
 class ResultsViewResult(_StrictModel):
@@ -217,6 +252,7 @@ class _PlannedResult:
     source: Path
     destination: Path
     phase_id: str
+    source_run_id: str
     source_path: str
     origin: Literal["pipeline-output", "review-package"]
 
@@ -256,18 +292,21 @@ def materialize_results_view(
     data = _load_run_manifest(manifest_path, run_id=run_id)
     completed = _completed_phase_ids(data)
     if not completed:
-        raise ResultsViewError("source run has no complete Phase 00-05 outputs")
+        raise ResultsViewError("source run has no complete Phase 00-08 outputs")
 
-    resolved = tuple(
-        resolve_source_phase(
-            runs,
-            phase_id,
-            run_id,
-            require_advance=False,
-            require_qaqc_passed=True,
+    try:
+        resolved = tuple(
+            resolve_source_phase(
+                runs,
+                phase_id,
+                run_id,
+                require_advance=False,
+                require_qaqc_passed=True,
+            )
+            for phase_id in completed
         )
-        for phase_id in completed
-    )
+    except RunStorageError as exc:
+        raise ResultsViewError(f"completed source phase is not strictly resolvable: {exc}") from exc
     latest = results / RESULTS_LATEST_NAME
     staging = results / f".{RESULTS_LATEST_NAME}-staging-{uuid.uuid4().hex}"
     backup = results / f".{RESULTS_LATEST_NAME}-previous-{uuid.uuid4().hex}"
@@ -298,6 +337,11 @@ def materialize_results_view(
         review_digest: str | None = None
         if review_project is not None:
             review = _review_project_source(review_project, runs_root=runs)
+            review_source_run_id = _source_run_id_for_path(
+                review,
+                runs_root=runs,
+                description="integrated review project",
+            )
             review_digest = sha256_file(review)
             destination = staging / "Buduunkhad.qgz"
             copy_qgz_rebased(
@@ -312,6 +356,7 @@ def materialize_results_view(
                 ResultsFile(
                     phase_id=None,
                     origin="integrated-project",
+                    source_run_id=review_source_run_id,
                     path=destination.relative_to(staging).as_posix(),
                     sha256=sha256_file(destination),
                     size_bytes=destination.stat().st_size,
@@ -324,7 +369,7 @@ def materialize_results_view(
         phase_records = tuple(
             ResultsPhase(
                 phase_id=phase.binding.phase_id,
-                source_run_id=run_id,
+                source_run_id=phase.binding.source_run_id,
                 execution_mode=phase.execution_mode,
                 gate_status=cast(
                     Literal["go", "no-go", "blocked"],
@@ -369,7 +414,7 @@ def materialize_results_view(
         if backup.exists():
             shutil.rmtree(backup)
         return ResultsViewResult(root=latest, manifest=manifest, created=True)
-    except (ArtifactSealError, OSError, RunStorageError, ValueError) as exc:
+    except (ArtifactSealError, OSError, RunStorageError, ValueError, VrtMosaicError) as exc:
         raise ResultsViewError(str(exc)) from exc
     finally:
         if staging.exists():
@@ -401,6 +446,7 @@ def _artifact_targets(
                     source=source,
                     destination=destination,
                     phase_id=phase_id,
+                    source_run_id=phase.binding.source_run_id,
                     source_path=source.relative_to(runs_root).as_posix(),
                     origin="pipeline-output",
                 )
@@ -439,6 +485,11 @@ def _review_package_targets(
     package_ids: list[str] = []
     for raw_path in package_paths:
         package_path = _resolved_package_directory(raw_path, runs_root=runs_root)
+        source_run_id = _source_run_id_for_path(
+            package_path,
+            runs_root=runs_root,
+            description="review package",
+        )
         manifest = verify_review_package(package_path, roots=roots)
         package_ids.append(manifest.package_id)
         label = manifest.package_id[:16]
@@ -472,6 +523,7 @@ def _review_package_targets(
                     source=source,
                     destination=destination,
                     phase_id="03",
+                    source_run_id=source_run_id,
                     source_path=source.relative_to(runs_root).as_posix(),
                     origin="review-package",
                 )
@@ -559,7 +611,7 @@ def _copy_artifacts(
         source_sha = sha256_file(source)
         source_size = source.stat().st_size
         destination.parent.mkdir(parents=True, exist_ok=True)
-        transformation: Literal["qgz-rebase-v1"] | None = None
+        transformation: Literal["qgz-rebase-v1", "vrt-rebase-v1"] | None = None
         if source.suffix.casefold() == ".qgz":
             copy_qgz_rebased(
                 source,
@@ -568,6 +620,14 @@ def _copy_artifacts(
                 require_mapped_sources=True,
             )
             transformation = "qgz-rebase-v1"
+        elif source.suffix.casefold() == ".vrt":
+            copy_vrt_rebased(
+                source,
+                destination,
+                copied_sources=source_targets,
+                require_mapped_sources=True,
+            )
+            transformation = "vrt-rebase-v1"
         else:
             shutil.copy2(source, destination)
         if sha256_file(source) != source_sha or source.stat().st_size != source_size:
@@ -580,6 +640,7 @@ def _copy_artifacts(
             ResultsFile(
                 phase_id=plan.phase_id,
                 origin=plan.origin,
+                source_run_id=plan.source_run_id,
                 path=destination.relative_to(staging).as_posix(),
                 sha256=sha256_file(destination),
                 size_bytes=destination.stat().st_size,
@@ -629,6 +690,17 @@ def _review_project_source(path: Path, *, runs_root: Path) -> Path:
     return source
 
 
+def _source_run_id_for_path(path: Path, *, runs_root: Path, description: str) -> str:
+    try:
+        relative = path.relative_to(runs_root)
+        source_run_id = relative.parts[0]
+        if len(relative.parts) < 2:
+            raise ValueError
+        return validate_run_id(source_run_id)
+    except (IndexError, RunStorageError, ValueError) as exc:
+        raise ResultsViewError(f"{description} is not inside one exact run directory") from exc
+
+
 def _resolved_package_directory(path: Path, *, runs_root: Path) -> Path:
     candidate = Path(path).absolute()
     if has_symlink_component(candidate):
@@ -654,12 +726,15 @@ def _load_run_manifest(path: Path, *, run_id: str) -> dict[str, object]:
         raise ResultsViewError("source run manifest is invalid") from exc
     if not isinstance(data, dict):
         raise ResultsViewError("source run manifest root must be an object")
+    manifest_version = data.get("manifest_format_version")
+    run_error = data.get("error")
     if (
-        data.get("manifest_format_version") not in SUPPORTED_RUN_MANIFEST_FORMAT_VERSIONS
+        manifest_version not in SUPPORTED_RUN_MANIFEST_FORMAT_VERSIONS
         or data.get("run_layout_version") != RUN_LAYOUT_VERSION
         or data.get("run_id") != run_id
         or data.get("dry_run") is not False
-        or data.get("error") != ""
+        or not isinstance(run_error, str)
+        or (manifest_version != "3.0.0" and run_error != "")
     ):
         raise ResultsViewError("source run is not a complete run-isolated execution")
     _finished_at(data)

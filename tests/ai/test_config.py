@@ -175,7 +175,7 @@ def test_project_yaml_bytes_remain_at_the_legacy_baseline() -> None:
 
     content = Path("config/areas/buduunkhad.yaml").read_bytes().replace(b"\r\n", b"\n")
     assert hashlib.sha256(content).hexdigest() == (
-        "81fc0750cc5b5878dca2c34a969c58ea496495716361213a63319c670dab0233"
+        "ef0e91d4e6c54c740895e686c42f5ded44c7a8160660c21841bda3e8f2341cb9"
     )
 
 

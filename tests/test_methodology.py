@@ -749,7 +749,7 @@ def test_phase_coverage_cannot_adopt_obsolete_guide_detail(tmp_path: Path) -> No
 def test_readme_describes_current_phase_maturity_and_authority_location() -> None:
     repository_root = Path(__file__).resolve().parents[1]
     readme = (repository_root / "README.txt").read_text(encoding="utf-8")
-    assert "Phases 00-05 have automated output-producing implementations." in readme
+    assert "Phases 00-08 have automated output-producing implementations." in readme
     assert "review-only pending rows do not stop automated Phase 00-04" in readme
     assert "legacy-comparator` execution mode is retained only for regression" in readme
     assert "deterministic end-to-end implementations" not in readme

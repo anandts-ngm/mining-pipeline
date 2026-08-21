@@ -85,7 +85,7 @@ Where things live
 
 Implemented phase boundary
 --------------------------
-Phases 00-05 have automated output-producing implementations. They produce real,
+Phases 00-08 have automated output-producing implementations. They produce real,
 sealed outputs from real inputs. Phase 03 combines
 deterministic evidence assembly with AI legend extraction, geological-feature
 proposals, critique and QGIS review packages. Phase 04 produces a fixed 250 m
@@ -100,8 +100,11 @@ generation. The separate reviewed prospect-polygon implementation remains availa
 when external reviewed polygons and scorecards are supplied. Neither automated nor
 reviewed outputs are proof of ore, grade, resource or economics. Phase 05 starts from
 the acquired drone/LiDAR campaign and produces a block register, coverage, DTM terrain
-products, a QGIS 3D/field project and a handoff package without duplicating the raw survey.
-Full mosaics and LAZ/COPC conversion remain follow-on processing slices. Phases 06-11 and 99
-remain registered stubs. The build-run-review
+products, full-area orthomosaic and DSM context mosaics, a portable 0.10 m VRT, a QGIS 3D/field
+project and a handoff package without duplicating the raw survey. Phase 06 produces recon
+mapping and portable-XRF screening outputs; Phase 07 produces rock-chip, channel and
+verification-sampling outputs; Phase 08 produces orientation geochemistry outputs. Per-block
+LAZ/COPC conversion remains a follow-on processing slice. Phases 09-11 and 99 remain registered
+stubs. The build-run-review
 command creates one portable QGIS view over sealed Phase 01–03 outputs and validated
 AI review packages while preserving exact source and model lineage.

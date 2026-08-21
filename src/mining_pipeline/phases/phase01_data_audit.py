@@ -36,6 +36,7 @@ class Phase01DataAudit(Phase):
     id = "01"
     name = "Data Audit and Master GIS Setup"
     mode = "build"
+    consumes_raw_archive = False
     input_numbers = list(range(1, 80))
     gate_condition = (
         "Master GIS project opens without missing layers; critical data confidence recorded."

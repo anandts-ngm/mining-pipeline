@@ -1,0 +1,241 @@
+"""Resolve the exact candidate files configured for each phase."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+
+from mining_pipeline.config import InputRecord, ProjectConfig
+from mining_pipeline.engine.input_snapshot import InputCandidate, InputStatus
+from mining_pipeline.phases.base import Phase
+
+_IGNORED_CAMPAIGN_NAMES = frozenset({"desktop.ini", "thumbs.db", ".ds_store"})
+
+
+def phase_input_candidates(
+    config: ProjectConfig,
+    register: list[InputRecord],
+    phase: Phase,
+    *,
+    raw_index: Mapping[str, Path],
+    dry_run: bool,
+) -> tuple[InputCandidate, ...]:
+    """Return all files selected or explicitly rejected by one phase's input rules."""
+
+    candidates: list[InputCandidate] = []
+    if phase.id == "00" or phase.id == "01" and not dry_run:
+        candidates.extend(_exact_candidate("raw_manifest", config.manifest_path))
+
+    if dry_run:
+        return tuple(candidates)
+
+    if phase.id == "00":
+        candidates.extend(_registered_raw_candidates(config, register, phase, raw_index))
+        candidates.extend(_raw_tree_candidates(config.raw_root))
+    elif phase.consumes_raw_archive:
+        candidates.extend(_registered_raw_candidates(config, register, phase, raw_index))
+
+    if phase.id == "05":
+        candidates.extend(_campaign_candidates(config.phase05_source_root))
+    elif phase.id == "06":
+        candidates.extend(
+            _directory_candidates(
+                "phase06_capture",
+                config.phase06_capture_root,
+                selected=lambda path: path.suffix.casefold() == ".zip",
+                selection_reason="Phase 06 reads QField ZIP archives only",
+            )
+        )
+        for index, root in enumerate(config.phase06_pxrf_roots, start=1):
+            candidates.extend(_pxrf_candidates(f"phase06_pxrf:{index}", root))
+    elif phase.id == "07":
+        candidates.extend(_exact_candidate("phase07_journal", config.phase07_journal_root))
+        candidates.extend(
+            _directory_candidates(
+                "phase07_geochemistry",
+                config.phase07_geochem_root,
+                selected=lambda path: (
+                    (
+                        path.name.casefold().startswith("lab_submission")
+                        and path.suffix.casefold() == ".xlsx"
+                    )
+                    or (path.name.casefold().startswith("ub") and path.suffix.casefold() == ".csv")
+                ),
+                considered=lambda path: path.suffix.casefold() in {".xlsx", ".csv"},
+                selection_reason="not a Phase 07 submission workbook or SGS certificate",
+            )
+        )
+        candidates.extend(
+            _directory_candidates(
+                "phase07_photos",
+                config.phase07_photo_root,
+                selected=lambda path: path.suffix.casefold() in {".jpg", ".jpeg"},
+                considered=lambda path: path.suffix.casefold() in {".jpg", ".jpeg"},
+                selection_reason="not a JPEG sampling photograph",
+            )
+        )
+    elif phase.id == "08":
+        candidates.extend(_exact_candidate("phase08_journal", config.phase08_journal_root))
+        candidates.extend(_exact_candidate("phase08_pxrf", config.phase08_pxrf_root))
+        candidates.extend(
+            _directory_candidates(
+                "phase08_geochemistry",
+                config.phase08_geochem_root,
+                selected=lambda path: (
+                    path.name.casefold().startswith("ub") and path.suffix.casefold() == ".csv"
+                ),
+                considered=lambda path: path.suffix.casefold() == ".csv",
+                selection_reason="not an SGS certificate considered by Phase 08",
+            )
+        )
+    return tuple(candidates)
+
+
+def _registered_raw_candidates(
+    config: ProjectConfig,
+    register: list[InputRecord],
+    phase: Phase,
+    raw_index: Mapping[str, Path],
+) -> list[InputCandidate]:
+    candidates: list[InputCandidate] = []
+    records = _records_for_phase(config, register, phase)
+    for record in records:
+        path = raw_index.get(record.filename)
+        candidates.append(
+            InputCandidate(
+                source_key=f"raw:{record.no:03d}",
+                configured_path=str(config.raw_root / record.filename),
+                path=path,
+                status=InputStatus.CONSUMED if path is not None else InputStatus.MISSING,
+                reason="registered raw input is absent" if path is None else "",
+            )
+        )
+    return candidates
+
+
+def _raw_tree_candidates(root: Path) -> list[InputCandidate]:
+    raw_root = Path(root)
+    if not raw_root.is_dir():
+        return [
+            InputCandidate(
+                source_key="raw-tree",
+                configured_path=str(raw_root),
+                status=InputStatus.MISSING,
+                reason="configured raw archive does not exist",
+            )
+        ]
+    return [
+        InputCandidate(
+            source_key=f"raw-tree:{path.relative_to(raw_root).as_posix()}",
+            configured_path=str(path),
+            path=path,
+        )
+        for path in sorted(raw_root.rglob("*"))
+        if path.is_file()
+    ]
+
+
+def _records_for_phase(
+    config: ProjectConfig, register: list[InputRecord], phase: Phase
+) -> list[InputRecord]:
+    if phase.input_numbers and config.input_register.phase_binding == "pinned":
+        wanted = set(phase.input_numbers)
+        return [record for record in register if record.no in wanted]
+    return [record for record in register if record.primary_phase == phase.id]
+
+
+def _exact_candidate(source_key: str, value: Path | None) -> list[InputCandidate]:
+    if value is None:
+        return [
+            InputCandidate(
+                source_key=source_key,
+                configured_path="<not-configured>",
+                status=InputStatus.MISSING,
+                reason="source is not configured",
+            )
+        ]
+    path = Path(value)
+    return [
+        InputCandidate(
+            source_key=source_key,
+            configured_path=str(path),
+            path=path if path.is_file() else None,
+            status=InputStatus.CONSUMED if path.is_file() else InputStatus.MISSING,
+            reason="configured file does not exist" if not path.is_file() else "",
+        )
+    ]
+
+
+def _campaign_candidates(root: Path | None) -> list[InputCandidate]:
+    return _directory_candidates(
+        "phase05_campaign",
+        root,
+        selected=lambda path: path.name.casefold() not in _IGNORED_CAMPAIGN_NAMES,
+        selection_reason="operating-system metadata is not a survey input",
+    )
+
+
+def _pxrf_candidates(source_key: str, root: Path) -> list[InputCandidate]:
+    path = Path(root)
+    if path.is_file():
+        return _exact_candidate(source_key, path)
+    return _directory_candidates(
+        source_key,
+        path,
+        selected=lambda item: (
+            item.suffix.casefold() == ".xlsx"
+            and not item.name.startswith("~$")
+            and not any(token in item.name.casefold() for token in ("summary", "template"))
+        ),
+        considered=lambda item: item.suffix.casefold() == ".xlsx",
+        selection_reason="temporary, summary, or template workbook is not a pXRF export",
+    )
+
+
+def _directory_candidates(
+    source_key: str,
+    root: Path | None,
+    *,
+    selected,
+    selection_reason: str,
+    considered=lambda _path: True,
+) -> list[InputCandidate]:
+    if root is None:
+        return [
+            InputCandidate(
+                source_key=source_key,
+                configured_path="<not-configured>",
+                status=InputStatus.MISSING,
+                reason="source is not configured",
+            )
+        ]
+    path = Path(root)
+    if not path.is_dir():
+        return [
+            InputCandidate(
+                source_key=source_key,
+                configured_path=str(path),
+                status=InputStatus.MISSING,
+                reason="configured directory does not exist",
+            )
+        ]
+    files = [item for item in sorted(path.rglob("*")) if item.is_file() and considered(item)]
+    if not files:
+        return [
+            InputCandidate(
+                source_key=source_key,
+                configured_path=str(path),
+                status=InputStatus.MISSING,
+                reason="configured directory contains no matching input files",
+            )
+        ]
+    return [
+        InputCandidate(
+            source_key=source_key,
+            configured_path=str(path),
+            path=item,
+            status=InputStatus.CONSUMED if selected(item) else InputStatus.EXCLUDED,
+            reason="" if selected(item) else selection_reason,
+        )
+        for item in files
+    ]

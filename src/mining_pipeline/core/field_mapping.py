@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from mining_pipeline.core.ingestion import IngestFailure
+
 if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
     import geopandas as gpd
 
@@ -28,6 +30,7 @@ __all__ = [
     "FieldCapture",
     "FieldDataset",
     "FieldMappingError",
+    "IngestFailure",
     "discover_captures",
     "layer_kind",
     "read_campaign",
@@ -36,6 +39,15 @@ __all__ = [
 
 class FieldMappingError(Exception):
     """The capture set cannot be read as QField output."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        ingest_failures: tuple[IngestFailure, ...] = (),
+    ) -> None:
+        super().__init__(message)
+        self.ingest_failures = ingest_failures
 
 
 #: Canonical column name -> the spellings found across template versions. Order is preference:
@@ -138,6 +150,8 @@ class FieldDataset:
     #: each held. Recording them is the difference between "the campaign has no vein data" and
     #: "the vein data is in a layer nobody mapped".
     unrecognised_layers: dict[str, int] = field(default_factory=dict)
+    #: Real archive/database/layer candidates that were discovered but could not be read.
+    ingest_failures: list[IngestFailure] = field(default_factory=list)
 
     def count(self, kind: str) -> int:
         frame = self.layers.get(kind)
@@ -153,19 +167,41 @@ def _geologist_from(name: str) -> str:
     return matched.group(1).upper() if matched else "UNKNOWN"
 
 
-def discover_captures(root: str | Path) -> list[FieldCapture]:
-    """Every GeoPackage inside every QField archive below ``root``."""
+def _discover_captures(
+    root: str | Path,
+) -> tuple[list[FieldCapture], list[IngestFailure], int]:
+    """Return capture databases, failed archives, and the archive candidate count."""
 
     root = Path(root)
     if not root.is_dir():
         raise FieldMappingError(f"QField capture root does not exist: {root}")
     found: list[FieldCapture] = []
+    failures: list[IngestFailure] = []
+    archive_count = 0
     for archive in sorted(root.rglob("*.zip")):
+        archive_count += 1
         try:
             with zipfile.ZipFile(archive) as bundle:
                 inner = [n for n in bundle.namelist() if n.casefold().endswith(".gpkg")]
-        except zipfile.BadZipFile:
-            continue  # a truncated sync is reported by the caller's inventory, not here
+        except (OSError, RuntimeError, zipfile.BadZipFile) as exc:
+            failures.append(
+                IngestFailure.from_exception(
+                    archive,
+                    input_kind="qfield_archive",
+                    stage="open_archive",
+                    error=exc,
+                )
+            )
+            continue
+        if not inner:
+            failures.append(
+                IngestFailure(
+                    source=archive,
+                    input_kind="qfield_archive",
+                    stage="discover_database",
+                    error="archive contains no GeoPackage",
+                )
+            )
         for name in sorted(inner):
             found.append(
                 FieldCapture(
@@ -175,7 +211,14 @@ def discover_captures(root: str | Path) -> list[FieldCapture]:
                     is_master="master" in Path(name).name.casefold(),
                 )
             )
-    return found
+    return found, failures, archive_count
+
+
+def discover_captures(root: str | Path) -> list[FieldCapture]:
+    """Every readable GeoPackage candidate inside QField archives below ``root``."""
+
+    captures, _, _ = _discover_captures(root)
+    return captures
 
 
 def _canonicalise(frame: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
@@ -202,42 +245,116 @@ def read_campaign(root: str | Path, *, target_epsg: int | None = None) -> FieldD
     import geopandas as gpd
     import pandas as pd
 
-    captures = discover_captures(root)
+    captures, failures, archive_count = _discover_captures(root)
     if not captures:
+        if failures:
+            summary = "; ".join(failure.note() for failure in failures[:3])
+            raise FieldMappingError(
+                f"no QField capture database could be discovered from {archive_count} archive "
+                f"candidate(s); {len(failures)} failed: {summary}",
+                ingest_failures=tuple(failures),
+            )
         raise FieldMappingError(f"no QField archives found below {root}")
 
     collected: dict[str, list[gpd.GeoDataFrame]] = {}
     duplicates: dict[str, int] = {}
     unrecognised: dict[str, int] = {}
     conflicts: dict[str, tuple[str, ...]] = {}
+    readable_layers = 0
     for capture in captures:
         try:
             names = gpd.list_layers(capture.uri)["name"].tolist()
-        except Exception:  # noqa: BLE001 - an unreadable capture must not lose the others
+        except Exception as exc:  # noqa: BLE001 - record failure but retain other captures
+            failures.append(
+                IngestFailure.from_exception(
+                    capture.archive,
+                    input_kind="qfield_database",
+                    stage="list_layers",
+                    error=exc,
+                    layer=capture.inner_path,
+                )
+            )
+            continue
+        if not names:
+            failures.append(
+                IngestFailure(
+                    source=capture.archive,
+                    input_kind="qfield_database",
+                    stage="list_layers",
+                    layer=capture.inner_path,
+                    error="GeoPackage contains no layers",
+                )
+            )
             continue
         for name in names:
             kind = layer_kind(name)
             if kind is None:
                 try:
                     skipped = gpd.read_file(capture.uri, layer=name)
-                except Exception:  # noqa: BLE001 - an unreadable extra layer is still a note
+                except Exception as exc:  # noqa: BLE001 - retain exact unreadable layer
                     unrecognised[name] = unrecognised.get(name, 0)
+                    failures.append(
+                        IngestFailure.from_exception(
+                            capture.archive,
+                            input_kind="qfield_layer",
+                            stage="read_layer",
+                            error=exc,
+                            layer=name,
+                        )
+                    )
                 else:
+                    readable_layers += 1
                     unrecognised[name] = unrecognised.get(name, 0) + len(skipped)
                 continue
             try:
                 frame = gpd.read_file(capture.uri, layer=name)
-            except Exception:  # noqa: BLE001 - same reason
+            except Exception as exc:  # noqa: BLE001 - retain exact unreadable layer
+                failures.append(
+                    IngestFailure.from_exception(
+                        capture.archive,
+                        input_kind="qfield_layer",
+                        stage="read_layer",
+                        error=exc,
+                        layer=name,
+                    )
+                )
                 continue
-            if frame.empty:
+            try:
+                if target_epsg is not None and frame.crs is None:
+                    raise ValueError(
+                        f"spatial layer has no declared CRS; cannot transform it to "
+                        f"EPSG:{target_epsg}"
+                    )
+                if frame.empty:
+                    readable_layers += 1
+                    continue
+                frame = _canonicalise(frame)
+                frame["source_capture"] = capture.label
+                frame["source_geologist"] = capture.geologist
+                frame["source_is_master"] = capture.is_master
+                if target_epsg is not None:
+                    frame = frame.to_crs(epsg=target_epsg)
+            except Exception as exc:  # noqa: BLE001 - a read layer still may be unusable
+                failures.append(
+                    IngestFailure.from_exception(
+                        capture.archive,
+                        input_kind="qfield_layer",
+                        stage="normalise_layer",
+                        error=exc,
+                        layer=name,
+                    )
+                )
                 continue
-            frame = _canonicalise(frame)
-            frame["source_capture"] = capture.label
-            frame["source_geologist"] = capture.geologist
-            frame["source_is_master"] = capture.is_master
-            if target_epsg is not None and frame.crs is not None:
-                frame = frame.to_crs(epsg=target_epsg)
+            readable_layers += 1
             collected.setdefault(kind, []).append(frame)
+
+    if not readable_layers:
+        summary = "; ".join(failure.note() for failure in failures[:3])
+        raise FieldMappingError(
+            f"none of {len(captures)} QField capture database(s) could be parsed; "
+            f"{len(failures)} failed layer/database read(s): {summary}",
+            ingest_failures=tuple(failures),
+        )
 
     layers: dict[str, gpd.GeoDataFrame] = {}
     for kind, frames in collected.items():
@@ -261,6 +378,7 @@ def read_campaign(root: str | Path, *, target_epsg: int | None = None) -> FieldD
         duplicates=duplicates,
         identifier_conflicts=conflicts,
         unrecognised_layers=unrecognised,
+        ingest_failures=failures,
     )
 
 

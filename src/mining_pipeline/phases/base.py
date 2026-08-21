@@ -21,10 +21,21 @@ from mining_pipeline.core.evidence_manifest import (
 )
 from mining_pipeline.core.execution_policy import ExecutionMode
 from mining_pipeline.core.gates import GateDecision, evaluate_gate
-from mining_pipeline.core.qaqc import QAQCReport
+from mining_pipeline.core.ingestion import IngestFailure
+from mining_pipeline.core.qaqc import Decision, QAQCReport
 from mining_pipeline.core.run_storage import RunStorageError
 
 Mode = Literal["build", "orchestrate"]
+
+
+@dataclass(frozen=True, slots=True)
+class RequiredProduct:
+    """A file group that must be present and non-empty before a phase can seal."""
+
+    label: str
+    relative_glob: str
+    minimum_matches: int = 1
+    minimum_size_bytes: int = 1
 
 
 @dataclass
@@ -97,6 +108,14 @@ class RunContext:
                 "predecessor-run binding"
             )
         return paths.phase_dir(self.output_root, phase_id)
+
+    def optional_phase_dir(self, phase_id: str) -> Path | None:
+        """Return a declared predecessor directory when it is bound, otherwise ``None``."""
+
+        try:
+            return self.phase_dir(phase_id)
+        except RunStorageError:
+            return None
 
     def stable_output_path(self, path: Path) -> Path:
         """Translate an active staging path to its immutable finalized run location."""
@@ -231,6 +250,8 @@ class Phase(ABC):
     gate_condition: str = ""
     #: Override the standard subfolder set if the methodology specifies a custom tree.
     custom_subfolders: list[str] | None = None
+    required_products: tuple[RequiredProduct, ...] = ()
+    non_overridable_qaqc_items: frozenset[str] = frozenset()
 
     # ---- lifecycle -------------------------------------------------------- #
 
@@ -273,7 +294,61 @@ class Phase(ABC):
 
     def gate(self, qaqc: QAQCReport, ctx: RunContext) -> GateDecision:
         """Evaluate the decision gate from the QA/QC report."""
-        return evaluate_gate(qaqc, condition=self.gate_condition, override=ctx.override)
+        self.apply_product_contract(qaqc, ctx)
+        protected = self.non_overridable_qaqc_items | {
+            f"Required product: {requirement.label}" for requirement in self.required_products
+        }
+        protected_failure = any(
+            item.item in protected and item.decision is Decision.FAIL for item in qaqc.items
+        )
+        return evaluate_gate(
+            qaqc,
+            condition=self.gate_condition,
+            override=ctx.override and not protected_failure,
+        )
+
+    def apply_product_contract(self, report: QAQCReport, ctx: RunContext) -> QAQCReport:
+        """Add or refresh checks for required phase files."""
+
+        if ctx.dry_run:
+            return report
+        root = ctx.phase_dir(self.id)
+        for requirement in self.required_products:
+            matches = tuple(
+                sorted(
+                    path
+                    for path in root.glob(requirement.relative_glob)
+                    if path.is_file() and not path.is_symlink()
+                )
+            )
+            valid = tuple(
+                path for path in matches if path.stat().st_size >= requirement.minimum_size_bytes
+            )
+            passed = len(valid) >= requirement.minimum_matches
+            item_name = f"Required product: {requirement.label}"
+            note = (
+                f"{len(valid)}/{requirement.minimum_matches} required file(s) are regular and "
+                f"at least {requirement.minimum_size_bytes} byte(s); pattern "
+                f"{requirement.relative_glob!r}."
+            )
+            existing = next((item for item in report.items if item.item == item_name), None)
+            if existing is None:
+                report.add(
+                    item_name,
+                    "Required output exists as a non-empty regular file.",
+                    decision=Decision.PASS if passed else Decision.FAIL,
+                    note=note,
+                )
+            else:
+                existing.acceptance = "Required output exists as a non-empty regular file."
+                existing.decision = Decision.PASS if passed else Decision.FAIL
+                existing.note = note
+        return report
+
+    def ingest_failures(self) -> tuple[IngestFailure, ...]:
+        """Return configured input candidates that the phase could not consume."""
+
+        return ()
 
     # ---- helpers for subclasses ------------------------------------------ #
 
@@ -303,6 +378,7 @@ class StubPhase(Phase):
     class attributes; they need not implement :meth:`run` / :meth:`qaqc`.
     """
 
+    consumes_raw_archive = False
     #: Main software/equipment referenced by the methodology for this phase.
     software: str = ""
     #: One-line summary of the phase's main output package.
