@@ -196,6 +196,12 @@ class PathsConfig(BaseModel):
     #: A list because the instrument's raw exports and the processed QA/QC workbook are filed
     #: apart, and the QA/QC classification only exists in the latter.
     phase06_pxrf_sources: tuple[Path, ...] = ()
+    #: The sampling journal workbook (one file: the project's "all sampling" register).
+    phase07_journal_source: Path | None = None
+    #: The geochemistry tree - lab submissions and SGS certificates live under it.
+    phase07_geochem_source: Path | None = None
+    #: Where sample photographs live; filenames are sample identifiers.
+    phase07_photo_source: Path | None = None
 
 
 class RegisterConfig(BaseModel):
@@ -713,6 +719,9 @@ class ProjectConfig(BaseModel):
                 paths.pop("phase06_source", None)
                 paths.pop("phase06_capture_source", None)
                 paths.pop("phase06_pxrf_sources", None)
+                paths.pop("phase07_journal_source", None)
+                paths.pop("phase07_geochem_source", None)
+                paths.pop("phase07_photo_source", None)
         elif version != "ai-v1":
             raise ValueError(f"unsupported config serialization version: {version!r}")
         return data
@@ -813,6 +822,24 @@ class ProjectConfig(BaseModel):
         if self.paths.phase06_capture_source is not None:
             return Path(self.paths.phase06_capture_source).expanduser()
         return self.phase06_source_root
+
+    @property
+    def phase07_journal_root(self) -> Path | None:
+        if self.paths.phase07_journal_source is None:
+            return None
+        return Path(self.paths.phase07_journal_source).expanduser()
+
+    @property
+    def phase07_geochem_root(self) -> Path | None:
+        if self.paths.phase07_geochem_source is None:
+            return None
+        return Path(self.paths.phase07_geochem_source).expanduser()
+
+    @property
+    def phase07_photo_root(self) -> Path | None:
+        if self.paths.phase07_photo_source is None:
+            return None
+        return Path(self.paths.phase07_photo_source).expanduser()
 
     @property
     def phase06_pxrf_roots(self) -> tuple[Path, ...]:

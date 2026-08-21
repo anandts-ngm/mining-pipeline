@@ -109,14 +109,14 @@ boundaries:
   - phase_id: "07"
     automation_category: field-acquisition
     deterministic_authority:
-      - Sample-register handling and assay QA/QC math, when built.
+      - Sample-register handling and assay QA/QC math.
     human_review_boundary:
       - Sample siting and geological logging.
     ai_prohibited:
       - Converting selective samples into representative grades.
     blocking_dependencies:
       - Physical sampling and laboratory assays.
-    status: stub
+    status: partially-implemented
     migration_source: AUTOMATION_ASSESSMENT.md (2026-07-07)
   - phase_id: "08"
     automation_category: field-acquisition

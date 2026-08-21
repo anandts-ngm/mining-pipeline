@@ -49,6 +49,12 @@ paths:
     - "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/pXRF_FieldReadings"
     # The processed workbook: the only place the CRM/blank/duplicate classification exists.
     - "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/2026-06-08-BK26-227-364.xlsx"
+  # The rock-chip campaign, in three parts: the sampling journals (one workbook, one sheet per
+  # mode), the geochemistry tree carrying lab submissions and SGS certificates, and the
+  # photographs whose filenames are sample identifiers.
+  phase07_journal_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/all sampling.xlsx"
+  phase07_geochem_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/3. Geochemistry"
+  phase07_photo_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/pXRF_FieldReadings/Daily_Vanta_data/RC_Photo"
 
 input_register:
   # The raw-input register seeded from the methodology (section 1 / 1A / 1B),

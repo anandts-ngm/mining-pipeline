@@ -149,9 +149,15 @@ _PROCESSED_META: dict[str, str] = {
 _CONTROL_PATTERNS: tuple[tuple[str, ControlKind], ...] = (
     ("field duplicate", ControlKind.FIELD_DUPLICATE),
     ("duplicate", ControlKind.FIELD_DUPLICATE),
+    # The sampling journals abbreviate a field duplicate to "Dub" and name their standards by
+    # OREAS code ("Oreos 502d" - the register's own spelling); a control typed only that way must
+    # not screen as ground.
+    ("dub", ControlKind.FIELD_DUPLICATE),
     ("calibration", ControlKind.CALIBRATION),
     ("standard", ControlKind.CRM),
     ("crm", ControlKind.CRM),
+    ("oreas", ControlKind.CRM),
+    ("oreos", ControlKind.CRM),
     ("blank", ControlKind.BLANK),
     ("primary", ControlKind.FIELD),
 )
