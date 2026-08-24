@@ -1,0 +1,252 @@
+"""The systematic-grid math: geometry reconstruction, percentile classing, corridors."""
+
+from __future__ import annotations
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import pytest
+from shapely.geometry import Point, Polygon
+
+from mining_pipeline.core import assay_lab, soil_grid
+
+
+def _station_points(
+    *, lines: int = 3, stations: int = 10, line_sep: float = 100.0, station_sep: float = 25.0
+) -> gpd.GeoDataFrame:
+    rows = []
+    for line in range(lines):
+        for station in range(stations):
+            rows.append(
+                {
+                    "sample_id": f"BK26-{line * stations + station + 1:03d}S",
+                    "line_id": f"L{line + 1}",
+                    "control_kind": "unknown",
+                    "geometry": Point(station * station_sep, line * line_sep),
+                }
+            )
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        rows, geometry="geometry", crs="EPSG:32647"
+    )
+
+
+def test_grid_series_keeps_the_single_s_series_and_drops_the_ss_batch():
+    journal = pd.DataFrame(
+        {
+            "sample_id": ["BK26-001S", "BK26-010-1S", "BK26-227SS", "BK26-230-1SS", "BK26-071RC"],
+        }
+    )
+    kept = soil_grid.grid_series(journal)["sample_id"].tolist()
+    assert kept == ["BK26-001S", "BK26-010-1S"]
+
+
+def test_executed_grid_recovers_spacing_separation_and_design():
+    grid = soil_grid.executed_grid(_station_points())
+    assert grid.line_count == 3
+    assert grid.station_count == 30
+    assert grid.median_station_spacing_m == pytest.approx(25.0)
+    assert grid.median_line_separation_m == pytest.approx(100.0)
+    # 100 m lines x 25 m stations is exactly the methodology's target design.
+    assert grid.grid_type == "target"
+    assert grid.extent.geometry.iloc[0].contains(Point(100.0, 100.0))
+
+
+def test_executed_grid_refuses_a_grid_with_no_located_station():
+    empty = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"line_id": [], "geometry": []}, geometry="geometry"
+    )
+    with pytest.raises(ValueError, match="no located station"):
+        soil_grid.executed_grid(empty)
+
+
+def test_percentile_thresholds_exclude_censored_and_starved_elements():
+    values = list(np.arange(1.0, 101.0))
+    tidy = pd.DataFrame(
+        {
+            "element": ["Cu"] * 100 + ["Ag"] * 100 + ["Au"] * 3,
+            "value_ppm": values + [2.0] * 100 + [0.1, 0.2, 0.3],
+            "censored": [False] * 100 + [True] * 100 + [False] * 3,
+        }
+    )
+    thresholds = soil_grid.percentile_thresholds(tidy, elements=("Cu", "Ag", "Au"))
+    by_element = thresholds.set_index("element")
+    assert by_element.loc["Cu", "usable"]
+    assert by_element.loc["Cu", "p75_ppm"] == pytest.approx(75.25)
+    # A wall of <2 ppm silver must not manufacture thresholds out of the detection limit.
+    assert not by_element.loc["Ag", "usable"]
+    assert not by_element.loc["Au", "usable"]
+
+
+def test_classify_percentiles_leaves_unmeasured_stations_null():
+    thresholds = pd.DataFrame(
+        [
+            {
+                "element": "Cu",
+                "n_values": 100,
+                "p75_ppm": 75.0,
+                "p90_ppm": 90.0,
+                "p95_ppm": 95.0,
+                "p98_ppm": 98.0,
+                "usable": True,
+            }
+        ]
+    )
+    wide = pd.DataFrame({"Cu_ppm": [10.0, 80.0, 92.0, 96.0, 99.0, None]})
+    classified = soil_grid.classify_percentiles(wide, thresholds)
+    assert classified["Cu_class"].tolist() == [
+        "background",
+        "weak",
+        "moderate",
+        "strong",
+        "very_strong",
+        None,
+    ]
+
+
+def test_corridors_cluster_adjacent_anomalies_and_report_openness():
+    points = _station_points()
+    points["Cu_class"] = "background"
+    # Four adjacent anomalous stations at the east end of line 1: one corridor, open east.
+    points.loc[
+        points["sample_id"].isin(["BK26-007S", "BK26-008S", "BK26-009S", "BK26-010S"]), "Cu_class"
+    ] = "strong"
+    # One isolated hot station elsewhere: below the multi-sample bar, no corridor.
+    points.loc[points["sample_id"] == "BK26-021S", "Cu_class"] = "very_strong"
+    grid = soil_grid.executed_grid(points)
+    corridors = soil_grid.anomaly_corridors(points, ("Cu_class",), buffer_m=50.0, minimum_samples=3)
+    assert len(corridors) == 1
+    corridor = corridors.iloc[0]
+    assert corridor["sample_count"] == 4
+    assert corridor["element_suite"] == "Cu"
+    assert corridor["max_class"] == "strong"
+    flagged = soil_grid.open_directions(corridors, grid.extent, edge_m=60.0)
+    assert bool(flagged.iloc[0]["open_east"])
+    assert not bool(flagged.iloc[0]["open_west"])
+
+
+def test_infill_recommends_the_next_tighter_design_for_open_corridors():
+    corridors = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        [
+            {
+                "corridor_id": "COR-01",
+                "element_suite": "Cu, As",
+                "max_class": "strong",
+                "sample_count": 6,
+                "open_north": False,
+                "open_south": False,
+                "open_east": True,
+                "open_west": False,
+                "geometry": Polygon([(0, 0), (1, 0), (1, 1), (0, 1)]),
+            },
+            {
+                "corridor_id": "COR-02",
+                "element_suite": "Pb",
+                "max_class": "moderate",
+                "sample_count": 6,
+                "open_north": False,
+                "open_south": False,
+                "open_east": False,
+                "open_west": False,
+                "geometry": Polygon([(5, 5), (6, 5), (6, 6), (5, 6)]),
+            },
+        ],
+        geometry="geometry",
+    )
+    plan = soil_grid.infill_recommendations(corridors, current_grid_type="target")
+    assert "infill" in plan.iloc[0]["recommendation"]
+    assert plan.iloc[1]["recommendation"] == "geological review before densifying"
+
+
+def test_updated_ranking_distinguishes_upgrade_hold_and_downgrade():
+    prospects = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        [
+            {
+                "candidate_id": "A",
+                "rank": 1,
+                "max_score": 90.0,
+                "geometry": Polygon([(-10, -10), (110, -10), (110, 60), (-10, 60)]),
+            },
+            {
+                "candidate_id": "B",
+                "rank": 2,
+                "max_score": 80.0,
+                "geometry": Polygon([(500, 500), (600, 500), (600, 600), (500, 600)]),
+            },
+            {
+                "candidate_id": "C",
+                "rank": 3,
+                "max_score": 70.0,
+                "geometry": Polygon([(-10, 140), (110, 140), (110, 260), (-10, 260)]),
+            },
+        ],
+        geometry="geometry",
+        crs="EPSG:32647",
+    )
+    points = _station_points()
+    points["Cu_class"] = "background"
+    points["As_class"] = "background"
+    inside_a = points["sample_id"].isin(["BK26-001S", "BK26-002S", "BK26-003S"])
+    points.loc[inside_a, ["Cu_class", "As_class"]] = "very_strong"
+    corridors = soil_grid.anomaly_corridors(
+        points, ("Cu_class", "As_class"), buffer_m=30.0, minimum_samples=2
+    )
+    corridors = soil_grid.open_directions(
+        corridors, soil_grid.executed_grid(points).extent, edge_m=40.0
+    )
+    ranked = soil_grid.updated_ranking(
+        prospects, points, corridors, ("Cu_class", "As_class")
+    ).set_index("candidate_id")
+    assert ranked.loc["A", "decision"] == "UPGRADE"
+    # No station ever landed in B: absence of data is HOLD, never DOWNGRADE.
+    assert ranked.loc["B", "decision"] == "HOLD"
+    assert ranked.loc["C", "decision"] == "DOWNGRADE"
+    assert ranked.loc["A", "updated_rank"] == 1
+
+
+def _certificate(job: str, sample_id: str, value: float) -> assay_lab.SgsCertificate:
+    analyte = assay_lab.Analyte(
+        name="Cu",
+        element="Cu",
+        variant="Cu",
+        method="IC40A",
+        unit="PPM",
+        lower_detection_ppm=1.0,
+        upper_detection_ppm=10000.0,
+    )
+    results = pd.DataFrame(
+        [
+            {
+                "sample_id": sample_id,
+                "analyte": "Cu",
+                "element": "Cu",
+                "method": "IC40A",
+                "value_ppm": value,
+                "censored": False,
+                "over_limit": False,
+                "not_analysed": False,
+            }
+        ]
+    )
+    from pathlib import Path
+
+    return assay_lab.SgsCertificate(
+        source=Path(f"{job}.CSV"),
+        job=job,
+        batch=job,
+        received=None,
+        reported=None,
+        analytes=(analyte,),
+        results=results,
+    )
+
+
+def test_combine_certificates_merges_jobs_and_refuses_contradictions():
+    combined = assay_lab.combine_certificates(
+        [_certificate("UB1", "BK26-001S", 10.0), _certificate("UB2", "BK26-002S", 20.0)]
+    )
+    assert combined.job == "UB1 + UB2"
+    assert sorted(combined.results["sample_id"]) == ["BK26-001S", "BK26-002S"]
+    with pytest.raises(assay_lab.AssayLabError, match="conflicting results"):
+        assay_lab.combine_certificates(
+            [_certificate("UB1", "BK26-001S", 10.0), _certificate("UB2", "BK26-001S", 99.0)]
+        )

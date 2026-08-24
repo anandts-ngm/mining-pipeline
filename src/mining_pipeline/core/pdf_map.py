@@ -177,6 +177,60 @@ def write_map_pdf(
     )
 
 
+def layers_from_geopackages(packages: Iterable[Path]) -> tuple[MapLayer, ...]:
+    """Load non-empty GeoPackage layers into a compact deterministic map palette."""
+
+    import fiona
+
+    from mining_pipeline.core import vector_io
+
+    colours: tuple[RGB, ...] = (
+        (0.12, 0.47, 0.71),
+        (1.0, 0.5, 0.05),
+        (0.17, 0.63, 0.17),
+        (0.84, 0.15, 0.16),
+        (0.58, 0.4, 0.74),
+        (0.55, 0.34, 0.29),
+    )
+    layers: list[MapLayer] = []
+    used_names: set[str] = set()
+    for index, package in enumerate(packages):
+        package = Path(package)
+        for layer_name in fiona.listlayers(package):
+            frame = vector_io.read_layer(package, layer_name)
+            geometries = tuple(
+                geometry for geometry in frame.geometry if _usable_geometry(geometry)
+            )
+            if not geometries:
+                continue
+            name = layer_name.replace("_", " ").title()
+            if name in used_names:
+                name = f"{package.stem}: {name}"
+            used_names.add(name)
+            colour = colours[index % len(colours)]
+            polygonal = any(
+                isinstance(geometry, (Polygon, MultiPolygon)) for geometry in geometries
+            )
+            layers.append(
+                MapLayer(
+                    name=name,
+                    geometries=geometries,
+                    stroke=colour,
+                    fill=(
+                        (
+                            min(1.0, colour[0] + 0.55),
+                            min(1.0, colour[1] + 0.55),
+                            min(1.0, colour[2] + 0.55),
+                        )
+                        if polygonal
+                        else None
+                    ),
+                    line_width=1.1 if polygonal else 1.4,
+                )
+            )
+    return tuple(layers)
+
+
 def write_text_pdf(path: Path, lines: Iterable[str]) -> Path:
     commands = ["BT", "/F1 12 Tf", "72 760 Td"]
     for index, line in enumerate(lines):

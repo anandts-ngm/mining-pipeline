@@ -74,6 +74,18 @@ def phase_input_candidates(
                 selection_reason="not a JPEG sampling photograph",
             )
         )
+        for index, root in enumerate(config.phase07_lab_roots, start=1):
+            candidates.extend(
+                _directory_candidates(
+                    f"phase07_lab:{index}",
+                    root,
+                    selected=lambda path: (
+                        path.name.casefold().startswith("ub") and path.suffix.casefold() == ".csv"
+                    ),
+                    considered=lambda path: path.suffix.casefold() == ".csv",
+                    selection_reason="not an SGS certificate considered by Phase 07",
+                )
+            )
     elif phase.id == "08":
         candidates.extend(_exact_candidate("phase08_journal", config.phase08_journal_root))
         candidates.extend(_exact_candidate("phase08_pxrf", config.phase08_pxrf_root))
@@ -86,6 +98,36 @@ def phase_input_candidates(
                 ),
                 considered=lambda path: path.suffix.casefold() == ".csv",
                 selection_reason="not an SGS certificate considered by Phase 08",
+            )
+        )
+    elif phase.id == "09":
+        candidates.extend(_exact_candidate("phase09_journal", config.phase09_journal_root))
+        candidates.extend(
+            _directory_candidates(
+                "phase09_lab",
+                config.phase09_lab_root,
+                selected=lambda path: (
+                    (path.name.casefold().startswith("ub") and path.suffix.casefold() == ".csv")
+                    or "soil_lab_qaqc_workbook" in path.name.casefold()
+                ),
+                considered=lambda path: path.suffix.casefold() in {".csv", ".xlsx"},
+                selection_reason="not an SGS certificate or soil QA/QC workbook",
+            )
+        )
+        candidates.extend(
+            _directory_candidates(
+                "phase09_geochemistry",
+                config.phase09_geochem_root,
+                selected=lambda path: any(
+                    fragment in path.name.casefold().replace(" ", "_")
+                    for fragment in (
+                        "vanta_xrf_vs_sgs_comparison_workbook",
+                        "au_pathfinder_dispatch",
+                        "soil_sample_lab_submit",
+                    )
+                ),
+                considered=lambda path: path.suffix.casefold() == ".xlsx",
+                selection_reason="not a Phase 09 soil submission, dispatch or comparison workbook",
             )
         )
     return tuple(candidates)

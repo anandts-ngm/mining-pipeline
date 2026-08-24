@@ -21,12 +21,13 @@ frozen repository constants from historical decisions METH-DISC-020/021, exposed
 
 from __future__ import annotations
 
-import os
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+
+from mining_pipeline.core import toolchain
 
 #: Bands the frozen index chain needs: band name -> (swath, subdataset).
 BAND_SUBDATASETS: dict[str, tuple[str, str]] = {
@@ -102,30 +103,12 @@ def find_hdf4_gdalwarp() -> Path | None:
     Order: ``MINING_PIPELINE_GDAL_BIN`` (a directory containing gdalwarp, or the exe itself;
     set to an empty string to disable), then QGIS / OSGeo4W install locations.
     """
-    env = os.environ.get("MINING_PIPELINE_GDAL_BIN")
-    if env is not None:
-        if not env.strip():
-            return None  # explicitly disabled
-        p = Path(env)
-        exe = p if p.suffix else p / "gdalwarp.exe"
-        return exe if exe.exists() else None
-    candidates: list[Path] = []
-    for root in (Path("C:/Program Files"), Path("C:/")):
-        if root.exists():
-            candidates.extend(root.glob("QGIS*/bin/gdalwarp.exe"))
-            candidates.extend(root.glob("OSGeo4W*/bin/gdalwarp.exe"))
-    return sorted(candidates)[-1] if candidates else None
+    return toolchain.find_gdalwarp()
 
 
 def _gdal_env(gdalwarp: Path) -> dict[str, str]:
     """Subprocess env with PROJ/GDAL data dirs so CRS ops work outside the QGIS shell."""
-    env = dict(os.environ)
-    share = gdalwarp.parent.parent / "share"
-    if (share / "proj").is_dir():
-        env["PROJ_LIB"] = str(share / "proj")
-    if (share / "gdal").is_dir():
-        env["GDAL_DATA"] = str(share / "gdal")
-    return env
+    return toolchain.subprocess_environment(gdalwarp)
 
 
 def extract_bands(

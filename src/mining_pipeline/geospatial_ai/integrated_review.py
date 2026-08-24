@@ -18,7 +18,11 @@ from mining_pipeline.core.qgis_project import (
     polygon_outline,
     write_layered_qgz,
 )
-from mining_pipeline.core.run_storage import ResolvedSourcePhase, resolve_source_phase
+from mining_pipeline.core.run_storage import (
+    ResolvedSourcePhase,
+    RunStorageError,
+    resolve_source_phase,
+)
 from mining_pipeline.geospatial_ai.path_safety import StorageRoots
 from mining_pipeline.geospatial_ai.phase03_handoff import (
     REVIEW_GPKG_NAME,
@@ -62,16 +66,7 @@ def build_integrated_phase03_review_project(
     if project.suffix.casefold() != ".qgz":
         raise ValueError("integrated Phase 03 review output must be a .qgz file")
 
-    phases = tuple(
-        resolve_source_phase(
-            runs_root,
-            phase_id,
-            pipeline_run_id,
-            require_advance=False,
-            require_qaqc_passed=True,
-        )
-        for phase_id in ("01", "02", "03")
-    )
+    phases = _resolve_pipeline_phases(runs_root, pipeline_run_id)
     packages = tuple(
         _verified_review_package(path, roots=roots, ai_run_id=ai_run_id) for path in review_packages
     )
@@ -104,6 +99,28 @@ def build_integrated_phase03_review_project(
         layers=layers,
         initial_extent=extent,
     )
+
+
+def _resolve_pipeline_phases(
+    runs_root: Path,
+    pipeline_run_id: str,
+) -> tuple[ResolvedSourcePhase, ...]:
+    phases: list[ResolvedSourcePhase] = []
+    for phase_id in ("01", "02", "03"):
+        try:
+            phase = resolve_source_phase(
+                runs_root,
+                phase_id,
+                pipeline_run_id,
+                require_advance=False,
+                require_qaqc_passed=True,
+            )
+        except RunStorageError as exc:
+            if phase_id == "02" and str(exc) == "source run does not contain completed Phase 02":
+                continue
+            raise
+        phases.append(phase)
+    return tuple(phases)
 
 
 def _verified_review_package(

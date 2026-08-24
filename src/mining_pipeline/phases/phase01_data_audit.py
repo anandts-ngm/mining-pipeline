@@ -29,7 +29,7 @@ from mining_pipeline.core import (
 from mining_pipeline.core import crs as crs_mod
 from mining_pipeline.core.ingest import load_manifest
 from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
-from mining_pipeline.phases.base import Phase, PhaseResult, RunContext
+from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
 
 
 class Phase01DataAudit(Phase):
@@ -38,6 +38,14 @@ class Phase01DataAudit(Phase):
     mode = "build"
     consumes_raw_archive = False
     input_numbers = list(range(1, 80))
+    required_products = (
+        RequiredProduct("Master GIS database", "06_Master_GeoPackage_Schema/*.gpkg"),
+        RequiredProduct("Portable master QGIS project", "08_Master_QGIS_Project_Setup/*.qgz"),
+        RequiredProduct("CRS and georeference QA/QC log", "03_CRS_Check/*.xlsx"),
+        RequiredProduct("Data confidence ranking", "07_Data_Confidence_Ranking/*.xlsx"),
+        RequiredProduct("Master GIS index map", "09_Handover_Package/*.pdf"),
+        RequiredProduct("Desktop-study handover", "09_Handover_Package/*.docx"),
+    )
     gate_condition = (
         "Master GIS project opens without missing layers; critical data confidence recorded."
     )

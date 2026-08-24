@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from mining_pipeline.core.results_view import (
     RESULTS_SUMMARY_NAME,
     ResultsViewError,
     ResultsViewManifest,
+    _include_pipeline_result,
     materialize_results_view,
     verify_results_view,
 )
@@ -22,6 +24,26 @@ from mining_pipeline.core.run_artifacts import RunOutputArtifact
 from mining_pipeline.core.run_storage import RUN_LAYOUT_VERSION
 from mining_pipeline.core.vrt_mosaic import build_vrt_mosaic
 from mining_pipeline.pipeline import run_pipeline
+
+
+def test_phase99_operator_results_exclude_bulk_payload_and_archive() -> None:
+    assert _include_pipeline_result(
+        "99",
+        "02_GIS_GPKG_QGIS_QField/Master_GeoPackage/Project_Final_Exploration_Master_v01.gpkg",
+    )
+    assert _include_pipeline_result(
+        "99", "09_Final_Report_Package/Project_Final_Executive_Summary_v01.docx"
+    )
+    assert not _include_pipeline_result(
+        "99", "04_Drone_LiDAR_Orthomosaic_PointCloud/Drone_Orthomosaic_v01.tif"
+    )
+    assert _include_pipeline_result(
+        "99", "04_Drone_LiDAR_Orthomosaic_PointCloud/Project_Drone_DTM_EPSG32647_v01.tif"
+    )
+    assert not _include_pipeline_result(
+        "99", "09_Final_Report_Package/Project_99_Final_Deliverables_v01.zip"
+    )
+    assert _include_pipeline_result("05", "04_Drone_LiDAR/Drone_Orthomosaic_v01.tif")
 
 
 def test_results_view_curates_declared_outputs_and_is_idempotent(raw_archive):
@@ -102,6 +124,50 @@ def test_results_view_curates_declared_outputs_and_is_idempotent(raw_archive):
         verified_legacy = verify_results_view(result.root)
         assert verified_legacy.view_id == legacy.view_id
         assert all(item.source_run_id is None for item in verified_legacy.files)
+
+
+def test_results_upload_updates_when_windows_keeps_destination_root_open(
+    raw_archive, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mining_pipeline.core import results_upload
+
+    config, register, _raw = raw_archive
+    external = tmp_path / "external"
+
+    first_run = run_pipeline(config, register, only=["00"], dry_run=False)
+    first = materialize_results_view(
+        project_name=config.project.name,
+        raw_root=config.raw_root,
+        output_root=config.output_root,
+        runs_root=config.runs_root,
+        results_root=tmp_path / "results-first",
+        run_id=first_run.run_id,
+    )
+    initial = upload_results_view(first.root, external)
+
+    second_run = run_pipeline(config, register, only=["00"], dry_run=False)
+    second = materialize_results_view(
+        project_name=config.project.name,
+        raw_root=config.raw_root,
+        output_root=config.output_root,
+        runs_root=config.runs_root,
+        results_root=tmp_path / "results-second",
+        run_id=second_run.run_id,
+    )
+    original_replace = os.replace
+
+    def replace(source: Path, target: Path) -> None:
+        if Path(source) == initial.destination:
+            raise PermissionError("destination directory has an open Windows handle")
+        original_replace(source, target)
+
+    monkeypatch.setattr(results_upload.os, "replace", replace)
+    updated = upload_results_view(second.root, external)
+
+    assert updated.created
+    assert updated.manifest == second.manifest
+    assert verify_results_view(updated.destination) == second.manifest
+    assert not list(external.glob(".b-*"))
 
 
 def test_v3_results_curate_successful_prefix_but_legacy_failed_run_is_rejected(

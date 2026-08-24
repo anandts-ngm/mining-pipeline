@@ -1,0 +1,181 @@
+"""Follow-up execution geometry: orientation rule, gate honesty, quantities."""
+
+from __future__ import annotations
+
+import geopandas as gpd
+import pandas as pd
+import pytest
+from shapely.geometry import Point, Polygon
+
+from mining_pipeline.core import followup_planning as fp
+
+
+def _targets() -> gpd.GeoDataFrame:
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        [
+            {
+                "target_id": "BUD-TGT-0001",
+                "decision": "GO",
+                "final_rank": 1,
+                "mineralized_observations": 5,
+                "samples_inside": 4,
+                "assayed_samples_inside": 4,
+                "geology_score": 15.0,
+                "structure_score": 10.0,
+                "trench_candidate_inside": True,
+                "geometry": Polygon([(0, 0), (1000, 0), (1000, 400), (0, 400)]),
+            },
+            {
+                "target_id": "BUD-TGT-0002",
+                "decision": "CONDITIONAL_GO",
+                "final_rank": 2,
+                "mineralized_observations": 0,
+                "samples_inside": 0,
+                "assayed_samples_inside": 0,
+                "geology_score": 15.0,
+                "structure_score": 0.0,
+                "trench_candidate_inside": False,
+                "geometry": Polygon([(2000, 0), (2600, 0), (2600, 400), (2000, 400)]),
+            },
+            {
+                "target_id": "BUD-TGT-0003",
+                "decision": "NO_GO",
+                "final_rank": 3,
+                "mineralized_observations": 0,
+                "samples_inside": 0,
+                "assayed_samples_inside": 0,
+                "geology_score": 0.0,
+                "structure_score": 0.0,
+                "trench_candidate_inside": False,
+                "geometry": Polygon([(4000, 0), (4400, 0), (4400, 400), (4000, 400)]),
+            },
+        ],
+        geometry="geometry",
+        crs="EPSG:32647",
+    )
+
+
+def _corridors() -> gpd.GeoDataFrame:
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        [
+            {
+                "corridor_id": "COR-01",
+                "element_suite": "Cu, As",
+                "max_class": "very_strong",
+                "sample_count": 5,
+                "orientation_deg": 0.0,  # north-south trend
+                "length_m": 400.0,
+                "width_m": 80.0,
+                "open_north": True,
+                "open_south": False,
+                "open_east": False,
+                "open_west": False,
+                "geometry": Point(500, 200).buffer(150),
+            },
+            {
+                "corridor_id": "COR-02",
+                "element_suite": "Pb",
+                "max_class": "strong",
+                "sample_count": 3,
+                "orientation_deg": 45.0,
+                "length_m": 200.0,
+                "width_m": 50.0,
+                "open_north": False,
+                "open_south": False,
+                "open_east": False,
+                "open_west": False,
+                # Sits inside the NO_GO target: must never earn a trench.
+                "geometry": Point(4200, 200).buffer(100),
+            },
+        ],
+        geometry="geometry",
+        crs="EPSG:32647",
+    )
+
+
+def test_trenches_cross_the_trend_and_skip_no_go_ground():
+    trenches = fp.propose_trenches(_corridors(), _targets())
+    assert len(trenches) == 1
+    trench = trenches.iloc[0]
+    assert trench["target_id"] == "BUD-TGT-0001"
+    # North-south trend -> east-west trench.
+    assert trench["azimuth_deg"] == pytest.approx(90.0)
+    assert trench["crossing_angle_deg"] == 90.0
+    assert trench["length_m"] == pytest.approx(120.0)  # 1.5 x width, above the floor
+    assert trench["hse_risk"] == fp.UNVERIFIED
+    assert trench["approval_status"] == fp.PENDING_APPROVAL
+
+
+def test_survey_lines_cross_the_target_trend_and_respect_decisions():
+    ip_lines = fp.propose_survey_lines(
+        _targets(), kind="IP", line_spacing_m=200.0, maximum_lines=3, decisions=("GO",)
+    )
+    assert set(ip_lines["target_id"]) == {"BUD-TGT-0001"}
+    assert len(ip_lines) == 3
+    # Target trend is east-west (long axis), so lines run north-south.
+    assert all(abs(azimuth - 0.0) < 1e-6 for azimuth in ip_lines["azimuth_deg"] % 180)
+    magnetics = fp.propose_survey_lines(
+        _targets(),
+        kind="MAG",
+        line_spacing_m=100.0,
+        maximum_lines=5,
+        decisions=("GO", "CONDITIONAL_GO"),
+    )
+    assert set(magnetics["target_id"]) == {"BUD-TGT-0001", "BUD-TGT-0002"}
+
+
+def test_infill_covers_open_corridors_with_qc_slots():
+    infill = fp.propose_infill_points(_corridors(), _targets())
+    assert len(infill)
+    assert set(infill["corridor_id"]) == {"COR-01"}
+    qc = infill[infill["qaqc_type"] != ""]
+    assert len(qc) == len(infill) // 20
+
+
+def test_collars_stand_off_and_stay_unapproved():
+    targets = _targets()
+    trenches = fp.propose_trenches(_corridors(), targets)
+    collars = fp.propose_drill_collars(trenches, targets)
+    assert len(collars) == 1
+    collar = collars.iloc[0]
+    assert collar["target_id"] == "BUD-TGT-0001"
+    assert collar["dip_deg"] == -60.0
+    assert 150.0 <= collar["planned_depth_m"] <= 250.0
+    assert collar["permit_status"] == fp.PENDING_APPROVAL
+    assert "PROPOSED" in collar["decision"]
+    traces = fp.drill_traces(collars)
+    assert len(traces) == 1 and traces.iloc[0].geometry.length > 0
+
+
+def test_readiness_never_reads_drill_ready_before_the_ground_work():
+    matrix = fp.readiness_matrix(_targets())
+    assert set(matrix["target_id"]) == {"BUD-TGT-0001", "BUD-TGT-0002"}
+    by_target = matrix.set_index("target_id")
+    assert by_target.loc["BUD-TGT-0001", "drill_readiness"] == "CONDITIONAL_DRILL"
+    assert by_target.loc["BUD-TGT-0002", "drill_readiness"] == "HOLD"
+    assert (matrix["trench_complete"] == "PENDING").all()
+    assert (matrix["permit"] == "PENDING").all()
+    assert not (matrix["drill_readiness"] == "DRILL_READY").any()
+
+
+def test_work_quantities_sequence_and_leave_costs_open():
+    targets = _targets()
+    trenches = fp.propose_trenches(_corridors(), targets)
+    ip_lines = fp.propose_survey_lines(
+        targets, kind="IP", line_spacing_m=200.0, maximum_lines=3, decisions=("GO",)
+    )
+    magnetics = fp.propose_survey_lines(
+        targets,
+        kind="MAG",
+        line_spacing_m=100.0,
+        maximum_lines=5,
+        decisions=("GO", "CONDITIONAL_GO"),
+    )
+    infill = fp.propose_infill_points(_corridors(), targets)
+    collars = fp.propose_drill_collars(trenches, targets)
+    quantities = fp.work_quantities(trenches, ip_lines, magnetics, infill, collars)
+    by_type = quantities.set_index("work_type")
+    assert by_type.loc["trench_excavation", "quantity"] == pytest.approx(120.0)
+    assert by_type.loc["scout_drilling", "sequence"] == 4
+    assert pd.isna(by_type["estimated_cost"]).all()
+    assert "trench_excavation" in str(by_type.loc["scout_drilling", "dependency"])

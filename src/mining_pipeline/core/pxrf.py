@@ -184,6 +184,8 @@ def classify_reading(*labels: object) -> ControlKind:
     to prevent.
     """
 
+    import re
+
     for label in labels:
         if label is None:
             continue
@@ -193,6 +195,11 @@ def classify_reading(*labels: object) -> ControlKind:
         for token, kind in _CONTROL_PATTERNS:
             if token in text:
                 return kind
+        # A bare certified-standard shorthand: the journals sometimes drop the OREAS prefix and
+        # write only the code ("24d" for OREAS 24d). The whole cell must be the code - matching
+        # it as a substring would misread ordinary remarks.
+        if re.fullmatch(r"\d{2,4}[a-z]", text):
+            return ControlKind.CRM
     return ControlKind.UNKNOWN
 
 

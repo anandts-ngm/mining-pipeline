@@ -110,20 +110,6 @@ areas:
           The defensibility of every assay: without custody the laboratory result cannot be tied
           to the outcrop the sample came from.
 
-      - target_layer: sgs_certificate_ub123381
-        evidence_role: geochemical-anomaly
-        gap_kind: NOT_ACQUIRED
-        source_held:
-          - 3. Geochemistry/2. Processed_Data/BH_Rock_Chip_samples_2026_merged_by_sample_UPDATED_UB123381.xlsx
-        human_action: >-
-          Obtain the SGS certificate UB123381 from the laboratory or the team's records. The
-          processed merge workbook names it and carries its values, but the raw certificate is
-          not in the archive, so those values have no verifiable authority and Phase 07 does not
-          republish them.
-        blocks: >-
-          The assay import covers one certificate (UB123243, one sample); the principal rock-chip
-          batch's laboratory values remain unusable until their certificate is delivered.
-
       - target_layer: soil_orientation_horizon_and_mesh_tests
         evidence_role: geochemical-anomaly
         gap_kind: NOT_ACQUIRED
@@ -162,3 +148,69 @@ areas:
         blocks: >-
           Phase 04 CMCS criterion scores from the digitised occurrence layers instead, so this
           reduces confidence in the regional comparison rather than preventing it.
+
+      - target_layer: soil_grid_raw_pxrf_export
+        evidence_role: geochemical-anomaly
+        gap_kind: NOT_ACQUIRED
+        source_held:
+          - raw_incoming/3. Geochemistry/3. Deliverables/Soil geochemistry/BK26_VANTA_XRF_vs_SGS_Comparison_Workbook.xlsx
+        human_action: >-
+          Download BK26_001_226_VANTA_XRF.xlsx from the team Google Drive (the comparison
+          workbook's Sources sheet carries the link) and archive it with the raw inputs. The
+          handheld values survive on disk only inside the team's comparison workbook; the
+          instrument export itself was never archived.
+        blocks: >-
+          Phase 09's pXRF screening register is recovered second-hand from the comparison
+          workbook instead of the instrument export, so reading-level metadata (beam times,
+          error estimates, instrument QC) is absent.
+
+      - target_layer: soil_grid_blank_insertions
+        evidence_role: qaqc
+        gap_kind: NOT_ACQUIRED
+        source_held: []
+        human_action: >-
+          Insert certified blanks (roughly one per twenty samples) in the next laboratory
+          submission. The 259-sample systematic-grid series carries OREAS standards and field
+          duplicates but not a single blank, so preparation contamination is untested.
+        blocks: >-
+          The blank leg of the Phase 09 QA/QC verdict; the CRM and duplicate legs are computed.
+
+      - target_layer: soil_grid_au_followup_assay
+        evidence_role: geochemical-anomaly
+        gap_kind: NOT_ACQUIRED
+        source_held:
+          - raw_incoming/3. Geochemistry/Soil/Lab Recommendation/BK26_Au_pathfinder_dispatch_v1.xlsx
+        human_action: >-
+          Submit the Tier-1 pathfinder-anomalous soil samples for gold fire assay and archive
+          the resulting SGS job. The campaign's laboratory strategy excluded Au from the ICP
+          suite by design; the dispatch workbook proposes the follow-up list but no result for
+          it is held.
+        blocks: >-
+          Every Phase 09 gold statement: anomaly maps, deposit indices and the target ranking
+          exclude Au entirely.
+
+      - target_layer: soil_chain_of_custody_records
+        evidence_role: qaqc
+        gap_kind: NOT_ACQUIRED
+        source_held:
+          - raw_incoming/3. Geochemistry/Soil/Lab Recommendation/Soil Sample_Lab submit_2026.xlsx
+        human_action: >-
+          Scan and archive the signed soil submission handover: the submission register's
+          "handed over / received" lines exist but are unsigned and undated in the held copy.
+        blocks: >-
+          The custody leg of the Phase 09 QA/QC report; sample control between field and
+          laboratory rests on the register alone.
+
+      - target_layer: environmental_constraints_polygon
+        evidence_role: qaqc
+        gap_kind: NOT_ACQUIRED
+        source_held: []
+        human_action: >-
+          Acquire the environmental-constraint layers for the licence area - protected areas,
+          watercourses and buffers, cultural-heritage sites, pasture and settlement context -
+          from the responsible agencies, and register them. Phase 11 plans trenches, survey
+          lines and candidate drill pads with every HSE and environment check stamped
+          PENDING_FIELD_VERIFICATION because no constraint layer exists to check against.
+        blocks: >-
+          The Phase 11 environmental-constraints map and the desk half of the HSE checklist;
+          field verification remains mandatory either way.

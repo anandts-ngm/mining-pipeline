@@ -217,6 +217,42 @@ APPROVED_METHODOLOGY_DOCUMENTS: Mapping[PurePosixPath, str] = MappingProxyType(
         PurePosixPath(
             "docs/methodology/buduunkhad/phase_99/99_Final_Deliverables_Detailed_Guide_MN.docx.md"
         ): "3e125e124ede180cd8ef1fe1c2c9012452165bf3495a942e9a83b26d1ae51775",
+        # Per-phase deliverable expectations derived from the guides: the working reference each
+        # phase implementation is reviewed against. Pinned like the mirrors so a change to what a
+        # phase is expected to deliver is a deliberate, hash-moving act.
+        PurePosixPath(
+            "docs/methodology/buduunkhad/phase_01_deliverables.md"
+        ): "a0bb99be50e703662eb6cad1179f2c54fa806b0cd560ecc3ce24b6eb684fd4ac",
+        PurePosixPath(
+            "docs/methodology/buduunkhad/phase_02_deliverables.md"
+        ): "628d217ab6b725a223490adf3b37768186708c98bf42403d56b0c168adbe1827",
+        PurePosixPath(
+            "docs/methodology/buduunkhad/phase_03_deliverables.md"
+        ): "9dc511af41bf7cce0dafe882557e1d5a9db0f1da8711e315fe111f6c67980957",
+        PurePosixPath(
+            "docs/methodology/buduunkhad/phase_04_deliverables.md"
+        ): "8d86b6f5290a879e50265ec642f8b5bf2445fc55bc1d85fa2c657b388fc1b394",
+        PurePosixPath(
+            "docs/methodology/buduunkhad/phase_05_deliverables.md"
+        ): "95038f0c8a0beffbc36bad391af6505b8f8527b581586cd69142faad55720627",
+        PurePosixPath(
+            "docs/methodology/buduunkhad/phase_06_deliverables.md"
+        ): "4b43ce7bc9e5fdd600453cb358c474cc2038c1bd5a8c69ee6d0f2f7a46faa6c6",
+        PurePosixPath(
+            "docs/methodology/buduunkhad/phase_07_deliverables.md"
+        ): "717599ba5f996a58a1855b71fd760f260b68d7db724eac115cff2c46c22ab9fb",
+        PurePosixPath(
+            "docs/methodology/buduunkhad/phase_08_deliverables.md"
+        ): "36441b4273d2f11b2737889f25b7dbf2f8d6bd5a2f8ec24851872c01fa1b70fa",
+        PurePosixPath(
+            "docs/methodology/buduunkhad/phase_09_deliverables.md"
+        ): "edf220ab7e08f7a8916cb442a5ad352f31d3960b3bb940091bfc11bc16337dfb",
+        PurePosixPath(
+            "docs/methodology/buduunkhad/phase_10_deliverables.md"
+        ): "1861bb2d20b672b30ae716f3d61d43cd9e22eda5b4eef8dd3ce418aa33a52312",
+        PurePosixPath(
+            "docs/methodology/buduunkhad/phase_11_deliverables.md"
+        ): "84c7953955067247ba654cf1bf4a4d80063a7a9258edf6cd2d2361283db8c8da",
     }
 )
 

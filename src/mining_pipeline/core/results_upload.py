@@ -50,7 +50,7 @@ def upload_results_view(
     *,
     protected_roots: tuple[Path, ...] = (),
 ) -> ResultsUploadResult:
-    """Atomically install one exact curated view as the external current result."""
+    """Install one exact curated view, using an atomic directory swap when available."""
 
     source = _existing_root(results_view, "curated results view")
     destination_candidate = _comparison_root(upload_root, "results upload root")
@@ -66,7 +66,13 @@ def upload_results_view(
         try:
             existing = _load_uploaded_manifest(destination)
             _verify_uploaded(destination, existing)
-        except (OSError, ResultsViewError, ValueError) as exc:
+        except (
+            ArtifactSealError,
+            OSError,
+            ResultsUploadError,
+            ResultsViewError,
+            ValueError,
+        ) as exc:
             raise ResultsUploadError(str(exc)) from exc
         if existing == manifest:
             return ResultsUploadResult(
@@ -100,7 +106,15 @@ def upload_results_view(
         shutil.copy2(summary_source, staging / RESULTS_SUMMARY_NAME)
         _verify_uploaded(staging, manifest)
         if destination.exists():
-            os.replace(destination, backup)
+            try:
+                os.replace(destination, backup)
+            except PermissionError:
+                _replace_locked_root(staging, destination, manifest)
+                return ResultsUploadResult(
+                    destination=destination,
+                    manifest=manifest,
+                    created=True,
+                )
         try:
             os.replace(staging, destination)
             _verify_uploaded(destination, manifest)
@@ -122,6 +136,65 @@ def upload_results_view(
     finally:
         if staging.exists():
             shutil.rmtree(staging)
+
+
+def _replace_locked_root(
+    staging: Path,
+    destination: Path,
+    manifest: ResultsViewManifest,
+) -> None:
+    """Replace the contents of a destination whose root directory cannot be renamed.
+
+    The previous upload is never deleted before its replacement is verified: existing entries
+    are first *moved aside* into a sibling backup (a same-volume rename, so a locked child
+    aborts before anything is lost), the staged view is copied in and verified, and only then
+    is the backup discarded. Any failure restores the moved entries, so a disk-full, lock or
+    verification error leaves the previously valid view in place instead of a partial one.
+    """
+
+    if destination.is_symlink() or any(path.is_symlink() for path in destination.rglob("*")):
+        raise ResultsUploadError("locked results destination contains a symlink")
+    backup = destination.parent / f"{destination.name}.upload-backup"
+    if backup.exists():
+        raise ResultsUploadError(
+            f"a previous upload backup already exists and must be resolved first: {backup}"
+        )
+    backup.mkdir()
+    moved: list[tuple[Path, Path]] = []
+    try:
+        for entry in tuple(destination.iterdir()):
+            parked = backup / entry.name
+            entry.rename(parked)
+            moved.append((parked, entry))
+        for entry in sorted(staging.iterdir(), key=lambda path: path.name.casefold()):
+            target = destination / entry.name
+            if entry.is_dir():
+                shutil.copytree(entry, target)
+            else:
+                shutil.copy2(entry, target)
+        _verify_uploaded(destination, manifest)
+    except BaseException as exc:
+        try:
+            for entry in tuple(destination.iterdir()):
+                _remove_entry(entry)
+            for parked, original in moved:
+                parked.rename(original)
+            backup.rmdir()
+        except OSError as restore_error:
+            raise ResultsUploadError(
+                "upload replacement failed and the previous view could not be fully "
+                f"restored; the remaining originals are preserved in {backup} "
+                f"(restore error: {restore_error})"
+            ) from exc
+        raise
+    shutil.rmtree(backup)
+
+
+def _remove_entry(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    else:
+        shutil.rmtree(path)
 
 
 def _load_uploaded_manifest(root: Path) -> ResultsViewManifest:

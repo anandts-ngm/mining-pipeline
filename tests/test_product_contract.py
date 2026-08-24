@@ -1,3 +1,7 @@
+import geopandas as gpd
+from shapely.geometry import Point
+
+from mining_pipeline.core import qgis_project, vector_io
 from mining_pipeline.core.qaqc import Decision, new_report
 from mining_pipeline.phases.base import (
     Phase,
@@ -17,6 +21,13 @@ class _ContractPhase(Phase):
 
     def qaqc(self, ctx: RunContext):  # pragma: no cover - contract is gate-scoped
         return new_report(self.id, self.name)
+
+
+class _SpatialContractPhase(_ContractPhase):
+    required_products = (
+        RequiredProduct("spatial database", "result.gpkg"),
+        RequiredProduct("portable project", "result.qgz"),
+    )
 
 
 def _passing_report():
@@ -60,3 +71,60 @@ def test_required_product_is_rechecked_after_qaqc(project):
 
     assert not phase.gate(report, ctx).can_advance
     assert report.items[-1].decision is Decision.FAIL
+
+
+def test_spatial_contract_requires_features_and_resolved_qgis_sources(project):
+    config, register, _work = project
+    ctx = RunContext(config=config, register=register, run_id="spatial-product-contract")
+    root = ctx.phase_dir("05")
+    root.mkdir(parents=True, exist_ok=True)
+    gpkg = root / "result.gpkg"
+    qgz = root / "result.qgz"
+
+    vector_io.create_master_gpkg(gpkg, config.master_gpkg_layers, config.target_epsg)
+    layers = [
+        qgis_project.QgzLayer(
+            "Evidence",
+            "result.gpkg|layername=license_boundary",
+            "MultiPolygon",
+        )
+    ]
+    qgis_project.write_layered_qgz(
+        qgz,
+        epsg=config.target_epsg,
+        title="Contract",
+        layers=layers,
+    )
+    phase = _SpatialContractPhase()
+    report = phase.apply_product_contract(_passing_report(), ctx)
+    assert [item.decision for item in report.items[-2:]] == [Decision.FAIL, Decision.PASS]
+
+    points = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"feature_id": ["P1"]},
+        geometry=[Point(500000, 5000000)],
+        crs=f"EPSG:{config.target_epsg}",
+    )
+    vector_io.write_layer(points, gpkg, layer="observations", mode="a")
+    qgis_project.write_layered_qgz(
+        qgz,
+        epsg=config.target_epsg,
+        title="Contract",
+        layers=[
+            qgis_project.QgzLayer(
+                "Observations",
+                "result.gpkg|layername=observations",
+                "Point",
+            )
+        ],
+    )
+    complete = phase.apply_product_contract(_passing_report(), ctx)
+    assert [item.decision for item in complete.items[-2:]] == [Decision.PASS, Decision.PASS]
+
+    qgis_project.write_layered_qgz(
+        qgz,
+        epsg=config.target_epsg,
+        title="Contract",
+        layers=[qgis_project.QgzLayer("Missing", "missing.gpkg|layername=x", "Point")],
+    )
+    missing_source = phase.apply_product_contract(_passing_report(), ctx)
+    assert missing_source.items[-1].decision is Decision.FAIL

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -37,6 +38,39 @@ def _sealed_phase(
 
 def _current_record(root: Path) -> dict[str, Any]:
     return json.loads((root / CURRENT_VIEW_FILENAME).read_text(encoding="utf-8"))
+
+
+def test_current_projection_uses_hardlinks_with_copy_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    regular, regular_artifacts = _sealed_phase(tmp_path, "regular-run", "04", "prospects")
+    regular_source = regular.sealed_phase("04") / "result.json"
+    regular_view = promote_phase_to_current(regular, "04", tmp_path / "regular", regular_artifacts)
+    assert not os.path.samefile(regular_source, regular_view / "result.json")
+
+    layout, artifacts = _sealed_phase(tmp_path, "source-run", "99", "package")
+    source = layout.sealed_phase("99") / "result.json"
+    original_link = os.link
+    links: list[tuple[Path, Path]] = []
+
+    def link(source_path: Path, target_path: Path) -> None:
+        links.append((source_path, target_path))
+        original_link(source_path, target_path)
+
+    monkeypatch.setattr(run_storage, "_PHASE99_HARDLINK_MIN_BYTES", 1)
+    monkeypatch.setattr(run_storage.os, "link", link)
+    linked = promote_phase_to_current(layout, "99", tmp_path / "linked", artifacts)
+    assert links
+    assert os.path.samefile(source, linked / "result.json")
+
+    monkeypatch.setattr(
+        run_storage.os,
+        "link",
+        lambda *_args: (_ for _ in ()).throw(OSError("cross-device link")),
+    )
+    copied = promote_phase_to_current(layout, "99", tmp_path / "copied", artifacts)
+    assert copied.joinpath("result.json").read_text(encoding="utf-8") == "package"
+    assert not os.path.samefile(source, copied / "result.json")
 
 
 def test_upstream_replacement_invalidates_transitive_current_descendants(tmp_path: Path):

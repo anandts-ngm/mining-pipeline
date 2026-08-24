@@ -91,8 +91,8 @@ boundaries:
     ai_prohibited:
       - Flight or safety decisions, mission constraints, accuracy calculations.
     blocking_dependencies:
-      - Full orthomosaic/DSM mosaics and LAZ/COPC conversion remain later processing slices; future physical flight remains outside the engine.
-    status: partially-implemented
+      - Raw drone photographs and surveyed control accuracy evidence are unavailable; ODM reconstruction and those accuracy products remain explicit data gaps, while the acquired 79 LAZ blocks are audited in place.
+    status: implemented
     migration_source: AUTOMATION_ASSESSMENT.md (2026-07-07)
   - phase_id: "06"
     automation_category: field-acquisition
@@ -104,7 +104,7 @@ boundaries:
       - Treating pXRF or reconnaissance readings as decision evidence.
     blocking_dependencies:
       - Physical field mapping and pXRF screening.
-    status: partially-implemented
+    status: implemented
     migration_source: AUTOMATION_ASSESSMENT.md (2026-07-07)
   - phase_id: "07"
     automation_category: field-acquisition
@@ -116,65 +116,65 @@ boundaries:
       - Converting selective samples into representative grades.
     blocking_dependencies:
       - Physical sampling and laboratory assays.
-    status: partially-implemented
+    status: implemented
     migration_source: AUTOMATION_ASSESSMENT.md (2026-07-07)
   - phase_id: "08"
     automation_category: field-acquisition
     deterministic_authority:
-      - Orientation-survey data processing and QA/QC math, when built.
+      - Orientation-survey data processing and QA/QC math.
     human_review_boundary:
       - Method-calibration interpretation and per-element anomaly thresholds.
     ai_prohibited:
       - Setting anomaly thresholds without an approved expert record.
     blocking_dependencies:
       - Physical orientation sampling experiment.
-    status: partially-implemented
+    status: implemented
     migration_source: AUTOMATION_ASSESSMENT.md (2026-07-07)
   - phase_id: "09"
     automation_category: field-acquisition
     deterministic_authority:
-      - Soil-grid geometry generation and the laboratory QA/QC engine (CRM, blank, duplicate, detection limits), when built.
+      - Executed-grid reconstruction, assay validation, and the laboratory QA/QC engine (CRM 2SD/3SD verdicts, duplicate RPD, insertion rates, detection limits).
     human_review_boundary:
-      - Grid design acceptance and assay-quality decisions.
+      - Grid design acceptance, assay-quality decisions, and anomaly-threshold review against geological domains.
     ai_prohibited:
       - Treating lab QA/QC failures as passable.
     blocking_dependencies:
-      - Physical collection and laboratory assays.
-    status: stub
+      - Blank insertions, the Tier-1 gold follow-up assay, and custody records remain unacquired.
+    status: implemented
     migration_source: AUTOMATION_ASSESSMENT.md (2026-07-07)
   - phase_id: "10"
     automation_category: desktop-integration
     deterministic_authority:
-      - Integration arithmetic and the final-ranking computation using the reserved lifecycle matrix (METH-DISC-006), when built.
+      - Integration arithmetic - the fixed hundred-point matrix, evidence counting, class and decision thresholds - computed from sealed predecessor products.
     human_review_boundary:
-      - Qualitative sub-scoring, the deposit-model call, and go/no-go decisions.
+      - Qualitative sub-scoring, the deposit-model call, and adoption of the computed go/no-go recommendations as exploration decisions.
     ai_prohibited:
-      - Making the final target-ranking or go/no-go decision.
+      - Making the final target-ranking or go/no-go decision; the computed log is a recommendation awaiting the responsible geologist's sign-off.
     blocking_dependencies:
-      - Decision-grade field and laboratory evidence from phases 05-09.
-    status: stub
+      - Remote-sensing alteration products, trench exposure and ground geophysics remain unacquired; the matrix names these gaps per target.
+    status: implemented
     migration_source: AUTOMATION_ASSESSMENT.md (2026-07-07)
   - phase_id: "11"
     automation_category: desktop-planning
     deterministic_authority:
-      - Trench, geophysics, and drill-line geometry generation from an AOI and strike, when built.
+      - Trench, geophysics, infill-grid and candidate-collar geometry generation from final targets and corridor trends, with the crossing-orientation rule enforced; readiness-matrix and work-quantity arithmetic.
     human_review_boundary:
-      - Collar and line placement judgment; execution approvals.
+      - Collar and line placement judgment; field verification of access, slope, HSE and environment; execution approvals, permits, costs and schedule.
     ai_prohibited:
-      - Trench, geophysics, or drill safety and placement decisions.
+      - Trench, geophysics, or drill safety and placement decisions; marking any readiness criterion satisfied before the work exists.
     blocking_dependencies:
-      - Physical execution campaigns.
-    status: stub
+      - Field verification, trench execution, ground geophysics, permits and budget approval.
+    status: implemented
     migration_source: AUTOMATION_ASSESSMENT.md (2026-07-07)
   - phase_id: "99"
     automation_category: desktop-packaging
     deterministic_authority:
-      - Packaging, indexes, checksums, and delivery manifests, when built.
+      - Packaging under the fixed nine-folder plan, the metadata register, the complete file inventory, naming/CRS/readability/duplicate verification, SHA256 checksums and the archive.
     human_review_boundary:
-      - Include/exclude decisions and narrative reporting.
+      - Include/exclude overrides, reviewer sign-off per file, and narrative reporting.
     ai_permitted:
       - Report drafting.
     ai_prohibited:
-      - Final deliverable approval.
-    status: stub
+      - Final deliverable approval; the metadata register's reviewer fields stay blank until a person signs.
+    status: implemented
     migration_source: AUTOMATION_ASSESSMENT.md (2026-07-07)

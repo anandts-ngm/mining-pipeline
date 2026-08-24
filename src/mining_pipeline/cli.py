@@ -252,11 +252,19 @@ def info(config: Path = _CONFIG_OPT) -> None:
     typer.echo(f"Register:       {cfg.register_path}  ({len(register)} inputs)")
     typer.echo(f"Buffers (m):    {cfg.boundary.buffers_m}")
     typer.echo(f"Master layers:  {len(cfg.master_gpkg_layers)}")
-    automated = sum(spec.implementation.value == "automated" for spec in PHASE_SPECS)
-    typer.echo(
-        f"Phases:         {len(PHASE_SPECS)} registered "
-        f"({automated} automated, {len(PHASE_SPECS) - automated} stub)"
-    )
+    implemented = sum(spec.implementation.value == "automated" for spec in PHASE_SPECS)
+    typer.echo(f"Phases:         {implemented}/{len(PHASE_SPECS)} implemented")
+
+
+@app.command("toolchain")
+def toolchain_status() -> None:
+    """Show installed, integrated, optional and future workflow tools."""
+
+    from mining_pipeline.core import toolchain
+
+    for item in toolchain.capabilities():
+        detail = f" | {item.version}" if item.version else ""
+        typer.echo(f"{item.name:<28} {item.status:<20} {item.importance:<22} {item.role}{detail}")
 
 
 @config_app.command("migrate")

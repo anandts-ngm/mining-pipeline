@@ -60,6 +60,7 @@ _V3_EVIDENCE_STATUSES = frozenset({"complete", "data_gap", "invalid"})
 _V3_COMPLETE_PHASE_STATUSES = frozenset({"ok", "dry-run", "stub"})
 _V3_FAILED_PHASE_STATUSES = frozenset({"qaqc-failed", "error", "not-implemented"})
 _INGEST_FAILURE_FIELDS = frozenset({"source", "input_kind", "stage", "layer", "error"})
+_PHASE99_HARDLINK_MIN_BYTES = 100 * 1024 * 1024
 
 
 class RunStorageError(RuntimeError):
@@ -797,7 +798,11 @@ def promote_phase_to_current(
             )
             target = temporary / relative
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source_file, target)
+            _project_artifact(
+                source_file,
+                target,
+                hardlink=phase_id == "99" and artifact.size_bytes >= _PHASE99_HARDLINK_MIN_BYTES,
+            )
             copied = require_regular_file_under(
                 temporary, target, description="promoted compatibility artifact"
             )
@@ -857,6 +862,16 @@ def promote_phase_to_current(
     finally:
         if temporary.exists():
             shutil.rmtree(temporary)
+
+
+def _project_artifact(source: Path, target: Path, *, hardlink: bool) -> None:
+    if hardlink:
+        try:
+            os.link(source, target)
+            return
+        except OSError:
+            target.unlink(missing_ok=True)
+    shutil.copy2(source, target)
 
 
 def _normalize_predecessor_bindings(

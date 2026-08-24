@@ -14,6 +14,7 @@ from mining_pipeline.core.qgis_project import (
     copy_qgz_rebased,
     diverging_style,
     gray_style,
+    layers_from_geopackages,
     line_symbol,
     polygon_outline,
     pseudocolor_style,
@@ -61,6 +62,26 @@ def test_write_layered_qgz_roundtrip(tmp_path):
     assert entries[1]["geometry"] == "Line"
     assert entries[2]["geometry"] == "No geometry"
     assert all("|layername=" in e["datasource"] for e in entries)
+
+
+def test_geopackage_layer_without_geometry_does_not_block_project_extent(tmp_path):
+    import fiona
+
+    package = tmp_path / "null-geometry.gpkg"
+    with fiona.open(
+        package,
+        "w",
+        driver="GPKG",
+        layer="planned_work",
+        schema={"geometry": "Point", "properties": {"name": "str"}},
+        crs="EPSG:32647",
+    ) as target:
+        target.write({"geometry": None, "properties": {"name": "pending"}})
+
+    layers, extent = layers_from_geopackages(tmp_path / "project.qgz", ((package, "Follow-up"),))
+
+    assert [layer.name for layer in layers] == ["Planned Work"]
+    assert extent is None
 
 
 def test_qgz_tree_projectlayers_and_order_consistent(tmp_path):

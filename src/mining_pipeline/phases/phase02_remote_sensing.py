@@ -41,7 +41,7 @@ from mining_pipeline.core.evidence_manifest import (
 )
 from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
 from mining_pipeline.geospatial_ai.methodology import load_phase02_processing_contract
-from mining_pipeline.phases.base import Phase, PhaseResult, RunContext
+from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
 
 # Support-evidence stamp required on every Phase 02 output (guides §13/§16).
 SUPPORT_VALIDATION = "Support evidence only"
@@ -173,6 +173,15 @@ class Phase02RemoteSensing(Phase):
     mode = "build"
     consumes_raw_archive = False
     input_numbers = [*range(9, 47), *range(73, 79)]
+    required_products = (
+        RequiredProduct("Processed remote-sensing raster", "**/*.tif"),
+        RequiredProduct(
+            "Integrated remote-sensing anomalies",
+            "06_RemoteSensing_QAQC/*_RemoteSensing_Anomalies_*.gpkg",
+        ),
+        RequiredProduct("Remote-sensing QGIS project", "06_RemoteSensing_QAQC/*.qgz"),
+        RequiredProduct("Remote-sensing QA/QC report", "06_RemoteSensing_QAQC/*.docx"),
+    )
     gate_condition = (
         "Remote-sensing rasters reprojected/clipped to the project target CRS, written as valid "
         "COGs, labelled support evidence; QA/QC passed."

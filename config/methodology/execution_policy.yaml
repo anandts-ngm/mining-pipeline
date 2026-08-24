@@ -38,20 +38,20 @@ phase_policies:
     permitted_real_modes: [automated]
     blocked_modes: []
   - phase_id: "09"
-    default_real_mode: null
-    permitted_real_modes: []
+    default_real_mode: automated
+    permitted_real_modes: [automated]
     blocked_modes: []
   - phase_id: "10"
-    default_real_mode: null
-    permitted_real_modes: []
+    default_real_mode: automated
+    permitted_real_modes: [automated]
     blocked_modes: []
   - phase_id: "11"
-    default_real_mode: null
-    permitted_real_modes: []
+    default_real_mode: automated
+    permitted_real_modes: [automated]
     blocked_modes: []
   - phase_id: "99"
-    default_real_mode: null
-    permitted_real_modes: []
+    default_real_mode: automated
+    permitted_real_modes: [automated]
     blocked_modes: []
 pending_source_gate_rules: []
 operational_exception_controls: []

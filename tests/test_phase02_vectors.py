@@ -192,7 +192,7 @@ def test_build_hydrology_valley_dem(tmp_path):
 
 
 def test_phase02_vector_products_degrade_gracefully(raw_archive, monkeypatch):
-    """Without whitebox/skimage the phase records notes + N/A QA items and stays GO."""
+    """Optional vector tools remain N/A; an empty integrated anomaly layer still blocks."""
     monkeypatch.setenv("MINING_PIPELINE_GDAL_BIN", "")  # keep ASTER on its fallback too
     monkeypatch.setattr(hydrology, "find_whitebox", lambda: None)
 
@@ -219,7 +219,9 @@ def test_phase02_vector_products_degrade_gracefully(raw_archive, monkeypatch):
     lin = next(i for i in report.items if "Lineament first-pass" in i.item)
     assert hydro.decision.value == "N/A"
     assert lin.decision.value == "N/A"
-    assert phase.gate(report, ctx).status is GateStatus.GO
+    decision = phase.gate(report, ctx)
+    assert decision.status is GateStatus.BLOCKED
+    assert "Integrated remote-sensing anomalies" in decision.reason
 
 
 def test_illumination_family_folds_reciprocal_azimuths():

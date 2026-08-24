@@ -12,6 +12,7 @@ import json
 import math
 import re
 import struct
+import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,7 +20,8 @@ from typing import Any, Literal
 
 from shapely.geometry import box
 
-from mining_pipeline.core import dem, raster_writers
+from mining_pipeline.core import dem, raster_writers, toolchain
+from mining_pipeline.core.qaqc import Decision
 
 _BLOCK = re.compile(r"^B(\d+)(?:_|$)", re.IGNORECASE)
 _BLOCK_IN_FILE = re.compile(r"(?:^|[_-])B(\d+)(?:[_-]|\.|$)", re.IGNORECASE)
@@ -96,6 +98,14 @@ class LasMetadata:
     crs_authority: str | None
     open_status: Literal["pass", "fail"]
     error: str = ""
+
+
+@dataclass(frozen=True)
+class PdalSummary:
+    point_count: int
+    bounds: tuple[float, float, float, float, float, float]
+    crs_authority: str | None
+    version: str
 
 
 @dataclass(frozen=True)
@@ -431,6 +441,153 @@ def inspect_las(path: Path, root: Path) -> LasMetadata:
             open_status="fail",
             error=f"{type(exc).__name__}: {exc}",
         )
+
+
+def inspect_las_with_pdal(path: Path, *, executable: Path | None = None) -> PdalSummary:
+    """Read a cloud header through PDAL as an independent LAS/LAZ verification."""
+
+    executable = executable or toolchain.find_pdal()
+    if executable is None:
+        raise Phase05DataError("PDAL is not installed")
+    completed = subprocess.run(
+        toolchain.command(executable, ("info", "--summary", str(Path(path)))),
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=toolchain.subprocess_environment(executable),
+    )
+    if completed.returncode != 0:
+        message = (completed.stderr or completed.stdout).strip()[:500]
+        raise Phase05DataError(f"PDAL could not inspect {Path(path).name}: {message}")
+    try:
+        payload = json.loads(completed.stdout)
+        summary = payload["summary"]
+        bounds = summary["bounds"]
+        metadata = summary["metadata"]
+        horizontal_wkt = summary.get("srs", {}).get("horizontal", "")
+        authority = None
+        if horizontal_wkt:
+            from pyproj import CRS
+
+            resolved = CRS.from_wkt(horizontal_wkt).to_authority()
+            if resolved is not None:
+                authority = f"{resolved[0]}:{resolved[1]}"
+        return PdalSummary(
+            point_count=int(summary["num_points"]),
+            bounds=(
+                float(bounds["minx"]),
+                float(bounds["miny"]),
+                float(bounds["minz"]),
+                float(bounds["maxx"]),
+                float(bounds["maxy"]),
+                float(bounds["maxz"]),
+            ),
+            crs_authority=authority,
+            version=str(payload.get("pdal_version") or metadata.get("pdal_version") or "unknown"),
+        )
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise Phase05DataError(f"PDAL returned an invalid summary for {Path(path).name}") from exc
+
+
+def pdal_discrepancies(header: LasMetadata, summary: PdalSummary) -> tuple[str, ...]:
+    discrepancies: list[str] = []
+    if header.point_count != summary.point_count:
+        discrepancies.append(
+            f"point count differs: LAS header {header.point_count}, PDAL {summary.point_count}"
+        )
+    if header.bounds is None or any(
+        not math.isclose(left, right, rel_tol=0.0, abs_tol=0.001)
+        for left, right in zip(header.bounds, summary.bounds, strict=True)
+    ):
+        discrepancies.append("bounds differ between LAS header and PDAL")
+    if (
+        header.crs_authority is not None
+        and summary.crs_authority is not None
+        and header.crs_authority != summary.crs_authority
+    ):
+        discrepancies.append(
+            f"CRS differs: LAS header {header.crs_authority}, PDAL {summary.crs_authority}"
+        )
+    return tuple(discrepancies)
+
+
+def audit_point_clouds_with_pdal(survey: DroneSurvey) -> dict[str, tuple[str, str, str]]:
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    executable = toolchain.find_pdal()
+    audit: dict[str, tuple[str, str, str]] = {}
+    pending = []
+    for block in survey.blocks:
+        cloud = block.point_cloud
+        if cloud is None:
+            audit[block.block_id] = ("not_applicable", "No point cloud", "")
+        elif executable is None:
+            audit[block.block_id] = ("unavailable", "PDAL is not installed", "")
+        elif cloud.open_status == "fail":
+            audit[block.block_id] = ("fail", cloud.error, "")
+        else:
+            pending.append(block)
+    if executable is None or not pending:
+        return audit
+    with ThreadPoolExecutor(max_workers=min(8, len(pending))) as pool:
+        futures = {
+            pool.submit(inspect_las_with_pdal, block.point_cloud.path, executable=executable): block
+            for block in pending
+            if block.point_cloud is not None
+        }
+        for future in as_completed(futures):
+            block = futures[future]
+            assert block.point_cloud is not None
+            try:
+                summary = future.result()
+                discrepancies = pdal_discrepancies(block.point_cloud, summary)
+                audit[block.block_id] = (
+                    "fail" if discrepancies else "pass",
+                    "; ".join(discrepancies) or "Point count, bounds and CRS agree",
+                    summary.version,
+                )
+            except Phase05DataError as exc:
+                audit[block.block_id] = ("fail", str(exc), "")
+    return audit
+
+
+def pdal_audit_decision(
+    survey: DroneSurvey, audit: dict[str, tuple[str, str, str]]
+) -> tuple[Decision, str]:
+    rows = [audit[block.block_id] for block in survey.blocks if block.point_cloud is not None]
+    available = any(status != "unavailable" for status, _message, _version in rows)
+    failures = sum(status == "fail" for status, _message, _version in rows)
+    if not available:
+        return Decision.NA, "PDAL is unavailable; direct LAS-header checks remain active."
+    return (
+        Decision.FAIL if failures else Decision.PASS,
+        f"{len(rows) - failures}/{len(rows)} cloud(s) verified",
+    )
+
+
+def interpretation_decisions(layer_counts: dict[str, int]) -> dict[str, Decision]:
+    structures = layer_counts.get("structure_interpretation_line", 0)
+    outcrops = layer_counts.get("outcrop_interpretation_polygon", 0)
+    field = layer_counts.get("field_observation_point", 0)
+    samples = layer_counts.get("sample_planning_point", 0)
+    field_ready = structures >= 2
+    sample_ready = bool(structures and outcrops)
+    return {
+        "terrain": Decision.PASS if structures and outcrops else Decision.FAIL,
+        "field": Decision.PASS
+        if field_ready and field
+        else Decision.FAIL
+        if field_ready
+        else Decision.NA,
+        "sample": (
+            Decision.PASS
+            if sample_ready and samples
+            else Decision.FAIL
+            if sample_ready
+            else Decision.NA
+        ),
+    }
 
 
 def block_rows(survey: DroneSurvey, *, target_epsg: int) -> list[dict[str, object]]:

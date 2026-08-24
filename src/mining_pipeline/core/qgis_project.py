@@ -18,7 +18,7 @@ from __future__ import annotations
 import math
 import os
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree as ET
@@ -252,6 +252,91 @@ def point_symbol(color_rgba: str, size_mm: float):
             "size_unit": "MM",
         },
     )
+
+
+def layers_from_geopackages(
+    project_path: Path,
+    packages: Iterable[tuple[Path, str]],
+) -> tuple[list[QgzLayer], QgzExtent | None]:
+    """Create portable QGIS layer entries and a combined extent from GeoPackages."""
+
+    import fiona
+
+    project_path = Path(project_path)
+    layers: list[QgzLayer] = []
+    bounds: list[tuple[float, float, float, float]] = []
+    used_names: set[str] = set()
+    colours = (
+        "31,119,180,255",
+        "255,127,14,255",
+        "44,160,44,255",
+        "214,39,40,255",
+        "148,103,189,255",
+        "140,86,75,255",
+    )
+    for package_index, (package, group) in enumerate(packages):
+        package = Path(package).resolve(strict=True)
+        relative = os.path.relpath(package, project_path.parent.resolve()).replace("\\", "/")
+        for layer_name in fiona.listlayers(package):
+            with fiona.open(package, layer=layer_name) as source:
+                geometry = _qgis_geometry(source.schema.get("geometry", ""))
+                if len(source) > 0 and geometry != "None":
+                    try:
+                        source_bounds = source.bounds
+                    except fiona.errors.DriverError:
+                        source_bounds = None
+                    if source_bounds is not None:
+                        layer_bounds = tuple(float(value) for value in source_bounds)
+                        if (
+                            len(layer_bounds) == 4
+                            and all(math.isfinite(value) for value in layer_bounds)
+                            and layer_bounds[2] > layer_bounds[0]
+                            and layer_bounds[3] > layer_bounds[1]
+                        ):
+                            bounds.append(layer_bounds)
+            display_name = layer_name.replace("_", " ").title()
+            if display_name in used_names:
+                display_name = f"{package.stem}: {display_name}"
+            used_names.add(display_name)
+            colour = colours[(package_index + len(layers)) % len(colours)]
+            symbol = (
+                point_symbol(colour, 2.4)
+                if geometry == "Point"
+                else line_symbol(colour, 0.45)
+                if geometry == "LineString"
+                else polygon_outline(colour, 0.5)
+                if geometry == "MultiPolygon"
+                else None
+            )
+            layers.append(
+                QgzLayer(
+                    display_name,
+                    f"{relative}|layername={layer_name}",
+                    geometry,
+                    symbol=symbol,
+                    group=group,
+                )
+            )
+    extent = None
+    if bounds:
+        extent = QgzExtent(
+            min(item[0] for item in bounds),
+            min(item[1] for item in bounds),
+            max(item[2] for item in bounds),
+            max(item[3] for item in bounds),
+        )
+    return layers, extent
+
+
+def _qgis_geometry(value: str) -> str:
+    normalized = value.casefold().replace("3d ", "")
+    if "point" in normalized:
+        return "Point"
+    if "line" in normalized:
+        return "LineString"
+    if "polygon" in normalized:
+        return "MultiPolygon"
+    return "None"
 
 
 #: Suffix that makes a layer id unique to this engine without naming any one project. It was the

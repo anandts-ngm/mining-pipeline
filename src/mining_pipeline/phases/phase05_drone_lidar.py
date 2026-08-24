@@ -37,6 +37,9 @@ _BLOCK_COLUMNS = [
     "point_cloud_path",
     "point_count",
     "point_cloud_crs",
+    "pdal_status",
+    "pdal_message",
+    "pdal_version",
     "quality_report_path",
     "core_products_complete",
     "raster_failures",
@@ -97,6 +100,7 @@ class Phase05DroneLidar(Phase):
             "Field observation targets",
             "Sample planning targets",
             "DSM and orthomosaic products",
+            "PDAL point-cloud verification",
         }
     )
 
@@ -126,6 +130,7 @@ class Phase05DroneLidar(Phase):
         self._grid_results: dict[str, lidar_grid.GridResult] = {}
         self._block_terrain_outputs: tuple[Path, ...] = ()
         self._ortho_vrt: vrt_mosaic.VrtResult | None = None
+        self._pdal_audit: dict[str, tuple[str, str, str]] = {}
 
     def run(self, ctx: RunContext) -> PhaseResult:
         self.__init__()
@@ -185,18 +190,26 @@ class Phase05DroneLidar(Phase):
             target_epsg=ctx.config.target_epsg,
             survey=spec,
         )
+        self._pdal_audit = drone_survey.audit_point_clouds_with_pdal(survey)
         survey = self._regrid_terrain_from_point_clouds(ctx, survey, root)
         self._survey = survey
         self._block_rows = drone_survey.block_rows(
             survey,
             target_epsg=ctx.config.target_epsg,
         )
+        for row in self._block_rows:
+            status, message, version = self._pdal_audit[str(row["block_id"])]
+            row.update(
+                pdal_status=status,
+                pdal_message=message,
+                pdal_version=version,
+            )
         registers.write_table_xlsx(
             self._block_rows,
             _BLOCK_COLUMNS,
             register_path,
             sheet_title="Drone blocks",
-            widths=[12, 10, 8, 45, 45, 45, 45, 14, 45, 16, 18, 45, 16, 35, 35, 35, 12],
+            widths=[12, 10, 8, 45, 45, 45, 45, 14, 45, 16, 18, 14, 48, 18, 45, 16, 35, 35, 35, 12],
         )
         final_dem = survey.final_dem
         if final_dem is None:
@@ -501,6 +514,13 @@ class Phase05DroneLidar(Phase):
                 "LAZ/COPC conversion is not part of this first processing slice."
             ),
         )
+        pdal_decision, pdal_note = drone_survey.pdal_audit_decision(self._survey, self._pdal_audit)
+        report.add(
+            "PDAL point-cloud verification",
+            "PDAL independently confirms each available LAS/LAZ point count, bounds and CRS.",
+            decision=pdal_decision,
+            note=pdal_note,
+        )
         report.add(
             "GIS and 3D handoff",
             "Coverage, interpretation package, PDF map and QGIS terrain project were produced.",
@@ -536,7 +556,7 @@ class Phase05DroneLidar(Phase):
         outcrop_count = layer_counts.get("outcrop_interpretation_polygon", 0)
         field_count = layer_counts.get("field_observation_point", 0)
         sample_count = layer_counts.get("sample_planning_point", 0)
-        interpretation_decisions = self._interpretation_decisions(layer_counts)
+        interpretation_decisions = drone_survey.interpretation_decisions(layer_counts)
         report.add(
             "Terrain interpretations",
             "Resolved terrain produces populated structure and outcrop candidate layers.",
@@ -592,32 +612,6 @@ class Phase05DroneLidar(Phase):
             ),
         )
         return self.apply_product_contract(report, ctx)
-
-    @staticmethod
-    def _interpretation_decisions(layer_counts: dict[str, int]) -> dict[str, Decision]:
-        structures = layer_counts.get("structure_interpretation_line", 0)
-        outcrops = layer_counts.get("outcrop_interpretation_polygon", 0)
-        field = layer_counts.get("field_observation_point", 0)
-        samples = layer_counts.get("sample_planning_point", 0)
-        field_ready = structures >= 2
-        sample_ready = bool(structures and outcrops)
-        return {
-            "terrain": Decision.PASS if structures and outcrops else Decision.FAIL,
-            "field": (
-                Decision.PASS
-                if field_ready and field
-                else Decision.FAIL
-                if field_ready
-                else Decision.NA
-            ),
-            "sample": (
-                Decision.PASS
-                if sample_ready and samples
-                else Decision.FAIL
-                if sample_ready
-                else Decision.NA
-            ),
-        }
 
     def _regrid_terrain_from_point_clouds(self, ctx: RunContext, survey, root: Path):
         """Replace the delivered per-block DEM/DSM with models gridded from the point clouds.

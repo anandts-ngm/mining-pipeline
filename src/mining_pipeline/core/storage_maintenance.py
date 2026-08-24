@@ -328,7 +328,8 @@ def audit_storage(
             )
             if manifest_issue is not None:
                 warnings.append(manifest_issue)
-                protection_complete = False
+                # An unowned or malformed run cannot establish durable references. Keep the
+                # diagnostic, then let current/results/evidence bindings protect it or fail closed.
             if manifest is not None:
                 manifests[run_id] = manifest
             if ai_manifest is not None:
@@ -555,7 +556,7 @@ def plan_storage_gc(
     include_orphan_runs: bool = True,
     include_recoverable_staging: bool = False,
 ) -> StorageGcPlan:
-    """Create a report-only plan from an audit whose references were fully readable."""
+    """Create a report-only plan from an audit whose durable references were fully readable."""
 
     if not audit.protection_complete:
         raise StorageMaintenanceError(

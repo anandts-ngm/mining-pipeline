@@ -44,7 +44,7 @@ from mining_pipeline.core.source_traceability import (
     phase03_source_trace_component,
     write_phase03_source_traceability,
 )
-from mining_pipeline.phases.base import Phase, PhaseResult, RunContext
+from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
 
 # Historical-only stamp required on every Phase 03 feature (guide §03.1 / master 03A).
 HISTORICAL_VALIDATION = "Historical only"
@@ -339,6 +339,16 @@ class Phase03GeologySynthesis(Phase):
     # processes would invalidate every record already sealed under it. See the exception recorded
     # in tests/test_config.py.
     input_numbers = [*range(1, 9), *range(53, 73)]
+    required_products = (
+        RequiredProduct(
+            "Geological evidence database", "09_Geological_Evidence_Layers_GPKG/*.gpkg"
+        ),
+        RequiredProduct("Geological synthesis QGIS project", "12_Phase3_QAQC_and_Handover/*.qgz"),
+        RequiredProduct("Preliminary deposit model", "10_Preliminary_Deposit_Model_03A/*.docx"),
+        RequiredProduct(
+            "Source traceability register", "12_Phase3_QAQC_and_Handover/*Traceability*.xlsx"
+        ),
+    )
     gate_condition = (
         "Geology/structure/occurrence/prospectivity/metallogenic context from #1-8,#53-72 in "
         "Master GIS; occurrence coordinate QA/QC done; CMCS 5/10/20/25 km buffer register ready; "
@@ -365,6 +375,7 @@ class Phase03GeologySynthesis(Phase):
     def gate(self, qaqc: QAQCReport, ctx: RunContext) -> GateDecision:
         """Require the master's human/scientific Phase 03 handoff items to be complete."""
 
+        self.apply_product_contract(qaqc, ctx)
         return evaluate_gate(
             qaqc,
             condition=self.gate_condition,

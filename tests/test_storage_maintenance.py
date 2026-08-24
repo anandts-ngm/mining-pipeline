@@ -445,6 +445,23 @@ def test_recoverable_staging_requires_explicit_plan_option(tmp_path: Path) -> No
     assert (failed / "staging" / "work.bin").is_file()
 
 
+def test_unreferenced_invalid_run_is_an_explicit_cleanup_target(tmp_path: Path) -> None:
+    runs, current, results = _storage(tmp_path)
+    invalid = runs / "invalid-run"
+    (invalid / "logs").mkdir(parents=True)
+    (invalid / "logs" / "run.log").write_bytes(b"")
+
+    audit = audit_storage(runs, current, results)
+    plan = plan_storage_gc(audit)
+
+    assert audit.protection_complete
+    assert any("no recognized owned manifest" in warning for warning in audit.warnings)
+    assert {target.target_id for target in plan.targets} == {"run:invalid-run"}
+    result = apply_storage_gc(plan, target_ids={"run:invalid-run"}, apply=True)
+    assert result.deleted_target_ids == ("run:invalid-run",)
+    assert not invalid.exists()
+
+
 def test_malformed_protection_record_blocks_cleanup_planning(tmp_path: Path) -> None:
     runs, current, results = _storage(tmp_path)
     _manifest(runs, "candidate")

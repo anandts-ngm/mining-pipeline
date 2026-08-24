@@ -107,12 +107,13 @@ def test_phase02_real_run(raw_archive):
     kompsat_item = next(item for item in report.items if "exact bundle" in item.item)
     assert kompsat_item.decision.value == "Pass"
     decision = phase.gate(report, ctx)
-    assert decision.status is GateStatus.GO, decision.reason
+    assert decision.status is GateStatus.BLOCKED
+    assert "Integrated remote-sensing anomalies" in decision.reason
 
 
 def test_phase02_aster_falls_back_to_method_note_without_gdal(raw_archive, monkeypatch):
     """With no HDF4-capable gdalwarp (MINING_PIPELINE_GDAL_BIN=''), #73 degrades to the method-note
-    row — never a failure — and the QA/QC item reads N/A, keeping the gate GO."""
+    row and its QA/QC item reads N/A; the empty integrated anomaly product still blocks."""
     monkeypatch.setenv("MINING_PIPELINE_GDAL_BIN", "")
     config, register, _raw = raw_archive
     ctx = _ctx(config, register)
@@ -147,7 +148,9 @@ def test_phase02_aster_falls_back_to_method_note_without_gdal(raw_archive, monke
     readiness_item = next(i for i in report.items if "ASTER exact-source" in i.item)
     assert readiness_item.decision.value == "Pass"
     assert "unavailable" in readiness_item.note
-    assert phase.gate(report, ctx).status is GateStatus.GO
+    decision = phase.gate(report, ctx)
+    assert decision.status is GateStatus.BLOCKED
+    assert "Integrated remote-sensing anomalies" in decision.reason
 
 
 def test_phase02_sentinel_clip_margins_flagged_nodata(raw_archive):

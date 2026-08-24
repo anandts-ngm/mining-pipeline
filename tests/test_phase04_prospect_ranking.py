@@ -345,11 +345,11 @@ def test_phase04_real_run_grid_and_gate(raw_archive):
     assert {"rs", "model_fit", "access"} <= gaps
     assert "confidence" not in gaps  # §6.9 completeness is always derivable
 
-    # gate advances but is provisional (human-completion items pending)
+    # Resolved evidence that ranks no prospect is a deterministic failure, not a ground claim.
     report = phase.qaqc(ctx)
     decision = phase.gate(report, ctx)
-    assert decision.status is GateStatus.GO
-    assert decision.provisional
+    assert decision.status is GateStatus.BLOCKED
+    assert "Ranked prospect polygons" in decision.reason
 
     method_note = next((pdir / "05_A_B_C_D_Field_Priority").glob("*Method_Note.md"))
     method_text = method_note.read_text(encoding="utf-8")

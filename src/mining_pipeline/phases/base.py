@@ -321,9 +321,10 @@ class Phase(ABC):
                     if path.is_file() and not path.is_symlink()
                 )
             )
-            valid = tuple(
-                path for path in matches if path.stat().st_size >= requirement.minimum_size_bytes
-            )
+            validations = {
+                path: self._validate_required_product(path, requirement) for path in matches
+            }
+            valid = tuple(path for path, (passed, _note) in validations.items() if passed)
             passed = len(valid) >= requirement.minimum_matches
             item_name = f"Required product: {requirement.label}"
             note = (
@@ -331,6 +332,13 @@ class Phase(ABC):
                 f"at least {requirement.minimum_size_bytes} byte(s); pattern "
                 f"{requirement.relative_glob!r}."
             )
+            failures = [
+                f"{path.name}: {detail}"
+                for path, (valid_product, detail) in validations.items()
+                if not valid_product
+            ]
+            if failures:
+                note += " Validation failures: " + "; ".join(failures[:4])
             existing = next((item for item in report.items if item.item == item_name), None)
             if existing is None:
                 report.add(
@@ -344,6 +352,66 @@ class Phase(ABC):
                 existing.decision = Decision.PASS if passed else Decision.FAIL
                 existing.note = note
         return report
+
+    @staticmethod
+    def _validate_required_product(path: Path, requirement: RequiredProduct) -> tuple[bool, str]:
+        if path.stat().st_size < requirement.minimum_size_bytes:
+            return False, f"smaller than {requirement.minimum_size_bytes} bytes"
+        suffix = path.suffix.casefold()
+        try:
+            if suffix == ".gpkg":
+                import fiona
+
+                layers = fiona.listlayers(path)
+                feature_count = 0
+                for layer in layers:
+                    with fiona.open(path, layer=layer) as source:
+                        feature_count += len(source)
+                return (feature_count > 0, f"{len(layers)} layer(s), {feature_count} feature(s)")
+            if suffix in {".tif", ".tiff"}:
+                import rasterio
+
+                with rasterio.open(path) as raster:
+                    valid = raster.width > 0 and raster.height > 0 and raster.count > 0
+                    return valid, f"{raster.width}x{raster.height}, {raster.count} band(s)"
+            if suffix == ".qgz":
+                from mining_pipeline.core import qgis_project
+
+                layers = qgis_project.read_qgz_layers(path)
+                missing = []
+                for layer in layers:
+                    source = layer["datasource"].partition("|")[0]
+                    candidate = Path(source)
+                    if not candidate.is_absolute():
+                        candidate = path.parent / candidate
+                    if not candidate.resolve().is_file():
+                        missing.append(layer["name"])
+                return (
+                    bool(layers) and not missing,
+                    f"{len(layers)} layer(s); missing sources: {', '.join(missing) or 'none'}",
+                )
+            if suffix in {".docx", ".xlsx"}:
+                import zipfile
+
+                with zipfile.ZipFile(path) as archive:
+                    corrupt = archive.testzip()
+                    names = archive.namelist()
+                expected = "word/document.xml" if suffix == ".docx" else "xl/workbook.xml"
+                valid = corrupt is None and expected in names
+                return valid, "valid Office package" if valid else "invalid Office package"
+            if suffix == ".zip":
+                import zipfile
+
+                with zipfile.ZipFile(path) as archive:
+                    members = len(archive.infolist())
+                return (members > 0, f"{members} archive member(s)")
+            if suffix == ".pdf":
+                with path.open("rb") as handle:
+                    valid = handle.read(5) == b"%PDF-"
+                return valid, "PDF signature present" if valid else "invalid PDF signature"
+        except Exception as exc:  # noqa: BLE001 - the gate records product unreadability
+            return False, f"{type(exc).__name__}: {exc}"
+        return True, "regular non-empty file"
 
     def ingest_failures(self) -> tuple[IngestFailure, ...]:
         """Return configured input candidates that the phase could not consume."""

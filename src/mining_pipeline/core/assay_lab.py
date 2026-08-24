@@ -221,3 +221,112 @@ def _limit(cell: str, factor: float | None) -> float | None:
         return float(cell) * factor
     except ValueError:
         return None
+
+
+def combine_certificates(certificates) -> SgsCertificate:
+    """Merge laboratory jobs that together cover one survey, refusing contradictions.
+
+    Every job must state the same analytical contract per analyte, and where two jobs report the
+    same (sample, analyte, method) they must agree - a silent "first job wins" would let a
+    re-assay disappear under the original. Identifiers are normalised so the same sample under
+    two spellings is one sample.
+    """
+
+    import pandas as pd
+
+    from mining_pipeline.core import sample_ids
+
+    certificates = list(certificates)
+    if not certificates:
+        raise AssayLabError("no laboratory certificate was provided to combine")
+    analytes: dict[str, Analyte] = {}
+    frames = []
+    for certificate in certificates:
+        for analyte in certificate.analytes:
+            previous = analytes.setdefault(analyte.name, analyte)
+            if previous != analyte:
+                raise AssayLabError(
+                    f"laboratory jobs disagree on the {analyte.name} analytical contract"
+                )
+        frame = certificate.results.copy()
+        frame["sample_id"] = frame["sample_id"].map(lambda value: sample_ids.normalise(str(value)))
+        frame["source_job"] = certificate.job
+        frames.append(frame)
+    results = pd.concat(frames, ignore_index=True, sort=False)
+    keys = ["sample_id", "analyte", "method"]
+    values = ["element", "value_ppm", "censored", "over_limit", "not_analysed"]
+    duplicated = results[results.duplicated(keys, keep=False)]
+    for identity, group in duplicated.groupby(keys, dropna=False, sort=True):
+        if len(group[values].drop_duplicates()) > 1:
+            jobs = ", ".join(sorted(set(group["source_job"].astype(str))))
+            raise AssayLabError(f"laboratory jobs {jobs} report conflicting results for {identity}")
+    results = results.drop_duplicates([*keys, *values], keep="first").reset_index(drop=True)
+    jobs = tuple(dict.fromkeys(certificate.job for certificate in certificates))
+    batches = tuple(dict.fromkeys(certificate.batch for certificate in certificates))
+    received = tuple(
+        dict.fromkeys(certificate.received for certificate in certificates if certificate.received)
+    )
+    reported = tuple(
+        dict.fromkeys(certificate.reported for certificate in certificates if certificate.reported)
+    )
+    return SgsCertificate(
+        source=certificates[0].source.parent / "combined-certificates",
+        job=" + ".join(jobs),
+        batch=" + ".join(batches),
+        received=" + ".join(received) or None,
+        reported=" + ".join(reported) or None,
+        analytes=tuple(analytes[name] for name in sorted(analytes)),
+        results=results,
+    )
+
+
+def reconcile_certificate_copies(
+    paths: list[Path],
+) -> tuple[list[Path], list[str]]:
+    """Resolve same-named certificate files found under several roots.
+
+    Byte-identical copies collapse to their first path. Byte-different copies of one name are a
+    revision, not an archive accident: the copy the laboratory reported latest wins, and every
+    superseded copy is returned as a finding - silently letting root order pick a stale
+    certificate would make revised assay values disappear without a trace.
+    """
+
+    import hashlib
+
+    import pandas as pd
+
+    def reported_stamp(path: Path):
+        try:
+            certificate = read_sgs_certificate(path)
+            return pd.to_datetime(certificate.reported or "", errors="coerce")
+        except Exception:  # noqa: BLE001 - an unparseable copy simply cannot win
+            return pd.NaT
+
+    by_name: dict[str, list[Path]] = {}
+    for path in paths:
+        by_name.setdefault(path.name.casefold(), []).append(path)
+    candidates: list[Path] = []
+    superseded: list[str] = []
+    for versions in by_name.values():
+        digests: dict[str, Path] = {}
+        for path in versions:
+            digests.setdefault(hashlib.sha256(path.read_bytes()).hexdigest(), path)
+        if len(digests) == 1:
+            candidates.append(versions[0])
+            continue
+        distinct = list(digests.values())
+        stamped = sorted(
+            distinct,
+            key=lambda path: (
+                pd.Timestamp.min if pd.isna(reported_stamp(path)) else reported_stamp(path),
+                str(path),
+            ),
+        )
+        chosen = stamped[-1]
+        candidates.append(chosen)
+        superseded.extend(
+            f"{path.name}: kept the latest-reported copy ({chosen}); superseded {path}"
+            for path in distinct
+            if path != chosen
+        )
+    return candidates, superseded

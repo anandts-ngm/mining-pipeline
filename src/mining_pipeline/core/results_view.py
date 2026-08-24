@@ -49,6 +49,26 @@ RESULTS_PHASE_DIRS = {
 }
 _DATA_SUFFIXES = frozenset({".gpkg", ".tif", ".vrt"})
 _PROJECT_SUFFIXES = frozenset({".qgz"})
+_PHASE99_OPERATOR_PATTERNS = (
+    "02_GIS_GPKG_QGIS_QField/Master_GeoPackage/*Final_Exploration_Master*.gpkg",
+    "02_GIS_GPKG_QGIS_QField/Master_GeoPackage/*Final_Master_Layer_Register*.xlsx",
+    "02_GIS_GPKG_QGIS_QField/QGIS_Project/*Final_Exploration_Master*.qgz",
+    "04_Drone_LiDAR_Orthomosaic_PointCloud/*Drone_DTM_EPSG*.tif",
+    "07_Target_Ranking_and_Decision_Matrix/*Final_Target_Ranking_Table*.xlsx",
+    "07_Target_Ranking_and_Decision_Matrix/*Go_NoGo_Decision_Log*.xlsx",
+    "08_Follow_Up_Work_Plans/*FollowUp_Work_Plan*.docx",
+    "08_Follow_Up_Work_Plans/*Scout_Drilling_Proposal*.docx",
+    "09_Final_Report_Package/*Integrated_Interpretation_Report*.docx",
+    "09_Final_Report_Package/*Integrated_Geology_Geochemistry_Alteration_Map*.pdf",
+    "09_Final_Report_Package/*Final_Package_Summary*.docx",
+    "09_Final_Report_Package/*Final_Executive_Summary*.docx",
+    "09_Final_Report_Package/*Final_Deliverables_README*.txt",
+    "09_Final_Report_Package/*Final_Acceptance_Checklist*.xlsx",
+    "09_Final_Report_Package/*Final_QAQC_Log*.xlsx",
+    "*Final_Metadata_Register*.xlsx",
+    "*Final_File_Inventory*.xlsx",
+    "*Final_Deliverables_Checksum_SHA256*.txt",
+)
 
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -92,7 +112,7 @@ class ResultsFile(_StrictModel):
     @classmethod
     def _known_phase(cls, value: str | None) -> str | None:
         if value is not None and value not in RESULTS_PHASE_DIRS:
-            raise ValueError("results file phase is outside Phase 00-08")
+            raise ValueError("results file phase is outside the registered workflow")
         return value
 
     @field_validator("path", "source_path")
@@ -130,7 +150,7 @@ class ResultsPhase(_StrictModel):
     @classmethod
     def _known_phase(cls, value: str) -> str:
         if value not in RESULTS_PHASE_DIRS:
-            raise ValueError("results phase is outside Phase 00-08")
+            raise ValueError("results phase is outside the registered workflow")
         return value
 
 
@@ -292,7 +312,7 @@ def materialize_results_view(
     data = _load_run_manifest(manifest_path, run_id=run_id)
     completed = _completed_phase_ids(data)
     if not completed:
-        raise ResultsViewError("source run has no complete Phase 00-08 outputs")
+        raise ResultsViewError("source run has no complete registered phase outputs")
 
     try:
         resolved = tuple(
@@ -434,6 +454,9 @@ def _artifact_targets(
         phase_id = phase.binding.phase_id
         run_directory = runs_root / phase.binding.source_run_id
         for artifact in phase.output_artifacts:
+            relative = PurePosixPath(artifact.path).relative_to("phases", phase_id).as_posix()
+            if not _include_pipeline_result(phase_id, relative):
+                continue
             source = require_regular_file_under(
                 run_directory,
                 run_directory / Path(artifact.path),
@@ -452,6 +475,13 @@ def _artifact_targets(
                 )
             )
     return tuple(plans)
+
+
+def _include_pipeline_result(phase_id: str, relative: str) -> bool:
+    if phase_id != "99":
+        return True
+    path = PurePosixPath(relative)
+    return any(path.match(pattern) for pattern in _PHASE99_OPERATOR_PATTERNS)
 
 
 def _review_package_targets(

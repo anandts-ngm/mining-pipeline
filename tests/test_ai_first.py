@@ -223,7 +223,7 @@ def test_ai_first_phase03_attaches_review_outputs_to_exact_pipeline_run(
         project_root=config.project_root,
     )
     _write_ai_sources(config, roots=roots)
-    pipeline_manifest = run_pipeline(config, register, from_="00", to="03")
+    pipeline_manifest = run_pipeline(config, register, only=["00", "01", "03"])
     assert pipeline_manifest.error == "", repr(pipeline_manifest)
     assert pipeline_manifest.stopped_at == ""
 
@@ -402,7 +402,7 @@ def test_ai_first_phase03_batch_keeps_each_source_in_a_separate_attempt(
         project_root=config.project_root,
     )
     _write_ai_sources(config, roots=roots)
-    pipeline_manifest = run_pipeline(config, register, from_="00", to="03")
+    pipeline_manifest = run_pipeline(config, register, only=["00", "01", "03"])
     assert pipeline_manifest.error == ""
 
     rejected_provider = _Phase03Provider()

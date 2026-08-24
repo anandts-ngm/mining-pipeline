@@ -1,0 +1,310 @@
+"""Final target integration: the Phase 10 hundred-point matrix over validated evidence.
+
+Phase 04 asked where prospects might be, from historical maps. This module asks the final
+question - which targets justify the next significant spend - by rescoring the same polygons
+against what the campaign actually verified: laboratory assays, systematic soil geochemistry,
+field mineralization and alteration observations, drone structure, and the QA/QC state of all
+of it. The matrix weights come from the methodology and are fixed; what varies is only the
+evidence, and every criterion that scores on absence says so in the data-gap column rather
+than hiding behind a zero.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    import geopandas as gpd
+    import pandas as pd
+
+#: The methodology's Phase 10 weighting. Fixed: a target is comparable to another target only
+#: while they were scored under the same weights.
+WEIGHTS: dict[str, int] = {
+    "geology": 15,
+    "structure": 10,
+    "alteration": 10,
+    "geochemistry": 15,
+    "assay": 15,
+    "field_mineralization": 10,
+    "remote_sensing": 10,
+    "cmcs": 10,
+    "data_quality": 5,
+}
+
+#: Phase 04's per-criterion maxima, used to rescale its desktop scores onto Phase 10 weights.
+PHASE04_MAXIMA: dict[str, int] = {
+    "score_geology": 20,
+    "score_occurrence": 15,
+    "score_geochem": 20,
+    "score_rs": 15,
+    "score_structure": 10,
+    "score_access": 5,
+    "score_confidence": 5,
+}
+
+#: Fraction of the geochemistry weight earned by the best soil anomaly class inside a target.
+SOIL_CLASS_FRACTIONS: dict[str, float] = {
+    "very_strong": 1.0,
+    "strong": 0.8,
+    "moderate": 0.55,
+    "weak": 0.25,
+    "background": 0.0,
+}
+
+
+def rescaled(value: object, source_max: int, weight: int) -> float:
+    """One Phase 04 criterion moved onto a Phase 10 weight, clamped to the weight."""
+
+    import pandas as pd
+
+    numeric = pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
+    if pd.isna(numeric) or source_max <= 0:
+        return 0.0
+    return float(min(max(numeric, 0.0) / source_max, 1.0) * weight)
+
+
+def points_within(targets: gpd.GeoDataFrame, points: gpd.GeoDataFrame) -> list:
+    """Per-target subset of a point layer; one entry per target row, in order."""
+
+    subsets = []
+    for target in targets.itertuples():
+        if points is None or not len(points):
+            subsets.append(points.iloc[:0] if points is not None else None)
+            continue
+        subsets.append(points[points.geometry.within(target.geometry)])
+    return subsets
+
+
+def soil_geochem_score(
+    inside: gpd.GeoDataFrame | None, class_columns: tuple[str, ...]
+) -> tuple[float, str | None]:
+    """The geochemistry weight earned by the best validated soil class, and that class.
+
+    A target the grid never reached earns nothing here - the caller decides what a coverage
+    gap falls back to, because absence of data is not absence of anomaly.
+    """
+
+    from mining_pipeline.core import soil_grid
+
+    if inside is None or not len(inside) or not class_columns:
+        return 0.0, None
+    ranks = inside[list(class_columns)].map(soil_grid.class_rank)
+    best = int(ranks.max(axis=1).max()) if len(ranks) else -1
+    if best < 0:
+        return 0.0, None
+    best_class = soil_grid.ANOMALY_CLASSES[best]
+    return WEIGHTS["geochemistry"] * SOIL_CLASS_FRACTIONS.get(best_class, 0.0), best_class
+
+
+def assay_thresholds(assays: pd.DataFrame, *, minimum_values: int = 20) -> pd.DataFrame:
+    """Per-element p90/p95 over usable rock assay values.
+
+    Censored rows are bounds and over-limit rows are floors; neither is a measurement, so
+    neither enters the percentiles. Over-limit rows re-enter later as anomalies in their own
+    right - a value the method could not contain is not evidence of background.
+    """
+
+    import numpy as np
+    import pandas as pd
+
+    usable = assays[~assays["censored"] & ~assays["over_limit"]].copy()
+    usable["value_ppm"] = pd.to_numeric(usable["value_ppm"], errors="coerce")
+    usable = usable.dropna(subset=["value_ppm"])
+    rows = []
+    for element, group in usable.groupby("element"):
+        values = group["value_ppm"].to_numpy()
+        ok = len(values) >= minimum_values
+        rows.append(
+            {
+                "element": element,
+                "n_values": len(values),
+                "p90_ppm": float(np.percentile(values, 90)) if ok else None,
+                "p95_ppm": float(np.percentile(values, 95)) if ok else None,
+                "usable": ok,
+            }
+        )
+    return pd.DataFrame(rows, columns=["element", "n_values", "p90_ppm", "p95_ppm", "usable"])
+
+
+def flag_assay_anomalies(assays: pd.DataFrame, thresholds: pd.DataFrame) -> pd.DataFrame:
+    """Per-sample assay standing: the strongest evidence any element gives that sample.
+
+    Returns one row per sample with ``assay_standing`` in {"p95", "p90", "sampled"} and the
+    elements that earned it. An over-limit result counts as p95 evidence when its floor already
+    clears the p95 fence.
+    """
+
+    import pandas as pd
+
+    fences = {
+        row.element: (row.p90_ppm, row.p95_ppm) for row in thresholds.itertuples() if row.usable
+    }
+    rows = []
+    for sample_id, group in assays.groupby("sample_id"):
+        standing = "sampled"
+        supporting: list[str] = []
+        for record in group.itertuples():
+            if record.element not in fences or record.censored:
+                continue
+            value = pd.to_numeric(pd.Series([record.value_ppm]), errors="coerce").iloc[0]
+            if pd.isna(value):
+                continue
+            p90, p95 = fences[record.element]
+            if value >= p95:
+                if standing != "p95":
+                    supporting = []
+                standing = "p95"
+                supporting.append(str(record.element))
+            elif value >= p90 and standing != "p95":
+                standing = "p90"
+                supporting.append(str(record.element))
+        rows.append(
+            {
+                "sample_id": sample_id,
+                "assay_standing": standing,
+                "anomalous_elements": ", ".join(dict.fromkeys(supporting)),
+            }
+        )
+    return pd.DataFrame(rows, columns=["sample_id", "assay_standing", "anomalous_elements"])
+
+
+def assay_score(inside: gpd.GeoDataFrame | None) -> tuple[float, str]:
+    """The assay weight earned by the strongest-standing laboratory sample inside a target.
+
+    Points require an actual assay standing: a rock point whose laboratory row never arrived -
+    workbook missing, unreadable, or the id unmatched - earns nothing and says so, because
+    "sampled and assayed" must never describe a sample nobody assayed.
+    """
+
+    import pandas as pd
+
+    if inside is None or not len(inside):
+        return 0.0, "no laboratory sample inside the target"
+    if "assay_standing" not in inside.columns:
+        return 0.0, "rock samples inside, but no laboratory assay data is bound"
+    standings = set(inside["assay_standing"].dropna()) if len(inside) else set()
+    standings.discard(pd.NA)
+    if "p95" in standings:
+        return float(WEIGHTS["assay"]), "sample(s) above the campaign p95"
+    if "p90" in standings:
+        return WEIGHTS["assay"] * (2.0 / 3.0), "sample(s) above the campaign p90"
+    if "sampled" in standings:
+        return WEIGHTS["assay"] * 0.2, "sampled and assayed; values sit in background"
+    return 0.0, "rock samples inside, but none carries a laboratory assay row"
+
+
+def presence_score(count: int, weight: int) -> float:
+    """A presence-graded criterion: several observations beat one, one beats none."""
+
+    if count >= 3:
+        return float(weight)
+    if count >= 1:
+        return weight * 0.6
+    return 0.0
+
+
+def classify(total: float) -> str:
+    if total >= 75:
+        return "A"
+    if total >= 50:
+        return "B"
+    if total >= 25:
+        return "C"
+    return "NO_GO"
+
+
+def decide(total: float, evidence_count: int, confirmed: bool) -> str:
+    """GO / CONDITIONAL_GO / NO_GO per the methodology's decision rules.
+
+    GO needs the score strictly above 75 (the class table admits A at exactly 75; the decision
+    rule does not), at least three independent evidence types, and a confirmation on the ground
+    (assay or field mineralization). A high score that fails a conjunct degrades to
+    CONDITIONAL_GO, never silently to GO.
+    """
+
+    if total > 75 and evidence_count >= 3 and confirmed:
+        return "GO"
+    if total >= 50 or (total > 75 and (evidence_count < 3 or not confirmed)):
+        return "CONDITIONAL_GO"
+    return "NO_GO"
+
+
+def recommended_work(row: pd.Series) -> tuple[str, ...]:
+    """Work types a target's decision and evidence call for, per the methodology's ladder."""
+
+    decision = str(row.get("decision"))
+    kinds: list[str] = []
+    if decision == "NO_GO":
+        return ("NO_GO",)
+    if bool(row.get("trench_candidate_inside")):
+        kinds.append("TRENCH")
+    if bool(row.get("corridor_open_inside")):
+        kinds.append("INFILL_SOIL")
+    if decision == "GO":
+        kinds.extend(("IP_RESISTIVITY", "MAGNETICS"))
+        if kinds.count("TRENCH"):
+            kinds.append("SCOUT_DRILL_REVIEW")
+    if decision == "CONDITIONAL_GO" and not float(row.get("alteration_score", 0.0)):
+        kinds.append("DETAILED_MAPPING")
+    return tuple(dict.fromkeys(kinds)) or ("DETAILED_MAPPING",)
+
+
+def risk_rows(row: pd.Series) -> tuple[dict[str, str], ...]:
+    """The target's residual risks, from what the evidence actually lacks."""
+
+    risks: list[dict[str, str]] = []
+
+    def add(kind: str, level: str, description: str, action: str) -> None:
+        risks.append(
+            {
+                "target_id": str(row.get("target_id")),
+                "risk_type": kind,
+                "risk_level": level,
+                "description": description,
+                "required_action": action,
+            }
+        )
+
+    if not int(row.get("assayed_samples_inside", row.get("samples_inside", 0)) or 0):
+        add(
+            "sparse_assay_data",
+            "HIGH",
+            "no laboratory-assayed sample falls inside the target",
+            "rock-chip or channel sampling inside the polygon",
+        )
+    if row.get("best_soil_class") is None:
+        add(
+            "no_soil_coverage",
+            "MEDIUM",
+            "the systematic soil grid never reached this target",
+            "extend or infill the soil grid over the polygon",
+        )
+    if not float(row.get("remote_sensing_score", 0.0)):
+        add(
+            "remote_sensing_unverified",
+            "LOW",
+            "no validated remote-sensing alteration anomaly covers the target (preprocessed "
+            "scenes alone are support, not evidence)",
+            "derive ASTER/Sentinel alteration anomalies from the preprocessed products and "
+            "field-check them",
+        )
+    if not float(row.get("alteration_score", 0.0)):
+        add(
+            "alteration_unmapped",
+            "MEDIUM",
+            "no alteration observation is recorded inside the target",
+            "detailed alteration mapping traverse",
+        )
+    add(
+        "no_trench_data",
+        "MEDIUM",
+        "no trench exposes the target's third dimension",
+        "trench across the interpreted trend before any drill decision",
+    )
+    add(
+        "no_ground_geophysics",
+        "LOW",
+        "no IP/resistivity or magnetics coverage exists",
+        "ground geophysics over GO targets ahead of scout drilling",
+    )
+    return tuple(risks)

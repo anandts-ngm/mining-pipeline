@@ -5,6 +5,152 @@ format_version: 1.3.0
 # verified; a registered identifier alone is not verification. repository_copy points at
 # an exact byte-bound source mirror from the recorded verified snapshot where one exists.
 sources:
+  # Per-phase deliverable expectations distilled from the guides: repository-native working
+  # references each phase implementation is reviewed against. Reference-only - the external
+  # guides above stay the methodology authority.
+  - source_id: phase01.deliverables-expectations
+    repository_path: docs/methodology/buduunkhad/phase_01_deliverables.md
+    role: phase-derived-expectations
+    authority_status: reference-only
+    expected_document: phase_01_deliverables.md
+    repository_copy: docs/methodology/buduunkhad/phase_01_deliverables.md
+    repository_copy_sha256: a0bb99be50e703662eb6cad1179f2c54fa806b0cd560ecc3ce24b6eb684fd4ac
+    repository_copy_size_bytes: 17661
+    existence_verified: false
+    remaining_actions:
+      - >-
+        Owner review: adopt these derived expectations or supersede them with an
+        approved per-phase deliverables contract.
+  - source_id: phase02.deliverables-expectations
+    repository_path: docs/methodology/buduunkhad/phase_02_deliverables.md
+    role: phase-derived-expectations
+    authority_status: reference-only
+    expected_document: phase_02_deliverables.md
+    repository_copy: docs/methodology/buduunkhad/phase_02_deliverables.md
+    repository_copy_sha256: 628d217ab6b725a223490adf3b37768186708c98bf42403d56b0c168adbe1827
+    repository_copy_size_bytes: 18373
+    existence_verified: false
+    remaining_actions:
+      - >-
+        Owner review: adopt these derived expectations or supersede them with an
+        approved per-phase deliverables contract.
+  - source_id: phase03.deliverables-expectations
+    repository_path: docs/methodology/buduunkhad/phase_03_deliverables.md
+    role: phase-derived-expectations
+    authority_status: reference-only
+    expected_document: phase_03_deliverables.md
+    repository_copy: docs/methodology/buduunkhad/phase_03_deliverables.md
+    repository_copy_sha256: 9dc511af41bf7cce0dafe882557e1d5a9db0f1da8711e315fe111f6c67980957
+    repository_copy_size_bytes: 17201
+    existence_verified: false
+    remaining_actions:
+      - >-
+        Owner review: adopt these derived expectations or supersede them with an
+        approved per-phase deliverables contract.
+  - source_id: phase04.deliverables-expectations
+    repository_path: docs/methodology/buduunkhad/phase_04_deliverables.md
+    role: phase-derived-expectations
+    authority_status: reference-only
+    expected_document: phase_04_deliverables.md
+    repository_copy: docs/methodology/buduunkhad/phase_04_deliverables.md
+    repository_copy_sha256: 8d86b6f5290a879e50265ec642f8b5bf2445fc55bc1d85fa2c657b388fc1b394
+    repository_copy_size_bytes: 15163
+    existence_verified: false
+    remaining_actions:
+      - >-
+        Owner review: adopt these derived expectations or supersede them with an
+        approved per-phase deliverables contract.
+  - source_id: phase05.deliverables-expectations
+    repository_path: docs/methodology/buduunkhad/phase_05_deliverables.md
+    role: phase-derived-expectations
+    authority_status: reference-only
+    expected_document: phase_05_deliverables.md
+    repository_copy: docs/methodology/buduunkhad/phase_05_deliverables.md
+    repository_copy_sha256: 95038f0c8a0beffbc36bad391af6505b8f8527b581586cd69142faad55720627
+    repository_copy_size_bytes: 15021
+    existence_verified: false
+    remaining_actions:
+      - >-
+        Owner review: adopt these derived expectations or supersede them with an
+        approved per-phase deliverables contract.
+  - source_id: phase06.deliverables-expectations
+    repository_path: docs/methodology/buduunkhad/phase_06_deliverables.md
+    role: phase-derived-expectations
+    authority_status: reference-only
+    expected_document: phase_06_deliverables.md
+    repository_copy: docs/methodology/buduunkhad/phase_06_deliverables.md
+    repository_copy_sha256: 4b43ce7bc9e5fdd600453cb358c474cc2038c1bd5a8c69ee6d0f2f7a46faa6c6
+    repository_copy_size_bytes: 19374
+    existence_verified: false
+    remaining_actions:
+      - >-
+        Owner review: adopt these derived expectations or supersede them with an
+        approved per-phase deliverables contract.
+  - source_id: phase07.deliverables-expectations
+    repository_path: docs/methodology/buduunkhad/phase_07_deliverables.md
+    role: phase-derived-expectations
+    authority_status: reference-only
+    expected_document: phase_07_deliverables.md
+    repository_copy: docs/methodology/buduunkhad/phase_07_deliverables.md
+    repository_copy_sha256: 717599ba5f996a58a1855b71fd760f260b68d7db724eac115cff2c46c22ab9fb
+    repository_copy_size_bytes: 19767
+    existence_verified: false
+    remaining_actions:
+      - >-
+        Owner review: adopt these derived expectations or supersede them with an
+        approved per-phase deliverables contract.
+  - source_id: phase08.deliverables-expectations
+    repository_path: docs/methodology/buduunkhad/phase_08_deliverables.md
+    role: phase-derived-expectations
+    authority_status: reference-only
+    expected_document: phase_08_deliverables.md
+    repository_copy: docs/methodology/buduunkhad/phase_08_deliverables.md
+    repository_copy_sha256: 36441b4273d2f11b2737889f25b7dbf2f8d6bd5a2f8ec24851872c01fa1b70fa
+    repository_copy_size_bytes: 18858
+    existence_verified: false
+    remaining_actions:
+      - >-
+        Owner review: adopt these derived expectations or supersede them with an
+        approved per-phase deliverables contract.
+  - source_id: phase09.deliverables-expectations
+    repository_path: docs/methodology/buduunkhad/phase_09_deliverables.md
+    role: phase-derived-expectations
+    authority_status: reference-only
+    expected_document: phase_09_deliverables.md
+    repository_copy: docs/methodology/buduunkhad/phase_09_deliverables.md
+    repository_copy_sha256: edf220ab7e08f7a8916cb442a5ad352f31d3960b3bb940091bfc11bc16337dfb
+    repository_copy_size_bytes: 20775
+    existence_verified: false
+    remaining_actions:
+      - >-
+        Owner review: adopt these derived expectations or supersede them with an
+        approved per-phase deliverables contract.
+  - source_id: phase10.deliverables-expectations
+    repository_path: docs/methodology/buduunkhad/phase_10_deliverables.md
+    role: phase-derived-expectations
+    authority_status: reference-only
+    expected_document: phase_10_deliverables.md
+    repository_copy: docs/methodology/buduunkhad/phase_10_deliverables.md
+    repository_copy_sha256: 1861bb2d20b672b30ae716f3d61d43cd9e22eda5b4eef8dd3ce418aa33a52312
+    repository_copy_size_bytes: 20593
+    existence_verified: false
+    remaining_actions:
+      - >-
+        Owner review: adopt these derived expectations or supersede them with an
+        approved per-phase deliverables contract.
+  - source_id: phase11.deliverables-expectations
+    repository_path: docs/methodology/buduunkhad/phase_11_deliverables.md
+    role: phase-derived-expectations
+    authority_status: reference-only
+    expected_document: phase_11_deliverables.md
+    repository_copy: docs/methodology/buduunkhad/phase_11_deliverables.md
+    repository_copy_sha256: 84c7953955067247ba654cf1bf4a4d80063a7a9258edf6cd2d2361283db8c8da
+    repository_copy_size_bytes: 20672
+    existence_verified: false
+    remaining_actions:
+      - >-
+        Owner review: adopt these derived expectations or supersede them with an
+        approved per-phase deliverables contract.
   - source_id: repository.methodology-contracts
     repository_path: config/methodology
     role: versioned-methodology-contracts

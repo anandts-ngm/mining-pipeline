@@ -39,7 +39,7 @@ from mining_pipeline.core import naming, pdf_map, registers, vector_io
 from mining_pipeline.core.deposit_models import DEPOSIT_MODELS
 from mining_pipeline.core.evidence_manifest import EvidenceExecutionMode, EvidenceRole
 from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
-from mining_pipeline.phases.base import Phase, PhaseResult, RunContext
+from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
 
 # Preliminary-prospect status stamp (invariant #8: never ore proof).
 PROSPECT_VALIDATION = "Preliminary — not ore proof"
@@ -215,6 +215,16 @@ class Phase04ProspectRanking(Phase):
     mode = "build"
     input_numbers = [*range(1, 9), *range(47, 79)]
     consumes_raw_archive = False
+    required_products = (
+        RequiredProduct(
+            "Ranked prospect polygons", "02_Prospect_Polygon_Delineation/*Prospect_Polygons*.gpkg"
+        ),
+        RequiredProduct("Evidence score grid", "03_Scoring_Matrix/*.gpkg"),
+        RequiredProduct("Prospect ranking table", "03_Scoring_Matrix/*Ranking_Table*.xlsx"),
+        RequiredProduct("Field-priority map", "05_A_B_C_D_Field_Priority/*.pdf"),
+        RequiredProduct("Prospect evidence sheets", "05_A_B_C_D_Field_Priority/*.docx"),
+        RequiredProduct("Prospect-ranking QGIS project", "05_A_B_C_D_Field_Priority/*.qgz"),
+    )
     gate_condition = (
         "Candidate prospects delineated and ranked from the resolved evidence; A/B advance to "
         "targeted validation planning, while C/D retain explicit data gaps. A run that resolves "

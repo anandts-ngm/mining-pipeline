@@ -272,6 +272,162 @@ HANDOFFS: tuple[PhaseHandoff, ...] = (
             "desktop ranking still yields a complete survey result."
         ),
     ),
+    PhaseHandoff(
+        consumer="09",
+        producer="04",
+        label="Prospect candidate polygons for the soil-updated ranking",
+        subfolder="02_Prospect_Polygon_Delineation",
+        layer="prospect_candidate_areas",
+        pattern="*Prospect_Polygons*.gpkg",
+        required=False,
+        rationale=(
+            "The updated target ranking rescores these polygons with laboratory-validated soil "
+            "evidence. Absent, the soil dataset still stands alone and the ranking update is "
+            "reported as awaiting a chained run."
+        ),
+    ),
+    PhaseHandoff(
+        consumer="10",
+        producer="02",
+        label="Remote-sensing support products",
+        required=False,
+        rationale=(
+            "Preprocessed scenes and vectors are acknowledged in the source register and the "
+            "final report. The remote-sensing criterion still needs a validated alteration "
+            "anomaly, which does not exist yet - support products never score points."
+        ),
+    ),
+    PhaseHandoff(
+        consumer="10",
+        producer="04",
+        label="Prospect polygons and desktop criterion scores",
+        subfolder="02_Prospect_Polygon_Delineation",
+        layer="prospect_candidate_areas",
+        pattern="*Prospect_Polygons*.gpkg",
+        required=True,
+        rationale=(
+            "Final targets are these polygons rescored under the hundred-point matrix; without "
+            "them Phase 10 has no geometry to decide over and refuses to run."
+        ),
+    ),
+    PhaseHandoff(
+        consumer="10",
+        producer="03",
+        label="Geological evidence layers",
+        pattern="**/*Geological_Evidence_Layers*.gpkg",
+        required=False,
+        rationale=(
+            "Geology, faults, occurrences and the licence frame for the integrated evidence "
+            "database and the final map. Absent, those criteria score from Phase 04's numbers "
+            "and the gap is named."
+        ),
+    ),
+    PhaseHandoff(
+        consumer="10",
+        producer="05",
+        label="Drone structural interpretation",
+        pattern="**/*Structure_Outcrop_Interpretation*.gpkg",
+        required=False,
+        rationale="Independent structural evidence for the structure criterion and evidence count.",
+    ),
+    PhaseHandoff(
+        consumer="10",
+        producer="06",
+        label="Recon field observations",
+        pattern="**/*Field_Observation_Points*.gpkg",
+        required=False,
+        rationale="Field alteration and mineralization observations feed two criteria.",
+    ),
+    PhaseHandoff(
+        consumer="10",
+        producer="07",
+        label="Rock-chip sampling database and assay import",
+        pattern="**/*Sampling_Database*.gpkg",
+        required=False,
+        rationale=(
+            "Laboratory assay evidence (15 of 100 points) joins sample locations to the "
+            "certificate-backed assay import."
+        ),
+    ),
+    PhaseHandoff(
+        consumer="10",
+        producer="08",
+        label="pXRF-versus-laboratory verdicts",
+        pattern="**/*pXRF_vs_Lab_Comparison.xlsx",
+        required=False,
+        rationale="The handheld's per-element reliability, republished in the decision package.",
+    ),
+    PhaseHandoff(
+        consumer="10",
+        producer="09",
+        label="Systematic soil anomaly database",
+        pattern="**/*Soil_Anomaly_Database*.gpkg",
+        required=False,
+        rationale=(
+            "Laboratory-validated soil classes drive the geochemistry criterion wherever the "
+            "grid reached; elsewhere the criterion falls back to desktop evidence and says so."
+        ),
+    ),
+    PhaseHandoff(
+        consumer="11",
+        producer="10",
+        label="Final target polygons and Go/No-Go decisions",
+        subfolder="02_Final_Targets",
+        layer="final_target",
+        pattern="*Final_Target_Polygons*.gpkg",
+        required=True,
+        rationale=(
+            "Follow-up work exists only for decided targets; without the Phase 10 decisions "
+            "there is nothing defensible to plan and the phase refuses to run."
+        ),
+    ),
+    PhaseHandoff(
+        consumer="11",
+        producer="09",
+        label="Soil anomaly corridors for trench and infill placement",
+        pattern="**/*Soil_Anomaly_Database*.gpkg",
+        required=False,
+        rationale=(
+            "Trenches anchor to corridor trends and infill grids close the open corridors. "
+            "Absent, geophysics still plans from target geometry and the gap is named."
+        ),
+    ),
+    PhaseHandoff(
+        consumer="11",
+        producer="03",
+        label="Licence boundary for the work-plan map",
+        pattern="**/*Geological_Evidence_Layers*.gpkg",
+        required=False,
+        rationale="Map frame only; the plan is complete without it.",
+    ),
+    # Phase 99 packages every predecessor's final products under the deliverables guide's
+    # nine-folder plan (core/deliverables.py names the per-phase patterns). The decision and
+    # follow-up packages are the essence of the hand-over and are required; every other phase
+    # degrades to a named completeness finding.
+    PhaseHandoff(
+        consumer="99",
+        producer="10",
+        label="Final decision package for hand-over",
+        required=True,
+        rationale="A final package without the final decisions is not a final package.",
+    ),
+    PhaseHandoff(
+        consumer="99",
+        producer="11",
+        label="Follow-up execution package for hand-over",
+        required=True,
+        rationale="The hand-over's purpose is the next programme; its plans must be inside.",
+    ),
+    *(
+        PhaseHandoff(
+            consumer="99",
+            producer=producer,
+            label=f"Phase {producer} final products for hand-over",
+            required=False,
+            rationale="Collected per the deliverables plan; absence is a completeness finding.",
+        )
+        for producer in ("01", "02", "03", "04", "05", "06", "07", "08", "09")
+    ),
 )
 
 

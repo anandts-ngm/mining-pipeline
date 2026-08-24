@@ -44,7 +44,7 @@ rejected there.
 
 Command-line entry points
 -------------------------
-    mining_pipeline list | info | validate | methodology-status | run | results | publish | backup-raw
+    mining_pipeline list | info | toolchain | validate | methodology-status | run | results | publish | backup-raw
     mining_pipeline ai snapshot-create | snapshot-verify | prepare | approve-egress
                   | execute | ingest-response | process-response | evaluate
                   | inspect-job
@@ -85,7 +85,7 @@ Where things live
 
 Implemented phase boundary
 --------------------------
-Phases 00-08 have automated output-producing implementations. They produce real,
+Phases 00-11 and 99 have automated output-producing implementations. They produce real,
 sealed outputs from real inputs. Phase 03 combines
 deterministic evidence assembly with AI legend extraction, geological-feature
 proposals, critique and QGIS review packages. Phase 04 produces a fixed 250 m
@@ -103,8 +103,9 @@ the acquired drone/LiDAR campaign and produces a block register, coverage, DTM t
 products, full-area orthomosaic and DSM context mosaics, a portable 0.10 m VRT, a QGIS 3D/field
 project and a handoff package without duplicating the raw survey. Phase 06 produces recon
 mapping and portable-XRF screening outputs; Phase 07 produces rock-chip, channel and
-verification-sampling outputs; Phase 08 produces orientation geochemistry outputs. Per-block
-LAZ/COPC conversion remains a follow-on processing slice. Phases 09-11 and 99 remain registered
-stubs. The build-run-review
+verification-sampling outputs; Phase 08 produces orientation geochemistry outputs. Phases 09–11
+produce systematic soil geochemistry, integrated target ranking, and execution-ready follow-up
+plans. Phase 99 produces the master GIS/QGIS/QField handover, full checksums, and a self-contained
+ZIP64 archive. Per-block COPC conversion remains a future format optimization. The build-run-review
 command creates one portable QGIS view over sealed Phase 01–03 outputs and validated
 AI review packages while preserving exact source and model lineage.

@@ -24,9 +24,18 @@ paths:
   phase07_journal_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/all sampling.xlsx"
   phase07_geochem_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/3. Geochemistry"
   phase07_photo_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/pXRF_FieldReadings/Daily_Vanta_data/RC_Photo"
+  # Rock-chip certificate batches UB123240-242 were archived with the drone raw data, not the
+  # geochemistry tree; this extra root wires them in where they actually live.
+  phase07_lab_sources:
+    - "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/5. Drone/1. Raw data"
   phase08_journal_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/all sampling.xlsx"
   phase08_geochem_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/3. Geochemistry"
   phase08_pxrf_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/2026-06-08-BK26-227-364.xlsx"
+  phase09_journal_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/all sampling.xlsx"
+  # The systematic-grid SGS certificates (UB123223-225) and the team's soil QA/QC workbook were
+  # archived under the drone raw-data folder; the path records where they actually live.
+  phase09_lab_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/5. Drone/1. Raw data"
+  phase09_geochem_source: "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/3. Geochemistry"
 
 input_register:
   path: "config/input_register.csv"

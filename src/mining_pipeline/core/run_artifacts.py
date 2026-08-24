@@ -19,11 +19,15 @@ DELIVERABLE_SUFFIXES: Final[frozenset[str]] = frozenset(
         ".pdf",
         ".md",
         ".json",
+        ".txt",
         ".tif",
         ".vrt",
+        ".zip",
     }
 )
-_LEGACY_SEALED_ONLY_DELIVERABLE_SUFFIXES: Final[frozenset[str]] = frozenset({".vrt"})
+_LEGACY_SEALED_ONLY_DELIVERABLE_SUFFIXES: Final[frozenset[str]] = frozenset(
+    {".txt", ".vrt", ".zip"}
+)
 
 #: Directories holding unmodified copies of registered raw inputs rather than deliverables.
 #: The evidence-group names below are Buduunkhad's. A second area names its groups
@@ -84,9 +88,8 @@ def reconcile_declared_output_artifacts(
 ) -> tuple[RunOutputArtifact, ...]:
     """Validate a completed output inventory and recover the historical VRT omission.
 
-    Early manifests sealed portable VRT mosaics but did not classify them as deliverables.
-    Recovery is intentionally limited to a declared ``.vrt`` whose exact byte identity is
-    already present in the immutable sealed-file inventory.
+    Early manifests omitted portable VRT, text-register and ZIP artifacts from the output-artifact
+    classification. Recovery requires their exact byte identity in the sealed-file inventory.
     """
 
     declared = tuple(canonical_relative_path(path) for path in declared_paths)

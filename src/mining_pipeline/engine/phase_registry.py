@@ -134,7 +134,12 @@ PHASE_SPECS: tuple[PhaseSpec, ...] = (
         "mining_pipeline.phases.phase07_rock_chip_sampling",
         "Phase07RockChipSampling",
         PhaseImplementation.AUTOMATED,
-        external_sources=("phase07_journal", "phase07_geochemistry", "phase07_photos"),
+        external_sources=(
+            "phase07_journal",
+            "phase07_geochemistry",
+            "phase07_photos",
+            "phase07_lab",
+        ),
         results_dir="07_rock_chip_sampling",
     ),
     PhaseSpec(
@@ -153,7 +158,10 @@ PHASE_SPECS: tuple[PhaseSpec, ...] = (
         "build",
         "mining_pipeline.phases.phase09_soil_grid",
         "Phase09SoilGrid",
-        PhaseImplementation.STUB,
+        PhaseImplementation.AUTOMATED,
+        optional_predecessors=frozenset({"04"}),
+        external_sources=("phase09_journal", "phase09_lab", "phase09_geochemistry"),
+        results_dir="09_soil_geochemistry",
     ),
     PhaseSpec(
         "10",
@@ -161,7 +169,10 @@ PHASE_SPECS: tuple[PhaseSpec, ...] = (
         "build",
         "mining_pipeline.phases.phase10_integration",
         "Phase10Integration",
-        PhaseImplementation.STUB,
+        PhaseImplementation.AUTOMATED,
+        required_predecessors=frozenset({"04"}),
+        optional_predecessors=frozenset({"02", "03", "05", "06", "07", "08", "09"}),
+        results_dir="10_final_targets",
     ),
     PhaseSpec(
         "11",
@@ -169,7 +180,10 @@ PHASE_SPECS: tuple[PhaseSpec, ...] = (
         "orchestrate",
         "mining_pipeline.phases.phase11_followup",
         "Phase11Followup",
-        PhaseImplementation.STUB,
+        PhaseImplementation.AUTOMATED,
+        required_predecessors=frozenset({"10"}),
+        optional_predecessors=frozenset({"03", "09"}),
+        results_dir="11_followup_planning",
     ),
     PhaseSpec(
         "99",
@@ -177,7 +191,10 @@ PHASE_SPECS: tuple[PhaseSpec, ...] = (
         "build",
         "mining_pipeline.phases.phase99_deliverables",
         "Phase99Deliverables",
-        PhaseImplementation.STUB,
+        PhaseImplementation.AUTOMATED,
+        required_predecessors=frozenset({"10", "11"}),
+        optional_predecessors=frozenset({"01", "02", "03", "04", "05", "06", "07", "08", "09"}),
+        results_dir="99_final_deliverables",
     ),
 )
 

@@ -119,7 +119,9 @@ def test_phase06_keeps_good_pxrf_output_but_fails_qaqc_for_bad_peer(tmp_path):
 def test_phase07_refuses_geochemistry_set_when_no_certificate_parses(tmp_path):
     (tmp_path / "UB000001.CSV").write_text("not a certificate", encoding="utf-8")
     ctx: Any = SimpleNamespace(
-        config=SimpleNamespace(phase07_geochem_root=tmp_path, register_prefix="TEST")
+        config=SimpleNamespace(
+            phase07_geochem_root=tmp_path, phase07_lab_roots=(), register_prefix="TEST"
+        )
     )
     journal = pd.DataFrame({"sample_id": ["BK26-001"]})
     phase = Phase07RockChipSampling()
@@ -135,7 +137,9 @@ def test_phase07_mixed_certificates_produce_results_and_failed_qaqc(tmp_path):
     _write_certificate(tmp_path / "UB999999.CSV", samples)
     (tmp_path / "UB000001.CSV").write_text("not a certificate", encoding="utf-8")
     ctx: Any = SimpleNamespace(
-        config=SimpleNamespace(phase07_geochem_root=tmp_path, register_prefix="TEST")
+        config=SimpleNamespace(
+            phase07_geochem_root=tmp_path, phase07_lab_roots=(), register_prefix="TEST"
+        )
     )
     journal = pd.DataFrame({"sample_id": samples})
     phase = Phase07RockChipSampling()
@@ -162,7 +166,9 @@ def test_phase07_mixed_certificates_produce_results_and_failed_qaqc(tmp_path):
 def test_phase07_consumes_every_selected_submission_workbook(tmp_path):
     _write_submission(tmp_path / "Lab_submission_first.xlsx", ["BK26-001"])
     _write_submission(tmp_path / "LAB_SUBMISSION_second.XLSX", ["BK26-002"])
-    ctx: Any = SimpleNamespace(config=SimpleNamespace(phase07_geochem_root=tmp_path))
+    ctx: Any = SimpleNamespace(
+        config=SimpleNamespace(phase07_geochem_root=tmp_path, phase07_lab_roots=())
+    )
     phase = Phase07RockChipSampling()
 
     submission = phase._read_submission(ctx)

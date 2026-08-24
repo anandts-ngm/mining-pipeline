@@ -749,7 +749,7 @@ def test_phase_coverage_cannot_adopt_obsolete_guide_detail(tmp_path: Path) -> No
 def test_readme_describes_current_phase_maturity_and_authority_location() -> None:
     repository_root = Path(__file__).resolve().parents[1]
     readme = (repository_root / "README.txt").read_text(encoding="utf-8")
-    assert "Phases 00-08 have automated output-producing implementations." in readme
+    assert "Phases 00-11 and 99 have automated output-producing implementations." in readme
     assert "review-only pending rows do not stop automated Phase 00-04" in readme
     assert "legacy-comparator` execution mode is retained only for regression" in readme
     assert "deterministic end-to-end implementations" not in readme
@@ -791,12 +791,11 @@ def test_automation_boundaries_cover_every_phase_without_maturity_estimates() ->
     phase_ids = {item.phase_id for item in registry.boundaries}
     assert phase_ids == {f"{value:02d}" for value in range(12)} | {"99"}
     implemented = {item.phase_id for item in registry.boundaries if item.status == "implemented"}
-    assert implemented == {"00", "01", "02"}
+    assert implemented == {"00", "01", "02", "05", "06", "07", "08", "09", "10", "11", "99"}
     assert next(item for item in registry.boundaries if item.phase_id == "03").status == "automated"
     assert next(item for item in registry.boundaries if item.phase_id == "04").status == "automated"
     assert (
-        next(item for item in registry.boundaries if item.phase_id == "05").status
-        == "partially-implemented"
+        next(item for item in registry.boundaries if item.phase_id == "05").status == "implemented"
     )
     for item in registry.boundaries:
         assert item.deterministic_authority

@@ -4,6 +4,7 @@ import importlib
 import json
 import shutil
 import sqlite3
+import subprocess
 import sys
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -682,6 +683,56 @@ def test_overlap_deduplication_is_deterministic_and_requires_an_explicit_thresho
 def test_qgis_process_adapter_fails_before_subprocess_for_unknown_algorithm() -> None:
     with pytest.raises(QgisProcessError, match="unsupported"):
         SubprocessQgisProcessAdapter().run("untrusted:algorithm", {})
+
+
+def test_qgis_process_adapter_uses_json_stdin_for_layer_uri(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    executable = tmp_path / "qgis_process-qgis.bat"
+    captured: dict[str, object] = {}
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        captured.update(command=command, **kwargs)
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            stdout=json.dumps({"results": {"VALID_COUNT": 3, "INVALID_COUNT": 0}}),
+            stderr="",
+        )
+
+    monkeypatch.setattr("mining_pipeline.geospatial_ai.qgis_process.subprocess.run", run)
+    layer_uri = r"C:\data\master.gpkg|layername=final_target"
+    result = SubprocessQgisProcessAdapter(executable=executable).run(
+        "native:checkvalidity",
+        {"INPUT_LAYER": layer_uri, "METHOD": "2"},
+    )
+
+    assert result["results"] == {"VALID_COUNT": 3, "INVALID_COUNT": 0}
+    assert captured["command"] == [
+        str(executable),
+        "run",
+        "native:checkvalidity",
+        "--json",
+        "-",
+    ]
+    assert json.loads(cast(str, captured["input"])) == {
+        "inputs": {"INPUT_LAYER": layer_uri, "METHOD": "2"}
+    }
+
+
+def test_qgis_process_adapter_reports_process_diagnostics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    executable = tmp_path / "qgis_process-qgis.bat"
+
+    def run(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(command, 255, stdout="", stderr="invalid layer URI\n")
+
+    monkeypatch.setattr("mining_pipeline.geospatial_ai.qgis_process.subprocess.run", run)
+    with pytest.raises(QgisProcessError, match="exit status 255: invalid layer URI"):
+        SubprocessQgisProcessAdapter(executable=executable).run(
+            "native:checkvalidity", {"INPUT_LAYER": "broken"}
+        )
 
 
 def test_pdf_page_can_be_rendered_locally_into_a_keyless_request_package(

@@ -103,6 +103,7 @@ def test_phase05_postflight_slice_produces_real_outputs(project, monkeypatch):
     config, register, work = project
     campaign = _campaign(work / "campaign")
     monkeypatch.setenv("MINING_PIPELINE_PHASE05_SOURCE_ROOT", str(campaign))
+    monkeypatch.setenv("MINING_PIPELINE_PDAL_BIN", "")
     _phase04_output(config)
     phase = Phase05DroneLidar()
     ctx = RunContext(config=config, register=register, run_id="phase05-test")
@@ -256,7 +257,7 @@ def test_phase05_is_an_automated_real_execution_mode():
 
 
 def test_phase05_target_requirements_follow_their_derived_prerequisites():
-    decide = Phase05DroneLidar._interpretation_decisions
+    decide = drone_survey.interpretation_decisions
 
     absent = decide({})
     assert absent == {
@@ -451,6 +452,7 @@ def test_phase05_declares_every_publishable_file_it_writes(project, monkeypatch)
     config, register, work = project
     campaign = _campaign(work / "campaign")
     monkeypatch.setenv("MINING_PIPELINE_PHASE05_SOURCE_ROOT", str(campaign))
+    monkeypatch.setenv("MINING_PIPELINE_PDAL_BIN", "")
     _phase04_output(config)
     phase = Phase05DroneLidar()
     ctx = RunContext(config=config, register=register, run_id="phase05-inventory")

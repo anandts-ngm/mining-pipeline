@@ -511,7 +511,7 @@ def test_resume_keeps_run_manifest_v2_0_compatibility(raw_archive):
     assert resumed.evidence_manifests == []
 
 
-def test_runner_completes_automated_phase03_and_phase04_with_visible_data_gaps(raw_archive):
+def test_runner_blocks_automated_phase04_when_resolved_evidence_ranks_nothing(raw_archive):
 
     config, register, _raw = raw_archive
     run_id = "automated-phase03-phase04"
@@ -525,7 +525,8 @@ def test_runner_completes_automated_phase03_and_phase04_with_visible_data_gaps(r
 
     assert manifest.selected_phases == ["00", "01", "03", "04"]
     assert [phase.phase_id for phase in manifest.phases] == ["00", "01", "03", "04"]
-    assert manifest.stopped_at == ""
+    assert manifest.stopped_at == "04"
+    assert manifest.error == "Phase 04 QA/QC failed before artifact sealing"
     phase03 = manifest.phases[-2]
     phase04 = manifest.phases[-1]
     assert phase03.gate_status == GateStatus.GO.value
@@ -535,7 +536,10 @@ def test_runner_completes_automated_phase03_and_phase04_with_visible_data_gaps(r
     assert phase03.evidence_status == "data_gap"
     assert phase03.pending_human_review_or_qaqc_count == 6
     assert phase04.execution_mode.value == "automated"
-    assert phase04.status == "ok"
+    assert phase04.status == "qaqc-failed"
+    assert phase04.gate_status == GateStatus.BLOCKED.value
+    assert phase04.evidence_status == "invalid"
+    assert not phase04.outputs
     assert len([path for path in phase03.outputs if path.endswith("_Phase03_QAQC_Log.xlsx")]) == 1
     assert len([path for path in phase03.outputs if "Phase3_Technical_Processing_Log" in path]) == 1
 
@@ -588,7 +592,7 @@ def test_automated_mode_does_not_hide_deterministic_qaqc_failures(raw_archive, m
     assert not manifest.phases[1].outputs
 
 
-def test_phase04_can_bind_a_completed_automated_phase03_source(raw_archive):
+def test_phase04_binds_completed_phase03_but_blocks_an_empty_ranking(raw_archive):
     config, register, _raw = raw_archive
     source = run_pipeline(
         config,
@@ -606,9 +610,11 @@ def test_phase04_can_bind_a_completed_automated_phase03_source(raw_archive):
         input_phase_runs={"01": source.run_id, "03": source.run_id},
     )
 
-    assert result.stopped_at == ""
+    assert result.stopped_at == "04"
+    assert result.error == "Phase 04 QA/QC failed before artifact sealing"
     assert [phase.phase_id for phase in result.phases] == ["04"]
     assert result.phases[0].execution_mode.value == "automated"
+    assert result.phases[0].gate_status == GateStatus.BLOCKED.value
     bindings = {item.phase_id: item for item in result.source_phases}
     assert bindings["03"].source_run_id == source.run_id
 
@@ -803,11 +809,17 @@ def test_artifact_reconciliation_keeps_legacy_recovery_narrow():
 
     pdf = RunOutputArtifact(path="phases/05/report.pdf", sha256="a" * 64, size_bytes=1)
     vrt = RunOutputArtifact(path="phases/05/portable.vrt", sha256="b" * 64, size_bytes=1)
+    text = RunOutputArtifact(path="phases/99/checksums.txt", sha256="c" * 64, size_bytes=1)
+    archive = RunOutputArtifact(path="phases/99/package.zip", sha256="d" * 64, size_bytes=1)
 
     with pytest.raises(ArtifactSealError, match="inconsistent"):
         reconcile_declared_output_artifacts([pdf.path], (), (pdf,))
     with pytest.raises(ArtifactSealError, match="inconsistent"):
         reconcile_declared_output_artifacts([vrt.path], (), ())
+    recovered = reconcile_declared_output_artifacts(
+        [vrt.path, text.path, archive.path], (), (vrt, text, archive)
+    )
+    assert recovered == tuple(sorted((vrt, text, archive), key=lambda item: item.path))
 
 
 def test_real_run_without_data_fails_loudly(project):

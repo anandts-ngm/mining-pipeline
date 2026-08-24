@@ -17,10 +17,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from mining_pipeline.core import field_mapping, pxrf, vector_io
+from mining_pipeline.core import field_mapping, pdf_map, pxrf, qgis_project, vector_io
 from mining_pipeline.core.ingestion import IngestFailure
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
-from mining_pipeline.phases.base import Phase, PhaseResult, RunContext
+from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
 from mining_pipeline.products import report_docx
 
 
@@ -52,6 +52,7 @@ class Phase06ReconPXRF(Phase):
     software = "QField/QGIS, Olympus Vanta M, Bruker Titan S1"
     output_summary = "Recon traverse, field observations, pXRF register and QA/QC report"
     custom_subfolders = [
+        "00_QGIS_QField_Master",
         "01_Traverse_Planning",
         "02_Field_Mapping_Forms",
         "03_pXRF_VantaM_Primary",
@@ -64,6 +65,15 @@ class Phase06ReconPXRF(Phase):
         "Field observations and pXRF readings ingested from the acquired capture set, screened "
         "against a background-derived threshold, and every QA/QC control that the export can "
         "support evaluated."
+    )
+    required_products = (
+        RequiredProduct("Recon traverse database", "01_Traverse_Planning/*.gpkg"),
+        RequiredProduct("Field observation database", "06_Field_Database/*Observation*.gpkg"),
+        RequiredProduct("pXRF screening register", "03_pXRF_VantaM_Primary/*.xlsx"),
+        RequiredProduct("pXRF screening points", "03_pXRF_VantaM_Primary/*.gpkg"),
+        RequiredProduct("Phase 06 QGIS project", "00_QGIS_QField_Master/*.qgz"),
+        RequiredProduct("Field-validated geology map", "07_Recon_Report/*.pdf"),
+        RequiredProduct("Recon mapping report", "07_Recon_Report/*.docx"),
     )
 
     def __init__(self) -> None:
@@ -108,22 +118,63 @@ class Phase06ReconPXRF(Phase):
         capture_root = Path(capture_root)
 
         dataset = self._read_campaign(ctx, capture_root)
-        for path in self._write_field_packages(ctx, root, dataset):
+        spatial_outputs = self._write_field_packages(ctx, root, dataset)
+        for path in spatial_outputs:
             result.add_output(path)
 
         exports = _discover_pxrf_workbooks(ctx.config.phase06_pxrf_roots)
         if exports:
-            for path in self._write_pxrf_products(ctx, root, exports):
+            pxrf_outputs = self._write_pxrf_products(ctx, root, exports)
+            for path in pxrf_outputs:
                 result.add_output(path)
+                if path.suffix.casefold() == ".gpkg":
+                    spatial_outputs.append(path)
         else:
             self._notes.append(
                 "No Vanta export found below the capture set; pXRF screening not attempted."
             )
 
         result.add_output(self._write_source_inventory(ctx, root, capture_root, dataset, exports))
+        result.add_output(self._write_field_map(ctx, root, spatial_outputs))
+        result.add_output(self._write_qgis_project(ctx, root, spatial_outputs))
         result.add_output(self._write_qaqc_report(ctx, root))
         result.add_output(self._write_recon_report(ctx, root))
         return result
+
+    def _write_field_map(self, ctx: RunContext, root: Path, packages: list[Path]) -> Path:
+        layers = pdf_map.layers_from_geopackages(packages)
+        return pdf_map.write_map_pdf(
+            root
+            / "07_Recon_Report"
+            / f"{ctx.config.data_prefix}_Phase06_Field_Validated_Geology_Map.pdf",
+            title="Phase 06 Field-Validated Geology",
+            subtitle=ctx.config.project.name,
+            crs_label=ctx.config.crs.target_authority,
+            run_id=ctx.run_id,
+            layers=layers,
+            notes=("Recon observations, traverses, structures, samples and pXRF screening.",),
+            footer="Automated field handoff map; source attributes remain authoritative.",
+        )
+
+    def _write_qgis_project(self, ctx: RunContext, root: Path, packages: list[Path]) -> Path:
+        path = (
+            root
+            / "00_QGIS_QField_Master"
+            / f"{ctx.config.data_prefix}_Phase06_Field_Geology_Master.qgz"
+        )
+        layers, extent = qgis_project.layers_from_geopackages(
+            path,
+            ((package, package.parent.name.replace("_", " ")) for package in packages),
+        )
+        if not layers:
+            raise Phase06DataError("Phase 06 produced no spatial layer for its QGIS project")
+        return qgis_project.write_layered_qgz(
+            path,
+            epsg=ctx.config.target_epsg,
+            title=f"{ctx.config.project.name} Phase 06 Field Geology",
+            layers=layers,
+            initial_extent=extent,
+        )
 
     def _read_campaign(self, ctx: RunContext, source: Path):
         try:

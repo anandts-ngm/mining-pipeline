@@ -8,14 +8,16 @@ touched.
 
 from __future__ import annotations
 
+import json
 import shutil
+from dataclasses import asdict
 from pathlib import Path
 
-from mining_pipeline.core import paths, raw_guard, registers, sidecars
+from mining_pipeline.core import paths, raw_guard, registers, sidecars, toolchain
 from mining_pipeline.core.ingest import RawSource, load_manifest
 from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
 from mining_pipeline.core.raw_guard import assert_not_raw_write
-from mining_pipeline.phases.base import Phase, PhaseResult, RunContext
+from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
 
 
 class Phase00Archive(Phase):
@@ -23,6 +25,13 @@ class Phase00Archive(Phase):
     name = "Raw Files Archive"
     mode = "build"
     input_numbers = list(range(1, 80))
+    required_products = (
+        RequiredProduct("Raw input inventory", "*_79Input_Master_Inventory.xlsx"),
+        RequiredProduct("Raw data integrity log", "*_Raw_Data_Integrity_Log.xlsx"),
+        RequiredProduct("SHA-256 checksum register", "SHA-256_Checksum_Register.csv"),
+        RequiredProduct("Source-data readme", "*_Source_Data_Readme.docx"),
+        RequiredProduct("Geospatial toolchain inventory", "*_Geospatial_Toolchain_Inventory.json"),
+    )
     gate_condition = "All files archived, checksum complete, processing copies available."
 
     #: Raw files present in raw_root but not listed in the register (DataRoom register/
@@ -45,11 +54,13 @@ class Phase00Archive(Phase):
         self._missing = []
         self._known_gaps = []
         self._raw_unchanged = True
+        self._toolchain: tuple[toolchain.Capability, ...] = ()
 
     # ------------------------------------------------------------------ #
 
     def run(self, ctx: RunContext) -> PhaseResult:
         archive_dir = ctx.phase_dir(self.id)
+        archive_dir.mkdir(parents=True, exist_ok=True)
         result = PhaseResult(self.id, status="dry-run" if ctx.dry_run else "ok")
 
         reg_prefix = ctx.config.register_prefix
@@ -57,6 +68,12 @@ class Phase00Archive(Phase):
         integ_path = archive_dir / f"{reg_prefix}_Raw_Data_Integrity_Log.xlsx"
         checksum_path = archive_dir / "SHA-256_Checksum_Register.csv"
         readme_path = archive_dir / f"{reg_prefix}_Source_Data_Readme.docx"
+        toolchain_path = archive_dir / f"{reg_prefix}_Geospatial_Toolchain_Inventory.json"
+        self._toolchain = toolchain.capabilities()
+        toolchain_path.write_text(
+            json.dumps([asdict(item) for item in self._toolchain], indent=2) + "\n",
+            encoding="utf-8",
+        )
 
         mpath = ctx.config.manifest_path
         manifest = load_manifest(mpath) if (mpath and mpath.exists()) else {}
@@ -69,7 +86,7 @@ class Phase00Archive(Phase):
             registers.write_integrity_log_xlsx([], integ_path)
             registers.write_checksum_register_csv([], checksum_path)
             self._write_readme(ctx, readme_path)
-            for p in (inv_path, integ_path, checksum_path, readme_path):
+            for p in (inv_path, integ_path, checksum_path, readme_path, toolchain_path):
                 result.add_output(p)
             result.log(
                 f"dry-run: catalog ({len(manifest)} manifest entries) + empty "
@@ -151,7 +168,7 @@ class Phase00Archive(Phase):
         registers.write_integrity_log_xlsx(self._checksums, integ_path)
         registers.write_checksum_register_csv(self._checksums, checksum_path)
         self._write_readme(ctx, readme_path)
-        for p in (inv_path, integ_path, checksum_path, readme_path):
+        for p in (inv_path, integ_path, checksum_path, readme_path, toolchain_path):
             result.add_output(p)
         result.log(
             f"archived {self._copied_parents} parent bundles + {self._supplementary} "
@@ -305,6 +322,13 @@ class Phase00Archive(Phase):
             RECORDED_ACCEPTANCE,
             decision=Decision.PENDING,
             note="Source note / owner columns to be completed by the operator.",
+        )
+        available = sum(item.status in {"available", "integrated"} for item in self._toolchain)
+        report.add(
+            "Geospatial toolchain inventoried",
+            "Installed, integrated, optional and future capabilities are recorded.",
+            decision=Decision.PASS if self._toolchain else Decision.FAIL,
+            note=f"{available} of {len(self._toolchain)} capability rows available or integrated.",
         )
         return report
 

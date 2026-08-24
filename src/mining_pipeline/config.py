@@ -194,12 +194,22 @@ class PathsConfig(BaseModel):
     phase07_geochem_source: Path | None = None
     #: Where sample photographs live; filenames are sample identifiers.
     phase07_photo_source: Path | None = None
+    #: Additional roots holding rock-chip SGS certificates that were archived outside the
+    #: geochemistry tree (the 2026 campaign filed three of its four rock batches with the
+    #: drone raw data).
+    phase07_lab_sources: tuple[Path, ...] = ()
     #: The sampling journal workbook Phase 08 reads its soil/stream/pan sheets from.
     phase08_journal_source: Path | None = None
     #: The geochemistry tree carrying the laboratory certificates.
     phase08_geochem_source: Path | None = None
     #: The processed pXRF workbook paired against the laboratory.
     phase08_pxrf_source: Path | None = None
+    #: The sampling journal workbook Phase 09 reads the systematic-grid soil series from.
+    phase09_journal_source: Path | None = None
+    #: Where the systematic-grid SGS certificates and the team QA/QC workbook were archived.
+    phase09_lab_source: Path | None = None
+    #: The geochemistry tree carrying the soil submission, dispatch and comparison workbooks.
+    phase09_geochem_source: Path | None = None
 
 
 class RegisterConfig(BaseModel):
@@ -717,9 +727,13 @@ class ProjectConfig(BaseModel):
                 paths.pop("phase07_journal_source", None)
                 paths.pop("phase07_geochem_source", None)
                 paths.pop("phase07_photo_source", None)
+                paths.pop("phase07_lab_sources", None)
                 paths.pop("phase08_journal_source", None)
                 paths.pop("phase08_geochem_source", None)
                 paths.pop("phase08_pxrf_source", None)
+                paths.pop("phase09_journal_source", None)
+                paths.pop("phase09_lab_source", None)
+                paths.pop("phase09_geochem_source", None)
         elif version not in {"ai-v1", "v2"}:
             raise ValueError(f"unsupported config serialization version: {version!r}")
         return data
@@ -840,6 +854,10 @@ class ProjectConfig(BaseModel):
         return Path(self.paths.phase07_photo_source).expanduser()
 
     @property
+    def phase07_lab_roots(self) -> tuple[Path, ...]:
+        return tuple(Path(value).expanduser() for value in self.paths.phase07_lab_sources)
+
+    @property
     def phase08_journal_root(self) -> Path | None:
         if self.paths.phase08_journal_source is None:
             return None
@@ -856,6 +874,24 @@ class ProjectConfig(BaseModel):
         if self.paths.phase08_pxrf_source is None:
             return None
         return Path(self.paths.phase08_pxrf_source).expanduser()
+
+    @property
+    def phase09_journal_root(self) -> Path | None:
+        if self.paths.phase09_journal_source is None:
+            return None
+        return Path(self.paths.phase09_journal_source).expanduser()
+
+    @property
+    def phase09_lab_root(self) -> Path | None:
+        if self.paths.phase09_lab_source is None:
+            return None
+        return Path(self.paths.phase09_lab_source).expanduser()
+
+    @property
+    def phase09_geochem_root(self) -> Path | None:
+        if self.paths.phase09_geochem_source is None:
+            return None
+        return Path(self.paths.phase09_geochem_source).expanduser()
 
     @property
     def phase06_pxrf_roots(self) -> tuple[Path, ...]:

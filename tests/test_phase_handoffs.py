@@ -92,6 +92,25 @@ def test_required_and_optional_split_is_deliberate():
         ("03", "02", "Remote-sensing support layers"),
         ("04", "02", "Remote-sensing support layers"),
         ("05", "04", "Prospect candidate polygons"),
+        # The soil dataset stands alone; the ranking update simply waits for a chained run.
+        ("09", "04", "Prospect candidate polygons for the soil-updated ranking"),
+        # Phase 10 requires only the Phase 04 geometry; every other evidence stream downgrades
+        # to a named data gap so a partial archive still yields an honest decision package.
+        ("10", "02", "Remote-sensing support products"),
+        ("10", "03", "Geological evidence layers"),
+        ("10", "05", "Drone structural interpretation"),
+        ("10", "06", "Recon field observations"),
+        ("10", "07", "Rock-chip sampling database and assay import"),
+        ("10", "08", "pXRF-versus-laboratory verdicts"),
+        ("10", "09", "Systematic soil anomaly database"),
+        ("11", "09", "Soil anomaly corridors for trench and infill placement"),
+        ("11", "03", "Licence boundary for the work-plan map"),
+        # Phase 99 collects from everything; only the decision and follow-up packages are
+        # required, so the other nine producers are pinned here as optional seams.
+        *(
+            ("99", producer, f"Phase {producer} final products for hand-over")
+            for producer in ("01", "02", "03", "04", "05", "06", "07", "08", "09")
+        ),
         # Recon can be walked before any desktop ranking exists, and does not depend on a drone
         # survey having flown - but where either is present, Phase 06 is what validates it.
         ("06", "04", "Preliminary prospect polygons"),

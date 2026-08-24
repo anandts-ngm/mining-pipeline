@@ -25,14 +25,16 @@ from mining_pipeline.core import (
     assay_lab,
     geochem,
     orientation_geochem,
+    pdf_map,
     pxrf,
     qc_controls,
+    qgis_project,
     sample_ids,
     vector_io,
 )
 from mining_pipeline.core.ingestion import IngestFailure
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
-from mining_pipeline.phases.base import Phase, PhaseResult, RunContext
+from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
 from mining_pipeline.products import report_docx
 
 if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
@@ -59,6 +61,7 @@ class Phase08OrientationGeochem(Phase):
         "Orientation soil register, pXRF-vs-laboratory verdicts, method decision matrix"
     )
     custom_subfolders = [
+        "00_QGIS_Master",
         "01_Orientation_Soil",
         "02_Depth_Horizon_Mesh",
         "03_pXRF_Lab_Comparison",
@@ -71,6 +74,15 @@ class Phase08OrientationGeochem(Phase):
         "laboratory comparison is computed over the samples both measured, laboratory-grade CRM "
         "recovery is assessed, and the method decision matrix states evidence or 'untested' for "
         "every parameter. Untested parameters are acquisition gaps, never defaults."
+    )
+    required_products = (
+        RequiredProduct("Orientation QGIS project", "00_QGIS_Master/*.qgz"),
+        RequiredProduct("Orientation soil survey plan", "01_Orientation_Soil/*.pdf"),
+        RequiredProduct("Orientation soil register", "01_Orientation_Soil/*.xlsx"),
+        RequiredProduct("Orientation soil database", "01_Orientation_Soil/*.gpkg"),
+        RequiredProduct("Depth, horizon and mesh tests", "02_Depth_Horizon_Mesh/*.xlsx"),
+        RequiredProduct("pXRF-laboratory comparison", "03_pXRF_Lab_Comparison/*.xlsx"),
+        RequiredProduct("Recommended systematic method", "06_Recommended_Method/*.docx"),
     )
 
     def __init__(self) -> None:
@@ -132,6 +144,8 @@ class Phase08OrientationGeochem(Phase):
         points = self._write_soil_gpkg(ctx, root, soil, wide)
         if points is not None:
             result.add_output(points)
+            result.add_output(self._write_orientation_map(ctx, root, points))
+            result.add_output(self._write_qgis_project(ctx, root, points))
         result.add_output(self._write_depth_horizon_mesh(ctx, root, soil, depth))
         result.add_output(self._write_comparison_workbook(ctx, root, wide, lab))
         result.add_output(self._write_stream_plan(ctx, root, stream))
@@ -139,6 +153,37 @@ class Phase08OrientationGeochem(Phase):
         result.add_output(self._write_decision_matrix(ctx, root))
         result.add_output(self._write_method_report(ctx, root))
         return result
+
+    def _write_orientation_map(self, ctx: RunContext, root: Path, package: Path) -> Path:
+        return pdf_map.write_map_pdf(
+            root
+            / "01_Orientation_Soil"
+            / f"{ctx.config.data_prefix}_Orientation_Soil_Survey_Plan.pdf",
+            title="Phase 08 Orientation Soil Survey",
+            subtitle=ctx.config.project.name,
+            crs_label=ctx.config.crs.target_authority,
+            run_id=ctx.run_id,
+            layers=pdf_map.layers_from_geopackages((package,)),
+            notes=("Sample points, orientation lines, QA/QC controls and regolith classes.",),
+            footer="Orientation evidence and executed survey geometry.",
+        )
+
+    def _write_qgis_project(self, ctx: RunContext, root: Path, package: Path) -> Path:
+        path = (
+            root
+            / "00_QGIS_Master"
+            / f"{ctx.config.data_prefix}_Phase08_Geochemical_Orientation_Master.qgz"
+        )
+        layers, extent = qgis_project.layers_from_geopackages(
+            path, ((package, "Orientation soil and regolith"),)
+        )
+        return qgis_project.write_layered_qgz(
+            path,
+            epsg=ctx.config.target_epsg,
+            title=f"{ctx.config.project.name} Phase 08 Geochemical Orientation",
+            layers=layers,
+            initial_extent=extent,
+        )
 
     # -- readers --------------------------------------------------------------------------
 
@@ -670,57 +715,12 @@ def _subtitle(ctx: RunContext) -> str:
 def _combine_lab_certificates(certificates):
     """Merge every soil-related lab job and refuse contradictory duplicate assays."""
 
-    import pandas as pd
-
     if not certificates:
         raise Phase08DataError("no soil-related laboratory certificate was selected")
-    analytes = {}
-    frames = []
-    for certificate in certificates:
-        for analyte in certificate.analytes:
-            previous = analytes.setdefault(analyte.name, analyte)
-            if previous != analyte:
-                raise Phase08DataError(
-                    f"laboratory jobs disagree on the {analyte.name} analytical contract"
-                )
-        frame = certificate.results.copy()
-        frame["sample_id"] = frame["sample_id"].map(lambda value: sample_ids.normalise(str(value)))
-        frame["source_job"] = certificate.job
-        frames.append(frame)
-    results = pd.concat(frames, ignore_index=True, sort=False)
-    keys = ["sample_id", "analyte", "method"]
-    values = [
-        "element",
-        "value_ppm",
-        "censored",
-        "over_limit",
-        "not_analysed",
-    ]
-    duplicated = results[results.duplicated(keys, keep=False)]
-    for identity, group in duplicated.groupby(keys, dropna=False, sort=True):
-        if len(group[values].drop_duplicates()) > 1:
-            jobs = ", ".join(sorted(set(group["source_job"].astype(str))))
-            raise Phase08DataError(
-                f"laboratory jobs {jobs} report conflicting results for {identity}"
-            )
-    results = results.drop_duplicates([*keys, *values], keep="first").reset_index(drop=True)
-    jobs = tuple(dict.fromkeys(certificate.job for certificate in certificates))
-    batches = tuple(dict.fromkeys(certificate.batch for certificate in certificates))
-    received = tuple(
-        dict.fromkeys(certificate.received for certificate in certificates if certificate.received)
-    )
-    reported = tuple(
-        dict.fromkeys(certificate.reported for certificate in certificates if certificate.reported)
-    )
-    return assay_lab.SgsCertificate(
-        source=certificates[0].source.parent / "combined-soil-certificates",
-        job=" + ".join(jobs),
-        batch=" + ".join(batches),
-        received=" + ".join(received) or None,
-        reported=" + ".join(reported) or None,
-        analytes=tuple(analytes[name] for name in sorted(analytes)),
-        results=results,
-    )
+    try:
+        return assay_lab.combine_certificates(certificates)
+    except assay_lab.AssayLabError as exc:
+        raise Phase08DataError(str(exc)) from exc
 
 
 def _pxrf_thresholds(wide):

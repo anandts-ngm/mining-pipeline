@@ -23,12 +23,13 @@ from mining_pipeline.core import (
     assay_lab,
     pdf_map,
     qc_controls,
+    qgis_project,
     rock_sampling,
     vector_io,
 )
 from mining_pipeline.core.ingestion import IngestFailure
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
-from mining_pipeline.phases.base import Phase, PhaseResult, RunContext
+from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
 from mining_pipeline.products import report_docx
 
 if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
@@ -64,6 +65,7 @@ class Phase07RockChipSampling(Phase):
     software = "QField/QGIS, GPS/GNSS, SGS laboratory"
     output_summary = "Sample register, QA/QC insertion log, lab submission, assay import"
     custom_subfolders = [
+        "00_QGIS_QField_Master",
         "01_Sample_Planning",
         "02_RockChip_Channel_Float_Registers",
         "03_QAQC_Insertion",
@@ -78,12 +80,23 @@ class Phase07RockChipSampling(Phase):
         "acquisitions - channel sampling, custody records, an undelivered certificate - are "
         "reported as gaps, never as empty results."
     )
+    required_products = (
+        RequiredProduct("Sampling QGIS project", "00_QGIS_QField_Master/*.qgz"),
+        RequiredProduct("Sampling location map", "01_Sample_Planning/*.pdf"),
+        RequiredProduct("Master sample register", "02_RockChip_Channel_Float_Registers/*.xlsx"),
+        RequiredProduct("Sampling database", "02_RockChip_Channel_Float_Registers/*.gpkg"),
+        RequiredProduct("QA/QC insertion log", "03_QAQC_Insertion/*.xlsx"),
+        RequiredProduct("Chain-of-custody register", "04_Chain_of_Custody/*.xlsx"),
+        RequiredProduct("Laboratory submission register", "05_Lab_Submission/*.xlsx"),
+        RequiredProduct("Assay import", "06_Assay_Import_Preparation/*.xlsx"),
+    )
 
     def __init__(self) -> None:
         self._notes: list[str] = []
         self._journal_rows = 0
         self._georeferenced = 0
         self._duplicate_conflicts: list[str] = []
+        self._superseded_certificates: list[str] = []
         self._journal_controls: dict[str, int] = {}
         self._submission_controls: dict[str, int] = {}
         self._insertion: pd.DataFrame | None = None
@@ -129,6 +142,7 @@ class Phase07RockChipSampling(Phase):
         points_path = self._write_sampling_gpkg(ctx, root, journal, per_sample)
         if points_path is not None:
             result.add_output(points_path)
+            result.add_output(self._write_qgis_project(ctx, root, points_path))
         map_path = self._write_location_map(ctx, root, journal)
         if map_path is not None:
             result.add_output(map_path)
@@ -138,6 +152,23 @@ class Phase07RockChipSampling(Phase):
         result.add_output(self._write_assay_import(ctx, root, certificates, per_sample, extra))
         result.add_output(self._write_report(ctx, root))
         return result
+
+    def _write_qgis_project(self, ctx: RunContext, root: Path, package: Path) -> Path:
+        path = (
+            root
+            / "00_QGIS_QField_Master"
+            / f"{ctx.config.data_prefix}_Phase07_Verification_Sampling_Master.qgz"
+        )
+        layers, extent = qgis_project.layers_from_geopackages(
+            path, ((package, "Sampling and QAQC"),)
+        )
+        return qgis_project.write_layered_qgz(
+            path,
+            epsg=ctx.config.target_epsg,
+            title=f"{ctx.config.project.name} Phase 07 Verification Sampling",
+            layers=layers,
+            initial_extent=extent,
+        )
 
     # -- readers --------------------------------------------------------------------------
 
@@ -231,18 +262,30 @@ class Phase07RockChipSampling(Phase):
         return submission
 
     def _read_certificates(self, ctx: RunContext, journal) -> list:
-        root = ctx.config.phase07_geochem_root
-        if root is None or not Path(root).is_dir():
+        roots = [
+            root
+            for root in (ctx.config.phase07_geochem_root, *ctx.config.phase07_lab_roots)
+            if root is not None and Path(root).is_dir()
+        ]
+        if not roots:
             return []
         journal_ids = set(journal["sample_id"])
         kept = []
-        candidates = sorted(
+        # The same certificate may be archived under more than one root; byte-different copies
+        # of one name are a laboratory revision and resolve to the latest-reported copy, with
+        # every superseded copy recorded rather than silently ordered away.
+        found = [
             path
-            for path in Path(root).rglob("*")
+            for root in roots
+            for path in sorted(Path(root).rglob("*"))
             if path.is_file()
             and path.name.casefold().startswith("ub")
             and path.suffix.casefold() == ".csv"
-        )
+        ]
+        candidates, superseded = assay_lab.reconcile_certificate_copies(found)
+        self._superseded_certificates.extend(superseded)
+        for finding in superseded:
+            self._notes.append(f"certificate copy superseded: {finding}")
         self._certificate_candidates = len(candidates)
         for path in candidates:
             try:
@@ -599,6 +642,17 @@ class Phase07RockChipSampling(Phase):
                 f"ambiguous id(s): {', '.join(self._duplicate_conflicts)}"
                 if self._duplicate_conflicts
                 else "every identifier resolves to one location."
+            ),
+        )
+        report.add(
+            "Certificate copies reconciled",
+            "Byte-different copies of one certificate resolve to the latest-reported copy.",
+            decision=Decision.PENDING if self._superseded_certificates else Decision.PASS,
+            note=(
+                "; ".join(self._superseded_certificates)
+                + " - a person should confirm the superseded copy carries no unique results."
+                if self._superseded_certificates
+                else "no byte-different certificate copies encountered."
             ),
         )
         located = self._georeferenced / self._journal_rows if self._journal_rows else 0.0

@@ -127,7 +127,7 @@ def test_phase_list_reports_metadata_implementation_status() -> None:
 
     assert result.exit_code == 0
     assert "00  [BUILD]  [AUTOMATED]" in result.stdout
-    assert "09  [BUILD]  [STUB" in result.stdout
+    assert "09  [BUILD]  [AUTOMATED]" in result.stdout
 
 
 def test_storage_help_exposes_report_and_cleanup_commands() -> None:
