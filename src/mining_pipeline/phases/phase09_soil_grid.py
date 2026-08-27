@@ -6,7 +6,6 @@ Its dataset is the campaign's single-S soil series: 226 routine stations walked 
 every twenty samples. Gold is absent from the assay suite by the campaign's own laboratory
 strategy - a decision this phase reports as a decision, and the Tier-1 gold follow-up dispatch
 as work whose results are not yet held.
-
 The grid geometry is a reconstruction: no planned-point design was archived, so extent, lines
 and spacing derive from the executed stations and every product says so. The raw handheld-XRF
 export for this series lives only in the team's Google Drive; its values survive on disk inside
@@ -59,6 +58,19 @@ _DEPOSIT_SUITES: dict[str, tuple[str, ...]] = {
     "skarn_index": ("Cu", "Fe", "W", "Mo"),
 }
 
+_BASE_REQUIRED_PRODUCTS = (
+    RequiredProduct("Systematic soil grid plan", "01_Grid_Design/*.docx"),
+    RequiredProduct("Soil sample points GeoPackage", "02_Field_Collection/*.gpkg"),
+    RequiredProduct("Soil sample register", "02_Field_Collection/*Register*.xlsx"),
+    RequiredProduct("Soil QA/QC report", "05_QAQC/*QAQC_Report*.docx"),
+    RequiredProduct("Soil geochemistry QGIS project", "00_QGIS_Master/*.qgz"),
+)
+_LAB_REQUIRED_PRODUCTS = (RequiredProduct("Validated soil assay results", "04_Lab_Assay/*.xlsx"),)
+_ANOMALY_REQUIRED_PRODUCTS = (
+    RequiredProduct("Soil anomaly database", "06_Anomaly_Interpretation/*.gpkg"),
+    RequiredProduct("Integrated soil anomaly map", "06_Anomaly_Interpretation/*.pdf"),
+)
+
 
 class Phase09SoilGrid(Phase):
     id = "09"
@@ -83,14 +95,9 @@ class Phase09SoilGrid(Phase):
         "08_Next_Actions",
     ]
     required_products = (
-        RequiredProduct("Systematic soil grid plan", "01_Grid_Design/*.docx"),
-        RequiredProduct("Soil sample points GeoPackage", "02_Field_Collection/*.gpkg"),
-        RequiredProduct("Soil sample register", "02_Field_Collection/*Register*.xlsx"),
-        RequiredProduct("Validated soil assay results", "04_Lab_Assay/*.xlsx"),
-        RequiredProduct("Soil QA/QC report", "05_QAQC/*QAQC_Report*.docx"),
-        RequiredProduct("Soil anomaly database", "06_Anomaly_Interpretation/*.gpkg"),
-        RequiredProduct("Integrated soil anomaly map", "06_Anomaly_Interpretation/*.pdf"),
-        RequiredProduct("Soil geochemistry QGIS project", "00_QGIS_Master/*.qgz"),
+        *_BASE_REQUIRED_PRODUCTS,
+        *_LAB_REQUIRED_PRODUCTS,
+        *_ANOMALY_REQUIRED_PRODUCTS,
     )
     gate_condition = (
         "The systematic-grid register is ingested with every QC insert typed or reported "
@@ -121,6 +128,7 @@ class Phase09SoilGrid(Phase):
         self._screening_rows = 0
         self._certificate_candidates = 0
         self._certificates_parsed = 0
+        self._lab_state = "absent"
 
     def ingest_failures(self) -> tuple[IngestFailure, ...]:
         return tuple(self._ingest_failures)
@@ -144,6 +152,11 @@ class Phase09SoilGrid(Phase):
         self._grid = soil_grid.executed_grid(points[points["control_kind"] == "unknown"])
 
         validated_wide, tidy = self._validate(grid, lab)
+        if lab is not None and not self._assayed_primaries:
+            raise Phase09DataError(
+                "a laboratory certificate covers the systematic grid but supplies no usable "
+                "routine assay result"
+            )
         self._thresholds = soil_grid.percentile_thresholds(
             tidy[tidy["routine"]], elements=_ELEMENTS
         )
@@ -165,21 +178,40 @@ class Phase09SoilGrid(Phase):
         result.add_output(self._write_register(ctx, root, grid, qc_key, lab))
         result.add_output(self._write_points_gpkg(ctx, root, points))
         result.add_output(self._write_screening(ctx, root))
-        result.add_output(self._write_assay_package(ctx, root, validated_wide, tidy, lab))
-        assay_gpkg = self._write_assay_gpkg(ctx, root, assay_points)
-        if assay_gpkg is not None:
-            result.add_output(assay_gpkg)
+        if lab is not None:
+            result.add_output(self._write_assay_package(ctx, root, validated_wide, tidy, lab))
+            assay_gpkg = self._write_assay_gpkg(ctx, root, assay_points)
+            if assay_gpkg is not None:
+                result.add_output(assay_gpkg)
         result.add_output(self._write_qaqc_workbook(ctx, root, qc_key))
         result.add_output(self._write_qaqc_report(ctx, root))
-        for path in self._write_anomaly_db(ctx, root, routine_points):
-            result.add_output(path)
-        for path in self._write_target_update(ctx, root, routine_points, class_columns):
-            result.add_output(path)
+        has_usable_classes = bool(class_columns)
+        if has_usable_classes:
+            for path in self._write_anomaly_db(ctx, root, routine_points):
+                result.add_output(path)
+            for path in self._write_target_update(ctx, root, routine_points, class_columns):
+                result.add_output(path)
         for path in self._write_next_actions(ctx, root):
             result.add_output(path)
         packages = sorted(root.rglob("*.gpkg"))
-        result.add_output(self._write_anomaly_map(ctx, root, packages))
+        if has_usable_classes:
+            result.add_output(self._write_anomaly_map(ctx, root, packages))
         result.add_output(self._write_qgis_project(ctx, root, packages))
+        self.required_products = (  # ty: ignore[invalid-assignment]
+            _BASE_REQUIRED_PRODUCTS
+            + (_LAB_REQUIRED_PRODUCTS if lab is not None else ())
+            + (_ANOMALY_REQUIRED_PRODUCTS if has_usable_classes else ())
+        )
+        if lab is None:
+            self._notes.append(
+                "laboratory-dependent assay, anomaly and target-update products were omitted; "
+                "the executed grid and field records remain complete"
+            )
+        elif not has_usable_classes:
+            self._notes.append(
+                "no analyte has enough valid routine results for percentile classes; anomaly "
+                "and target-update products were omitted as a laboratory data gap"
+            )
         return result
 
     def _write_anomaly_map(self, ctx: RunContext, root: Path, packages: list[Path]) -> Path:
@@ -237,6 +269,7 @@ class Phase09SoilGrid(Phase):
         root = ctx.config.phase09_lab_root
         if root is None or not Path(root).is_dir():
             self._notes.append("No laboratory source configured; assays cannot be validated.")
+            self._lab_state = "absent"
             return None
         grid_ids = set(grid["sample_id"])
         candidates = sorted(
@@ -262,9 +295,11 @@ class Phase09SoilGrid(Phase):
             matched = sum(1 for s in certificate.sample_ids if sample_ids.normalise(s) in grid_ids)
             if matched:
                 matching.append((path.name.casefold(), certificate, matched))
-        if candidates and not self._certificates_parsed:
+        if self._ingest_failures:
+            self._lab_state = "invalid"
             raise Phase09DataError(
-                f"none of {len(candidates)} configured SGS certificate candidate(s) parsed: "
+                f"{len(self._ingest_failures)} configured SGS certificate candidate(s) failed "
+                "to parse: "
                 + "; ".join(
                     failure.note()
                     for failure in self._ingest_failures
@@ -273,6 +308,7 @@ class Phase09SoilGrid(Phase):
             )
         if not matching:
             self._notes.append("No laboratory certificate covers the systematic grid.")
+            self._lab_state = "absent"
             return None
         matching.sort(key=lambda item: item[0])
         primaries, repeats = soil_grid.split_primary_and_repeat_jobs(
@@ -288,10 +324,14 @@ class Phase09SoilGrid(Phase):
         self._repeat_certificates = tuple(repeats)
         if not primaries:
             self._notes.append("No primary laboratory batch covers the systematic grid.")
+            self._lab_state = "absent"
             return None
         try:
-            return assay_lab.combine_certificates(primaries)
+            combined = assay_lab.combine_certificates(primaries)
+            self._lab_state = "valid"
+            return combined
         except assay_lab.AssayLabError as exc:
+            self._lab_state = "invalid"
             raise Phase09DataError(str(exc)) from exc
 
     def _qc_key(self, ctx: RunContext, grid: pd.DataFrame, lab) -> pd.DataFrame:
@@ -1054,10 +1094,16 @@ class Phase09SoilGrid(Phase):
         report.add(
             "Laboratory assays validated",
             "Certificates parse, combine without contradiction, and standardise to ppm.",
-            decision=Decision.PASS if self._assayed_primaries else Decision.FAIL,
+            decision=(
+                Decision.PASS
+                if self._lab_state == "valid" and self._assayed_primaries
+                else Decision.FAIL
+                if self._lab_state == "invalid"
+                else Decision.PENDING
+            ),
             note=f"{self._assayed_primaries} of {self._primaries} routine sample(s) assayed; "
             f"certificates parsed {self._certificates_parsed} of "
-            f"{self._certificate_candidates}.",
+            f"{self._certificate_candidates}; laboratory state {self._lab_state}.",
         )
         # A computed table full of adverse verdicts is not a PASS: the decision follows the
         # verdicts themselves, and adverse rows demand a person - PASS would treat laboratory

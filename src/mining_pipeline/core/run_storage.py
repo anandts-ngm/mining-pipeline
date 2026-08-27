@@ -60,7 +60,8 @@ _V3_EVIDENCE_STATUSES = frozenset({"complete", "data_gap", "invalid"})
 _V3_COMPLETE_PHASE_STATUSES = frozenset({"ok", "dry-run", "stub"})
 _V3_FAILED_PHASE_STATUSES = frozenset({"qaqc-failed", "error", "not-implemented"})
 _INGEST_FAILURE_FIELDS = frozenset({"source", "input_kind", "stage", "layer", "error"})
-_PHASE99_HARDLINK_MIN_BYTES = 100 * 1024 * 1024
+_PHASE99_COMPATIBILITY_PREFLIGHT_MIN_BYTES = 100 * 1024 * 1024
+_PHASE99_COMPATIBILITY_FREE_SPACE_RESERVE_BYTES = 32 * 1024 * 1024 * 1024
 
 
 class RunStorageError(RuntimeError):
@@ -782,6 +783,17 @@ def promote_phase_to_current(
         artifact_tuple,
         predecessors,
     )
+    required_bytes = sum(artifact.size_bytes for artifact in artifact_tuple)
+    if phase_id == "99" and required_bytes >= _PHASE99_COMPATIBILITY_PREFLIGHT_MIN_BYTES:
+        free_bytes = shutil.disk_usage(root).free
+        minimum_free = required_bytes + _PHASE99_COMPATIBILITY_FREE_SPACE_RESERVE_BYTES
+        if free_bytes < minimum_free:
+            raise RunStorageError(
+                "Phase 99 compatibility projection requires "
+                f"{required_bytes} bytes plus the "
+                f"{_PHASE99_COMPATIBILITY_FREE_SPACE_RESERVE_BYTES}-byte delivery reserve; "
+                f"only {free_bytes} bytes are free. The sealed package remains authoritative."
+            )
     temporary = root / f".promote-{phase_id}-{uuid.uuid4().hex}"
     backups: dict[str, Path] = {}
     installed = False
@@ -798,11 +810,7 @@ def promote_phase_to_current(
             )
             target = temporary / relative
             target.parent.mkdir(parents=True, exist_ok=True)
-            _project_artifact(
-                source_file,
-                target,
-                hardlink=phase_id == "99" and artifact.size_bytes >= _PHASE99_HARDLINK_MIN_BYTES,
-            )
+            _project_artifact(source_file, target)
             copied = require_regular_file_under(
                 temporary, target, description="promoted compatibility artifact"
             )
@@ -864,13 +872,14 @@ def promote_phase_to_current(
             shutil.rmtree(temporary)
 
 
-def _project_artifact(source: Path, target: Path, *, hardlink: bool) -> None:
-    if hardlink:
-        try:
-            os.link(source, target)
-            return
-        except OSError:
-            target.unlink(missing_ok=True)
+def _project_artifact(source: Path, target: Path) -> None:
+    """Copy a sealed artifact into the writable compatibility view.
+
+    A hard link would make the mutable view and immutable run share one inode. Copying is more
+    expensive, but it is the only portable guarantee on NTFS that an operator cannot mutate a
+    sealed deliverable through ``current``.
+    """
+
     shutil.copy2(source, target)
 
 

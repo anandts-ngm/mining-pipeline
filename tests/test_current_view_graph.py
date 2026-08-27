@@ -40,7 +40,7 @@ def _current_record(root: Path) -> dict[str, Any]:
     return json.loads((root / CURRENT_VIEW_FILENAME).read_text(encoding="utf-8"))
 
 
-def test_current_projection_uses_hardlinks_with_copy_fallback(
+def test_current_projection_copies_phase99_without_aliasing_the_sealed_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     regular, regular_artifacts = _sealed_phase(tmp_path, "regular-run", "04", "prospects")
@@ -50,27 +50,39 @@ def test_current_projection_uses_hardlinks_with_copy_fallback(
 
     layout, artifacts = _sealed_phase(tmp_path, "source-run", "99", "package")
     source = layout.sealed_phase("99") / "result.json"
-    original_link = os.link
-    links: list[tuple[Path, Path]] = []
-
-    def link(source_path: Path, target_path: Path) -> None:
-        links.append((source_path, target_path))
-        original_link(source_path, target_path)
-
-    monkeypatch.setattr(run_storage, "_PHASE99_HARDLINK_MIN_BYTES", 1)
-    monkeypatch.setattr(run_storage.os, "link", link)
-    linked = promote_phase_to_current(layout, "99", tmp_path / "linked", artifacts)
-    assert links
-    assert os.path.samefile(source, linked / "result.json")
-
     monkeypatch.setattr(
         run_storage.os,
         "link",
-        lambda *_args: (_ for _ in ()).throw(OSError("cross-device link")),
+        lambda *_args: (_ for _ in ()).throw(AssertionError("hard links are forbidden")),
     )
-    copied = promote_phase_to_current(layout, "99", tmp_path / "copied", artifacts)
+    copied = promote_phase_to_current(layout, "99", tmp_path / "current", artifacts)
     assert copied.joinpath("result.json").read_text(encoding="utf-8") == "package"
     assert not os.path.samefile(source, copied / "result.json")
+    copied.joinpath("result.json").write_text("mutable", encoding="utf-8")
+    assert source.read_text(encoding="utf-8") == "package"
+
+
+def test_phase99_low_space_preflight_preserves_previous_current_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    current = tmp_path / "current"
+    previous, previous_artifacts = _sealed_phase(tmp_path, "previous", "99", "previous")
+    previous_view = promote_phase_to_current(previous, "99", current, previous_artifacts)
+    previous_record = (current / CURRENT_VIEW_FILENAME).read_bytes()
+
+    replacement, replacement_artifacts = _sealed_phase(tmp_path, "replacement", "99", "replacement")
+    monkeypatch.setattr(run_storage, "_PHASE99_COMPATIBILITY_PREFLIGHT_MIN_BYTES", 0)
+    monkeypatch.setattr(
+        run_storage.shutil,
+        "disk_usage",
+        lambda _path: SimpleNamespace(free=0),
+    )
+    with pytest.raises(run_storage.RunStorageError, match="sealed package remains authoritative"):
+        promote_phase_to_current(replacement, "99", current, replacement_artifacts)
+
+    assert previous_view.joinpath("result.json").read_text(encoding="utf-8") == "previous"
+    assert (current / CURRENT_VIEW_FILENAME).read_bytes() == previous_record
+    assert not list(current.glob(".promote-*"))
 
 
 def test_upstream_replacement_invalidates_transitive_current_descendants(tmp_path: Path):

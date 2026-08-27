@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
-import yaml
 from pydantic import ValidationError
 
 from mining_pipeline.config import (
@@ -45,24 +45,24 @@ def test_config_loads(project):
     assert current_dump["schema_version"] == CURRENT_CONFIG_SCHEMA_VERSION
 
 
-def test_legacy_yaml_without_a_schema_version_still_loads(project):
+def test_legacy_json_without_a_schema_version_still_loads(project):
     _config, _register, work = project
-    source = work / "config" / "areas" / "buduunkhad.yaml"
-    legacy = work / "config" / "areas" / "legacy.yaml"
-    document = yaml.safe_load(source.read_text(encoding="utf-8"))
+    source = work / "config" / "areas" / "buduunkhad.json"
+    legacy = work / "config" / "areas" / "legacy.json"
+    document = json.loads(source.read_text(encoding="utf-8"))
     document.pop("schema_version")
-    legacy.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    legacy.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 
     assert load_config(legacy).schema_version == CURRENT_CONFIG_SCHEMA_VERSION
 
 
 def test_adjacent_local_overlay_changes_only_machine_paths(project):
     _config, _register, work = project
-    source = work / "config" / "areas" / "buduunkhad.yaml"
+    source = work / "config" / "areas" / "buduunkhad.json"
     machine_archive = work / "machine" / "raw"
-    overlay = source.with_name("buduunkhad.local.yaml")
+    overlay = source.with_name("buduunkhad.local.json")
     overlay.write_text(
-        yaml.safe_dump({"paths": {"raw_archive": str(machine_archive)}}),
+        json.dumps({"paths": {"raw_archive": str(machine_archive)}}),
         encoding="utf-8",
     )
 
@@ -70,18 +70,18 @@ def test_adjacent_local_overlay_changes_only_machine_paths(project):
     assert configured.raw_root == machine_archive
     assert configured.project.project_code == "XV-023222"
 
-    overlay.write_text(yaml.safe_dump({"project": {"name": "Wrong"}}), encoding="utf-8")
+    overlay.write_text(json.dumps({"project": {"name": "Wrong"}}), encoding="utf-8")
     with pytest.raises(ValueError, match="only 'paths'"):
         load_config(source)
 
 
 def test_explicit_local_overlay_env_remains_supported(project, monkeypatch):
     _config, _register, work = project
-    source = work / "config" / "areas" / "buduunkhad.yaml"
-    overlay = source.parent / "operator.yaml"
+    source = work / "config" / "areas" / "buduunkhad.json"
+    overlay = source.parent / "operator.json"
     machine_archive = work / "operator" / "raw"
     overlay.write_text(
-        yaml.safe_dump({"paths": {"raw_archive": str(machine_archive)}}),
+        json.dumps({"paths": {"raw_archive": str(machine_archive)}}),
         encoding="utf-8",
     )
     monkeypatch.setenv(LOCAL_CONFIG_ENV, overlay.name)
@@ -91,12 +91,12 @@ def test_explicit_local_overlay_env_remains_supported(project, monkeypatch):
 
 def test_config_migration_is_deterministic_and_never_overwrites_implicitly(project):
     _config, _register, work = project
-    source = work / "config" / "areas" / "buduunkhad.yaml"
-    document = yaml.safe_load(source.read_text(encoding="utf-8"))
+    source = work / "config" / "areas" / "buduunkhad.json"
+    document = json.loads(source.read_text(encoding="utf-8"))
     document.pop("schema_version")
-    first_source = source.with_name("legacy-first.yaml")
-    second_source = source.with_name("legacy-second.yaml")
-    legacy_text = yaml.safe_dump(document, sort_keys=False)
+    first_source = source.with_name("legacy-first.json")
+    second_source = source.with_name("legacy-second.json")
+    legacy_text = json.dumps(document, indent=2) + "\n"
     first_source.write_text(legacy_text, encoding="utf-8")
     second_source.write_text(legacy_text, encoding="utf-8")
 
@@ -105,7 +105,7 @@ def test_config_migration_is_deterministic_and_never_overwrites_implicitly(proje
     assert first.source_schema_version == second.source_schema_version == "legacy"
     assert first.target_schema_version == CURRENT_CONFIG_SCHEMA_VERSION
     assert first.destination.read_bytes() == second.destination.read_bytes()
-    migrated = yaml.safe_load(first.destination.read_text(encoding="utf-8"))
+    migrated = json.loads(first.destination.read_text(encoding="utf-8"))
     assert next(iter(migrated)) == "schema_version"
     assert migrated["schema_version"] == CURRENT_CONFIG_SCHEMA_VERSION
 
@@ -156,7 +156,7 @@ def test_register_groups_cross_validation(project):
     config, register, _tmp = project
     _validate_register_groups(register, config.evidence_groups)  # real data agrees -> no raise
     with pytest.raises(ValueError):
-        # one row short -> a per-group count no longer matches project.yaml
+        # one row short -> a per-group count no longer matches project.json
         _validate_register_groups(register[:-1], config.evidence_groups)
 
 
@@ -334,8 +334,8 @@ def test_a_survey_area_nests_inside_the_licence_it_extends(monkeypatch, tmp_path
     from mining_pipeline.config import PIPELINE_WORK_ROOT_ENV, load_config
 
     areas = Path(__file__).resolve().parents[1] / "config" / "areas"
-    licence = load_config(areas / "nergui_undur.yaml")
-    sant = load_config(areas / "nergui_undur-sant.yaml")
+    licence = load_config(areas / "nergui_undur.json")
+    sant = load_config(areas / "nergui_undur-sant.json")
 
     # Identity is inherited, not restated.
     assert sant.project.name == licence.project.name
@@ -355,10 +355,10 @@ def test_a_survey_area_nests_inside_the_licence_it_extends(monkeypatch, tmp_path
 
     monkeypatch.setenv(PIPELINE_WORK_ROOT_ENV, str(tmp_path))
     assert (
-        load_config(areas / "nergui_undur-sant.yaml").project_root
+        load_config(areas / "nergui_undur-sant.json").project_root
         == tmp_path / "nergui_undur" / "sant"
     )
-    assert load_config(areas / "nergui_undur.yaml").project_root == tmp_path / "nergui_undur"
+    assert load_config(areas / "nergui_undur.json").project_root == tmp_path / "nergui_undur"
 
 
 def test_area_config_extends_must_resolve_to_a_sibling(tmp_path):
@@ -366,8 +366,8 @@ def test_area_config_extends_must_resolve_to_a_sibling(tmp_path):
 
     areas = tmp_path / "config" / "areas"
     areas.mkdir(parents=True)
-    orphan = areas / "orphan.yaml"
-    orphan.write_text("extends: no-such-licence\n", encoding="utf8")
+    orphan = areas / "orphan.json"
+    orphan.write_text(json.dumps({"extends": "no-such-licence"}), encoding="utf8")
     with pytest.raises(FileNotFoundError, match="not beside it"):
         load_config(orphan)
 
@@ -402,7 +402,7 @@ def test_every_registered_input_is_claimed_by_the_phase_that_owns_it():
     from mining_pipeline.pipeline import PHASE_CLASSES
 
     repository_root = Path(__file__).resolve().parents[1]
-    config = load_config(repository_root / "config" / "areas" / "buduunkhad.yaml")
+    config = load_config(repository_root / "config" / "areas" / "buduunkhad.json")
     register = load_register(config.register_path)
 
     declared: dict[str, set[int]] = {}
@@ -436,6 +436,8 @@ def test_synthetic_fixtures_never_read_a_real_archive(project):
     config, _register, work = project
     assert config.paths.raw_archive is None
     assert config.paths.phase05_source is None
+    assert config.paths.phase10_magnetic_source is None
+    assert config.paths.phase11_magnetic_source is None
     # Every resolved root stays inside the fixture's temporary directory.
     assert work in config.raw_root.parents or config.raw_root == work
     assert work in config.output_root.parents or config.output_root == work

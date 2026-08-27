@@ -50,7 +50,7 @@ PHASE04_DESKTOP_MATRIX_LABEL = "Phase-4 guide §6 desktop 8-criterion matrix"
 
 # Phase-4 guide §6 desktop scoring matrix — 8 weighted criteria summing to 100. The repository
 # retains this exact implementation as the automated candidate generator and legacy regression
-# baseline. The optional reviewed prospect-polygon workflow remains in phase04_migration.yaml.
+# baseline. The optional reviewed prospect-polygon workflow remains in phase04_migration.json.
 # Master v9 §5 — which adds
 # field/pXRF/drone criteria — remains the lifecycle matrix for Phase 10 final ranking. DISTINCT from
 # Phase 03's SCORING_CRITERIA
@@ -1837,7 +1837,7 @@ class Phase04ProspectRanking(Phase):
             f"legacy-comparator execution mode is retained only for regression compatibility.\n\n"
             f"(The master v9 §5 lifecycle matrix — which adds field/pXRF and drone criteria — is "
             f"used at Phase 10 final ranking, not here; see "
-            f"config/methodology/discrepancies.yaml, METH-DISC-006.)\n\n"
+            f"config/methodology/discrepancies.json, METH-DISC-006.)\n\n"
             f"Grid {int(GRID_CELL_M)} m over the licence + {int(CONTEXT_BUFFER_M)} m context; each cell "
             f"scores a criterion's full weight when its evidence is present (occurrence proximity "
             f"{int(OCCURRENCE_NEAR_M)} m). Access remains a zero-scored data gap until a separately "

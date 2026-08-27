@@ -21,8 +21,8 @@ from mining_pipeline.config import (
 )
 
 
-def test_unchanged_project_yaml_loads_with_offline_legacy_defaults() -> None:
-    config = load_config(Path("config/areas/buduunkhad.yaml"))
+def test_unchanged_project_json_loads_with_offline_legacy_defaults() -> None:
+    config = load_config(Path("config/areas/buduunkhad.json"))
     assert config.ai.profile is ExecutionProfile.LEGACY
     assert config.ai.enabled is False
     assert config.ai.provider is AIProviderSelection.DISABLED
@@ -37,10 +37,10 @@ def test_unchanged_project_yaml_loads_with_offline_legacy_defaults() -> None:
 
 
 def test_standalone_openai_profile_is_explicit_and_does_not_change_default() -> None:
-    ai = load_ai_config(Path("config/ai.openai.yaml"))
+    ai = load_ai_config(Path("config/ai.openai.json"))
     config = load_config(
-        Path("config/areas/buduunkhad.yaml"),
-        ai_config_path=Path("config/ai.openai.yaml"),
+        Path("config/areas/buduunkhad.json"),
+        ai_config_path=Path("config/ai.openai.json"),
     )
 
     assert ai.profile is ExecutionProfile.AI_FIRST
@@ -71,7 +71,7 @@ def test_standalone_openai_profile_is_explicit_and_does_not_change_default() -> 
         "source-materials-2013-50k",
     )
     assert config.ai == ai
-    assert load_config(Path("config/areas/buduunkhad.yaml")).ai.profile is ExecutionProfile.LEGACY
+    assert load_config(Path("config/areas/buduunkhad.json")).ai.profile is ExecutionProfile.LEGACY
 
 
 def test_phase03_ai_workflow_supports_explicit_unique_source_batches() -> None:
@@ -116,30 +116,34 @@ def test_phase03_ai_workflow_supports_explicit_unique_source_batches() -> None:
 
 
 def test_standalone_ai_profile_rejects_project_fields_and_credentials(tmp_path: Path) -> None:
-    invalid = tmp_path / "ai.yaml"
+    invalid = tmp_path / "ai.json"
     invalid.write_text(
-        "ai:\n"
-        "  profile: ai-first\n"
-        "  enabled: true\n"
-        "  provider: openai\n"
-        "  provider_model: synthetic-model\n"
-        "  reasoning_effort: high\n"
-        "  external_data_allowed: true\n"
-        "  source_egress_policy: require-explicit-approval\n"
-        "project:\n"
-        "  name: forbidden\n",
+        json.dumps(
+            {
+                "ai": {
+                    "profile": "ai-first",
+                    "enabled": True,
+                    "provider": "openai",
+                    "provider_model": "synthetic-model",
+                    "reasoning_effort": "high",
+                    "external_data_allowed": True,
+                    "source_egress_policy": "require-explicit-approval",
+                },
+                "project": {"name": "forbidden"},
+            }
+        ),
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="exactly one top-level"):
         load_ai_config(invalid)
 
-    invalid.write_text("ai:\n  embedded_credential: placeholder\n", encoding="utf-8")
+    invalid.write_text(json.dumps({"ai": {"embedded_credential": "placeholder"}}), encoding="utf-8")
     with pytest.raises(ValidationError, match="Extra inputs"):
         load_ai_config(invalid)
 
 
 def test_legacy_serialization_shape_excludes_ai_by_default() -> None:
-    config = load_config(Path("config/areas/buduunkhad.yaml"))
+    config = load_config(Path("config/areas/buduunkhad.json"))
     snapshot_path = Path("tests/fixtures/legacy_project_config.json")
     expected = json.loads(snapshot_path.read_text(encoding="utf-8"))
     python_dump = _normalize_legacy_dump(config.model_dump())
@@ -159,7 +163,7 @@ def test_legacy_serialization_shape_excludes_ai_by_default() -> None:
     assert ai_v1["ai"]["profile"] == "legacy"
 
 
-def test_project_yaml_bytes_remain_at_the_legacy_baseline() -> None:
+def test_project_json_bytes_remain_at_the_legacy_baseline() -> None:
     """The reference area config changes only on purpose.
 
     Buduunkhad's config is the fixture every legacy-serialization test reads, so an incidental
@@ -173,14 +177,14 @@ def test_project_yaml_bytes_remain_at_the_legacy_baseline() -> None:
     which is what the repository stores and what ``load_config`` reads.
     """
 
-    content = Path("config/areas/buduunkhad.yaml").read_bytes().replace(b"\r\n", b"\n")
+    content = Path("config/areas/buduunkhad.json").read_bytes().replace(b"\r\n", b"\n")
     assert hashlib.sha256(content).hexdigest() == (
-        "9fb83c4960cef5d06eb9ac343c19c80a4c1a6fcf49c29e008f1e06059bc8c5b5"
+        "16d4429845fe0cc49957975988f6bea0e0888f9b4454a0a1794d1476c033fa56"
     )
 
 
 def test_hybrid_configuration_is_optional_and_typed() -> None:
-    config = load_config(Path("config/areas/buduunkhad.yaml"))
+    config = load_config(Path("config/areas/buduunkhad.json"))
     hybrid = config.ai.model_copy(
         update={
             "profile": ExecutionProfile.HYBRID,
@@ -213,7 +217,7 @@ def test_enabled_openai_requires_explicit_reasoning_effort() -> None:
 
 
 def test_ai_config_copy_and_reload_paths_revalidate_security_fields() -> None:
-    ai = load_config(Path("config/areas/buduunkhad.yaml")).ai
+    ai = load_config(Path("config/areas/buduunkhad.json")).ai
     for operation in (
         lambda: ai.model_copy(update={"concurrency": 0}),
         lambda: ai.copy(update={"concurrency": 0}),
@@ -238,7 +242,7 @@ def test_project_config_revalidates_security_sensitive_ai_updates_on_every_publi
     update: dict[str, object],
     message: str,
 ) -> None:
-    config = load_config(Path("config/areas/buduunkhad.yaml"))
+    config = load_config(Path("config/areas/buduunkhad.json"))
     ai_values = config.ai.model_dump(mode="python") | update
     project_values = config.model_dump(
         mode="python", context={"config_serialization_version": "ai-v1"}
@@ -258,7 +262,7 @@ def test_project_config_revalidates_security_sensitive_ai_updates_on_every_publi
 
 
 def test_ai_review_policy_allows_owner_directed_automation() -> None:
-    config = load_config(Path("config/areas/buduunkhad.yaml"))
+    config = load_config(Path("config/areas/buduunkhad.json"))
     review_policy = config.ai.review_policy.model_validate(
         {
             "require_named_reviewer": False,
@@ -277,7 +281,7 @@ def test_project_config_unvalidated_construction_apis_fail_explicitly() -> None:
 
 
 def test_project_config_revalidates_tampered_existing_nested_ai_instance() -> None:
-    config = load_config(Path("config/areas/buduunkhad.yaml")).model_copy()
+    config = load_config(Path("config/areas/buduunkhad.json")).model_copy()
     tampered_ai = config.ai.model_copy()
     object.__setattr__(tampered_ai, "external_data_allowed", True)
     object.__setattr__(config, "ai", tampered_ai)
@@ -294,7 +298,7 @@ def test_only_live_provider_choices_are_user_configurable() -> None:
 
 
 def test_unknown_ai_serialization_version_fails() -> None:
-    config = load_config(Path("config/areas/buduunkhad.yaml"))
+    config = load_config(Path("config/areas/buduunkhad.json"))
     with pytest.raises(ValueError, match="unsupported config serialization version"):
         config.model_dump(context={"config_serialization_version": "ai-v2"})
 

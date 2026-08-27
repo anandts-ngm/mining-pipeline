@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -23,7 +24,10 @@ from mining_pipeline.geospatial_ai.methodology import (
     load_phase_methodology,
     load_phase_methodology_from_checkout,
 )
-from mining_pipeline.repository_policy import APPROVED_METHODOLOGY_DOCUMENTS
+from mining_pipeline.repository_policy import (
+    APPROVED_METHODOLOGY_DOCUMENTS,
+    APPROVED_REPOSITORY_DOCUMENTS,
+)
 
 REQUIRED_DISCREPANCY_IDS = {f"METH-DISC-{number:03d}" for number in range(1, 79)}
 METHODOLOGY_SNAPSHOT_SHA256 = "05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd"
@@ -117,8 +121,9 @@ NEW_SNAPSHOT_VERIFICATION_IDS = {
 
 def test_methodology_authority_and_all_phase_records_are_typed() -> None:
     authority = load_authority_registry()
-    assert authority.format_version == "1.3.0"
+    assert authority.format_version == "1.4.0"
     assert authority.precedence == (
+        "repository.workflow-v2",
         "methodology.master-v9",
         "repository.methodology-contracts",
     )
@@ -674,7 +679,7 @@ def test_phase_source_references_fail_closed_when_unknown(tmp_path: Path) -> Non
     repository_root = Path(__file__).resolve().parents[1]
     methodology = tmp_path / "config" / "methodology"
     shutil.copytree(repository_root / "config" / "methodology", methodology)
-    phase = methodology / "phase00.yaml"
+    phase = methodology / "phase00.json"
     phase.write_text(
         phase.read_text(encoding="utf-8").replace(
             "METH-DISC-008",
@@ -716,15 +721,15 @@ def test_phase_coverage_rejects_unknown_requirement_binding(tmp_path: Path) -> N
     repository_root = Path(__file__).resolve().parents[1]
     methodology = tmp_path / "config" / "methodology"
     shutil.copytree(repository_root / "config" / "methodology", methodology)
-    phase = methodology / "phase00.yaml"
-    phase.write_text(
-        phase.read_text(encoding="utf-8").replace(
-            "requirement_ids: [P00-REGISTERED-INVENTORY-001]",
-            "requirement_ids: [P00-UNKNOWN-001]",
-            1,
-        ),
-        encoding="utf-8",
+    phase = methodology / "phase00.json"
+    document = json.loads(phase.read_text(encoding="utf-8"))
+    coverage = next(
+        item
+        for item in document["implementation_coverage"]
+        if item["requirement_ids"] == ["P00-REGISTERED-INVENTORY-001"]
     )
+    coverage["requirement_ids"] = ["P00-UNKNOWN-001"]
+    phase.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     with pytest.raises(MethodologyError, match="unknown requirements"):
         load_phase_methodology_from_checkout(tmp_path, "00")
 
@@ -733,15 +738,11 @@ def test_phase_coverage_cannot_adopt_obsolete_guide_detail(tmp_path: Path) -> No
     repository_root = Path(__file__).resolve().parents[1]
     methodology = tmp_path / "config" / "methodology"
     shutil.copytree(repository_root / "config" / "methodology", methodology)
-    phase = methodology / "phase00.yaml"
-    phase.write_text(
-        phase.read_text(encoding="utf-8").replace(
-            "phase01.guide::4.Alham 1.Raw archive protection and working copy",
-            "phase02.aster-sop::8.ASTER workflow",
-            1,
-        ),
-        encoding="utf-8",
-    )
+    phase = methodology / "phase00.json"
+    document = json.loads(phase.read_text(encoding="utf-8"))
+    coverage = document["implementation_coverage"][0]
+    coverage["guide_refs"][0] = "phase02.aster-sop::8.ASTER workflow"
+    phase.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     with pytest.raises(MethodologyError, match="non-adoptable detailed sources"):
         load_phase_methodology_from_checkout(tmp_path, "00")
 
@@ -754,25 +755,28 @@ def test_readme_describes_current_phase_maturity_and_authority_location() -> Non
     assert "legacy-comparator` execution mode is retained only for regression" in readme
     assert "deterministic end-to-end implementations" not in readme
 
-    tracked = (
-        subprocess.check_output(["git", "ls-files", "-z"], cwd=repository_root)
+    repository_files = (
+        subprocess.check_output(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            cwd=repository_root,
+        )
         .decode("utf-8")
         .split("\0")
     )
-    tracked_markdown = sorted(
+    repository_markdown = sorted(
         path
-        for path in tracked
+        for path in repository_files
         if Path(path).suffix.casefold() in {".md", ".markdown", ".mdown", ".mdwn"}
     )
-    # AGENTS.md plus the byte-pinned methodology mirrors, and nothing else. Listing the
-    # mirrors from the policy catalog rather than by name means a markdown file can only
-    # become tracked by first being registered and hash-pinned.
+    # AGENTS.md plus the byte-pinned source mirrors and repository-native workflow documents,
+    # and nothing else. New or untracked Markdown is included so it cannot evade review before
+    # being staged.
     pinned_markdown = sorted(
         path.as_posix()
-        for path in APPROVED_METHODOLOGY_DOCUMENTS
+        for path in (*APPROVED_METHODOLOGY_DOCUMENTS, *APPROVED_REPOSITORY_DOCUMENTS)
         if path.suffix.casefold() == ".md"
     )
-    assert tracked_markdown == sorted(["AGENTS.md", *pinned_markdown])
+    assert repository_markdown == sorted(["AGENTS.md", *pinned_markdown])
     assert "docs/methodology/" in readme
 
 
@@ -979,11 +983,11 @@ def test_resolution_links_fail_closed_and_preserve_append_only_history() -> None
         )
 
 
-def test_methodology_yaml_rejects_duplicate_keys(tmp_path: Path) -> None:
+def test_methodology_json_rejects_duplicate_keys(tmp_path: Path) -> None:
     methodology = tmp_path / "config" / "methodology"
     methodology.mkdir(parents=True)
-    (methodology / "phase00.yaml").write_text(
-        "format_version: 1.0.0\nphase_id: '00'\nphase_id: '01'\nrequirements: []\n",
+    (methodology / "phase00.json").write_text(
+        '{"format_version":"1.0.0","phase_id":"00","phase_id":"01","requirements":[]}\n',
         encoding="utf-8",
     )
     with pytest.raises(MethodologyError, match="invalid"):

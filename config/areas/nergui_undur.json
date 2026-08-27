@@ -1,0 +1,137 @@
+{
+  "schema_version": "2.0.0",
+  "project": {
+    "name": "Nergui Undur",
+    "project_code": "XV-023099",
+    "license_code": "L23099",
+    "slug": "nergui_undur",
+    "data_prefix_code": "XV023099"
+  },
+  "crs": {
+    "target_epsg": 32649,
+    "target_name": "WGS 84 / UTM Zone 49N",
+    "source_geographic_epsg": 32649
+  },
+  "paths": {
+    "raw_root": "data/00_Raw_Files_Archive",
+    "output_root": "outputs",
+    "runs_root": "runs",
+    "raw_archive": "C:/MINING_PIPELINE_INPUTS/nergui_undur/sant/raw",
+    "phase10_magnetic_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/2026.08.24",
+    "phase11_magnetic_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/2026.08.24"
+  },
+  "input_register": {
+    "path": "config/nergui_undur_register.csv",
+    "phase_binding": "primary_phase"
+  },
+  "raw_manifest": {
+    "path": "config/nergui_undur_raw_manifest.csv"
+  },
+  "boundary": {
+    "input_no": 1,
+    "buffers_m": [
+      500,
+      1000,
+      5000,
+      10000,
+      20000,
+      25000
+    ]
+  },
+  "evidence_groups": [
+    {
+      "group_no": 1,
+      "name": "01_Boundary",
+      "count": 10
+    },
+    {
+      "group_no": 2,
+      "name": "02_Topography",
+      "count": 1
+    },
+    {
+      "group_no": 3,
+      "name": "03_Geology",
+      "count": 25
+    },
+    {
+      "group_no": 4,
+      "name": "04_Geochemistry",
+      "count": 6
+    },
+    {
+      "group_no": 6,
+      "name": "06_Remote_Sensing",
+      "count": 35
+    },
+    {
+      "group_no": 7,
+      "name": "07_Previous_Exploration",
+      "count": 11
+    }
+  ],
+  "master_gpkg_layers": [
+    {
+      "name": "license_boundary",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "geology_units_polygon",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "faults_structures_line",
+      "geometry": "LineString"
+    },
+    {
+      "name": "intrusive_contacts_line",
+      "geometry": "LineString"
+    },
+    {
+      "name": "mineral_occurrences_point",
+      "geometry": "Point"
+    },
+    {
+      "name": "stream_sediment_anomaly_polygon",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "heavy_mineral_anomaly_polygon",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "lineament_interpretation_line",
+      "geometry": "LineString"
+    },
+    {
+      "name": "preliminary_prospect_polygon",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "target_polygon",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "field_observation_point",
+      "geometry": "Point"
+    },
+    {
+      "name": "sample_point",
+      "geometry": "Point"
+    },
+    {
+      "name": "pXRF_reading_table",
+      "geometry": "None"
+    }
+  ],
+  "confidence_levels": [
+    "High",
+    "Medium",
+    "Low",
+    "Needs verification"
+  ],
+  "versioning": {
+    "default_version": 1,
+    "draft_suffix": "_DRAFT"
+  }
+}

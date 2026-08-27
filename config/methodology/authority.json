@@ -1,0 +1,553 @@
+{
+  "format_version": "1.4.0",
+  "sources": [
+    {
+      "source_id": "phase01.deliverables-expectations",
+      "repository_path": "docs/methodology/buduunkhad/phase_01_deliverables.md",
+      "role": "phase-derived-expectations",
+      "authority_status": "reference-only",
+      "expected_document": "phase_01_deliverables.md",
+      "repository_copy": "docs/methodology/buduunkhad/phase_01_deliverables.md",
+      "repository_copy_sha256": "a0bb99be50e703662eb6cad1179f2c54fa806b0cd560ecc3ce24b6eb684fd4ac",
+      "repository_copy_size_bytes": 17661,
+      "existence_verified": false,
+      "remaining_actions": [
+        "Owner review: adopt these derived expectations or supersede them with an approved per-phase deliverables contract."
+      ]
+    },
+    {
+      "source_id": "phase02.deliverables-expectations",
+      "repository_path": "docs/methodology/buduunkhad/phase_02_deliverables.md",
+      "role": "phase-derived-expectations",
+      "authority_status": "reference-only",
+      "expected_document": "phase_02_deliverables.md",
+      "repository_copy": "docs/methodology/buduunkhad/phase_02_deliverables.md",
+      "repository_copy_sha256": "628d217ab6b725a223490adf3b37768186708c98bf42403d56b0c168adbe1827",
+      "repository_copy_size_bytes": 18373,
+      "existence_verified": false,
+      "remaining_actions": [
+        "Owner review: adopt these derived expectations or supersede them with an approved per-phase deliverables contract."
+      ]
+    },
+    {
+      "source_id": "phase03.deliverables-expectations",
+      "repository_path": "docs/methodology/buduunkhad/phase_03_deliverables.md",
+      "role": "phase-derived-expectations",
+      "authority_status": "reference-only",
+      "expected_document": "phase_03_deliverables.md",
+      "repository_copy": "docs/methodology/buduunkhad/phase_03_deliverables.md",
+      "repository_copy_sha256": "9dc511af41bf7cce0dafe882557e1d5a9db0f1da8711e315fe111f6c67980957",
+      "repository_copy_size_bytes": 17201,
+      "existence_verified": false,
+      "remaining_actions": [
+        "Owner review: adopt these derived expectations or supersede them with an approved per-phase deliverables contract."
+      ]
+    },
+    {
+      "source_id": "phase04.deliverables-expectations",
+      "repository_path": "docs/methodology/buduunkhad/phase_04_deliverables.md",
+      "role": "phase-derived-expectations",
+      "authority_status": "reference-only",
+      "expected_document": "phase_04_deliverables.md",
+      "repository_copy": "docs/methodology/buduunkhad/phase_04_deliverables.md",
+      "repository_copy_sha256": "8d86b6f5290a879e50265ec642f8b5bf2445fc55bc1d85fa2c657b388fc1b394",
+      "repository_copy_size_bytes": 15163,
+      "existence_verified": false,
+      "remaining_actions": [
+        "Owner review: adopt these derived expectations or supersede them with an approved per-phase deliverables contract."
+      ]
+    },
+    {
+      "source_id": "phase05.deliverables-expectations",
+      "repository_path": "docs/methodology/buduunkhad/phase_05_deliverables.md",
+      "role": "phase-derived-expectations",
+      "authority_status": "reference-only",
+      "expected_document": "phase_05_deliverables.md",
+      "repository_copy": "docs/methodology/buduunkhad/phase_05_deliverables.md",
+      "repository_copy_sha256": "95038f0c8a0beffbc36bad391af6505b8f8527b581586cd69142faad55720627",
+      "repository_copy_size_bytes": 15021,
+      "existence_verified": false,
+      "remaining_actions": [
+        "Owner review: adopt these derived expectations or supersede them with an approved per-phase deliverables contract."
+      ]
+    },
+    {
+      "source_id": "phase06.deliverables-expectations",
+      "repository_path": "docs/methodology/buduunkhad/phase_06_deliverables.md",
+      "role": "phase-derived-expectations",
+      "authority_status": "reference-only",
+      "expected_document": "phase_06_deliverables.md",
+      "repository_copy": "docs/methodology/buduunkhad/phase_06_deliverables.md",
+      "repository_copy_sha256": "4b43ce7bc9e5fdd600453cb358c474cc2038c1bd5a8c69ee6d0f2f7a46faa6c6",
+      "repository_copy_size_bytes": 19374,
+      "existence_verified": false,
+      "remaining_actions": [
+        "Owner review: adopt these derived expectations or supersede them with an approved per-phase deliverables contract."
+      ]
+    },
+    {
+      "source_id": "phase07.deliverables-expectations",
+      "repository_path": "docs/methodology/buduunkhad/phase_07_deliverables.md",
+      "role": "phase-derived-expectations",
+      "authority_status": "reference-only",
+      "expected_document": "phase_07_deliverables.md",
+      "repository_copy": "docs/methodology/buduunkhad/phase_07_deliverables.md",
+      "repository_copy_sha256": "717599ba5f996a58a1855b71fd760f260b68d7db724eac115cff2c46c22ab9fb",
+      "repository_copy_size_bytes": 19767,
+      "existence_verified": false,
+      "remaining_actions": [
+        "Owner review: adopt these derived expectations or supersede them with an approved per-phase deliverables contract."
+      ]
+    },
+    {
+      "source_id": "phase08.deliverables-expectations",
+      "repository_path": "docs/methodology/buduunkhad/phase_08_deliverables.md",
+      "role": "phase-derived-expectations",
+      "authority_status": "reference-only",
+      "expected_document": "phase_08_deliverables.md",
+      "repository_copy": "docs/methodology/buduunkhad/phase_08_deliverables.md",
+      "repository_copy_sha256": "36441b4273d2f11b2737889f25b7dbf2f8d6bd5a2f8ec24851872c01fa1b70fa",
+      "repository_copy_size_bytes": 18858,
+      "existence_verified": false,
+      "remaining_actions": [
+        "Owner review: adopt these derived expectations or supersede them with an approved per-phase deliverables contract."
+      ]
+    },
+    {
+      "source_id": "phase09.deliverables-expectations",
+      "repository_path": "docs/methodology/buduunkhad/phase_09_deliverables.md",
+      "role": "phase-derived-expectations",
+      "authority_status": "reference-only",
+      "expected_document": "phase_09_deliverables.md",
+      "repository_copy": "docs/methodology/buduunkhad/phase_09_deliverables.md",
+      "repository_copy_sha256": "edf220ab7e08f7a8916cb442a5ad352f31d3960b3bb940091bfc11bc16337dfb",
+      "repository_copy_size_bytes": 20775,
+      "existence_verified": false,
+      "remaining_actions": [
+        "Owner review: adopt these derived expectations or supersede them with an approved per-phase deliverables contract."
+      ]
+    },
+    {
+      "source_id": "phase10.deliverables-expectations",
+      "repository_path": "docs/methodology/buduunkhad/phase_10_deliverables.md",
+      "role": "phase-derived-expectations",
+      "authority_status": "reference-only",
+      "expected_document": "phase_10_deliverables.md",
+      "repository_copy": "docs/methodology/buduunkhad/phase_10_deliverables.md",
+      "repository_copy_sha256": "1861bb2d20b672b30ae716f3d61d43cd9e22eda5b4eef8dd3ce418aa33a52312",
+      "repository_copy_size_bytes": 20593,
+      "existence_verified": false,
+      "remaining_actions": [
+        "Owner review: adopt these derived expectations or supersede them with an approved per-phase deliverables contract."
+      ]
+    },
+    {
+      "source_id": "phase11.deliverables-expectations",
+      "repository_path": "docs/methodology/buduunkhad/phase_11_deliverables.md",
+      "role": "phase-derived-expectations",
+      "authority_status": "reference-only",
+      "expected_document": "phase_11_deliverables.md",
+      "repository_copy": "docs/methodology/buduunkhad/phase_11_deliverables.md",
+      "repository_copy_sha256": "84c7953955067247ba654cf1bf4a4d80063a7a9258edf6cd2d2361283db8c8da",
+      "repository_copy_size_bytes": 20672,
+      "existence_verified": false,
+      "remaining_actions": [
+        "Owner review: adopt these derived expectations or supersede them with an approved per-phase deliverables contract."
+      ]
+    },
+    {
+      "source_id": "phase99.deliverables-expectations",
+      "repository_path": "docs/methodology/buduunkhad/phase_99_deliverables.md",
+      "role": "phase-derived-expectations",
+      "authority_status": "reference-only",
+      "expected_document": "phase_99_deliverables.md",
+      "repository_copy": "docs/methodology/buduunkhad/phase_99_deliverables.md",
+      "repository_copy_sha256": "4e9b10c8e01f390955075f59f7a95343ec2cff9a6a220846aa0c961d63064ede",
+      "repository_copy_size_bytes": 21196,
+      "existence_verified": false,
+      "remaining_actions": [
+        "Owner review: adopt these derived expectations or supersede them with an approved per-phase deliverables contract."
+      ]
+    },
+    {
+      "source_id": "repository.workflow-v2",
+      "repository_path": "docs_v2",
+      "role": "governing-operational-workflow",
+      "authority_status": "adopted",
+      "existence_verified": true
+    },
+    {
+      "source_id": "repository.methodology-contracts",
+      "repository_path": "config/methodology",
+      "role": "typed-runtime-control-records",
+      "authority_status": "adopted",
+      "existence_verified": true
+    },
+    {
+      "source_id": "methodology.master-v9",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-master-methodology",
+      "role": "methodology-source",
+      "authority_status": "adopted",
+      "expected_document": "XV-023222_Buduunkhad_Exploration_Workflow_Methodology_78Inputs_v9_25km_Clickable_TOC_PageNumbers.docx",
+      "repository_copy": "docs/methodology/buduunkhad/master/XV-023222_Buduunkhad_Exploration_Workflow_Methodology_78Inputs_v9_25km_Clickable_TOC_PageNumbers.docx.md",
+      "repository_copy_sha256": "ea4493c405f8b27af8fd3e627d7004c3743c5e96137b8dd13eaa9ccdbdb7fa7c",
+      "repository_copy_size_bytes": 303412,
+      "repository_snapshot_sha256": "05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd",
+      "external_file_id": "1ECwfhr6ucFRE8LABo0C9WDzUDOE6oHzb",
+      "existence_verified": true,
+      "existence_verified_at": "2026-07-17T07:55:05Z",
+      "existence_verified_by": "Anand Tsogtjargal",
+      "existence_evidence_reference": "connected-google-drive-read-only-metadata-verification::2026-07-17T07:55:05Z"
+    },
+    {
+      "source_id": "methodology.master-v5-v6",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::superseded-master-v5-v6",
+      "role": "methodology-source",
+      "authority_status": "obsolete",
+      "expected_document": "XV-023222_Buduunkhad_Exploration_Workflow_Methodology_78Inputs_v6_Phasewise_File_Processing_Output_Matrix.docx",
+      "external_file_id": "13Rle5Bgj0vuKXeXnyy-mT5iLvzwvtloI",
+      "existence_verified": true,
+      "existence_verified_at": "2026-07-20T03:14:02Z",
+      "existence_verified_by": "Codex read-only review",
+      "existence_evidence_reference": "verified-local-snapshot-copy::05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd",
+      "superseding_contract": "methodology.master-v9"
+    },
+    {
+      "source_id": "phase01.guide",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase01-methodology",
+      "role": "phase-source",
+      "authority_status": "adopted",
+      "expected_document": "XV-023222_Buduunkhad_Phase1_Methodology.docx",
+      "repository_copy": "docs/methodology/buduunkhad/phase_01/XV-023222_Buduunkhad_Phase1_Methodology.docx.md",
+      "repository_copy_sha256": "535655ff469eca6f902c7dd79a86f56dd862f5234d3c29d4349de13829fbe82a",
+      "repository_copy_size_bytes": 23058,
+      "repository_snapshot_sha256": "05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd",
+      "external_file_id": "1Ff9rAshnm1kihhh3uOxz6N5Kh6rUFX8Z",
+      "existence_verified": true,
+      "existence_verified_at": "2026-07-17T07:55:05Z",
+      "existence_verified_by": "Anand Tsogtjargal",
+      "existence_evidence_reference": "connected-google-drive-read-only-metadata-verification::2026-07-17T07:55:05Z"
+    },
+    {
+      "source_id": "phase02.guide",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase02-methodology",
+      "role": "phase-source",
+      "authority_status": "adopted",
+      "expected_document": "Phase_2_Remote_Sensing_Preprocessing_Guide_MN.docx",
+      "repository_copy": "docs/methodology/buduunkhad/phase_02/Phase_2_Remote_Sensing_Preprocessing_Guide_MN.docx.md",
+      "repository_copy_sha256": "da12cb24944acb60c3576cd6e070a41992be1e3f3b8c0f945331e65b1958abde",
+      "repository_copy_size_bytes": 28963,
+      "repository_snapshot_sha256": "05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd",
+      "external_file_id": "1bFjeFQz2BWzrOP38oPMutlh-nSBw3QLD",
+      "existence_verified": true,
+      "existence_verified_at": "2026-07-17T07:55:05Z",
+      "existence_verified_by": "Anand Tsogtjargal",
+      "existence_evidence_reference": "connected-google-drive-read-only-metadata-verification::2026-07-17T07:55:05Z"
+    },
+    {
+      "source_id": "phase02.aster-sop",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-aster-sop",
+      "role": "operator-sop",
+      "authority_status": "obsolete",
+      "expected_document": "ASTER_QGIS_402_SOP_non_geologist_MN.docx",
+      "existence_verified": false,
+      "superseding_contract": "METH-DISC-063 makes methodology.master-v9 authoritative for the ASTER workflow; the current src/mining_pipeline/core/aster.py algorithm remains a frozen repository implementation contract, with dataset readiness tracked by METH-READY-003."
+    },
+    {
+      "source_id": "phase02.sentinel-qgis402-guide",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::phase02-sentinel-qgis402-guide",
+      "role": "operator-sop",
+      "authority_status": "reference-only",
+      "expected_document": "XV023222_Buduunkhad_Sentinel2_QGIS402_Detailed_Guide_v01.docx",
+      "external_file_id": "1HDS0TItrqcyBmx-q7WbVS-rTibvqh347",
+      "existence_verified": true,
+      "existence_verified_at": "2026-07-20T03:14:02Z",
+      "existence_verified_by": "Codex read-only review",
+      "existence_evidence_reference": "verified-local-snapshot-copy::05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd"
+    },
+    {
+      "source_id": "phase02.basemap-qgis402-guide",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::phase02-basemap-qgis402-guide",
+      "role": "operator-sop",
+      "authority_status": "reference-only",
+      "expected_document": "QGIS_4_0_2_Google_HighResolution_Basemap_Detailed_Guide.docx",
+      "external_file_id": "1sVmEgKaNWbsh9xEFQAuTy-THZYbHzMCA",
+      "existence_verified": true,
+      "existence_verified_at": "2026-07-20T03:14:02Z",
+      "existence_verified_by": "Codex read-only review",
+      "existence_evidence_reference": "verified-local-snapshot-copy::05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd"
+    },
+    {
+      "source_id": "phase02.dem-qgis402-guide",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::phase02-dem-qgis402-guide",
+      "role": "operator-sop",
+      "authority_status": "reference-only",
+      "expected_document": "XV023222_Buduunkhad_QGIS402_DEM_ALOS_PALSAR_ASTERGDEM_Detailed_Guide.docx",
+      "external_file_id": "1hc6mZrqSX1Jt-rUsRcp0XtIHGAckH3Xn",
+      "existence_verified": true,
+      "existence_verified_at": "2026-07-20T03:14:02Z",
+      "existence_verified_by": "Codex read-only review",
+      "existence_evidence_reference": "verified-local-snapshot-copy::05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd"
+    },
+    {
+      "source_id": "phase03.guide",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase03-methodology",
+      "role": "phase-source",
+      "authority_status": "adopted",
+      "expected_document": "Phase_3_Geological_Metallogenic_and_CMCS_Synthesis_Guide_MN.docx",
+      "repository_copy": "docs/methodology/buduunkhad/phase_03/Phase_3_Geological_Metallogenic_and_CMCS_Synthesis_Guide_MN.docx.md",
+      "repository_copy_sha256": "850df54b1bb36b0aaf0521374659409bebd0b9fa5da4d56ffd1f1206139f9c55",
+      "repository_copy_size_bytes": 19000,
+      "repository_snapshot_sha256": "05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd",
+      "external_file_id": "1Ttxau5QEOkCc1LbrCuS8jA9wV3JPaLyl",
+      "existence_verified": true,
+      "existence_verified_at": "2026-07-17T07:55:05Z",
+      "existence_verified_by": "Anand Tsogtjargal",
+      "existence_evidence_reference": "connected-google-drive-read-only-metadata-verification::2026-07-17T07:55:05Z"
+    },
+    {
+      "source_id": "phase04.guide",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase04-methodology",
+      "role": "phase-source",
+      "authority_status": "adopted",
+      "expected_document": "Phase_4_Preliminary_Prospect_Delineation_and_Ranking_Guide_MN.docx",
+      "repository_copy": "docs/methodology/buduunkhad/phase_04/Phase_4_Preliminary_Prospect_Delineation_and_Ranking_Guide_MN.docx.md",
+      "repository_copy_sha256": "837472748a4a8caadfe93499f6ebdd8620766b9d9021a9b56458b68fcc46d5a6",
+      "repository_copy_size_bytes": 25069,
+      "repository_snapshot_sha256": "05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd",
+      "external_file_id": "1er5vXLXDX9_s4paZC81xDxbB8mU6UR3e",
+      "existence_verified": true,
+      "existence_verified_at": "2026-07-17T07:55:05Z",
+      "existence_verified_by": "Anand Tsogtjargal",
+      "existence_evidence_reference": "connected-google-drive-read-only-metadata-verification::2026-07-17T07:55:05Z"
+    },
+    {
+      "source_id": "phase05.guide",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase05-methodology",
+      "role": "phase-source",
+      "authority_status": "reference-only",
+      "expected_document": "Phase_5_Drone_LiDAR_Photogrammetry_Detailed_Guide_MN.docx",
+      "repository_copy": "docs/methodology/buduunkhad/phase_05/Phase_5_Drone_LiDAR_Photogrammetry_Detailed_Guide_MN.docx.md",
+      "repository_copy_sha256": "bc86aea413c2507f1e1e0c1a8cd25c2a8825ab528cb62cbaa5e39e516657f963",
+      "repository_copy_size_bytes": 33544,
+      "repository_snapshot_sha256": "05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd",
+      "external_file_id": "13RbcciT0bvK5HqT05JFqiTUf92QViVMm",
+      "existence_verified": true,
+      "existence_verified_at": "2026-07-17T07:55:05Z",
+      "existence_verified_by": "Anand Tsogtjargal",
+      "existence_evidence_reference": "connected-google-drive-read-only-metadata-verification::2026-07-17T07:55:05Z",
+      "superseding_contract": "METH-DISC-069 makes methodology.master-v9 authoritative for Phase 05; parameters found only in this guide remain non-authoritative until separately approved."
+    },
+    {
+      "source_id": "phase05.integrated-sop-v1.1",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::phase05-integrated-drone-sop-v1.1",
+      "role": "phase-source",
+      "authority_status": "reference-only",
+      "expected_document": "Drone_Data_Integrated_Phase5_SOP_v1.1_Detailed.docx",
+      "repository_copy": "docs/methodology/buduunkhad/phase_05/Drone_Data_Integrated_Phase5_SOP_v1.1_Detailed.docx.md",
+      "repository_copy_sha256": "36b01a18eddb16abea9c2893a9e0a851126a0a6bd13254afd5bd0bccc19f59e1",
+      "repository_copy_size_bytes": 93722,
+      "existence_verified": false,
+      "remaining_actions": [
+        "Locate the source document in the workflow docs root and record its external_file_id.",
+        "Record existence_verified_by and existence_verified_at from a named human verification.",
+        "Decide whether this SOP supersedes phase05.guide or supplements it, and record the outcome."
+      ]
+    },
+    {
+      "source_id": "phase05.drone-integrated-sop",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::phase05-drone-data-integrated-sop",
+      "role": "phase-source",
+      "authority_status": "reference-only",
+      "expected_document": "Drone_Data_Integrated_Phase5_SOP_v1.1_Detailed.docx",
+      "existence_verified": false,
+      "superseding_contract": "METH-DISC-069 makes methodology.master-v9 authoritative for Phase 05; the operational thresholds this SOP records are reference-only under P05-NO-NEW-THRESHOLD-001 until separately approved.",
+      "remaining_actions": [
+        "Supply the external file identifier and verified-snapshot identity so the markdown mirror can be byte-pinned and tracked; it is held in docs/methodology/buduunkhad/phase_05.",
+        "Decide which recorded thresholds the project owner adopts as production policy under METH-DISC-078."
+      ]
+    },
+    {
+      "source_id": "phase05.flight-template-matrice400",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::phase05-flight-planning-template-matrice400",
+      "role": "operational-template",
+      "authority_status": "reference-only",
+      "expected_document": "Matrice400_ZenmuseL3_Universal_Flight_Planning_Template.docx",
+      "existence_verified": false,
+      "remaining_actions": [
+        "Verify presence in the external methodology root before the Phase 05 build."
+      ]
+    },
+    {
+      "source_id": "phase05.flight-planning-dji-terra",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::phase05-lidar-flight-planning-guide",
+      "role": "operational-template",
+      "authority_status": "reference-only",
+      "expected_document": "XV-023222_Phase5_LiDAR_P1_DJI_Terra_QGIS403_Folder_Flight_Planning_Updated.docx",
+      "existence_verified": false,
+      "remaining_actions": [
+        "Verify presence in the external methodology root before the Phase 05 build."
+      ]
+    },
+    {
+      "source_id": "phase06.guide",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase06-methodology",
+      "role": "phase-source",
+      "authority_status": "pending-review",
+      "expected_document": "Phase_6_Recon_Mapping_and_pXRF_Field_Screening_Detailed_Guide_MN.docx",
+      "repository_copy": "docs/methodology/buduunkhad/phase_06/Phase_6_Recon_Mapping_and_pXRF_Field_Screening_Detailed_Guide_MN.docx.md",
+      "repository_copy_sha256": "2e037c92d28df2f877bcfe07fc829420bd088ff4ec763b6203ef03acabe5f264",
+      "repository_copy_size_bytes": 28291,
+      "repository_snapshot_sha256": "05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd",
+      "external_file_id": "1cphSAinA-JsIduphfi5-FmFGNq1K7OWF",
+      "existence_verified": true,
+      "existence_verified_at": "2026-07-20T03:14:02Z",
+      "existence_verified_by": "Codex read-only review",
+      "existence_evidence_reference": "verified-local-snapshot-copy::05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd",
+      "remaining_actions": [
+        "Adopt into a phase06 methodology contract when the phase is built."
+      ]
+    },
+    {
+      "source_id": "phase07.guide",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase07-methodology",
+      "role": "phase-source",
+      "authority_status": "pending-review",
+      "expected_document": "Phase_7_Rock_Chip_Channel_Verification_Sampling_Guide_MN.docx",
+      "repository_copy": "docs/methodology/buduunkhad/phase_07/Phase_7_Rock_Chip_Channel_Verification_Sampling_Guide_MN.docx.md",
+      "repository_copy_sha256": "46a2efeb5ed36675a2a19e3d8d0fb6738ecf07078dd7668dac0976b18cd86bc5",
+      "repository_copy_size_bytes": 32522,
+      "repository_snapshot_sha256": "05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd",
+      "external_file_id": "13uu5wdWrop2XT05ikIJb-m7a2YgoXAEd",
+      "existence_verified": true,
+      "existence_verified_at": "2026-07-20T03:14:02Z",
+      "existence_verified_by": "Codex read-only review",
+      "existence_evidence_reference": "verified-local-snapshot-copy::05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd",
+      "remaining_actions": [
+        "Adopt into a phase07 methodology contract when the phase is built."
+      ]
+    },
+    {
+      "source_id": "phase08.guide",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase08-methodology",
+      "role": "phase-source",
+      "authority_status": "pending-review",
+      "expected_document": "Phase_8_Orientation_Soil_StreamSediment_HeavyMineral_Check_Detailed_Guide_MN.docx",
+      "repository_copy": "docs/methodology/buduunkhad/phase_08/Phase_8_Orientation_Soil_StreamSediment_HeavyMineral_Check_Detailed_Guide_MN.docx.md",
+      "repository_copy_sha256": "41482658794fc25eab6ff7188b2f970a091a8dd8efe0203881fb9bcbead74dce",
+      "repository_copy_size_bytes": 37529,
+      "repository_snapshot_sha256": "05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd",
+      "external_file_id": "1vSZWXwpO1d36s42mT9WVx79sT35t44DV",
+      "existence_verified": true,
+      "existence_verified_at": "2026-07-20T03:14:02Z",
+      "existence_verified_by": "Codex read-only review",
+      "existence_evidence_reference": "verified-local-snapshot-copy::05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd",
+      "remaining_actions": [
+        "Adopt into a phase08 methodology contract when the phase is built."
+      ]
+    },
+    {
+      "source_id": "phase09.guide",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase09-methodology",
+      "role": "phase-source",
+      "authority_status": "pending-review",
+      "expected_document": "Phase_9_Systematic_Soil_Grid_Laboratory_QAQC_Detailed_Guide_MN.docx",
+      "repository_copy": "docs/methodology/buduunkhad/phase_09/Phase_9_Systematic_Soil_Grid_Laboratory_QAQC_Detailed_Guide_MN.docx.md",
+      "repository_copy_sha256": "2a4e040c2ef6b7ed5ed6cd058e217dbef24813b17aa35771fb11cce468b0d757",
+      "repository_copy_size_bytes": 36177,
+      "repository_snapshot_sha256": "05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd",
+      "external_file_id": "1zjPWbXfR11rMfqF_9L13D99g6u1PvNfm",
+      "existence_verified": true,
+      "existence_verified_at": "2026-07-20T03:14:02Z",
+      "existence_verified_by": "Codex read-only review",
+      "existence_evidence_reference": "verified-local-snapshot-copy::05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd",
+      "remaining_actions": [
+        "Adopt into a phase09 methodology contract when the phase is built."
+      ]
+    },
+    {
+      "source_id": "phase10.guide",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase10-methodology",
+      "role": "phase-source",
+      "authority_status": "pending-review",
+      "expected_document": "Phase_10_Integrated_Interpretation_Final_Target_Ranking_Guide_MN.docx",
+      "repository_copy": "docs/methodology/buduunkhad/phase_10/Phase_10_Integrated_Interpretation_Final_Target_Ranking_Guide_MN.docx.md",
+      "repository_copy_sha256": "8c3bae7ba24c508750bd906a424de7a973adfe93689d7321b22c191616ad820f",
+      "repository_copy_size_bytes": 37057,
+      "repository_snapshot_sha256": "05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd",
+      "external_file_id": "1YRLm_4SXOvMz8BO1NRvVv7Jn7nIKGSAo",
+      "existence_verified": true,
+      "existence_verified_at": "2026-07-20T03:14:02Z",
+      "existence_verified_by": "Codex read-only review",
+      "existence_evidence_reference": "verified-local-snapshot-copy::05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd",
+      "remaining_actions": [
+        "Adopt into a phase10 methodology contract when the phase is built."
+      ]
+    },
+    {
+      "source_id": "phase11.guide",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase11-methodology",
+      "role": "phase-source",
+      "authority_status": "pending-review",
+      "expected_document": "Phase_11_Follow_Up_Trench_Geophysics_Scout_Drill_Planning_Guide_MN.docx",
+      "repository_copy": "docs/methodology/buduunkhad/phase_11/Phase_11_Follow_Up_Trench_Geophysics_Scout_Drill_Planning_Guide_MN.docx.md",
+      "repository_copy_sha256": "8e15247f1447d4311c2684a2b78b8ff14df99e5adf815ce350fa0934088627ac",
+      "repository_copy_size_bytes": 21640,
+      "repository_snapshot_sha256": "05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd",
+      "external_file_id": "1uUpG-5ySCVrgtjEh62ySulaszREWf6dN",
+      "existence_verified": true,
+      "existence_verified_at": "2026-07-20T03:14:02Z",
+      "existence_verified_by": "Codex read-only review",
+      "existence_evidence_reference": "verified-local-snapshot-copy::05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd",
+      "remaining_actions": [
+        "Adopt into a phase11 methodology contract when the phase is built."
+      ]
+    },
+    {
+      "source_id": "phase99.guide",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::approved-phase99-methodology",
+      "role": "phase-source",
+      "authority_status": "pending-review",
+      "expected_document": "99_Final_Deliverables_Detailed_Guide_MN.docx",
+      "repository_copy": "docs/methodology/buduunkhad/phase_99/99_Final_Deliverables_Detailed_Guide_MN.docx.md",
+      "repository_copy_sha256": "3e125e124ede180cd8ef1fe1c2c9012452165bf3495a942e9a83b26d1ae51775",
+      "repository_copy_size_bytes": 26339,
+      "repository_snapshot_sha256": "05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd",
+      "external_file_id": "1GlYTv_v4StNTv9fyag41g-WT0g4v27-O",
+      "existence_verified": true,
+      "existence_verified_at": "2026-07-20T03:14:02Z",
+      "existence_verified_by": "Codex read-only review",
+      "existence_evidence_reference": "verified-local-snapshot-copy::05da887bef2d734a9e4507462b85bcbff37f833670cc0dd24d0ba0d7a15a8ecd",
+      "remaining_actions": [
+        "Adopt into a phase99 methodology contract when the phase is built."
+      ]
+    },
+    {
+      "source_id": "drive.exploration-workflow-root",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::exploration-workflow-drive-root",
+      "role": "methodology-source",
+      "authority_status": "reference-only",
+      "external_file_id": "1lKI9SxFot2kQdnULCtXoP2uQ2WHq2krX",
+      "existence_verified": false,
+      "remaining_actions": [
+        "Record a verified snapshot identity before any document under this root is treated as authoritative."
+      ]
+    },
+    {
+      "source_id": "drive.acquisition-data-root",
+      "external_reference": "MINING_PIPELINE_WORKFLOW_DOCS_ROOT::acquisition-data-drive-root",
+      "role": "phase-source",
+      "authority_status": "reference-only",
+      "external_file_id": "1EhF1o7ilDD8f-u73-fUHO5EXnEjkvlDP",
+      "existence_verified": false,
+      "remaining_actions": [
+        "Bind every phase input consumed from this root to config/raw_manifest.csv before it scores."
+      ]
+    }
+  ],
+  "precedence": [
+    "repository.workflow-v2",
+    "methodology.master-v9",
+    "repository.methodology-contracts"
+  ]
+}

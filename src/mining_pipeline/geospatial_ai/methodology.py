@@ -8,8 +8,9 @@ from importlib import resources
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
-import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from mining_pipeline.strict_json import StrictJSONError, parse_json
 
 
 class MethodologyError(ValueError):
@@ -301,7 +302,7 @@ class PhaseMethodology(BaseModel):
 class AuthorityRegistry(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    format_version: Literal["1.3.0"]
+    format_version: Literal["1.4.0"]
     sources: tuple[MethodologySource, ...]
     precedence: tuple[str, ...]
 
@@ -310,13 +311,14 @@ class AuthorityRegistry(BaseModel):
         identities = tuple(item.source_id for item in self.sources)
         if len(set(identities)) != len(identities):
             raise ValueError("methodology authority contains duplicate source IDs")
-        if not self.precedence or self.precedence[:2] != (
+        if not self.precedence or self.precedence[:3] != (
+            "repository.workflow-v2",
             "methodology.master-v9",
             "repository.methodology-contracts",
         ):
             raise ValueError(
-                "methodology precedence must begin with the exact master followed by "
-                "repository contracts"
+                "methodology precedence must begin with workflow v2, the exact source master, "
+                "and typed runtime contracts"
             )
         if len(set(self.precedence)) != len(self.precedence):
             raise ValueError("methodology precedence contains duplicate source IDs")
@@ -858,7 +860,7 @@ def load_phase_methodology(phase_id: str) -> PhaseMethodology:
     if phase_id not in {f"{value:02d}" for value in range(6)}:
         raise MethodologyError(f"unsupported methodology phase: {phase_id}")
     try:
-        phase = PhaseMethodology.model_validate(_load_packaged_yaml(f"phase{phase_id}.yaml"))
+        phase = PhaseMethodology.model_validate(_load_packaged_json(f"phase{phase_id}.json"))
         _validate_phase_source_refs(
             phase,
             load_authority_registry(),
@@ -871,32 +873,32 @@ def load_phase_methodology(phase_id: str) -> PhaseMethodology:
 
 @lru_cache(maxsize=1)
 def load_authority_registry() -> AuthorityRegistry:
-    return AuthorityRegistry.model_validate(_load_packaged_yaml("authority.yaml"))
+    return AuthorityRegistry.model_validate(_load_packaged_json("authority.json"))
 
 
 @lru_cache(maxsize=1)
 def load_discrepancy_registry() -> DiscrepancyRegistry:
-    return DiscrepancyRegistry.model_validate(_load_packaged_yaml("discrepancies.yaml"))
+    return DiscrepancyRegistry.model_validate(_load_packaged_json("discrepancies.json"))
 
 
 @lru_cache(maxsize=1)
 def load_automation_boundaries() -> AutomationBoundariesRegistry:
     return AutomationBoundariesRegistry.model_validate(
-        _load_packaged_yaml("automation_boundaries.yaml")
+        _load_packaged_json("automation_boundaries.json")
     )
 
 
 @lru_cache(maxsize=1)
 def load_automation_readiness() -> AutomationReadinessRegistry:
     registry = AutomationReadinessRegistry.model_validate(
-        _load_packaged_yaml("automation_readiness.yaml")
+        _load_packaged_json("automation_readiness.json")
     )
     authority = load_authority_registry()
     discrepancies = load_discrepancy_registry()
     known = {item.source_id for item in authority.sources} | {
         item.discrepancy_id for item in discrepancies.discrepancies
     }
-    allowed_contract_refs = {"phase04_migration.yaml"}
+    allowed_contract_refs = {"phase04_migration.json"}
     for obligation in registry.obligations:
         unknown = set(obligation.source_refs) - known - allowed_contract_refs
         if unknown:
@@ -908,7 +910,7 @@ def load_automation_readiness() -> AutomationReadinessRegistry:
 
 def load_phase02_processing_contract() -> Phase02ProcessingContract:
     contract = Phase02ProcessingContract.model_validate(
-        _load_packaged_yaml("phase02_processing.yaml")
+        _load_packaged_json("phase02_processing.json")
     )
     authority = load_authority_registry()
     master = next(
@@ -934,7 +936,7 @@ def load_phase02_processing_contract() -> Phase02ProcessingContract:
 
 def load_phase04_migration_contract() -> Phase04MigrationContract:
     contract = Phase04MigrationContract.model_validate(
-        _load_packaged_yaml("phase04_migration.yaml")
+        _load_packaged_json("phase04_migration.json")
     )
     authority = load_authority_registry()
     sources = {source.source_id: source for source in authority.sources}
@@ -1000,27 +1002,35 @@ def methodology_resource_bytes(filename: str) -> bytes:
             ) from exc
 
 
-def _load_packaged_yaml(filename: str) -> object:
+def _load_packaged_json(filename: str) -> object:
     try:
-        return _parse_yaml(methodology_resource_bytes(filename).decode("utf-8"))
-    except (UnicodeError, yaml.YAMLError) as exc:
-        raise MethodologyError(f"packaged methodology YAML is invalid: {filename}") from exc
+        return parse_json(methodology_resource_bytes(filename), label=f"methodology {filename}")
+    except StrictJSONError as exc:
+        raise MethodologyError(f"packaged methodology JSON is invalid: {filename}") from exc
 
 
 def load_phase_methodology_from_checkout(root: Path, phase_id: str) -> PhaseMethodology:
-    path = root / "config" / "methodology" / f"phase{phase_id}.yaml"
+    path = root / "config" / "methodology" / f"phase{phase_id}.json"
     try:
-        phase = PhaseMethodology.model_validate(_parse_yaml(path.read_text(encoding="utf-8")))
+        phase = PhaseMethodology.model_validate(
+            parse_json(path.read_bytes(), label=f"methodology {path}")
+        )
         methodology_root = root / "config" / "methodology"
         authority = AuthorityRegistry.model_validate(
-            _parse_yaml((methodology_root / "authority.yaml").read_text(encoding="utf-8"))
+            parse_json(
+                (methodology_root / "authority.json").read_bytes(),
+                label="methodology authority",
+            )
         )
         discrepancies = DiscrepancyRegistry.model_validate(
-            _parse_yaml((methodology_root / "discrepancies.yaml").read_text(encoding="utf-8"))
+            parse_json(
+                (methodology_root / "discrepancies.json").read_bytes(),
+                label="methodology discrepancies",
+            )
         )
         _validate_phase_source_refs(phase, authority, discrepancies)
         return phase
-    except (OSError, UnicodeError, yaml.YAMLError, ValueError) as exc:
+    except (OSError, StrictJSONError, ValueError) as exc:
         raise MethodologyError(f"methodology file is invalid: {path}: {exc}") from exc
 
 
@@ -1071,37 +1081,3 @@ def _validate_phase_source_refs(
                 f"{coverage.coverage_id} references unresolved decisions: "
                 f"{sorted(invalid_resolutions)}"
             )
-
-
-class _UniqueKeyLoader(yaml.SafeLoader):
-    pass
-
-
-def _construct_unique_mapping(
-    loader: _UniqueKeyLoader,
-    node: yaml.MappingNode,
-    deep: bool = False,
-) -> dict[object, object]:
-    loader.flatten_mapping(node)
-    value: dict[object, object] = {}
-    for key_node, value_node in node.value:
-        key = loader.construct_object(key_node, deep=deep)
-        if key in value:
-            raise yaml.constructor.ConstructorError(
-                "while constructing a methodology mapping",
-                node.start_mark,
-                f"duplicate key: {key!r}",
-                key_node.start_mark,
-            )
-        value[key] = loader.construct_object(value_node, deep=deep)
-    return value
-
-
-_UniqueKeyLoader.add_constructor(
-    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
-    _construct_unique_mapping,
-)
-
-
-def _parse_yaml(text: str) -> object:
-    return yaml.load(text, Loader=_UniqueKeyLoader)

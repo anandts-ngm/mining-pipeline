@@ -343,7 +343,7 @@ def inspect_raster(path: Path, root: Path) -> RasterMetadata:
                 path=path,
                 relative_path=relative,
                 size_bytes=size,
-                epsg=dataset.crs.to_epsg() if dataset.crs is not None else None,
+                epsg=_horizontal_epsg(dataset.crs),
                 width=dataset.width,
                 height=dataset.height,
                 band_count=dataset.count,
@@ -376,6 +376,20 @@ def inspect_raster(path: Path, root: Path) -> RasterMetadata:
             open_status="fail",
             error=f"{type(exc).__name__}: {exc}",
         )
+
+
+def _horizontal_epsg(crs: Any | None) -> int | None:
+    if crs is None:
+        return None
+    epsg = crs.to_epsg()
+    if epsg is not None:
+        return epsg
+    try:
+        from pyproj import CRS
+
+        return CRS.from_wkt(crs.to_wkt()).to_2d().to_epsg()
+    except (AttributeError, TypeError, ValueError):
+        return None
 
 
 def inspect_las(path: Path, root: Path) -> LasMetadata:
@@ -695,18 +709,51 @@ def coverage_geodataframe(survey: DroneSurvey, *, target_epsg: int):
 
     rows: list[dict[str, Any]] = []
     for block in survey.blocks:
-        footprint = block.preferred_ortho or block.dom or block.dsm or block.dem
-        if footprint is None or footprint.open_status != "pass" or footprint.epsg != target_epsg:
+        usable = next(
+            (
+                (footprint, label)
+                for footprint, label in (
+                    (block.colour_ortho, "colour-corrected orthomosaic"),
+                    (block.dom, "DJI Terra DOM"),
+                    (block.dsm, "point-cloud DSM footprint"),
+                    (block.dem, "point-cloud DTM footprint"),
+                )
+                if footprint is not None
+                and footprint.open_status == "pass"
+                and footprint.epsg == target_epsg
+            ),
+            None,
+        )
+        if usable is None:
             continue
+        footprint, source = usable
+        gaps = []
+        if block.point_cloud is None:
+            gaps.append("missing point cloud")
+        if source.endswith("footprint"):
+            gaps.append("orthomosaic CRS is not usable for coverage")
         rows.append(
             {
                 "block_id": block.block_id,
                 "sensor": block.sensor,
-                "ortho_src": "colour-corrected" if block.colour_ortho else "DJI Terra DOM",
+                "ortho_src": source,
                 "point_cloud": block.point_cloud is not None,
-                "data_gap": "" if block.point_cloud is not None else "missing point cloud",
+                "data_gap": "; ".join(gaps),
                 "geometry": footprint.geometry,
             }
+        )
+    if not rows:
+        return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {
+                "block_id": [],
+                "sensor": [],
+                "ortho_src": [],
+                "point_cloud": [],
+                "data_gap": [],
+                "geometry": [],
+            },
+            geometry="geometry",
+            crs=f"EPSG:{target_epsg}",
         )
     return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         rows, geometry="geometry", crs=f"EPSG:{target_epsg}"

@@ -1,7 +1,7 @@
 """Phase 02 — Remote Sensing Preprocessing (BUILD).
 
 Implements the adopted automatable Phase 02 core recorded in
-``config/methodology/phase02.yaml`` and the approved external methodology:
+``config/methodology/phase02.json`` and the approved external methodology:
 
 1. Reproject every received raster to EPSG:32647 and **clip to the methodology's
    per-product buffer** (DEM = 5 km, Sentinel = 1 km, basemap = 1 km),
@@ -1847,7 +1847,7 @@ _ASTER_NOTE = (
     "+ 0.06013·chlorite + 0.04511·mgoh + 0.03008·carbonate + 0.01503·carbonate_swir\n"
     "+ 0.03760·structure_v1 + 0.10527·lithology — mixes spectral scores with non-spectral\n"
     "inputs (structure_v1, lithology) whose derivations are not documented in any available\n"
-    "source; retained for reference only (see config/methodology/discrepancies.yaml, "
+    "source; retained for reference only (see config/methodology/discrepancies.json, "
     "METH-DISC-005).\n" + _SUPPORT_FOOTER
 )
 

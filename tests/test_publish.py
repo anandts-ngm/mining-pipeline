@@ -171,7 +171,7 @@ def test_only_completed_execution_modes_can_produce_approved_package_status() ->
 def test_publication_manifest_v1_1_remains_readable_with_historical_status_semantics() -> None:
     phase = _contract_phase("04").model_copy(update={"gate_state": "APPROVED"})
     project = PublicationProjectReference(
-        configuration_reference="config/areas/buduunkhad.yaml",
+        configuration_reference="config/areas/buduunkhad.json",
         configuration_sha256="f" * 64,
     )
     compatibility = CompatibilityRunManifest(
@@ -226,7 +226,7 @@ def test_manifest_rejects_identical_bytes_claimed_at_one_path_by_two_phases() ->
     )
     status = publication_status_for(phases)
     project = PublicationProjectReference(
-        configuration_reference="config/areas/buduunkhad.yaml",
+        configuration_reference="config/areas/buduunkhad.json",
         configuration_sha256="f" * 64,
     )
     recomputed_id = publication_id_for(
@@ -267,7 +267,7 @@ def test_verifier_claim_inventory_rejects_collision_before_allowlisting() -> Non
         sha256=phase.source_run_manifest_sha256,
     )
     project = PublicationProjectReference(
-        configuration_reference="config/areas/buduunkhad.yaml",
+        configuration_reference="config/areas/buduunkhad.json",
         configuration_sha256="f" * 64,
     )
     status = publication_status_for((phase,))
@@ -1276,7 +1276,7 @@ def test_publish_accepts_current_pipeline_run_manifest_contract(raw_archive):
         config.base_dir / "publication-staging",
         "phase00",
         runs_root=config.runs_root,
-        project_config_path=config.base_dir / "config" / "areas" / "buduunkhad.yaml",
+        project_config_path=config.base_dir / "config" / "areas" / "buduunkhad.json",
         run_id=source_run.run_id,
     )
 
@@ -1302,7 +1302,7 @@ def test_recomputed_publication_id_cannot_change_source_execution_mode(raw_archi
         config.base_dir / "publication-mode-tamper",
         "phase00-mode-tamper",
         runs_root=config.runs_root,
-        project_config_path=config.base_dir / "config" / "areas" / "buduunkhad.yaml",
+        project_config_path=config.base_dir / "config" / "areas" / "buduunkhad.json",
         run_id=source_run.run_id,
     )
 
@@ -1342,7 +1342,7 @@ def test_publish_keeps_run_manifest_v2_0_compatibility(raw_archive):
         config.base_dir / "publication-staging-v20",
         "phase00-v20",
         runs_root=config.runs_root,
-        project_config_path=config.base_dir / "config" / "areas" / "buduunkhad.yaml",
+        project_config_path=config.base_dir / "config" / "areas" / "buduunkhad.json",
         run_id=source_run.run_id,
     )
 
@@ -1363,7 +1363,7 @@ def test_run_isolated_publication_requires_one_exact_run(raw_archive):
             config.base_dir / "publication-staging",
             "missing-run-id",
             runs_root=config.runs_root,
-            project_config_path=config.base_dir / "config" / "areas" / "buduunkhad.yaml",
+            project_config_path=config.base_dir / "config" / "areas" / "buduunkhad.json",
         )
 
 
@@ -1382,7 +1382,7 @@ def test_exact_run_publication_ignores_mutable_current_view_and_is_idempotent(ra
 
     kwargs = {
         "runs_root": config.runs_root,
-        "project_config_path": config.base_dir / "config" / "areas" / "buduunkhad.yaml",
+        "project_config_path": config.base_dir / "config" / "areas" / "buduunkhad.json",
         "run_id": source_run.run_id,
     }
     first = publish(
@@ -1426,7 +1426,7 @@ def test_exact_run_publication_mutation_fails_without_partial_package(raw_archiv
             publish_root,
             "tampered-run",
             runs_root=config.runs_root,
-            project_config_path=config.base_dir / "config" / "areas" / "buduunkhad.yaml",
+            project_config_path=config.base_dir / "config" / "areas" / "buduunkhad.json",
             run_id=source_run.run_id,
         )
 
@@ -1469,14 +1469,14 @@ def test_publication_folder_is_named_for_the_publishing_area():
 
     from mining_pipeline.core.publish import _deliverables_dir_name
 
-    buduunkhad = _deliverables_dir_name(Path("config/areas/buduunkhad.yaml"), "r1")
-    sant = _deliverables_dir_name(Path("config/areas/nergui_undur-sant.yaml"), "r1")
+    buduunkhad = _deliverables_dir_name(Path("config/areas/buduunkhad.json"), "r1")
+    sant = _deliverables_dir_name(Path("config/areas/nergui_undur-sant.json"), "r1")
 
     assert buduunkhad == "XV-023222_Buduunkhad_Deliverables_r1"
     assert sant == "XV-023099_Nergui_Undur_Deliverables_r1"
     assert buduunkhad != sant
     # An unreadable configuration must not borrow some other area's identity.
-    assert _deliverables_dir_name(Path("no/such/area.yaml"), "r1") == "Deliverables_r1"
+    assert _deliverables_dir_name(Path("no/such/area.json"), "r1") == "Deliverables_r1"
 
 
 def test_staging_and_install_agree_on_the_publication_folder(tmp_path, monkeypatch):
@@ -1507,7 +1507,7 @@ def test_staging_and_install_agree_on_the_publication_folder(tmp_path, monkeypat
         tmp_path / "publish",
         "agree",
         runs_root=runs,
-        project_config_path=Path("config/areas/nergui_undur-sant.yaml"),
+        project_config_path=Path("config/areas/nergui_undur-sant.json"),
     )
 
     assert len(seen) >= 2, "both the install and the assembly should derive the name"

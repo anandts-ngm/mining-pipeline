@@ -172,6 +172,7 @@ PHASE_SPECS: tuple[PhaseSpec, ...] = (
         PhaseImplementation.AUTOMATED,
         required_predecessors=frozenset({"04"}),
         optional_predecessors=frozenset({"02", "03", "05", "06", "07", "08", "09"}),
+        external_sources=("phase10_magnetics",),
         results_dir="10_final_targets",
     ),
     PhaseSpec(
@@ -183,6 +184,7 @@ PHASE_SPECS: tuple[PhaseSpec, ...] = (
         PhaseImplementation.AUTOMATED,
         required_predecessors=frozenset({"10"}),
         optional_predecessors=frozenset({"03", "09"}),
+        external_sources=("phase11_magnetics",),
         results_dir="11_followup_planning",
     ),
     PhaseSpec(

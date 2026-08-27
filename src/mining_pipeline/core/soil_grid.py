@@ -459,11 +459,12 @@ def updated_ranking(
         inside = class_points[class_points.geometry.within(prospect.geometry)]
         ranks = (
             inside[list(class_columns)].map(class_rank).max(axis=1)
-            if len(inside)
+            if len(inside) and class_columns
             else pd.Series(dtype="int64")
         )
+        usable_ranks = ranks[ranks >= 0]
         anomalous = int((ranks >= class_rank("moderate")).sum()) if len(ranks) else 0
-        best = ANOMALY_CLASSES[int(ranks.max())] if len(ranks) and int(ranks.max()) >= 0 else None
+        best = ANOMALY_CLASSES[int(usable_ranks.max())] if len(usable_ranks) else None
         elements = [
             column.removesuffix("_class")
             for column in class_columns
@@ -478,7 +479,7 @@ def updated_ranking(
             len(touching)
             and touching[["open_north", "open_south", "open_east", "open_west"]].any(axis=None)
         )
-        if not len(inside):
+        if not len(inside) or not len(usable_ranks):
             decision, score = "HOLD", 0
         elif best in ("strong", "very_strong") and len(elements) >= 2:
             decision, score = "UPGRADE", 19 + (6 if best == "very_strong" else 0)
@@ -504,7 +505,11 @@ def updated_ranking(
     update = pd.DataFrame(rows, index=frame.index)
     for column in update.columns:
         frame[column] = update[column]
-    previous = pd.to_numeric(frame.get("max_score"), errors="coerce").fillna(0.0)
+    previous = (
+        pd.to_numeric(frame["max_score"], errors="coerce").fillna(0.0)
+        if "max_score" in frame.columns
+        else pd.Series(0.0, index=frame.index)
+    )
     frame["updated_score"] = previous + frame["soil_geochem_score"]
     frame["previous_rank"] = frame.get("rank")
     frame["updated_rank"] = frame["updated_score"].rank(ascending=False, method="min").astype(int)

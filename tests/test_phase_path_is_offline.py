@@ -74,7 +74,7 @@ def test_building_every_phase_loads_no_provider_sdk() -> None:
     probe = (
         "import json, sys\n"
         "from mining_pipeline.pipeline import PHASE_CLASSES, load_project\n"
-        "load_project('config/areas/buduunkhad.yaml')\n"
+        "load_project('config/areas/buduunkhad.json')\n"
         "for cls in PHASE_CLASSES:\n"
         "    cls()\n"
         "sdks = sorted(m for m in sys.modules if m.split('.')[0] in {'openai', 'anthropic'})\n"

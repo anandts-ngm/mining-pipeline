@@ -9,7 +9,7 @@ outputs. OpenAI performs the interpretation-heavy work; deterministic geospatial
 code performs transformations, measurements, validation, lineage and packaging.
 The engine also remains fully executable offline for deterministic processing,
 testing and recovery. Project identity, licence, deliverable CRS, buffers and the
-registered raw-input inventory are defined by config/project.yaml and the registered
+registered raw-input inventory are defined by config/project.json and the registered
 input manifests (config/input_register.csv, config/raw_manifest.csv).
 
 AI outputs are functional project artifacts, not demonstrations or placeholders.
@@ -23,15 +23,19 @@ Python 3.11 or 3.12. From the repository root:
     pip install -e .            (runtime)
     pip install -e .[dev]       (development: ruff, ty, pytest)
 
+For the complete specialist toolchain, install the relevant `dem`, `pointcloud`,
+`magnetics`, `inversion`, or provider extras. Package configuration is owned by
+pyproject.toml; there is no second environment manifest to keep synchronized.
+
 Optional extras: [dem] (terrain/hydrology tooling), [openai] / [anthropic]
 (live provider adapters; never required for tests or offline work).
 
 Operating behavior
 ------------------
-The Buduunkhad command-line workflow automatically loads config/ai.openai.yaml as
+The Buduunkhad command-line workflow automatically loads config/ai.openai.json as
 its AI-first profile. A real run includes live interpretation when `run --ai` is
 selected; without that flag, the same engine runs its deterministic phases offline.
-The base project.yaml and library API remain keyless and offline so tests, recovery
+The base project.json and library API remain keyless and offline so tests, recovery
 and non-Buduunkhad projects never send data implicitly. Dry runs (`run --dry-run`)
 require no raw data. Live provider execution requires
 `run --ai --ai-approved-by "NAME" --ai-source SOURCE_ID`, package-level egress
@@ -44,7 +48,7 @@ rejected there.
 
 Command-line entry points
 -------------------------
-    mining_pipeline list | info | toolchain | validate | methodology-status | run | results | publish | backup-raw
+    mining_pipeline list | info | toolchain | validate | workflow-catalog | methodology-status | run | results | publish | backup-raw
     mining_pipeline ai snapshot-create | snapshot-verify | prepare | approve-egress
                   | execute | ingest-response | process-response | evaluate
                   | inspect-job
@@ -54,10 +58,11 @@ Command-line entry points
 
 Where things live
 -----------------
-- Agent permissions, safety and implemented-state summary: AGENTS.md (the only
-  tracked Markdown file).
+- Agent permissions, safety and implemented-state summary: AGENTS.md.
+- Governing consolidated workflow specification: docs_v2/. It separates the phase
+  chain, product contracts, evidence decisions, magnetics, and delivery rules.
 - Methodology authority, append-only decisions and operational readiness:
-  config/methodology/ (versioned YAML contracts).
+  config/methodology/ (subordinate value-only JSON validated by typed Python contracts).
 - Reviewed methodology source mirrors: docs/methodology/. Each approved
   document exception is bound to an exact repository path, SHA-256, byte size
   and verified snapshot identity by the authority and repository-policy contracts.

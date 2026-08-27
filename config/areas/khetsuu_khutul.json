@@ -1,0 +1,123 @@
+{
+  "schema_version": "2.0.0",
+  "project": {
+    "name": "Khetsuu Khutul",
+    "project_code": "XV-022905",
+    "license_code": "L22905",
+    "slug": "khetsuu_khutul",
+    "data_prefix_code": "XV022905"
+  },
+  "crs": {
+    "target_epsg": 32646,
+    "target_name": "WGS 84 / UTM Zone 46N",
+    "source_geographic_epsg": 4326
+  },
+  "paths": {
+    "raw_root": "data/00_Raw_Files_Archive",
+    "output_root": "outputs",
+    "runs_root": "runs",
+    "raw_archive": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/raw",
+    "phase07_journal_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/raw/3. Geochemistry/2. Processed_Data/1. Stream_Sediment_Geochemistry/20260105_KH_GEOCHEM/KH_RO_20260105.csv",
+    "phase07_geochem_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/raw/3. Geochemistry/1. Raw_Data/1. Laboratory_Assay/1. 2025",
+    "phase08_journal_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/raw/3. Geochemistry/2. Processed_Data/1. Stream_Sediment_Geochemistry/20260105_KH_GEOCHEM/KH_SS_20260105.csv",
+    "phase08_geochem_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/raw/3. Geochemistry/1. Raw_Data/1. Laboratory_Assay/1. 2025",
+    "phase10_magnetic_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/raw/2. Geophysics/2. Processed_Data/1. Magnetic_Survey",
+    "phase11_magnetic_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/raw/2. Geophysics/2. Processed_Data/1. Magnetic_Survey"
+  },
+  "input_register": {
+    "path": "config/khetsuu_khutul_register.csv",
+    "phase_binding": "primary_phase"
+  },
+  "boundary": {
+    "input_no": 1,
+    "buffers_m": [
+      500,
+      1000,
+      5000,
+      10000,
+      20000,
+      25000
+    ]
+  },
+  "evidence_groups": [
+    {
+      "group_no": 1,
+      "name": "1. Mapping & Sampling",
+      "count": 39
+    },
+    {
+      "group_no": 2,
+      "name": "2. Geophysics",
+      "count": 5
+    },
+    {
+      "group_no": 3,
+      "name": "3. Geochemistry",
+      "count": 20
+    }
+  ],
+  "master_gpkg_layers": [
+    {
+      "name": "license_boundary",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "geology_units_polygon",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "faults_structures_line",
+      "geometry": "LineString"
+    },
+    {
+      "name": "intrusive_contacts_line",
+      "geometry": "LineString"
+    },
+    {
+      "name": "mineral_occurrences_point",
+      "geometry": "Point"
+    },
+    {
+      "name": "stream_sediment_anomaly_polygon",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "heavy_mineral_anomaly_polygon",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "lineament_interpretation_line",
+      "geometry": "LineString"
+    },
+    {
+      "name": "preliminary_prospect_polygon",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "target_polygon",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "field_observation_point",
+      "geometry": "Point"
+    },
+    {
+      "name": "sample_point",
+      "geometry": "Point"
+    },
+    {
+      "name": "pXRF_reading_table",
+      "geometry": "None"
+    }
+  ],
+  "confidence_levels": [
+    "High",
+    "Medium",
+    "Low",
+    "Needs verification"
+  ],
+  "versioning": {
+    "default_version": 1,
+    "draft_suffix": "_DRAFT"
+  }
+}

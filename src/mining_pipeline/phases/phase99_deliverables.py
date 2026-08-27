@@ -15,7 +15,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from mining_pipeline.core import deliverables, drone_survey, qgis_project, toolchain
+from mining_pipeline.core import deliverables, drone_survey, qgis_project, toolchain, vrt_mosaic
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
 from mining_pipeline.products import report_docx
@@ -129,8 +129,9 @@ class Phase99Deliverables(Phase):
             )
 
         self._package_root = root
+        phase_artifacts = {phase_id: ctx.output_artifacts_for(phase_id) for phase_id in phase_dirs}
         self._collected, self._missing_phases, self._duplicates = deliverables.collect(
-            phase_dirs, root
+            phase_dirs, phase_artifacts, root
         )
         if not self._collected:
             raise Phase99DataError(
@@ -194,16 +195,31 @@ class Phase99Deliverables(Phase):
         """
 
         mapping = {
-            item.source_path: item.packaged_path
+            item.source_path.resolve(): item.packaged_path.resolve()
             for item in self._collected
             if item.packaged_path is not None and item.source_path.suffix.casefold() != ".qgz"
         }
+        for item in self._collected:
+            if item.source_path.suffix.casefold() != ".vrt" or item.packaged_path is None:
+                continue
+            try:
+                vrt_mosaic.copy_vrt_rebased(
+                    item.source_path,
+                    item.packaged_path,
+                    copied_sources=mapping,
+                    require_mapped_sources=True,
+                )
+            except (vrt_mosaic.VrtMosaicError, OSError) as exc:
+                self._unrebased_projects.append(f"{item.package_name}: {exc}")
         for item in self._collected:
             if item.source_path.suffix.casefold() != ".qgz" or item.packaged_path is None:
                 continue
             try:
                 qgis_project.copy_qgz_rebased(
-                    item.source_path, item.packaged_path, copied_sources=mapping
+                    item.source_path,
+                    item.packaged_path,
+                    copied_sources=mapping,
+                    require_mapped_sources=True,
                 )
             except (ValueError, OSError) as exc:
                 self._unrebased_projects.append(f"{item.package_name}: {exc}")
@@ -227,7 +243,7 @@ class Phase99Deliverables(Phase):
         self._naming = deliverables.naming_findings([item.name for item in self._collected])
         expected = f"EPSG:{ctx.config.target_epsg}"
         for item in self._collected:
-            path = item.packaged_path if item.copied else item.source_path
+            path = item.packaged_path or item.source_path
             if path is None or path.suffix.casefold() not in deliverables.SPATIAL_SUFFIXES:
                 continue
             crs = deliverables.crs_of(path)
@@ -241,6 +257,10 @@ class Phase99Deliverables(Phase):
         # A project that could not be rebased has broken layers however cleanly its ZIP opens.
         self._unreadable.extend(
             f"packaged project not rebased: {finding}" for finding in self._unrebased_projects
+        )
+        self._unreadable.extend(
+            f"packaged project has an external or invalid datasource: {finding}"
+            for finding in self._externally_linked_projects
         )
         self._notes.extend(self._externally_linked_projects)
         if self._missing_phases:
@@ -464,7 +484,7 @@ class Phase99Deliverables(Phase):
                     "file_name": item.name,
                     "file_type": path.suffix.casefold().lstrip("."),
                     "source_input": raw_inputs.get(
-                        item.source_phase, "campaign acquisition (no registered raw input)"
+                        item.source_phase, "derived product with no raw-input mapping"
                     ),
                     "processing_phase": item.source_phase,
                     "source_location": str(item.source_path),
@@ -868,7 +888,7 @@ class Phase99Deliverables(Phase):
 def _datasource_resolves_inside(
     datasource: str, project_dir: Path, package_root: Path | None
 ) -> bool:
-    """Whether a maplayer datasource points at a file inside the package tree."""
+    """Whether a map layer resolves to an openable dataset inside the package tree."""
 
     path_part = datasource.partition("|")[0]
     if not path_part:
@@ -882,9 +902,32 @@ def _datasource_resolves_inside(
         return False
     if not resolved.is_file():
         return False
-    if package_root is None:
-        return True
-    return resolved.is_relative_to(package_root.resolve())
+    inside = True if package_root is None else resolved.is_relative_to(package_root.resolve())
+    if not inside:
+        return False
+    suffix = resolved.suffix.casefold()
+    try:
+        if suffix == ".gpkg":
+            import fiona
+
+            parameters = {
+                key.casefold(): value.strip("'\"")
+                for token in datasource.split("|")[1:]
+                if "=" in token
+                for key, value in (token.split("=", 1),)
+            }
+            layer = parameters.get("layername")
+            if layer is None or layer not in fiona.listlayers(deliverables.long_path(resolved)):
+                return False
+            with fiona.open(deliverables.long_path(resolved), layer=layer):
+                pass
+        elif suffix in {".tif", ".tiff", ".vrt"}:
+            deliverables._open_raster(resolved)
+            if suffix == ".vrt":
+                deliverables.validate_vrt_sources(resolved, required_root=package_root)
+    except Exception:  # noqa: BLE001 - a failed provider open is a closure failure
+        return False
+    return True
 
 
 def _raw_inputs_by_phase(phase_ids: set[str]) -> dict[str, str]:
@@ -895,12 +938,27 @@ def _raw_inputs_by_phase(phase_ids: set[str]) -> dict[str, str]:
     producing phase's registered numbers, and campaign-acquired phases say so explicitly.
     """
 
+    from functools import cache
+
     from mining_pipeline.engine.phase_registry import phase_spec
 
     lineage: dict[str, str] = {}
+
+    @cache
+    def numbers_for(phase_id: str) -> frozenset[int]:
+        spec = phase_spec(phase_id)
+        direct = set(spec.load_class().input_numbers)
+        predecessors = (spec.required_predecessors | spec.optional_predecessors) & phase_ids
+        for predecessor in predecessors:
+            direct.update(numbers_for(predecessor))
+        return frozenset(direct)
+
     for phase_id in sorted(phase_ids):
+        if phase_id == "99":
+            lineage[phase_id] = "derived package control from sealed phase products"
+            continue
         try:
-            numbers = phase_spec(phase_id).load_class().input_numbers
+            numbers = sorted(numbers_for(phase_id))
         except (ValueError, RuntimeError, TypeError, ImportError):
             continue
         if numbers:

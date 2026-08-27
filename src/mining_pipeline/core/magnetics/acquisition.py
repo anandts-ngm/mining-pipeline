@@ -1,0 +1,373 @@
+"""MagArrow input discovery and hash-addressed converter cache."""
+
+from __future__ import annotations
+
+import csv
+import json
+import os
+import tempfile
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from pathlib import Path
+
+from mining_pipeline.core.magnetic_processing import (
+    _run_converter,
+    _validate_export,
+    discover_magarrow_converter,
+)
+from mining_pipeline.core.magnetics.contracts import (
+    CampaignInputs,
+    ExportSet,
+    MagneticCampaignError,
+)
+
+_DATA_SUFFIXES = frozenset({".magdata", ".csv", ".txt", ".parquet"})
+_REGENERABLE_NAMES = ("_10hz", "_100hz", "_1000hz")
+
+
+def discover_campaign(root: Path) -> CampaignInputs:
+    root = Path(root)
+    if not root.is_dir():
+        raise MagneticCampaignError(f"magnetic campaign root does not exist: {root}")
+    survey: list[Path] = []
+    base: list[Path] = []
+    compensation: list[Path] = []
+    navigation: list[Path] = []
+    ignored: list[Path] = []
+    for path in sorted(item for item in root.rglob("*") if item.is_file()):
+        suffix = path.suffix.casefold()
+        if suffix not in _DATA_SUFFIXES:
+            ignored.append(path)
+            continue
+        relative = path.relative_to(root).as_posix().casefold()
+        stem = path.stem.casefold()
+        if suffix == ".magdata":
+            survey.append(path)
+        elif any(
+            token in relative
+            for token in ("compensation", "calibration", "vendor_comp", "heading_comp")
+        ):
+            compensation.append(path)
+        elif any(token in relative for token in ("base", "diurnal")):
+            base.append(path)
+        elif any(token in relative for token in ("navigation", "trajectory", "rtk", "ppk")):
+            navigation.append(path)
+        elif any(token in stem for token in _REGENERABLE_NAMES):
+            ignored.append(path)
+        elif suffix in {".csv", ".txt", ".parquet"}:
+            survey.append(path)
+        else:
+            ignored.append(path)
+    if not survey:
+        raise MagneticCampaignError(f"no native or normalized survey data found under {root}")
+    return CampaignInputs(
+        root=root,
+        survey=tuple(survey),
+        base=tuple(base),
+        vendor_compensation=tuple(compensation),
+        navigation=tuple(navigation),
+        ignored=tuple(ignored),
+    )
+
+
+def build_export_cache(
+    inputs: CampaignInputs,
+    cache_root: Path,
+    *,
+    converter_path: Path | None = None,
+    refresh: bool = False,
+) -> tuple[ExportSet, ...]:
+    native = tuple(path for path in inputs.survey if path.suffix.casefold() == ".magdata")
+    if not native:
+        return ()
+    converter = discover_magarrow_converter(converter_path)
+    converter_hash = sha256(converter)
+    return tuple(
+        _cache_native_file(path, Path(cache_root), converter, converter_hash, refresh=refresh)
+        for path in native
+    )
+
+
+def _cache_native_file(
+    source: Path,
+    cache_root: Path,
+    converter: Path,
+    converter_hash: str,
+    *,
+    refresh: bool,
+) -> ExportSet:
+    source_hash = sha256(source)
+    directory = cache_root / source_hash / converter_hash
+    directory.mkdir(parents=True, exist_ok=True)
+    result = ExportSet(
+        source=source,
+        source_sha256=source_hash,
+        converter_sha256=converter_hash,
+        cache_dir=directory,
+        csv_10hz=directory / "survey_10hz.csv",
+        parquet_100hz=directory / "survey_100hz.parquet",
+        parquet_1000hz=directory / "survey_1000hz.parquet",
+        metadata=directory / "cache.json",
+    )
+    if not refresh and _cache_is_valid(result):
+        return result
+    _run_converter(converter, source, result.csv_10hz, 10)
+    for rate, destination in ((100, result.parquet_100hz), (1000, result.parquet_1000hz)):
+        _convert_to_parquet(converter, source, destination, rate)
+    payload = {
+        "format_version": "1.0.0",
+        "created_at": datetime.now(UTC).isoformat(),
+        "source": str(source.resolve()),
+        "source_sha256": source_hash,
+        "source_size": source.stat().st_size,
+        "converter": str(converter.resolve()),
+        "converter_sha256": converter_hash,
+        "artifacts": {
+            "10_hz_csv": {"path": result.csv_10hz.name, "sha256": sha256(result.csv_10hz)},
+            "100_hz_parquet": {
+                "path": result.parquet_100hz.name,
+                "sha256": sha256(result.parquet_100hz),
+            },
+            "1000_hz_parquet": {
+                "path": result.parquet_1000hz.name,
+                "sha256": sha256(result.parquet_1000hz),
+            },
+        },
+    }
+    _atomic_json(result.metadata, payload)
+    return result
+
+
+def _cache_is_valid(result: ExportSet) -> bool:
+    try:
+        payload = json.loads(result.metadata.read_text(encoding="utf-8"))
+        if (
+            payload.get("source_sha256") != result.source_sha256
+            or payload.get("converter_sha256") != result.converter_sha256
+        ):
+            return False
+        artifacts = payload["artifacts"]
+        expected = {
+            "10_hz_csv": result.csv_10hz,
+            "100_hz_parquet": result.parquet_100hz,
+            "1000_hz_parquet": result.parquet_1000hz,
+        }
+        for role, path in expected.items():
+            record = artifacts.get(role)
+            if (
+                not isinstance(record, dict)
+                or not path.is_file()
+                or path.stat().st_size < 1
+                or record.get("path") != path.name
+                or record.get("sha256") != sha256(path)
+            ):
+                return False
+        return True
+    except (KeyError, OSError, TypeError, ValueError, json.JSONDecodeError):
+        return False
+
+
+def _convert_to_parquet(converter: Path, source: Path, destination: Path, rate_hz: int) -> None:
+    try:
+        import pyarrow as pa
+        import pyarrow.parquet as parquet
+    except ImportError as exc:  # pragma: no cover - exercised by minimal installations
+        raise MagneticCampaignError(
+            "full-rate MagArrow caching requires the optional 'magnetics' dependencies"
+        ) from exc
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
+        csv_path = Path(temporary) / f"survey_{rate_hz}hz.csv"
+        _run_converter(converter, source, csv_path, rate_hz)
+        _validate_export(csv_path)
+        staged = Path(temporary) / destination.name
+        writer = None
+        with csv_path.open("r", encoding="utf-8-sig", errors="replace", newline="") as input_stream:
+            reader = csv.reader(input_stream)
+            raw_header = next(reader, None)
+            if not raw_header:
+                raise MagneticCampaignError(f"official {rate_hz} Hz export has no header")
+            header = _unique_headers(raw_header)
+            columns = [[] for _name in header]
+            try:
+                for row in reader:
+                    if len(row) > len(header):
+                        row = [*row[: len(header) - 1], ",".join(row[len(header) - 1 :])]
+                    elif len(row) < len(header):
+                        row = [*row, *([""] * (len(header) - len(row)))]
+                    for values, value in zip(columns, row, strict=True):
+                        values.append(value)
+                    if len(columns[0]) >= 20_000:
+                        writer = _write_string_batch(pa, parquet, staged, header, columns, writer)
+                        columns = [[] for _name in header]
+                if columns[0]:
+                    writer = _write_string_batch(pa, parquet, staged, header, columns, writer)
+            finally:
+                if writer is not None:
+                    writer.close()
+        if writer is None or not staged.is_file() or not staged.stat().st_size:
+            raise MagneticCampaignError(f"official {rate_hz} Hz export was empty: {source.name}")
+        os.replace(staged, destination)
+
+
+def _write_string_batch(pa, parquet, destination, header, columns, writer):
+    table = pa.table(
+        {
+            name: pa.array(values, type=pa.string())
+            for name, values in zip(header, columns, strict=True)
+        }
+    )
+    if writer is None:
+        writer = parquet.ParquetWriter(
+            destination,
+            table.schema,
+            compression="zstd",
+            compression_level=6,
+        )
+    writer.write_table(table)
+    return writer
+
+
+def _unique_headers(values: list[str]) -> list[str]:
+    counts: dict[str, int] = {}
+    result = []
+    for raw in values:
+        name = raw.strip() or "unnamed"
+        count = counts.get(name, 0)
+        counts[name] = count + 1
+        result.append(name if count == 0 else f"{name}_{count + 1}")
+    return result
+
+
+def read_export(path: Path):
+    import pandas as pd
+
+    path = Path(path)
+    if path.suffix.casefold() == ".parquet":
+        frame = pd.read_parquet(path)
+    else:
+        frame = pd.read_csv(
+            path,
+            sep="\t" if path.suffix.casefold() == ".txt" else ",",
+            low_memory=False,
+        )
+    return normalize_survey_frame(frame, source_name=path.stem)
+
+
+def normalize_survey_frame(frame, *, source_name: str):
+    import numpy as np
+    import pandas as pd
+
+    aliases = {str(column).strip().casefold().replace("_", ""): column for column in frame.columns}
+
+    def column(*names: str):
+        for name in names:
+            found = aliases.get(name.casefold().replace("_", ""))
+            if found is not None:
+                return frame[found]
+        return pd.Series(np.nan, index=frame.index)
+
+    timestamps = column("timestamp_utc", "timestamp")
+    if timestamps.isna().all() and "Date" in frame and "Time" in frame:
+        timestamps = (
+            frame["Date"].astype(str).str.strip() + " " + frame["Time"].astype(str).str.strip()
+        )
+    timestamp_utc = pd.to_datetime(timestamps, utc=True, errors="coerce", format="mixed")
+    result = frame.copy()
+    result["timestamp_utc"] = timestamp_utc
+    result["latitude"] = pd.to_numeric(column("latitude", "lat"), errors="coerce")
+    result["longitude"] = pd.to_numeric(column("longitude", "lon", "long"), errors="coerce")
+    result["mag_nt"] = pd.to_numeric(
+        column("mag_nt", "mag", "total_field_nt", "field_nt"), errors="coerce"
+    )
+    result["mag_valid"] = (
+        pd.to_numeric(column("magvalid", "mag_valid"), errors="coerce").fillna(1).astype(int)
+    )
+    result["track_deg"] = pd.to_numeric(
+        column("track", "track_deg", "heading_deg"), errors="coerce"
+    )
+    result["speed_knots"] = pd.to_numeric(column("speedoverground", "speed_knots"), errors="coerce")
+    result["gps_altitude_m"] = pd.to_numeric(column("altitude", "gps_altitude_m"), errors="coerce")
+    result["location_source"] = column("locationsource", "location_source").astype("string")
+    result["source_file"] = source_name
+    return result
+
+
+def sha256(path: Path) -> str:
+    digest = __import__("hashlib").sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def reclaim_verified_legacy_exports(
+    exports: tuple[ExportSet, ...], legacy_roots: tuple[Path, ...]
+) -> dict[str, int]:
+    """Remove only regenerable CSV exports proven equal to the new cache."""
+
+    reclaimed = 0
+    removed = 0
+    for export in exports:
+        for root in legacy_roots:
+            root = Path(root)
+            if not root.is_dir() or root.resolve() == export.cache_dir.resolve():
+                continue
+            for candidate in root.rglob(f"{export.source.stem}_10Hz.csv"):
+                if candidate.resolve() == export.csv_10hz.resolve():
+                    continue
+                if sha256(candidate) == sha256(export.csv_10hz):
+                    reclaimed += candidate.stat().st_size
+                    candidate.unlink()
+                    removed += 1
+            for candidate in root.rglob(f"{export.source.stem}_100Hz.csv"):
+                if _csv_equals_parquet(candidate, export.parquet_100hz):
+                    reclaimed += candidate.stat().st_size
+                    candidate.unlink()
+                    removed += 1
+    return {"files_removed": removed, "bytes_reclaimed": reclaimed}
+
+
+def _csv_equals_parquet(csv_path: Path, parquet_path: Path) -> bool:
+    try:
+        import pyarrow as pa
+        import pyarrow.parquet as parquet
+
+        parquet_file = parquet.ParquetFile(parquet_path)
+        with csv_path.open("r", encoding="utf-8-sig", errors="replace", newline="") as stream:
+            reader = csv.reader(stream)
+            raw_header = next(reader, None)
+            if not raw_header:
+                return False
+            header = _unique_headers(raw_header)
+            if parquet_file.schema_arrow.names != header:
+                return False
+            for batch in parquet_file.iter_batches(batch_size=20_000):
+                columns = pa.Table.from_batches([batch]).to_pydict()
+                for index in range(batch.num_rows):
+                    row = next(reader, None)
+                    if row is None:
+                        return False
+                    if len(row) > len(header):
+                        row = [*row[: len(header) - 1], ",".join(row[len(header) - 1 :])]
+                    elif len(row) < len(header):
+                        row = [*row, *("" for _ in range(len(header) - len(row)))]
+                    if any(
+                        row[position] != columns[name][index]
+                        for position, name in enumerate(header)
+                    ):
+                        return False
+            return next(reader, None) is None
+    except (ImportError, OSError, ValueError):
+        return False
+
+
+def _atomic_json(path: Path, payload: Mapping[str, object]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", suffix=".json", dir=path.parent, delete=False
+    ) as stream:
+        json.dump(payload, stream, indent=2)
+        stream.write("\n")
+        temporary = Path(stream.name)
+    os.replace(temporary, path)

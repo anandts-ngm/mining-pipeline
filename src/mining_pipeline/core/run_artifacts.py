@@ -21,8 +21,14 @@ DELIVERABLE_SUFFIXES: Final[frozenset[str]] = frozenset(
         ".json",
         ".txt",
         ".tif",
+        ".tiff",
         ".vrt",
+        ".las",
+        ".laz",
         ".zip",
+        ".parquet",
+        ".vtk",
+        ".vtu",
     }
 )
 _LEGACY_SEALED_ONLY_DELIVERABLE_SUFFIXES: Final[frozenset[str]] = frozenset(

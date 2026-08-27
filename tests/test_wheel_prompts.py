@@ -42,8 +42,8 @@ def test_installed_wheel_loads_packaged_prompt_registry(tmp_path: Path) -> None:
         "mining_pipeline/core/prospect_scoring.py",
         "mining_pipeline/geospatial_ai/phase03_source_workflow.py",
         "mining_pipeline/readiness_cli.py",
-        "mining_pipeline/prompt_data/registry.yaml",
-        "mining_pipeline/prompt_data/prompt-lock.yaml",
+        "mining_pipeline/prompt_data/registry.json",
+        "mining_pipeline/prompt_data/prompt-lock.json",
         "mining_pipeline/prompt_data/fixtures/document_extraction/1.0.0/system.txt",
         "mining_pipeline/prompt_data/fixtures/document_extraction/1.0.0/user.txt",
         "mining_pipeline/prompt_data/fixtures/feature_critique/1.0.0/system.txt",
@@ -57,19 +57,19 @@ def test_installed_wheel_loads_packaged_prompt_registry(tmp_path: Path) -> None:
         "mining_pipeline/prompt_data/vertical/feature_critique/1.0.0/system.txt",
         "mining_pipeline/prompt_data/vertical/feature_critique/1.0.0/user.txt",
         "mining_pipeline/schema_data/contracts.json",
-        "mining_pipeline/methodology_data/authority.yaml",
-        "mining_pipeline/methodology_data/automation_boundaries.yaml",
-        "mining_pipeline/methodology_data/automation_readiness.yaml",
-        "mining_pipeline/methodology_data/execution_policy.yaml",
-        "mining_pipeline/methodology_data/discrepancies.yaml",
-        "mining_pipeline/methodology_data/phase00.yaml",
-        "mining_pipeline/methodology_data/phase01.yaml",
-        "mining_pipeline/methodology_data/phase02.yaml",
-        "mining_pipeline/methodology_data/phase02_processing.yaml",
-        "mining_pipeline/methodology_data/phase03.yaml",
-        "mining_pipeline/methodology_data/phase04.yaml",
-        "mining_pipeline/methodology_data/phase04_migration.yaml",
-        "mining_pipeline/methodology_data/phase05.yaml",
+        "mining_pipeline/methodology_data/authority.json",
+        "mining_pipeline/methodology_data/automation_boundaries.json",
+        "mining_pipeline/methodology_data/automation_readiness.json",
+        "mining_pipeline/methodology_data/execution_policy.json",
+        "mining_pipeline/methodology_data/discrepancies.json",
+        "mining_pipeline/methodology_data/phase00.json",
+        "mining_pipeline/methodology_data/phase01.json",
+        "mining_pipeline/methodology_data/phase02.json",
+        "mining_pipeline/methodology_data/phase02_processing.json",
+        "mining_pipeline/methodology_data/phase03.json",
+        "mining_pipeline/methodology_data/phase04.json",
+        "mining_pipeline/methodology_data/phase04_migration.json",
+        "mining_pipeline/methodology_data/phase05.json",
     }
     assert expected_resources <= names
     subprocess.run(
@@ -143,7 +143,7 @@ phase04_migration = load_phase04_migration_contract()
 readiness = load_automation_readiness()
 execution_policy = load_execution_policy()
 phase02_processing = load_phase02_processing_contract()
-assert len(methodology_resource_bytes("authority.yaml")) > 100
+assert len(methodology_resource_bytes("authority.json")) > 100
 assert len(_methodology_contract_identity(["00"])) == 64
 assert prompt.components[0].text
 assert critic.components[0].text

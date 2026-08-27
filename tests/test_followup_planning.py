@@ -93,8 +93,12 @@ def _corridors() -> gpd.GeoDataFrame:
     )
 
 
+def _boundary():
+    return Polygon([(-1000, -1000), (6000, -1000), (6000, 2000), (-1000, 2000)])
+
+
 def test_trenches_cross_the_trend_and_skip_no_go_ground():
-    trenches = fp.propose_trenches(_corridors(), _targets())
+    trenches = fp.propose_trenches(_corridors(), _targets(), _boundary())
     assert len(trenches) == 1
     trench = trenches.iloc[0]
     assert trench["target_id"] == "BUD-TGT-0001"
@@ -108,7 +112,12 @@ def test_trenches_cross_the_trend_and_skip_no_go_ground():
 
 def test_survey_lines_cross_the_target_trend_and_respect_decisions():
     ip_lines = fp.propose_survey_lines(
-        _targets(), kind="IP", line_spacing_m=200.0, maximum_lines=3, decisions=("GO",)
+        _targets(),
+        _boundary(),
+        kind="IP",
+        line_spacing_m=200.0,
+        maximum_lines=3,
+        decisions=("GO",),
     )
     assert set(ip_lines["target_id"]) == {"BUD-TGT-0001"}
     assert len(ip_lines) == 3
@@ -116,6 +125,7 @@ def test_survey_lines_cross_the_target_trend_and_respect_decisions():
     assert all(abs(azimuth - 0.0) < 1e-6 for azimuth in ip_lines["azimuth_deg"] % 180)
     magnetics = fp.propose_survey_lines(
         _targets(),
+        _boundary(),
         kind="MAG",
         line_spacing_m=100.0,
         maximum_lines=5,
@@ -125,7 +135,7 @@ def test_survey_lines_cross_the_target_trend_and_respect_decisions():
 
 
 def test_infill_covers_open_corridors_with_qc_slots():
-    infill = fp.propose_infill_points(_corridors(), _targets())
+    infill = fp.propose_infill_points(_corridors(), _targets(), _boundary())
     assert len(infill)
     assert set(infill["corridor_id"]) == {"COR-01"}
     qc = infill[infill["qaqc_type"] != ""]
@@ -134,8 +144,8 @@ def test_infill_covers_open_corridors_with_qc_slots():
 
 def test_collars_stand_off_and_stay_unapproved():
     targets = _targets()
-    trenches = fp.propose_trenches(_corridors(), targets)
-    collars = fp.propose_drill_collars(trenches, targets)
+    trenches = fp.propose_trenches(_corridors(), targets, _boundary())
+    collars = fp.propose_drill_collars(trenches, targets, _boundary())
     assert len(collars) == 1
     collar = collars.iloc[0]
     assert collar["target_id"] == "BUD-TGT-0001"
@@ -160,22 +170,80 @@ def test_readiness_never_reads_drill_ready_before_the_ground_work():
 
 def test_work_quantities_sequence_and_leave_costs_open():
     targets = _targets()
-    trenches = fp.propose_trenches(_corridors(), targets)
+    trenches = fp.propose_trenches(_corridors(), targets, _boundary())
     ip_lines = fp.propose_survey_lines(
-        targets, kind="IP", line_spacing_m=200.0, maximum_lines=3, decisions=("GO",)
+        targets,
+        _boundary(),
+        kind="IP",
+        line_spacing_m=200.0,
+        maximum_lines=3,
+        decisions=("GO",),
     )
     magnetics = fp.propose_survey_lines(
         targets,
+        _boundary(),
         kind="MAG",
         line_spacing_m=100.0,
         maximum_lines=5,
         decisions=("GO", "CONDITIONAL_GO"),
     )
-    infill = fp.propose_infill_points(_corridors(), targets)
-    collars = fp.propose_drill_collars(trenches, targets)
+    infill = fp.propose_infill_points(_corridors(), targets, _boundary())
+    collars = fp.propose_drill_collars(trenches, targets, _boundary())
     quantities = fp.work_quantities(trenches, ip_lines, magnetics, infill, collars)
     by_type = quantities.set_index("work_type")
     assert by_type.loc["trench_excavation", "quantity"] == pytest.approx(120.0)
     assert by_type.loc["scout_drilling", "sequence"] == 4
     assert pd.isna(by_type["estimated_cost"]).all()
     assert "trench_excavation" in str(by_type.loc["scout_drilling", "dependency"])
+
+
+def test_proposals_are_clipped_or_filtered_to_boundary():
+    targets = _targets()
+    boundary = Polygon([(100, 50), (900, 50), (900, 350), (100, 350)])
+    lines = fp.propose_survey_lines(
+        targets,
+        boundary,
+        kind="IP",
+        line_spacing_m=200.0,
+        maximum_lines=3,
+        decisions=("GO",),
+    )
+    infill = fp.propose_infill_points(_corridors(), targets, boundary)
+    assert len(lines)
+    assert lines.geometry.covered_by(boundary).all()
+    assert infill.geometry.covered_by(boundary).all()
+
+
+def test_survey_lines_are_topologically_inside_a_skewed_boundary():
+    targets = _targets().iloc[[0]].copy()
+    targets.geometry = [Point(322_700, 5_091_400).buffer(1_500, quad_segs=64)]
+    boundary = Polygon(
+        [
+            (322_000.123456, 5_090_000.111111),
+            (324_000.987654, 5_090_500.333333),
+            (323_500.222222, 5_093_000.777777),
+            (321_500.444444, 5_092_500.555555),
+        ]
+    )
+
+    lines = fp.propose_survey_lines(
+        targets,
+        boundary,
+        kind="IP",
+        line_spacing_m=200.0,
+        maximum_lines=10,
+        decisions=("GO",),
+    )
+
+    assert len(lines) == 10
+    assert lines.geometry.covered_by(boundary).all()
+
+
+def test_no_corridor_empty_schema_does_not_break_collar_generation():
+    targets = _targets()
+    trenches = fp.empty_trenches(targets.crs)
+    assert "target_id" in trenches.columns
+    collars = fp.propose_drill_collars(trenches, targets, _boundary())
+    assert collars.empty
+    assert "target_id" in collars.columns
+    assert fp.drill_traces(collars).empty

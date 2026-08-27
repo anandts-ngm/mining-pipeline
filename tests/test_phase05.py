@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import struct
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -19,7 +20,14 @@ from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase05_drone_lidar import Phase05DroneLidar
 
 
-def _raster(path: Path, *, x: float, bands: int = 1, dtype: str = "float32") -> Path:
+def _raster(
+    path: Path,
+    *,
+    x: float,
+    bands: int = 1,
+    dtype: str = "float32",
+    crs: object = "EPSG:32647",
+) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     data = np.arange(36, dtype=dtype).reshape(6, 6)
     profile = {
@@ -28,7 +36,7 @@ def _raster(path: Path, *, x: float, bands: int = 1, dtype: str = "float32") -> 
         "width": 6,
         "count": bands,
         "dtype": dtype,
-        "crs": "EPSG:32647",
+        "crs": crs,
         "transform": from_origin(x, 5_096_000, 1, 1),
         "nodata": -9999 if dtype == "float32" else 0,
     }
@@ -240,6 +248,44 @@ def test_phase05_postflight_slice_produces_real_outputs(project, monkeypatch):
         assert all(abs(value) < 1e30 for value in bounds), (
             f"{layer.findtext('layername')} stretches over the whole float range"
         )
+
+
+def test_coverage_falls_back_to_target_crs_terrain_and_keeps_empty_schema(tmp_path):
+    campaign = _campaign(tmp_path / "campaign")
+    survey = drone_survey.inspect_survey(campaign, target_epsg=32647)
+    first = survey.blocks[0]
+    assert first.dom is not None
+    blocks = (
+        replace(first, colour_ortho=None, dom=replace(first.dom, epsg=4326)),
+        *survey.blocks[1:],
+    )
+    survey = replace(survey, blocks=blocks)
+
+    coverage = drone_survey.coverage_geodataframe(survey, target_epsg=32647)
+
+    first_coverage = coverage[coverage["block_id"] == first.block_id].iloc[0]
+    assert first_coverage["ortho_src"] == "point-cloud DSM footprint"
+    assert "orthomosaic CRS" in first_coverage["data_gap"]
+
+    empty = drone_survey.coverage_geodataframe(replace(survey, blocks=()), target_epsg=32647)
+    assert empty.empty
+    assert "geometry" in empty.columns
+
+
+def test_inspect_raster_uses_horizontal_epsg_from_compound_crs(tmp_path):
+    from pyproj import CRS
+    from pyproj.crs import CompoundCRS
+
+    compound = CompoundCRS(
+        "WGS 84 / UTM zone 47N + Baltic 1977 height",
+        [CRS.from_epsg(32647), CRS.from_epsg(5705)],
+    )
+    path = _raster(tmp_path / "compound.tif", x=314_000, crs=compound.to_wkt())
+
+    metadata = drone_survey.inspect_raster(path, tmp_path)
+
+    assert metadata.open_status == "pass"
+    assert metadata.epsg == 32647
 
 
 def test_phase05_source_identity_detects_metadata_change(project):

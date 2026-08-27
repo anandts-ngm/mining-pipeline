@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
-import yaml
 from typer.testing import CliRunner
 
 from mining_pipeline.cli import app
@@ -14,21 +14,21 @@ runner = CliRunner()
 
 
 def _legacy_copy(source: Path, destination: Path) -> None:
-    document = yaml.safe_load(source.read_text(encoding="utf-8"))
+    document = json.loads(source.read_text(encoding="utf-8"))
     document.pop("schema_version")
-    destination.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    destination.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 
 
 def test_config_migrate_defaults_to_a_new_file_and_refuses_replacement(project) -> None:
     _config, _register, work = project
-    source = work / "config" / "areas" / "legacy.yaml"
-    _legacy_copy(source.with_name("buduunkhad.yaml"), source)
+    source = work / "config" / "areas" / "legacy.json"
+    _legacy_copy(source.with_name("buduunkhad.json"), source)
 
     migrated = runner.invoke(app, ["config", "migrate", "--config", str(source)])
-    destination = source.with_name("legacy.v2.yaml")
+    destination = source.with_name("legacy.v2.json")
     assert migrated.exit_code == 0, migrated.output
     assert destination.is_file()
-    assert yaml.safe_load(destination.read_text(encoding="utf-8"))["schema_version"] == (
+    assert json.loads(destination.read_text(encoding="utf-8"))["schema_version"] == (
         CURRENT_CONFIG_SCHEMA_VERSION
     )
 
@@ -39,8 +39,8 @@ def test_config_migrate_defaults_to_a_new_file_and_refuses_replacement(project) 
 
 def test_config_migrate_in_place_is_an_explicit_atomic_replacement(project) -> None:
     _config, _register, work = project
-    source = work / "config" / "areas" / "legacy.yaml"
-    _legacy_copy(source.with_name("buduunkhad.yaml"), source)
+    source = work / "config" / "areas" / "legacy.json"
+    _legacy_copy(source.with_name("buduunkhad.json"), source)
 
     result = runner.invoke(
         app,
@@ -49,6 +49,6 @@ def test_config_migrate_in_place_is_an_explicit_atomic_replacement(project) -> N
 
     assert result.exit_code == 0, result.output
     assert "legacy -> 2.0.0" in result.output
-    assert yaml.safe_load(source.read_text(encoding="utf-8"))["schema_version"] == (
+    assert json.loads(source.read_text(encoding="utf-8"))["schema_version"] == (
         CURRENT_CONFIG_SCHEMA_VERSION
     )

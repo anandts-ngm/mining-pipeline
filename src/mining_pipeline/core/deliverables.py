@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import zipfile
+from csv import reader as csv_reader
 from dataclasses import dataclass
 from datetime import UTC
-from pathlib import Path
-from typing import TYPE_CHECKING
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Any
+from xml.etree import ElementTree as ET
+
+from mining_pipeline.core.run_artifacts import (
+    RunOutputArtifact,
+    require_regular_file_under,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import pandas as pd
@@ -21,7 +29,9 @@ COPY_LIMIT_BYTES: int = 100 * 1024 * 1024
 FORBIDDEN_NAME_WORDS: tuple[str, ...] = ("final_final", "new", "copy", "last")
 
 #: Spatial suffixes the CRS check applies to.
-SPATIAL_SUFFIXES: frozenset[str] = frozenset({".gpkg", ".tif", ".tiff", ".laz", ".las"})
+SPATIAL_SUFFIXES: frozenset[str] = frozenset(
+    {".gpkg", ".tif", ".tiff", ".vrt", ".laz", ".las", ".parquet", ".vtk", ".vtu"}
+)
 
 
 def long_path(path: Path) -> str:
@@ -36,16 +46,6 @@ def long_path(path: Path) -> str:
     if len(text) > 240 and not text.startswith("\\\\?\\") and text[1:3] == ":\\":
         return "\\\\?\\" + text
     return text
-
-
-@dataclass(frozen=True)
-class CollectionRule:
-    """One phase's contribution to one package folder."""
-
-    source_phase: str
-    target_folder: str
-    patterns: tuple[str, ...]
-    role: str
 
 
 @dataclass(frozen=True)
@@ -74,102 +74,76 @@ class CollectedFile:
         return "archive stream (oversize)"
 
 
-#: What each phase hands the final package, mapped to the guide's nine folders. Every rule is
-#: optional at run time - an unbound phase becomes a completeness finding, not a crash.
-COLLECTION_PLAN: tuple[CollectionRule, ...] = (
-    CollectionRule("01", "02_GIS_GPKG_QGIS_QField", ("**/*.gpkg", "**/*.qgz"), "master GIS layers"),
-    CollectionRule("01", "01_Reports", ("**/*.pdf",), "project index maps"),
-    CollectionRule(
-        "02",
-        "03_Remote_Sensing_Products",
-        ("**/*.tif", "**/*.gpkg", "**/*.qgz", "**/*.pdf", "**/*.xlsx"),
-        "remote-sensing products",
-    ),
-    CollectionRule(
-        "03", "02_GIS_GPKG_QGIS_QField", ("**/*.gpkg", "**/*.qgz"), "geological evidence"
-    ),
-    CollectionRule("03", "01_Reports", ("**/*.docx", "**/*.pdf"), "geology reports"),
-    CollectionRule("04", "02_GIS_GPKG_QGIS_QField", ("**/*.gpkg", "**/*.qgz"), "prospect layers"),
-    CollectionRule("04", "01_Reports", ("**/*.docx", "**/*.pdf", "**/*.xlsx"), "prospect reports"),
-    CollectionRule(
-        "05",
-        "04_Drone_LiDAR_Orthomosaic_PointCloud",
-        ("**/*.tif", "**/*.vrt", "**/*.las", "**/*.laz", "**/*.gpkg", "**/*.qgz", "**/*.pdf"),
-        "drone and LiDAR products",
-    ),
-    CollectionRule("05", "01_Reports", ("**/*.docx", "**/*.xlsx"), "drone processing reports"),
-    CollectionRule(
-        "06",
-        "05_Field_Forms_and_pXRF_Registers",
-        ("**/*.gpkg", "**/*.qgz", "**/*.xlsx", "**/*.pdf"),
-        "field capture and pXRF screening",
-    ),
-    CollectionRule("06", "01_Reports", ("**/*.docx",), "recon reports"),
-    CollectionRule(
-        "07",
-        "06_Assay_and_QAQC_Tables",
-        ("**/*.xlsx",),
-        "rock-chip registers, assay import and QA/QC",
-    ),
-    CollectionRule("07", "02_GIS_GPKG_QGIS_QField", ("**/*.gpkg", "**/*.qgz"), "sampling database"),
-    CollectionRule("07", "01_Reports", ("**/*.docx", "**/*.pdf"), "sampling reports"),
-    CollectionRule(
-        "08",
-        "05_Field_Forms_and_pXRF_Registers",
-        ("**/*.xlsx",),
-        "orientation registers and comparison",
-    ),
-    CollectionRule(
-        "08", "02_GIS_GPKG_QGIS_QField", ("**/*.gpkg", "**/*.qgz"), "orientation points"
-    ),
-    CollectionRule("08", "01_Reports", ("**/*.docx", "**/*.pdf"), "orientation method reports"),
-    CollectionRule(
-        "09", "06_Assay_and_QAQC_Tables", ("**/*.xlsx",), "soil assay and QA/QC registers"
-    ),
-    CollectionRule(
-        "09", "02_GIS_GPKG_QGIS_QField", ("**/*.gpkg", "**/*.qgz"), "soil grid and anomalies"
-    ),
-    CollectionRule("09", "01_Reports", ("**/*.docx", "**/*.pdf"), "soil geochemistry reports"),
-    CollectionRule(
-        "10",
-        "02_GIS_GPKG_QGIS_QField",
-        ("01_Integrated_Evidence/**/*.gpkg", "00_QGIS_Master/**/*.qgz"),
-        "final integrated GIS environment",
-    ),
-    CollectionRule(
-        "10",
-        "07_Target_Ranking_and_Decision_Matrix",
-        ("02_Final_Targets/**/*", "04_Decision_Log/**/*"),
-        "final targets, ranking and decisions",
-    ),
-    CollectionRule(
-        "10",
-        "09_Final_Report_Package",
-        ("08_Final_Report/**/*", "07_Final_Maps/**/*"),
-        "integrated interpretation report and maps",
-    ),
-    CollectionRule(
-        "10",
-        "01_Reports",
-        ("03_Target_Sheets/**/*.docx", "06_Analytical_Confidence/**/*"),
-        "target sheets and analytical confidence",
-    ),
-    CollectionRule(
-        "11",
-        "08_Follow_Up_Work_Plans",
-        ("**/*.gpkg", "**/*.qgz", "**/*.xlsx", "**/*.docx", "**/*.pdf"),
-        "follow-up execution package",
-    ),
-)
+_PREDECESSOR_PHASES: tuple[str, ...] = tuple(f"{value:02d}" for value in range(1, 12))
+
+
+class DeliverablesError(RuntimeError):
+    """A sealed predecessor inventory cannot be collected exactly."""
+
+
+def _collection_route(phase_id: str, relative: PurePosixPath) -> tuple[str, str]:
+    """Map one declared phase artifact into the guide's nine-folder package."""
+
+    suffix = relative.suffix.casefold()
+    gis = "02_GIS_GPKG_QGIS_QField"
+    reports = "01_Reports"
+    if phase_id == "02":
+        return "03_Remote_Sensing_Products", "remote-sensing products"
+    if phase_id in {"01", "03", "04"}:
+        return (
+            (gis, "phase GIS evidence")
+            if suffix in {".gpkg", ".qgz"}
+            else (reports, "phase reports and registers")
+        )
+    if phase_id == "05":
+        return (
+            (reports, "drone processing reports and registers")
+            if suffix in {".docx", ".xlsx"}
+            else ("04_Drone_LiDAR_Orthomosaic_PointCloud", "drone and LiDAR products")
+        )
+    if phase_id == "06":
+        return (
+            (reports, "recon reports")
+            if suffix == ".docx"
+            else ("05_Field_Forms_and_pXRF_Registers", "field capture and pXRF screening")
+        )
+    if phase_id in {"07", "09"}:
+        if suffix in {".gpkg", ".qgz"}:
+            return gis, "sampling and geochemistry GIS"
+        if suffix in {".docx", ".pdf"}:
+            return reports, "sampling and geochemistry reports"
+        return "06_Assay_and_QAQC_Tables", "assay and QA/QC tables"
+    if phase_id == "08":
+        if suffix in {".gpkg", ".qgz"}:
+            return gis, "orientation GIS"
+        if suffix in {".docx", ".pdf"}:
+            return reports, "orientation method reports"
+        return "05_Field_Forms_and_pXRF_Registers", "orientation field registers"
+    if phase_id == "10":
+        first = relative.parts[0] if relative.parts else ""
+        if first.startswith(("00_", "01_")):
+            return gis, "final integrated GIS environment"
+        if first.startswith(("02_", "04_", "05_")):
+            return "07_Target_Ranking_and_Decision_Matrix", "targets and decisions"
+        if first.startswith(("03_", "06_")):
+            return reports, "target sheets and analytical confidence"
+        return "09_Final_Report_Package", "integrated maps, reports and controls"
+    if phase_id == "11":
+        return "08_Follow_Up_Work_Plans", "follow-up execution package"
+    raise DeliverablesError(f"unsupported predecessor phase: {phase_id}")
 
 
 def collect(
-    phase_dirs: dict[str, Path], package_root: Path, *, copy_limit_bytes: int = COPY_LIMIT_BYTES
+    phase_dirs: dict[str, Path],
+    phase_artifacts: dict[str, tuple[RunOutputArtifact, ...]],
+    package_root: Path,
+    *,
+    copy_limit_bytes: int = COPY_LIMIT_BYTES,
 ) -> tuple[list[CollectedFile], list[str], list[str]]:
-    """Execute the collection plan against the bound predecessor directories.
+    """Collect the exact sealed artifact inventory from every bound predecessor.
 
-    Returns the admitted files, the phases the plan wanted but could not reach, and collision
-    findings. Colliding basenames are retained with deterministic phase prefixes.
+    Returns the admitted files, unavailable predecessor phases, and collision findings.
+    Colliding basenames are retained with deterministic phase prefixes.
     """
 
     import shutil
@@ -178,70 +152,88 @@ def collect(
     missing_phases: list[str] = []
     duplicates: list[str] = []
     claimed: dict[str, str] = {}
-    for rule in COLLECTION_PLAN:
-        source_dir = phase_dirs.get(rule.source_phase)
+    for phase_id in _PREDECESSOR_PHASES:
+        source_dir = phase_dirs.get(phase_id)
         if source_dir is None or not source_dir.is_dir():
-            if rule.source_phase not in missing_phases:
-                missing_phases.append(rule.source_phase)
+            missing_phases.append(phase_id)
             continue
-        for pattern in rule.patterns:
-            for path in sorted(source_dir.glob(pattern)):
-                if not path.is_file() or path.name.startswith("~$"):
-                    continue
-                package_name = path.name
+        try:
+            artifacts = phase_artifacts[phase_id]
+        except KeyError as exc:
+            raise DeliverablesError(
+                f"phase {phase_id} is bound without an exact output-artifact inventory"
+            ) from exc
+        prefix = PurePosixPath("phases") / phase_id
+        for artifact in sorted(artifacts, key=lambda item: item.path):
+            declared = PurePosixPath(artifact.path)
+            try:
+                relative = declared.relative_to(prefix)
+            except ValueError as exc:
+                raise DeliverablesError(
+                    f"phase {phase_id} declared an artifact outside its phase: {artifact.path}"
+                ) from exc
+            path = require_regular_file_under(
+                source_dir,
+                source_dir / Path(*relative.parts),
+                description="declared predecessor artifact",
+            )
+            size = path.stat().st_size
+            if size != artifact.size_bytes or sha256_of(path) != artifact.sha256:
+                raise DeliverablesError(
+                    f"phase {phase_id} artifact bytes differ from the seal: {artifact.path}"
+                )
+            target_folder, role = _collection_route(phase_id, relative)
+            package_name = path.name
+            key = package_name.casefold()
+            if key in claimed:
+                duplicates.append(
+                    f"{path.name}: phase {phase_id} duplicates {claimed[key]}; "
+                    "both retained with a phase prefix"
+                )
+                package_name = f"P{phase_id}_{path.name}"
                 key = package_name.casefold()
-                if key in claimed:
-                    if claimed[key] == str(path):
-                        continue
-                    duplicates.append(
-                        f"{path.name}: phase {rule.source_phase} duplicates {claimed[key]}; "
-                        "both retained with a phase prefix"
-                    )
-                    package_name = f"P{rule.source_phase}_{path.name}"
+                suffix = 2
+                while key in claimed:
+                    package_name = f"P{phase_id}_{suffix}_{path.name}"
                     key = package_name.casefold()
-                    suffix = 2
-                    while key in claimed:
-                        package_name = f"P{rule.source_phase}_{suffix}_{path.name}"
-                        key = package_name.casefold()
-                        suffix += 1
-                claimed[key] = str(path)
-                size = path.stat().st_size
-                destination = package_root / rule.target_folder / package_name
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                destination.unlink(missing_ok=True)
-                if size <= copy_limit_bytes:
-                    shutil.copy2(long_path(path), long_path(destination))
-                    collected.append(
-                        CollectedFile(
-                            rule.source_phase,
-                            rule.target_folder,
-                            path,
-                            destination,
-                            size,
-                            True,
-                            rule.role,
-                            package_name,
-                        )
+                    suffix += 1
+            claimed[key] = str(path)
+            destination = package_root / target_folder / package_name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.unlink(missing_ok=True)
+            if size <= copy_limit_bytes or path.suffix.casefold() in {".qgz", ".vrt"}:
+                shutil.copy2(long_path(path), long_path(destination))
+                collected.append(
+                    CollectedFile(
+                        phase_id,
+                        target_folder,
+                        path,
+                        destination,
+                        size,
+                        True,
+                        role,
+                        package_name,
                     )
-                else:
-                    packaged_path: Path | None = None
-                    try:
-                        os.link(long_path(path), long_path(destination))
-                        packaged_path = destination
-                    except OSError:
-                        destination.unlink(missing_ok=True)
-                    collected.append(
-                        CollectedFile(
-                            rule.source_phase,
-                            rule.target_folder,
-                            path,
-                            packaged_path,
-                            size,
-                            False,
-                            rule.role,
-                            package_name,
-                        )
+                )
+            else:
+                packaged_path: Path | None = None
+                try:
+                    os.link(long_path(path), long_path(destination))
+                    packaged_path = destination
+                except OSError:
+                    destination.unlink(missing_ok=True)
+                collected.append(
+                    CollectedFile(
+                        phase_id,
+                        target_folder,
+                        path,
+                        packaged_path,
+                        size,
+                        False,
+                        role,
+                        package_name,
                     )
+                )
     return collected, missing_phases, duplicates
 
 
@@ -273,17 +265,79 @@ def crs_of(path: Path) -> str | None:
             import fiona
 
             resolved = long_path(path)
-            with fiona.open(resolved, layer=fiona.listlayers(resolved)[0]) as layer:
-                crs = layer.crs
-                return f"EPSG:{crs.to_epsg()}" if crs and crs.to_epsg() else str(crs)
-        if suffix in {".tif", ".tiff"}:
+            authorities: set[str] = set()
+            for layer_name in fiona.listlayers(resolved):
+                with fiona.open(resolved, layer=layer_name) as layer:
+                    geometry_type = str(layer.schema.get("geometry") or "").casefold()
+                    if geometry_type in {"", "none", "unknown"}:
+                        continue
+                    crs = layer.crs
+                    if not crs:
+                        return None
+                    epsg = _horizontal_epsg(crs)
+                    authorities.add(f"EPSG:{epsg}" if epsg else str(crs))
+            if not authorities:
+                return "not applicable"
+            return (
+                next(iter(authorities)) if len(authorities) == 1 else ", ".join(sorted(authorities))
+            )
+        if suffix in {".tif", ".tiff", ".vrt"}:
             import rasterio
 
             with rasterio.open(long_path(path)) as raster:
-                return f"EPSG:{raster.crs.to_epsg()}" if raster.crs else None
+                if not raster.crs:
+                    return None
+                epsg = _horizontal_epsg(raster.crs)
+                return f"EPSG:{epsg}" if epsg else str(raster.crs)
+        if suffix in {".las", ".laz"}:
+            from mining_pipeline.core import drone_survey
+
+            try:
+                import laspy
+
+                with laspy.open(long_path(path)) as reader:
+                    crs = reader.header.parse_crs()
+                if crs is not None:
+                    epsg = _horizontal_epsg(crs)
+                    if epsg:
+                        return f"EPSG:{epsg}"
+                    authority = crs.to_authority()
+                    return f"{authority[0]}:{authority[1]}" if authority else str(crs)
+            except ImportError:
+                pass
+            metadata = drone_survey.inspect_las(path, path.parent)
+            if metadata.open_status != "pass":
+                return None
+            return metadata.crs_authority
+        if suffix == ".parquet":
+            import geopandas as gpd
+
+            frame = gpd.read_parquet(long_path(path))
+            if frame.crs is None:
+                return "not applicable"
+            epsg = _horizontal_epsg(frame.crs)
+            return f"EPSG:{epsg}" if epsg else str(frame.crs)
+        if suffix in {".vtk", ".vtu"}:
+            import pyvista as pv
+
+            mesh = pv.read(long_path(path))
+            value = mesh.field_data.get("crs_epsg")
+            return f"EPSG:{int(value[0])}" if value is not None and len(value) else None
     except Exception:  # noqa: BLE001 - unreadable is itself the finding
         return None
     return "not applicable"
+
+
+def _horizontal_epsg(crs: Any) -> int | None:
+    epsg = crs.to_epsg()
+    if epsg is not None:
+        return epsg
+    try:
+        from pyproj import CRS
+
+        return CRS.from_wkt(crs.to_wkt()).to_2d().to_epsg()
+    except (AttributeError, TypeError, ValueError):
+        return None
 
 
 def readability_findings(files: list[CollectedFile]) -> list[str]:
@@ -291,7 +345,7 @@ def readability_findings(files: list[CollectedFile]) -> list[str]:
 
     findings = []
     for item in files:
-        path = item.packaged_path if item.copied else item.source_path
+        path = item.packaged_path or item.source_path
         if path is None:
             continue
         suffix = path.suffix.casefold()
@@ -299,19 +353,115 @@ def readability_findings(files: list[CollectedFile]) -> list[str]:
             if suffix == ".gpkg":
                 import fiona
 
-                fiona.listlayers(long_path(path))
-            elif suffix in {".xlsx", ".docx", ".qgz"}:
+                layers = fiona.listlayers(long_path(path))
+                if not layers:
+                    raise OSError("GeoPackage has no layers")
+                for layer_name in layers:
+                    with fiona.open(long_path(path), layer=layer_name):
+                        pass
+            elif suffix == ".xlsx":
+                from openpyxl import load_workbook
+
+                workbook = load_workbook(long_path(path), read_only=True, data_only=True)
+                if not workbook.sheetnames:
+                    raise OSError("workbook has no sheets")
+                workbook.close()
+            elif suffix == ".docx":
+                from docx import Document
+
+                Document(long_path(path))
+            elif suffix in {".qgz", ".zip"}:
                 with zipfile.ZipFile(long_path(path)) as archive:
                     if archive.testzip() is not None:
                         raise OSError("corrupt member")
-            else:
-                import os
+                    if suffix == ".qgz":
+                        projects = [
+                            name for name in archive.namelist() if name.casefold().endswith(".qgs")
+                        ]
+                        if len(projects) != 1:
+                            raise OSError("QGIS archive must contain exactly one project")
+                        ET.fromstring(archive.read(projects[0]))
+            elif suffix in {".tif", ".tiff", ".vrt"}:
+                _open_raster(path)
+                if suffix == ".vrt":
+                    validate_vrt_sources(path)
+            elif suffix == ".pdf":
+                from pypdf import PdfReader
 
+                pdf = PdfReader(long_path(path), strict=True)
+                if not pdf.pages:
+                    raise OSError("PDF has no pages")
+                for page in pdf.pages:
+                    _ = page.mediabox
+            elif suffix in {".las", ".laz"}:
+                from mining_pipeline.core import drone_survey
+
+                metadata = drone_survey.inspect_las(path, path.parent)
+                if metadata.open_status != "pass":
+                    raise OSError(metadata.error or "point-cloud header is unreadable")
+            elif suffix == ".parquet":
+                import pyarrow.parquet as parquet
+
+                table = parquet.ParquetFile(long_path(path))
+                if table.metadata.num_rows < 1:
+                    raise OSError("Parquet file has no rows")
+                next(table.iter_batches(batch_size=1))
+            elif suffix in {".vtk", ".vtu"}:
+                import pyvista as pv
+
+                mesh = pv.read(long_path(path))
+                if mesh.n_cells < 1:
+                    raise OSError("VTK model has no cells")
+            elif suffix == ".json":
+                with open(long_path(path), encoding="utf-8-sig") as handle:
+                    json.load(handle)
+            elif suffix == ".csv":
+                with open(long_path(path), encoding="utf-8-sig", newline="") as handle:
+                    rows = csv_reader(handle)
+                    next(rows)
+            elif suffix in {".txt", ".md"}:
+                with open(long_path(path), encoding="utf-8-sig") as handle:
+                    if not handle.read(1):
+                        raise OSError("zero bytes")
+            else:
                 if os.stat(long_path(path)).st_size == 0:
                     raise OSError("zero bytes")
         except Exception as exc:  # noqa: BLE001 - record, never mask
             findings.append(f"{item.target_folder}/{path.name}: {exc}")
     return findings
+
+
+def _open_raster(path: Path) -> None:
+    import rasterio
+
+    with rasterio.open(long_path(path)) as raster:
+        if raster.width < 1 or raster.height < 1 or raster.count < 1:
+            raise OSError("raster has no readable cells")
+        raster.read(1, window=((0, 1), (0, 1)))
+        raster.read(
+            1,
+            window=((raster.height - 1, raster.height), (raster.width - 1, raster.width)),
+        )
+
+
+def validate_vrt_sources(path: Path, *, required_root: Path | None = None) -> None:
+    root = ET.parse(long_path(path)).getroot()
+    sources = list(root.iter("SourceFilename"))
+    if not sources:
+        raise OSError("VRT has no source rasters")
+    package_root = required_root.resolve() if required_root is not None else None
+    for source in sources:
+        value = (source.text or "").strip()
+        if not value:
+            raise OSError("VRT has an empty source filename")
+        candidate = Path(value)
+        if source.get("relativeToVRT") == "1" or not candidate.is_absolute():
+            candidate = path.parent / candidate
+        resolved = candidate.resolve()
+        if not resolved.is_file():
+            raise OSError(f"VRT source is missing: {value}")
+        if package_root is not None and not resolved.is_relative_to(package_root):
+            raise OSError(f"VRT source is outside the package: {value}")
 
 
 def sha256_of(path: Path) -> str:
@@ -539,6 +689,10 @@ def write_archive(
             )
             names.add(name.casefold())
             count += 1
+    with zipfile.ZipFile(archive_path) as archive:
+        corrupt = archive.testzip()
+        if corrupt is not None:
+            raise OSError(f"final archive has a corrupt member: {corrupt}")
     return count
 
 

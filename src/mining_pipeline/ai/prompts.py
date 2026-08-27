@@ -10,10 +10,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Literal, TypeVar
 
-import yaml
 from pydantic import BaseModel, Field, ValidationError, model_validator
-from yaml.constructor import ConstructorError
-from yaml.nodes import MappingNode
 
 from mining_pipeline.ai.contracts import (
     DocumentExtraction,
@@ -39,6 +36,7 @@ from mining_pipeline.ai.schema_identity import (
     SchemaFingerprintError,
     load_packaged_schema_contracts,
 )
+from mining_pipeline.strict_json import StrictJSONError, load_json
 
 
 class PromptRegistryError(ValueError):
@@ -404,9 +402,9 @@ class PromptRegistry:
         lock_path: Path | None = None,
     ) -> PromptRegistry:
         path = Path(registry_path)
-        lock = Path(lock_path) if lock_path is not None else path.with_name("prompt-lock.yaml")
-        manifest = _load_yaml_model(path, PromptRegistryFile, "prompt registry")
-        history = _load_yaml_model(lock, PromptLockFile, "prompt lock")
+        lock = Path(lock_path) if lock_path is not None else path.with_name("prompt-lock.json")
+        manifest = _load_json_model(path, PromptRegistryFile, "prompt registry")
+        history = _load_json_model(lock, PromptLockFile, "prompt lock")
         lock_entries = _unique_lock_entries(history.history)
         root = path.parent.resolve()
         resolved: list[ResolvedPrompt] = []
@@ -440,8 +438,8 @@ class PromptRegistry:
     @classmethod
     def load_packaged(cls, *, schema_registry: SchemaRegistry) -> PromptRegistry:
         package_root = resources.files("mining_pipeline.prompt_data")
-        registry_resource = package_root.joinpath("registry.yaml")
-        lock_resource = package_root.joinpath("prompt-lock.yaml")
+        registry_resource = package_root.joinpath("registry.json")
+        lock_resource = package_root.joinpath("prompt-lock.json")
         with (
             resources.as_file(registry_resource) as registry_path,
             resources.as_file(lock_resource) as lock_path,
@@ -489,44 +487,14 @@ class PromptRegistry:
         return self.resolve(identity, allow_deprecated=True)
 
 
-class _UniqueKeyLoader(yaml.SafeLoader):
-    pass
+JSONModelT = TypeVar("JSONModelT", bound=BaseModel)
 
 
-def _construct_unique_mapping(
-    loader: _UniqueKeyLoader, node: MappingNode, deep: bool = False
-) -> dict[object, object]:
-    mapping: dict[object, object] = {}
-    for key_node, value_node in node.value:
-        key = loader.construct_object(key_node, deep=deep)
-        if key in mapping:
-            raise ConstructorError(
-                "while constructing a mapping",
-                node.start_mark,
-                f"found duplicate key {key!r}",
-                key_node.start_mark,
-            )
-        mapping[key] = loader.construct_object(value_node, deep=deep)
-    return mapping
-
-
-_UniqueKeyLoader.add_constructor(
-    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
-    _construct_unique_mapping,
-)
-
-
-YamlModelT = TypeVar("YamlModelT", bound=BaseModel)
-
-
-def _load_yaml_model(path: Path, model: type[YamlModelT], label: str) -> YamlModelT:
+def _load_json_model(path: Path, model: type[JSONModelT], label: str) -> JSONModelT:
     try:
-        with path.open(encoding="utf-8") as stream:
-            raw: object = yaml.load(stream, Loader=_UniqueKeyLoader)
+        raw = load_json(path, label=label)
         return model.model_validate(raw)
-    except (OSError, UnicodeError) as exc:
-        raise PromptRegistryError(f"cannot read {label} {path}: {exc}") from exc
-    except (ValidationError, yaml.YAMLError, TypeError) as exc:
+    except (StrictJSONError, ValidationError, TypeError) as exc:
         raise PromptRegistryError(f"invalid {label} {path}: {exc}") from exc
 
 

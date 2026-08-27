@@ -605,11 +605,11 @@ def _project_configuration_identity(config: ProjectConfig, selected_phases: list
 def _methodology_contract_identity(selected_phases: list[str]) -> str:
     """Hash the packaged methodology bytes the selected runtime can load."""
 
-    names = {"authority.yaml", "automation_readiness.yaml", "discrepancies.yaml"}
+    names = {"authority.json", "automation_readiness.json", "discrepancies.json"}
     if "02" in selected_phases:
-        names.add("phase02_processing.yaml")
+        names.add("phase02_processing.json")
     if "04" in selected_phases:
-        names.add("phase04_migration.yaml")
+        names.add("phase04_migration.json")
     records: list[dict[str, object]] = []
     for name in sorted(names):
         payload = methodology_resource_bytes(name)
@@ -1739,6 +1739,21 @@ def run_pipeline(
                     logger=logger,
                 )
 
+            source_phase_output_artifacts = {
+                item.binding.phase_id: item.output_artifacts for item in resolved_source_phases
+            }
+            if not dry_run:
+                for completed in manifest.phases:
+                    if completed.phase_id not in completed_ids:
+                        continue
+                    source_phase_output_artifacts[completed.phase_id] = (
+                        reconcile_declared_output_artifacts(
+                            completed.outputs,
+                            completed.output_artifacts,
+                            completed.sealed_files,
+                        )
+                    )
+
             ctx = RunContext(
                 config=config,
                 register=register,
@@ -1756,6 +1771,7 @@ def run_pipeline(
                     item.binding.phase_id: item.binding.source_run_id
                     for item in resolved_source_phases
                 },
+                source_phase_output_artifacts=source_phase_output_artifacts,
             )
             operational_exception_controls = policy_registry.operational_exception_controls
 
@@ -1931,6 +1947,7 @@ def run_pipeline(
                         outcome.sealed_files = list(sealed_files)
                         if not dry_run:
                             outcome.output_artifacts = list(artifacts)
+                            ctx.source_phase_output_artifacts[phase.id] = artifacts
                             pending_evidence.append(
                                 (phase.id, tuple(getattr(result, "evidence_products", ())))
                             )
@@ -2126,7 +2143,7 @@ def _write_manifest(layout: RunLayout, manifest: RunManifest) -> Path:
 
 
 def load_project(
-    config_path: Path | str = "config/areas/buduunkhad.yaml",
+    config_path: Path | str = "config/areas/buduunkhad.json",
     *,
     ai_config_path: Path | str | None = None,
 ) -> tuple[ProjectConfig, list[InputRecord]]:

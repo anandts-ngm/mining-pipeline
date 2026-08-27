@@ -13,7 +13,6 @@ from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
 from typing import Literal, Self, cast
 
-import yaml
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -24,6 +23,8 @@ from pydantic import (
     model_serializer,
     model_validator,
 )
+
+from mining_pipeline.strict_json import dump_json, load_json
 
 CURRENT_CONFIG_SCHEMA_VERSION = "2.0.0"
 LOCAL_CONFIG_ENV = "MINING_PIPELINE_LOCAL_CONFIG"
@@ -40,6 +41,8 @@ RESULTS_MIRROR_ROOT_ENV = "MINING_PIPELINE_RESULTS_MIRROR_ROOT"
 RESULTS_UPLOAD_ROOT_ENV = "MINING_PIPELINE_RESULTS_UPLOAD_ROOT"
 PHASE05_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE05_SOURCE_ROOT"
 PHASE06_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE06_SOURCE_ROOT"
+PHASE10_MAGNETIC_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE10_MAGNETIC_SOURCE_ROOT"
+PHASE11_MAGNETIC_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE11_MAGNETIC_SOURCE_ROOT"
 
 #: A slug becomes a directory name, so it is restricted to what is safe on every filesystem the
 #: pipeline writes to. Underscores are permitted because the licence areas use them: Nergui Undur
@@ -210,6 +213,10 @@ class PathsConfig(BaseModel):
     phase09_lab_source: Path | None = None
     #: The geochemistry tree carrying the soil submission, dispatch and comparison workbooks.
     phase09_geochem_source: Path | None = None
+    #: Native MagArrow campaign files available to the final integration phase.
+    phase10_magnetic_source: Path | None = None
+    #: Acquired MagArrow, base, compensation and navigation files processed by Phase 11.
+    phase11_magnetic_source: Path | None = None
 
 
 class RegisterConfig(BaseModel):
@@ -611,7 +618,7 @@ class AIConfig(_ValidatedAIConfigModel):
 class ProjectConfig(BaseModel):
     """Fully-validated project configuration.
 
-    ``config_dir`` is the directory the YAML was loaded from; relative paths in the
+    ``config_dir`` is the directory the JSON was loaded from; relative paths in the
     config resolve against ``base_dir`` (the repo root, parent of ``config/``).
     """
 
@@ -634,7 +641,7 @@ class ProjectConfig(BaseModel):
     survey_area: SurveyArea | None = None
     ai: AIConfig = Field(default_factory=AIConfig)
 
-    # Filled in by the loader; not part of the YAML.
+    # Filled in by the loader; not part of the JSON document.
     base_dir: Path
 
     @property
@@ -734,6 +741,8 @@ class ProjectConfig(BaseModel):
                 paths.pop("phase09_journal_source", None)
                 paths.pop("phase09_lab_source", None)
                 paths.pop("phase09_geochem_source", None)
+                paths.pop("phase10_magnetic_source", None)
+                paths.pop("phase11_magnetic_source", None)
         elif version not in {"ai-v1", "v2"}:
             raise ValueError(f"unsupported config serialization version: {version!r}")
         return data
@@ -894,6 +903,20 @@ class ProjectConfig(BaseModel):
         return Path(self.paths.phase09_geochem_source).expanduser()
 
     @property
+    def phase10_magnetic_root(self) -> Path | None:
+        if self.paths.phase10_magnetic_source is not None:
+            return Path(self.paths.phase10_magnetic_source).expanduser()
+        value = os.environ.get(PHASE10_MAGNETIC_SOURCE_ROOT_ENV)
+        return Path(value).expanduser() if value else None
+
+    @property
+    def phase11_magnetic_root(self) -> Path | None:
+        if self.paths.phase11_magnetic_source is not None:
+            return Path(self.paths.phase11_magnetic_source).expanduser()
+        value = os.environ.get(PHASE11_MAGNETIC_SOURCE_ROOT_ENV)
+        return Path(value).expanduser() if value else None
+
+    @property
     def phase06_pxrf_roots(self) -> tuple[Path, ...]:
         """Every place a pXRF workbook may be found, in declaration order."""
 
@@ -1020,7 +1043,7 @@ def _validate_register(records: list[InputRecord]) -> None:
 
 
 def _validate_register_groups(records: list[InputRecord], groups: list[EvidenceGroup]) -> None:
-    """Cross-check the register's evidence-group names + per-group counts against project.yaml.
+    """Cross-check the register's evidence-group names and counts against project config.
 
     ``evidence_group`` is load-bearing (archive folder, working-copy resolution, support-vs-decision
     role), so a typo'd or miscounted group must fail loudly rather than silently mis-classify.
@@ -1032,7 +1055,7 @@ def _validate_register_groups(records: list[InputRecord], groups: list[EvidenceG
     reg_names, dec_names = set(counts), set(declared)
     if reg_names != dec_names:
         raise ValueError(
-            "Register evidence_group names do not match project.yaml "
+            "Register evidence_group names do not match project config "
             f"(only-in-register={sorted(reg_names - dec_names)}, "
             f"only-in-config={sorted(dec_names - reg_names)})"
         )
@@ -1040,7 +1063,7 @@ def _validate_register_groups(records: list[InputRecord], groups: list[EvidenceG
         if counts[name] != cnt:
             raise ValueError(
                 f"evidence_group '{name}' count mismatch: register has {counts[name]}, "
-                f"project.yaml declares {cnt}"
+                f"project config declares {cnt}"
             )
 
 
@@ -1050,11 +1073,11 @@ def load_ai_config(config_path: Path | str) -> AIConfig:
     config_path = Path(config_path)
     if not config_path.exists():
         raise FileNotFoundError(f"AI config not found: {config_path}")
-    with config_path.open(encoding="utf-8") as f:
-        data = yaml.safe_load(f)
+    data = load_json(config_path, label="AI config")
     if not isinstance(data, dict) or set(data) != {"ai"}:
         raise ValueError("standalone AI config must contain exactly one top-level 'ai' mapping")
-    return AIConfig.model_validate(data["ai"])
+    mapping = cast(dict[str, object], data)
+    return AIConfig.model_validate(mapping["ai"])
 
 
 #: Maximum depth of ``extends`` chaining. One level covers licence -> survey area, which is the
@@ -1074,18 +1097,17 @@ class ConfigMigrationResult:
     changed: bool
 
 
-def _read_yaml_mapping(path: Path) -> dict[str, object]:
-    with path.open(encoding="utf-8") as handle:
-        loaded = yaml.safe_load(handle) or {}
+def _read_json_mapping(path: Path) -> dict[str, object]:
+    loaded = load_json(path, label="project config")
     if not isinstance(loaded, dict) or any(not isinstance(key, str) for key in loaded):
-        raise ValueError(f"project config must be a YAML mapping with string keys: {path}")
-    return loaded
+        raise ValueError(f"project config must be a JSON object with string keys: {path}")
+    return cast(dict[str, object], loaded)
 
 
 def _repository_base_dir(config_path: Path) -> Path:
     """The repository root, against which relative config paths resolve.
 
-    Area configs live at ``config/areas/<area>.yaml`` but older ones sat directly in ``config/``,
+    Area configs live at ``config/areas/<area>.json`` but older ones sat directly in ``config/``,
     so the root is found by walking up to the directory containing ``config/`` rather than by
     counting parents. Counting is what made the location load-bearing in the first place.
     """
@@ -1123,11 +1145,11 @@ def _load_area_document(config_path: Path, *, depth: int = 0) -> dict[str, objec
 
     if depth > _MAX_EXTENDS_DEPTH:
         raise ValueError(f"area config extends chain is too deep: {config_path}")
-    data = _read_yaml_mapping(config_path)
+    data = _read_json_mapping(config_path)
     parent_name = data.pop("extends", None)
     if parent_name is None:
         return data
-    parent_path = config_path.parent / f"{parent_name}.yaml"
+    parent_path = config_path.parent / f"{parent_name}.json"
     if not parent_path.exists():
         raise FileNotFoundError(
             f"{config_path.name} extends {parent_name!r}, which is not beside it: {parent_path}"
@@ -1157,7 +1179,7 @@ def _local_overlay_path(config_path: Path, explicit: Path | str | None) -> Path 
 def _load_local_overlay(path: Path) -> dict[str, object]:
     """Load machine paths without allowing an overlay to change project identity."""
 
-    overlay = _read_yaml_mapping(path)
+    overlay = _read_json_mapping(path)
     unexpected = set(overlay) - {"paths"}
     if unexpected:
         names = ", ".join(sorted(unexpected))
@@ -1183,13 +1205,7 @@ def migrate_config_document(document: Mapping[str, object]) -> dict[str, object]
 
 
 def _dump_config_document(document: Mapping[str, object]) -> str:
-    return yaml.safe_dump(
-        dict(document),
-        allow_unicode=True,
-        default_flow_style=False,
-        sort_keys=False,
-        width=100,
-    )
+    return dump_json(dict(document))
 
 
 def _write_migrated_config(path: Path, content: str, *, overwrite: bool) -> None:
@@ -1227,7 +1243,7 @@ def migrate_config_file(
 ) -> ConfigMigrationResult:
     """Write a validated, deterministic v2 config without implicit replacement.
 
-    The default destination is ``<source>.v2.yaml`` beside the source. In-place migration
+    The default destination is ``<source>.v2.json`` beside the source. In-place migration
     therefore requires callers to pass the source as ``destination`` and set ``overwrite=True``.
     """
 
@@ -1248,7 +1264,7 @@ def migrate_config_file(
 
     load_config(source_path)
     source_bytes = source_path.read_bytes()
-    source_document = _read_yaml_mapping(source_path)
+    source_document = _read_json_mapping(source_path)
     source_version = str(source_document.get("schema_version") or "legacy")
     content = _dump_config_document(migrate_config_document(source_document))
     _write_migrated_config(destination_path, content, overwrite=overwrite)
@@ -1262,12 +1278,12 @@ def migrate_config_file(
 
 
 def load_config(
-    config_path: Path | str = "config/areas/buduunkhad.yaml",
+    config_path: Path | str = "config/areas/buduunkhad.json",
     *,
     ai_config_path: Path | str | None = None,
     local_config_path: Path | str | None = None,
 ) -> ProjectConfig:
-    """Load ``project.yaml`` into a validated :class:`ProjectConfig`.
+    """Load a project JSON document into a validated :class:`ProjectConfig`.
 
     ``base_dir`` is the parent of the ``config/`` directory (i.e. the repo root),
     against which relative paths resolve.
@@ -1285,7 +1301,7 @@ def load_config(
     config = ProjectConfig.model_validate(data)
     if ai_config_path is not None:
         config = config.model_copy(update={"ai": load_ai_config(ai_config_path)})
-    # When the register is present, cross-check its group names/counts against project.yaml so a
+    # When the register is present, cross-check its group names/counts against project config so a
     # divergence between the two editable config files fails loudly at load time.
     if config.register_path.exists():
         _validate_register_groups(load_register(config.register_path), config.evidence_groups)

@@ -1,0 +1,626 @@
+"""Flight geometry, terrain clearance, noise and crossover QA/QC."""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from mining_pipeline.core.magnetic_processing import (
+    MagneticTrialSettings,
+    _coverage_layers,
+    _detect_production_lines,
+    _fourth_difference_noise,
+    _production_observations,
+    _read_converter_csv,
+    _sample_raster,
+    _survey_axis,
+    _true_groups,
+)
+from mining_pipeline.core.magnetics.acquisition import read_export
+from mining_pipeline.core.magnetics.contracts import (
+    CampaignInputs,
+    CampaignSettings,
+    ExportSet,
+    MagneticCampaignError,
+)
+
+_CROSSOVER_COLUMNS = [
+    "crossover_id",
+    "line_a",
+    "line_b",
+    "line_mag_nt",
+    "tie_mag_nt",
+    "residual_nt",
+    "uncertainty_nt",
+    "qa_only",
+    "line_timestamp_utc",
+    "tie_timestamp_utc",
+    "line_latitude",
+    "line_longitude",
+    "tie_latitude",
+    "tie_longitude",
+    "line_altitude_m",
+    "tie_altitude_m",
+    "line_track_deg",
+    "tie_track_deg",
+    "geometry",
+]
+
+
+def prepare_survey(
+    inputs: CampaignInputs,
+    exports: tuple[ExportSet, ...],
+    *,
+    boundary,
+    dem_path,
+    settings: CampaignSettings,
+):
+    if exports:
+        observations, lines, source_frames, gps_frames, axis = _native_geometry(exports, settings)
+        normalized_ties = normalized_crossovers = None
+    else:
+        observations, lines, normalized_ties, normalized_crossovers = _normalized_geometry(
+            inputs, settings
+        )
+        source_frames, gps_frames = {}, {}
+        axis = float(lines["azimuth_deg"].median() % 180.0)
+    if observations.empty or lines.empty:
+        raise MagneticCampaignError("no valid production readings survived flight-geometry QA")
+    navigation_metrics = {}
+    if inputs.navigation:
+        observations, lines, navigation_metrics = _apply_precision_navigation(
+            observations,
+            lines,
+            inputs.navigation,
+            settings,
+        )
+    boundary_union = boundary.geometry.union_all()
+    outside = ~observations.geometry.covered_by(boundary_union)
+    observations = observations.loc[~outside].copy()
+    if observations.empty:
+        raise MagneticCampaignError("all retained magnetic readings are outside the licence")
+    lines = lines.copy()
+    lines["geometry"] = lines.geometry.intersection(boundary_union)
+    lines = lines[~lines.geometry.is_empty].copy()
+    if dem_path is not None and dem_path.is_file():
+        observations["terrain_m"] = _sample_raster(dem_path, observations)
+        observations["agl_m"] = observations["gps_altitude_m"] - observations["terrain_m"]
+    else:
+        observations["terrain_m"] = np.nan
+        observations["agl_m"] = np.nan
+    lines = _noise_metrics(lines, observations, exports)
+    observations["sensor_noise_nt"] = observations["line_id"].map(
+        lines.set_index("line_id")["noise_100hz_nt"]
+    )
+    if normalized_ties is None or normalized_crossovers is None:
+        ties, crossovers = _tie_crossovers(
+            source_frames,
+            gps_frames,
+            lines,
+            observations,
+            axis,
+            settings,
+        )
+    else:
+        ties, crossovers = normalized_ties, normalized_crossovers
+    legacy = MagneticTrialSettings(
+        target_epsg=settings.target_epsg,
+        grid_spacing_m=settings.grid_spacing_m,
+        production_speed_min_knots=settings.production_speed_min_knots,
+        production_speed_max_knots=settings.production_speed_max_knots,
+        line_heading_tolerance_deg=settings.line_heading_tolerance_deg,
+        line_min_duration_s=settings.line_min_duration_s,
+        line_min_length_m=settings.line_min_length_m,
+        line_buffer_m=settings.line_buffer_m,
+    )
+    coverage, gaps = _coverage_layers(lines, boundary_union, legacy)
+    coverage["coverage_status"] = "OBSERVED"
+    metrics = {
+        "survey_axis_deg": axis,
+        "production_lines": len(lines),
+        "observations_10hz": len(observations),
+        "outside_licence_removed": int(outside.sum()),
+        "median_agl_m": _finite_median(observations["agl_m"]),
+        "crossover_count": len(crossovers),
+        "qa_tie_count": len(ties),
+        **navigation_metrics,
+    }
+    return observations, lines, coverage, gaps, ties, crossovers, metrics
+
+
+def _native_geometry(exports: tuple[ExportSet, ...], settings: CampaignSettings):
+    frames = {item.source.stem: _read_converter_csv(item.csv_10hz) for item in exports}
+    gps = {name: frame[frame["LocationSource"].eq("G")].copy() for name, frame in frames.items()}
+    legacy = MagneticTrialSettings(
+        target_epsg=settings.target_epsg,
+        grid_spacing_m=settings.grid_spacing_m,
+        production_speed_min_knots=settings.production_speed_min_knots,
+        production_speed_max_knots=settings.production_speed_max_knots,
+        line_heading_tolerance_deg=settings.line_heading_tolerance_deg,
+        line_min_duration_s=settings.line_min_duration_s,
+        line_min_length_m=settings.line_min_length_m,
+        line_buffer_m=settings.line_buffer_m,
+    )
+    try:
+        axis = _survey_axis(gps, settings.target_epsg, legacy)
+        lines = _detect_production_lines(gps, axis, settings.target_epsg, legacy)
+        observations = _production_observations(frames, gps, lines, settings.target_epsg)
+    except Exception as exc:
+        if isinstance(exc, MagneticCampaignError):
+            raise
+        raise MagneticCampaignError(str(exc)) from exc
+    return observations, lines, frames, gps, axis
+
+
+def _normalized_geometry(inputs: CampaignInputs, settings: CampaignSettings):
+    import geopandas as gpd
+    import pandas as pd
+    from shapely.geometry import LineString
+
+    frames = [read_export(path) for path in inputs.survey]
+    frame = pd.concat(frames, ignore_index=True)
+    required = {"line_id", "latitude", "longitude", "timestamp_utc", "mag_nt"}
+    missing = required - set(frame.columns)
+    if missing:
+        raise MagneticCampaignError(
+            f"normalized survey input is missing production fields: {sorted(missing)}"
+        )
+    frame = frame.dropna(subset=list(required))
+    all_points = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        frame,
+        geometry=gpd.points_from_xy(frame["longitude"], frame["latitude"]),
+        crs="EPSG:4326",
+    ).to_crs(epsg=settings.target_epsg)
+    all_points["line_kind"] = all_points.get("line_kind", "production")
+    tie_points = all_points[all_points["line_kind"].astype(str).str.casefold().eq("tie")].copy()
+    observations = all_points.drop(index=tie_points.index).copy()
+    observations["easting_m"] = observations.geometry.x
+    observations["northing_m"] = observations.geometry.y
+    observations["block_id"] = observations.get("block_id", "MAG-B01")
+    rows = []
+    for line_id, part in observations.sort_values("timestamp_utc").groupby("line_id"):
+        if len(part) < 2:
+            continue
+        geometry = LineString((point.x, point.y) for point in part.geometry)
+        if geometry.is_empty:
+            continue
+        dx = geometry.coords[-1][0] - geometry.coords[0][0]
+        dy = geometry.coords[-1][1] - geometry.coords[0][1]
+        rows.append(
+            {
+                "line_id": line_id,
+                "block_id": str(part["block_id"].iloc[0]),
+                "source_stem": str(part["source_file"].iloc[0]),
+                "start_utc": str(part["timestamp_utc"].min()),
+                "end_utc": str(part["timestamp_utc"].max()),
+                "length_m": geometry.length,
+                "azimuth_deg": math.degrees(math.atan2(dx, dy)) % 360,
+                "direction": "N" if dy >= 0 else "S",
+                "spacing_from_previous_m": np.nan,
+                "geometry": geometry,
+            }
+        )
+    lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        rows, geometry="geometry", crs=observations.crs
+    )
+    ties, crossovers = _normalized_tie_crossovers(tie_points, lines, observations)
+    return observations, lines, ties, crossovers
+
+
+def _normalized_tie_crossovers(tie_points, lines, observations):
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    tie_rows = []
+    crossover_rows = []
+    for tie_id, points in tie_points.sort_values("timestamp_utc").groupby("line_id"):
+        if len(points) < 2:
+            continue
+        geometry = LineString((point.x, point.y) for point in points.geometry)
+        tie_rows.append(
+            {
+                "tie_id": tie_id,
+                "source_stem": str(points["source_file"].iloc[0]),
+                "start_utc": points["timestamp_utc"].min(),
+                "end_utc": points["timestamp_utc"].max(),
+                "length_m": geometry.length,
+                "production_lines_crossed": int(
+                    sum(geometry.distance(item) <= 35.0 for item in lines.geometry)
+                ),
+                "qa_only": False,
+                "geometry": geometry,
+            }
+        )
+        tie_noise = _fourth_difference_noise(points["mag_nt"].to_numpy(float))
+        for line in lines.itertuples():
+            distance = points.geometry.distance(line.geometry)
+            if distance.empty or float(distance.min()) > 35.0:
+                continue
+            tie_point = points.loc[distance.idxmin()]
+            production = observations[observations["line_id"].eq(line.line_id)]
+            line_point = production.loc[production.geometry.distance(tie_point.geometry).idxmin()]
+            line_noise = float(getattr(line, "noise_100hz_nt", np.nan))
+            uncertainty = math.sqrt(
+                np.nan_to_num(line_noise, nan=1.0) ** 2 + np.nan_to_num(tie_noise, nan=1.0) ** 2
+            )
+            crossover_rows.append(
+                _crossover_row(
+                    f"MAG-X{len(crossover_rows) + 1:03d}",
+                    line.line_id,
+                    str(tie_id),
+                    line_point,
+                    tie_point,
+                    max(uncertainty, 0.01),
+                    False,
+                )
+            )
+    ties = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        tie_rows,
+        columns=[
+            "tie_id",
+            "source_stem",
+            "start_utc",
+            "end_utc",
+            "length_m",
+            "production_lines_crossed",
+            "qa_only",
+            "geometry",
+        ],
+        geometry="geometry",
+        crs=lines.crs,
+    )
+    crossovers = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        crossover_rows,
+        columns=_CROSSOVER_COLUMNS,
+        geometry="geometry",
+        crs=lines.crs,
+    )
+    return ties, crossovers
+
+
+def _noise_metrics(lines, observations, exports: tuple[ExportSet, ...]):
+    import pandas as pd
+
+    hundred = {item.source.stem: read_export(item.parquet_100hz) for item in exports}
+    result = lines.copy()
+    noise_10: list[float] = []
+    noise_100: list[float] = []
+    count_100: list[int] = []
+    for line in result.itertuples():
+        ten = observations.loc[observations["line_id"].eq(line.line_id), "mag_nt"].to_numpy(float)
+        frame = hundred.get(line.source_stem)
+        if frame is None:
+            values = np.array([], dtype=float)
+        else:
+            start, end = pd.Timestamp(line.start_utc), pd.Timestamp(line.end_utc)
+            values = frame.loc[
+                frame["timestamp_utc"].between(start, end)
+                & frame["mag_valid"].eq(1)
+                & frame["mag_nt"].notna(),
+                "mag_nt",
+            ].to_numpy(float)
+        noise_10.append(_fourth_difference_noise(ten))
+        noise_100.append(_fourth_difference_noise(values))
+        count_100.append(len(values))
+    result["noise_10hz_nt"] = noise_10
+    result["noise_100hz_nt"] = noise_100
+    result["observations_100hz"] = count_100
+    return result
+
+
+def _tie_crossovers(frames, gps_frames, lines, observations, axis, settings):
+    import geopandas as gpd
+    from pyproj import Transformer
+    from shapely.geometry import LineString
+
+    if not gps_frames:
+        empty = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            columns=["geometry"], geometry="geometry", crs=lines.crs
+        )
+        return empty, empty.copy()
+    transformer = Transformer.from_crs(4326, settings.target_epsg, always_xy=True)
+    tie_rows = []
+    tie_samples = []
+    for source, gps in gps_frames.items():
+        usable = gps.dropna(
+            subset=["timestamp", "Latitude", "Longitude", "Track", "SpeedOverGround"]
+        ).reset_index(drop=True)
+        axial_delta = np.abs(((usable["Track"].to_numpy(float) - axis + 90) % 180) - 90)
+        perpendicular = np.abs(axial_delta - 90.0) <= settings.line_heading_tolerance_deg
+        speed = (
+            usable["SpeedOverGround"]
+            .between(
+                settings.production_speed_min_knots,
+                15.0,
+            )
+            .to_numpy()
+        )
+        for start_index, end_index in _true_groups(
+            usable["timestamp"], perpendicular & speed, max_gap_s=14.0
+        ):
+            segment = usable.iloc[start_index : end_index + 1]
+            if len(segment) < 2:
+                continue
+            duration = (
+                segment["timestamp"].iloc[-1] - segment["timestamp"].iloc[0]
+            ).total_seconds()
+            x, y = transformer.transform(
+                segment["Longitude"].to_numpy(float),
+                segment["Latitude"].to_numpy(float),
+            )
+            geometry = LineString(zip(x, y, strict=True))
+            crossed = sum(
+                geometry.distance(item) <= settings.line_buffer_m for item in lines.geometry
+            )
+            if duration < 45 or geometry.length < 500 or crossed < 2:
+                continue
+            tie_id = f"MAG-T{len(tie_rows) + 1:03d}"
+            qa_only = bool(float(segment["SpeedOverGround"].median()) > 12.0)
+            tie_rows.append(
+                {
+                    "tie_id": tie_id,
+                    "source_stem": source,
+                    "start_utc": segment["timestamp"].iloc[0],
+                    "end_utc": segment["timestamp"].iloc[-1],
+                    "length_m": geometry.length,
+                    "production_lines_crossed": crossed,
+                    "qa_only": qa_only,
+                    "geometry": geometry,
+                }
+            )
+            raw = frames[source]
+            part = raw[
+                raw["timestamp"].between(
+                    segment["timestamp"].iloc[0], segment["timestamp"].iloc[-1]
+                )
+                & raw["MagValid"].eq(1)
+                & raw["Mag"].notna()
+            ].copy()
+            tie_samples.append((tie_id, qa_only, part))
+    ties = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        tie_rows,
+        columns=[
+            "tie_id",
+            "source_stem",
+            "start_utc",
+            "end_utc",
+            "length_m",
+            "production_lines_crossed",
+            "qa_only",
+            "geometry",
+        ],
+        geometry="geometry",
+        crs=lines.crs,
+    )
+    rows = []
+    for tie_id, qa_only, frame in tie_samples:
+        points = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            frame,
+            geometry=gpd.points_from_xy(frame["Longitude"], frame["Latitude"]),
+            crs="EPSG:4326",
+        ).to_crs(lines.crs)
+        tie_noise = _fourth_difference_noise(frame["Mag"].to_numpy(float))
+        for line in lines.itertuples():
+            distances = points.geometry.distance(line.geometry)
+            if distances.empty or float(distances.min()) > settings.line_buffer_m:
+                continue
+            tie_point = points.loc[distances.idxmin()]
+            production = observations[observations["line_id"].eq(line.line_id)]
+            nearest = production.loc[production.geometry.distance(tie_point.geometry).idxmin()]
+            line_noise = float(line.noise_100hz_nt)
+            uncertainty = math.sqrt(
+                np.nan_to_num(line_noise, nan=1.0) ** 2 + np.nan_to_num(tie_noise, nan=1.0) ** 2
+            )
+            rows.append(
+                _crossover_row(
+                    f"MAG-X{len(rows) + 1:03d}",
+                    line.line_id,
+                    tie_id,
+                    nearest,
+                    tie_point,
+                    max(uncertainty, 0.01),
+                    qa_only,
+                )
+            )
+    crossovers = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        rows,
+        columns=_CROSSOVER_COLUMNS,
+        geometry="geometry",
+        crs=lines.crs,
+    )
+    return ties, crossovers
+
+
+def _crossover_row(identifier, line_id, tie_id, line_point, tie_point, uncertainty, qa_only):
+    line_mag = float(_value(line_point, "mag_nt", "Mag"))
+    tie_mag = float(_value(tie_point, "mag_nt", "Mag"))
+    line_altitude = float(_value(line_point, "gps_altitude_m", "Altitude", default=np.nan))
+    return {
+        "crossover_id": identifier,
+        "line_a": line_id,
+        "line_b": tie_id,
+        "line_mag_nt": line_mag,
+        "tie_mag_nt": tie_mag,
+        "residual_nt": line_mag - tie_mag,
+        "uncertainty_nt": uncertainty,
+        "qa_only": qa_only,
+        "line_timestamp_utc": _value(line_point, "timestamp_utc", "timestamp"),
+        "tie_timestamp_utc": _value(tie_point, "timestamp_utc", "timestamp"),
+        "line_latitude": float(_value(line_point, "latitude", "Latitude")),
+        "line_longitude": float(_value(line_point, "longitude", "Longitude")),
+        "tie_latitude": float(_value(tie_point, "latitude", "Latitude")),
+        "tie_longitude": float(_value(tie_point, "longitude", "Longitude")),
+        "line_altitude_m": line_altitude,
+        "tie_altitude_m": float(
+            _value(tie_point, "gps_altitude_m", "Altitude", default=line_altitude)
+        ),
+        "line_track_deg": float(_value(line_point, "track_deg", "Track", default=np.nan)),
+        "tie_track_deg": float(_value(tie_point, "track_deg", "Track", default=np.nan)),
+        "geometry": tie_point.geometry,
+    }
+
+
+def _value(row, *names, default=None):
+    for name in names:
+        if name in row.index and row[name] is not None:
+            value = row[name]
+            if not (isinstance(value, float) and np.isnan(value)):
+                return value
+    return default
+
+
+def _finite_median(values) -> float:
+    finite = np.asarray(values, dtype=float)
+    finite = finite[np.isfinite(finite)]
+    return float(np.median(finite)) if finite.size else float("nan")
+
+
+def _apply_precision_navigation(observations, lines, paths, settings: CampaignSettings):
+    import geopandas as gpd
+    import pandas as pd
+    from pyproj import Transformer
+    from shapely.geometry import LineString
+
+    frames = []
+    for path in paths:
+        raw = (
+            pd.read_parquet(path)
+            if path.suffix.casefold() == ".parquet"
+            else pd.read_csv(path, sep="\t" if path.suffix.casefold() == ".txt" else ",")
+        )
+        aliases = {
+            str(column).strip().casefold().replace("_", ""): column for column in raw.columns
+        }
+
+        def field(*names, _aliases=aliases, _raw=raw):
+            for name in names:
+                column = _aliases.get(name.casefold().replace("_", ""))
+                if column is not None:
+                    return _raw[column]
+            return pd.Series(np.nan, index=_raw.index)
+
+        timestamp = field("timestamp_utc", "timestamp")
+        if timestamp.isna().all() and "Date" in raw and "Time" in raw:
+            timestamp = raw["Date"].astype(str) + " " + raw["Time"].astype(str)
+        sensor_latitude = field("sensor_latitude")
+        sensor_longitude = field("sensor_longitude")
+        sensor_altitude = field("sensor_altitude_m", "sensor_elevation_m")
+        explicit_columns = not (
+            sensor_latitude.isna().all()
+            or sensor_longitude.isna().all()
+            or sensor_altitude.isna().all()
+        )
+        if not explicit_columns:
+            sensor_latitude = field("latitude", "lat")
+            sensor_longitude = field("longitude", "lon", "long")
+            sensor_altitude = field("gps_altitude_m", "altitude", "elevation_m")
+        role = field("position_role", "trajectory_role").astype("string").str.casefold()
+        applied = field("sensor_offset_applied")
+        applied = applied.astype("string").str.casefold().isin({"1", "true", "yes", "sensor"})
+        explicit = (
+            pd.Series(explicit_columns, index=raw.index) | role.eq("sensor").fillna(False) | applied
+        )
+        frames.append(
+            pd.DataFrame(
+                {
+                    "timestamp_utc": pd.to_datetime(
+                        timestamp, utc=True, errors="coerce", format="mixed"
+                    ),
+                    "nav_latitude": pd.to_numeric(sensor_latitude, errors="coerce"),
+                    "nav_longitude": pd.to_numeric(sensor_longitude, errors="coerce"),
+                    "nav_altitude_m": pd.to_numeric(sensor_altitude, errors="coerce"),
+                    "sensor_position_explicit": explicit,
+                }
+            )
+        )
+    navigation = pd.concat(frames, ignore_index=True).dropna(
+        subset=["timestamp_utc", "nav_latitude", "nav_longitude"]
+    )
+    if navigation.empty:
+        raise MagneticCampaignError("precision-navigation files contain no usable UTC coordinates")
+    navigation = (
+        navigation.sort_values("timestamp_utc")
+        .groupby("timestamp_utc", as_index=False)
+        .agg(
+            nav_latitude=("nav_latitude", "median"),
+            nav_longitude=("nav_longitude", "median"),
+            nav_altitude_m=("nav_altitude_m", "median"),
+            sensor_position_explicit=("sensor_position_explicit", "all"),
+        )
+    )
+    query = observations[["timestamp_utc"]].copy()
+    query["_row_order"] = np.arange(len(query))
+    query["timestamp_utc"] = pd.to_datetime(
+        query["timestamp_utc"], utc=True, errors="coerce", format="mixed"
+    )
+    matched = pd.merge_asof(
+        query.sort_values("timestamp_utc"),
+        navigation,
+        on="timestamp_utc",
+        direction="nearest",
+        tolerance=pd.Timedelta(seconds=settings.navigation_tolerance_s),
+    ).sort_values("_row_order")
+    valid = matched[["nav_latitude", "nav_longitude"]].notna().all(axis=1).to_numpy()
+    coverage = float(np.mean(valid))
+    transformer = Transformer.from_crs(4326, settings.target_epsg, always_xy=True)
+    nav_x = np.full(len(matched), np.nan)
+    nav_y = np.full(len(matched), np.nan)
+    nav_x[valid], nav_y[valid] = transformer.transform(
+        matched.loc[valid, "nav_longitude"].to_numpy(float),
+        matched.loc[valid, "nav_latitude"].to_numpy(float),
+    )
+    horizontal = np.hypot(
+        nav_x[valid] - observations.geometry.x.to_numpy()[valid],
+        nav_y[valid] - observations.geometry.y.to_numpy()[valid],
+    )
+    onboard_altitude = observations["gps_altitude_m"].to_numpy(float)
+    nav_altitude = matched["nav_altitude_m"].to_numpy(float)
+    vertical_valid = valid & np.isfinite(onboard_altitude) & np.isfinite(nav_altitude)
+    vertical = np.abs(nav_altitude[vertical_valid] - onboard_altitude[vertical_valid])
+    explicit = (
+        coverage == 1.0
+        and bool(matched.loc[valid, "sensor_position_explicit"].all())
+        and bool(np.isfinite(nav_altitude[valid]).all())
+    )
+    result = observations.copy()
+    rebuilt = lines.copy()
+    if explicit:
+        result["onboard_latitude"] = result["latitude"]
+        result["onboard_longitude"] = result["longitude"]
+        result["onboard_altitude_m"] = result["gps_altitude_m"]
+        result["latitude"] = matched["nav_latitude"].to_numpy(float)
+        result["longitude"] = matched["nav_longitude"].to_numpy(float)
+        result["gps_altitude_m"] = nav_altitude
+        result = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            result.drop(columns="geometry"),
+            geometry=gpd.points_from_xy(result["longitude"], result["latitude"]),
+            crs="EPSG:4326",
+        ).to_crs(epsg=settings.target_epsg)
+        result["easting_m"] = result.geometry.x
+        result["northing_m"] = result.geometry.y
+        geometries = {
+            line_id: LineString(
+                (point.x, point.y) for point in part.sort_values("timestamp_utc").geometry
+            )
+            for line_id, part in result.groupby("line_id")
+            if len(part) >= 2
+        }
+        rebuilt = rebuilt[rebuilt["line_id"].isin(geometries)].copy()
+        rebuilt["geometry"] = rebuilt["line_id"].map(geometries)
+        rebuilt["length_m"] = rebuilt.geometry.length
+    metrics = {
+        "navigation_files": len(paths),
+        "navigation_match_fraction": coverage,
+        "navigation_sensor_position_applied": explicit,
+        "navigation_horizontal_delta_median": (
+            float(np.median(horizontal)) if horizontal.size else float("nan")
+        ),
+        "navigation_horizontal_delta_p95": (
+            float(np.percentile(horizontal, 95)) if horizontal.size else float("nan")
+        ),
+        "navigation_vertical_delta_median": (
+            float(np.median(vertical)) if vertical.size else float("nan")
+        ),
+    }
+    return result, rebuilt, metrics

@@ -9,6 +9,7 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from mining_pipeline.core.qgis_project import (
+    Point3DStyle,
     QgzExtent,
     QgzLayer,
     copy_qgz_rebased,
@@ -325,6 +326,67 @@ def test_a_raster_style_belongs_to_a_raster_layer(tmp_path):
                     source="v.gpkg|layername=v",
                     geometry="Polygon",
                     raster_style=gray_style(0.0, 1.0),
+                )
+            ],
+        )
+
+
+def test_point_z_layer_carries_an_absolute_cube_renderer_for_qgis_3d(tmp_path):
+    project = write_layered_qgz(
+        tmp_path / "voxels.qgz",
+        epsg=32649,
+        title="Inversion",
+        layers=[
+            QgzLayer(
+                name="Inversion Voxels P95 (3D)",
+                source="model.gpkg|layername=inversion_voxels",
+                geometry="Point",
+                subset_string=(
+                    '"mvi_amplitude_percentile" >= 95 OR "susceptibility_percentile" >= 95'
+                ),
+                point_3d_style=Point3DStyle(
+                    size_x_m=24.0,
+                    size_y_m=25.0,
+                    size_z_m=26.0,
+                ),
+            )
+        ],
+    )
+
+    root = _project_xml(project)
+    layer = root.find("./projectlayers/maplayer")
+    assert layer is not None
+    renderer = layer.find("renderer-3d")
+    assert renderer is not None
+    assert renderer.get("type") == "vector"
+    assert renderer.get("layer") == layer.findtext("id")
+    symbol = renderer.find("symbol")
+    assert symbol is not None
+    assert symbol.get("shape") == "cube"
+    data = symbol.find("data")
+    transform = symbol.find("transform")
+    assert data is not None and data.get("alt-clamping") == "absolute"
+    assert transform is not None
+    assert transform.get("matrix") == "24 0 0 0 0 25 0 0 0 0 26 0 0 0 0 1"
+    assert layer.findtext("subsetString") == (
+        '"mvi_amplitude_percentile" >= 95 OR "susceptibility_percentile" >= 95'
+    )
+
+
+def test_qgis_3d_point_style_rejects_invalid_layer_or_dimensions(tmp_path):
+    with pytest.raises(ValueError, match="positive finite"):
+        Point3DStyle(size_z_m=0.0)
+    with pytest.raises(ValueError, match="vector point"):
+        write_layered_qgz(
+            tmp_path / "bad-3d.qgz",
+            epsg=32649,
+            title="Bad",
+            layers=[
+                QgzLayer(
+                    name="Not points",
+                    source="polygons.gpkg|layername=polygons",
+                    geometry="Polygon",
+                    point_3d_style=Point3DStyle(),
                 )
             ],
         )

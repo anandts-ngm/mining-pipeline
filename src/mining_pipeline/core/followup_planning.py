@@ -22,6 +22,8 @@ UNVERIFIED = "PENDING_FIELD_VERIFICATION"
 #: What only management can answer.
 PENDING_APPROVAL = "PENDING_APPROVAL"
 
+_BOUNDARY_CONTAINMENT_INSET_M = 0.001
+
 #: The methodology's rehabilitation defaults, carried on every ground-disturbing feature.
 REHABILITATION = "topsoil stripped and stored separately; backfilled after logging and sampling"
 
@@ -39,6 +41,126 @@ READINESS_CRITERIA: tuple[str, ...] = (
     "permit",
     "budget",
 )
+
+_TRENCH_COLUMNS = (
+    "trench_id",
+    "target_id",
+    "corridor_id",
+    "start_easting",
+    "start_northing",
+    "end_easting",
+    "end_northing",
+    "length_m",
+    "azimuth_deg",
+    "trend_azimuth_deg",
+    "crossing_angle_deg",
+    "reason_for_trench",
+    "expected_mineralization",
+    "access_condition",
+    "slope_class",
+    "hse_risk",
+    "environment_risk",
+    "rehabilitation_method",
+    "priority",
+    "approval_status",
+    "geometry",
+)
+_SURVEY_LINE_COLUMNS = (
+    "line_id",
+    "target_id",
+    "line_spacing_m",
+    "azimuth_deg",
+    "target_trend_azimuth_deg",
+    "crossing_angle_deg",
+    "length_m",
+    "orientation_justification",
+    "access_condition",
+    "hse_risk",
+    "priority",
+    "decision",
+    "geometry",
+)
+_INFILL_COLUMNS = (
+    "sample_id",
+    "corridor_id",
+    "grid_line",
+    "line_spacing_m",
+    "station_spacing_m",
+    "reason_for_infill",
+    "qaqc_type",
+    "field_status",
+    "geometry",
+)
+_COLLAR_COLUMNS = (
+    "drill_hole_id",
+    "target_id",
+    "easting",
+    "northing",
+    "rl_m",
+    "azimuth_deg",
+    "dip_deg",
+    "planned_depth_m",
+    "end_easting",
+    "end_northing",
+    "target_intercept_from_m",
+    "target_intercept_to_m",
+    "target_rationale",
+    "expected_mineralization",
+    "section_line",
+    "access_condition",
+    "drill_pad_condition",
+    "water_source",
+    "hse_risk",
+    "permit_status",
+    "rehabilitation_plan",
+    "estimated_cost",
+    "priority",
+    "decision",
+    "geometry",
+)
+_TRACE_COLUMNS = (
+    "drill_hole_id",
+    "target_id",
+    "planned_depth_m",
+    "dip_deg",
+    "geometry",
+)
+
+
+def _empty_geodataframe(columns: tuple[str, ...], crs):
+    import geopandas as gpd
+
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {column: [] for column in columns}, geometry="geometry", crs=crs
+    )
+
+
+def empty_trenches(crs):
+    return _empty_geodataframe(_TRENCH_COLUMNS, crs)
+
+
+def empty_infill_points(crs):
+    return _empty_geodataframe(_INFILL_COLUMNS, crs)
+
+
+def empty_collars(crs):
+    return _empty_geodataframe(_COLLAR_COLUMNS, crs)
+
+
+def empty_drill_traces(crs):
+    return _empty_geodataframe(_TRACE_COLUMNS, crs)
+
+
+def _longest_line_inside(line, boundary):
+    from shapely import get_parts
+    from shapely.geometry import LineString
+
+    containment_boundary = boundary.buffer(-_BOUNDARY_CONTAINMENT_INSET_M)
+    if containment_boundary.is_empty:
+        return None
+    clipped = line.intersection(containment_boundary)
+    parts = [part for part in get_parts(clipped) if isinstance(part, LineString) and part.length]
+    return max(parts, key=lambda part: part.length) if parts else None
 
 
 def _direction(azimuth_deg: float) -> tuple[float, float]:
@@ -65,6 +187,7 @@ def crossing_azimuth(trend_azimuth_deg: float) -> float:
 def propose_trenches(
     corridors: gpd.GeoDataFrame,
     targets: gpd.GeoDataFrame,
+    boundary,
     *,
     minimum_length_m: float = 60.0,
     maximum_length_m: float = 200.0,
@@ -89,7 +212,9 @@ def propose_trenches(
         width = float(corridor.width_m)  # ty: ignore[invalid-argument-type]
         length = float(min(max(width * 1.5, minimum_length_m), maximum_length_m))
         centre = corridor.geometry.centroid  # ty: ignore[unresolved-attribute]
-        geometry = line_at(centre.x, centre.y, azimuth, length)
+        geometry = _longest_line_inside(line_at(centre.x, centre.y, azimuth, length), boundary)
+        if geometry is None or geometry.length < minimum_length_m:
+            continue
         start, end = geometry.coords[0], geometry.coords[-1]
         rows.append(
             {
@@ -100,7 +225,7 @@ def propose_trenches(
                 "start_northing": round(start[1], 1),
                 "end_easting": round(end[0], 1),
                 "end_northing": round(end[1], 1),
-                "length_m": round(length, 0),
+                "length_m": round(float(geometry.length), 0),
                 "azimuth_deg": round(azimuth, 1),
                 "trend_azimuth_deg": round(float(corridor.orientation_deg), 1),  # ty: ignore[invalid-argument-type]
                 "crossing_angle_deg": 90.0,
@@ -120,13 +245,16 @@ def propose_trenches(
                 "geometry": geometry,
             }
         )
-    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        rows if rows else {"trench_id": [], "geometry": []}, geometry="geometry", crs=targets.crs
+    return (
+        gpd.GeoDataFrame(rows, geometry="geometry", crs=targets.crs)  # ty: ignore[no-matching-overload]
+        if rows
+        else empty_trenches(targets.crs)
     )
 
 
 def propose_survey_lines(
     targets: gpd.GeoDataFrame,
+    boundary,
     *,
     kind: str,
     line_spacing_m: float,
@@ -157,6 +285,17 @@ def propose_survey_lines(
         step_dx, step_dy = _direction(trend)
         for index in range(count):
             offset = (index - (count - 1) / 2.0) * line_spacing_m
+            geometry = _longest_line_inside(
+                line_at(
+                    centre.x + step_dx * offset,
+                    centre.y + step_dy * offset,
+                    crossing_azimuth(trend),
+                    across + 200.0,
+                ),
+                boundary,
+            )
+            if geometry is None:
+                continue
             rows.append(
                 {
                     "line_id": f"{kind.upper()}-{len(rows) + 1:02d}",
@@ -165,7 +304,7 @@ def propose_survey_lines(
                     "azimuth_deg": round(crossing_azimuth(trend), 1),
                     "target_trend_azimuth_deg": round(trend, 1),
                     "crossing_angle_deg": 90.0,
-                    "length_m": round(across + 200.0, 0),
+                    "length_m": round(float(geometry.length), 0),
                     "orientation_justification": (
                         "crosses the target's interpreted trend at right angles"
                     ),
@@ -173,22 +312,20 @@ def propose_survey_lines(
                     "hse_risk": UNVERIFIED,
                     "priority": int(target.get("final_rank", 0)),
                     "decision": PENDING_APPROVAL,
-                    "geometry": line_at(
-                        centre.x + step_dx * offset,
-                        centre.y + step_dy * offset,
-                        crossing_azimuth(trend),
-                        across + 200.0,
-                    ),
+                    "geometry": geometry,
                 }
             )
-    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        rows if rows else {"line_id": [], "geometry": []}, geometry="geometry", crs=targets.crs
+    return (
+        gpd.GeoDataFrame(rows, geometry="geometry", crs=targets.crs)  # ty: ignore[no-matching-overload]
+        if rows
+        else _empty_geodataframe(_SURVEY_LINE_COLUMNS, targets.crs)
     )
 
 
 def propose_infill_points(
     corridors: gpd.GeoDataFrame,
     targets: gpd.GeoDataFrame,
+    boundary,
     *,
     line_spacing_m: float = 100.0,
     station_spacing_m: float = 25.0,
@@ -229,6 +366,12 @@ def propose_infill_points(
 
                 number = len(rows) + 1
                 qc_slot = number % qc_every == 0
+                point = Point(
+                    centre.x + along_dx * line_offset + across_dx * station_offset,
+                    centre.y + along_dy * line_offset + across_dy * station_offset,
+                )
+                if not boundary.covers(point):
+                    continue
                 rows.append(
                     {
                         "sample_id": f"PLN-INF-{number:04d}",
@@ -243,22 +386,20 @@ def propose_infill_points(
                         ),
                         "qaqc_type": "blind QC slot (CRM / blank / duplicate)" if qc_slot else "",
                         "field_status": "PLANNED",
-                        "geometry": Point(
-                            centre.x + along_dx * line_offset + across_dx * station_offset,
-                            centre.y + along_dy * line_offset + across_dy * station_offset,
-                        ),
+                        "geometry": point,
                     }
                 )
-    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        rows if rows else {"sample_id": [], "geometry": []},
-        geometry="geometry",
-        crs=targets.crs,
+    return (
+        gpd.GeoDataFrame(rows, geometry="geometry", crs=targets.crs)  # ty: ignore[no-matching-overload]
+        if rows
+        else empty_infill_points(targets.crs)
     )
 
 
 def propose_drill_collars(
     trenches: gpd.GeoDataFrame,
     targets: gpd.GeoDataFrame,
+    boundary,
     *,
     dip_deg: float = -60.0,
     standoff_m: float = 50.0,
@@ -273,10 +414,12 @@ def propose_drill_collars(
 
     import geopandas as gpd
     import numpy as np
-    from shapely.geometry import Point
+    from shapely.geometry import LineString, Point
 
     go_targets = targets[targets["decision"] == "GO"]
     rows = []
+    if trenches.empty or "target_id" not in trenches.columns:
+        return empty_collars(targets.crs)
     for _, target in go_targets.iterrows():
         owned = trenches[trenches["target_id"] == target["target_id"]]
         if not len(owned):
@@ -292,6 +435,11 @@ def propose_drill_collars(
             np.clip(horizontal_reach / math.cos(math.radians(abs(dip_deg))) + 50.0, 150.0, 250.0)
         )
         reach = depth * math.cos(math.radians(abs(dip_deg)))
+        end_easting = collar.x + dx * reach
+        end_northing = collar.y + dy * reach
+        trace = LineString([(collar.x, collar.y), (end_easting, end_northing)])
+        if not boundary.covers(collar) or not boundary.covers(trace):
+            continue
         intercept_from = standoff_m / math.cos(math.radians(abs(dip_deg)))
         intercept_to = min(depth, intercept_from + anomaly_width)
         rows.append(
@@ -304,8 +452,8 @@ def propose_drill_collars(
                 "azimuth_deg": round(azimuth, 1),
                 "dip_deg": dip_deg,
                 "planned_depth_m": round(depth, 0),
-                "end_easting": round(collar.x + dx * reach, 1),
-                "end_northing": round(collar.y + dy * reach, 1),
+                "end_easting": round(end_easting, 1),
+                "end_northing": round(end_northing, 1),
                 "target_intercept_from_m": round(intercept_from, 0),
                 "target_intercept_to_m": round(intercept_to, 0),
                 "target_rationale": str(trench["reason_for_trench"]),
@@ -323,10 +471,10 @@ def propose_drill_collars(
                 "geometry": collar,
             }
         )
-    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        rows if rows else {"drill_hole_id": [], "geometry": []},
-        geometry="geometry",
-        crs=targets.crs,
+    return (
+        gpd.GeoDataFrame(rows, geometry="geometry", crs=targets.crs)  # ty: ignore[no-matching-overload]
+        if rows
+        else empty_collars(targets.crs)
     )
 
 
@@ -351,10 +499,10 @@ def drill_traces(collars: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
         }
         for collar in collars.itertuples()
     ]
-    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        rows if rows else {"drill_hole_id": [], "geometry": []},
-        geometry="geometry",
-        crs=collars.crs,
+    return (
+        gpd.GeoDataFrame(rows, geometry="geometry", crs=collars.crs)  # ty: ignore[no-matching-overload]
+        if rows
+        else empty_drill_traces(collars.crs)
     )
 
 

@@ -1223,7 +1223,7 @@ def test_resume_ignores_project_local_methodology_shadow(project):
     original = run_pipeline(config, register, only=["00"], dry_run=True)
     methodology = config.base_dir / "config" / "methodology"
     methodology.mkdir()
-    (methodology / "authority.yaml").write_text("version: 1\n", encoding="utf-8")
+    (methodology / "authority.json").write_text("version: 1\n", encoding="utf-8")
 
     resumed = run_pipeline(
         config,
@@ -1246,7 +1246,7 @@ def test_resume_rejects_runtime_methodology_byte_drift(project, monkeypatch):
 
     def changed_resource(filename):
         payload = original_reader(filename)
-        return payload + (b"\n# changed" if filename == "authority.yaml" else b"")
+        return payload + (b"\n# changed" if filename == "authority.json" else b"")
 
     monkeypatch.setattr(pipeline_module, "methodology_resource_bytes", changed_resource)
     with pytest.raises(ResumeError, match="resume identity differs"):

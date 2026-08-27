@@ -1,17 +1,4 @@
-"""Phase 11 - Follow-up Trench / Geophysics / Scout Drill Planning (ORCHESTRATE).
-
-Phase 10 decided which targets justify spend; this phase converts those decisions into
-execution-ready proposals: trenches that cross the anomaly trend, IP and magnetic lines that
-cross the target trend, infill grids that close the open corridors, and candidate scout
-collars that stand off the anomaly and drill back through it. Every geometry carries its
-geological reason and the orientation rule that placed it.
-
-What this phase never does is approve anything. Access, slope, HSE, environment, permits and
-costs are stamped PENDING_FIELD_VERIFICATION or PENDING_APPROVAL, the readiness matrix leaves
-trenching and geophysics open because they have not happened, and under the methodology's own
-gate no target can be DRILL_READY yet - the strongest resolve to CONDITIONAL_DRILL. A drill
-collar in a GeoPackage is a question for the field review, not a decision.
-"""
+"""Phase 11 follow-up planning and acquired geophysics processing."""
 
 from __future__ import annotations
 
@@ -22,6 +9,7 @@ from typing import TYPE_CHECKING
 from mining_pipeline.core import (
     drone_survey,
     followup_planning,
+    magnetics,
     pdf_map,
     qgis_project,
     vector_io,
@@ -76,6 +64,7 @@ class Phase11Followup(Phase):
         "reserved; the readiness matrix leaves unexecuted prerequisites PENDING so no target "
         "reads DRILL_READY before trenching, geophysics, access, HSE, permits and budget close."
     )
+    non_overridable_qaqc_items = frozenset({"Licence boundary containment"})
 
     def __init__(self) -> None:
         self._notes: list[str] = []
@@ -90,6 +79,8 @@ class Phase11Followup(Phase):
         self._collars: gpd.GeoDataFrame | None = None
         self._readiness: pd.DataFrame | None = None
         self._quantities: pd.DataFrame | None = None
+        self._boundary_union = None
+        self._magnetic_campaign = None
 
     def ingest_failures(self) -> tuple[IngestFailure, ...]:
         return tuple(self._ingest_failures)
@@ -114,20 +105,42 @@ class Phase11Followup(Phase):
             "soil anomaly corridors driving trench and infill placement",
         )
         boundary = self._read_layer(
-            ctx, "03", "*Geological_Evidence_Layers*.gpkg", "license_boundary", "map frame"
+            ctx,
+            "10",
+            "*Final_Integrated_Evidence*.gpkg",
+            "license_boundary",
+            "licence constraint for all proposed work",
         )
+        if boundary is None or boundary.empty:
+            boundary = self._read_layer(
+                ctx,
+                "03",
+                "*Geological_Evidence_Layers*.gpkg",
+                "license_boundary",
+                "licence constraint for all proposed work",
+            )
+        if boundary is None or boundary.empty:
+            raise Phase11DataError(
+                "No licence boundary is available from Phase 10 or Phase 03; follow-up "
+                "geometry cannot be constrained to the authorised area"
+            )
+        from shapely import make_valid
+        from shapely.ops import unary_union
+
+        boundary_union = make_valid(unary_union(tuple(boundary.geometry)))
+        if boundary_union.is_empty:
+            raise Phase11DataError("The bound licence boundary has no usable geometry")
+        self._boundary_union = boundary_union
         self._targets = targets
 
         if corridors is not None and len(corridors):
-            self._trenches = followup_planning.propose_trenches(corridors, targets)
-            self._infill = followup_planning.propose_infill_points(corridors, targets)
-        else:
-            import geopandas as gpd
-
-            empty = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-                {"geometry": []}, geometry="geometry", crs=targets.crs
+            self._trenches = followup_planning.propose_trenches(corridors, targets, boundary_union)
+            self._infill = followup_planning.propose_infill_points(
+                corridors, targets, boundary_union
             )
-            self._trenches, self._infill = empty, empty
+        else:
+            self._trenches = followup_planning.empty_trenches(targets.crs)
+            self._infill = followup_planning.empty_infill_points(targets.crs)
             self._gaps.append(
                 "no anomaly corridor is bound: trenches and infill cannot anchor to evidence"
             )
@@ -144,24 +157,38 @@ class Phase11Followup(Phase):
                 "bound, so no trench is proposable."
             )
         self._ip_lines = followup_planning.propose_survey_lines(
-            targets, kind="IP", line_spacing_m=200.0, maximum_lines=3, decisions=("GO",)
+            targets,
+            boundary_union,
+            kind="IP",
+            line_spacing_m=200.0,
+            maximum_lines=3,
+            decisions=("GO",),
         )
         self._magnetic_lines = followup_planning.propose_survey_lines(
             targets,
+            boundary_union,
             kind="MAG",
             line_spacing_m=100.0,
             maximum_lines=5,
             decisions=("GO", "CONDITIONAL_GO"),
         )
-        self._collars = followup_planning.propose_drill_collars(self._trenches, targets)
+        self._collars = followup_planning.propose_drill_collars(
+            self._trenches, targets, boundary_union
+        )
         self._readiness = followup_planning.readiness_matrix(targets)
+        self._magnetic_campaign = magnetics.attach_configured_phase11_campaign(
+            ctx, root, boundary, targets, result, self._sources, self._notes, self._gaps
+        )
+        self._readiness = magnetics.apply_readiness_coverage(
+            self._readiness, self._magnetic_campaign
+        )
         self._quantities = followup_planning.work_quantities(
             self._trenches, self._ip_lines, self._magnetic_lines, self._infill, self._collars
         )
 
         for path in self._write_trench_package(ctx, root):
             result.add_output(path)
-        for path in self._write_geophysics_package(ctx, root, targets):
+        for path in self._write_geophysics_package(ctx, root, targets, boundary_union):
             result.add_output(path)
         for path in self._write_infill_package(ctx, root):
             result.add_output(path)
@@ -217,6 +244,25 @@ class Phase11Followup(Phase):
                 if package is not None:
                     packages.append((package, group))
         layers, extent = qgis_project.layers_from_geopackages(path, packages)
+
+        if self._magnetic_campaign is not None:
+            for raster in reversed(self._magnetic_campaign.rasters):
+                minimum, maximum = drone_survey.display_range(raster)
+                layers.insert(
+                    0,
+                    qgis_project.QgzLayer(
+                        raster.stem.replace("_", " "),
+                        os.path.relpath(raster, path.parent).replace("\\", "/"),
+                        "Raster",
+                        provider="gdal",
+                        raster_style=qgis_project.pseudocolor_style(
+                            minimum, maximum, ramp="diverging"
+                        ),
+                        group="Acquired UAV magnetics",
+                        visible="residual_tmi" in raster.name.casefold(),
+                        read_only=True,
+                    ),
+                )
 
         terrain = self._phase10_terrain(ctx)
         terrain_name = None
@@ -377,7 +423,7 @@ class Phase11Followup(Phase):
         return tuple(outputs)
 
     def _write_geophysics_package(
-        self, ctx: RunContext, root: Path, targets: gpd.GeoDataFrame
+        self, ctx: RunContext, root: Path, targets: gpd.GeoDataFrame, boundary
     ) -> tuple[Path, ...]:
         import pandas as pd
 
@@ -406,6 +452,9 @@ class Phase11Followup(Phase):
         blocks = targets[targets["decision"].isin(("GO", "CONDITIONAL_GO"))][
             ["target_id", "decision", "geometry"]
         ].copy()
+        if len(blocks):
+            blocks["geometry"] = blocks.geometry.intersection(boundary)
+            blocks = blocks[~blocks.geometry.is_empty].copy()
         if len(blocks):
             blocks["survey_block_id"] = [f"MAGBLK-{index + 1:02d}" for index in range(len(blocks))]
             blocks["expected_geological_target"] = (
@@ -740,6 +789,44 @@ class Phase11Followup(Phase):
                 else "no target."
             ),
         )
+        proposed = tuple(
+            frame
+            for frame in (
+                self._trenches,
+                self._ip_lines,
+                self._magnetic_lines,
+                self._infill,
+                self._collars,
+                (
+                    followup_planning.drill_traces(self._collars)
+                    if self._collars is not None
+                    else None
+                ),
+            )
+            if frame is not None and len(frame)
+        )
+        outside = (
+            sum(int((~frame.geometry.covered_by(self._boundary_union)).sum()) for frame in proposed)
+            if self._boundary_union is not None
+            else -1
+        )
+        report.add(
+            "Licence boundary containment",
+            "Every proposed trench, survey line, infill point, collar and drill trace is "
+            "covered by the licence boundary.",
+            decision=(
+                Decision.PASS
+                if self._boundary_union is not None and outside == 0
+                else Decision.FAIL
+            ),
+            note=(
+                f"{sum(len(frame) for frame in proposed)} proposed geometries checked; none "
+                "extends outside the licence."
+                if outside == 0
+                else f"{outside if outside >= 0 else 'unknown'} proposed geometries extend "
+                "outside the licence."
+            ),
+        )
         trenches = self._trenches
         report.add(
             "Trenches cross their trends",
@@ -781,7 +868,7 @@ class Phase11Followup(Phase):
         )
         report.add(
             "Readiness matrix honest about unexecuted work",
-            "Trench, geophysics, access, HSE, permit and budget rows stay PENDING.",
+            "Only target-specific validated acquired geophysics may close its geophysics row.",
             decision=Decision.PASS if self._readiness is not None else Decision.PENDING,
             note=(
                 ", ".join(

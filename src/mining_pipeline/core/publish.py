@@ -777,7 +777,7 @@ def _git_commit_sha(repository_root: Path) -> str | None:
 #: only covers direct library calls - but it is one area's file serving as a general default, which
 #: is the arrangement that produced the folder-naming defect below. Named here so there is one
 #: place to change rather than two literals to keep in step.
-_FALLBACK_PROJECT_CONFIG = Path("config/areas/buduunkhad.yaml")
+_FALLBACK_PROJECT_CONFIG = Path("config/areas/buduunkhad.json")
 
 
 def _default_project_config(project_config_path: Path | None) -> Path:

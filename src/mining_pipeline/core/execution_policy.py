@@ -16,7 +16,6 @@ from importlib import resources
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-import yaml
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -27,6 +26,7 @@ from pydantic import (
 
 from mining_pipeline.ai.fingerprint import sha256_bytes, sha256_value
 from mining_pipeline.core.run_artifacts import has_symlink_component
+from mining_pipeline.strict_json import StrictJSONError, parse_json
 
 _PHASE_IDS = tuple(f"{value:02d}" for value in range(12)) + ("99",)
 _AUTH_PREFIX = "exec-auth-"
@@ -327,7 +327,7 @@ class ExecutionAuthorization(ExecutionAuthorizationIdentity):
 
 
 def _policy_bytes() -> bytes:
-    filename = "execution_policy.yaml"
+    filename = "execution_policy.json"
     try:
         return (
             resources.files("mining_pipeline").joinpath("methodology_data", filename).read_bytes()
@@ -344,8 +344,10 @@ def _policy_bytes() -> bytes:
 def load_execution_policy() -> ExecutionPolicyRegistry:
     payload = _policy_bytes()
     try:
-        registry = ExecutionPolicyRegistry.model_validate(yaml.safe_load(payload))
-    except (yaml.YAMLError, ValueError) as exc:
+        registry = ExecutionPolicyRegistry.model_validate(
+            parse_json(payload, label="execution-policy contract")
+        )
+    except (StrictJSONError, ValueError) as exc:
         raise ExecutionPolicyError("execution-policy contract is invalid") from exc
 
     # Import locally so the methodology models remain independent of runtime policy code.

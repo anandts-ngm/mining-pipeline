@@ -11,6 +11,7 @@ import pytest
 
 from mining_pipeline.repository_policy import (
     APPROVED_METHODOLOGY_DOCUMENTS,
+    APPROVED_REPOSITORY_DOCUMENTS,
     APPROVED_SYNTHETIC_FIXTURES,
     artifact_violations,
     repository_policy_violations,
@@ -23,6 +24,22 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 def test_reusable_policy_accepts_current_tracked_repository() -> None:
     violations = repository_policy_violations(REPOSITORY_ROOT)
     assert not violations, "repository policy violations:\n" + "\n".join(violations)
+
+
+def test_yaml_is_reserved_for_github_actions_workflow_syntax() -> None:
+    output = subprocess.check_output(
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+        cwd=REPOSITORY_ROOT,
+    )
+    paths = {
+        PurePosixPath(value)
+        for value in output.decode("utf-8").split("\0")
+        if value
+        and PurePosixPath(value).suffix.casefold() in {".yaml", ".yml"}
+        and (REPOSITORY_ROOT / value).is_file()
+    }
+
+    assert paths == {PurePosixPath(".github/workflows/ci.yml")}
 
 
 @pytest.mark.parametrize(
@@ -97,7 +114,7 @@ def test_reviewed_methodology_documents_are_exact_path_and_hash_exceptions() -> 
     # A deliberate tripwire, not a fact about the domain: every entry here is an exception to the
     # rule that production documents stay out of the repository, so one must never appear without
     # someone choosing to add it. Raise the count only alongside a new registered source.
-    assert len(APPROVED_METHODOLOGY_DOCUMENTS) == 25
+    assert len(APPROVED_METHODOLOGY_DOCUMENTS) == 26
     assert artifact_violations(REPOSITORY_ROOT, APPROVED_METHODOLOGY_DOCUMENTS) == ()
 
 
@@ -105,6 +122,22 @@ def test_reviewed_methodology_documents_are_secret_free() -> None:
     for path in APPROVED_METHODOLOGY_DOCUMENTS:
         candidate = REPOSITORY_ROOT / Path(path.as_posix())
         assert secret_findings(candidate) == (), str(path)
+
+
+def test_consolidated_repository_documents_are_exact_and_secret_free() -> None:
+    assert len(APPROVED_REPOSITORY_DOCUMENTS) == 7
+    assert artifact_violations(REPOSITORY_ROOT, APPROVED_REPOSITORY_DOCUMENTS) == ()
+    for path in APPROVED_REPOSITORY_DOCUMENTS:
+        candidate = REPOSITORY_ROOT / Path(path.as_posix())
+        assert secret_findings(candidate) == (), str(path)
+
+
+def test_changed_repository_document_loses_its_exception(tmp_path: Path) -> None:
+    path = next(iter(APPROVED_REPOSITORY_DOCUMENTS))
+    candidate = tmp_path / Path(path.as_posix())
+    candidate.parent.mkdir(parents=True)
+    candidate.write_bytes(b"not the reviewed workflow bytes")
+    assert artifact_violations(tmp_path, (path,)) == (str(path),)
 
 
 def test_changed_methodology_document_loses_its_exception(tmp_path: Path) -> None:
@@ -270,7 +303,7 @@ def test_large_text_and_chunk_boundary_secrets_are_streamed(tmp_path: Path) -> N
         "$env:OPENAI_API" + "_KEY = 'value with spaces and !@#$%^&* punctuation'",
     ],
 )
-def test_quoted_json_yaml_shell_and_powershell_assignments_are_detected(
+def test_quoted_structured_shell_and_powershell_assignments_are_detected(
     tmp_path: Path,
     text: str,
 ) -> None:

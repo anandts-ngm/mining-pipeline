@@ -1,26 +1,14 @@
-"""Phase 10 - Integrated Interpretation and Final Target Ranking (BUILD).
-
-The final decision phase: every prior phase's sealed evidence converges onto the Phase 04
-polygons and rescored under the methodology's fixed hundred-point matrix - geology 15,
-structure 10, alteration 10, geochemistry 15, assay 15, field mineralization 10, remote
-sensing 10, CMCS 10, data quality 5. A target classes A only on evidence, advances GO only
-when at least three independent evidence types converge and something on the ground - an
-assay or observed mineralization - confirms it. Every criterion scored on absence carries a
-data-gap row rather than a silent zero, because the difference between "background" and
-"never looked" is the difference between a decision and a guess.
-
-Each consumed product is named by its exact file: the methodology forbids citing "geochemistry
-data" where the evidence is one specific GeoPackage.
-"""
+"""Phase 10 integrated evidence scoring, target decisions, and deliverable assembly."""
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from mining_pipeline.core import (
     drone_survey,
+    magnetic_processing,
     pdf_map,
     qgis_project,
     soil_grid,
@@ -51,7 +39,7 @@ class Phase10Integration(Phase):
     mode = "build"
     consumes_raw_archive = False
     input_numbers: list[int] = []
-    software = "QGIS, Excel/statistical validation, Word report"
+    software = "QGIS, Harmonica/WMM magnetic processing, statistical validation, Excel, Word"
     output_summary = (
         "Final integrated evidence database, hundred-point target ranking, target description "
         "sheets, Go/No-Go decision log, recommended-work package"
@@ -66,6 +54,7 @@ class Phase10Integration(Phase):
         "06_Analytical_Confidence",
         "07_Final_Maps",
         "08_Final_Report",
+        "09_Magnetics_Trial",
     ]
     required_products = (
         RequiredProduct("Integrated interpretation report", "08_Final_Report/*.docx"),
@@ -75,6 +64,7 @@ class Phase10Integration(Phase):
         RequiredProduct("Target description sheets", "03_Target_Sheets/*.docx"),
         RequiredProduct("Final integrated QGIS project", "00_QGIS_Master/*.qgz"),
     )
+    non_overridable_qaqc_items = frozenset({"Licence boundary containment"})
     gate_condition = (
         "Final targets exist only where the Phase 04 polygons meet verified evidence: the "
         "hundred-point matrix is computed per target from sealed predecessor products, classes "
@@ -97,6 +87,8 @@ class Phase10Integration(Phase):
         self._pxrf_verdicts: pd.DataFrame | None = None
         self._rs_support: tuple[int, int] | None = None
         self._project_path: Path | None = None
+        self._boundary_union = None
+        self._magnetic_trial: magnetic_processing.MagneticTrialResult | None = None
 
     def ingest_failures(self) -> tuple[IngestFailure, ...]:
         return tuple(self._ingest_failures)
@@ -114,6 +106,19 @@ class Phase10Integration(Phase):
 
         prospects = self._read_targets(ctx)
         evidence = self._read_evidence(ctx)
+        boundary = cast("gpd.GeoDataFrame | None", evidence.get("boundary"))
+        try:
+            prospects, self._boundary_union = target_integration.clip_targets_to_boundary(
+                prospects, boundary
+            )
+        except ValueError as exc:
+            raise Phase10DataError(str(exc)) from exc
+        try:
+            self._magnetic_trial = magnetic_processing.attach_configured_phase10_trial(
+                ctx, root, boundary, result, self._sources, self._notes, self._gaps
+            )
+        except magnetic_processing.MagneticProcessingError as exc:
+            raise Phase10DataError(f"configured magnetic acquisition failed: {exc}") from exc
         targets = self._score(prospects, evidence)
         self._targets = targets
         self._risks = self._collect_risks(targets)
@@ -169,6 +174,7 @@ class Phase10Integration(Phase):
                     group="Terrain and 3D",
                 ),
             )
+        layers[:0] = magnetic_processing.qgis_raster_layers(path, root / "09_Magnetics_Trial")
         return qgis_project.write_layered_qgz(
             path,
             epsg=ctx.config.target_epsg,
@@ -190,11 +196,26 @@ class Phase10Integration(Phase):
             self._gaps.append(f"phase {phase_id} carries no {pattern}")
         return found
 
-    def _record_source(self, phase_id: str, path: Path, role: str) -> None:
-        self._sources.append({"source_phase": phase_id, "source_file": path.name, "role": role})
+    def _record_source(
+        self, phase_id: str, path: Path, role: str, support_kind: str = "global"
+    ) -> None:
+        self._sources.append(
+            {
+                "source_phase": phase_id,
+                "source_file": path.name,
+                "role": role,
+                "support_kind": support_kind,
+            }
+        )
 
     def _read_layer(
-        self, ctx: RunContext, phase_id: str, pattern: str, layer: str, role: str
+        self,
+        ctx: RunContext,
+        phase_id: str,
+        pattern: str,
+        layer: str,
+        role: str,
+        support_kind: str = "global",
     ) -> gpd.GeoDataFrame | None:
         import geopandas as gpd
 
@@ -210,7 +231,7 @@ class Phase10Integration(Phase):
             self._ingest_failures.append(failure)
             self._notes.append(f"bound product failed: {failure.note()}")
             return None
-        self._record_source(phase_id, path, role)
+        self._record_source(phase_id, path, role, support_kind)
         frame.attrs["source_file"] = path.name
         return frame.to_crs(epsg=ctx.config.target_epsg)
 
@@ -251,6 +272,7 @@ class Phase10Integration(Phase):
                 "source_phase": "02",
                 "source_file": f"{rasters} raster(s), {vectors} GeoPackage(s) under {directory.name}",
                 "role": "remote-sensing support products (preprocessed scenes and vectors)",
+                "support_kind": "global",
             }
         )
 
@@ -277,7 +299,11 @@ class Phase10Integration(Phase):
             "occurrence context",
         )
         evidence["boundary"] = self._read_layer(
-            ctx, "03", "*Geological_Evidence_Layers*.gpkg", "license_boundary", "map frame"
+            ctx,
+            "04",
+            "*Evidence_Overlay*.gpkg",
+            "license_boundary",
+            "authoritative licence boundary",
         )
         evidence["drone_structures"] = self._read_layer(
             ctx,
@@ -285,6 +311,7 @@ class Phase10Integration(Phase):
             "*Structure_Outcrop_Interpretation*.gpkg",
             "structure_interpretation_line",
             "drone structural interpretation",
+            "drone_structure",
         )
         observations = self._read_layer(
             ctx,
@@ -292,6 +319,7 @@ class Phase10Integration(Phase):
             "*Field_Observation_Points*.gpkg",
             "recon_observation_point",
             "field observations",
+            "field_observation",
         )
         evidence["observations"] = observations
         rock = self._read_layer(
@@ -300,9 +328,15 @@ class Phase10Integration(Phase):
             "*Sampling_Database*.gpkg",
             "rockchip_sample_point",
             "rock-chip sample locations",
+            "rock_sample",
         )
         assays = self._read_workbook(
-            ctx, "07", "*Assay_Import.xlsx", "assay_import", "laboratory assays"
+            ctx,
+            "07",
+            "*Assay_Import.xlsx",
+            "assay_import",
+            "laboratory assays",
+            "rock_assay",
         )
         if rock is not None and assays is not None and len(assays):
             # The campaign fences come from mapped routine rock samples only: the workbook also
@@ -330,15 +364,26 @@ class Phase10Integration(Phase):
             "*Soil_Anomaly_Database*.gpkg",
             "soil_anomaly_point",
             "systematic soil geochemistry",
+            "soil",
         )
         evidence["soil"] = soil
         if soil is not None:
             self._soil_points = len(soil)
         evidence["corridors"] = self._read_layer(
-            ctx, "09", "*Soil_Anomaly_Database*.gpkg", "anomaly_corridor", "soil anomaly corridors"
+            ctx,
+            "09",
+            "*Soil_Anomaly_Database*.gpkg",
+            "anomaly_corridor",
+            "soil anomaly corridors",
+            "soil",
         )
         evidence["trench_candidates"] = self._read_layer(
-            ctx, "09", "*Next_Phase_Targets*.gpkg", "trench_candidate", "trench candidates"
+            ctx,
+            "09",
+            "*Next_Phase_Targets*.gpkg",
+            "trench_candidate",
+            "trench candidates",
+            "soil",
         )
         self._pxrf_verdicts = self._read_workbook(
             ctx,
@@ -346,12 +391,13 @@ class Phase10Integration(Phase):
             "*pXRF_vs_Lab_Comparison.xlsx",
             "element_verdicts",
             "pXRF reliability verdicts",
+            "global",
         )
         evidence["phase07_qaqc"] = self._read_workbook(
-            ctx, "07", "*Phase07_QAQC_Log.xlsx", 0, "rock-chip QA/QC state"
+            ctx, "07", "*Phase07_QAQC_Log.xlsx", 0, "rock-chip QA/QC state", "rock_assay"
         )
         evidence["phase09_qaqc"] = self._read_workbook(
-            ctx, "09", "*Phase09_QAQC_Log.xlsx", 0, "soil QA/QC state"
+            ctx, "09", "*Phase09_QAQC_Log.xlsx", 0, "soil QA/QC state", "soil"
         )
         if isinstance(evidence.get("assays"), pd.DataFrame) and self._assay_samples:
             self._notes.append(
@@ -361,7 +407,13 @@ class Phase10Integration(Phase):
         return evidence
 
     def _read_workbook(
-        self, ctx: RunContext, phase_id: str, pattern: str, sheet: object, role: str
+        self,
+        ctx: RunContext,
+        phase_id: str,
+        pattern: str,
+        sheet: object,
+        role: str,
+        support_kind: str = "global",
     ) -> pd.DataFrame | None:
         import pandas as pd
 
@@ -377,7 +429,7 @@ class Phase10Integration(Phase):
             self._ingest_failures.append(failure)
             self._notes.append(f"bound product failed: {failure.note()}")
             return None
-        self._record_source(phase_id, path, role)
+        self._record_source(phase_id, path, role, support_kind)
         return frame
 
     # -- scoring --------------------------------------------------------------------------
@@ -439,7 +491,9 @@ class Phase10Integration(Phase):
                 mineralized, weights["field_mineralization"]
             )
             alteration = target_integration.presence_score(altered, weights["alteration"])
-            remote = target_integration.rescaled(target.score_rs, 15, weights["remote_sensing"])
+            # Phase 02's current handoff is explicitly support-only. A contextual Phase 04
+            # desktop score is not a validated alteration anomaly and cannot become target points.
+            remote = 0.0
             cmcs = target_integration.rescaled(target.score_occurrence, 15, weights["cmcs"])
             quality = target_integration.rescaled(
                 float(pd.to_numeric(pd.Series([target.score_access]), errors="coerce").iloc[0] or 0)
@@ -562,6 +616,7 @@ class Phase10Integration(Phase):
         path.unlink(missing_ok=True)
         wrote = False
         layer_map = {
+            "license_boundary": "boundary",
             "final_geology": "geology",
             "final_structures": "faults",
             "drone_structures": "drone_structures",
@@ -647,12 +702,17 @@ class Phase10Integration(Phase):
         evidence_rows = tuple(
             (item["role"], item["source_file"], f"phase {item['source_phase']}")
             for item in self._sources
-            if self._source_supports_target(item, target)
+            if target_integration.source_supports_target(item, target)
         )
         assay_blocks: tuple[report_docx.Block, ...] = (
             report_docx.Paragraph("No laboratory-assayed sample falls inside this target."),
         )
-        if assays is not None and rock is not None and len(rock) and int(target["samples_inside"]):
+        if (
+            assays is not None
+            and rock is not None
+            and len(rock)
+            and int(target["assayed_samples_inside"])
+        ):
             inside_ids = set(rock[rock.geometry.within(target.geometry)]["sample_id"].astype(str))
             table = assays[
                 assays["sample_id"].astype(str).isin(inside_ids)
@@ -745,34 +805,6 @@ class Phase10Integration(Phase):
         return report_docx.write_report(
             report, directory / (f"{ctx.config.data_prefix}_{target['target_id']}_Sheet_v01.docx")
         )
-
-    @staticmethod
-    def _source_supports_target(item: dict[str, str], target) -> bool:
-        """Whether one consumed product is actually evidence for this specific target.
-
-        A target sheet is target-specific traceability: listing the assay workbook on a target
-        no assayed sample ever touched makes absent evidence look supportive. Framework layers
-        (geology, structure, occurrences, the map frame, the target geometry itself) apply to
-        every target; the analytical streams apply only where their samples or observations
-        landed inside the polygon.
-        """
-
-        phase = item["source_phase"]
-        if phase in ("02", "03", "04"):
-            return True
-        if phase == "05":
-            return int(target.get("drone_structure_lines", 0) or 0) > 0
-        if phase == "06":
-            return (
-                int(target.get("mineralized_observations", 0) or 0)
-                + int(target.get("alteration_observations", 0) or 0)
-            ) > 0
-        if phase == "07":
-            return int(target.get("samples_inside", 0) or 0) > 0
-        if phase == "09":
-            return target.get("best_soil_class") is not None
-        # Phase 08 verdicts and QA/QC logs qualify the instruments project-wide.
-        return True
 
     def _write_decision_log(self, ctx: RunContext, root: Path, targets: gpd.GeoDataFrame) -> Path:
         import pandas as pd
@@ -1112,7 +1144,10 @@ class Phase10Integration(Phase):
             / "01_Integrated_Evidence"
             / (f"{ctx.config.register_prefix}_Evidence_Source_Register.xlsx")
         )
-        register = pd.DataFrame(self._sources, columns=["source_phase", "source_file", "role"])
+        register = pd.DataFrame(
+            self._sources,
+            columns=["source_phase", "source_file", "role", "support_kind"],
+        )
         gaps = pd.DataFrame({"gap": list(dict.fromkeys(self._gaps))})
         with pd.ExcelWriter(path) as workbook:
             register.to_excel(workbook, sheet_name="sources", index=False)
@@ -1143,6 +1178,19 @@ class Phase10Integration(Phase):
                 if targets is not None
                 else "not computed."
             ),
+        )
+        outside = 0
+        if targets is not None and self._boundary_union is not None:
+            outside = int((~targets.geometry.covered_by(self._boundary_union)).sum())
+        report.add(
+            "Licence boundary containment",
+            "Every final execution target is fully covered by the authoritative licence.",
+            decision=(
+                Decision.PASS
+                if targets is not None and len(targets) and outside == 0
+                else Decision.FAIL
+            ),
+            note=f"{outside} target(s) extend outside the licence.",
         )
         report.add(
             "Laboratory evidence integrated",
@@ -1191,13 +1239,14 @@ class Phase10Integration(Phase):
                 (
                     f"preprocessed remote-sensing support is bound ({self._rs_support[0]} "
                     f"raster(s), {self._rs_support[1]} GeoPackage(s)) but no validated "
-                    "alteration-anomaly product exists; the criterion scores from Phase 04's "
-                    "desktop state."
+                    "alteration-anomaly product exists; the criterion scores zero."
                 )
                 if self._rs_support
-                else "DATA GAP: no remote-sensing product is bound; the criterion scores "
-                "from Phase 04's desktop state."
+                else "DATA GAP: no remote-sensing product is bound; the criterion scores zero."
             ),
+        )
+        magnetic_processing.add_phase10_qaqc(
+            report, ctx.config.phase10_magnetic_root, self._magnetic_trial
         )
         return report
 

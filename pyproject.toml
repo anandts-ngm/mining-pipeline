@@ -14,14 +14,14 @@ keywords = ["geospatial", "mineral-exploration", "GIS", "QGIS", "GDAL"]
 
 # Runtime dependencies. GDAL ships bundled inside the rasterio/fiona/geopandas
 # wheels on Windows + Linux, so `pip install` works without a system GDAL.
-# See environment.yml for the conda-forge route (recommended for heavy raster work).
+# Heavy geospatial capabilities are selected through the optional extras below.
 dependencies = [
     "pydantic>=2.7",
-    "PyYAML>=6.0",
     "typer>=0.12",
     "pandas>=2.1",
     "openpyxl>=3.1",
     "python-docx>=1.1",
+    "pypdf>=5,<7",
     "numpy>=1.26",
     "scipy>=1.11",
     "affine>=2.4",
@@ -31,6 +31,8 @@ dependencies = [
     "geopandas>=0.14",
     "pyogrio>=0.7",
     "rasterio>=1.3",
+    "harmonica==0.7.0",
+    "wmm-calculator==1.4.4",
 ]
 
 [project.optional-dependencies]
@@ -44,6 +46,15 @@ documents = ["pypdfium2>=4.30,<6", "Pillow>=10,<13"]
 # lazrs backend; laspy alone only opens uncompressed LAS. Header-only inspection works without
 # either, so Phase 05 still inventories and reports clouds when this extra is absent.
 pointcloud = ["laspy>=2.7,<3", "lazrs>=0.8,<0.9"]
+magnetics = [
+    "simpeg==0.25.2",
+    "discretize==0.12.0",
+    "geomaglib==1.2.4",
+    "pyarrow==25.0.1",
+    "pyvista==0.48.4",
+    "vtk==9.6.2",
+]
+inversion = ["simpeg==0.25.2", "discretize==0.12.0"]
 dev = [
     "build>=1.2,<2.0",
     "hatchling>=1.21",
@@ -61,13 +72,11 @@ dev = [
     "scikit-image>=0.22",
     "laspy>=2.7,<3",
     "lazrs>=0.8,<0.9",
-    # Keep CLI, pre-commit, CI, and editor diagnostics deterministic.
+    # Keep CLI, CI, and editor diagnostics deterministic.
     "ruff==0.15.22",
     # ty is pre-1.0 and fast-moving; pin it exactly so a routine ty release cannot
-    # silently redden CI. The local pre-commit hook resolves this same environment.
+    # silently redden CI.
     "ty==0.0.62",
-    "pre-commit>=3.7",
-    "types-PyYAML>=6.0",
     "pandas-stubs>=2.1",
 ]
 

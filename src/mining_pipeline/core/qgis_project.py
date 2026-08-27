@@ -121,6 +121,32 @@ class RasterStyle:
             raise ValueError("a pseudocolor raster style needs at least two ramp stops")
 
 
+@dataclass(frozen=True)
+class Point3DStyle:
+    """A QGIS 3D point symbol expressed in map units.
+
+    PointZ layers do not draw in QGIS's 3D map unless the project carries a separate 3D
+    renderer.  This style turns each point into a solid primitive at its stored elevation.
+    ``size_*_m`` are the primitive dimensions in metres for projected project CRSs.
+    """
+
+    shape: str = "cube"
+    size_x_m: float = 20.0
+    size_y_m: float = 20.0
+    size_z_m: float = 20.0
+    ambient_color: str = "94,201,98,255"
+    diffuse_color: str = "253,231,37,255"
+
+    def __post_init__(self) -> None:
+        if self.shape not in {"cube", "sphere"}:
+            raise ValueError(f"unsupported QGIS 3D point shape: {self.shape}")
+        sizes = (self.size_x_m, self.size_y_m, self.size_z_m)
+        if not all(math.isfinite(value) and value > 0 for value in sizes):
+            raise ValueError("QGIS 3D point dimensions must be positive finite values")
+        _color_with_rgb(self.ambient_color)
+        _color_with_rgb(self.diffuse_color)
+
+
 def gray_style(minimum: float, maximum: float) -> RasterStyle:
     """Black-to-white stretch - the right reading for a hillshade."""
     return RasterStyle(kind="gray", minimum=minimum, maximum=maximum)
@@ -160,7 +186,8 @@ class QgzLayer:
     ``symbol`` is an optional ("fill"|"line", properties) pair for a deterministic
     single-symbol renderer; layers without one get QGIS defaults on open. ``raster_style``
     plays the same role for a GDAL raster and is not optional in practice - see
-    :class:`RasterStyle`. ``subset_string``
+    :class:`RasterStyle`. ``point_3d_style`` supplies the separate renderer QGIS requires
+    before a PointZ layer will appear in a 3D map. ``subset_string``
     provides an ordinary QGIS layer filter, ``epsg`` may override the project CRS for a
     source layer such as a georeferenced review preview, and ``read_only`` prevents ordinary
     edits through the generated project. Read-only project metadata remains defense in depth;
@@ -178,6 +205,7 @@ class QgzLayer:
     epsg: int | None = None
     read_only: bool = False
     raster_style: RasterStyle | None = None
+    point_3d_style: Point3DStyle | None = None
     #: Scale denominator below which the layer stops drawing - i.e. it disappears as you zoom
     #: *in* past 1:this. Regional context set this so it does not sprawl across a licence-scale
     #: map, and reappears when the view is pulled out far enough for it to mean something.
@@ -387,6 +415,135 @@ def _renderer_element(symbol: tuple[str, dict[str, str]]) -> ET.Element:
     return renderer
 
 
+def _color_with_rgb(color_rgba: str) -> str:
+    """Return the colour encoding written by current QGIS project serializers."""
+
+    try:
+        channels = tuple(int(value.strip()) for value in color_rgba.split(","))
+    except ValueError as exc:
+        raise ValueError(f"invalid QGIS RGBA colour: {color_rgba}") from exc
+    if len(channels) != 4 or any(value < 0 or value > 255 for value in channels):
+        raise ValueError(f"invalid QGIS RGBA colour: {color_rgba}")
+    normalized = ",".join(f"{value / 255:.7f}".rstrip("0").rstrip(".") for value in channels)
+    return f"{','.join(str(value) for value in channels)},rgb:{normalized}"
+
+
+def _empty_property_collection(parent: ET.Element, tag: str) -> None:
+    properties = ET.SubElement(parent, tag)
+    option = ET.SubElement(properties, "Option", {"type": "Map"})
+    ET.SubElement(option, "Option", {"name": "name", "type": "QString", "value": ""})
+    ET.SubElement(option, "Option", {"name": "properties"})
+    ET.SubElement(
+        option,
+        "Option",
+        {"name": "type", "type": "QString", "value": "collection"},
+    )
+
+
+def _point_3d_renderer_element(layer_id: str, style: Point3DStyle) -> ET.Element:
+    """Create the vector renderer QGIS needs to draw a PointZ layer in a 3D scene."""
+
+    renderer = ET.Element("renderer-3d", {"layer": layer_id, "type": "vector"})
+    ET.SubElement(
+        renderer,
+        "vector-layer-3d-tiling",
+        {
+            "max-chunk-features": "1000",
+            "show-bounding-boxes": "0",
+            "zoom-levels-count": "3",
+        },
+    )
+    symbol = ET.SubElement(
+        renderer,
+        "symbol",
+        {"material_type": "phong", "shape": style.shape, "type": "point"},
+    )
+    ET.SubElement(symbol, "data", {"alt-clamping": "absolute"})
+    material = ET.SubElement(
+        symbol,
+        "material",
+        {
+            "ambient": _color_with_rgb(style.ambient_color),
+            "diffuse": _color_with_rgb(style.diffuse_color),
+            "ka": "1",
+            "kd": "1",
+            "ks": "1",
+            "opacity": "1",
+            "shininess": "0",
+            "specular": _color_with_rgb("255,255,255,255"),
+        },
+    )
+    _empty_property_collection(material, "data-defined-properties")
+    shape_properties = ET.SubElement(symbol, "shape-properties")
+    shape_options = ET.SubElement(shape_properties, "Option", {"type": "Map"})
+    ET.SubElement(
+        shape_options,
+        "Option",
+        {"name": "model", "type": "QString", "value": ""},
+    )
+    ET.SubElement(
+        symbol,
+        "transform",
+        {
+            "matrix": (
+                f"{style.size_x_m:g} 0 0 0 "
+                f"0 {style.size_y_m:g} 0 0 "
+                f"0 0 {style.size_z_m:g} 0 0 0 0 1"
+            )
+        },
+    )
+
+    marker = ET.SubElement(
+        symbol,
+        "symbol",
+        {
+            "alpha": "1",
+            "clip_to_extent": "1",
+            "force_rhr": "0",
+            "frame_rate": "10",
+            "is_animated": "0",
+            "name": "symbol",
+            "type": "marker",
+        },
+    )
+    _empty_property_collection(marker, "data_defined_properties")
+    marker_layer = ET.SubElement(
+        marker,
+        "layer",
+        {"class": "SimpleMarker", "enabled": "1", "locked": "0", "pass": "0"},
+    )
+    marker_options = ET.SubElement(marker_layer, "Option", {"type": "Map"})
+    marker_properties = {
+        "angle": "0",
+        "cap_style": "square",
+        "color": _color_with_rgb(style.diffuse_color),
+        "horizontal_anchor_point": "1",
+        "joinstyle": "bevel",
+        "name": "circle",
+        "offset": "0,0",
+        "offset_map_unit_scale": "3x:0,0,0,0,0,0",
+        "offset_unit": "MM",
+        "outline_color": _color_with_rgb("35,35,35,255"),
+        "outline_style": "solid",
+        "outline_width": "0",
+        "outline_width_map_unit_scale": "3x:0,0,0,0,0,0",
+        "outline_width_unit": "MM",
+        "scale_method": "diameter",
+        "size": "2",
+        "size_map_unit_scale": "3x:0,0,0,0,0,0",
+        "size_unit": "MM",
+        "vertical_anchor_point": "1",
+    }
+    for name, value in marker_properties.items():
+        ET.SubElement(
+            marker_options,
+            "Option",
+            {"name": name, "type": "QString", "value": value},
+        )
+    _empty_property_collection(marker_layer, "data_defined_properties")
+    return renderer
+
+
 def _min_max_origin() -> ET.Element:
     element = ET.Element("minMaxOrigin")
     ET.SubElement(element, "limits").text = "MinMax"
@@ -562,6 +719,9 @@ def write_layered_qgz(
     for lyr in layers:
         geometry_attr = GEOMETRY_ATTR[lyr.geometry]
         lid = _layer_id(lyr.name)
+        layer_source = lyr.source
+        if lyr.subset_string is not None and lyr.provider != "gdal":
+            layer_source = f"{layer_source}|subset={lyr.subset_string}"
         if lyr.name == terrain_layer_name:
             if lyr.provider != "gdal":
                 raise ValueError("QGIS 3D terrain layer must be a GDAL raster")
@@ -585,7 +745,7 @@ def write_layered_qgz(
             {
                 "name": lyr.name,
                 "id": lid,
-                "source": lyr.source,
+                "source": layer_source,
                 "providerKey": lyr.provider,
                 "checked": "Qt::Checked" if lyr.visible else "Qt::Unchecked",
                 "expanded": "1",
@@ -594,6 +754,7 @@ def write_layered_qgz(
         attributes = {
             "type": "raster" if lyr.provider == "gdal" else "vector",
             "autoRefreshEnabled": "0",
+            "styleCategories": "AllStyleCategories",
         }
         if lyr.hide_when_closer_than is not None or lyr.hide_when_further_than is not None:
             attributes["hasScaleBasedVisibilityFlag"] = "1"
@@ -603,9 +764,13 @@ def write_layered_qgz(
             attributes["minScale"] = str(lyr.hide_when_further_than or 100000000)
         if lyr.provider != "gdal":
             attributes["geometry"] = geometry_attr
+            attributes["layerType"] = "Vector"
+            attributes["readOnly"] = "1" if lyr.read_only else "0"
+            if lyr.point_3d_style is not None:
+                attributes["wkbType"] = "PointZ"
         maplayer = ET.SubElement(project_layers, "maplayer", attributes)
         ET.SubElement(maplayer, "id").text = lid
-        ET.SubElement(maplayer, "datasource").text = lyr.source
+        ET.SubElement(maplayer, "datasource").text = layer_source
         ET.SubElement(maplayer, "layername").text = lyr.name
         if lyr.subset_string is not None:
             ET.SubElement(maplayer, "subsetString").text = lyr.subset_string
@@ -613,6 +778,10 @@ def write_layered_qgz(
         srs = ET.SubElement(maplayer, "srs")
         srs.append(_srs_element(lyr.epsg or epsg))
         ET.SubElement(maplayer, "provider", {"encoding": "UTF-8"}).text = lyr.provider
+        if lyr.point_3d_style is not None:
+            if lyr.provider == "gdal" or geometry_attr != "Point":
+                raise ValueError("a QGIS 3D point style belongs to a vector point layer")
+            maplayer.append(_point_3d_renderer_element(lid, lyr.point_3d_style))
         if lyr.symbol is not None and geometry_attr not in {"No geometry", "Raster"}:
             maplayer.append(_renderer_element(lyr.symbol))
         if lyr.raster_style is not None:

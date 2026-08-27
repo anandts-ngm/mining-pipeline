@@ -3,6 +3,7 @@
 mining_pipeline list                 # show the phase registry
 mining_pipeline info                 # show project constants
 mining_pipeline validate             # check raw inputs are present
+mining_pipeline workflow-catalog     # render the intake/product contract
 mining_pipeline run --dry-run        # build the full tree + scaffolding (no data)
 mining_pipeline run --from 00 --to 01
 mining_pipeline results --run-id ID  # curate declared outputs from one sealed run
@@ -113,7 +114,7 @@ config_app = typer.Typer(
     add_completion=False,
     help=(
         "Inspect and migrate project configuration. Machine paths may live in an adjacent "
-        "<name>.local.yaml path-only overlay."
+        "<name>.local.json path-only overlay."
     ),
     no_args_is_help=True,
 )
@@ -124,9 +125,15 @@ storage_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(storage_app, name="storage")
+magnetics_app = typer.Typer(
+    add_completion=False,
+    help="Process acquired UAV magnetic campaigns and optional inversions.",
+    no_args_is_help=True,
+)
+app.add_typer(magnetics_app, name="magnetics")
 
 _CONFIG_OPT = typer.Option(
-    "config/areas/buduunkhad.yaml", "--config", "-c", help="Path to project.yaml."
+    "config/areas/buduunkhad.json", "--config", "-c", help="Path to project JSON."
 )
 _PHASE_IDS = frozenset(spec.id for spec in PHASE_SPECS)
 
@@ -256,6 +263,71 @@ def info(config: Path = _CONFIG_OPT) -> None:
     typer.echo(f"Phases:         {implemented}/{len(PHASE_SPECS)} implemented")
 
 
+@app.command("workflow-catalog")
+def workflow_catalog(
+    config: Path = _CONFIG_OPT,
+    output: Path | None = typer.Option(
+        None,
+        "--output",
+        help="Write the generated catalog atomically; omit to print it.",
+    ),
+    check: Path | None = typer.Option(
+        None,
+        "--check",
+        help="Fail when this checked-in catalog differs from the generated contract.",
+    ),
+) -> None:
+    """Render the complete configured-intake and phase-product catalog."""
+
+    from mining_pipeline.engine.workflow_catalog import CatalogError, render_catalog
+
+    if output is not None and check is not None:
+        typer.secho("Use either --output or --check, not both.", fg="red", err=True)
+        raise typer.Exit(2)
+
+    cfg, register = load_project(config)
+    repository_root = Path.cwd().resolve()
+    try:
+        config_reference = config.resolve().relative_to(repository_root).as_posix()
+    except ValueError:
+        config_reference = config.name
+    try:
+        rendered = render_catalog(
+            cfg,
+            register,
+            repository_root=repository_root,
+            config_reference=config_reference,
+        )
+    except (CatalogError, OSError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+
+    if check is not None:
+        try:
+            current = check.read_text(encoding="utf-8")
+        except OSError as exc:
+            typer.secho(str(exc), fg="red", err=True)
+            raise typer.Exit(2) from exc
+        if current != rendered:
+            typer.secho(f"OUTDATED: {check}", fg="red", err=True)
+            raise typer.Exit(1)
+        typer.secho(f"OK: {check}", fg="green")
+        return
+
+    if output is None:
+        typer.echo(rendered, nl=False)
+        return
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output.with_name(f".{output.name}.tmp")
+    try:
+        temporary.write_text(rendered, encoding="utf-8")
+        temporary.replace(output)
+    finally:
+        temporary.unlink(missing_ok=True)
+    typer.secho(f"Wrote: {output}", fg="green")
+
+
 @app.command("toolchain")
 def toolchain_status() -> None:
     """Show installed, integrated, optional and future workflow tools."""
@@ -267,6 +339,153 @@ def toolchain_status() -> None:
         typer.echo(f"{item.name:<28} {item.status:<20} {item.importance:<22} {item.role}{detail}")
 
 
+@app.command("magnetics-trial")
+def magnetics_trial(
+    config: Path = _CONFIG_OPT,
+    source: Path | None = typer.Option(
+        None,
+        "--source",
+        help="Native MagArrow acquisition; defaults to paths.phase10_magnetic_source.",
+    ),
+    output: Path | None = typer.Option(
+        None,
+        "--output",
+        help="Trial deliverable folder; defaults to the configured project work root.",
+    ),
+    converter: Path | None = typer.Option(
+        None,
+        "--converter",
+        help="Official MagArrowConverter executable; otherwise discovered locally.",
+    ),
+    reuse_exports: bool = typer.Option(
+        True,
+        "--reuse-exports/--refresh-exports",
+        help="Reuse current official 10/100 Hz exports or regenerate them.",
+    ),
+) -> None:
+    """Build a provisional, non-scoring Phase 10 UAV magnetic trial package."""
+
+    from mining_pipeline.core.magnetic_processing import (
+        MagneticProcessingError,
+        resolve_registered_support,
+        run_magnetic_trial,
+    )
+
+    try:
+        load_repository_env(config)
+        cfg, register = load_project(config)
+        source_root = source or cfg.phase10_magnetic_root
+        if source_root is None:
+            raise MagneticProcessingError("no Phase 10 magnetic source is configured")
+        source_root = Path(source_root)
+        project_root = cfg.project_root or cfg.output_root
+        trial_root = project_root / "trials" / "phase10_magnetics" / source_root.name
+        output_dir = output or trial_root / "deliverables"
+        boundary, dem_path = resolve_registered_support(cfg, register)
+        result = run_magnetic_trial(
+            source_root=source_root,
+            output_dir=output_dir,
+            project_name=cfg.project.name,
+            data_prefix=cfg.data_prefix,
+            target_epsg=cfg.target_epsg,
+            boundary=boundary,
+            dem_path=dem_path,
+            run_id=f"trial-{source_root.name.replace('.', '')}",
+            converter_path=converter,
+            export_cache=trial_root / "exports",
+            reuse_exports=reuse_exports,
+        )
+    except (LocalEnvError, MagneticProcessingError, OSError, ValueError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+    typer.secho("Magnetic trial completed.", fg="green")
+    typer.echo(f"Deliverables: {result.output_dir}")
+    typer.echo(
+        f"Production: {result.production_line_count} lines, "
+        f"{result.production_observation_count} valid 10 Hz observations"
+    )
+    typer.echo(f"Crossovers:  {result.crossover_count}")
+    typer.echo("Status:      PROVISIONAL_NON_SCORING; 3D inversion NOT READY")
+    typer.echo(f"QGIS:        {result.qgis_project}")
+    typer.echo(f"QA/QC:       {result.qaqc_workbook}")
+
+
+@magnetics_app.command("process")
+def magnetics_process(
+    config: Path = _CONFIG_OPT,
+    source: Path | None = typer.Option(None, "--source"),
+    output: Path | None = typer.Option(None, "--output"),
+    converter: Path | None = typer.Option(None, "--converter"),
+    refresh_cache: bool = typer.Option(False, "--refresh-cache"),
+    inversion: Literal["auto", "off", "scalar", "both"] = typer.Option("auto", "--inversion"),
+    max_inversion_observations: int = typer.Option(
+        12_000,
+        "--max-inversion-observations",
+        min=40,
+        help="Maximum evenly indexed observations used in each inversion scope.",
+    ),
+    inversion_depth: float = typer.Option(
+        250.0,
+        "--inversion-depth",
+        min=10.0,
+        help="Core inversion depth below topography, in metres.",
+    ),
+    induced_magnetization: bool = typer.Option(
+        False,
+        "--induced-magnetization",
+        help="Enable RTP only when geology or petrophysics supports the induced-field assumption.",
+    ),
+) -> None:
+    """Process Phase 11 magnetics; explicit inversion modes may remain non-scoring."""
+
+    from mining_pipeline.core.magnetic_processing import resolve_registered_support
+    from mining_pipeline.core.magnetics import (
+        CampaignSettings,
+        MagneticCampaignError,
+        process_campaign,
+    )
+
+    try:
+        load_repository_env(config)
+        cfg, register = load_project(config)
+        source_root = source or cfg.phase11_magnetic_root or cfg.phase10_magnetic_root
+        if source_root is None:
+            raise MagneticCampaignError("no Phase 11 magnetic source is configured")
+        source_root = Path(source_root)
+        project_root = cfg.project_root or cfg.output_root
+        work = project_root / "trials" / "phase11_magnetics" / source_root.name
+        boundary, dem_path = resolve_registered_support(cfg, register)
+        result = process_campaign(
+            source_root=source_root,
+            output_dir=output or work / "deliverables",
+            cache_root=project_root / "cache" / "magnetics" / cfg.project.storage_slug,
+            project_name=cfg.project.name,
+            data_prefix=cfg.data_prefix,
+            target_epsg=cfg.target_epsg,
+            boundary=boundary,
+            dem_path=dem_path,
+            run_id=f"magnetic-{source_root.name.replace('.', '')}",
+            converter_path=converter,
+            refresh_exports=refresh_cache,
+            settings=CampaignSettings(
+                target_epsg=cfg.target_epsg,
+                inversion_mode=inversion,
+                target_depth_m=inversion_depth,
+                max_inversion_observations=max_inversion_observations,
+            ),
+            induced_magnetization_supported=induced_magnetization,
+        )
+    except (LocalEnvError, MagneticCampaignError, OSError, ValueError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+    typer.secho("Magnetic campaign completed.", fg="green")
+    typer.echo(f"Deliverables: {result.output_dir}")
+    typer.echo(f"Status:       {result.status.value}")
+    typer.echo(f"Stage:        {result.stage.value}")
+    typer.echo(f"Lines/points: {result.production_line_count}/{result.observation_count_10hz}")
+    typer.echo(f"QGIS:         {result.qgis_project}")
+
+
 @config_app.command("migrate")
 def migrate_project_config(
     config: Path = _CONFIG_OPT,
@@ -274,7 +493,7 @@ def migrate_project_config(
         None,
         "--output",
         "-o",
-        help="Destination beside the source; defaults to <name>.v2.yaml.",
+        help="Destination beside the source; defaults to <name>.v2.json.",
     ),
     in_place: bool = typer.Option(
         False,
@@ -287,7 +506,7 @@ def migrate_project_config(
         help="Allow replacement when --output already exists.",
     ),
 ) -> None:
-    """Write canonical value-only YAML using the current config schema."""
+    """Write canonical value-only JSON using the current config schema."""
 
     if in_place and output is not None:
         typer.secho("--in-place and --output are mutually exclusive", fg="red", err=True)
@@ -882,7 +1101,7 @@ def run(
         "--ai-config",
         exists=True,
         dir_okay=False,
-        help="AI profile; defaults to sibling ai.openai.yaml when that file exists.",
+        help="AI profile; defaults to sibling ai.openai.json when that file exists.",
     ),
     from_: str = typer.Option(None, "--from", help="First phase id (e.g. 00)."),
     to: str = typer.Option(None, "--to", help="Last phase id (e.g. 01)."),
@@ -957,7 +1176,7 @@ def run(
         raise typer.Exit(2) from exc
     resolved_ai_config = ai_config
     if resolved_ai_config is None:
-        candidate = config.with_name("ai.openai.yaml")
+        candidate = config.with_name("ai.openai.json")
         if candidate.is_file():
             resolved_ai_config = candidate
     cfg, register = load_project(config, ai_config_path=resolved_ai_config)

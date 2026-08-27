@@ -20,9 +20,9 @@ Preserve unrelated user work, keep credentials out of tracked files and outputs,
 
 ## Methodology
 
-Use the repository's methodology documents as the reference for what the mining workflow is intended to accomplish.
+Use `docs_v2/` as the governing operational methodology for what the mining workflow is intended to accomplish.
 
-`config/methodology/authority.yaml` identifies the master methodology. Phase-specific documents may provide additional compatible detail.
+`config/methodology/authority.json` records precedence and typed runtime control data. The historical documents under `docs/methodology/` provide source detail and provenance but do not override `docs_v2/`.
 
 Implement the methodology as working software. Prefer existing code, contracts, utilities, and architecture where they already express the required behavior.
 

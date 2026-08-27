@@ -13,7 +13,7 @@ _PROCESS_KEY = "sk-" + "explicit-process-" + "value"
 
 
 def _config(tmp_path: Path) -> Path:
-    path = tmp_path / "config" / "project.yaml"
+    path = tmp_path / "config" / "project.json"
     path.parent.mkdir()
     path.write_text("project: synthetic\n", encoding="utf-8")
     return path

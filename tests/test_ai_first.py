@@ -201,8 +201,8 @@ def test_ai_first_phase03_attaches_review_outputs_to_exact_pipeline_run(
 ) -> None:
     legacy_config, register, _raw_root = raw_archive
     config = load_config(
-        legacy_config.base_dir / "config" / "areas" / "buduunkhad.yaml",
-        ai_config_path=Path("config/ai.openai.yaml"),
+        legacy_config.base_dir / "config" / "areas" / "buduunkhad.json",
+        ai_config_path=Path("config/ai.openai.json"),
     )
     short_base = (
         Path(config.base_dir.anchor) / ".bkt_ai"
@@ -339,8 +339,8 @@ def test_ai_first_phase03_batch_keeps_each_source_in_a_separate_attempt(
 ) -> None:
     legacy_config, register, _raw_root = raw_archive
     config = load_config(
-        legacy_config.base_dir / "config" / "areas" / "buduunkhad.yaml",
-        ai_config_path=Path("config/ai.openai.yaml"),
+        legacy_config.base_dir / "config" / "areas" / "buduunkhad.json",
+        ai_config_path=Path("config/ai.openai.json"),
     )
     workflow = config.ai.phase03_workflow
     assert workflow is not None
@@ -363,7 +363,7 @@ def test_ai_first_phase03_batch_keeps_each_source_in_a_separate_attempt(
         }
     )
     # Pin the bound here rather than inheriting the shipped operational cap, so this stays a test
-    # of the request guard and not of whatever ceiling config/ai.openai.yaml currently funds.
+    # of the request guard and not of whatever ceiling config/ai.openai.json currently funds.
     bounded_ai = config.ai.model_copy(
         update={
             "phase03_workflow": multi_workflow,

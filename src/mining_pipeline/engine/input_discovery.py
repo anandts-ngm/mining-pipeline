@@ -130,6 +130,33 @@ def phase_input_candidates(
                 selection_reason="not a Phase 09 soil submission, dispatch or comparison workbook",
             )
         )
+    elif phase.id == "10":
+        candidates.extend(
+            _directory_candidates(
+                "phase10_magnetics",
+                config.phase10_magnetic_root,
+                selected=lambda path: path.suffix.casefold() == ".magdata",
+                considered=lambda path: path.suffix.casefold() in {".magdata", ".csv", ".txt"},
+                selection_reason="derived export or unsupported base-station format; native .magdata is regenerated",
+            )
+        )
+    elif phase.id == "11":
+        candidates.extend(
+            _directory_candidates(
+                "phase11_magnetics",
+                config.phase11_magnetic_root,
+                selected=lambda path: (
+                    path.suffix.casefold() in {".magdata", ".csv", ".txt", ".parquet"}
+                    and not any(
+                        token in path.stem.casefold() for token in ("_10hz", "_100hz", "_1000hz")
+                    )
+                ),
+                considered=lambda path: (
+                    path.suffix.casefold() in {".magdata", ".csv", ".txt", ".parquet"}
+                ),
+                selection_reason="regenerable converter export; the hash-addressed cache is authoritative",
+            )
+        )
     return tuple(candidates)
 
 

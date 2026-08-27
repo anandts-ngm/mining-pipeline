@@ -9,6 +9,7 @@ import pytest
 from shapely.geometry import Point, Polygon
 
 from mining_pipeline.core import assay_lab, soil_grid
+from mining_pipeline.phases.phase09_soil_grid import _verdict_decision
 
 
 def _station_points(
@@ -201,6 +202,42 @@ def test_updated_ranking_distinguishes_upgrade_hold_and_downgrade():
     assert ranked.loc["B", "decision"] == "HOLD"
     assert ranked.loc["C", "decision"] == "DOWNGRADE"
     assert ranked.loc["A", "updated_rank"] == 1
+
+
+def test_updated_ranking_holds_when_points_exist_but_no_analyte_class_is_usable():
+    prospects = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        [
+            {
+                "candidate_id": "A",
+                "geometry": Polygon([(-10, -10), (110, -10), (110, 60), (-10, 60)]),
+            }
+        ],
+        geometry="geometry",
+        crs="EPSG:32647",
+    )
+    points = _station_points()
+    corridors = gpd.GeoDataFrame({"geometry": []}, geometry="geometry", crs=points.crs)  # ty: ignore[no-matching-overload]
+
+    ranked = soil_grid.updated_ranking(prospects, points, corridors, ()).iloc[0]
+
+    assert ranked["samples_inside"] == 5
+    assert ranked["best_class"] is None
+    assert ranked["soil_geochem_score"] == 0
+    assert ranked["decision"] == "HOLD"
+
+
+def test_adverse_laboratory_verdicts_never_resolve_to_pass():
+    from mining_pipeline.core.qaqc import Decision
+
+    decision, note = _verdict_decision(
+        pd.DataFrame({"verdict": ["PASS", "WARNING", "INVESTIGATE"]}),
+        "verdict",
+        adverse=("WARNING", "INVESTIGATE"),
+        absent="none",
+    )
+
+    assert decision is Decision.PENDING
+    assert "2 adverse row(s)" in note
 
 
 def _certificate(job: str, sample_id: str, value: float) -> assay_lab.SgsCertificate:

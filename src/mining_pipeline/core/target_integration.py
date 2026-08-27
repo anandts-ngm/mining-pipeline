@@ -51,6 +51,76 @@ SOIL_CLASS_FRACTIONS: dict[str, float] = {
     "background": 0.0,
 }
 
+_LICENCE_CONTAINMENT_INSET_M = 0.001
+
+
+def clip_targets_to_boundary(prospects: gpd.GeoDataFrame, boundary: gpd.GeoDataFrame | None):
+    """Intersect contextual prospect polygons with the authorised licence area."""
+
+    import geopandas as gpd
+    from shapely import get_parts, make_valid
+    from shapely.geometry import MultiPolygon, Polygon
+    from shapely.ops import unary_union
+
+    if boundary is None or boundary.empty:
+        raise ValueError("the authoritative licence boundary is unavailable")
+    aligned = boundary.to_crs(prospects.crs)
+    boundary_union = unary_union([make_valid(value) for value in aligned.geometry])
+    if boundary_union.is_empty:
+        raise ValueError("the authoritative licence boundary is empty")
+    containment_boundary = boundary_union.buffer(-_LICENCE_CONTAINMENT_INSET_M)
+    if containment_boundary.is_empty:
+        raise ValueError("the authoritative licence boundary collapses at millimetre precision")
+
+    def polygonal(value):
+        intersected = make_valid(value).intersection(containment_boundary)
+        polygons = [
+            part
+            for part in get_parts(intersected)
+            if isinstance(part, (Polygon, MultiPolygon)) and not part.is_empty
+        ]
+        return unary_union(polygons) if polygons else None
+
+    clipped = prospects.copy()
+    clipped.geometry = clipped.geometry.map(polygonal)
+    clipped = clipped[
+        clipped.geometry.notna() & ~clipped.geometry.is_empty & (clipped.geometry.area > 0)
+    ].copy()
+    if clipped.empty:
+        raise ValueError("no Phase 04 prospect intersects the licence boundary")
+    clipped["area_ha"] = clipped.geometry.area / 10_000.0
+    return (
+        gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            clipped, geometry="geometry", crs=prospects.crs
+        ),
+        boundary_union,
+    )
+
+
+def source_supports_target(item: dict[str, str], target) -> bool:
+    """Return whether a consumed product contributes evidence to one target."""
+
+    import pandas as pd
+
+    def count(column: str) -> int:
+        value = pd.to_numeric(pd.Series([target.get(column, 0)]), errors="coerce").iloc[0]
+        return 0 if pd.isna(value) else int(value)
+
+    support_kind = item.get("support_kind", "global")
+    if support_kind == "global":
+        return True
+    if support_kind == "drone_structure":
+        return count("drone_structure_lines") > 0
+    if support_kind == "field_observation":
+        return count("mineralized_observations") + count("alteration_observations") > 0
+    if support_kind == "rock_sample":
+        return count("samples_inside") > 0
+    if support_kind == "rock_assay":
+        return count("assayed_samples_inside") > 0
+    if support_kind == "soil":
+        return pd.notna(target.get("best_soil_class"))
+    return False
+
 
 def rescaled(value: object, source_max: int, weight: int) -> float:
     """One Phase 04 criterion moved onto a Phase 10 weight, clamped to the weight."""

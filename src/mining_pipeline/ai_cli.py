@@ -50,7 +50,7 @@ def snapshot_create(
     source_root: Path = typer.Option(..., "--source-root", exists=True, file_okay=False),
     source_root_id: str = typer.Option(..., "--source-root-id"),
     manifest: Path | None = typer.Option(None, "--manifest"),
-    config: Path = typer.Option("config/areas/buduunkhad.yaml", "--config", "-c"),
+    config: Path = typer.Option("config/areas/buduunkhad.json", "--config", "-c"),
 ) -> None:
     """Create a write-once checksum manifest for a configured protected source root."""
 
@@ -78,7 +78,7 @@ def snapshot_verify(
     source_root: Path = typer.Option(..., "--source-root", exists=True, file_okay=False),
     source_root_id: str = typer.Option(..., "--source-root-id"),
     manifest: Path = typer.Option(..., "--manifest", exists=True, dir_okay=False),
-    config: Path = typer.Option("config/areas/buduunkhad.yaml", "--config", "-c"),
+    config: Path = typer.Option("config/areas/buduunkhad.json", "--config", "-c"),
 ) -> None:
     """Re-hash a protected source tree against an immutable snapshot manifest."""
 
@@ -107,7 +107,7 @@ def phase03_import_snapshot_source(
     role: str = typer.Option(..., "--role", help="legend or georeferenced-map."),
     actor: str = typer.Option(..., "--actor", help="Person importing the exact source bytes."),
     reason: str = typer.Option(..., "--reason", help="Auditable reason for the snapshot import."),
-    config: Path = typer.Option("config/areas/buduunkhad.yaml", "--config", "-c"),
+    config: Path = typer.Option("config/areas/buduunkhad.json", "--config", "-c"),
 ) -> None:
     """Copy one exact local Phase 03 source into immutable snapshot storage."""
 
@@ -150,7 +150,7 @@ def prepare(
     page_number: int = typer.Option(1, "--page-number", min=1),
     render_scale: float = typer.Option(1.0, "--render-scale", min=0.01),
     estimated_cost: float = typer.Option(0.0, "--estimated-cost", min=0),
-    config: Path = typer.Option("config/areas/buduunkhad.yaml", "--config", "-c"),
+    config: Path = typer.Option("config/areas/buduunkhad.json", "--config", "-c"),
     ai_config: Path | None = typer.Option(
         None,
         "--ai-config",
@@ -212,7 +212,7 @@ def approve_egress(
     package: Path = typer.Option(..., "--package", exists=True, file_okay=False),
     approved_by: str = typer.Option(..., "--approved-by"),
     note: str = typer.Option(..., "--note"),
-    config: Path = typer.Option("config/areas/buduunkhad.yaml", "--config", "-c"),
+    config: Path = typer.Option("config/areas/buduunkhad.json", "--config", "-c"),
 ) -> None:
     """Record one source-egress approval after inspecting an exact prepared package."""
 
@@ -234,7 +234,7 @@ def approve_egress(
 @ai_app.command("execute")
 def execute(
     package: Path = typer.Option(..., "--package", exists=True, file_okay=False),
-    config: Path = typer.Option("config/areas/buduunkhad.yaml", "--config", "-c"),
+    config: Path = typer.Option("config/areas/buduunkhad.json", "--config", "-c"),
     ai_config: Path | None = typer.Option(
         None,
         "--ai-config",
@@ -267,7 +267,7 @@ def ingest_response(
             "local command timeout."
         ),
     ),
-    config: Path = typer.Option("config/areas/buduunkhad.yaml", "--config", "-c"),
+    config: Path = typer.Option("config/areas/buduunkhad.json", "--config", "-c"),
 ) -> None:
     """Validate an externally supplied response without claiming local provider execution."""
 
@@ -292,7 +292,7 @@ def process_response(
     package: Path = typer.Option(..., "--package", exists=True, file_okay=False),
     response: Path = typer.Option(..., "--response", exists=True, dir_okay=False),
     repair: bool = typer.Option(False, "--repair"),
-    config: Path = typer.Option("config/areas/buduunkhad.yaml", "--config", "-c"),
+    config: Path = typer.Option("config/areas/buduunkhad.json", "--config", "-c"),
 ) -> None:
     """Transform a validated response into an AI_DRAFT GeoPackage and QGIS project."""
 
@@ -334,7 +334,7 @@ def evaluate(
     match_distance: float = typer.Option(..., "--match-distance", min=0),
     line_buffer: float = typer.Option(..., "--line-buffer", min=0),
     minimum_iou: float = typer.Option(..., "--minimum-iou", min=0, max=1),
-    config: Path = typer.Option("config/areas/buduunkhad.yaml", "--config", "-c"),
+    config: Path = typer.Option("config/areas/buduunkhad.json", "--config", "-c"),
 ) -> None:
     """Compare draft layers with an untracked reference dataset under the eval root."""
 
@@ -367,7 +367,7 @@ def evaluate(
 def inspect_job(
     run_id: str = typer.Option(..., "--run-id"),
     job_id: str = typer.Option(..., "--job-id"),
-    config: Path = typer.Option("config/areas/buduunkhad.yaml", "--config", "-c"),
+    config: Path = typer.Option("config/areas/buduunkhad.json", "--config", "-c"),
 ) -> None:
     """Inspect append-only execution-bookkeeping events for one job."""
 
@@ -388,7 +388,7 @@ def phase03_import_ai_draft(
     run_id: str = typer.Option(..., "--run-id"),
     draft: Path = typer.Option(..., "--draft", exists=True, dir_okay=False),
     review_package: Path = typer.Option(..., "--review-package", file_okay=False),
-    config: Path = typer.Option("config/areas/buduunkhad.yaml", "--config", "-c"),
+    config: Path = typer.Option("config/areas/buduunkhad.json", "--config", "-c"),
 ) -> None:
     """Create an isolated Phase 03 QGIS review package from one authoritative AI draft."""
 
@@ -434,7 +434,7 @@ def phase03_prepare_source(
     page_number: int = typer.Option(1, "--page-number", min=1),
     render_scale: float = typer.Option(1.0, "--render-scale", min=0.01),
     estimated_cost: float = typer.Option(0.0, "--estimated-cost", min=0),
-    config: Path = typer.Option("config/areas/buduunkhad.yaml", "--config", "-c"),
+    config: Path = typer.Option("config/areas/buduunkhad.json", "--config", "-c"),
     ai_config: Path | None = typer.Option(
         None,
         "--ai-config",
@@ -516,13 +516,13 @@ def phase03_run_ai_first(
             "multiple sources."
         ),
     ),
-    config: Path = typer.Option("config/areas/buduunkhad.yaml", "--config", "-c"),
+    config: Path = typer.Option("config/areas/buduunkhad.json", "--config", "-c"),
     ai_config: Path | None = typer.Option(
         None,
         "--ai-config",
         exists=True,
         dir_okay=False,
-        help="AI profile; defaults to sibling ai.openai.yaml when that file exists.",
+        help="AI profile; defaults to sibling ai.openai.json when that file exists.",
     ),
 ) -> None:
     """Execute configured Phase 03 AI tasks and build source-specific QGIS reviews."""
@@ -535,7 +535,7 @@ def phase03_run_ai_first(
     try:
         resolved_ai_config = ai_config
         if resolved_ai_config is None:
-            candidate = config.with_name("ai.openai.yaml")
+            candidate = config.with_name("ai.openai.json")
             if candidate.is_file():
                 resolved_ai_config = candidate
         project, _roots = _context(config, resolved_ai_config)
@@ -601,7 +601,7 @@ def phase03_review_overlaps(
     duplicate_threshold: float = typer.Option(0.8, "--duplicate-threshold", min=0, max=1),
     conflict_threshold: float = typer.Option(0.2, "--conflict-threshold", min=0, max=1),
     continuity_tolerance: float = typer.Option(0.0, "--continuity-tolerance", min=0),
-    config: Path = typer.Option("config/areas/buduunkhad.yaml", "--config", "-c"),
+    config: Path = typer.Option("config/areas/buduunkhad.json", "--config", "-c"),
 ) -> None:
     """Report duplicate, conflicting, and possibly continuous draft features without editing."""
 
@@ -631,7 +631,7 @@ def phase03_review_overlaps(
 def phase03_promote_reviewed(
     review_package: Path = typer.Option(..., "--review-package", exists=True, file_okay=False),
     output: Path = typer.Option(..., "--output", dir_okay=False),
-    config: Path = typer.Option("config/areas/buduunkhad.yaml", "--config", "-c"),
+    config: Path = typer.Option("config/areas/buduunkhad.json", "--config", "-c"),
 ) -> None:
     """Promote only explicitly accepted human-reviewed features into standalone evidence."""
 
@@ -674,7 +674,7 @@ def phase03_build_run_review(
         help="Repeat for each validated Phase 03 AI review package in the AI run.",
     ),
     output: Path = typer.Option(..., "--output", dir_okay=False),
-    config: Path = typer.Option("config/areas/buduunkhad.yaml", "--config", "-c"),
+    config: Path = typer.Option("config/areas/buduunkhad.json", "--config", "-c"),
 ) -> None:
     """Build one QGIS review view over sealed Phase 01-03 and AI proposal layers."""
 

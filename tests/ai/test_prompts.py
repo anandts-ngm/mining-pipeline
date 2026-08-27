@@ -1,10 +1,10 @@
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
 import pytest
-import yaml
 from pydantic import ValidationError
 
 from mining_pipeline.ai.contracts import (
@@ -91,22 +91,22 @@ def _write_registry(
     registration = registration.model_copy(
         update={"prompt_sha256": compute_prompt_hash(registration)}
     )
-    registry_path = root / "registry.yaml"
+    registry_path = root / "registry.json"
     registry_path.write_text(
-        yaml.safe_dump(
+        json.dumps(
             {
                 "registry_version": "1.0.0",
                 "prompts": [registration.model_dump(mode="json")],
             },
-            sort_keys=False,
+            indent=2,
         ),
         encoding="utf-8",
     )
-    lock_path = root / "prompt-lock.yaml"
+    lock_path = root / "prompt-lock.json"
     if write_lock:
         locked = lock_from or registration
         lock_path.write_text(
-            yaml.safe_dump(
+            json.dumps(
                 {
                     "lock_version": "1.0.0",
                     "history": [
@@ -121,7 +121,7 @@ def _write_registry(
                         }
                     ],
                 },
-                sort_keys=False,
+                indent=2,
             ),
             encoding="utf-8",
         )
@@ -192,15 +192,15 @@ def test_wrong_current_schema_model_fails(tmp_path: Path) -> None:
 
 def test_missing_lock_history_fails_closed(tmp_path: Path) -> None:
     path, lock, _ = _write_registry(tmp_path, write_lock=False)
-    with pytest.raises(PromptRegistryError, match="cannot read prompt lock"):
+    with pytest.raises(PromptRegistryError, match="invalid prompt lock"):
         PromptRegistry.load(path, schema_registry=default_schema_registry(), lock_path=lock)
 
 
 def test_existing_lock_without_prompt_history_entry_fails_closed(tmp_path: Path) -> None:
     path, lock, _ = _write_registry(tmp_path)
-    values = yaml.safe_load(lock.read_text(encoding="utf-8"))
+    values = json.loads(lock.read_text(encoding="utf-8"))
     values["history"][0]["prompt_id"] = "fixture.other"
-    lock.write_text(yaml.safe_dump(values, sort_keys=False), encoding="utf-8")
+    lock.write_text(json.dumps(values, indent=2), encoding="utf-8")
     with pytest.raises(PromptVersionDriftError, match="no lock/history entry"):
         PromptRegistry.load(path, schema_registry=default_schema_registry(), lock_path=lock)
 
@@ -224,9 +224,9 @@ def test_deprecated_prompt_rejects_new_selection_but_resolves_locked_history(
     assert historical.identity == identity
 
 
-def test_duplicate_yaml_mapping_key_fails(tmp_path: Path) -> None:
+def test_duplicate_json_mapping_key_fails(tmp_path: Path) -> None:
     path, lock, _ = _write_registry(tmp_path)
-    path.write_text("registry_version: 1.0.0\nregistry_version: 1.0.0\nprompts: []\n")
+    path.write_text('{"registry_version":"1.0.0","registry_version":"1.0.0","prompts":[]}\n')
     with pytest.raises(PromptRegistryError, match="duplicate key"):
         PromptRegistry.load(path, schema_registry=default_schema_registry(), lock_path=lock)
 
@@ -246,9 +246,9 @@ def test_unknown_registry_and_lock_format_versions_fail(
     path, lock, _ = _write_registry(tmp_path)
     selected = path if target == "registry" else lock
     key = "registry_version" if target == "registry" else "lock_version"
-    values = yaml.safe_load(selected.read_text(encoding="utf-8"))
+    values = json.loads(selected.read_text(encoding="utf-8"))
     values[key] = version
-    selected.write_text(yaml.safe_dump(values, sort_keys=False), encoding="utf-8")
+    selected.write_text(json.dumps(values, indent=2), encoding="utf-8")
     with pytest.raises(PromptRegistryError, match=key):
         PromptRegistry.load(path, schema_registry=default_schema_registry(), lock_path=lock)
 
@@ -266,9 +266,9 @@ def test_invalid_utf8_is_wrapped_in_prompt_domain_error(tmp_path: Path, target: 
         PromptRegistry.load(path, schema_registry=default_schema_registry(), lock_path=lock)
 
 
-def test_malformed_yaml_fails_loudly(tmp_path: Path) -> None:
+def test_malformed_json_fails_loudly(tmp_path: Path) -> None:
     path, lock, _ = _write_registry(tmp_path)
-    path.write_text("registry_version: [unterminated\n", encoding="utf-8")
+    path.write_text('{"registry_version": [unterminated}\n', encoding="utf-8")
     with pytest.raises(PromptRegistryError, match="invalid prompt registry"):
         PromptRegistry.load(path, schema_registry=default_schema_registry(), lock_path=lock)
 
@@ -276,7 +276,7 @@ def test_malformed_yaml_fails_loudly(tmp_path: Path) -> None:
 def test_duplicate_prompt_id_and_version_fails(tmp_path: Path) -> None:
     path, lock, registration = _write_registry(tmp_path)
     path.write_text(
-        yaml.safe_dump(
+        json.dumps(
             {
                 "registry_version": "1.0.0",
                 "prompts": [
@@ -284,7 +284,7 @@ def test_duplicate_prompt_id_and_version_fails(tmp_path: Path) -> None:
                     registration.model_dump(mode="json"),
                 ],
             },
-            sort_keys=False,
+            indent=2,
         ),
         encoding="utf-8",
     )

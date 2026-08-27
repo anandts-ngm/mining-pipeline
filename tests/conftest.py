@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import _socket
 import http.client
+import json
 import os
 import shutil
 import socket
@@ -305,6 +306,8 @@ _MACHINE_SPECIFIC_PATH_KEYS = (
     "phase09_journal_source",
     "phase09_lab_source",
     "phase09_geochem_source",
+    "phase10_magnetic_source",
+    "phase11_magnetic_source",
 )
 
 
@@ -334,14 +337,12 @@ def _assert_writes_stay_inside(config: object, work: Path) -> None:
 
 
 def _copy_area_config_without_machine_paths(source: Path, destination: Path) -> None:
-    import yaml
-
-    document = yaml.safe_load(source.read_text(encoding="utf-8")) or {}
+    document = json.loads(source.read_text(encoding="utf-8"))
     paths = document.get("paths")
     if isinstance(paths, dict):
         for key in _MACHINE_SPECIFIC_PATH_KEYS:
             paths.pop(key, None)
-    destination.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    destination.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 
 
 @pytest.fixture
@@ -356,12 +357,12 @@ def project():
     # Mirrors the repository layout: area configs live under config/areas/, and paths inside them
     # resolve against the directory holding config/, not against a fixed number of parents.
     _copy_area_config_without_machine_paths(
-        REPO_ROOT / "config" / "areas" / "buduunkhad.yaml", area_dir / "buduunkhad.yaml"
+        REPO_ROOT / "config" / "areas" / "buduunkhad.json", area_dir / "buduunkhad.json"
     )
     shutil.copy(REPO_ROOT / "config" / "input_register.csv", cfg_dir / "input_register.csv")
     shutil.copy(REPO_ROOT / "config" / "raw_manifest.csv", cfg_dir / "raw_manifest.csv")
 
-    config = load_config(area_dir / "buduunkhad.yaml")
+    config = load_config(area_dir / "buduunkhad.json")
     _assert_writes_stay_inside(config, work)
     register = load_register(config.register_path)
     try:

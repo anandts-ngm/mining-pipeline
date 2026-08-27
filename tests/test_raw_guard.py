@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -107,12 +108,10 @@ def test_fixtures_refuse_to_write_outside_their_temp_workdir(tmp_path):
 def test_machine_specific_path_keys_cover_every_pinned_root():
     """Every path key an area config can pin must be dropped from the fixture's copy."""
 
-    import yaml
-
     from tests import conftest
 
-    for area in (conftest.REPO_ROOT / "config" / "areas").glob("*.yaml"):
-        pinned = (yaml.safe_load(area.read_text(encoding="utf-8")) or {}).get("paths") or {}
+    for area in (conftest.REPO_ROOT / "config" / "areas").glob("*.json"):
+        pinned = json.loads(area.read_text(encoding="utf-8")).get("paths") or {}
         absolute = {
             key
             for key, value in pinned.items()

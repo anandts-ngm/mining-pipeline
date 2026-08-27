@@ -23,6 +23,7 @@ from mining_pipeline.core.execution_policy import ExecutionMode
 from mining_pipeline.core.gates import GateDecision, evaluate_gate
 from mining_pipeline.core.ingestion import IngestFailure
 from mining_pipeline.core.qaqc import Decision, QAQCReport
+from mining_pipeline.core.run_artifacts import RunOutputArtifact
 from mining_pipeline.core.run_storage import RunStorageError
 
 Mode = Literal["build", "orchestrate"]
@@ -53,6 +54,9 @@ class RunContext:
     resolved_evidence: tuple[ResolvedEvidence, ...] = ()
     source_phase_dirs: dict[str, Path] = field(default_factory=dict)
     source_phase_run_ids: dict[str, str] = field(default_factory=dict)
+    source_phase_output_artifacts: dict[str, tuple[RunOutputArtifact, ...]] = field(
+        default_factory=dict
+    )
     execution_modes: dict[str, ExecutionMode] = field(default_factory=dict)
     step_seconds: dict[str, float] = field(default_factory=dict)
 
@@ -141,6 +145,16 @@ class RunContext:
             return self.source_phase_run_ids[phase_id]
         except KeyError as exc:
             raise RunStorageError(f"Phase {phase_id} has no exact source-run identity") from exc
+
+    def output_artifacts_for(self, phase_id: str) -> tuple[RunOutputArtifact, ...]:
+        """Return the sealed deliverable inventory for a bound or completed phase."""
+
+        try:
+            return self.source_phase_output_artifacts[phase_id]
+        except KeyError as exc:
+            raise RunStorageError(
+                f"Phase {phase_id} has no exact sealed output-artifact inventory"
+            ) from exc
 
     # ---- register helpers ------------------------------------------------- #
 

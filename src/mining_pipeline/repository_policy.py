@@ -253,6 +253,39 @@ APPROVED_METHODOLOGY_DOCUMENTS: Mapping[PurePosixPath, str] = MappingProxyType(
         PurePosixPath(
             "docs/methodology/buduunkhad/phase_11_deliverables.md"
         ): "84c7953955067247ba654cf1bf4a4d80063a7a9258edf6cd2d2361283db8c8da",
+        PurePosixPath(
+            "docs/methodology/buduunkhad/phase_99_deliverables.md"
+        ): "4e9b10c8e01f390955075f59f7a95343ec2cff9a6a220846aa0c961d63064ede",
+    }
+)
+
+# Repository-native workflow documentation is kept separate from the byte-pinned source mirrors:
+# these files describe the proposed consolidated operating contract rather than claiming to be
+# copies of externally supplied methodology. Hash pinning keeps the repository's deliberately small
+# Markdown surface explicit and reviewable.
+APPROVED_REPOSITORY_DOCUMENTS: Mapping[PurePosixPath, str] = MappingProxyType(
+    {
+        PurePosixPath(
+            "docs_v2/catalog.md"
+        ): "6912e37ac707d16145559f316b8186f408ab2a433b7ddd3914c3169035a23b11",
+        PurePosixPath(
+            "docs_v2/data-qaqc-delivery.md"
+        ): "b4519b9d194e0b4f8ba234241f74a981f9f69e7d5dd74215fedd58192eecd8ce",
+        PurePosixPath(
+            "docs_v2/evidence-decisions.md"
+        ): "293a2dae0d29ea8b39d17c6578c5f4f10c5a3f837d6c98accfec36b2a0b49c8b",
+        PurePosixPath(
+            "docs_v2/magnetics.md"
+        ): "f7d3751df8ef6823c8915fbf361f65b31c4e8d4143072a23aa65bd1ea9bfa186",
+        PurePosixPath(
+            "docs_v2/phase-contracts.md"
+        ): "ee67987d90063b0e82b4e2d7d7497ded26af484966f8463860cc82c6e4b6767d",
+        PurePosixPath(
+            "docs_v2/README.md"
+        ): "cfaea8fee4fe9257e520d6ee2ec3802f2667dfb41bd57cc30d7fd70f674e6d09",
+        PurePosixPath(
+            "docs_v2/workflow.md"
+        ): "9bbbb356d575a14350cdf0a55236b1f2d08597096c94606c7ace66dd2a967fa1",
     }
 )
 
@@ -322,7 +355,11 @@ def artifact_violations(
     for path in paths:
         if is_exact_approved_artifact(repository_root, path):
             continue
-        if path in APPROVED_METHODOLOGY_DOCUMENTS or path in APPROVED_SYNTHETIC_FIXTURES:
+        if (
+            path in APPROVED_METHODOLOGY_DOCUMENTS
+            or path in APPROVED_REPOSITORY_DOCUMENTS
+            or path in APPROVED_SYNTHETIC_FIXTURES
+        ):
             # Reaching here means a pinned path exists but its bytes no longer match the
             # reviewed hash. Flag it whatever the suffix: a markdown mirror carries no
             # forbidden extension, so without this the pin would only bind formats that are
@@ -373,6 +410,8 @@ def is_exact_approved_fixture(repository_root: Path, path: PurePosixPath) -> boo
 
 def is_exact_approved_artifact(repository_root: Path, path: PurePosixPath) -> bool:
     expected = APPROVED_METHODOLOGY_DOCUMENTS.get(path)
+    if expected is None:
+        expected = APPROVED_REPOSITORY_DOCUMENTS.get(path)
     if expected is not None:
         return _is_safe_exact_file(repository_root, path, expected)
     return is_exact_approved_fixture(repository_root, path)

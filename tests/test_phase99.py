@@ -7,7 +7,8 @@ from pathlib import Path
 import geopandas as gpd
 from shapely.geometry import Point
 
-from mining_pipeline.core import qgis_project, vector_io
+from mining_pipeline.core import deliverables, qgis_project, vector_io
+from mining_pipeline.core.run_artifacts import RunOutputArtifact
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase99_deliverables import Phase99Deliverables
 
@@ -31,6 +32,21 @@ def _predecessor_products(root: Path, *, epsg: int) -> dict[str, Path]:
     return directories
 
 
+def _artifact_map(directories: dict[str, Path]) -> dict[str, tuple[RunOutputArtifact, ...]]:
+    return {
+        phase_id: tuple(
+            RunOutputArtifact(
+                path=f"phases/{phase_id}/{path.relative_to(directory).as_posix()}",
+                sha256=deliverables.sha256_of(path),
+                size_bytes=path.stat().st_size,
+            )
+            for path in sorted(directory.rglob("*"))
+            if path.is_file()
+        )
+        for phase_id, directory in directories.items()
+    }
+
+
 def test_phase99_builds_self_contained_master_and_archive(project, monkeypatch):
     config, register, work = project
     monkeypatch.setenv("MINING_PIPELINE_QGIS_BIN", "")
@@ -43,6 +59,7 @@ def test_phase99_builds_self_contained_master_and_archive(project, monkeypatch):
         active_phase_id="99",
         source_phase_dirs=phase_dirs,
         source_phase_run_ids={phase_id: f"source-{phase_id}" for phase_id in phase_dirs},
+        source_phase_output_artifacts=_artifact_map(phase_dirs),
     )
     phase = Phase99Deliverables()
     phase.prepare(ctx)
@@ -79,3 +96,77 @@ def test_phase99_builds_self_contained_master_and_archive(project, monkeypatch):
     assert len([name for name in members if name.endswith(".gpkg")]) >= 13
     assert any("Final_QAQC_Log" in name for name in members)
     assert any("Final_Exploration_Master" in name and name.endswith(".qgz") for name in members)
+
+    import pandas as pd
+
+    inventory_path = next(path for path in result.outputs if "File_Inventory" in path.name)
+    inventory = pd.read_excel(inventory_path, sheet_name="file_inventory")
+    listed = {
+        (Path(str(row.folder_path)) / str(row.file_name)).as_posix()
+        for row in inventory.itertuples()
+    }
+    actual = {
+        path.relative_to(phase_root).as_posix() for path in phase_root.rglob("*") if path.is_file()
+    }
+    assert listed == actual
+
+    metadata_path = next(path for path in result.outputs if "Metadata_Register" in path.name)
+    metadata = pd.read_excel(metadata_path, sheet_name="metadata_register")
+    for phase_id in (10, 11):
+        lineage = metadata.loc[metadata["processing_phase"] == phase_id, "source_input"]
+        assert len(lineage) and lineage.str.startswith("raw inputs ").all()
+    controls = metadata.loc[metadata["processing_phase"] == 99, "source_input"]
+    assert len(controls) and controls.eq("derived package control from sealed phase products").all()
+
+
+def test_phase99_blocks_a_qgis_project_with_an_uncollected_datasource(project, monkeypatch):
+    import os
+
+    config, register, work = project
+    monkeypatch.setenv("MINING_PIPELINE_QGIS_BIN", "")
+    phase_dirs = _predecessor_products(work / "predecessors", epsg=config.target_epsg)
+    external = work / "not-packaged" / "external.gpkg"
+    vector_io.write_layer(
+        gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {"feature_id": ["external"]},
+            geometry=[Point(500000, 5000000)],
+            crs=f"EPSG:{config.target_epsg}",
+        ),
+        external,
+        layer="external",
+    )
+    project_path = phase_dirs["10"] / "00_QGIS_Master" / "External_Link_v01.qgz"
+    qgis_project.write_layered_qgz(
+        project_path,
+        epsg=config.target_epsg,
+        title="External link",
+        layers=[
+            qgis_project.QgzLayer(
+                "External",
+                os.path.relpath(external, project_path.parent).replace("\\", "/")
+                + "|layername=external",
+                "Point",
+            )
+        ],
+    )
+    ctx = RunContext(
+        config=config,
+        register=register,
+        run_id="phase99-external-link",
+        run_isolated=True,
+        active_phase_id="99",
+        source_phase_dirs=phase_dirs,
+        source_phase_run_ids={phase_id: f"source-{phase_id}" for phase_id in phase_dirs},
+        source_phase_output_artifacts=_artifact_map(phase_dirs),
+    )
+    phase = Phase99Deliverables()
+    phase.prepare(ctx)
+    phase.run(ctx)
+
+    report = phase.qaqc(ctx)
+    decision = phase.gate(report, ctx)
+
+    assert not decision.can_advance
+    corrupt = next(item for item in report.items if item.item == "Corrupt file check")
+    assert corrupt.decision.value == "Fail"
+    assert "External_Link_v01.qgz" in corrupt.note

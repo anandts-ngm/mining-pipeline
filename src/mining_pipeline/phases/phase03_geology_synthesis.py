@@ -7,7 +7,7 @@ manifest-authorized evidence, builds the CMCS 5/10/20/25 km context, assembles t
 georeference acceptance, AI-assisted source interpretation, the 03A assessment and scientific
 handoff; those workflows do not invent the qualified human decisions required by the methodology.
 
-Follows the adopted requirements in ``config/methodology/phase03.yaml`` and the approved external
+Follows the adopted requirements in ``config/methodology/phase03.json`` and the approved external
 methodology. Every Phase 03 output is **historical / contextual / preliminary support only — not
 decision-grade, not ore proof**:
 each feature records ``validation_status = "Historical only"`` and a ``limitation`` note;
@@ -127,7 +127,7 @@ _BOOKKEEPING_COLUMNS = frozenset(
 #: no home for — lithology, map unit, age and any other source field.
 SOURCE_ATTRIBUTE_LAYER = "source_material_attributes"
 
-# Mirrors crs.source_geographic_epsg in project.yaml: the CRS a degree-valued layer is read as when
+# Mirrors crs.source_geographic_epsg in project.json: the CRS a degree-valued layer is read as when
 # it declares a projected one it cannot possibly be in.
 _GEOGRAPHIC_EPSG = 4326
 

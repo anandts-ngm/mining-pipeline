@@ -1,0 +1,363 @@
+"""Geomagnetic, platform, diurnal and line-level corrections."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import numpy as np
+
+from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
+
+
+def igrf14(frame):
+    """Evaluate IGRF-14 at every observation location and UTC date."""
+
+    import geomaglib
+    import pandas as pd
+    from geomaglib.legendre import Flattened_Chaos_Legendre1
+    from geomaglib.magmath import GeomagElements, mag_SPH_summation, rotate_magvec
+    from geomaglib.sh_loader import load_coef, timely_modify_magnetic_model
+    from geomaglib.sh_vars import comp_sh_vars
+    from geomaglib.util import geod_to_geoc_lat
+
+    required = frame[["timestamp_utc", "latitude", "longitude"]].notna().all(axis=1)
+    if not bool(required.all()):
+        raise MagneticCampaignError(
+            f"IGRF-14 needs valid UTC and coordinates; {int((~required).sum())} rows are invalid"
+        )
+    timestamps = pd.to_datetime(frame["timestamp_utc"], utc=True, format="mixed")
+    decimal_year = timestamps.dt.year + (
+        (
+            timestamps - pd.to_datetime(timestamps.dt.year.astype(str) + "-01-01", utc=True)
+        ).dt.total_seconds()
+        / (
+            pd.to_datetime((timestamps.dt.year + 1).astype(str) + "-01-01", utc=True)
+            - pd.to_datetime(timestamps.dt.year.astype(str) + "-01-01", utc=True)
+        ).dt.total_seconds()
+    )
+    latitude = frame["latitude"].to_numpy(float)
+    longitude = frame["longitude"].to_numpy(float)
+    altitude_km = frame.get("gps_altitude_m", 0.0)
+    altitude_km = np.nan_to_num(np.asarray(altitude_km, dtype=float), nan=0.0) / 1000.0
+    field = {
+        "igrf_total_nt": np.empty(len(frame), dtype=float),
+        "igrf_declination_deg": np.empty(len(frame), dtype=float),
+        "igrf_inclination_deg": np.empty(len(frame), dtype=float),
+    }
+    coefficient_path = Path(geomaglib.__file__).parent / "cof" / "IGRF14_sv.COF"
+    campaign_days = timestamps.dt.floor("D")
+    for day in sorted(campaign_days.unique()):
+        selection = campaign_days.eq(day)
+        index = np.flatnonzero(selection.to_numpy())
+        base_year = int(timestamps.iloc[index[0]].year)
+        base_year -= base_year % 5
+        if base_year < 1900 or base_year > 2025:
+            raise MagneticCampaignError(f"IGRF-14 does not cover campaign year {base_year}")
+        coefficients = load_coef(
+            coefficient_path,
+            skip_two_columns=True,
+            load_sv=True,
+            load_year=base_year,
+        )
+        coefficients = timely_modify_magnetic_model(
+            coefficients, float(np.median(decimal_year.iloc[index]))
+        )
+        degree = int((math.sqrt(8 * len(coefficients["g"]) + 1) - 3) / 2)
+        radius, geocentric_latitude = geod_to_geoc_lat(latitude[index], altitude_km[index])
+        radius = np.asarray(radius)
+        geocentric_latitude = np.asarray(geocentric_latitude)
+        spherical = comp_sh_vars(
+            longitude[index],
+            radius,  # ty: ignore[invalid-argument-type]
+            geocentric_latitude,  # ty: ignore[invalid-argument-type]
+            degree,
+        )
+        legendre = Flattened_Chaos_Legendre1(degree, 90.0 - geocentric_latitude)
+        theta, phi, radial = mag_SPH_summation(
+            degree,
+            spherical,
+            coefficients["g"],
+            coefficients["h"],
+            legendre,
+            geocentric_latitude,
+        )
+        north, east, down = rotate_magvec(theta, phi, radial, geocentric_latitude, latitude[index])
+        elements = GeomagElements(north, east, down).get_all_base()
+        field["igrf_total_nt"][index] = elements["f"]
+        field["igrf_declination_deg"][index] = elements["dec"]
+        field["igrf_inclination_deg"][index] = elements["inc"]
+    return pd.DataFrame(field, index=frame.index)
+
+
+def parse_base_files(paths: tuple[Path, ...]):
+    import pandas as pd
+
+    frames = []
+    for path in paths:
+        if path.suffix.casefold() == ".parquet":
+            frame = pd.read_parquet(path)
+        else:
+            separator = "\t" if path.suffix.casefold() == ".txt" else ","
+            frame = pd.read_csv(path, sep=separator)
+        if not {"timestamp_utc", "mag_nt"}.issubset(frame.columns):
+            raise MagneticCampaignError(
+                f"base file {path.name} must contain timestamp_utc and mag_nt"
+            )
+        frame = frame.copy()
+        frame["timestamp_utc"] = pd.to_datetime(
+            frame["timestamp_utc"], utc=True, errors="coerce", format="mixed"
+        )
+        frame["mag_nt"] = pd.to_numeric(frame["mag_nt"], errors="coerce")
+        frame["base_source"] = path.name
+        frames.append(frame.dropna(subset=["timestamp_utc", "mag_nt"]))
+    if not frames:
+        raise MagneticCampaignError("no base magnetometer records were supplied")
+    combined = pd.concat(frames, ignore_index=True).sort_values("timestamp_utc")
+    if combined.empty:
+        raise MagneticCampaignError("base magnetometer files contain no valid UTC field values")
+    return combined.groupby("timestamp_utc", as_index=False).agg(
+        mag_nt=("mag_nt", "median"),
+        base_source=("base_source", lambda value: ";".join(sorted(set(value)))),
+    )
+
+
+def apply_base_correction(observations, base, settings: CampaignSettings):
+    import pandas as pd
+
+    survey_time = (
+        pd.to_datetime(observations["timestamp_utc"], utc=True, format="mixed")
+        .astype("int64")
+        .to_numpy()
+        / 1e9
+    )
+    base_time = (
+        pd.to_datetime(base["timestamp_utc"], utc=True, format="mixed").astype("int64").to_numpy()
+        / 1e9
+    )
+    if len(base_time) < 2:
+        raise MagneticCampaignError("diurnal correction requires at least two base readings")
+    cadence = float(np.median(np.diff(base_time)))
+    maximum_gap = min(
+        settings.base_gap_ceiling_s,
+        max(settings.base_gap_floor_s, 5.0 * cadence),
+    )
+    insertion = np.searchsorted(base_time, survey_time)
+    interior = (insertion > 0) & (insertion < len(base_time))
+    exact = (insertion < len(base_time)) & (
+        base_time[np.clip(insertion, 0, len(base_time) - 1)] == survey_time
+    )
+    left = np.clip(insertion - 1, 0, len(base_time) - 1)
+    right = np.clip(insertion, 0, len(base_time) - 1)
+    covered = exact | (interior & ((base_time[right] - base_time[left]) <= maximum_gap))
+    interpolated = np.full(len(observations), np.nan, dtype=float)
+    interpolated[covered] = np.interp(
+        survey_time[covered], base_time, base["mag_nt"].to_numpy(float)
+    )
+    reference = float(np.median(base["mag_nt"]))
+    result = observations.copy()
+    result["base_mag_nt"] = interpolated
+    result["diurnal_variation_nt"] = interpolated - reference
+    result["diurnal_corrected_nt"] = (
+        result["platform_corrected_nt"] - result["diurnal_variation_nt"]
+    )
+    return result, {
+        "base_cadence_s": cadence,
+        "base_max_interpolation_gap_s": maximum_gap,
+        "base_coverage_fraction": float(np.mean(covered)),
+        "base_reference_nt": reference,
+        "base_noise_nt": _robust_noise(base["mag_nt"].to_numpy(float)),
+    }
+
+
+def _robust_noise(values: np.ndarray) -> float:
+    if len(values) < 5:
+        return float("nan")
+    differences = np.diff(values)
+    median = np.median(differences)
+    return float(1.4826 * np.median(np.abs(differences - median)) / math.sqrt(2.0))
+
+
+def apply_vendor_compensation(observations, paths: tuple[Path, ...]):
+    import pandas as pd
+
+    result = observations.copy()
+    if not paths:
+        result["platform_correction_nt"] = 0.0
+        result["platform_corrected_nt"] = result["mag_nt"]
+        return result, False, heading_diagnostic(result)
+    corrections = []
+    for path in paths:
+        frame = pd.read_parquet(path) if path.suffix.casefold() == ".parquet" else pd.read_csv(path)
+        if {"heading_deg", "correction_nt"}.issubset(frame.columns):
+            heading = pd.Series(np.mod(pd.to_numeric(frame["heading_deg"], errors="coerce"), 360.0))
+            correction = pd.Series(pd.to_numeric(frame["correction_nt"], errors="coerce"))
+            valid = heading.notna() & correction.notna()
+            if int(valid.sum()) < 4:
+                raise MagneticCampaignError(f"vendor compensation curve is too short: {path.name}")
+            order = np.argsort(heading[valid].to_numpy())
+            x = heading[valid].to_numpy()[order]
+            y = correction[valid].to_numpy()[order]
+            query = np.mod(result["track_deg"].to_numpy(float), 360.0)
+            values = np.interp(query, np.r_[x - 360, x, x + 360], np.r_[y, y, y])
+            corrections.append(values)
+        elif {"timestamp_utc", "corrected_mag_nt"}.issubset(frame.columns):
+            source = frame[["timestamp_utc", "corrected_mag_nt"]].copy()
+            source["timestamp_utc"] = pd.to_datetime(
+                source["timestamp_utc"], utc=True, format="mixed"
+            )
+            source = source.sort_values("timestamp_utc")
+            query = result[["timestamp_utc", "mag_nt"]].copy()
+            query["_row_order"] = np.arange(len(query))
+            matched = pd.merge_asof(
+                query.sort_values("timestamp_utc"),
+                source,
+                on="timestamp_utc",
+                direction="nearest",
+                tolerance=pd.Timedelta(milliseconds=150),
+            ).sort_values("_row_order")
+            if matched["corrected_mag_nt"].isna().any():
+                raise MagneticCampaignError(
+                    f"vendor corrected series does not cover every survey reading: {path.name}"
+                )
+            corrections.append(
+                matched["corrected_mag_nt"].to_numpy(float) - result["mag_nt"].to_numpy(float)
+            )
+        else:
+            raise MagneticCampaignError(f"unrecognized vendor compensation schema in {path.name}")
+    correction = np.sum(np.vstack(corrections), axis=0)
+    result["platform_correction_nt"] = correction
+    result["platform_corrected_nt"] = result["mag_nt"] + correction
+    diagnostic = heading_diagnostic(result)
+    diagnostic["vendor_files"] = len(paths)
+    return result, True, diagnostic
+
+
+def heading_diagnostic(frame) -> dict[str, float | int]:
+    import pandas as pd
+
+    heading = pd.to_numeric(frame.get("track_deg"), errors="coerce").to_numpy(float)
+    magnetic = pd.to_numeric(frame.get("mag_nt"), errors="coerce").to_numpy(float)
+    valid = np.isfinite(heading) & np.isfinite(magnetic)
+    if valid.sum() < 100:
+        return {"heading_diagnostic_rows": int(valid.sum()), "heading_diagnostic_r2": float("nan")}
+    radians = np.radians(heading[valid])
+    design = np.column_stack(
+        [
+            np.ones(valid.sum()),
+            *(
+                component
+                for harmonic in range(1, 4)
+                for component in (np.sin(harmonic * radians), np.cos(harmonic * radians))
+            ),
+        ]
+    )
+    response = (
+        magnetic[valid]
+        - pd.Series(magnetic[valid]).rolling(201, center=True, min_periods=21).median().to_numpy()
+    )
+    finite = np.isfinite(response)
+    coefficients, *_ = np.linalg.lstsq(design[finite], response[finite], rcond=None)
+    fitted = design[finite] @ coefficients
+    denominator = float(np.sum(np.square(response[finite] - np.mean(response[finite]))))
+    r2 = (
+        1.0 - float(np.sum(np.square(response[finite] - fitted))) / denominator
+        if denominator
+        else 0.0
+    )
+    return {
+        "heading_diagnostic_rows": int(finite.sum()),
+        "heading_diagnostic_r2": r2,
+        "heading_diagnostic_peak_to_peak_nt": float(np.ptp(fitted)),
+    }
+
+
+def level_lines(observations, crossovers, settings: CampaignSettings):
+    """Solve additive line offsets from crossover residuals."""
+
+    if crossovers.empty:
+        return observations.copy(), {"levelled": False, "crossover_count": 0}
+    line_ids = sorted(set(crossovers["line_a"]) | set(crossovers["line_b"]))
+    lookup = {line_id: index for index, line_id in enumerate(line_ids)}
+    matrix = np.zeros((len(crossovers) + 1, len(line_ids)), dtype=float)
+    values = np.zeros(len(crossovers) + 1, dtype=float)
+    weights = np.ones(len(crossovers) + 1, dtype=float)
+    for row_index, row in enumerate(crossovers.itertuples()):
+        matrix[row_index, lookup[row.line_a]] = 1.0
+        matrix[row_index, lookup[row.line_b]] = -1.0
+        values[row_index] = -float(row.residual_nt)
+        weights[row_index] = 1.0 / max(float(getattr(row, "uncertainty_nt", 1.0)), 0.01)
+    matrix[-1, :] = 1.0
+    weights[-1] = 10.0
+    weighted = matrix * weights[:, None]
+    offsets, *_ = np.linalg.lstsq(weighted, values * weights, rcond=None)
+    before = crossovers["residual_nt"].to_numpy(float)
+    after = before + np.array(
+        [
+            offsets[lookup[a]] - offsets[lookup[b]]
+            for a, b in zip(crossovers["line_a"], crossovers["line_b"], strict=True)
+        ]
+    )
+    before_rmse = float(np.sqrt(np.mean(np.square(before))))
+    after_rmse = float(np.sqrt(np.mean(np.square(after))))
+    combined_uncertainty = float(np.sqrt(np.mean(np.square(crossovers["uncertainty_nt"]))))
+    passed = (
+        after_rmse < before_rmse
+        and after_rmse <= settings.crossover_uncertainty_factor * combined_uncertainty
+    )
+    result = observations.copy()
+    result["line_level_offset_nt"] = (
+        result["line_id"]
+        .map({line_id: float(offsets[index]) for line_id, index in lookup.items()})
+        .fillna(0.0)
+    )
+    result["levelled_nt"] = result["tmi_anomaly_nt"] + result["line_level_offset_nt"]
+    return result, {
+        "levelled": passed,
+        "crossover_count": len(crossovers),
+        "crossover_rmse_before_nt": before_rmse,
+        "crossover_rmse_after_nt": after_rmse,
+        "combined_line_uncertainty_nt": combined_uncertainty,
+    }
+
+
+def correct_crossover_residuals(crossovers, base, compensation_paths, settings):
+    """Apply the same production corrections to both sides of each crossover."""
+
+    import pandas as pd
+
+    if crossovers.empty:
+        return crossovers.copy()
+    rows = []
+    for crossover in crossovers.itertuples():
+        for side in ("line", "tie"):
+            rows.append(
+                {
+                    "crossover_id": crossover.crossover_id,
+                    "side": side,
+                    "timestamp_utc": getattr(crossover, f"{side}_timestamp_utc"),
+                    "latitude": getattr(crossover, f"{side}_latitude"),
+                    "longitude": getattr(crossover, f"{side}_longitude"),
+                    "gps_altitude_m": getattr(crossover, f"{side}_altitude_m"),
+                    "track_deg": getattr(crossover, f"{side}_track_deg"),
+                    "mag_nt": getattr(crossover, f"{side}_mag_nt"),
+                }
+            )
+    frame = pd.DataFrame(rows)
+    frame["timestamp_utc"] = pd.to_datetime(
+        frame["timestamp_utc"], utc=True, errors="coerce", format="mixed"
+    )
+    corrected, supplied, _diagnostic = apply_vendor_compensation(frame, compensation_paths)
+    if not supplied:
+        raise MagneticCampaignError("crossover leveling requires vendor compensation")
+    field = igrf14(corrected)
+    corrected = pd.concat((corrected, field), axis=1)
+    corrected, metrics = apply_base_correction(corrected, base, settings)
+    if metrics["base_coverage_fraction"] != 1.0:
+        raise MagneticCampaignError("base data do not cover all crossover times")
+    corrected["tmi_anomaly_nt"] = corrected["diurnal_corrected_nt"] - corrected["igrf_total_nt"]
+    pivot = corrected.pivot(index="crossover_id", columns="side", values="tmi_anomaly_nt")
+    result = crossovers.copy()
+    result["raw_residual_nt"] = result["residual_nt"]
+    result["residual_nt"] = result["crossover_id"].map((pivot["line"] - pivot["tie"]).to_dict())
+    return result
