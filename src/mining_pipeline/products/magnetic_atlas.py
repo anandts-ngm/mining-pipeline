@@ -23,7 +23,7 @@ from typing import Any
 
 import numpy as np
 
-from mining_pipeline.core import pdf_map
+from mining_pipeline.core import color_ramps, pdf_map
 from mining_pipeline.core.magnetics import bodies as iso_bodies
 from mining_pipeline.core.magnetics.anomalies import (
     INTERPRETATION_CAVEAT,
@@ -50,40 +50,13 @@ GRID_PAGES: tuple[tuple[str, str, str, str, str], ...] = (
     ("first_vertical_derivative", "First vertical derivative", "nT/m", "diverging", "symmetric"),
     ("horizontal_gradient", "Total horizontal gradient", "nT/m", "sequential", "positive"),
 )
-SEQUENTIAL = (
-    (0.02, 0.02, 0.15),
-    (0.33, 0.07, 0.52),
-    (0.72, 0.21, 0.47),
-    (0.95, 0.52, 0.23),
-    (0.99, 0.93, 0.62),
-)
-DIVERGING = (
-    (0.02, 0.19, 0.38),
-    (0.42, 0.63, 0.85),
-    (0.96, 0.96, 0.96),
-    (0.90, 0.52, 0.42),
-    (0.40, 0.00, 0.12),
-)
-#: The full-chroma scale a magnetic map is conventionally read in: cold lows through green mid-field
-#: to hot highs and magenta peaks. Paired with a histogram-equalised stretch it spends the whole
-#: colour range on the data, which is what makes weak and strong anomalies legible on one sheet.
-SPECTRUM = (
-    (0.13, 0.05, 0.44),
-    (0.11, 0.36, 0.76),
-    (0.16, 0.68, 0.72),
-    (0.36, 0.80, 0.35),
-    (0.85, 0.88, 0.20),
-    (0.96, 0.55, 0.11),
-    (0.85, 0.13, 0.13),
-    (0.72, 0.15, 0.63),
-)
-ALTERATION = (
-    (0.10, 0.10, 0.35),
-    (0.20, 0.55, 0.75),
-    (0.55, 0.80, 0.40),
-    (0.98, 0.85, 0.25),
-    (0.95, 0.30, 0.10),
-)
+#: Atlas ramp roles, resolved through the shared colour standard so a sheet and the QGIS project
+#: colour the same grid the same way. Unsigned amplitudes (analytic signal, gradients, the full
+#: field, alteration ratios) take the spectral rainbow; signed fields take the diverging ramp.
+SEQUENTIAL = color_ramps.ROLES["magnitude"]
+DIVERGING = color_ramps.ROLES["signed"]
+SPECTRUM = color_ramps.ROLES["magnitude"]
+ALTERATION = color_ramps.ROLES["magnitude"]
 BACKGROUND = (247, 247, 247)
 GEOLOGY_STROKE = (0.25, 0.25, 0.25)
 FAULT_STROKE = (0.80, 0.10, 0.10)
@@ -1079,13 +1052,8 @@ def _same_transform(reference, candidate, shape, grids) -> bool:
     )
 
 
-def _ramp(stops: Sequence[tuple[float, float, float]], count: int = 256) -> np.ndarray:
-    positions = np.linspace(0.0, 1.0, len(stops))
-    samples = np.linspace(0.0, 1.0, count)
-    channels = [
-        np.interp(samples, positions, [stop[channel] for stop in stops]) for channel in range(3)
-    ]
-    return np.clip(np.round(np.stack(channels, axis=1) * 255.0), 0, 255).astype(np.uint8)
+def _ramp(ramp: str, count: int = 256) -> np.ndarray:
+    return color_ramps.lut(ramp, count)
 
 
 def _stretch(values: np.ndarray, mode: str) -> tuple[float, float]:
@@ -1107,7 +1075,7 @@ def _stretch(values: np.ndarray, mode: str) -> tuple[float, float]:
 
 def _render_image(
     top_first: np.ndarray,
-    ramp: Sequence[tuple[float, float, float]],
+    ramp: str,
     vmin: float,
     vmax: float,
     *,
@@ -1133,7 +1101,7 @@ def _render_image(
 
 
 def _colour_bar(
-    x: float, y: float, height: float, ramp, vmin: float, vmax: float, units: str
+    x: float, y: float, height: float, ramp: str, vmin: float, vmax: float, units: str
 ) -> list[str]:
     lookup = _ramp(ramp, 64)
     segment = height / len(lookup)

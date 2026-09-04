@@ -1432,7 +1432,7 @@ class Phase04ProspectRanking(Phase):
             "ASTER_Alteration_Support_Class",
             "ASTER alteration support class",
             "11_RASTER_REMOTE_SENSING",
-            "intensity",
+            "spectral",
         ),
         (
             "Sentinel2_Geology_RGB",
@@ -1462,7 +1462,7 @@ class Phase04ProspectRanking(Phase):
             "ALOS-PALSAR_DEM_12p5m_UTM47N_SlopeDeg",
             "Slope (degrees)",
             "12_RASTER_TERRAIN",
-            "slope",
+            "spectral",
         ),
     )
 
@@ -1666,7 +1666,7 @@ class Phase04ProspectRanking(Phase):
                 low, high = display_range(path, bands=(1, 2, 3))
                 style = qgis_project.rgb_style(minimum=low, maximum=high)
             else:
-                style = qgis_project.pseudocolor_style(*display_range(path), ramp="intensity")
+                style = qgis_project.pseudocolor_style(*display_range(path), ramp="spectral")
             layers.append(
                 qgis_project.QgzLayer(
                     name=path.stem.replace("_", " "),

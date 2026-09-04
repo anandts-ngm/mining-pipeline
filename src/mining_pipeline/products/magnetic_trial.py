@@ -372,7 +372,7 @@ def write_qgis_project(output_dir, project_name, data_prefix, target_epsg, gpkg,
         if upper <= lower:
             upper = lower + 1.0
         source = os.path.relpath(raster, path.parent).replace("\\", "/")
-        ramp = "intensity" if "Gradient" in raster.name else "diverging"
+        ramp = "spectral" if "Gradient" in raster.name else "diverging"
         layers.insert(
             0,
             qgis_project.QgzLayer(
@@ -409,7 +409,7 @@ def qgis_raster_layers(project_path: Path, directory: Path) -> list[qgis_project
                 raster_style=qgis_project.pseudocolor_style(
                     minimum,
                     maximum,
-                    ramp="intensity" if "Gradient" in raster.name else "diverging",
+                    ramp="spectral" if "Gradient" in raster.name else "diverging",
                 ),
                 visible="TMI_Residual" in raster.name,
                 group="Provisional magnetic trial",

@@ -707,7 +707,7 @@ def write_qgis(
                     float(lower),
                     float(upper),
                     ramp=(
-                        "intensity"
+                        "spectral"
                         if raster in inversion_rasters or "gradient" in raster.name.casefold()
                         else "diverging"
                     ),
@@ -933,7 +933,7 @@ def _context_qgis_layers(context, project_path: Path) -> list:
                 "Raster",
                 provider="gdal",
                 raster_style=qgis_project.pseudocolor_style(
-                    float(lower), float(upper), ramp="intensity"
+                    float(lower), float(upper), ramp="spectral"
                 ),
                 group=IMAGERY_GROUP,
                 visible=False,

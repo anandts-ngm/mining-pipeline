@@ -2,8 +2,10 @@
 
 Everything here takes plain data - a scored-cell frame, prospect records, geometries and a few
 labels - and either writes a product or describes one for the QGIS project. The score colour
-is the one rule every product shares: :data:`SCORE_RAMP` over a fixed 0-100 domain, so a 72 on
-one licence's PDF is the same colour as a 72 hovered in another licence's QGIS project.
+is the one rule every product shares: the standard spectral ramp (see
+:mod:`mining_pipeline.core.color_ramps`) over a fixed 0-100 domain, so a 72 on one licence's PDF is
+the same colour as a 72 hovered in another licence's QGIS project, and the same hue a 72nd-percentile
+magnetic anomaly takes on the Phase 11 sheets.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from shapely.geometry.base import BaseGeometry
 
 from mining_pipeline.core import color_ramps, pdf_map, qgis_project, raster_writers
 
-SCORE_RAMP = "prospect_score"
+SCORE_RAMP = color_ramps.ROLES["magnitude"]
 SCORE_RANGE = (0.0, 100.0)
 #: Frozen A/B/C class floors (Phase-4 guide §6), drawn as ticks on the 0-100 bar.
 CLASS_FLOORS: tuple[tuple[int, str], ...] = ((35, "C"), (55, "B"), (75, "A"))
@@ -68,10 +70,8 @@ def score_ramp_legend(scores: Sequence[float] = ()) -> pdf_map.MapColorRamp:
         else:
             marks = ((low / 100.0, f"min {low:.0f}"), (high / 100.0, f"max {high:.0f}"))
     return pdf_map.MapColorRamp(
-        name="Evidence score 0-100 (blue low - red high)",
-        colours=tuple(
-            color_ramps.hex_to_rgb(colour) for _, colour in color_ramps.stops(SCORE_RAMP)
-        ),
+        name="Score 0-100 (blue low, magenta peak)",
+        colours=color_ramps.sample_colours(SCORE_RAMP, 29),
         ticks=(
             (0.0, "0"),
             *((floor / 100.0, f"{floor} {code}") for floor, code in CLASS_FLOORS),
@@ -272,8 +272,9 @@ def write_ranking_map(
     if boundary:
         layers.append(licence_boundary_layer(boundary))
     notes = (
-        "Colour is the exact 0-100 cell score on one fixed ramp shared by every licence and "
-        "product; blue is low, red is high. Candidate outlines stay discrete and queryable.",
+        "Colour is the exact 0-100 cell score on the standard spectral ramp shared by every "
+        "licence and product: blue low, red high, magenta for the peaks beyond red. Candidate "
+        "outlines stay discrete and queryable.",
         "No spatial smoothing or inferred score between cells. Legend marks show the lowest "
         "and highest cell scored on this licence.",
         (
@@ -348,8 +349,8 @@ def write_field_priority_map(
         notes=(
             "Labels show candidate ID suffix and maximum score; C is retained for context and "
             "D is omitted.",
-            "Colour is the exact 0-100 cell score on the fixed shared ramp; no spatial "
-            "smoothing or inferred values.",
+            "Colour is the exact 0-100 cell score on the standard spectral ramp (blue low, red "
+            "high, magenta peaks); no spatial smoothing or inferred values.",
             "Routes are historical source-material tracks, not a verified access assessment.",
         ),
         footer="Preliminary - not ore proof. Desktop prioritisation for field planning only.",
@@ -634,7 +635,7 @@ def surface_layers(
                 raster_style=qgis_project.pseudocolor_style(
                     0.0,
                     float(breadth_max),
-                    ramp="evidence_breadth",
+                    ramp=SCORE_RAMP,
                     opacity=SURFACE_OPACITY,
                     continuous_legend=True,
                 ),

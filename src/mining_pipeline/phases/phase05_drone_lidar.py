@@ -1099,14 +1099,14 @@ class Phase05DroneLidar(Phase):
                 return qgis_project.pseudocolor_style(0.0, 360.0, ramp="aspect")
             if name == "Drone object height":
                 _, tall = drone_survey.display_range(value, lower=0.0, upper=99.9)
-                return qgis_project.pseudocolor_style(0.0, max(tall, 1.0), ramp="height")
+                return qgis_project.pseudocolor_style(0.0, max(tall, 1.0), ramp="spectral")
             low, high = drone_survey.display_range(value)
             if "curvature" in name or "TPI" in name or "LRM" in name:
                 return qgis_project.diverging_style(max(abs(low), abs(high)))
             if name == "Drone slope":
-                return qgis_project.pseudocolor_style(0.0, max(high, 1.0), ramp="slope")
+                return qgis_project.pseudocolor_style(0.0, max(high, 1.0), ramp="spectral")
             if name in {"Drone TRI", "Drone roughness"}:
-                return qgis_project.pseudocolor_style(low, high, ramp="intensity")
+                return qgis_project.pseudocolor_style(low, high, ramp="spectral")
             return qgis_project.pseudocolor_style(low, high, ramp="terrain")
 
         def raster_layer(

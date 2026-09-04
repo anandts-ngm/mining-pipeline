@@ -46,10 +46,10 @@ def raster_style(path: Path, band_count: int):
     if "Aspect" in name:
         return qgis_project.pseudocolor_style(0.0, 360.0, ramp="aspect")
     if "SlopeDeg" in name:
-        return qgis_project.pseudocolor_style(0.0, max(high, 1.0), ramp="slope")
+        return qgis_project.pseudocolor_style(0.0, max(high, 1.0), ramp="spectral")
     if "DEM" in name and "Clip" in name:
         return qgis_project.pseudocolor_style(low, high, ramp="terrain")
-    return qgis_project.pseudocolor_style(low, high, ramp="intensity")
+    return qgis_project.pseudocolor_style(low, high, ramp="spectral")
 
 
 def vector_geometry(path: Path, layer: str) -> str | None:

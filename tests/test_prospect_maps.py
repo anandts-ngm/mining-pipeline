@@ -39,27 +39,50 @@ def _cells(scores):
     )
 
 
-def test_score_ramp_is_the_fixed_shared_turbo_ramp():
+def test_score_ramp_is_the_standard_spectral_ramp():
+    assert prospect_maps.SCORE_RAMP == "spectral" == color_ramps.ROLES["magnitude"]
     stops = color_ramps.stops(prospect_maps.SCORE_RAMP)
-    assert stops[0] == (0.0, "#30123b")
-    assert stops[-1] == (1.0, "#7a0403")
-    # Even 5-point spacing: the same score is the same colour in every product and licence.
-    assert [round(position * 100) for position, _ in stops] == list(range(0, 101, 5))
-    assert prospect_maps.score_colour(0) == pytest.approx(color_ramps.hex_to_rgb("#30123b"))
-    assert prospect_maps.score_colour(100) == pytest.approx(color_ramps.hex_to_rgb("#7a0403"))
+    # Indigo lows to magenta peaks, eight equally spaced stops: the geophysics rainbow.
+    assert stops[0] == (0.0, "#210d70")
+    assert stops[-1] == (1.0, "#b826a1")
+    assert [round(position * 7) for position, _ in stops] == list(range(8))
+    assert prospect_maps.score_colour(0) == pytest.approx(color_ramps.hex_to_rgb("#210d70"))
+    assert prospect_maps.score_colour(100) == pytest.approx(color_ramps.hex_to_rgb("#b826a1"))
     # Between stops the colour interpolates linearly, exactly as the QGIS shader does.
-    mid = prospect_maps.score_colour(72.5)
-    lower, upper = color_ramps.hex_to_rgb("#fea431"), color_ramps.hex_to_rgb("#fb7e21")
+    mid = prospect_maps.score_colour(100 * (5 / 7 + 6 / 7) / 2)
+    lower, upper = color_ramps.hex_to_rgb("#f58c1c"), color_ramps.hex_to_rgb("#d92121")
     assert mid == pytest.approx(tuple((a + b) / 2 for a, b in zip(lower, upper, strict=True)))
 
 
+def test_every_ramp_named_in_the_code_is_a_standard_ramp():
+    """Products name a ramp from the standard; nobody hand-picks a colour table."""
+
+    import re
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[1] / "src" / "mining_pipeline"
+    named = {
+        (path.relative_to(src).as_posix(), match)
+        for path in src.rglob("*.py")
+        for match in re.findall(r'ramp="([a-z_]+)"', path.read_text(encoding="utf-8"))
+    }
+    assert named, "expected ramp names in the products"
+    unknown = {(where, name) for where, name in named if name not in color_ramps.RAMPS}
+    assert not unknown, f"ramps outside the colour standard: {sorted(unknown)}"
+    assert set(color_ramps.ROLES.values()) <= set(color_ramps.RAMPS)
+
+
 def test_ramp_sample_clamps_and_rejects_nonfinite():
-    assert color_ramps.sample("prospect_score", -1.0) == color_ramps.sample("prospect_score", 0.0)
-    assert color_ramps.sample("prospect_score", 2.0) == color_ramps.sample("prospect_score", 1.0)
+    assert color_ramps.sample("spectral", -1.0) == color_ramps.sample("spectral", 0.0)
+    assert color_ramps.sample("spectral", 2.0) == color_ramps.sample("spectral", 1.0)
     with pytest.raises(ValueError, match="finite"):
-        color_ramps.sample("prospect_score", float("nan"))
-    assert len(color_ramps.sample_colours("prospect_score", 64)) == 64
-    assert color_ramps.rgb_to_hex(color_ramps.hex_to_rgb("#fea431")) == "#fea431"
+        color_ramps.sample("spectral", float("nan"))
+    assert len(color_ramps.sample_colours("spectral", 64)) == 64
+    assert color_ramps.rgb_to_hex(color_ramps.hex_to_rgb("#f58c1c")) == "#f58c1c"
+    table = color_ramps.lut("spectral", 256)
+    assert table.shape == (256, 3) and table.dtype.name == "uint8"
+    assert tuple(int(v) for v in table[0]) == (0x21, 0x0D, 0x70)
+    assert tuple(int(v) for v in table[-1]) == (0xB8, 0x26, 0xA1)
 
 
 def test_pdf_heatmap_layers_draw_each_integer_score_in_its_own_colour():
@@ -77,7 +100,7 @@ def test_ramp_legend_carries_class_floors_and_where_this_licence_sits():
     ramp = prospect_maps.score_ramp_legend([37, 72, 97])
     assert [label for _, label in ramp.ticks] == ["0", "35 C", "55 B", "75 A", "100"]
     assert ramp.marks == ((0.37, "min 37"), (0.97, "max 97"))
-    assert len(ramp.colours) == 21
+    assert len(ramp.colours) == 29
     narrow = prospect_maps.score_ramp_legend([40, 41])
     assert narrow.marks == ((0.41, "cells 40-41"),)
     assert prospect_maps.score_ramp_legend([]).marks == ()
@@ -121,7 +144,8 @@ def test_ranking_and_field_maps_render_from_plain_data(tmp_path):
     for path in (ranking, field):
         text = path.read_bytes()
         assert text.startswith(b"%PDF")
-        assert b"Evidence score 0-100" in text
+        # PDF strings escape parentheses, so match the title in two pieces.
+        assert rb"Score 0-100 \(blue low, magenta peak\)" in text
         assert b"min 37" in text and b"max 97" in text
     assert b"Mapped routes/tracks" in field.read_bytes()
     assert b"Mapped routes/tracks" not in ranking.read_bytes()
