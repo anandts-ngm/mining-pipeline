@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
-import math
+import dataclasses
 from datetime import date
 from pathlib import Path
 
 from shapely.geometry.base import BaseGeometry
 
-from mining_pipeline.core import geochem_grid, naming, pdf_map, registers, vector_io
+from mining_pipeline.core import geochem_grid, naming, registers, vector_io
 from mining_pipeline.core.deposit_models import DEPOSIT_MODELS
 from mining_pipeline.core.evidence_manifest import EvidenceExecutionMode, EvidenceRole
 from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
 from mining_pipeline.core.run_artifacts import sha256_file
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
+from mining_pipeline.products import prospect_maps
 
 # Preliminary-prospect status stamp (invariant #8: never ore proof).
 PROSPECT_VALIDATION = "Preliminary — not ore proof"
@@ -50,26 +51,14 @@ SCORE_THRESHOLD = 35  # the C floor: only A/B/C-band cells become prospect polyg
 OCCURRENCE_NEAR_M = 750.0  # "near a known occurrence" proximity (human-ref threshold)
 ACCESS_NEAR_M = 1500.0  # frozen comparator threshold; inactive until exact-role access evidence
 
-# The analytical score stays on its fixed 0-100 scale across every project. The QGIS raster uses
-# a continuous colour shader; the dependency-free PDF renderer uses these bins to approximate the
-# same chroma without drawing the underlying 250 m grid lines. No spatial smoothing is applied.
-_PDF_SCORE_HEAT_BINS: tuple[tuple[int, int, str, tuple[float, float, float]], ...] = (
-    (0, 19, "Score 0-19", (0.141, 0.267, 0.647)),
-    (20, 34, "Score 20-34", (0.137, 0.525, 0.722)),
-    (35, 49, "Score 35-49", (0.169, 0.718, 0.663)),
-    (50, 64, "Score 50-64", (0.345, 0.741, 0.388)),
-    (65, 74, "Score 65-74", (0.941, 0.831, 0.227)),
-    (75, 84, "Score 75-84", (0.949, 0.557, 0.169)),
-    (85, 100, "Score 85-100", (0.776, 0.145, 0.176)),
-)
-_PDF_SCORE_RAMP = pdf_map.MapColorRamp(
-    name="Evidence score (blue low - red high)",
-    colours=tuple(item[3] for item in _PDF_SCORE_HEAT_BINS),
-    ticks=((0.0, "0"), (0.35, "35 C"), (0.55, "55 B"), (0.75, "75 A"), (1.0, "100")),
-)
+# Every score surface, PDF or QGIS, is drawn by products.prospect_maps on one fixed 0-100 ramp.
 _LOCAL_EVIDENCE_CRITERIA = ("geology", "occurrence", "geochem", "rs", "structure", "access")
+_CRITERION_MAXIMA_PAIRS: tuple[tuple[str, int], ...] = tuple(
+    (key, weight) for key, weight, _ in PROSPECT_CRITERIA
+)
+#: Display pixel for the score surfaces: ten per 250 m cell removes the polygon grid strokes
+#: while every pixel still carries its cell's exact value.
 _HEATMAP_RESOLUTION_M = GRID_CELL_M / 10.0
-_HEATMAP_NODATA = -9999.0
 
 # Canonical Phase 03 schema layers carrying route/track access evidence. A manifest admits a layer
 # to this name only under evidence_role "access", so the name is an authorized binding — unlike the
@@ -806,123 +795,56 @@ class Phase04ProspectRanking(Phase):
         result: PhaseResult,
         cells,
     ) -> None:
-        """Rasterize the scored cells without inventing values between them.
+        """Exact-cell score, evidence-breadth and per-criterion surfaces at display resolution.
 
         The smaller display pixels remove polygon grid strokes and let QGIS apply a continuous
-        colour shader, but every pixel still inherits the exact score of its source 250 m cell.
-        A second, optional surface counts locally varying evidence types so a reviewer can tell a
-        high weighted score from genuinely broad evidence.
+        colour shader, but every pixel still inherits the exact value of its source 250 m cell.
+        The breadth surface counts locally varying evidence types so a reviewer can tell a high
+        weighted score from genuinely broad evidence; the criterion bands say which criterion
+        made a cell hot.
         """
 
-        products = (
-            (
-                "score",
-                self._score_heatmap_path(ctx, pdir),
-                "Phase 04 weighted prospectivity score (0-100)",
-                0.0,
-                100.0,
-            ),
-            (
-                "local_evidence_count",
-                self._breadth_heatmap_path(ctx, pdir),
-                "Phase 04 local evidence breadth (criteria count)",
-                0.0,
-                float(len(_LOCAL_EVIDENCE_CRITERIA)),
-            ),
-        )
-        for field, path, description, scale_min, scale_max in products:
-            self._write_grid_heatmap(
+        epsg = ctx.config.target_epsg
+        result.add_output(
+            prospect_maps.write_cell_surface(
                 cells,
-                path,
-                field=field,
-                epsg=ctx.config.target_epsg,
-                description=description,
-                scale_min=scale_min,
-                scale_max=scale_max,
+                self._score_heatmap_path(ctx, pdir),
+                field="score",
+                description="Phase 04 weighted prospectivity score (0-100)",
+                scale_min=0.0,
+                scale_max=100.0,
+                epsg=epsg,
+                pixel_metres=_HEATMAP_RESOLUTION_M,
+                cell_metres=GRID_CELL_M,
             )
-            result.add_output(path)
+        )
+        result.add_output(
+            prospect_maps.write_cell_surface(
+                cells,
+                self._breadth_heatmap_path(ctx, pdir),
+                field="local_evidence_count",
+                description="Phase 04 local evidence breadth (criteria count)",
+                scale_min=0.0,
+                scale_max=float(len(_LOCAL_EVIDENCE_CRITERIA)),
+                epsg=epsg,
+                pixel_metres=_HEATMAP_RESOLUTION_M,
+                cell_metres=GRID_CELL_M,
+            )
+        )
+        result.add_output(
+            prospect_maps.write_criterion_surfaces(
+                cells,
+                self._criteria_heatmap_path(ctx, pdir),
+                criteria=_CRITERION_MAXIMA_PAIRS,
+                epsg=epsg,
+                pixel_metres=_HEATMAP_RESOLUTION_M,
+                cell_metres=GRID_CELL_M,
+            )
+        )
         self._notes.append(
-            "Phase 04 score and local-evidence-breadth heatmaps retain exact cell values; "
-            "no spatial smoothing applied."
+            "Phase 04 score, evidence-breadth and per-criterion surfaces retain exact cell "
+            "values; no spatial smoothing applied."
         )
-
-    @staticmethod
-    def _write_grid_heatmap(
-        cells,
-        path: Path,
-        *,
-        field: str,
-        epsg: int,
-        description: str,
-        scale_min: float,
-        scale_max: float,
-    ) -> Path:
-        import tempfile
-
-        import numpy as np
-        import rasterio
-        from rasterio.features import rasterize
-        from rasterio.transform import from_origin
-
-        from mining_pipeline.core import raster_writers
-
-        if cells.empty or field not in cells:
-            raise ValueError(f"cannot create Phase 04 heatmap without populated {field!r} cells")
-        xmin, ymin, xmax, ymax = (float(value) for value in cells.total_bounds)
-        if not all(math.isfinite(value) for value in (xmin, ymin, xmax, ymax)):
-            raise ValueError("Phase 04 heatmap bounds must be finite")
-        width = max(1, math.ceil((xmax - xmin) / _HEATMAP_RESOLUTION_M))
-        height = max(1, math.ceil((ymax - ymin) / _HEATMAP_RESOLUTION_M))
-        transform = from_origin(xmin, ymax, _HEATMAP_RESOLUTION_M, _HEATMAP_RESOLUTION_M)
-        shapes = (
-            (geometry, float(value))
-            for geometry, value in zip(cells.geometry, cells[field], strict=True)
-            if isinstance(geometry, BaseGeometry) and not geometry.is_empty
-        )
-        array = rasterize(
-            shapes,
-            out_shape=(height, width),
-            transform=transform,
-            fill=_HEATMAP_NODATA,
-            dtype="float32",
-            all_touched=False,
-        )
-        finite = array[array != _HEATMAP_NODATA]
-        if not finite.size:
-            raise ValueError(f"Phase 04 {field} heatmap contains no licensed pixels")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="p04-heatmap-") as temp:
-            plain = Path(temp) / path.name
-            with rasterio.open(
-                plain,
-                "w",
-                driver="GTiff",
-                width=width,
-                height=height,
-                count=1,
-                dtype="float32",
-                crs=f"EPSG:{epsg}",
-                transform=transform,
-                nodata=_HEATMAP_NODATA,
-            ) as target:
-                target.write(array.astype(np.float32, copy=False), 1)
-                target.set_band_description(1, description)
-                target.update_tags(
-                    value_field=field,
-                    fixed_scale_min=f"{scale_min:g}",
-                    fixed_scale_max=f"{scale_max:g}",
-                    source_cell_metres=f"{GRID_CELL_M:g}",
-                    display_pixel_metres=f"{_HEATMAP_RESOLUTION_M:g}",
-                    spatial_smoothing="none",
-                )
-            raster_writers.write_cog(
-                plain,
-                path,
-                compress="DEFLATE",
-                predictor="3",
-                overview_resampling="NEAREST",
-            )
-        return path
 
     @staticmethod
     def _merge_attribute_support(manifest: dict, registered: dict) -> dict:
@@ -1544,6 +1466,10 @@ class Phase04ProspectRanking(Phase):
         ),
     )
 
+    #: The raster switched on under the score surface. A greyscale hillshade keeps the relief
+    #: without shifting the score hues; colour imagery over a colour surface reads brown.
+    _DEFAULT_BASE_MARKER = "ALOS-PALSAR_DEM_12p5m_UTM47N_Hillshade_Az315"
+
     #: Class -> (display name, outline colour, width, dashed). The score heatmap carries colour;
     #: candidate polygons remain outline-only so they identify discrete work areas without hiding
     #: the evidence, imagery or within-prospect score variation beneath them.
@@ -1637,7 +1563,6 @@ class Phase04ProspectRanking(Phase):
         control_layers: list[qgis_project.QgzLayer] = []
         prospect_layers: list[qgis_project.QgzLayer] = []
         evidence_layers: list[qgis_project.QgzLayer] = []
-        surface_layers: list[qgis_project.QgzLayer] = []
         raster_layers: list[qgis_project.QgzLayer] = []
         overlay = self._overlay_path(ctx, pdir)
         if overlay is not None and overlay.is_file():
@@ -1664,52 +1589,28 @@ class Phase04ProspectRanking(Phase):
         terrain_name = self._append_rs_support(ctx, pdir, result, raster_layers, rel)
 
         grid = self._grid_path(ctx, pdir)
+        grid_source = None
+        relative = None
         if grid is not None and grid.is_file():
-            surface_layers.append(
-                qgis_project.QgzLayer(
-                    name="Scored-cell grid (query only)",
-                    source=f"{rel(grid)}|layername={_GRID_LAYER}",
-                    geometry="MultiPolygon",
-                    symbol=qgis_project.polygon_outline("255,255,255,100", 0.08),
-                    visible=False,
-                    group="09_EVIDENCE_SCORE_SURFACE",
-                )
-            )
+            grid_source = f"{rel(grid)}|layername={_GRID_LAYER}"
+            scored = vector_io.read_layer(grid, _GRID_LAYER)
+            if "score" in scored:
+                relative = prospect_maps.relative_range(scored["score"].tolist())
 
-        score_heatmap = self._score_heatmap_path(ctx, pdir)
-        if score_heatmap.is_file():
-            surface_layers.insert(
-                0,
-                qgis_project.QgzLayer(
-                    name="Prospectivity score heatmap (0-100)",
-                    source=rel(score_heatmap),
-                    geometry="Raster",
-                    provider="gdal",
-                    raster_style=qgis_project.pseudocolor_style(
-                        0.0, 100.0, ramp="prospect_score", opacity=0.58
-                    ),
-                    visible=True,
-                    group="09_EVIDENCE_SCORE_SURFACE",
-                ),
-            )
-        breadth_heatmap = self._breadth_heatmap_path(ctx, pdir)
-        if breadth_heatmap.is_file():
-            surface_layers.append(
-                qgis_project.QgzLayer(
-                    name="Local evidence breadth (0-6 criteria; alternative view)",
-                    source=rel(breadth_heatmap),
-                    geometry="Raster",
-                    provider="gdal",
-                    raster_style=qgis_project.pseudocolor_style(
-                        0.0,
-                        float(len(_LOCAL_EVIDENCE_CRITERIA)),
-                        ramp="evidence_breadth",
-                        opacity=0.62,
-                    ),
-                    visible=False,
-                    group="09_EVIDENCE_SCORE_SURFACE",
-                )
-            )
+        def surface_source(path: Path) -> str | None:
+            return rel(path) if path.is_file() else None
+
+        surface_layers, criteria_layers = prospect_maps.surface_layers(
+            prospect_maps.SurfaceSources(
+                score=surface_source(self._score_heatmap_path(ctx, pdir)),
+                breadth=surface_source(self._breadth_heatmap_path(ctx, pdir)),
+                criteria=surface_source(self._criteria_heatmap_path(ctx, pdir)),
+                grid=grid_source,
+            ),
+            criteria=_CRITERION_MAXIMA_PAIRS,
+            breadth_max=len(_LOCAL_EVIDENCE_CRITERIA),
+            relative=relative,
+        )
 
         if prospect_path is not None and prospect_path.is_file():
             for code, display, outline, width, dashed in self._CLASS_LAYERS:
@@ -1722,6 +1623,7 @@ class Phase04ProspectRanking(Phase):
                         subset_string=f"prospect_class = '{code}'",
                         visible=code in ("A", "B"),
                         group="10_FINAL_PROSPECTS",
+                        map_tip=prospect_maps.prospect_map_tip(),
                     )
                 )
 
@@ -1730,6 +1632,7 @@ class Phase04ProspectRanking(Phase):
             *prospect_layers,
             *evidence_layers,
             *surface_layers,
+            *criteria_layers,
             *raster_layers,
         ]
 
@@ -1800,6 +1703,7 @@ class Phase04ProspectRanking(Phase):
         rasters = {p.name: p for p in phase02.rglob("*.tif")}
         terrain_name: str | None = None
         clipped_dir = pdir / "01_Evidence_Overlay" / "Phase02_Licence_Clipped_Rasters"
+        appended: list[qgis_project.QgzLayer] = []
 
         for marker, display, group, ramp in self._RS_SUPPORT:
             source = next((p for name, p in sorted(rasters.items()) if marker in name), None)
@@ -1825,17 +1729,23 @@ class Phase04ProspectRanking(Phase):
                 style = qgis_project.pseudocolor_style(*display_range(path), ramp=ramp)
             if terrain_name is None and "DEM" in marker and "Clip" in marker:
                 terrain_name = display
-            layers.append(
-                qgis_project.QgzLayer(
-                    name=display,
-                    source=rel(path),
-                    geometry="Raster",
-                    provider="gdal",
-                    visible=marker == "Sentinel2_Geology_RGB",
-                    group=group,
-                    raster_style=style,
-                )
+            layer = qgis_project.QgzLayer(
+                name=display,
+                source=rel(path),
+                geometry="Raster",
+                provider="gdal",
+                visible=marker == self._DEFAULT_BASE_MARKER,
+                group=group,
+                raster_style=style,
             )
+            appended.append(layer)
+            layers.append(layer)
+
+        if appended and not any(layer.visible for layer in appended):
+            # No hillshade to sit under the score surface: fall back to the imagery, because a
+            # surface over a blank canvas loses the ground it is scoring.
+            fallback = next((layer for layer in appended if "Sentinel" in layer.name), appended[0])
+            layers[layers.index(fallback)] = dataclasses.replace(fallback, visible=True)
 
         return terrain_name
 
@@ -1933,6 +1843,36 @@ class Phase04ProspectRanking(Phase):
                 version=1,
                 ext="tif",
             )
+        )
+
+    def _criteria_heatmap_path(self, ctx: RunContext, pdir: Path) -> Path:
+        return (
+            pdir
+            / "03_Scoring_Matrix"
+            / naming.data_name(
+                ctx.config.data_prefix,
+                "Criterion_Contribution_Heatmap",
+                crs_or_param=naming.epsg_tag(ctx.config.target_epsg),
+                version=1,
+                ext="tif",
+            )
+        )
+
+    def _scored_grid(self, ctx: RunContext, pdir: Path):
+        """The written score grid, or None before Phase 04 has scored anything."""
+
+        grid_path = self._grid_path(ctx, pdir)
+        if grid_path is None or not grid_path.is_file():
+            return None
+        return vector_io.read_layer(grid_path, _GRID_LAYER)
+
+    @staticmethod
+    def _map_identity(ctx: RunContext) -> prospect_maps.MapIdentity:
+        return prospect_maps.MapIdentity(
+            project_code=ctx.config.project.project_code,
+            project_name=ctx.config.project.name,
+            crs_label=ctx.config.crs.target_authority,
+            run_id=ctx.run_id,
         )
 
     #: A layer reaching more than this many times the licence's width is regional context: it is
@@ -2137,190 +2077,32 @@ class Phase04ProspectRanking(Phase):
         "terrain_risk",
     ]
 
-    def _pdf_score_heatmap_layers(self, ctx: RunContext, pdir: Path) -> list[pdf_map.MapLayer]:
-        """Display-bin the exact score cells for the small dependency-free PDF renderer."""
-
-        grid_path = self._grid_path(ctx, pdir)
-        if grid_path is None or not grid_path.is_file():
-            return []
-        grid = vector_io.read_layer(grid_path, _GRID_LAYER)
-        if grid.empty or "score" not in grid:
-            return []
-        layers: list[pdf_map.MapLayer] = []
-        for lower, upper, label, colour in _PDF_SCORE_HEAT_BINS:
-            selected = grid[(grid["score"] >= lower) & (grid["score"] <= upper)]
-            geometries = tuple(
-                geometry
-                for geometry in selected.geometry
-                if isinstance(geometry, BaseGeometry) and not geometry.is_empty
-            )
-            if not geometries:
-                continue
-            layers.append(
-                pdf_map.MapLayer(
-                    name=label,
-                    geometries=geometries,
-                    stroke=colour,
-                    fill=colour,
-                    line_width=0.1,
-                    show_in_legend=False,
-                )
-            )
-        return layers
-
-    def _pdf_context_layers(self, *, include_routes: bool) -> list[pdf_map.MapLayer]:
-        """High-contrast context drawn above the heatmap, with white casings for dark cells."""
-
-        layers: list[pdf_map.MapLayer] = []
-        routes = tuple(self._field_context.get("routes", ()))
-        if include_routes and routes:
-            layers.extend(
-                (
-                    pdf_map.MapLayer(
-                        name="Mapped routes casing",
-                        geometries=routes,
-                        stroke=(1.0, 1.0, 1.0),
-                        line_width=2.0,
-                        dashed=True,
-                        show_in_legend=False,
-                    ),
-                    pdf_map.MapLayer(
-                        name="Mapped routes/tracks",
-                        geometries=routes,
-                        stroke=(0.05, 0.22, 0.62),
-                        line_width=0.9,
-                        dashed=True,
-                    ),
-                )
-            )
-        structures = tuple(self._field_context.get("structures", ()))
-        if structures:
-            layers.extend(
-                (
-                    pdf_map.MapLayer(
-                        name="Structures casing",
-                        geometries=structures,
-                        stroke=(1.0, 1.0, 1.0),
-                        line_width=1.35,
-                        show_in_legend=False,
-                    ),
-                    pdf_map.MapLayer(
-                        name="Faults, dykes and veins",
-                        geometries=structures,
-                        stroke=(0.04, 0.04, 0.04),
-                        line_width=0.55,
-                    ),
-                )
-            )
-        occurrences = tuple(self._field_context.get("occurrences", ()))
-        if occurrences:
-            layers.append(
-                pdf_map.MapLayer(
-                    name="Known occurrences",
-                    geometries=occurrences,
-                    stroke=(0.78, 0.0, 0.68),
-                    fill=(1.0, 1.0, 1.0),
-                    line_width=1.4,
-                )
-            )
-        return layers
-
-    @staticmethod
-    def _pdf_prospect_boundary_layers(prospects: list[dict]) -> list[pdf_map.MapLayer]:
-        layers: list[pdf_map.MapLayer] = []
-        for prospect_class, stroke, width, dashed in (
-            ("C", (0.30, 0.30, 0.30), 0.65, True),
-            ("B", (0.08, 0.08, 0.08), 0.95, True),
-            ("A", (0.03, 0.03, 0.03), 1.45, False),
-        ):
-            geometries = tuple(
-                prospect["_geometry"]
-                for prospect in prospects
-                if prospect.get("prospect_class") == prospect_class
-                and isinstance(prospect.get("_geometry"), BaseGeometry)
-            )
-            if geometries:
-                layers.append(
-                    pdf_map.MapLayer(
-                        name=f"Class {prospect_class} prospect boundary",
-                        geometries=geometries,
-                        stroke=stroke,
-                        line_width=width,
-                        dashed=dashed,
-                    )
-                )
-        return layers
-
     def _write_field_priority_map(
         self, ctx: RunContext, pdir: Path, result: PhaseResult, *, prospects: list[dict]
     ) -> None:
-        """The practical bridge into Phase 05: where to go, past what, and in what order.
-
-        The ranking map answers which prospects scored highest. This one answers the question a
-        field lead actually asks - given a week and a vehicle, what is the route - so it carries
-        the mapped tracks, the known occurrences and the structures alongside the classes.
-        """
+        """The practical bridge into Phase 05: where to go, past what, and in what order."""
 
         path = (
             pdir
             / "05_A_B_C_D_Field_Priority"
             / f"{ctx.config.data_prefix}_Phase4_Field_Priority_Map.pdf"
         )
-        heatmap_layers = self._pdf_score_heatmap_layers(ctx, pdir)
-        layers: list[pdf_map.MapLayer] = [*heatmap_layers]
-        layers.extend(self._pdf_context_layers(include_routes=True))
-        layers.extend(self._pdf_prospect_boundary_layers(prospects))
-        if self._boundary_geometries:
-            layers.append(
-                pdf_map.MapLayer(
-                    name="Licence boundary",
-                    geometries=self._boundary_geometries,
-                    stroke=(0.05, 0.16, 0.55),
-                    line_width=1.8,
-                )
-            )
-
-        labels = [
-            pdf_map.MapLabel(
-                x=float(prospect["_geometry"].representative_point().x),
-                y=float(prospect["_geometry"].representative_point().y),
-                text=(
-                    f"{str(prospect.get('candidate_id', ''))[-4:]} "
-                    f"{int(prospect.get('max_score', 0))}"
-                ),
-            )
-            for prospect in prospects
-            if prospect.get("prospect_class") in self._EVIDENCE_SHEET_CLASSES
-            and isinstance(prospect.get("_geometry"), BaseGeometry)
-            and not prospect["_geometry"].is_empty
-        ][:50]
-
         counts = {code: 0 for code, *_ in self._CLASS_LAYERS}
         for prospect in prospects:
             code = str(prospect.get("prospect_class", ""))
             if code in counts:
                 counts[code] += 1
-        pdf_map.write_map_pdf(
+        prospect_maps.write_field_priority_map(
             path,
-            title="Phase 4 Field Priority Map",
-            subtitle=(
-                f"{ctx.config.project.project_code} / {ctx.config.project.name} - "
-                f"A:{counts['A']} B:{counts['B']} C:{counts['C']} D:{counts['D']}"
-            ),
-            crs_label=ctx.config.crs.target_authority,
-            run_id=ctx.run_id,
-            layers=tuple(layers),
-            labels=tuple(labels),
-            color_ramps=(_PDF_SCORE_RAMP,) if heatmap_layers else (),
-            notes=(
-                "Labels show candidate ID suffix and maximum score; C is retained for context "
-                "and D is omitted.",
-                "Colour is the exact 0-100 cell score; no spatial smoothing or inferred values.",
-                "Routes are historical source-material tracks, not a verified access assessment.",
-            ),
-            footer="Preliminary - not ore proof. Desktop prioritisation for field planning only.",
-            empty_message="No ranked prospects were delineated.",
-            clip_boundary=self._boundary_geometries or None,
+            identity=self._map_identity(ctx),
+            grid=self._scored_grid(ctx, pdir),
+            prospects=prospects,
+            class_counts=counts,
+            label_classes=self._EVIDENCE_SHEET_CLASSES,
+            structures=tuple(self._field_context.get("structures", ())),
+            occurrences=tuple(self._field_context.get("occurrences", ())),
+            routes=tuple(self._field_context.get("routes", ())),
+            boundary=self._boundary_geometries,
         )
         result.add_output(path)
 
@@ -2577,68 +2359,16 @@ class Phase04ProspectRanking(Phase):
             / "05_A_B_C_D_Field_Priority"
             / f"{ctx.config.register_prefix}_Preliminary_Prospect_Ranking_Map.pdf"
         )
-        heatmap_layers = self._pdf_score_heatmap_layers(ctx, pdir)
-        layers: list[pdf_map.MapLayer] = [*heatmap_layers]
-        layers.extend(self._pdf_context_layers(include_routes=False))
-        layers.extend(self._pdf_prospect_boundary_layers(prospects))
-        if self._boundary_geometries:
-            layers.append(
-                pdf_map.MapLayer(
-                    name="Licence boundary",
-                    geometries=self._boundary_geometries,
-                    stroke=(0.05, 0.16, 0.55),
-                    line_width=1.8,
-                )
-            )
-        labels: list[pdf_map.MapLabel] = []
-        for prospect in (item for item in prospects if item.get("prospect_class") == "A"):
-            if len(labels) >= 50:
-                break
-            geometry = prospect.get("_geometry")
-            if not isinstance(geometry, BaseGeometry) or geometry.is_empty:
-                continue
-            point = geometry.representative_point()
-            labels.append(
-                pdf_map.MapLabel(
-                    x=float(point.x),
-                    y=float(point.y),
-                    text=(
-                        f"{str(prospect.get('candidate_id', ''))[-4:]} "
-                        f"{int(prospect.get('max_score', 0))}"
-                    ),
-                )
-            )
-        notes = (
-            "Fixed-grid score shown as a continuous 0-100 chroma; candidate outlines remain "
-            "discrete and queryable.",
-            "Blue is lower and red is higher; no spatial smoothing or inferred score between cells.",
-            (
-                "No A/B/C prospect polygons were produced; all cells remained class D."
-                if not prospects
-                else f"Automated prospect polygons produced: {len(prospects)}."
-            ),
-            f"Data gaps scored zero: {', '.join(self._data_gaps) or 'none'}.",
-            "A/B/C classes are automated priorities, not proof of mineralization.",
-        )
-        pdf_map.write_map_pdf(
+        prospect_maps.write_ranking_map(
             path,
-            title="Phase 4 Preliminary Prospect Ranking Map",
-            subtitle=(
-                f"{ctx.config.project.project_code} / {ctx.config.project.name} - automated ranking"
-            ),
-            crs_label=ctx.config.crs.target_authority,
-            run_id=ctx.run_id,
-            layers=tuple(layers),
-            labels=tuple(labels),
-            color_ramps=(_PDF_SCORE_RAMP,) if heatmap_layers else (),
-            notes=notes,
-            footer="Preliminary support evidence only - not ore proof or an operational decision.",
-            empty_message=(
-                "Dry-run layout only; no source geometry was opened."
-                if ctx.dry_run
-                else "No automated prospect geometry was produced; see the data-gap register."
-            ),
-            clip_boundary=self._boundary_geometries or None,
+            identity=self._map_identity(ctx),
+            grid=self._scored_grid(ctx, pdir),
+            prospects=prospects,
+            structures=tuple(self._field_context.get("structures", ())),
+            occurrences=tuple(self._field_context.get("occurrences", ())),
+            boundary=self._boundary_geometries,
+            data_gaps=tuple(self._data_gaps),
+            dry_run=ctx.dry_run,
         )
         result.add_output(path)
 
@@ -2690,8 +2420,9 @@ class Phase04ProspectRanking(Phase):
             f"## Ranking map\n`..._Preliminary_Prospect_Ranking_Map.pdf` carries the fixed 0-100 "
             f"score chroma (blue low to red high), candidate boundaries and mapped context. The "
             f"GeoTIFF uses exact scored-cell values without spatial smoothing; the QGIS project "
-            f"keeps the score surface translucent and provides evidence breadth as an alternative "
-            f"view. The polygons, ranking table, compatibility decision matrix and data-gap "
+            f"keeps the score surface translucent over a greyscale hillshade and offers evidence "
+            f"breadth, a per-licence relative stretch and one band per criterion as alternative "
+            f"views. The polygons, ranking table, compatibility decision matrix and data-gap "
             f"register remain queryable controls. Legacy names are retained for compatibility; "
             f"their values are evidence-based automated rankings, not proof of mineralization.\n",
             encoding="utf-8",

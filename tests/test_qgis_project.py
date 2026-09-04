@@ -362,8 +362,10 @@ def test_raster_style_rejects_a_degenerate_stretch():
 
 def test_prospect_heatmap_keeps_underlying_context_visible(tmp_path):
     style = pseudocolor_style(0.0, 100.0, ramp="prospect_score", opacity=0.58)
-    assert style.ramp[0][1] == "#2444a5"
-    assert style.ramp[-1][1] == "#c6252d"
+    # The fixed 0-100 score ramp is Turbo sampled every 5 points: dark blue to dark red.
+    assert style.ramp[0][1] == "#30123b"
+    assert style.ramp[-1][1] == "#7a0403"
+    assert len(style.ramp) == 21
 
     project = write_layered_qgz(
         tmp_path / "heatmap.qgz",
@@ -760,3 +762,83 @@ def test_rgb_style_writes_a_stretch_per_band_for_float_composites(tmp_path):
         RasterStyle(kind="gray", band_limits=((0.0, 1.0), (0.0, 1.0), (0.0, 1.0)))
     with pytest.raises(ValueError, match="finite maximum above minimum"):
         rgb_style(band_limits=((0.0, 1.0), (1.0, 1.0), (0.0, 1.0)))
+
+
+def test_pseudocolor_style_can_read_one_band_of_a_multiband_file_with_a_continuous_legend(
+    tmp_path,
+):
+    style = pseudocolor_style(
+        0.0, 100.0, ramp="prospect_score", opacity=0.7, band=3, continuous_legend=True
+    )
+    project = write_layered_qgz(
+        tmp_path / "bands.qgz",
+        epsg=32647,
+        title="Criterion bands",
+        layers=[
+            QgzLayer(
+                name="Structure contribution",
+                source="criteria.tif",
+                geometry="Raster",
+                provider="gdal",
+                raster_style=style,
+            )
+        ],
+    )
+    renderer = _project_xml(project).find(".//rasterrenderer[@type='singlebandpseudocolor']")
+    assert renderer is not None
+    assert renderer.get("band") == "3"
+    shader = renderer.find("rastershader/colorrampshader")
+    assert shader is not None
+    source_ramp = shader.find("colorramp")
+    assert source_ramp is not None and source_ramp.get("type") == "gradient"
+    options = {option.get("name"): option.get("value") for option in source_ramp.iter("Option")}
+    assert options["color1"] == "48,18,59,255"
+    assert options["color2"] == "122,4,3,255"
+    assert (options["stops"] or "").startswith("0.05;61,53,139,255:0.1;")
+    legend = shader.find("rampLegendSettings")
+    assert legend is not None and legend.get("useContinuousLegend") == "1"
+    assert len(shader.findall("item")) == 21
+
+    plain = pseudocolor_style(0.0, 100.0, ramp="prospect_score")
+    assert plain.band == 1 and not plain.continuous_legend
+    with pytest.raises(ValueError, match="band numbers"):
+        pseudocolor_style(0.0, 100.0, ramp="prospect_score", band=0)
+    with pytest.raises(ValueError, match="continuous legend"):
+        RasterStyle(kind="gray", continuous_legend=True)
+
+
+def test_vector_layers_can_carry_a_map_tip(tmp_path):
+    tip = '<b>[% "grid_id" %]</b> score [% "score" %]'
+    project = write_layered_qgz(
+        tmp_path / "tips.qgz",
+        epsg=32647,
+        title="Map tips",
+        layers=[
+            QgzLayer(
+                name="Scored-cell grid",
+                source="grid.gpkg|layername=cells",
+                geometry="MultiPolygon",
+                map_tip=tip,
+            )
+        ],
+    )
+    element = _project_xml(project).find(".//maplayer/mapTip")
+    assert element is not None
+    assert element.get("enabled") == "1"
+    assert element.text == tip
+    with pytest.raises(ValueError, match="map tip belongs to a vector layer"):
+        write_layered_qgz(
+            tmp_path / "bad.qgz",
+            epsg=32647,
+            title="Map tips",
+            layers=[
+                QgzLayer(
+                    name="Raster",
+                    source="r.tif",
+                    geometry="Raster",
+                    provider="gdal",
+                    raster_style=pseudocolor_style(0.0, 1.0, ramp="intensity"),
+                    map_tip=tip,
+                )
+            ],
+        )

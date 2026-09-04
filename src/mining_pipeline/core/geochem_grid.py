@@ -14,8 +14,8 @@ def element_from_name(path: Path) -> str:
     match = _ELEMENT.search(Path(path).stem)
     if match is None:
         raise ValueError(f"geochemical grid filename does not identify an element: {path.name}")
-    token = match.group(1)
-    return token[:1].upper() + token[1:].lower()
+    word = match.group(1)
+    return word[:1].upper() + word[1:].lower()
 
 
 def analytical_band(reader) -> int:

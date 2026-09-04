@@ -43,6 +43,7 @@ from mining_pipeline.phases.phase04_prospect_ranking import (
     Phase04ProspectRanking,
     classify,
 )
+from mining_pipeline.products import prospect_maps
 
 
 def _ctx(config, register, *, dry_run=False):
@@ -764,12 +765,27 @@ def test_phase04_ships_the_evidence_overlay_project_with_class_layers(raw_archiv
     } <= groups
 
     score_surface = [entry for entry in entries if entry["group"] == "09_EVIDENCE_SCORE_SURFACE"]
-    assert len(score_surface) == 3
-    assert {entry["name"] for entry in score_surface} == {
+    names = {entry["name"] for entry in score_surface}
+    assert {
         "Prospectivity score heatmap (0-100)",
         "Local evidence breadth (0-6 criteria; alternative view)",
         "Scored-cell grid (query only)",
-    }
+    } <= names
+    # The per-licence relative stretch exists only when the licence's scores actually vary; the
+    # bare synthetic archive scores every cell alike, so it must not invent a stretch here.
+    grid = vector_io.read_layer(
+        next((pdir / "03_Scoring_Matrix").glob("*Evidence_Score_Grid*.gpkg")), "evidence_score_grid"
+    )
+    relative_name = "Score, relative stretch (this licence p2-p98; not comparable across areas)"
+    assert (relative_name in names) == (
+        prospect_maps.relative_range(grid["score"].tolist()) is not None
+    )
+    assert len(score_surface) == 3 + (relative_name in names)
+    # One layer per criterion, all off by default, in their own group below the score surface.
+    contribution = [entry for entry in entries if entry["group"] == "09B_CRITERION_CONTRIBUTION"]
+    assert len(contribution) == 8
+    assert all(entry["checked"] == "Qt::Unchecked" for entry in contribution)
+    assert all("Criterion_Contribution_Heatmap" in entry["datasource"] for entry in contribution)
     score_heatmap = next(
         entry for entry in score_surface if entry["name"] == "Prospectivity score heatmap (0-100)"
     )
@@ -859,6 +875,11 @@ def test_phase04_writes_queryable_score_and_evidence_breadth_heatmaps(raw_archiv
 
     score_path = next((pdir / "03_Scoring_Matrix").glob("*Prospectivity_Score_Heatmap*.tif"))
     breadth_path = next((pdir / "03_Scoring_Matrix").glob("*Local_Evidence_Breadth_Heatmap*.tif"))
+    criteria_path = next((pdir / "03_Scoring_Matrix").glob("*Criterion_Contribution_Heatmap*.tif"))
+    with rasterio.open(criteria_path) as source:
+        assert source.count == 8
+        assert source.descriptions[0] == "geology (percent of 20 points)"
+        assert source.tags()["spatial_smoothing"] == "none"
     for path in (score_path, breadth_path):
         assert raster_writers.is_cog(path)
         with rasterio.open(path) as source:

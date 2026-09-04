@@ -96,9 +96,9 @@ def test_phase_modules_stop_growing() -> None:
         # Phase 03 grew its registered-layer ingest (2026-08-28); the ingest helpers are the
         # next candidates for core/local_evidence_intake.py.
         "phase03_geology_synthesis.py": 2450,
-        # Phase 04 carries its score-surface and map rendering inline; that rendering is moving
-        # to products/prospect_maps.py, and this budget ratchets down with it.
-        "phase04_prospect_ranking.py": 2850,
+        # Phase 04's score surfaces and map sheets render through products/prospect_maps.py;
+        # the QGIS project assembly and evidence intake remain the next candidates to move.
+        "phase04_prospect_ranking.py": 2560,
         "phase05_drone_lidar.py": 1300,
         "phase07_rock_chip_sampling.py": 830,
         "phase08_orientation_geochem.py": 1040,

@@ -24,6 +24,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree as ET
 
+from mining_pipeline.core import color_ramps
+
 #: config geometry vocab -> QGIS maplayer ``geometry`` attribute
 GEOMETRY_ATTR = {
     "Point": "Point",
@@ -37,78 +39,9 @@ GEOMETRY_ATTR = {
 }
 
 
-#: Colour ramps as (position in 0-1, ``#rrggbb``) stops, interpolated across a layer's stretch.
-RASTER_RAMPS: dict[str, tuple[tuple[float, str], ...]] = {
-    # Low ground green through dry tan to bare rock and ridge.
-    "terrain": (
-        (0.0, "#1a4f2a"),
-        (0.3, "#7fa653"),
-        (0.55, "#d8c98a"),
-        (0.8, "#9c6b3f"),
-        (1.0, "#f2efe9"),
-    ),
-    # Flat to steep. Steep ground is where structure crops out, so it must read loudest.
-    "slope": (
-        (0.0, "#ffffcc"),
-        (0.25, "#fed976"),
-        (0.5, "#fd8d3c"),
-        (0.75, "#e31a1c"),
-        (1.0, "#800026"),
-    ),
-    # Signed residuals - white at zero, so a hollow and a rise are told apart at a glance.
-    "diverging": (
-        (0.0, "#2166ac"),
-        (0.25, "#92c5de"),
-        (0.5, "#f7f7f7"),
-        (0.75, "#f4a582"),
-        (1.0, "#b2182b"),
-    ),
-    # Magnitude with no sign.
-    "intensity": (
-        (0.0, "#440154"),
-        (0.25, "#3b528b"),
-        (0.5, "#21918c"),
-        (0.75, "#5ec962"),
-        (1.0, "#fde725"),
-    ),
-    # Compass direction: the ends must meet, or north reads as two different colours.
-    "aspect": (
-        (0.0, "#e41a1c"),
-        (0.25, "#a6d854"),
-        (0.5, "#1fbfc3"),
-        (0.75, "#3b6fd4"),
-        (1.0, "#e41a1c"),
-    ),
-    # Height above ground.
-    "height": (
-        (0.0, "#ffffe5"),
-        (0.3, "#d9f0a3"),
-        (0.6, "#78c679"),
-        (0.85, "#238443"),
-        (1.0, "#004529"),
-    ),
-    # Fixed 0-100 prospectivity score. The high-chroma path remains legible over imagery at
-    # partial opacity and, unlike a class-only red/orange/yellow palette, exposes score variation
-    # within the A/B/C decision bands.
-    "prospect_score": (
-        (0.0, "#2444a5"),
-        (0.2, "#2386b8"),
-        (0.4, "#2bb7a9"),
-        (0.55, "#58bd63"),
-        (0.7, "#f0d43a"),
-        (0.85, "#f28e2b"),
-        (1.0, "#c6252d"),
-    ),
-    # Number of independent, spatially local evidence criteria at a cell. Kept visually
-    # distinct from the score ramp because breadth and weighted prospectivity are not the same.
-    "evidence_breadth": (
-        (0.0, "#3b0f70"),
-        (0.25, "#5c53a5"),
-        (0.5, "#2f9eb3"),
-        (0.75, "#55c667"),
-        (1.0, "#fde725"),
-    ),
-}
+#: Colour ramps live in :mod:`mining_pipeline.core.color_ramps` so the PDF renderer and
+#: the QGIS shader sample the same stops. Kept under this name for existing callers.
+RASTER_RAMPS = color_ramps.RAMPS
 
 
 @dataclass(frozen=True)
@@ -122,7 +55,10 @@ class RasterStyle:
 
     ``kind`` is ``gray`` (single band, black to white), ``pseudocolor`` (single band through
     ``ramp``) or ``rgb`` (three bands as colour). ``minimum``/``maximum`` bound the stretch and
-    ``opacity`` controls how much underlying context remains visible.
+    ``opacity`` controls how much underlying context remains visible. ``band`` picks the band a
+    single-band style reads, so one multi-band file can back several layers. A
+    ``continuous_legend`` shows the ramp as one labelled gradient bar in the layer panel
+    instead of a row per stop.
     """
 
     kind: str
@@ -137,10 +73,16 @@ class RasterStyle:
     #: reflectance composite spans 0.02 to 0.36 with a different range per band; one shared
     #: 0 to 255 stretch renders it black, so each band gets its own limits when these are set.
     band_limits: tuple[tuple[float, float], ...] = ()
+    band: int = 1
+    continuous_legend: bool = False
 
     def __post_init__(self) -> None:
         if self.kind not in {"gray", "pseudocolor", "rgb"}:
             raise ValueError(f"unknown raster style kind: {self.kind}")
+        if self.band < 1:
+            raise ValueError("raster style band numbers start at one")
+        if self.continuous_legend and self.kind != "pseudocolor":
+            raise ValueError("a continuous legend belongs to a pseudocolor style")
         if not (math.isfinite(self.minimum) and math.isfinite(self.maximum)):
             raise ValueError("raster style bounds must be finite")
         if self.maximum <= self.minimum:
@@ -235,6 +177,8 @@ def pseudocolor_style(
     *,
     ramp: str,
     opacity: float = 1.0,
+    band: int = 1,
+    continuous_legend: bool = False,
 ) -> RasterStyle:
     """Single band through a named ramp in :data:`RASTER_RAMPS`."""
     return RasterStyle(
@@ -243,6 +187,8 @@ def pseudocolor_style(
         maximum=maximum,
         ramp=RASTER_RAMPS[ramp],
         opacity=opacity,
+        band=band,
+        continuous_legend=continuous_legend,
     )
 
 
@@ -315,6 +261,9 @@ class QgzLayer:
     #: Scale denominator above which the layer stops drawing - it disappears as you zoom *out*
     #: past 1:this. QGIS stores it as ``minScale``.
     hide_when_further_than: int | None = None
+    #: HTML shown when the cursor rests on a feature, with ``[% "field" %]`` expressions. A
+    #: scored cell can then be read without opening the attribute table.
+    map_tip: str | None = None
 
 
 @dataclass(frozen=True)
@@ -791,6 +740,64 @@ def _contrast_enhancement(tag: str, minimum: float, maximum: float) -> ET.Elemen
     return element
 
 
+def _qgis_rgba(colour: str) -> str:
+    red, green, blue = (round(channel * 255) for channel in color_ramps.hex_to_rgb(colour))
+    return f"{red},{green},{blue},255"
+
+
+def _gradient_colorramp_element(stops: tuple[tuple[float, str], ...]) -> ET.Element:
+    """The shader's source gradient, which QGIS needs before it will draw a continuous legend.
+
+    Stops use the legacy ``r,g,b,a`` colour form: it carries no colon, so the ``:``-separated
+    stop list parses in every QGIS from 3.x on.
+    """
+
+    element = ET.Element("colorramp", {"type": "gradient", "name": "[source]"})
+    options = ET.SubElement(element, "Option", {"type": "Map"})
+
+    def option(name: str, value: str) -> None:
+        ET.SubElement(options, "Option", {"type": "QString", "name": name, "value": value})
+
+    option("color1", _qgis_rgba(stops[0][1]))
+    option("color2", _qgis_rgba(stops[-1][1]))
+    option("direction", "ccw")
+    option("discrete", "0")
+    option("rampType", "gradient")
+    option("spec", "rgb")
+    option(
+        "stops",
+        ":".join(f"{position:g};{_qgis_rgba(colour)}" for position, colour in stops[1:-1]),
+    )
+    return element
+
+
+def _ramp_legend_settings_element() -> ET.Element:
+    element = ET.Element(
+        "rampLegendSettings",
+        {
+            "direction": "0",
+            "maximumLabel": "",
+            "minimumLabel": "",
+            "orientation": "2",
+            "prefix": "",
+            "suffix": "",
+            "useContinuousLegend": "1",
+        },
+    )
+    numeric = ET.SubElement(element, "numericFormat", {"id": "basic"})
+    options = ET.SubElement(numeric, "Option", {"type": "Map"})
+    ET.SubElement(options, "Option", {"type": "int", "name": "decimals", "value": "0"})
+    ET.SubElement(options, "Option", {"type": "int", "name": "rounding_type", "value": "0"})
+    ET.SubElement(options, "Option", {"type": "bool", "name": "show_plus", "value": "false"})
+    ET.SubElement(
+        options, "Option", {"type": "bool", "name": "show_thousand_separator", "value": "false"}
+    )
+    ET.SubElement(
+        options, "Option", {"type": "bool", "name": "show_trailing_zeros", "value": "false"}
+    )
+    return element
+
+
 def _raster_pipe_element(style: RasterStyle) -> ET.Element:
     """The ``<pipe>`` QGIS expects on a raster layer, carrying an explicit stretch."""
 
@@ -802,7 +809,7 @@ def _raster_pipe_element(style: RasterStyle) -> ET.Element:
             {
                 "alphaBand": "-1",
                 "gradient": "BlackToWhite",
-                "grayBand": "1",
+                "grayBand": str(style.band),
                 "nodataColor": "",
                 "opacity": f"{style.opacity:g}",
                 "type": "singlebandgray",
@@ -816,7 +823,7 @@ def _raster_pipe_element(style: RasterStyle) -> ET.Element:
             "rasterrenderer",
             {
                 "alphaBand": "-1",
-                "band": "1",
+                "band": str(style.band),
                 "classificationMax": f"{style.maximum:.6f}",
                 "classificationMin": f"{style.minimum:.6f}",
                 "nodataColor": "",
@@ -838,6 +845,8 @@ def _raster_pipe_element(style: RasterStyle) -> ET.Element:
                 "minimumValue": f"{style.minimum:.6f}",
             },
         )
+        if style.continuous_legend:
+            ramp.append(_gradient_colorramp_element(style.ramp))
         span = style.maximum - style.minimum
         for position, colour in style.ramp:
             value = style.minimum + position * span
@@ -851,6 +860,8 @@ def _raster_pipe_element(style: RasterStyle) -> ET.Element:
                     "value": f"{value:.6f}",
                 },
             )
+        if style.continuous_legend:
+            ramp.append(_ramp_legend_settings_element())
     else:
         renderer = ET.SubElement(
             pipe,
@@ -1013,6 +1024,10 @@ def write_layered_qgz(
         ET.SubElement(maplayer, "id").text = lid
         ET.SubElement(maplayer, "datasource").text = layer_source
         ET.SubElement(maplayer, "layername").text = lyr.name
+        if lyr.map_tip is not None:
+            if lyr.provider == "gdal":
+                raise ValueError("a map tip belongs to a vector layer")
+            ET.SubElement(maplayer, "mapTip", {"enabled": "1"}).text = lyr.map_tip
         if lyr.subset_string is not None:
             ET.SubElement(maplayer, "subsetString").text = lyr.subset_string
         ET.SubElement(maplayer, "readOnly").text = "1" if lyr.read_only else "0"

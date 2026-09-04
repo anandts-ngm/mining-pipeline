@@ -42,11 +42,18 @@ class MapLayer:
 
 @dataclass(frozen=True)
 class MapColorRamp:
-    """Compact continuous colour legend for a set of display-binned map layers."""
+    """A continuous colour bar for layers whose fill encodes one value.
+
+    ``colours`` are equally spaced stops, interpolated across ``segments`` thin slices so the
+    bar reads as a gradient rather than a row of blocks. ``ticks`` label fixed positions such
+    as decision thresholds; ``marks`` point at where this map's own values actually fall.
+    """
 
     name: str
     colours: tuple[RGB, ...]
     ticks: tuple[tuple[float, str], ...]
+    segments: int = 64
+    marks: tuple[tuple[float, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -326,7 +333,7 @@ def write_map_pdf(
                 occupied=occupied_labels,
             )
             occupied_labels.append(occupied)
-            content.append(pdf_text(text_x, text_y, label.text, 6))
+            content.extend(pdf_text_halo(text_x, text_y, label.text, 6))
     content.extend(["Q", "0 0 0 RG", "0 0 0 rg", "0.8 w"])
     content.append(f"{map_left:.2f} {map_bottom:.2f} {map_width:.2f} {map_height:.2f} re S")
     content.extend(
@@ -360,7 +367,7 @@ def write_map_pdf(
         legend_y -= 22
     for ramp in color_ramps:
         content.extend(_color_ramp_legend_commands(ramp, 664, legend_y))
-        legend_y -= 45
+        legend_y -= 52
     content.extend(("0 0 0 RG", "0 0 0 rg"))
     content.extend(
         [
@@ -447,6 +454,18 @@ def write_text_pdf(path: Path, lines: Iterable[str]) -> Path:
 
 def pdf_text(x: float, y: float, text: str, size: float) -> str:
     return f"BT /F1 {size:g} Tf {x:.2f} {y:.2f} Td ({_escape_text(text)}) Tj ET"
+
+
+def pdf_text_halo(x: float, y: float, text: str, size: float) -> list[str]:
+    """Text with a white casing, so a label stays legible over dark or saturated fills."""
+
+    escaped = _escape_text(text)
+    return [
+        f"1 1 1 RG {size * 0.18:.2f} w 1 J 1 j",
+        f"BT /F1 {size:g} Tf 1 Tr {x:.2f} {y:.2f} Td ({escaped}) Tj ET",
+        "0 0 0 RG",
+        f"BT /F1 {size:g} Tf 0 Tr {x:.2f} {y:.2f} Td ({escaped}) Tj ET",
+    ]
 
 
 def write_pdf_stream(
@@ -605,6 +624,13 @@ def _validate_color_ramps(ramps: tuple[MapColorRamp, ...]) -> None:
             if not str(label).strip():
                 raise ValueError("map colour-ramp tick labels must not be empty")
             previous = position
+        if ramp.segments < 2:
+            raise ValueError("map colour ramp needs at least two segments")
+        for position, label in ramp.marks:
+            if not math.isfinite(position) or not 0.0 <= position <= 1.0:
+                raise ValueError("map colour-ramp mark positions must be between zero and one")
+            if not str(label).strip():
+                raise ValueError("map colour-ramp mark labels must not be empty")
 
 
 def _usable_geometry(geometry: BaseGeometry) -> bool:
@@ -853,6 +879,21 @@ def _legend_commands(layer: MapLayer, x: float, y: float) -> list[str]:
     return commands
 
 
+def _interpolate_colour(colours: tuple[RGB, ...], position: float) -> RGB:
+    """Linear interpolation across equally spaced stops, as a raster shader would draw them."""
+
+    position = min(1.0, max(0.0, position))
+    scaled = position * (len(colours) - 1)
+    index = min(int(scaled), len(colours) - 2)
+    weight = scaled - index
+    left, right = colours[index], colours[index + 1]
+    return (
+        left[0] + (right[0] - left[0]) * weight,
+        left[1] + (right[1] - left[1]) * weight,
+        left[2] + (right[2] - left[2]) * weight,
+    )
+
+
 def _color_ramp_legend_commands(
     ramp: MapColorRamp,
     x: float,
@@ -860,23 +901,46 @@ def _color_ramp_legend_commands(
     *,
     width: float = 150.0,
 ) -> list[str]:
-    """Draw a compact, labelled chroma bar without consuming one legend row per score bin."""
+    """Draw a labelled gradient bar without consuming one legend row per value.
 
-    bar_y = y - 18.0
-    segment_width = width / len(ramp.colours)
+    Layout below the title at ``y``: the map's own value marks and their labels, then the bar,
+    then the fixed ticks. Mark labels are laid out left to right so two close values (a narrow
+    score range) do not print over each other.
+    """
+
+    bar_height = 10.0
+    bar_top = y - 15.0
+    bar_y = bar_top - bar_height
     commands = [pdf_text(x, y, ramp.name, 8)]
-    for index, colour in enumerate(ramp.colours):
-        fill = " ".join(f"{value:g}" for value in colour)
+    segment_width = width / ramp.segments
+    for index in range(ramp.segments):
+        colour = _interpolate_colour(ramp.colours, index / (ramp.segments - 1))
+        fill = " ".join(f"{value:.4f}" for value in colour)
         commands.append(
             f"{fill} rg {x + index * segment_width:.2f} {bar_y:.2f} "
-            f"{segment_width + 0.1:.2f} 10 re f"
+            f"{segment_width + 0.1:.2f} {bar_height:g} re f"
         )
-    commands.extend(("0 0 0 RG", "0.45 w", f"{x:.2f} {bar_y:.2f} {width:.2f} 10 re S"))
+    commands.extend(
+        ("0 0 0 RG", "0.45 w", "[] 0 d", f"{x:.2f} {bar_y:.2f} {width:.2f} {bar_height:g} re S")
+    )
     for position, label in ramp.ticks:
         tick_x = x + position * width
         commands.append(f"{tick_x:.2f} {bar_y:.2f} m {tick_x:.2f} {bar_y - 3:.2f} l S")
         label_width = max(3.0, len(label) * 1.5)
         commands.append(pdf_text(tick_x - label_width, bar_y - 11, label, 5))
+    commands.append("0 0 0 rg")
+    label_end = x - 4.0
+    for position, label in sorted(ramp.marks):
+        mark_x = x + position * width
+        commands.append(
+            f"{mark_x:.2f} {bar_top:.2f} m {mark_x - 2.5:.2f} {bar_top + 4:.2f} l "
+            f"{mark_x + 2.5:.2f} {bar_top + 4:.2f} l h f"
+        )
+        text_width = max(6.0, len(label) * 2.6)
+        label_x = max(mark_x - text_width / 2, label_end + 3.0)
+        label_x = min(label_x, x + width - text_width)
+        commands.append(pdf_text(label_x, bar_top + 5.5, label, 5))
+        label_end = label_x + text_width
     commands.extend(("0 0 0 RG", "0 0 0 rg"))
     return commands
 

@@ -622,7 +622,7 @@ def _write_obj(surface, path: Path, *, name: str) -> None:
 
 
 def _safe_token(value: str) -> str:
-    """The inversion's scope token: ``MAG-B01`` becomes ``MAG_B01`` (see ``block_<token>``)."""
+    """The inversion's scope tag, ``MAG-B01`` becoming ``MAG_B01`` (see ``block_<token>``)."""
 
     return "".join(character if character.isalnum() else "_" for character in value).strip("_")
 
