@@ -46,7 +46,10 @@ __all__ = [
     "PXRFError",
     "VantaExport",
     "background_fence",
+    "combine_exports",
+    "is_pxrf_workbook_candidate",
     "read_pxrf",
+    "read_native_element_table",
     "read_screening_workbook",
     "read_vanta_export",
     "screen_anomalies",
@@ -129,6 +132,7 @@ _PROCESSED_META: dict[str, str] = {
     "Sample_ID": "sample_code",
     "Reading_No": "reading_number",
     "QA_Type": "qa_type",
+    "QAQC_Known": "qa_type",
     "Date": "measured_at",
     "Method": "method",
     "Units": "units",
@@ -154,11 +158,12 @@ _CONTROL_PATTERNS: tuple[tuple[str, ControlKind], ...] = (
     # not screen as ground.
     ("dub", ControlKind.FIELD_DUPLICATE),
     ("calibration", ControlKind.CALIBRATION),
+    ("blank", ControlKind.BLANK),
     ("standard", ControlKind.CRM),
+    ("standart", ControlKind.CRM),
     ("crm", ControlKind.CRM),
     ("oreas", ControlKind.CRM),
     ("oreos", ControlKind.CRM),
-    ("blank", ControlKind.BLANK),
     ("primary", ControlKind.FIELD),
 )
 
@@ -281,6 +286,145 @@ class VantaExport:
         return summary
 
 
+def is_pxrf_workbook_candidate(path: str | Path) -> bool:
+    candidate = Path(path)
+    name = candidate.name.casefold()
+    return (
+        candidate.suffix.casefold() == ".xlsx"
+        and not candidate.name.startswith("~$")
+        and not any(token in name for token in ("summary", "template", "superseded"))
+    )
+
+
+def combine_exports(exports: list[VantaExport]) -> VantaExport:
+    """Combine exports and overlay classified aggregate rows onto matching raw readings."""
+
+    import pandas as pd
+
+    if not exports:
+        raise PXRFError("no pXRF exports to combine")
+    readings = pd.concat(
+        [item.readings.dropna(axis="columns", how="all") for item in exports],
+        ignore_index=True,
+        sort=False,
+    )
+    results = pd.concat([item.results for item in exports], ignore_index=True, sort=False)
+    has_error = results.groupby("reading_key")["error_1s_ppm"].apply(
+        lambda values: bool(values.notna().any())
+    )
+
+    def fingerprints():
+        found: dict[tuple[tuple[str, str], ...], list[str]] = {}
+        for key in results["reading_key"].unique():
+            group = results[
+                (results["reading_key"] == key) & results["element"].isin(SCREENING_ELEMENTS)
+            ].set_index("element")
+            reported = group[~group["missing"]]
+            if len(reported) < 5:
+                continue
+            tokens = []
+            for element in SCREENING_ELEMENTS:
+                if element not in group.index:
+                    value = "missing"
+                else:
+                    row = group.loc[element]
+                    if isinstance(row, pd.DataFrame):
+                        row = row.iloc[-1]
+                    if bool(row["missing"]):
+                        value = "missing"
+                    elif bool(row["censored"]):
+                        value = "censored"
+                    else:
+                        value = f"{float(row['concentration_ppm']):.8g}"
+                tokens.append((element, value))
+            found.setdefault(tuple(tokens), []).append(str(key))
+        return found
+
+    matching = fingerprints()
+    reading_index = readings.set_index("reading_key", drop=False)
+    if not reading_index.index.is_unique:
+        raise PXRFError("combined pXRF reading keys are not unique")
+    drop_keys: set[str] = set()
+    overlay_columns = {
+        "sample_code",
+        "qa_type",
+        "source_qa_qc",
+        "sampler",
+        "easting",
+        "northing",
+        "elevation",
+        "coordinate_system",
+        "coordinate_match_status",
+        "coordinate_note",
+        "grid_line",
+        "sample_weight_kg",
+    }
+
+    def indexed_row(key: str):
+        row = reading_index.loc[key]
+        if isinstance(row, pd.DataFrame):  # guarded by the unique-index assertion above
+            raise PXRFError(f"combined pXRF reading key is duplicated: {key}")
+        return row
+
+    def quality(key: str) -> int:
+        row = indexed_row(key)
+        score = 8 if has_error.get(key, False) else 0
+        if row.get("coordinate_source") != "none":
+            score += 4
+        if pd.notna(row.get("sample_code")):
+            score += 2
+        if row.get("control_kind") not in {None, ControlKind.UNKNOWN.value}:
+            score += 1
+        return score
+
+    def ordered(keys: list[str]) -> list[str]:
+        return sorted(keys, key=lambda key: int(indexed_row(key)["reading_index"]))
+
+    for matched_keys in matching.values():
+        by_source: dict[str, list[str]] = {}
+        for key in matched_keys:
+            by_source.setdefault(str(indexed_row(key).get("source")), []).append(key)
+        if len(by_source) < 2:
+            continue
+        canonical_source, canonical_keys = max(
+            by_source.items(),
+            key=lambda item: (len(item[1]), max(quality(key) for key in item[1])),
+        )
+        canonical_keys = ordered(canonical_keys)
+        for source, source_keys in by_source.items():
+            if source == canonical_source:
+                continue
+            for source_key, target_key in zip(ordered(source_keys), canonical_keys, strict=False):
+                source_row = indexed_row(source_key)
+                target_row = indexed_row(target_key)
+                for column in overlay_columns & set(readings.columns):
+                    value = source_row.get(column)
+                    current = target_row.get(column)
+                    if pd.notna(value) and (pd.isna(current) or str(current).strip() == ""):
+                        reading_index.at[target_key, column] = value
+                classified_kind = source_row.get("control_kind")
+                if classified_kind not in {None, ControlKind.UNKNOWN.value} and pd.notna(
+                    classified_kind
+                ):
+                    reading_index.at[target_key, "control_kind"] = classified_kind
+                if pd.notna(source_row.get("sample_code")) or classified_kind not in {
+                    None,
+                    ControlKind.UNKNOWN.value,
+                }:
+                    reading_index.at[target_key, "classification_source"] = source_row.get("source")
+                if (
+                    {"easting", "northing"} <= set(reading_index.columns)
+                    and pd.notna(reading_index.at[target_key, "easting"])
+                    and pd.notna(reading_index.at[target_key, "northing"])
+                ):
+                    reading_index.at[target_key, "coordinate_source"] = "easting_northing"
+                drop_keys.add(source_key)
+
+    readings = reading_index.loc[~reading_index.index.isin(drop_keys)].reset_index(drop=True)
+    results = results[~results["reading_key"].isin(drop_keys)].reset_index(drop=True)
+    return VantaExport(source=exports[0].source, readings=readings, results=results)
+
+
 def _coordinates(readings, projected_epsg: int | None):
     """Populate ``coordinate_source`` and prefer projected coordinates over instrument lat/lon.
 
@@ -298,10 +442,28 @@ def _coordinates(readings, projected_epsg: int | None):
         else None
     )
     has_geographic = (
-        readings["latitude"].notna() & readings["longitude"].notna()
+        readings["latitude"].between(-90.0, 90.0) & readings["longitude"].between(-180.0, 180.0)
         if {"latitude", "longitude"} <= set(readings.columns)
         else None
     )
+    # Some received Vanta workbooks label a surveyed UTM pair as Latitude/Longitude, with
+    # northing first and easting second. Treating values such as 5,114,638 / 459,118 as WGS84
+    # creates invalid map geometry. The ranges make that labelling error unambiguous; retain the
+    # original columns for provenance and populate the projected pair used by GIS products.
+    if projected_epsg is not None and has_geographic is not None:
+        mislabeled_projected = (
+            readings["latitude"].between(0.0, 10_000_000.0)
+            & readings["longitude"].between(100_000.0, 1_000_000.0)
+            & ~has_geographic
+        )
+        if bool(mislabeled_projected.any()):
+            readings.loc[mislabeled_projected, "easting"] = readings.loc[
+                mislabeled_projected, "longitude"
+            ]
+            readings.loc[mislabeled_projected, "northing"] = readings.loc[
+                mislabeled_projected, "latitude"
+            ]
+            has_projected = readings["easting"].notna() & readings["northing"].notna()
     source = np.full(len(readings), "none", dtype=object)
     if has_geographic is not None:
         source = np.where(has_geographic, "latitude_longitude", source)
@@ -385,7 +547,17 @@ def _base_readings(frame, path: Path, meta: dict[str, str]):
 
     readings = pd.DataFrame(index=frame.index)
     for source, target in meta.items():
-        readings[target] = frame[source] if source in frame.columns else pd.NA
+        if source in frame.columns:
+            if target in readings:
+                readings[target] = (
+                    frame[source]
+                    if readings[target].isna().all()
+                    else readings[target].combine_first(frame[source])
+                )
+            else:
+                readings[target] = frame[source]
+        elif target not in readings:
+            readings[target] = pd.NA
     readings.insert(0, "reading_index", np.arange(1, len(frame) + 1))
     readings.insert(1, "source", path.name)
     # Namespaced so two exports can be concatenated without their row numbers colliding.
@@ -447,11 +619,29 @@ def read_screening_workbook(path: str | Path, *, projected_epsg: int | None = No
     if frame.empty:
         raise PXRFError(f"pXRF workbook {path.name} holds no readings")
 
-    columns = {}
-    for column in frame.columns:
-        matched = _ELEMENT_PPM.match(str(column))
-        if matched:
-            columns[canonical_element(matched["element"])] = str(column)
+    columns = _ppm_columns(frame)
+    # Campaign QA/QC workbooks commonly open on a narrative ``Summary`` sheet and carry the
+    # actual classified readings on ``All_classified``. Find the data sheet by schema rather than
+    # assuming the first visible tab is the dataset.
+    if not columns:
+        import pandas as pd
+
+        try:
+            workbook = pd.ExcelFile(path)
+        except Exception as exc:  # noqa: BLE001 - converted to the reader's domain error below
+            raise PXRFError(f"cannot inspect pXRF workbook {path.name}: {exc}") from exc
+        for sheet in workbook.sheet_names:
+            preview = pd.read_excel(workbook, sheet_name=sheet, header=None, nrows=12)
+            for header, row in enumerate(preview.itertuples(index=False, name=None)):
+                if not any(_ELEMENT_PPM.match(str(value)) for value in row if pd.notna(value)):
+                    continue
+                candidate = pd.read_excel(workbook, sheet_name=sheet, header=header)
+                candidate_columns = _ppm_columns(candidate)
+                if candidate_columns:
+                    frame, columns = candidate, candidate_columns
+                    break
+            if columns:
+                break
     if not columns:
         raise PXRFError(f"pXRF workbook {path.name} carries no '<element>_ppm' columns")
 
@@ -464,13 +654,88 @@ def read_screening_workbook(path: str | Path, *, projected_epsg: int | None = No
     return VantaExport(source=path, readings=readings, results=results)
 
 
+def _ppm_columns(frame) -> dict[str, str]:
+    columns: dict[str, str] = {}
+    for column in frame.columns:
+        matched = _ELEMENT_PPM.match(str(column))
+        if matched:
+            columns[canonical_element(matched["element"])] = str(column)
+    return columns
+
+
+def read_native_element_table(
+    path: str | Path, *, projected_epsg: int | None = None
+) -> VantaExport:
+    """Retain an element table whose native concentration scale is not documented."""
+
+    import numpy as np
+    import pandas as pd
+
+    path = Path(path)
+    try:
+        workbook = pd.ExcelFile(path)
+    except Exception as exc:  # noqa: BLE001
+        raise PXRFError(f"cannot inspect pXRF workbook {path.name}: {exc}") from exc
+    frame = None
+    element_columns: list[str] = []
+    for sheet in workbook.sheet_names:
+        preview = pd.read_excel(workbook, sheet_name=sheet, header=None, nrows=12)
+        for header, row in enumerate(preview.itertuples(index=False, name=None)):
+            labels = {str(value).strip() for value in row if pd.notna(value)}
+            if "File #" not in labels:
+                continue
+            candidate = pd.read_excel(workbook, sheet_name=sheet, header=header)
+            elements = [
+                str(column)
+                for column in candidate.columns
+                if re.fullmatch(r"[A-Z][a-z]?", str(column))
+            ]
+            if len(elements) >= 5:
+                frame, element_columns = candidate, elements
+                break
+        if frame is not None:
+            break
+    if frame is None:
+        raise PXRFError(f"pXRF workbook {path.name} carries no supported element table")
+
+    frame = frame[pd.to_numeric(frame["File #"], errors="coerce").notna()].reset_index(drop=True)
+    readings = _base_readings(frame, path, {**_RAW_META, "File #": "reading_number"})
+    readings["control_kind"] = ControlKind.UNKNOWN.value
+    readings = _coordinates(readings, projected_epsg)
+    tidy = []
+    for element in element_columns:
+        raw = frame[element]
+        reported = pd.to_numeric(raw, errors="coerce")
+        below = raw.astype(str).str.strip().str.match(r"^<")
+        tidy.append(
+            pd.DataFrame(
+                {
+                    "reading_key": readings["reading_key"].to_numpy(),
+                    "element": element,
+                    "concentration_ppm": np.nan,
+                    "error_1s_ppm": np.nan,
+                    "detection_limit_ppm": np.nan,
+                    "censored": False,
+                    "missing": True,
+                    "reported_value": reported,
+                    "reported_below_detection": below,
+                    "reported_unit": "unverified native scale",
+                }
+            )
+        )
+    return VantaExport(source=path, readings=readings, results=pd.concat(tidy, ignore_index=True))
+
+
 def read_pxrf(path: str | Path, *, projected_epsg: int | None = None) -> VantaExport:
     """Read either dialect, whichever the workbook turns out to be."""
 
     try:
         return read_vanta_export(path, projected_epsg=projected_epsg)
     except PXRFError:
-        return read_screening_workbook(path, projected_epsg=projected_epsg)
+        try:
+            return read_screening_workbook(path, projected_epsg=projected_epsg)
+        except PXRFError:
+            return read_native_element_table(path, projected_epsg=projected_epsg)
 
 
 def background_fence(values, *, ceiling_ppm: float = PHYSICAL_CEILING_PPM):

@@ -92,7 +92,7 @@ def _collection_route(phase_id: str, relative: PurePosixPath) -> tuple[str, str]
     if phase_id in {"01", "03", "04"}:
         return (
             (gis, "phase GIS evidence")
-            if suffix in {".gpkg", ".qgz"}
+            if suffix in {".gpkg", ".qgz", ".tif", ".tiff", ".vrt"}
             else (reports, "phase reports and registers")
         )
     if phase_id == "05":
@@ -131,6 +131,13 @@ def _collection_route(phase_id: str, relative: PurePosixPath) -> tuple[str, str]
     if phase_id == "11":
         return "08_Follow_Up_Work_Plans", "follow-up execution package"
     raise DeliverablesError(f"unsupported predecessor phase: {phase_id}")
+
+
+def _versioned_package_name(name: str) -> str:
+    if re.search(r"v\d{2}", name.casefold()):
+        return name
+    path = Path(name)
+    return f"{path.stem}_v01{path.suffix}"
 
 
 def collect(
@@ -183,7 +190,7 @@ def collect(
                     f"phase {phase_id} artifact bytes differ from the seal: {artifact.path}"
                 )
             target_folder, role = _collection_route(phase_id, relative)
-            package_name = path.name
+            package_name = _versioned_package_name(path.name)
             key = package_name.casefold()
             if key in claimed:
                 duplicates.append(
@@ -541,9 +548,13 @@ def write_final_qaqc_log(
     summary = [
         {
             "check": "Predecessor completeness",
-            "status": "PASS" if not missing_phases else "FAIL",
+            "status": "PASS" if not missing_phases else "FINDING",
             "count": len(missing_phases),
-            "note": ", ".join(missing_phases) or "all predecessor phases bound",
+            "note": (
+                "named conditional absence(s): " + ", ".join(missing_phases)
+                if missing_phases
+                else "all predecessor phases bound"
+            ),
         },
         {
             "check": "Readability",

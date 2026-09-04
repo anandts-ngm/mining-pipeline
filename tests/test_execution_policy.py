@@ -17,6 +17,7 @@ from mining_pipeline.core.execution_policy import (
     phase_gate_subject,
     resolve_execution_policy,
     validate_authorizations_for_run,
+    validate_execution_policy_binding,
 )
 
 
@@ -61,6 +62,16 @@ def test_execution_policy_covers_every_registered_phase_and_current_boundaries()
         ExecutionMode.AUTOMATED,
         ExecutionMode.AUTHORITATIVE,
     }
+
+
+def test_known_predecessor_policy_hash_remains_usable_when_modes_still_match() -> None:
+    registry = load_execution_policy()
+    current = resolve_execution_policy(["00", "01"], dry_run=False)
+    historical = current.model_copy(
+        update={"policy_sha256": registry.compatible_predecessor_policy_sha256s[0]}
+    )
+
+    validate_execution_policy_binding(historical, ["00", "01"], dry_run=False)
 
 
 def test_policy_rejects_unimplemented_authoritative_modes() -> None:

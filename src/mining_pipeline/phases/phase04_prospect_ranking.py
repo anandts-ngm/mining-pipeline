@@ -1,44 +1,18 @@
-"""Phase 04 — Preliminary Prospect Delineation & Ranking (BUILD).
-
-Turns the Phase 03 geological-evidence package into ranked preliminary prospects, per the
-methodology (master workflow + the Phase-4 guide §6 **desktop scoring matrix**): build an
-evidence-scoring grid over the licence AOI, score each cell on the 8-criterion weighted matrix
-(geology 20 / occurrence 15 / geochem 20 / RS 15 / structure 10 / deposit-model fit 10 / access 5 /
-confidence 5 = 100), dissolve high-score cells into candidate prospect polygons, assign the
-**A/B/C/D** class (A>=75, B 55-74, C 35-54, D<35), and emit the four deliverables.
-Phase 03 03A model fit remains unavailable until an exact reviewed adapter exists. The guide's
-matrix is desktop-only (no
-field/drone criteria — those belong to the v9 §5 lifecycle matrix used at Phase 10), so a
-well-evidenced desktop prospect CAN reach class A.
-
-The implemented grid and binary/full-weight scoring are the reproducible automated candidate
-generator under METH-DISC-076. The former legacy-comparator mode remains available for regression,
-and the separately reviewed prospect-polygon workflow remains optional.
-
-**Attribute-aware scoring.** Beyond the Phase 03 evidence GPKG (a geometry-only shared schema),
-Phase 04 can consume exact attribute-bearing alteration-support and geochemical-anomaly layers
-selected by a hash-bound evidence manifest through its compatibility evidence mode. Roles are explicit;
-filenames, layer-name keywords, and directory proximity have no authority. Phase 03 AI handoff
-evidence remains ineligible until a separately approved authoritative integration adapter exists.
-
-**Honesty (invariant #8).** Criteria whose evidence is absent (``rs`` without fed alteration,
-``access`` without route evidence in the handover, ``model_fit`` until Phase 03 emits a scored 03A
-matrix) score **0** and are flagged as data gaps. Every
-output is stamped *"Preliminary — not ore proof"* — class A is an expert-review signal, never a
-confirmed deposit or operational decision.
-"""
+"""Delineate and rank preliminary Phase 04 prospects from the Phase 03 evidence package."""
 
 from __future__ import annotations
 
+import math
 from datetime import date
 from pathlib import Path
 
 from shapely.geometry.base import BaseGeometry
 
-from mining_pipeline.core import naming, pdf_map, registers, vector_io
+from mining_pipeline.core import geochem_grid, naming, pdf_map, registers, vector_io
 from mining_pipeline.core.deposit_models import DEPOSIT_MODELS
 from mining_pipeline.core.evidence_manifest import EvidenceExecutionMode, EvidenceRole
 from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
+from mining_pipeline.core.run_artifacts import sha256_file
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
 
 # Preliminary-prospect status stamp (invariant #8: never ore proof).
@@ -75,6 +49,27 @@ CONTEXT_BUFFER_M = 1000.0  # grid the licence boundary + this context margin
 SCORE_THRESHOLD = 35  # the C floor: only A/B/C-band cells become prospect polygons (D excluded)
 OCCURRENCE_NEAR_M = 750.0  # "near a known occurrence" proximity (human-ref threshold)
 ACCESS_NEAR_M = 1500.0  # frozen comparator threshold; inactive until exact-role access evidence
+
+# The analytical score stays on its fixed 0-100 scale across every project. The QGIS raster uses
+# a continuous colour shader; the dependency-free PDF renderer uses these bins to approximate the
+# same chroma without drawing the underlying 250 m grid lines. No spatial smoothing is applied.
+_PDF_SCORE_HEAT_BINS: tuple[tuple[int, int, str, tuple[float, float, float]], ...] = (
+    (0, 19, "Score 0-19", (0.141, 0.267, 0.647)),
+    (20, 34, "Score 20-34", (0.137, 0.525, 0.722)),
+    (35, 49, "Score 35-49", (0.169, 0.718, 0.663)),
+    (50, 64, "Score 50-64", (0.345, 0.741, 0.388)),
+    (65, 74, "Score 65-74", (0.941, 0.831, 0.227)),
+    (75, 84, "Score 75-84", (0.949, 0.557, 0.169)),
+    (85, 100, "Score 85-100", (0.776, 0.145, 0.176)),
+)
+_PDF_SCORE_RAMP = pdf_map.MapColorRamp(
+    name="Evidence score (blue low - red high)",
+    colours=tuple(item[3] for item in _PDF_SCORE_HEAT_BINS),
+    ticks=((0.0, "0"), (0.35, "35 C"), (0.55, "55 B"), (0.75, "75 A"), (1.0, "100")),
+)
+_LOCAL_EVIDENCE_CRITERIA = ("geology", "occurrence", "geochem", "rs", "structure", "access")
+_HEATMAP_RESOLUTION_M = GRID_CELL_M / 10.0
+_HEATMAP_NODATA = -9999.0
 
 # Canonical Phase 03 schema layers carrying route/track access evidence. A manifest admits a layer
 # to this name only under evidence_role "access", so the name is an authorized binding — unlike the
@@ -114,6 +109,7 @@ _PROSPECT_COLUMNS: list[str] = [
     "candidate_id",
     "rank",
     "prospect_class",
+    "evidence_signature",
     "area_ha",
     "max_score",
     "mean_score",
@@ -142,6 +138,7 @@ _PROSPECT_PROPS: dict[str, str] = {
     "candidate_id": "str:32",
     "rank": "int",
     "prospect_class": "str:2",
+    "evidence_signature": "str:96",
     "area_ha": "float",
     "max_score": "int",
     "mean_score": "float",
@@ -169,6 +166,7 @@ _RANKING_TABLE_COLUMNS = [
     "candidate_id",
     "rank",
     "prospect_class",
+    "evidence_signature",
     "area_ha",
     "max_score",
     "mean_score",
@@ -220,6 +218,7 @@ class Phase04ProspectRanking(Phase):
             "Ranked prospect polygons", "02_Prospect_Polygon_Delineation/*Prospect_Polygons*.gpkg"
         ),
         RequiredProduct("Evidence score grid", "03_Scoring_Matrix/*.gpkg"),
+        RequiredProduct("Prospectivity score heatmap", "03_Scoring_Matrix/*Score_Heatmap*.tif"),
         RequiredProduct("Prospect ranking table", "03_Scoring_Matrix/*Ranking_Table*.xlsx"),
         RequiredProduct("Field-priority map", "05_A_B_C_D_Field_Priority/*.pdf"),
         RequiredProduct("Prospect evidence sheets", "05_A_B_C_D_Field_Priority/*.docx"),
@@ -392,9 +391,7 @@ class Phase04ProspectRanking(Phase):
                     f"Phase 03 evidence layer {layer!r} cannot be read for the comparator"
                 ) from exc
             if g is not None and len(g):
-                eligible = self._legacy_evidence_rows(g)
-                if len(eligible):
-                    ev[layer] = eligible
+                ev[layer] = g
         return ev
 
     def _load_boundary(self, ctx: RunContext, ev: dict):
@@ -412,12 +409,42 @@ class Phase04ProspectRanking(Phase):
         path = ctx.phase_dir("01") / "05_KMZ_KML_to_GPKG" / name
         return vector_io.read_layer(path, "license_boundary") if path.exists() else None
 
-    def _load_attribute_evidence(self, ctx: RunContext) -> dict:
+    @staticmethod
+    def _clip_frame_to_licence(frame, licence_area, epsg: int):
+        """Return only valid drawable geometry inside the licence boundary."""
+
+        import geopandas as gpd
+        from shapely import make_valid
+
+        if not isinstance(frame, gpd.GeoDataFrame):
+            return frame
+        if frame.empty:
+            return frame.to_crs(epsg=epsg) if frame.crs is not None else frame.copy()
+        projected = (
+            frame.set_crs(epsg=epsg, allow_override=True)
+            if frame.crs is None
+            else frame.to_crs(epsg=epsg)
+        ).copy()
+        projected["geometry"] = projected.geometry.map(
+            lambda geometry: (
+                make_valid(geometry)
+                if isinstance(geometry, BaseGeometry) and not geometry.is_valid
+                else geometry
+            )
+        )
+        clipped = projected.clip(licence_area, keep_geom_type=True)
+        clipped = clipped[
+            clipped.geometry.notna() & ~clipped.geometry.is_empty & clipped.geometry.is_valid
+        ].copy()
+        return clipped.reset_index(drop=True)
+
+    def _load_attribute_evidence(self, ctx: RunContext, licence_area) -> dict:
         """Load exact role-bound evidence through the compatibility evidence contract."""
         from shapely.ops import unary_union
 
         alter_geoms: list = []
         geochem_gdfs: list = []
+        loaded_artifacts: set[Path] = set()
         roles = frozenset({EvidenceRole.ALTERATION_SUPPORT, EvidenceRole.GEOCHEMICAL_ANOMALY})
         for resolved in ctx.evidence_for(
             "04", mode=EvidenceExecutionMode.LEGACY_COMPARATOR, roles=roles
@@ -426,11 +453,38 @@ class Phase04ProspectRanking(Phase):
             resolved.verify_current_artifact()
             gdf = vector_io.read_layer(resolved.artifact, record.layer_name)
             resolved.verify_current_artifact()
-            gdf = gdf.to_crs(epsg=ctx.config.target_epsg)
+            gdf = self._clip_frame_to_licence(gdf, licence_area, ctx.config.target_epsg)
+            loaded_artifacts.add(resolved.artifact.resolve())
+            if gdf.empty:
+                continue
             if record.evidence_role is EvidenceRole.GEOCHEMICAL_ANOMALY:
                 geochem_gdfs.append(gdf)
             else:
                 alter_geoms.append(gdf)
+
+        phase02 = ctx.optional_phase_dir("02")
+        if phase02 is not None:
+            for output in ctx.source_phase_output_artifacts.get("02", ()):
+                portable = Path(output.path)
+                if (
+                    portable.suffix.casefold() != ".gpkg"
+                    or "Phase2_RemoteSensing_Anomalies" not in portable.name
+                ):
+                    continue
+                parts = portable.parts
+                relative = Path(*parts[2:]) if parts[:2] == ("phases", "02") else portable
+                artifact = (phase02 / relative).resolve()
+                if artifact in loaded_artifacts or not artifact.is_file():
+                    continue
+                layers = vector_io.list_gpkg_layers(artifact)
+                if "remote_sensing_anomaly_polygon" not in layers:
+                    continue
+                frame = vector_io.read_layer(artifact, "remote_sensing_anomaly_polygon")
+                if len(frame):
+                    frame = self._clip_frame_to_licence(frame, licence_area, ctx.config.target_epsg)
+                    if len(frame):
+                        alter_geoms.append(frame)
+                    loaded_artifacts.add(artifact)
 
         def _union(gdfs):
             parts = [
@@ -445,28 +499,450 @@ class Phase04ProspectRanking(Phase):
 
         return {
             "alteration": _union(alter_geoms),
+            "alteration_gdfs": alter_geoms,
             "geochem_union": _union(geochem_gdfs),
             "geochem_gdfs": geochem_gdfs,
         }
 
-    @staticmethod
-    def _legacy_evidence_rows(gdf):
-        """Exclude unresolved lifecycle rows from deterministic scoring.
+    def _load_registered_support(
+        self,
+        ctx: RunContext,
+        boundary,
+        pdir: Path,
+        result: PhaseResult,
+    ) -> dict:
+        """Resolve mapped alteration and numerical geochemical grids from sealed inputs."""
 
-        Untagged layers retain compatibility behavior. A standalone Phase 03 handoff package is
-        not executable evidence merely because it was copied beneath a discovered directory.
+        import geopandas as gpd
+        import pandas as pd
+        import rasterio
+        from shapely.geometry import GeometryCollection
+
+        target_epsg = ctx.config.target_epsg
+        licence_area = (
+            boundary.to_crs(epsg=target_epsg).geometry.union_all()
+            if hasattr(boundary.geometry, "union_all")
+            else boundary.to_crs(epsg=target_epsg).geometry.unary_union
+        )
+        mapped_alteration: list = []
+        delivered_geochemistry: list = []
+        delivered_source_rows: list[dict[str, object]] = []
+        phase03 = ctx.phase_dir("03") / "06_Source_Materials_and_Prospectivity"
+        for package in sorted(phase03.glob("*Registered_Geological_Support*.gpkg")):
+            layers = set(vector_io.list_gpkg_layers(package))
+            if "mapped_alteration_polygon" in layers:
+                frame = vector_io.read_layer(package, "mapped_alteration_polygon")
+                if len(frame):
+                    frame = self._clip_frame_to_licence(frame, licence_area, target_epsg)
+                    if len(frame):
+                        mapped_alteration.append(frame)
+            if "mapped_geochemical_anomaly_polygon" in layers:
+                frame = vector_io.read_layer(package, "mapped_geochemical_anomaly_polygon")
+                if len(frame):
+                    frame = self._clip_frame_to_licence(frame, licence_area, target_epsg)
+                if len(frame):
+                    delivered_geochemistry.append(frame)
+                    for element, group in frame.groupby("element", dropna=False):
+                        delivered_source_rows.append(
+                            {
+                                "element": str(element),
+                                "analytical_source": "; ".join(
+                                    sorted(set(group["source_file"].astype(str)))
+                                ),
+                                "phase00_relative_path": "",
+                                "source_sha256": "",
+                                "source_band": "",
+                                "percentile": "",
+                                "threshold_ppm": "; ".join(
+                                    sorted(
+                                        {
+                                            f"{value:g} {unit}"
+                                            for value, unit in zip(
+                                                group["threshold"],
+                                                group["threshold_unit"],
+                                                strict=False,
+                                            )
+                                        }
+                                    )
+                                ),
+                                "polygon_count": len(group),
+                                "area_ha": round(float(group.geometry.area.sum() / 10_000), 3),
+                                "registered_rendered_file": package.name,
+                                "registration_state": "delivered interpreted polygon",
+                                "use": "preliminary contractor geochemical anomaly support",
+                            }
+                        )
+
+        phase00 = ctx.optional_phase_dir("00")
+        registered_grids = [
+            record
+            for record in self.records(ctx)
+            if record.filename.casefold().endswith("_ppm_grid.tif")
+        ]
+        if phase00 is None and registered_grids:
+            self._notes.append(
+                f"Phase 00 is not bound; {len(registered_grids)} registered geochemistry "
+                "raster(s) remain unavailable to this Phase 04 execution"
+            )
+
+        rendered_by_stem: dict[str, tuple[object, Path]] = {}
+        rendered_dir = pdir / "01_Evidence_Overlay" / "Registered_Geochemistry_Rasters"
+        for record in registered_grids:
+            if phase00 is None:
+                continue
+            source = ctx.phase00_input_path(record)
+            with rasterio.open(source) as reader:
+                try:
+                    geochem_grid.analytical_band(reader)
+                    analytical = True
+                except ValueError:
+                    analytical = False
+            rendered_dir.mkdir(parents=True, exist_ok=True)
+            copied = rendered_dir / source.name
+            clipped = self._write_licence_clipped_raster(
+                source,
+                copied,
+                target_epsg=target_epsg,
+            )
+            if clipped is None:
+                self._notes.append(
+                    f"Registered raster does not overlap the licence and was omitted: {source.name}"
+                )
+                continue
+            rendered_by_stem[Path(record.filename).stem.casefold()] = (record, source)
+            result.add_output(copied)
+            if analytical:
+                self._notes.append(
+                    f"Registered numerical geochemistry raster retained: {record.filename}"
+                )
+
+        candidates: dict[str, Path] = {}
+        search_roots = (
+            []
+            if phase00 is None
+            else [
+                phase00 / "08_Supplementary_Source_Documents" / "3. Geochemistry",
+                phase00 / "3. Geochemistry",
+            ]
+        )
+        for root in search_roots:
+            if not root.is_dir():
+                continue
+            for path in sorted(root.rglob("*_PPM_Grid.grd")):
+                element = geochem_grid.element_from_name(path).casefold()
+                previous = candidates.get(element)
+                if previous is not None and sha256_file(previous) != sha256_file(path):
+                    raise ValueError(
+                        f"conflicting analytical geochemistry grids for {element}: "
+                        f"{previous.name}, {path.name}"
+                    )
+                candidates[element] = path
+
+        for _stem, (_record, path) in rendered_by_stem.items():
+            element = geochem_grid.element_from_name(path).casefold()
+            if element in candidates:
+                continue
+            with rasterio.open(path) as reader:
+                try:
+                    geochem_grid.analytical_band(reader)
+                except ValueError:
+                    continue
+            candidates[element] = path
+
+        aoi = boundary.to_crs(epsg=target_epsg).copy()
+        aoi["geometry"] = aoi.geometry.buffer(CONTEXT_BUFFER_M)
+        geochem_frames: list = [*delivered_geochemistry]
+        source_rows: list[dict[str, object]] = [*delivered_source_rows]
+        for element, path in sorted(candidates.items()):
+            frame = geochem_grid.anomaly_polygons(path, aoi, target_epsg=target_epsg)
+            if not len(frame):
+                raise ValueError(
+                    f"resolved analytical geochemistry grid produced no coherent high-tail "
+                    f"evidence: {path}"
+                )
+            frame = self._clip_frame_to_licence(frame, licence_area, target_epsg)
+            if not len(frame):
+                self._notes.append(
+                    f"Registered geochemistry grid has no high-tail polygon inside the licence: "
+                    f"{path.name}"
+                )
+                continue
+            geochem_frames.append(frame)
+            phase00_relative = (
+                "" if phase00 is None else path.resolve().relative_to(phase00.resolve()).as_posix()
+            )
+            rendered = rendered_by_stem.get(path.stem.casefold())
+            source_rows.append(
+                {
+                    "element": element[:1].upper() + element[1:],
+                    "analytical_source": path.name,
+                    "phase00_relative_path": phase00_relative,
+                    "source_sha256": sha256_file(path),
+                    "source_band": int(frame["source_band"].iloc[0]),
+                    "percentile": float(frame["percentile"].iloc[0]),
+                    "threshold_ppm": float(frame["threshold_ppm"].iloc[0]),
+                    "polygon_count": len(frame),
+                    "area_ha": round(float(frame["area_ha"].sum()), 3),
+                    "registered_rendered_file": "" if rendered is None else rendered[1].name,
+                    "registration_state": (
+                        "registered companion"
+                        if rendered is not None
+                        else "discovered in sealed Phase 00 acquisition"
+                    ),
+                    "use": "preliminary desktop geochemical anomaly support",
+                }
+            )
+
+        analytical_stems = {path.stem.casefold() for path in candidates.values()}
+        for stem, (_record, path) in sorted(rendered_by_stem.items()):
+            if stem in analytical_stems:
+                continue
+            source_rows.append(
+                {
+                    "element": geochem_grid.element_from_name(path),
+                    "analytical_source": "",
+                    "phase00_relative_path": "",
+                    "source_sha256": sha256_file(path),
+                    "source_band": "",
+                    "percentile": "",
+                    "threshold_ppm": "",
+                    "polygon_count": 0,
+                    "area_ha": 0.0,
+                    "registered_rendered_file": path.name,
+                    "registration_state": "rendered support; no numerical channel",
+                    "use": "QGIS visualization only",
+                }
+            )
+
+        def _union(frames):
+            geometries = [
+                geometry
+                for frame in frames
+                for geometry in frame.geometry
+                if geometry is not None and not geometry.is_empty
+            ]
+            return GeometryCollection(geometries) if geometries else None
+
+        if geochem_frames:
+            combined_geochem = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+                pd.concat(geochem_frames, ignore_index=True),
+                geometry="geometry",
+                crs=f"EPSG:{target_epsg}",
+            )
+        else:
+            combined_geochem = None
+        if mapped_alteration:
+            combined_alteration = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+                pd.concat(mapped_alteration, ignore_index=True),
+                geometry="geometry",
+                crs=f"EPSG:{target_epsg}",
+            )
+        else:
+            combined_alteration = None
+        return {
+            "geochem_gdfs": geochem_frames,
+            "geochem_union": _union(geochem_frames),
+            "combined_geochem": combined_geochem,
+            "mapped_alteration_gdfs": mapped_alteration,
+            "mapped_alteration": _union(mapped_alteration),
+            "combined_mapped_alteration": combined_alteration,
+            "source_rows": source_rows,
+        }
+
+    def _write_licence_clipped_raster(
+        self,
+        source: Path,
+        destination: Path,
+        *,
+        target_epsg: int,
+    ) -> Path | None:
+        """Write a COG display copy cropped and masked to the project licence."""
+
+        import tempfile
+
+        import geopandas as gpd
+        import rasterio
+
+        from mining_pipeline.core import raster_writers
+
+        if not self._boundary_geometries:
+            return None
+        with rasterio.open(source) as reader:
+            raster_crs = reader.crs
+            dtype = reader.dtypes[0]
+        if raster_crs is None:
+            raise ValueError(f"display raster has no CRS: {source}")
+        boundary = gpd.GeoSeries(  # ty: ignore[no-matching-overload]
+            list(self._boundary_geometries), crs=f"EPSG:{target_epsg}"
+        ).to_crs(raster_crs)
+        geometry = boundary.union_all() if hasattr(boundary, "union_all") else boundary.unary_union
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="p04-raster-clip-") as temp:
+            plain = Path(temp) / source.name
+            if raster_writers.clip_to_aoi_raster(source, plain, geometry) is None:
+                return None
+            with rasterio.open(plain, "r+") as clipped:
+                if clipped.count == 3:
+                    from rasterio.enums import ColorInterp
+
+                    clipped.colorinterp = (
+                        ColorInterp.red,
+                        ColorInterp.green,
+                        ColorInterp.blue,
+                    )
+            raster_writers.write_cog(
+                plain,
+                destination,
+                compress="DEFLATE",
+                predictor=raster_writers.predictor_for(dtype),
+                overview_resampling="AVERAGE",
+            )
+        return destination
+
+    def _write_score_heatmaps(
+        self,
+        ctx: RunContext,
+        pdir: Path,
+        result: PhaseResult,
+        cells,
+    ) -> None:
+        """Rasterize the scored cells without inventing values between them.
+
+        The smaller display pixels remove polygon grid strokes and let QGIS apply a continuous
+        colour shader, but every pixel still inherits the exact score of its source 250 m cell.
+        A second, optional surface counts locally varying evidence types so a reviewer can tell a
+        high weighted score from genuinely broad evidence.
         """
 
-        lifecycle = {
-            "proposal_state",
-            "review_state",
-            "evidence_state",
-            "review_decision",
-            "review_status",
-        }
-        if not lifecycle & set(gdf.columns):
-            return gdf
-        return gdf.iloc[0:0].copy()
+        products = (
+            (
+                "score",
+                self._score_heatmap_path(ctx, pdir),
+                "Phase 04 weighted prospectivity score (0-100)",
+                0.0,
+                100.0,
+            ),
+            (
+                "local_evidence_count",
+                self._breadth_heatmap_path(ctx, pdir),
+                "Phase 04 local evidence breadth (criteria count)",
+                0.0,
+                float(len(_LOCAL_EVIDENCE_CRITERIA)),
+            ),
+        )
+        for field, path, description, scale_min, scale_max in products:
+            self._write_grid_heatmap(
+                cells,
+                path,
+                field=field,
+                epsg=ctx.config.target_epsg,
+                description=description,
+                scale_min=scale_min,
+                scale_max=scale_max,
+            )
+            result.add_output(path)
+        self._notes.append(
+            "Phase 04 score and local-evidence-breadth heatmaps retain exact cell values; "
+            "no spatial smoothing applied."
+        )
+
+    @staticmethod
+    def _write_grid_heatmap(
+        cells,
+        path: Path,
+        *,
+        field: str,
+        epsg: int,
+        description: str,
+        scale_min: float,
+        scale_max: float,
+    ) -> Path:
+        import tempfile
+
+        import numpy as np
+        import rasterio
+        from rasterio.features import rasterize
+        from rasterio.transform import from_origin
+
+        from mining_pipeline.core import raster_writers
+
+        if cells.empty or field not in cells:
+            raise ValueError(f"cannot create Phase 04 heatmap without populated {field!r} cells")
+        xmin, ymin, xmax, ymax = (float(value) for value in cells.total_bounds)
+        if not all(math.isfinite(value) for value in (xmin, ymin, xmax, ymax)):
+            raise ValueError("Phase 04 heatmap bounds must be finite")
+        width = max(1, math.ceil((xmax - xmin) / _HEATMAP_RESOLUTION_M))
+        height = max(1, math.ceil((ymax - ymin) / _HEATMAP_RESOLUTION_M))
+        transform = from_origin(xmin, ymax, _HEATMAP_RESOLUTION_M, _HEATMAP_RESOLUTION_M)
+        shapes = (
+            (geometry, float(value))
+            for geometry, value in zip(cells.geometry, cells[field], strict=True)
+            if isinstance(geometry, BaseGeometry) and not geometry.is_empty
+        )
+        array = rasterize(
+            shapes,
+            out_shape=(height, width),
+            transform=transform,
+            fill=_HEATMAP_NODATA,
+            dtype="float32",
+            all_touched=False,
+        )
+        finite = array[array != _HEATMAP_NODATA]
+        if not finite.size:
+            raise ValueError(f"Phase 04 {field} heatmap contains no licensed pixels")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="p04-heatmap-") as temp:
+            plain = Path(temp) / path.name
+            with rasterio.open(
+                plain,
+                "w",
+                driver="GTiff",
+                width=width,
+                height=height,
+                count=1,
+                dtype="float32",
+                crs=f"EPSG:{epsg}",
+                transform=transform,
+                nodata=_HEATMAP_NODATA,
+            ) as target:
+                target.write(array.astype(np.float32, copy=False), 1)
+                target.set_band_description(1, description)
+                target.update_tags(
+                    value_field=field,
+                    fixed_scale_min=f"{scale_min:g}",
+                    fixed_scale_max=f"{scale_max:g}",
+                    source_cell_metres=f"{GRID_CELL_M:g}",
+                    display_pixel_metres=f"{_HEATMAP_RESOLUTION_M:g}",
+                    spatial_smoothing="none",
+                )
+            raster_writers.write_cog(
+                plain,
+                path,
+                compress="DEFLATE",
+                predictor="3",
+                overview_resampling="NEAREST",
+            )
+        return path
+
+    @staticmethod
+    def _merge_attribute_support(manifest: dict, registered: dict) -> dict:
+        from shapely.geometry import GeometryCollection
+
+        geochem_frames = [
+            *(manifest.get("geochem_gdfs") or []),
+            *(registered.get("geochem_gdfs") or []),
+        ]
+        geometries = [
+            geometry
+            for frame in geochem_frames
+            for geometry in frame.geometry
+            if geometry is not None and not geometry.is_empty
+        ]
+        manifest["geochem_gdfs"] = geochem_frames
+        manifest["geochem_union"] = GeometryCollection(geometries) if geometries else None
+        manifest["mapped_alteration"] = registered.get("mapped_alteration")
+        manifest["mapped_alteration_gdfs"] = registered.get("mapped_alteration_gdfs") or []
+        return manifest
 
     def _load_model_fit(self, ctx: RunContext) -> None:
         """Take the 03A rubric totals Phase 03 scored from its own assembled evidence.
@@ -545,7 +1021,6 @@ class Phase04ProspectRanking(Phase):
             self._emit_prospect_schema(ctx, pdir, result)
             return []
         ev = self._load_evidence(gpkg)
-        attr = self._load_attribute_evidence(ctx)
         self._load_model_fit(ctx)
         boundary = self._load_boundary(ctx, ev)
         if boundary is None:
@@ -554,7 +1029,16 @@ class Phase04ProspectRanking(Phase):
             )
             self._emit_prospect_schema(ctx, pdir, result)
             return []
+        boundary = boundary.to_crs(epsg=epsg)
+        licence_area = (
+            boundary.geometry.union_all()
+            if hasattr(boundary.geometry, "union_all")
+            else boundary.geometry.unary_union
+        )
         self._boundary_geometries = tuple(boundary.geometry)
+        attr = self._load_attribute_evidence(ctx, licence_area)
+        registered = self._load_registered_support(ctx, boundary, pdir, result)
+        attr = self._merge_attribute_support(attr, registered)
 
         # evidence overlay (01): the non-empty layers actually used for scoring, for traceability
         overlay_path = (
@@ -585,22 +1069,51 @@ class Phase04ProspectRanking(Phase):
                     f"({len(g)} row(s)); kept in the Phase 03 evidence package, not drawn here."
                 )
                 continue
-            vector_io.write_layer(g.to_crs(epsg=epsg), overlay_path, layer=name, mode="a")
+            if name == "buffer_5km_10km_20km_25km":
+                continue
+            display = self._clip_frame_to_licence(g, licence_area, epsg)
+            if len(display):
+                vector_io.write_layer(display, overlay_path, layer=name, mode="w")
+        combined_geochem = registered.get("combined_geochem")
+        if combined_geochem is not None and len(combined_geochem):
+            vector_io.write_layer(
+                combined_geochem,
+                overlay_path,
+                layer="registered_geochemical_anomaly",
+                mode="w",
+            )
+        combined_alteration = registered.get("combined_mapped_alteration")
+        if combined_alteration is not None and len(combined_alteration):
+            vector_io.write_layer(
+                combined_alteration,
+                overlay_path,
+                layer="mapped_alteration_polygon",
+                mode="w",
+            )
+        self._append_phase02_display_vectors(
+            ctx,
+            overlay_path,
+            licence_area=licence_area,
+            epsg=epsg,
+        )
+        if registered.get("source_rows"):
+            import pandas as pd
+
+            vector_io.write_attribute_table(
+                pd.DataFrame(registered["source_rows"]),
+                overlay_path,
+                layer="geochemical_grid_source_register",
+            )
         if overlay_path.exists():
             result.add_output(overlay_path)
 
-        # scoring grid over boundary + context margin
+        # Score only publishable ground. Context evidence may influence cells near the edge, but
+        # the score surface itself is clipped to the licensed area and cannot imply tenure beyond
+        # the project boundary.
         aoi = boundary.to_crs(epsg=epsg).copy()
-        # Cells reach into the context margin so evidence just outside the licence still informs a
-        # score, but a delivered prospect must lie inside the licence. Keep the scored extent and
-        # clip only the geometry that is published.
-        licence_area = (
-            aoi.geometry.union_all()
-            if hasattr(aoi.geometry, "union_all")
-            else aoi.geometry.unary_union
-        )
-        aoi["geometry"] = aoi.geometry.buffer(CONTEXT_BUFFER_M)
         cells = vector_io.make_grid(aoi, GRID_CELL_M, epsg)
+        cells["geometry"] = cells.geometry.intersection(licence_area)
+        cells = cells[cells.geometry.notna() & ~cells.geometry.is_empty].reset_index(drop=True)
         self._grid_cells = len(cells)
         cells = self._score_cells(cells, ev, attr, epsg)
         grid_path = (
@@ -616,6 +1129,7 @@ class Phase04ProspectRanking(Phase):
         )
         vector_io.write_layer(cells, grid_path, layer=_GRID_LAYER)
         result.add_output(grid_path)
+        self._write_score_heatmaps(ctx, pdir, result, cells)
 
         # delineate PER CLASS BAND: contiguous A cells -> discrete A prospects, B cells -> B
         # prospects, C cells -> retained C prospects (D = below the C floor, not a prospect).
@@ -628,18 +1142,20 @@ class Phase04ProspectRanking(Phase):
             if not len(sub):
                 continue
             clusters = vector_io.dissolve_adjacent(sub)
-            assert clusters is not None  # sub is non-empty, so dissolve returns a GeoDataFrame
-            # "within", not "intersects": a cell belongs to exactly the cluster that covers it —
-            # "intersects" would also attach it to a neighbouring cluster it merely corner-touches,
-            # double-counting the cell into that cluster's max/mean scores.
+            assert clusters is not None
             joined = gpd.sjoin(sub, clusters, predicate="within", how="left")
             prospects.extend(self._build_prospects(clusters, joined, ev, attr, epsg, licence_area))
-            self._retain_field_context(ev)
+        self._retain_field_context(ev, licence_area, epsg)
         # global rank + ids across all bands (score first, then size)
         prospects.sort(key=lambda r: (r["max_score"], r["area_ha"]), reverse=True)
         for i, r in enumerate(prospects, start=1):
             r["rank"] = i
-            r["candidate_id"] = f"{_FEATURE_PREFIX}-{i:04d}"
+            prefix = (
+                _FEATURE_PREFIX
+                if str(ctx.config.storage_path) == "buduunkhad"
+                else f"{ctx.config.project.data_prefix_code}-PSP"
+            )
+            r["candidate_id"] = f"{prefix}-{i:04d}"
 
         # write the prospect polygons gpkg (02)
         prospect_path = (
@@ -685,26 +1201,32 @@ class Phase04ProspectRanking(Phase):
             return cells.geometry.intersects(geom) if geom is not None else falses
 
         def present(layer_names: list[str], buffer_m: float = 0.0, boundary: bool = False):
-            from shapely.ops import unary_union
+            import numpy as np
+            from shapely import STRtree
 
             geoms = []
             for name in layer_names:
                 g = ev.get(name)
                 if g is not None and len(g):
-                    m = (
-                        g.geometry.union_all()
-                        if hasattr(g.geometry, "union_all")
-                        else g.geometry.unary_union
-                    )
-                    # ``boundary`` scores CONTACTS (polygon edges) rather than blanket interiors,
-                    # so a map-covering unit does not flag every cell — it discriminates on the
-                    # favorable-contact setting the methodology intends.
-                    if boundary:
-                        m = m.boundary
-                    geoms.append(m.buffer(buffer_m) if buffer_m else m)
+                    for geometry in g.geometry:
+                        if geometry is None or geometry.is_empty:
+                            continue
+                        geoms.append(geometry.boundary if boundary else geometry)
             if not geoms:
                 return falses
-            return cells.geometry.intersects(unary_union(geoms))
+            tree = STRtree(geoms)
+            if buffer_m:
+                pairs = tree.query(
+                    cells.geometry.to_numpy(),
+                    predicate="dwithin",
+                    distance=buffer_m,
+                )
+            else:
+                pairs = tree.query(cells.geometry.to_numpy(), predicate="intersects")
+            matched = np.zeros(n, dtype=bool)
+            if pairs.size:
+                matched[np.unique(pairs[0])] = True
+            return pd.Series(matched, index=cells.index)
 
         def _has(layers: list[str]) -> bool:
             for x in layers:
@@ -722,8 +1244,15 @@ class Phase04ProspectRanking(Phase):
                     "geology_units_200k_polygon",
                     "intrusive_contacts_line",
                 ]
+            )
+            or attr.get("mapped_alteration") is not None,
+            "occurrence": _has(
+                [
+                    "mineral_occurrences_point",
+                    "mineralized_points_point",
+                    "prospectivity_target_zones_polygon",
+                ]
             ),
-            "occurrence": _has(["mineral_occurrences_point", "mineralized_points_point"]),
             "geochem": attr.get("geochem_union") is not None,
             "rs": attr.get("alteration") is not None,
             "structure": _has(
@@ -753,11 +1282,13 @@ class Phase04ProspectRanking(Phase):
                 GRID_CELL_M,
                 boundary=True,
             )
-            | present(["intrusive_contacts_line"], GRID_CELL_M),
+            | present(["intrusive_contacts_line"], GRID_CELL_M)
+            | hit(attr.get("mapped_alteration")),
             # occurrence (§6.3): a known occurrence / mineralized point in or near the cell.
             "occurrence": present(
                 ["mineral_occurrences_point", "mineralized_points_point"], OCCURRENCE_NEAR_M
-            ),
+            )
+            | present(["prospectivity_target_zones_polygon"]),
             # geochem (§6.4): inside an attribute-bearing geochem-anomaly polygon.
             "geochem": hit(attr.get("geochem_union")),
             # rs (§6.5): overlaps a focused ASTER/alteration polygon (attribute-evidence path).
@@ -783,8 +1314,28 @@ class Phase04ProspectRanking(Phase):
             cells[f"score_{key}"] = (f * points[key]).astype(int)
             cells[f"flag_{key}"] = f
             total = total + cells[f"score_{key}"]
+        cells["local_evidence_count"] = sum(
+            cells[f"flag_{criterion}"].astype(int) for criterion in _LOCAL_EVIDENCE_CRITERIA
+        ).astype(int)
         cells["score"] = total.astype(int)
         cells["priority"] = cells["score"].map(classify)
+        signature_labels = {
+            "geology": "GEO",
+            "occurrence": "OCC",
+            "geochem": "GCH",
+            "rs": "RS",
+            "structure": "STR",
+            "access": "ACC",
+        }
+        cells["evidence_signature"] = [
+            "+".join(
+                label
+                for criterion, label in signature_labels.items()
+                if bool(cells.iloc[index][f"flag_{criterion}"])
+            )
+            or "CONTEXT_ONLY"
+            for index in range(len(cells))
+        ]
         return cells
 
     #: Evidence layers the field-priority map needs: what a field lead has to see beside the
@@ -798,13 +1349,14 @@ class Phase04ProspectRanking(Phase):
         ("source_material_route_line", "routes"),
     )
 
-    def _retain_field_context(self, ev: dict) -> None:
+    def _retain_field_context(self, ev: dict, licence_area, epsg: int) -> None:
         """Keep the context geometries the field-priority map draws, once, as they are seen."""
 
         for layer, bucket in self._FIELD_CONTEXT_LAYERS:
             frame = ev.get(layer)
             if frame is None or not len(frame):
                 continue
+            frame = self._clip_frame_to_licence(frame, licence_area, epsg)
             existing = self._field_context.setdefault(bucket, [])
             existing.extend(
                 geometry
@@ -855,13 +1407,21 @@ class Phase04ProspectRanking(Phase):
             mean_score = round(float(members["score"].mean()), 1)
             cls = classify(max_score)
             geom = cl.geometry.intersection(licence_area)
-            if geom.is_empty:
+            if geom.is_empty or geom.area <= 1.0:
                 continue
             rep = geom.representative_point()
+            signatures = members["evidence_signature"].value_counts()
+            dominant_signature = str(signatures.index[0])
+            evidence_signature = (
+                dominant_signature
+                if len(signatures) == 1
+                else f"MIXED:{dominant_signature} ({int(signatures.iloc[0])}/{len(members)} cells)"
+            )
             row: dict = {
                 "_geometry": geom,
                 "rank": 0,  # filled after sort
                 "prospect_class": cls,
+                "evidence_signature": evidence_signature,
                 "area_ha": round(geom.area / 10_000.0, 2),
                 "max_score": max_score,
                 "mean_score": mean_score,
@@ -931,6 +1491,17 @@ class Phase04ProspectRanking(Phase):
         "source_material_observation_point": "08_ACCESS_SAFETY",
         "source_material_route_line": "08_ACCESS_SAFETY",
         "source_material_trench_pit_point": "08_ACCESS_SAFETY",
+        "registered_geochemical_anomaly": "04_GEOCHEMISTRY",
+        "mapped_alteration_polygon": "01_GEOLOGY",
+        "aster_high_alteration_support": "05_REMOTE_SENSING",
+        "remote_sensing_anomaly_polygon": "05_REMOTE_SENSING",
+        "lineament_interpretation_line": "02_STRUCTURE",
+        "outcrop_interpretation_polygon": "05_REMOTE_SENSING",
+        "access_track_line": "08_ACCESS_SAFETY",
+        "disturbance_surface_polygon": "08_ACCESS_SAFETY",
+        "contours": "06_TERRAIN",
+        "drainage_network": "06_TERRAIN",
+        "watersheds": "06_TERRAIN",
     }
 
     #: Phase 02 support: (filename marker, display name, ramp or "rgb"/None for a grey stretch).
@@ -938,43 +1509,101 @@ class Phase04ProspectRanking(Phase):
         (
             "ASTER_Alteration_Support_Class",
             "ASTER alteration support class",
-            "05_REMOTE_SENSING",
+            "11_RASTER_REMOTE_SENSING",
             "intensity",
         ),
-        ("Sentinel2_Geology_RGB", "Sentinel-2 geological composite", "05_REMOTE_SENSING", "rgb"),
+        (
+            "Sentinel2_Geology_RGB",
+            "Sentinel-2 geological composite",
+            "11_RASTER_REMOTE_SENSING",
+            "rgb",
+        ),
         (
             "KOMPSAT2_Pansharpened_Orthobasemap",
             "KOMPSAT-2 pansharpened basemap",
-            "05_REMOTE_SENSING",
+            "11_RASTER_REMOTE_SENSING",
             "rgb",
         ),
         (
             "ALOS-PALSAR_DEM_12p5m_UTM47N_Clip5km",
             "Terrain (ALOS-PALSAR DEM)",
-            "06_TERRAIN",
+            "12_RASTER_TERRAIN",
             "terrain",
         ),
-        ("ALOS-PALSAR_DEM_12p5m_UTM47N_Hillshade_Az315", "Hillshade 315 deg", "06_TERRAIN", None),
-        ("ALOS-PALSAR_DEM_12p5m_UTM47N_SlopeDeg", "Slope (degrees)", "06_TERRAIN", "slope"),
+        (
+            "ALOS-PALSAR_DEM_12p5m_UTM47N_Hillshade_Az315",
+            "Hillshade 315 deg",
+            "12_RASTER_TERRAIN",
+            None,
+        ),
+        (
+            "ALOS-PALSAR_DEM_12p5m_UTM47N_SlopeDeg",
+            "Slope (degrees)",
+            "12_RASTER_TERRAIN",
+            "slope",
+        ),
     )
 
-    #: Phase 02 vectors: (filename marker, group, colour, width).
-    _RS_SUPPORT_VECTORS: tuple[tuple[str, str, str, float], ...] = (
-        ("RemoteSensing_Anomalies", "05_REMOTE_SENSING", "220,80,20,255", 0.6),
-        ("KOMPSAT2_Lineament_Outcrop", "02_STRUCTURE", "180,20,180,255", 0.4),
-        ("DEM_Lineament_Draft", "02_STRUCTURE", "150,60,150,255", 0.3),
-        ("DEM_Drainage_Network", "06_TERRAIN", "30,120,220,255", 0.3),
+    #: Class -> (display name, outline colour, width, dashed). The score heatmap carries colour;
+    #: candidate polygons remain outline-only so they identify discrete work areas without hiding
+    #: the evidence, imagery or within-prospect score variation beneath them.
+    _CLASS_LAYERS: tuple[tuple[str, str, str, float, bool], ...] = (
+        ("A", "A priority boundary (score >= 75)", "15,15,15,255", 1.25, False),
+        ("B", "B priority boundary (55-74)", "20,20,20,245", 0.95, True),
+        ("C", "C retained boundary (35-54)", "65,65,65,220", 0.65, True),
+        ("D", "D low-priority boundary (< 35)", "105,105,105,180", 0.45, True),
     )
 
-    #: Class -> (display name, outline colour). Separate layers rather than one styled layer:
-    #: a field lead switches on the A prospects and plans around those, and a rule-based style
-    #: cannot be turned off one class at a time.
-    _CLASS_LAYERS: tuple[tuple[str, str, str], ...] = (
-        ("A", "A_PRIORITY (score >= 75)", "200,0,0,255"),
-        ("B", "B_PRIORITY (55-74)", "230,120,0,255"),
-        ("C", "C_DATA_GAP (35-54)", "200,190,0,255"),
-        ("D", "D_LOW_PRIORITY (< 35)", "140,140,140,255"),
-    )
+    _DEFAULT_VISIBLE_OVERLAYS = {
+        "license_boundary",
+        "faults_structures_line",
+        "dyke_vein_line",
+        "mineral_occurrences_point",
+        "mineralized_points_point",
+        "remote_sensing_anomaly_polygon",
+    }
+
+    def _append_phase02_display_vectors(
+        self,
+        ctx: RunContext,
+        overlay_path: Path,
+        *,
+        licence_area,
+        epsg: int,
+    ) -> int:
+        """Copy every drawable Phase 02 vector into the licence-clipped Phase 04 overlay."""
+
+        phase02 = ctx.optional_phase_dir("02")
+        if phase02 is None or not phase02.is_dir():
+            return 0
+        existing = (
+            set(vector_io.list_gpkg_layers(overlay_path)) if overlay_path.is_file() else set()
+        )
+        written = 0
+        for package in sorted(phase02.rglob("*.gpkg")):
+            for source_layer in vector_io.list_gpkg_layers(package):
+                try:
+                    frame = vector_io.read_layer(package, source_layer)
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"Phase 02 display layer {package.name}:{source_layer} is unreadable"
+                    ) from exc
+                if not hasattr(frame, "geometry") or frame.empty:
+                    continue
+                frame = self._clip_frame_to_licence(frame, licence_area, epsg)
+                if frame.empty:
+                    continue
+                target_layer = source_layer
+                if target_layer in existing:
+                    target_layer = f"phase02_{source_layer}"
+                vector_io.write_layer(frame, overlay_path, layer=target_layer, mode="w")
+                existing.add(target_layer)
+                written += len(frame)
+        if written:
+            self._notes.append(
+                f"Phase 02 QGIS display vectors clipped to the licence: {written} feature(s)."
+            )
+        return written
 
     def _write_ranking_project(
         self, ctx: RunContext, pdir: Path, result: PhaseResult, *, prospect_path: Path | None
@@ -1001,54 +1630,108 @@ class Phase04ProspectRanking(Phase):
         def rel(path: Path) -> str:
             return Path(os.path.relpath(path, qgz_path.parent)).as_posix()
 
-        layers: list[qgis_project.QgzLayer] = []
+        # QGIS layer trees are top-to-bottom. Keep control and candidate outlines above the
+        # evidence, the evidence above the translucent score surface, and imagery at the bottom.
+        # This makes switching a layer on informative instead of letting the next polygon fill
+        # silently cover it.
+        control_layers: list[qgis_project.QgzLayer] = []
+        prospect_layers: list[qgis_project.QgzLayer] = []
+        evidence_layers: list[qgis_project.QgzLayer] = []
+        surface_layers: list[qgis_project.QgzLayer] = []
+        raster_layers: list[qgis_project.QgzLayer] = []
         overlay = self._overlay_path(ctx, pdir)
         if overlay is not None and overlay.is_file():
             for layer_name in vector_io.list_gpkg_layers(overlay):
                 geometry = self._layer_geometry(overlay, layer_name)
                 if geometry is None:
                     continue
-                layers.append(
-                    qgis_project.QgzLayer(
-                        name=layer_name,
-                        source=f"{rel(overlay)}|layername={layer_name}",
-                        geometry=geometry,
-                        symbol=self._overlay_symbol(geometry, layer_name),
-                        visible=layer_name == "license_boundary",
-                        group=self._OVERLAY_GROUPS.get(layer_name, "01_GEOLOGY"),
-                        hide_when_closer_than=self._regional_scale_floor(overlay, layer_name),
-                    )
+                canonical_name = layer_name.removeprefix("phase02_")
+                layer = qgis_project.QgzLayer(
+                    name=layer_name,
+                    source=f"{rel(overlay)}|layername={layer_name}",
+                    geometry=geometry,
+                    symbol=self._overlay_symbol(geometry, canonical_name),
+                    visible=canonical_name in self._DEFAULT_VISIBLE_OVERLAYS,
+                    group=self._OVERLAY_GROUPS.get(canonical_name, "01_GEOLOGY"),
+                    hide_when_closer_than=self._regional_scale_floor(overlay, layer_name),
                 )
+                if canonical_name == "license_boundary":
+                    control_layers.append(layer)
+                else:
+                    evidence_layers.append(layer)
 
-        terrain_name = self._append_rs_support(ctx, layers, rel)
+        self._append_geochem_raster_support(pdir, raster_layers, rel)
+        terrain_name = self._append_rs_support(ctx, pdir, result, raster_layers, rel)
 
         grid = self._grid_path(ctx, pdir)
         if grid is not None and grid.is_file():
-            layers.append(
+            surface_layers.append(
                 qgis_project.QgzLayer(
-                    name="evidence_score_grid",
+                    name="Scored-cell grid (query only)",
                     source=f"{rel(grid)}|layername={_GRID_LAYER}",
                     geometry="MultiPolygon",
-                    symbol=qgis_project.polygon_outline("90,90,90,255", 0.15),
+                    symbol=qgis_project.polygon_outline("255,255,255,100", 0.08),
                     visible=False,
-                    group="09_PROSPECT_CANDIDATES",
+                    group="09_EVIDENCE_SCORE_SURFACE",
                 )
             )
 
-        # The prospects last, so they draw on top of everything that scored them.
+        score_heatmap = self._score_heatmap_path(ctx, pdir)
+        if score_heatmap.is_file():
+            surface_layers.insert(
+                0,
+                qgis_project.QgzLayer(
+                    name="Prospectivity score heatmap (0-100)",
+                    source=rel(score_heatmap),
+                    geometry="Raster",
+                    provider="gdal",
+                    raster_style=qgis_project.pseudocolor_style(
+                        0.0, 100.0, ramp="prospect_score", opacity=0.58
+                    ),
+                    visible=True,
+                    group="09_EVIDENCE_SCORE_SURFACE",
+                ),
+            )
+        breadth_heatmap = self._breadth_heatmap_path(ctx, pdir)
+        if breadth_heatmap.is_file():
+            surface_layers.append(
+                qgis_project.QgzLayer(
+                    name="Local evidence breadth (0-6 criteria; alternative view)",
+                    source=rel(breadth_heatmap),
+                    geometry="Raster",
+                    provider="gdal",
+                    raster_style=qgis_project.pseudocolor_style(
+                        0.0,
+                        float(len(_LOCAL_EVIDENCE_CRITERIA)),
+                        ramp="evidence_breadth",
+                        opacity=0.62,
+                    ),
+                    visible=False,
+                    group="09_EVIDENCE_SCORE_SURFACE",
+                )
+            )
+
         if prospect_path is not None and prospect_path.is_file():
-            for code, display, colour in self._CLASS_LAYERS:
-                layers.append(
+            for code, display, outline, width, dashed in self._CLASS_LAYERS:
+                prospect_layers.append(
                     qgis_project.QgzLayer(
                         name=display,
                         source=f"{rel(prospect_path)}|layername={_PROSPECT_LAYER}",
                         geometry="MultiPolygon",
-                        symbol=qgis_project.polygon_outline(colour, 0.9),
+                        symbol=qgis_project.polygon_outline(outline, width, dash=dashed),
                         subset_string=f"prospect_class = '{code}'",
                         visible=code in ("A", "B"),
                         group="10_FINAL_PROSPECTS",
                     )
                 )
+
+        layers = [
+            *control_layers,
+            *prospect_layers,
+            *evidence_layers,
+            *surface_layers,
+            *raster_layers,
+        ]
 
         qgis_project.write_layered_qgz(
             qgz_path,
@@ -1061,7 +1744,46 @@ class Phase04ProspectRanking(Phase):
         result.add_output(qgz_path)
         return len(layers)
 
-    def _append_rs_support(self, ctx: RunContext, layers: list, rel) -> str | None:
+    @staticmethod
+    def _append_geochem_raster_support(pdir: Path, layers: list, rel) -> None:
+        """Add the registered rendered geochemistry grids copied into this phase."""
+
+        import rasterio
+
+        from mining_pipeline.core import qgis_project
+        from mining_pipeline.core.drone_survey import display_range
+
+        source_dir = pdir / "01_Evidence_Overlay" / "Registered_Geochemistry_Rasters"
+        if not source_dir.is_dir():
+            return
+        for path in sorted(source_dir.glob("*_PPM_Grid.tif")):
+            with rasterio.open(path) as reader:
+                band_count = reader.count
+            if band_count >= 3:
+                low, high = display_range(path, bands=(1, 2, 3))
+                style = qgis_project.rgb_style(minimum=low, maximum=high)
+            else:
+                style = qgis_project.pseudocolor_style(*display_range(path), ramp="intensity")
+            layers.append(
+                qgis_project.QgzLayer(
+                    name=path.stem.replace("_", " "),
+                    source=rel(path),
+                    geometry="Raster",
+                    provider="gdal",
+                    raster_style=style,
+                    visible=False,
+                    group="13_RASTER_GEOCHEMISTRY",
+                )
+            )
+
+    def _append_rs_support(
+        self,
+        ctx: RunContext,
+        pdir: Path,
+        result: PhaseResult,
+        layers: list,
+        rel,
+    ) -> str | None:
         """Phase 02 remote sensing and terrain, and the raster the 3D review scene drapes onto.
 
         Phase 04's 3D is target-planning 3D: whether a prospect sits on an intrusive margin,
@@ -1076,17 +1798,29 @@ class Phase04ProspectRanking(Phase):
         if phase02 is None or not phase02.is_dir():
             return None
         rasters = {p.name: p for p in phase02.rglob("*.tif")}
-        vectors = {p.name: p for p in phase02.rglob("*.gpkg")}
         terrain_name: str | None = None
+        clipped_dir = pdir / "01_Evidence_Overlay" / "Phase02_Licence_Clipped_Rasters"
 
         for marker, display, group, ramp in self._RS_SUPPORT:
-            path = next((p for name, p in sorted(rasters.items()) if marker in name), None)
-            if path is None:
+            source = next((p for name, p in sorted(rasters.items()) if marker in name), None)
+            if source is None:
                 continue
+            path = self._write_licence_clipped_raster(
+                source,
+                clipped_dir / source.name,
+                target_epsg=ctx.config.target_epsg,
+            )
+            if path is None:
+                self._notes.append(
+                    f"Phase 02 display raster does not overlap the licence: {source.name}"
+                )
+                continue
+            result.add_output(path)
             if ramp == "rgb":
-                style = qgis_project.rgb_style()
+                low, high = display_range(path, bands=(1, 2, 3))
+                style = qgis_project.rgb_style(minimum=low, maximum=high)
             elif ramp is None:
-                style = qgis_project.gray_style(0.0, 255.0)
+                style = qgis_project.gray_style(*display_range(path))
             else:
                 style = qgis_project.pseudocolor_style(*display_range(path), ramp=ramp)
             if terrain_name is None and "DEM" in marker and "Clip" in marker:
@@ -1097,35 +1831,12 @@ class Phase04ProspectRanking(Phase):
                     source=rel(path),
                     geometry="Raster",
                     provider="gdal",
-                    visible=False,
+                    visible=marker == "Sentinel2_Geology_RGB",
                     group=group,
                     raster_style=style,
                 )
             )
 
-        for marker, group, colour, width in self._RS_SUPPORT_VECTORS:
-            path = next((p for name, p in sorted(vectors.items()) if marker in name), None)
-            if path is None:
-                continue
-            for layer_name in vector_io.list_gpkg_layers(path):
-                geometry = self._layer_geometry(path, layer_name)
-                if geometry is None:
-                    continue
-                symbol = (
-                    qgis_project.polygon_outline(colour, width)
-                    if geometry.endswith("Polygon")
-                    else qgis_project.line_symbol(colour, width)
-                )
-                layers.append(
-                    qgis_project.QgzLayer(
-                        name=layer_name,
-                        source=f"{rel(path)}|layername={layer_name}",
-                        geometry=geometry,
-                        symbol=symbol,
-                        visible=False,
-                        group=group,
-                    )
-                )
         return terrain_name
 
     @staticmethod
@@ -1138,7 +1849,7 @@ class Phase04ProspectRanking(Phase):
             frame = gpd.read_file(path, layer=layer, rows=1)
         except Exception:
             return None
-        if frame.empty or frame.geometry.iloc[0] is None:
+        if frame.empty or not hasattr(frame, "geometry") or frame.geometry.iloc[0] is None:
             return None
         return {
             "Point": "MultiPoint",
@@ -1154,12 +1865,29 @@ class Phase04ProspectRanking(Phase):
         from mining_pipeline.core import qgis_project
 
         if geometry.endswith("LineString"):
-            colour = "40,90,190,255" if "route" in layer else "20,20,20,255"
-            return qgis_project.line_symbol(colour, 0.4)
+            if "drainage" in layer:
+                return qgis_project.line_symbol("0,105,210,255", 0.45)
+            if "route" in layer or "track" in layer:
+                return qgis_project.line_symbol("30,90,205,255", 0.65, dash=True)
+            if "dyke" in layer or "vein" in layer:
+                return qgis_project.line_symbol("215,0,125,255", 0.75)
+            if "lineament" in layer:
+                return qgis_project.line_symbol("120,35,175,255", 0.55, dash=True)
+            return qgis_project.line_symbol("20,20,20,255", 0.6)
         if geometry.endswith("Polygon"):
-            colour = "227,26,28,255" if layer == "license_boundary" else "120,110,90,255"
-            return qgis_project.polygon_outline(colour, 0.8 if layer == "license_boundary" else 0.3)
-        return qgis_project.point_symbol("200,20,20,255", 2.0)
+            if layer == "license_boundary":
+                return qgis_project.polygon_fill("255,255,255,0", "20,45,190,255", 1.2)
+            if "remote_sensing_anomaly" in layer or "aster_high" in layer:
+                return qgis_project.polygon_outline("255,255,255,235", 0.8, dash=True)
+            if "alteration" in layer:
+                return qgis_project.polygon_fill("215,35,145,45", "170,0,100,255", 0.65)
+            if "geochemical" in layer:
+                return qgis_project.polygon_fill("0,175,185,45", "0,110,125,255", 0.65)
+            if "outcrop" in layer:
+                return qgis_project.polygon_fill("120,70,35,35", "100,45,20,255", 0.55)
+            return qgis_project.polygon_fill("125,115,90,20", "85,75,55,220", 0.35)
+        colour = "145,0,180,255" if "occurrence" in layer else "220,25,35,255"
+        return qgis_project.point_symbol(colour, 2.2)
 
     def _overlay_path(self, ctx: RunContext, pdir: Path) -> Path | None:
         name = naming.data_name(
@@ -1180,6 +1908,32 @@ class Phase04ProspectRanking(Phase):
             ext="gpkg",
         )
         return pdir / "03_Scoring_Matrix" / name
+
+    def _score_heatmap_path(self, ctx: RunContext, pdir: Path) -> Path:
+        return (
+            pdir
+            / "03_Scoring_Matrix"
+            / naming.data_name(
+                ctx.config.data_prefix,
+                "Prospectivity_Score_Heatmap",
+                crs_or_param=naming.epsg_tag(ctx.config.target_epsg),
+                version=1,
+                ext="tif",
+            )
+        )
+
+    def _breadth_heatmap_path(self, ctx: RunContext, pdir: Path) -> Path:
+        return (
+            pdir
+            / "03_Scoring_Matrix"
+            / naming.data_name(
+                ctx.config.data_prefix,
+                "Local_Evidence_Breadth_Heatmap",
+                crs_or_param=naming.epsg_tag(ctx.config.target_epsg),
+                version=1,
+                ext="tif",
+            )
+        )
 
     #: A layer reaching more than this many times the licence's width is regional context: it is
     #: about the setting rather than the ground being ranked.
@@ -1383,6 +2137,120 @@ class Phase04ProspectRanking(Phase):
         "terrain_risk",
     ]
 
+    def _pdf_score_heatmap_layers(self, ctx: RunContext, pdir: Path) -> list[pdf_map.MapLayer]:
+        """Display-bin the exact score cells for the small dependency-free PDF renderer."""
+
+        grid_path = self._grid_path(ctx, pdir)
+        if grid_path is None or not grid_path.is_file():
+            return []
+        grid = vector_io.read_layer(grid_path, _GRID_LAYER)
+        if grid.empty or "score" not in grid:
+            return []
+        layers: list[pdf_map.MapLayer] = []
+        for lower, upper, label, colour in _PDF_SCORE_HEAT_BINS:
+            selected = grid[(grid["score"] >= lower) & (grid["score"] <= upper)]
+            geometries = tuple(
+                geometry
+                for geometry in selected.geometry
+                if isinstance(geometry, BaseGeometry) and not geometry.is_empty
+            )
+            if not geometries:
+                continue
+            layers.append(
+                pdf_map.MapLayer(
+                    name=label,
+                    geometries=geometries,
+                    stroke=colour,
+                    fill=colour,
+                    line_width=0.1,
+                    show_in_legend=False,
+                )
+            )
+        return layers
+
+    def _pdf_context_layers(self, *, include_routes: bool) -> list[pdf_map.MapLayer]:
+        """High-contrast context drawn above the heatmap, with white casings for dark cells."""
+
+        layers: list[pdf_map.MapLayer] = []
+        routes = tuple(self._field_context.get("routes", ()))
+        if include_routes and routes:
+            layers.extend(
+                (
+                    pdf_map.MapLayer(
+                        name="Mapped routes casing",
+                        geometries=routes,
+                        stroke=(1.0, 1.0, 1.0),
+                        line_width=2.0,
+                        dashed=True,
+                        show_in_legend=False,
+                    ),
+                    pdf_map.MapLayer(
+                        name="Mapped routes/tracks",
+                        geometries=routes,
+                        stroke=(0.05, 0.22, 0.62),
+                        line_width=0.9,
+                        dashed=True,
+                    ),
+                )
+            )
+        structures = tuple(self._field_context.get("structures", ()))
+        if structures:
+            layers.extend(
+                (
+                    pdf_map.MapLayer(
+                        name="Structures casing",
+                        geometries=structures,
+                        stroke=(1.0, 1.0, 1.0),
+                        line_width=1.35,
+                        show_in_legend=False,
+                    ),
+                    pdf_map.MapLayer(
+                        name="Faults, dykes and veins",
+                        geometries=structures,
+                        stroke=(0.04, 0.04, 0.04),
+                        line_width=0.55,
+                    ),
+                )
+            )
+        occurrences = tuple(self._field_context.get("occurrences", ()))
+        if occurrences:
+            layers.append(
+                pdf_map.MapLayer(
+                    name="Known occurrences",
+                    geometries=occurrences,
+                    stroke=(0.78, 0.0, 0.68),
+                    fill=(1.0, 1.0, 1.0),
+                    line_width=1.4,
+                )
+            )
+        return layers
+
+    @staticmethod
+    def _pdf_prospect_boundary_layers(prospects: list[dict]) -> list[pdf_map.MapLayer]:
+        layers: list[pdf_map.MapLayer] = []
+        for prospect_class, stroke, width, dashed in (
+            ("C", (0.30, 0.30, 0.30), 0.65, True),
+            ("B", (0.08, 0.08, 0.08), 0.95, True),
+            ("A", (0.03, 0.03, 0.03), 1.45, False),
+        ):
+            geometries = tuple(
+                prospect["_geometry"]
+                for prospect in prospects
+                if prospect.get("prospect_class") == prospect_class
+                and isinstance(prospect.get("_geometry"), BaseGeometry)
+            )
+            if geometries:
+                layers.append(
+                    pdf_map.MapLayer(
+                        name=f"Class {prospect_class} prospect boundary",
+                        geometries=geometries,
+                        stroke=stroke,
+                        line_width=width,
+                        dashed=dashed,
+                    )
+                )
+        return layers
+
     def _write_field_priority_map(
         self, ctx: RunContext, pdir: Path, result: PhaseResult, *, prospects: list[dict]
     ) -> None:
@@ -1398,7 +2266,10 @@ class Phase04ProspectRanking(Phase):
             / "05_A_B_C_D_Field_Priority"
             / f"{ctx.config.data_prefix}_Phase4_Field_Priority_Map.pdf"
         )
-        layers: list[pdf_map.MapLayer] = []
+        heatmap_layers = self._pdf_score_heatmap_layers(ctx, pdir)
+        layers: list[pdf_map.MapLayer] = [*heatmap_layers]
+        layers.extend(self._pdf_context_layers(include_routes=True))
+        layers.extend(self._pdf_prospect_boundary_layers(prospects))
         if self._boundary_geometries:
             layers.append(
                 pdf_map.MapLayer(
@@ -1408,54 +2279,15 @@ class Phase04ProspectRanking(Phase):
                     line_width=1.8,
                 )
             )
-        for bucket, name, stroke, width in (
-            ("routes", "Mapped routes/tracks", (0.15, 0.35, 0.75), 1.0),
-            ("structures", "Faults, dykes and veins", (0.25, 0.25, 0.25), 0.5),
-        ):
-            geometries = tuple(self._field_context.get(bucket, ()))
-            if geometries:
-                layers.append(
-                    pdf_map.MapLayer(
-                        name=name, geometries=geometries, stroke=stroke, line_width=width
-                    )
-                )
-        occurrences = tuple(self._field_context.get("occurrences", ()))
-        if occurrences:
-            layers.append(
-                pdf_map.MapLayer(
-                    name="Known occurrences",
-                    geometries=occurrences,
-                    stroke=(0.60, 0.10, 0.60),
-                    line_width=1.4,
-                )
-            )
-        for prospect_class, stroke, fill in (
-            ("C", (0.72, 0.58, 0.00), (0.98, 0.93, 0.66)),
-            ("B", (0.85, 0.35, 0.00), (0.98, 0.80, 0.55)),
-            ("A", (0.70, 0.00, 0.00), (0.96, 0.62, 0.62)),
-        ):
-            geometries = tuple(
-                prospect["_geometry"]
-                for prospect in prospects
-                if prospect.get("prospect_class") == prospect_class
-                and isinstance(prospect.get("_geometry"), BaseGeometry)
-            )
-            if geometries:
-                layers.append(
-                    pdf_map.MapLayer(
-                        name=f"Class {prospect_class} field priority",
-                        geometries=geometries,
-                        stroke=stroke,
-                        fill=fill,
-                        line_width=1.2,
-                    )
-                )
 
         labels = [
             pdf_map.MapLabel(
                 x=float(prospect["_geometry"].representative_point().x),
                 y=float(prospect["_geometry"].representative_point().y),
-                text=str(prospect.get("candidate_id", "")),
+                text=(
+                    f"{str(prospect.get('candidate_id', ''))[-4:]} "
+                    f"{int(prospect.get('max_score', 0))}"
+                ),
             )
             for prospect in prospects
             if prospect.get("prospect_class") in self._EVIDENCE_SHEET_CLASSES
@@ -1479,12 +2311,16 @@ class Phase04ProspectRanking(Phase):
             run_id=ctx.run_id,
             layers=tuple(layers),
             labels=tuple(labels),
+            color_ramps=(_PDF_SCORE_RAMP,) if heatmap_layers else (),
             notes=(
-                "Class A and B prospects are labelled; C is shown for context and D is omitted.",
+                "Labels show candidate ID suffix and maximum score; C is retained for context "
+                "and D is omitted.",
+                "Colour is the exact 0-100 cell score; no spatial smoothing or inferred values.",
                 "Routes are historical source-material tracks, not a verified access assessment.",
             ),
-            footer=f"{PROSPECT_VALIDATION}. Desktop prioritisation for field planning only.",
+            footer="Preliminary - not ore proof. Desktop prioritisation for field planning only.",
             empty_message="No ranked prospects were delineated.",
+            clip_boundary=self._boundary_geometries or None,
         )
         result.add_output(path)
 
@@ -1741,12 +2577,10 @@ class Phase04ProspectRanking(Phase):
             / "05_A_B_C_D_Field_Priority"
             / f"{ctx.config.register_prefix}_Preliminary_Prospect_Ranking_Map.pdf"
         )
-        class_styles = {
-            "A": ((0.70, 0.00, 0.00), (0.96, 0.65, 0.65)),
-            "B": ((0.85, 0.35, 0.00), (0.98, 0.77, 0.48)),
-            "C": ((0.72, 0.58, 0.00), (0.98, 0.91, 0.54)),
-        }
-        layers: list[pdf_map.MapLayer] = []
+        heatmap_layers = self._pdf_score_heatmap_layers(ctx, pdir)
+        layers: list[pdf_map.MapLayer] = [*heatmap_layers]
+        layers.extend(self._pdf_context_layers(include_routes=False))
+        layers.extend(self._pdf_prospect_boundary_layers(prospects))
         if self._boundary_geometries:
             layers.append(
                 pdf_map.MapLayer(
@@ -1756,26 +2590,10 @@ class Phase04ProspectRanking(Phase):
                     line_width=1.8,
                 )
             )
-        for prospect_class in ("A", "B", "C"):
-            geometries = tuple(
-                prospect["_geometry"]
-                for prospect in prospects
-                if prospect.get("prospect_class") == prospect_class
-                and isinstance(prospect.get("_geometry"), BaseGeometry)
-            )
-            if geometries:
-                stroke, fill = class_styles[prospect_class]
-                layers.append(
-                    pdf_map.MapLayer(
-                        name=f"Class {prospect_class} automated prospect",
-                        geometries=geometries,
-                        stroke=stroke,
-                        fill=fill,
-                        line_width=1.1,
-                    )
-                )
         labels: list[pdf_map.MapLabel] = []
-        for prospect in prospects[:50]:
+        for prospect in (item for item in prospects if item.get("prospect_class") == "A"):
+            if len(labels) >= 50:
+                break
             geometry = prospect.get("_geometry")
             if not isinstance(geometry, BaseGeometry) or geometry.is_empty:
                 continue
@@ -1784,11 +2602,16 @@ class Phase04ProspectRanking(Phase):
                 pdf_map.MapLabel(
                     x=float(point.x),
                     y=float(point.y),
-                    text=str(prospect.get("candidate_id", "")),
+                    text=(
+                        f"{str(prospect.get('candidate_id', ''))[-4:]} "
+                        f"{int(prospect.get('max_score', 0))}"
+                    ),
                 )
             )
         notes = (
-            "Fixed-grid automated candidate ranking; optional reviewed polygons remain separate.",
+            "Fixed-grid score shown as a continuous 0-100 chroma; candidate outlines remain "
+            "discrete and queryable.",
+            "Blue is lower and red is higher; no spatial smoothing or inferred score between cells.",
             (
                 "No A/B/C prospect polygons were produced; all cells remained class D."
                 if not prospects
@@ -1807,6 +2630,7 @@ class Phase04ProspectRanking(Phase):
             run_id=ctx.run_id,
             layers=tuple(layers),
             labels=tuple(labels),
+            color_ramps=(_PDF_SCORE_RAMP,) if heatmap_layers else (),
             notes=notes,
             footer="Preliminary support evidence only - not ore proof or an operational decision.",
             empty_message=(
@@ -1814,6 +2638,7 @@ class Phase04ProspectRanking(Phase):
                 if ctx.dry_run
                 else "No automated prospect geometry was produced; see the data-gap register."
             ),
+            clip_boundary=self._boundary_geometries or None,
         )
         result.add_output(path)
 
@@ -1838,7 +2663,7 @@ class Phase04ProspectRanking(Phase):
             f"(The master v9 §5 lifecycle matrix — which adds field/pXRF and drone criteria — is "
             f"used at Phase 10 final ranking, not here; see "
             f"config/methodology/discrepancies.json, METH-DISC-006.)\n\n"
-            f"Grid {int(GRID_CELL_M)} m over the licence + {int(CONTEXT_BUFFER_M)} m context; each cell "
+            f"Grid {int(GRID_CELL_M)} m clipped to the licence; each cell "
             f"scores a criterion's full weight when its evidence is present (occurrence proximity "
             f"{int(OCCURRENCE_NEAR_M)} m). Access remains a zero-scored data gap until a separately "
             f"reviewed exact-role adapter admits authoritative road evidence. Geology scores near unit "
@@ -1862,11 +2687,13 @@ class Phase04ProspectRanking(Phase):
             f"authoritative road evidence. `confidence` (5) grades evidence completeness. "
             f"Field/pXRF/drone evidence enters at Phases 05-06 and is scored by the v9 §5 "
             f"lifecycle matrix at Phase 10.\n\n"
-            f"## Ranking map\n`..._Preliminary_Prospect_Ranking_Map.pdf` is a QGIS print layout "
-            f"over the prospect polygons (human deliverable); the pipeline emits the polygons, "
-            f"ranking table, compatibility decision matrix and data-gap register. Legacy workbook "
-            f"and column names are retained for compatibility; their values are evidence-based "
-            f"automated rankings, not proof of mineralization.\n",
+            f"## Ranking map\n`..._Preliminary_Prospect_Ranking_Map.pdf` carries the fixed 0-100 "
+            f"score chroma (blue low to red high), candidate boundaries and mapped context. The "
+            f"GeoTIFF uses exact scored-cell values without spatial smoothing; the QGIS project "
+            f"keeps the score surface translucent and provides evidence breadth as an alternative "
+            f"view. The polygons, ranking table, compatibility decision matrix and data-gap "
+            f"register remain queryable controls. Legacy names are retained for compatibility; "
+            f"their values are evidence-based automated rankings, not proof of mineralization.\n",
             encoding="utf-8",
         )
         result.add_output(note)

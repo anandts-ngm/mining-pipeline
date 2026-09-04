@@ -17,17 +17,16 @@ from pydantic import (
     model_validator,
 )
 
-from mining_pipeline.ai.fingerprint import sha256_value
 from mining_pipeline.core.boundary_validation import load_boundary_acceptance
 from mining_pipeline.core.evidence_manifest import (
     EvidenceAuthorityResolver,
-    EvidenceLifecycleState,
     EvidenceManifestBinding,
     EvidenceRole,
     ResolvedEvidence,
     evidence_bindings,
 )
 from mining_pipeline.core.execution_policy import ExecutionMode
+from mining_pipeline.core.fingerprints import sha256_value
 from mining_pipeline.core.georeference import load_georeference_acceptance
 from mining_pipeline.core.run_artifacts import sha256_file
 from mining_pipeline.core.run_storage import (
@@ -340,8 +339,6 @@ class _DepositModelAssessmentIdentity(_StrictModel):
     recommended_validation: tuple[NonEmpty, ...] = Field(min_length=1)
     criterion_scores: tuple[DepositModelCriterionScore, ...] = ()
     draft_score: float | None = Field(default=None, ge=0, le=100)
-    proposing_job_id: NonEmpty | None = None
-    proposing_response_id: NonEmpty | None = None
     component: Literal["buduunkhad.phase03.deposit-model-assessment-v1"] = (
         "buduunkhad.phase03.deposit-model-assessment-v1"
     )
@@ -371,8 +368,6 @@ class _DepositModelAssessmentIdentity(_StrictModel):
             item.relationship is EvidenceRelationship.SUPPORTING for item in self.evidence_groups
         ):
             raise ValueError("deposit-model assessment requires supporting evidence")
-        if (self.proposing_job_id is None) != (self.proposing_response_id is None):
-            raise ValueError("AI proposal job and response identities must be paired")
         if self.format_version == "1.0.0":
             if self.criterion_scores:
                 raise ValueError("legacy deposit-model assessments cannot contain criterion scores")
@@ -433,7 +428,6 @@ class DepositModelAssessment(_DepositModelAssessmentIdentity):
 
 
 class CritiqueOrigin(StrEnum):
-    AI_INDEPENDENT = "ai-independent"
     HUMAN_INDEPENDENT = "human-independent"
 
 
@@ -451,8 +445,6 @@ class _DepositModelCritiqueIdentity(_StrictModel):
     origin: CritiqueOrigin
     critic_authorization_id: NonEmpty | None = None
     critiqued_at: datetime
-    critique_job_id: NonEmpty | None = None
-    critique_response_id: NonEmpty | None = None
     conclusion: CritiqueConclusion
     findings: tuple[NonEmpty, ...] = Field(min_length=1)
     limitations: tuple[NonEmpty, ...] = ()
@@ -464,17 +456,8 @@ class _DepositModelCritiqueIdentity(_StrictModel):
             raise ValueError("critique time must be timezone-aware")
         if self.critiqued_at.utcoffset() != UTC.utcoffset(None):
             raise ValueError("critique time must be recorded in UTC")
-        ai = self.origin is CritiqueOrigin.AI_INDEPENDENT
-        if ai != bool(self.critique_job_id and self.critique_response_id):
-            raise ValueError("AI critique requires its separate job and response identities")
-        if ai and self.critic_authorization_id is not None:
-            raise ValueError("AI critique cannot claim a human authorization identity")
-        if not ai and (
-            self.critic_authorization_id is None
-            or self.critique_job_id is not None
-            or self.critique_response_id is not None
-        ):
-            raise ValueError("human critique requires authorization and no AI job identity")
+        if self.critic_authorization_id is None:
+            raise ValueError("human critique requires an authorization identity")
         if tuple(sorted(set(self.findings))) != self.findings:
             raise ValueError("critique findings must be unique and ordered")
         if tuple(sorted(set(self.limitations))) != self.limitations:
@@ -656,8 +639,6 @@ def create_deposit_model_assessment(
     recommended_validation: tuple[str, ...],
     criterion_scores: tuple[DepositModelCriterionScore, ...],
     draft_score: float | None = None,
-    proposing_job_id: str | None = None,
-    proposing_response_id: str | None = None,
 ) -> DepositModelAssessment:
     resolved = resolver.resolve_selected(evidence_manifest_ids)
     selected_ids = tuple(
@@ -669,12 +650,9 @@ def create_deposit_model_assessment(
     for evidence_id in selected_ids:
         item = by_id[evidence_id]
         item.verify_current_artifact()
-        if (
-            item.record.lifecycle_state is not EvidenceLifecycleState.ACCEPTED_EVIDENCE
-            or "03" not in item.record.eligible_phases
-        ):
+        if "03" not in item.record.eligible_phases:
             raise Phase03ScienceError(
-                f"deposit-model evidence is not accepted for Phase 03: {evidence_id}"
+                f"deposit-model evidence is not eligible for Phase 03: {evidence_id}"
             )
     effective_score = (
         sum(item.proposed_points for item in criterion_scores)
@@ -693,8 +671,6 @@ def create_deposit_model_assessment(
         recommended_validation=tuple(sorted(set(recommended_validation))),
         criterion_scores=criterion_scores,
         draft_score=effective_score,
-        proposing_job_id=proposing_job_id,
-        proposing_response_id=proposing_response_id,
     )
 
 
@@ -707,18 +683,9 @@ def create_deposit_model_critique(
     conclusion: CritiqueConclusion,
     findings: tuple[str, ...],
     critic_authorization_id: str | None = None,
-    critique_job_id: str | None = None,
-    critique_response_id: str | None = None,
     limitations: tuple[str, ...] = (),
 ) -> DepositModelCritique:
     assessment = load_deposit_model_assessment(assessment_path)
-    if assessment.proposing_job_id is not None and critique_job_id == assessment.proposing_job_id:
-        raise Phase03ScienceError("independent critique must use a separate job identity")
-    if (
-        assessment.proposing_response_id is not None
-        and critique_response_id == assessment.proposing_response_id
-    ):
-        raise Phase03ScienceError("independent critique must use a separate response identity")
     return DepositModelCritique.create(
         assessment_id=assessment.assessment_id,
         assessment_file_sha256=sha256_file(Path(assessment_path)),
@@ -727,8 +694,6 @@ def create_deposit_model_critique(
         origin=origin,
         critic_authorization_id=critic_authorization_id,
         critiqued_at=critiqued_at,
-        critique_job_id=critique_job_id,
-        critique_response_id=critique_response_id,
         conclusion=conclusion,
         findings=tuple(sorted(set(findings))),
         limitations=tuple(sorted(set(limitations))),
@@ -819,12 +784,9 @@ def resolve_phase03_scientific_handoff(
         raise Phase03ScienceError("scientific handoff requires accepted evidence")
     for item in resolved:
         item.verify_current_artifact()
-        if (
-            item.record.lifecycle_state is not EvidenceLifecycleState.ACCEPTED_EVIDENCE
-            or "03" not in item.record.eligible_phases
-        ):
+        if "03" not in item.record.eligible_phases:
             raise Phase03ScienceError(
-                f"scientific handoff evidence is not accepted for Phase 03: "
+                f"scientific handoff evidence is not eligible for Phase 03: "
                 f"{item.record.evidence_id}"
             )
     roles = tuple(
@@ -952,8 +914,6 @@ def write_deposit_model_assessment_workbook(
         ("candidate_model", assessment.candidate_model),
         ("draft_score", assessment.draft_score),
         ("confidence_basis", assessment.confidence_basis),
-        ("proposing_job_id", assessment.proposing_job_id or ""),
-        ("proposing_response_id", assessment.proposing_response_id or ""),
     )
     summary.append(("field", "value"))
     for row in summary_rows:

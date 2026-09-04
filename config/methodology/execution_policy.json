@@ -1,6 +1,11 @@
 {
   "format_version": "1.1.0",
   "interpretation": "Owner-directed functional execution policy; automated Phases 00-05 produce completed outputs while missing inputs remain explicit data gaps.",
+  "compatible_predecessor_policy_sha256s": [
+    "16b3d7a24bc686cb2b2e531ed787fbf0ef658e01685d1841f30bd337aa9b491c",
+    "dd5963a90ae4eee710e819a7712157cb591e3ba3b05559e2f2e96133fb017c6c",
+    "e20a9be810b142874beb2ee638f37d0d769226d4c91f70ab8d29b16d6fcd8ff2"
+  ],
   "phase_policies": [
     {
       "phase_id": "00",

@@ -49,7 +49,27 @@ class CampaignSettings:
     inversion_mode: str = "auto"
     target_depth_m: float = 250.0
     max_inversion_observations: int = 12_000
+    inversion_min_lines_per_scope: int = 4
     inversion_slice_depths_m: tuple[float, ...] = (25.0, 50.0, 100.0, 150.0, 200.0, 250.0)
+    dem_vertical_offset_m: float | None = None
+    dem_vertical_offset_basis: str = "unresolved"
+    vertical_reference_validated: bool = False
+    sensor_qaqc_validated: bool = False
+    sensor_noise_max_nt: float = 0.5
+    voxel_min_sensitivity_percentile: float = 25.0
+    #: How observations are thinned before inversion. ``index`` keeps every n-th record of the
+    #: ordered survey (the historical behaviour); ``block`` averages readings into mesh-cell
+    #: sized bins so every line contributes and high-frequency noise is reduced before fitting.
+    inversion_observation_selection: str = "index"
+    #: Explicit per-datum noise floor in nT for provisional inversions. ``None`` keeps the
+    #: conservative leave-one-line-out gridding RMSE as the floor.
+    inversion_noise_floor_nt: float | None = None
+    #: Gauss-Newton iteration budget per inversion stage and IRLS (sparse-norm) iterations.
+    inversion_max_iterations: int = 8
+    inversion_irls_iterations: int = 2
+    #: Upper bound on held-out lines in the leave-one-line-out gridding cross-validation; each
+    #: held-out line costs one equivalent-source fit. 0 means every line.
+    lolo_max_lines: int = 12
 
 
 @dataclass(frozen=True)
@@ -59,11 +79,20 @@ class CampaignInputs:
     base: tuple[Path, ...] = ()
     vendor_compensation: tuple[Path, ...] = ()
     navigation: tuple[Path, ...] = ()
+    ground_survey: tuple[Path, ...] = ()
+    reports: tuple[Path, ...] = ()
     ignored: tuple[Path, ...] = ()
 
     @property
     def consumed(self) -> tuple[Path, ...]:
-        return self.survey + self.base + self.vendor_compensation + self.navigation
+        return (
+            self.survey
+            + self.base
+            + self.vendor_compensation
+            + self.navigation
+            + self.ground_survey
+            + self.reports
+        )
 
 
 @dataclass(frozen=True)
@@ -114,6 +143,8 @@ class CampaignResult:
     inversion_outputs: tuple[Path, ...] = ()
     metrics: dict[str, Any] = field(default_factory=dict)
     gaps: tuple[str, ...] = ()
+    ground_line_count: int = 0
+    ground_observation_count: int = 0
 
     @property
     def scoring_allowed(self) -> bool:

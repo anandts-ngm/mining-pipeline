@@ -9,7 +9,7 @@ from pathlib import Path
 import geopandas as gpd
 import pytest
 from pydantic import ValidationError
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import Polygon
 
 from mining_pipeline.core.evidence_manifest import (
     EvidenceAuthorityResolver,
@@ -22,11 +22,9 @@ from mining_pipeline.core.evidence_manifest import (
     EvidenceRecord,
     EvidenceRole,
     EvidenceSourceKind,
-    register_phase03_promotion_evidence,
     register_pipeline_evidence,
 )
 from mining_pipeline.core.run_artifacts import RunOutputArtifact, sha256_file
-from mining_pipeline.geospatial_ai.phase03_handoff import PromotedFeature, PromotionAuditEntry
 from mining_pipeline.pipeline import run_pipeline
 
 
@@ -463,56 +461,6 @@ def test_phase03_role_target_contract_accepts_canonical_ownership(
     assert record.target_layer_name == target
 
 
-def test_phase03_ai_handoff_can_never_be_selected_for_phase04() -> None:
-    with pytest.raises(ValidationError, match="Phase 03 promotion evidence remains"):
-        EvidenceRecord(
-            evidence_id="EV-ai-handoff",
-            source_kind=EvidenceSourceKind.PHASE03_PROMOTION,
-            source_run_id="ai-run",
-            source_authority_path="accepted.promotion-ledger.jsonl",
-            source_authority_sha256="a" * 64,
-            source_record_id="b" * 64,
-            artifact_path="accepted.gpkg",
-            artifact_sha256="c" * 64,
-            artifact_size_bytes=1,
-            layer_name="faults_structures_line",
-            target_layer_name="faults_structures_line",
-            evidence_role=EvidenceRole.STRUCTURE,
-            origin=EvidenceOrigin.PHASE03_AI_HANDOFF,
-            lifecycle_state=EvidenceLifecycleState.ACCEPTED_EVIDENCE,
-            review_record_id="b" * 64,
-            reviewers=("Qualified reviewer",),
-            reviewed_at=datetime(2026, 7, 23, tzinfo=UTC),
-            eligible_phases=("04",),
-            eligible_modes=(EvidenceExecutionMode.LEGACY_COMPARATOR,),
-        )
-
-
-def test_phase03_promotion_role_and_target_must_match_its_output_layer() -> None:
-    with pytest.raises(ValidationError, match="Phase 03 promotion evidence remains"):
-        EvidenceRecord(
-            evidence_id="EV-ai-wrong-role",
-            source_kind=EvidenceSourceKind.PHASE03_PROMOTION,
-            source_run_id="ai-run",
-            source_authority_path="accepted.promotion-ledger.jsonl",
-            source_authority_sha256="a" * 64,
-            source_record_id="b" * 64,
-            artifact_path="accepted.gpkg",
-            artifact_sha256="c" * 64,
-            artifact_size_bytes=1,
-            layer_name="faults_structures_line",
-            target_layer_name="faults_structures_line",
-            evidence_role=EvidenceRole.GEOLOGY,
-            origin=EvidenceOrigin.PHASE03_AI_HANDOFF,
-            lifecycle_state=EvidenceLifecycleState.ACCEPTED_EVIDENCE,
-            review_record_id="b" * 64,
-            reviewers=("Qualified reviewer",),
-            reviewed_at=datetime(2026, 7, 23, tzinfo=UTC),
-            eligible_phases=("03",),
-            eligible_modes=(EvidenceExecutionMode.SUPPORT_EVIDENCE,),
-        )
-
-
 def test_pipeline_source_cannot_self_claim_human_review(tmp_path: Path) -> None:
     _runs_root, authority, artifact = _sealed_pipeline_source(tmp_path)
 
@@ -670,90 +618,6 @@ def test_pipeline_rejects_evidence_irrelevant_to_selected_phase(raw_archive) -> 
             dry_run=True,
             evidence_manifest_ids=[manifest.manifest_id],
         )
-
-
-def test_phase03_promotion_registration_preserves_handoff_boundary(tmp_path: Path) -> None:
-    runs_root = tmp_path / "runs"
-    run_directory = runs_root / "ai-run"
-    run_directory.mkdir(parents=True)
-    output = run_directory / "accepted.gpkg"
-    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {
-            "evidence_state": ["ACCEPTED_EVIDENCE"],
-            "geometry": [Polygon([(0, 0), (5, 0), (5, 5), (0, 0)])],
-        },
-        crs="EPSG:32647",
-    ).to_file(output, layer="geology_units_50k_polygon", driver="GPKG")
-    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {
-            "evidence_state": ["ACCEPTED_EVIDENCE"],
-            "geometry": [LineString([(0, 0), (5, 5)])],
-        },
-        crs="EPSG:32647",
-    ).to_file(output, layer="faults_structures_line", driver="GPKG", mode="a")
-    reviewed_at = datetime(2026, 7, 23, 2, tzinfo=UTC)
-    feature = PromotedFeature(
-        proposal_id="proposal-1",
-        accepted_feature_id="accepted-1",
-        output_layer="geology_units_50k_polygon",
-        decision="accepted",
-        reviewed_geometry_sha256="a" * 64,
-        review_record_sha256="b" * 64,
-        reviewer="Qualified geologist",
-        reviewed_at=reviewed_at,
-        review_note="Accepted as Phase 03 support evidence only.",
-    )
-    structure_reviewed_at = datetime(2026, 7, 23, 2, 30, tzinfo=UTC)
-    structure_feature = PromotedFeature(
-        proposal_id="proposal-2",
-        accepted_feature_id="accepted-2",
-        output_layer="faults_structures_line",
-        decision="accepted",
-        reviewed_geometry_sha256="1" * 64,
-        review_record_sha256="2" * 64,
-        reviewer="Second qualified geologist",
-        reviewed_at=structure_reviewed_at,
-        review_note="Accepted structure as Phase 03 support evidence only.",
-    )
-    audit = PromotionAuditEntry(
-        audit_id="c" * 64,
-        review_manifest_sha256="d" * 64,
-        review_geopackage_sha256="e" * 64,
-        review_package_id="f" * 64,
-        run_id="ai-run",
-        output_relative_path="accepted.gpkg",
-        output_sha256=sha256_file(output),
-        promoted_features=(feature, structure_feature),
-        promoted_at=datetime(2026, 7, 23, 3, tzinfo=UTC),
-    )
-    ledger = run_directory / "accepted.promotion-ledger.jsonl"
-    ledger.write_text(audit.model_dump_json() + "\n", encoding="utf-8")
-
-    manifest = register_phase03_promotion_evidence(
-        output=output,
-        audit_ledger=ledger,
-        runs_root=runs_root,
-        evidence_root=tmp_path / "evidence",
-        target_epsg=32647,
-    )
-    selected = EvidenceAuthorityResolver(
-        runs_root=runs_root,
-        evidence_root=tmp_path / "evidence",
-        target_epsg=32647,
-    ).resolve_selected([manifest.manifest_id])
-
-    assert len(selected) == 2
-    records = {item.record.layer_name: item.record for item in selected}
-    geology = records["geology_units_50k_polygon"]
-    structure = records["faults_structures_line"]
-    assert geology.origin is EvidenceOrigin.PHASE03_AI_HANDOFF
-    assert geology.lifecycle_state is EvidenceLifecycleState.ACCEPTED_EVIDENCE
-    assert geology.eligible_phases == ("03",)
-    assert geology.authoritative_for_phase04 is False
-    assert geology.reviewers == ("Qualified geologist",)
-    assert geology.reviewed_at == reviewed_at
-    assert structure.reviewers == ("Second qualified geologist",)
-    assert structure.reviewed_at == structure_reviewed_at
 
 
 def test_discovery_finds_catalogued_evidence_for_the_requested_phases(tmp_path: Path) -> None:

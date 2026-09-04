@@ -11,6 +11,7 @@ from mining_pipeline.core import (
     followup_planning,
     magnetics,
     pdf_map,
+    processed_geophysics,
     qgis_project,
     vector_io,
 )
@@ -81,6 +82,7 @@ class Phase11Followup(Phase):
         self._quantities: pd.DataFrame | None = None
         self._boundary_union = None
         self._magnetic_campaign = None
+        self._ddip_support: processed_geophysics.DdipSupportResult | None = None
 
     def ingest_failures(self) -> tuple[IngestFailure, ...]:
         return tuple(self._ingest_failures)
@@ -132,6 +134,12 @@ class Phase11Followup(Phase):
             raise Phase11DataError("The bound licence boundary has no usable geometry")
         self._boundary_union = boundary_union
         self._targets = targets
+        if not targets["decision"].isin(("GO", "CONDITIONAL_GO")).any():
+            self.omit_required_products("Proposed geophysics lines")
+            self._notes.append(
+                "proposed-geophysics requirement waived for this run: no GO or "
+                "CONDITIONAL_GO target exists, so no target-driven survey line is defensible."
+            )
 
         if corridors is not None and len(corridors):
             self._trenches = followup_planning.propose_trenches(corridors, targets, boundary_union)
@@ -141,16 +149,9 @@ class Phase11Followup(Phase):
         else:
             self._trenches = followup_planning.empty_trenches(targets.crs)
             self._infill = followup_planning.empty_infill_points(targets.crs)
+            self.omit_required_products("Proposed trench locations")
             self._gaps.append(
                 "no anomaly corridor is bound: trenches and infill cannot anchor to evidence"
-            )
-            # A missing input may prevent only its dependent product: without corridors there
-            # is no defensible trench geometry, and its absence must not fail the geophysics,
-            # readiness and work-plan outputs that never needed corridors.
-            self.required_products = tuple(  # ty: ignore[invalid-assignment]
-                requirement
-                for requirement in type(self).required_products
-                if "trench" not in requirement.label.casefold()
             )
             self._notes.append(
                 "trench-product requirement waived for this run: no corridor evidence is "
@@ -176,9 +177,54 @@ class Phase11Followup(Phase):
             self._trenches, targets, boundary_union
         )
         self._readiness = followup_planning.readiness_matrix(targets)
-        self._magnetic_campaign = magnetics.attach_configured_phase11_campaign(
-            ctx, root, boundary, targets, result, self._sources, self._notes, self._gaps
-        )
+        geophysics_root = ctx.config.phase11_magnetic_root
+        try:
+            if geophysics_root is not None and not geophysics_root.is_dir():
+                raise Phase11DataError(
+                    f"configured Phase 11 geophysics source is absent: {geophysics_root}"
+                )
+            if geophysics_root is not None and _has_native_magnetic_campaign(geophysics_root):
+                self._magnetic_campaign = magnetics.attach_configured_phase11_campaign(
+                    ctx, root, boundary, targets, result, self._sources, self._notes, self._gaps
+                )
+            elif geophysics_root is not None:
+                self._notes.append(
+                    "no native magnetic campaign is delivered for Phase 11; processed TMI was "
+                    "retained by Phase 10 and is not reclassified as acquisition."
+                )
+            if geophysics_root is not None:
+                self._ddip_support = processed_geophysics.build_ddip_support(
+                    geophysics_root,
+                    root / "02_Geophysics" / "00_Received_Processed_Geophysics",
+                    data_prefix=ctx.config.data_prefix,
+                    register_prefix=ctx.config.register_prefix,
+                    target_epsg=ctx.config.target_epsg,
+                    boundary=boundary,
+                )
+                if self._ddip_support is not None:
+                    result.outputs.extend(self._ddip_support.outputs)
+                    self._sources.extend(
+                        {
+                            "source_phase": "11-external",
+                            "source_file": source.name,
+                            "role": "delivered processed DDIP inversion; provisional support only",
+                        }
+                        for source in self._ddip_support.source_files
+                    )
+                    self._notes.append(
+                        f"delivered DDIP support: {self._ddip_support.cell_count} inversion "
+                        f"cell(s), {self._ddip_support.inside_licence_count} inside the licence; "
+                        "readiness remains PENDING because production acceptance did not pass."
+                    )
+                    self._gaps.append(
+                        "DDIP production readiness: raw acquisition geometry, inversion settings, "
+                        "fit residuals and uncertainty remain unresolved"
+                    )
+        except (
+            magnetics.MagneticCampaignError,
+            processed_geophysics.ProcessedGeophysicsError,
+        ) as exc:
+            raise Phase11DataError(f"configured geophysics ingestion failed: {exc}") from exc
         self._readiness = magnetics.apply_readiness_coverage(
             self._readiness, self._magnetic_campaign
         )
@@ -715,9 +761,9 @@ class Phase11Followup(Phase):
                 pdf_map.MapLayer(
                     name="Candidate scout collars",
                     geometries=tuple(collars.geometry.buffer(30)),
-                    stroke=(0.1, 0.45, 0.1),
-                    fill=(0.6, 0.85, 0.6),
-                    line_width=0.8,
+                    stroke=(0.0, 0.3, 0.08),
+                    fill=(0.0, 0.68, 0.18),
+                    line_width=1.0,
                 )
             )
         labels = tuple(
@@ -743,6 +789,7 @@ class Phase11Followup(Phase):
             ),
             footer="Execution order: field verification -> trench/geophysics/infill -> "
             "assays -> scout-drill decision.",
+            clip_boundary=self._boundary_union,
         )
 
     def _write_work_plan_report(self, ctx: RunContext, root: Path) -> Path:
@@ -878,6 +925,18 @@ class Phase11Followup(Phase):
                 else "no advancing target."
             ),
         )
+        if self._ddip_support is not None:
+            report.add(
+                "Delivered DDIP retained as provisional support",
+                "Every readable inversion cell is mapped, but processed exports cannot close "
+                "the production-geophysics readiness row.",
+                decision=Decision.PASS,
+                note=(
+                    f"{self._ddip_support.cell_count} inversion cell(s), "
+                    f"{self._ddip_support.inside_licence_count} inside the licence; "
+                    "geophysics_complete remains PENDING."
+                ),
+            )
         report.add(
             "Field, HSE, permit and cost work stated as human work",
             "Access, slope, HSE, environment, permits and costs are pending people.",
@@ -893,6 +952,24 @@ def _subtitle(ctx: RunContext) -> str:
         f"Project: {ctx.config.project.project_code} / {ctx.config.project.name}  |  "
         f"Licence: {ctx.config.project.license_code}  |  run {ctx.run_id}"
     )
+
+
+def _has_native_magnetic_campaign(root: Path) -> bool:
+    """Exclude delivered TMI/DDIP support while retaining normalized native campaign tables."""
+
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        if path.suffix.casefold() == ".magdata":
+            return True
+        if path.suffix.casefold() not in {".csv", ".txt", ".parquet"}:
+            continue
+        if processed_geophysics.is_delivered_processing_table(path):
+            continue
+        if any(token in path.stem.casefold() for token in ("_10hz", "_100hz", "_1000hz")):
+            continue
+        return True
+    return False
 
 
 PHASE = Phase11Followup

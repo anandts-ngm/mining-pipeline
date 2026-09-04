@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 import os
+import uuid
 import zipfile
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -86,6 +87,27 @@ RASTER_RAMPS: dict[str, tuple[tuple[float, str], ...]] = {
         (0.85, "#238443"),
         (1.0, "#004529"),
     ),
+    # Fixed 0-100 prospectivity score. The high-chroma path remains legible over imagery at
+    # partial opacity and, unlike a class-only red/orange/yellow palette, exposes score variation
+    # within the A/B/C decision bands.
+    "prospect_score": (
+        (0.0, "#2444a5"),
+        (0.2, "#2386b8"),
+        (0.4, "#2bb7a9"),
+        (0.55, "#58bd63"),
+        (0.7, "#f0d43a"),
+        (0.85, "#f28e2b"),
+        (1.0, "#c6252d"),
+    ),
+    # Number of independent, spatially local evidence criteria at a cell. Kept visually
+    # distinct from the score ramp because breadth and weighted prospectivity are not the same.
+    "evidence_breadth": (
+        (0.0, "#3b0f70"),
+        (0.25, "#5c53a5"),
+        (0.5, "#2f9eb3"),
+        (0.75, "#55c667"),
+        (1.0, "#fde725"),
+    ),
 }
 
 
@@ -99,7 +121,8 @@ class RasterStyle:
     computed from the data and written out, never left to the reader to discover.
 
     ``kind`` is ``gray`` (single band, black to white), ``pseudocolor`` (single band through
-    ``ramp``) or ``rgb`` (three bands as colour). ``minimum``/``maximum`` bound the stretch.
+    ``ramp``) or ``rgb`` (three bands as colour). ``minimum``/``maximum`` bound the stretch and
+    ``opacity`` controls how much underlying context remains visible.
     """
 
     kind: str
@@ -109,6 +132,11 @@ class RasterStyle:
     red_band: int = 1
     green_band: int = 2
     blue_band: int = 3
+    opacity: float = 1.0
+    #: Per-band (minimum, maximum) for an ``rgb`` style, red then green then blue. A float
+    #: reflectance composite spans 0.02 to 0.36 with a different range per band; one shared
+    #: 0 to 255 stretch renders it black, so each band gets its own limits when these are set.
+    band_limits: tuple[tuple[float, float], ...] = ()
 
     def __post_init__(self) -> None:
         if self.kind not in {"gray", "pseudocolor", "rgb"}:
@@ -117,8 +145,32 @@ class RasterStyle:
             raise ValueError("raster style bounds must be finite")
         if self.maximum <= self.minimum:
             raise ValueError("raster style maximum must exceed its minimum")
+        if self.band_limits:
+            if self.kind != "rgb" or len(self.band_limits) != 3:
+                raise ValueError("per-band limits belong to an rgb style and need three pairs")
+            for low, high in self.band_limits:
+                if not (math.isfinite(low) and math.isfinite(high)) or high <= low:
+                    raise ValueError("each per-band limit needs finite maximum above minimum")
         if self.kind == "pseudocolor" and len(self.ramp) < 2:
             raise ValueError("a pseudocolor raster style needs at least two ramp stops")
+        if not math.isfinite(self.opacity) or not 0.0 <= self.opacity <= 1.0:
+            raise ValueError("raster style opacity must be between zero and one")
+
+
+@dataclass(frozen=True)
+class Point3DColorRule:
+    """One mutually exclusive colour class in a rule-based QGIS 3D point renderer."""
+
+    description: str
+    filter_expression: str
+    color: str
+
+    def __post_init__(self) -> None:
+        if not self.description.strip():
+            raise ValueError("a QGIS 3D colour rule needs a description")
+        if not self.filter_expression.strip():
+            raise ValueError("a QGIS 3D colour rule needs a filter expression")
+        _color_with_rgb(self.color)
 
 
 @dataclass(frozen=True)
@@ -136,6 +188,7 @@ class Point3DStyle:
     size_z_m: float = 20.0
     ambient_color: str = "94,201,98,255"
     diffuse_color: str = "253,231,37,255"
+    color_rules: tuple[Point3DColorRule, ...] = ()
 
     def __post_init__(self) -> None:
         if self.shape not in {"cube", "sphere"}:
@@ -147,15 +200,49 @@ class Point3DStyle:
         _color_with_rgb(self.diffuse_color)
 
 
+@dataclass(frozen=True)
+class Polygon3DStyle:
+    """A QGIS 3D polygon symbol that draws MultiPolygon Z faces at their vertex elevations.
+
+    Polygon Z layers, like PointZ layers, need a separate 3D renderer before they appear in a
+    3D map. Clamping is absolute and binding is per vertex, so a triangulated body surface
+    stored in a GeoPackage renders exactly where its coordinates say: no extrusion, and both
+    faces of every triangle are drawn so a closed body looks solid from any angle.
+    """
+
+    diffuse_color: str = "220,80,40,255"
+    ambient_color: str = "110,40,20,255"
+    opacity: float = 1.0
+    shininess: float = 10.0
+
+    def __post_init__(self) -> None:
+        _color_with_rgb(self.diffuse_color)
+        _color_with_rgb(self.ambient_color)
+        if not math.isfinite(self.opacity) or not 0.0 < self.opacity <= 1.0:
+            raise ValueError("QGIS 3D polygon opacity must be above zero and at most one")
+        if not math.isfinite(self.shininess) or self.shininess < 0.0:
+            raise ValueError("QGIS 3D polygon shininess must be a non-negative finite value")
+
+
 def gray_style(minimum: float, maximum: float) -> RasterStyle:
     """Black-to-white stretch - the right reading for a hillshade."""
     return RasterStyle(kind="gray", minimum=minimum, maximum=maximum)
 
 
-def pseudocolor_style(minimum: float, maximum: float, *, ramp: str) -> RasterStyle:
+def pseudocolor_style(
+    minimum: float,
+    maximum: float,
+    *,
+    ramp: str,
+    opacity: float = 1.0,
+) -> RasterStyle:
     """Single band through a named ramp in :data:`RASTER_RAMPS`."""
     return RasterStyle(
-        kind="pseudocolor", minimum=minimum, maximum=maximum, ramp=RASTER_RAMPS[ramp]
+        kind="pseudocolor",
+        minimum=minimum,
+        maximum=maximum,
+        ramp=RASTER_RAMPS[ramp],
+        opacity=opacity,
     )
 
 
@@ -171,9 +258,18 @@ def diverging_style(magnitude: float) -> RasterStyle:
     )
 
 
-def rgb_style(*, minimum: float = 0.0, maximum: float = 255.0) -> RasterStyle:
-    """Three-band natural colour, as an orthomosaic is meant to be read."""
-    return RasterStyle(kind="rgb", minimum=minimum, maximum=maximum)
+def rgb_style(
+    *,
+    minimum: float = 0.0,
+    maximum: float = 255.0,
+    band_limits: tuple[tuple[float, float], ...] = (),
+) -> RasterStyle:
+    """Three-band natural colour, as an orthomosaic is meant to be read.
+
+    Pass ``band_limits`` for anything that is not 8-bit: a float reflectance composite needs a
+    stretch computed from each band's own values.
+    """
+    return RasterStyle(kind="rgb", minimum=minimum, maximum=maximum, band_limits=band_limits)
 
 
 @dataclass(frozen=True)
@@ -187,7 +283,8 @@ class QgzLayer:
     single-symbol renderer; layers without one get QGIS defaults on open. ``raster_style``
     plays the same role for a GDAL raster and is not optional in practice - see
     :class:`RasterStyle`. ``point_3d_style`` supplies the separate renderer QGIS requires
-    before a PointZ layer will appear in a 3D map. ``subset_string``
+    before a PointZ layer will appear in a 3D map, and ``polygon_3d_style`` does the same for
+    a MultiPolygon Z surface layer. ``subset_string``
     provides an ordinary QGIS layer filter, ``epsg`` may override the project CRS for a
     source layer such as a georeferenced review preview, and ``read_only`` prevents ordinary
     edits through the generated project. Read-only project metadata remains defense in depth;
@@ -206,6 +303,7 @@ class QgzLayer:
     read_only: bool = False
     raster_style: RasterStyle | None = None
     point_3d_style: Point3DStyle | None = None
+    polygon_3d_style: Polygon3DStyle | None = None
     #: Scale denominator below which the layer stops drawing - i.e. it disappears as you zoom
     #: *in* past 1:this. Regional context set this so it does not sprawl across a licence-scale
     #: map, and reappears when the view is pulled out far enough for it to mean something.
@@ -248,6 +346,31 @@ def polygon_outline(color_rgba: str, width_mm: float, *, dash: bool = False):
             "outline_width": str(width_mm),
             "outline_width_unit": "MM",
             "joinstyle": "bevel",
+        },
+    )
+
+
+def polygon_fill(
+    fill_rgba: str,
+    outline_rgba: str,
+    width_mm: float,
+    *,
+    dash: bool = False,
+):
+    """A solid polygon fill with a separately controlled high-contrast outline."""
+
+    _color_with_rgb(fill_rgba)
+    _color_with_rgb(outline_rgba)
+    return (
+        "fill",
+        {
+            "color": fill_rgba,
+            "style": "solid",
+            "outline_color": outline_rgba,
+            "outline_style": "dash" if dash else "solid",
+            "outline_width": str(width_mm),
+            "outline_width_unit": "MM",
+            "joinstyle": "round",
         },
     )
 
@@ -443,6 +566,66 @@ def _empty_property_collection(parent: ET.Element, tag: str) -> None:
 def _point_3d_renderer_element(layer_id: str, style: Point3DStyle) -> ET.Element:
     """Create the vector renderer QGIS needs to draw a PointZ layer in a 3D scene."""
 
+    renderer = ET.Element(
+        "renderer-3d",
+        {"layer": layer_id, "type": "rulebased" if style.color_rules else "vector"},
+    )
+    ET.SubElement(
+        renderer,
+        "vector-layer-3d-tiling",
+        {
+            "max-chunk-features": "1000",
+            "show-bounding-boxes": "0",
+            "zoom-levels-count": "3",
+        },
+    )
+    if style.color_rules:
+        rules = ET.SubElement(
+            renderer,
+            "rules",
+            {"key": _qgis_3d_rule_key(layer_id, "root")},
+        )
+        for index, rule in enumerate(style.color_rules):
+            rule_element = ET.SubElement(
+                rules,
+                "rule",
+                {
+                    "description": rule.description,
+                    "filter": rule.filter_expression,
+                    "key": _qgis_3d_rule_key(layer_id, str(index), rule.description),
+                },
+            )
+            rule_element.append(
+                _point_3d_symbol_element(
+                    style,
+                    ambient_color=rule.color,
+                    diffuse_color=rule.color,
+                )
+            )
+    else:
+        renderer.append(
+            _point_3d_symbol_element(
+                style,
+                ambient_color=style.ambient_color,
+                diffuse_color=style.diffuse_color,
+            )
+        )
+    return renderer
+
+
+def _qgis_3d_rule_key(*parts: str) -> str:
+    value = uuid.uuid5(uuid.NAMESPACE_URL, "mining-pipeline:qgis-3d:" + ":".join(parts))
+    return f"{{{value}}}"
+
+
+def _polygon_3d_renderer_element(layer_id: str, style: Polygon3DStyle) -> ET.Element:
+    """Create the vector renderer QGIS needs to draw a MultiPolygon Z layer in a 3D scene.
+
+    The element mirrors what QGIS 4.0 itself serialises for a polygon symbol; the attributes
+    QGIS 3 spelled differently (``height`` for the vertical offset, an integer facade) are
+    written alongside so either generation reads the same surface.
+    """
+
     renderer = ET.Element("renderer-3d", {"layer": layer_id, "type": "vector"})
     ET.SubElement(
         renderer,
@@ -453,8 +636,53 @@ def _point_3d_renderer_element(layer_id: str, style: Point3DStyle) -> ET.Element
             "zoom-levels-count": "3",
         },
     )
-    symbol = ET.SubElement(
-        renderer,
+    symbol = ET.SubElement(renderer, "symbol", {"material_type": "phong", "type": "polygon"})
+    ET.SubElement(
+        symbol,
+        "data",
+        {
+            "add-back-faces": "1",
+            "alt-binding": "vertex",
+            "alt-clamping": "absolute",
+            "culling-mode": "no-culling",
+            "extrusion-height": "0",
+            "height": "0",
+            "invert-normals": "0",
+            "offset": "0",
+            "rendered-facade": "3",
+        },
+    )
+    material = ET.SubElement(
+        symbol,
+        "material",
+        {
+            "ambient": _color_with_rgb(style.ambient_color),
+            "diffuse": _color_with_rgb(style.diffuse_color),
+            "ka": "1",
+            "kd": "1",
+            "ks": "1",
+            "opacity": f"{style.opacity:g}",
+            "shininess": f"{style.shininess:g}",
+            "specular": _color_with_rgb("255,255,255,255"),
+        },
+    )
+    _empty_property_collection(material, "data-defined-properties")
+    _empty_property_collection(symbol, "data-defined-properties")
+    ET.SubElement(
+        symbol,
+        "edges",
+        {"color": _color_with_rgb("0,0,0,255"), "enabled": "0", "width": "1"},
+    )
+    return renderer
+
+
+def _point_3d_symbol_element(
+    style: Point3DStyle,
+    *,
+    ambient_color: str,
+    diffuse_color: str,
+) -> ET.Element:
+    symbol = ET.Element(
         "symbol",
         {"material_type": "phong", "shape": style.shape, "type": "point"},
     )
@@ -463,8 +691,8 @@ def _point_3d_renderer_element(layer_id: str, style: Point3DStyle) -> ET.Element
         symbol,
         "material",
         {
-            "ambient": _color_with_rgb(style.ambient_color),
-            "diffuse": _color_with_rgb(style.diffuse_color),
+            "ambient": _color_with_rgb(ambient_color),
+            "diffuse": _color_with_rgb(diffuse_color),
             "ka": "1",
             "kd": "1",
             "ks": "1",
@@ -516,7 +744,7 @@ def _point_3d_renderer_element(layer_id: str, style: Point3DStyle) -> ET.Element
     marker_properties = {
         "angle": "0",
         "cap_style": "square",
-        "color": _color_with_rgb(style.diffuse_color),
+        "color": _color_with_rgb(diffuse_color),
         "horizontal_anchor_point": "1",
         "joinstyle": "bevel",
         "name": "circle",
@@ -541,7 +769,7 @@ def _point_3d_renderer_element(layer_id: str, style: Point3DStyle) -> ET.Element
             {"name": name, "type": "QString", "value": value},
         )
     _empty_property_collection(marker_layer, "data_defined_properties")
-    return renderer
+    return symbol
 
 
 def _min_max_origin() -> ET.Element:
@@ -576,7 +804,7 @@ def _raster_pipe_element(style: RasterStyle) -> ET.Element:
                 "gradient": "BlackToWhite",
                 "grayBand": "1",
                 "nodataColor": "",
-                "opacity": "1",
+                "opacity": f"{style.opacity:g}",
                 "type": "singlebandgray",
             },
         )
@@ -592,7 +820,7 @@ def _raster_pipe_element(style: RasterStyle) -> ET.Element:
                 "classificationMax": f"{style.maximum:.6f}",
                 "classificationMin": f"{style.minimum:.6f}",
                 "nodataColor": "",
-                "opacity": "1",
+                "opacity": f"{style.opacity:g}",
                 "type": "singlebandpseudocolor",
             },
         )
@@ -632,16 +860,15 @@ def _raster_pipe_element(style: RasterStyle) -> ET.Element:
                 "blueBand": str(style.blue_band),
                 "greenBand": str(style.green_band),
                 "nodataColor": "",
-                "opacity": "1",
+                "opacity": f"{style.opacity:g}",
                 "redBand": str(style.red_band),
                 "type": "multibandcolor",
             },
         )
         renderer.append(_min_max_origin())
-        for tag in ("red", "green", "blue"):
-            renderer.append(
-                _contrast_enhancement(f"{tag}ContrastEnhancement", style.minimum, style.maximum)
-            )
+        limits = style.band_limits or ((style.minimum, style.maximum),) * 3
+        for tag, (low, high) in zip(("red", "green", "blue"), limits, strict=True):
+            renderer.append(_contrast_enhancement(f"{tag}ContrastEnhancement", low, high))
     ET.SubElement(pipe, "brightnesscontrast", {"brightness": "0", "contrast": "0", "gamma": "1"})
     ET.SubElement(
         pipe,
@@ -671,14 +898,21 @@ def write_layered_qgz(
     initial_extent: QgzExtent | None = None,
     terrain_layer_name: str | None = None,
     terrain_exaggeration: float = 2.0,
+    terrain_view_name: str = "Drone terrain 3D",
+    terrain_offset_m: float = 0.0,
     qgis_version: str = "3.34.0",
 ) -> Path:
     """Write a .qgz whose project contains ``layers`` top-to-bottom in tree order.
 
     When ``terrain_layer_name`` identifies a raster layer, the project also contains a named
-    3D view whose terrain generator uses that layer.  The ordinary 2D project remains complete
-    for QGIS builds that ignore the 3D-view metadata.
+    3D view (``terrain_view_name``) whose terrain generator uses that layer.  The ordinary 2D
+    project remains complete for QGIS builds that ignore the 3D-view metadata.
+    ``terrain_offset_m`` lifts the terrain by a constant, for a DEM whose datum sits below the
+    survey's GNSS heights; ``terrain_exaggeration`` must stay 1 when vector Z layers (bodies,
+    voxels) share the scene, because QGIS exaggerates terrain only.
     """
+    if not math.isfinite(terrain_offset_m):
+        raise ValueError("QGIS 3D terrain offset must be finite")
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -714,7 +948,7 @@ def write_layered_qgz(
     groups: dict[str, ET.Element] = {}
     terrain_layer_id: str | None = None
     terrain_layer_source: str = ""
-    draped_layer_ids: list[str] = []
+    scene_layer_ids: list[str] = []
 
     for lyr in layers:
         geometry_attr = GEOMETRY_ATTR[lyr.geometry]
@@ -727,10 +961,15 @@ def write_layered_qgz(
                 raise ValueError("QGIS 3D terrain layer must be a GDAL raster")
             terrain_layer_id = lid
             terrain_layer_source = lyr.source
-        if lyr.provider == "gdal" and lyr.visible:
-            # The 3D scene textures the ground with whatever it renders, so the layers already
-            # chosen as visible in 2D are the ones draped over the terrain.
-            draped_layer_ids.append(lid)
+        if lyr.visible and (
+            lyr.provider == "gdal"
+            or lyr.point_3d_style is not None
+            or lyr.polygon_3d_style is not None
+        ):
+            # Everything the saved 3D scene renders: the visible rasters, which texture the ground,
+            # and the vector layers that carry a 3D symbol. A layer left out here does not appear
+            # when the view is restored, however it is styled.
+            scene_layer_ids.append(lid)
         layer_group = groups.get(lyr.group)
         if layer_group is None:
             layer_group = ET.SubElement(
@@ -768,6 +1007,8 @@ def write_layered_qgz(
             attributes["readOnly"] = "1" if lyr.read_only else "0"
             if lyr.point_3d_style is not None:
                 attributes["wkbType"] = "PointZ"
+            elif lyr.polygon_3d_style is not None:
+                attributes["wkbType"] = "MultiPolygonZ"
         maplayer = ET.SubElement(project_layers, "maplayer", attributes)
         ET.SubElement(maplayer, "id").text = lid
         ET.SubElement(maplayer, "datasource").text = layer_source
@@ -782,6 +1023,10 @@ def write_layered_qgz(
             if lyr.provider == "gdal" or geometry_attr != "Point":
                 raise ValueError("a QGIS 3D point style belongs to a vector point layer")
             maplayer.append(_point_3d_renderer_element(lid, lyr.point_3d_style))
+        if lyr.polygon_3d_style is not None:
+            if lyr.provider == "gdal" or geometry_attr != "Polygon":
+                raise ValueError("a QGIS 3D polygon style belongs to a vector polygon layer")
+            maplayer.append(_polygon_3d_renderer_element(lid, lyr.polygon_3d_style))
         if lyr.symbol is not None and geometry_attr not in {"No geometry", "Raster"}:
             maplayer.append(_renderer_element(lyr.symbol))
         if lyr.raster_style is not None:
@@ -806,7 +1051,7 @@ def write_layered_qgz(
                 "layerName": terrain_layer_name,
                 "layerProvider": "gdal",
                 "layerSource": terrain_layer_source,
-                "offset": "0",
+                "offset": f"{terrain_offset_m:g}",
                 # True metres. The 3D view exaggerates for legibility below; the project's
                 # elevation model must stay honest so the profile tool reports real heights.
                 "scale": "1",
@@ -825,7 +1070,7 @@ def write_layered_qgz(
             )
 
         views = ET.SubElement(qgis, "mapViewDocks3D")
-        view = ET.SubElement(views, "view", {"name": "Drone terrain 3D"})
+        view = ET.SubElement(views, "view", {"name": terrain_view_name})
         scene = ET.SubElement(view, "qgis3d")
         # A scene origin keeps rendering maths near zero; UTM eastings and northings are large
         # enough that using them directly costs visible precision.
@@ -862,7 +1107,7 @@ def write_layered_qgz(
             scene,
             "terrain",
             {
-                "elevation-offset": "0",
+                "elevation-offset": f"{terrain_offset_m:g}",
                 "exaggeration": f"{terrain_exaggeration:g}",
                 "layer": terrain_layer_id,
                 "map-theme": "",
@@ -876,9 +1121,11 @@ def write_layered_qgz(
                 "texture-size": "512",
             },
         )
-        draped = ET.SubElement(terrain, "layers")
-        for layer_id in draped_layer_ids:
-            ET.SubElement(draped, "layer", {"id": layer_id})
+        # QGIS keeps the scene's layer list inside <terrain>, and it holds every layer the view
+        # draws - rasters and 3D vectors alike - not only the ones draped on the ground.
+        scene_layers = ET.SubElement(terrain, "layers")
+        for layer_id in scene_layer_ids:
+            ET.SubElement(scene_layers, "layer", {"id": layer_id})
         ET.SubElement(terrain, "generator", {"type": "dem"})
         # Without a saved pose QGIS opens the scene looking straight down, which is the one view a
         # 3D panel adds nothing over the 2D canvas. Orbit the scene origin, raised and tilted, so

@@ -26,7 +26,6 @@ from pydantic import (
 from pyproj import CRS
 from pyproj.exceptions import CRSError
 
-from mining_pipeline.ai.fingerprint import sha256_value
 from mining_pipeline.core.evidence_manifest import (
     EvidenceAuthorityResolver,
     EvidenceExecutionMode,
@@ -39,6 +38,7 @@ from mining_pipeline.core.evidence_manifest import (
     EvidenceSourceKind,
     PhaseId,
 )
+from mining_pipeline.core.fingerprints import sha256_value
 from mining_pipeline.core.run_artifacts import (
     ArtifactSealError,
     canonical_relative_path,

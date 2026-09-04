@@ -8,6 +8,7 @@ import pytest
 from shapely.geometry import Point, Polygon
 
 from mining_pipeline.core import followup_planning as fp
+from mining_pipeline.phases.phase11_followup import Phase11Followup
 
 
 def _targets() -> gpd.GeoDataFrame:
@@ -237,6 +238,24 @@ def test_survey_lines_are_topologically_inside_a_skewed_boundary():
 
     assert len(lines) == 10
     assert lines.geometry.covered_by(boundary).all()
+
+
+def test_phase11_product_contract_follows_available_proposal_evidence():
+    phase = Phase11Followup()
+    phase.omit_required_products(
+        "Proposed trench locations",
+        "Proposed geophysics lines",
+    )
+
+    labels = {requirement.label for requirement in phase.required_products}
+    assert "Proposed trench locations" not in labels
+    assert "Proposed geophysics lines" not in labels
+    assert "Follow-up work plan" in labels
+    assert "Scout drilling proposal" in labels
+    assert "Execution-planning QGIS project" in labels
+
+    advancing = Phase11Followup()
+    assert advancing.required_products == Phase11Followup.required_products
 
 
 def test_no_corridor_empty_schema_does_not_break_collar_generation():

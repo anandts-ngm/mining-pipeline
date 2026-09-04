@@ -95,12 +95,20 @@ def test_target_source_traceability_requires_matching_evidence():
             "drone_structure_lines": 0,
             "mineralized_observations": 0,
             "alteration_observations": 0,
+            "geology_units_inside": 0,
+            "structure_features_inside": 0,
+            "regional_occurrences_inside": 0,
+            "tmi_support_points": 0,
+            "ddip_support_cells": 12,
         }
     )
 
     assert target_integration.source_supports_target({"support_kind": "rock_sample"}, target)
     assert not target_integration.source_supports_target({"support_kind": "rock_assay"}, target)
     assert not target_integration.source_supports_target({"support_kind": "soil"}, target)
+    assert target_integration.source_supports_target(
+        {"support_kind": "geophysics_non_scoring"}, target
+    )
     assert target_integration.source_supports_target({"support_kind": "global"}, target)
 
 

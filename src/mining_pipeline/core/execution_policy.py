@@ -24,7 +24,7 @@ from pydantic import (
     model_validator,
 )
 
-from mining_pipeline.ai.fingerprint import sha256_bytes, sha256_value
+from mining_pipeline.core.fingerprints import sha256_bytes, sha256_value
 from mining_pipeline.core.run_artifacts import has_symlink_component
 from mining_pipeline.strict_json import StrictJSONError, parse_json
 
@@ -174,6 +174,7 @@ class ExecutionPolicyRegistry(BaseModel):
         "Owner-directed functional execution policy; automated Phases 00-05 produce completed "
         "outputs while missing inputs remain explicit data gaps."
     ]
+    compatible_predecessor_policy_sha256s: tuple[Sha256, ...]
     phase_policies: tuple[PhaseExecutionPolicy, ...]
     pending_source_gate_rules: tuple[PendingSourceGateRule, ...]
     operational_exception_controls: tuple[OperationalExceptionControl, ...]
@@ -181,6 +182,10 @@ class ExecutionPolicyRegistry(BaseModel):
 
     @model_validator(mode="after")
     def _complete_registry(self) -> ExecutionPolicyRegistry:
+        if tuple(sorted(set(self.compatible_predecessor_policy_sha256s))) != (
+            self.compatible_predecessor_policy_sha256s
+        ):
+            raise ValueError("compatible predecessor policy hashes must be unique and ordered")
         phase_ids = tuple(item.phase_id for item in self.phase_policies)
         if phase_ids != _PHASE_IDS:
             raise ValueError("execution policy must cover phases 00-11 and 99 in order")
@@ -349,9 +354,13 @@ def load_execution_policy() -> ExecutionPolicyRegistry:
         )
     except (StrictJSONError, ValueError) as exc:
         raise ExecutionPolicyError("execution-policy contract is invalid") from exc
+    if sha256_bytes(payload) in registry.compatible_predecessor_policy_sha256s:
+        raise ExecutionPolicyError(
+            "current execution policy cannot list its own hash as historical"
+        )
 
     # Import locally so the methodology models remain independent of runtime policy code.
-    from mining_pipeline.geospatial_ai.methodology import load_automation_readiness
+    from mining_pipeline.core.methodology import load_automation_readiness
 
     readiness = {item.obligation_id: item for item in load_automation_readiness().obligations}
     policies = {item.phase_id: item for item in registry.phase_policies}
@@ -436,7 +445,16 @@ def validate_execution_policy_binding(
         dry_run=dry_run,
         requested_modes=requested,
     )
-    if current != binding:
+    registry = load_execution_policy()
+    permitted_hashes = {
+        current.policy_sha256,
+        *registry.compatible_predecessor_policy_sha256s,
+    }
+    if (
+        current.format_version != binding.format_version
+        or current.phase_modes != binding.phase_modes
+        or binding.policy_sha256 not in permitted_hashes
+    ):
         raise ExecutionPolicyError(
             "execution-policy binding does not match the repository-controlled contract"
         )

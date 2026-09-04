@@ -9,8 +9,8 @@ from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from mining_pipeline.ai.fingerprint import sha256_value
 from mining_pipeline.core.execution_policy import ExecutionMode, legacy_execution_mode
+from mining_pipeline.core.fingerprints import sha256_value
 from mining_pipeline.core.run_artifacts import canonical_relative_path
 
 PUBLICATION_MANIFEST_FORMAT_VERSION: Final[Literal["1.2.0"]] = "1.2.0"

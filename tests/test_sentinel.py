@@ -145,6 +145,7 @@ def test_safe_archive_produces_complete_cog_set_and_record(tmp_path: Path) -> No
     with rasterio.open(outputs["NaturalRGB"]) as dataset:
         assert dataset.count == 3
         assert dataset.descriptions == ("Red B04", "Green B03", "Blue B02")
+        assert tuple(item.name for item in dataset.colorinterp) == ("red", "green", "blue")
     with rasterio.open(outputs["CloudShadowMask"]) as dataset:
         mask = dataset.read(1)
         assert mask[3, 3] == 1

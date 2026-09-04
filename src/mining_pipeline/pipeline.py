@@ -45,6 +45,7 @@ from mining_pipeline.core.execution_policy import (
     validate_authorizations_for_run,
 )
 from mining_pipeline.core.gates import GateDecision, GateStatus
+from mining_pipeline.core.methodology import methodology_resource_bytes
 from mining_pipeline.core.qaqc import Decision, QAQCReport
 from mining_pipeline.core.raw_guard import RawIntegrityError
 from mining_pipeline.core.run_artifacts import (
@@ -91,7 +92,6 @@ from mining_pipeline.engine.phase_registry import (
     build_registry,
     phase_spec,
 )
-from mining_pipeline.geospatial_ai.methodology import methodology_resource_bytes
 from mining_pipeline.phases.base import Phase, RunContext
 
 # Compatibility aliases; the metadata registry is the sole source of these relationships.
@@ -286,9 +286,7 @@ def select_phase_ids(
 
 def validate_raw_inputs(register: list[InputRecord], raw_root: Path) -> list[str]:
     """Return the registered filenames that are absent from ``raw_root``."""
-    present = set(
-        raw_guard.unique_basename_index(raw_root, required={r.filename for r in register})
-    )
+    present = set(raw_guard.registered_input_index(raw_root, register))
     return [r.filename for r in register if r.filename not in present]
 
 
@@ -586,12 +584,10 @@ def _sha256_json(value: object) -> str:
 
 
 def _project_configuration_identity(config: ProjectConfig, selected_phases: list[str]) -> str:
-    data = config.model_dump(mode="json", context={"config_serialization_version": "ai-v1"})
+    data = config.model_dump(mode="json", context={"config_serialization_version": "v2"})
     data.pop("base_dir", None)
     if "05" not in selected_phases:
         data.pop("phase05_survey", None)
-    if "03" not in selected_phases:
-        data.pop("ai", None)
     configured_paths = data.get("paths")
     if isinstance(configured_paths, dict):
         for phase_id in ("05", "06", "07", "08"):
@@ -704,9 +700,9 @@ def _build_phase_input_snapshots(
     *,
     dry_run: bool,
 ) -> tuple[InputSnapshot, ...]:
-    raw_names = _selected_raw_names(config, register, selected) if not dry_run else set()
+    raw_records = _selected_raw_records(config, register, selected) if not dry_run else []
     raw_index = (
-        raw_guard.unique_basename_index(config.raw_root, required=raw_names) if raw_names else {}
+        raw_guard.registered_input_index(config.raw_root, raw_records) if raw_records else {}
     )
     snapshots: list[InputSnapshot] = []
     cache_path = config.runs_root / ".input-hash-cache.sqlite3"
@@ -726,16 +722,22 @@ def _build_phase_input_snapshots(
 def _selected_raw_names(
     config: ProjectConfig, register: list[InputRecord], selected: list[Phase]
 ) -> set[str]:
-    names: set[str] = set()
+    return {item.filename for item in _selected_raw_records(config, register, selected)}
+
+
+def _selected_raw_records(
+    config: ProjectConfig, register: list[InputRecord], selected: list[Phase]
+) -> list[InputRecord]:
+    selected_nos: set[int] = set()
     for phase in selected:
         if not phase.consumes_raw_archive:
             continue
         if phase.input_numbers and config.input_register.phase_binding == "pinned":
             wanted = set(phase.input_numbers)
-            names.update(item.filename for item in register if item.no in wanted)
+            selected_nos.update(item.no for item in register if item.no in wanted)
         else:
-            names.update(item.filename for item in register if item.primary_phase == phase.id)
-    return names
+            selected_nos.update(item.no for item in register if item.primary_phase == phase.id)
+    return [item for item in register if item.no in selected_nos]
 
 
 def _failed_snapshot_entries(snapshots: tuple[InputSnapshot, ...]) -> list[str]:
@@ -1364,9 +1366,9 @@ def run_pipeline(
     validate_authorizations_for_run(authorizations, execution_policy)
     used_authorization_ids: set[str] = set()
     validate_execution_roots(config.raw_root, config.output_root, config.runs_root)
-    selected_raw_names = _selected_raw_names(config, register, selected) if not dry_run else set()
-    if selected_raw_names:
-        raw_guard.unique_basename_index(config.raw_root, required=selected_raw_names)
+    selected_raw_records = _selected_raw_records(config, register, selected) if not dry_run else []
+    if selected_raw_records:
+        raw_guard.registered_input_index(config.raw_root, selected_raw_records)
     required_sources = _required_external_phases(
         selected_ids,
         dry_run=dry_run,
@@ -1683,11 +1685,7 @@ def run_pipeline(
                     "Raw-archive preflight skipped: no selected phase reads the registered archive."
                 )
             if not dry_run and reads_raw:
-                present_names = set(
-                    raw_guard.unique_basename_index(
-                        config.raw_root, required={r.filename for r in register}
-                    )
-                )
+                present_names = set(raw_guard.registered_input_index(config.raw_root, register))
                 missing = [r.filename for r in register if r.filename not in present_names]
                 if missing:
                     acknowledged = _acknowledged_absent(config)
@@ -1863,6 +1861,7 @@ def run_pipeline(
                     _apply_automated_pending_policy(report, execution_modes[phase.id])
                     qaqc_path = _write_phase_qaqc(ctx, phase, report)
                     declared_outputs.append(qaqc_path)
+                    phase.finalize_after_qaqc(ctx, report, qaqc_path)
                     outcome.qaqc_passed = report.passed
                     outcome.qaqc_pending = report.has_pending
                     outcome.evidence_status = (
@@ -2144,10 +2143,8 @@ def _write_manifest(layout: RunLayout, manifest: RunManifest) -> Path:
 
 def load_project(
     config_path: Path | str = "config/areas/buduunkhad.json",
-    *,
-    ai_config_path: Path | str | None = None,
 ) -> tuple[ProjectConfig, list[InputRecord]]:
     """Convenience loader returning ``(config, register)``."""
-    config = load_config(config_path, ai_config_path=ai_config_path)
+    config = load_config(config_path)
     register = load_register(config.register_path)
     return config, register

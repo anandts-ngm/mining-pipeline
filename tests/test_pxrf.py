@@ -171,6 +171,51 @@ def test_both_dialects_are_readable(tmp_path):
         pxrf.read_pxrf(other)
 
 
+def test_processed_readings_are_found_behind_a_summary_sheet(tmp_path):
+    path = tmp_path / "classified.xlsx"
+    readings = pd.DataFrame(
+        {
+            "Sample_ID": ["NK26-001SS", "NK26-002SS"],
+            "QA_Type": ["Primary sample", "Blank"],
+            "Easting": [272000.0, 272001.0],
+            "Northing": [5011000.0, 5011001.0],
+            "Cu_ppm": [42.0, 0.0],
+        }
+    )
+    with pd.ExcelWriter(path) as workbook:
+        pd.DataFrame({"Category": ["SS"], "Count": [2]}).to_excel(
+            workbook, sheet_name="Summary", index=False
+        )
+        readings.to_excel(workbook, sheet_name="All_classified", index=False)
+
+    export = pxrf.read_pxrf(path, projected_epsg=32647)
+
+    assert len(export.readings) == 2
+    assert export.readings["sample_code"].tolist() == ["NK26-001SS", "NK26-002SS"]
+    assert export.readings["control_kind"].tolist() == ["field", "blank"]
+
+
+def test_processed_readings_are_found_below_banner_rows(tmp_path):
+    path = tmp_path / "campaign.xlsx"
+    readings = pd.DataFrame(
+        {
+            "Sample_ID": ["AR26-190-1SS", "AR26-200-1SS"],
+            "QAQC_Known": ["Standard: OREAS 600C", "Blank: OREAS 21F"],
+            "Cu_ppm": [240.0, 0.0],
+        }
+    )
+    with pd.ExcelWriter(path) as workbook:
+        pd.DataFrame([["Artsat soil pXRF merged results"]]).to_excel(
+            workbook, index=False, header=False
+        )
+        readings.to_excel(workbook, index=False, startrow=2)
+
+    export = pxrf.read_pxrf(path)
+
+    assert export.readings["sample_code"].tolist() == ["AR26-190-1SS", "AR26-200-1SS"]
+    assert export.readings["control_kind"].tolist() == ["crm", "blank"]
+
+
 @pytest.mark.parametrize(
     ("label", "expected"),
     [
@@ -178,6 +223,7 @@ def test_both_dialects_are_readable(tmp_path):
         ("Blank", pxrf.ControlKind.BLANK),
         ("Field duplicate", pxrf.ControlKind.FIELD_DUPLICATE),
         ("Standard / CRM", pxrf.ControlKind.CRM),
+        ("Ss316 Vanta standart", pxrf.ControlKind.CRM),
         ("Calibration", pxrf.ControlKind.CALIBRATION),
         ("Bk26-069-1", pxrf.ControlKind.UNKNOWN),
         (None, pxrf.ControlKind.UNKNOWN),
@@ -185,6 +231,84 @@ def test_both_dialects_are_readable(tmp_path):
 )
 def test_control_labels_are_classified(label, expected):
     assert pxrf.classify_reading(label) is expected
+
+
+def test_native_scale_element_table_is_retained_without_inventing_ppm(tmp_path):
+    path = tmp_path / "portable_spectrometer.xlsx"
+    readings = pd.DataFrame(
+        {
+            "File #": [181, 182],
+            "Ti": [0.0214, "< LOD"],
+            "V": [0.0164, 0.0275],
+            "Mn": [0.1119, 0.0702],
+            "Fe": [13.7052, 3.1901],
+            "Cu": ["< LOD", 0.0014],
+        }
+    )
+    with pd.ExcelWriter(path) as workbook:
+        pd.DataFrame([["Portable spectrometer results"]]).to_excel(
+            workbook, index=False, header=False
+        )
+        readings.to_excel(workbook, index=False, startrow=2)
+
+    export = pxrf.read_pxrf(path)
+
+    assert len(export.readings) == 2
+    assert export.readings["reading_number"].tolist() == [181, 182]
+    assert export.results["concentration_ppm"].isna().all()
+    copper = export.results[export.results["element"] == "Cu"].reset_index(drop=True)
+    assert bool(copper.loc[0, "reported_below_detection"])
+    assert copper.loc[1, "reported_value"] == pytest.approx(0.0014)
+    assert copper["reported_unit"].unique().tolist() == ["unverified native scale"]
+
+
+def test_classified_aggregate_overlays_raw_readings_without_double_counting(tmp_path):
+    raw = _write_export(
+        tmp_path / "raw.xlsx",
+        cu=[100.0, 0.0],
+        cu_error=[2.0, 1.0],
+        extra={
+            "info": ["AR26-001", "AR26-002"],
+            "Zn Concentration": [20.0, 21.0],
+            "Zn Error1s": [1.0, 1.0],
+            "Fe Concentration": [30.0, 31.0],
+            "Fe Error1s": [1.0, 1.0],
+            "Mn Concentration": [40.0, 41.0],
+            "Mn Error1s": [1.0, 1.0],
+            "As Concentration": [50.0, 51.0],
+            "As Error1s": [1.0, 1.0],
+        },
+    )
+    classified = tmp_path / "classified.xlsx"
+    pd.DataFrame(
+        {
+            "Sample_ID": ["AR26-001", "AR26-002"],
+            "QA_Type": ["Primary", "Blank"],
+            "Cu_ppm": [100.0, 0.0],
+            "Zn_ppm": [20.0, 21.0],
+            "Fe_ppm": [30.0, 31.0],
+            "Mn_ppm": [40.0, 41.0],
+            "As_ppm": [50.0, 51.0],
+        }
+    ).to_excel(classified, index=False)
+
+    combined = pxrf.combine_exports([pxrf.read_pxrf(raw), pxrf.read_pxrf(classified)])
+
+    assert len(combined.readings) == 2
+    assert combined.readings["control_kind"].tolist() == ["field", "blank"]
+    assert combined.readings["classification_source"].tolist() == [
+        "classified.xlsx",
+        "classified.xlsx",
+    ]
+    assert combined.results["error_1s_ppm"].notna().any()
+
+
+def test_explicitly_superseded_workbook_is_not_a_current_candidate(tmp_path):
+    current = tmp_path / "Vanta_Negdsen data.xlsx"
+    superseded = tmp_path / "Vanta_Negdsen data_SUPERSEDED_snapshot.xlsx"
+
+    assert pxrf.is_pxrf_workbook_candidate(current)
+    assert not pxrf.is_pxrf_workbook_candidate(superseded)
 
 
 def test_declared_controls_are_excluded_from_the_background(tmp_path):
@@ -261,3 +385,18 @@ def test_projected_coordinates_are_preferred_over_the_instrument_fix(tmp_path):
         "latitude_longitude",
     ]
     assert export.georeferenced == 2
+
+
+def test_mislabeled_vanta_utm_coordinates_are_not_projected_as_wgs84(tmp_path):
+    path = _write_export(tmp_path / "v.xlsx", cu=[10], cu_error=[1])
+    frame = pd.read_excel(path)
+    frame["Latitude"] = [5_114_637.766]
+    frame["Longitude"] = [459_118.220]
+    frame.to_excel(path, index=False)
+
+    export = pxrf.read_pxrf(path, projected_epsg=32646)
+    row = export.readings.iloc[0]
+
+    assert row["coordinate_source"] == "easting_northing"
+    assert row["easting"] == pytest.approx(459_118.220)
+    assert row["northing"] == pytest.approx(5_114_637.766)

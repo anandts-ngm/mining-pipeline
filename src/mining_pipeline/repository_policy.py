@@ -19,8 +19,6 @@ FORBIDDEN_DIRECTORIES = frozenset(
         ".ruff_cache",
         ".venv",
         "__pycache__",
-        "ai_jobs",
-        "ai_responses",
         "artifacts",
         "build",
         "cache",
@@ -193,7 +191,7 @@ APPROVED_METHODOLOGY_DOCUMENTS: Mapping[PurePosixPath, str] = MappingProxyType(
         PurePosixPath(
             "docs/methodology/buduunkhad/phase_06/"
             "Phase_6_Recon_Mapping_and_pXRF_Field_Screening_Detailed_Guide_MN.docx.md"
-        ): "2e037c92d28df2f877bcfe07fc829420bd088ff4ec763b6203ef03acabe5f264",
+        ): "e78b3a42cebeeff0fee41b82e29ea27db78b05b342ec19207a73f749ac997019",
         PurePosixPath(
             "docs/methodology/buduunkhad/phase_07/"
             "Phase_7_Rock_Chip_Channel_Verification_Sampling_Guide_MN.docx.md"
@@ -267,7 +265,7 @@ APPROVED_REPOSITORY_DOCUMENTS: Mapping[PurePosixPath, str] = MappingProxyType(
     {
         PurePosixPath(
             "docs_v2/catalog.md"
-        ): "6912e37ac707d16145559f316b8186f408ab2a433b7ddd3914c3169035a23b11",
+        ): "30267754760dc881b3febdcc0b9a332ec6ff7cef6ad7c2e194b12762a92097f3",
         PurePosixPath(
             "docs_v2/data-qaqc-delivery.md"
         ): "b4519b9d194e0b4f8ba234241f74a981f9f69e7d5dd74215fedd58192eecd8ce",
@@ -381,8 +379,6 @@ def artifact_violations(
             or name.startswith("service-account")
             or name.startswith("private-evaluation")
             or name.startswith("secrets.")
-            or name.startswith("ai-response")
-            or name.startswith("provider-response")
             or name.startswith("response-store")
             or name.startswith("job-store")
             or name.startswith("job-database")

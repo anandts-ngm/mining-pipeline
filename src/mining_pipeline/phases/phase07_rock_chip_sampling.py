@@ -1,18 +1,4 @@
-"""Phase 07 - Rock Chip, Channel and Verification Sampling (ORCHESTRATE).
-
-Phase 06 asked whether the ground supports the targets; this phase accounts for the physical
-samples that will let a laboratory answer. Its product is traceability: one register from the
-sampling journals, joined to the lab submission list, the photographs and the SGS certificates,
-with every break in that chain stated rather than smoothed over.
-
-The record on disk decides what can honestly be produced. The rock-chip journal is real - two
-hundred registered samples, QA/QC typed inline, photographs named by sample id. The channel
-journal is a numbered template with no sample ids: channel sampling has not been executed, and
-this phase says so instead of emitting an empty database that looks like a result. Chain-of-
-custody records and the principal rock-chip certificate (UB123381, named by the processed
-workbook that merged it) are likewise absent from the archive, and are reported as the gaps
-they are.
-"""
+"""Build traceable Phase 07 sampling, submission, certificate, photo, and QA/QC products."""
 
 from __future__ import annotations
 
@@ -24,6 +10,7 @@ from mining_pipeline.core import (
     pdf_map,
     qc_controls,
     qgis_project,
+    raw_guard,
     rock_sampling,
     vector_io,
 )
@@ -129,7 +116,7 @@ class Phase07RockChipSampling(Phase):
             return result
 
         journal = self._read_journal(ctx)
-        submission = self._read_submission(ctx)
+        submission = self._read_submission(ctx, journal_ids=set(journal["sample_id"]))
         certificates = self._read_certificates(ctx, journal)
         photos = self._read_photos(ctx, journal)
 
@@ -180,8 +167,9 @@ class Phase07RockChipSampling(Phase):
                 f"workbook (configured: {source!r})"
             )
         journal = rock_sampling.read_sampling_journal(source)
-        rock = journal[journal["source_sheet"] != "07_Ховилон"]
-        channel = journal[journal["source_sheet"] == "07_Ховилон"]
+        channel_mask = journal["mode"].astype(str).str.contains("channel", case=False, na=False)
+        rock = journal[~channel_mask]
+        channel = journal[channel_mask]
         self._journal_rows = len(journal)
         self._channel_executed = bool(len(channel))
         if not self._channel_executed:
@@ -205,21 +193,33 @@ class Phase07RockChipSampling(Phase):
             )
         return journal
 
-    def _read_submission(self, ctx: RunContext):
+    def _read_submission(self, ctx: RunContext, journal_ids: set[str] | None = None):
         import pandas as pd
 
-        root = ctx.config.phase07_geochem_root
-        candidates = (
-            sorted(
+        roots = {
+            Path(root)
+            for root in (ctx.config.phase07_geochem_root, *ctx.config.phase07_lab_roots)
+            if root is not None and Path(root).is_dir()
+        }
+        candidates = sorted(
+            {
                 path
-                for path in Path(root).rglob("*")
-                if path.is_file()
-                and path.name.casefold().startswith("lab_submission")
-                and path.suffix.casefold() == ".xlsx"
-            )
-            if root and Path(root).is_dir()
-            else []
+                for root in roots
+                for path in root.rglob("*")
+                if path.is_file() and rock_sampling.is_lab_submission_workbook(path)
+            }
         )
+        unique_candidates: dict[str, Path] = {}
+        for path in candidates:
+            digest = raw_guard.compute_sha256(path)
+            if digest in unique_candidates:
+                self._notes.append(
+                    f"laboratory submission copy collapsed: {path} is byte-identical to "
+                    f"{unique_candidates[digest]}"
+                )
+                continue
+            unique_candidates[digest] = path
+        candidates = list(unique_candidates.values())
         self._submission_candidates = len(candidates)
         if not candidates:
             self._notes.append(
@@ -251,6 +251,35 @@ class Phase07RockChipSampling(Phase):
                 + "; ".join(failure.note() for failure in self._submission_failures[:6])
             )
         submission = pd.concat(frames, ignore_index=True, sort=False)
+        if journal_ids is not None:
+            exact = submission["sample_id"].isin(journal_ids)
+            # Keep an attached RC suffix as a visible reconciliation finding when the journal
+            # omits only that type suffix.  It is not silently treated as a match.
+            possible_alias = submission["sample_id"].map(
+                lambda value: value.endswith("RC") and value[:-2] in journal_ids
+            )
+            declared_control = ~submission["control_kind"].isin(("unknown", "field"))
+            excluded = int((~(exact | possible_alias | declared_control)).sum())
+            submission = submission[exact | possible_alias | declared_control].drop_duplicates(
+                "sample_id", keep="first"
+            )
+            if excluded:
+                self._notes.append(
+                    f"laboratory movement workbook fully parsed; {excluded} row(s) from soil, "
+                    "heavy-mineral and other non-Phase-07 sample streams were excluded from "
+                    "the rock/channel reconciliation."
+                )
+            aliases = submission[
+                submission["sample_id"].map(
+                    lambda value: value.endswith("RC") and value[:-2] in journal_ids
+                )
+            ]
+            if len(aliases):
+                rendered = ", ".join(str(value) for value in aliases["sample_id"])
+                self._notes.append(
+                    f"submission identifier(s) {rendered} differ from the journal only by an "
+                    "attached RC suffix; retained as unmatched rather than silently rewritten."
+                )
         self._submission_controls = {
             str(kind): int(count)
             for kind, count in submission[submission["control_kind"] != "unknown"]["control_kind"]
@@ -278,9 +307,7 @@ class Phase07RockChipSampling(Phase):
             path
             for root in roots
             for path in sorted(Path(root).rglob("*"))
-            if path.is_file()
-            and path.name.casefold().startswith("ub")
-            and path.suffix.casefold() == ".csv"
+            if path.is_file() and assay_lab.is_sgs_certificate_path(path)
         ]
         candidates, superseded = assay_lab.reconcile_certificate_copies(found)
         self._superseded_certificates.extend(superseded)
@@ -325,7 +352,19 @@ class Phase07RockChipSampling(Phase):
         if root is None or not Path(root).is_dir():
             self._notes.append("No photograph source configured; the photo index is empty.")
             return pd.DataFrame(columns=["photo", "photo_path", "sample_id"])
-        photos = rock_sampling.photo_index(root, set(journal["sample_id"]))
+        declared = (
+            journal.dropna(subset=["photo_ids"])
+            .groupby("sample_id")["photo_ids"]
+            .apply(lambda values: "; ".join(str(value) for value in values))
+            .to_dict()
+            if "photo_ids" in journal.columns
+            else None
+        )
+        photos = rock_sampling.photo_index(
+            root,
+            set(journal["sample_id"]),
+            declared_photo_ids=declared,
+        )
         self._photos_total = len(photos)
         self._photos_matched = int(photos["sample_id"].notna().sum())
         self._samples_with_photos = int(photos["sample_id"].nunique())
@@ -445,8 +484,13 @@ class Phase07RockChipSampling(Phase):
 
     def _certified_values(self, ctx: RunContext):
         source = ctx.config.phase07_journal_root
+        if source is None:
+            return ()
+        if Path(source).suffix.casefold() not in {".xls", ".xlsm", ".xlsx"}:
+            self._notes.append("certified CRM values were not supplied in the compiled CSV journal")
+            return ()
         try:
-            return qc_controls.read_certified_values(source) if source else ()
+            return qc_controls.read_certified_values(source)
         except Exception as exc:  # noqa: BLE001 - certificates absent is a reportable gap
             self._notes.append(f"certified values unavailable: {exc}")
             return ()
@@ -560,8 +604,8 @@ class Phase07RockChipSampling(Phase):
                 f"georeferenced: {self._georeferenced}",
                 f"declared to the laboratory: {summary.get('submitted', 0)}",
                 f"with a delivered certificate: {summary.get('with_certificate', 0)}",
-                f"submission rows the journal never registered: "
-                f"{summary.get('extra_in_submission', 0)} (QA/QC insertions carry new ids)",
+                f"submission rows not exactly matched to the rock/channel journal: "
+                f"{summary.get('extra_in_submission', 0)}",
                 f"photographs on disk: {self._photos_total}, matched to a sample: "
                 f"{self._photos_matched} ({self._samples_with_photos} sample(s))",
             )
@@ -686,17 +730,24 @@ class Phase07RockChipSampling(Phase):
             or "no submission controls found.",
         )
         submitted = summary.get("submitted", 0)
+        extra_in_submission = summary.get("extra_in_submission", 0)
         report.add(
             "Submission reconciles with the register",
             "What was declared to the laboratory is what the journal registered (guide 12.4).",
             decision=(
-                Decision.PASS
-                if submitted
-                else (Decision.FAIL if self._journal_rows else Decision.PENDING)
+                Decision.PENDING
+                if not self._submission_candidates
+                else (
+                    Decision.PASS
+                    if not self._submission_failures
+                    and submitted == self._journal_rows
+                    and not extra_in_submission
+                    else Decision.FAIL
+                )
             ),
             note=f"{submitted} of {self._journal_rows} journal sample(s) in the submission; "
-            f"{summary.get('extra_in_submission', 0)} submission row(s) are QA/QC insertions "
-            "with their own ids.",
+            f"{extra_in_submission} submission row(s) do not exactly match "
+            "a rock/channel journal identifier.",
         )
         report.add(
             "Delivered certificates imported",

@@ -117,7 +117,7 @@ def _current(current: Path, run_id: str) -> None:
     )
 
 
-def _results(results: Path, run_id: str, *, review_run_id: str | None = None) -> None:
+def _results(results: Path, run_id: str) -> None:
     latest = results / "latest"
     latest.mkdir(parents=True)
     (latest / "delivered.bin").write_bytes(b"result")
@@ -135,25 +135,6 @@ def _results(results: Path, run_id: str, *, review_run_id: str | None = None) ->
         source_size_bytes=source.stat().st_size,
     )
     records = [record]
-    review_package_ids: tuple[str, ...] = ()
-    if review_run_id is not None:
-        review_source = results.parent / "runs" / review_run_id / "phases" / "00" / "inventory.json"
-        review_delivered = latest / "ai-review.json"
-        review_delivered.write_bytes(review_source.read_bytes())
-        records.append(
-            ResultsFile(
-                phase_id="00",
-                origin="review-package",
-                source_run_id=review_run_id,
-                path="ai-review.json",
-                sha256=sha256_file(review_delivered),
-                size_bytes=review_delivered.stat().st_size,
-                source_path=f"{review_run_id}/phases/00/inventory.json",
-                source_sha256=sha256_file(review_source),
-                source_size_bytes=review_source.stat().st_size,
-            )
-        )
-        review_package_ids = ("c" * 64,)
     phase = ResultsPhase(
         phase_id="00",
         source_run_id=run_id,
@@ -172,7 +153,6 @@ def _results(results: Path, run_id: str, *, review_run_id: str | None = None) ->
         source_finished_at=datetime(2026, 8, 21, tzinfo=UTC),
         phases=(phase,),
         files=tuple(sorted(records, key=lambda item: item.path)),
-        review_package_ids=review_package_ids,
     )
     (latest / "run-summary.json").write_text(
         manifest.model_dump_json(indent=2) + "\n",
@@ -242,26 +222,6 @@ def test_audit_reports_usage_references_orphans_and_staging(tmp_path: Path) -> N
         for item in audit.protected_artifacts
     )
     assert upstream.is_dir() and orphan.is_dir()
-
-
-def test_results_view_protects_ai_review_artifact_under_exact_ai_run(tmp_path: Path) -> None:
-    runs, current, results = _storage(tmp_path)
-    pipeline_run = "pipeline-run"
-    ai_run = "ai-run"
-    _manifest(runs, pipeline_run)
-    _manifest(runs, ai_run)
-    _results(results, pipeline_run, review_run_id=ai_run)
-
-    audit = audit_storage(runs, current, results)
-    plan = plan_storage_gc(audit)
-
-    assert audit.protection_complete
-    assert audit.protected_run_ids == (ai_run, pipeline_run)
-    assert any(
-        item.run_id == ai_run and item.path == "phases/00/inventory.json"
-        for item in audit.protected_artifacts
-    )
-    assert not plan.targets
 
 
 def test_audit_recognizes_engine_metadata_at_runs_root(tmp_path: Path) -> None:

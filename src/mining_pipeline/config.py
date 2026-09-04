@@ -7,8 +7,6 @@ import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from decimal import Decimal
-from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
 from typing import Literal, Self, cast
@@ -63,6 +61,9 @@ class InputRecord(BaseModel):
     no: int = Field(..., ge=1)
     evidence_group: str
     filename: str
+    #: Exact POSIX-style path below ``raw_root`` when the received archive legitimately reuses a
+    #: basename. Blank preserves the legacy recursive-basename lookup.
+    relative_path: str = ""
     file_type: str
     primary_phase: str
     methodology_action: str = ""
@@ -83,6 +84,23 @@ class InputRecord(BaseModel):
         # Accept "1" / "01" / 1 and normalise to a two-character phase id.
         s = str(v).strip()
         return s.zfill(2) if s.isdigit() else s
+
+    @field_validator("relative_path", mode="before")
+    @classmethod
+    def _portable_relative_path(cls, value: object) -> str:
+        text = str(value or "").strip().replace("\\", "/")
+        if not text:
+            return ""
+        path = PurePosixPath(text)
+        if path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
+            raise ValueError("relative_path must be a portable path below raw_root")
+        return path.as_posix()
+
+    @model_validator(mode="after")
+    def _relative_path_names_this_file(self) -> InputRecord:
+        if self.relative_path and PurePosixPath(self.relative_path).name != self.filename:
+            raise ValueError("relative_path basename must equal filename")
+        return self
 
 
 # --------------------------------------------------------------------------- #
@@ -179,6 +197,9 @@ class PathsConfig(BaseModel):
     #: project at whichever area was configured last. A project that states its own absolute source
     #: here owns it; a project that says nothing keeps the environment behaviour unchanged.
     raw_archive: Path | None = None
+    #: Acquired historical/recon GPX or GIS field material used by Phase 03 for source-material
+    #: observations, executed routes, and explicitly labelled mineral occurrences.
+    phase03_field_source: Path | None = None
     phase05_source: Path | None = None
     #: Deprecated single root for Phase 06. One root cannot serve both halves of the recon
     #: campaign: pointed at the capture folder it hides the pXRF workbooks, and pointed at their
@@ -213,9 +234,10 @@ class PathsConfig(BaseModel):
     phase09_lab_source: Path | None = None
     #: The geochemistry tree carrying the soil submission, dispatch and comparison workbooks.
     phase09_geochem_source: Path | None = None
-    #: Native MagArrow campaign files available to the final integration phase.
+    #: Native MagArrow files and/or delivered processed magnetic/IP support available to final
+    #: integration. Processed-only exports remain non-scoring until production acceptance passes.
     phase10_magnetic_source: Path | None = None
-    #: Acquired MagArrow, base, compensation and navigation files processed by Phase 11.
+    #: Acquired MagArrow inputs and/or delivered processed geophysics consumed by Phase 11.
     phase11_magnetic_source: Path | None = None
 
 
@@ -249,6 +271,9 @@ class BoundaryConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     input_no: int = 8
+    #: Native CRS of the registered boundary when it is already projected. ``None`` falls back to
+    #: the project's general source-geographic CRS for legacy KMZ/KML boundaries.
+    source_epsg: int | None = None
     buffers_m: list[int] = Field(default_factory=lambda: [500, 1000, 5000, 10000, 20000, 25000])
 
 
@@ -269,6 +294,23 @@ class GpkgLayer(BaseModel):
     @property
     def is_spatial(self) -> bool:
         return self.geometry.lower() not in ("none", "")
+
+
+class GeoreferencedMapConfig(BaseModel):
+    """One human-georeferenced map available as deterministic spatial evidence."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_id: str = Field(min_length=1)
+    path: Path
+    source_scale: int | None = Field(default=None, gt=0)
+
+    @field_validator("source_id")
+    @classmethod
+    def _portable_source_id(cls, value: str) -> str:
+        if re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", value) is None:
+            raise ValueError("georeferenced map source ID must be a lowercase portable slug")
+        return value
 
 
 class Phase05SurveyConfig(BaseModel):
@@ -354,267 +396,6 @@ class VersioningConfig(BaseModel):
     draft_suffix: str = "_DRAFT"
 
 
-class ExecutionProfile(StrEnum):
-    """Migration profiles; legacy remains the unchanged default."""
-
-    LEGACY = "legacy"
-    HYBRID = "hybrid"
-    AI_FIRST = "ai-first"
-
-
-class AIProviderSelection(StrEnum):
-    """Configured provider identity, independent from provider construction."""
-
-    DISABLED = "disabled"
-    OPENAI = "openai"
-    ANTHROPIC = "anthropic"
-
-
-class ReasoningEffort(StrEnum):
-    """Explicit OpenAI Responses API reasoning effort."""
-
-    NONE = "none"
-    LOW = "low"
-    MEDIUM = "medium"
-    HIGH = "high"
-    XHIGH = "xhigh"
-    MAX = "max"
-
-
-class ReasoningMode(StrEnum):
-    """Explicit OpenAI Responses API reasoning mode."""
-
-    STANDARD = "standard"
-    PRO = "pro"
-
-
-class TextVerbosity(StrEnum):
-    """OpenAI Responses API text verbosity."""
-
-    LOW = "low"
-    MEDIUM = "medium"
-    HIGH = "high"
-
-
-class SourceEgressPolicy(StrEnum):
-    """Policy applied before any source preview can leave the local machine."""
-
-    DENY = "deny"
-    REQUIRE_EXPLICIT_APPROVAL = "require-explicit-approval"
-
-
-class _ValidatedAIConfigModel(BaseModel):
-    """Revalidate copy operations for security-sensitive AI configuration."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True, revalidate_instances="always")
-
-    @classmethod
-    def model_construct(
-        cls,
-        _fields_set: set[str] | None = None,
-        **values: object,
-    ) -> Self:
-        del _fields_set, values
-        raise TypeError("model_construct is unsupported for AI configuration")
-
-    @classmethod
-    def construct(
-        cls,
-        _fields_set: set[str] | None = None,
-        **values: object,
-    ) -> Self:
-        del _fields_set, values
-        raise TypeError("construct is unsupported for AI configuration")
-
-    def model_copy(
-        self,
-        *,
-        update: Mapping[str, object] | None = None,
-        deep: bool = False,
-    ) -> Self:
-        del deep
-        values = {name: object.__getattribute__(self, name) for name in type(self).model_fields}
-        if update:
-            for key, value in update.items():
-                if key not in type(self).model_fields:
-                    raise ValueError(f"unknown update field: {key}")
-                values[key] = value
-        return type(self).model_validate(values)
-
-    def copy(
-        self,
-        *,
-        include: object = None,
-        exclude: object = None,
-        update: Mapping[str, object] | None = None,
-        deep: bool = False,
-    ) -> Self:
-        if include is not None or exclude is not None:
-            raise ValueError("copy include/exclude is unsupported for AI configuration")
-        return self.model_copy(update=update, deep=deep)
-
-
-class AIReviewPolicyConfig(_ValidatedAIConfigModel):
-    """Default human-review requirements for future AI-enabled profiles."""
-
-    require_named_reviewer: bool = False
-    high_risk_requires_geologist: bool = False
-    production_geometry_requires_approval: bool = False
-
-
-class AIPhase03SourceConfig(_ValidatedAIConfigModel):
-    """One approved legend/raster pair in a multi-source Phase 03 workflow."""
-
-    source_id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
-    legend_source: str
-    feature_source: str
-
-    @field_validator("legend_source", "feature_source")
-    @classmethod
-    def _portable_snapshot_path(cls, value: str) -> str:
-        normalized = value.strip()
-        path = Path(normalized)
-        if not normalized or path.is_absolute() or "\\" in normalized or ".." in path.parts:
-            raise ValueError("AI Phase 03 sources must be portable paths below the snapshot root")
-        return path.as_posix()
-
-
-class AIPhase03WorkflowConfig(_ValidatedAIConfigModel):
-    """Exact Phase 03 sources and bounded request settings for an AI-first run."""
-
-    legend_source: str | None = None
-    feature_source: str | None = None
-    sources: tuple[AIPhase03SourceConfig, ...] = ()
-    legend_tile_size: int = Field(default=4096, ge=256, le=8192)
-    legend_overlap: int = Field(default=256, ge=0)
-    feature_tile_size: int = Field(default=1536, ge=256, le=4096)
-    feature_overlap: int = Field(default=128, ge=0)
-    legend_estimated_cost_usd: Decimal = Field(default=Decimal("2"), gt=0)
-    feature_estimated_cost_usd: Decimal = Field(default=Decimal("5"), gt=0)
-    critique_estimated_cost_usd: Decimal = Field(default=Decimal("4"), gt=0)
-
-    @field_validator("legend_source", "feature_source")
-    @classmethod
-    def _portable_snapshot_path(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        normalized = value.strip()
-        path = Path(normalized)
-        if not normalized or path.is_absolute() or "\\" in normalized or ".." in path.parts:
-            raise ValueError("AI Phase 03 sources must be portable paths below the snapshot root")
-        return path.as_posix()
-
-    @model_validator(mode="after")
-    def _valid_tile_overlap(self) -> AIPhase03WorkflowConfig:
-        if self.legend_overlap >= self.legend_tile_size:
-            raise ValueError("legend tile overlap must be smaller than the tile size")
-        if self.feature_overlap >= self.feature_tile_size:
-            raise ValueError("feature tile overlap must be smaller than the tile size")
-        legacy_pair = self.legend_source is not None and self.feature_source is not None
-        partial_legacy_pair = (self.legend_source is None) != (self.feature_source is None)
-        if partial_legacy_pair:
-            raise ValueError("legacy Phase 03 AI source fields must be supplied together")
-        if bool(self.sources) == legacy_pair:
-            raise ValueError("configure either one legacy source pair or a non-empty sources list")
-        source_ids = tuple(item.source_id for item in self.sources)
-        if len(source_ids) != len(set(source_ids)):
-            raise ValueError("Phase 03 AI source IDs must be unique")
-        return self
-
-    @property
-    def configured_sources(self) -> tuple[AIPhase03SourceConfig, ...]:
-        if self.sources:
-            return self.sources
-        assert self.legend_source is not None and self.feature_source is not None
-        return (
-            AIPhase03SourceConfig(
-                source_id="default",
-                legend_source=self.legend_source,
-                feature_source=self.feature_source,
-            ),
-        )
-
-    def source(self, source_id: str | None = None) -> AIPhase03SourceConfig:
-        sources = self.configured_sources
-        if source_id is None:
-            if len(sources) != 1:
-                raise ValueError("multiple Phase 03 AI sources require an explicit source ID")
-            return sources[0]
-        for source in sources:
-            if source.source_id == source_id:
-                return source
-        raise ValueError(f"unknown Phase 03 AI source ID: {source_id}")
-
-
-class AIConfig(_ValidatedAIConfigModel):
-    """AI execution settings; credentials remain external to persisted configuration."""
-
-    profile: ExecutionProfile = ExecutionProfile.LEGACY
-    enabled: bool = False
-    provider: AIProviderSelection = AIProviderSelection.DISABLED
-    provider_model: str | None = None
-    reasoning_effort: ReasoningEffort | None = None
-    reasoning_mode: ReasoningMode | None = None
-    text_verbosity: TextVerbosity | None = None
-    store_responses: bool | None = None
-    external_data_allowed: bool = False
-    request_timeout_seconds: float = Field(default=120.0, gt=0, le=3600)
-    max_output_tokens: int = Field(default=4096, ge=1)
-    max_requests_per_run: int = Field(default=1, ge=1)
-    max_input_images_per_request: int = Field(default=32, ge=1, le=500)
-    max_input_bytes_per_request: int = Field(default=100_000_000, ge=1)
-    max_cost_per_run_usd: Decimal = Field(default=Decimal("0"), ge=0)
-    concurrency: int = Field(default=1, ge=1)
-    source_egress_policy: SourceEgressPolicy = SourceEgressPolicy.DENY
-    review_policy: AIReviewPolicyConfig = Field(default_factory=AIReviewPolicyConfig)
-    phase03_workflow: AIPhase03WorkflowConfig | None = None
-
-    @model_validator(mode="after")
-    def _execution_policy(self) -> AIConfig:
-        live_provider = self.provider in {
-            AIProviderSelection.OPENAI,
-            AIProviderSelection.ANTHROPIC,
-        }
-        if self.profile is ExecutionProfile.LEGACY:
-            if self.enabled:
-                raise ValueError("legacy execution cannot enable AI")
-            if self.provider is not AIProviderSelection.DISABLED:
-                raise ValueError("legacy execution requires the disabled provider")
-            if self.external_data_allowed:
-                raise ValueError("legacy execution cannot allow external data")
-        if live_provider and self.profile is ExecutionProfile.LEGACY:
-            raise ValueError("live providers require hybrid or ai-first execution")
-        if self.enabled:
-            if not live_provider:
-                raise ValueError("enabled AI requires OpenAI or Anthropic")
-            if not self.provider_model or not self.provider_model.strip():
-                raise ValueError("enabled AI requires a provider_model")
-            if self.provider is AIProviderSelection.OPENAI and self.reasoning_effort is None:
-                raise ValueError("enabled OpenAI execution requires an explicit reasoning_effort")
-            if not self.external_data_allowed:
-                raise ValueError("enabled live AI requires external_data_allowed=true")
-            if self.source_egress_policy is not SourceEgressPolicy.REQUIRE_EXPLICIT_APPROVAL:
-                raise ValueError("enabled live AI requires explicit source-egress approval")
-        elif self.external_data_allowed:
-            raise ValueError("external data cannot be allowed while AI is disabled")
-        openai_only = (
-            self.reasoning_effort,
-            self.reasoning_mode,
-            self.text_verbosity,
-            self.store_responses,
-        )
-        if (
-            any(value is not None for value in openai_only)
-            and self.provider is not AIProviderSelection.OPENAI
-        ):
-            raise ValueError("OpenAI request controls are supported only by the OpenAI provider")
-        if self.provider is AIProviderSelection.DISABLED and self.provider_model is not None:
-            raise ValueError("disabled provider cannot define provider_model")
-        if self.phase03_workflow is not None and self.profile is not ExecutionProfile.AI_FIRST:
-            raise ValueError("automatic Phase 03 AI workflow requires the ai-first profile")
-        return self
-
-
 class ProjectConfig(BaseModel):
     """Fully-validated project configuration.
 
@@ -636,10 +417,10 @@ class ProjectConfig(BaseModel):
     evidence_groups: list[EvidenceGroup]
     master_gpkg_layers: list[GpkgLayer]
     confidence_levels: list[str]
+    georeferenced_maps: tuple[GeoreferencedMapConfig, ...] = ()
     versioning: VersioningConfig = Field(default_factory=VersioningConfig)
     phase05_survey: Phase05SurveyConfig = Field(default_factory=Phase05SurveyConfig)
     survey_area: SurveyArea | None = None
-    ai: AIConfig = Field(default_factory=AIConfig)
 
     # Filled in by the loader; not part of the JSON document.
     base_dir: Path
@@ -716,17 +497,18 @@ class ProjectConfig(BaseModel):
         version = context.get("config_serialization_version", "legacy")
         if version == "legacy":
             data.pop("schema_version", None)
-            data.pop("ai", None)
-            # Additive engine capability, like ``ai``: a project that says nothing about its
+            # Additive engine capability: a project that says nothing about its
             # campaign layout or its own source locations gets the previous behaviour, and the
             # legacy serialized shape is unchanged.
             data.pop("phase05_survey", None)
+            data.pop("georeferenced_maps", None)
             # Likewise additive: a licence config declares no survey area, so the legacy shape is
             # unchanged for every project that existed before areas could nest.
             data.pop("survey_area", None)
             paths = data.get("paths")
             if isinstance(paths, dict):
                 paths.pop("raw_archive", None)
+                paths.pop("phase03_field_source", None)
                 paths.pop("phase05_source", None)
                 paths.pop("phase06_source", None)
                 paths.pop("phase06_capture_source", None)
@@ -743,7 +525,10 @@ class ProjectConfig(BaseModel):
                 paths.pop("phase09_geochem_source", None)
                 paths.pop("phase10_magnetic_source", None)
                 paths.pop("phase11_magnetic_source", None)
-        elif version not in {"ai-v1", "v2"}:
+            boundary = data.get("boundary")
+            if isinstance(boundary, dict):
+                boundary.pop("source_epsg", None)
+        elif version != "v2":
             raise ValueError(f"unsupported config serialization version: {version!r}")
         return data
 
@@ -826,6 +611,12 @@ class ProjectConfig(BaseModel):
             return Path(self.paths.phase05_source).expanduser()
         value = os.environ.get(PHASE05_SOURCE_ROOT_ENV)
         return Path(value).expanduser() if value else None
+
+    @property
+    def phase03_field_root(self) -> Path | None:
+        if self.paths.phase03_field_source is None:
+            return None
+        return Path(self.paths.phase03_field_source).expanduser()
 
     @property
     def phase06_source_root(self) -> Path | None:
@@ -980,6 +771,19 @@ class ProjectConfig(BaseModel):
             raise ValueError(f"evidence_groups declare a negative count: {sorted(negative)}")
         return v
 
+    @field_validator("georeferenced_maps")
+    @classmethod
+    def _unique_georeferenced_maps(
+        cls, value: tuple[GeoreferencedMapConfig, ...]
+    ) -> tuple[GeoreferencedMapConfig, ...]:
+        source_ids = tuple(item.source_id for item in value)
+        if len(source_ids) != len(set(source_ids)):
+            raise ValueError("georeferenced map source IDs must be unique")
+        paths = tuple(item.path for item in value)
+        if len(paths) != len(set(paths)):
+            raise ValueError("georeferenced map paths must be unique")
+        return value
+
 
 # --------------------------------------------------------------------------- #
 # Loaders
@@ -1002,6 +806,7 @@ def load_register(path: Path) -> list[InputRecord]:
                     no=int(row["no"]),
                     evidence_group=row["evidence_group"].strip(),
                     filename=row["filename"].strip(),
+                    relative_path=row.get("relative_path", "").strip(),
                     file_type=row["file_type"].strip(),
                     primary_phase=row["primary_phase"].strip(),
                     methodology_action=row.get("methodology_action", "").strip(),
@@ -1065,19 +870,6 @@ def _validate_register_groups(records: list[InputRecord], groups: list[EvidenceG
                 f"evidence_group '{name}' count mismatch: register has {counts[name]}, "
                 f"project config declares {cnt}"
             )
-
-
-def load_ai_config(config_path: Path | str) -> AIConfig:
-    """Load a standalone AI execution profile without accepting project settings or secrets."""
-
-    config_path = Path(config_path)
-    if not config_path.exists():
-        raise FileNotFoundError(f"AI config not found: {config_path}")
-    data = load_json(config_path, label="AI config")
-    if not isinstance(data, dict) or set(data) != {"ai"}:
-        raise ValueError("standalone AI config must contain exactly one top-level 'ai' mapping")
-    mapping = cast(dict[str, object], data)
-    return AIConfig.model_validate(mapping["ai"])
 
 
 #: Maximum depth of ``extends`` chaining. One level covers licence -> survey area, which is the
@@ -1280,7 +1072,6 @@ def migrate_config_file(
 def load_config(
     config_path: Path | str = "config/areas/buduunkhad.json",
     *,
-    ai_config_path: Path | str | None = None,
     local_config_path: Path | str | None = None,
 ) -> ProjectConfig:
     """Load a project JSON document into a validated :class:`ProjectConfig`.
@@ -1299,8 +1090,6 @@ def load_config(
     base_dir = _repository_base_dir(config_path)
     data["base_dir"] = base_dir
     config = ProjectConfig.model_validate(data)
-    if ai_config_path is not None:
-        config = config.model_copy(update={"ai": load_ai_config(ai_config_path)})
     # When the register is present, cross-check its group names/counts against project config so a
     # divergence between the two editable config files fails loudly at load time.
     if config.register_path.exists():

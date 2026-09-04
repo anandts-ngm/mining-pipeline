@@ -1,34 +1,34 @@
-no,evidence_group,filename,file_type,primary_phase,methodology_action,is_sidecar,parent_file,processing_role
-1,1. Mapping & Sampling,XV21395_license.gpkg,vector,01,Import licence boundary; validate CRS; reproject to target; derive buffer rings.,false,,
-2,1. Mapping & Sampling,Artsat_geology_digitized_preliminary.gpkg,vector,03,Preliminary digitised geology; validate CRS; attribute coding; confidence flag.,false,,
-3,3. Geochemistry,Artsat_As_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
-4,3. Geochemistry,Artsat_Au_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
-5,3. Geochemistry,Artsat_Ba_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
-6,3. Geochemistry,Artsat_Bi_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
-7,3. Geochemistry,Artsat_Ce_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
-8,3. Geochemistry,Artsat_Cu_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
-9,3. Geochemistry,Artsat_Mo_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
-10,3. Geochemistry,Artsat_Pb_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
-11,3. Geochemistry,Artsat_Pr_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
-12,3. Geochemistry,Artsat_Sb_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
-13,3. Geochemistry,Artsat_Sm_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
-14,3. Geochemistry,Artsat_S_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
-15,3. Geochemistry,Artsat_Zn_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
-16,5. Remote sensing,Khovd_band3.tif,raster,02,Satellite scene / derived index raster; validate CRS; stack for Phase 02.,false,,
-17,5. Remote sensing,AP_24617_FBD_F0910_RT1.dem.tif,raster,02,Satellite scene / derived index raster; validate CRS; stack for Phase 02.,false,,
-18,5. Remote sensing,AP_24617_FBD_F0910_RT1.inc_map.tif,raster,02,Satellite scene / derived index raster; validate CRS; stack for Phase 02.,false,,
-19,5. Remote sensing,AP_24617_FBD_F0910_RT1.ls_map.tif,raster,02,Satellite scene / derived index raster; validate CRS; stack for Phase 02.,false,,
-20,5. Remote sensing,AP_24617_FBD_F0910_RT1_HH.tif,raster,02,Satellite scene / derived index raster; validate CRS; stack for Phase 02.,false,,
-21,5. Remote sensing,AP_24617_FBD_F0910_RT1_HV.tif,raster,02,Satellite scene / derived index raster; validate CRS; stack for Phase 02.,false,,
-22,5. Remote sensing,dem.tif,raster,02,Satellite scene / derived index raster; validate CRS; stack for Phase 02.,false,,
-23,5. Remote sensing,Hillshade.tif,raster,02,Satellite scene / derived index raster; validate CRS; stack for Phase 02.,false,,
-24,5. Remote sensing,T46TDS_20250528_lith.tif,raster,02,Satellite scene / derived index raster; validate CRS; stack for Phase 02.,false,,
-25,5. Remote sensing,T46TDS_20250528_Geo.tif,raster,02,Satellite scene / derived index raster; validate CRS; stack for Phase 02.,false,,
-26,6. Laborotory,20251104_NCM_KH-2025-03-1_SGS_UB117779_Geochemical_Assay_Certificate_7_Samples_RC0852-RC0883_Final.pdf.PDF,image_scan,07,Laboratory assay certificate; import; QA/QC against submission list.,false,,
-27,6. Laborotory,20251104_NCM_KH-2025-03_SGS_UB117778_Geochemical_Assay_Certificate_34_Samples_RC0851-RC0876_Final.pdf.PDF,image_scan,07,Laboratory assay certificate; import; QA/QC against submission list.,false,,
-28,6. Laborotory,UB117779.PDF,image_scan,07,Laboratory assay certificate; import; QA/QC against submission list.,false,,
-29,6. Laborotory,UB125145.PDF,image_scan,07,Laboratory assay certificate; import; QA/QC against submission list.,false,,
-30,6. Laborotory,20251104_NCM_KH-2025-03-1_SGS_UB117779_Geochemical_Assay_Data_7_Samples_RC0852-RC0883_Original.csv.xlsx,table,07,Laboratory assay digital result; import; join to sample master.,false,,
-31,6. Laborotory,20251104_NCM_KH-2025-03_SGS_UB117778_Geochemical_Assay_Data_34_Samples_RC0851-RC0876_Original.csv.xlsx,table,07,Laboratory assay digital result; import; join to sample master.,false,,
-32,6. Laborotory,Artsat_SGS_Rock_Chip_34_Samples_with_QAQC_2026-08-11.xlsx,table,07,Laboratory assay digital result; import; join to sample master.,false,,
-33,6. Laborotory,Эрдсийн хураангуй шинжилгээ хийлгэх захиалга (1).pdf,image_scan,08,Mineralogy / XRD analysis report; supporting evidence.,false,,
+no,evidence_group,filename,relative_path,file_type,primary_phase,methodology_action,is_sidecar,parent_file,processing_role
+1,1. Mapping & Sampling,XV21395_license.gpkg,1. Mapping & Sampling/2. Geology map/b. Processing/XV21395_license.gpkg,vector,01,Import licence boundary; validate CRS; reproject to target; derive buffer rings.,false,,
+2,1. Mapping & Sampling,Artsat_geology_digitized_preliminary.gpkg,1. Mapping & Sampling/2. Geology map/b. Processing/Artsat_geology_digitized_preliminary.gpkg,vector,03,Preliminary digitised geology; validate CRS; attribute coding; confidence flag.,false,,
+3,3. Geochemistry,Artsat_As_PPM_Grid.tif,3. Geochemistry/3. Deliverables/b.    Element_Grids/Artsat_As_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
+4,3. Geochemistry,Artsat_Au_PPM_Grid.tif,3. Geochemistry/3. Deliverables/b.    Element_Grids/Artsat_Au_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
+5,3. Geochemistry,Artsat_Ba_PPM_Grid.tif,3. Geochemistry/3. Deliverables/b.    Element_Grids/Artsat_Ba_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
+6,3. Geochemistry,Artsat_Bi_PPM_Grid.tif,3. Geochemistry/3. Deliverables/b.    Element_Grids/Artsat_Bi_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
+7,3. Geochemistry,Artsat_Ce_PPM_Grid.tif,3. Geochemistry/3. Deliverables/b.    Element_Grids/Artsat_Ce_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
+8,3. Geochemistry,Artsat_Cu_PPM_Grid.tif,3. Geochemistry/3. Deliverables/b.    Element_Grids/Artsat_Cu_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
+9,3. Geochemistry,Artsat_Mo_PPM_Grid.tif,3. Geochemistry/3. Deliverables/b.    Element_Grids/Artsat_Mo_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
+10,3. Geochemistry,Artsat_Pb_PPM_Grid.tif,3. Geochemistry/3. Deliverables/b.    Element_Grids/Artsat_Pb_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
+11,3. Geochemistry,Artsat_Pr_PPM_Grid.tif,3. Geochemistry/3. Deliverables/b.    Element_Grids/Artsat_Pr_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
+12,3. Geochemistry,Artsat_Sb_PPM_Grid.tif,3. Geochemistry/3. Deliverables/b.    Element_Grids/Artsat_Sb_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
+13,3. Geochemistry,Artsat_Sm_PPM_Grid.tif,3. Geochemistry/3. Deliverables/b.    Element_Grids/Artsat_Sm_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
+14,3. Geochemistry,Artsat_S_PPM_Grid.tif,3. Geochemistry/3. Deliverables/b.    Element_Grids/Artsat_S_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
+15,3. Geochemistry,Artsat_Zn_PPM_Grid.tif,3. Geochemistry/3. Deliverables/b.    Element_Grids/Artsat_Zn_PPM_Grid.tif,raster,04,Derived element grid; evidence for prospect delineation and ranking.,false,,
+16,5. Remote sensing,Khovd_band3.tif,5. Remote sensing/Khovd_band3.tif,raster,02,Received 30 m three-band regional composite; preserve as contextual support.,false,,remote-sensing-composite
+17,5. Remote sensing,AP_24617_FBD_F0910_RT1.dem.tif,5. Remote sensing/Palsar/input/AP_24617_FBD_F0910_RT1.dem.tif,raster,02,ALOS PALSAR elevation model; clip and derive terrain products.,false,,dem-elevation
+18,5. Remote sensing,AP_24617_FBD_F0910_RT1.inc_map.tif,5. Remote sensing/Palsar/input/AP_24617_FBD_F0910_RT1.inc_map.tif,raster,02,PALSAR incidence-angle raster; preserve as SAR QA and interpretation support.,false,,sar-support
+19,5. Remote sensing,AP_24617_FBD_F0910_RT1.ls_map.tif,5. Remote sensing/Palsar/input/AP_24617_FBD_F0910_RT1.ls_map.tif,raster,02,PALSAR layover-shadow categorical mask; preserve with nearest-neighbour resampling.,false,,sar-mask
+20,5. Remote sensing,AP_24617_FBD_F0910_RT1_HH.tif,5. Remote sensing/Palsar/input/AP_24617_FBD_F0910_RT1_HH.tif,raster,02,PALSAR HH backscatter; preserve as structural and surface-roughness support.,false,,sar-support
+21,5. Remote sensing,AP_24617_FBD_F0910_RT1_HV.tif,5. Remote sensing/Palsar/input/AP_24617_FBD_F0910_RT1_HV.tif,raster,02,PALSAR HV backscatter; preserve as structural and surface-roughness support.,false,,sar-support
+22,5. Remote sensing,dem.tif,5. Remote sensing/Palsar/output/dem.tif,raster,02,Received derived elevation model; clip and derive terrain products.,false,,dem-elevation
+23,5. Remote sensing,Hillshade.tif,5. Remote sensing/Palsar/output/Hillshade.tif,raster,02,Received hillshade; preserve as terrain interpretation support.,false,,dem-support
+24,5. Remote sensing,T46TDS_20250528_lith.tif,5. Remote sensing/Sentinel/output/T46TDS_20250528_lith.tif,raster,02,Sentinel lithology-index stack; retain the three named ratio bands and derive machine-draft spectral-contrast candidates.,false,,sentinel-lithology
+25,5. Remote sensing,T46TDS_20250528_Geo.tif,5. Remote sensing/Sentinel/processed/T46TDS_20250528_Geo.tif,raster,02,Sentinel geological composite; preserve as spectral interpretation support.,false,,sentinel-composite
+26,6. Laborotory,20251104_NCM_KH-2025-03-1_SGS_UB117779_Geochemical_Assay_Certificate_7_Samples_RC0852-RC0883_Final.pdf.PDF,6. Laborotory/Rock Chip Samples/i.2025/20251104_NCM_KH-2025-03-1_SGS_UB117779_Geochemical_Assay_Certificate_7_Samples_RC0852-RC0883_Final.pdf.PDF,image_scan,07,Laboratory assay certificate; import; QA/QC against submission list.,false,,
+27,6. Laborotory,20251104_NCM_KH-2025-03_SGS_UB117778_Geochemical_Assay_Certificate_34_Samples_RC0851-RC0876_Final.pdf.PDF,6. Laborotory/Rock Chip Samples/i.2025/20251104_NCM_KH-2025-03_SGS_UB117778_Geochemical_Assay_Certificate_34_Samples_RC0851-RC0876_Final.pdf.PDF,image_scan,07,Laboratory assay certificate; import; QA/QC against submission list.,false,,
+28,6. Laborotory,UB117779.PDF,6. Laborotory/Rock Chip Samples/i.2025/UB117779.PDF,image_scan,07,Laboratory assay certificate; import; QA/QC against submission list.,false,,
+29,6. Laborotory,UB125145.PDF,6. Laborotory/Rock Chip Samples/ii.2026/UB125145.PDF,image_scan,07,Laboratory assay certificate; import; QA/QC against submission list.,false,,
+30,6. Laborotory,20251104_NCM_KH-2025-03-1_SGS_UB117779_Geochemical_Assay_Data_7_Samples_RC0852-RC0883_Original.csv.xlsx,6. Laborotory/Rock Chip Samples/i.2025/20251104_NCM_KH-2025-03-1_SGS_UB117779_Geochemical_Assay_Data_7_Samples_RC0852-RC0883_Original.csv.xlsx,table,07,Laboratory assay digital result; import; join to sample master.,false,,
+31,6. Laborotory,20251104_NCM_KH-2025-03_SGS_UB117778_Geochemical_Assay_Data_34_Samples_RC0851-RC0876_Original.csv.xlsx,6. Laborotory/Rock Chip Samples/i.2025/20251104_NCM_KH-2025-03_SGS_UB117778_Geochemical_Assay_Data_34_Samples_RC0851-RC0876_Original.csv.xlsx,table,07,Laboratory assay digital result; import; join to sample master.,false,,
+32,6. Laborotory,Artsat_SGS_Rock_Chip_34_Samples_with_QAQC_2026-08-11.xlsx,6. Laborotory/Rock Chip Samples/ii.2026/Artsat_SGS_Rock_Chip_34_Samples_with_QAQC_2026-08-11.xlsx,table,07,Laboratory assay digital result; import; join to sample master.,false,,
+33,6. Laborotory,Эрдсийн хураангуй шинжилгээ хийлгэх захиалга (1).pdf,6. Laborotory/Minorology/i.2025/Эрдсийн хураангуй шинжилгээ хийлгэх захиалга (1).pdf,image_scan,08,Mineralogy / XRD analysis report; supporting evidence.,false,,

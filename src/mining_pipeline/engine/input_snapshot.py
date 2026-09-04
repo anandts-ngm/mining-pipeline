@@ -14,6 +14,8 @@ from typing import Annotated, Self
 
 from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator, model_validator
 
+from mining_pipeline.core import paths
+
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
 # Windows exposes no reliable stat change token for this cache key: a same-size overwrite can
@@ -127,7 +129,7 @@ class InputHashCache:
         self.close()
 
     def sha256(self, path: Path) -> tuple[str, int]:
-        candidate = Path(path).resolve(strict=True)
+        candidate = paths.accessible_path(Path(path)).resolve(strict=True)
         before = candidate.stat()
         key = os.path.normcase(str(candidate))
         metadata = (
@@ -195,7 +197,9 @@ def build_input_snapshot(
             unresolved.append(candidate)
             continue
         try:
-            identity = os.path.normcase(str(candidate.path.resolve(strict=True)))
+            identity = os.path.normcase(
+                str(paths.accessible_path(candidate.path).resolve(strict=True))
+            )
         except OSError:
             unresolved.append(
                 InputCandidate(
@@ -216,7 +220,7 @@ def build_input_snapshot(
         path = duplicates[0].path
         assert path is not None
         try:
-            if not path.is_file():
+            if not paths.accessible_path(path).is_file():
                 raise OSError("resolved input is not a regular file")
             sha256, size = cache.sha256(path)
         except (OSError, InputSnapshotError) as exc:

@@ -8,7 +8,7 @@ from typing import Any, cast
 import pandas as pd
 import pytest
 
-from mining_pipeline.core import rock_sampling
+from mining_pipeline.core import assay_lab, orientation_geochem, rock_sampling
 from mining_pipeline.core.qaqc import Decision
 from mining_pipeline.phases.phase06_recon_pxrf import Phase06DataError, Phase06ReconPXRF
 from mining_pipeline.phases.phase07_rock_chip_sampling import (
@@ -114,6 +114,7 @@ def test_phase06_keeps_good_pxrf_output_but_fails_qaqc_for_bad_peer(tmp_path):
     assert item.decision is Decision.PENDING
     assert item.note.startswith("DATA GAP:")
     assert "broken.xlsx" in item.note
+    assert _item(report, "pXRF control samples identifiable").decision is Decision.PENDING
 
 
 def test_phase07_refuses_geochemistry_set_when_no_certificate_parses(tmp_path):
@@ -182,6 +183,119 @@ def test_phase07_consumes_every_selected_submission_workbook(tmp_path):
     assert phase._submissions_parsed == 2
 
 
+def test_phase07_missing_submission_is_an_acquisition_gap():
+    phase = Phase07RockChipSampling()
+    phase._journal_rows = 2
+    phase._summary = {"submitted": 0, "extra_in_submission": 0}
+
+    report = phase.qaqc(cast(Any, SimpleNamespace()))
+
+    assert _item(report, "Submission reconciles with the register").decision is Decision.PENDING
+
+
+def test_phase07_supplied_submission_mismatch_fails_reconciliation():
+    phase = Phase07RockChipSampling()
+    phase._journal_rows = 2
+    phase._submission_candidates = 1
+    phase._submissions_parsed = 1
+    phase._summary = {"submitted": 1, "extra_in_submission": 0}
+
+    report = phase.qaqc(cast(Any, SimpleNamespace()))
+
+    assert _item(report, "Submission reconciles with the register").decision is Decision.FAIL
+
+
+def test_phase07_csv_journal_is_not_misread_as_a_crm_certificate(tmp_path):
+    journal = tmp_path / "compiled.csv"
+    journal.write_text("SAMPLE_ID,AU_PPM\nKH-001,0.1\n", encoding="utf-8")
+    phase = Phase07RockChipSampling()
+    ctx = cast(Any, SimpleNamespace(config=SimpleNamespace(phase07_journal_root=journal)))
+
+    assert phase._certified_values(ctx) == ()
+    assert "compiled CSV journal" in phase.pending_notes()[0]
+
+
+def test_phase07_scopes_multistream_movement_register_without_rewriting_ids(tmp_path):
+    workbook = tmp_path / "Sample_Movement_Register.xlsx"
+    with pd.ExcelWriter(workbook) as writer:
+        pd.DataFrame({"Дээжийн дугаар": ["NK26-001SS"]}).to_excel(
+            writer, sheet_name="Soil", index=False
+        )
+        pd.DataFrame({"Дээжийн дугаар": ["NK26-016RC", "NK26-347-1RC"]}).to_excel(
+            writer, sheet_name="Rock", index=False
+        )
+        pd.DataFrame({"Дээжийн дугаар": ["NK26-016RC"]}).to_excel(
+            writer, sheet_name="Archive copy", index=False
+        )
+    ctx: Any = SimpleNamespace(
+        config=SimpleNamespace(phase07_geochem_root=tmp_path, phase07_lab_roots=())
+    )
+    phase = Phase07RockChipSampling()
+
+    submission = phase._read_submission(ctx, {"NK26-016RC", "NK26-347-1"})
+
+    assert submission["sample_id"].tolist() == ["NK26-016RC", "NK26-347-1RC"]
+    assert any("non-Phase-07" in note for note in phase._notes)
+    assert any("retained as unmatched" in note for note in phase._notes)
+
+
+def test_phase07_keeps_declared_controls_outside_the_location_journal(tmp_path):
+    workbook = tmp_path / "WM_DSH_RockChip_2025.xlsx"
+    pd.DataFrame(
+        [
+            {"Sample_ID": "DS30501", "Sample_Type": "RC", "Comments": None},
+            {"Sample_ID": "DS30520", "Sample_Type": "Standard", "Comments": "OREAS 607"},
+            {"Sample_ID": "DS30540", "Sample_Type": "Blank", "Comments": "OREAS 24d"},
+        ]
+    ).to_excel(workbook, index=False)
+    ctx: Any = SimpleNamespace(
+        config=SimpleNamespace(phase07_geochem_root=tmp_path, phase07_lab_roots=())
+    )
+    phase = Phase07RockChipSampling()
+
+    submission = phase._read_submission(ctx, {"DS30501"})
+    journal = pd.DataFrame(
+        [
+            {
+                "sample_id": "DS30501",
+                "sample_id_raw": "DS30501",
+                "mode": "Rock chip",
+                "control_kind": "unknown",
+                "batch": None,
+            }
+        ]
+    )
+    _per_sample, extra, summary = rock_sampling.reconcile(journal, submission, set())
+
+    assert submission["sample_id"].tolist() == ["DS30501", "DS30520", "DS30540"]
+    assert extra.empty
+    assert summary["submitted"] == 1
+    assert phase._submission_controls == {"crm": 1, "blank": 1}
+
+
+def test_phase07_collapses_byte_identical_submission_copies(tmp_path):
+    geochemistry = tmp_path / "geochemistry"
+    laboratory = tmp_path / "laboratory"
+    geochemistry.mkdir()
+    laboratory.mkdir()
+    first = _write_submission(geochemistry / "Lab_submission_batch.xlsx", ["BK26-001"])
+    (laboratory / first.name).write_bytes(first.read_bytes())
+    ctx: Any = SimpleNamespace(
+        config=SimpleNamespace(
+            phase07_geochem_root=geochemistry,
+            phase07_lab_roots=(laboratory,),
+        )
+    )
+    phase = Phase07RockChipSampling()
+
+    submission = phase._read_submission(ctx)
+
+    assert submission["sample_id"].tolist() == ["BK26-001"]
+    assert phase._submission_candidates == 1
+    assert phase._submissions_parsed == 1
+    assert any("byte-identical" in note for note in phase._notes)
+
+
 def test_phase07_photo_index_reads_jpg_and_jpeg_case_insensitively(tmp_path):
     (tmp_path / "BK26-001.jpg").write_bytes(b"jpg")
     (tmp_path / "BK26-002.JPEG").write_bytes(b"jpeg")
@@ -190,6 +304,37 @@ def test_phase07_photo_index_reads_jpg_and_jpeg_case_insensitively(tmp_path):
 
     assert set(photos["photo"]) == {"BK26-001.jpg", "BK26-002.JPEG"}
     assert set(photos["sample_id"]) == {"BK26-001", "BK26-002"}
+
+
+def test_phase07_photo_index_matches_received_descriptive_suffixes(tmp_path):
+    (tmp_path / "NK26-016-RC_chip_bag_20260621_001.jpg").write_bytes(b"photo")
+    (tmp_path / "NK26-CH003-03-1_channel_20260705.jpg").write_bytes(b"photo")
+
+    photos = rock_sampling.photo_index(tmp_path, {"NK26-016RC", "NK26-CH003-03-1"})
+
+    assert set(photos["sample_id"].dropna()) == {"NK26-016RC", "NK26-CH003-03-1"}
+
+
+def test_phase07_photo_index_uses_journal_references_and_qfield_archives(tmp_path):
+    import zipfile
+
+    (tmp_path / "JPEG_20260801010101001.jpg").write_bytes(b"direct")
+    with zipfile.ZipFile(tmp_path / "return.zip", "w") as archive:
+        archive.writestr("project/DCIM/JPEG_20260801020202002.jpg", b"archived")
+
+    photos = rock_sampling.photo_index(
+        tmp_path,
+        {"AR26-001RC", "AR26-002RC"},
+        declared_photo_ids={
+            "AR26-001RC": "DCIM/JPEG_20260801010101001.jpg",
+            "AR26-002RC": "DCIM/JPEG_20260801020202002.jpg",
+        },
+    )
+
+    assert set(photos["sample_id"].dropna()) == {"AR26-001RC", "AR26-002RC"}
+    archived = photos.loc[photos["photo"] == "JPEG_20260801020202002.jpg"].iloc[0]
+    assert "::project/DCIM/" in archived["photo_path"]
+    assert archived["match_basis"] == "journal_photo_id"
 
 
 def test_phase08_invalid_configured_pxrf_is_a_phase_data_error(tmp_path):
@@ -224,7 +369,17 @@ def test_phase08_mixed_certificates_selects_soil_result_and_fails_qaqc(tmp_path)
     assert item.note.startswith("DATA GAP:")
     assert "UB000001.CSV" in item.note
     workbook = phase._write_comparison_workbook(ctx, tmp_path, None, certificate)
+    verdicts = pd.read_excel(workbook, sheet_name="element_verdicts")
     failures = pd.read_excel(workbook, sheet_name="ingest_failures")
+    assert verdicts.empty
+    assert list(verdicts.columns) == [
+        "element",
+        "pairs",
+        "spearman_rho",
+        "median_bias_pct",
+        "verdict",
+        "criterion",
+    ]
     assert failures["source"].str.endswith("UB000001.CSV").tolist() == [True]
 
 
@@ -256,6 +411,44 @@ def test_phase08_refuses_conflicting_duplicate_lab_results(tmp_path):
         Phase08OrientationGeochem()._read_lab(ctx, soil)
 
 
+def test_phase08_stream_keeps_job_level_results_when_method_names_change(tmp_path):
+    first_path = _write_certificate(tmp_path / "UB100001.CSV", ["KH-001"])
+    second_path = _write_certificate(tmp_path / "UB100002.CSV", ["KH-002"])
+    second_path.write_bytes(second_path.read_bytes().replace(b"FAA505", b"FAA506"))
+    journal_path = tmp_path / "KH_SS.csv"
+    pd.DataFrame(
+        {
+            "SAMPLE_ID": ["KH-001", "KH-002"],
+            "EASTING": [500000, 500100],
+            "NORTHING": [5200000, 5200100],
+            "SAMPLE_TYPE": ["SS", "SS"],
+            "AU_PPM": [1.25, 1.25],
+        }
+    ).to_csv(journal_path, index=False)
+    phase = Phase08OrientationGeochem()
+    phase._parsed_certificates = [
+        assay_lab.read_sgs_certificate(path) for path in (first_path, second_path)
+    ]
+    stream = orientation_geochem.read_stream_journal(journal_path)
+    ctx = cast(
+        Any,
+        SimpleNamespace(
+            config=SimpleNamespace(
+                phase08_geochem_root=tmp_path,
+                phase08_journal_root=journal_path,
+            )
+        ),
+    )
+
+    resolved, assay = phase._read_stream_support(ctx, stream)
+
+    assert len(resolved) == 2
+    assert assay is not None
+    assert phase._stream_lab is None
+    assert phase._stream_lab_results is not None
+    assert set(phase._stream_lab_results["source_job"]) == {"UB100001", "UB100002"}
+
+
 def test_phase08_anomaly_thresholds_are_explicitly_pxrf_derived():
     from mining_pipeline.phases.phase08_orientation_geochem import _pxrf_thresholds
 
@@ -283,3 +476,13 @@ def test_phase08_qaqc_reports_pxrf_as_untested_without_a_comparison():
     assert item.decision is Decision.PASS
     assert "pXRF UNTESTED" in item.note
     assert "pXRF TESTED" not in item.note
+
+
+def test_phase08_stream_only_acquisition_satisfies_the_nonempty_gate():
+    phase = Phase08OrientationGeochem()
+    phase._stream_rows = 12
+
+    report = phase.qaqc(cast(Any, SimpleNamespace()))
+
+    assert _item(report, "Resolved orientation acquisition registered").decision is Decision.PASS
+    assert _item(report, "Orientation soil register ingested").decision is Decision.PENDING

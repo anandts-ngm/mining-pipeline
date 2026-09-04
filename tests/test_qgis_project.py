@@ -8,15 +8,20 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
+from mining_pipeline.core import remote_sensing_project
 from mining_pipeline.core.qgis_project import (
+    Point3DColorRule,
     Point3DStyle,
+    Polygon3DStyle,
     QgzExtent,
     QgzLayer,
+    RasterStyle,
     copy_qgz_rebased,
     diverging_style,
     gray_style,
     layers_from_geopackages,
     line_symbol,
+    polygon_fill,
     polygon_outline,
     pseudocolor_style,
     read_qgz_layers,
@@ -295,6 +300,47 @@ def test_raster_layers_carry_an_explicit_stretch(tmp_path):
     assert float(grey.findtext("maxValue") or "nan") == pytest.approx(255.0)
 
 
+def test_float_rgb_style_uses_the_raster_values_instead_of_byte_defaults(tmp_path):
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+
+    path = tmp_path / "Sentinel2_Geology_RGB.tif"
+    data = np.stack(
+        [
+            np.linspace(0.10, 0.52, 400, dtype="float32").reshape(20, 20),
+            np.linspace(0.07, 0.48, 400, dtype="float32").reshape(20, 20),
+            np.linspace(0.04, 0.32, 400, dtype="float32").reshape(20, 20),
+        ]
+    )
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        width=20,
+        height=20,
+        count=3,
+        dtype="float32",
+        crs="EPSG:32647",
+        transform=from_origin(300000, 5100000, 10, 10),
+        nodata=-9999.0,
+    ) as target:
+        target.write(data)
+
+    style = remote_sensing_project.raster_style(path, 3)
+    assert style.kind == "rgb"
+    assert 0.04 < style.minimum < 0.15
+    assert 0.30 < style.maximum < 0.52
+
+
+def test_polygon_fill_keeps_fill_and_outline_visually_distinct():
+    symbol_type, properties = polygon_fill("245,130,15,55", "205,75,0,255", 1.1)
+    assert symbol_type == "fill"
+    assert properties["style"] == "solid"
+    assert properties["color"] != properties["outline_color"]
+    assert properties["outline_width"] == "1.1"
+
+
 def test_diverging_style_puts_zero_on_the_neutral_centre():
     """Signed residuals must be stretched symmetrically.
 
@@ -312,6 +358,36 @@ def test_diverging_style_puts_zero_on_the_neutral_centre():
 def test_raster_style_rejects_a_degenerate_stretch():
     with pytest.raises(ValueError, match="maximum must exceed"):
         gray_style(5.0, 5.0)
+
+
+def test_prospect_heatmap_keeps_underlying_context_visible(tmp_path):
+    style = pseudocolor_style(0.0, 100.0, ramp="prospect_score", opacity=0.58)
+    assert style.ramp[0][1] == "#2444a5"
+    assert style.ramp[-1][1] == "#c6252d"
+
+    project = write_layered_qgz(
+        tmp_path / "heatmap.qgz",
+        epsg=32647,
+        title="Prospect heatmap",
+        layers=[
+            QgzLayer(
+                name="Prospectivity score heatmap (0-100)",
+                source="score.tif",
+                geometry="Raster",
+                provider="gdal",
+                raster_style=style,
+            )
+        ],
+    )
+    renderer = _project_xml(project).find(".//rasterrenderer[@type='singlebandpseudocolor']")
+    assert renderer is not None
+    assert float(renderer.get("opacity") or "nan") == pytest.approx(0.58)
+
+
+@pytest.mark.parametrize("opacity", [-0.01, 1.01, float("nan")])
+def test_raster_style_rejects_invalid_opacity(opacity):
+    with pytest.raises(ValueError, match="opacity"):
+        pseudocolor_style(0.0, 100.0, ramp="prospect_score", opacity=opacity)
 
 
 def test_a_raster_style_belongs_to_a_raster_layer(tmp_path):
@@ -373,9 +449,120 @@ def test_point_z_layer_carries_an_absolute_cube_renderer_for_qgis_3d(tmp_path):
     )
 
 
+def test_point_z_layer_supports_rule_based_3d_colours(tmp_path):
+    project = write_layered_qgz(
+        tmp_path / "graded-voxels.qgz",
+        epsg=32649,
+        title="Graded inversion",
+        layers=[
+            QgzLayer(
+                name="Inversion Voxels P95 (3D)",
+                source="model.gpkg|layername=inversion_voxels",
+                geometry="Point",
+                point_3d_style=Point3DStyle(
+                    size_x_m=24.0,
+                    size_y_m=25.0,
+                    size_z_m=26.0,
+                    color_rules=(
+                        Point3DColorRule(
+                            "P95-99",
+                            '"susceptibility_percentile" >= 95 AND '
+                            '"susceptibility_percentile" < 99',
+                            "68,1,84,255",
+                        ),
+                        Point3DColorRule(
+                            "P99-100",
+                            '"susceptibility_percentile" >= 99',
+                            "253,231,37,255",
+                        ),
+                    ),
+                ),
+            )
+        ],
+    )
+
+    root = _project_xml(project)
+    layer = root.find("./projectlayers/maplayer")
+    assert layer is not None
+    renderer = layer.find("renderer-3d")
+    assert renderer is not None
+    assert renderer.get("type") == "rulebased"
+    assert renderer.get("layer") == layer.findtext("id")
+    rules = renderer.findall("./rules/rule")
+    assert [rule.get("description") for rule in rules] == ["P95-99", "P99-100"]
+    transforms = [rule.find("symbol/transform") for rule in rules]
+    assert all(transform is not None for transform in transforms)
+    assert [transform.get("matrix") for transform in transforms if transform is not None] == [
+        "24 0 0 0 0 25 0 0 0 0 26 0 0 0 0 1",
+        "24 0 0 0 0 25 0 0 0 0 26 0 0 0 0 1",
+    ]
+    materials = [rule.find("symbol/material") for rule in rules]
+    assert all(material is not None for material in materials)
+    assert [material.get("diffuse") for material in materials if material is not None] == [
+        "68,1,84,255,rgb:0.2666667,0.0039216,0.3294118,1",
+        "253,231,37,255,rgb:0.9921569,0.9058824,0.145098,1",
+    ]
+    assert all(rule.get("key", "").startswith("{") for rule in rules)
+
+
+def test_multipolygon_z_layer_carries_a_polygon_surface_renderer_for_qgis_3d(tmp_path):
+    project = write_layered_qgz(
+        tmp_path / "bodies.qgz",
+        epsg=32649,
+        title="Bodies",
+        layers=[
+            QgzLayer(
+                name="block: mvi_amplitude p97 body (3D)",
+                source="bodies.gpkg|layername=inversion_bodies",
+                geometry="MultiPolygon",
+                subset_string="\"body\" = 'block_mvi_amplitude_p97_Body_v01'",
+                polygon_3d_style=Polygon3DStyle(
+                    diffuse_color="204,31,26,255", ambient_color="102,15,13,255", opacity=0.45
+                ),
+            )
+        ],
+    )
+
+    root = _project_xml(project)
+    layer = root.find("./projectlayers/maplayer")
+    assert layer is not None and layer.get("wkbType") == "MultiPolygonZ"
+    renderer = layer.find("renderer-3d")
+    assert renderer is not None and renderer.get("type") == "vector"
+    assert renderer.get("layer") == layer.findtext("id")
+    symbol = renderer.find("symbol")
+    assert symbol is not None and symbol.get("type") == "polygon"
+    data = symbol.find("data")
+    assert data is not None
+    assert data.get("alt-clamping") == "absolute" and data.get("alt-binding") == "vertex"
+    assert data.get("extrusion-height") == "0" and data.get("add-back-faces") == "1"
+    material = symbol.find("material")
+    assert material is not None and material.get("opacity") == "0.45"
+    assert material.get("diffuse") == "204,31,26,255,rgb:0.8,0.1215686,0.1019608,1"
+    assert layer.findtext("subsetString") == "\"body\" = 'block_mvi_amplitude_p97_Body_v01'"
+
+    with pytest.raises(ValueError, match="opacity"):
+        Polygon3DStyle(opacity=0.0)
+    with pytest.raises(ValueError, match="vector polygon"):
+        write_layered_qgz(
+            tmp_path / "bad-surface.qgz",
+            epsg=32649,
+            title="Bad",
+            layers=[
+                QgzLayer(
+                    name="Not polygons",
+                    source="points.gpkg|layername=points",
+                    geometry="Point",
+                    polygon_3d_style=Polygon3DStyle(),
+                )
+            ],
+        )
+
+
 def test_qgis_3d_point_style_rejects_invalid_layer_or_dimensions(tmp_path):
     with pytest.raises(ValueError, match="positive finite"):
         Point3DStyle(size_z_m=0.0)
+    with pytest.raises(ValueError, match="colour"):
+        Point3DColorRule("Bad", '"value" > 0', "not-a-colour")
     with pytest.raises(ValueError, match="vector point"):
         write_layered_qgz(
             tmp_path / "bad-3d.qgz",
@@ -455,6 +642,74 @@ def test_terrain_is_declared_as_a_project_property(tmp_path):
     assert float(pose.get("dist") or "nan") > 0.0
 
 
+def test_terrain_view_can_be_named_and_lifted_by_a_datum_offset(tmp_path):
+    project = write_layered_qgz(
+        tmp_path / "bodies-terrain.qgz",
+        epsg=32649,
+        title="Bodies",
+        layers=[
+            QgzLayer(
+                name="Residual TMI",
+                source="residual.tif",
+                geometry="Raster",
+                provider="gdal",
+                raster_style=gray_style(-100.0, 100.0),
+            ),
+            QgzLayer(
+                name="Terrain DEM",
+                source="../../dem.tif",
+                geometry="Raster",
+                provider="gdal",
+                visible=False,
+                raster_style=gray_style(800.0, 1000.0),
+            ),
+            QgzLayer(
+                name="mvi_amplitude p97 body (3D)",
+                source="bodies.gpkg|layername=inversion_bodies",
+                geometry="MultiPolygon",
+                polygon_3d_style=Polygon3DStyle(),
+            ),
+            QgzLayer(
+                name="Voxels (3D)",
+                source="voxels.gpkg|layername=inversion_voxels",
+                geometry="Point",
+                visible=False,
+                point_3d_style=Point3DStyle(),
+            ),
+        ],
+        initial_extent=QgzExtent(683000.0, 5450000.0, 687000.0, 5454000.0),
+        terrain_layer_name="Terrain DEM",
+        terrain_exaggeration=1.0,
+        terrain_view_name="Magnetic bodies 3D",
+        terrain_offset_m=26.0,
+    )
+
+    root = _project_xml(project)
+    provider = root.find('./ElevationProperties/terrainProvider[@type="raster"]/TerrainProvider')
+    assert provider is not None and provider.get("layer") == "Terrain DEM_mining_pipeline"
+    assert float(provider.get("offset") or "nan") == pytest.approx(26.0)
+    view = root.find("./mapViewDocks3D/view")
+    assert view is not None and view.get("name") == "Magnetic bodies 3D"
+    terrain = view.find("./qgis3d/terrain")
+    assert terrain is not None
+    assert float(terrain.get("elevation-offset") or "nan") == pytest.approx(26.0)
+    assert float(terrain.get("exaggeration") or "nan") == pytest.approx(1.0)
+    # The scene renders the visible raster and the visible 3D body surface. The DEM stays a hidden
+    # terrain source, and an unticked voxel layer stays out of the scene until the user asks for it.
+    assert [node.get("id") for node in terrain.findall("./layers/layer")] == [
+        "Residual TMI_mining_pipeline",
+        "mvi_amplitude p97 body (3D)_mining_pipeline",
+    ]
+    with pytest.raises(ValueError, match="finite"):
+        write_layered_qgz(
+            tmp_path / "bad-offset.qgz",
+            epsg=32649,
+            title="Bad",
+            layers=_layers(),
+            terrain_offset_m=float("nan"),
+        )
+
+
 def test_terrain_layer_must_exist_in_the_project(tmp_path):
     with pytest.raises(ValueError, match="not present"):
         write_layered_qgz(
@@ -464,3 +719,44 @@ def test_terrain_layer_must_exist_in_the_project(tmp_path):
             layers=_layers(),
             terrain_layer_name="Nowhere",
         )
+
+
+def test_rgb_style_writes_a_stretch_per_band_for_float_composites(tmp_path):
+    """A shared 0-255 stretch renders a reflectance composite black; each band gets its own."""
+
+    project = write_layered_qgz(
+        tmp_path / "composite.qgz",
+        epsg=32649,
+        title="Composite",
+        layers=[
+            QgzLayer(
+                name="Satellite composite",
+                source="T49UFQ_True.tif",
+                geometry="Raster",
+                provider="gdal",
+                raster_style=rgb_style(band_limits=((0.04, 0.19), (0.05, 0.15), (0.02, 0.11))),
+            )
+        ],
+    )
+    root = _project_xml(project)
+    renderer = root.find("./projectlayers/maplayer/pipe/rasterrenderer")
+    assert renderer is not None and renderer.get("type") == "multibandcolor"
+    stretches = {
+        tag: (
+            float(renderer.findtext(f"./{tag}ContrastEnhancement/minValue") or "nan"),
+            float(renderer.findtext(f"./{tag}ContrastEnhancement/maxValue") or "nan"),
+        )
+        for tag in ("red", "green", "blue")
+    }
+    assert stretches["red"] == pytest.approx((0.04, 0.19))
+    assert stretches["green"] == pytest.approx((0.05, 0.15))
+    assert stretches["blue"] == pytest.approx((0.02, 0.11))
+    # Without per-band limits every band shares the style's own bounds, as before.
+    default = rgb_style()
+    assert default.band_limits == () and (default.minimum, default.maximum) == (0.0, 255.0)
+    with pytest.raises(ValueError, match="three pairs"):
+        rgb_style(band_limits=((0.0, 1.0),))
+    with pytest.raises(ValueError, match="rgb style"):
+        RasterStyle(kind="gray", band_limits=((0.0, 1.0), (0.0, 1.0), (0.0, 1.0)))
+    with pytest.raises(ValueError, match="finite maximum above minimum"):
+        rgb_style(band_limits=((0.0, 1.0), (1.0, 1.0), (0.0, 1.0)))

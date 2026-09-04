@@ -8,11 +8,12 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from mining_pipeline.ai.fingerprint import sha256_file
+from mining_pipeline.core.fingerprints import sha256_file
 from mining_pipeline.core.results_view import (
     RESULTS_SUMMARY_NAME,
     ResultsViewError,
     ResultsViewManifest,
+    is_results_reader_artifact,
     verify_results_view,
 )
 from mining_pipeline.core.run_artifacts import (
@@ -237,8 +238,7 @@ def _is_reader_artifact(path: Path) -> bool:
     excused by it: a deliverable that goes missing or changes still fails.
     """
 
-    name = path.name.casefold()
-    return name == "desktop.ini" or name.endswith(".aux.xml")
+    return is_results_reader_artifact(path)
 
 
 def _verify_uploaded(root: Path, expected_manifest: ResultsViewManifest) -> None:

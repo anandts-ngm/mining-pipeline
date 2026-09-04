@@ -32,7 +32,7 @@ from pydantic import (
 from pyproj import CRS
 from pyproj.exceptions import CRSError
 
-from mining_pipeline.ai.fingerprint import sha256_value
+from mining_pipeline.core.fingerprints import sha256_value
 from mining_pipeline.core.run_artifacts import (
     ArtifactSealError,
     canonical_relative_path,
@@ -86,14 +86,12 @@ class EvidenceManifestError(ValueError):
 
 class EvidenceSourceKind(StrEnum):
     PIPELINE_RUN = "pipeline-run-v2"
-    PHASE03_PROMOTION = "phase03-promotion-v1"
     LOCAL_INTAKE = "local-intake-v1"
 
 
 class EvidenceOrigin(StrEnum):
     DETERMINISTIC_PIPELINE = "deterministic-pipeline"
     HUMAN_DIGITIZED = "human-digitized"
-    PHASE03_AI_HANDOFF = "phase03-ai-handoff"
 
 
 class EvidenceLifecycleState(StrEnum):
@@ -241,23 +239,7 @@ class EvidenceRecord(_StrictModel):
                 raise ValueError("accepted evidence requires its complete human-review binding")
         elif any(value is not None for value in review_fields) or self.reviewers:
             raise ValueError("sealed support evidence cannot claim human-review facts")
-        if self.source_kind is EvidenceSourceKind.PHASE03_PROMOTION:
-            promotion_mapping = _PHASE03_PROMOTION_LAYER_ROLES.get(self.layer_name)
-            expected = (
-                self.origin is EvidenceOrigin.PHASE03_AI_HANDOFF
-                and self.lifecycle_state is EvidenceLifecycleState.ACCEPTED_EVIDENCE
-                and self.source_record_id is not None
-                and self.eligible_phases == ("03",)
-                and self.eligible_modes == (EvidenceExecutionMode.SUPPORT_EVIDENCE,)
-                and promotion_mapping == (self.evidence_role, self.target_layer_name)
-            )
-            if not expected:
-                raise ValueError(
-                    "Phase 03 promotion evidence remains accepted handoff evidence for Phase 03 only"
-                )
-        elif self.origin is EvidenceOrigin.PHASE03_AI_HANDOFF:
-            raise ValueError("Phase 03 AI handoff evidence requires its promotion-ledger authority")
-        elif self.lifecycle_state is not EvidenceLifecycleState.SEALED_SUPPORT_EVIDENCE:
+        if self.lifecycle_state is not EvidenceLifecycleState.SEALED_SUPPORT_EVIDENCE:
             raise ValueError(
                 "pipeline-run evidence is sealed support evidence, not a human-review claim"
             )
@@ -720,10 +702,7 @@ class EvidenceAuthorityResolver:
             or sha256_file(artifact) != record.artifact_sha256
         ):
             raise EvidenceManifestError("evidence source artifact bytes changed")
-        if record.source_kind is EvidenceSourceKind.PIPELINE_RUN:
-            self._verify_pipeline_source(run, authority, artifact, record)
-        else:
-            self._verify_phase03_promotion(run, authority, artifact, record)
+        self._verify_pipeline_source(run, authority, artifact, record)
         self._verify_layer(artifact, record.layer_name)
         return artifact
 
@@ -820,52 +799,6 @@ class EvidenceAuthorityResolver:
                 "evidence source phase is incomplete or has a different seal"
             )
 
-    def _verify_phase03_promotion(
-        self,
-        run: RunLayout,
-        authority: Path,
-        artifact: Path,
-        record: EvidenceRecord,
-    ) -> None:
-        from mining_pipeline.geospatial_ai.phase03_handoff import PromotionAuditEntry
-
-        expected_authority = Path(record.artifact_path).with_suffix(".promotion-ledger.jsonl")
-        if Path(record.source_authority_path) != expected_authority:
-            raise EvidenceManifestError("Phase 03 evidence must bind its matching promotion ledger")
-        try:
-            lines = authority.read_text(encoding="utf-8").splitlines()
-            entries = tuple(
-                PromotionAuditEntry.model_validate(
-                    json.loads(line, object_pairs_hook=_unique_object)
-                )
-                for line in lines
-                if line.strip()
-            )
-        except (OSError, UnicodeError, ValueError) as exc:
-            raise EvidenceManifestError("Phase 03 promotion ledger is invalid") from exc
-        if len(entries) != 1:
-            raise EvidenceManifestError("Phase 03 promotion ledger must contain one sealed event")
-        entry = entries[0]
-        layer_features = tuple(
-            item for item in entry.promoted_features if item.output_layer == record.layer_name
-        )
-        if not layer_features:
-            raise EvidenceManifestError(
-                "Phase 03 promotion layer has no matching reviewed feature authority"
-            )
-        reviewers = tuple(sorted({item.reviewer for item in layer_features}))
-        latest_review = max(item.reviewed_at for item in layer_features)
-        if (
-            entry.audit_id != record.source_record_id
-            or entry.audit_id != record.review_record_id
-            or entry.run_id != record.source_run_id
-            or entry.output_relative_path != artifact.relative_to(run.run_dir.resolve()).as_posix()
-            or entry.output_sha256 != record.artifact_sha256
-            or reviewers != tuple(sorted(record.reviewers))
-            or latest_review != record.reviewed_at
-        ):
-            raise EvidenceManifestError("Phase 03 promotion evidence differs from its audit event")
-
     def _verify_layer(self, artifact: Path, layer_name: str) -> None:
         if artifact.suffix.casefold() != ".gpkg":
             raise EvidenceManifestError("geospatial evidence artifacts must be GeoPackages")
@@ -910,135 +843,6 @@ def evidence_bindings(
         )
         for manifest_id, identity in sorted(by_id.items())
     )
-
-
-_PHASE03_PROMOTION_LAYER_ROLES: dict[str, tuple[EvidenceRole, str | None]] = {
-    "geology_units_50k_polygon": (EvidenceRole.GEOLOGY, "geology_units_50k_polygon"),
-    "faults_structures_line": (EvidenceRole.STRUCTURE, "faults_structures_line"),
-    "intrusive_contacts_line": (EvidenceRole.STRUCTURE, "intrusive_contacts_line"),
-    "dyke_vein_line": (EvidenceRole.STRUCTURE, "dyke_vein_line"),
-    "mineral_occurrences_point": (EvidenceRole.OCCURRENCE, "mineral_occurrences_point"),
-    "ai_accepted_alteration_zones_polygon": (EvidenceRole.ALTERATION_SUPPORT, None),
-    "prospectivity_target_zones_polygon": (EvidenceRole.PROSPECT_TARGET, None),
-}
-
-
-def register_phase03_promotion_evidence(
-    *,
-    output: Path,
-    audit_ledger: Path,
-    runs_root: Path,
-    evidence_root: Path,
-    target_epsg: int,
-) -> EvidenceManifest:
-    """Register a verified Phase 03 promotion as Phase-03-only accepted evidence."""
-
-    from mining_pipeline.geospatial_ai.phase03_handoff import PromotionAuditEntry
-
-    runs = Path(runs_root).resolve(strict=True)
-    try:
-        relative_output = Path(output).resolve(strict=True).relative_to(runs)
-        relative_audit = Path(audit_ledger).resolve(strict=True).relative_to(runs)
-    except ValueError as exc:
-        raise EvidenceManifestError(
-            "Phase 03 promotion is outside the configured runs root"
-        ) from exc
-    if not relative_output.parts or relative_output.parts[0] != relative_audit.parts[0]:
-        raise EvidenceManifestError("Phase 03 promotion output and ledger belong to different runs")
-    run_id = validate_run_id(relative_output.parts[0])
-    run_directory = runs / run_id
-    try:
-        output_path = require_regular_file_under(
-            run_directory, output, description="Phase 03 promoted evidence"
-        )
-        audit_path = require_regular_file_under(
-            run_directory, audit_ledger, description="Phase 03 promotion ledger"
-        )
-        lines = audit_path.read_text(encoding="utf-8").splitlines()
-        entries = tuple(
-            PromotionAuditEntry.model_validate(json.loads(line, object_pairs_hook=_unique_object))
-            for line in lines
-            if line.strip()
-        )
-    except (ArtifactSealError, OSError, UnicodeError, ValueError) as exc:
-        raise EvidenceManifestError("Phase 03 promotion authority is invalid") from exc
-    if len(entries) != 1:
-        raise EvidenceManifestError("Phase 03 promotion ledger must contain one sealed event")
-    entry = entries[0]
-    if (
-        entry.run_id != run_id
-        or entry.output_relative_path != output_path.relative_to(run_directory).as_posix()
-        or entry.output_sha256 != sha256_file(output_path)
-    ):
-        raise EvidenceManifestError("Phase 03 promotion output differs from its audit event")
-    records: list[EvidenceRecord] = []
-    try:
-        layers = fiona.listlayers(output_path)
-        for layer_name in sorted(layers):
-            specification = _PHASE03_PROMOTION_LAYER_ROLES.get(layer_name)
-            if specification is None:
-                raise EvidenceManifestError(
-                    f"Phase 03 promotion layer has no evidence-role mapping: {layer_name}"
-                )
-            with fiona.open(output_path, layer=layer_name) as collection:
-                if len(collection) == 0:
-                    continue
-            layer_features = tuple(
-                item for item in entry.promoted_features if item.output_layer == layer_name
-            )
-            if not layer_features:
-                raise EvidenceManifestError(
-                    f"Phase 03 promotion layer lacks reviewed feature authority: {layer_name}"
-                )
-            reviewers = tuple(sorted({item.reviewer for item in layer_features}))
-            reviewed_at = max(item.reviewed_at for item in layer_features)
-            role, target = specification
-            records.append(
-                EvidenceRecord(
-                    evidence_id=f"EV-{sha256_value((entry.audit_id, layer_name))[:24]}",
-                    source_kind=EvidenceSourceKind.PHASE03_PROMOTION,
-                    source_run_id=run_id,
-                    source_authority_path=audit_path.relative_to(run_directory).as_posix(),
-                    source_authority_sha256=sha256_file(audit_path),
-                    source_record_id=entry.audit_id,
-                    artifact_path=output_path.relative_to(run_directory).as_posix(),
-                    artifact_sha256=entry.output_sha256,
-                    artifact_size_bytes=output_path.stat().st_size,
-                    layer_name=layer_name,
-                    target_layer_name=target,
-                    evidence_role=role,
-                    origin=EvidenceOrigin.PHASE03_AI_HANDOFF,
-                    lifecycle_state=EvidenceLifecycleState.ACCEPTED_EVIDENCE,
-                    review_record_id=entry.audit_id,
-                    reviewers=reviewers,
-                    reviewed_at=reviewed_at,
-                    eligible_phases=("03",),
-                    eligible_modes=(EvidenceExecutionMode.SUPPORT_EVIDENCE,),
-                    authoritative_for_phase04=False,
-                    limitations=(
-                        "Human-reviewed AI proposal; accepted evidence is not scientific approval.",
-                    ),
-                )
-            )
-    except (OSError, ValueError) as exc:
-        raise EvidenceManifestError("Phase 03 promoted GeoPackage is invalid") from exc
-    if not records:
-        raise EvidenceManifestError("Phase 03 promotion contains no non-empty evidence layers")
-    manifest = EvidenceManifest.create(
-        records=tuple(sorted(records, key=lambda item: item.evidence_id))
-    )
-    resolver = EvidenceAuthorityResolver(
-        runs_root=runs_root,
-        evidence_root=evidence_root,
-        target_epsg=target_epsg,
-    )
-    resolver.write(
-        manifest,
-        registered_by="mining_pipeline.phase03_handoff",
-        registration_reason=f"Register accepted Phase 03 promotion audit {entry.audit_id}",
-        authorization_record_id=entry.audit_id,
-    )
-    return manifest
 
 
 def register_pipeline_evidence(

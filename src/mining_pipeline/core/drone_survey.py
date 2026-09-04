@@ -890,7 +890,13 @@ def write_plain_copy(source: Path, destination: Path) -> Path:
     return destination
 
 
-def display_range(path: Path, *, lower: float = 2.0, upper: float = 98.0) -> tuple[float, float]:
+def display_range(
+    path: Path,
+    *,
+    lower: float = 2.0,
+    upper: float = 98.0,
+    bands: tuple[int, ...] = (1,),
+) -> tuple[float, float]:
     """Percentile bounds for displaying a raster, read from its coarsest overview.
 
     A min/max stretch is at the mercy of a single interpolation spike, which is exactly what a
@@ -904,12 +910,20 @@ def display_range(path: Path, *, lower: float = 2.0, upper: float = 98.0) -> tup
     import numpy as np
     import rasterio
 
+    if not bands:
+        raise ValueError("display range needs at least one raster band")
     with rasterio.open(path) as reader:
-        overviews = reader.overviews(1)
+        if any(index < 1 or index > reader.count for index in bands):
+            raise ValueError(f"display-range bands {bands} exceed raster band count {reader.count}")
+        overviews = reader.overviews(bands[0])
         factor = overviews[-1] if overviews else 1
         data = reader.read(
-            1,
-            out_shape=(max(1, reader.height // factor), max(1, reader.width // factor)),
+            list(bands),
+            out_shape=(
+                len(bands),
+                max(1, reader.height // factor),
+                max(1, reader.width // factor),
+            ),
             masked=True,
         )
     values = np.ma.compressed(data.astype("float64"))

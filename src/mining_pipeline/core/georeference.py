@@ -18,7 +18,7 @@ from pydantic import (
     model_validator,
 )
 
-from mining_pipeline.ai.fingerprint import sha256_value
+from mining_pipeline.core.fingerprints import sha256_value
 from mining_pipeline.core.run_artifacts import (
     ArtifactSealError,
     canonical_relative_path,

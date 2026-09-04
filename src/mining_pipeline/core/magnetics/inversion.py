@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+from importlib.metadata import version as package_version
 from pathlib import Path
 
 import numpy as np
@@ -25,12 +26,12 @@ def run_inversions(
     if mode not in {"auto", "scalar", "both"}:
         raise MagneticCampaignError(f"unsupported inversion mode: {mode}")
     output_dir.mkdir(parents=True, exist_ok=True)
+    scopes, skipped_blocks = _regional_inversion_scopes(observations, coverage, settings)
     regional_geometry = None
     if coverage is not None and not coverage.empty:
         if coverage.crs != observations.crs:
             coverage = coverage.to_crs(observations.crs)
         regional_geometry = coverage.geometry.union_all()
-    scopes = [("regional", observations, settings.target_depth_m, True, regional_geometry)]
     if targets is not None and not targets.empty:
         targets = targets.to_crs(observations.crs)
         for target in targets.itertuples():
@@ -53,16 +54,21 @@ def run_inversions(
     metrics: dict[str, float | int | str] = {
         "inversion_mode": mode,
         "inversion_scopes": len(scopes),
+        "inversion_skipped_blocks": ",".join(skipped_blocks),
     }
     for scope, frame, depth, regional, scope_geometry in scopes:
         scope_dir = output_dir / scope
         scope_dir.mkdir(parents=True, exist_ok=True)
         prepared = _prepare(frame, settings)
         metrics[f"{scope}_observations"] = len(prepared["observed"])
-        cell = _base_cell(frame, regional=regional)
+        metrics[f"{scope}_production_lines"] = int(frame["line_id"].nunique())
+        cell, representative_spacing, representative_agl = _mesh_resolution(
+            frame, regional=regional
+        )
         mesh, active = _mesh(prepared["locations"], prepared["topography"], cell, depth)
+        scalar_diagnostics: dict[str, object] = {}
         scalar_model, scalar_predicted, scalar_sensitivity = _scalar_inversion(
-            mesh, active, prepared
+            mesh, active, prepared, diagnostics=scalar_diagnostics, settings=settings
         )
         scalar_path = _write_model(
             mesh,
@@ -80,13 +86,32 @@ def run_inversions(
         )
         outputs.extend((scalar_path, residual_path))
         scalar_rmse = float(np.sqrt(np.mean(np.square(prepared["observed"] - scalar_predicted))))
+        scalar_nrms = float(
+            np.sqrt(
+                np.mean(
+                    np.square((prepared["observed"] - scalar_predicted) / prepared["uncertainty"])
+                )
+            )
+        )
         metrics[f"{scope}_scalar_rmse_nt"] = scalar_rmse
+        metrics[f"{scope}_scalar_normalized_rmse"] = scalar_nrms
         metrics[f"{scope}_active_cells"] = int(active.sum())
         metrics[f"{scope}_base_cell_m"] = cell
+        metrics[f"{scope}_representative_line_spacing_m"] = representative_spacing
+        metrics[f"{scope}_representative_agl_m"] = representative_agl
         vector = None
         vector_sensitivity = None
+        vector_rmse = None
+        vector_nrms = None
+        vector_diagnostics: dict[str, object] = {}
         if mode in {"auto", "both"}:
-            vector, vector_predicted, vector_sensitivity = _vector_inversion(mesh, active, prepared)
+            vector, vector_predicted, vector_sensitivity = _vector_inversion(
+                mesh,
+                active,
+                prepared,
+                diagnostics=vector_diagnostics,
+                settings=settings,
+            )
             amplitude = np.linalg.norm(vector, axis=1)
             vector_path = _write_model(
                 mesh,
@@ -109,9 +134,20 @@ def run_inversions(
                 scope_dir / f"{scope}_MVI_Data_Residuals_v01.parquet",
             )
             outputs.extend((vector_path, vector_residual))
-            metrics[f"{scope}_mvi_rmse_nt"] = float(
+            vector_rmse = float(
                 np.sqrt(np.mean(np.square(prepared["observed"] - vector_predicted)))
             )
+            metrics[f"{scope}_mvi_rmse_nt"] = vector_rmse
+            vector_nrms = float(
+                np.sqrt(
+                    np.mean(
+                        np.square(
+                            (prepared["observed"] - vector_predicted) / prepared["uncertainty"]
+                        )
+                    )
+                )
+            )
+            metrics[f"{scope}_mvi_normalized_rmse"] = vector_nrms
         qgis_outputs = _write_qgis_products(
             mesh,
             active,
@@ -135,12 +171,37 @@ def run_inversions(
                 {
                     "scope": scope,
                     "source_observations": len(frame),
+                    "source_production_lines": int(frame["line_id"].nunique()),
                     "observations": len(prepared["observed"]),
-                    "observation_selection": "evenly indexed across the ordered survey records",
+                    "observation_selection": prepared["selection"],
                     "observed_field": "levelled_nt with the selected median removed",
                     "active_cells": int(active.sum()),
                     "base_cell_m": cell,
                     "depth_core_m": depth,
+                    "mesh": {
+                        "type": "TreeMesh",
+                        "cells": int(mesh.n_cells),
+                        "active_cells_below_topography": int(active.sum()),
+                        "base_cell_m": cell,
+                        "representative_parallel_line_spacing_m": representative_spacing,
+                        "representative_agl_m": representative_agl,
+                        "cell_size_basis": (
+                            "half the coarser of representative parallel-line spacing and AGL "
+                            "for the regional scope; quarter for target scopes, bounded to 5-25 m"
+                        ),
+                        "depth_core_m": depth,
+                        "padding_m": max(depth + cell * 4.0, 200.0),
+                    },
+                    "fit": {
+                        "scalar_rmse_nt": scalar_rmse,
+                        "scalar_normalized_rmse": scalar_nrms,
+                        "mvi_rmse_nt": vector_rmse,
+                        "mvi_normalized_rmse": vector_nrms,
+                    },
+                    "convergence": {
+                        "scalar": scalar_diagnostics,
+                        "mvi": vector_diagnostics or None,
+                    },
                     "uncertainty": context.get(
                         "inversion_uncertainty_basis",
                         "propagated sensor, base, leveling and position uncertainty",
@@ -150,6 +211,37 @@ def run_inversions(
                     "uncertainty_max_nt": float(np.max(prepared["uncertainty"])),
                     "scalar_assumption": "induced magnetization parallel to IGRF-14",
                     "mvi": "Cartesian smooth start followed by sparse spherical inversion",
+                    "depth_of_investigation": {
+                        "status": "NOT_ESTIMATED",
+                        "available_proxy": "Jacobian sensitivity",
+                        "display_min_sensitivity_percentile": settings.voxel_min_sensitivity_percentile,
+                    },
+                    "regularization": {
+                        "scalar": {
+                            "model_bounds_si": [0.0, 1.0],
+                            "sparse_norms": [1.0, 1.0, 1.0, 1.0],
+                            "maximum_iterations": _iterations(settings, 8),
+                            "maximum_irls_iterations": _irls_iterations(settings, 2),
+                            "beta0_ratio": 2.0,
+                        },
+                        "mvi_cartesian": {
+                            "component_bounds_si": [-10.0, 10.0],
+                            "maximum_iterations": max(1, _iterations(settings, 7) - 1),
+                            "maximum_irls_iterations": max(1, _irls_iterations(settings, 1) // 2),
+                            "beta0_ratio": 10.0,
+                        },
+                        "mvi_spherical": {
+                            "amplitude_sparse_norms": [0.0, 1.0, 1.0, 1.0],
+                            "amplitude_lower_bound_si": 0.0,
+                            "maximum_iterations": _iterations(settings, 8),
+                            "maximum_irls_iterations": _irls_iterations(settings, 2),
+                        },
+                    },
+                    "software": {
+                        "simpeg": package_version("simpeg"),
+                        "discretize": package_version("discretize"),
+                        "choclo": package_version("choclo"),
+                    },
                     "interpretation_status": (
                         "PROVISIONAL_WITHOUT_PETROPHYSICAL_CONSTRAINTS"
                         if context.get("campaign_status") != "PRODUCTION"
@@ -166,11 +258,65 @@ def run_inversions(
     return tuple(outputs), metrics
 
 
+def _regional_inversion_scopes(observations, coverage, settings: CampaignSettings):
+    block_ids = (
+        sorted(observations["block_id"].dropna().astype(str).unique())
+        if "block_id" in observations
+        else []
+    )
+    if len(block_ids) <= 1:
+        geometry = None
+        if coverage is not None and not coverage.empty:
+            frame = (
+                coverage.to_crs(observations.crs) if coverage.crs != observations.crs else coverage
+            )
+            geometry = frame.geometry.union_all()
+        return [("regional", observations, settings.target_depth_m, True, geometry)], ()
+
+    coverage_frame = coverage
+    if (
+        coverage_frame is not None
+        and not coverage_frame.empty
+        and coverage_frame.crs != observations.crs
+    ):
+        coverage_frame = coverage_frame.to_crs(observations.crs)
+    scopes = []
+    skipped = []
+    for block_id in block_ids:
+        part = observations.loc[observations["block_id"].astype(str).eq(block_id)].copy()
+        line_count = int(part["line_id"].nunique())
+        if line_count < settings.inversion_min_lines_per_scope:
+            skipped.append(block_id)
+            continue
+        geometry = None
+        if coverage_frame is not None and not coverage_frame.empty and "block_id" in coverage_frame:
+            selected = coverage_frame.loc[coverage_frame["block_id"].astype(str).eq(block_id)]
+            if not selected.empty:
+                geometry = selected.geometry.union_all()
+        scopes.append(
+            (
+                f"block_{_safe_token(block_id)}",
+                part,
+                settings.target_depth_m,
+                True,
+                geometry,
+            )
+        )
+    if not scopes:
+        raise MagneticCampaignError(
+            "no contiguous survey block has enough production lines for 3D inversion "
+            f"(minimum {settings.inversion_min_lines_per_scope})"
+        )
+    return scopes, tuple(skipped)
+
+
 def _prepare(frame, settings: CampaignSettings):
+    if settings.inversion_observation_selection == "block":
+        return _prepare_block_averaged(frame, settings)
     count = min(len(frame), settings.max_inversion_observations)
     indices = np.unique(np.linspace(0, len(frame) - 1, count, dtype=int))
     selected = frame.iloc[indices]
-    observed = selected["levelled_nt"].to_numpy(float)
+    observed = selected["levelled_nt"].to_numpy(float).copy()
     observed -= np.median(observed)
     uncertainty = selected.get("uncertainty_nt")
     if uncertainty is None:
@@ -200,24 +346,154 @@ def _prepare(frame, settings: CampaignSettings):
         "amplitude": float(selected["igrf_total_nt"].median()),
         "inclination": float(selected["igrf_inclination_deg"].median()),
         "declination": float(selected["igrf_declination_deg"].median()),
+        "selection": "evenly indexed across the ordered survey records",
     }
 
 
-def _base_cell(frame, *, regional: bool) -> float:
-    line_centres = frame.groupby("line_id").geometry.apply(
-        lambda values: values.union_all().centroid
-    )
-    coordinates = np.array([(point.x, point.y) for point in line_centres])
-    if len(coordinates) > 1:
-        from scipy.spatial.distance import pdist
+def _prepare_block_averaged(frame, settings: CampaignSettings):
+    """Average readings into square bins sized to the inversion mesh core cell.
 
-        spacing = float(np.median(pdist(coordinates)))
+    Every production line contributes to every bin it crosses, the bin mean suppresses
+    high-frequency sensor noise by roughly the square root of the reading count, and the bin
+    count is grown until it fits ``max_inversion_observations`` so the budget is spent on spatial
+    coverage instead of time order.
+    """
+
+    import pandas as pd
+
+    cell = _base_cell(frame, regional=True)
+    x = frame.geometry.x.to_numpy(float)
+    y = frame.geometry.y.to_numpy(float)
+    bin_size = cell
+    for _attempt in range(12):
+        keys = pd.DataFrame(
+            {
+                "bx": np.floor(x / bin_size).astype(np.int64),
+                "by": np.floor(y / bin_size).astype(np.int64),
+            }
+        )
+        groups = keys.groupby(["bx", "by"], sort=False).indices
+        if len(groups) <= settings.max_inversion_observations:
+            break
+        bin_size *= 1.25
+    representative = np.array([int(members[len(members) // 2]) for members in groups.values()])
+
+    def bin_means(column: str) -> np.ndarray:
+        values = frame[column].to_numpy(float)
+        return np.array([float(np.nanmean(values[members])) for members in groups.values()])
+
+    counts = np.array([len(members) for members in groups.values()], dtype=float)
+    observed = bin_means("levelled_nt")
+    observed = observed - np.median(observed)
+    altitude = bin_means("gps_altitude_m")
+    terrain = bin_means("terrain_m")
+    if "uncertainty_nt" not in frame:
+        uncertainty = np.full(len(observed), max(float(np.std(observed)) * 0.05, 1.0))
     else:
-        spacing = 50.0
+        # The bin mean is less noisy than a single reading, but never claim better than the floor.
+        uncertainty = np.maximum(bin_means("uncertainty_nt") / np.sqrt(counts), 0.25)
+        if settings.inversion_noise_floor_nt is not None:
+            uncertainty = np.maximum(uncertainty, float(settings.inversion_noise_floor_nt))
+    bin_x = np.array([float(np.mean(x[members])) for members in groups.values()])
+    bin_y = np.array([float(np.mean(y[members])) for members in groups.values()])
+    return {
+        "indices": representative,
+        "locations": np.column_stack((bin_x, bin_y, altitude)),
+        "topography": np.column_stack((bin_x, bin_y, terrain)),
+        "observed": observed,
+        "uncertainty": uncertainty,
+        "amplitude": float(frame["igrf_total_nt"].median()),
+        "inclination": float(frame["igrf_inclination_deg"].median()),
+        "declination": float(frame["igrf_declination_deg"].median()),
+        "selection": f"block averages on {bin_size:.1f} m bins ({int(counts.sum())} readings)",
+        "bin_size_m": float(bin_size),
+        "readings_per_bin_median": float(np.median(counts)),
+    }
+
+
+def _iterations(settings: CampaignSettings | None, default: int) -> int:
+    return int(getattr(settings, "inversion_max_iterations", default) or default)
+
+
+def _irls_iterations(settings: CampaignSettings | None, default: int) -> int:
+    value = getattr(settings, "inversion_irls_iterations", None)
+    return default if value is None else int(value)
+
+
+def _base_cell(frame, *, regional: bool) -> float:
+    return _mesh_resolution(frame, regional=regional)[0]
+
+
+def _mesh_resolution(frame, *, regional: bool) -> tuple[float, float, float]:
+    spacing = _representative_parallel_line_spacing(frame)
     agl = frame["agl_m"].to_numpy(float)
     agl = float(np.nanmedian(agl)) if np.isfinite(agl).any() else spacing
-    cell = float(np.clip(min(spacing, agl) / 4.0, 5.0, 25.0))
-    return cell * 2.0 if regional else cell
+    divisor = 2.0 if regional else 4.0
+    cell = float(np.clip(max(spacing, agl) / divisor, 5.0, 25.0))
+    return cell, spacing, agl
+
+
+def _representative_parallel_line_spacing(frame) -> float:
+    """Estimate sampling spacing from overlapping, parallel production traverses."""
+    lines: list[dict[str, np.ndarray | float]] = []
+    for _line_id, group in frame.groupby("line_id", sort=False):
+        coordinates = np.column_stack((group.geometry.x, group.geometry.y)).astype(float)
+        coordinates = coordinates[np.isfinite(coordinates).all(axis=1)]
+        if len(coordinates) < 2:
+            continue
+        centred = coordinates - np.mean(coordinates, axis=0)
+        covariance = centred.T @ centred
+        eigenvalues, eigenvectors = np.linalg.eigh(covariance)
+        direction = eigenvectors[:, int(np.argmax(eigenvalues))]
+        if float(np.max(eigenvalues)) <= 0.0:
+            continue
+        angle = float(np.degrees(np.arctan2(direction[1], direction[0])) % 180.0)
+        lines.append(
+            {
+                "coordinates": coordinates,
+                "centre": np.mean(coordinates, axis=0),
+                "direction": direction,
+                "angle": angle,
+            }
+        )
+
+    nearest: list[float] = []
+    for index, line in enumerate(lines):
+        direction = np.asarray(line["direction"], dtype=float)
+        normal = np.array((-direction[1], direction[0]))
+        coordinates = np.asarray(line["coordinates"], dtype=float)
+        along = coordinates @ direction
+        span = float(np.ptp(along))
+        candidates: list[float] = []
+        for other_index, other in enumerate(lines):
+            if index == other_index:
+                continue
+            delta = abs(float(line["angle"]) - float(other["angle"])) % 180.0
+            delta = min(delta, 180.0 - delta)
+            if delta > 20.0:
+                continue
+            other_coordinates = np.asarray(other["coordinates"], dtype=float)
+            other_along = other_coordinates @ direction
+            other_span = float(np.ptp(other_along))
+            overlap = min(float(np.max(along)), float(np.max(other_along))) - max(
+                float(np.min(along)), float(np.min(other_along))
+            )
+            if overlap < 0.25 * min(span, other_span):
+                continue
+            separation = abs(
+                float(
+                    (
+                        np.asarray(other["centre"], dtype=float)
+                        - np.asarray(line["centre"], dtype=float)
+                    )
+                    @ normal
+                )
+            )
+            if separation >= 1.0:
+                candidates.append(separation)
+        if candidates:
+            nearest.append(min(candidates))
+    return float(np.median(nearest)) if nearest else 50.0
 
 
 def _mesh(locations, topography, cell: float, depth: float):
@@ -259,7 +535,7 @@ def _survey(prepared):
     return survey, observed
 
 
-def _scalar_inversion(mesh, active, prepared):
+def _scalar_inversion(mesh, active, prepared, *, diagnostics: dict | None = None, settings=None):
     from simpeg import (
         data_misfit,
         directives,
@@ -290,7 +566,7 @@ def _scalar_inversion(mesh, active, prepared):
         norms=[1.0, 1.0, 1.0, 1.0],
     )
     optimizer = optimization.ProjectedGNCG(
-        maxIter=8,
+        maxIter=_iterations(settings, 8),
         lower=0.0,
         upper=1.0,
         maxIterLS=12,
@@ -303,17 +579,21 @@ def _scalar_inversion(mesh, active, prepared):
         directiveList=[
             directives.UpdateSensitivityWeights(),
             directives.BetaEstimate_ByEig(beta0_ratio=2.0, random_seed=0),
-            directives.UpdateIRLS(max_irls_iterations=2, f_min_change=1e-3),
+            directives.UpdateIRLS(
+                max_irls_iterations=_irls_iterations(settings, 2), f_min_change=1e-3
+            ),
             directives.UpdatePreconditioner(),
         ],
     )
     model = runner.run(np.full(count, 1e-4))
     predicted = simulation.dpred(model)
     sensitivity = np.sqrt(np.maximum(simulation.getJtJdiag(model), 0.0))
+    if diagnostics is not None:
+        diagnostics.update(_optimizer_diagnostics(optimizer, problem))
     return model, predicted, sensitivity
 
 
-def _vector_inversion(mesh, active, prepared):
+def _vector_inversion(mesh, active, prepared, *, diagnostics: dict | None = None, settings=None):
     from simpeg import (
         data_misfit,
         directives,
@@ -357,7 +637,7 @@ def _vector_inversion(mesh, active, prepared):
     regularizer = reg_x + reg_y + reg_z
     regularizer.reference_model = np.zeros(3 * count)
     optimizer = optimization.ProjectedGNCG(
-        maxIter=7,
+        maxIter=max(1, _iterations(settings, 7) - 1),
         lower=-10.0,
         upper=10.0,
         maxIterLS=12,
@@ -369,12 +649,15 @@ def _vector_inversion(mesh, active, prepared):
         problem,
         directiveList=[
             directives.UpdateSensitivityWeights(),
-            directives.UpdateIRLS(max_irls_iterations=1, f_min_change=1e-3),
+            directives.UpdateIRLS(
+                max_irls_iterations=max(1, _irls_iterations(settings, 1) // 2), f_min_change=1e-3
+            ),
             directives.UpdatePreconditioner(),
             directives.BetaEstimate_ByEig(beta0_ratio=10.0, random_seed=0),
         ],
     )
     cartesian = runner.run(np.full(3 * count, 1e-4))
+    cartesian_diagnostics = _optimizer_diagnostics(optimizer, problem)
     beta = problem.beta
     spherical_map = maps.SphericalSystem()
     start = utils.mat_utils.cartesian2spherical(cartesian.reshape((count, 3), order="F")).reshape(
@@ -420,7 +703,7 @@ def _vector_inversion(mesh, active, prepared):
         np.ones(count, dtype=np.float64),
     ).astype(np.float64)
     optimizer = optimization.ProjectedGNCG(
-        maxIter=8,
+        maxIter=_iterations(settings, 8),
         lower=lower,
         upper=upper,
         maxIterLS=12,
@@ -440,7 +723,9 @@ def _vector_inversion(mesh, active, prepared):
                 angles=[theta, phi],
             ),
             directives.ProjectSphericalBounds(),
-            directives.UpdateIRLS(max_irls_iterations=2, f_min_change=1e-4),
+            directives.UpdateIRLS(
+                max_irls_iterations=_irls_iterations(settings, 2), f_min_change=1e-4
+            ),
             directives.UpdateSensitivityWeights(),
             directives.UpdatePreconditioner(),
         ],
@@ -453,7 +738,77 @@ def _vector_inversion(mesh, active, prepared):
     sensitivity = np.sqrt(
         np.maximum(simulation.getJtJdiag(spherical).reshape((count, 3), order="F"), 0.0)
     ).mean(axis=1)
+    if diagnostics is not None:
+        diagnostics.update(
+            {
+                "cartesian": cartesian_diagnostics,
+                "spherical": _optimizer_diagnostics(optimizer, spherical_problem),
+            }
+        )
     return vector, predicted, sensitivity
+
+
+def _optimizer_diagnostics(optimizer, problem) -> dict[str, float | int | bool | None]:
+    iterations = int(getattr(optimizer, "iter", 0))
+    maximum = int(getattr(optimizer, "maxIter", 0))
+
+    def finite_value(value):
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        return number if np.isfinite(number) else None
+
+    function_change = None
+    function_tolerance = None
+    step_norm = None
+    step_tolerance = None
+    projected_gradient_norm = None
+    try:
+        if iterations:
+            function_change = finite_value(abs(optimizer.f - optimizer.f_last))
+            function_tolerance = finite_value(optimizer.tolF * (1.0 + abs(optimizer.f0)))
+            step_norm = finite_value(np.linalg.norm(optimizer.xc - optimizer.x_last))
+            step_tolerance = finite_value(optimizer.tolX * (1.0 + np.linalg.norm(optimizer.x0)))
+        projected_gradient_norm = finite_value(
+            np.linalg.norm(optimizer.projection(optimizer.xc - optimizer.g) - optimizer.xc)
+        )
+    except (AttributeError, TypeError, ValueError):
+        pass
+    function_tolerance_reached = bool(
+        function_change is not None
+        and function_tolerance is not None
+        and function_change <= function_tolerance
+    )
+    step_tolerance_reached = bool(
+        step_norm is not None and step_tolerance is not None and step_norm <= step_tolerance
+    )
+    gradient_tolerance = finite_value(getattr(optimizer, "tolG", None))
+    gradient_tolerance_reached = bool(
+        projected_gradient_norm is not None
+        and gradient_tolerance is not None
+        and projected_gradient_norm <= gradient_tolerance
+    )
+    return {
+        "iterations": iterations,
+        "maximum_iterations": maximum,
+        "iteration_limit_reached": bool(maximum and iterations >= maximum),
+        "function_change": function_change,
+        "function_tolerance": function_tolerance,
+        "function_tolerance_reached": function_tolerance_reached,
+        "step_norm": step_norm,
+        "step_tolerance": step_tolerance,
+        "step_tolerance_reached": step_tolerance_reached,
+        "projected_gradient_norm": projected_gradient_norm,
+        "gradient_tolerance": gradient_tolerance,
+        "gradient_tolerance_reached": gradient_tolerance_reached,
+        "optimizer_tolerance_reached": bool(
+            function_tolerance_reached or step_tolerance_reached or gradient_tolerance_reached
+        ),
+        "phi_d": finite_value(getattr(problem, "phi_d", None)),
+        "phi_m": finite_value(getattr(problem, "phi_m", None)),
+        "beta": finite_value(getattr(problem, "beta", None)),
+    }
 
 
 def _write_model(mesh, active, models, path: Path, epsg: int):
@@ -533,6 +888,40 @@ def _write_qgis_products(
             context,
         )
     )
+    try:
+        from mining_pipeline.core.magnetics import bodies
+
+        widths = mesh.h_gridded[active]
+        quantities = {"susceptibility": scalar_model}
+        if mvi_amplitude is not None:
+            quantities = {"mvi_amplitude": mvi_amplitude, **quantities}
+        outputs.extend(
+            bodies.write_scope_bodies(
+                centres=mesh.cell_centers[active],
+                widths=widths,
+                quantities=quantities,
+                output_dir=output_dir,
+                scope=scope,
+                cell=float(np.median(widths.min(axis=1))),
+                epsg=settings.target_epsg,
+                max_depth_m=depth_core_m,
+                footprint_geometry=scope_geometry,
+                footprint_basis="survey coverage of the inversion scope",
+                terrain_of=lambda eastings, northings: _terrain_values(
+                    np.asarray(eastings, dtype=float),
+                    np.asarray(northings, dtype=float),
+                    frame,
+                    dem_path,
+                    settings,
+                ),
+            )
+        )
+    except (MagneticCampaignError, ValueError, RuntimeError, OSError) as exc:
+        # Bodies are a visualisation of the voxel model; their absence must not void the model,
+        # and pyvista/VTK report their refusals as ValueError or RuntimeError.
+        (output_dir / f"{scope}_Inversion_Bodies_SKIPPED.txt").write_text(
+            f"isosurface extraction skipped: {exc}\n", encoding="utf-8"
+        )
     return tuple(outputs)
 
 
@@ -568,7 +957,7 @@ def _write_depth_slices(
     northings = ymax - (np.arange(height) + 0.5) * cell
     xx, yy = np.meshgrid(eastings, northings)
     flat_x, flat_y = xx.ravel(), yy.ravel()
-    terrain = _terrain_values(flat_x, flat_y, frame, dem_path, settings.target_epsg)
+    terrain = _terrain_values(flat_x, flat_y, frame, dem_path, settings)
     coverage_mask = rasterio.features.rasterize(
         [(mapping(scope_geometry), 1)],
         out_shape=(height, width),
@@ -656,7 +1045,7 @@ def _write_voxel_geopackage(
     active_indices = np.flatnonzero(active)
     centres = mesh.cell_centers[active]
     widths = mesh.h_gridded[active]
-    terrain = _terrain_values(centres[:, 0], centres[:, 1], frame, dem_path, settings.target_epsg)
+    terrain = _terrain_values(centres[:, 0], centres[:, 1], frame, dem_path, settings)
     depth = terrain - centres[:, 2]
     selected = (
         contains_xy(scope_geometry, centres[:, 0], centres[:, 1])
@@ -681,6 +1070,9 @@ def _write_voxel_geopackage(
     values["susceptibility_percentile"] = (
         pd.Series(scalar_model[selected]).rank(method="average", pct=True).to_numpy() * 100.0
     )
+    values["scalar_sensitivity_percentile"] = (
+        pd.Series(scalar_sensitivity[selected]).rank(method="average", pct=True).to_numpy() * 100.0
+    )
     if vector is not None and vector_sensitivity is not None:
         amplitude = np.linalg.norm(vector, axis=1)
         values.update(
@@ -690,6 +1082,12 @@ def _write_voxel_geopackage(
                 "magnetization_z_si": vector[selected, 2],
                 "magnetization_amplitude_si": amplitude[selected],
                 "mvi_sensitivity": vector_sensitivity[selected],
+                "mvi_sensitivity_percentile": (
+                    pd.Series(vector_sensitivity[selected])
+                    .rank(method="average", pct=True)
+                    .to_numpy()
+                    * 100.0
+                ),
                 "mvi_amplitude_percentile": (
                     pd.Series(amplitude[selected]).rank(method="average", pct=True).to_numpy()
                     * 100.0
@@ -708,8 +1106,10 @@ def _write_voxel_geopackage(
     return path
 
 
-def _terrain_values(eastings, northings, frame, dem_path: Path | None, epsg: int):
+def _terrain_values(eastings, northings, frame, dem_path: Path | None, settings):
     values = np.full(len(eastings), np.nan, dtype=float)
+    epsg = settings.target_epsg
+    vertical_offset = float(settings.dem_vertical_offset_m or 0.0)
     if dem_path is not None and Path(dem_path).is_file():
         import rasterio
         from pyproj import Transformer
@@ -726,6 +1126,7 @@ def _terrain_values(eastings, northings, frame, dem_path: Path | None, epsg: int
             if dataset.nodata is not None:
                 invalid |= np.isclose(sampled, dataset.nodata)
             sampled[invalid] = np.nan
+            sampled[~invalid] += vertical_offset
             values[:] = sampled
     missing = ~np.isfinite(values)
     if missing.any():

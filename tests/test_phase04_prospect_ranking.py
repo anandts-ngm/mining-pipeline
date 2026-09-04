@@ -65,6 +65,54 @@ def _evidence_gpkg_03(config):
     return next(p03.glob("*Geological_Evidence*.gpkg"))
 
 
+def test_phase04_qgis_layer_probe_skips_aspatial_tables(tmp_path):
+    import pandas as pd
+
+    package = tmp_path / "overlay.gpkg"
+    vector_io.write_attribute_table(
+        pd.DataFrame([{"element": "Au", "threshold_ppm": 0.003}]),
+        package,
+        layer="geochemical_grid_source_register",
+    )
+
+    assert (
+        Phase04ProspectRanking._layer_geometry(package, "geochemical_grid_source_register") is None
+    )
+
+
+def test_phase04_display_copy_is_licence_clipped_rgb_cog(tmp_path):
+    import numpy as np
+    import rasterio
+    from rasterio.coords import BoundingBox
+    from rasterio.transform import from_origin
+    from shapely.geometry import box
+
+    source = tmp_path / "Sentinel2_Geology_RGB.tif"
+    with rasterio.open(
+        source,
+        "w",
+        driver="GTiff",
+        width=20,
+        height=20,
+        count=3,
+        dtype="float32",
+        crs="EPSG:32647",
+        transform=from_origin(300000, 5100000, 10, 10),
+        nodata=-9999.0,
+    ) as target:
+        target.write(np.ones((3, 20, 20), dtype="float32"))
+
+    phase = Phase04ProspectRanking()
+    phase._boundary_geometries = (box(300040, 5099860, 300140, 5099960),)
+    destination = tmp_path / "clipped.tif"
+    assert (
+        phase._write_licence_clipped_raster(source, destination, target_epsg=32647) == destination
+    )
+    with rasterio.open(destination) as clipped:
+        assert tuple(item.name for item in clipped.colorinterp) == ("red", "green", "blue")
+        assert clipped.bounds == BoundingBox(300040, 5099860, 300140, 5099960)
+
+
 def _write_68(ctx, config):
     """Overwrite the #68 working copy with a real workbook of 2 points inside the AOI."""
     import openpyxl as pyxl
@@ -529,6 +577,7 @@ def test_phase04_prospect_polygons_stay_inside_the_licence(raw_archive):
     pp = next((pdir / "02_Prospect_Polygon_Delineation").glob("*Prospect_Polygons*.gpkg"))
     g = vector_io.read_layer(pp, "prospect_candidate_areas")
     assert len(g) >= 1
+    assert g["evidence_signature"].astype(str).str.len().gt(0).all()
     for _, row in g.iterrows():
         outside_ha = row.geometry.difference(licence).area / 10_000.0
         assert outside_ha == pytest.approx(0.0, abs=1e-6), (
@@ -536,6 +585,22 @@ def test_phase04_prospect_polygons_stay_inside_the_licence(raw_archive):
         )
         # the reported area must describe the clipped polygon, not the pre-clip cluster
         assert row["area_ha"] == pytest.approx(row.geometry.area / 10_000.0, abs=0.01)
+
+    grid_path = next((pdir / "03_Scoring_Matrix").glob("*Evidence_Score_Grid*.gpkg"))
+    grid = vector_io.read_layer(grid_path, "evidence_score_grid")
+    assert grid.geometry.union_all().difference(licence).area == pytest.approx(0.0, abs=1e-6)
+    for prospect_class in ("A", "B", "C"):
+        expected = vector_io.dissolve_adjacent(grid[grid["priority"] == prospect_class])
+        expected_count = 0 if expected is None else int((expected.geometry.area > 1.0).sum())
+        assert int((g["prospect_class"] == prospect_class).sum()) == expected_count
+
+    overlay = next((pdir / "01_Evidence_Overlay").glob("*Evidence_Overlay*.gpkg"))
+    for layer in vector_io.list_gpkg_layers(overlay):
+        frame = vector_io.read_layer(overlay, layer)
+        if not hasattr(frame, "geometry") or frame.empty:
+            continue
+        outside = frame.geometry.union_all().difference(licence)
+        assert outside.is_empty or outside.length == pytest.approx(0.0, abs=1e-6), layer
 
 
 def test_phase04_attribute_evidence_activates_rs_and_elements(raw_archive):
@@ -587,20 +652,8 @@ def test_phase04_attribute_evidence_activates_rs_and_elements(raw_archive):
     )
 
 
-@pytest.mark.parametrize(
-    ("review_state", "evidence_state", "review_decision"),
-    [
-        ("PENDING", "NOT_ACCEPTED", "pending"),
-        ("HUMAN_REVIEWED", "ACCEPTED_EVIDENCE", "accepted"),
-    ],
-)
-def test_phase04_results_ignore_ai_handoff_attribute_evidence_without_authoritative_adapter(
-    raw_archive,
-    review_state: str,
-    evidence_state: str,
-    review_decision: str,
-):
-    """File proximity alone cannot activate handoff evidence in the Phase 04 comparator."""
+def test_phase04_results_ignore_unregistered_nearby_evidence(raw_archive):
+    """File proximity alone cannot activate evidence in the Phase 04 comparator."""
 
     import geopandas as gpd
 
@@ -621,10 +674,7 @@ def test_phase04_results_ignore_ai_handoff_attribute_evidence_without_authoritat
     geometry = boundary.geometry.union_all().buffer(100)
     gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {
-            "proposal_state": ["AI_DRAFT"],
-            "review_state": [review_state],
-            "evidence_state": [evidence_state],
-            "review_decision": [review_decision],
+            "source_label": ["unregistered nearby file"],
             "geometry": [geometry],
         },
         crs=f"EPSG:{config.target_epsg}",
@@ -662,14 +712,12 @@ def test_phase04_uses_only_the_exact_legacy_evidence_package_identity(raw_archiv
     boundary = vector_io.read_layer(_evidence_gpkg_03(config), "license_boundary")
     gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {
-            "proposal_state": ["AI_DRAFT"],
-            "review_state": ["PENDING"],
-            "evidence_state": ["NOT_ACCEPTED"],
+            "source_label": ["unregistered lookalike"],
             "geometry": [boundary.geometry.union_all()],
         },
         crs=f"EPSG:{config.target_epsg}",
     ).to_file(
-        evidence_directory / "000_Geological_Evidence_AI_DRAFT.gpkg",
+        evidence_directory / "000_Geological_Evidence_Lookalike.gpkg",
         layer="geology_units_50k_polygon",
         driver="GPKG",
     )
@@ -679,23 +727,6 @@ def test_phase04_uses_only_the_exact_legacy_evidence_package_identity(raw_archiv
     after.run(ctx)
     assert after._n_candidates == baseline_candidates
     assert after._criteria_available == baseline_available
-
-
-def test_phase04_direct_evidence_loader_fails_closed_for_ai_lifecycle(tmp_path):
-    import geopandas as gpd
-    from shapely.geometry import Point
-
-    path = tmp_path / "canonical-looking.gpkg"
-    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {
-            "proposal_state": ["AI_DRAFT"],
-            "review_state": ["HUMAN_REVIEWED"],
-            "evidence_state": ["ACCEPTED_EVIDENCE"],
-            "geometry": [Point(500_000, 5_200_000)],
-        },
-        crs="EPSG:32647",
-    ).to_file(path, layer="mineral_occurrences_point", driver="GPKG")
-    assert Phase04ProspectRanking()._load_evidence(path) == {}
 
 
 def test_phase04_ships_the_evidence_overlay_project_with_class_layers(raw_archive):
@@ -726,7 +757,26 @@ def test_phase04_ships_the_evidence_overlay_project_with_class_layers(raw_archiv
 
     entries = qgis_project.read_qgz_layers(qgz)
     groups = {entry["group"] for entry in entries}
-    assert {"00_PROJECT_CONTROL", "10_FINAL_PROSPECTS"} <= groups
+    assert {
+        "00_PROJECT_CONTROL",
+        "09_EVIDENCE_SCORE_SURFACE",
+        "10_FINAL_PROSPECTS",
+    } <= groups
+
+    score_surface = [entry for entry in entries if entry["group"] == "09_EVIDENCE_SCORE_SURFACE"]
+    assert len(score_surface) == 3
+    assert {entry["name"] for entry in score_surface} == {
+        "Prospectivity score heatmap (0-100)",
+        "Local evidence breadth (0-6 criteria; alternative view)",
+        "Scored-cell grid (query only)",
+    }
+    score_heatmap = next(
+        entry for entry in score_surface if entry["name"] == "Prospectivity score heatmap (0-100)"
+    )
+    assert score_heatmap["geometry"] == "Raster"
+    assert score_heatmap["checked"] == "Qt::Checked"
+    assert score_heatmap["datasource"].endswith(".tif")
+    assert all(not entry["subset"] for entry in score_surface)
 
     # A/B/C/D are separate layers, not one rule-based style: a field lead switches the A
     # prospects on and plans around those, which a single styled layer cannot do.
@@ -738,7 +788,8 @@ def test_phase04_ships_the_evidence_overlay_project_with_class_layers(raw_archiv
         "prospect_class = 'C'",
         "prospect_class = 'D'",
     }
-    # A and B start visible; C and D are there to be turned on deliberately.
+    # The heatmap carries score colour. A and B start as outline-only controls; C and D can be
+    # enabled deliberately without adding another opaque fill over the evidence.
     visible = {entry["name"]: entry["checked"] for entry in final}
     assert sum(state == "Qt::Checked" for state in visible.values()) == 2
 
@@ -788,6 +839,42 @@ def _run_to_04(config, register):
     result = phase.run(ctx)
     assert result.status == "ok"
     return ctx, phase, paths.phase_dir(config.output_root, "04")
+
+
+def test_phase04_writes_queryable_score_and_evidence_breadth_heatmaps(raw_archive):
+    import numpy as np
+    import rasterio
+
+    from mining_pipeline.core import raster_writers
+
+    config, register, _raw = raw_archive
+    _ctx_value, _phase, pdir = _run_to_04(config, register)
+    grid_path = next((pdir / "03_Scoring_Matrix").glob("*Evidence_Score_Grid*.gpkg"))
+    grid = vector_io.read_layer(grid_path, "evidence_score_grid")
+    expected_breadth = sum(
+        grid[f"flag_{criterion}"].astype(int)
+        for criterion in ("geology", "occurrence", "geochem", "rs", "structure", "access")
+    )
+    assert np.array_equal(grid["local_evidence_count"].to_numpy(), expected_breadth.to_numpy())
+
+    score_path = next((pdir / "03_Scoring_Matrix").glob("*Prospectivity_Score_Heatmap*.tif"))
+    breadth_path = next((pdir / "03_Scoring_Matrix").glob("*Local_Evidence_Breadth_Heatmap*.tif"))
+    for path in (score_path, breadth_path):
+        assert raster_writers.is_cog(path)
+        with rasterio.open(path) as source:
+            assert source.crs.to_epsg() == config.target_epsg
+            assert source.res == pytest.approx((25.0, 25.0))
+            assert source.tags()["spatial_smoothing"] == "none"
+
+    with rasterio.open(score_path) as source:
+        score = source.read(1, masked=True).compressed()
+    assert score.min() == pytest.approx(float(grid["score"].min()))
+    assert score.max() == pytest.approx(float(grid["score"].max()))
+
+    with rasterio.open(breadth_path) as source:
+        breadth = source.read(1, masked=True).compressed()
+    assert breadth.min() >= 0
+    assert breadth.max() <= 6
 
 
 def test_phase04_ships_the_field_facing_package(raw_archive):

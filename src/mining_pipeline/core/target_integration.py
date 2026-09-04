@@ -1,4 +1,4 @@
-"""Final target integration: the Phase 10 hundred-point matrix over validated evidence.
+"""Final target integration: the Phase 10 v2 merit matrix over validated evidence.
 
 Phase 04 asked where prospects might be, from historical maps. This module asks the final
 question - which targets justify the next significant spend - by rescoring the same polygons
@@ -17,18 +17,22 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     import geopandas as gpd
     import pandas as pd
 
+#: The governing Phase 10 schema. Phase 04 remains a geometry/hypothesis input; its desktop
+#: points are never carried arithmetically into this matrix.
+SCORE_SCHEMA_ID = "target-merit-v2.0"
+
 #: The methodology's Phase 10 weighting. Fixed: a target is comparable to another target only
-#: while they were scored under the same weights.
+#: while it was scored under the same schema version.
 WEIGHTS: dict[str, int] = {
     "geology": 15,
-    "structure": 10,
+    "structure": 15,
     "alteration": 10,
     "geochemistry": 15,
     "assay": 15,
     "field_mineralization": 10,
-    "remote_sensing": 10,
-    "cmcs": 10,
-    "data_quality": 5,
+    "geophysics": 10,
+    "remote_sensing": 5,
+    "regional_context": 5,
 }
 
 #: Phase 04's per-criterion maxima, used to rescale its desktop scores onto Phase 10 weights.
@@ -49,6 +53,12 @@ SOIL_CLASS_FRACTIONS: dict[str, float] = {
     "moderate": 0.55,
     "weak": 0.25,
     "background": 0.0,
+}
+
+REMOTE_SUPPORT_FRACTIONS: dict[str, float] = {
+    "low": 0.4,
+    "moderate": 0.7,
+    "high": 1.0,
 }
 
 _LICENCE_CONTAINMENT_INSET_M = 0.001
@@ -119,6 +129,16 @@ def source_supports_target(item: dict[str, str], target) -> bool:
         return count("assayed_samples_inside") > 0
     if support_kind == "soil":
         return pd.notna(target.get("best_soil_class"))
+    if support_kind == "geology":
+        return count("geology_units_inside") > 0
+    if support_kind == "structure":
+        return count("structure_features_inside") > 0
+    if support_kind == "regional_context":
+        return count("regional_occurrences_inside") > 0
+    if support_kind == "geophysics_non_scoring":
+        return count("tmi_support_points") + count("ddip_support_cells") > 0
+    if support_kind == "remote_sensing_support":
+        return count("remote_support_anomalies") > 0
     return False
 
 
@@ -273,6 +293,19 @@ def presence_score(count: int, weight: int) -> float:
     return 0.0
 
 
+def remote_support_score(inside: gpd.GeoDataFrame | None) -> tuple[float, str | None]:
+    """Limited SUPPORT merit from the strongest target-specific spectral support class."""
+
+    if inside is None or not len(inside) or "aster_support_class" not in inside.columns:
+        return 0.0, None
+    classes = inside["aster_support_class"].dropna().astype(str).str.strip().str.casefold()
+    if classes.empty:
+        return 0.0, None
+    best = max(classes, key=lambda value: REMOTE_SUPPORT_FRACTIONS.get(value, 0.0))
+    fraction = REMOTE_SUPPORT_FRACTIONS.get(best, 0.0)
+    return WEIGHTS["remote_sensing"] * fraction, best.title() if fraction else None
+
+
 def classify(total: float) -> str:
     if total >= 75:
         return "A"
@@ -280,23 +313,81 @@ def classify(total: float) -> str:
         return "B"
     if total >= 25:
         return "C"
-    return "NO_GO"
+    return "D"
 
 
-def decide(total: float, evidence_count: int, confirmed: bool) -> str:
-    """GO / CONDITIONAL_GO / NO_GO per the methodology's decision rules.
+def decide(
+    total: float,
+    evidence_count: int,
+    confirmed: bool,
+    *,
+    minimum_coverage: bool = True,
+    analytical_or_geophysical: bool = True,
+    critical_contradiction: bool = False,
+) -> str:
+    """Apply the exhaustive ``target-merit-v2.0`` decision table.
 
-    GO needs the score strictly above 75 (the class table admits A at exactly 75; the decision
-    rule does not), at least three independent evidence types, and a confirmation on the ground
-    (assay or field mineralization). A high score that fails a conjunct degrades to
-    CONDITIONAL_GO, never silently to GO.
+    ``evidence_count`` is the independent DECISION-family count, not the number of positive
+    criteria. Support-only data (including provisional geophysics) cannot satisfy a conjunct.
     """
 
-    if total > 75 and evidence_count >= 3 and confirmed:
+    if not minimum_coverage:
+        return "DATA_GAP"
+    target_class = classify(total)
+    if (
+        target_class == "A"
+        and evidence_count >= 3
+        and confirmed
+        and analytical_or_geophysical
+        and not critical_contradiction
+    ):
         return "GO"
-    if total >= 50 or (total > 75 and (evidence_count < 3 or not confirmed)):
+    if target_class in {"A", "B"}:
         return "CONDITIONAL_GO"
+    if target_class == "C":
+        return "HOLD"
     return "NO_GO"
+
+
+def confidence(independent_family_count: int, *, critical_qaqc_passed: bool) -> str:
+    """Report confidence separately from merit, as required by the v2 methodology."""
+
+    if independent_family_count >= 3 and critical_qaqc_passed:
+        return "HIGH"
+    if independent_family_count >= 2:
+        return "MEDIUM"
+    if independent_family_count == 1:
+        return "LOW"
+    return "NOT_EVALUABLE"
+
+
+def decision_condition(
+    decision: str,
+    *,
+    evidence_count: int,
+    confirmed: bool,
+    analytical_or_geophysical: bool,
+) -> str:
+    """Give every non-final advance decision an explicit condition to close."""
+
+    if decision == "GO":
+        return "all GO confirmation conditions are met"
+    if decision == "DATA_GAP":
+        return "close minimum geology, structure, and target-scale discriminating coverage"
+    if decision == "HOLD":
+        return "obtain the named discriminating dataset before expensive follow-up"
+    if decision == "NO_GO":
+        return "retain only if new evidence materially changes the tested hypothesis"
+    missing = []
+    if evidence_count < 3:
+        missing.append("three independent decision families")
+    if not confirmed:
+        missing.append("direct ground confirmation")
+    if not analytical_or_geophysical:
+        missing.append("accepted analytical or production-geophysical support")
+    return (
+        "class B requires gap-closing follow-up" if not missing else "close " + ", ".join(missing)
+    )
 
 
 def recommended_work(row: pd.Series) -> tuple[str, ...]:
@@ -306,6 +397,10 @@ def recommended_work(row: pd.Series) -> tuple[str, ...]:
     kinds: list[str] = []
     if decision == "NO_GO":
         return ("NO_GO",)
+    if decision == "DATA_GAP":
+        return ("DATA_GAP_CLOSURE",)
+    if decision == "HOLD":
+        return ("DETAILED_MAPPING",)
     if bool(row.get("trench_candidate_inside")):
         kinds.append("TRENCH")
     if bool(row.get("corridor_open_inside")):
@@ -358,6 +453,14 @@ def risk_rows(row: pd.Series) -> tuple[dict[str, str], ...]:
             "derive ASTER/Sentinel alteration anomalies from the preprocessed products and "
             "field-check them",
         )
+    elif not bool(row.get("remote_sensing_qualified", False)):
+        add(
+            "remote_sensing_support_only",
+            "LOW",
+            "target-specific ASTER support is technically usable but remains a machine-derived "
+            "surface indication, not qualified alteration decision evidence",
+            "field-check the mapped ASTER support polygons and record the validation result",
+        )
     if not float(row.get("alteration_score", 0.0)):
         add(
             "alteration_unmapped",
@@ -371,10 +474,22 @@ def risk_rows(row: pd.Series) -> tuple[dict[str, str], ...]:
         "no trench exposes the target's third dimension",
         "trench across the interpreted trend before any drill decision",
     )
-    add(
-        "no_ground_geophysics",
-        "LOW",
-        "no IP/resistivity or magnetics coverage exists",
-        "ground geophysics over GO targets ahead of scout drilling",
+    provisional_geophysics = int(row.get("tmi_support_points", 0) or 0) + int(
+        row.get("ddip_support_cells", 0) or 0
     )
+    if not float(row.get("geophysics_score", 0.0)) and provisional_geophysics:
+        add(
+            "provisional_geophysics",
+            "MEDIUM",
+            "delivered TMI/DDIP values cover the target but lack the acquisition, correction, "
+            "inversion-fit, and uncertainty lineage required for production acceptance",
+            "recover and validate the native survey and inversion records before target scoring",
+        )
+    elif not float(row.get("geophysics_score", 0.0)):
+        add(
+            "no_ground_geophysics",
+            "LOW",
+            "no usable IP/resistivity or magnetic coverage exists",
+            "ground geophysics over advancing targets ahead of scout drilling",
+        )
     return tuple(risks)

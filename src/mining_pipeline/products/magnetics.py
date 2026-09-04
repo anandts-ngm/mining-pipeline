@@ -39,6 +39,7 @@ def write_rasters(output_dir, prefix, epsg, grids, transform, state, settings):
                 nodata=-9999.0,
             ) as dataset:
                 dataset.write(array, 1)
+                units = _magnetic_grid_units(name)
                 dataset.update_tags(
                     campaign_status=state.status.value,
                     processing_stage=state.stage.value,
@@ -46,6 +47,13 @@ def write_rasters(output_dir, prefix, epsg, grids, transform, state, settings):
                     grid_method="Harmonica EquivalentSources",
                     grid_spacing_m=str(settings.grid_spacing_m),
                     igrf_model="IGRF-14",
+                    units=units,
+                    prediction_surface="constant elevation",
+                    prediction_height_m=str(state.metrics.get("prediction_height_m", "")),
+                    vertical_derivative_direction=(
+                        "upward-positive" if name == "first_vertical_derivative" else ""
+                    ),
+                    dem_vertical_offset_m=str(state.metrics.get("dem_vertical_offset_m", 0.0)),
                 )
             destination.unlink(missing_ok=True)
             raster_writers.write_cog(
@@ -57,6 +65,65 @@ def write_rasters(output_dir, prefix, epsg, grids, transform, state, settings):
             )
         outputs.append(destination)
     return tuple(outputs)
+
+
+def write_ground_rasters(output_dir, prefix, epsg, ground, settings):
+    import rasterio
+
+    outputs = []
+    for name, values in ground.grids.items():
+        destination = output_dir / f"{prefix}_Phase11_Ground_Magnetic_{name}_v01.tif"
+        array = np.flipud(np.asarray(values)).astype("float32")
+        array[~np.isfinite(array)] = -9999.0
+        with tempfile.TemporaryDirectory(dir=output_dir) as temporary:
+            plain = Path(temporary) / "plain.tif"
+            with rasterio.open(
+                plain,
+                "w",
+                driver="GTiff",
+                width=array.shape[1],
+                height=array.shape[0],
+                count=1,
+                dtype="float32",
+                crs=f"EPSG:{epsg}",
+                transform=ground.transform,
+                nodata=-9999.0,
+            ) as dataset:
+                dataset.write(array, 1)
+                units = _magnetic_grid_units(name)
+                dataset.update_tags(
+                    campaign_status="PROVISIONAL_NON_SCORING",
+                    processing_stage="BASE_CORRECTED",
+                    target_scoring_allowed="false",
+                    evidence_family="ground_gsm19w_campaign",
+                    grid_method="Harmonica EquivalentSources",
+                    grid_spacing_m=str(settings.grid_spacing_m),
+                    igrf_model="IGRF-14",
+                    units=units,
+                    prediction_surface="constant elevation",
+                    prediction_height_m=str(ground.metrics.get("grid_prediction_height_m", "")),
+                    vertical_derivative_direction=(
+                        "upward-positive" if name == "first_vertical_derivative" else ""
+                    ),
+                )
+            destination.unlink(missing_ok=True)
+            raster_writers.write_cog(
+                plain,
+                destination,
+                compress="DEFLATE",
+                predictor="3",
+                overview_resampling="AVERAGE",
+            )
+        outputs.append(destination)
+    return tuple(outputs)
+
+
+def _magnetic_grid_units(name: str) -> str:
+    if name in {"first_vertical_derivative", "horizontal_gradient", "analytic_signal"}:
+        return "nT/m"
+    if name == "tilt_derivative":
+        return "degrees"
+    return "nT"
 
 
 def write_geopackage(
@@ -71,6 +138,8 @@ def write_geopackage(
     state,
     provenance,
     target_coverage,
+    ground=None,
+    anomalies=None,
 ):
     import pandas as pd
 
@@ -112,6 +181,23 @@ def write_geopackage(
             path,
             "target_coverage",
         )
+        if ground is not None:
+            vector_io.write_layer(
+                _case_insensitive_unique(ground.observations),
+                path,
+                "ground_magnetic_observations",
+            )
+            vector_io.write_layer(ground.lines, path, "ground_magnetic_lines")
+            vector_io.write_layer(ground.coverage, path, "ground_magnetic_coverage")
+            vector_io.write_attribute_table(
+                pd.DataFrame(
+                    [{"metric": key, "value": value} for key, value in ground.metrics.items()]
+                ),
+                path,
+                "ground_processing_metrics",
+            )
+        if anomalies is not None and len(anomalies):
+            vector_io.write_layer(anomalies, path, "magnetic_anomaly_picks")
     return path
 
 
@@ -180,7 +266,7 @@ def _case_insensitive_unique(frame):
     return frame.drop(columns=dropped)
 
 
-def write_workbook(output_dir, prefix, state, lines, crossovers, cv_rows, provenance):
+def write_workbook(output_dir, prefix, state, lines, crossovers, cv_rows, provenance, ground=None):
     import pandas as pd
 
     path = output_dir / f"{prefix}_Phase11_Magnetic_QAQC_v01.xlsx"
@@ -189,62 +275,246 @@ def write_workbook(output_dir, prefix, state, lines, crossovers, cv_rows, proven
         {"metric": "processing_stage", "value": state.stage.value},
         *({"metric": key, "value": value} for key, value in state.metrics.items()),
     ]
-    with pd.ExcelWriter(path) as workbook:
-        pd.DataFrame(summary).to_excel(workbook, sheet_name="summary", index=False)
-        pd.DataFrame(
+    tables = {
+        "summary": pd.DataFrame(summary),
+        "processing_checks": pd.DataFrame(
             [{"check": key, "passed": value} for key, value in state.checks.items()]
-        ).to_excel(workbook, sheet_name="processing_checks", index=False)
-        lines.drop(columns="geometry").to_excel(workbook, sheet_name="flight_lines", index=False)
-        crossover_table = crossovers.drop(columns="geometry", errors="ignore").copy()
-        for column in (name for name in crossover_table if name.endswith("_utc")):
-            crossover_table[column] = crossover_table[column].astype(str)
-        crossover_table.to_excel(workbook, sheet_name="crossovers", index=False)
-        pd.DataFrame(cv_rows).to_excel(workbook, sheet_name="line_out_validation", index=False)
-        pd.DataFrame(provenance).to_excel(workbook, sheet_name="source_provenance", index=False)
-        pd.DataFrame({"data_gap": state.gaps}).to_excel(
-            workbook, sheet_name="data_gaps", index=False
+        ),
+        "flight_lines": lines.drop(columns="geometry"),
+        "crossovers": crossovers.drop(columns="geometry", errors="ignore").copy(),
+        "line_out_validation": pd.DataFrame(cv_rows),
+        "source_provenance": pd.DataFrame(provenance),
+        "data_gaps": pd.DataFrame({"data_gap": state.gaps}),
+    }
+    for column in (name for name in tables["crossovers"] if name.endswith("_utc")):
+        tables["crossovers"][column] = tables["crossovers"][column].astype(str)
+    if ground is not None:
+        tables.update(
+            {
+                "ground_summary": pd.DataFrame(
+                    [{"metric": key, "value": value} for key, value in ground.metrics.items()]
+                ),
+                "ground_lines": ground.lines.drop(columns="geometry"),
+                "ground_data_gaps": pd.DataFrame({"data_gap": ground.gaps}),
+            }
         )
+    with pd.ExcelWriter(path, engine="openpyxl") as workbook:
+        for sheet_name, frame in tables.items():
+            frame.to_excel(workbook, sheet_name=sheet_name, index=False)
+        _style_qaqc_workbook(workbook, tables)
     return path
 
 
-def write_report(output_dir, project_name, prefix, run_id, state):
-    metrics = tuple((str(key), str(value)) for key, value in state.metrics.items())
+def _style_qaqc_workbook(workbook, tables):
+    import pandas as pd
+    from openpyxl.formatting.rule import CellIsRule
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.table import Table, TableStyleInfo
+    from pandas.api.types import is_float_dtype, is_integer_dtype
+
+    header_fill = PatternFill("solid", fgColor="FF1F4E78")
+    header_font = Font(bold=True, color="FFFFFFFF")
+    header_alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    header_border = Border(bottom=Side(style="thin", color="FF17365D"))
+    passed_fill = PatternFill("solid", fgColor="FFC6EFCE")
+    passed_font = Font(color="FF006100")
+    open_fill = PatternFill("solid", fgColor="FFFFC7CE")
+    open_font = Font(color="FF9C0006")
+    preferred_widths = {
+        "metric": 46,
+        "value": 70,
+        "check": 46,
+        "passed": 12,
+        "data_gap": 110,
+        "source_file": 30,
+        "source_path": 58,
+        "source_stem": 24,
+        "role": 32,
+        "sha256": 66,
+        "cache_metadata": 58,
+        "processing_disposition": 38,
+        "line_acceptance": 30,
+        "start_utc": 24,
+        "end_utc": 24,
+        "line_id": 14,
+        "block_id": 14,
+    }
+    for sheet_name, frame in tables.items():
+        sheet = workbook.sheets[sheet_name]
+        sheet.sheet_view.showGridLines = False
+        sheet.freeze_panes = "A2"
+        sheet.sheet_properties.pageSetUpPr.fitToPage = True
+        sheet.page_setup.orientation = "landscape"
+        sheet.page_setup.fitToWidth = 1 if len(frame.columns) <= 8 else 2
+        sheet.page_setup.fitToHeight = 0
+        sheet.print_title_rows = "1:1"
+        sheet.page_margins.left = 0.3
+        sheet.page_margins.right = 0.3
+        sheet.page_margins.top = 0.5
+        sheet.page_margins.bottom = 0.5
+        sheet.row_dimensions[1].height = 30
+        for cell in sheet[1]:
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = header_alignment
+            cell.border = header_border
+        for column_index, column in enumerate(frame.columns):
+            name = str(column)
+            if name in preferred_widths:
+                width = preferred_widths[name]
+            else:
+                values = (
+                    frame[column].head(250).map(lambda value: "" if pd.isna(value) else str(value))
+                )
+                observed = max((len(value) for value in values.head(250)), default=0)
+                width = min(max(len(name) + 2, observed + 2, 12), 24)
+            excel_column = get_column_letter(column_index + 1)
+            sheet.column_dimensions[excel_column].width = width
+            wrap_text = name in {
+                "data_gap",
+                "value",
+                "source_file",
+                "source_path",
+                "cache_metadata",
+                "processing_disposition",
+                "line_acceptance",
+            }
+            for cell in sheet[excel_column][1:]:
+                cell.alignment = Alignment(vertical="top", wrap_text=wrap_text)
+                if is_integer_dtype(frame[column].dtype):
+                    cell.number_format = "#,##0"
+                elif is_float_dtype(frame[column].dtype):
+                    cell.number_format = "#,##0.000"
+        if len(frame) and len(frame.columns):
+            table_name = "".join(part.title() for part in sheet_name.split("_")) + "Table"
+            table = Table(
+                displayName=table_name,
+                ref=f"A1:{get_column_letter(len(frame.columns))}{len(frame) + 1}",
+            )
+            table.tableStyleInfo = TableStyleInfo(
+                name="TableStyleMedium2",
+                showFirstColumn=False,
+                showLastColumn=False,
+                showRowStripes=True,
+                showColumnStripes=False,
+            )
+            sheet.add_table(table)
+        if sheet_name in {"data_gaps", "ground_data_gaps"}:
+            for row_index in range(1, len(frame) + 1):
+                sheet.row_dimensions[row_index + 1].height = 32
+        if sheet_name == "source_provenance":
+            for row_index in range(1, len(frame) + 1):
+                sheet.row_dimensions[row_index + 1].height = 45
+        if sheet_name == "processing_checks" and len(frame):
+            sheet.conditional_formatting.add(
+                f"B2:B{len(frame) + 1}",
+                CellIsRule(operator="equal", formula=["TRUE"], fill=passed_fill, font=passed_font),
+            )
+            sheet.conditional_formatting.add(
+                f"B2:B{len(frame) + 1}",
+                CellIsRule(operator="equal", formula=["FALSE"], fill=open_fill, font=open_font),
+            )
+
+
+def write_report(output_dir, project_name, prefix, run_id, state, ground=None):
+    metrics = _report_metrics(
+        state.metrics,
+        (
+            "resolved_input_files",
+            "airborne_source_files",
+            "airborne_sources_with_production_lines",
+            "airborne_sources_without_production_lines",
+            "production_lines",
+            "observations_10hz",
+            "survey_axes_deg",
+            "outside_licence_removed",
+            "median_agl_m",
+            "base_coverage_fraction",
+            "base_corrected_observations",
+            "base_uncorrected_observations",
+            "levelled",
+            "lolo_rmse_nt",
+            "prediction_height_m",
+            "grid_spacing_m",
+            "inversion_mode",
+            "regional_observations",
+            "regional_active_cells",
+            "regional_base_cell_m",
+            "regional_scalar_rmse_nt",
+            "regional_mvi_rmse_nt",
+            "provisional_inversion_uncertainty_floor_nt",
+        ),
+    )
     checks = tuple((key, "PASS" if value else "OPEN") for key, value in state.checks.items())
+    sections = [
+        report_docx.Section(
+            "Airborne processing result",
+            (report_docx.Table(header=("Metric", "Value"), rows=metrics),),
+        ),
+        report_docx.Section(
+            "Gates",
+            (report_docx.Table(header=("Check", "Result"), rows=checks),),
+        ),
+        report_docx.Section(
+            "Open data gaps",
+            (
+                report_docx.Bullets(tuple(state.gaps))
+                if state.gaps
+                else report_docx.Paragraph("No processing data gaps remain."),
+            ),
+        ),
+    ]
+    if ground is not None:
+        ground_metrics = _report_metrics(
+            ground.metrics,
+            (
+                "source_records",
+                "signal_quality_99_records",
+                "satellite_quality_records",
+                "spike_free_records",
+                "retained_line_observations",
+                "reconstructed_lines",
+                "outside_licence_removed",
+                "coverage_area_ha",
+                "instrument_correction_offset_nt",
+                "instrument_correction_residual_rmse_nt",
+                "base_coverage_fraction",
+                "base_noise_nt",
+                "grid_lolo_rmse_nt",
+                "grid_prediction_height_m",
+                "grid_grid_spacing_m",
+            ),
+        )
+        sections.append(
+            report_docx.Section(
+                "Ground GSM-19W campaign",
+                (
+                    report_docx.Table(header=("Metric", "Value"), rows=ground_metrics),
+                    report_docx.Bullets(tuple(ground.gaps)),
+                ),
+            )
+        )
+    sections.append(
+        report_docx.Section(
+            "Interpretation boundary",
+            (
+                report_docx.Paragraph(
+                    "Magnetic products map magnetization contrasts, not grade or commodity. "
+                    "Depth and susceptibility models are non-unique and require geological, "
+                    "geochemical and petrophysical constraints."
+                ),
+            ),
+        )
+    )
     report = report_docx.Report(
-        title="Phase 11 UAV Magnetic Campaign",
+        title="Phase 11 Airborne and Ground Magnetic Campaign",
         subtitle=(
             f"Project: {project_name}",
             f"Run: {run_id}",
             f"Status: {state.status.value} / stage {state.stage.value}",
         ),
-        sections=(
-            report_docx.Section(
-                "Processing result",
-                (report_docx.Table(header=("Metric", "Value"), rows=metrics),),
-            ),
-            report_docx.Section(
-                "Gates",
-                (report_docx.Table(header=("Check", "Result"), rows=checks),),
-            ),
-            report_docx.Section(
-                "Open data gaps",
-                (
-                    report_docx.Bullets(tuple(state.gaps))
-                    if state.gaps
-                    else report_docx.Paragraph("No processing data gaps remain."),
-                ),
-            ),
-            report_docx.Section(
-                "Interpretation boundary",
-                (
-                    report_docx.Paragraph(
-                        "Magnetic products map magnetization contrasts, not grade or commodity. "
-                        "Depth and susceptibility models are non-unique and require geological, "
-                        "geochemical and petrophysical constraints."
-                    ),
-                ),
-            ),
-        ),
+        sections=tuple(sections),
     )
     return report_docx.write_report(
         report,
@@ -252,8 +522,34 @@ def write_report(output_dir, project_name, prefix, run_id, state):
     )
 
 
+def _report_metrics(metrics, keys):
+    return tuple((str(key), _report_metric_value(metrics[key])) for key in keys if key in metrics)
+
+
+def _report_metric_value(value):
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    if isinstance(value, int):
+        return f"{value:,}"
+    if isinstance(value, float):
+        if not np.isfinite(value):
+            return "N/A"
+        return f"{value:,.3f}".rstrip("0").rstrip(".")
+    return str(value)
+
+
 def write_map(
-    output_dir, project_name, prefix, run_id, boundary, lines, coverage, ties, epsg, status
+    output_dir,
+    project_name,
+    prefix,
+    run_id,
+    boundary,
+    lines,
+    coverage,
+    ties,
+    epsg,
+    status,
+    ground=None,
 ):
     layers = [
         pdf_map.MapLayer(
@@ -265,8 +561,8 @@ def write_map(
         pdf_map.MapLayer(
             "Magnetic coverage",
             tuple(coverage.geometry),
-            stroke=(0.1, 0.4, 0.75),
-            fill=(0.75, 0.87, 0.95),
+            stroke=(0.0, 0.25, 0.85),
+            line_width=1.4,
         ),
         pdf_map.MapLayer("Production lines", tuple(lines.geometry), stroke=(0.05, 0.15, 0.45)),
     ]
@@ -276,42 +572,123 @@ def write_map(
                 "Tie lines", tuple(ties.geometry), stroke=(0.55, 0.15, 0.65), dashed=True
             )
         )
+    if ground is not None:
+        layers.extend(
+            (
+                pdf_map.MapLayer(
+                    "Ground magnetic coverage",
+                    tuple(ground.coverage.geometry),
+                    stroke=(0.05, 0.50, 0.20),
+                    line_width=1.2,
+                ),
+                pdf_map.MapLayer(
+                    "Ground magnetic lines",
+                    tuple(ground.lines.geometry),
+                    stroke=(0.05, 0.35, 0.15),
+                ),
+            )
+        )
     return pdf_map.write_map_pdf(
         output_dir / f"{prefix}_Phase11_Magnetic_Coverage_v01.pdf",
-        title="Phase 11 UAV Magnetic Campaign",
+        title="Phase 11 Airborne and Ground Magnetic Campaign",
         subtitle=project_name,
         crs_label=f"EPSG:{epsg}",
         run_id=run_id,
         layers=tuple(layers),
         notes=(f"Campaign status: {status.value}.",),
         footer="Interpret with geology, geochemistry and follow-up electrical methods.",
+        clip_boundary=tuple(boundary.geometry),
     )
 
 
-def write_qgis(output_dir, project_name, prefix, epsg, gpkg, rasters, inversion_outputs, status):
+def write_qgis(
+    output_dir,
+    project_name,
+    prefix,
+    epsg,
+    gpkg,
+    rasters,
+    inversion_outputs,
+    status,
+    settings=None,
+    dem_path=None,
+    dem_vertical_offset_m: float = 0.0,
+    context=None,
+):
+    """Write the layered QGIS project for a campaign folder.
+
+    With ``dem_path`` the project carries a 3D view whose terrain is that DEM lifted by
+    ``dem_vertical_offset_m`` (the campaign's datum alignment), so the draped 2D grids sit on real
+    ground and the inversion bodies and voxels appear directly beneath them at true scale.
+    ``context`` is the registered imagery and geology the atlas already draws, added as layers
+    beneath the magnetics so the anomalies can be read against satellite, alteration and mapping.
+    """
+
     import rasterio
+
+    from mining_pipeline.core.magnetics import bodies as iso_bodies
 
     path = output_dir / f"{prefix}_Phase11_Magnetic_Interpretation.qgz"
     inversion_packages = tuple(
-        (item, "3D inversion voxels") for item in inversion_outputs if item.suffix == ".gpkg"
+        (item, _inversion_package_group(item))
+        for item in inversion_outputs
+        if item.suffix == ".gpkg"
     )
-    voxel_subset, voxel_style = _voxel_qgis_display(inversion_packages)
+    # Smooth bodies supersede the voxel cubes as the default 3D reading; the voxels stay in the
+    # project, unticked, for anyone who wants the raw model.
+    has_bodies = any(_is_bodies_package(package) for package, _group in inversion_packages)
+    minimum_sensitivity = float(getattr(settings, "voxel_min_sensitivity_percentile", 25.0))
     layers, extent = qgis_project.layers_from_geopackages(
         path, ((gpkg, "Magnetic campaign"), *inversion_packages)
     )
-    layers = [
-        replace(
-            layer,
-            name=f"{layer.name}{' P95' if voxel_subset else ''} (3D)",
-            visible=True,
-            subset_string=voxel_subset,
-            point_3d_style=voxel_style,
-            read_only=True,
-        )
-        if layer.group == "3D inversion voxels" and layer.geometry == "Point"
-        else layer
-        for layer in layers
-    ]
+    package_by_stem = {package.stem: package for package, _group in inversion_packages}
+    styled_layers = []
+    for layer in layers:
+        if layer.name == "Magnetic Observations 10Hz":
+            styled_layers.extend(_base_correction_qgis_layers(layer))
+            continue
+        package_stem = Path(layer.source.partition("|")[0]).stem
+        package = package_by_stem.get(package_stem)
+        if layer.group == BODIES_GROUP:
+            # Only the surface layer becomes one 3D layer per body; the companion parts table has
+            # no geometry and the footprints are an ordinary 2D polygon layer.
+            is_surface_layer = layer.source.endswith(f"|layername={iso_bodies.BODIES_LAYER}")
+            if package is not None and _is_bodies_package(package) and is_surface_layer:
+                styled_layers.extend(_body_qgis_layers(layer, package))
+            else:
+                styled_layers.append(replace(layer, read_only=True))
+            continue
+        if layer.group != "3D inversion voxels" or layer.geometry != "Point":
+            styled_layers.append(layer)
+            continue
+        package_set = ((package, "3D inversion voxels"),) if package is not None else ()
+        displays = []
+        for model_kind, label in (
+            ("mvi", "MVI amplitude"),
+            ("scalar", "Scalar susceptibility"),
+        ):
+            subset, style = _voxel_qgis_display(
+                package_set,
+                min_sensitivity_percentile=minimum_sensitivity,
+                model_kind=model_kind,
+            )
+            if subset:
+                displays.append((label, subset, style))
+        for index, (label, subset, style) in enumerate(displays):
+            scope = package_stem.removesuffix("_Inversion_Voxels_v01")
+            styled_layers.append(
+                replace(
+                    layer,
+                    name=(
+                        f"{scope}: {label} voxels P95 / sensitivity P{minimum_sensitivity:g} (3D)"
+                    ),
+                    visible=index == 0 and not has_bodies,
+                    subset_string=subset,
+                    point_3d_style=style,
+                    read_only=True,
+                )
+            )
+    layers = styled_layers
     inversion_rasters = tuple(item for item in inversion_outputs if item.suffix == ".tif")
     for raster in reversed((*rasters, *inversion_rasters)):
         with rasterio.open(raster) as dataset:
@@ -340,9 +717,42 @@ def write_qgis(output_dir, project_name, prefix, epsg, gpkg, rasters, inversion_
                     if raster in inversion_rasters
                     else f"{status.value.replace('_', ' ').title()} magnetic products"
                 ),
-                visible="residual_tmi" in raster.name.casefold(),
+                visible=_field_layer_visible(raster, rasters),
                 read_only=True,
             ),
+        )
+    layers.extend(_context_qgis_layers(context, path))
+    if dem_path is None:
+        # Ground-only campaigns resolve no processing DEM, but the register still names an
+        # elevation model; it is the same surface the atlas hillshades.
+        dem_path = getattr(context, "dem", None)
+    terrain_layer_name = None
+    if dem_path is not None and Path(dem_path).is_file():
+        terrain_layer_name = "Terrain DEM"
+        with rasterio.open(dem_path) as dataset:
+            preview = dataset.read(
+                1,
+                masked=True,
+                out_shape=(min(dataset.height, 512), min(dataset.width, 512)),
+            ).compressed()
+        lower, upper = np.percentile(preview, (2, 98)) if preview.size else (0.0, 1.0)
+        if upper <= lower:
+            upper = lower + 1.0
+        try:
+            dem_source = os.path.relpath(dem_path, path.parent).replace("\\", "/")
+        except ValueError:  # another drive: QGIS needs the absolute path
+            dem_source = str(Path(dem_path)).replace("\\", "/")
+        layers.append(
+            qgis_project.QgzLayer(
+                terrain_layer_name,
+                dem_source,
+                "Raster",
+                provider="gdal",
+                raster_style=qgis_project.gray_style(float(lower), float(upper)),
+                group="Terrain",
+                visible=False,
+                read_only=True,
+            )
         )
     return qgis_project.write_layered_qgz(
         path,
@@ -350,15 +760,336 @@ def write_qgis(output_dir, project_name, prefix, epsg, gpkg, rasters, inversion_
         title=f"{project_name} Phase 11 Magnetic Interpretation",
         layers=layers,
         initial_extent=extent,
+        terrain_layer_name=terrain_layer_name,
+        terrain_exaggeration=1.0,
+        terrain_view_name="Magnetic bodies 3D" if has_bodies else "Magnetic terrain 3D",
+        terrain_offset_m=float(dem_vertical_offset_m or 0.0),
     )
 
 
-def _voxel_qgis_display(inversion_packages):
+BODIES_GROUP = "3D inversion bodies"
+
+_RASTER_ORDER = (
+    "residual_tmi",
+    "first_vertical_derivative",
+    "horizontal_gradient",
+    "analytic_signal",
+    "tilt_derivative",
+    "upward_25m",
+    "upward_50m",
+    "upward_100m",
+)
+
+
+def _is_bodies_package(package: Path) -> bool:
+    return package.name.endswith("_Inversion_Bodies_v01.gpkg")
+
+
+def _inversion_package_group(package: Path) -> str:
+    if _is_bodies_package(package) or package.name.endswith("_Inversion_Body_Footprints_v01.gpkg"):
+        return BODIES_GROUP
+    return "3D inversion voxels"
+
+
+def _body_qgis_layers(layer, package: Path):
+    """One QGIS layer per smooth body, drawn as a solid surface in the 3D map.
+
+    Colours follow the scene and the atlas (body order within the scope). The tightest level of
+    each quantity is opaque and the wider shells are translucent so the core stays visible inside.
+    """
+
+    import fiona
+
+    from mining_pipeline.core.magnetics import bodies as iso_bodies
+
+    with fiona.open(package, layer=iso_bodies.BODIES_LAYER) as source:
+        rows = [dict(feature["properties"]) for feature in source]
+    tightest: dict[str, float] = {}
+    for row in rows:
+        quantity = str(row.get("quantity"))
+        percentile = float(row.get("percentile") or 0.0)
+        tightest[quantity] = max(tightest.get(quantity, percentile), percentile)
+    result = []
+    for index, row in enumerate(rows):
+        quantity = str(row.get("quantity"))
+        percentile = float(row.get("percentile") or 0.0)
+        colour = iso_bodies.body_colour(quantity, percentile, index)
+        rgb = ",".join(str(round(channel * 255)) for channel in colour)
+        dark = ",".join(str(round(channel * 128)) for channel in colour)
+        core = percentile >= tightest[quantity]
+        result.append(
+            replace(
+                layer,
+                name=f"{row.get('scope') or package.stem}: {quantity} p{percentile:g} body (3D)",
+                subset_string=f"\"body\" = '{row['body']}'",
+                symbol=qgis_project.polygon_fill(f"{rgb},{110 if core else 60}", f"{rgb},255", 0.4),
+                polygon_3d_style=qgis_project.Polygon3DStyle(
+                    diffuse_color=f"{rgb},255",
+                    ambient_color=f"{dark},255",
+                    opacity=1.0 if core else 0.45,
+                ),
+                visible=True,
+                read_only=True,
+            )
+        )
+    return result
+
+
+IMAGERY_GROUP = "Context imagery"
+GEOLOGY_GROUP = "Context geology"
+
+
+def _percentile_limits(dataset, band: int, *, lower: float = 2.0, upper: float = 98.0):
+    """The 2-98 percentile stretch of one band, from a decimated masked read."""
+
+    values = dataset.read(
+        band, masked=True, out_shape=(min(dataset.height, 512), min(dataset.width, 512))
+    ).compressed()
+    # A float composite with no declared nodata still carries NaN outside its footprint; the mask
+    # does not catch that, and one NaN turns both percentiles into NaN.
+    values = values[np.isfinite(values)]
+    if not values.size:
+        return (0.0, 1.0)
+    low, high = (float(value) for value in np.percentile(values, (lower, upper)))
+    return (low, high) if high > low else (low, low + 1.0)
+
+
+def _relative_source(target, project_path: Path) -> str:
+    """Datasource for a file outside the deliverables folder, relative where that is possible."""
+
+    try:
+        return os.path.relpath(target, project_path.parent).replace("\\", "/")
+    except ValueError:  # a different drive has no relative path
+        return str(Path(target)).replace("\\", "/")
+
+
+def _context_qgis_layers(context, project_path: Path) -> list:
+    """Registered satellite, alteration and geology layers, bottom of the tree and mostly unticked.
+
+    The satellite composite is ticked so the project opens over imagery; the eight ASTER ratios and
+    the geology layers stay available but off, because ticking them all would just stack colour.
+    """
+
+    if context is None or getattr(context, "is_empty", True):
+        return []
+    import rasterio
+
+    layers = []
+    basemap = getattr(context, "basemap", None)
+    composites = [
+        (str(getattr(context, "basemap_title", "Satellite composite")), basemap, True),
+        *((str(title), path, False) for title, path in getattr(context, "composites", ())),
+    ]
+    for title, source, primary in composites:
+        if source is None or not Path(source).is_file():
+            continue
+        try:
+            with rasterio.open(source) as dataset:
+                bands = dataset.count
+                # A stretch from the data, band by band: these composites are float reflectance
+                # or ratios, and a shared 0-255 stretch renders them black in QGIS.
+                limits = tuple(
+                    _percentile_limits(dataset, band) for band in range(1, min(bands, 3) + 1)
+                )
+        except (OSError, ValueError):
+            continue
+        if not bands:
+            continue
+        layers.append(
+            qgis_project.QgzLayer(
+                title,
+                _relative_source(source, project_path),
+                "Raster",
+                provider="gdal",
+                raster_style=(
+                    qgis_project.rgb_style(band_limits=limits)
+                    if bands >= 3
+                    else qgis_project.gray_style(*limits[0])
+                ),
+                group=IMAGERY_GROUP,
+                visible=primary,
+                read_only=True,
+            )
+        )
+    for title, raster in getattr(context, "rasters", ()):
+        if not Path(raster).is_file():
+            continue
+        try:
+            with rasterio.open(raster) as dataset:
+                values = dataset.read(
+                    1,
+                    masked=True,
+                    out_shape=(min(dataset.height, 512), min(dataset.width, 512)),
+                ).compressed()
+        except (OSError, ValueError):
+            continue
+        lower, upper = np.percentile(values, (2, 98)) if values.size else (0.0, 1.0)
+        if upper <= lower:
+            upper = lower + 1.0
+        layers.append(
+            qgis_project.QgzLayer(
+                str(title),
+                _relative_source(raster, project_path),
+                "Raster",
+                provider="gdal",
+                raster_style=qgis_project.pseudocolor_style(
+                    float(lower), float(upper), ramp="intensity"
+                ),
+                group=IMAGERY_GROUP,
+                visible=False,
+                read_only=True,
+            )
+        )
+    for overlay in getattr(context, "vectors", ()):
+        source = getattr(overlay, "path", None)
+        if source is None or not Path(source).is_file():
+            continue
+        datasource = _relative_source(source, project_path)
+        if getattr(overlay, "layer", ""):
+            datasource = f"{datasource}|layername={overlay.layer}"
+        is_line = set(overlay.frame.geom_type.dropna()) <= {"LineString", "MultiLineString"}
+        colour = ",".join(str(round(channel * 255)) for channel in overlay.stroke) + ",255"
+        layers.append(
+            qgis_project.QgzLayer(
+                str(overlay.name),
+                datasource,
+                "MultiLineString" if is_line else "MultiPolygon",
+                symbol=(
+                    qgis_project.line_symbol(colour, float(overlay.line_width))
+                    if is_line
+                    else qgis_project.polygon_outline(colour, float(overlay.line_width))
+                ),
+                group=GEOLOGY_GROUP,
+                visible=False,
+                read_only=True,
+            )
+        )
+    return layers
+
+
+def _field_layer_visible(raster: Path, rasters) -> bool:
+    """Which residual-field grid opens ticked.
+
+    The merged UAV-and-ground field, when the folder has one, is the single sheet a reader wants
+    first and it covers everything the others do, so it alone is ticked. Without it the separate
+    airborne and ground residual grids open ticked as before. Every other product stays off.
+    """
+
+    from mining_pipeline.products.magnetic_atlas import MERGED_TAG
+
+    name = raster.name.casefold()
+    if "residual_tmi" not in name:
+        return False
+    merged_tag = f"_{MERGED_TAG.casefold()}_residual_tmi"
+    if merged_tag in name:
+        return True
+    return not any(merged_tag in Path(other).name.casefold() for other in rasters)
+
+
+def _raster_order_key(path: Path) -> tuple[int, int, str]:
+    """Airborne before ground products, each in the order the workflow writes them."""
+
+    name = path.name.casefold()
+    rank = next(
+        (index for index, key in enumerate(_RASTER_ORDER) if key in name), len(_RASTER_ORDER)
+    )
+    return (1 if "_ground_" in name else 0, rank, name)
+
+
+def rebuild_qgis_from_deliverables(
+    directory, *, project_name: str, epsg: int, dem_path=None, context=None
+) -> Path:
+    """Regenerate a finished campaign folder's QGIS project from the files it holds.
+
+    ``magnetics bodies`` and ``magnetics atlas`` add products after the campaign ran; the project
+    has to list them without repeating the processing run that produced the folder. ``dem_path``
+    gives the 3D view its terrain, lifted by the datum offset recorded in the campaign manifest.
+    """
+
+    from types import SimpleNamespace
+
+    from mining_pipeline.core.magnetics import bodies as iso_bodies
+    from mining_pipeline.core.magnetics.contracts import CampaignStatus, MagneticCampaignError
+
+    directory = Path(directory)
+    manifests = sorted(directory.glob("*_Phase11_Magnetic_Campaign_Manifest_v01.json"))
+    if not manifests:
+        raise MagneticCampaignError(f"no campaign manifest under {directory}")
+    prefix = manifests[0].name.removesuffix("_Phase11_Magnetic_Campaign_Manifest_v01.json")
+    manifest = json.loads(manifests[0].read_text(encoding="utf-8"))
+    gpkg = directory / f"{prefix}_Phase11_Magnetic_Campaign_Data_v01.gpkg"
+    if not gpkg.is_file():
+        raise MagneticCampaignError(f"campaign GeoPackage missing: {gpkg.name}")
+    rasters = tuple(sorted(directory.glob("*.tif"), key=_raster_order_key))
+    inversion_dir = directory / "inversion"
+    inversion_outputs: tuple[Path, ...] = ()
+    if inversion_dir.is_dir():
+        inversion_outputs = tuple(
+            sorted(path for path in inversion_dir.rglob("*") if path.suffix in {".tif", ".gpkg"})
+        )
+    try:
+        status = CampaignStatus(str(manifest.get("status")))
+    except ValueError:
+        status = CampaignStatus.PROVISIONAL_NON_SCORING
+    settings = manifest.get("settings")
+    percentile = 25.0
+    if isinstance(settings, dict):
+        percentile = float(settings.get("voxel_min_sensitivity_percentile") or 25.0)
+    return write_qgis(
+        directory,
+        project_name,
+        prefix,
+        epsg,
+        gpkg,
+        rasters,
+        inversion_outputs,
+        status,
+        SimpleNamespace(voxel_min_sensitivity_percentile=percentile),
+        dem_path=dem_path,
+        dem_vertical_offset_m=iso_bodies.campaign_dem_vertical_offset(directory),
+        context=context,
+    )
+
+
+def _base_correction_qgis_layers(layer):
+    """Expose where contemporaneous base correction was and was not available."""
+
+    if layer.geometry != "Point":
+        raise ValueError("base-correction coverage requires a point observation layer")
+    return (
+        replace(layer, visible=False, read_only=True),
+        replace(
+            layer,
+            name="Base correction applied",
+            group="Base correction coverage",
+            symbol=qgis_project.point_symbol("0,150,70,230", 1.4),
+            subset_string='"diurnal_correction_applied" = 1',
+            visible=True,
+            read_only=True,
+        ),
+        replace(
+            layer,
+            name="Base correction unavailable",
+            group="Base correction coverage",
+            symbol=qgis_project.point_symbol("220,40,40,240", 1.4),
+            subset_string='"diurnal_correction_applied" = 0',
+            visible=True,
+            read_only=True,
+        ),
+    )
+
+
+def _voxel_qgis_display(
+    inversion_packages,
+    *,
+    min_sensitivity_percentile: float = 25.0,
+    model_kind: str = "combined",
+):
     """Build a legible 3D display from the fields present in inversion voxel packages."""
 
     import fiona
 
-    percentile_fields: set[str] = set()
+    available_fields: set[str] = set()
     dimensions: dict[str, list[float]] = {
         "cell_dx_m": [],
         "cell_dy_m": [],
@@ -370,9 +1101,7 @@ def _voxel_qgis_display(inversion_packages):
                 continue
             with fiona.open(package, layer=layer_name) as source:
                 fields = set(source.schema.get("properties", {}))
-                percentile_fields.update(
-                    fields & {"susceptibility_percentile", "mvi_amplitude_percentile"}
-                )
+                available_fields.update(fields)
                 available_dimensions = dimensions.keys() & fields
                 for feature in source:
                     properties = feature["properties"]
@@ -381,7 +1110,52 @@ def _voxel_qgis_display(inversion_packages):
                         if value is not None and math.isfinite(float(value)) and float(value) > 0:
                             dimensions[field].append(float(value))
 
-    subset = " OR ".join(f'"{field}" >= 95' for field in sorted(percentile_fields)) or None
+    if model_kind not in {"combined", "scalar", "mvi"}:
+        raise ValueError(f"unsupported voxel display model: {model_kind}")
+    model_fields = {
+        "scalar": ("susceptibility_percentile", "scalar_sensitivity_percentile"),
+        "mvi": ("mvi_amplitude_percentile", "mvi_sensitivity_percentile"),
+    }
+    selected_kinds = ("scalar", "mvi") if model_kind == "combined" else (model_kind,)
+    pairs = tuple(
+        model_fields[kind]
+        for kind in selected_kinds
+        if set(model_fields[kind]).issubset(available_fields)
+    )
+
+    def at_least(threshold):
+        return (
+            "("
+            + " OR ".join(
+                f'("{model}" >= {threshold:g} AND "{sensitivity}" >= '
+                f"{min_sensitivity_percentile:g})"
+                for model, sensitivity in pairs
+            )
+            + ")"
+        )
+
+    subset = at_least(95.0) if pairs else None
+    color_rules = ()
+    if pairs:
+        classes = (
+            (95.0, 97.5, "P95-97.5", "68,1,84,255"),
+            (97.5, 99.0, "P97.5-99", "59,82,139,255"),
+            (99.0, 99.5, "P99-99.5", "33,145,140,255"),
+            (99.5, 99.9, "P99.5-99.9", "94,201,98,255"),
+            (99.9, None, "P99.9-100", "253,231,37,255"),
+        )
+        color_rules = tuple(
+            qgis_project.Point3DColorRule(
+                description=description,
+                filter_expression=(
+                    f"{at_least(lower)} AND NOT {at_least(upper)}"
+                    if upper is not None
+                    else at_least(lower)
+                ),
+                color=color,
+            )
+            for lower, upper, description, color in classes
+        )
     size_x = min(dimensions["cell_dx_m"], default=20.0)
     size_y = min(dimensions["cell_dy_m"], default=20.0)
     size_z = min(dimensions["cell_dz_m"], default=20.0)
@@ -389,6 +1163,7 @@ def _voxel_qgis_display(inversion_packages):
         size_x_m=size_x,
         size_y_m=size_y,
         size_z_m=size_z,
+        color_rules=color_rules,
     )
 
 

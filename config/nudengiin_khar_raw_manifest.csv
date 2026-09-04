@@ -1,0 +1,17 @@
+no,evidence_group,filename,file_type,is_sidecar,parent_file,drive_file_id,drive_size_bytes,drive_theme_folder,match_status
+1,01_Boundary,license.gpkg,vector,false,,1Nr86IjgLRT0ozVMvkqdV54w_DFN-QciR,139264,01_Boundary,matched
+2,02_Remote_Sensing,AST_L1B_00405182000045113_20250124170656 (1).hdf,hdf,false,,1ygp_aXGWewGmnVzrPfMMWXEh1ypOfzi6,124517280,02_Remote_Sensing,matched
+3,03_Geology,Nudengiin_Khar_geology_AUTO.gpkg,vector,false,,1WhRtyoA6qaVrNW9HxWleFTwr8mJI_mdZ,425984,03_Geology,matched
+4,06_Field_pXRF,NK26_001_323_classified_SS_RC_CRM_Blank_Duplicate_merged.xlsx,workbook,false,,1F_brUXMjR0GpDQUFG7YAI6S6_sRHhVR5,330652,06_Field_pXRF,matched
+5,07_Geochemistry,20251120_NGM_XV-022904_Assay_Rockchip_Master.csv,table,false,,1VLNi-LomY5kJTW5pKW8zbo39TOOiQjax,88773,07_Geochemistry,matched
+6,07_Geochemistry,20251120_NGM_XV-022904_Assay_Soil_Master.csv,table,false,,1xXyfUgt9gsIl0ws7uhxSqBpxmocCZa4V,281663,07_Geochemistry,matched
+7,10_11_Geophysics,NGM_XV-022904_Magnetic_TMI.txt,table,false,,18WqjihdDnnLxPF-65ECV5MSf8tMWbiLK,56098933,10_11_Geophysics,matched
+8,10_11_Geophysics,NGM_XV-022904_Magnetic_TMI_Part1.csv,table,false,,18s8M4JZ_NnFrHk-iebnN7u6W4bTVg02i,45393219,10_11_Geophysics,matched
+9,10_11_Geophysics,NGM_XV-022904_Magnetic_TMI_Part2.csv,table,false,,1yV2WSjf4DzSEiMU027jYEDMsFiDX4nj6,10705707,10_11_Geophysics,matched
+10,10_11_Geophysics,NGM_XV-022904_IP_L-1-5.gdb,geophysics,false,,1DadfQj0Qob2pMgXQxul18X9Wr6igbYpn,11256,10_11_Geophysics,matched
+11,10_11_Geophysics,NGM_XV-022904_NogoonTolgoi_DDIP_Inversion.csv,table,false,,1k50QBskd3cx42YAP5kqnQoILAn5bp0XS,59280,10_11_Geophysics,matched
+12,10_11_Geophysics,NGM_XV-022904_TsagaanDel_DDIP_Inversion.csv,table,false,,1N0Na8IgyX23czbMdNtY4uRy7EVPTY6V6,76282,10_11_Geophysics,matched
+13,10_11_Geophysics,NGM_XV-022904_UlaanDel_DDIP_Inversion.csv,table,false,,17t9e7aKhD9QLzlqLQSwJx1X044oYgQ1e,149258,10_11_Geophysics,matched
+14,07_Geochemistry,UB117988.CSV,table,false,,local-sha256:4c62d7193b7d362dc634e34622f16368b22774b56b539ff9aeedc1cd1e16598f,15650,Trench_2025_AKAZ,matched
+15,07_Geochemistry,UB117988.PDF,document,true,UB117988.CSV,local-sha256:f3eb1a9b093bef7335ce85a7c3eb90efd83a69ce81d27e7a64e6cb0530692061,193389,Trench_2025_AKAZ,matched
+16,07_Geochemistry,1. NGM  Дээж шинжлүүлэх төлбөр 2025-10-27 (7 Шурф).txt,document,false,,local-sha256:d3db30be270a9a5bdbf6dd2d547000b4f6d39fbdad57622759ac7f3e0f9d58e5,2361,Trench_2025_AKAZ,matched

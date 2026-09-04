@@ -1,16 +1,4 @@
-"""Phase 01 — Data Audit and Master GIS Setup (BUILD).
-
-Make the 79 inputs GIS-ready and stand up the EPSG:32647 master database:
-
-1. Import the license-boundary KMZ (№8) -> GeoPackage, reprojected to EPSG:32647.
-2. Generate the project buffers (500 m, 1 km, 5 km, 10 km, 20 km, 25 km).
-3. Audit every raster's CRS / resolution / extent / nodata / band count.
-4. Create the Master GeoPackage schema (13 typed, empty layers).
-5. Write the CRS/Georeference QA/QC log and the Data Confidence Ranking.
-6. Write the layered EPSG:32647 Master QGIS project (.qgz): boundary + buffers on
-   top of every master-schema layer, with relative datasources.
-7. Emit the Phase 1 index map and run-derived handoff summary required by the methodology.
-"""
+"""Phase 01 — audited licence boundary, buffers, master GIS, and handoff products."""
 
 from __future__ import annotations
 
@@ -23,6 +11,7 @@ from mining_pipeline.core import (
     naming,
     pdf_map,
     qgis_project,
+    raw_guard,
     registers,
     vector_io,
 )
@@ -30,6 +19,45 @@ from mining_pipeline.core import crs as crs_mod
 from mining_pipeline.core.ingest import load_manifest
 from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
+
+
+def _polygonal_boundary(gdf):
+    import geopandas as gpd
+    from shapely import force_2d
+    from shapely.geometry import LineString, MultiLineString, MultiPolygon, Polygon
+    from shapely.ops import polygonize
+
+    polygons = []
+    linework = []
+    converted = False
+    for geometry in force_2d(gdf.geometry.to_numpy()):
+        if isinstance(geometry, (Polygon, MultiPolygon)):
+            polygons.append(geometry)
+        elif isinstance(geometry, LineString):
+            converted = True
+            if geometry.is_ring:
+                polygons.append(Polygon(geometry.coords))
+            else:
+                linework.append(geometry)
+        elif isinstance(geometry, MultiLineString):
+            converted = True
+            linework.extend(geometry.geoms)
+        else:
+            raise boundary_validation.BoundaryValidationError(
+                f"licence boundary geometry is not polygonal or polygonizable: {geometry.geom_type}"
+            )
+    polygons.extend(polygonize(linework))
+    if not polygons:
+        raise boundary_validation.BoundaryValidationError(
+            "licence boundary linework does not form a closed polygon"
+        )
+    normalized = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        geometry=gpd.GeoSeries(  # ty: ignore[no-matching-overload]
+            polygons, crs=gdf.crs
+        ),
+        crs=gdf.crs,
+    )
+    return normalized, converted
 
 
 class Phase01DataAudit(Phase):
@@ -73,6 +101,7 @@ class Phase01DataAudit(Phase):
         self._boundary_validation_path = None
         self._project_extent = None
         self._raster_audits = []
+        self._raster_reader_gaps: set[str] = set()
         self._master_layers = []
         self._handoff_paths = []
         self._coverage_counts: dict[str, int] = {}
@@ -227,10 +256,18 @@ class Phase01DataAudit(Phase):
                 key=lambda item: item.path,
             )
         )
+        boundary_source_epsg = cfg.boundary.source_epsg or cfg.crs.source_geographic_epsg
         read_result = vector_io.read_boundary_with_provenance(
-            boundary_src, assume_epsg=cfg.crs.source_geographic_epsg
+            boundary_src, assume_epsg=boundary_source_epsg
         )
-        gdf = read_result.gdf
+        gdf, polygonized = _polygonal_boundary(read_result.gdf)
+        read_result = vector_io.BoundaryReadResult(
+            gdf=gdf,
+            container_format=read_result.container_format,
+            selected_member=read_result.selected_member,
+            source_epsg=read_result.source_epsg,
+            crs_evidence=read_result.crs_evidence,
+        )
         self._boundary_epsg = gdf.crs.to_epsg() if gdf.crs else None
         gdf32 = crs_mod.reproject_gdf(gdf, epsg)
         # Drop source (KML) attribute columns - they collide case-insensitively with
@@ -239,16 +276,13 @@ class Phase01DataAudit(Phase):
         gdf32 = gdf32[[geom_col]].copy()
         if geom_col != "geometry":
             gdf32 = gdf32.rename_geometry("geometry")
-        # Force 2D (KML often carries a Z=0 ordinate) and promote to MultiPolygon so the
-        # written geometry matches the MultiPolygon master-schema layer: a single-part
-        # boundary is wrapped, a multipart one is kept. Avoids the GPKG geometry-type
-        # mismatch warning on append, for both single and multipart boundaries.
         import geopandas as gpd
-        from shapely import force_2d
         from shapely.geometry import MultiPolygon, Polygon
 
-        flat2d = force_2d(gdf32.geometry.to_numpy())
-        promoted = [MultiPolygon([g]) if isinstance(g, Polygon) else g for g in flat2d]
+        promoted = [
+            MultiPolygon([geometry]) if isinstance(geometry, Polygon) else geometry
+            for geometry in gdf32.geometry
+        ]
         gdf32 = gdf32.set_geometry(gpd.GeoSeries(promoted, index=gdf32.index, crs=gdf32.crs))  # ty: ignore[no-matching-overload]
         gdf32["name"] = cfg.project.license_code
         gdf32["source_input"] = f"#{ctx.config.boundary.input_no} {boundary_src.name}"
@@ -283,7 +317,10 @@ class Phase01DataAudit(Phase):
             )
             return gdf
 
-        gdf32 = _stamp_provenance(gdf32, "KMZ import + reproject to EPSG:32647", boundary_name)
+        processing_action = (
+            "Closed boundary linework polygonization + " if polygonized else ""
+        ) + f"reproject to EPSG:{epsg}"
+        gdf32 = _stamp_provenance(gdf32, processing_action, boundary_name)
         vector_io.write_layer(gdf32, boundary_path, layer="license_boundary")
         result.add_output(boundary_path)
 
@@ -337,7 +374,7 @@ class Phase01DataAudit(Phase):
             read_result=read_result,
             derivative_gdf=gdf32,
             buffers_gdf=buffers_gdf,
-            configured_source_epsg=cfg.crs.source_geographic_epsg,
+            configured_source_epsg=boundary_source_epsg,
             target_epsg=epsg,
             requested_buffer_distances_metres=tuple(sorted(cfg.boundary.buffers_m)),
         )
@@ -507,19 +544,18 @@ class Phase01DataAudit(Phase):
         scale and CRS it carries, and publishing where on the ground it actually covers.
         """
 
-        workflow = getattr(ctx.config.ai, "phase03_workflow", None)
-        if workflow is None:
-            return []
-        # The configured feature_source is relative to the protected snapshot root that holds
-        # imported source assets, so resolve it there first and fall back to a suffix search -
+        # Paths may be relative to the protected snapshot root that holds imported source assets,
+        # so resolve them there first and fall back to a suffix search -
         # matching on the declared relative path rather than the bare filename, so a same-named
         # file elsewhere in the workspace cannot be mistaken for the registered source.
         project_root = ctx.config.project_root
         entries: list[coverage.CoverageEntry] = []
-        for source in workflow.sources:
-            declared = Path(source.feature_source)
+        for source in ctx.config.georeferenced_maps:
+            declared = Path(source.path)
             found = None
-            if project_root is not None:
+            if declared.is_absolute() and declared.is_file():
+                found = declared
+            elif project_root is not None:
                 exact = project_root / "snapshots" / declared
                 if exact.is_file():
                     found = exact
@@ -541,7 +577,11 @@ class Phase01DataAudit(Phase):
                     dataset_id=source.source_id,
                     category="georeferenced-map",
                     path=found,
-                    source_scale=_scale_from_source_id(source.source_id),
+                    source_scale=(
+                        f"1:{source.source_scale:,}"
+                        if source.source_scale is not None
+                        else _scale_from_source_id(source.source_id)
+                    ),
                     confidence="Needs verification",
                     note="Human-georeferenced legacy map scan; authority follows its source scale.",
                 )
@@ -762,6 +802,11 @@ class Phase01DataAudit(Phase):
             audit = crs_mod.audit_raster(wc, target_epsg=target)
             self._raster_audits.append(audit)
             findings = _raster_audit_findings(audit)
+            reader_gap = crs_mod.is_nonblocking_reader_gap(
+                audit, suffix=wc.suffix, processing_role=rec.processing_role
+            )
+            if reader_gap:
+                self._raster_reader_gaps.add(audit.path)
             rows.append(
                 {
                     "no": rec.no,
@@ -782,8 +827,13 @@ class Phase01DataAudit(Phase):
                     "extent": ", ".join(f"{v:.4f}" for v in audit.bounds) if audit.bounds else "",
                     "pixel_aligned": audit.pixel_aligned if audit.pixel_aligned is not None else "",
                     "sidecar_status": self._sidecar_status(ctx, rec, wc),
-                    "decision": "Fail" if findings else "Pass",
-                    "note": "; ".join(findings),
+                    "decision": "Review" if reader_gap else "Fail" if findings else "Pass",
+                    "note": (
+                        "ECW reader is unavailable in this GDAL build; source bytes and sidecars "
+                        "are archived, but structural/raster QA requires an ECW-capable reader."
+                        if reader_gap
+                        else "; ".join(findings)
+                    ),
                 }
             )
         return rows
@@ -857,7 +907,10 @@ class Phase01DataAudit(Phase):
             summary_path,
             ctx,
             data_gaps=len(gap_rows),
-            working_copies=sum(self._working_copy_path(ctx, rec).is_file() for rec in ctx.register),
+            working_copies=sum(
+                raw_guard.is_registered_dataset(self._working_copy_path(ctx, rec))
+                for rec in ctx.register
+            ),
             raster_audits=len(self._raster_audits),
             master_layers=len(self._master_layers),
             qgis_layers=qgis_layer_count,
@@ -889,7 +942,9 @@ class Phase01DataAudit(Phase):
                     "parent_file": rec.parent_file,
                     "raw_path": "",
                     "working_copy_path": str(wc),
-                    "file_size_mb": round(wc.stat().st_size / (1024 * 1024), 4) if exists else "",
+                    "file_size_mb": round(raw_guard.dataset_size_bytes(wc) / (1024 * 1024), 4)
+                    if exists and raw_guard.is_registered_dataset(wc)
+                    else "",
                     "checksum_sha256": "",
                     "read_status": "dry-run not checked" if ctx.dry_run else "working copy checked",
                     "open_status": "Not checked (dry-run)"
@@ -1033,7 +1088,9 @@ class Phase01DataAudit(Phase):
         layers_ok = expected.issubset(set(self._master_layers))
         validation = self._boundary_validation
         failed_raster_audits = [
-            item for item in self._raster_audits if _raster_audit_findings(item)
+            item
+            for item in self._raster_audits
+            if _raster_audit_findings(item) and item.path not in self._raster_reader_gaps
         ]
         boundary_validation_complete = self._boundary_ok and validation is not None
         if boundary_validation_complete and validation is not None:
@@ -1077,6 +1134,8 @@ class Phase01DataAudit(Phase):
             RECORDED_ACCEPTANCE,
             decision=(
                 Decision.PASS
+                if self._raster_audits and not failed_raster_audits and not self._raster_reader_gaps
+                else Decision.PENDING
                 if self._raster_audits and not failed_raster_audits
                 else Decision.FAIL
                 if self._raster_audits
@@ -1085,6 +1144,7 @@ class Phase01DataAudit(Phase):
             note=(
                 f"{len(self._raster_audits)} raster(s) audited; "
                 f"{sum(not item.readable for item in self._raster_audits)} unreadable; "
+                f"{len(self._raster_reader_gaps)} require an optional ECW reader; "
                 f"{sum(item.readable and not item.crs for item in self._raster_audits)} CRS-less; "
                 f"{sum(item.readable and item.pixel_aligned is False for item in self._raster_audits)} rotated/sheared."
             ),
@@ -1425,7 +1485,6 @@ def _write_index_map(
                 name="Licence boundary",
                 geometries=tuple(boundary.geometry),
                 stroke=(0.75, 0.05, 0.05),
-                fill=(0.96, 0.83, 0.83),
                 line_width=1.6,
             ),
         ),

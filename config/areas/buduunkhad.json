@@ -32,7 +32,7 @@
     "phase08_geochem_source": "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/3. Geochemistry",
     "phase08_pxrf_source": "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/2026-06-08-BK26-227-364.xlsx",
     "phase09_journal_source": "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/all sampling.xlsx",
-    "phase09_lab_source": "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/5. Drone/1. Raw data",
+    "phase09_lab_source": "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/3. Geochemistry",
     "phase09_geochem_source": "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/3. Geochemistry"
   },
   "input_register": {
@@ -144,6 +144,38 @@
     {
       "name": "pXRF_reading_table",
       "geometry": "None"
+    }
+  ],
+  "georeferenced_maps": [
+    {
+      "source_id": "regional-geology-1987-200k",
+      "path": "phase03-imported-sources/regional-geology-1987-200k/source/XV023222_Buduunkhad_1987_L47-XIX_GeologicalMap_1-200000_Georeferenced_EPSG32647_v01.tif",
+      "source_scale": 200000
+    },
+    {
+      "source_id": "detailed-geology-2013-50k",
+      "path": "phase03-imported-sources/detailed-geology-2013-50k/source/XV023222_Buduunkhad_2013_L47-74-A_GeologicalMap_1-50000_Georeferenced_EPSG32647_v01.tif",
+      "source_scale": 50000
+    },
+    {
+      "source_id": "regional-metallogeny-2020-500k",
+      "path": "phase03-imported-sources/regional-metallogeny-2020-500k/source/regional_metallogenic_map_500k_georef_EPSG32647_v01.tif",
+      "source_scale": 500000
+    },
+    {
+      "source_id": "mineral-distribution-2013-100k",
+      "path": "phase03-imported-sources/mineral-distribution-2013-100k/source/XV023222_Buduunkhad_2013_L47-73-74_MineralDistributionPatternMap_1-100K_Georeferenced_EPSG32647_v01.tif",
+      "source_scale": 100000
+    },
+    {
+      "source_id": "prospectivity-2013-50k",
+      "path": "phase03-imported-sources/prospectivity-2013-50k/source/XV023222_Buduunkhad_2013_L47-74-A_ProspectivityAssessmentMap_1-50K_Georeferenced_EPSG32647_v01.tif",
+      "source_scale": 50000
+    },
+    {
+      "source_id": "source-materials-2013-50k",
+      "path": "phase03-imported-sources/source-materials-2013-50k/source/XV023222_Buduunkhad_2013_L47-74-A_SourceMaterialsMap_1-50K_Georeferenced_EPSG32647_v01.tif",
+      "source_scale": 50000
     }
   ],
   "confidence_levels": [

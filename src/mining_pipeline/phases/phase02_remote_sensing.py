@@ -1,18 +1,6 @@
-"""Phase 02 — Remote Sensing Preprocessing (BUILD).
+"""Build clipped remote-sensing, terrain, interpretation, and QGIS products for Phase 02.
 
-Implements the adopted automatable Phase 02 core recorded in
-``config/methodology/phase02.json`` and the approved external methodology:
-
-1. Reproject every received raster to EPSG:32647 and **clip to the methodology's
-   per-product buffer** (DEM = 5 km, Sentinel = 1 km, basemap = 1 km),
-   writing Cloud-Optimized GeoTIFFs (tiled + internal overviews + lossless compression).
-2. Derive DEM terrain layers (multi-azimuth hillshade, slope, aspect, terrain
-   ruggedness, profile/plan curvature, flow-accumulation) from the clipped DEMs.
-3. Process the exact supplementary Sentinel L2A SAFE source and the exact KOMPSAT-2 L1G/RPC
-   bundle when present. KOMPSAT processing uses the registered ALOS DEM for RPC terrain
-   correction and remains local while its external-use licence record is absent.
-
-Every output is **support evidence only — not ore proof** (guides §1/§16).
+Derived products remain support evidence until validated against field and laboratory data.
 """
 
 from __future__ import annotations
@@ -30,6 +18,7 @@ from mining_pipeline.core import (
     naming,
     raster_writers,
     registers,
+    remote_sensing_project,
     sentinel,
     vector_io,
 )
@@ -39,8 +28,8 @@ from mining_pipeline.core.evidence_manifest import (
     EvidenceRole,
     PhaseEvidenceProduct,
 )
+from mining_pipeline.core.methodology import load_phase02_processing_contract
 from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
-from mining_pipeline.geospatial_ai.methodology import load_phase02_processing_contract
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
 
 # Support-evidence stamp required on every Phase 02 output (guides §13/§16).
@@ -267,6 +256,7 @@ class Phase02RemoteSensing(Phase):
         self._raster_candidates = 0
         self._lineaments_note = ""
         self._vector_outputs = []
+        self._received_alteration_vectors: list[Path] = []
         self._sentinel_safe_processed = False
         self._sentinel_safe_note = ""
         self._sentinel_extras = []
@@ -306,6 +296,8 @@ class Phase02RemoteSensing(Phase):
         deriv_dir = pdir / "04_ALOS_ASTERGDEM_GlobalMapper_QGIS" / "04_Terrain_Derivatives"
         sentinel_dir = pdir / "01_Sentinel2_SNAP13" / "06_Export_EPSG32647"
         basemap_dir = pdir / "05_Basemap_Google_HighRes" / "02_Reproject_Clip"
+        sar_dir = pdir / "04_ALOS_ASTERGDEM_GlobalMapper_QGIS" / "07_PALSAR_Support"
+        generic_dir = pdir / "06_RemoteSensing_QAQC" / "Processed_Rasters"
 
         # Per-input tuning below is keyed by Buduunkhad's input numbers, so it applies only where
         # those numbers are that register's.
@@ -316,6 +308,9 @@ class Phase02RemoteSensing(Phase):
             if rec.file_type == "raster":
                 self._raster_candidates += 1
             with ctx.step(f"raster:{role}"):
+                if role == "received-alteration-polygon":
+                    self._rows.append(self._do_received_alteration_polygon(ctx, rec, dem_aoi, pdir))
+                    continue
                 if role == "aster-granule" or _is_aster_primary_source(rec):
                     self._rows.append(self._do_aster(ctx, rec, pdir, dem_aoi))
                     continue
@@ -362,7 +357,7 @@ class Phase02RemoteSensing(Phase):
                             nodata_fallback=_SUPPORT_NODATA_FALLBACK.get(tuning_no),
                         )
                     )
-                elif role == "sentinel-composite":
+                elif role in {"sentinel-composite", "sentinel-lithology"}:
                     self._rows.append(
                         self._do_passthrough(
                             ctx,
@@ -373,8 +368,43 @@ class Phase02RemoteSensing(Phase):
                             clip_label=f"{_SENTINEL_CLIP_M // 1000}km",
                             compress="DEFLATE",
                             categorical=False,
-                            band_subset=_SENTINEL_BAND_SUBSET.get(tuning_no),
-                            nodata_fallback=_SENTINEL_NODATA_FALLBACK.get(tuning_no),
+                            band_subset=(
+                                (1, 2, 3)
+                                if role == "sentinel-lithology"
+                                else _SENTINEL_BAND_SUBSET.get(tuning_no)
+                            ),
+                            nodata_fallback=(
+                                -9999.0
+                                if not legacy_numbering
+                                else _SENTINEL_NODATA_FALLBACK.get(tuning_no)
+                            ),
+                        )
+                    )
+                elif role in {"sar-support", "sar-mask"}:
+                    self._rows.append(
+                        self._do_passthrough(
+                            ctx,
+                            rec,
+                            aoi=dem_aoi,
+                            dest_dir=sar_dir,
+                            epsg=epsg,
+                            clip_label=f"{_DEM_CLIP_M // 1000}km",
+                            compress="DEFLATE",
+                            categorical=role == "sar-mask",
+                        )
+                    )
+                elif role == "remote-sensing-composite":
+                    self._rows.append(
+                        self._do_passthrough(
+                            ctx,
+                            rec,
+                            aoi=dem_aoi,
+                            dest_dir=generic_dir,
+                            epsg=epsg,
+                            clip_label=f"{_DEM_CLIP_M // 1000}km",
+                            compress="DEFLATE",
+                            categorical=False,
+                            nodata_fallback=0.0,
                         )
                     )
                 elif role == "basemap-full":
@@ -476,16 +506,50 @@ class Phase02RemoteSensing(Phase):
         from mining_pipeline.core import anomaly_stack
 
         source = self._find_output("ASTER_High_Alteration_Support_Polygons", suffix=".gpkg")
-        if source is None:
-            self._anomaly_note = "skipped (no ASTER alteration-support polygons)"
-            return
-        try:
-            anomalies = vector_io.read_layer(source, "aster_high_alteration_support")
-        except Exception as exc:  # pragma: no cover - unreadable source is reported, not fatal
-            self._anomaly_note = f"skipped ({type(exc).__name__})"
-            return
+        support_class = None
+        spine_line = "aster-alteration"
+        if source is not None:
+            try:
+                anomalies = vector_io.read_layer(source, "aster_high_alteration_support")
+            except Exception as exc:  # pragma: no cover - unreadable source is reported, not fatal
+                self._anomaly_note = f"skipped ({type(exc).__name__})"
+                return
+            support_class = self._find_output("ASTER_Alteration_Support_Class", suffix=".tif")
+        elif self._received_alteration_vectors:
+            anomalies = self._received_alteration_candidates(ctx.config.target_epsg)
+            if anomalies.empty:
+                self._anomaly_note = "no received alteration polygon exceeds the minimum area"
+                return
+            source = self._received_alteration_vectors[0]
+            spine_line = "received-alteration-mapping"
+        else:
+            source = self._find_output("lith", suffix=".tif")
+            if source is None:
+                self._anomaly_note = "skipped (no ASTER or Sentinel spectral candidate source)"
+                return
+            try:
+                anomalies = anomaly_stack.spectral_contrast_candidates(
+                    source,
+                    target_epsg=ctx.config.target_epsg,
+                    band_names=("B11/B12", "B08/B11", "B04/B03"),
+                )
+            except Exception as exc:  # noqa: BLE001 - finding is retained for the phase gate
+                self._anomaly_note = f"skipped ({type(exc).__name__}: {str(exc)[:120]})"
+                return
+            if anomalies.empty:
+                self._anomaly_note = "no coherent multi-index Sentinel spectral candidates"
+                return
+            spine_line = "sentinel-spectral-contrast"
 
         rasters = []
+        if spine_line == "sentinel-spectral-contrast":
+            rasters.extend(
+                [
+                    anomaly_stack.EvidenceRaster("sentinel_b11_b12_mean", source, band=1),
+                    anomaly_stack.EvidenceRaster("sentinel_b08_b11_mean", source, band=2),
+                    anomaly_stack.EvidenceRaster("sentinel_b04_b03_mean", source, band=3),
+                ]
+            )
         for column, marker, line in (
             ("sentinel_clay_index_mean", "Sentinel2_ClaySWIRIndex", "sentinel-spectral"),
             ("sentinel_ferric_index_mean", "Sentinel2_FerricIndex", "sentinel-spectral"),
@@ -497,13 +561,14 @@ class Phase02RemoteSensing(Phase):
 
         stacked = anomaly_stack.stack_remote_sensing_anomalies(
             anomalies,
-            support_class_raster=self._find_output("ASTER_Alteration_Support_Class", suffix=".tif"),
+            support_class_raster=support_class,
             evidence_rasters=tuple(rasters),
             vectors=anomaly_stack.EvidenceLines(
                 lineaments=self._anomaly_vector("Lineament", "lineament"),
                 exposure=self._anomaly_vector("Lineament_Outcrop", "outcrop"),
             ),
             target_epsg=ctx.config.target_epsg,
+            spine_line=spine_line,
         )
         destination = (
             pdir
@@ -517,7 +582,41 @@ class Phase02RemoteSensing(Phase):
         vector_io.write_layer(stacked, destination, layer=anomaly_stack.ANOMALY_LAYER)
         self._vector_outputs.append(destination)
         multi = int((stacked["evidence_line_count"] > 1).sum()) if len(stacked) else 0
-        self._anomaly_note = f"{len(stacked)} anomaly footprint(s), {multi} with 2+ evidence lines"
+        self._anomaly_note = (
+            f"{len(stacked)} {spine_line} candidate footprint(s), "
+            f"{multi} with 2+ evidence lines; machine draft, support only"
+        )
+
+    def _received_alteration_candidates(self, target_epsg: int):
+        """Merge contiguous received alteration polygons into reviewable footprints."""
+
+        import geopandas as gpd
+        import pandas as pd
+
+        frames = [
+            vector_io.read_layer(path, "received_alteration")
+            for path in self._received_alteration_vectors
+        ]
+        combined = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            pd.concat(frames, ignore_index=True),
+            geometry="geometry",
+            crs=frames[0].crs,
+        )
+        if combined.crs is None or combined.crs.to_epsg() != target_epsg:
+            combined = combined.to_crs(epsg=target_epsg)
+        dissolved = combined[["alteration_type", "geometry"]].dissolve(
+            by="alteration_type", as_index=False
+        )
+        dissolved = dissolved.explode(index_parts=False).reset_index(drop=True)
+        dissolved["candidate_basis"] = "received digitised alteration polygon"
+        dissolved["source_file"] = dissolved["alteration_type"].map(
+            {
+                str(frame["alteration_type"].iloc[0]): str(frame["source_file"].iloc[0])
+                for frame in frames
+                if len(frame)
+            }
+        )
+        return dissolved
 
     def _find_output(self, marker: str, *, suffix: str) -> Path | None:
         """The single emitted product whose filename carries ``marker``."""
@@ -543,67 +642,6 @@ class Phase02RemoteSensing(Phase):
                 return frame if len(frame) else None
         return None
 
-    # ---- geologist-facing workspace ----------------------------------- #
-
-    #: Filename token -> layer-tree group. Phase 02 emits ~80 products; handed over as a flat
-    #: list a geologist has to reassemble them before any interpretation can start.
-    _PROJECT_GROUPS: tuple[tuple[str, str], ...] = (
-        ("Sentinel2_", "02_SENTINEL2"),
-        ("KOMPSAT2_", "04_KOMPSAT2"),
-        ("ASTER-GDEM", "05_TERRAIN"),
-        ("ALOS-PALSAR", "05_TERRAIN"),
-        ("ASTER_", "03_ASTER_ALTERATION"),
-        ("Contours", "06_DRAINAGE"),
-        ("Drainage", "06_DRAINAGE"),
-        ("Watersheds", "06_DRAINAGE"),
-        ("RemoteSensing_Anomalies", "07_RS_INTERPRETATION"),
-        ("Lineament", "07_RS_INTERPRETATION"),
-        ("Outcrop", "07_RS_INTERPRETATION"),
-        ("GoogleMaps", "01_BASEMAP_REFERENCE"),
-        ("HighResolution", "01_BASEMAP_REFERENCE"),
-        ("GeoreferencedSatelliteRaster", "01_BASEMAP_REFERENCE"),
-    )
-
-    @staticmethod
-    def _project_group(name: str) -> str:
-        for token, group in Phase02RemoteSensing._PROJECT_GROUPS:
-            if token in name:
-                return group
-        return "08_OTHER"
-
-    @staticmethod
-    def _raster_layer_style(path: Path, band_count: int):
-        """Symbology chosen for what the product means.
-
-        Without one QGIS stretches a float band across the whole float range and every
-        alteration index arrives as flat grey - the same failure the Phase 05 project had.
-        """
-
-        from mining_pipeline.core import qgis_project
-        from mining_pipeline.core.drone_survey import display_range
-
-        name = path.name
-        if band_count >= 3:
-            return qgis_project.rgb_style()
-        if "Hillshade" in name:
-            return qgis_project.gray_style(0.0, 255.0)
-        if "Mask" in name or "Binary" in name:
-            return qgis_project.gray_style(0.0, 1.0)
-        if "NDVI" in name or "NDWI" in name:
-            return qgis_project.diverging_style(1.0)
-        if "Curvature" in name:
-            low, high = display_range(path)
-            return qgis_project.diverging_style(max(abs(low), abs(high)))
-        if "Aspect" in name:
-            return qgis_project.pseudocolor_style(0.0, 360.0, ramp="aspect")
-        low, high = display_range(path)
-        if "SlopeDeg" in name:
-            return qgis_project.pseudocolor_style(0.0, max(high, 1.0), ramp="slope")
-        if "DEM" in name and "Clip" in name:
-            return qgis_project.pseudocolor_style(low, high, ramp="terrain")
-        # Alteration and lithology indexes: magnitude, no meaningful sign.
-        return qgis_project.pseudocolor_style(low, high, ramp="intensity")
-
     def _write_geology_project(self, ctx: RunContext, pdir: Path, result: PhaseResult) -> int:
         """One QGIS project carrying every Phase 02 product, grouped and styled.
 
@@ -628,7 +666,9 @@ class Phase02RemoteSensing(Phase):
             return Path(os.path.relpath(path, qgz_path.parent)).as_posix()
 
         layers: list[qgis_project.QgzLayer] = []
-        boundary = self._boundary_layer_source(ctx)
+        boundary = remote_sensing_project.boundary_source(
+            ctx.phase_dir("01") / "05_KMZ_KML_to_GPKG"
+        )
         if boundary is not None:
             layers.append(
                 qgis_project.QgzLayer(
@@ -652,7 +692,7 @@ class Phase02RemoteSensing(Phase):
                     band_count = reader.count
             except Exception:
                 continue
-            group = self._project_group(path.name)
+            group = remote_sensing_project.group(path.name)
             # The clipped DEM is the terrain surface, and it is a Phase 02 output - so unlike
             # Phase 01 this project can carry a 3D scene without referencing anything it does
             # not own.
@@ -670,7 +710,7 @@ class Phase02RemoteSensing(Phase):
                     # and a geologist switches one interpretation layer on at a time.
                     visible=group == "01_BASEMAP_REFERENCE" and "HighResolution" in path.name,
                     group=group,
-                    raster_style=self._raster_layer_style(path, band_count),
+                    raster_style=remote_sensing_project.raster_style(path, band_count),
                 )
             )
 
@@ -678,7 +718,7 @@ class Phase02RemoteSensing(Phase):
             if path.suffix != ".gpkg":
                 continue
             for layer_name in vector_io.list_gpkg_layers(path):
-                geometry = self._vector_geometry(path, layer_name)
+                geometry = remote_sensing_project.vector_geometry(path, layer_name)
                 if geometry is None:
                     continue
                 layers.append(
@@ -686,8 +726,8 @@ class Phase02RemoteSensing(Phase):
                         name=layer_name,
                         source=f"{rel(path)}|layername={layer_name}",
                         geometry=geometry,
-                        symbol=self._vector_symbol(geometry, layer_name),
-                        group=self._project_group(path.name),
+                        symbol=remote_sensing_project.vector_symbol(geometry, layer_name),
+                        group=remote_sensing_project.group(path.name),
                     )
                 )
 
@@ -696,73 +736,12 @@ class Phase02RemoteSensing(Phase):
             epsg=ctx.config.target_epsg,
             title=f"{ctx.config.project.name} Phase 2 Remote Sensing Geology",
             layers=layers,
-            initial_extent=self._project_extent_from_boundary(ctx),
+            initial_extent=remote_sensing_project.boundary_extent(boundary),
             terrain_layer_name=terrain_name,
         )
         result.add_output(qgz_path)
         return len(layers)
 
-    @staticmethod
-    def _vector_geometry(path: Path, layer: str) -> str | None:
-        import geopandas as gpd
-
-        try:
-            frame = gpd.read_file(path, layer=layer, rows=1)
-        except Exception:
-            return None
-        if frame.empty or frame.geometry.iloc[0] is None:
-            return None
-        return {
-            "Point": "Point",
-            "MultiPoint": "Point",
-            "LineString": "LineString",
-            "MultiLineString": "MultiLineString",
-            "Polygon": "Polygon",
-            "MultiPolygon": "MultiPolygon",
-        }.get(frame.geometry.iloc[0].geom_type)
-
-    @staticmethod
-    def _vector_symbol(geometry: str, layer: str):
-        from mining_pipeline.core import qgis_project
-
-        if geometry in {"LineString", "MultiLineString"}:
-            colour = "30,120,220,255" if "drainage" in layer else "20,20,20,255"
-            return qgis_project.line_symbol(colour, 0.3)
-        if geometry in {"Polygon", "MultiPolygon"}:
-            colour = "200,120,40,255" if "alteration" in layer else "120,120,120,255"
-            return qgis_project.polygon_outline(colour, 0.4)
-        return qgis_project.point_symbol("220,60,20,255", 1.6)
-
-    def _boundary_layer_source(self, ctx: RunContext) -> Path | None:
-        """The Phase 01 licence-boundary deliverable, when this run can see it."""
-
-        phase01 = ctx.phase_dir("01") / "05_KMZ_KML_to_GPKG"
-        if not phase01.is_dir():
-            return None
-        return next(iter(sorted(phase01.glob("*LicenseBoundary*.gpkg"))), None)
-
-    def _project_extent_from_boundary(self, ctx: RunContext):
-        """Open the project on the licence, taken from the Phase 01 boundary deliverable."""
-
-        import geopandas as gpd
-
-        from mining_pipeline.core import qgis_project
-
-        source = self._boundary_layer_source(ctx)
-        if source is None:
-            return None
-        try:
-            frame = gpd.read_file(source, layer="license_boundary")
-            minx, miny, maxx, maxy = frame.total_bounds
-            margin = max(maxx - minx, maxy - miny) * 0.1
-            return qgis_project.QgzExtent(
-                minx - margin, miny - margin, maxx + margin, maxy + margin
-            )
-        except Exception:
-            return None
-
-    # ------------------------------------------------------------------ #
-    # AOI loading (from Phase 01 outputs)
     # ------------------------------------------------------------------ #
 
     def _phase01_gpkg_dir(self, ctx: RunContext) -> Path:
@@ -893,14 +872,16 @@ class Phase02RemoteSensing(Phase):
     def _do_kompsat_inventory(self, ctx: RunContext, pdir: Path) -> None:
         """Record the exact bundle/sidecar bytes without opening excluded imagery."""
 
+        legacy_numbering = ctx.config.input_register.phase_binding == "pinned"
+        if not legacy_numbering and not any(
+            _processing_role(record, legacy_numbering=False) == "kompsat-band"
+            for record in self.records(ctx)
+        ):
+            self._kompsat_inventory_note = "not registered for this area"
+            return
+
         phase00 = ctx.phase_dir("00")
         input_roles = (("PAN", 24), ("GREEN", 28), ("BLUE", 32), ("NIR", 36), ("RED", 40))
-        images = {
-            role: phase00
-            / ctx.record_by_no(input_no).evidence_group
-            / ctx.record_by_no(input_no).filename
-            for role, input_no in input_roles
-        }
         record_path = (
             pdir
             / "03_KOMPSAT2_ILWIS368_QGIS"
@@ -908,6 +889,12 @@ class Phase02RemoteSensing(Phase):
             / f"{ctx.config.register_prefix}_KOMPSAT2_Bundle_Inventory_Record.json"
         )
         try:
+            images = {
+                role: phase00
+                / ctx.record_by_no(input_no).evidence_group
+                / ctx.record_by_no(input_no).filename
+                for role, input_no in input_roles
+            }
             record = kompsat.inventory_bundle(
                 phase00,
                 images,
@@ -1124,6 +1111,85 @@ class Phase02RemoteSensing(Phase):
         row.update(decision="Pass", note=note)
         return row
 
+    def _do_received_alteration_polygon(
+        self,
+        ctx: RunContext,
+        rec,
+        aoi,
+        pdir: Path,
+    ) -> dict[str, object]:
+        """Normalize a supplied alteration interpretation and retain its source identity."""
+
+        import geopandas as gpd
+        from shapely import make_valid
+
+        row = self._base_row(
+            ctx,
+            rec,
+            action="validate+reproject+clip",
+            clip_label=f"{_DEM_CLIP_M // 1000}km",
+            compress="GPKG",
+        )
+        source = ctx.phase00_input_path(rec)
+        if not source.is_file():
+            self._failed += 1
+            row.update(decision="Fail", note="working copy missing (run Phase 00 first)")
+            return row
+        if aoi is None:
+            self._failed += 1
+            row.update(decision="Fail", note="Phase 01 clip AOI not found (run Phase 01 first)")
+            return row
+
+        try:
+            frame = gpd.read_file(source)
+            if frame.crs is None:
+                raise ValueError("received alteration polygons do not declare a CRS")
+            row["native_epsg"] = frame.crs.to_epsg() or frame.crs.to_string()
+            frame = frame.to_crs(epsg=ctx.config.target_epsg)
+            frame.geometry = frame.geometry.map(make_valid)
+            frame = frame[frame.geometry.geom_type.isin(("Polygon", "MultiPolygon"))]
+            frame = frame.clip(aoi.union_all())
+            frame = frame[frame.geometry.notna() & ~frame.geometry.is_empty].copy()
+            if frame.empty:
+                self._skipped += 1
+                row.update(decision="Skip", note="no overlap with 5km AOI")
+                return row
+
+            source_token = Path(rec.filename).stem.casefold()
+            alteration_type = "kaolinite-alunite" if "kao_alu" in source_token else "muscovite"
+            frame["source_file"] = rec.filename
+            frame["alteration_type"] = alteration_type
+            frame["candidate_basis"] = "received digitised alteration polygon"
+            frame["validation_status"] = SUPPORT_VALIDATION
+            frame["limitation"] = SUPPORT_LIMITATION
+            output = (
+                pdir
+                / "02_ASTER_Workflow_v5"
+                / "04_Index_Calculation"
+                / naming.data_name(
+                    ctx.config.data_prefix,
+                    f"Received_Alteration_{alteration_type}",
+                    crs_or_param=naming.epsg_tag(ctx.config.target_epsg),
+                    version=1,
+                    ext="gpkg",
+                )
+            )
+            vector_io.write_layer(frame, output, layer="received_alteration")
+        except Exception as exc:  # noqa: BLE001 - retain the finding alongside other inputs
+            self._failed += 1
+            row.update(decision="Fail", note=f"{type(exc).__name__}: {exc}")
+            return row
+
+        self._received_alteration_vectors.append(output)
+        self._vector_outputs.append(output)
+        row.update(
+            output=output.name,
+            output_crs=f"EPSG:{ctx.config.target_epsg}",
+            decision="Pass",
+            note=f"{len(frame)} supplied {alteration_type} polygon(s)",
+        )
+        return row
+
     def _do_dem_elev(
         self, ctx: RunContext, rec, aoi, reproj_dir: Path, deriv_dir: Path, epsg: int
     ) -> dict[str, object]:
@@ -1204,12 +1270,18 @@ class Phase02RemoteSensing(Phase):
         """
 
         source = self._find_output("ASTER_High_Alteration_Support_Polygons", suffix=".gpkg")
+        layer_name = "aster_high_alteration_support"
+        source_description = "ASTER high-alteration support polygons"
+        if source is None:
+            source = self._find_output("Phase2_RemoteSensing_Anomalies", suffix=".gpkg")
+            layer_name = "remote_sensing_anomaly_polygon"
+            source_description = "integrated received remote-sensing anomaly polygons"
         if source is None or not source.is_file():
             return
         result.evidence_products.append(
             PhaseEvidenceProduct(
                 relative_path=source.relative_to(pdir).as_posix(),
-                layer_name="aster_high_alteration_support",
+                layer_name=layer_name,
                 evidence_role=EvidenceRole.ALTERATION_SUPPORT,
                 # Phase 04 admits remote sensing only as a legacy comparator; the record must say
                 # so explicitly or EvidenceRecord refuses it.
@@ -1219,12 +1291,12 @@ class Phase02RemoteSensing(Phase):
                     EvidenceExecutionMode.SUPPORT_EVIDENCE,
                 ),
                 limitations=(
-                    "Machine-derived from ASTER band ratios; alteration mineralogy is inferred "
-                    "from spectral response and has not been confirmed in the field.",
+                    "Alteration mineralogy is inferred from received remote-sensing products "
+                    "and has not been confirmed in the field.",
                 ),
                 registration_reason=(
-                    "Phase 02 registers its own ASTER high-alteration support polygons so the "
-                    "remote-sensing criterion scores this run's evidence."
+                    f"Phase 02 registers its own {source_description} so downstream phases use "
+                    "this run's resolved evidence."
                 ),
             )
         )
@@ -1564,7 +1636,7 @@ class Phase02RemoteSensing(Phase):
         review, never fed to scoring unreviewed. Degrades to a note without scikit-image.
         """
         cfg = ctx.config
-        shades = sorted(deriv_dir.glob("*ALOS-PALSAR_DEM*Hillshade_Az*_v01.tif"))
+        shades = sorted(deriv_dir.glob("*Hillshade_Az*_v01.tif"))
         if len(shades) < 2:
             self._lineaments_note = "skipped: <2 ALOS azimuth hillshades found"
             return

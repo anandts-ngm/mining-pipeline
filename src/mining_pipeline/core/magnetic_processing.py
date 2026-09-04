@@ -18,7 +18,7 @@ from typing import Any
 
 import numpy as np
 
-from mining_pipeline.core import vector_io
+from mining_pipeline.core import processed_geophysics, vector_io
 from mining_pipeline.products import magnetic_trial
 
 
@@ -169,7 +169,13 @@ def run_magnetic_trial(
     lines = _detect_production_lines(gps_frames, axis, target_epsg, settings)
     if lines.empty:
         raise MagneticProcessingError("no production flight lines passed geometry and speed QA")
-    observations = _production_observations(frames_10hz, gps_frames, lines, target_epsg)
+    observations = _production_observations(
+        frames_10hz,
+        gps_frames,
+        lines,
+        target_epsg,
+        settings=settings,
+    )
     if observations.empty:
         raise MagneticProcessingError("production lines were found but carried no valid readings")
 
@@ -329,33 +335,41 @@ def resolve_registered_support(config, register) -> tuple[Any, Path | None]:
         ),
         None,
     )
-    required = {boundary_record.filename}
+    selected = [boundary_record]
     if dem_record is not None:
-        required.add(dem_record.filename)
-    index = raw_guard.unique_basename_index(config.raw_root, required=required)
+        selected.append(dem_record)
+    index = raw_guard.registered_input_index(config.raw_root, selected)
     boundary_path = index.get(boundary_record.filename)
     if boundary_path is None:
         raise MagneticProcessingError(
             f"registered boundary does not resolve under {config.raw_root}: "
             f"{boundary_record.filename}"
         )
-    boundary = vector_io.read_boundary(
-        boundary_path, assume_epsg=config.crs.source_geographic_epsg
-    ).to_crs(epsg=config.target_epsg)
+    boundary_source_epsg = config.boundary.source_epsg or config.crs.source_geographic_epsg
+    boundary = vector_io.read_boundary(boundary_path, assume_epsg=boundary_source_epsg).to_crs(
+        epsg=config.target_epsg
+    )
     dem_path = index.get(dem_record.filename) if dem_record is not None else None
     return boundary, dem_path
 
 
-def run_configured_phase10_trial(ctx, root: Path, boundary) -> MagneticTrialResult | None:
+def run_configured_phase10_trial(
+    ctx, root: Path, boundary
+) -> MagneticTrialResult | processed_geophysics.TmiSupportResult | None:
     source_root = ctx.config.phase10_magnetic_root
     if source_root is None or not source_root.is_dir():
         return None
-    if not any(source_root.rglob("*.magdata")):
-        raise MagneticProcessingError(
-            f"configured Phase 10 magnetic source contains no native .magdata files: {source_root}"
-        )
     if boundary is None or boundary.empty:
         raise MagneticProcessingError("magnetic trial requires the licence boundary")
+    if not any(source_root.rglob("*.magdata")):
+        return processed_geophysics.build_tmi_support(
+            source_root,
+            Path(root) / "09_Magnetics_Trial",
+            data_prefix=ctx.config.data_prefix,
+            register_prefix=ctx.config.register_prefix,
+            target_epsg=ctx.config.target_epsg,
+            boundary=boundary,
+        )
     _registered_boundary, dem_path = resolve_registered_support(ctx.config, ctx.register)
     cache_root = (
         (ctx.config.project_root or ctx.config.runs_root)
@@ -384,7 +398,7 @@ def attach_configured_phase10_trial(
     sources: list[dict[str, str]],
     notes: list[str],
     gaps: list[str],
-) -> MagneticTrialResult | None:
+) -> MagneticTrialResult | processed_geophysics.TmiSupportResult | None:
     source_root = ctx.config.phase10_magnetic_root
     if source_root is None:
         return None
@@ -392,22 +406,42 @@ def attach_configured_phase10_trial(
         gaps.append(f"configured Phase 10 magnetic source is absent: {source_root}")
         return None
     trial = run_configured_phase10_trial(ctx, root, boundary)
-    assert trial is not None
+    if trial is None:
+        return None
     phase_result.outputs.extend(trial.outputs)
+    processed_only = isinstance(trial, processed_geophysics.TmiSupportResult)
     sources.extend(
         {
             "source_phase": "10-external",
             "source_file": source.name,
-            "role": "provisional UAV magnetic trial; qualitative support only",
-            "support_kind": "magnetic_trial_non_scoring",
+            "role": (
+                "delivered processed TMI; provisional qualitative support only"
+                if processed_only
+                else "provisional UAV magnetic trial; qualitative support only"
+            ),
+            "support_kind": "geophysics_non_scoring",
         }
         for source in trial.source_files
     )
-    notes.append(
-        f"magnetic trial: {trial.production_line_count} production lines and "
-        f"{trial.production_observation_count} valid 10 Hz observations; target scoring "
-        "remains disabled pending base, compensation, infill and tie acquisition."
-    )
+    if processed_only:
+        notes.append(
+            f"delivered TMI support: {trial.observation_count} accepted unique observation(s), "
+            f"{trial.rejected_count} rejected row(s) "
+            f"({trial.numeric_rejected_count} non-numeric, "
+            f"{trial.physical_rejected_count} physically invalid), and "
+            f"{trial.exact_duplicate_count} exact duplicate row(s) excluded; scoring remains "
+            "disabled because native acquisition and correction lineage are absent."
+        )
+        gaps.append(
+            "delivered TMI is processed support only: native magnetic acquisition, timestamps, "
+            "base-station record, platform compensation and correction lineage are absent"
+        )
+    else:
+        notes.append(
+            f"magnetic trial: {trial.production_line_count} production lines and "
+            f"{trial.production_observation_count} valid 10 Hz observations; target scoring "
+            "remains disabled pending base, compensation, infill and tie acquisition."
+        )
     return trial
 
 
@@ -416,25 +450,41 @@ def qgis_raster_layers(project_path: Path, directory: Path) -> list[Any]:
 
 
 def add_phase10_qaqc(
-    report, configured_root: Path | None, trial: MagneticTrialResult | None
+    report,
+    configured_root: Path | None,
+    trial: MagneticTrialResult | processed_geophysics.TmiSupportResult | None,
 ) -> None:
     if configured_root is None:
         return
     from mining_pipeline.core.qaqc import Decision
 
-    report.add(
-        "UAV magnetic trial consumed without scoring",
-        "Resolved native magnetic data produces inspectable qualitative products while "
-        "uncorrected evidence contributes no target points.",
-        decision=Decision.PASS if trial is not None else Decision.PENDING,
-        note=(
-            f"{trial.production_line_count} production line(s), "
-            f"{trial.production_observation_count} valid 10 Hz observation(s), "
-            f"{trial.crossover_count} crossover(s); 3D inversion readiness: NOT READY."
-            if trial is not None
-            else "Configured acquisition did not produce a trial package."
-        ),
-    )
+    if isinstance(trial, processed_geophysics.TmiSupportResult):
+        report.add(
+            "Delivered TMI consumed without scoring",
+            "Every registered redundant export reconciles and physically valid values produce "
+            "inspectable support while missing native lineage contributes no target points.",
+            decision=Decision.PASS,
+            note=(
+                f"{trial.observation_count} accepted unique observation(s), "
+                f"{trial.inside_licence_count} inside the licence, "
+                f"{trial.rejected_count} rejected row(s); production acceptance "
+                "PENDING native acquisition and correction lineage."
+            ),
+        )
+    else:
+        report.add(
+            "UAV magnetic trial consumed without scoring",
+            "Resolved native magnetic data produces inspectable qualitative products while "
+            "uncorrected evidence contributes no target points.",
+            decision=Decision.PASS if trial is not None else Decision.PENDING,
+            note=(
+                f"{trial.production_line_count} production line(s), "
+                f"{trial.production_observation_count} valid 10 Hz observation(s), "
+                f"{trial.crossover_count} crossover(s); 3D inversion readiness: NOT READY."
+                if trial is not None
+                else "Configured source did not produce a native trial or delivered TMI package."
+            ),
+        )
 
 
 def discover_magarrow_converter(explicit: Path | None = None) -> Path:
@@ -664,8 +714,14 @@ def _detect_production_lines(
             settings.production_speed_min_knots,
             settings.production_speed_max_knots,
         ).to_numpy() & (axial_delta <= settings.line_heading_tolerance_deg)
-        for start_index, end_index in _true_groups(gps["timestamp"], mask, max_gap_s=14.0):
-            segment = gps.iloc[start_index : end_index + 1]
+        for indices in _directional_true_groups(
+            gps["timestamp"],
+            gps["Track"].to_numpy(dtype=float),
+            mask,
+            axis_deg=axis_deg,
+            max_gap_s=14.0,
+        ):
+            segment = gps.iloc[indices]
             duration = (
                 segment["timestamp"].iloc[-1] - segment["timestamp"].iloc[0]
             ).total_seconds()
@@ -695,6 +751,10 @@ def _detect_production_lines(
                     "azimuth_deg": azimuth,
                     "direction": "N" if y[-1] >= y[0] else "S",
                     "median_speed_knots": float(segment["SpeedOverGround"].median()),
+                    "survey_axis_deg": axis_deg,
+                    "accepted_gps_samples": len(segment),
+                    "sample_coverage_fraction": len(segment)
+                    / max(int(indices[-1] - indices[0] + 1), 1),
                     "cross_coordinate_m": cross,
                     "geometry": geometry,
                 }
@@ -742,7 +802,45 @@ def _true_groups(timestamps, mask: np.ndarray, *, max_gap_s: float) -> list[tupl
     return groups
 
 
-def _production_observations(frames, gps_frames, lines, target_epsg: int):
+def _directional_true_groups(
+    timestamps,
+    headings: np.ndarray,
+    mask: np.ndarray,
+    *,
+    axis_deg: float,
+    max_gap_s: float,
+) -> list[np.ndarray]:
+    """Group accepted line samples without joining opposite-direction traverses."""
+
+    indices = np.flatnonzero(mask)
+    if not indices.size:
+        return []
+    values = timestamps.reset_index(drop=True)
+    along_direction = np.where(
+        np.cos(np.radians(headings - axis_deg)) >= 0.0,
+        1,
+        -1,
+    )
+    groups: list[list[int]] = [[int(indices[0])]]
+    previous = int(indices[0])
+    for raw_index in indices[1:]:
+        index = int(raw_index)
+        gap = (values.iloc[index] - values.iloc[previous]).total_seconds()
+        if gap > max_gap_s or along_direction[index] != along_direction[previous]:
+            groups.append([])
+        groups[-1].append(index)
+        previous = index
+    return [np.asarray(group, dtype=int) for group in groups if group]
+
+
+def _production_observations(
+    frames,
+    gps_frames,
+    lines,
+    target_epsg: int,
+    *,
+    settings: MagneticTrialSettings | None = None,
+):
     import geopandas as gpd
     import pandas as pd
     from pyproj import Transformer
@@ -753,13 +851,27 @@ def _production_observations(frames, gps_frames, lines, target_epsg: int):
         frame = frames[line.source_stem]
         start = pd.Timestamp(line.start_utc)
         end = pd.Timestamp(line.end_utc)
-        part = frame[
+        retained = (
             frame["timestamp"].between(start, end)
             & frame["Latitude"].notna()
             & frame["Longitude"].notna()
             & frame["Mag"].notna()
             & frame["MagValid"].eq(1)
-        ].copy()
+        )
+        if settings is not None:
+            track = frame["Track"].to_numpy(dtype=float)
+            speed = frame["SpeedOverGround"].to_numpy(dtype=float)
+            axis = float(getattr(line, "survey_axis_deg", line.azimuth_deg % 180.0))
+            tolerance = float(
+                getattr(line, "heading_tolerance_deg", settings.line_heading_tolerance_deg)
+            )
+            axial_delta = np.abs(((track - axis + 90.0) % 180.0) - 90.0)
+            retained &= _between(
+                speed,
+                settings.production_speed_min_knots,
+                settings.production_speed_max_knots,
+            ) & (axial_delta <= tolerance)
+        part = frame[retained].copy()
         if part.empty:
             continue
         gps = gps_frames[line.source_stem].dropna(subset=["timestamp", "Altitude"])
@@ -797,11 +909,8 @@ def _production_observations(frames, gps_frames, lines, target_epsg: int):
         "timestamp_utc",
         "easting_m",
         "northing_m",
-        "Latitude",
-        "Longitude",
         "gps_altitude_m",
         "mag_nt",
-        "MagValid",
         "latitude",
         "longitude",
         "mag_valid",
@@ -852,8 +961,8 @@ def _wmm_field(observations) -> _WmmField:
 
     first_date = min(observations["timestamp_utc"]).split("T", maxsplit=1)[0]
     year, month, day = (int(value) for value in first_date.split("-"))
-    latitude = float(observations["Latitude"].median())
-    longitude = float(observations["Longitude"].median())
+    latitude = float(observations["latitude"].median())
+    longitude = float(observations["longitude"].median())
     altitude = float(observations["gps_altitude_m"].median())
     model = wmm_calc()
     model.setup_time(year, month, day)

@@ -9,6 +9,8 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from mining_pipeline.core import paths
+
 DELIVERABLE_SUFFIXES: Final[frozenset[str]] = frozenset(
     {
         ".gpkg",
@@ -130,7 +132,7 @@ def sha256_file(path: Path) -> str:
     """Hash a file without loading it all into memory."""
 
     digest = hashlib.sha256()
-    with path.open("rb") as stream:
+    with paths.accessible_path(path).open("rb") as stream:
         for chunk in iter(lambda: stream.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
@@ -155,7 +157,7 @@ def has_symlink_component(path: Path) -> bool:
     for component in (absolute, *absolute.parents):
         if component == Path(component.anchor):
             break
-        if component.is_symlink():
+        if paths.accessible_path(component).is_symlink():
             return True
     return False
 
@@ -167,15 +169,15 @@ def require_regular_file_under(root: Path, path: Path, *, description: str) -> P
     candidate = Path(path).absolute()
     if has_symlink_component(root_path) or has_symlink_component(candidate):
         raise ArtifactSealError(f"{description} must not use a symlink: {path}")
-    resolved_root = root_path.resolve()
-    resolved_candidate = candidate.resolve()
+    resolved_root_access = paths.accessible_path(root_path).resolve(strict=True)
+    resolved_candidate_access = paths.accessible_path(candidate).resolve(strict=True)
     try:
-        resolved_candidate.relative_to(resolved_root)
+        relative = resolved_candidate_access.relative_to(resolved_root_access)
     except ValueError as exc:
         raise ArtifactSealError(f"{description} escapes its expected root: {path}") from exc
-    if not resolved_candidate.is_file():
+    if not resolved_candidate_access.is_file():
         raise ArtifactSealError(f"{description} is missing or is not a regular file: {path}")
-    return resolved_candidate
+    return root_path.resolve() / relative
 
 
 def seal_output_artifacts(
@@ -199,7 +201,7 @@ def seal_output_artifacts(
             RunOutputArtifact(
                 path=portable,
                 sha256=sha256_file(candidate),
-                size_bytes=candidate.stat().st_size,
+                size_bytes=paths.accessible_path(candidate).stat().st_size,
             )
         )
     return tuple(sorted(artifacts, key=lambda artifact: artifact.path))

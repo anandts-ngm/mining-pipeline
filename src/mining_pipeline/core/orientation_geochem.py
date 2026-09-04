@@ -29,15 +29,83 @@ __all__ = [
     "OrientationGeochemError",
     "depth_response",
     "line_spacing",
+    "merge_stream_assays",
     "pxrf_lab_comparison",
     "read_heavy_mineral_journal",
     "read_soil_journal",
+    "read_stream_assay_workbook",
+    "read_stream_assay_csv",
+    "read_stream_catalog",
     "read_stream_journal",
+    "is_stream_support_workbook",
 ]
 
 
 class OrientationGeochemError(Exception):
     """The workbook is not a readable orientation record."""
+
+
+def merge_stream_assays(stream, lab_results=None, assay=None):
+    """Join available laboratory or compiled analytical results to stream samples."""
+
+    import pandas as pd
+
+    from mining_pipeline.core import geochem
+
+    merged = stream.copy()
+    tidy = pd.DataFrame()
+    if lab_results is not None:
+        lab_tidy = lab_results.copy()
+        lab_tidy["sample_id"] = lab_tidy["sample_id"].map(
+            lambda value: sample_ids.normalise(str(value))
+        )
+        primary = lab_tidy[
+            lab_tidy["element"].notna()
+            & (lab_tidy["analyte"] == lab_tidy["element"])
+            & ~lab_tidy["not_analysed"]
+        ].copy()
+        primary["screening_value_ppm"] = primary["value_ppm"].where(~primary["censored"])
+        analytical = (
+            primary.pivot_table(
+                index="sample_id",
+                columns="element",
+                values="screening_value_ppm",
+                aggfunc="first",
+            )
+            .add_suffix("_ppm")
+            .reset_index()
+        )
+        merged = merged.merge(analytical, on="sample_id", how="left")
+        tidy = primary[["sample_id", "element", "value_ppm", "censored"]].copy()
+    elif assay is not None and len(assay):
+        assay_columns = [column for column in assay.columns if str(column).endswith("_ppm")]
+        merged = merged.merge(assay[["sample_id", *assay_columns]], on="sample_id", how="left")
+        blocks = []
+        for column in assay_columns:
+            values = pd.to_numeric(assay[column], errors="coerce")
+            blocks.append(
+                pd.DataFrame(
+                    {
+                        "sample_id": assay["sample_id"],
+                        "element": str(column).removesuffix("_ppm"),
+                        "value_ppm": values.where(values > 0),
+                        "censored": values.notna() & (values <= 0),
+                    }
+                )
+            )
+        if blocks:
+            tidy = pd.concat(blocks, ignore_index=True)
+    if tidy.empty:
+        return merged, pd.DataFrame()
+    routine_ids = set(stream.loc[stream["control_kind"].isin(("field", "unknown")), "sample_id"])
+    thresholds = geochem.element_thresholds(tidy[tidy["sample_id"].isin(routine_ids)])
+    merged = geochem.flag_anomalies(merged, thresholds)
+    flags = [column for column in merged.columns if str(column).endswith("_anomalous")]
+    if flags:
+        merged["anomalous_elements"] = (
+            merged[flags].astype("boolean").fillna(False).sum(axis=1).astype(int)
+        )
+    return merged, thresholds
 
 
 #: Soil journal header -> tidy name. The depth columns are headed "cm" but carry metres
@@ -66,6 +134,7 @@ _SOIL_COLUMNS: dict[str, str] = {
 }
 
 _STREAM_COLUMNS: dict[str, str] = {
+    "QA_QC": "qa_qc",
     "Master Sample ID": "sample_id_raw",
     "Date": "date",
     "Sampler": "sampler",
@@ -87,6 +156,83 @@ _HEAVY_COLUMNS: dict[str, str] = dict(_STREAM_COLUMNS) | {"Depth (м)": "depth_m
 
 _SOIL_NUMERIC = ("easting", "northing", "elevation", "weight_kg", "depth_from", "depth_to")
 
+_STREAM_CATALOG_COLUMNS: dict[str, str] = {
+    "SampleID": "sample_id_raw",
+    "QC_Type": "qa_qc",
+    "Sampler": "sampler",
+    "Date": "date",
+    "Easting": "easting",
+    "Northing": "northing",
+    "Elevation": "elevation",
+    "Media": "media",
+    "Matrix": "sediment_type",
+    "Color": "colour",
+    "Sample \nDepth_m": "depth_m",
+    "Moisture": "moisture",
+    "Organic\nContent": "organic_content",
+    "Float_Type1": "float_type",
+    "Description": "description",
+}
+
+_CSV_JOURNAL_COLUMNS: dict[str, str] = {
+    "sample_id": "sample_id_raw",
+    "easting": "easting",
+    "northing": "northing",
+    "height": "elevation",
+    "sample_type": "sample_type",
+    "program_id": "program_id",
+    "rock_type": "sediment_type",
+    "description": "description",
+    "mineralization": "heavy_minerals",
+}
+
+
+def _read_csv_journal(path: Path, *, media: str, columns: dict[str, str]):
+    import pandas as pd
+
+    try:
+        raw = pd.read_csv(path, low_memory=False)
+    except (OSError, UnicodeError, pd.errors.ParserError) as exc:
+        raise OrientationGeochemError(f"{path.name} is not a readable CSV journal") from exc
+    available = {str(column).strip().casefold(): column for column in raw.columns}
+    required = {"sample_id", "easting", "northing", "sample_type"}
+    if not required <= set(available):
+        raise OrientationGeochemError(
+            f"{path.name} lacks CSV journal columns {sorted(required - set(available))}"
+        )
+    sample_type = raw[available["sample_type"]].fillna("").astype(str).str.casefold()
+    if media == "soil":
+        selected = sample_type.str.contains(r"soil|(?:^|[^a-z])so(?:[^a-z]|$)", regex=True)
+    elif media == "stream":
+        selected = sample_type.str.contains(
+            r"stream|sediment|(?:^|[^a-z])ss(?:[^a-z]|$)", regex=True
+        )
+    else:
+        selected = sample_type.str.contains(r"heavy|concentrate|pan|(?:^|[^a-z])hm(?:[^a-z]|$)")
+    source_columns = {
+        available[source]: target
+        for source, target in _CSV_JOURNAL_COLUMNS.items()
+        if source in available
+    }
+    frame = raw.loc[selected, list(source_columns)].rename(columns=source_columns).copy()
+    for column in columns.values():
+        if column not in frame.columns:
+            frame[column] = None
+    frame = frame.dropna(subset=["sample_id_raw"])
+    frame["sample_id"] = frame["sample_id_raw"].map(lambda value: sample_ids.normalise(str(value)))
+    frame["control_kind"] = frame["qa_qc"].map(lambda value: classify_reading(value).value)
+    return frame
+
+
+def is_stream_support_workbook(path: str | Path) -> bool:
+    """Select the executed stream catalogue and compiled assay table, not lookup templates."""
+
+    stem = Path(path).stem.casefold()
+    return stem in {
+        "artsat_stream_sampling_catalog",
+        "artsat_stream_sampling_assay_compiled",
+    }
+
 
 def _header_row(frame, marker: str) -> int:
     for index in range(min(8, len(frame))):
@@ -95,17 +241,35 @@ def _header_row(frame, marker: str) -> int:
     raise OrientationGeochemError(f"no header row carries {marker!r} in the first eight rows")
 
 
-def _read_sheet(path: Path, sheet: str, columns: dict[str, str]):
+def _read_sheet(
+    path: Path,
+    sheets: str | tuple[str, ...],
+    columns: dict[str, str],
+    *,
+    optional: bool = False,
+):
     import pandas as pd
 
+    candidates = (sheets,) if isinstance(sheets, str) else sheets
     try:
-        raw = pd.read_excel(path, sheet_name=sheet, header=None)
-    except ValueError as exc:
-        raise OrientationGeochemError(f"{path.name} has no sheet {sheet!r}") from exc
+        available = set(pd.ExcelFile(path).sheet_names)
+    except (OSError, ValueError) as exc:
+        raise OrientationGeochemError(f"{path.name} is not a readable workbook") from exc
+    sheet = next((candidate for candidate in candidates if candidate in available), None)
+    if sheet is None:
+        if optional:
+            tidy_columns = list(dict.fromkeys((*columns.values(), "sample_id")))
+            return pd.DataFrame(columns=tidy_columns)
+        expected = ", ".join(repr(candidate) for candidate in candidates)
+        raise OrientationGeochemError(f"{path.name} has none of the sheets {expected}")
+    raw = pd.read_excel(path, sheet_name=sheet, header=None)
     header = _header_row(raw, "Master Sample ID")
     frame = pd.read_excel(path, sheet_name=sheet, header=header)
     frame = frame[[c for c in frame.columns if str(c) in columns]]
     frame = frame.rename(columns={c: columns[str(c)] for c in frame.columns})
+    for column in columns.values():
+        if column not in frame.columns:
+            frame[column] = None
     frame = frame.dropna(subset=["sample_id_raw"])
     frame["sample_id"] = frame["sample_id_raw"].map(lambda v: sample_ids.normalise(str(v)))
     return frame
@@ -122,7 +286,12 @@ def read_soil_journal(path: str | Path):
 
     import pandas as pd
 
-    journal = _read_sheet(Path(path), "05_Soil_Хөрс", _SOIL_COLUMNS)
+    path = Path(path)
+    journal = (
+        _read_csv_journal(path, media="soil", columns=_SOIL_COLUMNS)
+        if path.suffix.casefold() == ".csv"
+        else _read_sheet(path, ("05_Soil_Хөрс", "02_soil"), _SOIL_COLUMNS)
+    )
     for column in _SOIL_NUMERIC:
         journal[column] = pd.to_numeric(journal[column], errors="coerce")
     journal["control_kind"] = journal["qa_qc"].map(lambda v: classify_reading(v).value)
@@ -137,7 +306,130 @@ def read_soil_journal(path: str | Path):
 def read_stream_journal(path: str | Path):
     """The stream-sediment register - on this campaign, an unfilled template (zero rows)."""
 
-    return _read_sheet(Path(path), "07b_УрсгалЛитогео_Stream", _STREAM_COLUMNS)
+    path = Path(path)
+    journal = (
+        _read_csv_journal(path, media="stream", columns=_STREAM_COLUMNS)
+        if path.suffix.casefold() == ".csv"
+        else _read_sheet(
+            path,
+            "07b_УрсгалЛитогео_Stream",
+            _STREAM_COLUMNS,
+            optional=True,
+        )
+    )
+    journal["control_kind"] = journal["qa_qc"].map(lambda value: classify_reading(value).value)
+    return journal
+
+
+def read_stream_catalog(path: str | Path):
+    """Read the executed stream-sediment catalogue used outside the compact field journal."""
+
+    import pandas as pd
+
+    path = Path(path)
+    try:
+        frame = pd.read_excel(path, sheet_name="Data entry form")
+    except (OSError, ValueError) as exc:
+        raise OrientationGeochemError(f"{path.name} is not a stream-sediment catalogue") from exc
+    if "SampleID" not in frame.columns:
+        raise OrientationGeochemError(f"{path.name} carries no stream sample identifier")
+    keep = [column for column in frame.columns if str(column) in _STREAM_CATALOG_COLUMNS]
+    frame = frame[keep].rename(
+        columns={column: _STREAM_CATALOG_COLUMNS[str(column)] for column in keep}
+    )
+    frame = frame.dropna(subset=["sample_id_raw"]).copy()
+    for column in _STREAM_CATALOG_COLUMNS.values():
+        if column not in frame.columns:
+            frame[column] = None
+    for column in ("easting", "northing", "elevation", "depth_m"):
+        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    frame["sample_id"] = frame["sample_id_raw"].map(lambda value: sample_ids.normalise(str(value)))
+    frame["control_kind"] = frame["qa_qc"].map(
+        lambda value: (
+            "field"
+            if str(value).strip().casefold() in {"", "original", "primary", "nan"}
+            else classify_reading(value).value
+        )
+    )
+    frame["source_workbook"] = path.name
+    return frame
+
+
+def read_stream_assay_workbook(path: str | Path):
+    """Read the compiled stream assay table without discarding its native unit columns."""
+
+    import pandas as pd
+
+    path = Path(path)
+    try:
+        frame = pd.read_excel(path)
+    except (OSError, ValueError) as exc:
+        raise OrientationGeochemError(f"{path.name} is not a stream assay workbook") from exc
+    if "SAMPLE_ID" not in frame.columns:
+        raise OrientationGeochemError(f"{path.name} carries no stream assay sample identifier")
+    analytical = [
+        column for column in frame.columns if str(column).upper().endswith(("_PPM", "_PERCENT"))
+    ]
+    if not analytical:
+        raise OrientationGeochemError(f"{path.name} carries no analytical result columns")
+    result = frame[["SAMPLE_ID", *analytical]].rename(columns={"SAMPLE_ID": "sample_id_raw"})
+    result = result.dropna(subset=["sample_id_raw"]).copy()
+    result["sample_id"] = result["sample_id_raw"].map(
+        lambda value: sample_ids.normalise(str(value))
+    )
+    renamed: dict[object, str] = {}
+    for column in analytical:
+        text = str(column)
+        element, unit = text.rsplit("_", 1)
+        renamed[column] = f"{element.title()}_{unit.casefold()}"
+    result = result.rename(columns=renamed)
+    for column in renamed.values():
+        result[column] = pd.to_numeric(result[column], errors="coerce")
+    if result["sample_id"].duplicated().any():
+        duplicate = result.loc[result["sample_id"].duplicated(), "sample_id"].iloc[0]
+        raise OrientationGeochemError(f"{path.name} repeats stream assay sample {duplicate}")
+    result["source_workbook"] = path.name
+    return result
+
+
+def read_stream_assay_csv(path: str | Path):
+    """Read analytical result columns embedded in a delivered stream-sample CSV."""
+
+    import pandas as pd
+
+    path = Path(path)
+    try:
+        frame = pd.read_csv(path, low_memory=False)
+    except (OSError, UnicodeError, pd.errors.ParserError) as exc:
+        raise OrientationGeochemError(f"{path.name} is not a readable stream assay CSV") from exc
+    available = {str(column).strip().casefold(): column for column in frame.columns}
+    if "sample_id" not in available:
+        raise OrientationGeochemError(f"{path.name} carries no stream assay sample identifier")
+    analytical = [
+        column for column in frame.columns if str(column).strip().casefold().endswith("_ppm")
+    ]
+    if not analytical:
+        raise OrientationGeochemError(f"{path.name} carries no analytical result columns")
+    result = frame[[available["sample_id"], *analytical]].rename(
+        columns={available["sample_id"]: "sample_id_raw"}
+    )
+    result = result.dropna(subset=["sample_id_raw"]).copy()
+    result["sample_id"] = result["sample_id_raw"].map(
+        lambda value: sample_ids.normalise(str(value))
+    )
+    result = result.rename(
+        columns={
+            column: f"{str(column).strip().rsplit('_', 1)[0].title()}_ppm" for column in analytical
+        }
+    )
+    for column in result.columns:
+        if str(column).endswith("_ppm"):
+            result[column] = pd.to_numeric(result[column], errors="coerce")
+    if result["sample_id"].duplicated().any():
+        duplicate = result.loc[result["sample_id"].duplicated(), "sample_id"].iloc[0]
+        raise OrientationGeochemError(f"{path.name} repeats stream assay sample {duplicate}")
+    result["source_workbook"] = path.name
+    return result
 
 
 def read_heavy_mineral_journal(path: str | Path):
@@ -145,7 +437,16 @@ def read_heavy_mineral_journal(path: str | Path):
 
     import pandas as pd
 
-    journal = _read_sheet(Path(path), "07a_Шлих_HeavyConc", _HEAVY_COLUMNS)
+    path = Path(path)
+    journal = (
+        _read_csv_journal(path, media="heavy", columns=_HEAVY_COLUMNS)
+        if path.suffix.casefold() == ".csv"
+        else _read_sheet(
+            path,
+            ("07a_Шлих_HeavyConc", "03_heavy_mineral"),
+            _HEAVY_COLUMNS,
+        )
+    )
     for column in ("easting", "northing", "weight_kg"):
         journal[column] = pd.to_numeric(journal[column], errors="coerce")
     return journal
@@ -254,9 +555,12 @@ def depth_response(journal, values_wide, *, elements: tuple[str, ...]):
         row: dict[str, object] = {"depth_band": band, "samples": int(len(group))}
         for element in elements:
             column = f"{element}_ppm"
-            row[f"{element}_median_ppm"] = (
-                float(group[column].median()) if column in group.columns else None
+            values = (
+                pd.to_numeric(group[column], errors="coerce").dropna()
+                if column in group.columns
+                else pd.Series(dtype="float64")
             )
+            row[f"{element}_median_ppm"] = float(values.median()) if len(values) else None
         rows.append(row)
     return pd.DataFrame(rows).sort_values("depth_band", ignore_index=True)
 
@@ -298,4 +602,7 @@ def line_spacing(journal):
                 "length_m": float(deltas.sum()),
             }
         )
-    return pd.DataFrame(rows).sort_values("line_id", ignore_index=True)
+    return pd.DataFrame(
+        rows,
+        columns=("line_id", "stations", "median_spacing_m", "length_m"),
+    ).sort_values("line_id", ignore_index=True)

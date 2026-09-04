@@ -1,20 +1,4 @@
-"""Phase 08 - Orientation Soil, Stream Sediment and Heavy Mineral Check (ORCHESTRATE).
-
-This phase validates the surface-geochemistry method before a systematic survey commits to it:
-which horizon, depth and mesh, whether transported ground can be trusted, whether the handheld
-tracks the laboratory. Its deliverable is a decision matrix in which every row carries either
-evidence or the word "untested" - because a method recommendation built on parameters nobody
-varied is a preference dressed as a result.
-
-What the campaign actually varied decides each row. The pXRF-versus-laboratory question has real
-evidence: fifty-three samples measured by both, with rank correlations strong enough to settle
-per-element suitability. The horizon question does not - the survey used the B horizon
-throughout. The mesh question does not - the sieve column holds material descriptions, not
-fractions. Depth varies row to row but never within a station, so depth response is confounded
-with geology and is tabulated as coverage, not as a comparison. Stream-sediment work is an
-unfilled template, six pan concentrates exist, and the historical drainage geochemistry survives
-only as 1987 map scans.
-"""
+"""Phase 08 orientation geochemistry orchestration."""
 
 from __future__ import annotations
 
@@ -29,6 +13,7 @@ from mining_pipeline.core import (
     pxrf,
     qc_controls,
     qgis_project,
+    raw_guard,
     sample_ids,
     vector_io,
 )
@@ -98,6 +83,12 @@ class Phase08OrientationGeochem(Phase):
         self._line_count = 0
         self._heavy_rows = 0
         self._stream_rows = 0
+        self._stream_routine = 0
+        self._stream_assayed = 0
+        self._stream_controls_measured = 0
+        self._stream_lab = None
+        self._stream_lab_results: pd.DataFrame | None = None
+        self._stream_thresholds: pd.DataFrame | None = None
         self._regolith_classified = 0
         self._depth_bands = 0
         self._ingest_failures: list[IngestFailure] = []
@@ -105,6 +96,7 @@ class Phase08OrientationGeochem(Phase):
         self._certificates_parsed = 0
         self._pxrf_configured = False
         self._pxrf_parsed = False
+        self._parsed_certificates: list = []
 
     def ingest_failures(self) -> tuple[IngestFailure, ...]:
         return tuple(self._ingest_failures)
@@ -123,11 +115,16 @@ class Phase08OrientationGeochem(Phase):
         soil, stream, heavy = self._read_journals(ctx)
         wide = self._pxrf_wide(ctx)
         lab = self._read_lab(ctx, soil)
+        stream, stream_assay = self._read_stream_support(ctx, stream)
 
         spacing = orientation_geochem.line_spacing(soil)
         self._line_count = len(spacing)
         if len(spacing):
-            self._spacing_median = float(spacing["median_spacing_m"].median())
+            import pandas as pd
+
+            measured_spacing = pd.to_numeric(spacing["median_spacing_m"], errors="coerce").dropna()
+            if len(measured_spacing):
+                self._spacing_median = float(measured_spacing.median())
         depth = orientation_geochem.depth_response(soil, wide, elements=_ELEMENTS[:8])
         self._depth_bands = len(depth)
 
@@ -142,19 +139,47 @@ class Phase08OrientationGeochem(Phase):
 
         result.add_output(self._write_soil_register(ctx, root, soil, spacing))
         points = self._write_soil_gpkg(ctx, root, soil, wide)
-        if points is not None:
-            result.add_output(points)
-            result.add_output(self._write_orientation_map(ctx, root, points))
-            result.add_output(self._write_qgis_project(ctx, root, points))
-        result.add_output(self._write_depth_horizon_mesh(ctx, root, soil, depth))
-        result.add_output(self._write_comparison_workbook(ctx, root, wide, lab))
+        stream_products, stream_points = self._write_stream_products(
+            ctx, root, stream, stream_assay
+        )
+        for product in stream_products:
+            result.add_output(product)
         result.add_output(self._write_stream_plan(ctx, root, stream))
         result.add_output(self._write_heavy_register(ctx, root, heavy))
-        result.add_output(self._write_decision_matrix(ctx, root))
+        heavy_points = self._write_heavy_gpkg(ctx, root, heavy)
+        if heavy_points is not None:
+            result.add_output(heavy_points)
+        spatial_packages = [
+            (package, label)
+            for package, label in (
+                (points, "Orientation soil and regolith"),
+                (stream_points, "Executed stream-sediment samples"),
+                (heavy_points, "Heavy-mineral pan concentrates"),
+            )
+            if package is not None
+        ]
+        if points is not None:
+            result.add_output(points)
+        if spatial_packages:
+            result.add_output(self._write_orientation_map(ctx, root, spatial_packages))
+            result.add_output(self._write_qgis_project(ctx, root, spatial_packages))
+        result.add_output(self._write_depth_horizon_mesh(ctx, root, soil, depth))
+        result.add_output(self._write_comparison_workbook(ctx, root, wide, lab))
+        result.add_output(self._write_decision_matrix(ctx, root, soil))
         result.add_output(self._write_method_report(ctx, root))
+        if not self._soil_rows:
+            self.required_products = tuple(  # ty: ignore[invalid-assignment]
+                requirement
+                for requirement in type(self).required_products
+                if requirement.label != "Orientation soil database"
+            )
+            self._notes.append(
+                "the soil-specific spatial-product requirement does not apply: the resolved "
+                "orientation acquisition is stream sediment"
+            )
         return result
 
-    def _write_orientation_map(self, ctx: RunContext, root: Path, package: Path) -> Path:
+    def _write_orientation_map(self, ctx: RunContext, root: Path, packages) -> Path:
         return pdf_map.write_map_pdf(
             root
             / "01_Orientation_Soil"
@@ -163,20 +188,21 @@ class Phase08OrientationGeochem(Phase):
             subtitle=ctx.config.project.name,
             crs_label=ctx.config.crs.target_authority,
             run_id=ctx.run_id,
-            layers=pdf_map.layers_from_geopackages((package,)),
-            notes=("Sample points, orientation lines, QA/QC controls and regolith classes.",),
+            layers=pdf_map.layers_from_geopackages(tuple(package for package, _ in packages)),
+            notes=(
+                "Orientation soil, executed stream-sediment and heavy-mineral evidence where "
+                "available.",
+            ),
             footer="Orientation evidence and executed survey geometry.",
         )
 
-    def _write_qgis_project(self, ctx: RunContext, root: Path, package: Path) -> Path:
+    def _write_qgis_project(self, ctx: RunContext, root: Path, packages) -> Path:
         path = (
             root
             / "00_QGIS_Master"
             / f"{ctx.config.data_prefix}_Phase08_Geochemical_Orientation_Master.qgz"
         )
-        layers, extent = qgis_project.layers_from_geopackages(
-            path, ((package, "Orientation soil and regolith"),)
-        )
+        layers, extent = qgis_project.layers_from_geopackages(path, tuple(packages))
         return qgis_project.write_layered_qgz(
             path,
             epsg=ctx.config.target_epsg,
@@ -210,13 +236,129 @@ class Phase08OrientationGeochem(Phase):
         }
         primaries = self._soil_rows - sum(self._controls.values())
         self._insertion = qc_controls.insertion_rate(primaries, self._controls)
+        return soil, stream, heavy
+
+    def _read_stream_support(self, ctx: RunContext, journal_stream):
+        """Use the executed stream catalogue and assays filed beside the laboratory archive."""
+
+        import pandas as pd
+
+        root = ctx.config.phase08_geochem_root
+        if root is None or not Path(root).is_dir():
+            if journal_stream.empty:
+                self._notes.append("No executed stream-sediment register was resolved.")
+            return journal_stream, None
+        candidates = sorted(
+            path
+            for path in Path(root).rglob("*.xlsx")
+            if path.is_file() and orientation_geochem.is_stream_support_workbook(path)
+        )
+        by_kind: dict[str, dict[str, Path]] = {"catalog": {}, "assay": {}}
+        for path in candidates:
+            kind = "assay" if "assay_compiled" in path.stem.casefold() else "catalog"
+            digest = raw_guard.compute_sha256(path)
+            by_kind[kind].setdefault(digest, path)
+        for kind, versions in by_kind.items():
+            if len(versions) > 1:
+                names = "; ".join(str(path) for path in versions.values())
+                raise Phase08DataError(
+                    f"byte-different stream {kind} workbooks require reconciliation: {names}"
+                )
+
+        stream = journal_stream
+        catalog_path = next(iter(by_kind["catalog"].values()), None)
+        if catalog_path is not None:
+            catalog = orientation_geochem.read_stream_catalog(catalog_path)
+            if stream.empty:
+                stream = catalog
+            else:
+                combined = pd.concat([stream, catalog], ignore_index=True, sort=False)
+                conflicts = combined.groupby("sample_id")[["easting", "northing"]].nunique(
+                    dropna=True
+                )
+                if bool((conflicts > 1).any(axis=None)):
+                    sample = conflicts[(conflicts > 1).any(axis=1)].index[0]
+                    raise Phase08DataError(
+                        f"stream sample {sample} has conflicting catalogue coordinates"
+                    )
+                stream = combined.drop_duplicates("sample_id", keep="first")
+            self._notes.append(
+                f"executed stream catalogue ingested: {len(catalog)} sample location(s) from "
+                f"{catalog_path.name}; byte-identical archive copies collapsed."
+            )
+
+        assay = None
+        assay_path = next(iter(by_kind["assay"].values()), None)
+        if assay_path is not None:
+            assay = orientation_geochem.read_stream_assay_workbook(assay_path)
+            self._stream_assayed = int(assay["sample_id"].isin(set(stream["sample_id"])).sum())
+            self._notes.append(
+                f"stream assay workbook ingested: {self._stream_assayed} of {len(stream)} "
+                f"registered sample(s) carry analytical results."
+            )
+        elif (
+            ctx.config.phase08_journal_root is not None
+            and ctx.config.phase08_journal_root.suffix.casefold() == ".csv"
+        ):
+            assay = orientation_geochem.read_stream_assay_csv(ctx.config.phase08_journal_root)
+            self._stream_assayed = int(assay["sample_id"].isin(set(stream["sample_id"])).sum())
+            self._notes.append(
+                f"stream analytical columns ingested from the configured CSV: "
+                f"{self._stream_assayed} of {len(stream)} registered sample(s)."
+            )
+        self._stream_rows = len(stream)
+        self._stream_routine = int(stream["control_kind"].isin(("field", "unknown")).sum())
+        stream_ids = set(stream["sample_id"])
+        related_certificates = [
+            certificate
+            for certificate in self._parsed_certificates
+            if any(sample_ids.normalise(value) in stream_ids for value in certificate.sample_ids)
+        ]
+        if related_certificates:
+            frames = []
+            for certificate in related_certificates:
+                frame = certificate.results.copy()
+                frame["sample_id"] = frame["sample_id"].map(
+                    lambda value: sample_ids.normalise(str(value))
+                )
+                frame["source_job"] = certificate.job
+                frames.append(frame)
+            self._stream_lab_results = pd.concat(frames, ignore_index=True, sort=False)
+            result_ids = {
+                sample_ids.normalise(value)
+                for value in self._stream_lab_results.loc[
+                    ~self._stream_lab_results["not_analysed"], "sample_id"
+                ]
+            }
+            routine_ids = set(
+                stream.loc[stream["control_kind"].isin(("field", "unknown")), "sample_id"]
+            )
+            control_ids = set(
+                stream.loc[~stream["control_kind"].isin(("field", "unknown")), "sample_id"]
+            )
+            self._stream_assayed = len(routine_ids & result_ids)
+            self._stream_controls_measured = len(control_ids & result_ids)
+            try:
+                self._stream_lab = _combine_lab_certificates(related_certificates)
+                jobs = self._stream_lab.job
+            except Phase08DataError:
+                jobs = " + ".join(certificate.job for certificate in related_certificates)
+                self._notes.append(
+                    "stream SGS jobs use more than one named analytical method; their "
+                    "job-level results and methods are retained instead of being represented "
+                    "as one homogeneous certificate"
+                )
+            self._notes.append(
+                f"stream laboratory certificates {jobs} cover "
+                f"{self._stream_assayed} of {self._stream_routine} routine sample(s) and "
+                f"{self._stream_controls_measured} control sample(s)."
+            )
         if not self._stream_rows:
             self._notes.append(
-                "Stream-sediment journal is an unfilled template: no stream-sediment sampling "
-                "has been executed. The historical drainage geochemistry exists only as 1987 "
-                "map scans, which cannot yield geometry until digitised."
+                "No populated stream-sediment register was found; stream products remain a "
+                "genuine acquisition gap."
             )
-        return soil, stream, heavy
+        return stream, assay
 
     def _pxrf_wide(self, ctx: RunContext):
         source = ctx.config.phase08_pxrf_root
@@ -262,9 +404,7 @@ class Phase08OrientationGeochem(Phase):
         candidates = sorted(
             path
             for path in Path(root).rglob("*")
-            if path.is_file()
-            and path.name.casefold().startswith("ub")
-            and path.suffix.casefold() == ".csv"
+            if path.is_file() and assay_lab.is_sgs_certificate_path(path)
         )
         self._certificate_candidates = len(candidates)
         matching = []
@@ -282,6 +422,7 @@ class Phase08OrientationGeochem(Phase):
                 self._notes.append(f"configured input failed: {failure.note()}")
                 continue
             self._certificates_parsed += 1
+            self._parsed_certificates.append(certificate)
             matched = sum(
                 1 for s in certificate.sample_ids if sample_ids.normalise(s) in journal_ids
             )
@@ -445,8 +586,21 @@ class Phase08OrientationGeochem(Phase):
         )
         path.parent.mkdir(parents=True, exist_ok=True)
         with pd.ExcelWriter(path) as workbook:
-            if self._comparison is not None:
-                self._comparison.to_excel(workbook, sheet_name="element_verdicts", index=False)
+            comparison = (
+                self._comparison
+                if self._comparison is not None
+                else pd.DataFrame(
+                    columns=(
+                        "element",
+                        "pairs",
+                        "spearman_rho",
+                        "median_bias_pct",
+                        "verdict",
+                        "criterion",
+                    )
+                )
+            )
+            comparison.to_excel(workbook, sheet_name="element_verdicts", index=False)
             if self._crm_lab is not None:
                 self._crm_lab.to_excel(workbook, sheet_name="lab_crm_recovery", index=False)
             if self._thresholds is not None:
@@ -459,9 +613,68 @@ class Phase08OrientationGeochem(Phase):
             ).to_excel(workbook, sheet_name="ingest_failures", index=False)
         return path
 
+    def _write_stream_products(self, ctx: RunContext, root: Path, stream, assay):
+        import geopandas as gpd
+        import pandas as pd
+
+        if stream.empty:
+            return [], None
+        merged, thresholds = orientation_geochem.merge_stream_assays(
+            stream, self._stream_lab_results, assay
+        )
+        if not thresholds.empty:
+            self._stream_thresholds = thresholds
+
+        workbook_path = (
+            root
+            / "04_Stream_Sediment"
+            / f"{ctx.config.register_prefix}_Stream_Sediment_Register.xlsx"
+        )
+        workbook_path.parent.mkdir(parents=True, exist_ok=True)
+        with pd.ExcelWriter(workbook_path) as workbook:
+            merged.to_excel(workbook, sheet_name="stream_register", index=False)
+            if assay is not None:
+                assay.to_excel(workbook, sheet_name="assay_wide", index=False)
+            if self._stream_lab_results is not None:
+                self._stream_lab_results.to_excel(
+                    workbook, sheet_name="lab_certificate_tidy", index=False
+                )
+            if not thresholds.empty:
+                thresholds.to_excel(workbook, sheet_name="element_thresholds", index=False)
+
+        located = merged[merged["easting"].notna() & merged["northing"].notna()].copy()
+        if located.empty:
+            self._notes.append(
+                "The stream catalogue has no usable coordinates; its register is tabular only."
+            )
+            return [workbook_path], None
+        frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            located,
+            geometry=gpd.points_from_xy(located["easting"], located["northing"]),
+            crs=f"EPSG:{ctx.config.target_epsg}",
+        )
+        package_path = (
+            root
+            / "04_Stream_Sediment"
+            / ctx.data_name(
+                "Stream_Sediment_Points",
+                crs_or_param=f"EPSG{ctx.config.target_epsg}",
+                ext="gpkg",
+            )
+        )
+        package_path.unlink(missing_ok=True)
+        vector_io.write_layer(frame, package_path, layer="stream_sediment_sample_point")
+        return [workbook_path, package_path], package_path
+
     def _write_stream_plan(self, ctx: RunContext, root: Path, stream) -> Path:
         status = (
-            report_docx.Paragraph(f"{len(stream)} stream-sediment sample(s) registered.")
+            report_docx.Paragraph(
+                f"{len(stream)} executed stream-sediment sample(s) registered; "
+                f"{self._stream_assayed} of {self._stream_routine} routine samples carry "
+                "laboratory results. Point geometry and per-element background screening are "
+                "delivered. Catchment delineation remains dependent on a bound drainage/DEM "
+                "product."
+            )
             if len(stream)
             else report_docx.Paragraph(
                 "No stream-sediment sampling has been executed: the journal is an unfilled "
@@ -505,7 +718,32 @@ class Phase08OrientationGeochem(Phase):
             )
         return path
 
-    def _write_decision_matrix(self, ctx: RunContext, root: Path) -> Path:
+    def _write_heavy_gpkg(self, ctx: RunContext, root: Path, heavy) -> Path | None:
+        import geopandas as gpd
+
+        located = heavy[heavy["easting"].notna() & heavy["northing"].notna()].copy()
+        if located.empty:
+            return None
+        located["evidence_state"] = "field description; mineralogy pending"
+        frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            located,
+            geometry=gpd.points_from_xy(located["easting"], located["northing"]),
+            crs=f"EPSG:{ctx.config.target_epsg}",
+        )
+        path = (
+            root
+            / "05_Heavy_Mineral"
+            / ctx.data_name(
+                "Heavy_Mineral_Pan_Points",
+                crs_or_param=f"EPSG{ctx.config.target_epsg}",
+                ext="gpkg",
+            )
+        )
+        path.unlink(missing_ok=True)
+        vector_io.write_layer(frame, path, layer="heavy_mineral_sample_point")
+        return path
+
+    def _write_decision_matrix(self, ctx: RunContext, root: Path, soil) -> Path:
         import pandas as pd
 
         path = (
@@ -522,12 +760,18 @@ class Phase08OrientationGeochem(Phase):
             pxrf_row = (
                 f"screening suitable: {', '.join(suitable)}; laboratory-only: {', '.join(lab_only)}"
             )
+        horizons = soil["horizon"].dropna().astype(str).str.strip().value_counts()
+        horizon_evidence = (
+            "; ".join(f"{name}: {count}" for name, count in horizons.items())
+            if len(horizons)
+            else "no horizon recorded"
+        )
         rows = [
             {
                 "parameter": "horizon",
                 "status": "UNTESTED",
-                "evidence": "B horizon used throughout (407 of 418 rows); no alternative "
-                "was sampled, so no comparison exists.",
+                "evidence": f"{horizon_evidence}; no replicated alternative-horizon profile "
+                "was sampled, so no controlled comparison exists.",
                 "decision": "requires orientation profiles",
             },
             {
@@ -546,7 +790,7 @@ class Phase08OrientationGeochem(Phase):
             },
             {
                 "parameter": "regolith rule",
-                "status": "PARTIAL",
+                "status": "PARTIAL" if self._regolith_classified else "UNTESTED",
                 "evidence": f"{self._regolith_classified} of {self._soil_rows} samples carry a "
                 "regolith class (free text).",
                 "decision": "classify the remainder; controlled vocabulary recommended",
@@ -600,8 +844,13 @@ class Phase08OrientationGeochem(Phase):
                 "Horizon: B throughout; alternatives unsampled.",
                 "Depth: varies between places, never within a station - coverage, not a test.",
                 "Mesh: no fraction splits exist.",
-                "Stream sediment: journal is an unfilled template; historical results are 1987 "
-                "map scans.",
+                (
+                    f"Stream sediment: {self._stream_rows} executed location(s), "
+                    f"{self._stream_assayed} of {self._stream_routine} routine samples with "
+                    "laboratory assays; catchment analysis awaits a bound drainage/DEM product."
+                    if self._stream_rows
+                    else "Stream sediment: no executed register resolved."
+                ),
             )
         )
         report = report_docx.Report(
@@ -627,10 +876,20 @@ class Phase08OrientationGeochem(Phase):
 
     def qaqc(self, ctx: RunContext) -> QAQCReport:
         report = new_report(self.id, self.name)
+        media_rows = self._soil_rows + self._stream_rows + self._heavy_rows
+        report.add(
+            "Resolved orientation acquisition registered",
+            "At least one configured orientation medium contains acquired sample records.",
+            decision=Decision.PASS if media_rows else Decision.FAIL,
+            note=(
+                f"soil {self._soil_rows}, stream {self._stream_rows}, heavy mineral "
+                f"{self._heavy_rows} sample(s)."
+            ),
+        )
         report.add(
             "Orientation soil register ingested",
             "The soil journal parses into a register with identifiers and coordinates.",
-            decision=Decision.PASS if self._soil_rows else Decision.FAIL,
+            decision=Decision.PASS if self._soil_rows else Decision.PENDING,
             note=f"{self._soil_rows} sample(s), {self._georeferenced} georeferenced, "
             f"{self._line_count} line(s).",
         )
@@ -651,7 +910,12 @@ class Phase08OrientationGeochem(Phase):
             note=(
                 ", ".join(f"{r.code}/{r.element}: {r.verdict}" for r in self._crm_lab.itertuples())
                 if self._crm_lab is not None and len(self._crm_lab)
-                else "no laboratory-measured standard resolved."
+                else (
+                    f"{self._stream_controls_measured} stream CRM sample(s) were measured, but "
+                    "their certified values were not supplied."
+                    if self._stream_controls_measured
+                    else "no laboratory-measured standard resolved."
+                )
             ),
         )
         comparison = self._comparison
@@ -698,10 +962,29 @@ class Phase08OrientationGeochem(Phase):
         report.add(
             "Stream sediment and heavy minerals",
             "Executed sampling registered; unexecuted sampling stated.",
-            decision=Decision.PENDING,
-            note=f"stream {self._stream_rows} row(s) (template); "
-            f"{self._heavy_rows} pan concentrate(s).",
+            decision=(
+                Decision.PASS if self._stream_rows and self._heavy_rows else Decision.PENDING
+            ),
+            note=(
+                f"stream {self._stream_rows} row(s), {self._stream_assayed} of "
+                f"{self._stream_routine} routine sample(s) assayed; "
+                f"{self._heavy_rows} pan concentrate(s)."
+            ),
         )
+        if self._stream_rows:
+            report.add(
+                "Stream-sediment analytical coverage",
+                "Every routine stream sample has a supplied laboratory result.",
+                decision=(
+                    Decision.PASS
+                    if self._stream_assayed == self._stream_routine
+                    else Decision.PENDING
+                ),
+                note=(
+                    f"{self._stream_assayed} of {self._stream_routine} routine sample(s) "
+                    f"assayed; {self._stream_controls_measured} control sample(s) measured."
+                ),
+            )
         return report
 
 

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
+import re
+from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
@@ -90,16 +93,34 @@ def igrf14(frame):
     return pd.DataFrame(field, index=frame.index)
 
 
+_ROMAN_MONTHS = {
+    "I": 1,
+    "II": 2,
+    "III": 3,
+    "IV": 4,
+    "V": 5,
+    "VI": 6,
+    "VII": 7,
+    "VIII": 8,
+    "IX": 9,
+    "X": 10,
+    "XI": 11,
+    "XII": 12,
+}
+
+
 def parse_base_files(paths: tuple[Path, ...]):
     import pandas as pd
 
     frames = []
-    for path in paths:
-        if path.suffix.casefold() == ".parquet":
-            frame = pd.read_parquet(path)
-        else:
-            separator = "\t" if path.suffix.casefold() == ".txt" else ","
-            frame = pd.read_csv(path, sep=separator)
+    content_groups: dict[str, list[Path]] = {}
+    for path in sorted(paths):
+        with path.open("rb") as source:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+        content_groups.setdefault(digest, []).append(path)
+    for copies in content_groups.values():
+        path = copies[0]
+        frame = _read_base_file(path, pd)
         if not {"timestamp_utc", "mag_nt"}.issubset(frame.columns):
             raise MagneticCampaignError(
                 f"base file {path.name} must contain timestamp_utc and mag_nt"
@@ -109,17 +130,244 @@ def parse_base_files(paths: tuple[Path, ...]):
             frame["timestamp_utc"], utc=True, errors="coerce", format="mixed"
         )
         frame["mag_nt"] = pd.to_numeric(frame["mag_nt"], errors="coerce")
-        frame["base_source"] = path.name
+        frame["base_source"] = ";".join(sorted(item.name for item in copies))
+        frame["_base_parent"] = str(path.parent.resolve())
         frames.append(frame.dropna(subset=["timestamp_utc", "mag_nt"]))
     if not frames:
         raise MagneticCampaignError("no base magnetometer records were supplied")
+    frames = _reconcile_gsm_copies(frames)
     combined = pd.concat(frames, ignore_index=True).sort_values("timestamp_utc")
     if combined.empty:
         raise MagneticCampaignError("base magnetometer files contain no valid UTC field values")
-    return combined.groupby("timestamp_utc", as_index=False).agg(
-        mag_nt=("mag_nt", "median"),
-        base_source=("base_source", lambda value: ";".join(sorted(set(value)))),
+    quality_rejected = 0
+    if {"_base_format", "base_quality_code"}.issubset(combined.columns):
+        gsm = combined["_base_format"].eq("gsm19w")
+        quality = pd.to_numeric(combined["base_quality_code"], errors="coerce")
+        rejected = gsm & quality.notna() & quality.ne(99)
+        quality_rejected = int(rejected.sum())
+        combined = combined.loc[~rejected].copy()
+    if combined.empty:
+        raise MagneticCampaignError("base magnetometer QA rejected every field value")
+    spread = combined.groupby("timestamp_utc")["mag_nt"].agg(
+        lambda values: values.max() - values.min()
     )
+    if bool((spread > 0.05).any()):
+        timestamp = spread[spread > 0.05].index[0]
+        raise MagneticCampaignError(
+            f"base magnetometer copies conflict at {timestamp}; reconcile their field values"
+        )
+    result = combined.groupby("timestamp_utc", as_index=False).agg(
+        mag_nt=("mag_nt", "median"),
+        base_source=("base_source", _join_source_names),
+        base_time_basis=("base_time_basis", _join_unique_text),
+        base_reconciliation=("base_reconciliation", _join_unique_text),
+    )
+    result, spike_rejected, spike_threshold = _despike_base_series(result)
+    result.attrs["base_qc"] = {
+        "base_quality_rejected": quality_rejected,
+        "base_spike_rejected": spike_rejected,
+        "base_spike_threshold_nt": spike_threshold,
+        "base_qc_retained": len(result),
+    }
+    return result
+
+
+def _despike_base_series(frame):
+    """Remove isolated base excursions while preserving genuine slow diurnal change."""
+
+    result = frame.sort_values("timestamp_utc").reset_index(drop=True).copy()
+    noise = _robust_noise(result["mag_nt"].to_numpy(float))
+    threshold = max(5.0, 20.0 * noise) if np.isfinite(noise) else 5.0
+    elapsed = result["timestamp_utc"].diff().dt.total_seconds()
+    positive = elapsed[elapsed > 0]
+    cadence = float(positive.median()) if not positive.empty else 1.0
+    segment = elapsed.gt(max(60.0, 10.0 * cadence)).cumsum()
+    local_median = result.groupby(segment, sort=False)["mag_nt"].transform(
+        lambda values: values.rolling(11, center=True, min_periods=3).median()
+    )
+    spikes = result["mag_nt"].sub(local_median).abs().gt(threshold)
+    rejected = int(spikes.sum())
+    return result.loc[~spikes].reset_index(drop=True), rejected, threshold
+
+
+def _read_base_file(path: Path, pd):
+    if path.suffix.casefold() == ".parquet":
+        frame = pd.read_parquet(path)
+    elif _is_gsm19w(path):
+        return _parse_gsm19w(path, pd)
+    else:
+        separator = "\t" if path.suffix.casefold() == ".txt" else ","
+        frame = pd.read_csv(path, sep=separator)
+    frame = frame.copy()
+    frame["base_time_basis"] = "explicit timestamp_utc"
+    frame["base_reconciliation"] = "normalized base input"
+    frame["_base_format"] = "normalized"
+    return frame
+
+
+_GSM_HEADER_DATE = re.compile(r"(\d{1,2})\s*([IVX]+)\s*(\d{2}|\d{4})\s*$")
+
+
+def gsm_header_date(line: str) -> datetime | None:
+    """Acquisition date from a GEM ``/ID n file NNsurvey.xx  DD MON YY`` header line.
+
+    A base file whose first bytes were lost in the field keeps ``file 15survey.b   10 XI 25``
+    without the ``/ID`` prefix, so the survey-file token is accepted as the anchor as well.
+    Returns ``None`` for every other line.
+    """
+
+    text = line.strip()
+    # ``/ID 1 file 01survey.wm  02 XI 25`` normally; a file that lost its first bytes keeps only
+    # ``file 15survey.b   10 XI 25`` or ``file 08      .b   02 IX 26`` (the instrument pads the
+    # survey name with spaces), so any line that opens with the file token is also accepted.
+    if not re.match(r"^(?:/ID\b|file\s)", text):
+        return None
+    match = _GSM_HEADER_DATE.search(text)
+    if match is None:
+        return None
+    day, roman_month, year = match.groups()
+    year_number = int(year)
+    if year_number < 100:
+        year_number += 2000 if year_number < 70 else 1900
+    try:
+        return datetime(year_number, _ROMAN_MONTHS[roman_month.upper()], int(day), tzinfo=UTC)
+    except (KeyError, ValueError) as exc:
+        raise MagneticCampaignError(f"invalid GSM-19 acquisition date in header: {text!r}") from exc
+
+
+def _is_gsm19w(path: Path) -> bool:
+    if path.suffix.casefold() == ".bas":
+        return True
+    with path.open("r", encoding="utf-8-sig", errors="replace") as source:
+        header = "".join(source.readline() for _ in range(64))
+    # The ``/time nT sq`` header is distinctive on its own; the ``/Gem Systems`` banner may be lost.
+    return re.search(r"(?im)^/time\s+nT\s+sq", header) is not None
+
+
+def _parse_gsm19w(path: Path, pd):
+    date = None
+    reading = False
+    rows = []
+    with path.open("r", encoding="utf-8-sig", errors="replace") as source:
+        for raw_line in source:
+            line = raw_line.strip()
+            header_date = gsm_header_date(line)
+            if header_date is not None:
+                date = header_date
+            if re.match(r"(?i)^/time\s+nT\s+sq", line):
+                reading = True
+                continue
+            if not reading or not line or line.startswith("/"):
+                continue
+            values = re.split(r"\s+", line)
+            if len(values) < 2:
+                continue
+            if date is None:
+                raise MagneticCampaignError(
+                    f"base file {path.name} has GSM-19W rows but no dated /ID header"
+                )
+            timestamp = _gsm_timestamp(date, values[0], path)
+            try:
+                magnetic = float(values[1])
+                quality = values[2] if len(values) > 2 else ""
+            except ValueError as exc:
+                raise MagneticCampaignError(
+                    f"base file {path.name} has a malformed GSM-19W field row: {line}"
+                ) from exc
+            rows.append((timestamp, magnetic, quality))
+    if not rows:
+        raise MagneticCampaignError(f"base file {path.name} contains no GSM-19W field rows")
+    frame = pd.DataFrame(rows, columns=["timestamp_utc", "mag_nt", "base_quality_code"])
+    frame["base_time_basis"] = (
+        "GSM-19W instrument date/time interpreted as UTC against GPS campaign chronology"
+    )
+    frame["base_reconciliation"] = "single GSM-19W time series"
+    frame["_base_format"] = "gsm19w"
+    return frame
+
+
+def _gsm_timestamp(date: datetime, token: str, path: Path) -> datetime:
+    whole, _, fraction = token.strip().partition(".")
+    whole = whole.zfill(6)
+    if len(whole) != 6 or not whole.isdigit() or (fraction and not fraction.isdigit()):
+        raise MagneticCampaignError(f"base file {path.name} has an invalid GSM-19W time: {token}")
+    hour, minute, second = (int(whole[:2]), int(whole[2:4]), int(whole[4:]))
+    microsecond = int(float(f"0.{fraction or '0'}") * 1e6)
+    try:
+        return date.replace(hour=hour, minute=minute, second=second, microsecond=microsecond)
+    except ValueError as exc:
+        raise MagneticCampaignError(
+            f"base file {path.name} has an invalid GSM-19W time: {token}"
+        ) from exc
+
+
+def _reconcile_gsm_copies(frames):
+    retained = [frame for frame in frames if frame["_base_format"].iloc[0] != "gsm19w"]
+    groups: dict[str, list] = {}
+    for frame in frames:
+        if frame["_base_format"].iloc[0] == "gsm19w":
+            groups.setdefault(frame["_base_parent"].iloc[0], []).append(frame)
+    for group in groups.values():
+        pending = list(group)
+        while pending:
+            seed = pending.pop(0)
+            equivalent = [seed]
+            for candidate in tuple(pending):
+                if _same_magnetic_series(seed["mag_nt"], candidate["mag_nt"]):
+                    equivalent.append(candidate)
+                    pending.remove(candidate)
+            selected = min(equivalent, key=lambda frame: frame["timestamp_utc"].min()).copy()
+            sources = _join_source_names(
+                value for frame in equivalent for value in frame["base_source"]
+            )
+            shifts = [
+                abs(
+                    (frame["timestamp_utc"].min() - selected["timestamp_utc"].min()).total_seconds()
+                )
+                / 3600.0
+                for frame in equivalent
+            ]
+            selected["base_source"] = sources
+            if len(equivalent) > 1:
+                selected["base_time_basis"] = (
+                    "GSM-19W equivalent copies reconciled; earliest series aligned to GPS UTC"
+                )
+                selected["base_reconciliation"] = (
+                    f"{len(equivalent)} equivalent copies; maximum time shift "
+                    f"{max(shifts):.3f} h; earliest series retained"
+                )
+            retained.append(selected)
+    return retained
+
+
+def _same_magnetic_series(first, second) -> bool:
+    a = np.round(np.asarray(first, dtype=float), 2)
+    b = np.round(np.asarray(second, dtype=float), 2)
+    short, long = (a, b) if len(a) <= len(b) else (b, a)
+    if not len(short):
+        return not len(long)
+    window = min(12, len(short))
+    candidates = np.flatnonzero(np.isclose(long[: len(long) - window + 1], short[0]))
+    sample = np.unique(np.linspace(0, len(short) - 1, min(200, len(short)), dtype=int))
+    for offset in candidates:
+        if offset + len(short) > len(long):
+            continue
+        if np.allclose(
+            long[offset + np.arange(window)], short[:window], atol=0.001
+        ) and np.allclose(long[offset + sample], short[sample], atol=0.001):
+            return True
+    return False
+
+
+def _join_source_names(values) -> str:
+    tokens = set()
+    for value in values:
+        tokens.update(token for token in str(value).split(";") if token)
+    return ";".join(sorted(tokens))
+
+
+def _join_unique_text(values) -> str:
+    return " | ".join(sorted({str(value) for value in values if str(value)}))
 
 
 def apply_base_correction(observations, base, settings: CampaignSettings):
@@ -127,12 +375,16 @@ def apply_base_correction(observations, base, settings: CampaignSettings):
 
     survey_time = (
         pd.to_datetime(observations["timestamp_utc"], utc=True, format="mixed")
+        .dt.as_unit("ns")
         .astype("int64")
         .to_numpy()
         / 1e9
     )
     base_time = (
-        pd.to_datetime(base["timestamp_utc"], utc=True, format="mixed").astype("int64").to_numpy()
+        pd.to_datetime(base["timestamp_utc"], utc=True, format="mixed")
+        .dt.as_unit("ns")
+        .astype("int64")
+        .to_numpy()
         / 1e9
     )
     if len(base_time) < 2:
@@ -161,13 +413,21 @@ def apply_base_correction(observations, base, settings: CampaignSettings):
     result["diurnal_corrected_nt"] = (
         result["platform_corrected_nt"] - result["diurnal_variation_nt"]
     )
-    return result, {
+    basis = (
+        _join_unique_text(base["base_time_basis"]) if "base_time_basis" in base else "unspecified"
+    )
+    sources = _join_source_names(base["base_source"]) if "base_source" in base else "unspecified"
+    metrics = {
         "base_cadence_s": cadence,
         "base_max_interpolation_gap_s": maximum_gap,
         "base_coverage_fraction": float(np.mean(covered)),
         "base_reference_nt": reference,
         "base_noise_nt": _robust_noise(base["mag_nt"].to_numpy(float)),
+        "base_source_count": len(sources.split(";")) if sources != "unspecified" else 0,
+        "base_time_basis": basis,
     }
+    metrics.update(base.attrs.get("base_qc", {}))
+    return result, metrics
 
 
 def _robust_noise(values: np.ndarray) -> float:
@@ -276,7 +536,14 @@ def level_lines(observations, crossovers, settings: CampaignSettings):
     """Solve additive line offsets from crossover residuals."""
 
     if crossovers.empty:
-        return observations.copy(), {"levelled": False, "crossover_count": 0}
+        return observations.copy(), {
+            "levelled": False,
+            "crossover_count": 0,
+            "level_network_complete": False,
+            "levelled_production_lines": 0,
+        }
+    production_lines = {str(value) for value in observations["line_id"].unique()}
+    network_complete = _level_network_complete(crossovers, production_lines)
     line_ids = sorted(set(crossovers["line_a"]) | set(crossovers["line_b"]))
     lookup = {line_id: index for index, line_id in enumerate(line_ids)}
     matrix = np.zeros((len(crossovers) + 1, len(line_ids)), dtype=float)
@@ -302,7 +569,9 @@ def level_lines(observations, crossovers, settings: CampaignSettings):
     after_rmse = float(np.sqrt(np.mean(np.square(after))))
     combined_uncertainty = float(np.sqrt(np.mean(np.square(crossovers["uncertainty_nt"]))))
     passed = (
-        after_rmse < before_rmse
+        network_complete
+        and production_lines.issubset(line_ids)
+        and after_rmse < before_rmse
         and after_rmse <= settings.crossover_uncertainty_factor * combined_uncertainty
     )
     result = observations.copy()
@@ -315,10 +584,33 @@ def level_lines(observations, crossovers, settings: CampaignSettings):
     return result, {
         "levelled": passed,
         "crossover_count": len(crossovers),
+        "level_network_complete": network_complete,
+        "levelled_production_lines": len(production_lines & set(line_ids)),
         "crossover_rmse_before_nt": before_rmse,
         "crossover_rmse_after_nt": after_rmse,
         "combined_line_uncertainty_nt": combined_uncertainty,
     }
+
+
+def _level_network_complete(crossovers, production_lines: set[str]) -> bool:
+    if not production_lines:
+        return False
+    adjacency: dict[str, set[str]] = {}
+    for left, right in zip(crossovers["line_a"], crossovers["line_b"], strict=True):
+        left, right = str(left), str(right)
+        adjacency.setdefault(left, set()).add(right)
+        adjacency.setdefault(right, set()).add(left)
+    if not production_lines.issubset(adjacency):
+        return False
+    pending = [next(iter(production_lines))]
+    reached: set[str] = set()
+    while pending:
+        node = pending.pop()
+        if node in reached:
+            continue
+        reached.add(node)
+        pending.extend(adjacency.get(node, ()))
+    return production_lines.issubset(reached)
 
 
 def correct_crossover_residuals(crossovers, base, compensation_paths, settings):

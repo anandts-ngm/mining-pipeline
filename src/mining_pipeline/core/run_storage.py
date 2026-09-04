@@ -395,10 +395,11 @@ def seal_and_finalize_phase(
         if is_publishable_relative(relative, extra=working_copy_dirs):
             declared_publishable.add(relative.as_posix())
     discovered_publishable: set[str] = set()
-    for candidate in stage.rglob("*"):
-        if candidate.is_symlink():
+    for candidate in paths.iter_tree_paths(stage):
+        access_candidate = paths.accessible_path(candidate)
+        if access_candidate.is_symlink():
             raise RunStorageError(f"phase staging contains a symlink: {candidate}")
-        if candidate.is_file():
+        if access_candidate.is_file():
             relative = candidate.relative_to(stage)
             if is_publishable_relative(relative, extra=working_copy_dirs):
                 discovered_publishable.add(relative.as_posix())
@@ -425,9 +426,9 @@ def seal_and_finalize_phase(
         RunOutputArtifact(
             path=(Path("phases") / phase_id / candidate.relative_to(stage)).as_posix(),
             sha256=sha256_file(candidate),
-            size_bytes=candidate.stat().st_size,
+            size_bytes=paths.accessible_path(candidate).stat().st_size,
         )
-        for candidate in sorted(value for value in stage.rglob("*") if value.is_file())
+        for candidate in paths.iter_file_paths(stage)
     )
     os.replace(stage, sealed)
     finalized_outputs = tuple(sealed / relative for relative in relative_outputs)
@@ -465,15 +466,19 @@ def verify_sealed_artifacts(layout: RunLayout, artifacts: Iterable[RunOutputArti
             )
         except ArtifactSealError as exc:
             raise RunStorageError(str(exc)) from exc
-        if path.stat().st_size != artifact.size_bytes or sha256_file(path) != artifact.sha256:
+        if (
+            paths.accessible_path(path).stat().st_size != artifact.size_bytes
+            or sha256_file(path) != artifact.sha256
+        ):
             raise RunStorageError(f"sealed run artifact changed: {artifact.path}")
     for phase_id, expected in phases.items():
         root = layout.sealed_phase(phase_id)
         observed: set[str] = set()
-        for path in root.rglob("*"):
-            if path.is_symlink():
+        for path in paths.iter_tree_paths(root):
+            access_path = paths.accessible_path(path)
+            if access_path.is_symlink():
                 raise RunStorageError(f"sealed phase contains a symlink: {path}")
-            if path.is_file():
+            if access_path.is_file():
                 observed.add(path.relative_to(layout.run_dir).as_posix())
         if observed != expected:
             raise RunStorageError(
@@ -809,21 +814,19 @@ def promote_phase_to_current(
                 description="sealed compatibility source artifact",
             )
             target = temporary / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
+            paths.make_long_dirs(target.parent)
             _project_artifact(source_file, target)
             copied = require_regular_file_under(
                 temporary, target, description="promoted compatibility artifact"
             )
             if (
-                copied.stat().st_size != artifact.size_bytes
+                paths.accessible_path(copied).stat().st_size != artifact.size_bytes
                 or sha256_file(copied) != artifact.sha256
             ):
                 raise RunStorageError(f"compatibility promotion changed bytes: {artifact.path}")
             expected_copies.add(relative.as_posix())
         observed_copies = {
-            path.relative_to(temporary).as_posix()
-            for path in temporary.rglob("*")
-            if path.is_file()
+            path.relative_to(temporary).as_posix() for path in paths.iter_file_paths(temporary)
         }
         if observed_copies != expected_copies:
             raise RunStorageError("compatibility promotion produced an unexpected file inventory")
@@ -856,12 +859,12 @@ def promote_phase_to_current(
                 # handle must not trigger a destructive rollback after that commit; storage
                 # maintenance can report and reclaim the hidden obsolete backup later.
                 with suppress(OSError):
-                    shutil.rmtree(backup)
+                    shutil.rmtree(paths.windows_long_path(backup))
         return destination
     except Exception:
         if installed and destination.exists():
             _require_safe_compatibility_phase_dir(root, phase_id)
-            shutil.rmtree(destination)
+            shutil.rmtree(paths.windows_long_path(destination))
         for affected_phase, backup in reversed(tuple(backups.items())):
             affected = _compatibility_phase_path(root, affected_phase)
             if backup.exists() and not affected.exists():
@@ -869,7 +872,7 @@ def promote_phase_to_current(
         raise
     finally:
         if temporary.exists():
-            shutil.rmtree(temporary)
+            shutil.rmtree(paths.windows_long_path(temporary))
 
 
 def _project_artifact(source: Path, target: Path) -> None:
@@ -880,7 +883,7 @@ def _project_artifact(source: Path, target: Path) -> None:
     sealed deliverable through ``current``.
     """
 
-    shutil.copy2(source, target)
+    shutil.copy2(paths.windows_long_path(source), paths.windows_long_path(target))
 
 
 def _normalize_predecessor_bindings(

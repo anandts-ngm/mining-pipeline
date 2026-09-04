@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import csv
+import io
+
 import pandas as pd
 import pytest
 
@@ -85,3 +88,59 @@ def test_a_file_without_the_method_row_is_rejected(tmp_path):
     path.write_bytes(b'"job"\r\na,b,c\r\n1,2,3\r\n4,5,6\r\n7,8,9\r\n1,2,3\r\n4,5,6\r\n7,8,9\r\n')
     with pytest.raises(assay_lab.AssayLabError, match="METHOD"):
         assay_lab.read_sgs_certificate(path)
+
+
+def test_project_prefixed_sgs_certificate_name_is_discovered():
+    assert assay_lab.is_sgs_certificate_path("NGM_XV-022904_SGS_Assay_UB124199.CSV")
+    assert assay_lab.is_sgs_certificate_path("UB124199.csv")
+    assert assay_lab.is_sgs_certificate_path(
+        "20251202_Project_SGS_UB124199_Assay_Data_Final.csv.xlsx"
+    )
+    assert not assay_lab.is_sgs_certificate_path("20251120_Assay_Master.csv")
+
+
+def test_sgs_csv_wrapped_in_an_excel_workbook_is_read(tmp_path):
+    path = tmp_path / "Project_SGS_UB999999_Final.csv.xlsx"
+    rows = list(csv.reader(io.StringIO(_CERTIFICATE)))
+    width = max(len(row) for row in rows)
+    pd.DataFrame([row + [""] * (width - len(row)) for row in rows]).to_excel(
+        path, index=False, header=False
+    )
+
+    certificate = assay_lab.read_sgs_certificate(path)
+
+    assert certificate.job == "UB999999"
+    assert certificate.sample_ids == ("BK26-227SS", "BK26-228SS", "BK26-229SS")
+    copper = certificate.results[
+        (certificate.results["sample_id"] == "BK26-227SS")
+        & (certificate.results["analyte"] == "Cu")
+    ].iloc[0]
+    assert copper["value_ppm"] == pytest.approx(67.9)
+
+
+def test_blank_spacer_rows_in_export_are_ignored(tmp_path):
+    path = tmp_path / "UB999999.CSV"
+    path.write_bytes(_CERTIFICATE.replace("\n", "\n\n").encode("cp1252"))
+
+    certificate = assay_lab.read_sgs_certificate(path)
+
+    assert certificate.batch == "260617-9"
+    assert certificate.sample_ids == ("BK26-227SS", "BK26-228SS", "BK26-229SS")
+    assert len(certificate.analytes) == 5
+
+
+def test_numbered_archive_copy_is_reconciled_by_sgs_job(tmp_path):
+    stripped = tmp_path / "UB999999.CSV"
+    stripped.write_bytes(
+        b'"UB999999 3 42"\nReceived 17-Jun-26,\nReported 05-Jul-26,\n'
+        b'"260617-9","Au"\n"BK26-227SS",0.1\n"BK26-228SS",0.2\n'
+        b'"BK26-229SS",0.3\n'
+    )
+    complete = tmp_path / "UB999999 (1).CSV"
+    complete.write_bytes(_CERTIFICATE.encode("cp1252"))
+
+    selected, findings = assay_lab.reconcile_certificate_copies([stripped, complete])
+
+    assert selected == [complete]
+    assert len(findings) == 1
+    assert "UB999999" in findings[0]

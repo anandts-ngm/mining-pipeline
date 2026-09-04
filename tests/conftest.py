@@ -292,6 +292,7 @@ def make_boundary_kmz(path: Path) -> Path:
 #: silently reads a real archive is not testing the pipeline, it is testing this laptop.
 _MACHINE_SPECIFIC_PATH_KEYS = (
     "raw_archive",
+    "phase03_field_source",
     "phase05_source",
     "phase06_source",
     "phase06_capture_source",

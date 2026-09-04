@@ -1,0 +1,1942 @@
+"""A viewable PDF atlas of the magnetic interpretation grids with picked anomalies.
+
+Every page shares one map frame (graticule in projected metres, scale bar, north arrow, licence
+boundary, survey lines) so a reader can move between the residual field, its derivatives, the
+imagery and alteration context, and the inversion depth slices without losing position. Anomaly
+picks are numbered on the maps and listed with projected and geographic coordinates in a closing
+table. Context layers (DEM hillshade, satellite composite, ASTER ratio rasters, geology) come from
+the area's registered inputs, so nothing is drawn that the register does not already govern.
+Written with the repository's own PDF writer, so it needs no matplotlib or ReportLab.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import tempfile
+import textwrap
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from mining_pipeline.core import pdf_map
+from mining_pipeline.core.magnetics import bodies as iso_bodies
+from mining_pipeline.core.magnetics.anomalies import (
+    INTERPRETATION_CAVEAT,
+    PICK_COLUMNS,
+    pick_anomalies,
+    pick_summary,
+)
+from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+
+PAGE_WIDTH, PAGE_HEIGHT = 842.0, 595.0
+MAX_IMAGE_PIXELS = 1400
+CONTEXT_PIXELS = 1100
+LEGEND_X = 664.0
+TABLE_ROWS_PER_PAGE = 26
+GRID_OPACITY = 0.72
+MAX_VECTOR_LABELS = 40
+
+#: name, title, units, ramp, stretch
+GRID_PAGES: tuple[tuple[str, str, str, str, str], ...] = (
+    ("residual_tmi", "Residual total magnetic intensity", "nT", "diverging", "symmetric"),
+    ("reduced_to_pole", "Reduced-to-pole field", "nT", "diverging", "symmetric"),
+    ("analytic_signal", "Analytic signal amplitude", "nT/m", "sequential", "positive"),
+    ("tilt_derivative", "Tilt derivative", "degrees", "diverging", "fixed90"),
+    ("first_vertical_derivative", "First vertical derivative", "nT/m", "diverging", "symmetric"),
+    ("horizontal_gradient", "Total horizontal gradient", "nT/m", "sequential", "positive"),
+)
+SEQUENTIAL = (
+    (0.02, 0.02, 0.15),
+    (0.33, 0.07, 0.52),
+    (0.72, 0.21, 0.47),
+    (0.95, 0.52, 0.23),
+    (0.99, 0.93, 0.62),
+)
+DIVERGING = (
+    (0.02, 0.19, 0.38),
+    (0.42, 0.63, 0.85),
+    (0.96, 0.96, 0.96),
+    (0.90, 0.52, 0.42),
+    (0.40, 0.00, 0.12),
+)
+#: The full-chroma scale a magnetic map is conventionally read in: cold lows through green mid-field
+#: to hot highs and magenta peaks. Paired with a histogram-equalised stretch it spends the whole
+#: colour range on the data, which is what makes weak and strong anomalies legible on one sheet.
+SPECTRUM = (
+    (0.13, 0.05, 0.44),
+    (0.11, 0.36, 0.76),
+    (0.16, 0.68, 0.72),
+    (0.36, 0.80, 0.35),
+    (0.85, 0.88, 0.20),
+    (0.96, 0.55, 0.11),
+    (0.85, 0.13, 0.13),
+    (0.72, 0.15, 0.63),
+)
+ALTERATION = (
+    (0.10, 0.10, 0.35),
+    (0.20, 0.55, 0.75),
+    (0.55, 0.80, 0.40),
+    (0.98, 0.85, 0.25),
+    (0.95, 0.30, 0.10),
+)
+BACKGROUND = (247, 247, 247)
+GEOLOGY_STROKE = (0.25, 0.25, 0.25)
+FAULT_STROKE = (0.80, 0.10, 0.10)
+
+
+@dataclass(frozen=True)
+class VectorOverlay:
+    """One registered vector layer drawn as outlines (polygons) or lines, optionally labelled."""
+
+    name: str
+    frame: Any  # GeoDataFrame in the atlas CRS
+    stroke: tuple[float, float, float] = GEOLOGY_STROKE
+    line_width: float = 0.4
+    dashed: bool = False
+    label_field: str | None = None
+    source: str = ""
+    #: Where the layer was read from, so a QGIS project can reference it rather than a copy.
+    path: Path | None = None
+    layer: str = ""
+
+
+@dataclass(frozen=True)
+class AtlasContext:
+    """Registered context for the atlas; every member is optional."""
+
+    dem: Path | None = None
+    basemap: Path | None = None
+    basemap_title: str = "Satellite composite"
+    #: Further multi-band composites of the same scene (geology and lithology stretches). The
+    #: atlas keeps one basemap, but every composite is imagery worth draping and mapping.
+    composites: tuple[tuple[str, Path], ...] = ()
+    rasters: tuple[tuple[str, Path], ...] = ()
+    vectors: tuple[VectorOverlay, ...] = ()
+    sources: tuple[str, ...] = field(default_factory=tuple)
+
+    @property
+    def is_empty(self) -> bool:
+        return (
+            self.dem is None
+            and self.basemap is None
+            and not self.composites
+            and not self.rasters
+            and not self.vectors
+        )
+
+
+def resolve_atlas_context(records, raw_index, *, epsg: int) -> AtlasContext:
+    """Select context layers from register records already resolved to local paths.
+
+    DEM: ``processing_role == dem-elevation``. Basemap: a ``sentinel-composite`` or
+    ``remote-sensing-composite`` raster, preferring a true-colour product. Ratio rasters:
+    ``received-alteration`` products covering the licence (``LicenseOnly``). Vectors: every
+    polygon or line layer registered under a geology evidence group. Anything unresolved on disk
+    is skipped and reported in ``sources`` rather than failing the atlas.
+    """
+
+    dem = basemap = None
+    basemap_title = "Satellite composite"
+    rasters: list[tuple[str, Path]] = []
+    vectors: list[VectorOverlay] = []
+    sources: list[str] = []
+    basemap_candidates: list[tuple[int, Path, str]] = []
+    for record in records:
+        if getattr(record, "is_sidecar", False):
+            continue
+        path = raw_index.get(record.filename)
+        if path is None:
+            continue
+        role = str(getattr(record, "processing_role", "") or "")
+        suffix = Path(record.filename).suffix.casefold()
+        group = str(getattr(record, "evidence_group", "")).casefold()
+        if role == "dem-elevation" and suffix in {".tif", ".tiff"} and dem is None:
+            dem = path
+            sources.append(f"DEM hillshade: {record.filename} (register #{record.no})")
+        elif role in {"sentinel-composite", "remote-sensing-composite"} and suffix in {
+            ".tif",
+            ".tiff",
+        }:
+            score = 2 if "true" in record.filename.casefold() else 1
+            basemap_candidates.append((score, path, record.filename))
+        elif role == "received-alteration" and "licenseonly" in record.filename.casefold():
+            title = re.sub(r"_B\d+.*$", "", Path(record.filename).stem).replace("_", " ")
+            rasters.append((f"ASTER {title}", path))
+            sources.append(f"ASTER ratio: {record.filename} (register #{record.no})")
+        elif "geolog" in group and suffix in {".gpkg", ".shp"}:
+            try:
+                layers = _vector_layers(path)
+            except Exception as exc:  # noqa: BLE001 - a broken layer must not sink the atlas
+                sources.append(f"Skipped {record.filename}: {exc}")
+                continue
+            for layer_name, frame in layers:
+                if (
+                    not hasattr(frame, "geometry")
+                    or frame.empty
+                    or getattr(frame, "crs", None) is None
+                ):
+                    continue
+                geometry_types = set(frame.geom_type.dropna())
+                if not geometry_types & {
+                    "Polygon",
+                    "MultiPolygon",
+                    "LineString",
+                    "MultiLineString",
+                }:
+                    continue
+                if frame.crs.to_epsg() != epsg:
+                    frame = frame.to_crs(epsg=epsg)
+                is_line = geometry_types <= {"LineString", "MultiLineString"}
+                fault_like = is_line or any(
+                    token in f"{record.filename} {layer_name}".casefold()
+                    for token in ("fault", "hagaral", "structure")
+                )
+                label_field = None
+                if not is_line:
+                    label_field = next(
+                        (
+                            column
+                            for column in ("utga_code", "lithology_value", "code", "name", "text_")
+                            if column in frame.columns
+                        ),
+                        None,
+                    )
+                stem = Path(record.filename).stem
+                vectors.append(
+                    VectorOverlay(
+                        name=f"{stem}: {layer_name}" if layer_name else stem,
+                        frame=frame,
+                        stroke=FAULT_STROKE if fault_like else GEOLOGY_STROKE,
+                        line_width=0.9 if fault_like else 0.4,
+                        dashed=False,
+                        label_field=label_field,
+                        source=f"{record.filename} (register #{record.no})",
+                        path=path,
+                        layer=layer_name,
+                    )
+                )
+                sources.append(
+                    f"{'Structure' if fault_like else 'Geology'}: {record.filename}"
+                    f"{' / ' + layer_name if layer_name else ''} (register #{record.no})"
+                )
+    composites: list[tuple[str, Path]] = []
+    if basemap_candidates:
+        basemap_candidates.sort(key=lambda item: (-item[0], item[2]))
+        _score, basemap, name = basemap_candidates[0]
+        basemap_title = _composite_title(name, basemap)
+        sources.insert(0, f"Basemap: {name}")
+        # The same scene in other band combinations - geology and lithology stretches - is
+        # imagery in its own right, so it stays available even though only one can be the basemap.
+        for _score, path, other in basemap_candidates[1:]:
+            composites.append((_composite_title(other, path), path))
+            sources.append(f"Satellite composite: {other}")
+    return AtlasContext(
+        dem=dem,
+        basemap=basemap,
+        basemap_title=basemap_title,
+        composites=tuple(composites),
+        rasters=tuple(rasters),
+        vectors=tuple(vectors),
+        sources=tuple(sources),
+    )
+
+
+def _merged_from_geopackage(gpkg: Path, *, epsg: int, spacing: float):
+    """Rebuild the merged field for a finished folder straight from its campaign GeoPackage.
+
+    The package already holds every retained reading of both systems and both coverages, so a
+    completed run gains the merged sheet without reprocessing the raw survey.
+    """
+
+    import fiona
+    import geopandas as gpd
+
+    from mining_pipeline.core.magnetics import interpretation
+    from mining_pipeline.core.magnetics.contracts import CampaignSettings
+
+    try:
+        layers = set(fiona.listlayers(gpkg))
+    except (OSError, ValueError):
+        return None, None
+    if "magnetic_observations_10hz" not in layers:
+        return None, None
+
+    def read(name):
+        return gpd.read_file(gpkg, layer=name) if name in layers else None
+
+    airborne = read("magnetic_observations_10hz")
+    ground = read("ground_magnetic_observations")
+    coverage = read("survey_coverage")
+    ground_coverage = read("ground_magnetic_coverage")
+    gaps = read("coverage_gaps")
+    lines = read("flight_lines")
+    nominal = None
+    if lines is not None and "spacing_from_previous_m" in lines:
+        spacings = lines["spacing_from_previous_m"].dropna()
+        nominal = float(spacings.median()) if len(spacings) else None
+    try:
+        mask_geometry = interpretation.merged_mask_geometry(coverage, ground_coverage, gaps)
+        merged = interpretation.build_merged_field(
+            airborne,
+            ground,
+            mask_geometry,
+            CampaignSettings(target_epsg=epsg, grid_spacing_m=spacing),
+            nominal_spacing_m=nominal,
+        )
+    except (MagneticCampaignError, ValueError, KeyError):
+        # The merged sheet is an extra reading of the same data; it must not sink the atlas.
+        return None, ground_coverage
+    return merged, ground_coverage
+
+
+def write_merged_raster(output_dir: Path, prefix: str, epsg: int, merged: dict) -> Path:
+    """Write the merged residual field as a COG beside the other interpretation rasters."""
+
+    import rasterio
+
+    from mining_pipeline.core import raster_writers
+
+    output_dir = Path(output_dir)
+    destination = output_dir / f"{prefix}_Phase11_Magnetic_{MERGED_TAG}_residual_tmi_v01.tif"
+    array = np.flipud(np.asarray(merged["field"], dtype=float)).astype("float32")
+    array[~np.isfinite(array)] = -9999.0
+    with tempfile.TemporaryDirectory(dir=output_dir) as temporary:
+        plain = Path(temporary) / "merged.tif"
+        with rasterio.open(
+            plain,
+            "w",
+            driver="GTiff",
+            width=array.shape[1],
+            height=array.shape[0],
+            count=1,
+            dtype="float32",
+            crs=f"EPSG:{epsg}",
+            transform=merged["transform"],
+            nodata=-9999.0,
+        ) as dataset:
+            dataset.write(array, 1)
+            dataset.update_tags(
+                units="nT",
+                grid_method="Harmonica EquivalentSources, both systems in one fit",
+                **{
+                    key: str(value)
+                    for key, value in merged.get("metrics", {}).items()
+                    if key.startswith("merged_")
+                },
+            )
+        destination.unlink(missing_ok=True)
+        raster_writers.write_cog(
+            plain, destination, compress="DEFLATE", predictor="3", overview_resampling="AVERAGE"
+        )
+    return destination
+
+
+def _composite_title(filename: str, path: Path) -> str:
+    """Name a satellite composite, saying so when the drawn bands are a guess.
+
+    A three-band file is read as red, green and blue by convention. A file with more bands and no
+    declared colour interpretation is a stack whose meaning is not recorded, so drawing its first
+    three bands is a choice the title has to admit rather than pass off as a defined product.
+    """
+
+    title = f"Satellite composite {Path(filename).stem}"
+    try:
+        import rasterio
+
+        with rasterio.open(path) as dataset:
+            count = int(dataset.count)
+            declared = {band.name for band in dataset.colorinterp}
+    except (OSError, ValueError):
+        return title
+    if count > 3 and not {"red", "green", "blue"} <= declared:
+        return f"{title} (bands 1-3 of {count}, combination undocumented)"
+    return title
+
+
+def resolve_atlas_context_for_config(config, register) -> AtlasContext:
+    """Resolve the atlas context from an area config and its loaded register."""
+
+    from mining_pipeline.core import raw_guard
+
+    raw_archive = getattr(config.paths, "raw_archive", None)
+    if raw_archive is None:
+        return AtlasContext()
+    raw_root = Path(raw_archive)
+    if not raw_root.is_dir():
+        return AtlasContext()
+    index = raw_guard.registered_input_index(raw_root, register)
+    return resolve_atlas_context(register, index, epsg=config.target_epsg)
+
+
+def write_anomaly_atlas(
+    output_dir: Path,
+    prefix: str,
+    *,
+    project_name: str,
+    run_id: str,
+    epsg: int,
+    grids: dict[str, np.ndarray],
+    transform,
+    boundary,
+    lines,
+    anomalies,
+    status: str,
+    stage: str,
+    grid_spacing_m: float,
+    notes: Sequence[str] = (),
+    inversion_slices: Sequence[Path] = (),
+    context: AtlasContext | None = None,
+    bodies: Sequence[dict] = (),
+    surface_elevation_m: float | None = None,
+    merged: dict | None = None,
+    airborne_coverage=None,
+    ground_coverage=None,
+) -> Path:
+    """Write ``<prefix>_Phase11_Magnetic_Anomaly_Atlas_v01.pdf`` and return its path.
+
+    ``merged`` is the output of :func:`interpretation.build_merged_field`: one continuous field
+    over everything both systems recorded, which leads the atlas because it is the sheet a reader
+    wants first.
+    """
+
+    output_dir = Path(output_dir)
+    context = context or AtlasContext()
+    grid_extent = _grid_extent(next(iter(grids.values())).shape, transform)
+    bounds = _union_bounds(tuple(boundary.total_bounds), grid_extent)
+    frame = pdf_map.map_frame(bounds)
+    frame_extent = (frame.xmin, frame.ymin, frame.xmax, frame.ymax)
+    subtitle = f"{project_name}  |  run {run_id}  |  {status} / {stage}  |  EPSG:{epsg}"
+    page_specs = [spec for spec in GRID_PAGES if spec[0] in grids]
+    for name in sorted(
+        (key for key in grids if key.startswith("upward_")),
+        key=lambda key: float(re.sub(r"\D", "", key) or 0),
+    ):
+        height = re.sub(r"\D", "", name)
+        page_specs.append((name, f"Upward continuation {height} m", "nT", "diverging", "symmetric"))
+    if not page_specs:
+        raise MagneticCampaignError("no interpretation grid is available for the anomaly atlas")
+
+    underlay = _underlay_image(context, frame, epsg)
+    basemap = _basemap_image(context, frame, epsg)
+    vectors = _clip_vectors(context.vectors, frame_extent)
+    summary = [
+        f"Grid spacing {grid_spacing_m:g} m; {len(lines)} survey line(s).",
+        f"{len(anomalies)} anomaly pick(s) on {_pick_basis(anomalies)}.",
+        *notes,
+        *(("Underlay: DEM hillshade.",) if underlay is not None else ()),
+        INTERPRETATION_CAVEAT,
+    ]
+    pages: list[pdf_map.PdfPage] = []
+    if merged is not None:
+        merged_field = np.asarray(merged["field"], dtype=float)
+        metrics = merged.get("metrics", {})
+        inferred = merged.get("inferred")
+        overlap = metrics.get("merged_overlap_median_difference_nt")
+        # This sheet is about reading the field, so it frames the surveyed ground rather than the
+        # whole licence: at Nergui Undur the licence is five times the survey and would shrink the
+        # data to a corner. The licence outline still draws, clipped to the frame.
+        merged_extent = _grid_extent(merged_field.shape, merged["transform"])
+        merged_frame = pdf_map.map_frame(merged_extent)
+        pages.append(
+            _merged_field_page(
+                merged_frame,
+                np.flipud(merged_field),
+                merged_extent,
+                subtitle=subtitle,
+                boundary=boundary,
+                lines=lines,
+                anomalies=anomalies,
+                airborne_coverage=airborne_coverage,
+                ground_coverage=ground_coverage,
+                inferred_top_first=None if inferred is None else np.flipud(np.asarray(inferred)),
+                summary=[
+                    "Every reading of both systems in one equivalent-source model at its own "
+                    "elevation, predicted onto a single surface, so there is no seam to level.",
+                    f"{metrics.get('merged_bins_airborne', 0):,} UAV and "
+                    f"{metrics.get('merged_bins_ground', 0):,} ground bins over "
+                    f"{metrics.get('merged_area_ha', 0):,.0f} ha at "
+                    f"{metrics.get('merged_grid_spacing_m', grid_spacing_m):g} m.",
+                    f"Prediction surface {metrics.get('merged_prediction_height_m', 0):,.0f} m, "
+                    "above every reading; short wavelengths the ground survey saw are attenuated "
+                    "at that height.",
+                    f"Hatched: {metrics.get('merged_inferred_marked_area_ha', 0):,.0f} ha of "
+                    f"{metrics.get('merged_inferred_area_ha', 0):,.0f} ha lying further than "
+                    f"{metrics.get('merged_inferred_beyond_m', 0):,.0f} m from any reading, in "
+                    "patches over a hectare; interpolated rather than measured.",
+                    *(
+                        (
+                            f"Where both systems covered the same ground the walking survey reads "
+                            f"{overlap:+,.0f} nT against the UAV, an unlevelled difference the "
+                            "joint model absorbs as an elevation effect.",
+                        )
+                        if isinstance(overlap, int | float)
+                        else ()
+                    ),
+                    INTERPRETATION_CAVEAT,
+                ],
+                page_number=1,
+            )
+        )
+    for index, (name, title, units, ramp_name, stretch) in enumerate(page_specs):
+        grid = np.asarray(grids[name], dtype=float)
+        pages.append(
+            _grid_page(
+                frame,
+                np.flipud(grid),
+                _grid_extent(grid.shape, transform),
+                title=f"{title} ({units})",
+                subtitle=subtitle,
+                units=units,
+                ramp=SEQUENTIAL if ramp_name == "sequential" else DIVERGING,
+                stretch=stretch,
+                boundary=boundary,
+                lines=lines,
+                anomalies=anomalies,
+                label_anomalies=index < 2,
+                summary=summary if index == 0 else (),
+                page_number=len(pages) + 1,
+                underlay=underlay,
+                vectors=vectors if index == 0 else (),
+            )
+        )
+    if basemap is not None:
+        pages.append(
+            _image_page(
+                frame,
+                basemap,
+                frame_extent,
+                title=f"{context.basemap_title} with survey lines, geology and anomaly picks",
+                subtitle=subtitle,
+                boundary=boundary,
+                lines=lines,
+                anomalies=anomalies,
+                vectors=vectors,
+                page_number=len(pages) + 1,
+                legend_note="Imagery is orientation context only; colours are not calibrated.",
+            )
+        )
+        # The other band combinations of the same scene read the ground differently, so each is
+        # worth its own page rather than being collapsed into the one true-colour basemap.
+        for title, composite_path in context.composites:
+            composite = _basemap_image(replace(context, basemap=composite_path), frame, epsg)
+            if composite is None:
+                continue
+            pages.append(
+                _image_page(
+                    frame,
+                    composite,
+                    frame_extent,
+                    title=f"{title} with survey lines, geology and anomaly picks",
+                    subtitle=subtitle,
+                    boundary=boundary,
+                    lines=lines,
+                    anomalies=anomalies,
+                    vectors=vectors,
+                    page_number=len(pages) + 1,
+                    legend_note=(
+                        "Band-combination composite; colours are not calibrated reflectance."
+                    ),
+                )
+            )
+        residual = grids.get("residual_tmi")
+        if residual is not None:
+            pages.append(
+                _grid_page(
+                    frame,
+                    np.flipud(np.asarray(residual, dtype=float)),
+                    _grid_extent(np.asarray(residual).shape, transform),
+                    title="Residual total magnetic intensity over imagery (nT)",
+                    subtitle=subtitle,
+                    units="nT",
+                    ramp=DIVERGING,
+                    stretch="symmetric",
+                    boundary=boundary,
+                    lines=lines,
+                    anomalies=anomalies,
+                    label_anomalies=True,
+                    summary=(),
+                    page_number=len(pages) + 1,
+                    underlay=basemap,
+                    vectors=vectors,
+                    opacity=0.6,
+                )
+            )
+    for title, path in context.rasters:
+        image, vmin, vmax = _ratio_image(path, frame, epsg)
+        if image is None:
+            continue
+        pages.append(
+            _image_page(
+                frame,
+                image,
+                frame_extent,
+                title=f"{title} ratio with geology and magnetic anomaly picks",
+                subtitle=subtitle,
+                boundary=boundary,
+                lines=lines,
+                anomalies=anomalies,
+                vectors=vectors,
+                page_number=len(pages) + 1,
+                colour_bar=(ALTERATION, vmin, vmax, "ratio (2-98 pct stretch)"),
+                legend_note=(
+                    "ASTER band ratio, received alteration product; higher = stronger response."
+                ),
+            )
+        )
+    for path in _ordered_slices(inversion_slices):
+        page = _inversion_slice_page(
+            frame, path, subtitle, boundary, lines, anomalies, len(pages) + 1, underlay
+        )
+        if page is not None:
+            pages.append(page)
+    if bodies and "residual_tmi" in grids:
+        residual = np.asarray(grids["residual_tmi"], dtype=float)
+        elevation = iso_bodies.surface_elevation_for(bodies, surface_elevation_m)
+        pages.append(
+            _oblique_page(
+                residual,
+                _grid_extent(residual.shape, transform),
+                bodies,
+                boundary,
+                elevation,
+                subtitle=subtitle,
+                epsg=epsg,
+                page_number=len(pages) + 1,
+            )
+        )
+        pages.append(
+            _footprint_page(
+                frame,
+                np.flipud(residual),
+                _grid_extent(residual.shape, transform),
+                bodies,
+                boundary,
+                lines,
+                subtitle=subtitle,
+                page_number=len(pages) + 1,
+            )
+        )
+    pages.extend(_table_pages(anomalies, subtitle, epsg, len(pages) + 1))
+    if context.sources or vectors:
+        pages.append(_sources_page(context, vectors, subtitle, len(pages) + 1))
+    destination = output_dir / f"{prefix}_Phase11_Magnetic_Anomaly_Atlas_v01.pdf"
+    return pdf_map.write_pdf_document(
+        destination, pages, page_width=PAGE_WIDTH, page_height=PAGE_HEIGHT
+    )
+
+
+def write_anomaly_csv(output_dir: Path, prefix: str, anomalies) -> Path:
+    import pandas as pd
+
+    path = Path(output_dir) / f"{prefix}_Phase11_Magnetic_Anomaly_Picks_v01.csv"
+    columns = [column for column in PICK_COLUMNS if column in anomalies]
+    frame = pd.DataFrame(anomalies.drop(columns="geometry", errors="ignore"))[columns]
+    frame.to_csv(path, index=False, lineterminator="\n", float_format="%.3f")
+    return path
+
+
+def build_atlas_from_deliverables(
+    directory: Path,
+    *,
+    boundary,
+    epsg: int,
+    project_name: str,
+    context: AtlasContext | None = None,
+) -> tuple[Path, ...]:
+    """Pick anomalies and write the atlas for an already-processed campaign folder.
+
+    Reads the interpretation rasters, the campaign GeoPackage and the manifest that the campaign
+    workflow wrote, so a run completed before the atlas existed gains it without reprocessing.
+    Appends the ``magnetic_anomaly_picks`` layer to the GeoPackage and writes a sidecar manifest.
+    """
+
+    import geopandas as gpd
+    import rasterio
+
+    from mining_pipeline.core import vector_io
+
+    directory = Path(directory)
+    manifests = sorted(directory.glob("*_Phase11_Magnetic_Campaign_Manifest_v01.json"))
+    if not manifests:
+        raise MagneticCampaignError(f"no Phase 11 campaign manifest under {directory}")
+    manifest_path = manifests[0]
+    prefix = manifest_path.name.removesuffix("_Phase11_Magnetic_Campaign_Manifest_v01.json")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    gpkg = directory / f"{prefix}_Phase11_Magnetic_Campaign_Data_v01.gpkg"
+    if not gpkg.is_file():
+        raise MagneticCampaignError(f"campaign GeoPackage is missing: {gpkg}")
+    lines = gpd.read_file(gpkg, layer="flight_lines")
+    coverage = gpd.read_file(gpkg, layer="survey_coverage")
+
+    grids: dict[str, np.ndarray] = {}
+    transform = None
+    for family in ("Magnetic", "Ground_Magnetic"):
+        for raster in sorted(directory.glob(f"{prefix}_Phase11_{family}_*_v01.tif")):
+            name = raster.name.removeprefix(f"{prefix}_Phase11_{family}_").removesuffix("_v01.tif")
+            if name.startswith(f"{MERGED_TAG}_"):
+                # The merged UAV-and-ground field is a product of these grids, on its own extent.
+                # It is rebuilt below, never read back as an interpretation grid: on a
+                # case-sensitive filesystem it sorts first and would otherwise set the transform
+                # every real grid is then rejected against.
+                continue
+            with rasterio.open(raster) as dataset:
+                array = dataset.read(1).astype(float)
+                if dataset.nodata is not None:
+                    array[array == dataset.nodata] = np.nan
+                if transform is None:
+                    transform = dataset.transform
+                elif not _same_transform(transform, dataset.transform, array.shape, grids):
+                    continue
+            grids[name] = np.flipud(array)
+        if grids:
+            break
+    if not grids or transform is None:
+        raise MagneticCampaignError(f"no interpretation rasters under {directory}")
+
+    boundary = boundary.to_crs(epsg=epsg)
+    picks = pick_anomalies(grids, transform, boundary, epsg=epsg, coverage=coverage)
+    slices = tuple(sorted(directory.glob("inversion/**/*_Depth_*m_v01.tif")))
+    body_records = iso_bodies.load_bodies(directory / "inversion")
+    settings = manifest.get("settings", {})
+    merged, ground_coverage = _merged_from_geopackage(
+        gpkg, epsg=epsg, spacing=float(settings.get("grid_spacing_m", transform.a))
+    )
+    if merged is not None:
+        write_merged_raster(directory, prefix, epsg, merged)
+    atlas = write_anomaly_atlas(
+        directory,
+        prefix,
+        project_name=project_name,
+        run_id=str(manifest.get("run_id", "")),
+        epsg=epsg,
+        grids=grids,
+        transform=transform,
+        boundary=boundary,
+        lines=lines,
+        anomalies=picks,
+        status=str(manifest.get("status", "")),
+        stage=str(manifest.get("stage", "")),
+        grid_spacing_m=float(settings.get("grid_spacing_m", transform.a)),
+        inversion_slices=slices,
+        context=context,
+        bodies=body_records,
+        merged=merged,
+        airborne_coverage=coverage,
+        ground_coverage=ground_coverage,
+    )
+    csv_path = write_anomaly_csv(directory, prefix, picks)
+    if len(picks):
+        vector_io.write_layer(picks, gpkg, "magnetic_anomaly_picks")
+    sidecar = directory / f"{prefix}_Phase11_Magnetic_Anomaly_Atlas_Manifest_v01.json"
+    sidecar.write_text(
+        json.dumps(
+            {
+                "format_version": "1.1.0",
+                "source_manifest": manifest_path.name,
+                "grids": sorted(grids),
+                "inversion_slices": [path.name for path in slices],
+                "inversion_bodies": len(body_records),
+                "context_sources": list((context or AtlasContext()).sources),
+                **(merged or {}).get("metrics", {}),
+                **pick_summary(picks, grids),
+                "outputs": [atlas.name, csv_path.name],
+                "caveat": INTERPRETATION_CAVEAT,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return (atlas, csv_path, sidecar)
+
+
+# --------------------------------------------------------------------------- context rasters
+
+
+def _vector_layers(path: Path):
+    import geopandas as gpd
+
+    if path.suffix.casefold() == ".gpkg":
+        import fiona
+
+        return [(layer, gpd.read_file(path, layer=layer)) for layer in fiona.listlayers(path)]
+    return [("", gpd.read_file(path))]
+
+
+def _clip_vectors(
+    vectors: Sequence[VectorOverlay], extent: tuple[float, float, float, float]
+) -> tuple[VectorOverlay, ...]:
+    from shapely.geometry import box
+
+    window = box(*extent)
+    clipped = []
+    for overlay in vectors:
+        frame = overlay.frame
+        hits = frame[frame.geometry.notna() & frame.geometry.intersects(window)]
+        if hits.empty:
+            continue
+        clipped.append(
+            VectorOverlay(
+                name=overlay.name,
+                frame=hits,
+                stroke=overlay.stroke,
+                line_width=overlay.line_width,
+                dashed=overlay.dashed,
+                label_field=overlay.label_field,
+                source=overlay.source,
+                path=overlay.path,
+                layer=overlay.layer,
+            )
+        )
+    return tuple(clipped)
+
+
+def _raster_to_frame(
+    path: Path,
+    frame: pdf_map.MapFrame | _Bounds,
+    epsg: int,
+    *,
+    bands: Sequence[int],
+    pixels: int = CONTEXT_PIXELS,
+):
+    """Reproject/resample the raster's bands onto the frame extent (north-up array).
+
+    ``frame`` need only carry ``xmin``/``ymin``/``xmax``/``ymax``: an atlas map frame when drawing
+    a page, a plain :class:`_Bounds` when building a scene drape.
+    """
+
+    import rasterio
+    from affine import Affine
+    from rasterio.enums import Resampling
+    from rasterio.warp import reproject
+
+    span_x = frame.xmax - frame.xmin
+    span_y = frame.ymax - frame.ymin
+    width = int(pixels)
+    height = max(1, int(round(width * span_y / span_x)))
+    cell_x = span_x / width
+    cell_y = span_y / height
+    destination_transform = Affine(cell_x, 0.0, frame.xmin, 0.0, -cell_y, frame.ymax)
+    stack = np.full((len(bands), height, width), np.nan, dtype=float)
+    with rasterio.open(path) as dataset:
+        for position, band in enumerate(bands):
+            target = np.full((height, width), np.nan, dtype="float32")
+            reproject(
+                source=rasterio.band(dataset, band),
+                destination=target,
+                dst_transform=destination_transform,
+                dst_crs=f"EPSG:{epsg}",
+                dst_nodata=np.nan,
+                src_nodata=dataset.nodata,
+                resampling=Resampling.bilinear,
+            )
+            stack[position] = target
+    return stack, (cell_x + cell_y) / 2.0
+
+
+def _hillshade(
+    elevation: np.ndarray, cell: float, *, azimuth: float = 315.0, altitude: float = 45.0
+):
+    filled = np.where(np.isfinite(elevation), elevation, np.nanmedian(elevation))
+    dy, dx = np.gradient(filled, cell)
+    slope = np.arctan(np.hypot(dx, dy))
+    aspect = np.arctan2(-dx, dy)
+    az = math.radians(360.0 - azimuth + 90.0)
+    alt = math.radians(altitude)
+    shade = np.sin(alt) * np.cos(slope) + np.cos(alt) * np.sin(slope) * np.cos(az - aspect)
+    return np.clip(shade, 0.0, 1.0)
+
+
+def _underlay_image(context: AtlasContext, frame, epsg: int, *, pixels: int = CONTEXT_PIXELS):
+    if context.dem is None:
+        return None
+    try:
+        stack, cell = _raster_to_frame(context.dem, frame, epsg, bands=[1], pixels=pixels)
+    except (OSError, ValueError):
+        return None
+    elevation = stack[0]
+    if not np.isfinite(elevation).any():
+        return None
+    shade = _hillshade(elevation, cell)
+    grey = np.clip(np.round(120 + shade * 135), 0, 255).astype(np.uint8)
+    grey[~np.isfinite(elevation)] = BACKGROUND[0]
+    rgb = np.repeat(grey[..., None], 3, axis=2)
+    return pdf_map.PdfImage(width=rgb.shape[1], height=rgb.shape[0], rgb=rgb.tobytes())
+
+
+def _basemap_image(context: AtlasContext, frame, epsg: int, *, pixels: int = CONTEXT_PIXELS):
+    if context.basemap is None:
+        return None
+    import rasterio
+
+    try:
+        with rasterio.open(context.basemap) as dataset:
+            count = dataset.count
+        bands = [1, 2, 3] if count >= 3 else [1]
+        stack, _cell = _raster_to_frame(context.basemap, frame, epsg, bands=bands, pixels=pixels)
+    except (OSError, ValueError):
+        return None
+    finite = np.isfinite(stack).all(axis=0)
+    if not finite.any():
+        return None
+    rgb = np.empty((*finite.shape, 3), dtype=np.uint8)
+    rgb[...] = BACKGROUND
+    for channel in range(3):
+        band = stack[channel if stack.shape[0] == 3 else 0]
+        values = band[finite]
+        low, high = np.percentile(values, (2.0, 98.0))
+        scaled = (band - low) / ((high - low) or 1.0)
+        channel_values = np.clip(np.round(scaled[finite] * 255.0), 0, 255).astype(np.uint8)
+        rgb[..., channel][finite] = channel_values
+    return pdf_map.PdfImage(width=rgb.shape[1], height=rgb.shape[0], rgb=rgb.tobytes())
+
+
+def _ratio_image(path: Path, frame, epsg: int, *, pixels: int = CONTEXT_PIXELS):
+    try:
+        stack, _cell = _raster_to_frame(path, frame, epsg, bands=[1], pixels=pixels)
+    except (OSError, ValueError):
+        return None, 0.0, 0.0
+    values = stack[0]
+    if not np.isfinite(values).any():
+        return None, 0.0, 0.0
+    vmin, vmax = _stretch(values, "percentile")
+    image = _render_image(values, ALTERATION, vmin, vmax)
+    return image, vmin, vmax
+
+
+# --------------------------------------------------------------------------- rendering helpers
+
+
+def grid_extent(shape: tuple[int, int], transform) -> tuple[float, float, float, float]:
+    """World extent (xmin, ymin, xmax, ymax) of a south-first grid with a north-up transform."""
+
+    return _grid_extent(shape, transform)
+
+
+#: Name segment that marks the merged UAV-and-ground field among the interpretation rasters.
+MERGED_TAG = "Merged"
+#: Raster families in the order the 3-D scene prefers them for its field drape. The merged field
+#: covers everything both systems recorded with no holes, so it leads where it exists; the airborne
+#: grid covers the whole survey; a ground walking-magnetometer grid usually covers a fraction of
+#: it, so picking it first would hang a small image over a scene the airborne bodies fill.
+RASTER_FAMILIES: tuple[str, ...] = (f"Magnetic_{MERGED_TAG}", "Magnetic", "Ground_Magnetic")
+
+
+def residual_raster(directory: Path, prefix: str) -> Path | None:
+    """The residual TMI raster a scene should drape, airborne before ground."""
+
+    for family in RASTER_FAMILIES:
+        raster = Path(directory) / f"{prefix}_Phase11_{family}_residual_tmi_v01.tif"
+        if raster.is_file():
+            return raster
+    return None
+
+
+def raster_drape(path: Path) -> tuple[np.ndarray, tuple[float, float, float, float]]:
+    """A residual-field raster as a scene drape: RGBA, top-first, with its world extent."""
+
+    import rasterio
+
+    with rasterio.open(path) as dataset:
+        array = dataset.read(1).astype(float)
+        if dataset.nodata is not None:
+            array[array == dataset.nodata] = np.nan
+        extent = (
+            float(dataset.bounds.left),
+            float(dataset.bounds.bottom),
+            float(dataset.bounds.right),
+            float(dataset.bounds.top),
+        )
+    # residual_rgba expects the pipeline's south-first grid convention; a GeoTIFF is north-first.
+    return residual_rgba(np.flipud(array)), extent
+
+
+def field_drape_name(path: Path) -> str:
+    """What to call a residual-field drape, from which family the raster belongs to."""
+
+    name = Path(path).name.casefold()
+    if f"_{MERGED_TAG.casefold()}_residual_tmi" in name:
+        return "Merged residual field (UAV + ground)"
+    if "_ground_magnetic_residual_tmi" in name:
+        return "Residual field, ground survey only"
+    return "Residual field, UAV survey only"
+
+
+def residual_rgb(grid: np.ndarray) -> np.ndarray:
+    """Top-first RGB rendering of a residual field with the atlas' symmetric diverging stretch."""
+
+    top_first = np.flipud(np.asarray(grid, dtype=float))
+    vmin, vmax = _stretch(top_first, "symmetric")
+    lookup = _ramp(DIVERGING)
+    scaled = (top_first - vmin) / (vmax - vmin if vmax > vmin else 1.0)
+    index = np.clip(np.round(scaled * 255.0), 0, 255)
+    finite = np.isfinite(top_first)
+    rgb = np.empty((*top_first.shape, 3), dtype=np.uint8)
+    rgb[...] = BACKGROUND
+    rgb[finite] = lookup[index[finite].astype(int)]
+    return rgb
+
+
+def residual_rgba(grid: np.ndarray) -> np.ndarray:
+    """:func:`residual_rgb` with an alpha channel that is zero wherever the grid has no data.
+
+    The 3-D scene hangs this image over the bodies. Painting unsurveyed ground in the flat
+    background colour would hide whatever sits beneath it, so those pixels are made transparent.
+    """
+
+    top_first = np.flipud(np.asarray(grid, dtype=float))
+    rgba = np.empty((*top_first.shape, 4), dtype=np.uint8)
+    rgba[..., :3] = residual_rgb(grid)
+    rgba[..., 3] = np.where(np.isfinite(top_first), 255, 0).astype(np.uint8)
+    return rgba
+
+
+@dataclass(frozen=True)
+class _Bounds:
+    """The four attributes :func:`_raster_to_frame` reads off a map frame."""
+
+    xmin: float
+    ymin: float
+    xmax: float
+    ymax: float
+
+
+def context_drapes(
+    context: AtlasContext,
+    extent: tuple[float, float, float, float],
+    *,
+    epsg: int,
+    pixels: int = 720,
+) -> tuple[tuple[str, np.ndarray, tuple[float, float, float, float]], ...]:
+    """Named RGBA images of the registered context, resampled onto ``extent``.
+
+    The 3-D scene hangs one of these under the bodies at a time, so every image shares the survey
+    extent and the same pixel grid. Alpha is zero where a source has no data there. Returns the
+    satellite composite, a DEM hillshade and one image per ASTER ratio, in that order.
+    """
+
+    xmin, ymin, xmax, ymax = (float(value) for value in extent)
+    bounds = _Bounds(xmin, ymin, xmax, ymax)
+    drapes: list[tuple[str, np.ndarray, tuple[float, float, float, float]]] = []
+    if context.basemap is not None:
+        image = _basemap_image(context, bounds, epsg, pixels=pixels)
+        if image is not None:
+            drapes.append((context.basemap_title, _pdf_image_rgba(image), extent))
+    for title, path in context.composites:
+        image = _basemap_image(replace(context, basemap=path), bounds, epsg, pixels=pixels)
+        if image is not None:
+            drapes.append((title, _pdf_image_rgba(image), extent))
+    if context.dem is not None:
+        image = _underlay_image(context, bounds, epsg, pixels=pixels)
+        if image is not None:
+            drapes.append(("DEM hillshade", _pdf_image_rgba(image), extent))
+    for title, path in context.rasters:
+        image, _vmin, _vmax = _ratio_image(path, bounds, epsg, pixels=pixels)
+        if image is not None:
+            drapes.append((title, _pdf_image_rgba(image), extent))
+    return tuple(drapes)
+
+
+def _pdf_image_rgba(image) -> np.ndarray:
+    """A rendered context image as RGBA, transparent where it was left at the flat background."""
+
+    rgb = np.frombuffer(image.rgb, dtype=np.uint8).reshape(image.height, image.width, 3)
+    alpha = np.where((rgb == np.asarray(BACKGROUND, dtype=np.uint8)).all(axis=2), 0, 255)
+    return np.dstack((rgb, alpha.astype(np.uint8)))
+
+
+def _grid_extent(shape: tuple[int, int], transform) -> tuple[float, float, float, float]:
+    rows, columns = shape
+    xmin = float(transform.c)
+    xmax = xmin + columns * float(transform.a)
+    ymax = float(transform.f)
+    ymin = ymax + rows * float(transform.e)
+    return xmin, ymin, xmax, ymax
+
+
+def _union_bounds(*bounds: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+    return (
+        min(item[0] for item in bounds),
+        min(item[1] for item in bounds),
+        max(item[2] for item in bounds),
+        max(item[3] for item in bounds),
+    )
+
+
+def _same_transform(reference, candidate, shape, grids) -> bool:
+    if not grids:
+        return True
+    sample = next(iter(grids.values()))
+    return sample.shape == shape and all(
+        math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-6)
+        for a, b in zip(reference[:6], candidate[:6], strict=True)
+    )
+
+
+def _ramp(stops: Sequence[tuple[float, float, float]], count: int = 256) -> np.ndarray:
+    positions = np.linspace(0.0, 1.0, len(stops))
+    samples = np.linspace(0.0, 1.0, count)
+    channels = [
+        np.interp(samples, positions, [stop[channel] for stop in stops]) for channel in range(3)
+    ]
+    return np.clip(np.round(np.stack(channels, axis=1) * 255.0), 0, 255).astype(np.uint8)
+
+
+def _stretch(values: np.ndarray, mode: str) -> tuple[float, float]:
+    finite = values[np.isfinite(values)]
+    if finite.size == 0:
+        return -1.0, 1.0
+    if mode == "fixed90":
+        return -90.0, 90.0
+    if mode == "positive":
+        top = float(np.percentile(finite, 99.0))
+        return 0.0, top if top > 0 else float(finite.max() or 1.0)
+    if mode == "symmetric":
+        limit = float(np.percentile(np.abs(finite), 98.0))
+        limit = limit if limit > 0 else float(np.abs(finite).max() or 1.0)
+        return -limit, limit
+    low, high = (float(np.percentile(finite, 2.0)), float(np.percentile(finite, 98.0)))
+    return (low, high) if high > low else (low - 1.0, high + 1.0)
+
+
+def _render_image(
+    top_first: np.ndarray,
+    ramp: Sequence[tuple[float, float, float]],
+    vmin: float,
+    vmax: float,
+    *,
+    opacity: float | None = None,
+) -> pdf_map.PdfImage:
+    array = np.asarray(top_first, dtype=float)
+    step = max(1, int(math.ceil(max(array.shape) / MAX_IMAGE_PIXELS)))
+    if step > 1:
+        array = array[::step, ::step]
+    lookup = _ramp(ramp)
+    scaled = (array - vmin) / (vmax - vmin if vmax > vmin else 1.0)
+    index = np.clip(np.round(scaled * 255.0), 0, 255)
+    finite = np.isfinite(array)
+    rgb = np.empty((*array.shape, 3), dtype=np.uint8)
+    rgb[...] = BACKGROUND
+    rgb[finite] = lookup[index[finite].astype(int)]
+    alpha = None
+    if opacity is not None:
+        alpha = np.where(finite, int(round(opacity * 255)), 0).astype(np.uint8).tobytes()
+    return pdf_map.PdfImage(
+        width=array.shape[1], height=array.shape[0], rgb=rgb.tobytes(), alpha=alpha
+    )
+
+
+def _colour_bar(
+    x: float, y: float, height: float, ramp, vmin: float, vmax: float, units: str
+) -> list[str]:
+    lookup = _ramp(ramp, 64)
+    segment = height / len(lookup)
+    commands = []
+    for index, colour in enumerate(lookup):
+        fill = " ".join(f"{value / 255:.3f}" for value in colour)
+        commands.append(f"{fill} rg {x:.2f} {y + index * segment:.2f} 14 {segment + 0.2:.2f} re f")
+    commands.extend(("0 0 0 RG", "0.45 w", f"{x:.2f} {y:.2f} 14 {height:.2f} re S", "0 0 0 rg"))
+    for fraction in (0.0, 0.25, 0.5, 0.75, 1.0):
+        value = vmin + fraction * (vmax - vmin)
+        tick_y = y + fraction * height
+        commands.append(f"{x + 14:.2f} {tick_y:.2f} m {x + 18:.2f} {tick_y:.2f} l S")
+        commands.append(pdf_map.pdf_text(x + 21, tick_y - 2, _format_value(value), 6))
+    commands.append(pdf_map.pdf_text(x, y + height + 8, units, 7))
+    return commands
+
+
+def _format_value(value: float) -> str:
+    if not math.isfinite(value):
+        return "n/a"
+    magnitude = abs(value)
+    if magnitude >= 1000:
+        return f"{value:,.0f}"
+    if magnitude >= 10:
+        return f"{value:.1f}"
+    return f"{value:.3g}"
+
+
+def _vector_commands(frame: pdf_map.MapFrame, vectors: Sequence[VectorOverlay]) -> list[str]:
+    commands: list[str] = []
+    labels_left = MAX_VECTOR_LABELS
+    for overlay in vectors:
+        stroke = " ".join(f"{value:g}" for value in overlay.stroke)
+        commands.extend(
+            (
+                f"{stroke} RG",
+                f"{overlay.line_width:g} w",
+                "[3 2] 0 d" if overlay.dashed else "[] 0 d",
+            )
+        )
+        for geometry in overlay.frame.geometry:
+            if geometry is not None and not geometry.is_empty:
+                commands.extend(frame.geometry_commands(geometry))
+        commands.append("[] 0 d")
+        if overlay.label_field and overlay.label_field in overlay.frame.columns:
+            commands.append("0.15 0.15 0.15 rg")
+            for text, geometry in zip(
+                overlay.frame[overlay.label_field], overlay.frame.geometry, strict=True
+            ):
+                if labels_left <= 0 or geometry is None or geometry.is_empty or text is None:
+                    continue
+                point = geometry.representative_point()
+                inside = frame.xmin <= point.x <= frame.xmax and frame.ymin <= point.y <= frame.ymax
+                if not inside:
+                    continue
+                x, y = frame.transform(float(point.x), float(point.y))
+                commands.append(pdf_map.pdf_text(x - 4, y - 2, str(text)[:12], 5.5))
+                labels_left -= 1
+    return commands
+
+
+def _overlay_commands(
+    frame: pdf_map.MapFrame, boundary, lines, anomalies, *, label: bool, vectors=()
+) -> list[str]:
+    commands = _vector_commands(frame, vectors)
+    commands.extend(("0.1 0.1 0.35 RG", "0.5 w", "[] 0 d"))
+    for geometry in lines.geometry:
+        if geometry is not None and not geometry.is_empty:
+            commands.extend(frame.geometry_commands(geometry))
+    commands.extend(("0.75 0.05 0.05 RG", "1.2 w", "[4 3] 0 d"))
+    for geometry in boundary.geometry:
+        commands.extend(frame.geometry_commands(geometry))
+    commands.append("[] 0 d")
+    if len(anomalies):
+        commands.extend(("1 1 1 RG", "1.6 w"))
+        for point in anomalies.geometry:
+            x, y = frame.transform(float(point.x), float(point.y))
+            commands.extend(pdf_map.circle_commands(x, y, 5.0))
+        commands.extend(("0 0 0 RG", "0.7 w"))
+        for point in anomalies.geometry:
+            x, y = frame.transform(float(point.x), float(point.y))
+            commands.extend(pdf_map.circle_commands(x, y, 5.0))
+        if label:
+            commands.append("0 0 0 rg")
+            for anomaly_id, point in zip(anomalies["anomaly_id"], anomalies.geometry, strict=True):
+                x, y = frame.transform(float(point.x), float(point.y))
+                commands.append(pdf_map.pdf_text(x + 6, y + 4, str(anomaly_id), 6))
+    return commands
+
+
+def _legend(frame_top: float, anomalies, vectors: Sequence[VectorOverlay] = ()) -> list[str]:
+    commands = [pdf_map.pdf_text(LEGEND_X, frame_top, "Legend", 11)]
+    y = frame_top - 18
+    commands.extend(("0.75 0.05 0.05 RG", "1.2 w", "[4 3] 0 d"))
+    commands.append(f"{LEGEND_X:.2f} {y:.2f} m {LEGEND_X + 30:.2f} {y:.2f} l S")
+    commands.extend(("[] 0 d", "0 0 0 rg"))
+    commands.append(pdf_map.pdf_text(LEGEND_X + 38, y - 3, "Licence boundary", 8))
+    y -= 16
+    commands.extend(("0.1 0.1 0.35 RG", "0.5 w"))
+    commands.append(f"{LEGEND_X:.2f} {y:.2f} m {LEGEND_X + 30:.2f} {y:.2f} l S")
+    commands.append(pdf_map.pdf_text(LEGEND_X + 38, y - 3, "Survey lines", 8))
+    if len(anomalies):
+        y -= 16
+        commands.extend(("0 0 0 RG", "0.7 w"))
+        commands.extend(pdf_map.circle_commands(LEGEND_X + 15, y, 5.0))
+        commands.append(pdf_map.pdf_text(LEGEND_X + 38, y - 3, "Anomaly pick (AN-nnn)", 8))
+    seen: set[tuple[tuple[float, float, float], float]] = set()
+    for overlay in vectors:
+        key = (overlay.stroke, overlay.line_width)
+        if key in seen:
+            continue
+        seen.add(key)
+        y -= 16
+        stroke = " ".join(f"{value:g}" for value in overlay.stroke)
+        commands.extend((f"{stroke} RG", f"{overlay.line_width:g} w"))
+        commands.append(f"{LEGEND_X:.2f} {y:.2f} m {LEGEND_X + 30:.2f} {y:.2f} l S")
+        label = "Mapped structure" if overlay.stroke == FAULT_STROKE else "Geology unit outline"
+        commands.append(pdf_map.pdf_text(LEGEND_X + 38, y - 3, label, 8))
+    commands.extend(("0 0 0 RG", "0 0 0 rg"))
+    return commands
+
+
+def _grid_page(
+    frame: pdf_map.MapFrame,
+    top_first: np.ndarray,
+    extent: tuple[float, float, float, float],
+    *,
+    title: str,
+    subtitle: str,
+    units: str,
+    ramp,
+    stretch: str,
+    boundary,
+    lines,
+    anomalies,
+    label_anomalies: bool,
+    summary: Sequence[str],
+    page_number: int,
+    underlay: pdf_map.PdfImage | None = None,
+    vectors: Sequence[VectorOverlay] = (),
+    opacity: float | None = None,
+) -> pdf_map.PdfPage:
+    vmin, vmax = _stretch(top_first, stretch)
+    effective_opacity = opacity if opacity is not None else (GRID_OPACITY if underlay else None)
+    image = _render_image(top_first, ramp, vmin, vmax, opacity=effective_opacity)
+    images = {"Im1": image}
+    content = ["1 1 1 rg", f"0 0 {PAGE_WIDTH:.2f} {PAGE_HEIGHT:.2f} re f"]
+    content.extend(frame.open_commands())
+    if underlay is not None:
+        images["Im0"] = underlay
+        content.extend(frame.image_commands("Im0", frame.xmin, frame.ymin, frame.xmax, frame.ymax))
+    content.extend(frame.image_commands("Im1", *extent))
+    content.extend(frame.graticule_commands())
+    content.extend(
+        _overlay_commands(frame, boundary, lines, anomalies, label=label_anomalies, vectors=vectors)
+    )
+    content.extend(frame.close_commands())
+    content.extend(
+        (
+            pdf_map.pdf_text(48, 560, title, 15),
+            pdf_map.pdf_text(48, 544, subtitle, 8),
+        )
+    )
+    content.extend(_colour_bar(LEGEND_X, 300, 130, ramp, vmin, vmax, units))
+    content.extend(_legend(275, anomalies, vectors))
+    y = 190.0 if vectors else 200.0
+    for note in summary:
+        for line in textwrap.wrap(note, 34):
+            content.append(pdf_map.pdf_text(LEGEND_X, y, line, 6))
+            y -= 8.5
+        y -= 3
+    content.append(pdf_map.pdf_text(48, 30, "Provisional, non-scoring magnetic interpretation.", 8))
+    content.append(pdf_map.pdf_text(760, 30, f"Page {page_number}", 8))
+    return pdf_map.PdfPage("\n".join(content), images)
+
+
+def _merged_field_page(
+    frame: pdf_map.MapFrame,
+    top_first: np.ndarray,
+    extent: tuple[float, float, float, float],
+    *,
+    subtitle: str,
+    boundary,
+    lines,
+    anomalies,
+    airborne_coverage,
+    ground_coverage,
+    inferred_top_first: np.ndarray | None,
+    summary: Sequence[str],
+    page_number: int,
+) -> pdf_map.PdfPage:
+    """The whole surveyed area as one continuous field, in the full colour range.
+
+    Both systems contribute, so the page carries their coverage outlines: the reader has to be
+    able to see which ground the aircraft flew, which the walking magnetometer walked, and where
+    the value between readings is interpolation.
+    """
+
+    vmin, vmax = _stretch(top_first, "percentile")
+    images = {"Im1": _render_image(top_first, SPECTRUM, vmin, vmax)}
+    content = ["1 1 1 rg", f"0 0 {PAGE_WIDTH:.2f} {PAGE_HEIGHT:.2f} re f"]
+    content.extend(frame.open_commands())
+    content.extend(frame.image_commands("Im1", *extent))
+    if inferred_top_first is not None and inferred_top_first.any():
+        images["Im2"] = _hatch_image(inferred_top_first)
+        content.extend(frame.image_commands("Im2", *extent))
+    content.extend(frame.graticule_commands())
+    for coverage_frame, stroke, dashed in (
+        (airborne_coverage, (0.05, 0.05, 0.05), False),
+        (ground_coverage, (0.00, 0.35, 0.85), True),
+    ):
+        if coverage_frame is None or not len(coverage_frame):
+            continue
+        content.append("1.4 w" if not dashed else "1.6 w")
+        content.append("[6 3] 0 d" if dashed else "[] 0 d")
+        content.append("{:g} {:g} {:g} RG".format(*stroke))
+        for geometry in _coverage_outline(coverage_frame):
+            content.extend(frame.geometry_commands(geometry))
+        content.append("[] 0 d")
+    # The flight lines are deliberately left off: 150 traces across the sheet hide the very field
+    # the page exists to show, and the closed coverage outline already says where they flew.
+    content.extend(_overlay_commands(frame, boundary, lines.iloc[:0], anomalies, label=True))
+    content.extend(frame.close_commands())
+    content.extend(
+        (
+            pdf_map.pdf_text(48, 560, "Merged residual magnetic field: UAV and ground survey", 15),
+            pdf_map.pdf_text(48, 544, subtitle, 8),
+        )
+    )
+    content.extend(_colour_bar(LEGEND_X, 300, 130, SPECTRUM, vmin, vmax, "nT"))
+    y = 268.0
+    for label, swatch in (
+        ("UAV flight coverage", (0.05, 0.05, 0.05)),
+        ("Ground walking coverage", (0.00, 0.35, 0.85)),
+        ("Interpolated between readings", (0.55, 0.55, 0.55)),
+    ):
+        content.append("{:g} {:g} {:g} RG".format(*swatch))
+        content.append("1.4 w")
+        content.append(f"{LEGEND_X:.2f} {y + 3:.2f} m {LEGEND_X + 14:.2f} {y + 3:.2f} l S")
+        content.append("0 0 0 rg")
+        content.append(pdf_map.pdf_text(LEGEND_X + 19, y, label, 6))
+        y -= 12
+    y -= 6
+    for note in summary:
+        for line in textwrap.wrap(note, 34):
+            content.append(pdf_map.pdf_text(LEGEND_X, y, line, 6))
+            y -= 8.5
+        y -= 3
+    content.append(pdf_map.pdf_text(48, 30, "Provisional, non-scoring magnetic interpretation.", 8))
+    content.append(pdf_map.pdf_text(760, 30, f"Page {page_number}", 8))
+    return pdf_map.PdfPage("\n".join(content), images)
+
+
+def _coverage_outline(coverage_frame, closing_m: float = 60.0, tolerance: float = 20.0):
+    """The outer edge of a survey's coverage, as one boundary a reader can follow.
+
+    An airborne coverage polygon is the union of a buffer around every flight line. Wherever two
+    neighbouring lines fail to touch, the exterior weaves in and out between them, so the true
+    outline of 150 parallel lines is a comb with a tooth per gap. Stroked at map scale that is a
+    hatch of its own and hides the field underneath. Closing the polygon by ``closing_m`` first
+    seals gaps narrower than twice that, then interior holes are dropped and the result
+    simplified: the hatched distance-from-reading overlay already says where data is thin.
+    """
+
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    union = unary_union([g for g in coverage_frame.geometry if g is not None and not g.is_empty])
+    if union.is_empty:
+        return []
+    sealed = union.buffer(closing_m).buffer(-closing_m)
+    if sealed.is_empty:
+        sealed = union
+    pieces = sealed.geoms if sealed.geom_type == "MultiPolygon" else [sealed]
+    outlines = []
+    for piece in pieces:
+        if piece.area <= 0 or piece.geom_type != "Polygon":
+            continue
+        simplified = Polygon(piece.exterior).simplify(tolerance, preserve_topology=True)
+        if not simplified.is_empty:
+            outlines.append(simplified)
+    return outlines
+
+
+def _hatch_image(mask_top_first: np.ndarray) -> pdf_map.PdfImage:
+    """A translucent diagonal hatch over ``mask``, for ground that is inferred not measured."""
+
+    array = np.asarray(mask_top_first, dtype=bool)
+    step = max(1, int(math.ceil(max(array.shape) / MAX_IMAGE_PIXELS)))
+    if step > 1:
+        array = array[::step, ::step]
+    rows, columns = array.shape
+    row_index, column_index = np.mgrid[0:rows, 0:columns]
+    stripes = ((row_index + column_index) % 10) < 2
+    rgb = np.zeros((rows, columns, 3), dtype=np.uint8)
+    rgb[...] = 60
+    alpha = np.where(array & stripes, 170, 0).astype(np.uint8)
+    return pdf_map.PdfImage(width=columns, height=rows, rgb=rgb.tobytes(), alpha=alpha.tobytes())
+
+
+def _image_page(
+    frame: pdf_map.MapFrame,
+    image: pdf_map.PdfImage,
+    extent: tuple[float, float, float, float],
+    *,
+    title: str,
+    subtitle: str,
+    boundary,
+    lines,
+    anomalies,
+    vectors: Sequence[VectorOverlay],
+    page_number: int,
+    colour_bar: tuple | None = None,
+    legend_note: str = "",
+) -> pdf_map.PdfPage:
+    content = ["1 1 1 rg", f"0 0 {PAGE_WIDTH:.2f} {PAGE_HEIGHT:.2f} re f"]
+    content.extend(frame.open_commands())
+    content.extend(frame.image_commands("Im0", *extent))
+    content.extend(frame.graticule_commands())
+    content.extend(
+        _overlay_commands(frame, boundary, lines, anomalies, label=True, vectors=vectors)
+    )
+    content.extend(frame.close_commands())
+    content.extend((pdf_map.pdf_text(48, 560, title, 14), pdf_map.pdf_text(48, 544, subtitle, 8)))
+    legend_top = 455.0
+    if colour_bar is not None:
+        ramp, vmin, vmax, units = colour_bar
+        content.extend(_colour_bar(LEGEND_X, 300, 130, ramp, vmin, vmax, units))
+        legend_top = 275.0
+    content.extend(_legend(legend_top, anomalies, vectors))
+    y = legend_top - 110
+    for line in textwrap.wrap(legend_note, 34):
+        content.append(pdf_map.pdf_text(LEGEND_X, y, line, 6))
+        y -= 8.5
+    content.append(
+        pdf_map.pdf_text(48, 30, "Context layer from registered inputs; see sources page.", 8)
+    )
+    content.append(pdf_map.pdf_text(760, 30, f"Page {page_number}", 8))
+    return pdf_map.PdfPage("\n".join(content), {"Im0": image})
+
+
+def _ordered_slices(paths: Sequence[Path]) -> list[Path]:
+    def depth(path: Path) -> float:
+        match = re.search(r"_Depth_(\d+)m", path.name)
+        return float(match.group(1)) if match else float("inf")
+
+    return sorted(paths, key=lambda path: (depth(path), path.name))[:12]
+
+
+def _inversion_slice_page(
+    frame, path: Path, subtitle, boundary, lines, anomalies, page_number, underlay
+):
+    import rasterio
+
+    try:
+        with rasterio.open(path) as dataset:
+            array = dataset.read(1).astype(float)
+            if dataset.nodata is not None:
+                array[array == dataset.nodata] = np.nan
+            extent = (
+                float(dataset.bounds.left),
+                float(dataset.bounds.bottom),
+                float(dataset.bounds.right),
+                float(dataset.bounds.top),
+            )
+    except (OSError, ValueError):
+        return None
+    if not np.isfinite(array).any():
+        return None
+    match = re.match(r"(?P<scope>.+?)_(?P<label>.+?)_Depth_(?P<depth>\d+)m_v01", path.stem)
+    if match:
+        title = (
+            f"Inversion {match['label'].replace('_', ' ')} at {int(match['depth'])} m depth "
+            f"({match['scope']})"
+        )
+    else:
+        title = path.stem
+    positive = bool(np.nanmin(array) >= 0)
+    return _grid_page(
+        frame,
+        array,
+        extent,
+        title=title,
+        subtitle=subtitle,
+        units="SI (susceptibility)" if "scalar" in path.stem.casefold() else "model units",
+        ramp=SEQUENTIAL if positive else DIVERGING,
+        stretch="positive" if positive else "symmetric",
+        boundary=boundary,
+        lines=lines,
+        anomalies=anomalies,
+        label_anomalies=False,
+        summary=(),
+        page_number=page_number,
+        underlay=underlay,
+    )
+
+
+def _table_pages(anomalies, subtitle: str, epsg: int, first_page: int) -> list[pdf_map.PdfPage]:
+    columns = (
+        ("ID", 48),
+        ("Easting m", 90),
+        ("Northing m", 158),
+        ("Latitude", 232),
+        ("Longitude", 296),
+        ("Res TMI nT", 364),
+        ("Pol.", 428),
+        ("AS nT/m", 462),
+        ("Tilt deg", 522),
+        ("1VD nT/m", 574),
+        ("Footprint m", 636),
+        ("Class", 700),
+        ("Block", 748),
+    )
+    rows = list(anomalies.itertuples(index=False)) if len(anomalies) else []
+    chunks = [
+        rows[i : i + TABLE_ROWS_PER_PAGE] for i in range(0, len(rows), TABLE_ROWS_PER_PAGE)
+    ] or [[]]
+    pages = []
+    for chunk_index, chunk in enumerate(chunks):
+        content = [
+            "1 1 1 rg",
+            f"0 0 {PAGE_WIDTH:.2f} {PAGE_HEIGHT:.2f} re f",
+            "0 0 0 rg",
+            pdf_map.pdf_text(48, 560, "Anomaly picks with coordinates", 15),
+            pdf_map.pdf_text(48, 544, f"{subtitle}  |  coordinates in EPSG:{epsg} and WGS84", 8),
+        ]
+        header_y = 515.0
+        for label, x in columns:
+            content.append(pdf_map.pdf_text(x, header_y, label, 7))
+        content.extend(("0 0 0 RG", "0.5 w", f"48 {header_y - 4:.2f} m 794 {header_y - 4:.2f} l S"))
+        y = header_y - 16
+        if not chunk:
+            content.append(
+                pdf_map.pdf_text(
+                    48, y, "No anomaly exceeded the robust threshold inside the licence.", 8
+                )
+            )
+        for row in chunk:
+            values = (
+                str(row.anomaly_id),
+                f"{row.easting_m:,.1f}",
+                f"{row.northing_m:,.1f}",
+                f"{row.latitude:.6f}",
+                f"{row.longitude:.6f}",
+                _format_value(row.residual_tmi_nt),
+                str(getattr(row, "polarity", ""))[:3],
+                _format_value(row.analytic_signal_nt_m),
+                _format_value(row.tilt_deg),
+                _format_value(row.first_vertical_derivative_nt_m),
+                _format_value(row.footprint_m),
+                str(row.strength),
+                str(row.block_id),
+            )
+            for (_label, x), value in zip(columns, values, strict=True):
+                content.append(pdf_map.pdf_text(x, y, value, 7))
+            y -= 14
+        note_y = 70.0
+        for line in textwrap.wrap(INTERPRETATION_CAVEAT, 150):
+            content.append(pdf_map.pdf_text(48, note_y, line, 7))
+            note_y -= 9
+        content.append(pdf_map.pdf_text(760, 30, f"Page {first_page + chunk_index}", 8))
+        pages.append(pdf_map.PdfPage("\n".join(content)))
+    return pages
+
+
+def _body_colour(body: dict, index: int = 0) -> tuple[float, float, float]:
+    return iso_bodies.body_colour(body.get("quantity"), body.get("percentile"), index)
+
+
+def _oblique_page(
+    residual: np.ndarray,
+    extent: tuple[float, float, float, float],
+    bodies: Sequence[dict],
+    boundary,
+    surface_elevation_m: float,
+    *,
+    subtitle: str,
+    epsg: int,
+    page_number: int,
+) -> pdf_map.PdfPage:
+    """Oblique 3-D view: the residual map as a translucent ground surface over the bodies."""
+
+    project = iso_bodies.oblique_projection()
+    xmin, ymin, xmax, ymax = extent
+    surfaces = []
+    all_points = [
+        np.array(
+            [
+                [xmin, ymin, surface_elevation_m],
+                [xmax, ymin, surface_elevation_m],
+                [xmax, ymax, surface_elevation_m],
+                [xmin, ymax, surface_elevation_m],
+            ]
+        )
+    ]
+    for index, body in enumerate(bodies):
+        points, faces = iso_bodies.read_surface(body["path"])
+        surfaces.append((points, faces, _body_colour(body, index)))
+        all_points.append(points)
+    stacked = np.vstack(all_points)
+    depth_span = max(surface_elevation_m - float(stacked[:, 2].min()), 1.0)
+    horizontal_span = max(xmax - xmin, ymax - ymin, 1.0)
+    exaggeration = float(np.clip(0.35 * horizontal_span / depth_span, 1.0, 3.0))
+
+    def lift(z):
+        return (
+            surface_elevation_m + (np.asarray(z, dtype=float) - surface_elevation_m) * exaggeration
+        )
+
+    projected = [project(p[:, 0], p[:, 1], lift(p[:, 2])) for p in all_points]
+    px = np.concatenate([item[0] for item in projected])
+    py = np.concatenate([item[1] for item in projected])
+    panel = (48.0, 70.0, 590.0, 455.0)
+    span_x = max(px.max() - px.min(), 1e-6)
+    span_y = max(py.max() - py.min(), 1e-6)
+    scale = min(panel[2] / span_x, panel[3] / span_y) * 0.92
+    offset_x = panel[0] + (panel[2] - span_x * scale) / 2 - px.min() * scale
+    offset_y = panel[1] + (panel[3] - span_y * scale) / 2 - py.min() * scale
+
+    def to_page(e, n, z):
+        x, y, depth = project(e, n, lift(z))
+        return x * scale + offset_x, y * scale + offset_y, depth
+
+    content = ["1 1 1 rg", f"0 0 {PAGE_WIDTH:.2f} {PAGE_HEIGHT:.2f} re f"]
+    content.extend(
+        ("0.97 0.97 0.97 rg", f"{panel[0]:.2f} {panel[1]:.2f} {panel[2]:.2f} {panel[3]:.2f} re f")
+    )
+    # Triangles, farthest first.
+    light = np.array([0.3, 0.4, 0.85])
+    light /= np.linalg.norm(light)
+    triangles = []
+    for points, faces, colour in surfaces:
+        a, b, c = points[faces[:, 0]], points[faces[:, 1]], points[faces[:, 2]]
+        normals = np.cross(b - a, c - a)
+        norms = np.linalg.norm(normals, axis=1)
+        normals = normals / np.where(norms > 0, norms, 1.0)[:, None]
+        shade = 0.35 + 0.65 * np.abs(normals @ light)
+        centroid = (a + b + c) / 3.0
+        _x, _y, depth = to_page(centroid[:, 0], centroid[:, 1], centroid[:, 2])
+        corners = [to_page(p[:, 0], p[:, 1], p[:, 2]) for p in (a, b, c)]
+        for index in range(len(faces)):
+            triangles.append(
+                (
+                    float(depth[index]),
+                    tuple(
+                        float(value)
+                        for value in (
+                            colour[0] * shade[index],
+                            colour[1] * shade[index],
+                            colour[2] * shade[index],
+                        )
+                    ),
+                    tuple((float(corner[0][index]), float(corner[1][index])) for corner in corners),
+                )
+            )
+    triangles.sort(key=lambda item: -item[0])
+    for _depth, colour, corners in triangles:
+        content.append(
+            f"{colour[0]:.3f} {colour[1]:.3f} {colour[2]:.3f} rg "
+            f"{corners[0][0]:.2f} {corners[0][1]:.2f} m {corners[1][0]:.2f} {corners[1][1]:.2f} l "
+            f"{corners[2][0]:.2f} {corners[2][1]:.2f} l h f"
+        )
+    # Translucent residual map hung at the ground surface.
+    image = _render_image(
+        np.flipud(residual), DIVERGING, *_stretch(residual, "symmetric"), opacity=0.55
+    )
+    p00 = to_page(xmin, ymin, surface_elevation_m)
+    p10 = to_page(xmax, ymin, surface_elevation_m)
+    p01 = to_page(xmin, ymax, surface_elevation_m)
+    content.extend(
+        (
+            "q",
+            f"{p10[0] - p00[0]:.3f} {p10[1] - p00[1]:.3f} {p01[0] - p00[0]:.3f} {p01[1] - p00[1]:.3f} "
+            f"{p00[0]:.3f} {p00[1]:.3f} cm",
+            "/Im0 Do",
+            "Q",
+        )
+    )
+    # Licence boundary on the surface and the map frame edges.
+    content.extend(("0.75 0.05 0.05 RG", "1.0 w", "[4 3] 0 d"))
+    for geometry in boundary.geometry:
+        for ring in iso_bodies._rings(geometry):
+            coords = np.asarray(ring, dtype=float)
+            x, y, _ = to_page(coords[:, 0], coords[:, 1], np.full(len(coords), surface_elevation_m))
+            content.append(
+                f"{x[0]:.2f} {y[0]:.2f} m "
+                + " ".join(f"{px:.2f} {py:.2f} l" for px, py in zip(x[1:], y[1:], strict=True))
+                + " S"
+            )
+    content.extend(("[] 0 d", "0.2 0.2 0.2 RG", "0.6 w"))
+    corners_world = [(xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax)]
+    frame_page = [to_page(e, n, surface_elevation_m) for e, n in corners_world]
+    content.append(
+        f"{frame_page[0][0]:.2f} {frame_page[0][1]:.2f} m "
+        + " ".join(f"{x:.2f} {y:.2f} l" for x, y, _ in frame_page[1:])
+        + " h S"
+    )
+    # Vertical drop lines with elevation ticks, and corner coordinates.
+    z_floor = float(stacked[:, 2].min())
+    content.extend(("0.35 0.35 0.35 RG", "0.5 w", "[2 2] 0 d"))
+    for e, n in corners_world:
+        top = to_page(e, n, surface_elevation_m)
+        bottom = to_page(e, n, z_floor)
+        content.append(f"{top[0]:.2f} {top[1]:.2f} m {bottom[0]:.2f} {bottom[1]:.2f} l S")
+    content.extend(("[] 0 d", "0 0 0 rg"))
+    e, n = corners_world[1]
+    for z in np.linspace(z_floor, surface_elevation_m, 5):
+        x, y, _ = to_page(e, n, z)
+        content.append(f"0.35 0.35 0.35 RG {x:.2f} {y:.2f} m {x + 4:.2f} {y:.2f} l S")
+        content.append(pdf_map.pdf_text(x + 6, y - 2, f"{z:.0f} m", 6))
+    for (e, n), (x, y, _) in zip(corners_world, frame_page, strict=True):
+        content.append(pdf_map.pdf_text(x - 30, y + 4, f"E {e:.0f}  N {n:.0f}", 5.5))
+    content.extend(
+        (
+            pdf_map.pdf_text(
+                48, 560, "Oblique 3-D view: inversion bodies beneath the residual field", 15
+            ),
+            pdf_map.pdf_text(48, 544, subtitle, 8),
+            pdf_map.pdf_text(LEGEND_X, 455, "Bodies", 11),
+        )
+    )
+    y = 437.0
+    for index, body in enumerate(bodies):
+        colour = _body_colour(body, index)
+        content.append(
+            f"{colour[0]:.3f} {colour[1]:.3f} {colour[2]:.3f} rg {LEGEND_X:.2f} {y - 4:.2f} 12 10 re f"
+        )
+        content.append("0 0 0 rg")
+        depth_text = (
+            f"top {body['depth_to_top_m']:.0f} m below ground"
+            if body.get("depth_to_top_m") is not None
+            and math.isfinite(float(body["depth_to_top_m"]))
+            else "depth to top n/a"
+        )
+        for line_index, text in enumerate(
+            (
+                f"{body['scope']} {body['quantity']} p{int(body['percentile'])}",
+                f">= {body['level']:.4g}; {depth_text}",
+            )
+        ):
+            content.append(pdf_map.pdf_text(LEGEND_X + 18, y - line_index * 9, text, 6.5))
+        y -= 26
+    notes = (
+        f"View from the south-west, tilted 32 deg; vertical exaggeration x{exaggeration:.1f}.",
+        f"Ground surface (residual map) at {surface_elevation_m:.0f} m elevation; drop lines reach {z_floor:.0f} m.",
+        f"Coordinates EPSG:{epsg}; corner labels are projected metres.",
+        "Isosurfaces of a provisional, non-unique inversion: magnetisation contrast, not ore.",
+    )
+    for note in notes:
+        for line in textwrap.wrap(note, 34):
+            content.append(pdf_map.pdf_text(LEGEND_X, y, line, 6))
+            y -= 8.5
+        y -= 3
+    content.append(pdf_map.pdf_text(760, 30, f"Page {page_number}", 8))
+    return pdf_map.PdfPage("\n".join(content), {"Im0": image})
+
+
+def _footprint_page(
+    frame: pdf_map.MapFrame,
+    residual_top_first: np.ndarray,
+    extent: tuple[float, float, float, float],
+    bodies: Sequence[dict],
+    boundary,
+    lines,
+    *,
+    subtitle: str,
+    page_number: int,
+) -> pdf_map.PdfPage:
+    """Map of body footprints with depth to top, over a muted residual field."""
+
+    import geopandas as gpd
+
+    vmin, vmax = _stretch(residual_top_first, "symmetric")
+    image = _render_image(residual_top_first, DIVERGING, vmin, vmax, opacity=0.45)
+    content = ["1 1 1 rg", f"0 0 {PAGE_WIDTH:.2f} {PAGE_HEIGHT:.2f} re f"]
+    content.extend(frame.open_commands())
+    content.extend(frame.image_commands("Im1", *extent))
+    content.extend(frame.graticule_commands())
+    content.extend(("0.1 0.1 0.35 RG", "0.4 w", "[] 0 d"))
+    for geometry in lines.geometry:
+        if geometry is not None and not geometry.is_empty:
+            content.extend(frame.geometry_commands(geometry))
+    legend_rows = []
+    seen_files: set[Path] = set()
+    for index, body in enumerate(bodies):
+        colour = _body_colour(body, index)
+        gpkg = body["path"].parent / f"{body['scope']}_Inversion_Body_Footprints_v01.gpkg"
+        if not gpkg.is_file():
+            continue
+        try:
+            footprints = gpd.read_file(gpkg, layer="inversion_body_footprints")
+        except Exception:  # noqa: BLE001 - a missing layer only loses this body's footprint
+            continue
+        stem = Path(body["ply"]).stem
+        own = (
+            footprints[footprints["body"].astype(str) == stem]
+            if "body" in footprints
+            else footprints
+        )
+        if own.empty:
+            continue
+        seen_files.add(gpkg)
+        content.extend((f"{colour[0]:.3f} {colour[1]:.3f} {colour[2]:.3f} RG", "1.3 w"))
+        for geometry in own.geometry:
+            content.extend(frame.geometry_commands(geometry))
+        content.append(f"{colour[0]:.3f} {colour[1]:.3f} {colour[2]:.3f} rg")
+        for depth, geometry in zip(own["depth_to_top_m"], own.geometry, strict=True):
+            point = geometry.representative_point()
+            x, y = frame.transform(float(point.x), float(point.y))
+            label = f"top {depth:.0f} m" if math.isfinite(float(depth)) else "top n/a"
+            content.append(pdf_map.pdf_text(x - 12, y - 2, label, 6))
+        legend_rows.append(
+            (colour, f"{body['scope']} {body['quantity']} p{int(body['percentile'])}")
+        )
+    content.extend(("0.75 0.05 0.05 RG", "1.2 w", "[4 3] 0 d"))
+    for geometry in boundary.geometry:
+        content.extend(frame.geometry_commands(geometry))
+    content.append("[] 0 d")
+    content.extend(frame.close_commands())
+    content.extend(
+        (
+            pdf_map.pdf_text(
+                48, 560, "Inversion body footprints and depth to top (m below ground)", 15
+            ),
+            pdf_map.pdf_text(48, 544, subtitle, 8),
+            pdf_map.pdf_text(LEGEND_X, 455, "Footprints", 11),
+        )
+    )
+    y = 437.0
+    for colour, label in legend_rows:
+        content.append(
+            f"{colour[0]:.3f} {colour[1]:.3f} {colour[2]:.3f} RG 1.3 w {LEGEND_X:.2f} {y:.2f} m {LEGEND_X + 30:.2f} {y:.2f} l S"
+        )
+        content.append("0 0 0 rg")
+        content.append(pdf_map.pdf_text(LEGEND_X + 38, y - 3, label, 7))
+        y -= 16
+    for note in (
+        "A footprint is where the smoothed body exceeds its level at any depth; the label is the shallowest depth to its top within the polygon.",
+        "Residual field shown muted underneath for position.",
+        INTERPRETATION_CAVEAT,
+    ):
+        for line in textwrap.wrap(note, 34):
+            content.append(pdf_map.pdf_text(LEGEND_X, y - 10, line, 6))
+            y -= 8.5
+        y -= 4
+    content.append(pdf_map.pdf_text(760, 30, f"Page {page_number}", 8))
+    return pdf_map.PdfPage("\n".join(content), {"Im1": image})
+
+
+def _sources_page(
+    context: AtlasContext, vectors: Sequence[VectorOverlay], subtitle: str, page_number: int
+) -> pdf_map.PdfPage:
+    content = [
+        "1 1 1 rg",
+        f"0 0 {PAGE_WIDTH:.2f} {PAGE_HEIGHT:.2f} re f",
+        "0 0 0 rg",
+        pdf_map.pdf_text(48, 560, "Context layers and their sources", 15),
+        pdf_map.pdf_text(48, 544, subtitle, 8),
+    ]
+    y = 512.0
+    content.append(
+        pdf_map.pdf_text(
+            48,
+            y,
+            "Every context layer is a registered input of this exploration area; the register "
+            "number identifies it.",
+            8,
+        )
+    )
+    y -= 18
+    for source in context.sources:
+        for line in textwrap.wrap(source, 130):
+            content.append(pdf_map.pdf_text(48, y, line, 7.5))
+            y -= 11
+    if vectors:
+        y -= 8
+        content.append(pdf_map.pdf_text(48, y, "Vector layers drawn inside this map frame:", 8))
+        y -= 14
+        for overlay in vectors:
+            content.append(
+                pdf_map.pdf_text(
+                    60,
+                    y,
+                    f"{overlay.name}: {len(overlay.frame)} feature(s)"
+                    + (f", labelled by {overlay.label_field}" if overlay.label_field else ""),
+                    7.5,
+                )
+            )
+            y -= 11
+    y -= 10
+    for line in textwrap.wrap(
+        "Imagery and ASTER ratios are orientation and alteration context; they carry no magnetic "
+        "meaning. Geology outlines are as digitised in the registered geology package.",
+        130,
+    ):
+        content.append(pdf_map.pdf_text(48, y, line, 7))
+        y -= 9
+    content.append(pdf_map.pdf_text(760, 30, f"Page {page_number}", 8))
+    return pdf_map.PdfPage("\n".join(content))
+
+
+def _pick_basis(anomalies) -> str:
+    if len(anomalies) and "pick_basis" in anomalies:
+        basis = str(anomalies["pick_basis"].iloc[0])
+        return basis.replace("_", " ")
+    return "residual tmi"

@@ -594,8 +594,8 @@ def test_phase03_merges_multiple_exact_sources_into_one_canonical_layer(raw_arch
     assert phase._ingested_layers.count("mineral_occurrences_point") == 1
 
 
-def test_phase03_never_discovers_nearby_ai_handoff_evidence(raw_archive):
-    """Rich AI review lineage is not discovered or normalized because of file proximity."""
+def test_phase03_never_discovers_nearby_unregistered_evidence(raw_archive):
+    """Rich-looking evidence is not discovered or normalized because of file proximity."""
 
     import geopandas as gpd
     from shapely.geometry import LineString, MultiLineString
@@ -610,14 +610,11 @@ def test_phase03_never_discovers_nearby_ai_handoff_evidence(raw_archive):
     phase.prepare(ctx)
     source = paths.phase_dir(config.output_root, "03") / "01_Input_Working_Copy"
     source.mkdir(parents=True, exist_ok=True)
-    tagged = source / "accepted-ai-evidence.gpkg"
+    tagged = source / "unregistered-evidence.gpkg"
     gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {
             "feature_id": ["BUD-STR-ACCEPTED"],
-            "proposal_state": ["AI_DRAFT"],
-            "review_state": ["HUMAN_REVIEWED"],
-            "evidence_state": ["ACCEPTED_EVIDENCE"],
-            "request_fingerprint": ["a" * 64],
+            "source_label": ["unregistered nearby file"],
             "geometry": [MultiLineString([LineString([(500000, 5200000), (500100, 5200100)])])],
         },
         crs=f"EPSG:{config.target_epsg}",

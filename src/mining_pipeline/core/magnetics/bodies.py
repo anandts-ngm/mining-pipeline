@@ -1,0 +1,1220 @@
+"""Smooth 3-D bodies from the inversion voxel models.
+
+The octree inversion mesh is resampled onto a regular grid, lightly smoothed, and contoured with
+marching cubes at percentile levels of the magnetisation amplitude (or susceptibility). The result
+is a set of closed triangulated surfaces in projected coordinates and metres of elevation, so they
+sit exactly beneath the 2-D maps. Each body is written as PLY and OBJ (any 3-D viewer, ParaView,
+Blender), as a MultiPolygon Z GeoPackage layer that QGIS draws natively in its 3-D map, its
+footprint and depth-to-top are written as GeoPackage polygons, and a self-contained interactive
+WebGL scene (no external libraries) shows the bodies under the residual field image. Like the
+voxels these are provisional, non-unique interpretations of magnetisation contrast, not ore bodies.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import math
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import numpy as np
+
+from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+
+BODY_LEVELS: tuple[float, ...] = (90.0, 97.0)
+MAX_TRIANGLES = 40_000
+#: Fallback cycle for a quantity the palette below does not name.
+BODY_COLOURS = ((0.98, 0.62, 0.15), (0.80, 0.12, 0.10), (0.45, 0.05, 0.35))
+#: Hue by quantity, shade by level: (wider halo, tighter core). Two quantities at two levels make
+#: four surfaces, so cycling a three-colour palette by index gave two of them the same colour.
+QUANTITY_COLOURS: dict[str, tuple[tuple[float, float, float], tuple[float, float, float]]] = {
+    "mvi_amplitude": ((0.99, 0.74, 0.38), (0.88, 0.30, 0.05)),
+    "susceptibility": ((0.55, 0.78, 0.92), (0.10, 0.35, 0.70)),
+}
+
+
+def body_colour(quantity=None, percentile=None, index: int = 0) -> tuple[float, float, float]:
+    """Display colour for one body surface, consistent across scene, atlas and QGIS.
+
+    The two quantities are told apart by hue and the two levels by shade, so a reader never has to
+    check a legend to know whether an orange shell is magnetisation amplitude or susceptibility.
+    """
+
+    shades = QUANTITY_COLOURS.get(str(quantity or "").casefold())
+    if shades is None:
+        return BODY_COLOURS[index % len(BODY_COLOURS)]
+    core = percentile is not None and float(percentile) >= max(BODY_LEVELS)
+    return shades[1] if core else shades[0]
+
+
+#: GeoPackage layer holding each body as a MultiPolygon Z surface.
+BODIES_LAYER = "inversion_bodies"
+#: Companion table: one row per connected part of a body, with its measured dimensions.
+PARTS_LAYER = "inversion_body_parts"
+BODY_CAVEAT = (
+    "Isosurfaces of a provisional, non-unique inversion; they outline magnetisation "
+    "contrast, not mineralisation or ore."
+)
+
+
+@dataclass(frozen=True)
+class IsoBody:
+    quantity: str
+    level: float
+    percentile: float
+    vertex_count: int
+    face_count: int
+    volume_m3: float
+    elevation_top_m: float
+    elevation_bottom_m: float
+    depth_to_top_m: float
+    centroid_easting_m: float
+    centroid_northing_m: float
+    centroid_elevation_m: float
+    ply: str
+    obj: str
+
+
+def build_regular_grid(centres, widths, values, *, cell: float):
+    """Paint octree cells onto a regular (z, y, x) grid of ``cell`` metres; NaN where no cell."""
+
+    centres = np.asarray(centres, dtype=float)
+    widths = np.asarray(widths, dtype=float)
+    values = np.asarray(values, dtype=float)
+    finite = np.isfinite(values)
+    if not finite.any():
+        raise MagneticCampaignError("inversion model has no finite cells to contour")
+    low = centres[finite] - widths[finite] / 2.0
+    high = centres[finite] + widths[finite] / 2.0
+    origin = np.floor(low.min(axis=0) / cell) * cell
+    extent = np.ceil((high.max(axis=0) - origin) / cell).astype(int)
+    nx, ny, nz = (int(max(1, value)) for value in extent)
+    grid = np.full((nz, ny, nx), np.nan, dtype=float)
+    order = np.argsort(-widths[finite].max(axis=1))  # large cells first, refinements overwrite
+    starts = np.floor((low - origin) / cell + 1e-6).astype(int)
+    stops = np.ceil((high - origin) / cell - 1e-6).astype(int)
+    for index in order:
+        sx, sy, sz = starts[index]
+        ex, ey, ez = stops[index]
+        grid[
+            max(sz, 0) : max(ez, sz + 1),
+            max(sy, 0) : max(ey, sy + 1),
+            max(sx, 0) : max(ex, sx + 1),
+        ] = values[finite][index]
+    return grid, tuple(float(value) for value in origin), float(cell)
+
+
+def mask_above_terrain(grid: np.ndarray, origin, cell: float, terrain_of) -> np.ndarray:
+    """Blank regular-grid cells whose centre lies above the ground surface.
+
+    Octree cells near the surface can be hundreds of metres across; a cell whose centre is just
+    below topography extends well into the air, and painting it onto the regular grid would put
+    body material above ground and make depth-to-top negative.
+    """
+
+    nz, ny, nx = grid.shape
+    xs = origin[0] + (np.arange(nx) + 0.5) * cell
+    ys = origin[1] + (np.arange(ny) + 0.5) * cell
+    xx, yy = np.meshgrid(xs, ys)
+    terrain = np.asarray(terrain_of(xx.ravel(), yy.ravel()), dtype=float).reshape(ny, nx)
+    ceiling = np.where(np.isfinite(terrain), terrain, np.inf)
+    z_centres = origin[2] + (np.arange(nz) + 0.5) * cell
+    above = z_centres[:, None, None] > ceiling[None, :, :]
+    masked = grid.copy()
+    masked[above] = np.nan
+    return masked
+
+
+def mask_outside_core(
+    grid: np.ndarray, origin, cell: float, terrain_of, max_depth_m: float | None, footprint
+) -> np.ndarray:
+    """Blank cells below ``max_depth_m`` under ground or in columns outside ``footprint``."""
+
+    if max_depth_m is None and footprint is None:
+        return grid
+    nz, ny, nx = grid.shape
+    xs = origin[0] + (np.arange(nx) + 0.5) * cell
+    ys = origin[1] + (np.arange(ny) + 0.5) * cell
+    xx, yy = np.meshgrid(xs, ys)
+    masked = grid.copy()
+    if max_depth_m is not None:
+        terrain = np.asarray(terrain_of(xx.ravel(), yy.ravel()), dtype=float).reshape(ny, nx)
+        floor = np.where(np.isfinite(terrain), terrain - float(max_depth_m), -np.inf)
+        z_centres = origin[2] + (np.arange(nz) + 0.5) * cell
+        masked[z_centres[:, None, None] < floor[None, :, :]] = np.nan
+    if footprint is not None and not footprint.is_empty:
+        from shapely import contains_xy
+
+        inside = contains_xy(footprint, xx.ravel(), yy.ravel()).reshape(ny, nx)
+        masked[:, ~inside] = np.nan
+    return masked
+
+
+def _json_safe(value):
+    """Recursively replace non-finite floats with ``None`` so the output is strict JSON.
+
+    ``json.dumps`` writes ``NaN`` by default, which Python reads back but browsers and QGIS
+    reject; an unclosed surface has no volume, and that must not break the scene page.
+    """
+
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, (float, np.floating)):
+        return float(value) if math.isfinite(float(value)) else None
+    if isinstance(value, np.integer):
+        return int(value)
+    return value
+
+
+def body_surface_geometry(points: np.ndarray, faces: np.ndarray):
+    """The triangulated surface as a shapely MultiPolygon Z, one polygon per triangle.
+
+    QGIS renders MultiPolygon Z features in its 3-D map with a polygon symbol clamped to the
+    vertex elevations, so this is how the smooth body reaches a QGIS user without plugins.
+    """
+
+    import shapely
+
+    triangles = np.asarray(points, dtype=float)[np.asarray(faces, dtype=np.int64)]
+    if triangles.size == 0:
+        return shapely.MultiPolygon()
+    return shapely.multipolygons(shapely.polygons(triangles))
+
+
+def smooth_grid(grid: np.ndarray, sigma_cells: float = 1.0) -> np.ndarray:
+    """Normalised Gaussian smoothing that ignores NaN cells and leaves them NaN."""
+
+    from scipy import ndimage
+
+    if sigma_cells <= 0:
+        return grid
+    finite = np.isfinite(grid)
+    filled = np.where(finite, grid, 0.0)
+    numerator = ndimage.gaussian_filter(filled, sigma_cells, mode="nearest")
+    weight = ndimage.gaussian_filter(finite.astype(float), sigma_cells, mode="nearest")
+    with np.errstate(invalid="ignore", divide="ignore"):
+        smoothed = numerator / weight
+    smoothed[~finite] = np.nan
+    return smoothed
+
+
+def extract_isosurface(grid: np.ndarray, origin, cell: float, level: float):
+    """Closed triangulated surface (E, N, Z vertices) where the grid exceeds ``level``."""
+
+    from skimage import measure
+
+    finite = np.isfinite(grid)
+    if not finite.any() or np.nanmax(grid) <= level:
+        return None
+    floor = min(float(np.nanmin(grid)), level) - abs(level) - 1.0
+    volume = np.where(finite, grid, floor)
+    volume = np.pad(volume, 1, mode="constant", constant_values=floor)
+    try:
+        vertices, faces, _normals, _values = measure.marching_cubes(
+            volume, level=level, spacing=(cell, cell, cell), allow_degenerate=False
+        )
+    except (ValueError, RuntimeError):
+        return None
+    if not len(faces):
+        return None
+    # marching_cubes returns (z, y, x) index coordinates; shift for the padding cell.
+    world = np.column_stack(
+        (
+            origin[0] + vertices[:, 2] - cell,
+            origin[1] + vertices[:, 1] - cell,
+            origin[2] + vertices[:, 0] - cell,
+        )
+    )
+    return _tidy_surface(world, faces)
+
+
+def _tidy_surface(vertices: np.ndarray, faces: np.ndarray):
+    import pyvista as pv
+
+    cells = np.column_stack((np.full(len(faces), 3), faces)).ravel()
+    surface = pv.PolyData(vertices, cells).clean()
+    # Cleaning merges coincident points, which can collapse a sliver triangle into a line or a
+    # vertex cell; keep polygon cells only, then make sure every polygon is a triangle.
+    surface = pv.PolyData(surface.points, faces=surface.faces).clean().triangulate()
+    if surface.n_cells == 0 or not surface.is_all_triangles:
+        return None
+    try:
+        if surface.n_cells > MAX_TRIANGLES:
+            surface = surface.decimate_pro(
+                1.0 - MAX_TRIANGLES / surface.n_cells, preserve_topology=True
+            )
+        surface = surface.smooth_taubin(n_iter=20, pass_band=0.1)
+    except (ValueError, RuntimeError):
+        # Decimation or smoothing is cosmetic; a body that resists them is still a body.
+        pass
+    surface = surface.compute_normals(consistent_normals=True, auto_orient_normals=True)
+    return surface
+
+
+#: A part smaller than this is a speck of the isosurface, not a body worth measuring.
+MIN_PART_CELLS = 8
+#: Strike only means something for an elongated part. Below this length-to-width ratio the long
+#: axis is set by noise: a brute-force search over directions disagrees with it by tens of degrees
+#: on near-round parts while matching within a few degrees on elongated ones.
+MIN_STRIKE_ELONGATION = 1.3
+
+
+def part_metrics(surface, terrain_of, *, min_cells: int = MIN_PART_CELLS) -> list[dict]:
+    """Measure every connected part of an isosurface, largest first.
+
+    An isosurface at one threshold is usually several separate blobs, so a single length and width
+    for the whole surface would describe nothing. Each part is measured on its own: enclosed volume
+    where the mesh is watertight, depth below the ground directly above it, and plan dimensions
+    along the part's own principal axes, which is its strike and the width across it.
+    """
+
+    import numpy as np
+
+    if surface is None or surface.n_cells == 0:
+        return []
+    labelled = surface.connectivity("all")
+    ids = np.asarray(labelled.point_data["RegionId"], dtype=int)
+    parts: list[dict] = []
+    for region in range(int(ids.max()) + 1 if ids.size else 0):
+        component = (
+            labelled.extract_points(ids == region, adjacent_cells=True)
+            .extract_surface(algorithm="dataset_surface")
+            .clean()
+        )
+        if component.n_cells < min_cells:
+            continue
+        points = np.asarray(component.points, dtype=float)
+        ground = np.asarray(terrain_of(points[:, 0], points[:, 1]), dtype=float)
+        depth = ground - points[:, 2]
+        centre = points.mean(axis=0)
+        plan = points[:, :2] - centre[:2]
+        _u, _s, axes = np.linalg.svd(plan - plan.mean(axis=0), full_matrices=False)
+        projected = plan @ axes.T
+        closed = component.n_open_edges == 0
+        shallowest = (
+            int(np.nanargmin(depth)) if np.isfinite(depth).any() else int(points[:, 2].argmax())
+        )
+        length, width = float(np.ptp(projected[:, 0])), float(np.ptp(projected[:, 1]))
+        elongation = length / width if width > 0 else float("inf")
+        parts.append(
+            {
+                "volume_m3": float(abs(component.volume)) if closed else float("nan"),
+                "closed": closed,
+                "face_count": int(component.n_cells),
+                "depth_to_top_m": float(np.nanmin(depth))
+                if np.isfinite(depth).any()
+                else float("nan"),
+                "depth_to_base_m": float(np.nanmax(depth))
+                if np.isfinite(depth).any()
+                else float("nan"),
+                "strike_length_m": length,
+                "across_strike_width_m": width,
+                "vertical_extent_m": float(np.ptp(points[:, 2])),
+                "elongation": elongation,
+                # Azimuth clockwise from north, modulo 180 because a strike has no sense of
+                # direction. Null where the part is too round for a long axis to mean anything.
+                "strike_azimuth_deg": (
+                    float(np.degrees(np.arctan2(axes[0, 0], axes[0, 1])) % 180.0)
+                    if elongation >= MIN_STRIKE_ELONGATION
+                    else None
+                ),
+                "elevation_top_m": float(points[:, 2].max()),
+                "elevation_base_m": float(points[:, 2].min()),
+                "centroid_easting_m": float(centre[0]),
+                "centroid_northing_m": float(centre[1]),
+                "centroid_elevation_m": float(centre[2]),
+                "top_easting_m": float(points[shallowest, 0]),
+                "top_northing_m": float(points[shallowest, 1]),
+                "top_elevation_m": float(points[shallowest, 2]),
+                "ground_elevation_m": float(ground[shallowest]),
+            }
+        )
+    parts.sort(
+        key=lambda part: (
+            -(part["strike_length_m"] * part["across_strike_width_m"] * part["vertical_extent_m"])
+        )
+    )
+    for index, part in enumerate(parts, start=1):
+        part["part"] = index
+    return parts
+
+
+def footprints(grid: np.ndarray, origin, cell: float, level: float, terrain_of, *, epsg: int):
+    """Polygons where the body exceeds ``level`` in any depth, with depth to top."""
+
+    import geopandas as gpd
+    from shapely.geometry import Polygon
+    from skimage import measure
+
+    finite = np.isfinite(grid)
+    above = finite & (grid >= level)
+    column_hit = above.any(axis=0)
+    if not column_hit.any():
+        return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {"level": [], "area_m2": [], "depth_to_top_m": [], "elevation_top_m": []},
+            geometry=[],
+            crs=f"EPSG:{epsg}",
+        )
+    nz = grid.shape[0]
+    z_index = np.arange(nz)[:, None, None]
+    top_index = np.where(above, z_index, -1).max(axis=0)
+    elevation_top = origin[2] + (top_index + 1) * cell
+    padded = np.pad(column_hit.astype(float), 1)
+    polygons = []
+    for contour in measure.find_contours(padded, 0.5):
+        if len(contour) < 4:
+            continue
+        # contour rows/cols index the padded mask; convert to world coordinates of cell edges.
+        xs = origin[0] + (contour[:, 1] - 1.0) * cell
+        ys = origin[1] + (contour[:, 0] - 1.0) * cell
+        polygon = Polygon(zip(xs, ys, strict=True))
+        if not polygon.is_valid:
+            polygon = polygon.buffer(0)
+        if polygon.is_empty or polygon.area < cell * cell:
+            continue
+        polygons.append(polygon)
+    if not polygons:
+        return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {"level": [], "area_m2": [], "depth_to_top_m": [], "elevation_top_m": []},
+            geometry=[],
+            crs=f"EPSG:{epsg}",
+        )
+    rows = []
+    ys, xs = np.nonzero(column_hit)
+    eastings = origin[0] + (xs + 0.5) * cell
+    northings = origin[1] + (ys + 0.5) * cell
+    terrain = np.asarray(terrain_of(eastings, northings), dtype=float)
+    tops = elevation_top[ys, xs]
+    # A cell is kept when its centre is below ground, so its upper face can sit up to half a cell
+    # above the surface; the body itself cannot be above ground.
+    tops = np.where(np.isfinite(terrain), np.minimum(tops, terrain), tops)
+    depths = terrain - tops
+    from shapely import contains_xy
+
+    for polygon in polygons:
+        inside = contains_xy(polygon, eastings, northings)
+        if not inside.any():
+            continue
+        finite_depth = depths[inside][np.isfinite(depths[inside])]
+        rows.append(
+            {
+                "level": float(level),
+                "area_m2": float(polygon.area),
+                "depth_to_top_m": float(finite_depth.min()) if finite_depth.size else float("nan"),
+                "elevation_top_m": float(tops[inside].max()),
+                "geometry": polygon,
+            }
+        )
+    return gpd.GeoDataFrame(rows, geometry="geometry", crs=f"EPSG:{epsg}")  # ty: ignore[no-matching-overload]
+
+
+def write_scope_bodies(
+    *,
+    centres,
+    widths,
+    quantities: dict[str, np.ndarray],
+    output_dir: Path,
+    scope: str,
+    cell: float,
+    epsg: int,
+    terrain_of,
+    levels: Sequence[float] = BODY_LEVELS,
+    smoothing_cells: float = 1.0,
+    max_depth_m: float | None = None,
+    footprint_geometry=None,
+    footprint_basis: str | None = None,
+) -> tuple[Path, ...]:
+    """Write isosurfaces, footprints and a manifest for one inversion scope.
+
+    ``quantities`` maps a name (``mvi_amplitude``, ``susceptibility``) to per-cell values;
+    ``terrain_of(eastings, northings)`` returns ground elevation for depth-to-top. Cells deeper
+    than ``max_depth_m`` below ground or in columns outside ``footprint_geometry`` (the survey
+    coverage) are blanked first, so the percentile levels and the bodies describe the constrained
+    core of the model rather than its padding. ``footprint_basis`` names where that geometry
+    came from, for the manifest.
+    """
+
+    import pandas as pd
+
+    from mining_pipeline.core import vector_io
+
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    outputs: list[Path] = []
+    bodies: list[IsoBody] = []
+    body_rows: list[dict] = []
+    part_rows: list[dict] = []
+    body_parts: dict[str, list[dict]] = {}
+    footprint_frames = []
+    grids_meta = {}
+    for quantity, values in quantities.items():
+        values = np.asarray(values, dtype=float)
+        finite = values[np.isfinite(values)]
+        if finite.size < 8:
+            continue
+        grid, origin, spacing = build_regular_grid(centres, widths, values, cell=cell)
+        grid = mask_above_terrain(grid, origin, spacing, terrain_of)
+        grid = mask_outside_core(grid, origin, spacing, terrain_of, max_depth_m, footprint_geometry)
+        grid = smooth_grid(grid, smoothing_cells)
+        finite = grid[np.isfinite(grid)]
+        if finite.size < 8:
+            continue
+        grids_meta[quantity] = {
+            "origin_easting_m": origin[0],
+            "origin_northing_m": origin[1],
+            "origin_elevation_m": origin[2],
+            "cell_m": spacing,
+            "shape_zyx": list(grid.shape),
+        }
+        for percentile in levels:
+            level = float(np.percentile(finite, percentile))
+            if level <= 0 and quantity != "susceptibility":
+                continue
+            surface = extract_isosurface(grid, origin, spacing, level)
+            if surface is None or surface.n_cells == 0:
+                continue
+            stem = f"{scope}_{quantity}_p{int(percentile):02d}_Body_v01"
+            ply = output_dir / f"{stem}.ply"
+            obj = output_dir / f"{stem}.obj"
+            surface.save(ply, binary=True)
+            _write_obj(surface, obj, name=stem)
+            outputs.extend((ply, obj))
+            points = np.asarray(surface.points)
+            volume = float(abs(surface.volume)) if surface.n_open_edges == 0 else float("nan")
+            footprint = footprints(grid, origin, spacing, level, terrain_of, epsg=epsg)
+            footprint = footprint.assign(quantity=quantity, percentile=float(percentile), body=stem)
+            footprint_frames.append(footprint)
+            depth_to_top = (
+                float(np.nanmin(footprint["depth_to_top_m"])) if len(footprint) else float("nan")
+            )
+            body = IsoBody(
+                quantity=quantity,
+                level=level,
+                percentile=float(percentile),
+                vertex_count=int(surface.n_points),
+                face_count=int(surface.n_cells),
+                volume_m3=volume,
+                elevation_top_m=float(points[:, 2].max()),
+                elevation_bottom_m=float(points[:, 2].min()),
+                depth_to_top_m=depth_to_top,
+                centroid_easting_m=float(points[:, 0].mean()),
+                centroid_northing_m=float(points[:, 1].mean()),
+                centroid_elevation_m=float(points[:, 2].mean()),
+                ply=ply.name,
+                obj=obj.name,
+            )
+            bodies.append(body)
+            measured = part_metrics(surface, terrain_of)
+            body_parts[stem] = measured
+            faces = np.asarray(surface.faces).reshape(-1, 4)[:, 1:]
+            body_rows.append(
+                {
+                    "body": stem,
+                    "scope": scope,
+                    **_json_safe(asdict(body)),
+                    "part_count": len(measured),
+                    "caveat": BODY_CAVEAT,
+                    "geometry": body_surface_geometry(points, faces),
+                }
+            )
+            for part in measured:
+                part_rows.append(
+                    {
+                        "body": stem,
+                        "scope": scope,
+                        "quantity": quantity,
+                        "percentile": float(percentile),
+                        **_json_safe(part),
+                    }
+                )
+    if body_rows:
+        import geopandas as gpd
+
+        bodies_gpkg = output_dir / f"{scope}_Inversion_Bodies_v01.gpkg"
+        # Start clean: a rebuild must replace the package, not append another copy of every part.
+        bodies_gpkg.unlink(missing_ok=True)
+        frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            body_rows, geometry="geometry", crs=f"EPSG:{epsg}"
+        )
+        vector_io.write_layer(frame, bodies_gpkg, BODIES_LAYER)
+        if part_rows:
+            vector_io.write_attribute_table(pd.DataFrame(part_rows), bodies_gpkg, PARTS_LAYER)
+        outputs.append(bodies_gpkg)
+    if footprint_frames:
+        merged = pd.concat(footprint_frames, ignore_index=True)
+        if len(merged):
+            gpkg = output_dir / f"{scope}_Inversion_Body_Footprints_v01.gpkg"
+            vector_io.write_layer(merged, gpkg, "inversion_body_footprints")
+            outputs.append(gpkg)
+    terrain_median = float("nan")
+    if grids_meta:
+        meta = next(iter(grids_meta.values()))
+        ny, nx = meta["shape_zyx"][1], meta["shape_zyx"][2]
+        sample_x = (
+            meta["origin_easting_m"] + (np.arange(0, nx, max(1, nx // 25)) + 0.5) * meta["cell_m"]
+        )
+        sample_y = (
+            meta["origin_northing_m"] + (np.arange(0, ny, max(1, ny // 25)) + 0.5) * meta["cell_m"]
+        )
+        xx, yy = np.meshgrid(sample_x, sample_y)
+        sampled = np.asarray(terrain_of(xx.ravel(), yy.ravel()), dtype=float)
+        if np.isfinite(sampled).any():
+            terrain_median = float(np.nanmedian(sampled))
+    manifest = output_dir / f"{scope}_Inversion_Bodies_v01.json"
+    manifest.write_text(
+        json.dumps(
+            _json_safe(
+                {
+                    "format_version": "1.1.0",
+                    "scope": scope,
+                    "crs_epsg": epsg,
+                    "levels_percentile": list(levels),
+                    "smoothing_cells": smoothing_cells,
+                    "core_depth_m": max_depth_m,
+                    "footprint_basis": footprint_basis,
+                    "terrain_median_m": terrain_median,
+                    "grids": grids_meta,
+                    "bodies": [
+                        {
+                            **asdict(body),
+                            "parts": body_parts.get(
+                                f"{scope}_{body.quantity}_p{int(body.percentile):02d}_Body_v01", []
+                            ),
+                        }
+                        for body in bodies
+                    ],
+                    "bodies_geopackage": (
+                        f"{scope}_Inversion_Bodies_v01.gpkg" if body_rows else None
+                    ),
+                    "bodies_layer": BODIES_LAYER,
+                    "parts_layer": PARTS_LAYER if part_rows else None,
+                    "caveat": BODY_CAVEAT,
+                }
+            ),
+            indent=2,
+            allow_nan=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    outputs.append(manifest)
+    return tuple(outputs)
+
+
+def _write_obj(surface, path: Path, *, name: str) -> None:
+    points = np.asarray(surface.points)
+    faces = np.asarray(surface.faces).reshape(-1, 4)[:, 1:]
+    with path.open("w", encoding="ascii") as handle:
+        handle.write(f"# {name}\n# coordinates: projected easting northing elevation (metres)\n")
+        handle.write(f"o {name}\n")
+        for point in points:
+            handle.write(f"v {point[0]:.3f} {point[1]:.3f} {point[2]:.3f}\n")
+        for face in faces + 1:
+            handle.write(f"f {face[0]} {face[1]} {face[2]}\n")
+
+
+# --------------------------------------------------------------------------- interactive scene
+
+
+def _safe_token(value: str) -> str:
+    """The inversion's scope token: ``MAG-B01`` becomes ``MAG_B01`` (see ``block_<token>``)."""
+
+    return "".join(character if character.isalnum() else "_" for character in value).strip("_")
+
+
+def scope_footprints(deliverables: Path) -> dict[str, object]:
+    """Survey-coverage footprints keyed by inversion scope name, from the campaign GeoPackage.
+
+    The inversion bounds each block scope by that block's coverage polygon and the regional scope
+    by the whole coverage. Rebuilding bodies inside the voxel convex hull instead admits the
+    low-value margin (44 % more cells at zuun) and shifts every percentile level.
+    """
+
+    footprints: dict[str, object] = {}
+    for gpkg in sorted(Path(deliverables).glob("*_Phase11_Magnetic_Campaign_Data_v01.gpkg")):
+        try:
+            import fiona
+            import geopandas as gpd
+
+            if "survey_coverage" not in fiona.listlayers(gpkg):
+                continue
+            coverage = gpd.read_file(gpkg, layer="survey_coverage")
+        except Exception:  # noqa: BLE001 - footprints refine the bodies; they are not required
+            continue
+        if coverage.empty:
+            continue
+        footprints["regional"] = coverage.geometry.union_all()
+        if "block_id" in coverage:
+            for block_id, part in coverage.groupby(coverage["block_id"].astype(str)):
+                footprints[f"block_{_safe_token(str(block_id))}"] = part.geometry.union_all()
+        break
+    return footprints
+
+
+def _scope_constraints(scope_dir: Path, footprint=None):
+    """Core depth from the inversion metadata and a footprint to contour within.
+
+    ``footprint`` is the scope's survey coverage when the caller has it; otherwise the convex
+    hull of the saved voxels stands in. Returns ``(max_depth_m, footprint, basis)``.
+    """
+
+    max_depth_m = None
+    metadata = scope_dir / f"{scope_dir.name}_Inversion_Metadata_v01.json"
+    if metadata.is_file():
+        try:
+            max_depth_m = float(json.loads(metadata.read_text(encoding="utf-8"))["depth_core_m"])
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+            max_depth_m = None
+    if footprint is not None and not footprint.is_empty:
+        return max_depth_m, footprint, "survey coverage of the inversion scope"
+    footprint = None
+    basis = None
+    voxels = scope_dir / f"{scope_dir.name}_Inversion_Voxels_v01.gpkg"
+    if voxels.is_file():
+        try:
+            import geopandas as gpd
+
+            points = gpd.read_file(voxels, layer="inversion_voxels", columns=["cell_dx_m"])
+            if len(points):
+                pad = float(points["cell_dx_m"].median()) if "cell_dx_m" in points else 0.0
+                footprint = points.geometry.union_all().convex_hull.buffer(pad)
+                basis = "convex hull of the saved inversion voxels"
+        except Exception:  # noqa: BLE001 - the hull is a convenience, not a requirement
+            footprint = None
+    return max_depth_m, footprint, basis
+
+
+def load_bodies(inversion_dir: Path) -> list[dict]:
+    """Every body manifest under an inversion folder with its PLY resolved to a path."""
+
+    bodies = []
+    for manifest_path in sorted(Path(inversion_dir).rglob("*_Inversion_Bodies_v01.json")):
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        for body in manifest.get("bodies", []):
+            body = dict(body)
+            body["scope"] = manifest.get("scope", manifest_path.parent.name)
+            body["terrain_median_m"] = manifest.get("terrain_median_m")
+            body["core_depth_m"] = manifest.get("core_depth_m")
+            body["path"] = manifest_path.parent / body["ply"]
+            if body["path"].is_file():
+                bodies.append(body)
+    return bodies
+
+
+def surface_elevation_for(bodies: Sequence[dict], fallback: float | None = None) -> float:
+    """Ground elevation to hang the 2-D image at: the bodies' terrain median, else the fallback."""
+
+    values = [
+        float(body["terrain_median_m"])
+        for body in bodies
+        if body.get("terrain_median_m") is not None
+        and math.isfinite(float(body["terrain_median_m"]))
+    ]
+    if values:
+        return float(np.median(values))
+    if fallback is not None and math.isfinite(fallback):
+        return float(fallback)
+    tops = [float(body["elevation_top_m"]) for body in bodies if "elevation_top_m" in body]
+    return float(max(tops)) + 50.0 if tops else 0.0
+
+
+def terrain_sampler(
+    dem_path: Path | None,
+    *,
+    epsg: int,
+    fallback_elevation: float,
+    vertical_offset_m: float = 0.0,
+):
+    """``terrain_of(eastings, northings)`` from a DEM, falling back to one elevation.
+
+    ``vertical_offset_m`` is the campaign's DEM datum alignment (the inversion builds its mesh
+    against DEM + offset); rebuilding bodies without it would put the ground tens of metres off
+    the model's own surface and misreport depth-to-top.
+    """
+
+    def sample(eastings, northings):
+        eastings = np.asarray(eastings, dtype=float)
+        northings = np.asarray(northings, dtype=float)
+        values = np.full(len(eastings), float(fallback_elevation), dtype=float)
+        if dem_path is None or not Path(dem_path).is_file():
+            return values
+        import rasterio
+        from pyproj import Transformer
+
+        with rasterio.open(dem_path) as dataset:
+            x, y = eastings, northings
+            if dataset.crs is not None and dataset.crs.to_epsg() != epsg:
+                transform = Transformer.from_crs(f"EPSG:{epsg}", dataset.crs, always_xy=True)
+                x, y = transform.transform(eastings, northings)
+            sampled = np.asarray(
+                [item[0] for item in dataset.sample(zip(x, y, strict=True))], dtype=float
+            )
+            invalid = ~np.isfinite(sampled)
+            if dataset.nodata is not None:
+                invalid |= np.isclose(sampled, dataset.nodata)
+            values[~invalid] = sampled[~invalid] + float(vertical_offset_m)
+        return values
+
+    return sample
+
+
+def campaign_dem_vertical_offset(deliverables: Path) -> float:
+    """The DEM datum offset the campaign inverted with, from its manifest (0 when unrecorded)."""
+
+    for manifest_path in sorted(
+        Path(deliverables).glob("*_Phase11_Magnetic_Campaign_Manifest_v01.json")
+    ):
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        for section in ("settings", "metrics"):
+            block = manifest.get(section)
+            if isinstance(block, dict):
+                value = block.get("dem_vertical_offset_m")
+                if isinstance(value, int | float) and math.isfinite(float(value)):
+                    return float(value)
+    return 0.0
+
+
+def bodies_from_models(
+    inversion_dir: Path,
+    *,
+    epsg: int,
+    terrain_of,
+    levels: Sequence[float] = BODY_LEVELS,
+    footprints: dict[str, object] | None = None,
+) -> tuple[Path, ...]:
+    """Rebuild bodies for every scope under ``inversion_dir`` from the saved voxel models.
+
+    ``footprints`` maps scope names to the coverage geometry the inversion used; when omitted it
+    is read from the campaign GeoPackage beside ``inversion_dir`` (see :func:`scope_footprints`).
+    """
+
+    import pyvista as pv
+
+    if footprints is None:
+        footprints = scope_footprints(Path(inversion_dir).parent)
+    outputs: list[Path] = []
+    for scope_dir in sorted(path for path in Path(inversion_dir).iterdir() if path.is_dir()):
+        quantities: dict[str, np.ndarray] = {}
+        centres = widths = None
+        for stem, array_name, quantity in (
+            ("Scalar_Susceptibility_Model", "susceptibility_si", "susceptibility"),
+            ("MVI_Sparse_Spherical_Model", "magnetization_amplitude_si", "mvi_amplitude"),
+        ):
+            path = scope_dir / f"{scope_dir.name}_{stem}_v01.vtu"
+            if not path.is_file():
+                continue
+            grid = pv.read(path)
+            if array_name not in grid.cell_data:
+                continue
+            values = np.asarray(grid.cell_data[array_name], dtype=float)
+            if centres is None:
+                centres = np.asarray(grid.cell_centers().points, dtype=float)
+                edge = np.cbrt(np.abs(np.asarray(grid.compute_cell_sizes()["Volume"], dtype=float)))
+                widths = np.column_stack((edge, edge, edge))
+            quantities[quantity] = values
+        if not quantities or centres is None or widths is None:
+            continue
+        # Same order as the inversion writes them, so body colours match across both paths.
+        quantities = {
+            name: quantities[name]
+            for name in ("mvi_amplitude", "susceptibility")
+            if name in quantities
+        }
+        finite_widths = widths[np.isfinite(widths[:, 0])]
+        cell = float(np.median(finite_widths[:, 0])) if len(finite_widths) else 25.0
+        max_depth_m, footprint, basis = _scope_constraints(
+            scope_dir, footprints.get(scope_dir.name)
+        )
+        outputs.extend(
+            write_scope_bodies(
+                centres=centres,
+                widths=widths,
+                quantities=quantities,
+                output_dir=scope_dir,
+                scope=scope_dir.name,
+                cell=cell,
+                epsg=epsg,
+                terrain_of=terrain_of,
+                levels=levels,
+                max_depth_m=max_depth_m,
+                footprint_geometry=footprint,
+                footprint_basis=basis,
+            )
+        )
+    return tuple(outputs)
+
+
+def read_surface(path: Path):
+    import pyvista as pv
+
+    surface = pv.read(path)
+    points = np.asarray(surface.points, dtype=float)
+    faces = np.asarray(surface.faces).reshape(-1, 4)[:, 1:].astype(np.int64)
+    return points, faces
+
+
+def write_scene_html(
+    output_dir: Path,
+    prefix: str,
+    *,
+    project_name: str,
+    run_id: str,
+    epsg: int,
+    bodies: Sequence[dict],
+    surface_rgb: np.ndarray | None,
+    surface_extent: tuple[float, float, float, float] | None,
+    surface_elevation_m: float,
+    boundary,
+    status: str,
+    context_drapes: Sequence[tuple[str, np.ndarray, tuple[float, float, float, float]]] = (),
+    surface_name: str = "Residual magnetic field",
+) -> Path:
+    """A self-contained WebGL page: bodies at true coordinates beneath the residual-field image.
+
+    ``context_drapes`` are further named images over the same ground - satellite composite, DEM
+    hillshade, ASTER alteration ratios - that the page can swap in for the residual field, so the
+    bodies can be read against imagery as well as against the magnetics.
+    """
+
+    body_records = []
+    all_points = []
+    for index, body in enumerate(bodies):
+        points, faces = read_surface(body["path"])
+        all_points.append(points)
+        colour = body_colour(body.get("quantity"), body.get("percentile"), index)
+        body_records.append(
+            {
+                "name": f"{body['scope']} {body['quantity']} p{int(body['percentile'])} "
+                f"(>= {body['level']:.4g})",
+                "colour": list(colour),
+                "vertices": base64.b64encode(points.astype("<f4").tobytes()).decode("ascii"),
+                "faces": base64.b64encode(faces.astype("<u4").tobytes()).decode("ascii"),
+                "quantity": body.get("quantity"),
+                "percentile": body.get("percentile"),
+                "level": body.get("level"),
+                "depth_to_top_m": body.get("depth_to_top_m"),
+                "volume_m3": body.get("volume_m3"),
+                "parts": body.get("parts") or [],
+            }
+        )
+    if surface_extent is not None:
+        xmin, ymin, xmax, ymax = surface_extent
+        all_points.append(
+            np.array(
+                [
+                    [xmin, ymin, surface_elevation_m],
+                    [xmax, ymax, surface_elevation_m],
+                ]
+            )
+        )
+    if not all_points:
+        raise MagneticCampaignError("the 3-D scene has neither bodies nor a surface image")
+    stacked = np.vstack(all_points)
+    origin = stacked.mean(axis=0)
+    bounds = {
+        "emin": float(stacked[:, 0].min()),
+        "emax": float(stacked[:, 0].max()),
+        "nmin": float(stacked[:, 1].min()),
+        "nmax": float(stacked[:, 1].max()),
+        "zmin": float(stacked[:, 2].min()),
+        "zmax": float(max(stacked[:, 2].max(), surface_elevation_m)),
+    }
+    surfaces = []
+    if surface_rgb is not None and surface_extent is not None:
+        surfaces.append(
+            {
+                "name": str(surface_name),
+                "extent": [float(value) for value in surface_extent],
+                "image": _png_data_uri(surface_rgb),
+            }
+        )
+    for name, rgb, extent in context_drapes:
+        if rgb is None:
+            continue
+        surfaces.append(
+            {
+                "name": str(name),
+                "extent": [float(value) for value in extent],
+                "image": _png_data_uri(rgb),
+            }
+        )
+    boundary_lines = []
+    if boundary is not None:
+        for geometry in boundary.geometry:
+            for ring in _rings(geometry):
+                boundary_lines.append([[float(x), float(y)] for x, y in ring])
+    scene = {
+        "project": project_name,
+        "run_id": run_id,
+        "status": status,
+        "epsg": epsg,
+        "origin": [float(value) for value in origin],
+        "bounds": bounds,
+        "surface_elevation_m": float(surface_elevation_m),
+        "min_strike_elongation": MIN_STRIKE_ELONGATION,
+        "core_depth_m": next(
+            (
+                float(body["core_depth_m"])
+                for body in bodies
+                if body.get("core_depth_m") is not None
+            ),
+            None,
+        ),
+        "surfaces": surfaces,
+        "boundary": boundary_lines,
+        "bodies": body_records,
+    }
+    path = Path(output_dir) / f"{prefix}_Phase11_Magnetic_3D_Scene_v01.html"
+    # Strict JSON: a bare NaN (an unclosed body's volume) makes the browser's parse throw and
+    # leaves the page blank.
+    payload = json.dumps(_json_safe(scene), allow_nan=False)
+    path.write_text(_SCENE_TEMPLATE.replace("__SCENE_JSON__", payload), encoding="utf-8")
+    return path
+
+
+def _rings(geometry):
+    if geometry is None or geometry.is_empty:
+        return []
+    if geometry.geom_type == "Polygon":
+        return [list(geometry.exterior.coords)]
+    if geometry.geom_type == "MultiPolygon":
+        return [list(part.exterior.coords) for part in geometry.geoms]
+    if geometry.geom_type in {"LineString", "LinearRing"}:
+        return [list(geometry.coords)]
+    return []
+
+
+def _png_data_uri(rgb: np.ndarray) -> str:
+    from PIL import Image
+
+    mode = "RGBA" if np.shape(rgb)[-1] == 4 else "RGB"
+    image = Image.fromarray(np.ascontiguousarray(rgb.astype(np.uint8)), mode=mode)
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG", optimize=True)
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+def oblique_projection(yaw_deg: float = 35.0, tilt_deg: float = 32.0):
+    """Return ``project(e, n, z) -> (x, y, depth)`` for an orthographic oblique view."""
+
+    yaw = math.radians(yaw_deg)
+    tilt = math.radians(tilt_deg)
+
+    def project(e, n, z):
+        e = np.asarray(e, dtype=float)
+        n = np.asarray(n, dtype=float)
+        z = np.asarray(z, dtype=float)
+        x = e * math.cos(yaw) - n * math.sin(yaw)
+        y = e * math.sin(yaw) + n * math.cos(yaw)
+        screen_y = z * math.cos(tilt) + y * math.sin(tilt)
+        depth = y * math.cos(tilt) - z * math.sin(tilt)
+        return x, screen_y, depth
+
+    return project
+
+
+_SCENE_TEMPLATE = r"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Magnetic inversion 3-D scene</title>
+<style>
+html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 system-ui,Segoe UI,Arial}
+#c{display:block;width:100vw;height:100vh}
+#hud{position:fixed;left:12px;top:12px;background:rgba(16,20,24,.86);padding:10px 12px;border-radius:6px;max-width:360px}
+#hud h1{font-size:14px;margin:0 0 6px}
+#hud label{display:block;margin:4px 0}
+#hud .row{display:flex;gap:8px;align-items:center}
+#hud input[type=range]{width:150px}
+#hud .sw{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:6px;vertical-align:middle}
+#coords{position:fixed;right:12px;bottom:12px;background:rgba(16,20,24,.86);padding:8px 10px;border-radius:6px;font-family:Consolas,monospace;font-size:12px}
+#labels{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:1}
+#labels div{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;font-family:Consolas,monospace;font-size:11px;text-shadow:0 0 3px #000,0 0 6px #000}
+#labels .tick{color:#9fb4c7}
+#labels .depth{color:#ffe08a;background:rgba(16,20,24,.7);padding:1px 4px;border-radius:3px}
+#labels .strike{color:#8ef0a4;background:rgba(16,20,24,.7);padding:1px 4px;border-radius:3px}
+#labels .ground{color:#cfe6ff}
+#panel{position:fixed;right:12px;top:12px;background:rgba(16,20,24,.94);padding:8px 10px;border-radius:6px;max-width:min(560px,52vw);max-height:62vh;overflow:auto;z-index:3}
+#hud{z-index:3}
+#panel h2{font-size:12px;margin:0 0 6px;font-weight:600}
+#panel table{border-collapse:collapse;font-size:11px;font-family:Consolas,monospace}
+#panel th,#panel td{padding:2px 6px;text-align:right;border-bottom:1px solid rgba(255,255,255,.08)}
+#panel th{color:#9fb4c7;font-weight:600;position:sticky;top:0;background:#141a20}
+#panel td.l,#panel th.l{text-align:left}
+#panel tr.sel td{background:rgba(255,224,138,.14)}
+#panel .sw{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}
+#panel .note{color:#9fb4c7;margin-top:6px;font-size:11px;max-width:44em;font-family:system-ui,Segoe UI,Arial}
+#toggle{position:fixed;left:12px;bottom:12px;z-index:4;background:rgba(16,20,24,.9);color:#e6e6e6;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:5px 10px;font:12px system-ui,Segoe UI,Arial;cursor:pointer}
+#toggle:hover{background:rgba(44,54,64,.95)}
+#warn{position:fixed;left:12px;bottom:12px;background:rgba(120,30,30,.9);padding:8px 10px;border-radius:6px;max-width:420px}
+</style></head><body>
+<canvas id="c"></canvas>
+<div id="hud"></div><div id="panel"></div><div id="labels"></div><div id="coords"></div>
+<button id="toggle" type="button">Hide panels</button><div id="warn" hidden></div>
+<script id="scene" type="application/json">__SCENE_JSON__</script>
+<script>
+(function(){
+const S=JSON.parse(document.getElementById('scene').textContent);
+const canvas=document.getElementById('c');const gl=canvas.getContext('webgl',{antialias:true});
+if(!gl){document.getElementById('warn').hidden=false;document.getElementById('warn').textContent='WebGL is not available in this viewer.';return;}
+function b64f(s){const b=atob(s);const u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return new Float32Array(u.buffer);}
+function b64u(s){const b=atob(s);const u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return new Uint32Array(u.buffer);}
+const O=S.origin;const B=S.bounds;
+const span=Math.max(B.emax-B.emin,B.nmax-B.nmin,1);
+let vexag=1.0,zoom=1.6,yaw=0.6,pitch=0.9,panX=0,panY=0,surfaceAlpha=0.6;const visible={};
+let showGround=true,showDepths=true,showStrikes=true,labelAll=false;
+function shown(p,i){if(!visible[p.body])return false;if(selected>=0)return selected===i;
+ return labelAll||p.major;}
+const vsrc=`attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat3 nm;uniform float vex;uniform vec3 org;varying vec3 vn;varying vec2 vuv;varying float vz;
+void main(){vec3 q=vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex);gl_Position=mvp*vec4(q,1.0);vn=nm*nrm;vuv=uv;vz=p.z;}`;
+const fsrc=`precision mediump float;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform float alpha;varying vec3 vn;varying vec2 vuv;
+void main(){vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){c=texture2D(tex,vuv);}gl_FragColor=vec4(c.rgb*(0.45+0.55*d),alpha*c.a);}`;
+function shader(t,s){const sh=gl.createShader(t);gl.shaderSource(sh,s);gl.compileShader(sh);return sh;}
+const prog=gl.createProgram();gl.attachShader(prog,shader(gl.VERTEX_SHADER,vsrc));gl.attachShader(prog,shader(gl.FRAGMENT_SHADER,fsrc));gl.linkProgram(prog);gl.useProgram(prog);
+const A={p:gl.getAttribLocation(prog,'p'),n:gl.getAttribLocation(prog,'nrm'),uv:gl.getAttribLocation(prog,'uv')};
+const U={mvp:gl.getUniformLocation(prog,'mvp'),nm:gl.getUniformLocation(prog,'nm'),vex:gl.getUniformLocation(prog,'vex'),org:gl.getUniformLocation(prog,'org'),col:gl.getUniformLocation(prog,'col'),tex:gl.getUniformLocation(prog,'tex'),useTex:gl.getUniformLocation(prog,'useTex'),alpha:gl.getUniformLocation(prog,'alpha')};
+function buf(arr,target){const b=gl.createBuffer();gl.bindBuffer(target||gl.ARRAY_BUFFER,b);gl.bufferData(target||gl.ARRAY_BUFFER,arr,gl.STATIC_DRAW);return b;}
+function normals(v,f){const n=new Float32Array(v.length);for(let i=0;i<f.length;i+=3){const a=f[i]*3,b=f[i+1]*3,c=f[i+2]*3;const ux=v[b]-v[a],uy=v[b+1]-v[a+1],uz=v[b+2]-v[a+2];const wx=v[c]-v[a],wy=v[c+1]-v[a+1],wz=v[c+2]-v[a+2];const nx=uy*wz-uz*wy,ny=uz*wx-ux*wz,nz=ux*wy-uy*wx;for(const k of[a,b,c]){n[k]+=nx;n[k+1]+=ny;n[k+2]+=nz;}}return n;}
+const meshes=[];
+S.bodies.forEach((bd,i)=>{const v=b64f(bd.vertices);const f=b64u(bd.faces);const idx=new Uint16Array(f.length);let ok=v.length/3<65536;for(let k=0;k<f.length;k++)idx[k]=f[k];
+ const m={name:bd.name,colour:bd.colour,vb:buf(v),nb:buf(normals(v,f)),ib:buf(ok?idx:f,gl.ELEMENT_ARRAY_BUFFER),count:f.length,type:ok?gl.UNSIGNED_SHORT:gl.UNSIGNED_INT,visible:true,uint:!ok};
+ if(!ok){gl.getExtension('OES_element_index_uint');}meshes.push(m);visible[i]=true;});
+const SZ=S.surface_elevation_m;
+const surfaces=(S.surfaces||[]).map(sd=>{const ex=sd.extent;
+ const v=new Float32Array([ex[0],ex[1],SZ, ex[2],ex[1],SZ, ex[2],ex[3],SZ, ex[0],ex[3],SZ]);const uv=new Float32Array([0,1, 1,1, 1,0, 0,0]);const n=new Float32Array([0,0,1,0,0,1,0,0,1,0,0,1]);
+ const o={name:sd.name,vb:buf(v),nb:buf(n),uvb:buf(uv),ib:buf(new Uint16Array([0,1,2,0,2,3]),gl.ELEMENT_ARRAY_BUFFER),tex:null};
+ const tex=gl.createTexture();const img=new Image();img.onload=function(){gl.bindTexture(gl.TEXTURE_2D,tex);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,0);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,img);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);o.tex=tex;draw();};img.src=sd.image;return o;});
+let surfaceIndex=surfaces.length?0:-1;
+const lines=[];S.boundary.forEach(ring=>{const arr=[];ring.forEach(p=>{arr.push(p[0],p[1],surfaces.length?SZ+2:B.zmax);});lines.push({vb:buf(new Float32Array(arr)),count:ring.length});});
+// Ground reference: a grid at the median ground elevation, so depth below surface is readable.
+const GEXT=(surfaces.length?surfaces[0]:null)?S.surfaces[0].extent:[B.emin,B.nmin,B.emax,B.nmax];
+function niceStep(span){const raw=span/6;const p=Math.pow(10,Math.floor(Math.log10(raw)));const n=raw/p;return (n>=5?5:n>=2?2:1)*p;}
+const STEP=niceStep(Math.max(GEXT[2]-GEXT[0],GEXT[3]-GEXT[1]));
+const gridE=[],gridN=[];
+for(let x=Math.ceil(GEXT[0]/STEP)*STEP;x<=GEXT[2];x+=STEP)gridE.push(x);
+for(let y=Math.ceil(GEXT[1]/STEP)*STEP;y<=GEXT[3];y+=STEP)gridN.push(y);
+const gridVerts=[];
+gridE.forEach(x=>{gridVerts.push(x,GEXT[1],SZ, x,GEXT[3],SZ);});
+gridN.forEach(y=>{gridVerts.push(GEXT[0],y,SZ, GEXT[2],y,SZ);});
+gridVerts.push(GEXT[0],GEXT[1],SZ, GEXT[2],GEXT[1],SZ, GEXT[2],GEXT[1],SZ, GEXT[2],GEXT[3],SZ,
+               GEXT[2],GEXT[3],SZ, GEXT[0],GEXT[3],SZ, GEXT[0],GEXT[3],SZ, GEXT[0],GEXT[1],SZ);
+const groundGrid={vb:buf(new Float32Array(gridVerts)),count:gridVerts.length/3};
+// One dropper per measured part: a vertical line from its shallowest point up to the ground.
+const parts=[];
+S.bodies.forEach((bd,bi)=>{(bd.parts||[]).forEach(pt=>{
+  if(pt.top_elevation_m==null||pt.ground_elevation_m==null)return;
+  const label=`${bd.quantity||bd.name} p${bd.percentile==null?'':bd.percentile.toFixed(0)} #${pt.part}`;
+  parts.push({body:bi,name:bd.name,label:label,colour:bd.colour,p:pt,
+              size:(pt.strike_length_m||0)*(pt.across_strike_width_m||0)*(pt.vertical_extent_m||0)});});});
+// Every part is listed, but labelling all of them buries the model; rank by size and mark the
+// biggest few as the ones worth a dropper until the reader asks for the rest or picks a row.
+const ranked=parts.map((p,i)=>i).sort((a,b)=>parts[b].size-parts[a].size);
+const LABELLED=8;
+ranked.slice(0,LABELLED).forEach(i=>{parts[i].major=true;});
+const dropVerts=[];
+parts.forEach(p=>{dropVerts.push(p.p.top_easting_m,p.p.top_northing_m,p.p.top_elevation_m,
+                                 p.p.top_easting_m,p.p.top_northing_m,p.p.ground_elevation_m);});
+const droppers=dropVerts.length?{vb:buf(new Float32Array(dropVerts)),count:dropVerts.length/3}:null;
+// Strike bar: a horizontal line through each part's centre along its own long axis, as long as the
+// part is. Azimuth is a strike, not a bearing, so the line runs both ways and carries no arrow.
+const strikeVerts=[];
+parts.forEach(p=>{const q=p.p;const az=q.strike_azimuth_deg,len=q.strike_length_m;
+ p.strikeOk=az!=null&&isFinite(az)&&len!=null&&len>0&&q.centroid_elevation_m!=null;
+ const r=(p.strikeOk?len:0)/2,a=(az||0)*Math.PI/180;
+ const dx=Math.sin(a)*r,dy=Math.cos(a)*r,z=q.centroid_elevation_m||0;
+ strikeVerts.push(q.centroid_easting_m-dx,q.centroid_northing_m-dy,z,
+                  q.centroid_easting_m+dx,q.centroid_northing_m+dy,z);});
+const strikes=strikeVerts.length?{vb:buf(new Float32Array(strikeVerts)),count:strikeVerts.length/3}:null;
+let selected=-1;let currentMvp=null,viewW=1,viewH=1;
+function mulVec(m,v){const o=[0,0,0,0];for(let i=0;i<4;i++){let s=0;for(let j=0;j<4;j++)s+=m[j*4+i]*v[j];o[i]=s;}return o;}
+function project(e,n,z){if(!currentMvp)return null;const c=mulVec(currentMvp,[e-O[0],n-O[1],(z-O[2])*vexag,1]);
+ if(c[3]<=0)return null;return {x:(c[0]/c[3]*0.5+0.5)*viewW,y:(1-(c[1]/c[3]*0.5+0.5))*viewH};}
+function fmt(v,d){return v==null||!isFinite(v)?'-':v.toFixed(d===undefined?0:d);}
+function mat4(){return new Float32Array(16);}
+function persp(fov,asp,near,far){const f=1/Math.tan(fov/2),m=mat4();m[0]=f/asp;m[5]=f;m[10]=(far+near)/(near-far);m[11]=-1;m[14]=2*far*near/(near-far);return m;}
+function mul(a,b){const o=mat4();for(let i=0;i<4;i++)for(let j=0;j<4;j++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+j]*b[i*4+k];o[i*4+j]=s;}return o;}
+function rotX(t){const m=mat4();m[0]=1;m[5]=Math.cos(t);m[6]=Math.sin(t);m[9]=-Math.sin(t);m[10]=Math.cos(t);m[15]=1;return m;}
+function rotZ(t){const m=mat4();m[0]=Math.cos(t);m[1]=Math.sin(t);m[4]=-Math.sin(t);m[5]=Math.cos(t);m[10]=1;m[15]=1;return m;}
+function trans(x,y,z){const m=mat4();m[0]=m[5]=m[10]=m[15]=1;m[12]=x;m[13]=y;m[14]=z;return m;}
+function draw(){const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}gl.viewport(0,0,w,h);gl.clearColor(0.06,0.08,0.1,1);gl.enable(gl.DEPTH_TEST);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+ const dist=span*zoom;const view=mul(trans(panX,panY,-dist),mul(rotX(-pitch),rotZ(yaw)));const mvp=mul(persp(0.7,w/h,span*0.01,span*20),view);
+ currentMvp=mvp;viewW=w;viewH=h;
+ gl.uniformMatrix4fv(U.mvp,false,mvp);gl.uniformMatrix3fv(U.nm,false,new Float32Array([view[0],view[1],view[2],view[4],view[5],view[6],view[8],view[9],view[10]]));gl.uniform1f(U.vex,vexag);gl.uniform3f(U.org,O[0],O[1],O[2]);
+ gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+ meshes.forEach((m,i)=>{if(!visible[i])return;gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,m.colour[0],m.colour[1],m.colour[2],1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(gl.TRIANGLES,m.count,m.type,0);});
+ const surf=surfaceIndex>=0?surfaces[surfaceIndex]:null;
+ if(surf&&surf.tex){gl.depthMask(false);gl.uniform1i(U.useTex,1);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,surf.tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,surfaceAlpha);gl.bindBuffer(gl.ARRAY_BUFFER,surf.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,surf.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,surf.uvb);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,surf.ib);gl.drawElements(gl.TRIANGLES,6,gl.UNSIGNED_SHORT,0);gl.depthMask(true);}
+ gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,0.95,0.2,0.2,1);gl.uniform1f(U.alpha,1.0);gl.disableVertexAttribArray(A.n);gl.vertexAttrib3f(A.n,0,0,1);lines.forEach(l=>{gl.bindBuffer(gl.ARRAY_BUFFER,l.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINE_STRIP,0,l.count);});
+ if(showGround){gl.uniform4f(U.col,0.55,0.72,0.88,1);gl.uniform1f(U.alpha,0.5);gl.bindBuffer(gl.ARRAY_BUFFER,groundGrid.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,groundGrid.count);}
+ if(droppers&&showDepths){gl.uniform4f(U.col,1.0,0.88,0.54,1);gl.uniform1f(U.alpha,0.95);gl.bindBuffer(gl.ARRAY_BUFFER,droppers.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);
+  parts.forEach((p,i)=>{if(shown(p,i))gl.drawArrays(gl.LINES,i*2,2);});}
+ if(strikes&&showStrikes){gl.uniform4f(U.col,0.35,0.94,0.55,1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,strikes.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);
+  parts.forEach((p,i)=>{if(p.strikeOk&&shown(p,i))gl.drawArrays(gl.LINES,i*2,2);});}
+ document.getElementById('coords').textContent=`EPSG:${S.epsg}  E ${B.emin.toFixed(0)}..${B.emax.toFixed(0)}  N ${B.nmin.toFixed(0)}..${B.nmax.toFixed(0)}  Z ${B.zmin.toFixed(0)}..${B.zmax.toFixed(0)} m  | ground ${SZ.toFixed(0)} m  | vertical x${vexag.toFixed(1)}`;
+ drawLabels();}
+function drawLabels(){const host=document.getElementById('labels');const out=[];
+ function put(cls,text,pos){if(!pos||pos.x<-80||pos.y<-40||pos.x>viewW+80||pos.y>viewH+40)return;
+  out.push(`<div class="${cls}" style="left:${pos.x.toFixed(1)}px;top:${pos.y.toFixed(1)}px">${text}</div>`);}
+ if(showGround){
+  gridE.forEach(x=>put('tick','E '+x.toFixed(0),project(x,GEXT[1],SZ)));
+  gridN.forEach(y=>put('tick','N '+y.toFixed(0),project(GEXT[0],y,SZ)));
+  put('ground',`ground ${SZ.toFixed(0)} m`,project((GEXT[0]+GEXT[2])/2,GEXT[3],SZ));}
+ if(showDepths)parts.forEach((p,i)=>{if(!shown(p,i))return;
+  const mid=(p.p.top_elevation_m+p.p.ground_elevation_m)/2;
+  put('depth',`${fmt(p.p.depth_to_top_m)} m`,project(p.p.top_easting_m,p.p.top_northing_m,mid));});
+ if(showStrikes)parts.forEach((p,i)=>{if(!p.strikeOk||!shown(p,i))return;const q=p.p;
+  const a=q.strike_azimuth_deg*Math.PI/180,r=q.strike_length_m/2;
+  put('strike',`${fmt(q.strike_azimuth_deg)}&deg;`,
+      project(q.centroid_easting_m+Math.sin(a)*r,q.centroid_northing_m+Math.cos(a)*r,q.centroid_elevation_m));});
+ host.innerHTML=out.join('');}
+let drag=null;canvas.addEventListener('mousedown',e=>{drag={x:e.clientX,y:e.clientY,b:e.button};});window.addEventListener('mouseup',()=>drag=null);
+window.addEventListener('mousemove',e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.x=e.clientX;drag.y=e.clientY;if(drag.b===2||e.shiftKey){panX+=dx*span*zoom*0.0015;panY-=dy*span*zoom*0.0015;}else{yaw+=dx*0.01;pitch=Math.max(0.05,Math.min(1.55,pitch+dy*0.01));}draw();});
+canvas.addEventListener('wheel',e=>{e.preventDefault();zoom*=Math.exp(e.deltaY*0.001);zoom=Math.max(0.2,Math.min(8,zoom));draw();},{passive:false});canvas.addEventListener('contextmenu',e=>e.preventDefault());
+const hud=document.getElementById('hud');let html=`<h1>${S.project} - magnetic inversion bodies</h1><div>Run ${S.run_id} | ${S.status}</div><div>Drag: rotate | Shift-drag / right-drag: pan | wheel: zoom | H: panels</div>`;
+html+=`<div class="row"><label>Vertical exaggeration <input id="vex" type="range" min="1" max="4" step="0.1" value="1"></label></div>`;
+html+=`<div class="row"><label>Surface image opacity <input id="alp" type="range" min="0" max="1" step="0.05" value="0.6"></label></div>`;
+if(S.surfaces&&S.surfaces.length){html+=`<div class="row"><label>Draped image <select id="drape">${S.surfaces.map((sd,i)=>`<option value="${i}">${sd.name}</option>`).join('')}<option value="-1">None</option></select></label></div>`;}
+S.bodies.forEach((bd,i)=>{const c=bd.colour.map(v=>Math.round(v*255));html+=`<label><input type="checkbox" data-i="${i}" checked><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${bd.name}${bd.depth_to_top_m!=null&&isFinite(bd.depth_to_top_m)?` - top ${bd.depth_to_top_m.toFixed(0)} m below ground`:''}</label>`;});
+html+=`<div class="row"><label><input id="grd" type="checkbox" checked> Ground grid and coordinates</label></div>`;
+html+=`<div class="row"><label><input id="dep" type="checkbox" checked> Depth-to-top droppers</label></div>`;
+html+=`<div class="row"><label><input id="stk" type="checkbox" checked> Strike bars and azimuth</label></div>`;
+html+=`<div class="row"><label><input id="all" type="checkbox"> Label every part, not the largest ${LABELLED}</label></div>`;
+hud.innerHTML=html;
+document.getElementById('vex').addEventListener('input',e=>{vexag=parseFloat(e.target.value);draw();});document.getElementById('alp').addEventListener('input',e=>{surfaceAlpha=parseFloat(e.target.value);draw();});
+const drape=document.getElementById('drape');if(drape){drape.addEventListener('change',e=>{surfaceIndex=parseInt(e.target.value,10);draw();});}
+document.getElementById('grd').addEventListener('change',e=>{showGround=e.target.checked;draw();});
+document.getElementById('dep').addEventListener('change',e=>{showDepths=e.target.checked;draw();});
+document.getElementById('stk').addEventListener('change',e=>{showStrikes=e.target.checked;draw();});
+document.getElementById('all').addEventListener('change',e=>{labelAll=e.target.checked;draw();});
+const panel=document.getElementById('panel');
+if(parts.length){
+ const rows=parts.map((p,i)=>{const c=p.colour.map(v=>Math.round(v*255));const q=p.p;
+  return `<tr data-i="${i}"><td class="l"><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${p.label}</td>`
+   +`<td>${q.volume_m3==null?'open':(q.volume_m3/1e6).toFixed(1)}</td><td>${fmt(q.strike_length_m)}</td><td>${q.strike_azimuth_deg==null?'-':fmt(q.strike_azimuth_deg)}</td><td>${fmt(q.elongation,1)}</td>`
+   +`<td>${fmt(q.across_strike_width_m)}</td><td>${fmt(q.vertical_extent_m)}</td><td>${fmt(q.depth_to_top_m)}</td><td>${fmt(q.depth_to_base_m)}</td>`
+   +`<td>${fmt(q.centroid_easting_m)}</td><td>${fmt(q.centroid_northing_m)}</td></tr>`;}).join('');
+ panel.innerHTML=`<h2>Measured parts (${parts.length}) by body, largest first - click a row to isolate it</h2>`
+  +`<table><thead><tr><th class="l">Body / part</th><th>Vol Mm3</th><th>Strike m</th><th>Az deg</th><th>L:W</th><th>Width m</th><th>Vert m</th><th>Top m</th><th>Base m</th><th>Easting</th><th>Northing</th></tr></thead><tbody>${rows}</tbody></table>`
+  +`<div class="note">Volume is enclosed only where the surface closes; "open" means it meets the ${fmt(S.core_depth_m)} m core-depth floor or the survey edge, so its size is a lower bound. Depths are metres below the ground directly above each part. Strike and width are the part's own principal axes in plan; a part rounder than ${fmt(S.min_strike_elongation,1)}:1 has no meaningful long axis, so its azimuth reads "-" and it gets no strike bar. Read the azimuth of an irregular part loosely: L:W tells you how well a single direction describes it.</div>`;
+ panel.querySelectorAll('tbody tr').forEach(tr=>tr.addEventListener('click',()=>{
+  const i=parseInt(tr.dataset.i,10);selected=selected===i?-1:i;
+  panel.querySelectorAll('tbody tr').forEach(o=>o.classList.remove('sel'));
+  if(selected>=0)tr.classList.add('sel');draw();}));
+}else{panel.hidden=true;}
+// One button clears both panels out of the way, for a screenshot or a closer look at the model.
+const hasPanel=parts.length>0;let panelsOn=true;const toggle=document.getElementById('toggle');
+function applyPanels(){hud.hidden=!panelsOn;panel.hidden=!(panelsOn&&hasPanel);
+ toggle.textContent=panelsOn?'Hide panels':'Show panels';}
+toggle.addEventListener('click',()=>{panelsOn=!panelsOn;applyPanels();});
+window.addEventListener('keydown',e=>{if(e.key==='h'||e.key==='H'){panelsOn=!panelsOn;applyPanels();}});
+applyPanels();
+hud.querySelectorAll('input[type=checkbox]').forEach(cb=>cb.addEventListener('change',e=>{visible[+e.target.dataset.i]=e.target.checked;draw();}));
+window.addEventListener('resize',draw);draw();
+})();
+</script></body></html>
+"""

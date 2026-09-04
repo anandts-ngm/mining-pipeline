@@ -6,7 +6,7 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from mining_pipeline.cli import app
-from mining_pipeline.geospatial_ai.readiness import (
+from mining_pipeline.core.methodology_readiness import (
     build_methodology_readiness_report,
     render_methodology_readiness_report,
 )

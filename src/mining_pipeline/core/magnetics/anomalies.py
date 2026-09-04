@@ -1,0 +1,253 @@
+"""Pick discrete magnetic anomalies from the interpretation grids.
+
+The pick is made on the residual field: its local extremes (positive or negative, so remanent and
+reversed bodies are kept) sit over the anomaly, whereas the analytic signal peaks over source edges
+and would return a ring of picks around one compact body. Each pick is attributed with the analytic
+signal, tilt and vertical derivative at the same cell, a footprint estimate, its polarity, and
+geographic coordinates so it can be located in the field. The background level is estimated from
+the lower 80 percent of cells so a large anomaly cannot inflate its own threshold.
+
+A pick is a magnetisation contrast, not mineralisation: the atlas and the GeoPackage layer both
+carry that caveat verbatim.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import numpy as np
+
+from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+
+INTERPRETATION_CAVEAT = (
+    "Anomaly picks locate magnetisation contrasts in the provisional grids; they are not evidence "
+    "of grade or commodity and require geological, geochemical and petrophysical follow-up."
+)
+
+PICK_COLUMNS = (
+    "anomaly_id",
+    "rank",
+    "easting_m",
+    "northing_m",
+    "longitude",
+    "latitude",
+    "analytic_signal_nt_m",
+    "residual_tmi_nt",
+    "polarity",
+    "tilt_deg",
+    "first_vertical_derivative_nt_m",
+    "footprint_m",
+    "strength",
+    "block_id",
+    "pick_basis",
+)
+
+
+def grid_axes(shape: tuple[int, int], transform) -> tuple[np.ndarray, np.ndarray]:
+    """Cell-centre eastings and northings for a south-first grid with a north-up transform."""
+
+    rows, columns = shape
+    spacing = float(transform.a)
+    eastings = transform.c + (np.arange(columns) + 0.5) * spacing
+    ymin = transform.f + transform.e * rows
+    northings = ymin + (np.arange(rows) + 0.5) * spacing
+    return eastings, northings
+
+
+def pick_anomalies(
+    grids: dict[str, np.ndarray],
+    transform,
+    boundary,
+    *,
+    epsg: int,
+    coverage=None,
+    sigma: float = 3.0,
+    min_separation_m: float | None = None,
+    max_picks: int = 60,
+):
+    """Return a GeoDataFrame of ranked anomaly picks (possibly empty, never None)."""
+
+    import geopandas as gpd
+    import pandas as pd
+    from pyproj import Transformer
+    from scipy import ndimage
+
+    basis = _pick_basis(grids)
+    signed = np.asarray(grids[basis], dtype=float)
+    if basis == "residual_tmi":
+        # A residual still carries the regional level IGRF did not remove; a body then shows as a
+        # dip in |residual| instead of a peak. Take a first-order surface out before picking.
+        signed = _remove_plane(signed, transform)
+    values = np.abs(signed) if basis == "residual_tmi" else signed
+    spacing = float(transform.a)
+    eastings, northings = grid_axes(values.shape, transform)
+    boundary_union = boundary.geometry.union_all()
+    finite = np.isfinite(values)
+    empty = _empty_picks(epsg)
+    if not finite.any():
+        return empty
+
+    sample = values[finite]
+    background = sample[sample <= np.percentile(sample, 80.0)]
+    median = float(np.median(background))
+    mad = float(np.median(np.abs(background - median))) * 1.4826
+    if not math.isfinite(mad) or mad <= 0:
+        mad = float(np.std(background)) or 1.0
+    threshold = median + sigma * mad
+    strong = median + 2.0 * sigma * mad
+
+    separation = min_separation_m if min_separation_m is not None else max(5.0 * spacing, 50.0)
+    size = max(3, int(round(separation / spacing)) | 1)
+    filled = np.where(finite, values, -np.inf)
+    local_max = filled == ndimage.maximum_filter(filled, size=size, mode="nearest")
+    candidates = np.argwhere(local_max & finite & (values > threshold))
+    if not len(candidates):
+        return empty
+
+    from shapely.geometry import Point
+
+    inverse = Transformer.from_crs(epsg, 4326, always_xy=True)
+    residual = signed if basis == "residual_tmi" else grids.get("residual_tmi")
+    analytic = grids.get("analytic_signal")
+    tilt = grids.get("tilt_derivative")
+    vertical = grids.get("first_vertical_derivative")
+    rows: list[dict[str, Any]] = []
+    for row, column in candidates:
+        easting = float(eastings[column])
+        northing = float(northings[row])
+        if not boundary_union.covers(Point(easting, northing)):
+            continue
+        amplitude = float(values[row, column])
+        residual_value = _cell(residual, row, column)
+        rows.append(
+            {
+                "easting_m": easting,
+                "northing_m": northing,
+                "analytic_signal_nt_m": _cell(analytic, row, column),
+                "residual_tmi_nt": residual_value,
+                "polarity": (
+                    "negative"
+                    if math.isfinite(residual_value) and residual_value < 0
+                    else "positive"
+                ),
+                "tilt_deg": _cell(tilt, row, column),
+                "first_vertical_derivative_nt_m": _cell(vertical, row, column),
+                "footprint_m": _footprint(values, row, column, amplitude, spacing),
+                "strength": "high" if amplitude >= strong else "moderate",
+                "pick_basis": basis,
+                "_amplitude": amplitude,
+            }
+        )
+    if not rows:
+        return empty
+    frame = pd.DataFrame(rows).sort_values("_amplitude", ascending=False).head(max_picks)
+    frame = frame.reset_index(drop=True)
+    frame["rank"] = np.arange(1, len(frame) + 1)
+    frame["anomaly_id"] = [f"AN-{index:03d}" for index in frame["rank"]]
+    longitude, latitude = inverse.transform(
+        frame["easting_m"].to_numpy(), frame["northing_m"].to_numpy()
+    )
+    frame["longitude"] = np.round(longitude, 6)
+    frame["latitude"] = np.round(latitude, 6)
+    frame["block_id"] = _block_ids(frame, coverage)
+    frame = frame.drop(columns="_amplitude")[list(PICK_COLUMNS)]
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        frame,
+        geometry=gpd.points_from_xy(frame["easting_m"], frame["northing_m"]),
+        crs=f"EPSG:{epsg}",
+    ).assign(threshold_value=threshold)
+
+
+def _remove_plane(values: np.ndarray, transform) -> np.ndarray:
+    """Subtract the least-squares plane through the finite cells (first-order regional)."""
+
+    finite = np.isfinite(values)
+    if finite.sum() < 3:
+        return values
+    eastings, northings = grid_axes(values.shape, transform)
+    xx, yy = np.meshgrid(eastings - eastings.mean(), northings - northings.mean())
+    rows, columns = np.nonzero(finite)
+    if len(rows) > 200_000:
+        step = len(rows) // 200_000 + 1
+        rows, columns = rows[::step], columns[::step]
+    design = np.column_stack([xx[rows, columns], yy[rows, columns], np.ones(len(rows))])
+    coefficients, *_ = np.linalg.lstsq(design, values[rows, columns], rcond=None)
+    plane = coefficients[0] * xx + coefficients[1] * yy + coefficients[2]
+    return values - plane
+
+
+def _pick_basis(grids: dict[str, np.ndarray]) -> str:
+    for basis in ("residual_tmi", "analytic_signal"):
+        if basis in grids:
+            return basis
+    raise MagneticCampaignError("anomaly picking needs a residual_tmi or analytic_signal grid")
+
+
+def pick_summary(picks, grids: dict[str, np.ndarray]) -> dict[str, float | int | str]:
+    basis = _pick_basis(grids)
+    summary: dict[str, float | int | str] = {
+        "anomaly_picks": int(len(picks)),
+        "anomaly_pick_basis": basis,
+        "anomaly_regional_removed": "first-order plane" if basis == "residual_tmi" else "none",
+        "anomaly_picks_high": int((picks["strength"] == "high").sum()) if len(picks) else 0,
+    }
+    if len(picks) and "threshold_value" in picks:
+        threshold = float(picks["threshold_value"].iloc[0])
+        if math.isfinite(threshold):
+            summary["anomaly_threshold"] = threshold
+    return summary
+
+
+def _empty_picks(epsg: int):
+    import geopandas as gpd
+    import pandas as pd
+
+    frame = pd.DataFrame({column: pd.Series(dtype="object") for column in PICK_COLUMNS})
+    return gpd.GeoDataFrame(frame, geometry=[], crs=f"EPSG:{epsg}")  # ty: ignore[no-matching-overload]
+
+
+def _cell(grid, row: int, column: int) -> float:
+    if grid is None:
+        return float("nan")
+    value = float(np.asarray(grid)[row, column])
+    return value if math.isfinite(value) else float("nan")
+
+
+def _footprint(
+    values: np.ndarray, row: int, column: int, amplitude: float, spacing: float
+) -> float:
+    """Width over which the amplitude stays above half its peak, averaged over both axes."""
+
+    half = amplitude / 2.0
+    extents = []
+    for axis_values, centre in ((values[row, :], column), (values[:, column], row)):
+        left = centre
+        while (
+            left - 1 >= 0 and math.isfinite(axis_values[left - 1]) and axis_values[left - 1] >= half
+        ):
+            left -= 1
+        right = centre
+        while (
+            right + 1 < len(axis_values)
+            and math.isfinite(axis_values[right + 1])
+            and axis_values[right + 1] >= half
+        ):
+            right += 1
+        extents.append((right - left + 1) * spacing)
+    return float(np.mean(extents))
+
+
+def _block_ids(frame, coverage) -> list[str]:
+    if coverage is None or getattr(coverage, "empty", True) or "block_id" not in coverage:
+        return [""] * len(frame)
+    from shapely.geometry import Point
+
+    labels = []
+    for easting, northing in zip(frame["easting_m"], frame["northing_m"], strict=True):
+        point = Point(easting, northing)
+        hit = coverage.loc[coverage.geometry.covers(point), "block_id"]
+        if hit.empty:
+            hit = coverage.iloc[[coverage.geometry.distance(point).idxmin()]]["block_id"]
+        labels.append(str(hit.iloc[0]))
+    return labels

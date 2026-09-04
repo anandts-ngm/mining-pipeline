@@ -1,0 +1,164 @@
+{
+  "schema_version": "2.0.0",
+  "project": {
+    "name": "Nudengiin Khar",
+    "project_code": "XV-022904",
+    "license_code": "L22904",
+    "slug": "nudengiin_khar",
+    "data_prefix_code": "XV022904"
+  },
+  "crs": {
+    "target_epsg": 32647,
+    "target_name": "WGS 84 / UTM Zone 47N",
+    "source_geographic_epsg": 4326
+  },
+  "paths": {
+    "raw_root": "data/00_Raw_Files_Archive",
+    "output_root": "outputs/nudengiin_khar/current",
+    "runs_root": "runs/nudengiin_khar",
+    "raw_archive": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw",
+    "phase06_capture_source": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/2. Mapping & Sampling/Daily_points_and_route/Return",
+    "phase06_pxrf_sources": [
+      "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/2. Mapping & Sampling/RawData_Nk26_vantaXRF/2026-06-21-NK26-001-031.xlsx",
+      "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/2. Mapping & Sampling/RawData_Nk26_vantaXRF/2026-06-22-NK26-032-061.xlsx",
+      "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/2. Mapping & Sampling/RawData_Nk26_vantaXRF/2026-06-23-NK26-062-095.xlsx",
+      "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/2. Mapping & Sampling/RawData_Nk26_vantaXRF/2026-06-23-NK26-062-221.xlsx",
+      "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/2. Mapping & Sampling/RawData_Nk26_vantaXRF/2026-06-23-NK26-063-221.xlsx",
+      "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/2. Mapping & Sampling/RawData_Nk26_vantaXRF/2026-06-25-NK26-096-125.xlsx",
+      "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/2. Mapping & Sampling/RawData_Nk26_vantaXRF/2026-06-26-NK26-126-173.xlsx",
+      "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/2. Mapping & Sampling/RawData_Nk26_vantaXRF/2026-06-27-NK26-174-221.xlsx",
+      "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/2. Mapping & Sampling/RawData_Nk26_vantaXRF/2026-06-30-NK26-222-253.xlsx",
+      "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/2. Mapping & Sampling/RawData_Nk26_vantaXRF/2026-07-01-NK26-254-285.xlsx",
+      "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/2. Mapping & Sampling/RawData_Nk26_vantaXRF/2026-07-02-NK26-286-290.xlsx",
+      "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/2. Mapping & Sampling/RawData_Nk26_vantaXRF/2026-07-03-NK26-CH001-01-CH007-14.xlsx",
+      "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/2. Mapping & Sampling/RawData_Nk26_vantaXRF/2026-07-05-NK26-291-323.xlsx",
+      "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/2. Mapping & Sampling/RawData_Nk26_vantaXRF/2026-07-09-NK26-324-349 .xlsx",
+      "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/2. Mapping & Sampling/RawData_Nk26_vantaXRF/2026-07-10-NK26-350-366.xlsx",
+      "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/2. Mapping & Sampling/RawData_Nk26_vantaXRF/2026-07-13-NK26-367-388.xlsx",
+      "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/2. Mapping & Sampling/RawData_Nk26_vantaXRF/2026-07-15-NK26-389-403.xlsx"
+    ],
+    "phase07_journal_source": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/2. Mapping & Sampling/NKH_all sampling.xlsx",
+    "phase07_geochem_source": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw",
+    "phase07_photo_source": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/2. Mapping & Sampling/Daily_points_and_route/Return",
+    "phase08_journal_source": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/2. Mapping & Sampling/NKH_all sampling.xlsx",
+    "phase08_geochem_source": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/3. Geochemistry",
+    "phase08_pxrf_source": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/2. Mapping & Sampling/RawData_Nk26_vantaXRF/NK26_001_323_classified_SS_RC_CRM_Blank_Duplicate_merged.xlsx",
+    "phase10_magnetic_source": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/4. Geophysics",
+    "phase11_magnetic_source": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/raw/4. Geophysics"
+  },
+  "input_register": {
+    "path": "config/nudengiin_khar_register.csv",
+    "phase_binding": "primary_phase"
+  },
+  "raw_manifest": {
+    "path": "config/nudengiin_khar_raw_manifest.csv"
+  },
+  "boundary": {
+    "input_no": 1,
+    "source_epsg": 32647,
+    "buffers_m": [
+      500,
+      1000,
+      5000,
+      10000,
+      20000,
+      25000
+    ]
+  },
+  "evidence_groups": [
+    {
+      "group_no": 1,
+      "name": "01_Boundary",
+      "count": 1
+    },
+    {
+      "group_no": 2,
+      "name": "02_Remote_Sensing",
+      "count": 1
+    },
+    {
+      "group_no": 3,
+      "name": "03_Geology",
+      "count": 1
+    },
+    {
+      "group_no": 6,
+      "name": "06_Field_pXRF",
+      "count": 1
+    },
+    {
+      "group_no": 7,
+      "name": "07_Geochemistry",
+      "count": 5
+    },
+    {
+      "group_no": 10,
+      "name": "10_11_Geophysics",
+      "count": 7
+    }
+  ],
+  "master_gpkg_layers": [
+    {
+      "name": "license_boundary",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "geology_units_polygon",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "faults_structures_line",
+      "geometry": "LineString"
+    },
+    {
+      "name": "intrusive_contacts_line",
+      "geometry": "LineString"
+    },
+    {
+      "name": "mineral_occurrences_point",
+      "geometry": "Point"
+    },
+    {
+      "name": "stream_sediment_anomaly_polygon",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "heavy_mineral_anomaly_polygon",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "lineament_interpretation_line",
+      "geometry": "LineString"
+    },
+    {
+      "name": "preliminary_prospect_polygon",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "target_polygon",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "field_observation_point",
+      "geometry": "Point"
+    },
+    {
+      "name": "sample_point",
+      "geometry": "Point"
+    },
+    {
+      "name": "pXRF_reading_table",
+      "geometry": "None"
+    }
+  ],
+  "confidence_levels": [
+    "High",
+    "Medium",
+    "Low",
+    "Needs verification"
+  ],
+  "versioning": {
+    "default_version": 1,
+    "draft_suffix": "_DRAFT"
+  }
+}

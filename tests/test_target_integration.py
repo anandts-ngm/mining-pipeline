@@ -12,6 +12,18 @@ from mining_pipeline.core import target_integration as ti
 
 def test_weights_sum_to_one_hundred():
     assert sum(ti.WEIGHTS.values()) == 100
+    assert ti.SCORE_SCHEMA_ID == "target-merit-v2.0"
+    assert ti.WEIGHTS == {
+        "geology": 15,
+        "structure": 15,
+        "alteration": 10,
+        "geochemistry": 15,
+        "assay": 15,
+        "field_mineralization": 10,
+        "geophysics": 10,
+        "remote_sensing": 5,
+        "regional_context": 5,
+    }
 
 
 def test_rescaled_clamps_and_handles_gaps():
@@ -73,19 +85,35 @@ def test_soil_geochem_score_uses_best_class_and_reports_no_coverage():
     assert best is None and score == 0.0
 
 
+def test_remote_sensing_support_earns_limited_merit_only():
+    support = gpd.GeoDataFrame(
+        {
+            "aster_support_class": ["Low", "Moderate"],
+            "geometry": [Point(0, 0), Point(1, 1)],
+        }
+    )
+
+    score, best = ti.remote_support_score(support)
+
+    assert best == "Moderate"
+    assert score == pytest.approx(ti.WEIGHTS["remote_sensing"] * 0.7)
+
+
 def test_decisions_follow_the_methodology_conjuncts():
     assert ti.decide(80.0, 4, True) == "GO"
-    # Class A admits exactly 75; the GO rule is strictly above 75. Both tables read literally.
-    assert ti.decide(75.0, 4, True) == "CONDITIONAL_GO"
+    # target-merit-v2.0 makes the class and decision boundary exhaustive at exactly 75.
+    assert ti.decide(75.0, 4, True) == "GO"
     # A high score without three independent evidence types degrades, never silently passes.
     assert ti.decide(80.0, 2, True) == "CONDITIONAL_GO"
     assert ti.decide(80.0, 4, False) == "CONDITIONAL_GO"
     assert ti.decide(60.0, 4, True) == "CONDITIONAL_GO"
-    assert ti.decide(30.0, 3, True) == "NO_GO"
+    assert ti.decide(30.0, 3, True) == "HOLD"
+    assert ti.decide(80.0, 4, True, minimum_coverage=False) == "DATA_GAP"
+    assert ti.decide(80.0, 4, True, analytical_or_geophysical=False) == "CONDITIONAL_GO"
     assert ti.classify(75.0) == "A"
     assert ti.classify(50.0) == "B"
     assert ti.classify(25.0) == "C"
-    assert ti.classify(24.9) == "NO_GO"
+    assert ti.classify(24.9) == "D"
 
 
 def test_recommended_work_ladder():
@@ -143,6 +171,26 @@ def test_risk_rows_name_what_is_actually_missing():
     assert "alteration_unmapped" not in risks
     # The third dimension is always still owed at this stage.
     assert "no_trench_data" in risks
+
+
+def test_provisional_geophysics_is_a_named_non_scoring_risk():
+    row = pd.Series(
+        {
+            "target_id": "BUD-TGT-0001",
+            "assayed_samples_inside": 1,
+            "best_soil_class": "moderate",
+            "remote_sensing_score": 1.0,
+            "alteration_score": 1.0,
+            "geophysics_score": 0.0,
+            "tmi_support_points": 10,
+            "ddip_support_cells": 5,
+        }
+    )
+
+    risks = {risk["risk_type"] for risk in ti.risk_rows(row)}
+
+    assert "provisional_geophysics" in risks
+    assert "no_ground_geophysics" not in risks
 
 
 def test_points_within_partitions_by_target():

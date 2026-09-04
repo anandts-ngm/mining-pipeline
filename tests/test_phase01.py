@@ -12,6 +12,56 @@ from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase00_archive import Phase00Archive
 from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit
 
+
+def test_closed_licence_linework_is_polygonized_before_boundary_validation() -> None:
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    from mining_pipeline.phases.phase01_data_audit import _polygonal_boundary
+
+    source = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        geometry=[LineString([(92.0, 46.0), (92.2, 46.0), (92.2, 46.2), (92.0, 46.0)])],
+        crs="EPSG:4326",
+    )
+
+    normalized, converted = _polygonal_boundary(source)
+
+    assert converted is True
+    assert normalized.geom_type.tolist() == ["Polygon"]
+    assert normalized.geometry.iloc[0].area > 0
+
+
+def test_historical_ecw_without_reader_is_a_nonblocking_data_gap() -> None:
+    from mining_pipeline.config import InputRecord
+    from mining_pipeline.core.crs import is_nonblocking_reader_gap
+
+    record = InputRecord(
+        no=1,
+        evidence_group="historical",
+        filename="legacy.ecw",
+        file_type="raster",
+        primary_phase="03",
+        processing_role="historical-geology",
+    )
+    unavailable = RasterAudit(
+        path="legacy.ecw",
+        readable=False,
+        error="RasterioIOError: not recognized as being in a supported file format",
+    )
+    corrupt = RasterAudit(path="legacy.ecw", readable=False, error="unexpected end of file")
+
+    assert is_nonblocking_reader_gap(
+        unavailable,
+        suffix=".ecw",
+        processing_role=record.processing_role,
+    )
+    assert not is_nonblocking_reader_gap(
+        corrupt,
+        suffix=".ecw",
+        processing_role=record.processing_role,
+    )
+
+
 _PHASE1_REQUIRED_DELIVERABLES = {
     "XV-023222_Buduunkhad_Master_GIS_Database.gpkg",
     "XV-023222_Buduunkhad_Master_QGIS_Project.qgz",

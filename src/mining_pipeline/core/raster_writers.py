@@ -33,6 +33,10 @@ def clip_to_aoi_raster(src: Path, dst: Path, aoi_geom_native, *, nodata=None) ->
     dst.parent.mkdir(parents=True, exist_ok=True)
     with rasterio.open(src) as ds:
         nd = nodata if nodata is not None else ds.nodata
+        descriptions = ds.descriptions
+        colorinterp = ds.colorinterp
+        dataset_tags = ds.tags()
+        band_tags = [ds.tags(index) for index in range(1, ds.count + 1)]
         try:
             data, transform = rio_mask(ds, [mapping(aoi_geom_native)], crop=True, nodata=nd)
         except ValueError:
@@ -45,6 +49,13 @@ def clip_to_aoi_raster(src: Path, dst: Path, aoi_geom_native, *, nodata=None) ->
             profile.update(nodata=nd)
         with rasterio.open(dst, "w", **profile) as out:
             out.write(data)
+            out.descriptions = descriptions
+            out.colorinterp = colorinterp
+            if dataset_tags:
+                out.update_tags(**dataset_tags)
+            for index, tags in enumerate(band_tags, start=1):
+                if tags:
+                    out.update_tags(index, **tags)
     return dst
 
 

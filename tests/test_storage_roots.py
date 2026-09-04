@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from mining_pipeline.config import PROJECT_ROOT_ENV
-from mining_pipeline.geospatial_ai.path_safety import (
+from mining_pipeline.core.storage_roots import (
     EVAL_ROOT_ENV,
     PUBLISH_ROOT_ENV,
     SNAPSHOT_ROOT_ENV,

@@ -39,6 +39,18 @@ class RasterAudit:
         return asdict(self)
 
 
+def is_nonblocking_reader_gap(audit: RasterAudit, *, suffix: str, processing_role: str) -> bool:
+    """Identify historical ECW support that needs an optional GDAL reader."""
+
+    return bool(
+        suffix.casefold() == ".ecw"
+        and processing_role in {"historical-geology", "historical-magnetics"}
+        and not audit.readable
+        and audit.error
+        and "not recognized as being in a supported file format" in audit.error
+    )
+
+
 def audit_raster(path: Path, target_epsg: int = TARGET_EPSG) -> RasterAudit:
     """Audit a raster's CRS / resolution / extent / nodata / band count.
 

@@ -557,6 +557,8 @@ Phase 6-ийн processing folder structure дараах байдлаар бай�
 
 ## **12.3 Anomaly map гаргах**
 
+* Detection summary тооцоход QA/QC төрөл нь Standard/CRM болон Blank гэж тэмдэглэгдсэн хэмжилтүүдийг оруулахгүй.
+
 Дараах элементүүдээр тус тусдаа anomaly map гаргана: Cu, Pb, Zn, As, Mo, W, Sn, Mn, Fe, S.
 
 Deposit model-оос хамааран multi-element index үүсгэж болно.

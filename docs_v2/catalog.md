@@ -14,7 +14,7 @@ Target CRS: `EPSG:32647`
 - External acquisition sources configured for this project: **13**
 - Typed phase product families: **85**
 - Legacy deliverable rows mapped exactly once: **287**
-- Current gate-required product groups mapped: **88**
+- Current gate-required product groups mapped: **89**
 
 Paths remain in area configuration and are intentionally not copied into this catalog.
 
@@ -27,10 +27,10 @@ Paths remain in area configuration and are intentionally not copied into this ca
 | `phase06_pxrf` | 06 | yes | `paths.phase06_pxrf_sources` | Non-temporary pXRF XLSX exports, excluding summaries and templates. | Portable-XRF readings and supported control data. | Conditional on a configured acquisition source. |
 | `phase07_journal` | 07 | yes | `paths.phase07_journal_source` | Exact configured sampling journal workbook. | Rock/channel/float/verification sample identity and field metadata. | Conditional on a configured acquisition source. |
 | `phase07_geochemistry` | 07 | yes | `paths.phase07_geochem_source` | Laboratory-submission XLSX files and UB-prefixed certificate CSV files. | Submission, reconciliation, and assay intake. | Conditional on a configured acquisition source. |
-| `phase07_photos` | 07 | yes | `paths.phase07_photo_source` | JPEG sampling photographs. | Sample-photo linkage and archive delivery. | Conditional on a configured acquisition source. |
+| `phase07_photos` | 07 | yes | `paths.phase07_photo_source` | JPEG/HEIC sampling photographs and QField attachment archives. | Sample-photo linkage and archive delivery. | Conditional on a configured acquisition source. |
 | `phase07_lab` | 07 | yes | `paths.phase07_lab_sources` | UB-prefixed laboratory certificate CSV files from every configured root. | Complete certificate reconciliation, including differing revisions. | Conditional on a configured acquisition source. |
 | `phase08_journal` | 08 | yes | `paths.phase08_journal_source` | Exact configured orientation journal workbook. | Orientation sample geometry and field method observations. | Conditional on a configured acquisition source. |
-| `phase08_geochemistry` | 08 | yes | `paths.phase08_geochem_source` | Every applicable UB-prefixed certificate CSV file. | Orientation laboratory results and control-sample assessment. | Conditional on a configured acquisition source. |
+| `phase08_geochemistry` | 08 | yes | `paths.phase08_geochem_source` | Every applicable UB-prefixed certificate CSV plus executed stream catalogue and assay workbooks. | Orientation laboratory results, stream evidence and control-sample assessment. | Conditional on a configured acquisition source. |
 | `phase08_pxrf` | 08 | yes | `paths.phase08_pxrf_source` | Exact configured pXRF workbook. | pXRF-to-laboratory orientation comparison. | Conditional on a configured acquisition source. |
 | `phase09_journal` | 09 | yes | `paths.phase09_journal_source` | Exact configured systematic-sampling journal workbook. | Executed grid, samples, regolith, and QA/QC insert identities. | Conditional on a configured acquisition source. |
 | `phase09_lab` | 09 | yes | `paths.phase09_lab_source` | UB-prefixed certificate CSV files and the soil laboratory QA/QC workbook. | Systematic soil assays, CRM, duplicate, blank, and repeat evaluation. | Conditional on a configured acquisition source. |
@@ -128,11 +128,11 @@ Every row remains an immutable source asset. `Consumers` is derived from the con
 
 | Phase | Required predecessors | Optional predecessors | External acquisitions | Downstream consumers |
 | --- | --- | --- | --- | --- |
-| **00 — Raw Files Archive** | — | — | — | 01, 02, 03 |
+| **00 — Raw Files Archive** | — | — | — | 01, 02, 03, 04 |
 | **01 — Data Audit and Master GIS Setup** | 00 | — | — | 02, 03, 04, 99 |
 | **02 — Remote Sensing Preprocessing** | 00, 01 | — | — | 03, 04, 10, 99 |
 | **03 — Geological, Metallogenic and CMCS Synthesis (incl. 03A Deposit Model)** | 00, 01 | 02 | — | 04, 10, 11, 99 |
-| **04 — Preliminary Prospect Delineation and Ranking** | 01, 03 | 02 | — | 05, 06, 07, 08, 09, 10, 99 |
+| **04 — Preliminary Prospect Delineation and Ranking** | 01, 03 | 00, 02 | — | 05, 06, 07, 08, 09, 10, 99 |
 | **05 — DJI Matrice 400 Drone / LiDAR / Photogrammetry Survey** | — | 04 | `phase05_campaign` | 06, 10, 99 |
 | **06 — Recon Mapping and Portable XRF Field Screening** | — | — | `phase06_capture`, `phase06_pxrf` | 07, 10, 99 |
 | **07 — Rock Chip, Channel and Verification Sampling** | — | — | `phase07_journal`, `phase07_geochemistry`, `phase07_photos`, `phase07_lab` | 10, 99 |
@@ -148,9 +148,9 @@ Every row remains an immutable source asset. `Consumers` is derived from the con
 
 | Product ID | Product family and preserved components | Disposition | Role | Formats | Applicability | Current gate enforcement |
 | --- | --- | --- | --- | --- | --- | --- |
-| `00.intake-control-package` | **Immutable source inventory and integrity package**<br>New v2/current executable product. | ADDED | CONTROL | CSV, DOCX, JSON, XLSX | Always required for a real registered-archive run. | `Raw input inventory` → `*_79Input_Master_Inventory.xlsx`<br>`Raw data integrity log` → `*_Raw_Data_Integrity_Log.xlsx`<br>`SHA-256 checksum register` → `SHA-256_Checksum_Register.csv`<br>`Source-data readme` → `*_Source_Data_Readme.docx`<br>`Geospatial toolchain inventory` → `*_Geospatial_Toolchain_Inventory.json` |
+| `00.intake-control-package` | **Immutable source inventory and integrity package**<br>New v2/current executable product. | ADDED | CONTROL | CSV, DOCX, JSON, XLSX | Always required for a real registered-archive run. | `Raw input inventory` → `*Input_Master_Inventory.xlsx`<br>`Raw data integrity log` → `*_Raw_Data_Integrity_Log.xlsx`<br>`SHA-256 checksum register` → `SHA-256_Checksum_Register.csv`<br>`Source-data readme` → `*_Source_Data_Readme.docx`<br>`Geospatial toolchain inventory` → `*_Geospatial_Toolchain_Inventory.json` |
 
-Downstream consumers: 01, 02, 03.
+Downstream consumers: 01, 02, 03, 04.
 
 ### Phase 01 — Data Audit and Master GIS Setup
 
@@ -193,7 +193,7 @@ Downstream consumers: 04, 10, 11, 99.
 
 | Product ID | Product family and preserved components | Disposition | Role | Formats | Applicability | Current gate enforcement |
 | --- | --- | --- | --- | --- | --- | --- |
-| `04.prospect-geometry` | **Evidence candidates, ranked prospect polygons, and A/B/C/D priority layer**<br>P04 #2: Prospect Polygon Database<br>P04 #6: Evidence-overlap / prospect candidate layer<br>P04 #7: A/B/C/D priority prospect layer | CONSOLIDATE | DECISION | GPKG | Required when resolved evidence supports non-empty prospect hypotheses. | `Ranked prospect polygons` → `02_Prospect_Polygon_Delineation/*Prospect_Polygons*.gpkg`<br>`Evidence score grid` → `03_Scoring_Matrix/*.gpkg` |
+| `04.prospect-geometry` | **Evidence candidates, ranked prospect polygons, A/B/C/D priority layer, and the 0-100 score surfaces**<br>P04 #2: Prospect Polygon Database<br>P04 #6: Evidence-overlap / prospect candidate layer<br>P04 #7: A/B/C/D priority prospect layer | CONSOLIDATE | DECISION | GPKG | Required when resolved evidence supports non-empty prospect hypotheses. | `Ranked prospect polygons` → `02_Prospect_Polygon_Delineation/*Prospect_Polygons*.gpkg`<br>`Evidence score grid` → `03_Scoring_Matrix/*.gpkg`<br>`Prospectivity score heatmap` → `03_Scoring_Matrix/*Score_Heatmap*.tif` |
 | `04.desktop-score-decision` | **Preliminary ranking table and desktop decision matrix**<br>P04 #3: Prospect Ranking Table<br>P04 #4: Go / No-Go Desktop Decision Matrix | CONSOLIDATE | DECISION | XLSX | Required; uses the Phase 04 schema and is not carried arithmetically into Phase 10. | `Prospect ranking table` → `03_Scoring_Matrix/*Ranking_Table*.xlsx` |
 | `04.confidence-gap-context` | **Confidence, data-gap, deposit-model, and access/safety registers**<br>P04 #8: Prospect confidence register<br>P04 #9: Prospect data-gap register<br>P04 #11: Deposit-model assignment per prospect<br>P04 #12: Access & safety assessment | CONSOLIDATE | CONTROL | GPKG/XLSX, XLSX, XLSX/GPKG | Required per prospect; missing coverage is a gap rather than negative evidence. | Declared; not gate-enforced yet |
 | `04.next-action-handoff` | **Next-action register and Phase 05 field-task handoff**<br>P04 #10: Next-action register<br>P04 #15: Phase 5 handover package | CONSOLIDATE | EXECUTION | QGIS/GPKG/XLSX/PDF, XLSX/GPKG | Required for advancing prospects; recommendations remain planned work. | Declared; not gate-enforced yet |

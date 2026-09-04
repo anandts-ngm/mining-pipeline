@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 import mining_pipeline
-from mining_pipeline.core import raw_guard
+from mining_pipeline.core import paths, raw_guard
 from mining_pipeline.core.raw_guard import RawReadOnlyError
 
 
@@ -76,6 +76,105 @@ def test_build_and_verify_checksums(tmp_path):
     b.unlink()
     result2 = raw_guard.verify_against(raw_root, expected)
     assert "g/b.txt" in result2.missing
+
+
+def test_checksum_inventory_includes_extended_length_paths(tmp_path):
+    raw_root = tmp_path / "raw"
+    deep = raw_root
+    while len(str(deep / "source.bin")) <= 280:
+        deep /= "received_package_with_a_long_descriptive_folder_name"
+    paths.make_long_dirs(deep)
+    source = deep / "source.bin"
+    with paths.accessible_path(source).open("wb") as stream:
+        stream.write(b"complete archive member")
+
+    records = raw_guard.build_checksum_records(raw_root)
+
+    assert [record.relative_path for record in records] == [source.relative_to(raw_root).as_posix()]
+    assert records[0].size_bytes == len(b"complete archive member")
+
+
+def test_registered_exact_path_resolves_amid_duplicate_basenames(tmp_path):
+    from mining_pipeline.config import InputRecord
+
+    first = tmp_path / "day1" / "license.gpkg"
+    second = tmp_path / "day2" / "license.gpkg"
+    first.parent.mkdir()
+    second.parent.mkdir()
+    first.write_bytes(b"authoritative")
+    second.write_bytes(b"later copy")
+    record = InputRecord(
+        no=1,
+        evidence_group="boundary",
+        filename="license.gpkg",
+        relative_path="day1/license.gpkg",
+        file_type="geopackage",
+        primary_phase="01",
+    )
+
+    assert raw_guard.registered_input_index(tmp_path, [record]) == {"license.gpkg": first}
+
+
+def test_registered_file_geodatabase_is_one_directory_dataset(tmp_path):
+    from mining_pipeline.config import InputRecord
+
+    geodatabase = tmp_path / "gis" / "project.gdb"
+    geodatabase.mkdir(parents=True)
+    table = geodatabase / "a00000001.gdbtable"
+    index = geodatabase / "a00000001.gdbtablx"
+    table.write_bytes(b"boundary features")
+    index.write_bytes(b"index")
+    record = InputRecord(
+        no=1,
+        evidence_group="boundary",
+        filename="project.gdb",
+        relative_path="gis/project.gdb",
+        file_type="file_geodatabase",
+        primary_phase="01",
+    )
+
+    assert raw_guard.registered_input_index(tmp_path, [record]) == {"project.gdb": geodatabase}
+    assert raw_guard.dataset_size_bytes(geodatabase) == len(b"boundary featuresindex")
+    before = raw_guard.compute_dataset_sha256(geodatabase)
+    table.write_bytes(b"changed boundary features")
+    assert raw_guard.compute_dataset_sha256(geodatabase) != before
+
+
+def test_registered_legacy_duplicates_must_be_content_identical(tmp_path):
+    from mining_pipeline.config import InputRecord
+
+    original = tmp_path / "geology" / "unit.shp"
+    duplicate = tmp_path / "geology" / "copy (1)" / "unit.shp"
+    original.parent.mkdir()
+    duplicate.parent.mkdir()
+    original.write_bytes(b"same geological feature")
+    duplicate.write_bytes(original.read_bytes())
+    record = InputRecord(
+        no=1,
+        evidence_group="geology",
+        filename="unit.shp",
+        file_type="vector",
+        primary_phase="03",
+    )
+
+    assert raw_guard.registered_input_index(tmp_path, [record]) == {"unit.shp": original}
+
+    duplicate.write_bytes(b"conflicting geological feature")
+    with pytest.raises(raw_guard.RawIntegrityError, match="byte-different candidate paths"):
+        raw_guard.registered_input_index(tmp_path, [record])
+
+
+def test_required_basename_index_omits_unregistered_unique_files(tmp_path):
+    selected = tmp_path / "selected" / "license.gpkg"
+    supplementary = tmp_path / "notes" / "readme.txt"
+    selected.parent.mkdir()
+    supplementary.parent.mkdir()
+    selected.write_bytes(b"authoritative")
+    supplementary.write_bytes(b"supplementary")
+
+    assert raw_guard.unique_basename_index(tmp_path, required={selected.name}) == {
+        selected.name: selected
+    }
 
 
 def test_fixtures_refuse_to_write_outside_their_temp_workdir(tmp_path):

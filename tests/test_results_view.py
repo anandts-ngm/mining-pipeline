@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from mining_pipeline.ai.fingerprint import sha256_file
+from mining_pipeline.core.fingerprints import sha256_file
 from mining_pipeline.core.qgis_project import read_qgz_layers
 from mining_pipeline.core.results_upload import upload_results_view
 from mining_pipeline.core.results_view import (
@@ -18,6 +18,7 @@ from mining_pipeline.core.results_view import (
     ResultsViewManifest,
     _include_pipeline_result,
     materialize_results_view,
+    select_results_run,
     verify_results_view,
 )
 from mining_pipeline.core.run_artifacts import RunOutputArtifact
@@ -56,30 +57,25 @@ def test_results_view_curates_declared_outputs_and_is_idempotent(raw_archive):
     )
     run_dir = config.runs_root / run.run_id
     (run_dir / "unrelated-scratch.tmp").write_text("omit me", encoding="utf-8")
-    phase01_qgz = next(
-        run_dir / artifact.path
-        for artifact in run.phases[1].output_artifacts
-        if artifact.path.endswith(".qgz")
-    )
-
+    results_base = config.base_dir / "operator-results"
     result = materialize_results_view(
         project_name=config.project.name,
         raw_root=config.raw_root,
         output_root=config.output_root,
         runs_root=config.runs_root,
-        results_root=config.base_dir / "operator-results",
+        results_root=results_base,
         run_id=run.run_id,
-        review_project=phase01_qgz,
+        view_path="areas/buduunkhad",
     )
 
     assert result.created is True
+    assert result.root == results_base.resolve() / "areas" / "buduunkhad"
     assert result.manifest.format_version == "1.3.0"
     assert [phase.phase_id for phase in result.manifest.phases] == ["00", "01"]
     assert {item.source_run_id for item in result.manifest.files} == {run.run_id}
     assert {path.name for path in result.root.iterdir()} == {
         "00_inventory",
         "01_master_gis",
-        "Buduunkhad.qgz",
         RESULTS_SUMMARY_NAME,
     }
     assert not any("Working" in part for path in result.root.rglob("*") for part in path.parts)
@@ -95,14 +91,15 @@ def test_results_view_curates_declared_outputs_and_is_idempotent(raw_archive):
             datasource = Path(layer["datasource"].partition("|")[0])
             assert (qgz.parent / datasource).resolve(strict=True).is_file()
 
+    (result.root / "desktop.ini").write_text("viewer sidecar", encoding="utf-8")
     repeated = materialize_results_view(
         project_name=config.project.name,
         raw_root=config.raw_root,
         output_root=config.output_root,
         runs_root=config.runs_root,
-        results_root=config.base_dir / "operator-results",
+        results_root=results_base,
         run_id=run.run_id,
-        review_project=phase01_qgz,
+        view_path="areas/buduunkhad",
     )
     assert repeated.created is False
     assert repeated.manifest == result.manifest
@@ -573,6 +570,197 @@ def test_compatibility_root_paths_alias_onto_the_curated_copy(tmp_path):
         )
         == {}
     )
+
+
+def test_results_phase_resolution_includes_transitive_predecessors(tmp_path, monkeypatch):
+    from mining_pipeline.core import results_view
+    from mining_pipeline.core.execution_policy import ExecutionMode
+    from mining_pipeline.core.run_storage import ResolvedSourcePhase, SourcePhaseBinding
+
+    def binding(phase_id: str, source_run_id: str, digit: str) -> SourcePhaseBinding:
+        return SourcePhaseBinding(
+            phase_id=phase_id,
+            source_run_id=source_run_id,
+            source_manifest_sha256=digit * 64,
+            source_phase_sha256=digit * 64,
+        )
+
+    phase10 = binding("10", "run-root", "a")
+    phase03 = binding("03", "run-middle", "b")
+    phase01 = binding("01", "run-base", "c")
+    phases = {
+        ("10", "run-root"): phase10,
+        ("03", "run-middle"): phase03,
+        ("01", "run-base"): phase01,
+    }
+
+    def resolved(item: SourcePhaseBinding) -> ResolvedSourcePhase:
+        return ResolvedSourcePhase(
+            binding=item,
+            phase_dir=tmp_path / item.source_run_id / item.phase_id,
+            output_artifacts=(),
+            sealed_files=(),
+            gate_status="go",
+            gate_provisional=False,
+            execution_mode=ExecutionMode.AUTOMATED,
+        )
+
+    monkeypatch.setattr(
+        results_view,
+        "resolve_source_phase",
+        lambda _root, phase_id, source_run_id, **_kwargs: resolved(
+            phases[(phase_id, source_run_id)]
+        ),
+    )
+    manifests = {
+        "run-middle": {
+            "phases": [{"phase_id": "03", "status": "ok", "output_artifacts": [{}]}],
+            "source_phases": [phase01.model_dump(mode="json")],
+        },
+        "run-base": {
+            "phases": [{"phase_id": "01", "status": "ok", "output_artifacts": [{}]}],
+            "source_phases": [],
+        },
+    }
+    monkeypatch.setattr(
+        results_view,
+        "_load_run_manifest",
+        lambda path, **_kwargs: manifests[path.parent.name],
+    )
+
+    closure = results_view._resolve_results_phase_closure(
+        tmp_path,
+        run_id="run-root",
+        run_manifest={"source_phases": [phase03.model_dump(mode="json")]},
+        completed=("10",),
+    )
+
+    assert [phase.binding.phase_id for phase in closure] == ["01", "03", "10"]
+
+
+def test_terminal_binding_outranks_incidental_phase_from_another_predecessor(tmp_path, monkeypatch):
+    from mining_pipeline.core import results_view
+    from mining_pipeline.core.run_storage import SourcePhaseBinding
+
+    def binding(phase_id: str, source_run_id: str, digit: str) -> SourcePhaseBinding:
+        return SourcePhaseBinding(
+            phase_id=phase_id,
+            source_run_id=source_run_id,
+            source_manifest_sha256=digit * 64,
+            source_phase_sha256=digit * 64,
+        )
+
+    phase02 = binding("02", "older-support-run", "a")
+    phase03 = binding("03", "newer-geology-run", "b")
+
+    def phase(phase_id: str) -> dict[str, object]:
+        return {"phase_id": phase_id, "status": "ok", "output_artifacts": [{}]}
+
+    manifests = {
+        "older-support-run": {
+            "phases": [phase("02"), phase("03")],
+            "source_phases": [],
+        },
+        "newer-geology-run": {
+            "phases": [phase("03")],
+            "source_phases": [],
+        },
+    }
+    monkeypatch.setattr(
+        results_view,
+        "_load_run_manifest",
+        lambda path, **_kwargs: manifests[path.parent.name],
+    )
+
+    sources = results_view._declared_results_phase_sources(
+        tmp_path,
+        run_id="terminal-run",
+        run_manifest={
+            "source_phases": [
+                phase02.model_dump(mode="json"),
+                phase03.model_dump(mode="json"),
+            ]
+        },
+        root_completed=("99",),
+    )
+
+    assert {item.phase_id: item.source_run_id for item in sources}["03"] == "newer-geology-run"
+
+
+def test_results_run_selection_keeps_finalized_chain_over_newer_partial_run(tmp_path, monkeypatch):
+    from mining_pipeline.core import results_view
+
+    runs_root = tmp_path / "runs"
+    finalized_id = "finalized-run"
+    partial_id = "newer-partial-run"
+    for run_id in (finalized_id, partial_id):
+        (runs_root / run_id).mkdir(parents=True)
+        (runs_root / run_id / "run_manifest.json").write_text("{}", encoding="utf-8")
+
+    def phase(phase_id: str) -> dict[str, object]:
+        return {"phase_id": phase_id, "status": "ok", "output_artifacts": [{}]}
+
+    manifests = {
+        finalized_id: {
+            "finished_at": "2026-08-27T10:00:00+08:00",
+            "phases": [phase(item) for item in results_view.RESULTS_REQUIRED_SPINE],
+            "source_phases": [],
+        },
+        partial_id: {
+            "finished_at": "2026-08-28T10:00:00+08:00",
+            "phases": [phase(item) for item in ("00", "01", "03", "04")],
+            "source_phases": [],
+        },
+    }
+    monkeypatch.setattr(
+        results_view,
+        "_load_run_manifest",
+        lambda path, **_kwargs: manifests[path.parent.name],
+    )
+
+    selected = select_results_run(runs_root, preferred_run_id=partial_id)
+
+    assert selected.run_id == finalized_id
+    assert selected.full_chain is True
+
+
+def test_results_run_selection_uses_strongest_partial_chain_when_no_final_exists(
+    tmp_path, monkeypatch
+):
+    from mining_pipeline.core import results_view
+
+    runs_root = tmp_path / "runs"
+    shallow_id = "newer-shallow-run"
+    deeper_id = "older-deeper-run"
+    for run_id in (shallow_id, deeper_id):
+        (runs_root / run_id).mkdir(parents=True)
+        (runs_root / run_id / "run_manifest.json").write_text("{}", encoding="utf-8")
+
+    def phase(phase_id: str) -> dict[str, object]:
+        return {"phase_id": phase_id, "status": "ok", "output_artifacts": [{}]}
+
+    manifests = {
+        shallow_id: {
+            "finished_at": "2026-08-28T10:00:00+08:00",
+            "phases": [phase("00")],
+            "source_phases": [],
+        },
+        deeper_id: {
+            "finished_at": "2026-08-27T10:00:00+08:00",
+            "phases": [phase(item) for item in ("00", "01", "03", "04")],
+            "source_phases": [],
+        },
+    }
+    monkeypatch.setattr(
+        results_view,
+        "_load_run_manifest",
+        lambda path, **_kwargs: manifests[path.parent.name],
+    )
+
+    selected = select_results_run(runs_root, preferred_run_id=shallow_id)
+
+    assert selected.run_id == deeper_id
+    assert selected.full_chain is False
 
 
 def test_aliases_never_displace_a_directly_curated_source(tmp_path):

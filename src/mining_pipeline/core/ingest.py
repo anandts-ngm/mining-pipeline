@@ -2,12 +2,11 @@
 
 Per ADR 0001 the canonical raw set is pinned by Drive file ID in
 ``config/raw_manifest.csv``, but the running pipeline reads from a **local**
-``raw_root`` (a copy/sync of the canonical ``0. Raw Data`` archive, or any folder
-whose file *basenames* match the register). This module:
+``raw_root`` (a copy/sync of the canonical ``0. Raw Data`` archive). This module:
 
 - loads the manifest (``register filename -> ManifestEntry``),
-- resolves a register record to its local path (by basename, recursive, so the
-  archive's theme-folder layout doesn't matter),
+- resolves a register record by its exact archive-relative path when supplied, with strict
+  basename fallback for legacy registers,
 - applies a tiered copy/reference policy (small files copy; large rasters are
   referenced) by manifest size, and
 - exposes provenance (Drive file ID / theme / size / status) for the inventory.
@@ -25,6 +24,7 @@ from pathlib import Path
 
 from mining_pipeline.config import InputRecord
 from mining_pipeline.core import raw_guard
+from mining_pipeline.core.run_artifacts import canonical_relative_path
 
 #: Files at/above this size are *referenced* in place rather than copied.
 DEFAULT_SIZE_THRESHOLD_MB = 50.0
@@ -40,6 +40,7 @@ class ManifestEntry:
     theme_folder: str
     status: str
     no: int | None = None
+    relative_path: str = ""
 
     @property
     def size_mb(self) -> float:
@@ -66,6 +67,9 @@ def load_manifest(path: Path | str) -> dict[str, ManifestEntry]:
                 raise ValueError(f"Raw manifest has duplicate filename: {filename}")
             no_raw = (row.get("no") or "").strip()
             size_raw = (row.get("drive_size_bytes") or "").strip()
+            relative_path = (row.get("relative_path") or "").strip()
+            if relative_path:
+                canonical_relative_path(relative_path)
             out[filename] = ManifestEntry(
                 filename=filename,
                 drive_file_id=(row.get("drive_file_id") or "").strip(),
@@ -73,6 +77,7 @@ def load_manifest(path: Path | str) -> dict[str, ManifestEntry]:
                 theme_folder=(row.get("drive_theme_folder") or "").strip(),
                 status=(row.get("match_status") or "").strip(),
                 no=int(no_raw) if no_raw.isdigit() else None,
+                relative_path=relative_path,
             )
     return out
 
@@ -108,22 +113,31 @@ class RawSource:
         self.mode = mode
         self.size_threshold_mb = size_threshold_mb
         self.fetcher = fetcher
-        self._index: dict[str, Path] | None = None
+        self._index: dict[str, tuple[Path, ...]] | None = None
 
     # ---- local discovery -------------------------------------------------- #
 
-    def _index_by_name(self) -> dict[str, Path]:
+    def _index_by_name(self) -> dict[str, tuple[Path, ...]]:
         if self._index is None:
-            self._index = (
-                {p.name: p for p in raw_guard.iter_files(self.raw_root)}
-                if self.raw_root.exists()
-                else {}
-            )
+            grouped: dict[str, list[Path]] = {}
+            if self.raw_root.exists():
+                for path in raw_guard.iter_registered_datasets(self.raw_root):
+                    grouped.setdefault(path.name.casefold(), []).append(path)
+            self._index = {name: tuple(paths) for name, paths in grouped.items()}
         return self._index
 
     def local_path(self, record: InputRecord) -> Path | None:
-        """Local path for ``record`` (matched by basename), or ``None`` if absent."""
-        return self._index_by_name().get(record.filename)
+        """Local path for ``record``, or ``None`` if absent."""
+        entry = self.entry(record)
+        relative_path = record.relative_path or (entry.relative_path if entry else "")
+        if relative_path:
+            candidate = self.raw_root.joinpath(*Path(relative_path).parts)
+            return candidate if raw_guard.is_registered_dataset(candidate) else None
+        return raw_guard.resolve_registered_input(
+            self.raw_root,
+            record,
+            candidates=self._index_by_name().get(record.filename.casefold(), ()),
+        )
 
     # ---- manifest helpers ------------------------------------------------- #
 
@@ -172,7 +186,11 @@ class RawSource:
                 f"Sync the canonical '0. Raw Data' archive locally and point "
                 f"paths.raw_root at it, or inject a fetcher."
             )
-        dest = self.raw_root / entry.theme_folder / entry.filename
+        dest = (
+            self.raw_root.joinpath(*Path(entry.relative_path).parts)
+            if entry.relative_path
+            else self.raw_root / entry.theme_folder / entry.filename
+        )
         dest.parent.mkdir(parents=True, exist_ok=True)
         written = self.fetcher(entry, dest)
         self._index = None  # invalidate cache; a new file landed
@@ -200,21 +218,21 @@ def coverage(
 ) -> Coverage:
     """Compare the local ``raw_root`` against the manifest (presence + size)."""
     source = RawSource(raw_root, manifest)
-    index = source._index_by_name()
     present: list[str] = []
     missing: list[str] = []
     mismatch: list[tuple[str, int, int]] = []
     for rec in records:
-        local = index.get(rec.filename)
+        local = source.local_path(rec)
         if local is None:
             missing.append(rec.filename)
             continue
         present.append(rec.filename)
         entry = manifest.get(rec.filename)
         if entry and entry.size_bytes:
-            actual = local.stat().st_size
+            actual = raw_guard.dataset_size_bytes(local)
             if actual != entry.size_bytes:
                 mismatch.append((rec.filename, entry.size_bytes, actual))
-    wanted = {r.filename for r in records}
-    untracked = sorted(n for n in index if n not in wanted)
+    index = source._index_by_name()
+    wanted = {r.filename.casefold() for r in records}
+    untracked = sorted(paths[0].name for name, paths in index.items() if name not in wanted)
     return Coverage(present, missing, mismatch, untracked)

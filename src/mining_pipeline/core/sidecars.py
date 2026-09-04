@@ -127,6 +127,13 @@ def copy_bundle(src_parent: Path, dst_dir: Path, *, overwrite: bool = False) -> 
     dst_dir = Path(dst_dir)
     dst_dir.mkdir(parents=True, exist_ok=True)
 
+    if src_parent.is_dir():
+        target = dst_dir / src_parent.name
+        if target.exists() and not overwrite:
+            raise FileExistsError(f"Refusing to overwrite existing working copy: {target}")
+        shutil.copytree(src_parent, target, dirs_exist_ok=overwrite, copy_function=shutil.copy2)
+        return BundleCopy(parent=target, sidecars=[])
+
     members = [src_parent, *find_sidecars(src_parent)]
     copied: list[Path] = []
     for member in members:

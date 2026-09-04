@@ -155,3 +155,50 @@ def test_exposure_below_the_floor_is_not_an_evidence_line(tmp_path):
 
     assert out.iloc[0]["exposure_fraction"] == pytest.approx(0.025, abs=0.001)
     assert "exposure" not in out.iloc[0]["evidence_lines"]
+
+
+def test_sentinel_spectral_contrast_candidates_are_support_only(tmp_path):
+    rng = np.random.default_rng(42)
+    values = rng.normal(size=(3, 200, 200)).astype("float32")
+    values[0, 60:120, 70:130] = 10.0
+    values[1, 60:120, 70:130] = 10.0
+    path = tmp_path / "sentinel_lithology_indices.tif"
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        width=200,
+        height=200,
+        count=3,
+        dtype="float32",
+        crs=f"EPSG:{EPSG}",
+        transform=from_origin(ORIGIN_X, ORIGIN_Y, 10, 10),
+        nodata=-9999.0,
+    ) as dataset:
+        dataset.write(values)
+
+    candidates = anomaly_stack.spectral_contrast_candidates(
+        path,
+        target_epsg=EPSG,
+        band_names=("B11/B12", "B08/B11", "B04/B03"),
+    )
+    out = anomaly_stack.stack_remote_sensing_anomalies(
+        candidates,
+        evidence_rasters=(
+            anomaly_stack.EvidenceRaster("b11_b12_mean", path, band=1),
+            anomaly_stack.EvidenceRaster("b08_b11_mean", path, band=2),
+        ),
+        target_epsg=EPSG,
+        spine_line="sentinel-spectral-contrast",
+    )
+
+    assert len(out) >= 1
+    strongest = out.sort_values("area_m2", ascending=False).iloc[0]
+    assert strongest["area_m2"] >= 300_000
+    assert strongest["candidate_basis"] == "multi-index high-tail spectral contrast"
+    assert strongest["spectral_indices_min"] == 2
+    assert strongest["source_file"] == path.name
+    assert strongest["evidence_lines"] == "sentinel-spectral-contrast"
+    assert strongest["evidence_line_count"] == 1
+    assert strongest["validation_status"] == anomaly_stack.VALIDATION_STATUS
+    assert not any("score" in column for column in out.columns)

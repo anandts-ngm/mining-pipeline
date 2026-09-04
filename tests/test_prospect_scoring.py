@@ -9,7 +9,6 @@ import geopandas as gpd
 import pytest
 from shapely.geometry import LineString, Point, box
 
-from mining_pipeline.ai.fingerprint import sha256_file
 from mining_pipeline.core.deposit_models import (
     GeoreferenceAcceptanceBinding,
     Phase03ScientificHandoff,
@@ -27,6 +26,7 @@ from mining_pipeline.core.evidence_manifest import (
     ResolvedEvidence,
 )
 from mining_pipeline.core.execution_policy import ExecutionMode
+from mining_pipeline.core.fingerprints import sha256_file
 from mining_pipeline.core.prospect_scoring import (
     CriterionScore,
     Phase04ActivationDecision,
@@ -43,7 +43,7 @@ from mining_pipeline.core.prospect_scoring import (
     write_phase04_record,
 )
 from mining_pipeline.core.run_storage import ResolvedSourcePhase, SourcePhaseBinding
-from mining_pipeline.geospatial_ai.path_safety import StorageRoots
+from mining_pipeline.core.storage_roots import StorageRoots
 
 TARGET_EPSG = 32647
 
@@ -90,7 +90,7 @@ def _evidence(tmp_path: Path) -> tuple[ResolvedEvidence, ...]:
         ),
         (
             "EV-ALTERATION",
-            "ai_accepted_alteration_zones_polygon",
+            "alteration_zones_polygon",
             None,
             EvidenceRole.ALTERATION_SUPPORT,
             [box(10, 10, 90, 90)],
@@ -107,22 +107,18 @@ def _evidence(tmp_path: Path) -> tuple[ResolvedEvidence, ...]:
         ).to_file(artifact, layer=layer, driver="GPKG")
         record = EvidenceRecord(
             evidence_id=evidence_id,
-            source_kind=EvidenceSourceKind.PHASE03_PROMOTION,
+            source_kind=EvidenceSourceKind.PIPELINE_RUN,
             source_run_id="phase03-run",
-            source_authority_path=f"accepted/{evidence_id}.promotion-ledger.jsonl",
+            source_authority_path="run_manifest.json",
             source_authority_sha256="b" * 64,
-            source_record_id=f"audit-{evidence_id}",
-            artifact_path=f"accepted/{evidence_id}.gpkg",
+            artifact_path=f"phases/03/{evidence_id}.gpkg",
             artifact_sha256=sha256_file(artifact),
             artifact_size_bytes=artifact.stat().st_size,
             layer_name=layer,
             target_layer_name=target,
             evidence_role=role,
-            origin=EvidenceOrigin.PHASE03_AI_HANDOFF,
-            lifecycle_state=EvidenceLifecycleState.ACCEPTED_EVIDENCE,
-            review_record_id=f"audit-{evidence_id}",
-            reviewers=("Project Geologist",),
-            reviewed_at=datetime(2026, 7, 27, 7, 0, tzinfo=UTC),
+            origin=EvidenceOrigin.DETERMINISTIC_PIPELINE,
+            lifecycle_state=EvidenceLifecycleState.SEALED_SUPPORT_EVIDENCE,
             eligible_phases=("03",),
             eligible_modes=(EvidenceExecutionMode.SUPPORT_EVIDENCE,),
             authoritative_for_phase04=False,

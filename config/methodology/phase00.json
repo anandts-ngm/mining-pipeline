@@ -86,13 +86,14 @@
       "qaqc_checks": [
         "Complete raw-tree checksum baseline is written.",
         "Registered working copies and sidecars are present without modifying raw bytes.",
-        "Duplicate raw basenames fail closed before copying."
+        "Registered duplicates resolve only by exact path or byte-identical reconciliation; byte-different ambiguous candidates fail closed."
       ],
       "test_refs": [
         "tests/test_phase00.py::test_phase00_real_run",
         "tests/test_phase00.py::test_phase00_raw_is_untouched",
         "tests/test_phase00.py::test_phase00_archives_unregistered_supplementary_files",
-        "tests/test_phase00.py::test_phase00_rejects_duplicate_raw_basenames"
+        "tests/test_phase00.py::test_phase00_reconciles_byte_identical_supplementary_duplicate",
+        "tests/test_raw_guard.py::test_registered_legacy_duplicates_must_be_content_identical"
       ],
       "status": "implemented"
     },
@@ -158,7 +159,7 @@
       ],
       "test_refs": [
         "tests/test_phase00.py::test_phase00_raw_is_untouched",
-        "tests/test_phase00.py::test_phase00_rejects_duplicate_raw_basenames"
+        "tests/test_phase00.py::test_phase00_reconciles_byte_identical_supplementary_duplicate"
       ],
       "status": "implemented"
     }

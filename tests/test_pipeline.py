@@ -10,7 +10,6 @@ from pathlib import Path
 
 import pytest
 
-from mining_pipeline.core import raw_guard
 from mining_pipeline.core.gates import GateDecision, GateStatus, evaluate_gate
 from mining_pipeline.core.paths import PHASE_DIRS, phase_dir
 from mining_pipeline.core.qaqc import Decision, new_report
@@ -830,17 +829,18 @@ def test_real_run_without_data_fails_loudly(project):
         run_pipeline(config, register, only=["00"], dry_run=False)
 
 
-def test_real_run_rejects_duplicate_raw_basenames_before_creating_a_run(raw_archive):
+def test_real_run_reconciles_byte_identical_supplementary_duplicate(raw_archive):
     config, register, raw_root = raw_archive
     source = next(path for path in raw_root.rglob(register[0].filename))
     duplicate = raw_root / "duplicate-group" / source.name
     duplicate.parent.mkdir()
     duplicate.write_bytes(source.read_bytes())
 
-    with pytest.raises(raw_guard.RawIntegrityError, match="duplicate basenames"):
-        run_pipeline(config, register, only=["00"], dry_run=False)
+    manifest = run_pipeline(config, register, only=["00"], dry_run=False)
 
-    assert not config.runs_root.exists()
+    phase00 = next(phase for phase in manifest.phases if phase.phase_id == "00")
+    assert phase00.gate_status == "go"
+    assert config.runs_root.joinpath(manifest.run_id).is_dir()
 
 
 def test_acknowledged_gap_does_not_block(raw_archive):

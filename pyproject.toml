@@ -39,8 +39,6 @@ dependencies = [
 # Optional Phase-02 tooling: whitebox (vector hydrology), scikit-image (lineament draft).
 # Phase 02 degrades gracefully (notes instead of outputs) when these are absent.
 dem = ["whitebox>=2.3", "scikit-image>=0.22"]
-openai = ["openai>=1.68,<3"]
-anthropic = ["anthropic>=0.45,<1"]
 documents = ["pypdfium2>=4.30,<6", "Pillow>=10,<13"]
 # Phase-05 point-cloud reading. The campaign is delivered as compressed LAZ, which needs the
 # lazrs backend; laspy alone only opens uncompressed LAS. Header-only inspection works without

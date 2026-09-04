@@ -42,7 +42,7 @@ def test_catalog_covers_every_source_and_product_contract_once() -> None:
     assert len(legacy) == 287
     assert len(EXTERNAL_INPUT_SPECS) == 15
     assert len(PHASE_PRODUCT_SPECS) == 85
-    assert len(required) == 88
+    assert len(required) == 89
 
 
 def test_checked_in_catalog_is_current_and_does_not_copy_machine_paths() -> None:

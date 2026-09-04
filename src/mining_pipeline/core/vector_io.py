@@ -147,9 +147,11 @@ def read_boundary_with_provenance(path: Path, assume_epsg: int = 4326) -> Bounda
                 raise ValueError(f"KMZ contains ambiguous KML members: {path}")
             target = Path(tmp) / "boundary.kml"
             target.write_bytes(zf.read(selected_member))
-            gdf = _read_vector(target)
+            gdf, _ = _read_vector(target)
     else:
-        gdf = _read_vector(path)
+        gdf, selected_layer = _read_vector(path)
+        if selected_layer is not None:
+            selected_member = selected_layer
 
     crs_evidence: Literal["reader-reported", "configured-assumption"] = "reader-reported"
     if gdf.crs is None:
@@ -168,10 +170,29 @@ def read_boundary_with_provenance(path: Path, assume_epsg: int = 4326) -> Bounda
 def _read_vector(path: Path):
     import geopandas as gpd
 
+    layer: str | None = None
+    if path.is_dir() and path.suffix.casefold() == ".gdb":
+        import fiona
+
+        layers = tuple(fiona.listlayers(path))
+        candidates = tuple(
+            name
+            for name in layers
+            if re.fullmatch(r"L\d+", name, re.IGNORECASE)
+            or "license" in name.casefold()
+            or "licence" in name.casefold()
+        )
+        if len(candidates) != 1:
+            raise ValueError(
+                f"File Geodatabase boundary layer is ambiguous: {path} "
+                f"(candidates={list(candidates)}, layers={list(layers)})"
+            )
+        layer = candidates[0]
+
     try:
-        return gpd.read_file(path, engine="fiona")
+        return gpd.read_file(path, layer=layer, engine="fiona"), layer
     except Exception:
-        return gpd.read_file(path)
+        return gpd.read_file(path, layer=layer), layer
 
 
 def create_master_gpkg(path: Path, layers: list[GpkgLayer], epsg: int) -> Path:

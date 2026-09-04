@@ -65,7 +65,6 @@ RUNS_ROOT_METADATA_NAMES = frozenset(
 )
 
 ReferenceKind = Literal[
-    "ai-run-manifest",
     "current-view",
     "evidence-authority",
     "results-view",
@@ -73,11 +72,8 @@ ReferenceKind = Literal[
     "execution-lock",
 ]
 RunState = Literal["complete", "failed", "incomplete", "invalid"]
-RunKind = Literal["pipeline", "phase03-ai", "phase03-ai-batch", "unknown"]
+RunKind = Literal["pipeline", "unknown"]
 TargetKind = Literal["run", "staging"]
-
-_AI_SESSION_MANIFEST = Path("ai/phases/03/ai-first-manifest.json")
-_AI_BATCH_MANIFEST = Path("ai/phases/03/ai-first-batch-manifest.json")
 
 
 class StorageMaintenanceError(RuntimeError):
@@ -252,29 +248,6 @@ class _ManifestData:
     phase_artifacts: tuple[tuple[str, str], ...]
 
 
-@dataclass(frozen=True)
-class _AiBatchSessionBinding:
-    run_id: str
-    session_id: str
-    manifest_path: str
-    manifest_sha256: str
-    review_package_path: str
-    integrated_project_path: str
-
-
-@dataclass(frozen=True)
-class _AiManifestData:
-    run_id: str
-    run_kind: Literal["phase03-ai", "phase03-ai-batch"]
-    manifest_path: Path
-    manifest_sha256: str
-    pipeline_run_id: str
-    session_id: str | None = None
-    review_package_path: str | None = None
-    integrated_project_path: str | None = None
-    sessions: tuple[_AiBatchSessionBinding, ...] = ()
-
-
 def audit_storage(
     runs_root: Path,
     current_root: Path,
@@ -303,7 +276,6 @@ def audit_storage(
 
     entries: list[RunStorageEntry] = []
     manifests: dict[str, _ManifestData] = {}
-    ai_manifests: dict[str, _AiManifestData] = {}
     unmanaged: list[Path] = []
     if roots.runs_root.exists():
         try:
@@ -323,8 +295,8 @@ def audit_storage(
             except (RuntimeError, ValueError):
                 unmanaged.append(child)
                 continue
-            manifest, ai_manifest, run_kind, manifest_path, manifest_issue = (
-                _read_owned_run_manifest(child, run_id)
+            manifest, run_kind, manifest_path, manifest_issue = _read_owned_run_manifest(
+                child, run_id
             )
             if manifest_issue is not None:
                 warnings.append(manifest_issue)
@@ -332,8 +304,6 @@ def audit_storage(
                 # diagnostic, then let current/results/evidence bindings protect it or fail closed.
             if manifest is not None:
                 manifests[run_id] = manifest
-            if ai_manifest is not None:
-                ai_manifests[run_id] = ai_manifest
             usage_snapshot = _snapshot_tree(child)
             staging_snapshot = _snapshot_tree(child / "staging")
             warnings.extend(usage_snapshot.issues)
@@ -345,17 +315,11 @@ def audit_storage(
                     run_id=run_id,
                     run_kind=run_kind,
                     path=child.absolute(),
-                    state=(
-                        manifest.state
-                        if manifest is not None
-                        else "complete"
-                        if ai_manifest is not None
-                        else "invalid"
-                    ),
+                    state=manifest.state if manifest is not None else "invalid",
                     manifest_path=manifest_path.absolute(),
                     usage=usage_snapshot.usage,
                     staging_usage=staging_snapshot.usage,
-                    manifest_valid=manifest is not None or ai_manifest is not None,
+                    manifest_valid=manifest is not None,
                 )
             )
 
@@ -370,18 +334,6 @@ def audit_storage(
         for run_id, manifest in manifests.items()
         for phase_id, _path in manifest.phase_artifacts
     }
-
-    ai_references, ai_artifacts, ai_issues = _ai_run_references(
-        roots.runs_root,
-        manifests,
-        ai_manifests,
-        manifest_index,
-    )
-    references.extend(ai_references)
-    artifacts.extend(ai_artifacts)
-    warnings.extend(ai_issues)
-    if ai_issues:
-        protection_complete = False
 
     for owner_run_id, manifest in manifests.items():
         for binding in manifest.source_phases:
@@ -457,7 +409,7 @@ def audit_storage(
     results_references, results_artifacts, result_issues = _results_references(
         roots.results_root,
         manifests,
-        frozenset(manifests) | frozenset(ai_manifests),
+        frozenset(manifests),
         roots.runs_root,
     )
     references.extend(results_references)
@@ -715,176 +667,17 @@ def _validated_roots(
 def _read_owned_run_manifest(
     run: Path,
     run_id: str,
-) -> tuple[
-    _ManifestData | None,
-    _AiManifestData | None,
-    RunKind,
-    Path,
-    str | None,
-]:
-    markers: tuple[tuple[RunKind, Path], ...] = (
-        ("pipeline", run / "run_manifest.json"),
-        ("phase03-ai", run / _AI_SESSION_MANIFEST),
-        ("phase03-ai-batch", run / _AI_BATCH_MANIFEST),
-    )
-    present = tuple((kind, path) for kind, path in markers if os.path.lexists(path))
-    if len(present) != 1:
-        names = [path.relative_to(run).as_posix() for _kind, path in present]
-        issue = (
-            f"run {run_id} has no recognized owned manifest"
-            if not present
-            else f"run {run_id} has ambiguous owned manifests: {names}"
+) -> tuple[_ManifestData | None, RunKind, Path, str | None]:
+    manifest_path = run / "run_manifest.json"
+    if not os.path.lexists(manifest_path):
+        return (
+            None,
+            "unknown",
+            manifest_path,
+            f"run {run_id} has no recognized owned manifest",
         )
-        fallback = present[0][1] if present else markers[0][1]
-        return None, None, "unknown", fallback, issue
-
-    run_kind, manifest_path = present[0]
-    if run_kind == "pipeline":
-        manifest, issue = _read_run_manifest(manifest_path, run_id)
-        return manifest, None, run_kind, manifest_path, issue
-    if run_kind == "phase03-ai":
-        manifest, issue = _read_ai_session_manifest(manifest_path, run_id)
-    else:
-        manifest, issue = _read_ai_batch_manifest(manifest_path, run_id)
-    return None, manifest, run_kind, manifest_path, issue
-
-
-def _read_ai_session_manifest(
-    path: Path,
-    run_id: str,
-) -> tuple[_AiManifestData | None, str | None]:
-    if not path.is_file() or _is_link_like(path) or has_symlink_component(path):
-        return None, f"AI run {run_id} has no safe readable {_AI_SESSION_MANIFEST.as_posix()}"
-    try:
-        from mining_pipeline.geospatial_ai.ai_first import Phase03AIFirstManifest
-        from mining_pipeline.geospatial_ai.phase03_handoff import (
-            REVIEW_GPKG_NAME,
-            REVIEW_MANIFEST_NAME,
-            REVIEW_QGZ_NAME,
-            ReviewPackageManifest,
-        )
-
-        manifest = Phase03AIFirstManifest.model_validate(_read_json_object(path))
-        if manifest.ai_run_id != run_id or path.parents[3].name != run_id:
-            raise ValueError("AI manifest identity does not match its run directory")
-        run = path.parents[3]
-        expected: dict[str, str] = {
-            manifest.draft_gpkg_path: manifest.draft_gpkg_sha256,
-            manifest.draft_qgz_path: manifest.draft_qgz_sha256,
-            manifest.integrated_project_path: manifest.integrated_project_sha256,
-        }
-        for task in manifest.tasks:
-            previous = expected.setdefault(task.response_path, task.response_sha256)
-            if previous != task.response_sha256:
-                raise ValueError("AI manifest assigns conflicting hashes to one response path")
-            previous = expected.setdefault(
-                task.validated_response_path,
-                task.validated_response_sha256,
-            )
-            if previous != task.validated_response_sha256:
-                raise ValueError("AI manifest assigns conflicting hashes to one validated path")
-            _require_safe_run_directory(run, task.request_package_path, "AI request package")
-        for relative, digest in expected.items():
-            _require_bound_run_file(run, relative, digest=digest)
-
-        review_root = _require_safe_run_directory(
-            run,
-            manifest.review_package_path,
-            "AI review package",
-        )
-        review_manifest_path = _require_bound_run_file(
-            review_root,
-            REVIEW_MANIFEST_NAME,
-        )
-        review_manifest = ReviewPackageManifest.model_validate(
-            _read_json_object(review_manifest_path)
-        )
-        if (
-            review_manifest.run_id != run_id
-            or review_manifest.package_id != manifest.review_package_id
-        ):
-            raise ValueError("AI review package identity contradicts the AI run manifest")
-        _require_bound_run_file(review_root, REVIEW_GPKG_NAME)
-        _require_bound_run_file(
-            review_root,
-            REVIEW_QGZ_NAME,
-            digest=review_manifest.qgis_project_sha256,
-        )
-        for relative, digest in review_manifest.source_preview_files:
-            _require_bound_run_file(review_root, relative, digest=digest)
-        if review_manifest.existing_evidence_relative_path is not None:
-            assert review_manifest.existing_evidence_sha256 is not None
-            _require_bound_run_file(
-                review_root,
-                review_manifest.existing_evidence_relative_path,
-                digest=review_manifest.existing_evidence_sha256,
-            )
-    except (OSError, RuntimeError, UnicodeError, ValueError) as exc:
-        return None, f"AI run {run_id} manifest is invalid: {exc}"
-    return (
-        _AiManifestData(
-            run_id=run_id,
-            run_kind="phase03-ai",
-            manifest_path=path.absolute(),
-            manifest_sha256=sha256_file(path),
-            pipeline_run_id=manifest.pipeline_run_id,
-            session_id=manifest.session_id,
-            review_package_path=manifest.review_package_path,
-            integrated_project_path=manifest.integrated_project_path,
-        ),
-        None,
-    )
-
-
-def _read_ai_batch_manifest(
-    path: Path,
-    run_id: str,
-) -> tuple[_AiManifestData | None, str | None]:
-    if not path.is_file() or _is_link_like(path) or has_symlink_component(path):
-        return None, f"AI batch {run_id} has no safe readable {_AI_BATCH_MANIFEST.as_posix()}"
-    try:
-        from mining_pipeline.geospatial_ai.ai_first import Phase03AIBatchManifest
-
-        manifest = Phase03AIBatchManifest.model_validate(_read_json_object(path))
-        if manifest.batch_run_id != run_id or path.parents[3].name != run_id:
-            raise ValueError("AI batch identity does not match its run directory")
-        sessions = tuple(
-            _AiBatchSessionBinding(
-                run_id=item.ai_run_id,
-                session_id=item.session_id,
-                manifest_path=item.manifest_path,
-                manifest_sha256=item.manifest_sha256,
-                review_package_path=item.review_package_path,
-                integrated_project_path=item.integrated_project_path,
-            )
-            for item in manifest.sessions
-        )
-    except (OSError, RuntimeError, UnicodeError, ValueError) as exc:
-        return None, f"AI batch {run_id} manifest is invalid: {exc}"
-    return (
-        _AiManifestData(
-            run_id=run_id,
-            run_kind="phase03-ai-batch",
-            manifest_path=path.absolute(),
-            manifest_sha256=sha256_file(path),
-            pipeline_run_id=manifest.pipeline_run_id,
-            sessions=sessions,
-        ),
-        None,
-    )
-
-
-def _require_safe_run_directory(root: Path, relative: str, description: str) -> Path:
-    if not _safe_run_relative(relative, run_id=None):
-        raise ValueError(f"{description} path is unsafe")
-    candidate = root / Path(relative)
-    if not candidate.is_dir() or _is_link_like(candidate) or has_symlink_component(candidate):
-        raise ValueError(f"{description} is missing or unsafe")
-    try:
-        candidate.resolve(strict=True).relative_to(root.resolve(strict=True))
-    except (OSError, ValueError) as exc:
-        raise ValueError(f"{description} escapes its run directory") from exc
-    return candidate
+    manifest, issue = _read_run_manifest(manifest_path, run_id)
+    return manifest, "pipeline", manifest_path, issue
 
 
 def _require_bound_run_file(
@@ -908,72 +701,6 @@ def _require_bound_run_file(
     if digest is not None and sha256_file(candidate) != digest:
         raise ValueError(f"run artifact bytes changed: {relative}")
     return candidate
-
-
-def _ai_run_references(
-    runs_root: Path,
-    manifests: dict[str, _ManifestData],
-    ai_manifests: dict[str, _AiManifestData],
-    manifest_index: dict[tuple[str, str], tuple[str, ...]],
-) -> tuple[list[StorageReference], list[ProtectedArtifact], list[str]]:
-    references: list[StorageReference] = []
-    artifacts: list[ProtectedArtifact] = []
-    issues: list[str] = []
-    for run_id, manifest in ai_manifests.items():
-        source_path = manifest.manifest_path
-        pipeline_run_id = manifest.pipeline_run_id
-        references.append(
-            StorageReference(
-                source_kind="ai-run-manifest",
-                source_path=source_path,
-                run_id=pipeline_run_id,
-                artifact_path="phases/03",
-            )
-        )
-        pipeline = manifests.get(pipeline_run_id)
-        phase03_artifacts = manifest_index.get((pipeline_run_id, "03"), ())
-        if pipeline is None or not phase03_artifacts:
-            issues.append(
-                f"AI run {run_id} references missing completed Phase 03 in pipeline run "
-                f"{pipeline_run_id}"
-            )
-        else:
-            artifacts.extend(
-                ProtectedArtifact(
-                    run_id=pipeline_run_id,
-                    path=artifact,
-                    source_kind="ai-run-manifest",
-                    source_path=source_path,
-                )
-                for artifact in phase03_artifacts
-            )
-
-        for binding in manifest.sessions:
-            references.append(
-                StorageReference(
-                    source_kind="ai-run-manifest",
-                    source_path=source_path,
-                    run_id=binding.run_id,
-                )
-            )
-            session = ai_manifests.get(binding.run_id)
-            expected_manifest = f"{binding.run_id}/{_AI_SESSION_MANIFEST.as_posix()}"
-            if (
-                session is None
-                or session.run_kind != "phase03-ai"
-                or session.session_id != binding.session_id
-                or session.manifest_sha256 != binding.manifest_sha256
-                or binding.manifest_path != expected_manifest
-                or session.review_package_path is None
-                or binding.review_package_path != f"{binding.run_id}/{session.review_package_path}"
-                or session.integrated_project_path is None
-                or binding.integrated_project_path
-                != f"{binding.run_id}/{session.integrated_project_path}"
-            ):
-                issues.append(
-                    f"AI batch {run_id} session binding does not match AI run {binding.run_id}"
-                )
-    return references, artifacts, issues
 
 
 def _read_run_manifest(path: Path, run_id: str) -> tuple[_ManifestData | None, str | None]:
@@ -1202,7 +929,7 @@ def _results_references(
             if run_id is None:
                 # Results-view 1.1/1.2 did not carry the field, but materialization already
                 # prefixed every source path with its exact run. Recover that owner for the
-                # compatibility window, including AI runs that differ from the pipeline phase.
+                # compatibility window, including source runs that differ from the top-level run.
                 parts = Path(item.source_path).parts
                 run_id = parts[0] if parts else ""
             file_runs.append(run_id)
@@ -1509,7 +1236,7 @@ def _snapshot_tree(root: Path) -> _TreeSnapshot:
     while stack:
         directory, relative_root = stack.pop()
         try:
-            with os.scandir(directory) as stream:
+            with os.scandir(winpath.extended_length_path(directory)) as stream:
                 entries = sorted(stream, key=lambda item: item.name.casefold())
         except OSError as exc:
             issues.append(f"cannot scan storage tree {directory}: {exc}")
@@ -1529,7 +1256,7 @@ def _snapshot_tree(root: Path) -> _TreeSnapshot:
                 elif entry.is_dir(follow_symlinks=False):
                     kind = "directory"
                     directory_count += 1
-                    stack.append((Path(entry.path), relative))
+                    stack.append((directory / entry.name, relative))
                 elif entry.is_file(follow_symlinks=False):
                     kind = "file"
                     file_count += 1
@@ -1581,13 +1308,13 @@ def _named_files(
     while stack:
         directory = stack.pop()
         try:
-            with os.scandir(directory) as stream:
+            with os.scandir(winpath.extended_length_path(directory)) as stream:
                 entries = sorted(stream, key=lambda item: item.name.casefold())
         except OSError as exc:
             issues.append(f"cannot scan {description} {directory}: {exc}")
             continue
         for entry in entries:
-            path = Path(entry.path)
+            path = directory / entry.name
             try:
                 if entry.is_symlink() or _is_link_like(path):
                     issues.append(f"{description} contains a link or junction: {path}")

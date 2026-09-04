@@ -1,0 +1,155 @@
+{
+  "schema_version": "2.0.0",
+  "project": {
+    "name": "Darhan Suujiin Hudag",
+    "project_code": "XV-022954",
+    "license_code": "L22954",
+    "slug": "darkhan_suujiin_khudag",
+    "data_prefix_code": "XV022954"
+  },
+  "crs": {
+    "target_epsg": 32647,
+    "target_name": "WGS 84 / UTM Zone 47N",
+    "source_geographic_epsg": 4326
+  },
+  "paths": {
+    "raw_root": "data/00_Raw_Files_Archive",
+    "output_root": "outputs",
+    "runs_root": "runs",
+    "raw_archive": "C:/MINING_PIPELINE_INPUTS/darkhan_suujiin_khudag/khondloi/raw",
+    "phase03_field_source": "C:/MINING_PIPELINE_INPUTS/darkhan_suujiin_khudag/khondloi/raw_wealthmon/7. Data/Updated/WM_DSH_APPENDIXDATA_2025",
+    "phase07_journal_source": "C:/MINING_PIPELINE_INPUTS/darkhan_suujiin_khudag/khondloi/raw_wealthmon/7. Data/Updated/WM_DSH_APPENDIXDATA_2025/I_RAW DATA/02_Sampling/2.1_Geochemistry/WM_RC_SampleRegister.csv",
+    "phase07_geochem_source": "C:/MINING_PIPELINE_INPUTS/darkhan_suujiin_khudag/khondloi/raw_wealthmon/7. Data/Updated/WM_DSH_APPENDIXDATA_2025",
+    "phase07_photo_source": "C:/MINING_PIPELINE_INPUTS/darkhan_suujiin_khudag/khondloi/raw_wealthmon/7. Data/Updated/WM_DSH_APPENDIXDATA_2025/I_RAW DATA/02_Sampling/2.1_Geochemistry/Photos",
+    "phase07_lab_sources": [
+      "C:/MINING_PIPELINE_INPUTS/darkhan_suujiin_khudag/khondloi/raw_wealthmon/3. Дээжийн шинжилгээ/3. Үр дүн/Үр дүн/2025.11.27 - 160"
+    ],
+    "phase10_magnetic_source": "C:/MINING_PIPELINE_INPUTS/darkhan_suujiin_khudag/khondloi/raw_altain_khar_azarga/5. Тайлан/Report data/02_PROCESSED DATA",
+    "phase11_magnetic_source": "C:/MINING_PIPELINE_INPUTS/darkhan_suujiin_khudag/khondloi/raw_altain_khar_azarga/5. Тайлан/Report data/01_RAW DATA"
+  },
+  "input_register": {
+    "path": "config/darkhan_suujiin_khudag_register.csv",
+    "phase_binding": "primary_phase"
+  },
+  "raw_manifest": {
+    "path": "config/darkhan_suujiin_khudag_raw_manifest.csv"
+  },
+  "boundary": {
+    "input_no": 1,
+    "source_epsg": 32647,
+    "buffers_m": [
+      500,
+      1000,
+      5000,
+      10000,
+      20000,
+      25000
+    ]
+  },
+  "evidence_groups": [
+    {
+      "group_no": 1,
+      "name": "01_Project_Geodatabase",
+      "count": 1
+    },
+    {
+      "group_no": 2,
+      "name": "02_Elevation_and_Satellite",
+      "count": 7
+    },
+    {
+      "group_no": 3,
+      "name": "03_Historical_Geology_4276",
+      "count": 14
+    },
+    {
+      "group_no": 4,
+      "name": "04_Historical_Geology_Geophysics_4623",
+      "count": 13
+    },
+    {
+      "group_no": 5,
+      "name": "05_Historical_Geology_Geophysics_4939",
+      "count": 6
+    },
+    {
+      "group_no": 6,
+      "name": "06_Legacy_Off_AOI_Context",
+      "count": 8
+    },
+    {
+      "group_no": 7,
+      "name": "07_Field_Visit_2026_07",
+      "count": 33
+    },
+    {
+      "group_no": 8,
+      "name": "08_Historical_Reports_Khondloi_NudKhudag",
+      "count": 4
+    }
+  ],
+  "master_gpkg_layers": [
+    {
+      "name": "license_boundary",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "geology_units_polygon",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "faults_structures_line",
+      "geometry": "LineString"
+    },
+    {
+      "name": "intrusive_contacts_line",
+      "geometry": "LineString"
+    },
+    {
+      "name": "mineral_occurrences_point",
+      "geometry": "Point"
+    },
+    {
+      "name": "stream_sediment_anomaly_polygon",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "heavy_mineral_anomaly_polygon",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "lineament_interpretation_line",
+      "geometry": "LineString"
+    },
+    {
+      "name": "preliminary_prospect_polygon",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "target_polygon",
+      "geometry": "MultiPolygon"
+    },
+    {
+      "name": "field_observation_point",
+      "geometry": "Point"
+    },
+    {
+      "name": "sample_point",
+      "geometry": "Point"
+    },
+    {
+      "name": "pXRF_reading_table",
+      "geometry": "None"
+    }
+  ],
+  "confidence_levels": [
+    "High",
+    "Medium",
+    "Low",
+    "Needs verification"
+  ],
+  "versioning": {
+    "default_version": 1,
+    "draft_suffix": "_DRAFT"
+  }
+}

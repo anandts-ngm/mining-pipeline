@@ -219,6 +219,17 @@ HANDOFFS: tuple[PhaseHandoff, ...] = (
     ),
     PhaseHandoff(
         consumer="04",
+        producer="00",
+        label="Sealed analytical geochemistry grids",
+        required=False,
+        rationale=(
+            "Numerical grids strengthen the desktop geochemistry criterion when they exist. "
+            "Phase 04 can still delineate and rank from the required Phase 03 evidence package, "
+            "with the missing geochemistry support recorded as a data gap."
+        ),
+    ),
+    PhaseHandoff(
+        consumer="04",
         producer="01",
         label="Licence boundary",
         subfolder="05_KMZ_KML_to_GPKG",

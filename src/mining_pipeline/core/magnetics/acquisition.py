@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import os
+import re
 import tempfile
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -21,7 +22,8 @@ from mining_pipeline.core.magnetics.contracts import (
     MagneticCampaignError,
 )
 
-_DATA_SUFFIXES = frozenset({".magdata", ".csv", ".txt", ".parquet"})
+_DATA_SUFFIXES = frozenset({".magdata", ".bas", ".csv", ".txt", ".parquet"})
+_REPORT_SUFFIXES = frozenset({".docx", ".pdf"})
 _REGENERABLE_NAMES = ("_10hz", "_100hz", "_1000hz")
 
 
@@ -33,13 +35,20 @@ def discover_campaign(root: Path) -> CampaignInputs:
     base: list[Path] = []
     compensation: list[Path] = []
     navigation: list[Path] = []
+    ground_survey: list[Path] = []
+    reports: list[Path] = []
     ignored: list[Path] = []
     for path in sorted(item for item in root.rglob("*") if item.is_file()):
         suffix = path.suffix.casefold()
+        relative = path.relative_to(root).as_posix().casefold()
+        if suffix in _REPORT_SUFFIXES and any(
+            token in relative for token in ("qaqc", "qa_qc", "report", "tailan")
+        ):
+            reports.append(path)
+            continue
         if suffix not in _DATA_SUFFIXES:
             ignored.append(path)
             continue
-        relative = path.relative_to(root).as_posix().casefold()
         stem = path.stem.casefold()
         if suffix == ".magdata":
             survey.append(path)
@@ -52,22 +61,60 @@ def discover_campaign(root: Path) -> CampaignInputs:
             base.append(path)
         elif any(token in relative for token in ("navigation", "trajectory", "rtk", "ppk")):
             navigation.append(path)
+        elif suffix in {".csv", ".txt"}:
+            from mining_pipeline.core import processed_geophysics
+            from mining_pipeline.core.magnetics.ground import is_gsm_walking_survey
+
+            if is_gsm_walking_survey(path):
+                ground_survey.append(path)
+                continue
+            if _is_gsm_base_station(path):
+                base.append(path)
+                continue
+            if processed_geophysics.is_delivered_processing_table(path):
+                # Delivered processed support is Phase 10 material, not an acquisition table.
+                ignored.append(path)
+                continue
+            if any(token in stem for token in _REGENERABLE_NAMES):
+                ignored.append(path)
+            else:
+                survey.append(path)
         elif any(token in stem for token in _REGENERABLE_NAMES):
             ignored.append(path)
-        elif suffix in {".csv", ".txt", ".parquet"}:
+        elif suffix == ".parquet":
             survey.append(path)
         else:
             ignored.append(path)
-    if not survey:
-        raise MagneticCampaignError(f"no native or normalized survey data found under {root}")
+    if not survey and not ground_survey:
+        raise MagneticCampaignError(
+            f"no native, normalized or ground walking survey data found under {root}"
+        )
+    native = [path for path in survey if path.suffix.casefold() == ".magdata"]
+    if native:
+        ignored.extend(path for path in survey if path.suffix.casefold() != ".magdata")
+        survey = native
     return CampaignInputs(
         root=root,
         survey=tuple(survey),
         base=tuple(base),
         vendor_compensation=tuple(compensation),
         navigation=tuple(navigation),
-        ignored=tuple(ignored),
+        ground_survey=tuple(ground_survey),
+        reports=tuple(reports),
+        ignored=tuple(sorted(ignored)),
     )
+
+
+def _is_gsm_base_station(path: Path) -> bool:
+    """Recognize stationary GEM files from their format, not only their filename."""
+    try:
+        with path.open("r", encoding="utf-8-sig", errors="replace") as source:
+            header = "".join(source.readline() for _ in range(64))
+    except OSError:
+        return False
+    # The ``/time nT sq`` column header is distinctive on its own; a file that lost its
+    # ``/Gem Systems`` banner (seen in the field) must still be recognised as a base record.
+    return bool(re.search(r"(?im)^/time\s+nT\s+sq\s*$", header))
 
 
 def build_export_cache(

@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
 
-from mining_pipeline.core.magnetics import acquisition, corrections, interpretation, qaqc
+from mining_pipeline.core.magnetics import (
+    acquisition,
+    anomalies,
+    bodies,
+    corrections,
+    ground,
+    interpretation,
+    qaqc,
+)
 from mining_pipeline.core.magnetics.contracts import (
     CampaignResult,
     CampaignSettings,
@@ -17,6 +25,7 @@ from mining_pipeline.core.magnetics.contracts import (
     MagneticCampaignError,
     ProcessingState,
 )
+from mining_pipeline.products import magnetic_atlas
 from mining_pipeline.products import magnetics as products
 
 
@@ -36,7 +45,18 @@ def process_campaign(
     refresh_exports: bool = False,
     settings: CampaignSettings | None = None,
     induced_magnetization_supported: bool = False,
+    atlas_context=None,
+    link_external_context: bool = True,
 ) -> CampaignResult:
+    """Process a magnetic campaign into ``output_dir``.
+
+    ``link_external_context`` adds the registered imagery and geology to the QGIS project as
+    layers pointing at the raw archive. That is right for a working project on this machine and
+    wrong for a phase deliverable: publication flattens every datasource beside the project and
+    copies only the phase's own files, so an external reference would publish as a broken layer,
+    and licensed raw imagery does not belong inside a deliverable package either. The atlas draws
+    the same context as pictures, which travel fine, so the deliverable loses nothing.
+    """
     settings = settings or CampaignSettings(target_epsg=target_epsg)
     if settings.target_epsg != target_epsg:
         raise MagneticCampaignError("campaign settings and project CRS do not match")
@@ -46,6 +66,45 @@ def process_campaign(
     output_dir.mkdir(parents=True, exist_ok=True)
     boundary = boundary.to_crs(epsg=target_epsg)
     inputs = acquisition.discover_campaign(source_root)
+    vertical_alignment_metrics: dict[str, float | int | str | bool] = {}
+    if settings.dem_vertical_offset_m is None:
+        vertical_offset, vertical_alignment_metrics = ground.estimate_dem_vertical_alignment(
+            inputs.ground_survey,
+            dem_path=dem_path,
+            boundary=boundary,
+            settings=settings,
+        )
+        settings = replace(
+            settings,
+            dem_vertical_offset_m=vertical_offset,
+            dem_vertical_offset_basis=str(
+                vertical_alignment_metrics.get(
+                    "dem_vertical_offset_basis", "no empirical alignment available"
+                )
+            ),
+        )
+    else:
+        vertical_alignment_metrics = {
+            "dem_vertical_offset_applied": bool(settings.dem_vertical_offset_m),
+            "dem_vertical_offset_m": float(settings.dem_vertical_offset_m),
+            "dem_vertical_offset_basis": settings.dem_vertical_offset_basis,
+        }
+    if not inputs.survey:
+        return _process_ground_only_campaign(
+            inputs,
+            output_dir=output_dir,
+            project_name=project_name,
+            data_prefix=data_prefix,
+            target_epsg=target_epsg,
+            boundary=boundary,
+            run_id=run_id,
+            targets=targets,
+            settings=settings,
+            vertical_alignment_metrics=vertical_alignment_metrics,
+            atlas_context=atlas_context,
+            dem_path=dem_path,
+            link_external_context=link_external_context,
+        )
     exports = acquisition.build_export_cache(
         inputs,
         cache_root,
@@ -53,6 +112,7 @@ def process_campaign(
         refresh=refresh_exports,
     )
     state = ProcessingState()
+    state.metrics.update(vertical_alignment_metrics)
     observations, lines, coverage, gaps, ties, crossovers, geometry_metrics = qaqc.prepare_survey(
         inputs,
         exports,
@@ -61,8 +121,71 @@ def process_campaign(
         settings=settings,
     )
     state.metrics.update(geometry_metrics)
-    state.advance(CampaignStage.GEOMETRY_VALID, check="geometry_valid")
-    state.advance(CampaignStage.QA_VALID, check="sensor_qaqc_valid")
+    airborne_sources = {path.stem for path in inputs.survey}
+    retained_sources = set(lines["source_stem"].astype(str))
+    missing_production_sources = sorted(airborne_sources - retained_sources)
+    state.metrics.update(
+        {
+            "resolved_input_files": len(inputs.consumed),
+            "ignored_input_files": len(inputs.ignored),
+            "airborne_source_files": len(inputs.survey),
+            "airborne_sources_with_production_lines": len(airborne_sources & retained_sources),
+            "airborne_sources_without_production_lines": len(missing_production_sources),
+            "configured_geometry_lines": int(
+                lines.get("line_acceptance", "").eq("CONFIGURED").sum()
+                if "line_acceptance" in lines
+                else len(lines)
+            ),
+            "strict_heading_segmentation_lines": int(
+                lines.get("line_acceptance", "").eq("STRICT_HEADING_SEGMENTATION").sum()
+                if "line_acceptance" in lines
+                else 0
+            ),
+            "provisional_short_lines": int(
+                lines.get("line_acceptance", "").eq("PROVISIONAL_SHORT_LINE").sum()
+                if "line_acceptance" in lines
+                else 0
+            ),
+        }
+    )
+    if missing_production_sources:
+        state.gaps.append(
+            "Airborne acquisitions retained for provenance/QA but carrying no flight segment "
+            "that satisfies the speed, heading, duration, length and licence filters: "
+            + ", ".join(missing_production_sources)
+            + "."
+        )
+    production_geometry_valid = not bool(state.metrics["provisional_short_lines"])
+    state.checks["geometry_valid"] = production_geometry_valid
+    if not production_geometry_valid:
+        state.gaps.append(
+            "One or more retained traverses use provisional short-line geometry and are barred "
+            "from production acceptance."
+        )
+    state.advance(CampaignStage.GEOMETRY_VALID)
+    noise_basis = "noise_100hz_nt"
+    line_noise = lines[noise_basis].to_numpy(float)
+    if not np.isfinite(line_noise).all():
+        noise_basis = "noise_10hz_nt"
+        line_noise = lines[noise_basis].to_numpy(float)
+    finite_line_noise = line_noise[np.isfinite(line_noise)]
+    sensor_noise_valid = bool(
+        finite_line_noise.size == len(lines)
+        and np.percentile(finite_line_noise, 95) <= settings.sensor_noise_max_nt
+    )
+    state.metrics["sensor_noise_basis"] = noise_basis
+    state.metrics["sensor_noise_p95_nt"] = (
+        float(np.percentile(finite_line_noise, 95)) if finite_line_noise.size else float("nan")
+    )
+    state.metrics["sensor_noise_limit_nt"] = settings.sensor_noise_max_nt
+    state.checks["sensor_noise_within_limit"] = sensor_noise_valid
+    state.checks["sensor_qaqc_valid"] = bool(sensor_noise_valid and settings.sensor_qaqc_validated)
+    if not settings.sensor_qaqc_validated:
+        state.gaps.append(
+            "Campaign-wide sensor QA/QC has not been explicitly validated; available line-noise "
+            "metrics remain diagnostic."
+        )
+    state.advance(CampaignStage.QA_VALID)
     if inputs.navigation:
         navigation_applied = bool(state.metrics["navigation_sensor_position_applied"])
         state.checks["precision_sensor_navigation_applied"] = navigation_applied
@@ -97,8 +220,18 @@ def process_campaign(
         state.metrics.update(base_metrics)
         base_complete = bool(base_metrics["base_coverage_fraction"] == 1.0)
         state.checks["base_diurnal_coverage_complete"] = base_complete
+        observations["diurnal_correction_applied"] = observations["diurnal_corrected_nt"].notna()
+        observations["interpretation_field_nt"] = observations["diurnal_corrected_nt"].fillna(
+            observations["platform_corrected_nt"]
+        )
         observations["tmi_anomaly_nt"] = (
-            observations["diurnal_corrected_nt"] - observations["igrf_total_nt"]
+            observations["interpretation_field_nt"] - observations["igrf_total_nt"]
+        )
+        state.metrics["base_corrected_observations"] = int(
+            observations["diurnal_correction_applied"].sum()
+        )
+        state.metrics["base_uncorrected_observations"] = int(
+            (~observations["diurnal_correction_applied"]).sum()
         )
         if base_complete and compensated:
             state.advance(CampaignStage.BASE_CORRECTED)
@@ -111,8 +244,10 @@ def process_campaign(
         observations["base_mag_nt"] = np.nan
         observations["diurnal_variation_nt"] = np.nan
         observations["diurnal_corrected_nt"] = np.nan
+        observations["diurnal_correction_applied"] = False
+        observations["interpretation_field_nt"] = observations["platform_corrected_nt"]
         observations["tmi_anomaly_nt"] = (
-            observations["platform_corrected_nt"] - observations["igrf_total_nt"]
+            observations["interpretation_field_nt"] - observations["igrf_total_nt"]
         )
         state.checks["base_diurnal_coverage_complete"] = False
         state.gaps.append(
@@ -128,7 +263,12 @@ def process_campaign(
         if not crossovers.empty and "qa_only" in crossovers
         else crossovers.copy()
     )
-    level_metrics = {"levelled": False, "crossover_count": len(authoritative_crossovers)}
+    level_metrics = {
+        "levelled": False,
+        "crossover_count": len(authoritative_crossovers),
+        "level_network_complete": False,
+        "levelled_production_lines": 0,
+    }
     if base_complete and compensated:
         observations, level_metrics = corrections.level_lines(
             observations, authoritative_crossovers, settings
@@ -137,6 +277,7 @@ def process_campaign(
         observations["line_level_offset_nt"] = 0.0
         observations["levelled_nt"] = observations["tmi_anomaly_nt"]
     state.metrics.update(level_metrics)
+    state.checks["tie_line_network_complete"] = bool(level_metrics["level_network_complete"])
     state.checks["tie_line_leveling_passed"] = bool(level_metrics["levelled"])
     if level_metrics["levelled"]:
         state.advance(CampaignStage.LEVELLED)
@@ -150,21 +291,35 @@ def process_campaign(
     observations["uncertainty_nt"] = np.sqrt(
         sensor_uncertainty**2 + base_uncertainty**2 + level_uncertainty**2 + 1.0**2
     )
-    terrain_complete = (
+    terrain_samples_complete = (
         dem_path is not None and Path(dem_path).is_file() and observations["agl_m"].notna().all()
     )
+    vertical_reference_valid = bool(settings.vertical_reference_validated)
+    terrain_complete = bool(terrain_samples_complete and vertical_reference_valid)
+    state.checks["terrain_samples_complete"] = bool(terrain_samples_complete)
+    state.checks["vertical_reference_validated"] = vertical_reference_valid
     state.checks["terrain_clearance_resolved"] = bool(terrain_complete)
-    if not terrain_complete:
+    if not terrain_samples_complete:
         state.gaps.append(
             "Terrain clearance is incomplete; quantitative continuation is not enabled."
         )
+    elif not vertical_reference_valid:
+        state.gaps.append(
+            "Terrain elevations are complete and an empirical DEM offset was applied where "
+            "available, but the observation/DEM vertical datum and sensor height remain "
+            "unvalidated."
+        )
 
     production = (
-        compensated and base_complete and bool(level_metrics["levelled"]) and terrain_complete
+        production_geometry_valid
+        and bool(state.checks["sensor_qaqc_valid"])
+        and compensated
+        and base_complete
+        and bool(level_metrics["levelled"])
+        and terrain_complete
     )
     if production:
         state.status = CampaignStatus.PRODUCTION
-        state.advance(CampaignStage.INTERPRETATION_READY)
     grids, transform, cv_rows, grid_metrics = interpretation.build_interpretation_grids(
         observations,
         lines,
@@ -174,25 +329,76 @@ def process_campaign(
     )
     state.metrics.update(grid_metrics)
     state.checks["rtp_assumption_supported"] = induced_magnetization_supported
+    state.advance(CampaignStage.INTERPRETATION_READY)
+    picks = anomalies.pick_anomalies(
+        grids, transform, boundary, epsg=target_epsg, coverage=coverage
+    )
+    state.metrics.update(anomalies.pick_summary(picks, grids))
+
+    ground_campaign = None
+    if inputs.ground_survey:
+        ground_campaign = ground.process_ground_campaign(
+            inputs.ground_survey,
+            base=base,
+            boundary=boundary,
+            settings=settings,
+        )
+        state.checks["ground_campaign_processed"] = True
+        state.metrics["ground_lines"] = len(ground_campaign.lines)
+        state.metrics["ground_observations"] = len(ground_campaign.observations)
 
     inversion_outputs: tuple[Path, ...] = ()
     run_provisional_inversion = not production and _inversion_execution_allowed(
         production=production,
-        terrain_complete=terrain_complete,
+        terrain_complete=terrain_samples_complete,
         mode=settings.inversion_mode,
     )
+    # One continuous field over everything both systems recorded, gaps between flight blocks
+    # included. It is an extra reading of data already accepted, so it must not sink the run.
+    merged: dict | None = None
+    merged_raster: Path | None = None
+    try:
+        merged = interpretation.build_merged_field(
+            observations,
+            None if ground_campaign is None else ground_campaign.observations,
+            interpretation.merged_mask_geometry(
+                coverage,
+                None if ground_campaign is None else ground_campaign.coverage,
+                gaps,
+            ),
+            settings,
+            nominal_spacing_m=(
+                float(lines["spacing_from_previous_m"].dropna().median())
+                if "spacing_from_previous_m" in lines
+                and lines["spacing_from_previous_m"].notna().any()
+                else None
+            ),
+        )
+        merged_raster = magnetic_atlas.write_merged_raster(
+            output_dir, data_prefix, target_epsg, merged
+        )
+        state.metrics.update(merged["metrics"])
+    except (MagneticCampaignError, ValueError, KeyError, OSError) as exc:
+        merged = None
+        state.gaps.append(f"The merged UAV and ground field was not built: {exc}")
     if _inversion_execution_allowed(
         production=production,
-        terrain_complete=terrain_complete,
+        terrain_complete=terrain_samples_complete,
         mode=settings.inversion_mode,
     ):
         from mining_pipeline.core.magnetics.inversion import run_inversions
 
         state.checks["inversion_inputs_production_ready"] = production
         if run_provisional_inversion:
-            uncertainty_floor, uncertainty_basis = _provisional_inversion_uncertainty(
-                observations, state.metrics
-            )
+            if settings.inversion_noise_floor_nt is not None:
+                # An explicit floor lets a provisional inversion fit the data to its measured
+                # noise instead of the gridding cross-validation RMSE, which is far larger.
+                uncertainty_floor = float(settings.inversion_noise_floor_nt)
+                uncertainty_basis = "explicit inversion noise floor"
+            else:
+                uncertainty_floor, uncertainty_basis = _provisional_inversion_uncertainty(
+                    observations, state.metrics
+                )
             observations["uncertainty_nt"] = np.maximum(
                 observations["uncertainty_nt"].to_numpy(float), uncertainty_floor
             )
@@ -219,6 +425,9 @@ def process_campaign(
                     "terrain_clearance_resolved": state.checks.get(
                         "terrain_clearance_resolved", False
                     ),
+                    "vertical_reference_validated": state.checks.get(
+                        "vertical_reference_validated", False
+                    ),
                 },
                 "inversion_uncertainty_basis": state.metrics.get(
                     "provisional_inversion_uncertainty_basis",
@@ -229,9 +438,51 @@ def process_campaign(
         )
         state.metrics.update(inversion_metrics)
         state.checks["inversion_completed"] = True
-        if production:
-            state.advance(CampaignStage.INVERSION_READY)
-    elif settings.inversion_mode in {"scalar", "both"} and not terrain_complete:
+        state.advance(CampaignStage.INVERSION_READY)
+        body_records = bodies.load_bodies(output_dir / "inversion")
+        if body_records:
+            airborne_extent = magnetic_atlas.grid_extent(grids["residual_tmi"].shape, transform)
+            airborne_rgba = magnetic_atlas.residual_rgba(grids["residual_tmi"])
+            if merged is not None:
+                # The merged field leads the scene: no holes, both systems. UAV-only stays as a
+                # second drape for comparison.
+                scene_extent = magnetic_atlas.grid_extent(
+                    merged["field"].shape, merged["transform"]
+                )
+                surface_rgba = magnetic_atlas.residual_rgba(merged["field"])
+                surface_name = "Merged residual field (UAV + ground)"
+                field_drapes = [("Residual field, UAV survey only", airborne_rgba, airborne_extent)]
+            else:
+                scene_extent, surface_rgba = airborne_extent, airborne_rgba
+                surface_name = "Residual field, UAV survey only"
+                field_drapes = []
+            scene = bodies.write_scene_html(
+                output_dir,
+                data_prefix,
+                project_name=project_name,
+                run_id=run_id,
+                epsg=target_epsg,
+                bodies=body_records,
+                surface_rgb=surface_rgba,
+                surface_extent=scene_extent,
+                surface_elevation_m=bodies.surface_elevation_for(
+                    body_records, float(observations["terrain_m"].median())
+                ),
+                boundary=boundary,
+                status=state.status.value,
+                context_drapes=(
+                    *field_drapes,
+                    *(
+                        magnetic_atlas.context_drapes(atlas_context, scene_extent, epsg=target_epsg)
+                        if atlas_context is not None and not atlas_context.is_empty
+                        else ()
+                    ),
+                ),
+                surface_name=surface_name,
+            )
+            inversion_outputs = (*inversion_outputs, scene)
+            state.metrics["inversion_bodies"] = len(body_records)
+    elif settings.inversion_mode in {"scalar", "both"} and not terrain_samples_complete:
         state.checks["inversion_completed"] = False
         state.gaps.append(
             "The explicitly requested inversion was not run because observation elevations "
@@ -239,9 +490,16 @@ def process_campaign(
         )
 
     target_coverage = _target_coverage(targets, coverage, production)
-    provenance = _provenance(inputs, exports)
+    provenance = _provenance(inputs, exports, lines, observations, ground_campaign)
     rasters = products.write_rasters(
         output_dir, data_prefix, target_epsg, grids, transform, state, settings
+    )
+    ground_rasters = (
+        products.write_ground_rasters(
+            output_dir, data_prefix, target_epsg, ground_campaign, settings
+        )
+        if ground_campaign is not None
+        else ()
     )
     gpkg = products.write_geopackage(
         output_dir,
@@ -255,6 +513,8 @@ def process_campaign(
         state,
         provenance,
         target_coverage,
+        ground_campaign,
+        anomalies=picks,
     )
     compact = (
         products.write_compact_100hz(output_dir, data_prefix, exports, lines, boundary, target_epsg)
@@ -262,9 +522,18 @@ def process_campaign(
         else None
     )
     workbook = products.write_workbook(
-        output_dir, data_prefix, state, lines, crossovers, cv_rows, provenance
+        output_dir,
+        data_prefix,
+        state,
+        lines,
+        crossovers,
+        cv_rows,
+        provenance,
+        ground_campaign,
     )
-    report = products.write_report(output_dir, project_name, data_prefix, run_id, state)
+    report = products.write_report(
+        output_dir, project_name, data_prefix, run_id, state, ground_campaign
+    )
     map_pdf = products.write_map(
         output_dir,
         project_name,
@@ -276,6 +545,7 @@ def process_campaign(
         ties,
         target_epsg,
         state.status,
+        ground_campaign,
     )
     qgis = products.write_qgis(
         output_dir,
@@ -283,17 +553,50 @@ def process_campaign(
         data_prefix,
         target_epsg,
         gpkg,
-        rasters,
+        (*rasters, *ground_rasters),
         inversion_outputs,
         state.status,
+        settings,
+        # The DEM lives in the raw archive like the rest of the context, so it is linked on the
+        # same terms; without it the project simply carries no 3D terrain view.
+        dem_path=dem_path if link_external_context else None,
+        dem_vertical_offset_m=float(settings.dem_vertical_offset_m or 0.0),
+        context=atlas_context if link_external_context else None,
     )
+    atlas = magnetic_atlas.write_anomaly_atlas(
+        output_dir,
+        data_prefix,
+        project_name=project_name,
+        run_id=run_id,
+        epsg=target_epsg,
+        grids=grids,
+        transform=transform,
+        boundary=boundary,
+        lines=lines,
+        anomalies=picks,
+        status=state.status.value,
+        stage=state.stage.value,
+        grid_spacing_m=settings.grid_spacing_m,
+        inversion_slices=tuple(path for path in inversion_outputs if path.suffix == ".tif"),
+        context=atlas_context,
+        bodies=bodies.load_bodies(output_dir / "inversion"),
+        surface_elevation_m=float(observations["terrain_m"].median()),
+        merged=merged,
+        airborne_coverage=coverage,
+        ground_coverage=None if ground_campaign is None else ground_campaign.coverage,
+    )
+    picks_csv = magnetic_atlas.write_anomaly_csv(output_dir, data_prefix, picks)
     deliverables = (
         gpkg,
         *rasters,
+        *ground_rasters,
+        *((merged_raster,) if merged_raster is not None else ()),
         *((compact,) if compact is not None else ()),
         workbook,
         report,
         map_pdf,
+        atlas,
+        picks_csv,
         qgis,
         *inversion_outputs,
     )
@@ -313,6 +616,17 @@ def process_campaign(
             "data_gaps": state.gaps,
             "sources": provenance,
             "target_coverage": target_coverage,
+            "ground_campaign": (
+                {
+                    "status": "PROVISIONAL_NON_SCORING",
+                    "stage": "BASE_CORRECTED",
+                    "metrics": ground_campaign.metrics,
+                    "data_gaps": ground_campaign.gaps,
+                    "sources": [str(path.resolve()) for path in ground_campaign.source_files],
+                }
+                if ground_campaign is not None
+                else None
+            ),
             "cache": [
                 {
                     "source_sha256": item.source_sha256,
@@ -321,7 +635,9 @@ def process_campaign(
                 }
                 for item in exports
             ],
-            "outputs": [path.name for path in deliverables],
+            "outputs": [
+                path.resolve().relative_to(output_dir.resolve()).as_posix() for path in deliverables
+            ],
         },
     )
     return CampaignResult(
@@ -341,6 +657,235 @@ def process_campaign(
         inversion_outputs=inversion_outputs,
         metrics=dict(state.metrics),
         gaps=tuple(state.gaps),
+        ground_line_count=(len(ground_campaign.lines) if ground_campaign is not None else 0),
+        ground_observation_count=(
+            len(ground_campaign.observations) if ground_campaign is not None else 0
+        ),
+    )
+
+
+def _process_ground_only_campaign(
+    inputs,
+    *,
+    output_dir: Path,
+    project_name: str,
+    data_prefix: str,
+    target_epsg: int,
+    boundary,
+    run_id: str,
+    targets,
+    settings: CampaignSettings,
+    vertical_alignment_metrics: dict[str, float | int | str | bool],
+    atlas_context=None,
+    dem_path: Path | None = None,
+    link_external_context: bool = True,
+) -> CampaignResult:
+    """Process a campaign that delivers only GSM-19W walking-magnetometer files.
+
+    The ground processor already reconstructs lines, applies the base and IGRF corrections and grids
+    the anomaly, so the airborne QA, platform compensation, tie-line levelling and inversion stages
+    are skipped rather than imitated. Products keep the shared layer and file names so downstream
+    readers need no special case, and the result stays provisional and non-scoring.
+    """
+
+    import geopandas as gpd
+
+    state = ProcessingState()
+    state.metrics.update(vertical_alignment_metrics)
+    base = corrections.parse_base_files(inputs.base) if inputs.base else None
+    ground_campaign = ground.process_ground_campaign(
+        inputs.ground_survey, base=base, boundary=boundary, settings=settings
+    )
+    observations = ground_campaign.observations
+    lines = ground_campaign.lines
+    coverage = ground_campaign.coverage
+    empty = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"geometry": []}, geometry="geometry", crs=coverage.crs
+    )
+    gaps = ground_campaign.coverage_gaps if ground_campaign.coverage_gaps is not None else empty
+    ties, crossovers = empty.copy(), empty.copy()
+    base_coverage = ground_campaign.metrics.get("base_coverage_fraction")
+    base_complete = base is not None and base_coverage is not None and float(base_coverage) == 1.0
+    state.metrics.update(
+        {
+            "campaign_kind": "ground_gsm19w_only",
+            "resolved_input_files": len(inputs.consumed),
+            "ignored_input_files": len(inputs.ignored),
+            "airborne_source_files": 0,
+            "airborne_sources_with_production_lines": 0,
+            "airborne_sources_without_production_lines": 0,
+            "ground_source_files": len(inputs.ground_survey),
+            "ground_lines": len(lines),
+            "ground_observations": len(observations),
+            "survey_axes_deg": ground_campaign.metrics.get("survey_axis_deg"),
+            "outside_licence_removed": ground_campaign.metrics.get("outside_licence_removed"),
+            "base_coverage_fraction": base_coverage,
+            "grid_spacing_m": settings.grid_spacing_m,
+            "inversion_mode": settings.inversion_mode,
+        }
+    )
+    state.checks.update(
+        {
+            "ground_campaign_processed": True,
+            "geometry_valid": True,
+            "sensor_qaqc_valid": False,
+            "vendor_platform_compensation": False,
+            "igrf14_removed_at_observation_coordinates": True,
+            "base_diurnal_coverage_complete": base_complete,
+            "tie_line_network_complete": False,
+            "tie_line_leveling_passed": False,
+            "terrain_samples_complete": False,
+            "vertical_reference_validated": bool(settings.vertical_reference_validated),
+            "terrain_clearance_resolved": False,
+            "rtp_assumption_supported": False,
+            "inversion_completed": False,
+        }
+    )
+    state.gaps.extend(ground_campaign.gaps)
+    state.gaps.append(
+        "Ground-only campaign: no airborne acquisition was supplied, so platform compensation, "
+        "tie-line levelling, terrain clearance and production acceptance were not evaluated; "
+        "every product is provisional and non-scoring."
+    )
+    if settings.inversion_mode in {"scalar", "both"}:
+        state.gaps.append(
+            "The explicitly requested inversion was not run because ground-only campaigns are "
+            "not inverted."
+        )
+    state.advance(CampaignStage.GEOMETRY_VALID)
+    state.advance(CampaignStage.QA_VALID)
+    if base_complete:
+        state.advance(CampaignStage.BASE_CORRECTED)
+
+    target_coverage = _target_coverage(targets, coverage, False)
+    provenance = _provenance(inputs, (), lines, observations, ground_campaign)
+    picks = anomalies.pick_anomalies(
+        ground_campaign.grids,
+        ground_campaign.transform,
+        boundary,
+        epsg=target_epsg,
+        coverage=coverage,
+    )
+    state.metrics.update(anomalies.pick_summary(picks, ground_campaign.grids))
+    rasters = products.write_ground_rasters(
+        output_dir, data_prefix, target_epsg, ground_campaign, settings
+    )
+    # The ground observations are the campaign here, so they fill the shared layers; the
+    # ground-specific duplicate layers are not written a second time.
+    gpkg = products.write_geopackage(
+        output_dir,
+        data_prefix,
+        observations,
+        lines,
+        coverage,
+        gaps,
+        ties,
+        crossovers,
+        state,
+        provenance,
+        target_coverage,
+        anomalies=picks,
+    )
+    workbook = products.write_workbook(
+        output_dir, data_prefix, state, lines, crossovers, [], provenance, ground_campaign
+    )
+    report = products.write_report(
+        output_dir, project_name, data_prefix, run_id, state, ground_campaign
+    )
+    map_pdf = products.write_map(
+        output_dir,
+        project_name,
+        data_prefix,
+        run_id,
+        boundary,
+        lines,
+        coverage,
+        ties,
+        target_epsg,
+        state.status,
+    )
+    qgis = products.write_qgis(
+        output_dir,
+        project_name,
+        data_prefix,
+        target_epsg,
+        gpkg,
+        rasters,
+        (),
+        state.status,
+        settings,
+        # The DEM lives in the raw archive like the rest of the context, so it is linked on the
+        # same terms; without it the project simply carries no 3D terrain view.
+        dem_path=dem_path if link_external_context else None,
+        dem_vertical_offset_m=float(settings.dem_vertical_offset_m or 0.0),
+        context=atlas_context if link_external_context else None,
+    )
+    atlas = magnetic_atlas.write_anomaly_atlas(
+        output_dir,
+        data_prefix,
+        project_name=project_name,
+        run_id=run_id,
+        epsg=target_epsg,
+        grids=ground_campaign.grids,
+        transform=ground_campaign.transform,
+        boundary=boundary,
+        lines=lines,
+        anomalies=picks,
+        status=state.status.value,
+        stage=state.stage.value,
+        grid_spacing_m=settings.grid_spacing_m,
+        context=atlas_context,
+    )
+    picks_csv = magnetic_atlas.write_anomaly_csv(output_dir, data_prefix, picks)
+    deliverables = (gpkg, *rasters, workbook, report, map_pdf, atlas, picks_csv, qgis)
+    manifest = output_dir / f"{data_prefix}_Phase11_Magnetic_Campaign_Manifest_v01.json"
+    products.write_manifest(
+        manifest,
+        {
+            "format_version": "1.0.0",
+            "generated_at": datetime.now(UTC).isoformat(),
+            "project": project_name,
+            "run_id": run_id,
+            "status": state.status.value,
+            "stage": state.stage.value,
+            "settings": asdict(settings),
+            "checks": state.checks,
+            "metrics": state.metrics,
+            "data_gaps": state.gaps,
+            "sources": provenance,
+            "target_coverage": target_coverage,
+            "ground_campaign": {
+                "status": "PROVISIONAL_NON_SCORING",
+                "stage": state.stage.value,
+                "metrics": ground_campaign.metrics,
+                "data_gaps": ground_campaign.gaps,
+                "sources": [str(path.resolve()) for path in ground_campaign.source_files],
+            },
+            "cache": [],
+            "outputs": [
+                path.resolve().relative_to(output_dir.resolve()).as_posix() for path in deliverables
+            ],
+        },
+    )
+    return CampaignResult(
+        output_dir=output_dir,
+        status=state.status,
+        stage=state.stage,
+        source_files=inputs.consumed,
+        outputs=(*deliverables, manifest),
+        geopackage=gpkg,
+        rasters=rasters,
+        qgis_project=qgis,
+        manifest=manifest,
+        cache_artifacts=(),
+        production_line_count=len(lines),
+        observation_count_10hz=len(observations),
+        target_coverage=target_coverage,
+        inversion_outputs=(),
+        metrics=dict(state.metrics),
+        gaps=tuple(state.gaps),
+        ground_line_count=len(lines),
+        ground_observation_count=len(observations),
     )
 
 
@@ -379,13 +924,21 @@ def attach_configured_phase11_campaign(
         dem_path=dem_path,
         run_id=ctx.run_id,
         targets=targets,
+        atlas_context=magnetic_atlas.resolve_atlas_context_for_config(ctx.config, ctx.register),
+        # This project is a published deliverable; it must reference only files that travel with it.
+        link_external_context=False,
     )
     phase_result.outputs.extend(campaign.outputs)
+    airborne = bool(campaign.metrics.get("airborne_source_files", 0))
     sources.extend(
         {
             "source_phase": "11-external",
             "source_file": path.name,
-            "role": "UAV magnetic acquisition and correction input",
+            "role": (
+                "UAV magnetic acquisition and correction input"
+                if airborne
+                else "ground magnetic acquisition and correction input"
+            ),
         }
         for path in campaign.source_files
     )
@@ -420,7 +973,7 @@ def _target_coverage(targets, coverage, production: bool) -> dict[str, bool]:
     }
 
 
-def _provenance(inputs, exports):
+def _provenance(inputs, exports, lines, observations, ground_campaign):
     export_by_source = {item.source.resolve(): item for item in exports}
     rows = []
     roles = (
@@ -428,6 +981,8 @@ def _provenance(inputs, exports):
         (inputs.base, "base magnetometer"),
         (inputs.vendor_compensation, "vendor platform compensation"),
         (inputs.navigation, "precision navigation"),
+        (inputs.ground_survey, "ground walking magnetic survey"),
+        (inputs.reports, "campaign QA/QC report"),
     )
     for paths, role in roles:
         for path in paths:
@@ -442,6 +997,48 @@ def _provenance(inputs, exports):
                     "cache_metadata": str(export.metadata) if export else "",
                 }
             )
+            row = rows[-1]
+            if role == "airborne survey":
+                owned_lines = lines["source_stem"].astype(str).eq(path.stem)
+                owned_observations = observations["source_file"].astype(str).eq(path.name)
+                line_count = int(owned_lines.sum())
+                row.update(
+                    {
+                        "processing_disposition": (
+                            "RETAINED_FOR_INTERPRETATION"
+                            if line_count
+                            else "QA_ONLY_NO_PRODUCTION_LINE"
+                        ),
+                        "production_lines": line_count,
+                        "retained_observations": int(owned_observations.sum()),
+                        "sampling_rate_hz": 10,
+                        "line_acceptance": ";".join(
+                            sorted(set(lines.loc[owned_lines, "line_acceptance"].astype(str)))
+                        )
+                        if line_count and "line_acceptance" in lines
+                        else "",
+                    }
+                )
+            elif role == "ground walking magnetic survey" and ground_campaign is not None:
+                owned = ground_campaign.observations["source_file"].astype(str).eq(path.name)
+                row.update(
+                    {
+                        "processing_disposition": "RETAINED_FOR_GROUND_INTERPRETATION",
+                        "production_lines": int(
+                            ground_campaign.lines["source_stem"]
+                            .astype(str)
+                            .str.contains(path.name, regex=False)
+                            .sum()
+                        ),
+                        "retained_observations": int(owned.sum()),
+                        "sampling_rate_hz": 1,
+                        "line_acceptance": "RECONSTRUCTED_GROUND_LINE",
+                    }
+                )
+            elif role == "campaign QA/QC report":
+                row["processing_disposition"] = "CONSUMED_AS_QA_CONTEXT"
+            else:
+                row["processing_disposition"] = "CONSUMED_AS_CORRECTION_OR_QA_INPUT"
     return rows
 
 

@@ -104,7 +104,7 @@ def test_phase07_discovery_accounts_for_selected_and_rejected_geochemistry(proje
     geochemistry.mkdir()
     submission = geochemistry / "Lab_submission_batch.xlsx"
     second_submission = geochemistry / "LAB_SUBMISSION_followup.XLSX"
-    certificate = geochemistry / "UB123.CSV"
+    certificate = geochemistry / "UB123456.CSV"
     unrelated = geochemistry / "processed.xlsx"
     for path in (submission, second_submission, certificate, unrelated):
         path.write_bytes(path.name.encode())
@@ -134,7 +134,7 @@ def test_phase07_discovery_accounts_for_selected_and_rejected_geochemistry(proje
         "journal.xlsx": InputStatus.CONSUMED,
         "Lab_submission_batch.xlsx": InputStatus.CONSUMED,
         "LAB_SUBMISSION_followup.XLSX": InputStatus.CONSUMED,
-        "UB123.CSV": InputStatus.CONSUMED,
+        "UB123456.CSV": InputStatus.CONSUMED,
         "processed.xlsx": InputStatus.EXCLUDED,
         "RC-001.jpg": InputStatus.CONSUMED,
         "RC-002.JPEG": InputStatus.CONSUMED,

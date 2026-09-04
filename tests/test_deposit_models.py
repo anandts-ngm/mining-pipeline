@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pytest
 
-from mining_pipeline.ai.fingerprint import sha256_file
 from mining_pipeline.core.boundary_validation import (
     BoundaryAcceptanceRecord,
     BoundFileIdentity,
@@ -19,7 +18,6 @@ from mining_pipeline.core.deposit_models import (
     DepositModelCriterionScore,
     DepositModelEvidenceGroup,
     EvidenceRelationship,
-    Phase03ScienceError,
     ScientificReviewDecision,
     create_deposit_model_assessment,
     create_deposit_model_critique,
@@ -40,6 +38,7 @@ from mining_pipeline.core.evidence_manifest import (
     ResolvedEvidence,
 )
 from mining_pipeline.core.execution_policy import ExecutionMode
+from mining_pipeline.core.fingerprints import sha256_file
 from mining_pipeline.core.georeference import (
     GeoreferenceAcceptanceRecord,
     GeoreferenceFileIdentity,
@@ -82,7 +81,7 @@ def _resolved_evidence(tmp_path: Path) -> tuple[ResolvedEvidence, ...]:
         ),
         (
             "EV-ALTERATION",
-            "ai_accepted_alteration_zones_polygon",
+            "alteration_zones_polygon",
             None,
             EvidenceRole.ALTERATION_SUPPORT,
         ),
@@ -93,22 +92,18 @@ def _resolved_evidence(tmp_path: Path) -> tuple[ResolvedEvidence, ...]:
         artifact.write_bytes(evidence_id.encode("ascii"))
         record = EvidenceRecord(
             evidence_id=evidence_id,
-            source_kind=EvidenceSourceKind.PHASE03_PROMOTION,
+            source_kind=EvidenceSourceKind.PIPELINE_RUN,
             source_run_id="phase03-run",
-            source_authority_path=f"reviews/{evidence_id}.promotion-ledger.jsonl",
+            source_authority_path="run_manifest.json",
             source_authority_sha256="b" * 64,
-            source_record_id=f"audit-{evidence_id}",
-            artifact_path=f"reviews/{evidence_id}.gpkg",
+            artifact_path=f"phases/03/{evidence_id}.gpkg",
             artifact_sha256=sha256_file(artifact),
             artifact_size_bytes=artifact.stat().st_size,
             layer_name=layer,
             target_layer_name=target,
             evidence_role=role,
-            origin=EvidenceOrigin.PHASE03_AI_HANDOFF,
-            lifecycle_state=EvidenceLifecycleState.ACCEPTED_EVIDENCE,
-            review_record_id=f"audit-{evidence_id}",
-            reviewers=("Project Geologist",),
-            reviewed_at=datetime(2026, 7, 27, 5, 0, tzinfo=UTC),
+            origin=EvidenceOrigin.DETERMINISTIC_PIPELINE,
+            lifecycle_state=EvidenceLifecycleState.SEALED_SUPPORT_EVIDENCE,
             eligible_phases=("03",),
             eligible_modes=(EvidenceExecutionMode.SUPPORT_EVIDENCE,),
             authoritative_for_phase04=False,
@@ -186,18 +181,15 @@ def _model_chain(tmp_path: Path, resolved: tuple[ResolvedEvidence, ...]):
         limitations=("Desktop interpretation is not proof of mineralization.",),
         recommended_validation=("Qualified field validation",),
         criterion_scores=_criterion_scores(resolved),
-        proposing_job_id="proposal-job",
-        proposing_response_id="proposal-response",
     )
     assessment_path = tmp_path / "assessment.json"
     write_phase03_science_record(assessment, assessment_path)
     critique = create_deposit_model_critique(
         assessment_path,
         critic="Independent Critic",
-        origin=CritiqueOrigin.AI_INDEPENDENT,
+        origin=CritiqueOrigin.HUMAN_INDEPENDENT,
+        critic_authorization_id="independent-critic-authorization",
         critiqued_at=datetime(2026, 7, 27, 6, 0, tzinfo=UTC),
-        critique_job_id="critique-job",
-        critique_response_id="critique-response",
         conclusion=CritiqueConclusion.CHALLENGED,
         findings=("Field confirmation remains missing.",),
     )
@@ -243,14 +235,12 @@ def test_model_chain_separates_proposal_critique_and_geologist_decision(tmp_path
     ]
     score_sheet = workbook["Criterion Scores"]
     assert score_sheet.max_row == 10
-    with pytest.raises(Phase03ScienceError, match="separate job identity"):
+    with pytest.raises(ValueError, match="authorization identity"):
         create_deposit_model_critique(
             assessment_path,
             critic="Critic",
-            origin=CritiqueOrigin.AI_INDEPENDENT,
+            origin=CritiqueOrigin.HUMAN_INDEPENDENT,
             critiqued_at=datetime(2026, 7, 27, 6, 0, tzinfo=UTC),
-            critique_job_id="proposal-job",
-            critique_response_id="another-response",
             conclusion=CritiqueConclusion.SUPPORTED,
             findings=("No new finding.",),
         )

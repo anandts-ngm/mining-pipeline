@@ -275,9 +275,7 @@ class Phase09SoilGrid(Phase):
         candidates = sorted(
             path
             for path in Path(root).rglob("*")
-            if path.is_file()
-            and path.name.casefold().startswith("ub")
-            and path.suffix.casefold() == ".csv"
+            if path.is_file() and assay_lab.is_sgs_certificate_path(path)
         )
         self._certificate_candidates = len(candidates)
         matching = []

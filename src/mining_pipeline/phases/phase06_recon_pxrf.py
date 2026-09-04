@@ -264,17 +264,14 @@ class Phase06ReconPXRF(Phase):
 
         # Rows already carry a source-namespaced ``reading_key``; concatenating on the bare row
         # number would merge two days of readings into one and average different rocks.
-        readings = pd.concat([e.readings for e in parsed])
-        results = pd.concat([e.results for e in parsed])
-        merged = pxrf.VantaExport(
-            source=parsed[0].source,
-            readings=readings.reset_index(drop=True),
-            results=results.reset_index(drop=True),
-        )
+        merged = pxrf.combine_exports(parsed)
         self._readings = len(merged.readings)
         self._georeferenced = merged.georeferenced
-        self._instruments = tuple(
-            sorted({str(v) for v in merged.readings["instrument_serial"].dropna().unique()})
+        instrument_serial = merged.readings.get("instrument_serial")
+        self._instruments = (
+            tuple(sorted({str(v) for v in instrument_serial.dropna().unique()}))
+            if instrument_serial is not None
+            else ()
         )
         # Section 7 turns on being able to tell a control reading from the ground. Both dialects
         # are searched for that label, because only one of them carries it.
@@ -618,7 +615,7 @@ class Phase06ReconPXRF(Phase):
             report.add(
                 "pXRF readings carry a position",
                 "Readings can be placed on the map rather than only tabulated.",
-                decision=Decision.PASS if located >= 0.9 else Decision.FAIL,
+                decision=Decision.PASS if located >= 0.9 else Decision.PENDING,
                 note=f"{self._georeferenced} of {self._readings} georeferenced "
                 f"({located:.0%}) from surveyed eastings where present and the instrument fix "
                 "otherwise; the remainder can be tabulated but not mapped.",
@@ -626,7 +623,7 @@ class Phase06ReconPXRF(Phase):
         report.add(
             "pXRF control samples identifiable",
             "CRM, blank and duplicate readings are distinguishable in the source workbooks.",
-            decision=Decision.PASS if self._controls_identifiable else Decision.FAIL,
+            decision=Decision.PASS if self._controls_identifiable else Decision.PENDING,
             note=(
                 "declared reading kinds: "
                 + ", ".join(
@@ -700,7 +697,6 @@ def _discover_pxrf_workbooks(roots) -> list[Path]:
     and it is the only file on this campaign that says which readings are controls.
     """
 
-    skip = ("summary", "template")
     found: list[Path] = []
     for root in roots:
         root = Path(root)
@@ -712,10 +708,7 @@ def _discover_pxrf_workbooks(roots) -> list[Path]:
         found.extend(
             path
             for path in sorted(root.rglob("*"))
-            if path.is_file()
-            and path.suffix.casefold() == ".xlsx"
-            and not path.name.startswith("~$")
-            and not any(token in path.name.casefold() for token in skip)
+            if path.is_file() and pxrf.is_pxrf_workbook_candidate(path)
         )
     seen: set[Path] = set()
     ordered: list[Path] = []

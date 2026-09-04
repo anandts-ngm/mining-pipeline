@@ -6,6 +6,16 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from mining_pipeline.config import InputRecord, ProjectConfig
+from mining_pipeline.core import (
+    assay_lab,
+    field_mapping,
+    orientation_geochem,
+    paths,
+    processed_geophysics,
+    pxrf,
+    raw_guard,
+    rock_sampling,
+)
 from mining_pipeline.engine.input_snapshot import InputCandidate, InputStatus
 from mining_pipeline.phases.base import Phase
 
@@ -35,15 +45,26 @@ def phase_input_candidates(
     elif phase.consumes_raw_archive:
         candidates.extend(_registered_raw_candidates(config, register, phase, raw_index))
 
-    if phase.id == "05":
+    if phase.id == "03":
+        candidates.extend(
+            _directory_candidates(
+                "phase03_field",
+                config.phase03_field_root,
+                selected=lambda path: path.suffix.casefold() in {".gpx", ".gpkg", ".shp"},
+                considered=lambda path: path.suffix.casefold() in {".gpx", ".gpkg", ".shp"},
+                selection_reason="not a Phase 03 field-source GIS dataset",
+            )
+        )
+    elif phase.id == "05":
         candidates.extend(_campaign_candidates(config.phase05_source_root))
     elif phase.id == "06":
         candidates.extend(
             _directory_candidates(
                 "phase06_capture",
                 config.phase06_capture_root,
-                selected=lambda path: path.suffix.casefold() == ".zip",
-                selection_reason="Phase 06 reads QField ZIP archives only",
+                selected=field_mapping.is_capture_archive,
+                considered=lambda path: path.suffix.casefold() == ".zip",
+                selection_reason="attachment-only sidecar; Phase 06 reads QField database archives",
             )
         )
         for index, root in enumerate(config.phase06_pxrf_roots, start=1):
@@ -55,11 +76,8 @@ def phase_input_candidates(
                 "phase07_geochemistry",
                 config.phase07_geochem_root,
                 selected=lambda path: (
-                    (
-                        path.name.casefold().startswith("lab_submission")
-                        and path.suffix.casefold() == ".xlsx"
-                    )
-                    or (path.name.casefold().startswith("ub") and path.suffix.casefold() == ".csv")
+                    (rock_sampling.is_lab_submission_workbook(path))
+                    or assay_lab.is_sgs_certificate_path(path)
                 ),
                 considered=lambda path: path.suffix.casefold() in {".xlsx", ".csv"},
                 selection_reason="not a Phase 07 submission workbook or SGS certificate",
@@ -69,9 +87,11 @@ def phase_input_candidates(
             _directory_candidates(
                 "phase07_photos",
                 config.phase07_photo_root,
-                selected=lambda path: path.suffix.casefold() in {".jpg", ".jpeg"},
-                considered=lambda path: path.suffix.casefold() in {".jpg", ".jpeg"},
-                selection_reason="not a JPEG sampling photograph",
+                selected=lambda path: path.suffix.casefold() in {".jpg", ".jpeg", ".heic", ".zip"},
+                considered=lambda path: (
+                    path.suffix.casefold() in {".jpg", ".jpeg", ".heic", ".zip"}
+                ),
+                selection_reason="not a sampling photograph or QField attachment archive",
             )
         )
         for index, root in enumerate(config.phase07_lab_roots, start=1):
@@ -79,10 +99,8 @@ def phase_input_candidates(
                 _directory_candidates(
                     f"phase07_lab:{index}",
                     root,
-                    selected=lambda path: (
-                        path.name.casefold().startswith("ub") and path.suffix.casefold() == ".csv"
-                    ),
-                    considered=lambda path: path.suffix.casefold() == ".csv",
+                    selected=lambda path: assay_lab.is_sgs_certificate_path(path),
+                    considered=lambda path: path.suffix.casefold() in {".csv", ".xlsx"},
                     selection_reason="not an SGS certificate considered by Phase 07",
                 )
             )
@@ -94,10 +112,11 @@ def phase_input_candidates(
                 "phase08_geochemistry",
                 config.phase08_geochem_root,
                 selected=lambda path: (
-                    path.name.casefold().startswith("ub") and path.suffix.casefold() == ".csv"
+                    assay_lab.is_sgs_certificate_path(path)
+                    or orientation_geochem.is_stream_support_workbook(path)
                 ),
-                considered=lambda path: path.suffix.casefold() == ".csv",
-                selection_reason="not an SGS certificate considered by Phase 08",
+                considered=lambda path: path.suffix.casefold() in {".csv", ".xlsx"},
+                selection_reason="not a Phase 08 SGS certificate or stream-support workbook",
             )
         )
     elif phase.id == "09":
@@ -107,7 +126,7 @@ def phase_input_candidates(
                 "phase09_lab",
                 config.phase09_lab_root,
                 selected=lambda path: (
-                    (path.name.casefold().startswith("ub") and path.suffix.casefold() == ".csv")
+                    assay_lab.is_sgs_certificate_path(path)
                     or "soil_lab_qaqc_workbook" in path.name.casefold()
                 ),
                 considered=lambda path: path.suffix.casefold() in {".csv", ".xlsx"},
@@ -135,29 +154,73 @@ def phase_input_candidates(
             _directory_candidates(
                 "phase10_magnetics",
                 config.phase10_magnetic_root,
-                selected=lambda path: path.suffix.casefold() == ".magdata",
-                considered=lambda path: path.suffix.casefold() in {".magdata", ".csv", ".txt"},
-                selection_reason="derived export or unsupported base-station format; native .magdata is regenerated",
+                selected=lambda path: (
+                    path.suffix.casefold() == ".magdata"
+                    or processed_geophysics.is_tmi_export(path)
+                    or processed_geophysics.is_ddip_inversion(path)
+                    or processed_geophysics.is_ip_database(path)
+                ),
+                considered=lambda path: (
+                    path.suffix.casefold() in {".magdata", ".csv", ".txt", ".gdb"}
+                ),
+                selection_reason="not a native magnetic or delivered TMI/DDIP support input",
             )
         )
     elif phase.id == "11":
+        phase11_root = config.phase11_magnetic_root
+        has_native = bool(
+            phase11_root
+            and phase11_root.is_dir()
+            and next(iter(phase11_root.rglob("*.magdata")), None)
+        )
         candidates.extend(
             _directory_candidates(
                 "phase11_magnetics",
                 config.phase11_magnetic_root,
-                selected=lambda path: (
-                    path.suffix.casefold() in {".magdata", ".csv", ".txt", ".parquet"}
-                    and not any(
-                        token in path.stem.casefold() for token in ("_10hz", "_100hz", "_1000hz")
-                    )
-                ),
+                selected=lambda path: _phase11_magnetic_input(path, has_native, phase11_root),
                 considered=lambda path: (
-                    path.suffix.casefold() in {".magdata", ".csv", ".txt", ".parquet"}
+                    path.suffix.casefold()
+                    in {".magdata", ".bas", ".csv", ".txt", ".parquet", ".gdb"}
                 ),
-                selection_reason="regenerable converter export; the hash-addressed cache is authoritative",
+                selection_reason="Phase 10 TMI support or regenerable converter export",
             )
         )
     return tuple(candidates)
+
+
+def _phase11_magnetic_input(path: Path, has_native: bool, root: Path | None) -> bool:
+    if processed_geophysics.is_ddip_inversion(path) or processed_geophysics.is_ip_database(path):
+        return True
+    suffix = path.suffix.casefold()
+    if suffix == ".magdata":
+        return True
+    relative = (
+        path.relative_to(root).as_posix().casefold()
+        if root is not None and path.is_relative_to(root)
+        else path.name.casefold()
+    )
+    if suffix == ".bas" or any(
+        token in relative
+        for token in (
+            "base",
+            "diurnal",
+            "compensation",
+            "calibration",
+            "vendor_comp",
+            "heading_comp",
+            "navigation",
+            "trajectory",
+            "rtk",
+            "ppk",
+        )
+    ):
+        return suffix in {".bas", ".csv", ".txt", ".parquet"}
+    return (
+        not has_native
+        and suffix in {".csv", ".txt", ".parquet"}
+        and not processed_geophysics.is_tmi_export(path)
+        and not any(token in path.stem.casefold() for token in ("_10hz", "_100hz", "_1000hz"))
+    )
 
 
 def _registered_raw_candidates(
@@ -170,10 +233,15 @@ def _registered_raw_candidates(
     records = _records_for_phase(config, register, phase)
     for record in records:
         path = raw_index.get(record.filename)
+        configured = (
+            config.raw_root.joinpath(*Path(record.relative_path).parts)
+            if record.relative_path
+            else config.raw_root / record.filename
+        )
         candidates.append(
             InputCandidate(
                 source_key=f"raw:{record.no:03d}",
-                configured_path=str(config.raw_root / record.filename),
+                configured_path=str(configured),
                 path=path,
                 status=InputStatus.CONSUMED if path is not None else InputStatus.MISSING,
                 reason="registered raw input is absent" if path is None else "",
@@ -199,8 +267,7 @@ def _raw_tree_candidates(root: Path) -> list[InputCandidate]:
             configured_path=str(path),
             path=path,
         )
-        for path in sorted(raw_root.rglob("*"))
-        if path.is_file()
+        for path in raw_guard.iter_files(raw_root)
     ]
 
 
@@ -251,13 +318,11 @@ def _pxrf_candidates(source_key: str, root: Path) -> list[InputCandidate]:
     return _directory_candidates(
         source_key,
         path,
-        selected=lambda item: (
-            item.suffix.casefold() == ".xlsx"
-            and not item.name.startswith("~$")
-            and not any(token in item.name.casefold() for token in ("summary", "template"))
-        ),
+        selected=pxrf.is_pxrf_workbook_candidate,
         considered=lambda item: item.suffix.casefold() == ".xlsx",
-        selection_reason="temporary, summary, or template workbook is not a pXRF export",
+        selection_reason=(
+            "temporary, summary, template, or explicitly superseded workbook is not current pXRF"
+        ),
     )
 
 
@@ -288,7 +353,7 @@ def _directory_candidates(
                 reason="configured directory does not exist",
             )
         ]
-    files = [item for item in sorted(path.rglob("*")) if item.is_file() and considered(item)]
+    files = [item for item in paths.iter_file_paths(path) if considered(item)]
     if not files:
         return [
             InputCandidate(

@@ -9,7 +9,6 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
-from mining_pipeline.ai.fingerprint import sha256_value
 from mining_pipeline.core import paths, vector_io
 from mining_pipeline.core.boundary_validation import (
     BoundaryAcceptanceRecord,
@@ -25,6 +24,7 @@ from mining_pipeline.core.boundary_validation import (
     verify_boundary_validation_files,
     write_boundary_authority_record,
 )
+from mining_pipeline.core.fingerprints import sha256_value
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase00_archive import Phase00Archive
 from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit
@@ -183,6 +183,26 @@ def test_kmz_boundary_reader_rejects_ambiguous_and_unsafe_members(tmp_path) -> N
         archive.writestr("../doc.kml", "<kml/>")
     with pytest.raises(ValueError, match="unsafe KML member"):
         vector_io.read_boundary_with_provenance(unsafe)
+
+
+def test_file_geodatabase_boundary_reader_selects_licence_layer(tmp_path) -> None:
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    geodatabase = tmp_path / "project.gdb"
+    boundary = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"ID": [22954]},
+        geometry=[box(556_000, 4_938_000, 557_000, 4_939_000)],
+        crs="EPSG:32647",
+    )
+    boundary.to_file(geodatabase, layer="L22954", driver="OpenFileGDB")
+
+    result = vector_io.read_boundary_with_provenance(geodatabase, assume_epsg=32647)
+
+    assert result.container_format == "gdb"
+    assert result.selected_member == "L22954"
+    assert result.source_epsg == 32647
+    assert len(result.gdf) == 1
 
 
 def test_boundary_review_attestation_identity_rejects_tampering(raw_archive) -> None:

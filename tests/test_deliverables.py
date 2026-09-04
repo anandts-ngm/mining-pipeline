@@ -59,6 +59,18 @@ def test_collect_routes_by_plan_and_reports_missing_and_duplicates(tmp_path: Pat
     assert (package / "06_Assay_and_QAQC_Tables" / "P09_Register_v01.xlsx").is_file()
 
 
+def test_collect_versions_only_the_packaged_copy(tmp_path: Path):
+    phase_dirs = {
+        "03": _phase_dir(tmp_path, "03", {"Method_Note.md": b"method"}),
+    }
+
+    collected, _, _ = deliverables.collect(phase_dirs, _artifacts(phase_dirs), tmp_path / "package")
+
+    assert collected[0].source_path.name == "Method_Note.md"
+    assert collected[0].name == "Method_Note_v01.md"
+    assert collected[0].packaged_path == tmp_path / "package" / "01_Reports" / "Method_Note_v01.md"
+
+
 def test_oversize_files_are_referenced_not_copied(tmp_path: Path):
     package = tmp_path / "package"
     phase_dirs = {

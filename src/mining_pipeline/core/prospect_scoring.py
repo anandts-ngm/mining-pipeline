@@ -20,7 +20,6 @@ from pydantic import (
     model_validator,
 )
 
-from mining_pipeline.ai.fingerprint import sha256_value
 from mining_pipeline.core.deposit_models import (
     Phase03ScientificHandoff,
     load_phase03_scientific_handoff,
@@ -32,14 +31,15 @@ from mining_pipeline.core.evidence_manifest import (
     ResolvedEvidence,
     evidence_bindings,
 )
+from mining_pipeline.core.fingerprints import sha256_value
+from mining_pipeline.core.methodology import load_phase04_migration_contract
 from mining_pipeline.core.run_artifacts import (
     canonical_relative_path,
     require_regular_file_under,
     sha256_file,
 )
 from mining_pipeline.core.run_storage import resolve_source_phase, validate_run_id
-from mining_pipeline.geospatial_ai.methodology import load_phase04_migration_contract
-from mining_pipeline.geospatial_ai.path_safety import StorageRoots
+from mining_pipeline.core.storage_roots import StorageRoots
 
 PHASE04_ACTIVATION_CANDIDATE_FORMAT_VERSION = "1.0.0"
 PHASE04_ACTIVATION_REVIEW_FORMAT_VERSION = "1.0.0"

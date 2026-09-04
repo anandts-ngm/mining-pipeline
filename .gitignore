@@ -195,3 +195,6 @@ Thumbs.db
 # lives: it was moved once already and a path-specific rule silently stopped applying.
 docs/phase05_products.md
 docs/**/phase05_products.md
+
+# Scratch renders and headless QGIS validation scripts written during visual QA.
+tmp/

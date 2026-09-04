@@ -27,12 +27,6 @@ def _create_directory_symlink_or_skip(link: Path, target: Path) -> None:
 def test_upload_results_is_complete_portable_and_idempotent(raw_archive):
     config, register, _raw = raw_archive
     run = run_pipeline(config, register, only=["00", "01"], dry_run=False)
-    run_dir = config.runs_root / run.run_id
-    phase01_qgz = next(
-        run_dir / artifact.path
-        for artifact in run.phases[1].output_artifacts
-        if artifact.path.endswith(".qgz")
-    )
     curated = materialize_results_view(
         project_name=config.project.name,
         raw_root=config.raw_root,
@@ -40,7 +34,6 @@ def test_upload_results_is_complete_portable_and_idempotent(raw_archive):
         runs_root=config.runs_root,
         results_root=config.base_dir / "results",
         run_id=run.run_id,
-        review_project=phase01_qgz,
     )
     upload_root = config.base_dir / "drive-upload"
 

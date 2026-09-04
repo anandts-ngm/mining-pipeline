@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import geopandas as gpd
 from shapely.geometry import Point
@@ -11,6 +11,12 @@ from mining_pipeline.core import deliverables, qgis_project, vector_io
 from mining_pipeline.core.run_artifacts import RunOutputArtifact
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase99_deliverables import Phase99Deliverables
+
+
+def test_phase99_routes_phase04_geochemistry_rasters_as_gis_evidence():
+    assert deliverables._collection_route(  # noqa: SLF001 - package routing contract
+        "04", PurePosixPath("02_Geochemistry/Artsat_Au_PPM_Grid.tif")
+    ) == ("02_GIS_GPKG_QGIS_QField", "phase GIS evidence")
 
 
 def _predecessor_products(root: Path, *, epsg: int) -> dict[str, Path]:
@@ -97,6 +103,9 @@ def test_phase99_builds_self_contained_master_and_archive(project, monkeypatch):
     assert any("Final_QAQC_Log" in name for name in members)
     assert any("Final_Exploration_Master" in name and name.endswith(".qgz") for name in members)
 
+    phase_qaqc = report.write_xlsx(phase_root / f"{config.register_prefix}_Phase99_QAQC_Log.xlsx")
+    phase.finalize_after_qaqc(ctx, report, phase_qaqc)
+
     import pandas as pd
 
     inventory_path = next(path for path in result.outputs if "File_Inventory" in path.name)
@@ -109,6 +118,14 @@ def test_phase99_builds_self_contained_master_and_archive(project, monkeypatch):
         path.relative_to(phase_root).as_posix() for path in phase_root.rglob("*") if path.is_file()
     }
     assert listed == actual
+    checksum_entries = {
+        line.split("  ", 2)[2]
+        for line in checksum.read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith("#")
+    }
+    assert phase_qaqc.relative_to(phase_root).as_posix() in checksum_entries
+    with zipfile.ZipFile(archive_path) as archive:
+        assert phase_qaqc.relative_to(phase_root).as_posix() in archive.namelist()
 
     metadata_path = next(path for path in result.outputs if "Metadata_Register" in path.name)
     metadata = pd.read_excel(metadata_path, sheet_name="metadata_register")
@@ -170,3 +187,42 @@ def test_phase99_blocks_a_qgis_project_with_an_uncollected_datasource(project, m
     corrupt = next(item for item in report.items if item.item == "Corrupt file check")
     assert corrupt.decision.value == "Fail"
     assert "External_Link_v01.qgz" in corrupt.note
+
+
+def test_phase99_accepts_named_absence_of_conditional_predecessors(project, monkeypatch):
+    config, register, work = project
+    monkeypatch.setenv("MINING_PIPELINE_QGIS_BIN", "")
+    all_dirs = _predecessor_products(work / "predecessors", epsg=config.target_epsg)
+    phase_dirs = {phase_id: all_dirs[phase_id] for phase_id in ("10", "11")}
+    ctx = RunContext(
+        config=config,
+        register=register,
+        run_id="phase99-conditional-absences",
+        run_isolated=True,
+        active_phase_id="99",
+        source_phase_dirs=phase_dirs,
+        source_phase_run_ids={phase_id: f"source-{phase_id}" for phase_id in phase_dirs},
+        source_phase_output_artifacts=_artifact_map(phase_dirs),
+    )
+    phase = Phase99Deliverables()
+    phase.prepare(ctx)
+    phase.run(ctx)
+
+    report = phase.qaqc(ctx)
+    decision = phase.gate(report, ctx)
+    completeness = next(item for item in report.items if item.item == "Final package completeness")
+
+    assert decision.can_advance
+    assert set(phase._missing_phases) == {
+        "01",
+        "02",
+        "03",
+        "04",
+        "05",
+        "06",
+        "07",
+        "08",
+        "09",
+    }
+    assert completeness.decision.value == "Pass"
+    assert "named conditional absence" in completeness.note

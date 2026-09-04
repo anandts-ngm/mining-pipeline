@@ -151,6 +151,200 @@ def build_interpretation_grids(
     return grids, transform, cv_rows, metrics
 
 
+def build_merged_field(
+    airborne,
+    ground,
+    mask_geometry,
+    settings: CampaignSettings,
+    *,
+    nominal_spacing_m: float | None = None,
+    source_depth_m: float | None = None,
+):
+    """One continuous residual field from both systems, gap-free over ``mask_geometry``.
+
+    The two surveys observe at different heights: the UAV around 23 m above ground, the walking
+    magnetometer at about 1 m. Mosaicking their separate grids would put a false step along the
+    seam, because the closer sensor sees short wavelengths the aircraft cannot. Instead every
+    reading from both systems is block-reduced and fed, at its own true elevation, into a single
+    equivalent-source model, which is then predicted onto one grid at one constant height. The
+    differing heights are handled by the forward model rather than by a levelling fudge, so the
+    result is seamless by construction and fills the space between lines by interpolation.
+
+    ``mask_geometry`` is the area to render, normally the union of both coverages with interior
+    holes closed. Because prediction is defined everywhere, the returned ``distance_m`` grid gives
+    the distance from each cell to the nearest reading, which is how far the value is inferred.
+    """
+
+    import numpy as np
+    import pandas as pd
+    import rasterio.features
+    from affine import Affine
+    from scipy.spatial import cKDTree  # ty: ignore[unresolved-import]
+    from shapely.geometry import mapping
+
+    spacing = settings.grid_spacing_m
+    frames = []
+    for source, frame in (("airborne", airborne), ("ground", ground)):
+        if frame is None or not len(frame):
+            continue
+        column = "levelled_nt" if "levelled_nt" in frame else "tmi_anomaly_nt"
+        reduced = _block_reduce(frame, column, spacing)
+        reduced["source"] = source
+        frames.append(reduced)
+    if not frames:
+        raise MagneticCampaignError("a merged field needs at least one survey")
+    reduced = pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
+    if len(reduced) < 30:
+        raise MagneticCampaignError("too few readings for a merged field")
+
+    xmin, ymin, xmax, ymax = mask_geometry.bounds
+    xmin = math.floor(xmin / spacing) * spacing
+    ymin = math.floor(ymin / spacing) * spacing
+    xmax = math.ceil(xmax / spacing) * spacing
+    ymax = math.ceil(ymax / spacing) * spacing
+    eastings = np.arange(xmin + spacing / 2, xmax, spacing)
+    northings = np.arange(ymin + spacing / 2, ymax, spacing)
+    if not eastings.size or not northings.size:
+        raise MagneticCampaignError("merged extent is too small for the configured grid")
+    xx, yy = np.meshgrid(eastings, northings)
+
+    altitude = reduced["altitude_m"].to_numpy(float)
+    prediction_height = math.ceil(float(np.nanmax(altitude)) / 10.0) * 10.0
+    gridder = _gridder(len(reduced), settings, depth=source_depth_m)
+    gridder.fit(
+        (reduced["easting_m"].to_numpy(), reduced["northing_m"].to_numpy(), altitude),
+        reduced["field_nt"].to_numpy(),
+    )
+    field = np.asarray(gridder.predict((xx, yy, np.full_like(xx, prediction_height))), dtype=float)
+
+    transform = Affine(spacing, 0, xmin, 0, -spacing, ymax)
+    mask = np.flipud(
+        rasterio.features.rasterize(
+            [(mapping(mask_geometry), 1)],
+            out_shape=field.shape,
+            transform=transform,
+            fill=0,
+            dtype="uint8",
+        ).astype(bool)
+    )
+    field[~mask] = np.nan
+
+    tree = cKDTree(np.column_stack((reduced["easting_m"], reduced["northing_m"])))
+    distance, _index = tree.query(np.column_stack((xx.ravel(), yy.ravel())))
+    distance_m = distance.reshape(field.shape)
+    distance_m[~mask] = np.nan
+    # Interpolating within the survey's own line spacing is what a survey is for, so only ground
+    # several line spacings from any reading counts as inferred.
+    reach = max(float(nominal_spacing_m or 0.0) * 4.0, spacing * 10.0)
+    beyond = np.isfinite(distance_m) & (distance_m > reach)
+    inferred = _drop_slivers(beyond, spacing)
+
+    counts = reduced["source"].value_counts() if "source" in reduced else {}
+    metrics: dict[str, float | int | str] = {
+        "merged_prediction_height_m": prediction_height,
+        "merged_grid_spacing_m": spacing,
+        "merged_bins_total": int(len(reduced)),
+        "merged_bins_airborne": int(counts.get("airborne", 0)),
+        "merged_bins_ground": int(counts.get("ground", 0)),
+        "merged_area_ha": float(mask.sum() * spacing * spacing / 1e4),
+        "merged_cells_filled": int(np.isfinite(field).sum()),
+        "merged_gap_cells": int(mask.sum() - np.isfinite(field).sum()),
+        "merged_inferred_beyond_m": reach,
+        "merged_inferred_area_ha": float(beyond.sum() * spacing * spacing / 1e4),
+        "merged_inferred_marked_area_ha": float(inferred.sum() * spacing * spacing / 1e4),
+        "merged_max_distance_to_reading_m": (
+            float(np.nanmax(distance_m)) if np.isfinite(distance_m).any() else float("nan")
+        ),
+    }
+    overlap = _overlap_difference(airborne, ground)
+    if overlap is not None:
+        metrics["merged_overlap_median_difference_nt"] = overlap
+    return {
+        "field": field,
+        "distance_m": distance_m,
+        "inferred": inferred,
+        "transform": transform,
+        "mask": mask,
+        "reduced": reduced,
+        "metrics": metrics,
+    }
+
+
+def _drop_slivers(
+    mask, spacing: float, minimum_area_m2: float = 1e4, minimum_width_m: float = 30.0
+):
+    """Keep patches that are both broad enough and large enough to be worth marking.
+
+    The space between two adjacent flight lines is a strip a couple of cells wide and kilometres
+    long. Marking every one buries the map in a texture that reads as data rather than as a
+    caveat. Area alone will not catch them, because a 10 m strip a kilometre long is a hectare;
+    width is the discriminator, so a patch is kept only if it survives eroding by
+    ``minimum_width_m`` and still covers ``minimum_area_m2``.
+    """
+
+    import numpy as np
+    from scipy import ndimage
+
+    labels, count = ndimage.label(mask)
+    if not count:
+        return mask
+    cells = max(1, int(round(minimum_width_m / spacing)))
+    broad = ndimage.binary_erosion(mask, structure=np.ones((cells, cells), dtype=bool))
+    sizes = np.asarray(ndimage.sum(mask, labels, np.arange(1, count + 1)))
+    wide_enough = {int(label) for label in np.unique(labels[broad]) if label}
+    keep = [
+        label
+        for label in range(1, count + 1)
+        if label in wide_enough and sizes[label - 1] * spacing * spacing >= minimum_area_m2
+    ]
+    return np.isin(labels, keep) if keep else np.zeros_like(mask)
+
+
+def merged_mask_geometry(coverage=None, ground_coverage=None, gaps=None):
+    """The single contiguous area a merged field should cover.
+
+    The union of what both systems recorded, with interior holes closed, plus any unsurveyed gap
+    between flight blocks. Closing the gap is what makes the sheet continuous; the caller marks
+    how far each cell sits from a real reading so the inferred part stays visible.
+    """
+
+    from shapely.geometry import MultiPolygon, Polygon
+    from shapely.ops import unary_union
+
+    parts = [
+        frame.geometry.union_all()
+        for frame in (coverage, ground_coverage, gaps)
+        if frame is not None and len(frame)
+    ]
+    if not parts:
+        raise MagneticCampaignError("a merged field needs at least one coverage polygon")
+    union = unary_union(parts)
+    pieces = union.geoms if union.geom_type == "MultiPolygon" else [union]
+    closed = MultiPolygon([Polygon(piece.exterior) for piece in pieces if piece.area > 0])
+    return closed.buffer(0)
+
+
+def _overlap_difference(airborne, ground) -> float | None:
+    """Median field difference where both systems flew the same ground, as a levelling check."""
+
+    if airborne is None or ground is None or not len(airborne) or not len(ground):
+        return None
+    import numpy as np
+    from scipy.spatial import cKDTree  # ty: ignore[unresolved-import]
+
+    column = "levelled_nt" if "levelled_nt" in ground else "tmi_anomaly_nt"
+    air_column = "levelled_nt" if "levelled_nt" in airborne else "tmi_anomaly_nt"
+    tree = cKDTree(np.column_stack((airborne["easting_m"], airborne["northing_m"])))
+    distance, index = tree.query(np.column_stack((ground["easting_m"], ground["northing_m"])))
+    close = distance <= 25.0
+    if close.sum() < 20:
+        return None
+    air = airborne[air_column].to_numpy(float)[index[close]]
+    gnd = ground[column].to_numpy(float)[close]
+    both = np.isfinite(air) & np.isfinite(gnd)
+    return float(np.median(gnd[both] - air[both])) if both.any() else None
+
+
 def _block_reduce(block, value_column: str, spacing: float):
     frame = block.copy()
     frame["bin_x"] = np.floor(frame["easting_m"] / spacing) * spacing
@@ -167,11 +361,18 @@ def _block_reduce(block, value_column: str, spacing: float):
     )
 
 
-def _gridder(count: int, settings: CampaignSettings):
+def _gridder(count: int, settings: CampaignSettings, *, depth: float | None = None):
+    """An equivalent-source gridder.
+
+    ``depth`` is where the source layer sits below the observations. Sources shallower than the
+    across-line spacing ring between lines and stripe the map along them, so a merged product
+    covering wider gaps sets it from the line spacing rather than the grid cell.
+    """
+
     import harmonica as hm
 
     common = {
-        "depth": max(settings.grid_spacing_m * 2.0, 20.0),
+        "depth": float(depth) if depth else max(settings.grid_spacing_m * 2.0, 20.0),
         "damping": 1.0,
         "block_size": settings.grid_spacing_m,
         "parallel": False,
@@ -190,6 +391,12 @@ def _leave_one_line_out(block, value_column: str, settings: CampaignSettings):
     line_ids = sorted(block["line_id"].unique())
     if len(line_ids) < 3:
         return rows
+    cap = int(getattr(settings, "lolo_max_lines", 0) or 0)
+    if cap and len(line_ids) > cap:
+        # One equivalent-source fit per held-out line dominates the cost of gridding a dense
+        # survey (145 ground lines ran for hours); an evenly spaced subset gives the same picture.
+        chosen = np.unique(np.linspace(0, len(line_ids) - 1, cap).round().astype(int))
+        line_ids = [line_ids[index] for index in chosen]
     for line_id in line_ids:
         train = _block_reduce(
             block[block["line_id"] != line_id], value_column, settings.grid_spacing_m
@@ -201,10 +408,20 @@ def _leave_one_line_out(block, value_column: str, settings: CampaignSettings):
             continue
         gridder = _gridder(len(train), settings)
         gridder.fit(
-            (train["easting_m"], train["northing_m"], train["altitude_m"]),
-            train["field_nt"],
+            (
+                train["easting_m"].to_numpy(float),
+                train["northing_m"].to_numpy(float),
+                train["altitude_m"].to_numpy(float),
+            ),
+            train["field_nt"].to_numpy(float),
         )
-        predicted = gridder.predict((test["easting_m"], test["northing_m"], test["altitude_m"]))
+        predicted = gridder.predict(
+            (
+                test["easting_m"].to_numpy(float),
+                test["northing_m"].to_numpy(float),
+                test["altitude_m"].to_numpy(float),
+            )
+        )
         residual = predicted - test["field_nt"].to_numpy(float)
         rows.append(
             {
@@ -221,9 +438,11 @@ def _cv_metrics(rows) -> dict[str, float | int]:
     if not rows:
         return {"lolo_lines": 0, "lolo_rmse_nt": float("nan"), "lolo_bias_nt": float("nan")}
     weights = np.array([row["observations"] for row in rows], dtype=float)
+    line_rmse = np.array([row["rmse_nt"] for row in rows], dtype=float)
     return {
         "lolo_lines": len(rows),
-        "lolo_rmse_nt": float(np.average([row["rmse_nt"] for row in rows], weights=weights)),
+        "lolo_rmse_nt": float(np.sqrt(np.average(np.square(line_rmse), weights=weights))),
+        "lolo_mean_line_rmse_nt": float(np.average(line_rmse, weights=weights)),
         "lolo_bias_nt": float(np.average([row["bias_nt"] for row in rows], weights=weights)),
     }
 

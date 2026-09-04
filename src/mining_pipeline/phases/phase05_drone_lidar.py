@@ -1053,9 +1053,8 @@ class Phase05DroneLidar(Phase):
                 pdf_map.MapLayer(
                     name="Acquired drone blocks",
                     geometries=tuple(coverage.geometry),
-                    stroke=(0.1, 0.3, 0.8),
-                    fill=(0.75, 0.85, 1.0),
-                    line_width=0.8,
+                    stroke=(0.0, 0.25, 0.85),
+                    line_width=1.4,
                 ),
             ),
             labels=tuple(labels),

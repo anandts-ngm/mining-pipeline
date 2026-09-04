@@ -9,6 +9,7 @@ sensible standard set.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 # Ordered phase id -> top-level folder name (exactly per the methodology).
@@ -125,6 +126,36 @@ def windows_long_path(path: Path) -> str:
         return str(resolved)
     text = str(resolved)
     return text if text.startswith(_EXTENDED_PREFIX) else _EXTENDED_PREFIX + text
+
+
+def accessible_path(path: Path) -> Path:
+    """Return a filesystem-access path that remains usable past ``MAX_PATH`` on Windows."""
+
+    return Path(windows_long_path(Path(path)))
+
+
+def iter_tree_paths(root: Path) -> Iterator[Path]:
+    """Yield a complete deterministic tree while exposing ordinary logical paths to callers.
+
+    ``Path.rglob`` silently omits descendants once an intermediate Windows path crosses the
+    legacy 260-character boundary. Traversing from the extended-length spelling avoids that,
+    while converting each result back to the caller's root keeps provenance and relative paths
+    free of the platform-only ``\\?\\`` prefix.
+    """
+
+    logical_root = Path(root).resolve()
+    scan_root = accessible_path(logical_root)
+    scanned = sorted(scan_root.rglob("*"), key=lambda item: item.relative_to(scan_root).as_posix())
+    for item in scanned:
+        yield logical_root / item.relative_to(scan_root)
+
+
+def iter_file_paths(root: Path) -> Iterator[Path]:
+    """Yield every regular file below ``root``, including extended-length Windows paths."""
+
+    for item in iter_tree_paths(root):
+        if accessible_path(item).is_file():
+            yield item
 
 
 def make_long_dirs(path: Path) -> None:

@@ -47,6 +47,7 @@ class EvidenceRaster:
     column: str
     path: Path
     line: str | None = None
+    band: int = 1
 
 
 @dataclass(frozen=True)
@@ -57,7 +58,105 @@ class EvidenceLines:
     exposure: Any = None
 
 
-def _mean_within(path: Path, geometries: list, *, all_touched: bool = False) -> list[float | None]:
+def spectral_contrast_candidates(
+    path: Path,
+    *,
+    target_epsg: int,
+    band_names: tuple[str, ...],
+    percentile: float = 95.0,
+    minimum_indices: int = 2,
+    min_area_m2: float = MIN_ANOMALY_AREA_M2,
+):
+    """Polygonise coherent high-tail contrast in a received spectral-index stack.
+
+    This is deliberately a candidate generator, not an alteration classifier. Each requested
+    index is thresholded independently over the valid clipped scene, and a pixel is retained only
+    where at least ``minimum_indices`` exceed their percentile thresholds. The result records the
+    exact mechanical basis and remains machine-draft support until geological review.
+    """
+
+    import geopandas as gpd
+    import numpy as np
+    import rasterio
+    from rasterio import features
+    from shapely.geometry import shape
+
+    path = Path(path)
+    if not band_names:
+        raise ValueError("at least one spectral index band is required")
+    if not 0 < percentile < 100:
+        raise ValueError("percentile must be between 0 and 100")
+    if not 1 <= minimum_indices <= len(band_names):
+        raise ValueError("minimum_indices must be between one and the number of bands")
+
+    with rasterio.open(path) as reader:
+        if reader.crs is None:
+            raise ValueError(f"spectral-index raster has no CRS: {path}")
+        if reader.count < len(band_names):
+            raise ValueError(
+                f"spectral-index raster has {reader.count} band(s), expected {len(band_names)}"
+            )
+        indexes = list(range(1, len(band_names) + 1))
+        data = reader.read(indexes, masked=True)
+        valid = ~np.any(np.ma.getmaskarray(data), axis=0)
+        valid &= np.all(np.isfinite(data.filled(np.nan)), axis=0)
+        if not valid.any():
+            raise ValueError(f"spectral-index raster has no jointly valid pixels: {path}")
+        thresholds = tuple(
+            float(np.percentile(np.asarray(data[index][valid], dtype="float64"), percentile))
+            for index in range(len(indexes))
+        )
+        votes = np.zeros(valid.shape, dtype="uint8")
+        for index, threshold in enumerate(thresholds):
+            votes += ((np.asarray(data[index]) >= threshold) & valid).astype("uint8")
+        candidate = valid & (votes >= minimum_indices)
+        geometries = [
+            shape(geometry)
+            for geometry, value in features.shapes(
+                candidate.astype("uint8"), mask=candidate, transform=reader.transform
+            )
+            if value == 1
+        ]
+        source_crs = reader.crs
+
+    columns = {
+        "candidate_basis": [],
+        "source_file": [],
+        "spectral_indices": [],
+        "spectral_percentile": [],
+        "spectral_indices_min": [],
+        "threshold_values": [],
+    }
+    if not geometries:
+        return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {**columns, "geometry": []}, geometry="geometry", crs=f"EPSG:{target_epsg}"
+        )
+    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "candidate_basis": ["multi-index high-tail spectral contrast"] * len(geometries),
+            "source_file": [path.name] * len(geometries),
+            "spectral_indices": [";".join(band_names)] * len(geometries),
+            "spectral_percentile": [percentile] * len(geometries),
+            "spectral_indices_min": [minimum_indices] * len(geometries),
+            "threshold_values": [
+                ";".join(
+                    f"{name}={threshold:.8g}"
+                    for name, threshold in zip(band_names, thresholds, strict=True)
+                )
+            ]
+            * len(geometries),
+        },
+        geometry=geometries,
+        crs=source_crs,
+    )
+    if frame.crs is None or frame.crs.to_epsg() != target_epsg:
+        frame = frame.to_crs(epsg=target_epsg)
+    return frame[frame.geometry.area >= min_area_m2].reset_index(drop=True)
+
+
+def _mean_within(
+    path: Path, geometries: list, *, band: int = 1, all_touched: bool = False
+) -> list[float | None]:
     """Mean raster value inside each geometry, or ``None`` where nothing valid falls inside."""
 
     import numpy as np
@@ -75,8 +174,8 @@ def _mean_within(path: Path, geometries: list, *, all_touched: bool = False) -> 
                 # Geometry falls outside the raster: absence of overlap, not a failure.
                 values.append(None)
                 continue
-            band = window[0]
-            valid = np.ma.compressed(band)
+            selected = window[band - 1]
+            valid = np.ma.compressed(selected)
             if reader.nodata is not None:
                 valid = valid[valid != reader.nodata]
             values.append(float(valid.mean()) if valid.size else None)
@@ -113,12 +212,14 @@ def stack_remote_sensing_anomalies(
     vectors: EvidenceLines | None = None,
     target_epsg: int,
     min_area_m2: float = MIN_ANOMALY_AREA_M2,
+    spine_line: str = "aster-alteration",
 ):
     """Attach every co-located Phase 02 measurement to each alteration-support footprint.
 
-    ``anomalies`` is the polygonised ASTER alteration-support layer - the only Phase 02 product
-    that already delimits footprints on spectral grounds, which makes it the spine rather than a
-    privileged line of evidence. Everything else is measured against those footprints.
+    ``anomalies`` is a polygonised spectral-candidate layer. It is the geometric spine rather than
+    a privileged line of evidence; ``spine_line`` records whether ASTER alteration support or a
+    less specific Sentinel spectral-contrast draft supplied those footprints. Everything else is
+    measured against them.
 
     Returns a GeoDataFrame in ``target_epsg``. ``evidence_lines`` lists which independent lines are
     present on each anomaly, semicolon-separated; ``evidence_line_count`` counts them. Neither is a
@@ -146,7 +247,7 @@ def stack_remote_sensing_anomalies(
         return empty
 
     geometries = list(frame.geometry)
-    lines_present: list[set[str]] = [{"aster-alteration"} for _ in geometries]
+    lines_present: list[set[str]] = [{spine_line} for _ in geometries]
 
     out = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {
@@ -156,6 +257,13 @@ def stack_remote_sensing_anomalies(
         geometry=geometries,
         crs=f"EPSG:{target_epsg}",
     )
+    preserved = [
+        column
+        for column in frame.columns
+        if column not in {*_COLUMNS, *_TRAILING, frame.geometry.name}
+    ]
+    for column in preserved:
+        out[column] = frame[column].to_numpy()
 
     if support_class_raster is not None:
         classes = _max_within(support_class_raster, geometries)
@@ -166,7 +274,7 @@ def stack_remote_sensing_anomalies(
         out["aster_support_class"] = ["Unknown"] * len(geometries)
 
     for raster in evidence_rasters:
-        means = _mean_within(raster.path, geometries)
+        means = _mean_within(raster.path, geometries, band=raster.band)
         out[raster.column] = [None if value is None else round(value, 5) for value in means]
         if raster.line is not None:
             for index, value in enumerate(means):

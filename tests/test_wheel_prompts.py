@@ -1,4 +1,4 @@
-"""Non-editable wheel smoke test for packaged prompt resources."""
+"""Non-editable wheel smoke test for packaged runtime resources."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 
-def test_installed_wheel_loads_packaged_prompt_registry(tmp_path: Path) -> None:
+def test_installed_wheel_loads_packaged_methodology(tmp_path: Path) -> None:
     wheel_value = os.environ.get("MINING_PIPELINE_TEST_WHEEL")
     if wheel_value is None:
         pytest.skip("exact wheel smoke test is activated by the post-build CI step")
@@ -39,24 +39,9 @@ def test_installed_wheel_loads_packaged_prompt_registry(tmp_path: Path) -> None:
         "mining_pipeline/core/evidence_manifest.py",
         "mining_pipeline/core/georeference.py",
         "mining_pipeline/core/deposit_models.py",
+        "mining_pipeline/core/fingerprints.py",
         "mining_pipeline/core/prospect_scoring.py",
-        "mining_pipeline/geospatial_ai/phase03_source_workflow.py",
         "mining_pipeline/readiness_cli.py",
-        "mining_pipeline/prompt_data/registry.json",
-        "mining_pipeline/prompt_data/prompt-lock.json",
-        "mining_pipeline/prompt_data/fixtures/document_extraction/1.0.0/system.txt",
-        "mining_pipeline/prompt_data/fixtures/document_extraction/1.0.0/user.txt",
-        "mining_pipeline/prompt_data/fixtures/feature_critique/1.0.0/system.txt",
-        "mining_pipeline/prompt_data/fixtures/feature_critique/1.0.0/user.txt",
-        "mining_pipeline/prompt_data/vertical/geological_feature_proposal/1.0.0/system.txt",
-        "mining_pipeline/prompt_data/vertical/geological_feature_proposal/1.0.0/user.txt",
-        "mining_pipeline/prompt_data/vertical/legend_extraction/1.0.0/system.txt",
-        "mining_pipeline/prompt_data/vertical/legend_extraction/1.0.0/user.txt",
-        "mining_pipeline/prompt_data/vertical/map_feature_interpretation/1.0.0/system.txt",
-        "mining_pipeline/prompt_data/vertical/map_feature_interpretation/1.0.0/user.txt",
-        "mining_pipeline/prompt_data/vertical/feature_critique/1.0.0/system.txt",
-        "mining_pipeline/prompt_data/vertical/feature_critique/1.0.0/user.txt",
-        "mining_pipeline/schema_data/contracts.json",
         "mining_pipeline/methodology_data/authority.json",
         "mining_pipeline/methodology_data/automation_boundaries.json",
         "mining_pipeline/methodology_data/automation_readiness.json",
@@ -95,7 +80,6 @@ def test_installed_wheel_loads_packaged_prompt_registry(tmp_path: Path) -> None:
     script = f"""
 from pathlib import Path
 import mining_pipeline
-from mining_pipeline.ai.prompts import PromptRegistry, default_schema_registry
 from mining_pipeline.core.boundary_validation import (
     BOUNDARY_ACCEPTANCE_FORMAT_VERSION,
     BOUNDARY_REVIEW_FORMAT_VERSION,
@@ -115,7 +99,7 @@ from mining_pipeline.core.run_storage import (
     SUPPORTED_RUN_MANIFEST_FORMAT_VERSIONS,
     SourcePhaseBinding,
 )
-from mining_pipeline.geospatial_ai.methodology import (
+from mining_pipeline.core.methodology import (
     load_authority_registry,
     load_automation_readiness,
     load_discrepancy_registry,
@@ -127,10 +111,6 @@ from mining_pipeline.geospatial_ai.methodology import (
 from mining_pipeline.pipeline import _methodology_contract_identity
 
 assert str(Path(mining_pipeline.__file__).resolve()).startswith(str(Path({target_repr}).resolve()))
-registry = PromptRegistry.load_packaged(schema_registry=default_schema_registry())
-prompt = registry.get("fixture.document-extraction", "1.0.0")
-critic = registry.get("fixture.feature-critique", "1.0.0")
-vertical = registry.get("vertical.geological-feature-proposal", "1.0.0")
 authority = load_authority_registry()
 phase00 = load_phase_methodology("00")
 phase01 = load_phase_methodology("01")
@@ -144,10 +124,8 @@ readiness = load_automation_readiness()
 execution_policy = load_execution_policy()
 phase02_processing = load_phase02_processing_contract()
 assert len(methodology_resource_bytes("authority.json")) > 100
-assert len(_methodology_contract_identity(["00"])) == 64
-assert prompt.components[0].text
-assert critic.components[0].text
-assert vertical.components[0].text
+methodology_identity = _methodology_contract_identity(["00"])
+assert len(methodology_identity) == 64
 assert authority.sources
 assert all(
     phase.format_version == "1.1.0" and phase.implementation_coverage
@@ -192,7 +170,7 @@ assert len(discrepancies.historical_unresolved()) == 23
 assert len(readiness.obligations) == 7
 assert phase02_processing.scientific_use == "support-evidence-only"
 assert phase04_migration.status == "retained-optional-review-workflow"
-print(prompt.identity.sha256)
+print(methodology_identity)
 """
     result = subprocess.run(
         [sys.executable, "-c", script],

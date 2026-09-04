@@ -17,8 +17,8 @@
     "output_root": "outputs",
     "runs_root": "runs",
     "raw_archive": "C:/MINING_PIPELINE_INPUTS/nergui_undur/sant/raw",
-    "phase10_magnetic_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/2026.08.24",
-    "phase11_magnetic_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/2026.08.24"
+    "phase10_magnetic_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/zuun",
+    "phase11_magnetic_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/zuun"
   },
   "input_register": {
     "path": "config/nergui_undur_register.csv",

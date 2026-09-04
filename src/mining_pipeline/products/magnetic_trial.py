@@ -303,8 +303,8 @@ def write_map(
         pdf_map.MapLayer(
             "Qualitative magnetic coverage",
             tuple(coverage.geometry),
-            stroke=(0.15, 0.45, 0.75),
-            fill=(0.75, 0.87, 0.95),
+            stroke=(0.0, 0.25, 0.85),
+            line_width=1.4,
         ),
         pdf_map.MapLayer(
             "Production lines", tuple(lines.geometry), stroke=(0.05, 0.15, 0.45), line_width=1.2
@@ -315,8 +315,9 @@ def write_map(
             pdf_map.MapLayer(
                 "Unsurveyed gap",
                 tuple(gaps.geometry),
-                stroke=(0.85, 0.25, 0.10),
-                fill=(0.98, 0.80, 0.65),
+                stroke=(0.65, 0.15, 0.0),
+                fill=(1.0, 0.4, 0.0),
+                line_width=1.2,
             )
         )
     if not tie_line.empty:
@@ -330,12 +331,13 @@ def write_map(
             pdf_map.MapLayer(
                 "Crossovers",
                 tuple(crossovers.geometry.buffer(8)),
-                stroke=(0.75, 0.05, 0.05),
-                fill=(0.95, 0.5, 0.5),
+                stroke=(0.55, 0.0, 0.08),
+                fill=(0.9, 0.0, 0.15),
             )
         )
     local_context = _union_all(lines.geometry).envelope.buffer(500)
-    boundary_edge = _union_all(boundary.geometry.boundary).intersection(local_context)
+    local_boundary = _union_all(boundary.geometry).intersection(local_context)
+    boundary_edge = local_boundary.boundary
     if not boundary_edge.is_empty:
         layers.append(
             pdf_map.MapLayer(
@@ -354,6 +356,7 @@ def write_map(
             "Provisional non-scoring trial; fast diagonal retained as QA only.",
         ),
         footer="Not ready for 3D susceptibility inversion.",
+        clip_boundary=local_boundary,
     )
 
 

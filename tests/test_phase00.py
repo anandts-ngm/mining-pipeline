@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import pytest
-
+from mining_pipeline.config import InputRecord
 from mining_pipeline.core import paths
 from mining_pipeline.core.gates import GateStatus
-from mining_pipeline.core.raw_guard import RawIntegrityError
 from mining_pipeline.core.registers import read_checksum_register_csv
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase00_archive import Phase00Archive
@@ -27,7 +25,7 @@ def test_phase00_real_run(raw_archive):
 
     archive = paths.phase_dir(config.output_root, "00")
     prefix = config.register_prefix
-    inv = archive / f"{prefix}_79Input_Master_Inventory.xlsx"
+    inv = archive / f"{prefix}_{len(register)}Input_Master_Inventory.xlsx"
     integ = archive / f"{prefix}_Raw_Data_Integrity_Log.xlsx"
     checksum = archive / "SHA-256_Checksum_Register.csv"
     readme = archive / f"{prefix}_Source_Data_Readme.docx"
@@ -110,7 +108,7 @@ def test_phase00_archives_unregistered_supplementary_files(raw_archive):
     assert phase._supplementary == 1
 
 
-def test_phase00_rejects_duplicate_raw_basenames(raw_archive):
+def test_phase00_reconciles_byte_identical_supplementary_duplicate(raw_archive):
     config, register, raw_root = raw_archive
     source = next(path for path in raw_root.rglob(register[0].filename))
     duplicate = raw_root / "duplicate-group" / source.name
@@ -121,5 +119,42 @@ def test_phase00_rejects_duplicate_raw_basenames(raw_archive):
     phase = Phase00Archive()
     phase.prepare(ctx)
 
-    with pytest.raises(RawIntegrityError, match="duplicate basenames"):
-        phase.run(ctx)
+    result = phase.run(ctx)
+
+    assert result.status == "ok"
+    assert phase._supplementary == 1
+    assert len(phase._checksums) == len(register) + 1
+
+
+def test_phase00_copies_file_geodatabase_once_as_registered_dataset(raw_archive):
+    config, register, raw_root = raw_archive
+    original = register[0]
+    geodatabase = raw_root / original.evidence_group / "project.gdb"
+    geodatabase.mkdir()
+    (geodatabase / "a00000001.gdbtable").write_bytes(b"features")
+    (geodatabase / "a00000001.gdbtablx").write_bytes(b"index")
+    replacement = InputRecord(
+        no=original.no,
+        evidence_group=original.evidence_group,
+        filename=geodatabase.name,
+        relative_path=geodatabase.relative_to(raw_root).as_posix(),
+        file_type="file_geodatabase",
+        primary_phase=original.primary_phase,
+        methodology_action="Use the named boundary layer.",
+    )
+    selected = [replacement, *register[1:]]
+    ctx = _ctx(config, selected)
+    phase = Phase00Archive()
+    phase.prepare(ctx)
+
+    phase.run(ctx)
+
+    working = (
+        paths.phase_dir(config.output_root, "00")
+        / replacement.evidence_group
+        / replacement.filename
+    )
+    assert (working / "a00000001.gdbtable").read_bytes() == b"features"
+    assert (working / "a00000001.gdbtablx").read_bytes() == b"index"
+    supplementary = paths.phase_dir(config.output_root, "00") / phase.SUPPLEMENTARY_DIR
+    assert not (supplementary / replacement.relative_path).exists()

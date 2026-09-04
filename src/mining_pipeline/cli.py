@@ -22,7 +22,6 @@ from typing import Literal, Never, cast
 
 import typer
 
-from mining_pipeline.ai_cli import ai_app
 from mining_pipeline.config import ProjectConfig, migrate_config_file
 from mining_pipeline.core.evidence_manifest import (
     EvidenceAuthorityResolver,
@@ -60,7 +59,6 @@ from mining_pipeline.pipeline import (
     validate_raw_inputs,
 )
 from mining_pipeline.readiness_cli import readiness_app
-from mining_pipeline.runtime_env import LocalEnvError, load_repository_env
 
 # Run-start failures that should surface as a clean red message + non-zero exit.
 _RUN_ERRORS = (
@@ -103,7 +101,6 @@ app = typer.Typer(
     help="Buduunkhad / XV-023222 exploration workflow pipeline (phases 00-99).",
     no_args_is_help=True,
 )
-app.add_typer(ai_app, name="ai")
 app.add_typer(readiness_app, name="readiness")
 evidence_app = typer.Typer(
     add_completion=False,
@@ -167,25 +164,31 @@ def _curate_and_upload_results(
     *,
     run_id: str,
     upload: bool,
-    review_project: Path | None = None,
-    review_packages: tuple[Path, ...] = (),
+    prefer_complete_chain: bool = True,
 ):
-    from mining_pipeline.core.results_upload import ResultsUploadError, upload_results_view
-    from mining_pipeline.core.results_view import materialize_results_view
-    from mining_pipeline.geospatial_ai.path_safety import StorageRoots
+    from mining_pipeline.core.results_upload import (
+        ResultsUploadError,
+        ResultsUploadResult,
+        upload_results_view,
+    )
+    from mining_pipeline.core.results_view import materialize_results_view, select_results_run
 
-    roots = StorageRoots.from_environment(raw_root=cfg.raw_root, project_root=cfg.project_root)
+    selected_run_id = (
+        select_results_run(cfg.runs_root, preferred_run_id=run_id).run_id
+        if prefer_complete_chain
+        else run_id
+    )
+
+    direct_mirror = cfg.results_mirror_root is not None
     result = materialize_results_view(
         project_name=cfg.project.name,
         storage_path=str(cfg.storage_path),
         raw_root=cfg.raw_root,
         output_root=cfg.output_root,
         runs_root=cfg.runs_root,
-        results_root=cfg.results_root,
-        run_id=run_id,
-        snapshot_root=roots.snapshot_root,
-        review_project=review_project,
-        review_packages=review_packages,
+        results_root=cfg.results_mirror_root if direct_mirror else cfg.results_root,
+        run_id=selected_run_id,
+        view_path=str(cfg.storage_path) if direct_mirror else "latest",
     )
     protected_roots = (
         cfg.raw_root,
@@ -195,13 +198,12 @@ def _curate_and_upload_results(
         cfg.results_root,
     ) + ((cfg.phase05_source_root,) if cfg.phase05_source_root is not None else ())
     mirrored = (
-        upload_results_view(
-            result.root,
-            cfg.results_mirror_root,
-            protected_roots=protected_roots
-            + ((cfg.results_upload_root,) if cfg.results_upload_root is not None else ()),
+        ResultsUploadResult(
+            destination=result.root,
+            manifest=result.manifest,
+            created=result.created,
         )
-        if cfg.results_mirror_root is not None
+        if direct_mirror
         else None
     )
     try:
@@ -372,7 +374,6 @@ def magnetics_trial(
     )
 
     try:
-        load_repository_env(config)
         cfg, register = load_project(config)
         source_root = source or cfg.phase10_magnetic_root
         if source_root is None:
@@ -395,7 +396,7 @@ def magnetics_trial(
             export_cache=trial_root / "exports",
             reuse_exports=reuse_exports,
         )
-    except (LocalEnvError, MagneticProcessingError, OSError, ValueError) as exc:
+    except (MagneticProcessingError, OSError, ValueError) as exc:
         typer.secho(str(exc), fg="red", err=True)
         raise typer.Exit(2) from exc
     typer.secho("Magnetic trial completed.", fg="green")
@@ -430,10 +431,42 @@ def magnetics_process(
         min=10.0,
         help="Core inversion depth below topography, in metres.",
     ),
+    inversion_selection: Literal["index", "block"] = typer.Option(
+        "index",
+        "--inversion-selection",
+        help="index: every n-th record of the ordered survey; block: mesh-cell block averages.",
+    ),
+    inversion_noise_floor: float | None = typer.Option(
+        None,
+        "--inversion-noise-floor",
+        min=0.1,
+        help="Per-datum noise floor in nT; omit to keep the leave-one-line-out RMSE floor.",
+    ),
+    inversion_iterations: int = typer.Option(
+        8, "--inversion-iterations", min=1, help="Gauss-Newton iterations per inversion stage."
+    ),
+    inversion_irls_iterations: int = typer.Option(
+        2, "--inversion-irls-iterations", min=0, help="Sparse-norm (IRLS) iterations per stage."
+    ),
     induced_magnetization: bool = typer.Option(
         False,
         "--induced-magnetization",
         help="Enable RTP only when geology or petrophysics supports the induced-field assumption.",
+    ),
+    dem_vertical_offset: float | None = typer.Option(
+        None,
+        "--dem-vertical-offset",
+        help="Explicit offset added to DEM elevations to match the observation vertical datum.",
+    ),
+    vertical_reference_validated: bool = typer.Option(
+        False,
+        "--vertical-reference-validated",
+        help="Confirm that observation elevations, DEM datum, and sensor height are reconciled.",
+    ),
+    sensor_qaqc_validated: bool = typer.Option(
+        False,
+        "--sensor-qaqc-validated",
+        help="Confirm campaign-wide spike, dropout, motion, temperature, and interference QA/QC.",
     ),
 ) -> None:
     """Process Phase 11 magnetics; explicit inversion modes may remain non-scoring."""
@@ -444,9 +477,9 @@ def magnetics_process(
         MagneticCampaignError,
         process_campaign,
     )
+    from mining_pipeline.products import magnetic_atlas
 
     try:
-        load_repository_env(config)
         cfg, register = load_project(config)
         source_root = source or cfg.phase11_magnetic_root or cfg.phase10_magnetic_root
         if source_root is None:
@@ -472,10 +505,23 @@ def magnetics_process(
                 inversion_mode=inversion,
                 target_depth_m=inversion_depth,
                 max_inversion_observations=max_inversion_observations,
+                dem_vertical_offset_m=dem_vertical_offset,
+                dem_vertical_offset_basis=(
+                    "explicit command-line offset"
+                    if dem_vertical_offset is not None
+                    else "unresolved"
+                ),
+                vertical_reference_validated=vertical_reference_validated,
+                sensor_qaqc_validated=sensor_qaqc_validated,
+                inversion_observation_selection=inversion_selection,
+                inversion_noise_floor_nt=inversion_noise_floor,
+                inversion_max_iterations=inversion_iterations,
+                inversion_irls_iterations=inversion_irls_iterations,
             ),
             induced_magnetization_supported=induced_magnetization,
+            atlas_context=magnetic_atlas.resolve_atlas_context_for_config(cfg, register),
         )
-    except (LocalEnvError, MagneticCampaignError, OSError, ValueError) as exc:
+    except (MagneticCampaignError, OSError, ValueError) as exc:
         typer.secho(str(exc), fg="red", err=True)
         raise typer.Exit(2) from exc
     typer.secho("Magnetic campaign completed.", fg="green")
@@ -484,6 +530,188 @@ def magnetics_process(
     typer.echo(f"Stage:        {result.stage.value}")
     typer.echo(f"Lines/points: {result.production_line_count}/{result.observation_count_10hz}")
     typer.echo(f"QGIS:         {result.qgis_project}")
+
+
+@magnetics_app.command("atlas")
+def magnetics_atlas(
+    config: Path = _CONFIG_OPT,
+    deliverables: Path = typer.Option(
+        ...,
+        "--deliverables",
+        exists=True,
+        file_okay=False,
+        help="A Phase 11 magnetic campaign deliverables folder written by `magnetics process`.",
+    ),
+) -> None:
+    """Pick anomalies and write the PDF anomaly atlas for an existing campaign folder."""
+
+    from mining_pipeline.core.magnetic_processing import resolve_registered_support
+    from mining_pipeline.core.magnetics import MagneticCampaignError
+    from mining_pipeline.products import magnetic_atlas
+
+    try:
+        cfg, register = load_project(config)
+        boundary, _dem_path = resolve_registered_support(cfg, register)
+        outputs = magnetic_atlas.build_atlas_from_deliverables(
+            deliverables,
+            boundary=boundary,
+            epsg=cfg.target_epsg,
+            project_name=cfg.project.name,
+            context=magnetic_atlas.resolve_atlas_context_for_config(cfg, register),
+        )
+    except (MagneticCampaignError, OSError, ValueError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+    typer.secho("Anomaly atlas written.", fg="green")
+    for path in outputs:
+        typer.echo(str(path))
+
+
+@magnetics_app.command("project")
+def magnetics_project(
+    config: Path = _CONFIG_OPT,
+    deliverables: Path = typer.Option(
+        ...,
+        "--deliverables",
+        exists=True,
+        file_okay=False,
+        help="A Phase 11 magnetic campaign deliverables folder written by `magnetics process`.",
+    ),
+) -> None:
+    """Rebuild the QGIS project for a finished campaign folder, imagery and terrain included.
+
+    ``magnetics bodies`` does this as well, but only where an inversion ran. A ground-only
+    campaign has no inversion and still wants its registered context and 3D terrain.
+    """
+
+    from mining_pipeline.core.magnetic_processing import resolve_registered_support
+    from mining_pipeline.core.magnetics import MagneticCampaignError
+    from mining_pipeline.products import magnetic_atlas
+    from mining_pipeline.products import magnetics as magnetic_products
+
+    try:
+        cfg, register = load_project(config)
+        _boundary, dem_path = resolve_registered_support(cfg, register)
+        project = magnetic_products.rebuild_qgis_from_deliverables(
+            deliverables,
+            project_name=cfg.project.name,
+            epsg=cfg.target_epsg,
+            dem_path=dem_path,
+            context=magnetic_atlas.resolve_atlas_context_for_config(cfg, register),
+        )
+    except (MagneticCampaignError, OSError, ValueError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+    typer.secho("QGIS project rebuilt.", fg="green")
+    typer.echo(str(project))
+
+
+@magnetics_app.command("bodies")
+def magnetics_bodies(
+    config: Path = _CONFIG_OPT,
+    deliverables: Path = typer.Option(
+        ...,
+        "--deliverables",
+        exists=True,
+        file_okay=False,
+        help="A Phase 11 magnetic campaign deliverables folder that holds an inversion/ tree.",
+    ),
+) -> None:
+    """Extract smooth 3-D bodies from saved inversion models; refresh scene, atlas and QGIS project."""
+
+    from mining_pipeline.core.magnetic_processing import resolve_registered_support
+    from mining_pipeline.core.magnetics import MagneticCampaignError, bodies
+    from mining_pipeline.products import magnetic_atlas
+    from mining_pipeline.products import magnetics as magnetic_products
+
+    try:
+        cfg, register = load_project(config)
+        boundary, dem_path = resolve_registered_support(cfg, register)
+        inversion_dir = Path(deliverables) / "inversion"
+        if not inversion_dir.is_dir():
+            raise MagneticCampaignError(f"no inversion folder under {deliverables}")
+        context = magnetic_atlas.resolve_atlas_context_for_config(cfg, register)
+        terrain = bodies.terrain_sampler(
+            dem_path,
+            epsg=cfg.target_epsg,
+            fallback_elevation=float("nan"),
+            vertical_offset_m=bodies.campaign_dem_vertical_offset(Path(deliverables)),
+        )
+        outputs = list(
+            bodies.bodies_from_models(inversion_dir, epsg=cfg.target_epsg, terrain_of=terrain)
+        )
+        records = bodies.load_bodies(inversion_dir)
+        if records:
+            manifest = sorted(
+                Path(deliverables).glob("*_Phase11_Magnetic_Campaign_Manifest_v01.json")
+            )
+            prefix = (
+                manifest[0].name.removesuffix("_Phase11_Magnetic_Campaign_Manifest_v01.json")
+                if manifest
+                else cfg.data_prefix
+            )
+            residual = magnetic_atlas.residual_raster(Path(deliverables), prefix)
+            surface_rgb = surface_extent = None
+            surface_name = "Residual magnetic field"
+            extra_drapes: list = []
+            if residual is not None:
+                surface_rgb, surface_extent = magnetic_atlas.raster_drape(residual)
+                surface_name = magnetic_atlas.field_drape_name(residual)
+                # When the merged field leads, keep the UAV-only field beside it for comparison.
+                airborne = Path(deliverables) / f"{prefix}_Phase11_Magnetic_residual_tmi_v01.tif"
+                if airborne.is_file() and airborne != residual:
+                    rgba, extent = magnetic_atlas.raster_drape(airborne)
+                    extra_drapes.append((magnetic_atlas.field_drape_name(airborne), rgba, extent))
+            drapes = (
+                *extra_drapes,
+                *(
+                    magnetic_atlas.context_drapes(context, surface_extent, epsg=cfg.target_epsg)
+                    if surface_extent is not None and not context.is_empty
+                    else ()
+                ),
+            )
+            outputs.append(
+                bodies.write_scene_html(
+                    Path(deliverables),
+                    prefix,
+                    project_name=cfg.project.name,
+                    run_id=prefix,
+                    epsg=cfg.target_epsg,
+                    bodies=records,
+                    surface_rgb=surface_rgb,
+                    surface_extent=surface_extent,
+                    surface_elevation_m=bodies.surface_elevation_for(records),
+                    boundary=boundary.to_crs(epsg=cfg.target_epsg),
+                    status="PROVISIONAL_NON_SCORING",
+                    context_drapes=drapes,
+                    surface_name=surface_name,
+                )
+            )
+            outputs.extend(
+                magnetic_atlas.build_atlas_from_deliverables(
+                    deliverables,
+                    boundary=boundary,
+                    epsg=cfg.target_epsg,
+                    project_name=cfg.project.name,
+                    context=context,
+                )
+            )
+            # The project must list the body surfaces so QGIS's 3D map shows them by default.
+            outputs.append(
+                magnetic_products.rebuild_qgis_from_deliverables(
+                    deliverables,
+                    project_name=cfg.project.name,
+                    epsg=cfg.target_epsg,
+                    dem_path=dem_path,
+                    context=context,
+                )
+            )
+    except (MagneticCampaignError, OSError, ValueError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+    typer.secho(f"{len(records)} body surface(s) written.", fg="green")
+    for path in outputs:
+        typer.echo(str(path))
 
 
 @config_app.command("migrate")
@@ -860,7 +1088,7 @@ def validate(config: Path = _CONFIG_OPT) -> None:
 def methodology_status(config: Path = _CONFIG_OPT) -> None:
     """Print master-first operational readiness and registered missing inputs as JSON."""
 
-    from mining_pipeline.geospatial_ai.readiness import (
+    from mining_pipeline.core.methodology_readiness import (
         build_methodology_readiness_report,
         render_methodology_readiness_report,
     )
@@ -906,7 +1134,7 @@ def publish_deliverables(
     per-phase selectors for backward compatibility. Raw working copies are always excluded.
     """
     cfg, _register = load_project(config)
-    from mining_pipeline.geospatial_ai.path_safety import PathSafetyError, StorageRoots
+    from mining_pipeline.core.storage_roots import PathSafetyError, StorageRoots
 
     try:
         publish_root = StorageRoots.from_environment(
@@ -959,16 +1187,6 @@ def curate_results(
         "--run-id",
         help="Exact sealed pipeline run to expose in results/latest.",
     ),
-    review_project: Path | None = typer.Option(
-        None,
-        "--review-project",
-        help="Optional integrated .qgz under the configured work/runs root.",
-    ),
-    review_package: list[Path] | None = typer.Option(
-        None,
-        "--review-package",
-        help="Verified Phase 03 AI review package to include; repeat for multiple packages.",
-    ),
     upload: bool = typer.Option(
         True,
         "--upload/--no-upload",
@@ -976,7 +1194,7 @@ def curate_results(
     ),
     config: Path = _CONFIG_OPT,
 ) -> None:
-    """Build the small operator-facing results/latest view from declared run outputs."""
+    """Build the operator-facing results view from a declared sealed run chain."""
 
     from mining_pipeline.core.results_upload import ResultsUploadError
     from mining_pipeline.core.results_view import ResultsViewError
@@ -987,8 +1205,7 @@ def curate_results(
             cfg,
             run_id=run_id,
             upload=upload,
-            review_project=review_project,
-            review_packages=tuple(review_package or ()),
+            prefer_complete_chain=False,
         )
     except (ResultsUploadError, ResultsViewError) as exc:
         typer.secho(str(exc), fg="red", err=True)
@@ -1029,7 +1246,7 @@ def backup_raw(
     """
     from mining_pipeline.core import paths
     from mining_pipeline.core.publish import PublishError, backup_raw_archive
-    from mining_pipeline.geospatial_ai.path_safety import PathSafetyError, StorageRoots
+    from mining_pipeline.core.storage_roots import PathSafetyError, StorageRoots
     from mining_pipeline.pipeline import baseline_checksum_path
 
     cfg, _register = load_project(config)
@@ -1044,8 +1261,9 @@ def backup_raw(
     register_csv = baseline_checksum_path(cfg)
     p00 = paths.phase_dir(cfg.output_root, "00")
     prefix = cfg.register_prefix
+    inventories = sorted(p00.glob(f"{prefix}_*Input_Master_Inventory.xlsx"))
     integrity = [
-        p00 / f"{prefix}_79Input_Master_Inventory.xlsx",
+        inventories[-1] if inventories else p00 / f"{prefix}_Raw_Input_Master_Inventory.xlsx",
         p00 / f"{prefix}_Raw_Data_Integrity_Log.xlsx",
         p00 / f"{prefix}_Source_Data_Readme.docx",
     ]
@@ -1096,13 +1314,6 @@ def _parse_phase_mode_selectors(selectors: list[str] | None) -> dict[str, Execut
 @app.command("run")
 def run(
     config: Path = _CONFIG_OPT,
-    ai_config: Path | None = typer.Option(
-        None,
-        "--ai-config",
-        exists=True,
-        dir_okay=False,
-        help="AI profile; defaults to sibling ai.openai.json when that file exists.",
-    ),
     from_: str = typer.Option(None, "--from", help="First phase id (e.g. 00)."),
     to: str = typer.Option(None, "--to", help="Last phase id (e.g. 01)."),
     only: str = typer.Option(None, "--only", help="Comma-separated phase ids (e.g. 00,01)."),
@@ -1144,74 +1355,12 @@ def run(
         "--upload-results/--no-upload-results",
         help="After a real run, curate and upload outputs when an upload root is configured.",
     ),
-    live_ai: bool = typer.Option(
-        False,
-        "--ai/--offline-ai",
-        help="Explicitly execute or skip the configured AI-first Phase 03 provider workflow.",
-    ),
-    ai_approved_by: str | None = typer.Option(
-        None,
-        "--ai-approved-by",
-        help="Named person authorizing the configured Phase 03 source package egress.",
-    ),
-    ai_approval_note: str = typer.Option(
-        "Run-scoped approval for the configured Phase 03 AI-first source packages.",
-        "--ai-approval-note",
-        help="Reason recorded in each exact package-level egress approval.",
-    ),
-    ai_source: list[str] | None = typer.Option(
-        None,
-        "--ai-source",
-        help=(
-            "Configured Phase 03 source ID to execute; repeatable. Required when the AI profile "
-            "contains multiple sources so a run cannot egress every map accidentally."
-        ),
-    ),
 ) -> None:
-    """Run deterministic phases and the configured Phase 03 AI-first workflow."""
-    try:
-        load_repository_env(config)
-    except LocalEnvError as exc:
-        typer.secho(f"Local environment error: {exc}", fg="red", err=True)
-        raise typer.Exit(2) from exc
-    resolved_ai_config = ai_config
-    if resolved_ai_config is None:
-        candidate = config.with_name("ai.openai.json")
-        if candidate.is_file():
-            resolved_ai_config = candidate
-    cfg, register = load_project(config, ai_config_path=resolved_ai_config)
+    """Run the selected mining-exploration phases."""
+    cfg, register = load_project(config)
     only_list = [s.strip() for s in only.split(",") if s.strip()] if only else None
     try:
-        selected_ids = select_phase_ids(from_=from_, to=to, only=only_list)
-        ai_selected = (
-            not dry_run
-            and live_ai
-            and cfg.ai.enabled
-            and cfg.ai.phase03_workflow is not None
-            and "03" in selected_ids
-        )
-        if ai_selected and not (ai_approved_by or "").strip():
-            raise SelectionError("AI-first Phase 03 requires --ai-approved-by for this exact run")
-        selected_ai_source_ids: tuple[str, ...] = ()
-        if ai_selected:
-            workflow = cfg.ai.phase03_workflow
-            assert workflow is not None
-            if ai_source:
-                selected_ai_source_ids = tuple(ai_source)
-            elif len(workflow.configured_sources) == 1:
-                selected_ai_source_ids = (workflow.configured_sources[0].source_id,)
-            else:
-                raise SelectionError(
-                    "AI profile contains multiple Phase 03 sources; select each intended source "
-                    "with --ai-source"
-                )
-            if len(selected_ai_source_ids) != len(set(selected_ai_source_ids)):
-                raise SelectionError("--ai-source values must be unique")
-            for source_id in selected_ai_source_ids:
-                try:
-                    workflow.source(source_id)
-                except ValueError as exc:
-                    raise SelectionError(str(exc)) from exc
+        select_phase_ids(from_=from_, to=to, only=only_list)
         input_runs = _parse_input_run_selectors(input_run)
         phase_modes = _parse_phase_mode_selectors(phase_mode)
         manifest = run_pipeline(
@@ -1236,58 +1385,6 @@ def run(
     if manifest.error:
         typer.secho(f"Run failed: {manifest.error}", fg="red", err=True)
         raise typer.Exit(2)
-    review_project: Path | None = None
-    review_packages: tuple[Path, ...] = ()
-    if ai_selected:
-        from mining_pipeline.geospatial_ai.ai_first import (
-            run_phase03_ai_first,
-            run_phase03_ai_first_batch,
-        )
-
-        try:
-            workflow = cfg.ai.phase03_workflow
-            assert workflow is not None
-            if len(selected_ai_source_ids) == 1:
-                ai_manifest_path, ai_manifest = run_phase03_ai_first(
-                    cfg,
-                    pipeline_run_id=manifest.run_id,
-                    approved_by=cast(str, ai_approved_by),
-                    approval_note=ai_approval_note,
-                    source_id=selected_ai_source_ids[0],
-                )
-                run_directory = cfg.runs_root / ai_manifest.ai_run_id
-                review_project = run_directory / ai_manifest.integrated_project_path
-                review_packages = (run_directory / ai_manifest.review_package_path,)
-                typer.secho("AI-first Phase 03 completed.", fg="green")
-                typer.echo(f"AI attempt: {ai_manifest.ai_run_id}")
-                typer.echo(f"AI manifest: {ai_manifest_path}")
-                typer.echo(f"Integrated QGIS review: {review_project}")
-            else:
-                batch_path, batch = run_phase03_ai_first_batch(
-                    cfg,
-                    pipeline_run_id=manifest.run_id,
-                    approved_by=cast(str, ai_approved_by),
-                    approval_note=ai_approval_note,
-                    source_ids=selected_ai_source_ids,
-                )
-                review_packages = tuple(
-                    cfg.runs_root / item.review_package_path for item in batch.sessions
-                )
-                typer.secho("AI-first Phase 03 batch completed.", fg="green")
-                typer.echo(f"AI batch: {batch.batch_run_id}")
-                typer.echo(f"AI batch manifest: {batch_path}")
-                for item in batch.sessions:
-                    typer.echo(
-                        f"{item.source_id} QGIS review: "
-                        f"{cfg.runs_root / item.integrated_project_path}"
-                    )
-        except (OSError, ValueError, RuntimeError) as exc:
-            typer.secho(f"AI-first Phase 03 failed: {exc}", fg="red", err=True)
-            raise typer.Exit(2) from exc
-    elif not dry_run and not live_ai and cfg.ai.enabled and "03" in selected_ids:
-        typer.secho(
-            "AI-first Phase 03 not executed; use --ai for live provider calls.", fg="yellow"
-        )
     if not manifest.dry_run and (
         cfg.results_mirror_root is not None or cfg.results_upload_root is not None
     ):
@@ -1299,8 +1396,6 @@ def run(
                 cfg,
                 run_id=manifest.run_id,
                 upload=upload_results,
-                review_project=review_project,
-                review_packages=review_packages,
             )
         except (ResultsUploadError, ResultsViewError) as exc:
             typer.secho(f"Automatic results upload failed after the run: {exc}", fg="red")

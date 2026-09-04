@@ -32,6 +32,7 @@ __all__ = [
     "FieldMappingError",
     "IngestFailure",
     "discover_captures",
+    "is_capture_archive",
     "layer_kind",
     "read_campaign",
 ]
@@ -162,6 +163,18 @@ class FieldDataset:
 _GEOLOGIST = re.compile(r"([A-Za-z]{2,4})$")
 
 
+def is_capture_archive(path: str | Path) -> bool:
+    """Select QField database ZIPs while excluding their attachment-only sidecars."""
+
+    candidate = Path(path)
+    stem = candidate.stem.casefold()
+    return (
+        candidate.suffix.casefold() == ".zip"
+        and not stem.endswith("_attachments")
+        and not stem.startswith("delete")
+    )
+
+
 def _geologist_from(name: str) -> str:
     matched = _GEOLOGIST.search(Path(name).stem)
     return matched.group(1).upper() if matched else "UNKNOWN"
@@ -178,7 +191,7 @@ def _discover_captures(
     found: list[FieldCapture] = []
     failures: list[IngestFailure] = []
     archive_count = 0
-    for archive in sorted(root.rglob("*.zip")):
+    for archive in sorted(path for path in root.rglob("*.zip") if is_capture_archive(path)):
         archive_count += 1
         try:
             with zipfile.ZipFile(archive) as bundle:
@@ -318,6 +331,11 @@ def read_campaign(root: str | Path, *, target_epsg: int | None = None) -> FieldD
                         layer=name,
                     )
                 )
+                continue
+            if not isinstance(frame, gpd.GeoDataFrame) or "geometry" not in frame.columns:
+                readable_layers += 1
+                label = f"{name} (attribute table)"
+                unrecognised[label] = unrecognised.get(label, 0) + len(frame)
                 continue
             try:
                 if target_epsg is not None and frame.crs is None:

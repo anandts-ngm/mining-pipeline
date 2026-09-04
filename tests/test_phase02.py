@@ -7,6 +7,7 @@ real-run test runs Phase 00 (working copies) and Phase 01 (buffers + boundary) f
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import rasterio
 
@@ -24,6 +25,18 @@ from mining_pipeline.phases.phase02_remote_sensing import Phase02RemoteSensing
 
 def _ctx(config, register, *, dry_run=False):
     return RunContext(config=config, register=register, run_id="test02", dry_run=dry_run)
+
+
+def test_primary_phase_register_without_kompsat_skips_legacy_number_lookup(tmp_path):
+    phase = Phase02RemoteSensing()
+    ctx = SimpleNamespace(
+        config=SimpleNamespace(input_register=SimpleNamespace(phase_binding="primary_phase")),
+        records_for_phase=lambda _phase_id: [],
+    )
+
+    phase._do_kompsat_inventory(ctx, tmp_path)  # ty: ignore[invalid-argument-type]
+
+    assert phase._kompsat_inventory_note == "not registered for this area"
 
 
 def test_phase02_real_run(raw_archive):
@@ -316,6 +329,28 @@ def test_register_loader_carries_the_declared_processing_role(tmp_path):
     # A blank column stays blank rather than becoming a guess; that is what hands routing back to
     # the legacy numbering for an area that still relies on it.
     assert records[1].processing_role == ""
+
+
+def test_artsat_routes_every_registered_phase02_raster():
+    from mining_pipeline.config import load_register
+
+    records = [
+        record
+        for record in load_register(Path("config/artsat_register.csv"))
+        if record.primary_phase == "02" and record.file_type == "raster"
+    ]
+
+    assert len(records) == 10
+    assert all(record.processing_role for record in records)
+    assert {record.processing_role for record in records} == {
+        "dem-elevation",
+        "dem-support",
+        "remote-sensing-composite",
+        "sar-mask",
+        "sar-support",
+        "sentinel-composite",
+        "sentinel-lithology",
+    }
 
 
 def test_producing_no_raster_fails_the_gate_when_the_register_offered_some():

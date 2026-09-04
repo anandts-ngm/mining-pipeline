@@ -80,8 +80,8 @@
       "status": "adopted"
     },
     {
-      "requirement_id": "P02-AI-INTERPRET-001",
-      "statement": "AI interpretations of validated imagery remain draft support evidence.",
+      "requirement_id": "P02-MACHINE-INTERPRET-001",
+      "statement": "Machine-derived interpretations of validated imagery remain draft support evidence with deterministic source and method lineage.",
       "source_refs": [
         "repository.methodology-contracts",
         "phase02.guide"
@@ -361,9 +361,9 @@
       "status": "implemented"
     },
     {
-      "coverage_id": "P02-COV-AI-INTERPRETATION-001",
+      "coverage_id": "P02-COV-MACHINE-INTERPRETATION-001",
       "requirement_ids": [
-        "P02-AI-INTERPRET-001"
+        "P02-MACHINE-INTERPRET-001"
       ],
       "master_refs": [
         "methodology.master-v9::0.Methodology scope and governing principles",
@@ -373,24 +373,21 @@
         "phase02.guide::16.Most important warning"
       ],
       "resolution_refs": [],
-      "adopted_behavior": "Permit deterministic machine lineament drafts and bounded AI interpretation proposals, but require AI_DRAFT lifecycle state and retain deterministic validation and qualified review boundaries before any accepted scientific use.",
+      "adopted_behavior": "Produce deterministic machine lineament drafts from validated terrain derivatives, retain their exact source and method lineage, and require qualified review before accepted scientific use.",
       "implementation_refs": [
-        "src/mining_pipeline/phases/phase02_remote_sensing.py::Phase02RemoteSensing._do_lineaments",
-        "src/mining_pipeline/ai/artifacts.py::AIArtifact"
+        "src/mining_pipeline/phases/phase02_remote_sensing.py::Phase02RemoteSensing._do_lineaments"
       ],
       "output_refs": [
-        "XV023222_Buduunkhad_DEM_Lineament_Draft_EPSG32647_v01.gpkg",
-        "AI_DRAFT review package"
+        "XV023222_Buduunkhad_DEM_Lineament_Draft_EPSG32647_v01.gpkg"
       ],
       "qaqc_checks": [
         "Machine geometry is labelled draft support evidence with source, method and limitations.",
-        "Provider output cannot create AI_VALIDATED or GEOLOGIST_APPROVED state by itself.",
+        "Machine output cannot create a scientific approval state by itself.",
         "Missing or ambiguous interpretation remains a gap rather than a positive feature."
       ],
       "test_refs": [
         "tests/test_phase02_vectors.py::test_extract_lineaments_finds_straight_feature",
-        "tests/ai/test_contracts.py::test_review_states_are_exact",
-        "tests/ai/test_review.py::test_creation_and_authoritative_validation_transitions"
+        "tests/test_phase02_vectors.py::test_lineaments_record_the_support_each_segment_earned"
       ],
       "status": "implemented"
     }

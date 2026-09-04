@@ -24,10 +24,12 @@ from pydantic import (
     model_validator,
 )
 
-from mining_pipeline.ai.fingerprint import sha256_value
+from mining_pipeline.core import paths, raw_guard
+from mining_pipeline.core.fingerprints import sha256_value
 from mining_pipeline.core.run_artifacts import (
     ArtifactSealError,
     canonical_relative_path,
+    has_symlink_component,
     require_regular_file_under,
     sha256_file,
 )
@@ -76,7 +78,7 @@ class _StrictModel(BaseModel):
 
 
 class BoundFileIdentity(_StrictModel):
-    """One regular file under its declared phase root."""
+    """One regular file or directory-backed dataset under its declared phase root."""
 
     path: str
     sha256: Sha256
@@ -213,13 +215,11 @@ class _BoundaryValidationIdentity(_StrictModel):
             or self.boundary_derivative.path == self.buffer_derivative.path
         ):
             raise ValueError("boundary derivative identities are invalid")
-        source_is_kmz = PurePosixPath(self.source_artifact.path).suffix.casefold() == ".kmz"
+        container_suffix = PurePosixPath(self.source_artifact.path).suffix.casefold()
+        member_container = container_suffix in {".kmz", ".gdb"}
         container_is_coherent = (
-            self.source_container_format.casefold() == "kmz"
-            and self.selected_container_member is not None
-            if source_is_kmz
-            else self.source_container_format.casefold() != "kmz"
-            and self.selected_container_member is None
+            self.source_container_format.casefold() == container_suffix.lstrip(".")
+            and (self.selected_container_member is not None) == member_container
         )
         if not container_is_coherent:
             raise ValueError("boundary container provenance is inconsistent")
@@ -684,23 +684,55 @@ def capture_bound_file_identity(root: Path, path: Path) -> BoundFileIdentity:
 
 
 def _file_identity(root: Path, path: Path, *, layer_name: str | None = None) -> BoundFileIdentity:
-    safe = require_regular_file_under(root, path, description="boundary validation artifact")
+    safe = _require_boundary_source_under(root, path)
     relative = safe.relative_to(Path(root).absolute().resolve()).as_posix()
     return BoundFileIdentity(
         path=relative,
-        sha256=sha256_file(safe),
-        size_bytes=safe.stat().st_size,
+        sha256=raw_guard.compute_dataset_sha256(safe),
+        size_bytes=raw_guard.dataset_size_bytes(safe),
         layer_name=layer_name,
     )
 
 
 def _verify_file_identity(root: Path, identity: BoundFileIdentity) -> None:
     path = Path(root) / identity.path
-    safe = require_regular_file_under(root, path, description="boundary validation artifact")
-    if safe.stat().st_size != identity.size_bytes or sha256_file(safe) != identity.sha256:
+    safe = _require_boundary_source_under(root, path)
+    if (
+        raw_guard.dataset_size_bytes(safe) != identity.size_bytes
+        or raw_guard.compute_dataset_sha256(safe) != identity.sha256
+    ):
         raise BoundaryValidationError(
             f"boundary validation artifact bytes changed: {identity.path}"
         )
+
+
+def _require_boundary_source_under(root: Path, path: Path) -> Path:
+    """Confine a boundary source while allowing an ArcGIS File Geodatabase directory."""
+
+    candidate = Path(path)
+    if candidate.is_file():
+        return require_regular_file_under(
+            root, candidate, description="boundary validation artifact"
+        )
+    if candidate.suffix.casefold() != ".gdb":
+        return require_regular_file_under(
+            root, candidate, description="boundary validation artifact"
+        )
+    root_path = Path(root).absolute()
+    candidate_path = candidate.absolute()
+    if has_symlink_component(root_path) or has_symlink_component(candidate_path):
+        raise ArtifactSealError(f"boundary validation artifact must not use a symlink: {path}")
+    resolved_root = paths.accessible_path(root_path).resolve(strict=True)
+    resolved_candidate = paths.accessible_path(candidate_path).resolve(strict=True)
+    try:
+        relative = resolved_candidate.relative_to(resolved_root)
+    except ValueError as exc:
+        raise ArtifactSealError(
+            f"boundary validation artifact escapes its expected root: {path}"
+        ) from exc
+    if not resolved_candidate.is_dir():
+        raise ArtifactSealError(f"boundary validation artifact is missing or unsupported: {path}")
+    return root_path.resolve() / relative
 
 
 def _load_boundary_record(path: Path, model: type[_StrictModel], description: str):

@@ -65,8 +65,8 @@
       "status": "adopted"
     },
     {
-      "requirement_id": "P03-AI-DRAFT-001",
-      "statement": "AI-first digitization produces draft geometry in source-image pixel coordinates, and each configured historical source has its own exact request, response and review identity.",
+      "requirement_id": "P03-SOURCE-DIGITIZATION-001",
+      "statement": "Every configured historical map remains a distinct, exact georeferenced source whose derived geometry retains source identity and review status.",
       "source_refs": [
         "repository.methodology-contracts",
         "phase03.guide",
@@ -84,8 +84,8 @@
       "status": "adopted"
     },
     {
-      "requirement_id": "P03-AI-HUMAN-HANDOFF-001",
-      "statement": "Validated AI geometry retains its proposal identity and exact provenance; optional human edits and promotion remain separate without preventing the automated workflow from packaging and using the best validated result available.",
+      "requirement_id": "P03-HUMAN-HANDOFF-001",
+      "statement": "Human digitization and edits retain exact provenance and remain separate from deterministic validation and evidence registration.",
       "source_refs": [
         "repository.methodology-contracts",
         "phase03.guide"
@@ -103,7 +103,7 @@
     },
     {
       "requirement_id": "P03-DEPOSIT-MODEL-001",
-      "statement": "The 03A deposit-model assessment uses the adopted eight-criterion 100-point matrix, keeps supporting, contradicting and missing evidence explicit, prevents double-counting, and separates the AI assessment from independent critique; optional geologist review may replace or refine the automated conclusion.",
+      "statement": "The 03A deposit-model assessment uses the adopted eight-criterion 100-point matrix, keeps supporting, contradicting and missing evidence explicit, prevents double-counting, and separates the deterministic assessment from independent critique; optional geologist review may replace or refine the automated conclusion.",
       "source_refs": [
         "methodology.master-v9",
         "repository.methodology-contracts",
@@ -233,16 +233,16 @@
       "test_refs": [
         "tests/test_phase03_synthesis.py::test_phase03_ingests_only_manifest_selected_human_layer",
         "tests/test_phase03_synthesis.py::test_phase03_records_standalone_alteration_and_geochemical_evidence",
-        "tests/test_phase03_synthesis.py::test_phase03_never_discovers_nearby_ai_handoff_evidence"
+        "tests/test_phase03_synthesis.py::test_phase03_never_discovers_nearby_unregistered_evidence"
       ],
       "status": "implemented-with-review"
     },
     {
-      "coverage_id": "P03-COV-AI-EXTRACTION-001",
+      "coverage_id": "P03-COV-SOURCE-INGEST-001",
       "requirement_ids": [
-        "P03-AI-DRAFT-001",
+        "P03-SOURCE-DIGITIZATION-001",
         "P03-DETERMINISTIC-VALIDATION-001",
-        "P03-AI-HUMAN-HANDOFF-001"
+        "P03-HUMAN-HANDOFF-001"
       ],
       "master_refs": [
         "methodology.master-v9::03.Phase 3.Historical-map interpretation and digitization",
@@ -257,32 +257,25 @@
         "METH-DISC-062",
         "METH-DISC-067"
       ],
-      "adopted_behavior": "For each explicitly configured and approved source, prepare exact legend and feature packages, obtain strict structured proposals, transform pixel geometry deterministically, detect overlap duplicates and conflicts without silently stitching, and keep each source in a distinct immutable AI review attempt.",
+      "adopted_behavior": "Register each explicitly configured georeferenced map as a distinct spatial source, ingest only exact manifest-resolved vector evidence, validate CRS and geometry deterministically, and never infer evidence authority from file proximity.",
       "implementation_refs": [
-        "src/mining_pipeline/geospatial_ai/snapshots.py::import_phase03_snapshot_source",
-        "src/mining_pipeline/geospatial_ai/snapshots.py::verify_phase03_snapshot_source",
-        "src/mining_pipeline/geospatial_ai/phase03_source_workflow.py::prepare_phase03_source_workflow",
-        "src/mining_pipeline/geospatial_ai/ai_first.py::run_phase03_ai_first_batch"
+        "src/mining_pipeline/phases/phase01_data_audit.py::Phase01DataAudit._georeferenced_source_entries",
+        "src/mining_pipeline/phases/phase03_geology_synthesis.py::Phase03GeologySynthesis._ingest_human_layers",
+        "src/mining_pipeline/core/evidence_manifest.py::EvidenceAuthorityResolver.resolve_selected"
       ],
       "output_refs": [
-        "snapshots/phase03-imported-sources/<source-id>/snapshot-import.json",
-        "work/runs/<ai-run-id>/ai/phases/03/phase03-ai-first-manifest.json",
-        "work/runs/<batch-run-id>/ai/phases/03/phase03-ai-batch-manifest.json",
-        "work/runs/<ai-run-id>/ai/phases/03/review-package/review-package.json",
-        "work/runs/<ai-run-id>/ai/phases/03/integrated-review.qgz"
+        "01_Data_Audit_and_Project_Setup/03_Spatial_Coverage_Index/XV023222_Buduunkhad_Coverage_Index_EPSG32647_v01.gpkg",
+        "03_Phase_3_Geological_Metallogenic_and_CMCS_Synthesis/09_Consolidated_Evidence_Package/XV023222_Buduunkhad_Phase3_Consolidated_Evidence_EPSG32647_v01.gpkg"
       ],
       "qaqc_checks": [
-        "Aggregate request count and inspected cost are checked before the first provider call.",
-        "Imported raster bytes, CRS, transform and dimensions are revalidated before package preparation.",
-        "Multi-source main runs require explicit source selection and never infer whole-catalog egress.",
-        "Every source session retains exact source, tile, prompt, schema, request, response and output identities.",
-        "Ambiguous overlap remains a review finding and cannot silently modify or promote geometry."
+        "Configured raster CRS, transform, extent and readability are checked before coverage registration.",
+        "Every ingested vector layer resolves through an exact evidence manifest and catalog binding.",
+        "Ambiguous or unregistered nearby files cannot silently modify consolidated geometry."
       ],
       "test_refs": [
-        "tests/test_phase03_source_workflow.py::test_source_workflow_prepares_exact_legend_and_feature_packages",
-        "tests/test_phase03_source_workflow.py::test_overlap_classification_is_cross_tile_and_never_changes_geometry",
-        "tests/test_ai_first.py::test_ai_first_phase03_batch_keeps_each_source_in_a_separate_attempt",
-        "tests/test_snapshot_import.py::test_georeferenced_source_import_is_atomic_idempotent_and_revalidated"
+        "tests/test_phase01.py::test_phase01_real_run",
+        "tests/test_phase03_synthesis.py::test_phase03_ingests_only_manifest_selected_human_layer",
+        "tests/test_phase03_synthesis.py::test_phase03_never_discovers_nearby_unregistered_evidence"
       ],
       "status": "implemented-with-review"
     },

@@ -442,6 +442,10 @@ def _write_product(
         }
         with rasterio.open(plain, "w", **profile) as dataset:
             dataset.write(encoded)
+            if encoded.shape[0] == 3:
+                from rasterio.enums import ColorInterp
+
+                dataset.colorinterp = (ColorInterp.red, ColorInterp.green, ColorInterp.blue)
             for index, description in enumerate(descriptions, start=1):
                 dataset.set_band_description(index, description)
             dataset.update_tags(

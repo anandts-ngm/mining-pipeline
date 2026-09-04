@@ -12,6 +12,7 @@ from mining_pipeline.core.ingest import (
     coverage,
     load_manifest,
 )
+from mining_pipeline.core.raw_guard import RawIntegrityError
 
 
 def _rec(filename: str, *, is_sidecar: bool = False, no: int = 1) -> InputRecord:
@@ -43,6 +44,61 @@ def test_resolve_by_basename(raw_archive):
     boundary = next(r for r in register if r.no == config.boundary.input_no)
     path = source.resolve(boundary)
     assert path is not None and path.exists() and path.name == boundary.filename
+
+
+def test_resolve_by_exact_relative_path_when_basename_repeats(tmp_path):
+    first = tmp_path / "one" / "license.gpkg"
+    second = tmp_path / "two" / "license.gpkg"
+    first.parent.mkdir()
+    second.parent.mkdir()
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    record = InputRecord(
+        no=1,
+        evidence_group="boundary",
+        filename="license.gpkg",
+        relative_path="two/license.gpkg",
+        file_type="geopackage",
+        primary_phase="01",
+    )
+
+    assert RawSource(tmp_path).resolve(record) == second
+
+
+def test_manifest_relative_path_resolves_legacy_register_amid_duplicates(tmp_path):
+    first = tmp_path / "one" / "image.tif"
+    second = tmp_path / "two" / "image.tif"
+    first.parent.mkdir()
+    second.parent.mkdir()
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    record = _rec("image.tif")
+    entry = ManifestEntry(
+        "image.tif",
+        "local-sha256:abc",
+        second.stat().st_size,
+        "two",
+        "matched",
+        relative_path="two/image.tif",
+    )
+
+    assert RawSource(tmp_path, {record.filename: entry}).resolve(record) == second
+
+
+def test_legacy_ingest_uses_same_content_identity_rule_as_validation(tmp_path):
+    first = tmp_path / "09_Remote_Sensing" / "image.tif"
+    second = tmp_path / "09_Remote_Sensing" / "image (1)" / "image.tif"
+    first.parent.mkdir()
+    second.parent.mkdir()
+    first.write_bytes(b"same raster")
+    second.write_bytes(first.read_bytes())
+    record = _rec("image.tif")
+
+    assert RawSource(tmp_path).resolve(record) == first
+
+    second.write_bytes(b"different raster")
+    with pytest.raises(RawIntegrityError, match="byte-different candidate paths"):
+        RawSource(tmp_path).resolve(record)
 
 
 def test_tiered_policy():

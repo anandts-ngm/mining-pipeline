@@ -45,6 +45,20 @@ def test_config_loads(project):
     assert current_dump["schema_version"] == CURRENT_CONFIG_SCHEMA_VERSION
 
 
+def test_buduunkhad_georeferenced_maps_are_project_inputs() -> None:
+    config = load_config(Path("config/areas/buduunkhad.json"))
+
+    assert tuple(item.source_id for item in config.georeferenced_maps) == (
+        "regional-geology-1987-200k",
+        "detailed-geology-2013-50k",
+        "regional-metallogeny-2020-500k",
+        "mineral-distribution-2013-100k",
+        "prospectivity-2013-50k",
+        "source-materials-2013-50k",
+    )
+    assert all(item.source_scale for item in config.georeferenced_maps)
+
+
 def test_legacy_json_without_a_schema_version_still_loads(project):
     _config, _register, work = project
     source = work / "config" / "areas" / "buduunkhad.json"
@@ -172,6 +186,19 @@ def test_register_rejects_duplicate_filename(tmp_path):
     _write_register(reg, ["1,G,dup.tif,raster,02,,,", "2,G,dup.tif,raster,02,,,"])
     with pytest.raises(ValueError):
         load_register(reg)
+
+
+def test_register_accepts_portable_exact_relative_path(tmp_path):
+    from mining_pipeline.config import load_register
+
+    reg = tmp_path / "r.csv"
+    reg.write_text(
+        "no,evidence_group,filename,relative_path,file_type,primary_phase\n"
+        "1,G,license.gpkg,daily/20260621/license.gpkg,geopackage,01\n",
+        encoding="utf-8",
+    )
+    record = load_register(reg)[0]
+    assert record.relative_path == "daily/20260621/license.gpkg"
 
 
 def test_manifest_rejects_duplicate_filename(tmp_path):

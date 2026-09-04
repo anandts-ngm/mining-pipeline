@@ -1,6 +1,6 @@
 """Phase 00 — Raw Files Archive (BUILD).
 
-Inventory the 79 raw inputs, compute SHA-256 checksums, verify the raw archive is
+Inventory the registered raw inputs, compute SHA-256 checksums, verify the raw archive is
 unchanged (read-only), and materialise working copies (parent + sidecars) into the
 control archive under the output root. Raw originals in ``raw_root`` are never
 touched.
@@ -26,7 +26,7 @@ class Phase00Archive(Phase):
     mode = "build"
     input_numbers = list(range(1, 80))
     required_products = (
-        RequiredProduct("Raw input inventory", "*_79Input_Master_Inventory.xlsx"),
+        RequiredProduct("Raw input inventory", "*Input_Master_Inventory.xlsx"),
         RequiredProduct("Raw data integrity log", "*_Raw_Data_Integrity_Log.xlsx"),
         RequiredProduct("SHA-256 checksum register", "SHA-256_Checksum_Register.csv"),
         RequiredProduct("Source-data readme", "*_Source_Data_Readme.docx"),
@@ -64,7 +64,7 @@ class Phase00Archive(Phase):
         result = PhaseResult(self.id, status="dry-run" if ctx.dry_run else "ok")
 
         reg_prefix = ctx.config.register_prefix
-        inv_path = archive_dir / f"{reg_prefix}_79Input_Master_Inventory.xlsx"
+        inv_path = archive_dir / f"{reg_prefix}_{len(ctx.register)}Input_Master_Inventory.xlsx"
         integ_path = archive_dir / f"{reg_prefix}_Raw_Data_Integrity_Log.xlsx"
         checksum_path = archive_dir / "SHA-256_Checksum_Register.csv"
         readme_path = archive_dir / f"{reg_prefix}_Source_Data_Readme.docx"
@@ -96,9 +96,7 @@ class Phase00Archive(Phase):
 
         # --- real run --------------------------------------------------- #
         raw_root = ctx.raw_root
-        index = raw_guard.unique_basename_index(
-            raw_root, required={rec.filename for rec in ctx.register}
-        )
+        index = raw_guard.registered_input_index(raw_root, ctx.register)
 
         # 1. checksums of the originals (integrity baseline)
         self._checksums = raw_guard.build_checksum_records(raw_root)
@@ -145,17 +143,22 @@ class Phase00Archive(Phase):
         # DataRoom register/explanation .docx, folder readmes). The checksum baseline (step 1)
         # covers the WHOLE raw archive, so the control archive must mirror that full set, not
         # only the register-listed inputs — otherwise it certifies more than it safeguards.
-        registered_names = {rec.filename for rec in ctx.register}
+        registered_paths = {
+            member.relative_to(raw_root).as_posix()
+            for source_path in index.values()
+            for member in raw_guard.iter_dataset_files(source_path)
+        }
         supp_dir = archive_dir / self.SUPPLEMENTARY_DIR
         for f in raw_guard.iter_files(raw_root):
-            if f.name in registered_names:
+            relative = f.relative_to(raw_root)
+            if relative.as_posix() in registered_paths:
                 continue  # a register-listed input (parent or sidecar) — copied above
-            target = supp_dir / f.relative_to(raw_root)  # preserve the raw sub-path
+            target = supp_dir / relative  # preserve the raw sub-path
             assert_not_raw_write(target, raw_root)
             # Mirroring a deep raw sub-path under the archive root can exceed Windows' 260-char
             # limit; one area's tree reaches 265. Both the mkdir and the copy need the opt-out.
             paths.make_long_dirs(target.parent)
-            shutil.copy2(f, paths.windows_long_path(target))
+            shutil.copy2(paths.windows_long_path(f), paths.windows_long_path(target))
             self._supplementary += 1
 
         # 3. verify raw archive unchanged after all copying
@@ -190,11 +193,24 @@ class Phase00Archive(Phase):
         copy_status: str,
         source: RawSource,
     ) -> dict[str, object]:
-        source_record = (
-            checksums_by_path.get(src.relative_to(ctx.raw_root).as_posix()) if src else None
+        source_record = None
+        if src is not None and src.is_file():
+            source_record = checksums_by_path.get(src.relative_to(ctx.raw_root).as_posix())
+        size_bytes = (
+            raw_guard.dataset_size_bytes(src)
+            if src is not None and raw_guard.is_registered_dataset(src)
+            else source_record.size_bytes
+            if source_record
+            else 0
         )
-        size_mb = round((source_record.size_bytes if source_record else 0) / (1024 * 1024), 4)
-        checksum = source_record.sha256 if source_record else ""
+        size_mb = round(size_bytes / (1024 * 1024), 4)
+        checksum = (
+            raw_guard.compute_dataset_sha256(src)
+            if src is not None and src.is_dir()
+            else source_record.sha256
+            if source_record
+            else ""
+        )
         return {
             "no": rec.no,
             "evidence_group": rec.evidence_group,

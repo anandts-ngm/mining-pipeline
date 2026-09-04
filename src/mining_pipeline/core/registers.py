@@ -207,7 +207,8 @@ def write_source_readme_docx(
     doc.add_paragraph(f"License: {license_code}")
     doc.add_paragraph(f"Standard deliverable CRS: {target_crs}")
 
-    doc.add_heading("Evidence groups (79 raw inputs)", level=2)
+    input_count = sum(count for _, count in evidence_groups)
+    doc.add_heading(f"Evidence groups ({input_count} registered raw inputs)", level=2)
     table = doc.add_table(rows=1, cols=2)
     table.style = "Light Grid Accent 1"
     table.rows[0].cells[0].text = "Evidence group"
@@ -222,7 +223,7 @@ def write_source_readme_docx(
         "Raw data is read-only: never modified, renamed, moved, clipped or reprojected.",
         "All processing happens on working copies under the output root.",
         "Sidecar metadata (.tfw .jgw .aux.xml .ovr .rpc .eph .txt) travels with its parent.",
-        "All deliverables are EPSG:32647; native/source CRS is recorded, never dropped.",
+        f"All deliverables use {target_crs}; native/source CRS is recorded, never dropped.",
         "Remote sensing / pXRF / drone are support evidence; lab assay + field geology + "
         "structural control are decision evidence.",
     ]

@@ -154,16 +154,16 @@
       ],
       "status": "owner-accepted",
       "blocks_phase_completion": false,
-      "decision": "AI and deterministic Phase 03 outputs may feed automated Phase 04 under project-owner direction; missing evidence remains a scored data gap and cannot be converted into a positive observation.",
+      "decision": "Deterministically validated Phase 03 outputs may feed automated Phase 04 under project-owner direction; missing evidence remains a scored data gap and cannot be converted into a positive observation.",
       "required_evidence": [
         "Deterministically validated source-specific geology, structure, occurrence and alteration interpretations produced from available evidence.",
-        "Completed AI 03A deposit-model assessment and separate critique, with missing evidence explicit.",
+        "Completed 03A deposit-model assessment and separate independent critique, with missing evidence explicit.",
         "Explicit automated Phase 03 handoff record bound to the exact run and artifacts."
       ],
       "deterministic_next_steps": [
-        "Configure every approved historical source in the implemented batch workflow, execute its exact review package, and resolve every ambiguous overlap finding.",
+        "Configure every approved historical source in the implemented batch workflow, ingest it by exact identity, and resolve every ambiguous overlap finding.",
         "Complete the implemented eight-criterion 100-point 03A assessment and independent critique against accepted evidence.",
-        "Produce the exact automated handoff with its evidence, AI, limitation and data-gap identities."
+        "Produce the exact automated handoff with its evidence, limitation and data-gap identities."
       ],
       "required_human_authority": [
         "satisfied by project-owner direction for automated execution"
@@ -185,11 +185,10 @@
       ],
       "status": "owner-accepted",
       "blocks_phase_completion": false,
-      "decision": "Run the deterministic Phase 04 candidate generator as the default automated workflow and permit AI-assisted prospect interpretation under project-owner direction; retain the former legacy mode only for regression compatibility.",
+      "decision": "Run the deterministic Phase 04 candidate generator as the default automated workflow and retain the former legacy mode only for regression compatibility.",
       "required_evidence": [
         "Exact manifest-resolved Phase 03 evidence and 03A model inputs available to the run.",
-        "Deterministic Phase 04 measurements, candidate geometry, scoring outputs and data-gap register.",
-        "Exact AI request/response identity for any AI-assisted interpretation included in the result."
+        "Deterministic Phase 04 measurements, candidate geometry, scoring outputs and data-gap register."
       ],
       "deterministic_next_steps": [
         "Continue improving candidate geometry and scoring from exact Phase 03 evidence without stopping output generation for an additional activation review."

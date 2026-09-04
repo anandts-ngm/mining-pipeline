@@ -1,0 +1,397 @@
+"""A campaign delivered only as GSM-19W walking-magnetometer files must process end to end.
+
+Darkhan Suujiin Khudag's 2025-11 ground survey (Altain Khar Azarga) is the first campaign with no
+airborne acquisition at all: 145 GEM rover files from two firmware generations, 30 GSM-19T base
+files (one with its banner line lost), a handful of corrupted serial-transfer rows, and a
+contractor processed-TMI table beside them. These tests build a small synthetic copy of that
+layout, including both header variants and the corrupted rows.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from mining_pipeline.core import processed_geophysics
+from mining_pipeline.core.magnetics import corrections
+from mining_pipeline.core.magnetics.acquisition import _is_gsm_base_station, discover_campaign
+from mining_pipeline.core.magnetics.contracts import (
+    CampaignSettings,
+    CampaignStage,
+    CampaignStatus,
+    MagneticCampaignError,
+)
+from mining_pipeline.core.magnetics.ground import (
+    _parse_gsm_walking_file,
+    is_gsm_walking_survey,
+    utm_zone_epsg,
+)
+from mining_pipeline.core.magnetics.workflow import process_campaign
+
+EPSG = 32647
+BASE_FIELD = 58_400.0
+DAY = datetime(2025, 11, 2, tzinfo=UTC)
+
+V7_HEADER = (
+    "\n\n/Gem Systems GSM-19W 1124847 v7.0 12 IX 2011 M ew3fl.v7o\n"
+    "/ID 1 file 01survey.wm  02 XI 25\n"
+    "/\n"
+    "/X Y elevation nT sq cor-nT sat time picket-x picket-y \n"
+    "line  000000\n"
+)
+V9_HEADER = (
+    "\n\n/Gem Systems GSM-19W 5091715 v9.0 3 IV 2024 A ew3fl.v9o\n"
+    "/ID 2 file 01survey.wm  02 XI 25\n"
+    "/UTC\n"
+    "/{zone}\n"
+    "/00000000 0018\n"
+    "/GPS version 2018/Aug/24\n"
+    "/50Hz AC filter\n"
+    "/12.5V\n"
+    "/tune initialize N auto-tune Y 059.1uT\n"
+    "/115200bps\n"
+    "/Easting Northing elevation nT sq cor-nT sat position-type time picket-x picket-y \n"
+    "/line  000004\n"
+)
+# Verbatim shapes seen in the field: a truncated final line, and two records fused by a serial
+# glitch with control bytes between them.
+MALFORMED_ROWS = (
+    " 0567218.89  4938917.10  001781  58394.45 99  000000.0",
+    " 0561699.80  4948536.64  001702  58403.27 99  000000.00`10`R\x02R\x02~C? 0561708.09  "
+    "4947776.23  001706  58391.33 99  000000.0",
+)
+
+
+def _hhmmss(moment: datetime) -> str:
+    return moment.strftime("%H%M%S") + ".0"
+
+
+def _anomaly(easting: float, northing: float) -> float:
+    # A compact 120 nT body (about 60 m half-width) centred on the middle line, so the survey
+    # keeps a quiet background around it as a real target would.
+    return 120.0 * math.exp(-((easting - 560_100.0) ** 2 + (northing - 4_945_500.0) ** 2) / 8_000.0)
+
+
+def _write_walking_file(
+    path: Path,
+    *,
+    easting: float,
+    start: datetime,
+    northbound: bool,
+    firmware: str = "v7",
+    zone: str = "47T",
+    step_m: float = 1.4,
+    malformed: tuple[str, ...] = (),
+) -> datetime:
+    """Write one GSM-19W rover file for a 1 km north-south line and return its end time."""
+
+    northings = np.arange(4_945_000.0, 4_946_000.0 + step_m, step_m)
+    if not northbound:
+        northings = northings[::-1]
+    rows = []
+    moment = start
+    for index, northing in enumerate(northings):
+        field = BASE_FIELD + _anomaly(easting, float(northing)) + 0.05 * math.sin(index / 3.0)
+        if firmware == "v7":
+            rows.append(
+                f"{easting:010.2f}  {northing:010.2f}  {1765:06d}  {field:.2f} 99  000000.00 10 S "
+                f"{_hhmmss(moment)}  0  0"
+            )
+        else:
+            rows.append(
+                f"{easting:.2f} {northing:.2f}  {1765:4d}  {field:.2f} 99  000000.00 09 W "
+                f"{_hhmmss(moment)}  528  0"
+            )
+        moment += timedelta(seconds=1)
+        if index == 200:
+            rows.extend(malformed)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    header = V7_HEADER if firmware == "v7" else V9_HEADER.format(zone=zone)
+    path.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
+    return moment
+
+
+def _write_base_file(path: Path, *, start: datetime, end: datetime, truncated: bool) -> None:
+    rows = []
+    moment = start
+    while moment <= end:
+        drift = 4.0 * math.sin((moment - start).total_seconds() / 900.0)
+        rows.append(f"{_hhmmss(moment)}  {BASE_FIELD + drift:.2f} 99 ")
+        moment += timedelta(seconds=5)
+    if truncated:
+        # The first bytes of DSH_BaseStation_20251110_b.txt were lost in the field: no banner,
+        # and the /ID prefix is gone from the dated line.
+        header = " file 15survey.b   02 XI 25\n/datum  58545.00\n"
+    else:
+        header = (
+            "Gem Systems GSM-19T 1104708 BL45 10 III 2023 Canada\n\n"
+            "/Gem Systems GSM-19T 1104708 v7.0 4 X 2023 M t-e2.v7 \n"
+            "/ID 1 file 01survey.b   02 XI 25\n"
+            "/datum  58545.00\n"
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        header + "/50Hz AC filter\n/12.5V\n/tune initialize Y auto-tune Y 057.5uT\n/115200bps\n"
+        "/BL45 10 III 2023\n/time nT sq \n" + "\n".join(rows) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _write_processed_tmi(path: Path, *, rows: int = 50) -> None:
+    lines = ["Line,elevation,Lat,Long,TMI_diurnal_corrected,TMI_IGRF_removed,TMI_raw,X,Y"]
+    for index in range(rows):
+        x = 560_000.0 + 10.0 * (index % 10)
+        y = 4_945_000.0 + 10.0 * (index // 10)
+        lines.append(
+            f"L{x:.0f},1831,44.744,99.718,{BASE_FIELD + 1.5:.3f},{300.0 + index:.3f},"
+            f"{BASE_FIELD:.2f},{x:.2f},{y:.2f}"
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+@pytest.fixture
+def ground_only_root(tmp_path: Path) -> Path:
+    root = tmp_path / "Report data"
+    raw = root / "01_RAW DATA"
+    moment = DAY.replace(hour=1)
+    ends = []
+    for index, easting in enumerate((560_000.0, 560_100.0, 560_200.0), start=1):
+        end = _write_walking_file(
+            raw / "01_DSH_Raw_Magnetic_Data" / f"DSH_Mag_Raw_20251102_w_id{index}_1.txt",
+            easting=easting,
+            start=moment,
+            northbound=index % 2 == 1,
+            firmware="v9" if index == 2 else "v7",
+            malformed=MALFORMED_ROWS if index == 1 else (),
+        )
+        ends.append(end)
+        moment = end + timedelta(seconds=90)
+    _write_base_file(
+        raw / "02_DSH_Base_Station_Data" / "DSH_BaseStation_20251102_b.txt",
+        start=DAY.replace(hour=0, minute=50),
+        end=max(ends) + timedelta(minutes=5),
+        truncated=True,
+    )
+    _write_processed_tmi(
+        root / "02_PROCESSED DATA" / "CSV file" / "Darkhansuuj_Magnetic_Processed_Data.csv"
+    )
+    _write_processed_tmi(
+        root / "02_PROCESSED DATA" / "CSV file" / "Darkhansuuj_Magnetic_Repeatline_Data.csv"
+    )
+    (root / "04_REPORTS").mkdir()
+    (root / "04_REPORTS" / "DSH_Magnetic_Survey_Report.pdf").write_bytes(b"%PDF-1.4 report")
+    return root
+
+
+@pytest.fixture
+def boundary():
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["XV-022954"]},
+        geometry=[box(559_800.0, 4_944_800.0, 560_400.0, 4_946_200.0)],
+        crs=f"EPSG:{EPSG}",
+    )
+
+
+def test_both_firmware_headers_and_a_truncated_base_are_recognised(ground_only_root):
+    raw = ground_only_root / "01_RAW DATA"
+    v7 = raw / "01_DSH_Raw_Magnetic_Data" / "DSH_Mag_Raw_20251102_w_id1_1.txt"
+    v9 = raw / "01_DSH_Raw_Magnetic_Data" / "DSH_Mag_Raw_20251102_w_id2_1.txt"
+    base = raw / "02_DSH_Base_Station_Data" / "DSH_BaseStation_20251102_b.txt"
+
+    assert is_gsm_walking_survey(v7) and is_gsm_walking_survey(v9)
+    assert not is_gsm_walking_survey(base)
+    assert _is_gsm_base_station(base) and not _is_gsm_base_station(v9)
+
+    frame = _parse_gsm_walking_file(v9)
+    assert frame["declared_utm_zone"].eq("47T").all()
+    assert frame["satellite_count"].eq(9).all()
+    assert frame["timestamp_utc"].iloc[0].date().isoformat() == "2025-11-02"
+    assert frame.attrs["malformed_rows"] == 0
+
+    corrupted = _parse_gsm_walking_file(v7)
+    assert corrupted["declared_utm_zone"].eq("").all()
+    assert corrupted.attrs["malformed_rows"] == len(MALFORMED_ROWS)
+    assert corrupted["timestamp_utc"].is_monotonic_increasing
+
+    parsed_base = corrections.parse_base_files((base,))
+    assert len(parsed_base) > 100
+    assert parsed_base["timestamp_utc"].dt.date.astype(str).eq("2025-11-02").all()
+
+    assert corrections.gsm_header_date("/ID 1 file 01survey.wm  02 XI 25") == DAY
+    assert corrections.gsm_header_date(" file 15survey.b   10 XI 25") == DAY.replace(day=10)
+    # Nergui Undur's 2026-09-02 base file: padded survey name, no /ID prefix.
+    assert corrections.gsm_header_date(" file 08      .b   02 IX 26") == datetime(
+        2026, 9, 2, tzinfo=UTC
+    )
+    assert (
+        corrections.gsm_header_date("004       .b   0019898 30 VIII 2026 024048.0 000002BC") is None
+    )
+    assert corrections.gsm_header_date("/datum  58545.00") is None
+    assert (utm_zone_epsg("47T"), utm_zone_epsg("48T"), utm_zone_epsg("33H")) == (
+        32647,
+        32648,
+        32733,
+    )
+
+
+def test_discovery_accepts_ground_only_root_and_ignores_delivered_tmi(ground_only_root):
+    inputs = discover_campaign(ground_only_root)
+
+    assert inputs.survey == ()
+    assert [path.name for path in inputs.ground_survey] == [
+        "DSH_Mag_Raw_20251102_w_id1_1.txt",
+        "DSH_Mag_Raw_20251102_w_id2_1.txt",
+        "DSH_Mag_Raw_20251102_w_id3_1.txt",
+    ]
+    assert [path.name for path in inputs.base] == ["DSH_BaseStation_20251102_b.txt"]
+    assert [path.name for path in inputs.reports] == ["DSH_Magnetic_Survey_Report.pdf"]
+    assert {path.name for path in inputs.ignored} == {
+        "Darkhansuuj_Magnetic_Processed_Data.csv",
+        "Darkhansuuj_Magnetic_Repeatline_Data.csv",
+    }
+
+
+def test_discovery_still_rejects_a_root_with_no_survey_at_all(tmp_path):
+    (tmp_path / "notes.docx").write_bytes(b"x")
+    with pytest.raises(MagneticCampaignError, match="ground walking survey"):
+        discover_campaign(tmp_path)
+
+
+def test_ground_only_campaign_runs_end_to_end_as_non_scoring(ground_only_root, boundary, tmp_path):
+    import geopandas as gpd
+
+    result = process_campaign(
+        source_root=ground_only_root / "01_RAW DATA",
+        output_dir=tmp_path / "deliverables",
+        cache_root=tmp_path / "cache",
+        project_name="Darhan Suujiin Hudag",
+        data_prefix="XV022954_Test",
+        target_epsg=EPSG,
+        boundary=boundary,
+        dem_path=None,
+        run_id="ground-only",
+        settings=CampaignSettings(target_epsg=EPSG, inversion_mode="off"),
+    )
+
+    assert result.status is CampaignStatus.PROVISIONAL_NON_SCORING
+    assert result.stage is CampaignStage.BASE_CORRECTED
+    assert result.production_line_count == 3
+    assert result.ground_line_count == 3
+    assert result.observation_count_10hz == result.ground_observation_count > 1_500
+    assert result.metrics["campaign_kind"] == "ground_gsm19w_only"
+    assert result.metrics["airborne_source_files"] == 0
+    assert result.metrics["base_coverage_fraction"] == 1.0
+    assert result.rasters and all("Ground_Magnetic" in path.name for path in result.rasters)
+    assert all(path.is_file() and path.stat().st_size for path in result.outputs)
+    assert any("Ground-only campaign" in gap for gap in result.gaps)
+    assert any("2 malformed GSM-19W row(s)" in gap for gap in result.gaps)
+
+    lines = gpd.read_file(result.geopackage, layer="flight_lines")
+    assert len(lines) == 3
+    # 100 m line spacing must stay one grid block, as at Darkhan Suujiin Khudag.
+    assert set(lines["block_id"]) == {"GROUND-B01"}
+
+    atlas = next(path for path in result.outputs if path.name.endswith("_Anomaly_Atlas_v01.pdf"))
+    assert atlas.read_bytes().startswith(b"%PDF-1.4") and b"/Subtype /Image" in atlas.read_bytes()
+    assert any(path.name.endswith("_Anomaly_Picks_v01.csv") for path in result.outputs)
+    picks = gpd.read_file(result.geopackage, layer="magnetic_anomaly_picks")
+    assert result.metrics["anomaly_picks"] == len(picks) >= 1
+    # The synthetic body sits at E560100 N4945500; the strongest pick must land on it.
+    top = picks.sort_values("rank").iloc[0]
+    assert abs(top.easting_m - 560_100.0) <= 30.0 and abs(top.northing_m - 4_945_500.0) <= 30.0
+    assert 44.0 < top.latitude < 45.0 and 99.0 < top.longitude < 100.0
+    observations = gpd.read_file(result.geopackage, layer="magnetic_observations_10hz", rows=5)
+    assert {"tmi_anomaly_nt", "diurnal_corrected_nt", "igrf_total_nt"} <= set(observations.columns)
+
+    manifest = json.loads(result.manifest.read_text(encoding="utf-8"))
+    ground_metrics = manifest["ground_campaign"]["metrics"]
+    assert ground_metrics["reconstructed_lines"] == 3
+    assert ground_metrics["grid_blocks"] == 1
+    assert ground_metrics["malformed_rows_skipped"] == 2
+    assert ground_metrics["declared_utm_zones"] == "47T"
+    assert 95.0 < ground_metrics["line_spacing_nominal_m"] < 105.0
+    assert ground_metrics["block_gap_threshold_m"] == pytest.approx(
+        2.5 * ground_metrics["line_spacing_nominal_m"]
+    )
+    assert manifest["cache"] == []
+    assert [row["role"] for row in manifest["sources"]] == [
+        "base magnetometer",
+        "ground walking magnetic survey",
+        "ground walking magnetic survey",
+        "ground walking magnetic survey",
+    ]
+
+
+def test_declared_utm_zone_must_match_the_project_crs(tmp_path, boundary):
+    root = tmp_path / "wrong_zone"
+    _write_walking_file(
+        root / "DSH_Mag_Raw_20251102_w_id2_1.txt",
+        easting=560_000.0,
+        start=DAY.replace(hour=1),
+        northbound=True,
+        firmware="v9",
+        zone="48T",
+    )
+    with pytest.raises(MagneticCampaignError, match=r"UTM zone 48T \(EPSG:32648\)"):
+        process_campaign(
+            source_root=root,
+            output_dir=tmp_path / "deliverables",
+            cache_root=tmp_path / "cache",
+            project_name="Darhan Suujiin Hudag",
+            data_prefix="XV022954_Test",
+            target_epsg=EPSG,
+            boundary=boundary,
+            dem_path=None,
+            run_id="wrong-zone",
+            settings=CampaignSettings(target_epsg=EPSG, inversion_mode="off"),
+        )
+
+
+def test_contractor_processed_tmi_table_is_a_delivered_export(ground_only_root, boundary, tmp_path):
+    processed = ground_only_root / "02_PROCESSED DATA" / "CSV file"
+    export = processed / "Darkhansuuj_Magnetic_Processed_Data.csv"
+    repeat = processed / "Darkhansuuj_Magnetic_Repeatline_Data.csv"
+
+    assert processed_geophysics.is_tmi_export(export)
+    assert not processed_geophysics.is_tmi_export(repeat)
+    assert processed_geophysics.is_delivered_processing_table(repeat)
+
+    frame = processed_geophysics._read_tmi(export)
+    assert list(frame.columns) == [
+        "x",
+        "y",
+        "tmi_raw_nt",
+        "tmi_diurnal_corrected_nt",
+        "elevation_m",
+    ]
+    assert len(frame) == 50
+    assert frame["tmi_diurnal_corrected_nt"].round(3).eq(round(BASE_FIELD + 1.5, 3)).all()
+
+    support = processed_geophysics.build_tmi_support(
+        ground_only_root / "02_PROCESSED DATA",
+        tmp_path / "phase10",
+        data_prefix="XV022954_Test",
+        register_prefix="XV-022954_Test",
+        target_epsg=EPSG,
+        boundary=boundary,
+    )
+    assert support is not None
+    assert support.observation_count == 50
+    assert [path.name for path in support.source_files] == [export.name]
+    assert all(path.is_file() for path in support.outputs)
+
+
+def test_delivered_tmi_schema_still_requires_every_column(tmp_path):
+    path = tmp_path / "Area_Magnetic_Processed_Data.csv"
+    path.write_text("X,Y,TMI_raw,elevation\n1,2,3,4\n", encoding="utf-8")
+    with pytest.raises(processed_geophysics.ProcessedGeophysicsError, match="schema"):
+        processed_geophysics._read_tmi(path)

@@ -257,8 +257,6 @@ def deposit_model_assessment(
     limitation: list[str] = typer.Option(..., "--limitation"),
     recommended_validation: list[str] = typer.Option(..., "--recommended-validation"),
     draft_score: float | None = typer.Option(None, "--draft-score", min=0, max=100),
-    proposing_job_id: str | None = typer.Option(None, "--proposing-job-id"),
-    proposing_response_id: str | None = typer.Option(None, "--proposing-response-id"),
     output: Path = typer.Option(..., "--output", dir_okay=False),
     workbook_output: Path | None = typer.Option(
         None,
@@ -312,8 +310,6 @@ def deposit_model_assessment(
             recommended_validation=tuple(recommended_validation),
             criterion_scores=scores,
             draft_score=draft_score,
-            proposing_job_id=proposing_job_id,
-            proposing_response_id=proposing_response_id,
         )
         write_phase03_science_record(assessment, output)
         if workbook_output is not None:
@@ -331,13 +327,10 @@ def deposit_model_assessment(
 def deposit_model_critique(
     assessment: Path = typer.Option(..., "--assessment", exists=True, dir_okay=False),
     critic: str = typer.Option(..., "--critic"),
-    origin: str = typer.Option(..., "--origin"),
     critiqued_at: str = typer.Option(..., "--critiqued-at"),
     conclusion: str = typer.Option(..., "--conclusion"),
     finding: list[str] = typer.Option(..., "--finding"),
     critic_authorization_id: str | None = typer.Option(None, "--critic-authorization-id"),
-    critique_job_id: str | None = typer.Option(None, "--critique-job-id"),
-    critique_response_id: str | None = typer.Option(None, "--critique-response-id"),
     limitation: list[str] | None = typer.Option(None, "--limitation"),
     output: Path = typer.Option(..., "--output", dir_okay=False),
 ) -> None:
@@ -354,11 +347,9 @@ def deposit_model_critique(
         critique = create_deposit_model_critique(
             assessment,
             critic=critic,
-            origin=CritiqueOrigin(origin),
+            origin=CritiqueOrigin.HUMAN_INDEPENDENT,
             critic_authorization_id=critic_authorization_id,
             critiqued_at=datetime.fromisoformat(critiqued_at.replace("Z", "+00:00")),
-            critique_job_id=critique_job_id,
-            critique_response_id=critique_response_id,
             conclusion=CritiqueConclusion(conclusion),
             findings=tuple(finding),
             limitations=tuple(limitation or ()),
@@ -633,7 +624,7 @@ def phase04_run(
 
     from mining_pipeline.config import load_config
     from mining_pipeline.core.prospect_scoring import run_phase04_authoritative
-    from mining_pipeline.geospatial_ai.path_safety import StorageRoots
+    from mining_pipeline.core.storage_roots import StorageRoots
 
     try:
         project = load_config(config)

@@ -65,12 +65,12 @@
       "phase_id": "03",
       "automation_category": "desktop-orchestrated",
       "deterministic_authority": [
-        "Exact Phase 00 source traceability, scaffold, registers, evidence-GeoPackage assembly, CMCS buffers, occurrence ingest, exact manifest-resolved support-evidence ingest, and the opt-in AI-draft review packaging and promotion.",
+        "Exact Phase 00 source traceability, scaffold, registers, evidence-GeoPackage assembly, CMCS buffers, occurrence ingest, and exact manifest-resolved support-evidence ingest.",
         "Evidence roles must own their exact Phase 03 target layers, and catalog admission plus predecessor-run identities remain bound into the consuming run.",
         "Source-specific and batch legend/feature execution, non-destructive overlap review, content-aware QA/QC, the exact eight-criterion 100-point 03A evidence/critique records and scientific-handoff resolution."
       ],
       "human_review_boundary": [
-        "Optional specialist correction of AI proposals, georeferencing and the 03A assessment; these reviews do not block automated output generation."
+        "Optional specialist correction of source digitization, georeferencing and the 03A assessment; these reviews do not block automated output generation."
       ],
       "ai_permitted": [
         "Draft digitization, occurrence reconciliation, and deposit-model drafting through the review handoff."

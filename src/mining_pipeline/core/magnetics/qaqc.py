@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import numpy as np
 
@@ -57,7 +58,10 @@ def prepare_survey(
     settings: CampaignSettings,
 ):
     if exports:
-        observations, lines, source_frames, gps_frames, axis = _native_geometry(exports, settings)
+        observations, lines, source_frames, gps_frames, source_axes = _native_geometry(
+            exports, settings
+        )
+        axis = _dominant_axis(lines)
         normalized_ties = normalized_crossovers = None
     else:
         observations, lines, normalized_ties, normalized_crossovers = _normalized_geometry(
@@ -84,9 +88,15 @@ def prepare_survey(
     lines["geometry"] = lines.geometry.intersection(boundary_union)
     lines = lines[~lines.geometry.is_empty].copy()
     if dem_path is not None and dem_path.is_file():
-        observations["terrain_m"] = _sample_raster(dem_path, observations)
+        observations["terrain_raw_m"] = _sample_raster(dem_path, observations)
+        observations["terrain_vertical_offset_m"] = float(settings.dem_vertical_offset_m or 0.0)
+        observations["terrain_m"] = (
+            observations["terrain_raw_m"] + observations["terrain_vertical_offset_m"]
+        )
         observations["agl_m"] = observations["gps_altitude_m"] - observations["terrain_m"]
     else:
+        observations["terrain_raw_m"] = np.nan
+        observations["terrain_vertical_offset_m"] = float(settings.dem_vertical_offset_m or 0.0)
         observations["terrain_m"] = np.nan
         observations["agl_m"] = np.nan
     lines = _noise_metrics(lines, observations, exports)
@@ -99,7 +109,7 @@ def prepare_survey(
             gps_frames,
             lines,
             observations,
-            axis,
+            source_axes,
             settings,
         )
     else:
@@ -118,6 +128,9 @@ def prepare_survey(
     coverage["coverage_status"] = "OBSERVED"
     metrics = {
         "survey_axis_deg": axis,
+        "survey_axes_deg": ",".join(
+            f"{value:.2f}" for value in _cluster_axial_angles(lines["azimuth_deg"].to_numpy(float))
+        ),
         "production_lines": len(lines),
         "observations_10hz": len(observations),
         "outside_licence_removed": int(outside.sum()),
@@ -130,7 +143,14 @@ def prepare_survey(
 
 
 def _native_geometry(exports: tuple[ExportSet, ...], settings: CampaignSettings):
-    frames = {item.source.stem: _read_converter_csv(item.csv_10hz) for item in exports}
+    import geopandas as gpd
+    import pandas as pd
+
+    frames = {}
+    for item in exports:
+        frame = _read_converter_csv(item.csv_10hz)
+        frame["source_stem"] = item.source.stem
+        frames[item.source.stem] = frame
     gps = {name: frame[frame["LocationSource"].eq("G")].copy() for name, frame in frames.items()}
     legacy = MagneticTrialSettings(
         target_epsg=settings.target_epsg,
@@ -143,14 +163,148 @@ def _native_geometry(exports: tuple[ExportSet, ...], settings: CampaignSettings)
         line_buffer_m=settings.line_buffer_m,
     )
     try:
-        axis = _survey_axis(gps, settings.target_epsg, legacy)
-        lines = _detect_production_lines(gps, axis, settings.target_epsg, legacy)
-        observations = _production_observations(frames, gps, lines, settings.target_epsg)
+        source_axes = {
+            source: _survey_axis({source: frame}, settings.target_epsg, legacy)
+            for source, frame in gps.items()
+        }
+        detected = [
+            _detect_source_lines(source, gps[source], source_axes[source], legacy) for source in gps
+        ]
+        detected = [frame for frame in detected if not frame.empty]
+        if not detected:
+            raise MagneticCampaignError("no valid production lines survived flight-geometry QA")
+        lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            pd.concat(detected, ignore_index=True),
+            geometry="geometry",
+            crs=f"EPSG:{settings.target_epsg}",
+        )
+        lines = _assign_spatial_blocks(lines, maximum_distance_m=settings.line_buffer_m * 3.25)
+        observations = _production_observations(
+            frames,
+            gps,
+            lines,
+            settings.target_epsg,
+            settings=legacy,
+        )
     except Exception as exc:
         if isinstance(exc, MagneticCampaignError):
             raise
         raise MagneticCampaignError(str(exc)) from exc
-    return observations, lines, frames, gps, axis
+    return observations, lines, frames, gps, source_axes
+
+
+def _detect_source_lines(source, gps, axis_deg: float, settings: MagneticTrialSettings):
+    """Detect lines without allowing broad turn headings to merge clean traverses."""
+
+    heading_tolerances = tuple(
+        dict.fromkeys(
+            value
+            for value in (
+                settings.line_heading_tolerance_deg,
+                15.0,
+                8.0,
+                5.0,
+                3.0,
+            )
+            if value <= settings.line_heading_tolerance_deg
+        )
+    )
+    for tolerance in heading_tolerances:
+        trial = replace(settings, line_heading_tolerance_deg=tolerance)
+        lines = _detect_production_lines({source: gps}, axis_deg, settings.target_epsg, trial)
+        if not lines.empty:
+            lines["line_acceptance"] = (
+                "CONFIGURED"
+                if tolerance == settings.line_heading_tolerance_deg
+                else "STRICT_HEADING_SEGMENTATION"
+            )
+            lines["heading_tolerance_deg"] = tolerance
+            return lines
+
+    relaxed = replace(
+        settings,
+        line_min_duration_s=min(settings.line_min_duration_s, 120.0),
+        line_min_length_m=min(settings.line_min_length_m, 500.0),
+    )
+    for tolerance in heading_tolerances:
+        trial = replace(relaxed, line_heading_tolerance_deg=tolerance)
+        lines = _detect_production_lines({source: gps}, axis_deg, settings.target_epsg, trial)
+        if not lines.empty:
+            lines["line_acceptance"] = "PROVISIONAL_SHORT_LINE"
+            lines["heading_tolerance_deg"] = tolerance
+            return lines
+    return _detect_production_lines({source: gps}, axis_deg, settings.target_epsg, settings)
+
+
+def _assign_spatial_blocks(lines, *, maximum_distance_m: float):
+    result = lines.copy().reset_index(drop=True)
+    parents = list(range(len(result)))
+
+    def root(index: int) -> int:
+        while parents[index] != index:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
+
+    def join(left: int, right: int) -> None:
+        a, b = root(left), root(right)
+        if a != b:
+            parents[b] = a
+
+    for left in range(len(result)):
+        for right in range(left + 1, len(result)):
+            if (
+                result.geometry.iloc[left].distance(result.geometry.iloc[right])
+                <= maximum_distance_m
+            ):
+                join(left, right)
+    components: dict[int, list[int]] = {}
+    for index in range(len(result)):
+        components.setdefault(root(index), []).append(index)
+    ordered = sorted(
+        components.values(),
+        key=lambda indices: tuple(result.geometry.iloc[indices].total_bounds[:2]),
+    )
+    block_by_index = {
+        index: block_number
+        for block_number, indices in enumerate(ordered, start=1)
+        for index in indices
+    }
+    result["block_id"] = [f"MAG-B{block_by_index[index]:02d}" for index in result.index]
+    result["cross_coordinate_m"] = np.nan
+    for _block_id, indices in result.groupby("block_id", sort=False).groups.items():
+        part = result.loc[indices]
+        axis = math.radians(_dominant_axis(part))
+        normal = np.array((-math.cos(axis), math.sin(axis)))
+        centres = np.column_stack((part.geometry.centroid.x, part.geometry.centroid.y))
+        result.loc[indices, "cross_coordinate_m"] = centres @ normal
+    result = result.sort_values(["block_id", "cross_coordinate_m", "start_utc"], ignore_index=True)
+    result["line_id"] = [f"MAG-L{index:03d}" for index in range(1, len(result) + 1)]
+    result["spacing_from_previous_m"] = result.groupby("block_id")["cross_coordinate_m"].diff()
+    return result
+
+
+def _dominant_axis(lines) -> float:
+    angles = np.radians(lines["azimuth_deg"].to_numpy(float) % 180.0) * 2.0
+    weights = lines["length_m"].to_numpy(float)
+    value = math.atan2(
+        float(np.sum(weights * np.sin(angles))), float(np.sum(weights * np.cos(angles)))
+    )
+    return float(math.degrees(value) / 2.0 % 180.0)
+
+
+def _cluster_axial_angles(values: np.ndarray) -> tuple[float, ...]:
+    folded = np.sort(values % 180.0)
+    clusters: list[list[float]] = []
+    for value in folded:
+        if not clusters or value - float(np.mean(clusters[-1])) > 25.0:
+            clusters.append([float(value)])
+        else:
+            clusters[-1].append(float(value))
+    if len(clusters) > 1 and 180.0 - max(clusters[-1]) + min(clusters[0]) <= 25.0:
+        wrapped = [value - 180.0 for value in clusters[-1]] + clusters[0]
+        clusters = [wrapped, *clusters[1:-1]]
+    return tuple(float(np.mean(cluster) % 180.0) for cluster in clusters)
 
 
 def _normalized_geometry(inputs: CampaignInputs, settings: CampaignSettings):
@@ -309,7 +463,7 @@ def _noise_metrics(lines, observations, exports: tuple[ExportSet, ...]):
     return result
 
 
-def _tie_crossovers(frames, gps_frames, lines, observations, axis, settings):
+def _tie_crossovers(frames, gps_frames, lines, observations, source_axes, settings):
     import geopandas as gpd
     from pyproj import Transformer
     from shapely.geometry import LineString
@@ -326,6 +480,7 @@ def _tie_crossovers(frames, gps_frames, lines, observations, axis, settings):
         usable = gps.dropna(
             subset=["timestamp", "Latitude", "Longitude", "Track", "SpeedOverGround"]
         ).reset_index(drop=True)
+        axis = source_axes[source] if isinstance(source_axes, dict) else source_axes
         axial_delta = np.abs(((usable["Track"].to_numpy(float) - axis + 90) % 180) - 90)
         perpendicular = np.abs(axial_delta - 90.0) <= settings.line_heading_tolerance_deg
         speed = (

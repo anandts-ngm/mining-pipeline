@@ -8,8 +8,9 @@ It renders only geometry already accepted by the caller; it never discovers or i
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+import zlib
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from shapely.geometry import (
@@ -36,6 +37,16 @@ class MapLayer:
     fill: RGB | None = None
     line_width: float = 1.0
     dashed: bool = False
+    show_in_legend: bool = True
+
+
+@dataclass(frozen=True)
+class MapColorRamp:
+    """Compact continuous colour legend for a set of display-binned map layers."""
+
+    name: str
+    colours: tuple[RGB, ...]
+    ticks: tuple[tuple[float, str], ...]
 
 
 @dataclass(frozen=True)
@@ -43,6 +54,178 @@ class MapLabel:
     x: float
     y: float
     text: str
+
+
+@dataclass(frozen=True)
+class PdfImage:
+    """An 8-bit RGB raster embedded as an image XObject (top row first, 3 bytes per pixel)."""
+
+    width: int
+    height: int
+    rgb: bytes
+    #: Optional 8-bit opacity per pixel (soft mask); ``None`` draws the image fully opaque.
+    alpha: bytes | None = None
+
+    def __post_init__(self) -> None:
+        if self.width < 1 or self.height < 1:
+            raise ValueError("PDF image dimensions must be positive")
+        if len(self.rgb) != self.width * self.height * 3:
+            raise ValueError("PDF image bytes must be width * height * 3")
+        if self.alpha is not None and len(self.alpha) != self.width * self.height:
+            raise ValueError("PDF image alpha must be width * height bytes")
+
+
+@dataclass(frozen=True)
+class PdfPage:
+    """One page: an ASCII content stream plus the images it references by resource name."""
+
+    content: str
+    images: Mapping[str, PdfImage] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class MapFrame:
+    """World-to-page geometry of one map panel, shared by every page of an atlas.
+
+    ``open_commands`` paints the panel and starts the clip; drawing then happens in world
+    coordinates through ``transform``; ``close_commands`` ends the clip and adds the frame,
+    graticule labels, scale bar and north arrow so every page carries the same furniture.
+    """
+
+    xmin: float
+    ymin: float
+    xmax: float
+    ymax: float
+    map_left: float
+    map_bottom: float
+    map_width: float
+    map_height: float
+    scale: float
+    draw_left: float
+    draw_bottom: float
+    grid_interval: float
+
+    def transform(self, x: float, y: float) -> tuple[float, float]:
+        return (
+            self.draw_left + (x - self.xmin) * self.scale,
+            self.draw_bottom + (y - self.ymin) * self.scale,
+        )
+
+    def open_commands(self) -> list[str]:
+        commands = [
+            "1 J 1 j",
+            "0.97 0.97 0.97 rg",
+            f"{self.map_left:.2f} {self.map_bottom:.2f} {self.map_width:.2f} "
+            f"{self.map_height:.2f} re f",
+            "q",
+            f"{self.map_left:.2f} {self.map_bottom:.2f} {self.map_width:.2f} "
+            f"{self.map_height:.2f} re W n",
+        ]
+        return commands
+
+    def graticule_commands(self) -> list[str]:
+        return _grid_commands(
+            self.xmin, self.ymin, self.xmax, self.ymax, self.grid_interval, self.transform
+        )
+
+    def close_commands(self, *, north_arrow: tuple[float, float] = (785.0, 485.0)) -> list[str]:
+        commands = ["Q", "0 0 0 RG", "0 0 0 rg", "0.8 w"]
+        commands.append(
+            f"{self.map_left:.2f} {self.map_bottom:.2f} {self.map_width:.2f} "
+            f"{self.map_height:.2f} re S"
+        )
+        commands.extend(
+            _coordinate_labels(
+                self.xmin,
+                self.ymin,
+                self.xmax,
+                self.ymax,
+                self.grid_interval,
+                self.transform,
+                self.map_left,
+                self.map_bottom,
+                self.map_width,
+                self.map_height,
+            )
+        )
+        commands.extend(
+            _scale_bar(
+                self.map_left + 20,
+                self.map_bottom + 18,
+                max(self.xmax - self.xmin, self.ymax - self.ymin),
+                self.scale,
+            )
+        )
+        commands.extend(_north_arrow(*north_arrow))
+        return commands
+
+    def image_commands(
+        self, name: str, xmin: float, ymin: float, xmax: float, ymax: float
+    ) -> list[str]:
+        """Place image ``name`` so it covers the world rectangle given in map units."""
+
+        x, y = self.transform(xmin, ymin)
+        width = (xmax - xmin) * self.scale
+        height = (ymax - ymin) * self.scale
+        return ["q", f"{width:.3f} 0 0 {height:.3f} {x:.3f} {y:.3f} cm", f"/{name} Do", "Q"]
+
+    def geometry_commands(self, geometry: BaseGeometry, *, fill: bool = False) -> list[str]:
+        tolerance = max(self.xmax - self.xmin, self.ymax - self.ymin) / 3000
+        rendered = geometry.simplify(tolerance, preserve_topology=True)
+        return _geometry_commands(rendered, self.transform, fill=fill)
+
+
+def map_frame(
+    bounds: tuple[float, float, float, float],
+    *,
+    map_left: float = 48.0,
+    map_bottom: float = 70.0,
+    map_width: float = 590.0,
+    map_height: float = 455.0,
+    padding_fraction: float = 0.025,
+) -> MapFrame:
+    """Fit world ``bounds`` into a page panel, preserving aspect ratio."""
+
+    xmin, ymin, xmax, ymax = (float(value) for value in bounds)
+    if not all(math.isfinite(value) for value in (xmin, ymin, xmax, ymax)):
+        raise ValueError("map bounds must be finite")
+    base_span = max(xmax - xmin, ymax - ymin, 1.0)
+    padding = base_span * padding_fraction
+    xmin, xmax = xmin - padding, xmax + padding
+    ymin, ymax = ymin - padding, ymax + padding
+    span_x, span_y = xmax - xmin, ymax - ymin
+    scale = min(map_width / span_x, map_height / span_y)
+    draw_width, draw_height = span_x * scale, span_y * scale
+    return MapFrame(
+        xmin=xmin,
+        ymin=ymin,
+        xmax=xmax,
+        ymax=ymax,
+        map_left=map_left,
+        map_bottom=map_bottom,
+        map_width=map_width,
+        map_height=map_height,
+        scale=scale,
+        draw_left=map_left + (map_width - draw_width) / 2,
+        draw_bottom=map_bottom + (map_height - draw_height) / 2,
+        grid_interval=_nice_distance(max(span_x, span_y) / 6),
+    )
+
+
+def circle_commands(x: float, y: float, radius: float, *, fill: bool = False) -> list[str]:
+    """A 16-segment circle in page units (PDF has no native circle operator)."""
+
+    points = [
+        (
+            x + radius * math.cos(2 * math.pi * index / 16),
+            y + radius * math.sin(2 * math.pi * index / 16),
+        )
+        for index in range(16)
+    ]
+    commands = [f"{points[0][0]:.2f} {points[0][1]:.2f} m"]
+    commands.extend(f"{px:.2f} {py:.2f} l" for px, py in points[1:])
+    commands.append("h B" if fill else "h S")
+    return commands
 
 
 def write_map_pdf(
@@ -54,16 +237,24 @@ def write_map_pdf(
     run_id: str,
     layers: tuple[MapLayer, ...],
     labels: tuple[MapLabel, ...] = (),
+    color_ramps: tuple[MapColorRamp, ...] = (),
     notes: tuple[str, ...] = (),
     footer: str,
     empty_message: str = "No spatial geometry was available for this map.",
+    clip_boundary: BaseGeometry | tuple[BaseGeometry, ...] | None = None,
 ) -> Path:
     """Write one landscape vector map without optional rendering dependencies."""
 
     _validate_layers(layers)
-    usable = tuple(
-        geometry for layer in layers for geometry in layer.geometries if _usable_geometry(geometry)
+    _validate_color_ramps(color_ramps)
+    boundary = _map_boundary(clip_boundary)
+    visible_layers = tuple(
+        (layer, _clip_geometries(layer.geometries, boundary)) for layer in layers
     )
+    render_layers = tuple(
+        item for item in visible_layers if "boundary" not in item[0].name.casefold()
+    ) + tuple(item for item in visible_layers if "boundary" in item[0].name.casefold())
+    usable = tuple(geometry for _layer, geometries in visible_layers for geometry in geometries)
     if not usable:
         return write_text_pdf(
             path,
@@ -72,7 +263,7 @@ def write_map_pdf(
 
     page_width, page_height = 842.0, 595.0
     map_left, map_bottom, map_width, map_height = 48.0, 70.0, 590.0, 455.0
-    xmin, ymin, xmax, ymax = _combined_bounds(usable)
+    xmin, ymin, xmax, ymax = _combined_bounds((boundary,) if boundary is not None else usable)
     span_x, span_y = xmax - xmin, ymax - ymin
     base_span = max(span_x, span_y, 1.0)
     padding = base_span * 0.025
@@ -109,21 +300,33 @@ def write_map_pdf(
     grid_interval = _nice_distance(max(span_x, span_y) / 6)
     content.extend(_grid_commands(xmin, ymin, xmax, ymax, grid_interval, transform))
     simplify_tolerance = max(span_x, span_y) / 3000
-    for layer in layers:
-        if not any(_usable_geometry(geometry) for geometry in layer.geometries):
+    for layer, geometries in render_layers:
+        if not geometries:
             continue
         content.extend(_style_commands(layer))
-        for geometry in layer.geometries:
-            if not _usable_geometry(geometry):
-                continue
+        for geometry in geometries:
             rendered = geometry.simplify(simplify_tolerance, preserve_topology=True)
             content.extend(_geometry_commands(rendered, transform, fill=layer.fill is not None))
+    content.extend(("0 0 0 RG", "0 0 0 rg"))
+    occupied_labels: list[tuple[float, float, float, float]] = []
     for label in labels:
         if not all(math.isfinite(value) for value in (label.x, label.y)):
             continue
-        if xmin <= label.x <= xmax and ymin <= label.y <= ymax:
+        inside_boundary = boundary is None or boundary.covers(Point(label.x, label.y))
+        if inside_boundary and xmin <= label.x <= xmax and ymin <= label.y <= ymax:
             x, y = transform(label.x, label.y)
-            content.append(pdf_text(x + 3, y + 3, label.text, 6))
+            text_x, text_y, occupied = _label_position(
+                x,
+                y,
+                label.text,
+                map_left=map_left,
+                map_bottom=map_bottom,
+                map_width=map_width,
+                map_height=map_height,
+                occupied=occupied_labels,
+            )
+            occupied_labels.append(occupied)
+            content.append(pdf_text(text_x, text_y, label.text, 6))
     content.extend(["Q", "0 0 0 RG", "0 0 0 rg", "0.8 w"])
     content.append(f"{map_left:.2f} {map_bottom:.2f} {map_width:.2f} {map_height:.2f} re S")
     content.extend(
@@ -150,11 +353,15 @@ def write_map_pdf(
         ]
     )
     legend_y = 432.0
-    for layer in layers:
-        if not any(_usable_geometry(geometry) for geometry in layer.geometries):
+    for layer, geometries in visible_layers:
+        if not geometries or not layer.show_in_legend:
             continue
         content.extend(_legend_commands(layer, 664, legend_y))
         legend_y -= 22
+    for ramp in color_ramps:
+        content.extend(_color_ramp_legend_commands(ramp, 664, legend_y))
+        legend_y -= 45
+    content.extend(("0 0 0 RG", "0 0 0 rg"))
     content.extend(
         [
             pdf_text(664, legend_y - 6, "Coordinate reference", 10),
@@ -185,16 +392,16 @@ def layers_from_geopackages(packages: Iterable[Path]) -> tuple[MapLayer, ...]:
     from mining_pipeline.core import vector_io
 
     colours: tuple[RGB, ...] = (
-        (0.12, 0.47, 0.71),
-        (1.0, 0.5, 0.05),
-        (0.17, 0.63, 0.17),
-        (0.84, 0.15, 0.16),
-        (0.58, 0.4, 0.74),
-        (0.55, 0.34, 0.29),
+        (0.00, 0.35, 0.70),
+        (0.90, 0.35, 0.00),
+        (0.00, 0.55, 0.30),
+        (0.75, 0.00, 0.35),
+        (0.80, 0.60, 0.00),
+        (0.20, 0.55, 0.85),
     )
     layers: list[MapLayer] = []
     used_names: set[str] = set()
-    for index, package in enumerate(packages):
+    for package in packages:
         package = Path(package)
         for layer_name in fiona.listlayers(package):
             frame = vector_io.read_layer(package, layer_name)
@@ -207,7 +414,7 @@ def layers_from_geopackages(packages: Iterable[Path]) -> tuple[MapLayer, ...]:
             if name in used_names:
                 name = f"{package.stem}: {name}"
             used_names.add(name)
-            colour = colours[index % len(colours)]
+            colour = colours[len(layers) % len(colours)]
             polygonal = any(
                 isinstance(geometry, (Polygon, MultiPolygon)) for geometry in geometries
             )
@@ -216,16 +423,8 @@ def layers_from_geopackages(packages: Iterable[Path]) -> tuple[MapLayer, ...]:
                     name=name,
                     geometries=geometries,
                     stroke=colour,
-                    fill=(
-                        (
-                            min(1.0, colour[0] + 0.55),
-                            min(1.0, colour[1] + 0.55),
-                            min(1.0, colour[2] + 0.55),
-                        )
-                        if polygonal
-                        else None
-                    ),
-                    line_width=1.1 if polygonal else 1.4,
+                    fill=None,
+                    line_width=1.8 if polygonal else 1.6,
                 )
             )
     return tuple(layers)
@@ -257,22 +456,92 @@ def write_pdf_stream(
     page_width: float,
     page_height: float,
 ) -> Path:
+    return write_pdf_document(
+        path,
+        (PdfPage(stream.decode("latin-1")),),
+        page_width=page_width,
+        page_height=page_height,
+    )
+
+
+def write_pdf_document(
+    path: Path,
+    pages: Sequence[PdfPage],
+    *,
+    page_width: float,
+    page_height: float,
+) -> Path:
+    """Write a multi-page PDF whose pages may embed Flate-compressed RGB images.
+
+    Object layout: 1 catalog, 2 page tree, 3 Helvetica, then per page the page object, its
+    content stream and its image XObjects. Everything is written deterministically so the file
+    hash depends only on the content.
+    """
+
+    if not pages:
+        raise ValueError("a PDF document needs at least one page")
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    objects = [
-        b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        (
-            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_width:g} {page_height:g}] ".encode()
-            + b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"
-        ),
+    objects: list[bytes] = [
+        b"",  # 1 catalog - filled once the page ids are known
+        b"",  # 2 pages
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-        b"<< /Length "
-        + str(len(stream)).encode("ascii")
-        + b" >>\nstream\n"
-        + stream
-        + b"\nendstream",
     ]
+    page_ids: list[int] = []
+    for page in pages:
+        page_id = len(objects) + 1
+        content_id = page_id + 1
+        image_ids: dict[str, int] = {}
+        next_id = content_id + 1
+        for name, image in page.images.items():
+            image_ids[name] = next_id
+            next_id += 2 if image.alpha is not None else 1  # a soft mask follows its image
+        xobjects = "".join(f"/{name} {ident} 0 R " for name, ident in image_ids.items())
+        resources = f"/Resources << /Font << /F1 3 0 R >> /XObject << {xobjects}>> >>"
+        objects.append(
+            (
+                f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_width:g} {page_height:g}] "
+                f"{resources} /Contents {content_id} 0 R >>"
+            ).encode("ascii")
+        )
+        stream = page.content.encode("latin-1", errors="replace")
+        objects.append(
+            b"<< /Length "
+            + str(len(stream)).encode("ascii")
+            + b" >>\nstream\n"
+            + stream
+            + b"\nendstream"
+        )
+        for name, image in page.images.items():
+            data = zlib.compress(image.rgb, 6)
+            smask = f" /SMask {image_ids[name] + 1} 0 R" if image.alpha is not None else ""
+            objects.append(
+                (
+                    f"<< /Type /XObject /Subtype /Image /Width {image.width} /Height {image.height} "
+                    f"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode{smask} "
+                    f"/Length {len(data)} >>\nstream\n"
+                ).encode("ascii")
+                + data
+                + b"\nendstream"
+            )
+            if image.alpha is not None:
+                mask = zlib.compress(image.alpha, 6)
+                objects.append(
+                    (
+                        f"<< /Type /XObject /Subtype /Image /Width {image.width} "
+                        f"/Height {image.height} /ColorSpace /DeviceGray /BitsPerComponent 8 "
+                        f"/Filter /FlateDecode /Length {len(mask)} >>\nstream\n"
+                    ).encode("ascii")
+                    + mask
+                    + b"\nendstream"
+                )
+        page_ids.append(page_id)
+    objects[0] = b"<< /Type /Catalog /Pages 2 0 R >>"
+    objects[1] = (
+        "<< /Type /Pages /Kids ["
+        + " ".join(f"{ident} 0 R" for ident in page_ids)
+        + f"] /Count {len(page_ids)} >>"
+    ).encode("ascii")
     chunks = [b"%PDF-1.4\n"]
     offsets: list[int] = []
     for index, obj in enumerate(objects, start=1):
@@ -312,11 +581,118 @@ def _validate_layers(layers: tuple[MapLayer, ...]) -> None:
                 raise ValueError("map colours must contain three values between zero and one")
 
 
+def _validate_color_ramps(ramps: tuple[MapColorRamp, ...]) -> None:
+    if len({ramp.name for ramp in ramps}) != len(ramps):
+        raise ValueError("map colour-ramp names must be unique")
+    for ramp in ramps:
+        if not ramp.name.strip():
+            raise ValueError("map colour-ramp name must not be empty")
+        if len(ramp.colours) < 2:
+            raise ValueError("map colour ramp needs at least two colours")
+        for colour in ramp.colours:
+            if len(colour) != 3 or not all(
+                math.isfinite(value) and 0 <= value <= 1 for value in colour
+            ):
+                raise ValueError("map colour-ramp colours must be RGB values between zero and one")
+        if not ramp.ticks:
+            raise ValueError("map colour ramp needs at least one labelled tick")
+        previous = -1.0
+        for position, label in ramp.ticks:
+            if not math.isfinite(position) or not 0.0 <= position <= 1.0:
+                raise ValueError("map colour-ramp tick positions must be between zero and one")
+            if position < previous:
+                raise ValueError("map colour-ramp ticks must be ordered")
+            if not str(label).strip():
+                raise ValueError("map colour-ramp tick labels must not be empty")
+            previous = position
+
+
 def _usable_geometry(geometry: BaseGeometry) -> bool:
     return (
         isinstance(geometry, BaseGeometry)
         and not geometry.is_empty
         and all(math.isfinite(value) for value in geometry.bounds)
+    )
+
+
+def _map_boundary(
+    boundary: BaseGeometry | tuple[BaseGeometry, ...] | None,
+) -> BaseGeometry | None:
+    if boundary is None:
+        return None
+    from shapely import make_valid
+    from shapely.ops import unary_union
+
+    geometries = (boundary,) if isinstance(boundary, BaseGeometry) else boundary
+    valid = tuple(make_valid(geometry) for geometry in geometries if _usable_geometry(geometry))
+    merged = make_valid(unary_union(valid)) if valid else None
+    if merged is None or not _usable_geometry(merged):
+        raise ValueError("map clip boundary must contain usable geometry")
+    return merged
+
+
+def _clip_geometries(
+    geometries: tuple[BaseGeometry, ...], boundary: BaseGeometry | None
+) -> tuple[BaseGeometry, ...]:
+    from shapely import make_valid
+
+    visible = []
+    for geometry in geometries:
+        if not _usable_geometry(geometry):
+            continue
+        candidate = make_valid(geometry)
+        if boundary is not None:
+            candidate = make_valid(candidate.intersection(boundary))
+        if _usable_geometry(candidate):
+            visible.append(candidate)
+    return tuple(visible)
+
+
+def _label_position(
+    x: float,
+    y: float,
+    text: str,
+    *,
+    map_left: float,
+    map_bottom: float,
+    map_width: float,
+    map_height: float,
+    occupied: list[tuple[float, float, float, float]],
+) -> tuple[float, float, tuple[float, float, float, float]]:
+    width = max(8.0, len(text) * 4.0)
+    candidates = (
+        (3.0, 3.0),
+        (-width - 3.0, 3.0),
+        (3.0, -10.0),
+        (-width - 3.0, -10.0),
+        (-width / 2.0, 11.0),
+        (-width / 2.0, -17.0),
+    )
+    fallback = None
+    for offset_x, offset_y in candidates:
+        text_x, text_y = x + offset_x, y + offset_y
+        bounds = (text_x - 1, text_y - 2, text_x + width + 1, text_y + 7)
+        inside = (
+            bounds[0] >= map_left
+            and bounds[1] >= map_bottom
+            and bounds[2] <= map_left + map_width
+            and bounds[3] <= map_bottom + map_height
+        )
+        if not inside:
+            continue
+        fallback = fallback or (text_x, text_y, bounds)
+        if not any(_boxes_overlap(bounds, placed) for placed in occupied):
+            return text_x, text_y, bounds
+    if fallback is not None:
+        return fallback
+    text_x = min(max(x + 3, map_left + 1), map_left + map_width - width - 1)
+    text_y = min(max(y + 3, map_bottom + 2), map_bottom + map_height - 7)
+    return text_x, text_y, (text_x - 1, text_y - 2, text_x + width + 1, text_y + 7)
+
+
+def _boxes_overlap(left, right) -> bool:
+    return not (
+        left[2] <= right[0] or left[0] >= right[2] or left[3] <= right[1] or left[1] >= right[3]
     )
 
 
@@ -472,7 +848,36 @@ def _legend_commands(layer: MapLayer, x: float, y: float) -> list[str]:
         commands.append(f"{x:.2f} {y:.2f} m {x + 38:.2f} {y:.2f} l S")
     else:
         commands.append(f"{x:.2f} {y - 5:.2f} 38 10 re B")
+    commands.extend(("0 0 0 RG", "0 0 0 rg"))
     commands.append(pdf_text(x + 48, y - 4, layer.name, 8))
+    return commands
+
+
+def _color_ramp_legend_commands(
+    ramp: MapColorRamp,
+    x: float,
+    y: float,
+    *,
+    width: float = 150.0,
+) -> list[str]:
+    """Draw a compact, labelled chroma bar without consuming one legend row per score bin."""
+
+    bar_y = y - 18.0
+    segment_width = width / len(ramp.colours)
+    commands = [pdf_text(x, y, ramp.name, 8)]
+    for index, colour in enumerate(ramp.colours):
+        fill = " ".join(f"{value:g}" for value in colour)
+        commands.append(
+            f"{fill} rg {x + index * segment_width:.2f} {bar_y:.2f} "
+            f"{segment_width + 0.1:.2f} 10 re f"
+        )
+    commands.extend(("0 0 0 RG", "0.45 w", f"{x:.2f} {bar_y:.2f} {width:.2f} 10 re S"))
+    for position, label in ramp.ticks:
+        tick_x = x + position * width
+        commands.append(f"{tick_x:.2f} {bar_y:.2f} m {tick_x:.2f} {bar_y - 3:.2f} l S")
+        label_width = max(3.0, len(label) * 1.5)
+        commands.append(pdf_text(tick_x - label_width, bar_y - 11, label, 5))
+    commands.extend(("0 0 0 RG", "0 0 0 rg"))
     return commands
 
 

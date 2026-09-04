@@ -4,7 +4,7 @@ ORCHESTRATE. This module binds the exact Phase 00 source set, scaffolds the 12-f
 emits the registers and schemas, ingests machine-tractable inputs and exact
 manifest-authorized evidence, builds the CMCS 5/10/20/25 km context, assembles the preliminary
 17-layer support-evidence package, and runs content-aware QA/QC. Separate typed workflows handle
-georeference acceptance, AI-assisted source interpretation, the 03A assessment and scientific
+georeference acceptance, source interpretation, the 03A assessment and scientific
 handoff; those workflows do not invent the qualified human decisions required by the methodology.
 
 Follows the adopted requirements in ``config/methodology/phase03.json`` and the approved external
@@ -17,10 +17,10 @@ license".
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
-from mining_pipeline.ai.fingerprint import sha256_value
-from mining_pipeline.core import naming, pdf_map, registers, vector_io
+from mining_pipeline.core import field_deliveries, naming, registers, vector_io
 from mining_pipeline.core.deposit_models import (
     DEPOSIT_MODEL_SCORING_CRITERIA,
     DEPOSIT_MODELS,
@@ -30,12 +30,12 @@ from mining_pipeline.core.deposit_models import (
 )
 from mining_pipeline.core.evidence_manifest import (
     EvidenceExecutionMode,
-    EvidenceOrigin,
     EvidenceRole,
     ResolvedEvidence,
     phase03_target_accepts,
 )
 from mining_pipeline.core.execution_policy import ExecutionMode
+from mining_pipeline.core.fingerprints import sha256_value
 from mining_pipeline.core.gates import GateDecision, evaluate_gate
 from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
 from mining_pipeline.core.source_traceability import (
@@ -45,6 +45,7 @@ from mining_pipeline.core.source_traceability import (
     write_phase03_source_traceability,
 )
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
+from mining_pipeline.products import geology_synthesis
 
 # Historical-only stamp required on every Phase 03 feature (guide §03.1 / master 03A).
 HISTORICAL_VALIDATION = "Historical only"
@@ -126,6 +127,12 @@ _BOOKKEEPING_COLUMNS = frozenset(
 #: The companion table holding whatever a source declared that the 14-column evidence schema has
 #: no home for — lithology, map unit, age and any other source field.
 SOURCE_ATTRIBUTE_LAYER = "source_material_attributes"
+
+_REGISTERED_GEOLOGY_TARGETS = {
+    "lithology_polygons_preliminary": "geology_units_50k_polygon",
+    "fault_line_candidates_preliminary": "faults_structures_line",
+}
+_REGISTERED_ALTERATION_LAYERS = {"alteration_polygons_preliminary"}
 
 # Mirrors crs.source_geographic_epsg in project.json: the CRS a degree-valued layer is read as when
 # it declares a projected one it cannot possibly be in.
@@ -334,7 +341,7 @@ class Phase03GeologySynthesis(Phase):
     # Input 79 is absent deliberately, not by oversight. The register names Phase 03 as its
     # owner, but 79 is the hand-interpreted 1:25,000 geology scan and its methodology action is
     # "scan QA/QC; georeference; digitize" — work that must happen before any phase can read it,
-    # through the AI georeferencing workflow it is not yet registered with. This set is also
+    # through a separate georeferencing workflow it is not yet registered with. This set is also
     # pinned as the sealed Phase 03 source-traceability contract, so adding an input nothing
     # processes would invalidate every record already sealed under it. See the exception recorded
     # in tests/test_config.py.
@@ -442,6 +449,9 @@ class Phase03GeologySynthesis(Phase):
             self._emit_source_traceability(ctx, pdir, result)
             self._build_cmcs_buffer(ctx, pdir, evidence_path, result)
             self._ingest_mineralized_points(ctx, pdir, evidence_path, result)
+            self._ingest_registered_layers(ctx, pdir, evidence_path, result)
+            for output in self._ingest_configured_field_source(ctx, evidence_path):
+                result.add_output(output)
             self._ingest_human_layers(ctx, evidence_path)
             sidecar = self._write_source_attributes(evidence_path)
             if sidecar is not None:
@@ -837,8 +847,438 @@ class Phase03GeologySynthesis(Phase):
         self._coverage_rows = rows
 
     # ------------------------------------------------------------------ #
-    # Step 8 — ingest only explicitly selected, hash-bound support evidence
+    # Step 8 — ingest registered and explicitly selected support evidence
     # ------------------------------------------------------------------ #
+
+    @staticmethod
+    def _area_feature_ids(ctx: RunContext, layer: str, start: int, count: int) -> list[str] | None:
+        prefix = next(spec[2] for spec in EVIDENCE_LAYERS if spec[0] == layer)
+        if not prefix:
+            return None
+        if str(ctx.config.storage_path) != "buduunkhad" and prefix.startswith("BUD-"):
+            prefix = f"{ctx.config.project.data_prefix_code}-{prefix.removeprefix('BUD-')}"
+        return [f"{prefix}-{number:04d}" for number in range(start, start + count)]
+
+    def _ingest_registered_layers(
+        self,
+        ctx: RunContext,
+        pdir: Path,
+        evidence_path: Path,
+        result: PhaseResult,
+    ) -> None:
+        """Consume machine-readable geology assigned to Phase 03 by the input register."""
+
+        support_path = (
+            pdir
+            / "06_Source_Materials_and_Prospectivity"
+            / naming.data_name(
+                ctx.config.data_prefix,
+                "Registered_Geological_Support",
+                crs_or_param=naming.epsg_tag(ctx.config.target_epsg),
+                version=1,
+                ext="gpkg",
+            )
+        )
+        support_written = False
+        for record in self.records(ctx):
+            suffix = Path(record.filename).suffix.casefold()
+            role = record.processing_role
+            if suffix == ".shp" and role in {
+                "mapped-alteration-polygon",
+                "mapped-mineralization-polygon",
+            }:
+                import geopandas as gpd
+
+                source = ctx.phase00_input_path(record)
+                raw = gpd.read_file(source)
+                if raw.crs is None:
+                    raise ValueError(f"registered vector input has no CRS: {record.filename}")
+                raw = raw[raw.geometry.notna() & ~raw.geometry.is_empty].copy()
+                if not len(raw):
+                    self._notes.append(
+                        f"Registered input #{record.no} contains no usable geometry: "
+                        f"{record.filename}"
+                    )
+                    continue
+                if role == "mapped-mineralization-polygon":
+                    target = "prospectivity_target_zones_polygon"
+                    existing = vector_io.read_layer(evidence_path, target)
+                    start = len(existing) + 1
+                    prepared = self._prepare_evidence_gdf(
+                        raw,
+                        target,
+                        target_epsg=ctx.config.target_epsg,
+                        input_no=str(record.no),
+                        evidence_type="mapped mineralization zone",
+                        filename=record.filename,
+                        source_group=record.evidence_group,
+                        limitation=(
+                            "Mapped field mineralization zone; geometry and interpretation "
+                            "require field and analytical confirmation"
+                        ),
+                        feature_id_start=start,
+                        replace_feature_ids=True,
+                    )
+                    vector_io.write_layer(prepared, evidence_path, layer=target, mode="a")
+                    if target not in self._ingested_layers:
+                        self._ingested_layers.append(target)
+                    continue
+
+                alteration = raw.to_crs(epsg=ctx.config.target_epsg)
+                alteration["source_raw_input_no"] = str(record.no)
+                alteration["source_raw_filename"] = record.filename
+                alteration["source_group"] = record.evidence_group
+                alteration["processing_phase"] = self.id
+                alteration["evidence_type"] = "mapped alteration zone"
+                alteration["validation_status"] = "Preliminary mapped support"
+                alteration["limitation"] = (
+                    "Mapped alteration zone; usable for desktop targeting and subject to "
+                    "field and analytical confirmation"
+                )
+                vector_io.write_layer(
+                    alteration,
+                    support_path,
+                    layer="mapped_alteration_polygon",
+                    mode="a" if support_written else "w",
+                )
+                support_written = True
+                if "mapped_alteration_polygon" not in self._ingested_layers:
+                    self._ingested_layers.append("mapped_alteration_polygon")
+                continue
+            if suffix != ".gpkg":
+                continue
+            source = ctx.phase00_input_path(record)
+            source_layers = vector_io.list_gpkg_layers(source)
+            consumed_layers: set[str] = set()
+            for source_layer, target in _REGISTERED_GEOLOGY_TARGETS.items():
+                actual = next(
+                    (name for name in source_layers if name.casefold() == source_layer.casefold()),
+                    None,
+                )
+                if actual is None:
+                    continue
+                raw = vector_io.read_layer(source, actual)
+                if "confidence" in raw:
+                    raw["source_confidence"] = raw["confidence"]
+                    raw = raw.drop(columns="confidence")
+                existing = vector_io.read_layer(evidence_path, target)
+                start = len(existing) + 1
+                prepared = self._prepare_evidence_gdf(
+                    raw,
+                    target,
+                    target_epsg=ctx.config.target_epsg,
+                    input_no=str(record.no),
+                    evidence_type="registered geological mapping",
+                    filename=record.filename,
+                    source_group=record.evidence_group,
+                    limitation=(
+                        "Preliminary digitised mapping; usable for desktop targeting and subject "
+                        "to field verification"
+                    ),
+                    feature_id_start=start,
+                    replace_feature_ids=True,
+                )
+                feature_ids = self._area_feature_ids(ctx, target, start, len(prepared))
+                if feature_ids is not None:
+                    prepared["feature_id"] = feature_ids
+                existing_signatures = set(existing.geometry.to_wkb())
+                fresh = prepared[~prepared.geometry.to_wkb().isin(existing_signatures)]
+                if len(fresh):
+                    vector_io.write_layer(fresh, evidence_path, layer=target, mode="a")
+                    if target not in self._ingested_layers:
+                        self._ingested_layers.append(target)
+                consumed_layers.add(actual)
+
+            for source_layer in _REGISTERED_ALTERATION_LAYERS:
+                actual = next(
+                    (name for name in source_layers if name.casefold() == source_layer.casefold()),
+                    None,
+                )
+                if actual is None:
+                    continue
+                alteration = vector_io.read_layer(source, actual).to_crs(
+                    epsg=ctx.config.target_epsg
+                )
+                alteration = alteration[alteration.geometry.notna()].copy()
+                alteration = alteration[~alteration.geometry.is_empty].reset_index(drop=True)
+                if len(alteration):
+                    prefix = (
+                        "BUD-ALT"
+                        if str(ctx.config.storage_path) == "buduunkhad"
+                        else f"{ctx.config.project.data_prefix_code}-ALT"
+                    )
+                    alteration["feature_id"] = [
+                        f"{prefix}-{index:04d}" for index in range(1, len(alteration) + 1)
+                    ]
+                    alteration["source_raw_input_no"] = str(record.no)
+                    alteration["source_raw_filename"] = record.filename
+                    alteration["source_group"] = record.evidence_group
+                    alteration["processing_phase"] = self.id
+                    alteration["validation_status"] = "Preliminary mapped support"
+                    alteration["limitation"] = (
+                        "Preliminary digitised alteration; usable for desktop targeting and "
+                        "subject to field verification"
+                    )
+                    vector_io.write_layer(
+                        alteration,
+                        support_path,
+                        layer="mapped_alteration_polygon",
+                        mode="a" if support_written else "w",
+                    )
+                    support_written = True
+                    if "mapped_alteration_polygon" not in self._ingested_layers:
+                        self._ingested_layers.append("mapped_alteration_polygon")
+                consumed_layers.add(actual)
+
+            ignored = {
+                name
+                for name in source_layers
+                if name.casefold() in {"license_boundary", "license_boundary_1km_buffer"}
+            }
+            consumed_layers.update(ignored)
+            unresolved = sorted(set(source_layers) - consumed_layers)
+            if unresolved:
+                self._notes.append(
+                    f"Registered input #{record.no}: retained but did not map unrecognized "
+                    f"layer(s) into the Phase 03 schema: {', '.join(unresolved)}"
+                )
+        if support_written:
+            result.add_output(support_path)
+
+    def _ingest_configured_field_source(
+        self, ctx: RunContext, evidence_path: Path
+    ) -> tuple[Path, ...]:
+        """Ingest an explicitly configured field campaign and retain its delivered layers."""
+
+        import fiona
+        import geopandas as gpd
+        import pandas as pd
+
+        root = ctx.config.phase03_field_root
+        if root is None:
+            return ()
+        root = Path(root)
+        if not root.is_dir():
+            raise ValueError(f"configured Phase 03 field source does not exist: {root}")
+
+        waypoints = []
+        tracks = []
+        sources = sorted(root.rglob("*.gpx"))
+        for source in sources:
+            try:
+                layers = set(fiona.listlayers(source))
+                if "waypoints" in layers:
+                    frame = gpd.read_file(source, layer="waypoints")
+                    if len(frame):
+                        frame["source_file"] = source.relative_to(root).as_posix()
+                        waypoints.append(frame)
+                if "tracks" in layers:
+                    frame = gpd.read_file(source, layer="tracks")
+                    if len(frame):
+                        frame["source_file"] = source.relative_to(root).as_posix()
+                        tracks.append(frame)
+            except Exception as exc:
+                raise ValueError(f"configured GPX source is unreadable: {source}: {exc}") from exc
+
+        def combine(frames):
+            if not frames:
+                return None
+            combined = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+                pd.concat(frames, ignore_index=True),
+                geometry="geometry",
+                crs=frames[0].crs,
+            )
+            combined = combined[combined.geometry.notna() & ~combined.geometry.is_empty].copy()
+            combined["_geometry_key"] = combined.geometry.to_wkb(hex=True)
+            return combined.drop_duplicates("_geometry_key").drop(columns="_geometry_key")
+
+        waypoint_frame = combine(waypoints)
+        track_frame = combine(tracks)
+
+        def append(frame, layer: str, evidence_type: str, limitation: str) -> int:
+            if frame is None or not len(frame):
+                return 0
+            existing = vector_io.read_layer(evidence_path, layer)
+            start = len(existing) + 1
+            prefix = next(spec[2] for spec in EVIDENCE_LAYERS if spec[0] == layer)
+            if str(ctx.config.storage_path) != "buduunkhad" and prefix.startswith("BUD-"):
+                prefix = f"{ctx.config.project.data_prefix_code}-{prefix.removeprefix('BUD-')}"
+            prepared_source = frame.copy()
+            prepared_source["feature_id"] = [
+                f"{prefix}-{number:04d}" for number in range(start, start + len(frame))
+            ]
+            prepared = self._prepare_evidence_gdf(
+                prepared_source,
+                layer,
+                target_epsg=ctx.config.target_epsg,
+                evidence_type=evidence_type,
+                filename="configured GPX field campaign",
+                source_group="Phase 03 configured field source",
+                limitation=limitation,
+                feature_id_start=start,
+                replace_feature_ids=True,
+                validation_status="Executed contractor field campaign",
+                confidence="Medium",
+            )
+            area_ids = self._area_feature_ids(ctx, layer, start, len(prepared))
+            if area_ids is not None:
+                prepared["feature_id"] = area_ids
+            vector_io.write_layer(prepared, evidence_path, layer=layer, mode="a")
+            if layer not in self._ingested_layers:
+                self._ingested_layers.append(layer)
+            return len(prepared)
+
+        route_count = append(
+            track_frame,
+            "source_material_route_line",
+            "executed field traverse",
+            "Recorded GNSS traverse; route access does not establish vehicle suitability or "
+            "seasonal safety",
+        )
+        observation_count = append(
+            waypoint_frame,
+            "source_material_observation_point",
+            "field waypoint observation",
+            "Waypoint labels are retained exactly; unlabeled or coded points require field-log "
+            "reconciliation",
+        )
+
+        occurrence_count = 0
+        if waypoint_frame is not None and "name" in waypoint_frame:
+            labels = waypoint_frame["name"].fillna("").astype(str)
+
+            def names_mineral_occurrence(value: str) -> bool:
+                tokens = set(re.sub(r"[^a-z0-9]+", " ", value.casefold()).split())
+                return bool(
+                    "au" in tokens
+                    or "occur" in tokens
+                    or "qv" in tokens
+                    or ("q" in tokens and bool(tokens & {"mag", "vein"}))
+                )
+
+            mineralized = waypoint_frame[labels.map(names_mineral_occurrence)].copy()
+            occurrence_count = append(
+                mineralized,
+                "mineral_occurrences_point",
+                "labelled mineral occurrence",
+                "Occurrence classification follows the supplied waypoint label only; commodity, "
+                "geometry and significance require field-log and assay reconciliation",
+            )
+
+        boundary = self._load_boundary_aoi(ctx)
+        delivered = field_deliveries.read_field_delivery(
+            root,
+            target_epsg=ctx.config.target_epsg,
+            boundary=boundary,
+        )
+        support_path = (
+            evidence_path.parents[1]
+            / "06_Source_Materials_and_Prospectivity"
+            / ctx.data_name(
+                "Registered_Geological_Support",
+                crs_or_param=f"EPSG{ctx.config.target_epsg}",
+                ext="gpkg",
+            )
+        )
+        support_path.unlink(missing_ok=True)
+        support_written = False
+        canonical: dict[str, list] = {}
+        mapped_alteration = []
+        mapped_geochemistry = []
+
+        for item in delivered:
+            frame = item.frame
+            if len(frame):
+                vector_io.write_layer(
+                    frame,
+                    support_path,
+                    layer=item.support_layer,
+                    mode="a" if support_written else "w",
+                )
+                support_written = True
+            role = item.evidence_role
+            if role == "mapped_alteration_polygon":
+                mapped_alteration.append(frame)
+            elif role == "mapped_geochemical_anomaly_polygon":
+                identity = field_deliveries.geochemical_identity(item.source)
+                enriched = frame.copy()
+                if identity is not None:
+                    enriched["element"], enriched["threshold"], enriched["threshold_unit"] = (
+                        identity[0],
+                        identity[1],
+                        identity[2],
+                    )
+                mapped_geochemistry.append(enriched)
+            elif role == "mixed_structure_line":
+                type_column = next(
+                    (column for column in frame.columns if str(column).casefold() == "type"),
+                    None,
+                )
+                if type_column is None:
+                    canonical.setdefault("dyke_vein_line", []).append(frame)
+                else:
+                    fault = (
+                        frame[type_column].astype(str).str.contains("fault", case=False, na=False)
+                    )
+                    canonical.setdefault("faults_structures_line", []).append(frame[fault])
+                    canonical.setdefault("dyke_vein_line", []).append(frame[~fault])
+            elif role in {name for name, _geometry, _prefix in EVIDENCE_LAYERS}:
+                canonical.setdefault(role, []).append(frame)
+
+            if item.invalid_geometries or item.null_geometries or item.clipped_features:
+                self._notes.append(
+                    f"{item.relative_path}: repaired {item.invalid_geometries} invalid, removed "
+                    f"{item.null_geometries} null, retained {item.retained_features}/"
+                    f"{item.source_features}, and clipped {item.clipped_features} feature(s) "
+                    "to the licence."
+                )
+
+        def combined(frames):
+            available = [frame for frame in frames if len(frame)]
+            if not available:
+                return None
+            return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+                pd.concat(available, ignore_index=True, sort=False),
+                geometry="geometry",
+                crs=available[0].crs,
+            )
+
+        for frames, layer_name in (
+            (mapped_alteration, "mapped_alteration_polygon"),
+            (mapped_geochemistry, "mapped_geochemical_anomaly_polygon"),
+        ):
+            merged = combined(frames)
+            if merged is None:
+                continue
+            vector_io.write_layer(
+                merged,
+                support_path,
+                layer=layer_name,
+                mode="a" if support_written else "w",
+            )
+            support_written = True
+
+        routed_counts: dict[str, int] = {}
+        for layer, frames in sorted(canonical.items()):
+            merged = combined(frames)
+            if merged is None:
+                continue
+            routed_counts[layer] = append(
+                merged,
+                layer,
+                "executed contractor field evidence",
+                "Received contractor field/interpreted evidence; geometries repaired and clipped "
+                "to the licence; analytical and interpretive claims remain source-attributed",
+            )
+
+        self._notes.append(
+            f"Configured field source consumed {len(sources)} GPX and {len(delivered)} shapefile "
+            f"source(s): {route_count} GPX route(s), {observation_count} GPX waypoint(s), "
+            f"{occurrence_count} labelled GPX occurrence(s); canonical routing "
+            + ", ".join(f"{layer} {count}" for layer, count in routed_counts.items())
+            + "."
+        )
+        return (support_path,) if support_written else ()
 
     def _ingest_human_layers(self, ctx: RunContext, evidence_path: Path) -> None:
         """Ingest exact manifest-authorized layers; directory proximity has no authority."""
@@ -855,6 +1295,11 @@ class Phase03GeologySynthesis(Phase):
         # source group, limitation - are deliberately different for each registration, so any
         # comparison that included them would find nothing to collapse.
         written_geometry: dict[str, set[bytes]] = {}
+        for target in layer_names - reserved:
+            existing = vector_io.read_layer(evidence_path, target)
+            if len(existing):
+                written_geometry[target] = set(existing.geometry.to_wkb())
+                next_feature_number[target] = len(existing) + 1
         selected = ctx.evidence_for("03", mode=EvidenceExecutionMode.SUPPORT_EVIDENCE)
         for resolved in selected:
             record = resolved.record
@@ -865,13 +1310,6 @@ class Phase03GeologySynthesis(Phase):
                 record.evidence_id
             )
             resolved.verify_current_artifact()
-            if record.origin is EvidenceOrigin.PHASE03_AI_HANDOFF:
-                self._standalone_evidence.append(resolved)
-                self._notes.append(
-                    "Accepted AI handoff evidence remains standalone and provenance-preserving: "
-                    f"{record.evidence_id}:{record.layer_name}"
-                )
-                continue
             target = record.target_layer_name
             if target is None and record.evidence_role in _STANDALONE_PHASE03_ROLES:
                 self._standalone_evidence.append(resolved)
@@ -906,6 +1344,9 @@ class Phase03GeologySynthesis(Phase):
                 feature_id_start=feature_id_start,
                 replace_feature_ids=True,
             )
+            feature_ids = self._area_feature_ids(ctx, target, feature_id_start, len(gdf))
+            if feature_ids is not None:
+                gdf["feature_id"] = feature_ids
             seen = written_geometry.setdefault(target, set())
             signature = gdf.geometry.to_wkb()
             fresh = gdf[~signature.isin(seen)]
@@ -983,6 +1424,8 @@ class Phase03GeologySynthesis(Phase):
         limitation: str = HISTORICAL_LIMITATION,
         feature_id_start: int = 1,
         replace_feature_ids: bool = False,
+        validation_status: str = HISTORICAL_VALIDATION,
+        confidence: str = "Needs verification",
     ):
         """Enforce ``target_epsg``, promote to the layer's Multi* geometry, stamp mandatory
         provenance fields, mint ``feature_id`` where missing/blank, and reindex to *exactly* the
@@ -1054,8 +1497,8 @@ class Phase03GeologySynthesis(Phase):
         setdefault("source_scale", scale or _declared_source_scale(gdf))
         gdf["geometry_type"] = geom_type.lower().replace("multi", "")
         setdefault("evidence_type", evidence_type)
-        setdefault("validation_status", HISTORICAL_VALIDATION)
-        setdefault("confidence", "Needs verification")
+        setdefault("validation_status", validation_status)
+        setdefault("confidence", confidence)
         setdefault("limitation", limitation)
         setdefault("processing_version", naming.version_tag(1))
         setdefault("reviewer", "")
@@ -1293,203 +1736,20 @@ class Phase03GeologySynthesis(Phase):
             boundary_gdf = self._load_boundary_aoi(ctx)
             if boundary_gdf is not None:
                 boundary = tuple(boundary_gdf.geometry)
-
-        def layer_geometries(layer_name: str) -> tuple:
-            if ctx.dry_run or layer_name not in self._evidence_layers:
-                return ()
-            gdf = vector_io.read_layer(evidence_path, layer_name)
-            if gdf.crs is None or gdf.crs.to_epsg() != cfg.target_epsg:
-                raise ValueError(f"Phase 03 map layer {layer_name} is not in the target CRS")
-            return tuple(geometry for geometry in gdf.geometry if not geometry.is_empty)
-
-        rings = layer_geometries(_CMCS_BUFFER_LAYER)
-        metallogenic = layer_geometries("metallogenic_zones_polygon")
-        ore_context = layer_geometries("ore_district_node_context_polygon")
-        occurrences = (
-            *layer_geometries("cmcs_nearest_occurrences_point"),
-            *layer_geometries("mineralized_points_point"),
-        )
-
-        regional_layers = [
-            pdf_map.MapLayer(
-                name="25 km context rings",
-                geometries=rings,
-                stroke=(0.45, 0.45, 0.45),
-                line_width=0.8,
-                dashed=True,
-            ),
-            pdf_map.MapLayer(
-                name="Metallogenic context",
-                geometries=metallogenic,
-                stroke=(0.40, 0.05, 0.55),
-                fill=(0.88, 0.72, 0.92),
-                line_width=1.0,
-            ),
-            pdf_map.MapLayer(
-                name="Ore district/node context",
-                geometries=ore_context,
-                stroke=(0.72, 0.32, 0.00),
-                fill=(0.96, 0.78, 0.56),
-                line_width=1.0,
-            ),
-            pdf_map.MapLayer(
-                name="Licence boundary",
-                geometries=boundary,
-                stroke=(0.05, 0.16, 0.55),
-                line_width=1.8,
-            ),
-        ]
-        regional_path = (
-            pdir
-            / "03_Regional_Metallogenic_1M500K"
-            / naming.data_name(
-                cfg.data_prefix,
-                "RegionalMetallogenic_Context_Map",
-                version=1,
-                ext="pdf",
-            )
-        )
-        pdf_map.write_map_pdf(
-            regional_path,
-            title="Phase 3 Regional Metallogenic Context Map",
-            subtitle=f"{cfg.project.project_code} / {cfg.project.name} - regional context only",
+        for path in geology_synthesis.write_context_maps(
+            pdir,
+            evidence_path,
+            self._evidence_layers,
+            boundary,
+            target_epsg=cfg.target_epsg,
+            data_prefix=cfg.data_prefix,
+            project_code=cfg.project.project_code,
+            project_name=cfg.project.name,
             crs_label=cfg.crs.target_authority,
             run_id=ctx.run_id,
-            layers=tuple(regional_layers),
-            notes=(
-                "Only exact manifest-authorized metallogenic geometry is drawn.",
-                (
-                    "No reviewed metallogenic zone geometry is present; the map records that gap."
-                    if not metallogenic and not ore_context
-                    else "Regional geometry remains historical/contextual support evidence."
-                ),
-            ),
-            footer="Historical/contextual support only - not mineralization proof.",
-            empty_message=(
-                "Dry-run layout only; no source geometry was opened."
-                if ctx.dry_run
-                else "No usable regional context geometry was available."
-            ),
-        )
-        result.add_output(regional_path)
-
-        cmcs_layers = [
-            pdf_map.MapLayer(
-                name="CMCS 5/10/20/25 km rings",
-                geometries=rings,
-                stroke=(0.42, 0.42, 0.42),
-                line_width=0.9,
-                dashed=True,
-            ),
-            pdf_map.MapLayer(
-                name="Context occurrences",
-                geometries=occurrences,
-                stroke=(0.75, 0.05, 0.05),
-                fill=(0.92, 0.15, 0.15),
-                line_width=1.0,
-            ),
-            pdf_map.MapLayer(
-                name="Licence boundary",
-                geometries=boundary,
-                stroke=(0.05, 0.16, 0.55),
-                line_width=1.8,
-            ),
-        ]
-        cmcs_path = (
-            pdir
-            / _CMCS_FOLDER
-            / naming.data_name(cfg.data_prefix, "CMCS_Context_Map", version=1, ext="pdf")
-        )
-        pdf_map.write_map_pdf(
-            cmcs_path,
-            title="Phase 3 CMCS/MRPAM Context Map",
-            subtitle=f"{cfg.project.project_code} / {cfg.project.name} - 5/10/20/25 km context",
-            crs_label=cfg.crs.target_authority,
-            run_id=ctx.run_id,
-            layers=tuple(cmcs_layers),
-            notes=(
-                "The 25 km ring is an occurrence-coverage tool, not a mineralization boundary.",
-                (
-                    "No external CMCS occurrence geometry is present; available registered points only."
-                    if not occurrences
-                    else "Displayed occurrences remain historical/contextual support evidence."
-                ),
-            ),
-            footer="Context only - not proof of mineralization inside the licence.",
-            empty_message=(
-                "Dry-run layout only; no source geometry was opened."
-                if ctx.dry_run
-                else "No usable CMCS context geometry was available."
-            ),
-        )
-        result.add_output(cmcs_path)
-
-    # ---- geologist-facing synthesis workspace ----------------------------------- #
-
-    #: Evidence layer -> layer-tree group. The 17 layers are one flat GeoPackage; a geological
-    #: argument is read scale by scale, so the tree restores the order the evidence was gathered
-    #: in - regional context first, local detail next, occurrences and prospectivity last.
-    _SYNTHESIS_GROUPS: dict[str, str] = {
-        "license_boundary": "00_PROJECT_CONTROL",
-        _CMCS_BUFFER_LAYER: "00_PROJECT_CONTROL",
-        "tectonic_terrane_context_polygon": "01_TECTONIC_TERRANE",
-        "metallogenic_zones_polygon": "02_REGIONAL_METALLOGENY",
-        "ore_district_node_context_polygon": "02_REGIONAL_METALLOGENY",
-        "geology_units_200k_polygon": "03_REGIONAL_GEOLOGY_200K",
-        "geology_units_50k_polygon": "04_LOCAL_GEOLOGY_50K",
-        "faults_structures_line": "04_LOCAL_GEOLOGY_50K",
-        "intrusive_contacts_line": "04_LOCAL_GEOLOGY_50K",
-        "dyke_vein_line": "04_LOCAL_GEOLOGY_50K",
-        "mineral_occurrences_point": "05_MINERAL_OCCURRENCES",
-        "mineralized_points_point": "05_MINERAL_OCCURRENCES",
-        "prospectivity_target_zones_polygon": "06_HISTORICAL_PROSPECTIVITY",
-        "source_material_observation_point": "06_HISTORICAL_PROSPECTIVITY",
-        "source_material_route_line": "06_HISTORICAL_PROSPECTIVITY",
-        "source_material_trench_pit_point": "06_HISTORICAL_PROSPECTIVITY",
-        "cmcs_nearest_occurrences_point": "07_CMCS_MRPAM_CONTEXT",
-    }
-
-    #: Symbology per evidence layer: (colour, width/size in mm). Geology polygons read as outlines
-    #: rather than fills because they are stacked under occurrences and structure, and a filled
-    #: 162-unit lithology map hides everything a geologist opened the project to compare it against.
-    _SYNTHESIS_SYMBOLS: dict[str, tuple[str, float]] = {
-        "license_boundary": ("227,26,28,255", 0.8),
-        _CMCS_BUFFER_LAYER: ("120,120,120,255", 0.4),
-        "tectonic_terrane_context_polygon": ("90,60,150,255", 0.7),
-        "metallogenic_zones_polygon": ("102,13,140,255", 0.6),
-        "ore_district_node_context_polygon": ("160,80,180,255", 0.5),
-        "geology_units_200k_polygon": ("140,120,90,255", 0.3),
-        "geology_units_50k_polygon": ("110,90,60,255", 0.3),
-        "faults_structures_line": ("20,20,20,255", 0.5),
-        "intrusive_contacts_line": ("200,60,20,255", 0.5),
-        "dyke_vein_line": ("230,120,20,255", 0.35),
-        "mineral_occurrences_point": ("200,20,20,255", 2.2),
-        "mineralized_points_point": ("240,140,0,255", 2.4),
-        "prospectivity_target_zones_polygon": ("20,140,80,255", 0.7),
-        "source_material_observation_point": ("40,90,190,255", 1.6),
-        "source_material_route_line": ("40,90,190,255", 0.3),
-        "source_material_trench_pit_point": ("120,60,20,255", 1.8),
-        "cmcs_nearest_occurrences_point": ("150,20,150,255", 2.0),
-    }
-
-    #: Phase 02 products carried into 08_PHASE2_SUPPORT: (filename marker, display name, ramp).
-    #: A deliberate handful, not the ~80 Phase 02 emits - this group exists to test a geological
-    #: reading against remote-sensing support, and the full index belongs in the Phase 02 project.
-    _PHASE02_SUPPORT: tuple[tuple[str, str, str | None], ...] = (
-        ("ALOS-PALSAR_DEM_12p5m_UTM47N_Clip5km", "Terrain (ALOS-PALSAR DEM)", "terrain"),
-        ("ALOS-PALSAR_DEM_12p5m_UTM47N_Hillshade_Az315", "Hillshade 315 deg", None),
-        ("ASTER_Alteration_Support_Class", "ASTER alteration support class", "intensity"),
-        ("ASTER_Porphyry_Target_Score", "ASTER alteration score", "intensity"),
-        ("Sentinel2_Geology_RGB_B12_B08_B03", "Sentinel-2 geological composite", "rgb"),
-        ("KOMPSAT2_Pansharpened_Orthobasemap", "KOMPSAT-2 pansharpened basemap", "rgb"),
-    )
-
-    #: Phase 02 vector support: (filename marker, colour, width).
-    _PHASE02_SUPPORT_VECTORS: tuple[tuple[str, str, float], ...] = (
-        ("KOMPSAT2_Lineament_Outcrop_Interpretation", "180,20,180,255", 0.4),
-        ("DEM_Lineament_Draft", "150,60,150,255", 0.3),
-        ("DEM_Drainage_Network", "30,120,220,255", 0.3),
-    )
+            dry_run=ctx.dry_run,
+        ):
+            result.add_output(path)
 
     def _write_synthesis_project(
         self,
@@ -1526,7 +1786,7 @@ class Phase03GeologySynthesis(Phase):
             if layer not in self._evidence_layers:
                 continue
             count = self._layer_feature_counts.get(layer, 0)
-            colour, size = self._SYNTHESIS_SYMBOLS[layer]
+            colour, size = geology_synthesis.SYNTHESIS_SYMBOLS[layer]
             if geometry.endswith("Polygon"):
                 symbol = qgis_project.polygon_outline(
                     colour, size, dash=layer == _CMCS_BUFFER_LAYER
@@ -1544,7 +1804,7 @@ class Phase03GeologySynthesis(Phase):
                     geometry=geometry,
                     symbol=symbol,
                     visible=bool(count) and layer != _CMCS_BUFFER_LAYER,
-                    group=self._SYNTHESIS_GROUPS[layer],
+                    group=geology_synthesis.SYNTHESIS_GROUPS[layer],
                 )
             )
 
@@ -1580,14 +1840,15 @@ class Phase03GeologySynthesis(Phase):
         vectors = {p.name: p for p in phase02.rglob("*.gpkg")}
         terrain_name: str | None = None
 
-        for marker, display, ramp in self._PHASE02_SUPPORT:
+        for marker, display, ramp in geology_synthesis.PHASE02_SUPPORT:
             path = next((p for name, p in sorted(rasters.items()) if marker in name), None)
             if path is None:
                 continue
             if ramp == "rgb":
-                style = qgis_project.rgb_style()
+                low, high = display_range(path, bands=(1, 2, 3))
+                style = qgis_project.rgb_style(minimum=low, maximum=high)
             elif ramp is None:
-                style = qgis_project.gray_style(0.0, 255.0)
+                style = qgis_project.gray_style(*display_range(path))
             else:
                 style = qgis_project.pseudocolor_style(*display_range(path), ramp=ramp)
             if terrain_name is None and "DEM" in marker and "Clip" in marker:
@@ -1604,7 +1865,7 @@ class Phase03GeologySynthesis(Phase):
                 )
             )
 
-        for marker, colour, width in self._PHASE02_SUPPORT_VECTORS:
+        for marker, colour, width in geology_synthesis.PHASE02_SUPPORT_VECTORS:
             path = next((p for name, p in sorted(vectors.items()) if marker in name), None)
             if path is None:
                 continue
@@ -1769,9 +2030,8 @@ class Phase03GeologySynthesis(Phase):
                     "layer_name": record.layer_name,
                     "target_layer_name": record.target_layer_name or "",
                     "phase03_use": (
-                        "standalone-reviewed-support"
-                        if record.origin is EvidenceOrigin.PHASE03_AI_HANDOFF
-                        or record.target_layer_name is None
+                        "standalone-support"
+                        if record.target_layer_name is None
                         else "consolidated-legacy-schema-layer"
                     ),
                     "limitations": "; ".join(record.limitations),
@@ -2001,7 +2261,7 @@ class Phase03GeologySynthesis(Phase):
             "Preliminary Deposit Model and score-matrix templates emitted",
             RECORDED_ACCEPTANCE,
             decision=Decision.PENDING,
-            note="Template + 6-model evidence table + 8x6 score matrix emitted; missing values remain explicit data gaps until AI or source evidence completes them.",
+            note="Template + 6-model evidence table + 8x6 score matrix emitted; missing values remain explicit data gaps until source evidence completes them.",
         )
         report.add(
             "Geology-scan georeferencing acceptance evidence complete",
@@ -2157,7 +2417,7 @@ _PHASE3_NOTE = (
     '`validation_status = "Historical only"` and a `limitation` note; CMCS/MRPAM buffer hits\n'
     'are stamped "Context only — not proof of mineralization inside license".\n\n'
     "Optional specialist work in QGIS/Excel/Word may correct georeferencing, digitized features\n"
-    "or the deposit-model matrix. Automated outputs retain exact AI/source provenance and leave\n"
+    "or the deposit-model matrix. Automated outputs retain exact source provenance and leave\n"
     "unavailable observations empty rather than fabricating them.\n\n"
     "**Feature IDs (Appendix A):** `BUD-<PREFIX>-0001` via `concat('BUD-MIN-', lpad(@row_number,\n"
     "4,'0'))`. Prefixes: BUD-MET / BUD-GEO200 / BUD-GEO50 / BUD-STR / BUD-MIN / BUD-TGT /\n"

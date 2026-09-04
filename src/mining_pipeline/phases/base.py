@@ -171,6 +171,24 @@ class RunContext:
         wanted = set(numbers)
         return [r for r in self.register if r.no in wanted]
 
+    def phase00_input_path(self, record: InputRecord) -> Path:
+        """Resolve one registered input exactly as it was sealed by Phase 00."""
+
+        root = self.phase_dir("00").resolve()
+        candidate = (root / record.evidence_group / record.filename).resolve()
+        try:
+            candidate.relative_to(root)
+        except ValueError as exc:
+            raise FileNotFoundError(
+                f"registered input #{record.no} resolves outside the sealed Phase 00 archive"
+            ) from exc
+        if not candidate.is_file():
+            raise FileNotFoundError(
+                f"sealed Phase 00 input #{record.no} is missing: "
+                f"{record.evidence_group}/{record.filename}"
+            )
+        return candidate
+
     def evidence_for(
         self,
         phase_id: Literal["03", "04"],
@@ -288,6 +306,16 @@ class Phase(ABC):
         """
 
         return tuple(getattr(self, "_notes", ()))
+
+    def omit_required_products(self, *labels: str) -> None:
+        """Remove products whose run-specific prerequisite evidence is unavailable."""
+
+        excluded = set(labels)
+        self.required_products = tuple(
+            requirement
+            for requirement in self.required_products
+            if requirement.label not in excluded
+        )
 
     def prepare(self, ctx: RunContext) -> None:
         """Create the phase's folder tree. Safe to call repeatedly."""
@@ -431,6 +459,16 @@ class Phase(ABC):
         """Return configured input candidates that the phase could not consume."""
 
         return ()
+
+    def finalize_after_qaqc(
+        self,
+        ctx: RunContext,
+        report: QAQCReport,
+        qaqc_path: Path,
+    ) -> None:
+        """Finalize controls that must include the standard phase QA/QC log."""
+
+        del ctx, report, qaqc_path
 
     # ---- helpers for subclasses ------------------------------------------ #
 

@@ -14,6 +14,7 @@ from mining_pipeline.core.magnetic_processing import (
     MagneticTrialSettings,
     _detect_production_lines,
     _fourth_difference_noise,
+    _production_observations,
     _run_converter,
     _survey_axis,
 )
@@ -26,11 +27,21 @@ from mining_pipeline.core.magnetics import (
 from mining_pipeline.core.magnetics.acquisition import build_export_cache, discover_campaign
 from mining_pipeline.core.magnetics.contracts import CampaignSettings
 from mining_pipeline.core.magnetics.corrections import (
+    _level_network_complete,
     apply_base_correction,
     apply_vendor_compensation,
     igrf14,
+    parse_base_files,
 )
-from mining_pipeline.core.magnetics.qaqc import _apply_precision_navigation
+from mining_pipeline.core.magnetics.ground import (
+    _parse_gsm_walking_file,
+    estimate_dem_vertical_alignment,
+)
+from mining_pipeline.core.magnetics.interpretation import _cv_metrics
+from mining_pipeline.core.magnetics.qaqc import (
+    _apply_precision_navigation,
+    _detect_source_lines,
+)
 from mining_pipeline.core.magnetics.workflow import (
     _inversion_execution_allowed,
     apply_readiness_coverage,
@@ -83,10 +94,145 @@ def test_flight_geometry_drives_line_and_block_detection():
     )
 
 
+@pytest.mark.parametrize(
+    ("line_duration_s", "line_length_m", "acceptance"),
+    [
+        (300, 1_000.0, "CONFIGURED"),
+        (220, 650.0, "PROVISIONAL_SHORT_LINE"),
+    ],
+)
+def test_source_line_detection_separates_turns_and_retains_short_trials(
+    line_duration_s, line_length_m, acceptance
+):
+    inverse = Transformer.from_crs(32649, 4326, always_xy=True)
+    line_count = line_duration_s + 1
+    turn_count = 10
+    easting = np.concatenate(
+        (
+            np.full(line_count, 500_000.0),
+            np.linspace(500_000.0, 500_050.0, turn_count),
+            np.full(line_count, 500_050.0),
+        )
+    )
+    northing = np.concatenate(
+        (
+            np.linspace(5_500_000.0, 5_500_000.0 + line_length_m, line_count),
+            np.full(turn_count, 5_500_000.0 + line_length_m),
+            np.linspace(5_500_000.0 + line_length_m, 5_500_000.0, line_count),
+        )
+    )
+    longitude, latitude = inverse.transform(easting, northing)
+    gps = pd.DataFrame(
+        {
+            "timestamp": pd.date_range("2026-08-24T01:00:00Z", periods=len(easting), freq="1s"),
+            "Latitude": latitude,
+            "Longitude": longitude,
+            "Track": np.concatenate(
+                (
+                    np.zeros(line_count),
+                    np.full(turn_count, 20.0),
+                    np.full(line_count, 180.0),
+                )
+            ),
+            "SpeedOverGround": 6.0,
+        }
+    )
+
+    lines = _detect_source_lines("ACQU01", gps, 0.0, MagneticTrialSettings(target_epsg=32649))
+
+    assert len(lines) == 2
+    assert set(lines["line_acceptance"]) == {acceptance}
+
+
 def test_fourth_difference_noise_recovers_white_noise_scale():
     values = np.random.default_rng(42).normal(0, 0.2, 50_000)
 
     assert abs(_fourth_difference_noise(values) - 0.2) < 0.01
+
+
+def test_production_observation_fields_are_geopackage_safe(tmp_path):
+    import geopandas as gpd
+
+    from mining_pipeline.core.vector_io import write_layer
+
+    timestamps = pd.date_range("2026-08-24T01:00:00Z", periods=2, freq="1s")
+    frames = {
+        "ACQU01": pd.DataFrame(
+            {
+                "timestamp": timestamps,
+                "Latitude": [49.2, 49.20001],
+                "Longitude": [113.5, 113.50001],
+                "Mag": [59200.0, 59201.0],
+                "MagValid": [1, 1],
+                "source_stem": ["ACQU01", "ACQU01"],
+            }
+        )
+    }
+    gps = {"ACQU01": pd.DataFrame({"timestamp": timestamps, "Altitude": [1200.0, 1200.5]})}
+    lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "source_stem": ["ACQU01"],
+            "start_utc": [timestamps[0]],
+            "end_utc": [timestamps[-1]],
+            "line_id": ["MAG-L001"],
+            "block_id": ["MAG-B01"],
+        },
+        geometry=[None],
+        crs="EPSG:32649",
+    )
+
+    observations = _production_observations(frames, gps, lines, 32649)
+    folded = [column.casefold() for column in observations.columns]
+    assert len(folded) == len(set(folded))
+    assert {"latitude", "longitude", "mag_valid"}.issubset(observations.columns)
+    destination = tmp_path / "observations.gpkg"
+    write_layer(observations, destination, "production_observations")
+    assert len(gpd.read_file(destination, layer="production_observations")) == 2
+
+
+def test_production_observations_exclude_samples_failing_line_motion_mask():
+    import geopandas as gpd
+
+    timestamps = pd.date_range("2026-08-24T01:00:00Z", periods=5, freq="1s")
+    frames = {
+        "ACQU01": pd.DataFrame(
+            {
+                "timestamp": timestamps,
+                "Latitude": np.linspace(49.2, 49.20004, 5),
+                "Longitude": np.linspace(113.5, 113.50004, 5),
+                "Mag": np.arange(5, dtype=float) + 59_200.0,
+                "MagValid": 1,
+                "Track": [0.0, 0.0, 90.0, 0.0, 0.0],
+                "SpeedOverGround": [6.0, 6.0, 6.0, 12.0, 6.0],
+                "source_stem": "ACQU01",
+            }
+        )
+    }
+    gps = {"ACQU01": pd.DataFrame({"timestamp": timestamps, "Altitude": np.full(5, 1_200.0)})}
+    lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "source_stem": ["ACQU01"],
+            "start_utc": [timestamps[0]],
+            "end_utc": [timestamps[-1]],
+            "line_id": ["MAG-L001"],
+            "block_id": ["MAG-B01"],
+            "azimuth_deg": [0.0],
+            "survey_axis_deg": [0.0],
+            "heading_tolerance_deg": [25.0],
+        },
+        geometry=[None],
+        crs="EPSG:32649",
+    )
+
+    observations = _production_observations(
+        frames,
+        gps,
+        lines,
+        32649,
+        settings=MagneticTrialSettings(target_epsg=32649),
+    )
+
+    assert observations["mag_nt"].tolist() == [59_200.0, 59_201.0, 59_204.0]
 
 
 def test_phase10_discovers_every_native_magnetic_file(project):
@@ -199,9 +345,11 @@ def test_phase11_discovers_native_base_compensation_and_navigation(project):
     paths = (
         source / "survey" / "ACQU01.magdata",
         source / "base" / "base.csv",
+        source / "base" / "backup.BAS",
         source / "compensation" / "heading.csv",
         source / "navigation" / "trajectory.parquet",
         source / "survey" / "ACQU01_100Hz.csv",
+        source / "survey" / "notes.txt",
     )
     for path in paths:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -223,7 +371,13 @@ def test_phase11_discovers_native_base_compensation_and_navigation(project):
         for candidate in candidates
         if candidate.path and candidate.status is InputStatus.CONSUMED
     }
-    assert consumed == {"ACQU01.magdata", "base.csv", "heading.csv", "trajectory.parquet"}
+    assert consumed == {
+        "ACQU01.magdata",
+        "backup.BAS",
+        "base.csv",
+        "heading.csv",
+        "trajectory.parquet",
+    }
 
 
 def test_precision_navigation_requires_explicit_sensor_positions(tmp_path):
@@ -374,6 +528,90 @@ def test_base_correction_does_not_extrapolate_or_bridge_long_gaps():
     assert metrics["base_coverage_fraction"] == pytest.approx(2 / 3)
 
 
+def test_gsm_base_spike_is_removed_before_interpolation(tmp_path):
+    path = tmp_path / "Base_0806.txt"
+    rows = [
+        f"0000{seconds:02d}.0 {59100.0 if seconds == 25 else 59200.0:.2f} 99"
+        for seconds in range(0, 55, 5)
+    ]
+    path.write_text(
+        "/Gem Systems GSM-19 1104719 v7.0\n"
+        "/ID 1 file 12survey.b   06VIII26\n"
+        "/datum 59200.00\n/\n/time nT sq\n" + "\n".join(rows) + "\n",
+        encoding="utf-8",
+    )
+
+    base = parse_base_files((path,))
+
+    assert len(base) == 10
+    assert base["mag_nt"].eq(59200.0).all()
+    assert base.attrs["base_qc"]["base_spike_rejected"] == 1
+
+
+def test_line_out_rmse_is_pooled_over_squared_residual_energy():
+    metrics = _cv_metrics(
+        [
+            {"observations": 1, "rmse_nt": 3.0, "bias_nt": 1.0},
+            {"observations": 3, "rmse_nt": 5.0, "bias_nt": -1.0},
+        ]
+    )
+
+    assert metrics["lolo_rmse_nt"] == pytest.approx(np.sqrt((3.0**2 + 3 * 5.0**2) / 4))
+    assert metrics["lolo_mean_line_rmse_nt"] == pytest.approx(4.5)
+
+
+def test_level_network_requires_every_production_line_in_one_component():
+    disconnected = pd.DataFrame({"line_a": ["L1", "L2"], "line_b": ["T1", "T2"]})
+    connected = pd.DataFrame({"line_a": ["L1", "L2"], "line_b": ["T1", "T1"]})
+
+    assert not _level_network_complete(disconnected, {"L1", "L2"})
+    assert _level_network_complete(connected, {"L1", "L2"})
+
+
+def test_gsm19w_base_copies_are_parsed_and_utc_reconciled(tmp_path):
+    local = tmp_path / "Base_0928.txt"
+    utc = tmp_path / "Base.txt"
+    header = (
+        "/Gem Systems GSM-19W 2025007 v7.0\n"
+        "/ID 1 file 04survey.b   28 IX 25\n"
+        "/datum 58750.00\n/\n/time nT sq\n"
+    )
+    local.write_text(
+        header + "075454.0 58361.39 99\n075458.0 58361.83 99\n075502.0 58361.97 99\n",
+        encoding="utf-8",
+    )
+    utc.write_text(
+        header + "005454 58361.39 99\n005458 58361.83 99\n005502 58361.97 99\n",
+        encoding="utf-8",
+    )
+
+    frame = parse_base_files((local, utc))
+
+    assert frame["timestamp_utc"].dt.hour.tolist() == [0, 0, 0]
+    assert frame["mag_nt"].tolist() == [58361.39, 58361.83, 58361.97]
+    assert set(frame["base_source"].iloc[0].split(";")) == {"Base.txt", "Base_0928.txt"}
+    assert "earliest series" in frame["base_reconciliation"].iloc[0]
+
+
+def test_gsm19_base_parses_compact_roman_date(tmp_path):
+    path = tmp_path / "Base_0806.txt"
+    path.write_text(
+        "/Gem Systems GSM-19 1104719 v7.0\n"
+        "/ID 1 file 12survey.b   06VIII26\n"
+        "/datum 59250.00\n/\n/time nT sq\n"
+        "000002.0 59277.85 99\n000007.0 59277.83 99\n",
+        encoding="utf-8",
+    )
+
+    frame = parse_base_files((path,))
+
+    assert frame["timestamp_utc"].dt.strftime("%Y-%m-%dT%H:%M:%S%z").tolist() == [
+        "2026-08-06T00:00:02+0000",
+        "2026-08-06T00:00:07+0000",
+    ]
+    assert frame["mag_nt"].tolist() == [59277.85, 59277.83]
+
+
 @pytest.mark.parametrize("mode", ["scalar", "both"])
 def test_explicit_inversion_mode_runs_with_terrain_when_corrections_are_provisional(mode):
     assert _inversion_execution_allowed(
@@ -397,8 +635,10 @@ def test_campaign_discovery_assigns_every_supported_role(tmp_path):
     for relative in (
         "survey/flight.magdata",
         "base/base.csv",
+        "base/backup.BAS",
         "compensation/heading.csv",
         "navigation/trajectory.txt",
+        "survey/notes.csv",
     ):
         path = tmp_path / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -407,9 +647,124 @@ def test_campaign_discovery_assigns_every_supported_role(tmp_path):
     inputs = discover_campaign(tmp_path)
 
     assert [path.name for path in inputs.survey] == ["flight.magdata"]
-    assert [path.name for path in inputs.base] == ["base.csv"]
+    assert [path.name for path in inputs.base] == ["backup.BAS", "base.csv"]
     assert [path.name for path in inputs.vendor_compensation] == ["heading.csv"]
     assert [path.name for path in inputs.navigation] == ["trajectory.txt"]
+    assert [path.name for path in inputs.ignored] == ["notes.csv"]
+
+
+def test_campaign_discovers_and_parses_ground_survey_and_qaqc_report(tmp_path):
+    survey = tmp_path / "survey" / "flight.magdata"
+    ground = tmp_path / "ground" / "Walk_006_0806.txt"
+    report = tmp_path / "reports" / "Soronzon_QAQC_Negdsen_Tailan.docx"
+    survey.parent.mkdir(parents=True)
+    ground.parent.mkdir(parents=True)
+    report.parent.mkdir(parents=True)
+    survey.write_bytes(b"native")
+    report.write_bytes(b"report")
+    ground.write_text(
+        "/Gem Systems GSM-19W 2025006 v7.0\n"
+        "/ID 1 file 03survey.wm  06VIII26\n"
+        "/X Y elevation nT sq cor-nT sat time picket-x picket-y\n"
+        "0686163.33 5452991.98 000912 59466.73 99 000000.00 10 S 010113.0 * *\n"
+        "59442.08 i005 0686163.34 5452992.01 000912 59465.73 99 "
+        "000000.00 10 S 010114.0 * *\n",
+        encoding="utf-8",
+    )
+
+    inputs = discover_campaign(tmp_path)
+    frame = _parse_gsm_walking_file(ground)
+
+    assert inputs.survey == (survey,)
+    assert inputs.ground_survey == (ground,)
+    assert inputs.reports == (report,)
+    assert inputs.ignored == ()
+    assert len(inputs.consumed) == 3
+    assert frame["timestamp_utc"].dt.strftime("%Y-%m-%dT%H:%M:%S%z").tolist() == [
+        "2026-08-06T01:01:13+0000",
+        "2026-08-06T01:01:14+0000",
+    ]
+    assert frame["instrument_corrected_nt"].isna().tolist() == [True, False]
+    assert frame["mag_nt"].tolist() == [59466.73, 59465.73]
+
+
+def test_campaign_discovers_gsm_base_from_content_without_base_filename(tmp_path):
+    survey = tmp_path / "SRVY0-ACQU28.magdata"
+    base = tmp_path / "Proton magnetometer-08.31.txt"
+    survey.write_bytes(b"native")
+    base.write_text(
+        "\nGem Systems GSM-19T 1104708 BL45 Canada\n"
+        + "".join(f"{index:03d} .b archive entry\n" for index in range(18))
+        + "/Gem Systems GSM-19T 1104708 v7.0\n"
+        "/ID 1 file 06.b 31VIII26\n"
+        "/datum 59041.35\n"
+        "/60Hz AC filter\n"
+        "/12.1V\n"
+        "/tune initialize Y auto-tune Y 058.1uT\n"
+        "/115200bps\n"
+        "/BL45 10 III 2023\n"
+        "/time nT sq\n"
+        "015332.0 59177.94 99\n",
+        encoding="utf-8",
+    )
+
+    inputs = discover_campaign(tmp_path)
+
+    assert inputs.survey == (survey,)
+    assert inputs.base == (base,)
+    assert inputs.ignored == ()
+    parsed = parse_base_files(inputs.base)
+    assert parsed["timestamp_utc"].dt.strftime("%Y-%m-%dT%H:%M:%S%z").tolist() == [
+        "2026-08-31T01:53:32+0000"
+    ]
+    assert parsed["mag_nt"].tolist() == [59177.94]
+
+
+def test_ground_gps_estimates_stable_dem_vertical_alignment(tmp_path):
+    import geopandas as gpd
+    import rasterio
+    from affine import Affine
+    from shapely.geometry import box
+
+    survey = tmp_path / "Walk_006_0806.txt"
+    start = pd.Timestamp("2026-08-06T01:00:00Z")
+    rows = []
+    for index in range(120):
+        timestamp = (start + pd.Timedelta(seconds=index)).strftime("%H%M%S")
+        rows.append(f"500{index:03d}.0 5500000.0 126.0 59200.0 99 0.0 10 S {timestamp}.0 * *")
+    survey.write_text(
+        "/Gem Systems GSM-19W 2025006 v7.0\n"
+        "/ID 1 file 03survey.wm  06VIII26\n"
+        "/X Y elevation nT sq cor-nT sat time picket-x picket-y\n" + "\n".join(rows) + "\n",
+        encoding="utf-8",
+    )
+    dem = tmp_path / "dem.tif"
+    with rasterio.open(
+        dem,
+        "w",
+        driver="GTiff",
+        width=20,
+        height=10,
+        count=1,
+        dtype="float32",
+        crs="EPSG:32649",
+        transform=Affine(10, 0, 499_990, 0, -10, 5_500_050),
+    ) as dataset:
+        dataset.write(np.full((10, 20), 100.0, dtype="float32"), 1)
+    boundary = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        geometry=[box(499_900, 5_499_900, 500_200, 5_500_100)], crs="EPSG:32649"
+    )
+
+    offset, metrics = estimate_dem_vertical_alignment(
+        (survey,),
+        dem_path=dem,
+        boundary=boundary,
+        settings=CampaignSettings(target_epsg=32649),
+    )
+
+    assert offset == pytest.approx(26.0)
+    assert metrics["dem_vertical_offset_applied"] is True
+    assert metrics["dem_ground_offset_robust_sigma_m"] == pytest.approx(0.0)
 
 
 def test_normalized_campaign_runs_end_to_end_as_non_scoring_without_base(tmp_path):
@@ -467,6 +822,83 @@ def test_normalized_campaign_runs_end_to_end_as_non_scoring_without_base(tmp_pat
     assert result.observation_count_10hz == 303
     assert len(result.rasters) == 8
     assert all(path.is_file() and path.stat().st_size for path in result.outputs)
+    from openpyxl import load_workbook
+
+    workbook_path = next(path for path in result.outputs if path.suffix == ".xlsx")
+    workbook = load_workbook(workbook_path, read_only=False, data_only=True)
+    summary_sheet = workbook["summary"]
+    assert summary_sheet.freeze_panes == "A2"
+    assert summary_sheet.sheet_view.showGridLines is False
+    assert summary_sheet.column_dimensions["A"].width >= 46
+    assert summary_sheet.tables
+    assert summary_sheet["A1"].fill.fgColor.rgb == "FF1F4E78"
+    provenance_sheet = workbook["source_provenance"]
+    assert provenance_sheet["A2"].alignment.wrap_text is True
+    assert provenance_sheet["B2"].alignment.wrap_text is True
+    assert provenance_sheet.row_dimensions[2].height == 45
+
+
+def test_noncontemporaneous_base_does_not_empty_provisional_interpretation(tmp_path):
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    inverse = Transformer.from_crs(32649, 4326, always_xy=True)
+    rows = []
+    for line_number, easting in enumerate((500_000.0, 500_040.0, 500_080.0), start=1):
+        northing = np.linspace(5_500_000.0, 5_500_600.0, 41)
+        longitude, latitude = inverse.transform(np.full(len(northing), easting), northing)
+        for index, (lon, lat) in enumerate(zip(longitude, latitude, strict=True)):
+            rows.append(
+                {
+                    "line_id": f"MAG-L{line_number:03d}",
+                    "block_id": "MAG-B01",
+                    "timestamp_utc": pd.Timestamp("2026-08-24T01:00:00Z")
+                    + pd.Timedelta(seconds=len(rows)),
+                    "latitude": lat,
+                    "longitude": lon,
+                    "mag_nt": 59_210.0 + line_number + np.sin(index / 4),
+                    "mag_valid": 1,
+                    "track_deg": 0.0,
+                    "speed_knots": 6.0,
+                    "gps_altitude_m": 1_540.0,
+                }
+            )
+    source = tmp_path / "campaign"
+    source.mkdir()
+    pd.DataFrame(rows).to_csv(source / "survey.csv", index=False)
+    pd.DataFrame(
+        {
+            "timestamp_utc": pd.date_range("2026-08-06T00:00:00Z", periods=3, freq="5s"),
+            "mag_nt": [59_200.0, 59_201.0, 59_200.5],
+        }
+    ).to_csv(source / "base.csv", index=False)
+    boundary = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["licence"]},
+        geometry=[box(499_900, 5_499_900, 500_200, 5_500_700)],
+        crs="EPSG:32649",
+    )
+
+    result = process_campaign(
+        source_root=source,
+        output_dir=tmp_path / "deliverables",
+        cache_root=tmp_path / "cache",
+        project_name="Synthetic",
+        data_prefix="SYN",
+        target_epsg=32649,
+        boundary=boundary,
+        dem_path=None,
+        run_id="noncontemporaneous-base",
+        settings=CampaignSettings(target_epsg=32649, inversion_mode="off"),
+    )
+    observations = gpd.read_file(result.geopackage, layer="magnetic_observations_10hz")
+
+    assert result.status is CampaignStatus.PROVISIONAL_NON_SCORING
+    assert result.metrics["base_coverage_fraction"] == 0.0
+    assert result.metrics["base_corrected_observations"] == 0
+    assert result.metrics["base_uncorrected_observations"] == len(observations)
+    assert not observations["diurnal_correction_applied"].any()
+    assert observations["tmi_anomaly_nt"].notna().all()
+    assert all(path.is_file() and path.stat().st_size for path in result.rasters)
 
 
 def test_corrected_normalized_campaign_reaches_interpretation_ready(tmp_path):
@@ -566,7 +998,12 @@ def test_corrected_normalized_campaign_reaches_interpretation_ready(tmp_path):
         boundary=boundary,
         dem_path=dem,
         run_id="synthetic-corrected",
-        settings=CampaignSettings(target_epsg=32649, inversion_mode="off"),
+        settings=CampaignSettings(
+            target_epsg=32649,
+            inversion_mode="off",
+            sensor_qaqc_validated=True,
+            vertical_reference_validated=True,
+        ),
     )
 
     assert result.status is CampaignStatus.PRODUCTION
@@ -660,9 +1097,13 @@ def test_phase11_orchestration_attaches_campaign_and_keeps_qgis_portable(project
     assert any("Magnetic_Campaign_Manifest" in path.name for path in result.outputs)
     assert phase._readiness is not None
     assert phase._readiness["geophysics_complete"].tolist() == ["PENDING"]
-    for layer in read_qgz_layers(project_path):
-        datasource = layer["datasource"].partition("|")[0]
-        assert (project_path.parent / datasource).resolve().is_file()
+    projects = [path for path in result.outputs if path.suffix == ".qgz"]
+    assert project_path in projects and any("Magnetic_Interpretation" in p.name for p in projects)
+    for project in projects:
+        for layer in read_qgz_layers(project):
+            datasource = layer["datasource"].partition("|")[0]
+            resolved = (project.parent / datasource).resolve()
+            assert resolved.is_file(), f"{project.name} has an unresolvable layer: {datasource}"
 
 
 def test_simpeg_scalar_and_remanence_aware_inversions_run_on_synthetic_block(tmp_path):
@@ -729,6 +1170,128 @@ def test_simpeg_scalar_and_remanence_aware_inversions_run_on_synthetic_block(tmp
     assert model_path.is_file() and model_path.stat().st_size > 0
 
 
+def test_inversion_preparation_centres_read_only_dataframe_values():
+    import geopandas as gpd
+
+    from mining_pipeline.core.magnetics.inversion import _prepare
+
+    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "levelled_nt": [10.0, 12.0, 14.0],
+            "uncertainty_nt": [1.0, 1.0, 1.0],
+            "gps_altitude_m": [1_100.0, 1_101.0, 1_102.0],
+            "terrain_m": [1_050.0, 1_050.0, 1_050.0],
+            "igrf_total_nt": [59_200.0, 59_200.0, 59_200.0],
+            "igrf_inclination_deg": [69.0, 69.0, 69.0],
+            "igrf_declination_deg": [-8.8, -8.8, -8.8],
+        },
+        geometry=gpd.points_from_xy([500_000, 500_010, 500_020], [5_500_000] * 3),
+        crs="EPSG:32649",
+    )
+
+    prepared = _prepare(frame, CampaignSettings(target_epsg=32649))
+
+    assert prepared["observed"].tolist() == [-2.0, 0.0, 2.0]
+    assert frame["levelled_nt"].tolist() == [10.0, 12.0, 14.0]
+
+
+def test_inversion_mesh_resolution_uses_parallel_line_spacing_and_agl():
+    import geopandas as gpd
+
+    from mining_pipeline.core.magnetics.inversion import _mesh_resolution
+
+    records = []
+    geometry = []
+    for line_index, easting in enumerate((500_000.0, 500_050.0, 500_100.0, 500_150.0)):
+        for northing in np.linspace(5_500_000.0, 5_501_000.0, 21):
+            records.append({"line_id": f"L{line_index + 1}", "agl_m": 22.0})
+            geometry.append((easting, northing))
+    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        records,
+        geometry=gpd.points_from_xy(
+            [coordinates[0] for coordinates in geometry],
+            [coordinates[1] for coordinates in geometry],
+        ),
+        crs="EPSG:32649",
+    )
+
+    regional_cell, spacing, agl = _mesh_resolution(frame, regional=True)
+    target_cell, _, _ = _mesh_resolution(frame, regional=False)
+
+    assert spacing == pytest.approx(50.0)
+    assert agl == pytest.approx(22.0)
+    assert regional_cell == pytest.approx(25.0)
+    assert target_cell == pytest.approx(12.5)
+
+
+def test_inversion_scopes_disconnected_blocks_and_skips_underconstrained_ones():
+    import geopandas as gpd
+
+    from mining_pipeline.core.magnetics.inversion import _regional_inversion_scopes
+
+    records = []
+    geometry = []
+    for block_id, line_count, northing in (
+        ("MAG-B01", 4, 5_500_000.0),
+        ("MAG-B02", 3, 5_502_000.0),
+    ):
+        for line_number in range(line_count):
+            records.append(
+                {
+                    "block_id": block_id,
+                    "line_id": f"{block_id}-L{line_number + 1}",
+                }
+            )
+            geometry.append((500_000.0 + line_number * 50.0, northing))
+    observations = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        records,
+        geometry=gpd.points_from_xy(
+            [coordinates[0] for coordinates in geometry],
+            [coordinates[1] for coordinates in geometry],
+        ),
+        crs="EPSG:32649",
+    )
+
+    scopes, skipped = _regional_inversion_scopes(
+        observations,
+        None,
+        CampaignSettings(target_epsg=32649, inversion_min_lines_per_scope=4),
+    )
+
+    assert [scope[0] for scope in scopes] == ["block_MAG_B01"]
+    assert scopes[0][1]["block_id"].unique().tolist() == ["MAG-B01"]
+    assert skipped == ("MAG-B02",)
+
+
+def test_inversion_optimizer_diagnostics_distinguish_tolerance_and_iteration_limit():
+    from mining_pipeline.core.magnetics.inversion import _optimizer_diagnostics
+
+    optimizer = SimpleNamespace(
+        iter=8,
+        maxIter=8,
+        f=100.0,
+        f_last=100.1,
+        f0=1_000.0,
+        tolF=0.1,
+        xc=np.array([1.0, 2.0]),
+        x_last=np.array([1.0, 2.01]),
+        x0=np.array([0.0, 0.0]),
+        tolX=0.1,
+        g=np.array([1.0, 1.0]),
+        projection=lambda values: values,
+        tolG=0.1,
+    )
+    problem = SimpleNamespace(phi_d=2_000.0, phi_m=100.0, beta=1.0)
+
+    diagnostics = _optimizer_diagnostics(optimizer, problem)
+
+    assert diagnostics["iteration_limit_reached"] is True
+    assert diagnostics["function_tolerance_reached"] is True
+    assert diagnostics["step_tolerance_reached"] is True
+    assert diagnostics["gradient_tolerance_reached"] is False
+    assert diagnostics["optimizer_tolerance_reached"] is True
+
+
 def test_inversion_exports_qgis_depth_slices_and_point_z_voxels(tmp_path):
     import geopandas as gpd
     import rasterio
@@ -737,6 +1300,7 @@ def test_inversion_exports_qgis_depth_slices_and_point_z_voxels(tmp_path):
 
     from mining_pipeline.core.magnetics.inversion import _write_qgis_products
     from mining_pipeline.core.raster_writers import is_cog
+    from mining_pipeline.products.magnetics import _voxel_qgis_display
 
     mesh = TreeMesh(
         [[(20.0, 8)], [(20.0, 8)], [(20.0, 8)]],
@@ -793,3 +1357,50 @@ def test_inversion_exports_qgis_depth_slices_and_point_z_voxels(tmp_path):
         "depth_below_terrain_m",
     }.issubset(voxels.columns)
     assert voxels["depth_below_terrain_m"].between(0.0, 100.0).all()
+    subset, style = _voxel_qgis_display(((package, "3D inversion voxels"),))
+    assert subset == (
+        '(("susceptibility_percentile" >= 95 AND '
+        '"scalar_sensitivity_percentile" >= 25) OR '
+        '("mvi_amplitude_percentile" >= 95 AND "mvi_sensitivity_percentile" >= 25))'
+    )
+    assert [rule.description for rule in style.color_rules] == [
+        "P95-97.5",
+        "P97.5-99",
+        "P99-99.5",
+        "P99.5-99.9",
+        "P99.9-100",
+    ]
+    assert len({rule.color for rule in style.color_rules}) == 5
+    mvi_subset, mvi_style = _voxel_qgis_display(
+        ((package, "3D inversion voxels"),), model_kind="mvi"
+    )
+    assert mvi_subset == (
+        '(("mvi_amplitude_percentile" >= 95 AND "mvi_sensitivity_percentile" >= 25))'
+    )
+    assert all("susceptibility" not in rule.filter_expression for rule in mvi_style.color_rules)
+
+
+def test_base_correction_qgis_layers_are_explicit_and_colour_coded():
+    from mining_pipeline.core import qgis_project
+    from mining_pipeline.core.qgis_project import QgzLayer
+    from mining_pipeline.products.magnetics import _base_correction_qgis_layers
+
+    source = QgzLayer(
+        name="Magnetic Observations 10Hz",
+        source="campaign.gpkg|layername=magnetic_observations_10hz",
+        geometry="Point",
+    )
+
+    combined, corrected, unavailable = _base_correction_qgis_layers(source)
+
+    assert combined.visible is False
+    assert corrected.name == "Base correction applied"
+    assert corrected.group == "Base correction coverage"
+    assert corrected.subset_string == '"diurnal_correction_applied" = 1'
+    assert corrected.symbol == qgis_project.point_symbol("0,150,70,230", 1.4)
+    assert unavailable.name == "Base correction unavailable"
+    assert unavailable.group == "Base correction coverage"
+    assert unavailable.subset_string == '"diurnal_correction_applied" = 0'
+    assert unavailable.symbol == qgis_project.point_symbol("220,40,40,240", 1.4)
+    assert corrected.read_only is True
+    assert unavailable.read_only is True

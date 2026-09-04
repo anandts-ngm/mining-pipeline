@@ -33,6 +33,7 @@ __all__ = [
     "Analyte",
     "AssayLabError",
     "SgsCertificate",
+    "is_sgs_certificate_path",
     "read_sgs_certificate",
 ]
 
@@ -48,6 +49,23 @@ _PPM_PER_UNIT: dict[str, float] = {"PPM": 1.0, "PPB": 0.001, "%": 10_000.0, "PCT
 _ANALYTE = re.compile(r"^(?P<element>[A-Z][a-z]?)(?:\((?P<variant>\w+)\))?$")
 
 _NUMBER = re.compile(r"^[<>]?\s*-?\d+(?:\.\d+)?$")
+_SGS_JOB_IN_NAME = re.compile(r"(?<![A-Z0-9])UB\d{6}(?!\d)", re.IGNORECASE)
+
+
+def is_sgs_certificate_path(path: str | Path) -> bool:
+    """Whether a path has the received SGS certificate naming form.
+
+    SGS supplies both ``UB123456.csv`` and project-prefixed names such as
+    ``NGM_XV-022904_SGS_Assay_UB123456.csv``. The job token, not its position, identifies the
+    certificate candidate.
+    """
+
+    candidate = Path(path)
+    suffix = candidate.suffix.casefold()
+    supported = suffix == ".csv" or (
+        suffix == ".xlsx" and candidate.name.casefold().endswith(".csv.xlsx")
+    )
+    return supported and _SGS_JOB_IN_NAME.search(candidate.name) is not None
 
 
 @dataclass(frozen=True)
@@ -96,18 +114,43 @@ def read_sgs_certificate(path: str | Path) -> SgsCertificate:
     import pandas as pd
 
     path = Path(path)
-    # The lab exports cp1252 (µ appears in screen-size analytes); utf-8 refuses these bytes.
-    rows = list(csv.reader(path.read_text(encoding="cp1252").splitlines()))
+    if path.suffix.casefold() == ".xlsx":
+        try:
+            frame = pd.read_excel(
+                path, sheet_name=0, header=None, dtype=object, keep_default_na=False
+            )
+        except (OSError, ValueError) as exc:
+            raise AssayLabError(f"{path.name} is not a readable SGS workbook") from exc
+        rows = [
+            ["" if value is None else str(value) for value in row]
+            for row in frame.itertuples(index=False, name=None)
+        ]
+    else:
+        # The lab exports cp1252 (µ appears in screen-size analytes); utf-8 refuses these bytes.
+        rows = list(csv.reader(path.read_text(encoding="cp1252").splitlines()))
     if len(rows) < 8:
         raise AssayLabError(f"{path.name} is too short to be an SGS certificate")
 
-    job = (rows[0][0].split() or ["?"])[0]
+    identity_row = next((row for row in rows if row and row[0].strip()), None)
+    if identity_row is None:
+        raise AssayLabError(f"{path.name} contains no certificate identity")
+    job = (identity_row[0].split() or ["?"])[0]
     received = _dated(rows, "Received")
     reported = _dated(rows, "Reported")
 
-    header_index = _row_starting(rows, "METHOD") - 1
-    if header_index < 0:
+    method_index = _row_starting(rows, "METHOD")
+    if method_index < 0:
         raise AssayLabError(f"{path.name} carries no METHOD row; not an SGS certificate")
+    header_index = next(
+        (
+            index
+            for index in range(method_index - 1, -1, -1)
+            if rows[index] and any(cell.strip() for cell in rows[index])
+        ),
+        -1,
+    )
+    if header_index < 0:
+        raise AssayLabError(f"{path.name} carries no analyte header before METHOD")
     names = rows[header_index]
     method = _labelled(rows, "METHOD", len(names))
     lower = _labelled(rows, "LDETECTION", len(names))
@@ -136,7 +179,8 @@ def read_sgs_certificate(path: str | Path) -> SgsCertificate:
     by_column = {analyte.name: analyte for analyte in analytes}
 
     records: list[dict[str, object]] = []
-    for row in rows[header_index + 5 :]:
+    units_index = _row_starting(rows, "UNITS")
+    for row in rows[units_index + 1 :]:
         if not row or not row[0].strip():
             continue
         sample_id = row[0].strip()
@@ -283,31 +327,49 @@ def combine_certificates(certificates) -> SgsCertificate:
 def reconcile_certificate_copies(
     paths: list[Path],
 ) -> tuple[list[Path], list[str]]:
-    """Resolve same-named certificate files found under several roots.
+    """Resolve repeated certificate files found under several roots.
 
-    Byte-identical copies collapse to their first path. Byte-different copies of one name are a
-    revision, not an archive accident: the copy the laboratory reported latest wins, and every
-    superseded copy is returned as a finding - silently letting root order pick a stale
-    certificate would make revised assay values disappear without a trace.
+    The SGS job token is the identity, including when archive software appends ``(1)`` or a
+    project prefix. Byte-identical copies collapse to their first path. Of byte-different copies,
+    a readable certificate wins over a stripped export, and a later laboratory report wins over
+    an earlier report. Copies with the same report date must be semantically identical; otherwise
+    the ambiguity is rejected instead of allowing filesystem order to select assay values.
     """
 
     import hashlib
 
     import pandas as pd
 
-    def reported_stamp(path: Path):
+    def parsed(path: Path):
         try:
             certificate = read_sgs_certificate(path)
-            return pd.to_datetime(certificate.reported or "", errors="coerce")
+            return certificate, pd.to_datetime(certificate.reported or "", errors="coerce")
         except Exception:  # noqa: BLE001 - an unparseable copy simply cannot win
-            return pd.NaT
+            return None, pd.NaT
 
-    by_name: dict[str, list[Path]] = {}
+    def semantic_digest(certificate: SgsCertificate) -> str:
+        frame = certificate.results.sort_values(
+            ["sample_id", "analyte", "method"], kind="stable"
+        ).reset_index(drop=True)
+        payload = "\n".join(
+            (
+                certificate.batch,
+                certificate.received or "",
+                certificate.reported or "",
+                repr(certificate.analytes),
+                frame.to_json(orient="records", double_precision=15),
+            )
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    by_job: dict[str, list[Path]] = {}
     for path in paths:
-        by_name.setdefault(path.name.casefold(), []).append(path)
+        matched = _SGS_JOB_IN_NAME.search(path.name)
+        identity = matched.group(0).upper() if matched else path.name.casefold()
+        by_job.setdefault(identity, []).append(path)
     candidates: list[Path] = []
     superseded: list[str] = []
-    for versions in by_name.values():
+    for job, versions in sorted(by_job.items()):
         digests: dict[str, Path] = {}
         for path in versions:
             digests.setdefault(hashlib.sha256(path.read_bytes()).hexdigest(), path)
@@ -315,17 +377,41 @@ def reconcile_certificate_copies(
             candidates.append(versions[0])
             continue
         distinct = list(digests.values())
-        stamped = sorted(
-            distinct,
-            key=lambda path: (
-                pd.Timestamp.min if pd.isna(reported_stamp(path)) else reported_stamp(path),
-                str(path),
-            ),
-        )
-        chosen = stamped[-1]
+        inspected = [(path, *parsed(path)) for path in distinct]
+        readable = [item for item in inspected if item[1] is not None]
+        if readable:
+            dated = [item for item in readable if not pd.isna(item[2])]
+            if dated:
+                latest = max(item[2] for item in dated)
+                eligible = [item for item in dated if item[2] == latest]
+            else:
+                eligible = readable
+            semantics = {
+                semantic_digest(certificate)
+                for _, certificate, _ in eligible
+                if certificate is not None
+            }
+            if len(semantics) > 1:
+                conflicting = ", ".join(str(path) for path, _, _ in eligible)
+                raise AssayLabError(
+                    f"certificate copies for {job} share a report date but contain conflicting "
+                    f"analytical results: {conflicting}"
+                )
+            chosen = max(
+                eligible,
+                key=lambda item: (
+                    len(item[1].analytes) if item[1] is not None else -1,
+                    len(item[1].results) if item[1] is not None else -1,
+                    str(item[0]),
+                ),
+            )[0]
+        else:
+            # Preserve one candidate so the consuming phase records the parse failure. The other
+            # resolved copies remain explicit supersession findings rather than disappearing.
+            chosen = min(distinct, key=str)
         candidates.append(chosen)
         superseded.extend(
-            f"{path.name}: kept the latest-reported copy ({chosen}); superseded {path}"
+            f"{job}: kept reconciled copy ({chosen}); superseded {path}"
             for path in distinct
             if path != chosen
         )

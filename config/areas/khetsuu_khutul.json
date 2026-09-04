@@ -17,16 +17,20 @@
     "output_root": "outputs",
     "runs_root": "runs",
     "raw_archive": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/raw",
+    "phase03_field_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/raw/1. Mapping & Sampling/2. Prospecting_Traverse_GIS_2025/Prospecting traverse/Frist data",
     "phase07_journal_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/raw/3. Geochemistry/2. Processed_Data/1. Stream_Sediment_Geochemistry/20260105_KH_GEOCHEM/KH_RO_20260105.csv",
     "phase07_geochem_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/raw/3. Geochemistry/1. Raw_Data/1. Laboratory_Assay/1. 2025",
     "phase08_journal_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/raw/3. Geochemistry/2. Processed_Data/1. Stream_Sediment_Geochemistry/20260105_KH_GEOCHEM/KH_SS_20260105.csv",
     "phase08_geochem_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/raw/3. Geochemistry/1. Raw_Data/1. Laboratory_Assay/1. 2025",
-    "phase10_magnetic_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/raw/2. Geophysics/2. Processed_Data/1. Magnetic_Survey",
-    "phase11_magnetic_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/raw/2. Geophysics/2. Processed_Data/1. Magnetic_Survey"
+    "phase10_magnetic_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/raw/2. Geophysics/1. Raw_Data/1. Magnetic_Survey",
+    "phase11_magnetic_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/raw/2. Geophysics/1. Raw_Data/1. Magnetic_Survey"
   },
   "input_register": {
     "path": "config/khetsuu_khutul_register.csv",
     "phase_binding": "primary_phase"
+  },
+  "raw_manifest": {
+    "path": "config/khetsuu_khutul_raw_manifest.csv"
   },
   "boundary": {
     "input_no": 1,

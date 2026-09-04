@@ -152,7 +152,7 @@ EXTERNAL_INPUT_SPECS: tuple[ExternalInputSpec, ...] = (
         "phase07_photos",
         "07",
         "paths.phase07_photo_source",
-        "JPEG sampling photographs.",
+        "JPEG/HEIC sampling photographs and QField attachment archives.",
         "Sample-photo linkage and archive delivery.",
     ),
     ExternalInputSpec(
@@ -173,8 +173,9 @@ EXTERNAL_INPUT_SPECS: tuple[ExternalInputSpec, ...] = (
         "phase08_geochemistry",
         "08",
         "paths.phase08_geochem_source",
-        "Every applicable UB-prefixed certificate CSV file.",
-        "Orientation laboratory results and control-sample assessment.",
+        "Every applicable UB-prefixed certificate CSV plus executed stream catalogue and assay "
+        "workbooks.",
+        "Orientation laboratory results, stream evidence and control-sample assessment.",
     ),
     ExternalInputSpec(
         "phase08_pxrf",
@@ -382,12 +383,17 @@ PHASE_PRODUCT_SPECS: tuple[PhaseProductSpec, ...] = (
     ),
     _product(
         "04.prospect-geometry",
-        "Evidence candidates, ranked prospect polygons, and A/B/C/D priority layer",
+        "Evidence candidates, ranked prospect polygons, A/B/C/D priority layer, and the "
+        "0-100 score surfaces",
         ProductDisposition.CONSOLIDATE,
         ProductRole.DECISION,
         "Required when resolved evidence supports non-empty prospect hypotheses.",
         legacy=(_legacy("04", 2, 6, 7),),
-        required=("Ranked prospect polygons", "Evidence score grid"),
+        required=(
+            "Ranked prospect polygons",
+            "Evidence score grid",
+            "Prospectivity score heatmap",
+        ),
     ),
     _product(
         "04.desktop-score-decision",
@@ -997,7 +1003,7 @@ LEGACY_DELIVERABLE_PATHS: dict[str, str] = {
 
 
 PHASE_CONSUMERS: dict[str, tuple[str, ...]] = {
-    "00": ("01", "02", "03"),
+    "00": ("01", "02", "03", "04"),
     "01": ("02", "03", "04", "99"),
     "02": ("03", "04", "10", "99"),
     "03": ("04", "10", "11", "99"),

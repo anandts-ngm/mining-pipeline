@@ -1,4 +1,4 @@
-"""Atomic, human-facing results assembled from one exact sealed pipeline run."""
+"""Atomic, human-facing results assembled from a coherent sealed pipeline chain."""
 
 from __future__ import annotations
 
@@ -20,9 +20,9 @@ from pydantic import (
     model_validator,
 )
 
-from mining_pipeline.ai.fingerprint import sha256_file, sha256_value
 from mining_pipeline.core import paths
 from mining_pipeline.core.execution_policy import ExecutionMode
+from mining_pipeline.core.fingerprints import sha256_file, sha256_value
 from mining_pipeline.core.qgis_project import copy_qgz_rebased
 from mining_pipeline.core.run_artifacts import (
     ArtifactSealError,
@@ -35,6 +35,7 @@ from mining_pipeline.core.run_storage import (
     SUPPORTED_RUN_MANIFEST_FORMAT_VERSIONS,
     ResolvedSourcePhase,
     RunStorageError,
+    SourcePhaseBinding,
     resolve_source_phase,
     validate_run_id,
 )
@@ -47,6 +48,24 @@ RESULTS_LATEST_NAME = "latest"
 RESULTS_PHASE_DIRS = {
     spec.id: spec.results_dir for spec in PHASE_SPECS if spec.results_dir is not None
 }
+
+
+def _required_results_spine() -> tuple[str, ...]:
+    """Derive the mandatory decision spine from the registered Phase 99 dependencies."""
+
+    specs = {spec.id: spec for spec in PHASE_SPECS}
+    required = {"99"}
+    pending = ["99"]
+    while pending:
+        phase_id = pending.pop()
+        for predecessor in specs[phase_id].required_predecessors:
+            if predecessor not in required:
+                required.add(predecessor)
+                pending.append(predecessor)
+    return tuple(spec.id for spec in PHASE_SPECS if spec.id in required)
+
+
+RESULTS_REQUIRED_SPINE = _required_results_spine()
 _DATA_SUFFIXES = frozenset({".gpkg", ".tif", ".vrt"})
 _PROJECT_SUFFIXES = frozenset({".qgz"})
 _PHASE99_OPERATOR_PATTERNS = (
@@ -258,6 +277,16 @@ class ResultsViewResult(_StrictModel):
     created: bool
 
 
+@dataclass(frozen=True)
+class ResultsRunSelection:
+    """The strongest coherent results chain declared by one project run history."""
+
+    run_id: str
+    finished_at: datetime
+    phase_ids: tuple[str, ...]
+    full_chain: bool
+
+
 def verify_results_view(root: Path) -> ResultsViewManifest:
     """Revalidate one complete curated-results tree and return its sealed identity."""
 
@@ -274,7 +303,214 @@ class _PlannedResult:
     phase_id: str
     source_run_id: str
     source_path: str
-    origin: Literal["pipeline-output", "review-package"]
+    origin: Literal["pipeline-output"]
+
+
+@dataclass(frozen=True)
+class _DeclaredPhaseSource:
+    phase_id: str
+    source_run_id: str
+    expected_binding: SourcePhaseBinding | None
+    depth: int
+
+
+def _declared_results_phase_sources(
+    runs_root: Path,
+    *,
+    run_id: str,
+    run_manifest: dict[str, object],
+    root_completed: tuple[str, ...] | None = None,
+) -> tuple[_DeclaredPhaseSource, ...]:
+    """Resolve lineage precedence from manifests without opening sealed artifacts.
+
+    A phase named directly by the terminal run outranks an incidental earlier copy of that phase
+    produced alongside one of its predecessors. Conflicting assignments at the same lineage
+    depth remain an error because neither has stronger provenance.
+    """
+
+    selected: dict[str, _DeclaredPhaseSource] = {}
+    expanded_depth: dict[str, int] = {}
+    pending: list[tuple[str, dict[str, object], int, tuple[str, ...] | None]] = [
+        (run_id, run_manifest, 0, root_completed)
+    ]
+
+    def retain(candidate: _DeclaredPhaseSource) -> None:
+        previous = selected.get(candidate.phase_id)
+        if previous is None or candidate.depth < previous.depth:
+            selected[candidate.phase_id] = candidate
+            return
+        if candidate.depth > previous.depth:
+            return
+        if candidate.source_run_id != previous.source_run_id:
+            raise ResultsViewError(
+                f"Phase {candidate.phase_id} has conflicting source runs at the same lineage depth"
+            )
+        if (
+            previous.expected_binding is not None
+            and candidate.expected_binding is not None
+            and previous.expected_binding != candidate.expected_binding
+        ):
+            raise ResultsViewError(
+                f"Phase {candidate.phase_id} has conflicting source bindings in the declared "
+                "results chain"
+            )
+
+    while pending:
+        current_run_id, current, depth, completed_override = pending.pop(0)
+        previous_depth = expanded_depth.get(current_run_id)
+        if previous_depth is not None and previous_depth <= depth:
+            continue
+        expanded_depth[current_run_id] = depth
+        completed = (
+            completed_override if completed_override is not None else _completed_phase_ids(current)
+        )
+        for phase_id in completed:
+            retain(
+                _DeclaredPhaseSource(
+                    phase_id=phase_id,
+                    source_run_id=current_run_id,
+                    expected_binding=None,
+                    depth=depth,
+                )
+            )
+        for binding in _source_phase_bindings(current):
+            if binding.phase_id not in RESULTS_PHASE_DIRS or binding.phase_id in completed:
+                continue
+            retain(
+                _DeclaredPhaseSource(
+                    phase_id=binding.phase_id,
+                    source_run_id=binding.source_run_id,
+                    expected_binding=binding,
+                    depth=depth,
+                )
+            )
+            source = _load_run_manifest(
+                runs_root / binding.source_run_id / "run_manifest.json",
+                run_id=binding.source_run_id,
+            )
+            if binding.phase_id not in _completed_phase_ids(source):
+                raise ResultsViewError(
+                    f"declared source run does not contain Phase {binding.phase_id}"
+                )
+            pending.append((binding.source_run_id, source, depth + 1, None))
+    return tuple(selected[phase_id] for phase_id in RESULTS_PHASE_DIRS if phase_id in selected)
+
+
+def _resolve_results_phase_closure(
+    runs_root: Path,
+    *,
+    run_id: str,
+    run_manifest: dict[str, object],
+    completed: tuple[str, ...],
+) -> tuple[ResolvedSourcePhase, ...]:
+    """Resolve completed phases and every transitive predecessor their products reference."""
+
+    resolved: list[ResolvedSourcePhase] = []
+    for source in _declared_results_phase_sources(
+        runs_root,
+        run_id=run_id,
+        run_manifest=run_manifest,
+        root_completed=completed,
+    ):
+        phase = resolve_source_phase(
+            runs_root,
+            source.phase_id,
+            source.source_run_id,
+            require_advance=False,
+            require_qaqc_passed=True,
+        )
+        if source.expected_binding is not None and phase.binding != source.expected_binding:
+            raise ResultsViewError(
+                f"source Phase {source.phase_id} binding changed before curation"
+            )
+        resolved.append(phase)
+    return tuple(resolved)
+
+
+def _declared_results_phase_closure(
+    runs_root: Path,
+    *,
+    run_id: str,
+    run_manifest: dict[str, object],
+) -> tuple[str, ...]:
+    """Read the declared transitive phase graph without opening every sealed artifact."""
+
+    return tuple(
+        source.phase_id
+        for source in _declared_results_phase_sources(
+            runs_root,
+            run_id=run_id,
+            run_manifest=run_manifest,
+        )
+    )
+
+
+def _selection_score(selection: ResultsRunSelection) -> tuple[int, int, int, float]:
+    phases = set(selection.phase_ids)
+    prefix = 0
+    for phase_id in RESULTS_REQUIRED_SPINE:
+        if phase_id not in phases:
+            break
+        prefix += 1
+    if selection.full_chain:
+        return (1, 0, 0, selection.finished_at.timestamp())
+    return (
+        0,
+        prefix,
+        len(selection.phase_ids),
+        selection.finished_at.timestamp(),
+    )
+
+
+def select_results_run(
+    runs_root: Path,
+    *,
+    preferred_run_id: str | None = None,
+) -> ResultsRunSelection:
+    """Select the newest finalized chain, or the strongest partial chain if none exists.
+
+    A just-finished partial rerun must not replace a previously sealed full-chain delivery.
+    Candidate discovery reads only manifests; the selected chain is still strictly verified by
+    :func:`materialize_results_view` before any existing view is replaced.
+    """
+
+    runs = _resolved_root(runs_root, "runs root")
+    preferred = validate_run_id(preferred_run_id) if preferred_run_id is not None else None
+    candidates: list[ResultsRunSelection] = []
+    for directory in runs.iterdir():
+        if not directory.is_dir() or directory.is_symlink():
+            continue
+        try:
+            candidate_run_id = validate_run_id(directory.name)
+            data = _load_run_manifest(
+                directory / "run_manifest.json",
+                run_id=candidate_run_id,
+            )
+            phase_ids = _declared_results_phase_closure(
+                runs,
+                run_id=candidate_run_id,
+                run_manifest=data,
+            )
+            if not phase_ids:
+                continue
+            candidates.append(
+                ResultsRunSelection(
+                    run_id=candidate_run_id,
+                    finished_at=_finished_at(data),
+                    phase_ids=phase_ids,
+                    full_chain=set(RESULTS_REQUIRED_SPINE) <= set(phase_ids),
+                )
+            )
+        except (OSError, ResultsViewError, RunStorageError, ValueError):
+            continue
+    if preferred is not None and not any(item.run_id == preferred for item in candidates):
+        raise ResultsViewError(f"preferred results run is not a complete sealed run: {preferred}")
+    if not candidates:
+        raise ResultsViewError("no complete sealed run is available for results")
+    return max(
+        candidates,
+        key=lambda item: (_selection_score(item), int(item.run_id == preferred)),
+    )
 
 
 def materialize_results_view(
@@ -286,11 +522,9 @@ def materialize_results_view(
     runs_root: Path,
     results_root: Path,
     run_id: str,
-    snapshot_root: Path | None = None,
-    review_project: Path | None = None,
-    review_packages: tuple[Path, ...] = (),
+    view_path: str = RESULTS_LATEST_NAME,
 ) -> ResultsViewResult:
-    """Create or verify ``results/latest`` from declared outputs of one sealed run."""
+    """Create or verify one results view from the coherent lineage of a sealed run."""
 
     run_id = validate_run_id(run_id)
     raw = _resolved_root(raw_root, "raw root")
@@ -308,6 +542,10 @@ def materialize_results_view(
         ("results root", results),
     )
     results.mkdir(parents=True, exist_ok=True)
+    try:
+        relative_view = canonical_relative_path(view_path)
+    except ValueError as exc:
+        raise ResultsViewError(f"results view path is unsafe: {view_path!r}") from exc
     manifest_path = runs / run_id / "run_manifest.json"
     data = _load_run_manifest(manifest_path, run_id=run_id)
     completed = _completed_phase_ids(data)
@@ -315,32 +553,23 @@ def materialize_results_view(
         raise ResultsViewError("source run has no complete registered phase outputs")
 
     try:
-        resolved = tuple(
-            resolve_source_phase(
-                runs,
-                phase_id,
-                run_id,
-                require_advance=False,
-                require_qaqc_passed=True,
-            )
-            for phase_id in completed
+        resolved = _resolve_results_phase_closure(
+            runs,
+            run_id=run_id,
+            run_manifest=data,
+            completed=completed,
         )
     except RunStorageError as exc:
         raise ResultsViewError(f"completed source phase is not strictly resolvable: {exc}") from exc
-    latest = results / RESULTS_LATEST_NAME
-    staging = results / f".{RESULTS_LATEST_NAME}-staging-{uuid.uuid4().hex}"
-    backup = results / f".{RESULTS_LATEST_NAME}-previous-{uuid.uuid4().hex}"
+    latest = results.joinpath(*PurePosixPath(relative_view).parts)
+    if has_symlink_component(latest.absolute()):
+        raise ResultsViewError(f"results view must not use a symlink: {latest}")
+    latest.parent.mkdir(parents=True, exist_ok=True)
+    staging = latest.parent / f".{latest.name}-staging-{uuid.uuid4().hex}"
+    backup = latest.parent / f".{latest.name}-previous-{uuid.uuid4().hex}"
     staging.mkdir()
     try:
         plans = list(_artifact_targets(resolved, runs_root=runs, staging=staging))
-        package_plans, review_package_ids = _review_package_targets(
-            review_packages,
-            raw_root=raw,
-            runs_root=runs,
-            snapshot_root=snapshot_root,
-            staging=staging,
-        )
-        plans.extend(package_plans)
         source_targets = _validate_plans(plans, staging=staging)
         # Rebasing resolves a project's datasources wherever the project points; copying reads only
         # the sealed run copy. The aliases belong to the first and must never widen the second.
@@ -354,38 +583,6 @@ def materialize_results_view(
             ),
         }
         files = _copy_artifacts(plans, staging=staging, source_targets=rebase_targets)
-        review_digest: str | None = None
-        if review_project is not None:
-            review = _review_project_source(review_project, runs_root=runs)
-            review_source_run_id = _source_run_id_for_path(
-                review,
-                runs_root=runs,
-                description="integrated review project",
-            )
-            review_digest = sha256_file(review)
-            destination = staging / "Buduunkhad.qgz"
-            copy_qgz_rebased(
-                review,
-                destination,
-                copied_sources=rebase_targets,
-                require_mapped_sources=True,
-            )
-            if sha256_file(review) != review_digest:
-                raise ResultsViewError("integrated review project changed while copying")
-            files.append(
-                ResultsFile(
-                    phase_id=None,
-                    origin="integrated-project",
-                    source_run_id=review_source_run_id,
-                    path=destination.relative_to(staging).as_posix(),
-                    sha256=sha256_file(destination),
-                    size_bytes=destination.stat().st_size,
-                    source_path=review.relative_to(runs).as_posix(),
-                    source_sha256=review_digest,
-                    source_size_bytes=review.stat().st_size,
-                    transformation="qgz-rebase-v1",
-                )
-            )
         phase_records = tuple(
             ResultsPhase(
                 phase_id=phase.binding.phase_id,
@@ -396,7 +593,7 @@ def materialize_results_view(
                     phase.gate_status,
                 ),
                 gate_provisional=phase.gate_provisional,
-                human_review_or_qaqc_pending=_phase_pending(data, phase.binding.phase_id),
+                human_review_or_qaqc_pending=phase.qaqc_pending,
                 output_count=sum(item.phase_id == phase.binding.phase_id for item in files),
             )
             for phase in resolved
@@ -409,8 +606,8 @@ def materialize_results_view(
             source_finished_at=_finished_at(data),
             phases=phase_records,
             files=tuple(sorted(files, key=lambda item: item.path)),
-            review_project_source_sha256=review_digest,
-            review_package_ids=review_package_ids,
+            review_project_source_sha256=None,
+            review_package_ids=(),
         )
         (staging / RESULTS_SUMMARY_NAME).write_text(
             manifest.model_dump_json(indent=2) + "\n",
@@ -482,85 +679,6 @@ def _include_pipeline_result(phase_id: str, relative: str) -> bool:
         return True
     path = PurePosixPath(relative)
     return any(path.match(pattern) for pattern in _PHASE99_OPERATOR_PATTERNS)
-
-
-def _review_package_targets(
-    package_paths: tuple[Path, ...],
-    *,
-    raw_root: Path,
-    runs_root: Path,
-    snapshot_root: Path | None,
-    staging: Path,
-) -> tuple[tuple[_PlannedResult, ...], tuple[str, ...]]:
-    if not package_paths:
-        return (), ()
-    if snapshot_root is None:
-        raise ResultsViewError(
-            "snapshot root is required when including a Phase 03 AI review package"
-        )
-
-    from mining_pipeline.geospatial_ai.path_safety import StorageRoots
-    from mining_pipeline.geospatial_ai.phase03_handoff import (
-        REVIEW_GPKG_NAME,
-        REVIEW_MANIFEST_NAME,
-        verify_review_package,
-    )
-
-    roots = StorageRoots(
-        raw_root=raw_root,
-        snapshot_root=snapshot_root,
-        work_root=runs_root.parent,
-    )
-    plans: list[_PlannedResult] = []
-    package_ids: list[str] = []
-    for raw_path in package_paths:
-        package_path = _resolved_package_directory(raw_path, runs_root=runs_root)
-        source_run_id = _source_run_id_for_path(
-            package_path,
-            runs_root=runs_root,
-            description="review package",
-        )
-        manifest = verify_review_package(package_path, roots=roots)
-        package_ids.append(manifest.package_id)
-        label = manifest.package_id[:16]
-        data_root = staging / RESULTS_PHASE_DIRS["03"] / "data" / "ai_review" / label
-        report_root = staging / RESULTS_PHASE_DIRS["03"] / "reports" / "ai_review" / label
-        package_sources = [
-            (
-                package_path / REVIEW_GPKG_NAME,
-                data_root / REVIEW_GPKG_NAME,
-            ),
-            *(
-                (
-                    package_path / relative,
-                    data_root / Path(relative),
-                )
-                for relative, _digest in manifest.source_preview_files
-            ),
-            (
-                package_path / REVIEW_MANIFEST_NAME,
-                report_root / REVIEW_MANIFEST_NAME,
-            ),
-        ]
-        for source_path, destination in package_sources:
-            source = require_regular_file_under(
-                package_path,
-                source_path,
-                description="curated review-package source",
-            )
-            plans.append(
-                _PlannedResult(
-                    source=source,
-                    destination=destination,
-                    phase_id="03",
-                    source_run_id=source_run_id,
-                    source_path=source.relative_to(runs_root).as_posix(),
-                    origin="review-package",
-                )
-            )
-    if len(package_ids) != len(set(package_ids)):
-        raise ResultsViewError("the same review package was selected more than once")
-    return tuple(plans), tuple(sorted(package_ids))
 
 
 def _compatibility_root_aliases(
@@ -690,7 +808,10 @@ def _verify_view(root: Path, manifest: ResultsViewManifest) -> None:
         if path.is_symlink():
             raise ResultsViewError(f"results view contains a symlink: {path}")
         if path.is_file():
-            observed.add(path.relative_to(root).as_posix())
+            relative = path.relative_to(root).as_posix()
+            if relative not in expected and is_results_reader_artifact(path):
+                continue
+            observed.add(relative)
     if observed != expected:
         raise ResultsViewError(
             "results view file inventory changed "
@@ -706,43 +827,11 @@ def _verify_view(root: Path, manifest: ResultsViewManifest) -> None:
             raise ResultsViewError(f"curated result changed: {record.path}")
 
 
-def _review_project_source(path: Path, *, runs_root: Path) -> Path:
-    try:
-        source = require_regular_file_under(
-            runs_root,
-            path,
-            description="integrated review project",
-        )
-    except ArtifactSealError as exc:
-        raise ResultsViewError(str(exc)) from exc
-    if source.suffix.casefold() != ".qgz":
-        raise ResultsViewError("integrated review project must be a .qgz file")
-    return source
+def is_results_reader_artifact(path: Path) -> bool:
+    """Return whether a file is a disposable sidecar written by a results viewer."""
 
-
-def _source_run_id_for_path(path: Path, *, runs_root: Path, description: str) -> str:
-    try:
-        relative = path.relative_to(runs_root)
-        source_run_id = relative.parts[0]
-        if len(relative.parts) < 2:
-            raise ValueError
-        return validate_run_id(source_run_id)
-    except (IndexError, RunStorageError, ValueError) as exc:
-        raise ResultsViewError(f"{description} is not inside one exact run directory") from exc
-
-
-def _resolved_package_directory(path: Path, *, runs_root: Path) -> Path:
-    candidate = Path(path).absolute()
-    if has_symlink_component(candidate):
-        raise ResultsViewError(f"review package must not use a symlink: {candidate}")
-    try:
-        package = candidate.resolve(strict=True)
-        package.relative_to(runs_root)
-    except (OSError, ValueError) as exc:
-        raise ResultsViewError("review package must be inside the configured runs root") from exc
-    if not package.is_dir():
-        raise ResultsViewError(f"review package is not a directory: {package}")
-    return package
+    name = path.name.casefold()
+    return name == "desktop.ini" or name.endswith(".aux.xml")
 
 
 def _load_run_manifest(path: Path, *, run_id: str) -> dict[str, object]:
@@ -789,6 +878,20 @@ def _completed_phase_ids(data: dict[str, object]) -> tuple[str, ...]:
     if tuple(result) != tuple(sorted(set(result))):
         raise ResultsViewError("source run completed phases are duplicated or unordered")
     return tuple(result)
+
+
+def _source_phase_bindings(data: dict[str, object]) -> tuple[SourcePhaseBinding, ...]:
+    raw = data.get("source_phases", [])
+    if not isinstance(raw, list):
+        raise ResultsViewError("source run predecessor bindings are invalid")
+    try:
+        bindings = tuple(SourcePhaseBinding.model_validate(item) for item in raw)
+    except ValueError as exc:
+        raise ResultsViewError("source run predecessor binding is invalid") from exc
+    phase_ids = tuple(binding.phase_id for binding in bindings)
+    if len(set(phase_ids)) != len(phase_ids):
+        raise ResultsViewError("source run predecessor phases are duplicated")
+    return bindings
 
 
 def _phase_pending(data: dict[str, object], phase_id: str) -> bool:

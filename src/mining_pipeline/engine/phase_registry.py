@@ -103,7 +103,7 @@ PHASE_SPECS: tuple[PhaseSpec, ...] = (
         "Phase04ProspectRanking",
         PhaseImplementation.AUTOMATED,
         required_predecessors=frozenset({"01", "03"}),
-        optional_predecessors=frozenset({"02"}),
+        optional_predecessors=frozenset({"00", "02"}),
         results_dir="04_prospects",
     ),
     PhaseSpec(

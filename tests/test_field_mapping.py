@@ -11,6 +11,7 @@ from __future__ import annotations
 import zipfile
 
 import geopandas as gpd
+import pandas as pd
 import pytest
 from shapely.geometry import LineString, Point
 
@@ -70,6 +71,28 @@ def test_geologist_is_taken_from_the_archive_name(tmp_path):
     _archive(tmp_path, "20260613_SH", {"observation": _points(["B1"], start=10)})
     captures = fm.discover_captures(tmp_path)
     assert sorted({c.geologist for c in captures}) == ["AZ", "SH"]
+
+
+def test_attachment_sidecar_zip_is_not_a_failed_capture(tmp_path):
+    _archive(tmp_path, "20260610_11AZ", {"observation": _points(["A1"])})
+    with zipfile.ZipFile(tmp_path / "20260610_11AZ_attachments.zip", "w") as bundle:
+        bundle.writestr("DCIM/photo.jpg", b"jpeg")
+
+    dataset = fm.read_campaign(tmp_path)
+
+    assert dataset.count("observation") == 1
+    assert not dataset.ingest_failures
+
+
+def test_delete_named_zip_is_not_a_capture_candidate(tmp_path):
+    _archive(tmp_path, "20260610_11AZ", {"observation": _points(["A1"])})
+    with zipfile.ZipFile(tmp_path / "Delete (1).zip", "w") as bundle:
+        bundle.writestr("discarded/note.txt", b"not a capture")
+
+    dataset = fm.read_campaign(tmp_path)
+
+    assert dataset.count("observation") == 1
+    assert not dataset.ingest_failures
 
 
 def test_master_column_names_are_aliased_onto_the_field_vocabulary(tmp_path):
@@ -229,6 +252,30 @@ def test_unreadable_layer_is_retained_while_other_layers_are_ingested(tmp_path, 
     assert len(dataset.ingest_failures) == 1
     assert dataset.ingest_failures[0].layer == "observation"
     assert "synthetic unreadable" in dataset.ingest_failures[0].error
+
+
+def test_geometryless_register_table_is_reported_without_a_parse_failure(tmp_path, monkeypatch):
+    _archive(
+        tmp_path,
+        "20260610_11AZ",
+        {
+            "observation": _points(["A1"]),
+            "sample_register": _points(["S1"], id_column="sample_id"),
+        },
+    )
+    original = gpd.read_file
+
+    def nonspatial_register(*args, layer=None, **kwargs):
+        if layer == "sample_register":
+            return pd.DataFrame({"sample_id": ["S1"]})
+        return original(*args, layer=layer, **kwargs)
+
+    monkeypatch.setattr(gpd, "read_file", nonspatial_register)
+    dataset = fm.read_campaign(tmp_path)
+
+    assert dataset.count("observation") == 1
+    assert dataset.unrecognised_layers == {"sample_register (attribute table)": 1}
+    assert not dataset.ingest_failures
 
 
 def test_no_readable_capture_layer_is_a_data_error(tmp_path, monkeypatch):

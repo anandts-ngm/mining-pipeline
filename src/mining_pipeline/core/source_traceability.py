@@ -8,8 +8,8 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from mining_pipeline.ai.fingerprint import sha256_value
 from mining_pipeline.config import InputRecord
+from mining_pipeline.core.fingerprints import sha256_value
 from mining_pipeline.core.run_artifacts import (
     ArtifactSealError,
     require_regular_file_under,

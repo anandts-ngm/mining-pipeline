@@ -1,5 +1,3 @@
-"""Phase 10 integrated evidence scoring, target decisions, and deliverable assembly."""
-
 from __future__ import annotations
 
 import os
@@ -10,7 +8,9 @@ from mining_pipeline.core import (
     drone_survey,
     magnetic_processing,
     pdf_map,
+    processed_geophysics,
     qgis_project,
+    sample_ids,
     soil_grid,
     target_integration,
     vector_io,
@@ -26,10 +26,9 @@ if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
 
 
 class Phase10DataError(Exception):
-    """Phase 10 cannot proceed on the bound predecessor products."""
+    pass
 
 
-#: Free-text cells that mean "nothing observed", not an observation.
 _BLANK_TEXT = {"", "nan", "none", "no", "-", "n/a"}
 
 
@@ -68,8 +67,8 @@ class Phase10Integration(Phase):
     gate_condition = (
         "Final targets exist only where the Phase 04 polygons meet verified evidence: the "
         "hundred-point matrix is computed per target from sealed predecessor products, classes "
-        "and Go/Conditional-Go/No-Go decisions follow the methodology's thresholds and the "
-        "three-independent-evidence rule, and every absent evidence type is a named data gap "
+        "and exhaustive Data-Gap/Go/Conditional-Go/Hold/No-Go decisions follow the v2 schema "
+        "and independent-family rules, and every absent evidence type is a named data gap "
         "on the target it weakens."
     )
 
@@ -88,12 +87,13 @@ class Phase10Integration(Phase):
         self._rs_support: tuple[int, int] | None = None
         self._project_path: Path | None = None
         self._boundary_union = None
-        self._magnetic_trial: magnetic_processing.MagneticTrialResult | None = None
+        self._magnetic_trial: (
+            magnetic_processing.MagneticTrialResult | processed_geophysics.TmiSupportResult | None
+        ) = None
+        self._ddip_support: processed_geophysics.DdipSupportResult | None = None
 
     def ingest_failures(self) -> tuple[IngestFailure, ...]:
         return tuple(self._ingest_failures)
-
-    # -- run ------------------------------------------------------------------------------
 
     def run(self, ctx: RunContext) -> PhaseResult:
         result = PhaseResult(self.id, status="dry-run" if ctx.dry_run else "ok")
@@ -113,12 +113,53 @@ class Phase10Integration(Phase):
             )
         except ValueError as exc:
             raise Phase10DataError(str(exc)) from exc
+        boundary = cast("gpd.GeoDataFrame", boundary)
         try:
             self._magnetic_trial = magnetic_processing.attach_configured_phase10_trial(
                 ctx, root, boundary, result, self._sources, self._notes, self._gaps
             )
-        except magnetic_processing.MagneticProcessingError as exc:
-            raise Phase10DataError(f"configured magnetic acquisition failed: {exc}") from exc
+            if isinstance(self._magnetic_trial, processed_geophysics.TmiSupportResult):
+                evidence["tmi_support"] = self._magnetic_trial.display_points
+            source_root = ctx.config.phase10_magnetic_root
+            if source_root is not None and source_root.is_dir():
+                self._ddip_support = processed_geophysics.build_ddip_support(
+                    source_root,
+                    root / "09_Magnetics_Trial",
+                    data_prefix=ctx.config.data_prefix,
+                    register_prefix=ctx.config.register_prefix,
+                    target_epsg=ctx.config.target_epsg,
+                    boundary=boundary,
+                )
+                if self._ddip_support is not None:
+                    result.outputs.extend(self._ddip_support.outputs)
+                    evidence["ddip_support"] = self._ddip_support.cells
+                    evidence["ddip_high_chargeability"] = (
+                        self._ddip_support.high_chargeability_cells
+                    )
+                    self._sources.extend(
+                        {
+                            "source_phase": "10-external",
+                            "source_file": source.name,
+                            "role": "delivered processed DDIP inversion; provisional support only",
+                            "support_kind": "geophysics_non_scoring",
+                        }
+                        for source in self._ddip_support.source_files
+                    )
+                    self._notes.append(
+                        f"delivered DDIP support: {self._ddip_support.cell_count} inversion "
+                        f"cell(s), {self._ddip_support.inside_licence_count} inside the licence; "
+                        "all retained as non-scoring provisional support."
+                    )
+                    self._gaps.append(
+                        "delivered DDIP is processed support only: readable raw electrode and "
+                        "current-potential geometry, inversion settings, fit residuals and "
+                        "uncertainty are unavailable"
+                    )
+        except (
+            magnetic_processing.MagneticProcessingError,
+            processed_geophysics.ProcessedGeophysicsError,
+        ) as exc:
+            raise Phase10DataError(f"configured geophysics ingestion failed: {exc}") from exc
         targets = self._score(prospects, evidence)
         self._targets = targets
         self._risks = self._collect_risks(targets)
@@ -254,10 +295,10 @@ class Phase10Integration(Phase):
         """Acknowledge the bound Phase 02 products for what they are.
 
         The preprocessing phase delivers reprojected scenes, indices and footprint vectors -
-        support products the interpretation overlays, not validated alteration anomalies. They
-        must appear in the source register (a resolved input is used, never ignored), and the
-        remote-sensing criterion still scores from validated anomaly evidence, which does not
-        exist yet.
+        support products the interpretation overlays, not validated alteration decision
+        evidence. They must appear in the source register (a resolved input is used, never
+        ignored); target-specific support may earn only the limited remote-support criterion and
+        never an independent decision-family count.
         """
 
         directory = ctx.optional_phase_dir("02")
@@ -287,9 +328,15 @@ class Phase10Integration(Phase):
             "*Geological_Evidence_Layers*.gpkg",
             "geology_units_50k_polygon",
             "geological framework",
+            "geology",
         )
         evidence["faults"] = self._read_layer(
-            ctx, "03", "*Geological_Evidence_Layers*.gpkg", "faults_structures_line", "structure"
+            ctx,
+            "03",
+            "*Geological_Evidence_Layers*.gpkg",
+            "faults_structures_line",
+            "structure",
+            "structure",
         )
         evidence["occurrences"] = self._read_layer(
             ctx,
@@ -297,6 +344,15 @@ class Phase10Integration(Phase):
             "*Geological_Evidence_Layers*.gpkg",
             "mineral_occurrences_point",
             "occurrence context",
+            "regional_context",
+        )
+        evidence["deposit_model_scores"] = self._read_workbook(
+            ctx,
+            "03",
+            "*deposit_model_candidate_score_matrix*.xlsx",
+            0,
+            "deposit-model evidence matrix",
+            "geology",
         )
         evidence["boundary"] = self._read_layer(
             ctx,
@@ -304,6 +360,14 @@ class Phase10Integration(Phase):
             "*Evidence_Overlay*.gpkg",
             "license_boundary",
             "authoritative licence boundary",
+        )
+        evidence["remote_anomalies"] = self._read_layer(
+            ctx,
+            "02",
+            "*RemoteSensing_Anomalies*.gpkg",
+            "remote_sensing_anomaly_polygon",
+            "target-specific ASTER alteration support",
+            "remote_sensing_support",
         )
         evidence["drone_structures"] = self._read_layer(
             ctx,
@@ -339,11 +403,15 @@ class Phase10Integration(Phase):
             "rock_assay",
         )
         if rock is not None and assays is not None and len(assays):
-            # The campaign fences come from mapped routine rock samples only: the workbook also
-            # carries blind controls and ids the sampling database cannot place, and a CRM in
-            # the percentile population shifts every fence and therefore every target score.
-            rock_ids = set(rock["sample_id"].astype(str))
-            routine_assays = assays[assays["sample_id"].astype(str).isin(rock_ids)]
+            # Fences use mapped routine samples only; controls and unmapped ids stay excluded.
+            rock["sample_id"] = rock["sample_id"].map(
+                lambda value: sample_ids.normalise(str(value))
+            )
+            assays["sample_id"] = assays["sample_id"].map(
+                lambda value: sample_ids.normalise(str(value))
+            )
+            rock_ids = set(rock["sample_id"])
+            routine_assays = assays[assays["sample_id"].isin(rock_ids)]
             excluded = len(assays) - len(routine_assays)
             if excluded:
                 self._notes.append(
@@ -456,68 +524,109 @@ class Phase10Integration(Phase):
         corridors = evidence.get("corridors")
         trench = evidence.get("trench_candidates")
         drone = evidence.get("drone_structures")
+        geology_units = evidence.get("geology")
+        structures = evidence.get("faults")
+        occurrences = evidence.get("occurrences")
+        tmi_support = evidence.get("tmi_support")
+        ddip_support = evidence.get("ddip_support")
+        model_scores = evidence.get("deposit_model_scores")
+        remote_anomalies = evidence.get("remote_anomalies")
+        critical_qaqc_passed = _qaqc_passed(evidence.get("phase07_qaqc"))
 
         rows = []
         for index, target in enumerate(targets.itertuples()):
             weights = target_integration.WEIGHTS
-            geology = target_integration.rescaled(target.score_geology, 20, weights["geology"])
-            structure_desktop = target_integration.rescaled(
-                target.score_structure, 10, weights["structure"]
+            geology_units_inside = _feature_count(geology_units, target.geometry)
+            geology_coverage = _polygon_coverage(geology_units, target.geometry)
+            model_fit = _deposit_model_fit(
+                model_scores, str(getattr(target, "dominant_deposit_model", ""))
+            )
+            geology = min(10.0 * geology_coverage + 5.0 * model_fit, weights["geology"])
+            geology_basis = (
+                f"mapped geology covers {geology_coverage:.1%} of target; Phase 03 selected-model "
+                f"fit {model_fit:.1%}"
             )
             drone_lines = (
                 int(drone[drone.geometry.intersects(target.geometry)].shape[0])
                 if drone is not None
                 else 0
             )
-            structure = max(structure_desktop, weights["structure"] * 0.6 if drone_lines else 0.0)
+            structure_features = _feature_count(structures, target.geometry)
             soil_points = soil_inside[index] if soil_inside is not None else None
             geochem_score, best_class = target_integration.soil_geochem_score(
                 soil_points, class_columns
             )
             geochem_basis = f"best soil class {best_class}" if best_class else None
             if best_class is None:
-                geochem_score = (
-                    target_integration.rescaled(target.score_geochem, 20, weights["geochemistry"])
-                    * 2.0
-                    / 3.0
-                )
-                geochem_basis = "historical maps only; no systematic soil coverage (data gap)"
+                geochem_score = 0.0
+                geochem_basis = "no accepted systematic target-scale geochemistry (data gap)"
             rocks = rock_inside[index] if rock_inside is not None else None
             assay, assay_basis = target_integration.assay_score(rocks)
             obs = obs_inside[index] if obs_inside is not None else None
             mineralized = _text_count(obs, "mineralization") + _text_count(rocks, "mineralization")
             altered = _text_count(obs, "alteration") + _text_count(rocks, "alteration")
+            field_structures = _text_count(obs, "str_type")
+            structure = target_integration.presence_score(
+                structure_features + field_structures + drone_lines, weights["structure"]
+            )
+            structure_basis = (
+                f"{structure_features} mapped structure(s), {field_structures} field structural "
+                f"observation(s), {drone_lines} accepted drone structure(s) inside target"
+            )
             field_min = target_integration.presence_score(
                 mineralized, weights["field_mineralization"]
             )
             alteration = target_integration.presence_score(altered, weights["alteration"])
-            # Phase 02's current handoff is explicitly support-only. A contextual Phase 04
-            # desktop score is not a validated alteration anomaly and cannot become target points.
-            remote = 0.0
-            cmcs = target_integration.rescaled(target.score_occurrence, 15, weights["cmcs"])
-            quality = target_integration.rescaled(
-                float(pd.to_numeric(pd.Series([target.score_access]), errors="coerce").iloc[0] or 0)
-                + float(
-                    pd.to_numeric(pd.Series([target.score_confidence]), errors="coerce").iloc[0]
-                    or 0
-                ),
-                10,
-                weights["data_quality"],
+            remote_inside = (
+                remote_anomalies[remote_anomalies.geometry.intersects(target.geometry)]
+                if remote_anomalies is not None
+                else None
             )
-            flags = {
+            remote, remote_class = target_integration.remote_support_score(remote_inside)
+            remote_count = int(len(remote_inside)) if remote_inside is not None else 0
+            remote_qualified = _remote_sensing_qualified(remote_inside)
+            remote_basis = (
+                f"{remote_count} target-specific ASTER support polygon(s); strongest class "
+                f"{remote_class}; limited SUPPORT merit only"
+                if remote_class
+                else "no target-specific remote-sensing support"
+            )
+            regional_occurrences = _feature_count(occurrences, target.geometry)
+            regional = target_integration.presence_score(
+                regional_occurrences, weights["regional_context"]
+            )
+            tmi_points = _feature_count(tmi_support, target.geometry)
+            ddip_cells = _feature_count(ddip_support, target.geometry)
+            # Delivered processed TMI and DDIP are mapped and target-linked, but their missing
+            # native/processing lineage bars them from the production-geophysics criterion.
+            geophysics = 0.0
+            geophysics_basis = (
+                f"{tmi_points} displayed TMI support point(s), {ddip_cells} DDIP inversion "
+                "cell(s); PROVISIONAL_SUPPORT, non-scoring"
+                if tmi_points or ddip_cells
+                else "no target-specific accepted or provisional geophysics coverage"
+            )
+            criterion_flags = {
                 "geology": geology > 0,
                 "structure": structure > 0 or drone_lines > 0,
                 "alteration": altered > 0,
-                "soil_anomaly": best_class is not None
+                "systematic_geochemistry": best_class is not None
                 and soil_grid.class_rank(best_class) >= soil_grid.class_rank("moderate"),
-                "assay": rocks is not None
-                and len(rocks)
-                and set(rocks.get("assay_standing", [])) & {"p90", "p95"},
-                "mineralization": mineralized > 0,
-                "occurrence": cmcs > 0,
-                "remote_sensing": remote > 0,
+                "assay": assay > 0,
+                "field_mineralization": mineralized > 0,
+                "production_geophysics": geophysics > 0,
+                "remote_sensing_support": remote > 0,
+                "regional_context": regional > 0,
             }
-            evidence_count = sum(bool(value) for value in flags.values())
+            criterion_count = sum(bool(value) for value in criterion_flags.values())
+            family_flags = {
+                "historical_geology_structure": geology > 0 or structure_features > 0,
+                "systematic_geochemistry": criterion_flags["systematic_geochemistry"],
+                "laboratory_assay": assay > 0,
+                "field_observation": mineralized > 0 or altered > 0 or field_structures > 0,
+                "production_geophysics": geophysics > 0,
+            }
+            independent_family_count = sum(bool(value) for value in family_flags.values())
             total = round(
                 geology
                 + structure
@@ -525,12 +634,26 @@ class Phase10Integration(Phase):
                 + geochem_score
                 + assay
                 + field_min
+                + geophysics
                 + remote
-                + cmcs
-                + quality,
+                + regional,
                 1,
             )
-            confirmed = bool(flags["assay"]) or mineralized > 0
+            confirmed = mineralized > 0 or altered > 0 or field_structures > 0
+            analytical_or_geophysical = assay > 0 or geochem_score > 0 or geophysics > 0
+            target_scale_test = (
+                analytical_or_geophysical or mineralized > 0 or altered > 0 or field_structures > 0
+            )
+            minimum_coverage = bool(
+                geology_units_inside and structure_features and target_scale_test
+            )
+            decision = target_integration.decide(
+                total,
+                independent_family_count,
+                confirmed,
+                minimum_coverage=minimum_coverage,
+                analytical_or_geophysical=analytical_or_geophysical,
+            )
             corridor_open = bool(
                 corridors is not None
                 and len(corridors)
@@ -548,23 +671,47 @@ class Phase10Integration(Phase):
                     "target_id": str(target.candidate_id).replace("-PSP-", "-TGT-"),
                     "previous_rank": target.rank,
                     "previous_score": target.max_score,
+                    "score_schema_id": target_integration.SCORE_SCHEMA_ID,
                     "geology_score": round(geology, 1),
                     "structure_score": round(structure, 1),
                     "alteration_score": round(alteration, 1),
                     "geochem_score": round(geochem_score, 1),
                     "assay_score": round(assay, 1),
                     "field_score": round(field_min, 1),
+                    "geophysics_score": round(geophysics, 1),
                     "remote_sensing_score": round(remote, 1),
-                    "cmcs_score": round(cmcs, 1),
-                    "data_quality_score": round(quality, 1),
+                    "regional_context_score": round(regional, 1),
                     "total_score": total,
                     "target_class": target_integration.classify(total),
-                    "evidence_count": evidence_count,
+                    "criterion_count": criterion_count,
+                    "independent_family_count": independent_family_count,
+                    "evidence_count": independent_family_count,
+                    "confidence": target_integration.confidence(
+                        independent_family_count,
+                        critical_qaqc_passed=critical_qaqc_passed,
+                    ),
+                    "minimum_evaluation_coverage": minimum_coverage,
                     "confirmed_on_ground": confirmed,
-                    "decision": target_integration.decide(total, evidence_count, confirmed),
+                    "analytical_or_production_geophysics": analytical_or_geophysical,
+                    "decision": decision,
+                    "decision_condition": target_integration.decision_condition(
+                        decision,
+                        evidence_count=independent_family_count,
+                        confirmed=confirmed,
+                        analytical_or_geophysical=analytical_or_geophysical,
+                    ),
                     "best_soil_class": best_class,
+                    "geology_basis": geology_basis,
+                    "structure_basis": structure_basis,
                     "geochem_basis": geochem_basis,
                     "assay_basis": assay_basis,
+                    "geophysics_basis": geophysics_basis,
+                    "remote_sensing_basis": remote_basis,
+                    "regional_context_basis": (
+                        f"{regional_occurrences} qualified occurrence(s) inside target"
+                        if regional_occurrences
+                        else "no qualified regional occurrence intersects the target"
+                    ),
                     "samples_inside": int(len(rocks)) if rocks is not None else 0,
                     "assayed_samples_inside": (
                         int(rocks["assay_standing"].notna().sum())
@@ -574,6 +721,14 @@ class Phase10Integration(Phase):
                     "mineralized_observations": mineralized,
                     "alteration_observations": altered,
                     "drone_structure_lines": drone_lines,
+                    "geology_units_inside": geology_units_inside,
+                    "structure_features_inside": structure_features,
+                    "field_structure_observations": field_structures,
+                    "regional_occurrences_inside": regional_occurrences,
+                    "tmi_support_points": tmi_points,
+                    "ddip_support_cells": ddip_cells,
+                    "remote_support_anomalies": remote_count,
+                    "remote_sensing_qualified": remote_qualified,
                     "corridor_open_inside": corridor_open,
                     "trench_candidate_inside": trench_inside,
                 }
@@ -625,6 +780,10 @@ class Phase10Integration(Phase):
             "soil_anomaly_points": "soil",
             "soil_anomaly_corridors": "corridors",
             "occurrences": "occurrences",
+            "remote_sensing_support": "remote_anomalies",
+            "delivered_tmi_support": "tmi_support",
+            "delivered_ddip_inversion_cells": "ddip_support",
+            "delivered_ddip_high_chargeability": "ddip_high_chargeability",
         }
         for layer_name, key in layer_map.items():
             frame = evidence.get(key)
@@ -654,7 +813,11 @@ class Phase10Integration(Phase):
             table.to_excel(workbook, sheet_name="final_ranking", index=False)
             pd.DataFrame(
                 [
-                    {"criterion": name, "weight": weight}
+                    {
+                        "score_schema_id": target_integration.SCORE_SCHEMA_ID,
+                        "criterion": name,
+                        "weight": weight,
+                    }
                     for name, weight in target_integration.WEIGHTS.items()
                 ]
             ).to_excel(workbook, sheet_name="scoring_matrix", index=False)
@@ -694,9 +857,9 @@ class Phase10Integration(Phase):
                 ("geochem_score", target_integration.WEIGHTS["geochemistry"]),
                 ("assay_score", target_integration.WEIGHTS["assay"]),
                 ("field_score", target_integration.WEIGHTS["field_mineralization"]),
+                ("geophysics_score", target_integration.WEIGHTS["geophysics"]),
                 ("remote_sensing_score", target_integration.WEIGHTS["remote_sensing"]),
-                ("cmcs_score", target_integration.WEIGHTS["cmcs"]),
-                ("data_quality_score", target_integration.WEIGHTS["data_quality"]),
+                ("regional_context_score", target_integration.WEIGHTS["regional_context"]),
             )
         )
         evidence_rows = tuple(
@@ -753,6 +916,8 @@ class Phase10Integration(Phase):
                                 ("Target", str(target["target_id"])),
                                 ("Class", str(target["target_class"])),
                                 ("Decision", str(target["decision"])),
+                                ("Decision condition", str(target["decision_condition"])),
+                                ("Score schema", str(target["score_schema_id"])),
                                 ("Total score", f"{target['total_score']:.1f} / 100"),
                                 ("Final rank", str(target["final_rank"])),
                                 (
@@ -760,7 +925,12 @@ class Phase10Integration(Phase):
                                     f"rank {target['previous_rank']}, "
                                     f"score {target['previous_score']}",
                                 ),
-                                ("Evidence types present", str(target["evidence_count"])),
+                                ("Positive criteria", str(target["criterion_count"])),
+                                (
+                                    "Independent decision families",
+                                    str(target["independent_family_count"]),
+                                ),
+                                ("Confidence", str(target["confidence"])),
                                 ("Area (ha)", f"{target.get('area_ha', float('nan')):.1f}"),
                             ),
                         ),
@@ -773,8 +943,11 @@ class Phase10Integration(Phase):
                             header=("Criterion", "Score", "Weight"), rows=criterion_rows
                         ),
                         report_docx.Paragraph(
-                            f"Geochemistry basis: {target['geochem_basis']}. Assay basis: "
-                            f"{target['assay_basis']}."
+                            f"Geology: {target['geology_basis']}. Structure: "
+                            f"{target['structure_basis']}. Geochemistry: "
+                            f"{target['geochem_basis']}. Assay: {target['assay_basis']}. "
+                            f"Geophysics: {target['geophysics_basis']}. Remote sensing: "
+                            f"{target['remote_sensing_basis']}."
                         ),
                     ),
                 ),
@@ -819,26 +992,45 @@ class Phase10Integration(Phase):
                 "final_rank",
                 "total_score",
                 "target_class",
-                "evidence_count",
+                "score_schema_id",
+                "criterion_count",
+                "independent_family_count",
+                "confidence",
+                "minimum_evaluation_coverage",
                 "confirmed_on_ground",
+                "analytical_or_production_geophysics",
                 "decision",
+                "decision_condition",
                 "geochem_basis",
                 "assay_basis",
+                "geophysics_basis",
             ]
         ]
         rules = pd.DataFrame(
             [
                 {
+                    "rule": "DATA_GAP",
+                    "condition": "minimum geology, structure, and target-scale discriminating "
+                    "coverage is not met",
+                },
+                {
                     "rule": "GO",
-                    "condition": "score strictly above 75, >= 3 independent evidence types, "
-                    "ground-confirmed (assay or observed mineralization)",
+                    "condition": "class A, >= 3 independent decision families, direct ground "
+                    "confirmation, accepted analytical or production-geophysical family, and "
+                    "no critical contradiction",
                 },
                 {
                     "rule": "CONDITIONAL_GO",
-                    "condition": "score 50 to 75 inclusive, or above 75 while failing an "
-                    "independent-evidence or confirmation conjunct",
+                    "condition": "class B, or class A missing a GO confirmation condition",
                 },
-                {"rule": "NO_GO", "condition": "score < 50 (class C targets stay under review)"},
+                {
+                    "rule": "HOLD",
+                    "condition": "class C with adequate minimum evaluation coverage",
+                },
+                {
+                    "rule": "NO_GO",
+                    "condition": "class D after adequate evaluation, or a documented fatal negative",
+                },
             ]
         )
         with pd.ExcelWriter(path) as workbook:
@@ -907,12 +1099,14 @@ class Phase10Integration(Phase):
             )
         correlation: tuple[report_docx.Block, ...]
         if self._pxrf_verdicts is None or not len(self._pxrf_verdicts):
-            correlation = (
-                report_docx.Paragraph(
-                    "The Phase 08 comparison workbook is not bound; the handheld's per-element "
-                    "reliability stands unquantified in this package."
-                ),
+            statement = (
+                "The Phase 08 comparison product is not bound; the handheld's per-element "
+                "reliability stands unquantified in this package."
+                if self._pxrf_verdicts is None
+                else "Phase 08 is bound, but no soil samples have both pXRF and laboratory "
+                "measurements; per-element reliability is therefore untested."
             )
+            correlation = (report_docx.Paragraph(statement),)
         else:
             frame = self._pxrf_verdicts.fillna("-")
             correlation = (
@@ -976,9 +1170,9 @@ class Phase10Integration(Phase):
                     pdf_map.MapLayer(
                         name="Field alteration / mineralization observations",
                         geometries=tuple(observed.geometry.buffer(25)),
-                        stroke=(0.15, 0.5, 0.35),
-                        fill=(0.65, 0.85, 0.7),
-                        line_width=0.5,
+                        stroke=(0.0, 0.35, 0.12),
+                        fill=(0.0, 0.65, 0.2),
+                        line_width=0.8,
                     )
                 )
         soil = evidence.get("soil")
@@ -992,9 +1186,9 @@ class Phase10Integration(Phase):
                         pdf_map.MapLayer(
                             name="Soil anomaly (strong+)",
                             geometries=tuple(hot.geometry.buffer(40)),
-                            stroke=(0.85, 0.35, 0.05),
-                            fill=(0.98, 0.75, 0.5),
-                            line_width=0.5,
+                            stroke=(0.65, 0.18, 0.0),
+                            fill=(1.0, 0.42, 0.0),
+                            line_width=0.8,
                         )
                     )
         rock = evidence.get("rock")
@@ -1005,9 +1199,9 @@ class Phase10Integration(Phase):
                     pdf_map.MapLayer(
                         name="Anomalous rock assays",
                         geometries=tuple(anomalous.geometry.buffer(30)),
-                        stroke=(0.6, 0.05, 0.05),
-                        fill=(0.9, 0.55, 0.55),
-                        line_width=0.5,
+                        stroke=(0.5, 0.0, 0.05),
+                        fill=(0.88, 0.02, 0.12),
+                        line_width=0.8,
                     )
                 )
         layers.append(
@@ -1050,10 +1244,11 @@ class Phase10Integration(Phase):
             notes=(
                 "Targets labelled class and hundred-point score; full evidence per target in "
                 "its description sheet.",
-                "Alteration is field-observation evidence only: no remote-sensing alteration "
-                "product is registered (data gap).",
+                "Alteration merit is field-observation evidence only: processed remote-sensing "
+                "support is retained, but no qualified target anomaly is accepted for scoring.",
             ),
             footer="Final integrated interpretation - decisions live in the Go/No-Go log.",
+            clip_boundary=self._boundary_union,
         )
 
     def _write_report(self, ctx: RunContext, root: Path) -> Path:
@@ -1081,15 +1276,22 @@ class Phase10Integration(Phase):
                     "field observation(s) inside targets."
                 ),
                 report_docx.Paragraph(
-                    "Targets tied at the matrix cap saturate every criterion the weights can "
-                    "hold; the sample counts and mineralized-observation counts in the ranking "
-                    "table are the tie-breaking evidence, and breaking the tie is the "
-                    "responsible geologist's call, not this computation's."
+                    f"Score schema {target_integration.SCORE_SCHEMA_ID} is used throughout. "
+                    "Phase 04 supplies target geometry and prior rank for comparison; none of "
+                    "its desktop points are carried into final merit. Confidence and readiness "
+                    "remain separate from the geological score."
                 ),
             )
             ranking = (
                 report_docx.Table(
-                    header=("Rank", "Target", "Score", "Class", "Decision", "Evidence types"),
+                    header=(
+                        "Rank",
+                        "Target",
+                        "Score",
+                        "Class",
+                        "Decision",
+                        "Independent families",
+                    ),
                     rows=tuple(
                         (
                             str(int(t["final_rank"])),
@@ -1161,7 +1363,8 @@ class Phase10Integration(Phase):
         targets = self._targets
         report.add(
             "Final targets scored",
-            "Every Phase 04 polygon rescored under the fixed hundred-point matrix.",
+            f"Every Phase 04 geometry is independently rescored under "
+            f"{target_integration.SCORE_SCHEMA_ID}; desktop points are not carried forward.",
             decision=Decision.PASS if targets is not None and len(targets) else Decision.FAIL,
             note=(
                 ", ".join(f"{k} {v}" for k, v in targets["target_class"].value_counts().items())
@@ -1171,7 +1374,8 @@ class Phase10Integration(Phase):
         )
         report.add(
             "Independent-evidence rule applied",
-            "GO requires at least three independent evidence types and ground confirmation.",
+            "GO requires class A, three independent decision families, direct ground "
+            "confirmation, and accepted analytical or production-geophysical support.",
             decision=Decision.PASS if targets is not None else Decision.PENDING,
             note=(
                 ", ".join(f"{k} {v}" for k, v in targets["decision"].value_counts().items())
@@ -1232,14 +1436,14 @@ class Phase10Integration(Phase):
         )
         report.add(
             "Alteration and remote sensing stated honestly",
-            "Alteration scores from field observations only; the remote-sensing criterion "
-            "requires a validated anomaly product.",
+            "Alteration merit comes from field observations; target-specific ASTER polygons "
+            "may earn only the limited SUPPORT criterion and never independent confirmation.",
             decision=Decision.PENDING,
             note=(
                 (
                     f"preprocessed remote-sensing support is bound ({self._rs_support[0]} "
-                    f"raster(s), {self._rs_support[1]} GeoPackage(s)) but no validated "
-                    "alteration-anomaly product exists; the criterion scores zero."
+                    f"raster(s), {self._rs_support[1]} GeoPackage(s)); machine-derived ASTER "
+                    "support remains pending field qualification as alteration evidence."
                 )
                 if self._rs_support
                 else "DATA GAP: no remote-sensing product is bound; the criterion scores zero."
@@ -1248,6 +1452,18 @@ class Phase10Integration(Phase):
         magnetic_processing.add_phase10_qaqc(
             report, ctx.config.phase10_magnetic_root, self._magnetic_trial
         )
+        if self._ddip_support is not None:
+            report.add(
+                "Delivered DDIP consumed without scoring",
+                "Numerically coherent inversion cells are mapped as provisional support; "
+                "missing acquisition and inversion lineage contributes no target points.",
+                decision=Decision.PASS,
+                note=(
+                    f"{self._ddip_support.cell_count} cell(s), "
+                    f"{self._ddip_support.inside_licence_count} inside the licence; production "
+                    "acceptance remains PENDING."
+                ),
+            )
         return report
 
 
@@ -1258,6 +1474,89 @@ def _text_count(frame, column: str) -> int:
         return 0
     values = frame[column].astype(str).str.strip().str.casefold()
     return int((~values.isin(_BLANK_TEXT)).sum())
+
+
+def _feature_count(frame, geometry) -> int:
+    """Count usable target-intersecting features without turning absence into evidence."""
+
+    if frame is None or not len(frame):
+        return 0
+    return int(frame.geometry.intersects(geometry).sum())
+
+
+def _polygon_coverage(frame, geometry) -> float:
+    """Fraction of one target covered by mapped polygonal geology."""
+
+    if (
+        frame is None
+        or not len(frame)
+        or geometry is None
+        or geometry.is_empty
+        or geometry.area <= 0
+    ):
+        return 0.0
+    selected = frame[frame.geometry.intersects(geometry)]
+    if selected.empty:
+        return 0.0
+    covered = selected.geometry.union_all().intersection(geometry).area
+    return float(min(max(covered / geometry.area, 0.0), 1.0))
+
+
+def _deposit_model_fit(frame, model_name: str) -> float:
+    """Selected Phase 03 model score as a 0..1 fit fraction, not Phase 04 points."""
+
+    import pandas as pd
+
+    if frame is None or not len(frame) or not model_name.strip():
+        return 0.0
+    columns = {str(column).strip().casefold(): column for column in frame.columns}
+    criterion_column = columns.get("criterion")
+    model_column = columns.get(model_name.strip().casefold())
+    maximum_column = columns.get("max_points")
+    if criterion_column is None or model_column is None:
+        return 0.0
+    total = frame[frame[criterion_column].astype(str).str.strip().str.casefold() == "total"]
+    if total.empty:
+        return 0.0
+    score = pd.to_numeric(total[model_column], errors="coerce").iloc[0]
+    maximum = (
+        pd.to_numeric(total[maximum_column], errors="coerce").iloc[0]
+        if maximum_column is not None
+        else 100.0
+    )
+    if pd.isna(score) or pd.isna(maximum) or float(maximum) <= 0:
+        return 0.0
+    return float(min(max(float(score) / float(maximum), 0.0), 1.0))
+
+
+def _qaqc_passed(frame) -> bool:
+    """True only when a bound critical QA/QC table contains no open or failed decision."""
+
+    if frame is None or not len(frame):
+        return False
+    decision_column = next(
+        (column for column in frame.columns if str(column).strip().casefold() == "decision"), None
+    )
+    if decision_column is None:
+        return False
+    decisions = set(frame[decision_column].dropna().astype(str).str.strip().str.casefold())
+    return bool(decisions) and decisions <= {"pass", "accepted", "go"}
+
+
+def _remote_sensing_qualified(frame) -> bool:
+    """Whether a target-specific anomaly was explicitly qualified beyond SUPPORT status."""
+
+    if frame is None or not len(frame) or "validation_status" not in frame.columns:
+        return False
+    accepted = {
+        "accepted",
+        "automated-qualified",
+        "owner-approved",
+        "qualified",
+        "validated",
+    }
+    statuses = frame["validation_status"].dropna().astype(str).str.strip().str.casefold()
+    return bool(statuses.isin(accepted).any())
 
 
 def _subtitle(ctx: RunContext) -> str:

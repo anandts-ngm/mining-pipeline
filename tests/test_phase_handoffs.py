@@ -90,6 +90,7 @@ def test_required_and_optional_split_is_deliberate():
     }
     assert optional == {
         ("03", "02", "Remote-sensing support layers"),
+        ("04", "00", "Sealed analytical geochemistry grids"),
         ("04", "02", "Remote-sensing support layers"),
         ("05", "04", "Prospect candidate polygons"),
         # The soil dataset stands alone; the ranking update simply waits for a chained run.
