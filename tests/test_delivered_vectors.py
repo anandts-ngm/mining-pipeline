@@ -1,0 +1,212 @@
+"""Delivered interpretation vectors: discovery, portable copy, scene outlines and project layers."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+
+from mining_pipeline.core import delivered_vectors
+
+EPSG = 32649
+
+
+def _write_anomaly_map(path: Path) -> Path:
+    """A digitised contour map the way it arrived: an odd layer name, style codes, provenance."""
+
+    import geopandas as gpd
+    from shapely.geometry import LineString, Point, box
+
+    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "anomaly_type": ["Эерэг аномаль", "Сөрөг аномаль", "Тэг утгатай аномаль", None],
+            "line_style_code": ["solid", "dashed", "dashdot", None],
+            "dZ_nT": [500.0, 100.0, 0.0, None],
+            "src_report_no": [3694, 3694, 3694, None],
+            "src_year": [1983, 1983, 1983, None],
+            "lineage": ["digitised from the 1983 scan"] * 3 + [None],
+        },
+        geometry=[
+            box(1000.0, 1000.0, 1400.0, 1300.0).buffer(0.0),
+            box(2000.0, 2000.0, 2300.0, 2200.0),
+            box(1500.0, 500.0, 1600.0, 600.0),
+            box(9000.0, 9000.0, 9100.0, 9100.0),  # far outside the scene frame
+        ],
+        crs=f"EPSG:{EPSG}",
+    )
+    frame.to_file(path, layer="hesegUul_magnetic_anomaly_final — h", driver="GPKG")
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["fault"]},
+        geometry=[LineString([(900.0, 900.0), (2500.0, 2400.0)])],
+        crs=f"EPSG:{EPSG}",
+    ).to_file(path, layer="structures", driver="GPKG", mode="a")
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"note": ["a sample"]}, geometry=[Point(1200.0, 1100.0)], crs=f"EPSG:{EPSG}"
+    ).to_file(path, layer="points", driver="GPKG", mode="a")
+    return path
+
+
+def test_discovery_skips_pipeline_products_and_reads_every_geometry_layer(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    _write_anomaly_map(source / "HesegUul_magnetic_anomaly.gpkg")
+    (source / "X_Phase11_Magnetic_Campaign_Data_v01.gpkg").write_bytes(b"not a real package")
+
+    found = delivered_vectors.discover_delivered_vectors(source)
+    assert [p.name for p in found] == ["HesegUul_magnetic_anomaly.gpkg"]
+    assert delivered_vectors.discover_delivered_vectors(tmp_path / "missing") == ()
+
+    layers = delivered_vectors.read_delivered_layers(found[0], epsg=EPSG)
+    assert [layer.name for layer in layers] == [
+        "hesegUul_magnetic_anomaly_final_h",
+        "structures",
+        "points",
+    ]
+    anomaly = layers[0]
+    assert anomaly.class_column == "line_style_code"
+    assert anomaly.classes == ("dashdot", "dashed", "solid")
+    assert anomaly.feature_count == 4 and anomaly.geometry_type == "Polygon"
+    assert layers[1].class_column is None and layers[1].frame.crs.to_epsg() == EPSG
+    assert delivered_vectors.sanitize_layer_name(" — ", "Some Map") == "Some_Map"
+
+
+def test_support_copy_scene_outlines_and_project_layers(tmp_path):
+    import fiona
+
+    source = tmp_path / "source"
+    source.mkdir()
+    _write_anomaly_map(source / "HesegUul_magnetic_anomaly.gpkg")
+    out = tmp_path / "deliverables"
+
+    support = delivered_vectors.build_delivered_vector_support(
+        source, out, data_prefix="XV_Test", target_epsg=EPSG
+    )
+
+    assert support is not None and support.geopackage is not None and support.manifest is not None
+    assert [p.name for p in support.outputs] == [
+        "XV_Test_Phase11_Delivered_Interpretation_v01.gpkg",
+        "XV_Test_Phase11_Delivered_Interpretation_v01.json",
+    ]
+    assert fiona.listlayers(support.geopackage) == [
+        "hesegUul_magnetic_anomaly_final_h",
+        "structures",
+        "points",
+        "source_provenance",
+    ]
+    manifest = json.loads(support.manifest.read_text(encoding="utf-8"))
+    first = manifest["layers"][0]
+    assert first["source_layer"] == "hesegUul_magnetic_anomaly_final — h"
+    assert first["classes"] == "dashdot; dashed; solid" and len(first["sha256"]) == 64
+    assert first["src_report_no"].startswith("3694") and first["lineage"].startswith("digitised")
+    assert support.notes[0].startswith(
+        "delivered interpretation HesegUul_magnetic_anomaly.gpkg / hesegUul_magnetic_anomaly_final — h: "
+        "4 Polygon feature(s) as layer hesegUul_magnetic_anomaly_final_h; classes by line_style_code"
+    )
+    assert support.feature_count == 6
+    assert (
+        delivered_vectors.build_delivered_vector_support(
+            tmp_path / "empty", out, data_prefix="X", target_epsg=EPSG
+        )
+        is None
+    )
+
+    loaded = delivered_vectors.load_delivered_vectors(out, "XV_Test")
+    assert loaded is not None and [layer.name for layer in loaded.layers] == [
+        "hesegUul_magnetic_anomaly_final_h",
+        "structures",
+        "points",
+    ]
+    assert loaded.layers[0].class_column == "line_style_code"
+    assert loaded.layers[0].source_layer == "hesegUul_magnetic_anomaly_final — h"
+    assert delivered_vectors.load_delivered_vectors(out, "nobody") is None
+
+    # Scene outlines: clipped to the frame, coloured by the contour convention, capped per ring.
+    overlays = delivered_vectors.scene_overlays(
+        loaded, bounds=(800.0, 400.0, 2600.0, 2600.0), max_vertices=4
+    )
+    assert [ov["name"] for ov in overlays] == [
+        "hesegUul_magnetic_anomaly_final_h",
+        "structures",
+        "points",
+    ]
+    anomaly = overlays[0]
+    assert anomaly["title"] == "HesegUul_magnetic_anomaly.gpkg: hesegUul_magnetic_anomaly_final — h"
+    classes = {c["key"]: c for c in anomaly["classes"]}
+    assert classes["solid"]["label"] == "solid (positive)" and classes["solid"]["colour"] == [
+        0.9,
+        0.2,
+        0.15,
+    ]
+    assert classes["dashed"]["label"] == "dashed (negative)" and classes["dashdot"]["count"] == 1
+    # The far-away square is outside the frame and the unclassified one has no geometry inside it.
+    assert sum(c["count"] for c in anomaly["classes"]) == 3
+    assert len(anomaly["rings"]) == 3 and all(len(r["pts"]) <= 4 for r in anomaly["rings"])
+    assert {r["cls"] for r in anomaly["rings"]} == {"solid", "dashed", "dashdot"}
+    assert overlays[1]["classes"][0]["label"] == "outline"
+    assert len(overlays[2]["rings"]) == 2  # a point becomes a small cross
+    assert delivered_vectors.scene_overlays(None) == []
+    assert all(
+        np.isfinite(np.asarray(r["pts"], dtype=float)).all() for ov in overlays for r in ov["rings"]
+    )
+
+    # The QGIS project lists one toggleable layer per class, styled like the scene.
+    from mining_pipeline.products import magnetics as magnetic_products
+
+    layers = magnetic_products._delivered_qgis_layers(out / "p.qgz", out, "XV_Test")
+    names = [layer.name for layer in layers]
+    assert names[:3] == [
+        "hesegUul_magnetic_anomaly_final — h: dashdot (zero)",
+        "hesegUul_magnetic_anomaly_final — h: dashed (negative)",
+        "hesegUul_magnetic_anomaly_final — h: solid (positive)",
+    ]
+    assert "structures" in names and "points" in names
+    assert all(
+        layer.group == magnetic_products.DELIVERED_GROUP and layer.read_only for layer in layers
+    )
+    solid = next(layer for layer in layers if layer.name.endswith("solid (positive)"))
+    assert solid.subset_string == "\"line_style_code\" = 'solid'"
+    assert solid.symbol is not None and solid.symbol[1]["outline_color"] == "230,51,38,255"
+    dashed = next(layer for layer in layers if layer.name.endswith("dashed (negative)"))
+    assert dashed.symbol is not None and dashed.symbol[1]["outline_style"] == "dash"
+    assert magnetic_products._delivered_qgis_layers(out / "p.qgz", out, "nobody") == ()
+
+
+def test_scene_html_carries_the_overlays_and_their_toggle(tmp_path):
+    from mining_pipeline.core.magnetics import bodies
+
+    overlays = [
+        {
+            "name": "anomaly",
+            "title": "Old map: anomaly",
+            "classes": [
+                {
+                    "key": "solid",
+                    "label": "solid (positive)",
+                    "colour": [0.9, 0.2, 0.15],
+                    "count": 1,
+                }
+            ],
+            "rings": [
+                {"cls": "solid", "pts": [[1000.0, 1000.0], [1100.0, 1000.0], [1100.0, 1100.0]]}
+            ],
+        }
+    ]
+    scene = bodies.write_scene_html(
+        tmp_path,
+        "XV_Test",
+        project_name="Test",
+        run_id="overlay-test",
+        epsg=EPSG,
+        bodies=[],
+        surface_rgb=np.full((2, 2, 3), 128, dtype=np.uint8),
+        surface_extent=(900.0, 900.0, 1200.0, 1200.0),
+        surface_elevation_m=900.0,
+        boundary=None,
+        status="PROVISIONAL_NON_SCORING",
+        overlays=overlays,
+    )
+    html = scene.read_text(encoding="utf-8")
+    assert '"overlays": [{"name": "anomaly"' in html
+    assert 'id="ovl"' in html and "Delivered interpretation outlines" in html
+    assert "overlayBufs" in html and "showOverlays" in html

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from mining_pipeline.core import ip_survey
+from mining_pipeline.core import delivered_vectors, ip_survey
 from mining_pipeline.core.magnetics import (
     acquisition,
     anomalies,
@@ -113,6 +113,9 @@ def process_campaign(
         refresh=refresh_exports,
     )
     state = ProcessingState()
+    delivered = _delivered_support(
+        source_root, output_dir, data_prefix=data_prefix, target_epsg=target_epsg, state=state
+    )
     state.metrics.update(vertical_alignment_metrics)
     observations, lines, coverage, gaps, ties, crossovers, geometry_metrics = qaqc.prepare_survey(
         inputs,
@@ -480,6 +483,7 @@ def process_campaign(
                     ),
                 ),
                 surface_name=surface_name,
+                overlays=delivered_vectors.scene_overlays(delivered, bounds=scene_extent),
             )
             inversion_outputs = (*inversion_outputs, scene)
             state.metrics["inversion_bodies"] = len(body_records)
@@ -610,6 +614,7 @@ def process_campaign(
         qgis,
         *inversion_outputs,
         *(ip_support.outputs if ip_support is not None else ()),
+        *(delivered.outputs if delivered is not None else ()),
     )
     manifest = output_dir / f"{data_prefix}_Phase11_Magnetic_Campaign_Manifest_v01.json"
     products.write_manifest(
@@ -703,6 +708,9 @@ def _process_ground_only_campaign(
 
     state = ProcessingState()
     state.metrics.update(vertical_alignment_metrics)
+    delivered = _delivered_support(
+        inputs.root, output_dir, data_prefix=data_prefix, target_epsg=target_epsg, state=state
+    )
     base = corrections.parse_base_files(inputs.base) if inputs.base else None
     ground_campaign = ground.process_ground_campaign(
         inputs.ground_survey, base=base, boundary=boundary, settings=settings
@@ -867,6 +875,7 @@ def _process_ground_only_campaign(
         picks_csv,
         qgis,
         *(ip_support.outputs if ip_support is not None else ()),
+        *(delivered.outputs if delivered is not None else ()),
     )
     manifest = output_dir / f"{data_prefix}_Phase11_Magnetic_Campaign_Manifest_v01.json"
     products.write_manifest(
@@ -1125,4 +1134,20 @@ def _ip_line_support(source_root, output_dir, *, data_prefix, target_epsg, bound
         state.gaps.append(
             "IP inversion delivered as images only; no model export to validate or accept"
         )
+    return support
+
+
+def _delivered_support(source_root, output_dir, *, data_prefix, target_epsg, state):
+    """Interpretation GeoPackages delivered beside the survey become a portable copy in the folder.
+
+    The scene draws their outlines and the project lists their layers; the campaign counts them
+    but scores nothing from them.
+    """
+
+    support = delivered_vectors.build_delivered_vector_support(
+        Path(source_root), output_dir, data_prefix=data_prefix, target_epsg=target_epsg
+    )
+    if support is not None:
+        state.metrics["delivered_vector_layers"] = len(support.layers)
+        state.metrics["delivered_vector_features"] = support.feature_count
     return support

@@ -628,6 +628,7 @@ def magnetics_bodies(
 ) -> None:
     """Extract smooth 3-D bodies from saved inversion models; refresh scene, atlas and QGIS project."""
 
+    from mining_pipeline.core import delivered_vectors
     from mining_pipeline.core.magnetic_processing import resolve_registered_support
     from mining_pipeline.core.magnetics import MagneticCampaignError, bodies
     from mining_pipeline.products import magnetic_atlas, magnetic_followup
@@ -671,6 +672,20 @@ def magnetics_bodies(
                 if airborne.is_file() and airborne != residual:
                     rgba, extent = magnetic_atlas.raster_drape(airborne)
                     extra_drapes.append((magnetic_atlas.field_drape_name(airborne), rgba, extent))
+            # Interpretation delivered beside the survey (a digitised anomaly map, mapped
+            # bodies) is copied into the folder and drawn on the ground in the scene.
+            delivered = (
+                delivered_vectors.build_delivered_vector_support(
+                    cfg.phase11_magnetic_root,
+                    Path(deliverables),
+                    data_prefix=prefix,
+                    target_epsg=cfg.target_epsg,
+                )
+                if cfg.phase11_magnetic_root is not None
+                else delivered_vectors.load_delivered_vectors(Path(deliverables), prefix)
+            )
+            if delivered is not None:
+                outputs.extend(delivered.outputs)
             drapes = (
                 *extra_drapes,
                 *(
@@ -694,6 +709,7 @@ def magnetics_bodies(
                     status="PROVISIONAL_NON_SCORING",
                     context_drapes=drapes,
                     surface_name=surface_name,
+                    overlays=delivered_vectors.scene_overlays(delivered, bounds=surface_extent),
                 )
             )
             if magnetic_followup.proposal_path(Path(deliverables), prefix).is_file():

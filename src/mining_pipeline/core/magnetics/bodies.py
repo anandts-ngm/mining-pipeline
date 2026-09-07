@@ -938,6 +938,7 @@ def write_scene_html(
     status: str,
     context_drapes: Sequence[tuple[str, np.ndarray, tuple[float, float, float, float]]] = (),
     surface_name: str = "Residual magnetic field",
+    overlays: Sequence[dict] = (),
 ) -> Path:
     """A self-contained WebGL page: bodies at true coordinates beneath the residual-field image.
 
@@ -1032,6 +1033,7 @@ def write_scene_html(
         ),
         "surfaces": surfaces,
         "boundary": boundary_lines,
+        "overlays": list(overlays),
         "bodies": body_records,
     }
     path = Path(output_dir) / f"{prefix}_Phase11_Magnetic_3D_Scene_v01.html"
@@ -1153,6 +1155,9 @@ const surfaces=(S.surfaces||[]).map(sd=>{const ex=sd.extent;
  const tex=gl.createTexture();const img=new Image();img.onload=function(){gl.bindTexture(gl.TEXTURE_2D,tex);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,0);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,img);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);o.tex=tex;draw();};img.src=sd.image;return o;});
 let surfaceIndex=surfaces.length?0:-1;
 const lines=[];S.boundary.forEach(ring=>{const arr=[];ring.forEach(p=>{arr.push(p[0],p[1],surfaces.length?SZ+2:B.zmax);});lines.push({vb:buf(new Float32Array(arr)),count:ring.length});});
+// Delivered interpretation outlines (a digitised anomaly map, mapped bodies) sit just above the ground image.
+const overlayBufs=[];(S.overlays||[]).forEach(ov=>{const cols={};ov.classes.forEach(c=>{cols[c.key]=c.colour;});ov.rings.forEach(r=>{const arr=[];r.pts.forEach(p=>{arr.push(p[0],p[1],surfaces.length?SZ+3:B.zmax);});overlayBufs.push({vb:buf(new Float32Array(arr)),count:r.pts.length,col:cols[r.cls]||[0.9,0.5,0.1]});});});
+let showOverlays=true;
 // Ground reference: a grid at the median ground elevation, so depth below surface is readable.
 const GEXT=(surfaces.length?surfaces[0]:null)?S.surfaces[0].extent:[B.emin,B.nmin,B.emax,B.nmax];
 function niceStep(span){const raw=span/6;const p=Math.pow(10,Math.floor(Math.log10(raw)));const n=raw/p;return (n>=5?5:n>=2?2:1)*p;}
@@ -1212,6 +1217,7 @@ function draw(){const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width
  const surf=surfaceIndex>=0?surfaces[surfaceIndex]:null;
  if(surf&&surf.tex){gl.depthMask(false);gl.uniform1i(U.useTex,1);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,surf.tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,surfaceAlpha);gl.bindBuffer(gl.ARRAY_BUFFER,surf.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,surf.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,surf.uvb);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,surf.ib);gl.drawElements(gl.TRIANGLES,6,gl.UNSIGNED_SHORT,0);gl.depthMask(true);}
  gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,0.95,0.2,0.2,1);gl.uniform1f(U.alpha,1.0);gl.disableVertexAttribArray(A.n);gl.vertexAttrib3f(A.n,0,0,1);lines.forEach(l=>{gl.bindBuffer(gl.ARRAY_BUFFER,l.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINE_STRIP,0,l.count);});
+ if(showOverlays){gl.uniform1f(U.alpha,0.95);overlayBufs.forEach(l=>{gl.uniform4f(U.col,l.col[0],l.col[1],l.col[2],1);gl.bindBuffer(gl.ARRAY_BUFFER,l.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINE_STRIP,0,l.count);});}
  if(showGround){gl.uniform4f(U.col,0.55,0.72,0.88,1);gl.uniform1f(U.alpha,0.5);gl.bindBuffer(gl.ARRAY_BUFFER,groundGrid.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,groundGrid.count);}
  if(droppers&&showDepths){gl.uniform4f(U.col,1.0,0.88,0.54,1);gl.uniform1f(U.alpha,0.95);gl.bindBuffer(gl.ARRAY_BUFFER,droppers.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);
   parts.forEach((p,i)=>{if(shown(p,i))gl.drawArrays(gl.LINES,i*2,2);});}
@@ -1243,6 +1249,7 @@ html+=`<div class="row"><label>Surface image opacity <input id="alp" type="range
 if(S.surfaces&&S.surfaces.length){html+=`<div class="row"><label>Draped image <select id="drape">${S.surfaces.map((sd,i)=>`<option value="${i}">${sd.name}</option>`).join('')}<option value="-1">None</option></select></label></div>`;}
 S.bodies.forEach((bd,i)=>{const c=bd.colour.map(v=>Math.round(v*255));html+=`<label><input type="checkbox" data-i="${i}" checked><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${bd.name}${bd.depth_to_top_m!=null&&isFinite(bd.depth_to_top_m)?` - top ${bd.depth_to_top_m.toFixed(0)} m below ground`:''}</label>`;});
 html+=`<div class="row"><label><input id="grd" type="checkbox" checked> Ground grid and coordinates</label></div>`;
+if(S.overlays&&S.overlays.length){html+=`<div class="row"><label><input id="ovl" type="checkbox" checked> Delivered interpretation outlines</label></div>`;S.overlays.forEach(ov=>{html+=`<div class="row" style="font-size:11px;opacity:0.85">${ov.title}</div>`;ov.classes.forEach(c=>{const k=c.colour.map(v=>Math.round(v*255));html+=`<div class="row" style="font-size:11px"><span class="sw" style="background:rgb(${k[0]},${k[1]},${k[2]})"></span>${c.label} (${c.count})</div>`;});});}
 html+=`<div class="row"><label><input id="dep" type="checkbox" checked> Depth-to-top droppers</label></div>`;
 html+=`<div class="row"><label><input id="stk" type="checkbox" checked> Strike bars and azimuth</label></div>`;
 html+=`<div class="row"><label><input id="all" type="checkbox"> Label every part, not the largest ${LABELLED}</label></div>`;
@@ -1250,6 +1257,7 @@ hud.innerHTML=html;
 document.getElementById('vex').addEventListener('input',e=>{vexag=parseFloat(e.target.value);draw();});document.getElementById('alp').addEventListener('input',e=>{surfaceAlpha=parseFloat(e.target.value);draw();});
 const drape=document.getElementById('drape');if(drape){drape.addEventListener('change',e=>{surfaceIndex=parseInt(e.target.value,10);draw();});}
 document.getElementById('grd').addEventListener('change',e=>{showGround=e.target.checked;draw();});
+const ovl=document.getElementById('ovl');if(ovl){ovl.addEventListener('change',e=>{showOverlays=e.target.checked;draw();});}
 document.getElementById('dep').addEventListener('change',e=>{showDepths=e.target.checked;draw();});
 document.getElementById('stk').addEventListener('change',e=>{showStrikes=e.target.checked;draw();});
 document.getElementById('all').addEventListener('change',e=>{labelAll=e.target.checked;draw();});

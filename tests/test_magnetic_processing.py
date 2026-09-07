@@ -1066,6 +1066,15 @@ def test_phase11_orchestration_attaches_campaign_and_keeps_qgis_portable(project
             "I.P.": [3.0, 3.5, 2.5, 4.0],
         }
     ).to_excel(ip_folder / "SYN-L1_data.xlsx", index=False)
+    # A digitised historical anomaly map delivered as a GeoPackage beside the survey.
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"line_style_code": ["solid", "dashed"], "dZ_nT": [200.0, 100.0]},
+        geometry=[
+            box(500_000.0, 5_500_100.0, 500_060.0, 5_500_180.0),
+            box(500_020.0, 5_500_250.0, 500_070.0, 5_500_300.0),
+        ],
+        crs=f"EPSG:{config.target_epsg}",
+    ).to_file(source / "Old_anomaly_map.gpkg", layer="anomaly — final", driver="GPKG")
     configured = config.model_copy(
         update={"paths": config.paths.model_copy(update={"phase11_magnetic_source": source})}
     )
@@ -1127,6 +1136,9 @@ def test_phase11_orchestration_attaches_campaign_and_keeps_qgis_portable(project
     assert len(ip_packages) == 2 and any("02_Acquired_IP" in str(p) for p in ip_packages)
     assert any(note.startswith("IP line SYN-L1: 4 stations") for note in phase._notes)
     assert phase._magnetic_campaign.metrics.get("ip_lines") == 1
+    # The delivered anomaly map rides along as a portable copy the project can list.
+    assert phase._magnetic_campaign.metrics.get("delivered_vector_features") == 2
+    assert any(p.name.endswith("_Delivered_Interpretation_v01.gpkg") for p in result.outputs)
     projects = [path for path in result.outputs if path.suffix == ".qgz"]
     assert project_path in projects and any("Magnetic_Interpretation" in p.name for p in projects)
     for project in projects:

@@ -974,6 +974,13 @@ def run_followup(
         )
         if ip_support is not None:
             outputs.extend(ip_support.outputs)
+        from mining_pipeline.core import delivered_vectors
+
+        delivered = delivered_vectors.build_delivered_vector_support(
+            Path(source_root), campaign_dir, data_prefix=prefix, target_epsg=epsg
+        )
+        if delivered is not None:
+            outputs.extend(delivered.outputs)
     if PICKS_LAYER not in fiona.listlayers(gpkg):
         outputs.extend(
             magnetic_atlas.build_atlas_from_deliverables(

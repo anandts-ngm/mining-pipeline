@@ -691,6 +691,7 @@ def write_qgis(
     layers = styled_layers
     layers.extend(_followup_qgis_layers(path, output_dir, prefix))
     layers.extend(_ip_qgis_layers(path, output_dir, prefix))
+    layers.extend(_delivered_qgis_layers(path, output_dir, prefix))
     inversion_rasters = tuple(item for item in inversion_outputs if item.suffix == ".tif")
     for raster in reversed((*rasters, *inversion_rasters)):
         with rasterio.open(raster) as dataset:
@@ -795,6 +796,64 @@ def _inversion_package_group(package: Path) -> str:
 
 FOLLOWUP_GROUP = "Proposed follow-up (magnetics only)"
 IP_GROUP = "Acquired IP"
+DELIVERED_GROUP = "Delivered interpretation"
+
+
+def _delivered_qgis_layers(project_path: Path, output_dir, prefix: str):
+    """Delivered interpretation outlines, one project layer per class so each can be toggled.
+
+    Colours follow the scene: the contour convention (solid positive, dashed negative, dash-dot
+    zero) where the layer carries line-style codes, a palette otherwise.
+    """
+
+    from mining_pipeline.core import delivered_vectors
+
+    support = delivered_vectors.load_delivered_vectors(Path(output_dir), prefix)
+    if support is None or support.geopackage is None:
+        return ()
+    entries, _extent = qgis_project.layers_from_geopackages(
+        project_path, ((support.geopackage, DELIVERED_GROUP),)
+    )
+    by_name = {layer.name: layer for layer in support.layers}
+    styled = []
+    for entry in entries:
+        layer_name = entry.source.rpartition("layername=")[2]
+        layer = by_name.get(layer_name)
+        if layer is None:
+            styled.append(replace(entry, read_only=True))
+            continue
+        colours = delivered_vectors.class_colours(layer, len(styled))
+        columns = [c for c in layer.frame.columns if c != "geometry"][:3]
+        tip = " | ".join(f'[% "{column}" %]' for column in columns)
+        for key, colour in colours.items():
+            rgba = ",".join(str(int(round(v * 255))) for v in colour) + ",255"
+            dashed = key.casefold() == "dashed"
+            if entry.geometry == "Point":
+                symbol = qgis_project.point_symbol(rgba, 1.8)
+            elif entry.geometry == "LineString":
+                symbol = qgis_project.line_symbol(rgba, 0.6, dash=dashed)
+            else:
+                symbol = qgis_project.polygon_outline(rgba, 0.6, dash=dashed)
+            label = delivered_vectors.class_label(key, layer.class_column)
+            styled.append(
+                replace(
+                    entry,
+                    name=(
+                        f"{layer.source_layer}: {label}"
+                        if layer.class_column
+                        else layer.source_layer
+                    ),
+                    symbol=symbol,
+                    subset_string=(
+                        f"\"{layer.class_column}\" = '{key}'"
+                        if layer.class_column and key != "all"
+                        else None
+                    ),
+                    map_tip=tip or None,
+                    read_only=True,
+                )
+            )
+    return tuple(styled)
 
 
 def _ip_qgis_layers(project_path: Path, output_dir, prefix: str):
