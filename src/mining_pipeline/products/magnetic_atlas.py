@@ -60,6 +60,7 @@ ALTERATION = color_ramps.ROLES["magnitude"]
 BACKGROUND = (247, 247, 247)
 GEOLOGY_STROKE = (0.25, 0.25, 0.25)
 FAULT_STROKE = (0.80, 0.10, 0.10)
+IP_STROKE = (0.45, 0.10, 0.55)
 
 
 @dataclass(frozen=True)
@@ -383,6 +384,7 @@ def write_anomaly_atlas(
     airborne_coverage=None,
     ground_coverage=None,
     followup=None,
+    ip_support=None,
 ) -> Path:
     """Write ``<prefix>_Phase11_Magnetic_Anomaly_Atlas_v01.pdf`` and return its path.
 
@@ -390,6 +392,8 @@ def write_anomaly_atlas(
     over everything both systems recorded, which leads the atlas because it is the sheet a reader
     wants first. ``followup`` is a :class:`magnetic_followup.FollowupProposal`; when one exists
     the atlas closes with its map sheet and schedule, ahead of the anomaly table.
+    ``ip_support`` is an :class:`ip_survey.IpLineSupport`: each acquired IP line gets a
+    pseudo-section sheet and is drawn on the proposal sheet.
     """
 
     output_dir = Path(output_dir)
@@ -609,6 +613,8 @@ def write_anomaly_atlas(
                 page_number=len(pages) + 1,
             )
         )
+    if ip_support is not None and len(ip_support.readings):
+        pages.extend(_ip_pseudosection_pages(ip_support, subtitle, len(pages) + 1))
     if followup is not None and not followup.is_empty and "residual_tmi" in grids:
         residual = np.asarray(grids["residual_tmi"], dtype=float)
         pages.extend(
@@ -624,6 +630,7 @@ def write_anomaly_atlas(
                 epsg=epsg,
                 first_page=len(pages) + 1,
                 context=context,
+                ip_lines=ip_support.lines if ip_support is not None else None,
             )
         )
     pages.extend(_table_pages(anomalies, subtitle, epsg, len(pages) + 1))
@@ -710,6 +717,9 @@ def build_atlas_from_deliverables(
     from mining_pipeline.products import magnetic_followup
 
     followup = magnetic_followup.load_proposal(directory, prefix)
+    from mining_pipeline.core import ip_survey
+
+    ip_support = ip_survey.load_ip_support(directory, prefix)
     settings = manifest.get("settings", {})
     merged, ground_coverage = _merged_from_geopackage(
         gpkg, epsg=epsg, spacing=float(settings.get("grid_spacing_m", transform.a))
@@ -737,6 +747,7 @@ def build_atlas_from_deliverables(
         airborne_coverage=coverage,
         ground_coverage=ground_coverage,
         followup=followup,
+        ip_support=ip_support,
     )
     csv_path = write_anomaly_csv(directory, prefix, picks)
     if len(picks):
@@ -752,6 +763,7 @@ def build_atlas_from_deliverables(
                 "inversion_bodies": len(body_records),
                 "followup_trenches": int(len(followup.trenches)) if followup is not None else 0,
                 "followup_scout_holes": int(len(followup.collars)) if followup is not None else 0,
+                "ip_lines": ip_support.line_count if ip_support is not None else 0,
                 "context_sources": list((context or AtlasContext()).sources),
                 **(merged or {}).get("metrics", {}),
                 **pick_summary(picks, grids),
@@ -1973,6 +1985,7 @@ def _followup_pages(
     epsg: int,
     first_page: int,
     context: AtlasContext | None = None,
+    ip_lines=None,
 ) -> list[pdf_map.PdfPage]:
     """The magnetics-only trench and scout-hole proposal: a map sheet and its schedule."""
 
@@ -2013,6 +2026,18 @@ def _followup_pages(
                 legend_label="Proposed trench (MT-nn)",
             )
         )
+    if ip_lines is not None and len(ip_lines):
+        overlays.append(
+            VectorOverlay(
+                "Acquired IP line",
+                ip_lines,
+                stroke=IP_STROKE,
+                line_width=1.8,
+                dashed=True,
+                label_field="line_id",
+                legend_label="Acquired IP line (dipole-dipole)",
+            )
+        )
     summary = proposal.summary()
     notes = [
         f"{summary['trenches']} trench(es), {summary['trench_metres']:.0f} m; "
@@ -2024,7 +2049,7 @@ def _followup_pages(
     ]
     # The licence is many times the survey; the sheet frames the work so a reviewer can read
     # trench and hole labels, with the hillshade re-rendered at that scale.
-    bounds = _proposal_bounds(proposal, anomalies)
+    bounds = _proposal_bounds(proposal, anomalies, ip_lines)
     if bounds is not None:
         frame = pdf_map.map_frame(bounds)
     underlay = _underlay_image(context or AtlasContext(), frame, epsg)
@@ -2180,7 +2205,9 @@ def _legend_bottom(frame_top: float, anomalies, vectors: Sequence[VectorOverlay]
     return frame_top - 18.0 - 16.0 * (entries - 1) - 3.0
 
 
-def _proposal_bounds(proposal, anomalies=None) -> tuple[float, float, float, float] | None:
+def _proposal_bounds(
+    proposal, anomalies=None, extra=None
+) -> tuple[float, float, float, float] | None:
     """A square frame on the proposed work and every pick: at least 1.5 km across, padded.
 
     The picks that earned no trench belong on the sheet too, beside the note that refused them.
@@ -2189,6 +2216,8 @@ def _proposal_bounds(proposal, anomalies=None) -> tuple[float, float, float, flo
     frames = [f for f in (proposal.trenches, proposal.traces, proposal.collars) if len(f)]
     if anomalies is not None and len(anomalies):
         frames.append(anomalies)
+    if extra is not None and len(extra):
+        frames.append(extra)
     if not frames:
         return None
     bounds = np.array([f.total_bounds for f in frames], dtype=float)
@@ -2198,3 +2227,129 @@ def _proposal_bounds(proposal, anomalies=None) -> tuple[float, float, float, flo
     half = span / 2.0 + max(300.0, 0.15 * span)
     cx, cy = (xmin + xmax) / 2.0, (ymin + ymax) / 2.0
     return (cx - half, cy - half, cx + half, cy + half)
+
+
+# --------------------------------------------------------------------------- acquired IP lines
+
+
+def _ip_pseudosection_pages(ip_support, subtitle: str, first_page: int) -> list[pdf_map.PdfPage]:
+    """One sheet per acquired IP line: apparent resistivity and chargeability pseudo-sections."""
+
+    pages: list[pdf_map.PdfPage] = []
+    for line in ip_support.lines.to_dict("records"):
+        line_id = str(line["line_id"])
+        readings = ip_support.readings[ip_support.readings["line_id"] == line_id]
+        stations = ip_support.stations[ip_support.stations["line_id"] == line_id]
+        if not len(readings):
+            continue
+        pages.append(
+            _ip_pseudosection_page(line, readings, stations, subtitle, first_page + len(pages))
+        )
+    return pages
+
+
+def _ip_pseudosection_page(
+    line: dict, readings, stations, subtitle: str, page_number: int
+) -> pdf_map.PdfPage:
+    """Apparent values plotted along the line against pseudo-depth, one panel per quantity.
+
+    The delivered table places each reading at the contractor's pseudo-depth; the sheet keeps
+    that convention and says so, because the inverted sections exist only as pictures.
+    """
+
+    from mining_pipeline.core import ip_survey
+
+    line_id = str(line["line_id"])
+    x = readings["x_m"].to_numpy(dtype=float)
+    depth = readings["pseudo_depth_m"].to_numpy(dtype=float)
+    if not np.isfinite(depth).any():
+        plot = readings["plot_elevation_m"].to_numpy(dtype=float)
+        depth = np.nanmax(plot) - plot
+    spacing = float(line.get("electrode_spacing_m") or 0.0)
+    if not math.isfinite(spacing) or spacing <= 0:
+        spacing = 50.0
+    chain = stations["station_m"].to_numpy(dtype=float) if len(stations) else x
+    x0 = float(min(np.nanmin(chain), np.nanmin(x))) - spacing / 2.0
+    x1 = float(max(np.nanmax(chain), np.nanmax(x))) + spacing / 2.0
+    dmax = max(float(np.nanmax(depth)) * 1.08, spacing)
+    left, right = 60.0, 640.0
+    sx = (right - left) / (x1 - x0)
+    levels = np.unique(np.round(depth[np.isfinite(depth)], 1))
+    level_step = float(np.median(np.diff(levels))) if len(levels) > 1 else spacing / 2.0
+    cell_w = max(spacing * 0.95 * sx, 1.5)
+    tick_step = 250.0 if (x1 - x0) > 1200.0 else 100.0
+    content = [
+        "1 1 1 rg",
+        f"0 0 {PAGE_WIDTH:.2f} {PAGE_HEIGHT:.2f} re f",
+        "0 0 0 rg",
+        pdf_map.pdf_text(
+            48, 560, f"Acquired IP line {line_id}: apparent resistivity and chargeability", 15
+        ),
+        pdf_map.pdf_text(48, 544, subtitle, 8),
+    ]
+    panels = (
+        (455.0, 305.0, "log10_resistivity", "Apparent resistivity", "log10 ohm-m"),
+        (230.0, 85.0, "chargeability_mv_v", "Apparent chargeability", "mV/V"),
+    )
+    lookup = _ramp(SPECTRUM)
+    for top, bottom, column, label, units in panels:
+        sy = (top - bottom) / dmax
+        cell_h = max(level_step * 0.9 * sy, 2.0)
+        values = readings[column].to_numpy(dtype=float)
+        vmin, vmax = _stretch(values, "percentile")
+        content.append(pdf_map.pdf_text(left, top + 26, f"{label} ({units})", 9))
+        content.append(
+            pdf_map.pdf_text(left, top + 14, "station (m along line); depth below ground (m)", 6)
+        )
+        for xi, di, vi in zip(x, depth, values, strict=True):
+            if not (math.isfinite(xi) and math.isfinite(di) and math.isfinite(vi)):
+                continue
+            index = int(
+                np.clip(round((vi - vmin) / (vmax - vmin if vmax > vmin else 1.0) * 255), 0, 255)
+            )
+            colour = lookup[index] / 255.0
+            px = left + (xi - x0) * sx - cell_w / 2.0
+            py = top - di * sy - cell_h / 2.0
+            content.append(
+                f"{colour[0]:.3f} {colour[1]:.3f} {colour[2]:.3f} rg "
+                f"{px:.2f} {py:.2f} {cell_w:.2f} {cell_h:.2f} re f"
+            )
+        content.extend(
+            (
+                "0.3 0.3 0.3 RG",
+                "0.6 w",
+                f"{left:.2f} {bottom:.2f} {right - left:.2f} {top - bottom:.2f} re S",
+            )
+        )
+        content.append("0 0 0 rg")
+        start = math.ceil(x0 / tick_step) * tick_step
+        for station in np.arange(start, x1 + 0.1, tick_step):
+            px = left + (station - x0) * sx
+            content.append(f"{px:.2f} {top:.2f} m {px:.2f} {top + 4:.2f} l S")
+            content.append(pdf_map.pdf_text(px - 8, top + 6, f"{station:.0f}", 6))
+        depth_step = 50.0 if dmax > 150.0 else 25.0
+        for d in np.arange(0.0, dmax + 0.1, depth_step):
+            py = top - d * sy
+            content.append(f"{left - 4:.2f} {py:.2f} m {left:.2f} {py:.2f} l S")
+            content.append(pdf_map.pdf_text(left - 26, py - 2, f"{d:.0f}", 6))
+        content.extend(
+            _colour_bar(LEGEND_X, bottom + 8, top - bottom - 30, SPECTRUM, vmin, vmax, units)
+        )
+    facts = (
+        f"Line {line_id}: {int(line.get('station_count') or 0)} stations over "
+        f"{float(line.get('length_m') or 0.0):.0f} m at {spacing:.0f} m electrode spacing; "
+        f"{len(readings)} apparent readings to {float(np.nanmax(depth)):.0f} m pseudo-depth"
+        + (f"; {line['instrument']}" if line.get("instrument") else "")
+        + (f", acquired {line['acquired_local']}" if line.get("acquired_local") else "")
+        + f"; inversion {line.get('inversion_delivered_as', 'not delivered')}."
+    )
+    y = 68.0
+    for note in (facts, ip_survey.CAVEAT):
+        for text_line in textwrap.wrap(note, 150):
+            content.append(pdf_map.pdf_text(48, y, text_line, 6.5))
+            y -= 8
+    content.append(
+        pdf_map.pdf_text(48, 30, "Provisional geophysical support; not production-accepted.", 8)
+    )
+    content.append(pdf_map.pdf_text(760, 30, f"Page {page_number}", 8))
+    return pdf_map.PdfPage("\n".join(content))

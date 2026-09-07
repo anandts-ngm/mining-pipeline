@@ -280,7 +280,7 @@ APPROVED_REPOSITORY_DOCUMENTS: Mapping[PurePosixPath, str] = MappingProxyType(
         ): "ee67987d90063b0e82b4e2d7d7497ded26af484966f8463860cc82c6e4b6767d",
         PurePosixPath(
             "docs_v2/README.md"
-        ): "cfaea8fee4fe9257e520d6ee2ec3802f2667dfb41bd57cc30d7fd70f674e6d09",
+        ): "be7957859f0a8c339d72cbada4aecef94135218afb9883cc7d21c22e4472e2d9",
         PurePosixPath(
             "docs_v2/workflow.md"
         ): "9bbbb356d575a14350cdf0a55236b1f2d08597096c94606c7ace66dd2a967fa1",

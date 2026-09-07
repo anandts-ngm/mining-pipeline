@@ -77,11 +77,15 @@ From the repository root:
 
 ```text
 mining-pipeline toolchain
-mining-pipeline validate --config config/areas/buduunkhad.json
+mining-pipeline validate --config config/areas/<area>.json
 mining-pipeline workflow-catalog --check docs_v2/catalog.md
-mining-pipeline run --config config/areas/buduunkhad.json
+mining-pipeline run --config config/areas/<area>.json
 mining-pipeline results --run-id RUN_ID
 ```
+
+`<area>` is any licence configuration under `config/areas/` (for example `nergui_undur`,
+`khetsuu_khutul` or `buduunkhad`); the engine and this methodology are the same for every
+area.
 
 Use `mining-pipeline <command> --help` for current flags. A dry run validates orchestration and
 creates scaffolding; it is not evidence that scientific products were derived.

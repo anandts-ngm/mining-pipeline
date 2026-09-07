@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+from mining_pipeline.core import ip_survey
 from mining_pipeline.core.magnetics import (
     acquisition,
     anomalies,
@@ -547,6 +548,14 @@ def process_campaign(
         state.status,
         ground_campaign,
     )
+    ip_support = _ip_line_support(
+        source_root,
+        output_dir,
+        data_prefix=data_prefix,
+        target_epsg=target_epsg,
+        boundary=boundary,
+        state=state,
+    )
     qgis = products.write_qgis(
         output_dir,
         project_name,
@@ -584,6 +593,7 @@ def process_campaign(
         merged=merged,
         airborne_coverage=coverage,
         ground_coverage=None if ground_campaign is None else ground_campaign.coverage,
+        ip_support=ip_support,
     )
     picks_csv = magnetic_atlas.write_anomaly_csv(output_dir, data_prefix, picks)
     deliverables = (
@@ -599,6 +609,7 @@ def process_campaign(
         picks_csv,
         qgis,
         *inversion_outputs,
+        *(ip_support.outputs if ip_support is not None else ()),
     )
     manifest = output_dir / f"{data_prefix}_Phase11_Magnetic_Campaign_Manifest_v01.json"
     products.write_manifest(
@@ -804,6 +815,14 @@ def _process_ground_only_campaign(
         target_epsg,
         state.status,
     )
+    ip_support = _ip_line_support(
+        inputs.root,
+        output_dir,
+        data_prefix=data_prefix,
+        target_epsg=target_epsg,
+        boundary=boundary,
+        state=state,
+    )
     qgis = products.write_qgis(
         output_dir,
         project_name,
@@ -835,9 +854,20 @@ def _process_ground_only_campaign(
         stage=state.stage.value,
         grid_spacing_m=settings.grid_spacing_m,
         context=atlas_context,
+        ip_support=ip_support,
     )
     picks_csv = magnetic_atlas.write_anomaly_csv(output_dir, data_prefix, picks)
-    deliverables = (gpkg, *rasters, workbook, report, map_pdf, atlas, picks_csv, qgis)
+    deliverables = (
+        gpkg,
+        *rasters,
+        workbook,
+        report,
+        map_pdf,
+        atlas,
+        picks_csv,
+        qgis,
+        *(ip_support.outputs if ip_support is not None else ()),
+    )
     manifest = output_dir / f"{data_prefix}_Phase11_Magnetic_Campaign_Manifest_v01.json"
     products.write_manifest(
         manifest,
@@ -1073,3 +1103,26 @@ def _provisional_inversion_uncertainty(observations, metrics) -> tuple[float, st
     if finite.size:
         return float(np.max(finite)), "existing propagated measurement uncertainty"
     return 1.0, "fallback measurement uncertainty"
+
+
+def _ip_line_support(source_root, output_dir, *, data_prefix, target_epsg, boundary, state):
+    """Delivered IP lines found beside the magnetics become portable support in the same folder.
+
+    The atlas and the QGIS project read them back from there, and the manifest counts them; the
+    inversion arrives as pictures, which is a gap the campaign records rather than a product.
+    """
+
+    support = ip_survey.build_ip_line_support(
+        Path(source_root),
+        output_dir,
+        data_prefix=data_prefix,
+        target_epsg=target_epsg,
+        boundary=boundary,
+    )
+    if support is not None:
+        state.metrics["ip_lines"] = support.line_count
+        state.metrics["ip_apparent_readings"] = support.reading_count
+        state.gaps.append(
+            "IP inversion delivered as images only; no model export to validate or accept"
+        )
+    return support

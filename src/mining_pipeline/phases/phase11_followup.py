@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from mining_pipeline.core import (
     drone_survey,
     followup_planning,
+    ip_survey,
     magnetic_processing,
     magnetics,
     pdf_map,
@@ -91,6 +92,7 @@ class Phase11Followup(Phase):
         self._magnetic_campaign = None
         self._magnetic_proposal: magnetic_followup.FollowupProposal | None = None
         self._ddip_support: processed_geophysics.DdipSupportResult | None = None
+        self._ip_support: ip_survey.IpLineSupport | None = None
 
     def ingest_failures(self) -> tuple[IngestFailure, ...]:
         return tuple(self._ingest_failures)
@@ -227,6 +229,28 @@ class Phase11Followup(Phase):
                     self._gaps.append(
                         "DDIP production readiness: raw acquisition geometry, inversion settings, "
                         "fit residuals and uncertainty remain unresolved"
+                    )
+            if geophysics_root is not None:
+                self._ip_support = ip_survey.build_ip_line_support(
+                    geophysics_root,
+                    root / "02_Geophysics" / "02_Acquired_IP",
+                    data_prefix=ctx.config.data_prefix,
+                    target_epsg=ctx.config.target_epsg,
+                    boundary=boundary,
+                )
+                if self._ip_support is not None:
+                    result.outputs.extend(self._ip_support.outputs)
+                    self._sources.extend(
+                        {
+                            "source_phase": "11-external",
+                            "source_file": path.name,
+                            "role": "delivered IP line acquisition; provisional support only",
+                        }
+                        for path in self._ip_support.source_files
+                    )
+                    self._notes.extend(self._ip_support.notes)
+                    self._gaps.append(
+                        "IP inversion delivered as images only; no model export or QA to accept"
                     )
         except (
             magnetics.MagneticCampaignError,
@@ -807,6 +831,16 @@ class Phase11Followup(Phase):
                 )
             )
         layers.extend(magnetic_followup.map_layers(self._magnetic_proposal))
+        if self._ip_support is not None and len(self._ip_support.lines):
+            layers.append(
+                pdf_map.MapLayer(
+                    name="Acquired IP line",
+                    geometries=tuple(self._ip_support.lines.geometry),
+                    stroke=(0.45, 0.10, 0.55),
+                    line_width=1.4,
+                    dashed=True,
+                )
+            )
         labels = tuple(
             pdf_map.MapLabel(
                 x=float(target.geometry.centroid.x),

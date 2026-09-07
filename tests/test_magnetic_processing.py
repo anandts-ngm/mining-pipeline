@@ -1046,6 +1046,26 @@ def test_phase11_orchestration_attaches_campaign_and_keeps_qgis_portable(project
                 }
             )
     pd.DataFrame(rows).to_csv(source / "survey.csv", index=False)
+    # A delivered IP line beside the magnetics: stations, apparent readings, no model export.
+    ip_folder = source / "IP"
+    ip_folder.mkdir()
+    pd.DataFrame(
+        {
+            "Station": [0.0, 50.0, 100.0, 150.0],
+            "X": [499_960.0, 500_010.0, 500_060.0, 500_110.0],
+            "Y": [5_500_200.0] * 4,
+            "Z": [1540.0] * 4,
+        }
+    ).to_excel(ip_folder / "SYN-L1_point.xlsx", index=False)
+    pd.DataFrame(
+        {
+            "X": [25.0, 75.0, 125.0, 75.0],
+            "Y": [1527.5, 1527.5, 1527.5, 1515.0],
+            "Resistivity": [120.0, 130.0, 110.0, 140.0],
+            "Conductivity": [0.008, 0.0077, 0.009, 0.007],
+            "I.P.": [3.0, 3.5, 2.5, 4.0],
+        }
+    ).to_excel(ip_folder / "SYN-L1_data.xlsx", index=False)
     configured = config.model_copy(
         update={"paths": config.paths.model_copy(update={"phase11_magnetic_source": source})}
     )
@@ -1101,6 +1121,12 @@ def test_phase11_orchestration_attaches_campaign_and_keeps_qgis_portable(project
     assert phase._magnetic_proposal is not None
     assert any(path.name.endswith("_Followup_Proposal_v01.json") for path in result.outputs)
     assert any(note.startswith("magnetics-only proposal:") for note in phase._notes)
+    # The delivered IP line is carried by the campaign folder and by Phase 11's own package.
+    assert phase._ip_support is not None and phase._ip_support.line_count == 1
+    ip_packages = [p for p in result.outputs if p.name.endswith("_IP_Line_Support_v01.gpkg")]
+    assert len(ip_packages) == 2 and any("02_Acquired_IP" in str(p) for p in ip_packages)
+    assert any(note.startswith("IP line SYN-L1: 4 stations") for note in phase._notes)
+    assert phase._magnetic_campaign.metrics.get("ip_lines") == 1
     projects = [path for path in result.outputs if path.suffix == ".qgz"]
     assert project_path in projects and any("Magnetic_Interpretation" in p.name for p in projects)
     for project in projects:

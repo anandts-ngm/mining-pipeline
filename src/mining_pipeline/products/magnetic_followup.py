@@ -940,6 +940,7 @@ def run_followup(
     context=None,
     settings: ProposalSettings | None = None,
     link_external_context: bool = True,
+    source_root: Path | None = None,
 ) -> tuple[FollowupProposal, tuple[Path, ...]]:
     """Propose, then refresh the campaign's atlas and QGIS project so both carry the proposal.
 
@@ -947,7 +948,9 @@ def run_followup(
     the magnetics chain, so the sheets and the project that ship with the campaign must show it.
     A campaign whose atlas never wrote a picks layer gets the atlas first, so the picks exist.
     ``link_external_context`` is False for a published deliverable, whose project may reference
-    only files that travel with it.
+    only files that travel with it. ``source_root`` is the campaign's geophysics source; when
+    given, delivered IP lines found there are (re)built into the campaign folder first, so the
+    atlas and project carry them too.
     """
 
     import fiona
@@ -959,6 +962,18 @@ def run_followup(
     campaign_dir = Path(campaign_dir)
     prefix, gpkg = _campaign_package(campaign_dir)
     outputs: list[Path] = []
+    if source_root is not None:
+        from mining_pipeline.core import ip_survey
+
+        ip_support = ip_survey.build_ip_line_support(
+            Path(source_root),
+            campaign_dir,
+            data_prefix=prefix,
+            target_epsg=epsg,
+            boundary=boundary,
+        )
+        if ip_support is not None:
+            outputs.extend(ip_support.outputs)
     if PICKS_LAYER not in fiona.listlayers(gpkg):
         outputs.extend(
             magnetic_atlas.build_atlas_from_deliverables(

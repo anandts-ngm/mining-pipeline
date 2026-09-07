@@ -1,0 +1,544 @@
+"""Delivered dipole-dipole IP / resistivity lines: discovery, georeferencing, portable support.
+
+A contractor delivers an IP line as the receiver's raw file, an apparent-value table (position
+along the line, plotting elevation, resistivity, conductivity, chargeability), the station
+coordinates, the topography, and the inverted sections as pictures. The pictures are the only
+inversion product, so the pipeline keeps the apparent data as the measurable record, puts every
+reading on the map along the surveyed line at its pseudo-depth below ground, and carries the
+images as delivered support. Nothing here is production-accepted geophysics: the readiness rows
+that depend on IP stay PENDING until a model export and its QA arrive.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+from mining_pipeline.core import vector_io
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    import geopandas as gpd
+    import pandas as pd
+
+IP_SUPPORT_SUFFIX = "_Phase11_IP_Line_Support_v01"
+LINE_LAYER = "ip_line"
+STATION_LAYER = "ip_station"
+READING_LAYER = "ip_apparent_reading"
+#: Header the delivered apparent-value table must carry (case-insensitive; other columns ignored).
+READING_HEADER = ("x", "y", "resistivity", "i.p.")
+STATION_HEADER = ("station", "x", "y", "z")
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
+TABLE_SUFFIXES = {".xls", ".xlsx"}
+CAVEAT = (
+    "Apparent resistivity and chargeability from the delivered pseudo-section table, placed at the "
+    "contractor's pseudo-depth below ground; the inverted sections were delivered as images only. "
+    "Provisional support, not production-accepted geophysics."
+)
+
+
+@dataclass(frozen=True)
+class IpLineDelivery:
+    """One delivered line: the files that describe it, found beside each other."""
+
+    line_id: str
+    folder: Path
+    readings: Path
+    stations: Path
+    topography: Path | None = None
+    raw_binary: Path | None = None
+    section_images: tuple[Path, ...] = ()
+
+    @property
+    def source_files(self) -> tuple[Path, ...]:
+        return tuple(
+            path
+            for path in (
+                self.readings,
+                self.stations,
+                self.topography,
+                self.raw_binary,
+                *self.section_images,
+            )
+            if path is not None
+        )
+
+
+@dataclass(frozen=True)
+class IpLineSupport:
+    """Georeferenced lines, stations and readings, plus the files that carry them when written."""
+
+    lines: Any
+    stations: Any
+    readings: Any
+    geopackage: Path | None = None
+    manifest: Path | None = None
+    images: tuple[Path, ...] = ()
+    source_files: tuple[Path, ...] = ()
+    notes: tuple[str, ...] = field(default_factory=tuple)
+
+    @property
+    def line_count(self) -> int:
+        return int(len(self.lines))
+
+    @property
+    def reading_count(self) -> int:
+        return int(len(self.readings))
+
+    @property
+    def outputs(self) -> tuple[Path, ...]:
+        return tuple(
+            path for path in (self.geopackage, self.manifest, *self.images) if path is not None
+        )
+
+
+# --------------------------------------------------------------------------- discovery
+
+
+def discover_ip_lines(root: Path) -> tuple[IpLineDelivery, ...]:
+    """Every ``<line>_data.xls[x]`` apparent-value table with its station file beside it."""
+
+    root = Path(root)
+    if not root.is_dir():
+        return ()
+    deliveries: list[IpLineDelivery] = []
+    for table in sorted(root.rglob("*_data.xls*")):
+        if table.suffix.casefold() not in TABLE_SUFFIXES or not _is_reading_table(table):
+            continue
+        line_id = re.sub(r"_data$", "", table.stem)
+        stations = _station_file(table.parent, line_id)
+        if stations is None:
+            continue
+        folder = table.parent
+        topography = next(iter(sorted(folder.glob(f"{line_id}_topo.*"))), None)
+        raw_binary = next(iter(sorted(folder.glob(f"{line_id}.bin"))), None)
+        images = tuple(
+            path
+            for path in sorted(folder.glob(f"{line_id}_*"))
+            if path.suffix.casefold() in IMAGE_SUFFIXES
+        )
+        deliveries.append(
+            IpLineDelivery(
+                line_id=line_id,
+                folder=folder,
+                readings=table,
+                stations=stations,
+                topography=topography,
+                raw_binary=raw_binary,
+                section_images=images,
+            )
+        )
+    return tuple(deliveries)
+
+
+def _station_file(folder: Path, line_id: str) -> Path | None:
+    for candidate in (
+        folder / f"{line_id}_point.xls",
+        folder / f"{line_id}_point.xlsx",
+        folder / f"{line_id}_shape" / f"{line_id}_point.shp",
+        folder / f"{line_id}_point.shp",
+    ):
+        if candidate.is_file():
+            return candidate
+    return next(iter(sorted(folder.rglob(f"{line_id}_point.shp"))), None)
+
+
+def _is_reading_table(path: Path) -> bool:
+    try:
+        header = _table_header(path)
+    except Exception:  # noqa: BLE001 - an unreadable workbook is simply not an IP table
+        return False
+    return set(READING_HEADER) <= set(header)
+
+
+def _table_header(path: Path) -> tuple[str, ...]:
+    import pandas as pd
+
+    first = pd.read_excel(path, header=None, nrows=1)
+    return tuple(str(value).strip().casefold() for value in first.iloc[0].tolist())
+
+
+# --------------------------------------------------------------------------- readers
+
+
+def read_stations(delivery: IpLineDelivery, *, epsg: int) -> gpd.GeoDataFrame:
+    """Stations as points: ``station_m`` along the line, ``elevation_m``, in the target CRS."""
+
+    import geopandas as gpd
+    import pandas as pd
+    from shapely.geometry import Point
+
+    path = delivery.stations
+    if path.suffix.casefold() == ".shp":
+        frame = gpd.read_file(path)
+        if frame.crs is not None and frame.crs.to_epsg() != epsg:
+            frame = frame.to_crs(epsg=epsg)
+        columns = {str(c).casefold(): c for c in frame.columns}
+        station = pd.to_numeric(frame[columns["station"]], errors="coerce")
+        elevation = pd.to_numeric(frame[columns["z"]], errors="coerce") if "z" in columns else None
+        points = frame.geometry
+        eastings = points.x.to_numpy(dtype=float)
+        northings = points.y.to_numpy(dtype=float)
+    else:
+        table = pd.read_excel(path, header=0)
+        columns = {str(c).strip().casefold(): c for c in table.columns}
+        missing = set(STATION_HEADER) - set(columns)
+        if missing:
+            raise ValueError(f"{path.name} is missing station column(s): {sorted(missing)}")
+        station = pd.to_numeric(table[columns["station"]], errors="coerce")
+        eastings = pd.to_numeric(table[columns["x"]], errors="coerce").to_numpy(dtype=float)
+        northings = pd.to_numeric(table[columns["y"]], errors="coerce").to_numpy(dtype=float)
+        elevation = pd.to_numeric(table[columns["z"]], errors="coerce")
+        points = [Point(x, y) for x, y in zip(eastings, northings, strict=True)]
+    stations = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "line_id": delivery.line_id,
+            "station_m": station.to_numpy(dtype=float),
+            "easting": eastings,
+            "northing": northings,
+            "elevation_m": (elevation.to_numpy(dtype=float) if elevation is not None else np.nan),
+        },
+        geometry=list(points),
+        crs=f"EPSG:{epsg}",
+    )
+    stations = stations[np.isfinite(stations["station_m"]) & np.isfinite(stations["easting"])]
+    return stations.sort_values("station_m").reset_index(drop=True)
+
+
+def read_readings(delivery: IpLineDelivery) -> pd.DataFrame:
+    """The apparent-value table with pipeline column names; rows without a position are dropped."""
+
+    import pandas as pd
+
+    table = pd.read_excel(delivery.readings, header=0)
+    columns = {str(c).strip().casefold(): c for c in table.columns}
+    frame = pd.DataFrame(
+        {
+            "x_m": pd.to_numeric(table[columns["x"]], errors="coerce"),
+            "plot_elevation_m": pd.to_numeric(table[columns["y"]], errors="coerce"),
+            "resistivity_ohm_m": pd.to_numeric(table[columns["resistivity"]], errors="coerce"),
+            "conductivity_s_m": (
+                pd.to_numeric(table[columns["conductivity"]], errors="coerce")
+                if "conductivity" in columns
+                else np.nan
+            ),
+            "chargeability_mv_v": pd.to_numeric(table[columns["i.p."]], errors="coerce"),
+        }
+    )
+    frame = frame[np.isfinite(frame["x_m"]) & np.isfinite(frame["plot_elevation_m"])]
+    frame.insert(0, "line_id", delivery.line_id)
+    return frame.reset_index(drop=True)
+
+
+def read_raw_header(path: Path | None) -> dict[str, str]:
+    """Instrument and acquisition time from the receiver file's text header, when readable."""
+
+    if path is None or not path.is_file():
+        return {}
+    head = path.read_bytes()[:512]
+    text = bytes(c if 32 <= c < 127 else 32 for c in head).decode("ascii")
+    text = re.sub(r"\s+", " ", text).strip()
+    result: dict[str, str] = {}
+    instrument = re.search(r"(Elrec\s*\w*|Syscal\s*\w*|Zonge\s*\w*|GDD\s*\w*)", text, re.IGNORECASE)
+    if instrument:
+        result["instrument"] = instrument.group(1).strip()
+    acquired = re.search(r"at\s+(\d{1,2}/\d{1,2}/\d{4}\s+\d{1,2}:\d{2}:\d{2}\s*[AP]?M?)", text)
+    if acquired:
+        result["acquired_local"] = acquired.group(1).strip()
+    return result
+
+
+# --------------------------------------------------------------------------- georeferencing
+
+
+def georeference_readings(readings: pd.DataFrame, stations: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+    """Place each reading on the line at its position and read its pseudo-depth below ground.
+
+    Station numbers are chainage along the line, so easting, northing and ground elevation are
+    interpolated between the two stations that bracket each reading. The delivered plotting
+    elevation is the contractor's pseudo-depth convention; subtracting it from the interpolated
+    ground gives a depth below ground that a reader can compare with drill depths.
+    """
+
+    import geopandas as gpd
+    from shapely.geometry import Point
+
+    chain = stations["station_m"].to_numpy(dtype=float)
+    order = np.argsort(chain)
+    chain = chain[order]
+    east = stations["easting"].to_numpy(dtype=float)[order]
+    north = stations["northing"].to_numpy(dtype=float)[order]
+    ground = stations["elevation_m"].to_numpy(dtype=float)[order]
+    x = readings["x_m"].to_numpy(dtype=float)
+    frame = readings.copy()
+    frame["easting"] = _interpolate(x, chain, east)
+    frame["northing"] = _interpolate(x, chain, north)
+    if np.isfinite(ground).any():
+        frame["ground_elevation_m"] = _interpolate(x, chain, ground)
+        frame["pseudo_depth_m"] = np.clip(
+            frame["ground_elevation_m"] - frame["plot_elevation_m"], 0.0, None
+        )
+    else:
+        frame["ground_elevation_m"] = np.nan
+        frame["pseudo_depth_m"] = np.nan
+    resistivity = frame["resistivity_ohm_m"].to_numpy(dtype=float)
+    frame["log10_resistivity"] = np.where(resistivity > 0, np.log10(np.abs(resistivity)), np.nan)
+    frame["inside_line"] = (x >= chain.min()) & (x <= chain.max())
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        frame,
+        geometry=[Point(e, n) for e, n in zip(frame["easting"], frame["northing"], strict=True)],
+        crs=stations.crs,
+    )
+
+
+def _interpolate(x: np.ndarray, chain: np.ndarray, values: np.ndarray) -> np.ndarray:
+    """Linear along the line, extended linearly past the end stations rather than clamped."""
+
+    finite = np.isfinite(values)
+    if finite.sum() < 2:
+        return np.full(len(x), values[finite][0] if finite.any() else np.nan)
+    chain, values = chain[finite], values[finite]
+    inside = np.interp(x, chain, values)
+    left_slope = (values[1] - values[0]) / (chain[1] - chain[0]) if chain[1] != chain[0] else 0.0
+    right_slope = (
+        (values[-1] - values[-2]) / (chain[-1] - chain[-2]) if chain[-1] != chain[-2] else 0.0
+    )
+    result = np.where(x < chain[0], values[0] + (x - chain[0]) * left_slope, inside)
+    return np.where(x > chain[-1], values[-1] + (x - chain[-1]) * right_slope, result)
+
+
+def line_record(delivery: IpLineDelivery, stations, readings, *, boundary=None) -> dict[str, Any]:
+    """One row describing the line: extent, spacing, counts, instrument, what the inversion is."""
+
+    from shapely.geometry import LineString
+
+    chain = stations["station_m"].to_numpy(dtype=float)
+    spacing = float(np.median(np.diff(np.sort(chain)))) if len(chain) > 1 else float("nan")
+    geometry = LineString([(p.x, p.y) for p in stations.geometry]) if len(stations) > 1 else None
+    header = read_raw_header(delivery.raw_binary)
+    inside = None
+    if boundary is not None and geometry is not None:
+        try:
+            inside = bool(geometry.intersects(boundary))
+        except Exception:  # noqa: BLE001 - a broken boundary must not sink the record
+            inside = None
+    depth = readings.get("pseudo_depth_m")
+    return {
+        "line_id": delivery.line_id,
+        "station_from_m": float(chain.min()) if len(chain) else float("nan"),
+        "station_to_m": float(chain.max()) if len(chain) else float("nan"),
+        "station_count": int(len(stations)),
+        "length_m": round(float(geometry.length), 1) if geometry is not None else float("nan"),
+        "electrode_spacing_m": spacing,
+        "reading_count": int(len(readings)),
+        "max_pseudo_depth_m": (
+            round(float(np.nanmax(depth)), 1) if depth is not None and len(depth) else float("nan")
+        ),
+        "instrument": header.get("instrument", ""),
+        "acquired_local": header.get("acquired_local", ""),
+        "array": "dipole-dipole (delivered apparent-value table)",
+        "inversion_delivered_as": ("image only" if delivery.section_images else "not delivered"),
+        "intersects_licence": inside,
+        "source_folder": str(delivery.folder),
+        "geometry": geometry,
+    }
+
+
+# --------------------------------------------------------------------------- products
+
+
+def build_ip_line_support(
+    source_root: Path,
+    output_dir: Path,
+    *,
+    data_prefix: str,
+    target_epsg: int,
+    boundary=None,
+) -> IpLineSupport | None:
+    """Write ``<prefix>_Phase11_IP_Line_Support_v01.{gpkg,json}`` and the delivered section images.
+
+    Returns ``None`` when the source holds no IP line, so callers add nothing.
+    """
+
+    import shutil
+
+    import geopandas as gpd
+    import pandas as pd
+
+    deliveries = discover_ip_lines(Path(source_root))
+    if not deliveries:
+        return None
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    boundary_geom = None
+    if boundary is not None and len(boundary):
+        licence = boundary.to_crs(epsg=target_epsg) if boundary.crs is not None else boundary
+        boundary_geom = licence.union_all()
+    line_rows: list[dict[str, Any]] = []
+    station_frames = []
+    reading_frames = []
+    images: list[Path] = []
+    notes: list[str] = []
+    sources: list[dict[str, Any]] = []
+    for delivery in deliveries:
+        stations = read_stations(delivery, epsg=target_epsg)
+        readings = georeference_readings(read_readings(delivery), stations)
+        line_rows.append(line_record(delivery, stations, readings, boundary=boundary_geom))
+        station_frames.append(stations)
+        reading_frames.append(readings)
+        for image in delivery.section_images:
+            target = output_dir / f"{data_prefix}_IP_{image.name}"
+            shutil.copyfile(image, target)
+            images.append(target)
+        record = line_rows[-1]
+        notes.append(
+            f"IP line {delivery.line_id}: {record['station_count']} stations over "
+            f"{record['length_m']:.0f} m at {record['electrode_spacing_m']:.0f} m spacing, "
+            f"{record['reading_count']} apparent readings to {record['max_pseudo_depth_m']:.0f} m "
+            f"pseudo-depth; inversion {record['inversion_delivered_as']}."
+        )
+        for path in delivery.source_files:
+            sources.append(
+                {
+                    "file": path.name,
+                    "path": str(path),
+                    "role": _source_role(path, delivery),
+                    "bytes": path.stat().st_size,
+                    "sha256": _sha256(path),
+                }
+            )
+    lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        pd.DataFrame(line_rows), geometry="geometry", crs=f"EPSG:{target_epsg}"
+    )
+    stations_all = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        pd.concat(station_frames, ignore_index=True), geometry="geometry", crs=f"EPSG:{target_epsg}"
+    )
+    readings_all = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        pd.concat(reading_frames, ignore_index=True), geometry="geometry", crs=f"EPSG:{target_epsg}"
+    )
+    package = output_dir / f"{data_prefix}{IP_SUPPORT_SUFFIX}.gpkg"
+    package.unlink(missing_ok=True)
+    vector_io.write_layer(lines, package, layer=LINE_LAYER, mode="w")
+    vector_io.write_layer(stations_all, package, layer=STATION_LAYER, mode="a")
+    vector_io.write_layer(readings_all, package, layer=READING_LAYER, mode="a")
+    manifest = output_dir / f"{data_prefix}{IP_SUPPORT_SUFFIX}.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "format_version": "1.0.0",
+                "geopackage": package.name,
+                "layers": [LINE_LAYER, STATION_LAYER, READING_LAYER],
+                "lines": [
+                    {k: _json_safe(v) for k, v in row.items() if k != "geometry"}
+                    for row in line_rows
+                ],
+                "images": [path.name for path in images],
+                "sources": sources,
+                "quality": _quality(readings_all),
+                "notes": notes,
+                "caveat": CAVEAT,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return IpLineSupport(
+        lines=lines,
+        stations=stations_all,
+        readings=readings_all,
+        geopackage=package,
+        manifest=manifest,
+        images=tuple(images),
+        source_files=tuple(path for d in deliveries for path in d.source_files),
+        notes=tuple(notes),
+    )
+
+
+def load_ip_support(directory: Path, prefix: str) -> IpLineSupport | None:
+    """The support written beside a campaign, for the atlas and the QGIS project; None if absent."""
+
+    import fiona
+    import geopandas as gpd
+
+    package = Path(directory) / f"{prefix}{IP_SUPPORT_SUFFIX}.gpkg"
+    if not package.is_file():
+        return None
+    layers = set(fiona.listlayers(package))
+    if not {LINE_LAYER, STATION_LAYER, READING_LAYER} <= layers:
+        return None
+    manifest = Path(directory) / f"{prefix}{IP_SUPPORT_SUFFIX}.json"
+    notes: tuple[str, ...] = ()
+    images: tuple[Path, ...] = ()
+    if manifest.is_file():
+        try:
+            payload = json.loads(manifest.read_text(encoding="utf-8"))
+            notes = tuple(payload.get("notes", ()))
+            images = tuple(
+                Path(directory) / name
+                for name in payload.get("images", ())
+                if (Path(directory) / name).is_file()
+            )
+        except (OSError, ValueError):
+            pass
+    return IpLineSupport(
+        lines=gpd.read_file(package, layer=LINE_LAYER),
+        stations=gpd.read_file(package, layer=STATION_LAYER),
+        readings=gpd.read_file(package, layer=READING_LAYER),
+        geopackage=package,
+        manifest=manifest if manifest.is_file() else None,
+        images=images,
+        notes=notes,
+    )
+
+
+def _source_role(path: Path, delivery: IpLineDelivery) -> str:
+    if path == delivery.readings:
+        return "apparent resistivity / chargeability pseudo-section table"
+    if path == delivery.stations:
+        return "station coordinates"
+    if path == delivery.topography:
+        return "topography along the line"
+    if path == delivery.raw_binary:
+        return "receiver raw file"
+    return "delivered inverted section (image)"
+
+
+def _quality(readings) -> dict[str, Any]:
+    resistivity = readings["resistivity_ohm_m"].to_numpy(dtype=float)
+    chargeability = readings["chargeability_mv_v"].to_numpy(dtype=float)
+    finite_r = resistivity[np.isfinite(resistivity)]
+    finite_c = chargeability[np.isfinite(chargeability)]
+    return {
+        "readings": int(len(readings)),
+        "non_positive_resistivity": int((resistivity <= 0).sum()),
+        "missing_chargeability": int((~np.isfinite(chargeability)).sum()),
+        "resistivity_ohm_m_min": _json_safe(float(finite_r.min())) if finite_r.size else None,
+        "resistivity_ohm_m_max": _json_safe(float(finite_r.max())) if finite_r.size else None,
+        "chargeability_mv_v_min": _json_safe(float(finite_c.min())) if finite_c.size else None,
+        "chargeability_mv_v_max": _json_safe(float(finite_c.max())) if finite_c.size else None,
+        "readings_outside_station_range": int((~readings["inside_line"].astype(bool)).sum()),
+    }
+
+
+def _json_safe(value: Any) -> Any:
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, np.generic):
+        return _json_safe(value.item())
+    return value
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()

@@ -690,6 +690,7 @@ def write_qgis(
             )
     layers = styled_layers
     layers.extend(_followup_qgis_layers(path, output_dir, prefix))
+    layers.extend(_ip_qgis_layers(path, output_dir, prefix))
     inversion_rasters = tuple(item for item in inversion_outputs if item.suffix == ".tif")
     for raster in reversed((*rasters, *inversion_rasters)):
         with rasterio.open(raster) as dataset:
@@ -793,6 +794,58 @@ def _inversion_package_group(package: Path) -> str:
 
 
 FOLLOWUP_GROUP = "Proposed follow-up (magnetics only)"
+IP_GROUP = "Acquired IP"
+
+
+def _ip_qgis_layers(project_path: Path, output_dir, prefix: str):
+    """Acquired IP lines, stations and apparent readings, when the campaign folder holds them."""
+
+    from mining_pipeline.core import ip_survey
+
+    package = Path(output_dir) / f"{prefix}{ip_survey.IP_SUPPORT_SUFFIX}.gpkg"
+    if not package.is_file():
+        return ()
+    layers, _extent = qgis_project.layers_from_geopackages(project_path, ((package, IP_GROUP),))
+    styled = []
+    for layer in layers:
+        layer_name = layer.source.rpartition("layername=")[2]
+        if layer_name == ip_survey.LINE_LAYER:
+            styled.append(
+                replace(
+                    layer,
+                    name="Acquired IP line",
+                    symbol=qgis_project.line_symbol("115,25,140,255", 0.8, dash=True),
+                    map_tip='[% "line_id" %]: [% "reading_count" %] readings, [% "instrument" %]',
+                    read_only=True,
+                )
+            )
+        elif layer_name == ip_survey.STATION_LAYER:
+            styled.append(
+                replace(
+                    layer,
+                    name="IP station",
+                    symbol=qgis_project.point_symbol("115,25,140,255", 1.6),
+                    map_tip='[% "line_id" %] station [% "station_m" %] m',
+                    read_only=True,
+                )
+            )
+        elif layer_name == ip_survey.READING_LAYER:
+            styled.append(
+                replace(
+                    layer,
+                    name="IP apparent reading",
+                    symbol=qgis_project.point_symbol("170,120,190,200", 1.0),
+                    map_tip=(
+                        '[% "line_id" %] x [% "x_m" %] m, [% "pseudo_depth_m" %] m: '
+                        '[% "resistivity_ohm_m" %] ohm-m, [% "chargeability_mv_v" %] mV/V'
+                    ),
+                    visible=False,
+                    read_only=True,
+                )
+            )
+        else:
+            styled.append(replace(layer, read_only=True))
+    return tuple(styled)
 
 
 def _followup_qgis_layers(project_path: Path, output_dir, prefix: str):

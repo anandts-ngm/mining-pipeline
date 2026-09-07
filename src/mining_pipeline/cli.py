@@ -706,6 +706,7 @@ def magnetics_bodies(
                     project_name=cfg.project.name,
                     dem_path=dem_path,
                     context=context,
+                    source_root=cfg.phase11_magnetic_root,
                 )
                 outputs.extend(refreshed)
             else:
@@ -782,6 +783,7 @@ def magnetics_followup(
             dem_path=dem_path,
             context=magnetic_atlas.resolve_atlas_context_for_config(cfg, register),
             settings=settings,
+            source_root=cfg.phase11_magnetic_root,
         )
     except (MagneticCampaignError, OSError, ValueError) as exc:
         typer.secho(str(exc), fg="red", err=True)
