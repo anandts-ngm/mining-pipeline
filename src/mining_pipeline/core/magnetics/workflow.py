@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from mining_pipeline.core import delivered_vectors, ip_survey
+from mining_pipeline.core import delivered_vectors, historical_workings, ip_survey
 from mining_pipeline.core.magnetics import (
     acquisition,
     anomalies,
@@ -51,6 +51,7 @@ def process_campaign(
     induced_magnetization_supported: bool = False,
     atlas_context=None,
     link_external_context: bool = True,
+    previous_exploration_root: Path | None = None,
 ) -> CampaignResult:
     """Process a magnetic campaign into ``output_dir``.
 
@@ -358,6 +359,14 @@ def process_campaign(
         settings=settings,
         state=state,
     )
+    historical = _historical_support(
+        (source_root, previous_exploration_root),
+        output_dir,
+        data_prefix=data_prefix,
+        target_epsg=target_epsg,
+        terrain_of=terrain_of,
+        state=state,
+    )
 
     ground_campaign = None
     if inputs.ground_survey:
@@ -502,9 +511,16 @@ def process_campaign(
                         if atlas_context is not None and not atlas_context.is_empty
                         else ()
                     ),
+                    *magnetic_atlas.historical_map_drapes(
+                        historical, scene_extent, epsg=target_epsg
+                    ),
                 ),
                 surface_name=surface_name,
-                overlays=delivered_vectors.scene_overlays(delivered, bounds=scene_extent),
+                overlays=[
+                    *delivered_vectors.scene_overlays(delivered, bounds=scene_extent),
+                    *historical_workings.scene_overlays(historical, scene_extent),
+                ],
+                drillholes=historical_workings.scene_drillholes(historical, scene_extent),
             )
             inversion_outputs = (*inversion_outputs, scene)
             state.metrics["inversion_bodies"] = len(body_records)
@@ -625,6 +641,7 @@ def process_campaign(
         cutoff_percentile=settings.voxel_min_sensitivity_percentile,
         section_count=settings.section_count,
         euler_window_m=settings.euler_window_cells * settings.grid_spacing_m,
+        historical=historical,
     )
     picks_csv = magnetic_atlas.write_anomaly_csv(output_dir, data_prefix, picks)
     deliverables = (
@@ -632,6 +649,7 @@ def process_campaign(
         *rasters,
         *ground_rasters,
         *((euler_path,) if euler_path is not None else ()),
+        *(historical.outputs if historical is not None else ()),
         *_section_outputs(output_dir, data_prefix),
         *((merged_raster,) if merged_raster is not None else ()),
         *((compact,) if compact is not None else ()),
@@ -1218,6 +1236,29 @@ def _ip_line_support(source_root, output_dir, *, data_prefix, target_epsg, bound
         state.gaps.append(
             "IP inversion delivered as images only; no model export to validate or accept"
         )
+    return support
+
+
+def _historical_support(roots, output_dir, *, data_prefix, target_epsg, terrain_of, state):
+    """Previous exploration (collars, trenches, pits, report maps) joined into the folder.
+
+    Read from the geophysics source and the licence's previous-exploration folder; counted
+    in the metrics, drawn in the scene, the sheets and the project, scored nowhere.
+    """
+
+    support = historical_workings.build_historical_workings(
+        [Path(root) for root in roots if root is not None],
+        output_dir,
+        data_prefix=data_prefix,
+        target_epsg=target_epsg,
+        terrain_of=terrain_of,
+    )
+    if support is not None:
+        summary = support.summary()
+        state.metrics["historical_collars"] = summary["collars"]
+        state.metrics["historical_collars_in_register"] = summary["collars_in_register"]
+        state.metrics["historical_trenches"] = summary["trenches"]
+        state.metrics["historical_pits"] = summary["pits"]
     return support
 
 

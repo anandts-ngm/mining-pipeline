@@ -401,6 +401,7 @@ def section_pages(
     first_page: int,
     count: int = 4,
     cutoff_percentile: float | None = None,
+    historical=None,
 ) -> tuple[list[pdf_map.PdfPage], Path | None]:
     """Plan the sections, write their lines beside the campaign, and render one sheet each."""
 
@@ -453,6 +454,7 @@ def section_pages(
                 residuals=residuals.get(scope),
                 terrain_of=terrain_of,
                 collars=collars,
+                historical_collars=_historical_collar_records(historical),
                 boundary=boundary,
                 field_nt=field_nt,
                 cutoff_percentile=cutoff_percentile,
@@ -462,6 +464,35 @@ def section_pages(
             )
         )
     return pages, written
+
+
+def _historical_collar_records(historical) -> list[dict[str, Any]]:
+    """Historical collars as vertical-hole records the section projector understands."""
+
+    if historical is None or historical.collars is None or not len(historical.collars):
+        return []
+    records = []
+    for record in historical.collars.to_dict("records"):
+        elevation = record.get("elevation_m")
+        depth = record.get("depth_m")
+        if not (
+            isinstance(elevation, int | float)
+            and math.isfinite(float(elevation))
+            and isinstance(depth, int | float)
+            and math.isfinite(float(depth))
+        ):
+            continue
+        records.append(
+            {
+                "drill_hole_id": str(record.get("label") or record.get("hole_id") or ""),
+                "geometry": record["geometry"],
+                "rl_m": float(elevation),
+                "azimuth_deg": 0.0,
+                "dip_deg": -90.0,
+                "planned_depth_m": float(depth),
+            }
+        )
+    return records
 
 
 def _scope_for(line: section_module.SectionLine, scopes: dict[str, dict[str, Any]]) -> str:
@@ -504,6 +535,7 @@ def _section_page(
     subtitle,
     page_number,
     core_depth_m: float = 0.0,
+    historical_collars=(),
 ):
     atlas = _atlas()
     content = _header(
@@ -548,6 +580,7 @@ def _section_page(
             for h in (section_module.project_hole(c, line) for c in collars.to_dict("records"))
             if h
         ]
+    old_holes = [h for h in (section_module.project_hole(c, line) for c in historical_collars) if h]
     for slot_index, (bottom, top) in enumerate(slots):
         if slot_index >= len(quantities):
             content.append("0 0 0 rg")
@@ -609,6 +642,14 @@ def _section_page(
             content.append(f"{x0:.2f} {y0:.2f} m {x1:.2f} {y1:.2f} l S")
             content.append("0.85 0.1 0.1 rg")
             content.append(pdf_map.pdf_text(x0 + 3, y0 + 4, hole["hole_id"], 6))
+        content.extend(("0.47 0.04 0.35 RG", "1.2 w"))
+        for hole in old_holes:
+            x0 = left + hole["along_start_m"] * sx
+            y0 = bottom + (hole["elevation_start_m"] - z_bottom) * sy
+            y1 = bottom + (hole["elevation_end_m"] - z_bottom) * sy
+            content.append(f"{x0:.2f} {y0:.2f} m {x0:.2f} {y1:.2f} l S")
+            content.append("0.47 0.04 0.35 rg")
+            content.append(pdf_map.pdf_text(x0 + 3, y1 - 8, hole["hole_id"], 6))
         content.append("Q")
         content.extend(_rect(left, bottom, right - left, top - bottom))
         content.append("0 0 0 rg")
@@ -774,6 +815,14 @@ def _section_page(
         else "Colour: log10 effective susceptibility (SI).",
         f"Hatched: DOI index above {DOI_DISPLAY_THRESHOLD:g}, where the two smooth reference-model runs disagree and the data no longer decide the value.",
         "Red: proposed scout holes within 150 m of the plane, projected; black: ground.",
+        *(
+            (
+                "Dark magenta: historical holes within 150 m of the plane, drawn vertical to their "
+                "register depth (no survey record).",
+            )
+            if old_holes
+            else ()
+        ),
     ]
     _notes(content, column_x, 428.0, notes, width=46, size=5.8)
     return pdf_map.PdfPage("\n".join(content), images)

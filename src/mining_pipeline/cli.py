@@ -529,6 +529,7 @@ def magnetics_process(
             ),
             induced_magnetization_supported=induced_magnetization,
             atlas_context=magnetic_atlas.resolve_atlas_context_for_config(cfg, register),
+            previous_exploration_root=_previous_exploration_root(cfg),
         )
     except (MagneticCampaignError, OSError, ValueError) as exc:
         typer.secho(str(exc), fg="red", err=True)
@@ -539,6 +540,16 @@ def magnetics_process(
     typer.echo(f"Stage:        {result.stage.value}")
     typer.echo(f"Lines/points: {result.production_line_count}/{result.observation_count_10hz}")
     typer.echo(f"QGIS:         {result.qgis_project}")
+
+
+def _previous_exploration_root(cfg) -> Path | None:
+    """The licence's previous-exploration folder in the raw archive, when it has one."""
+
+    try:
+        candidate = Path(cfg.raw_root) / "07_Previous_Exploration"
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return candidate if candidate.is_dir() else None
 
 
 @magnetics_app.command("atlas")
@@ -686,12 +697,38 @@ def magnetics_bodies(
             )
             if delivered is not None:
                 outputs.extend(delivered.outputs)
+            from mining_pipeline.core import historical_workings
+
+            historical_roots = [
+                r for r in (cfg.phase11_magnetic_root, _previous_exploration_root(cfg)) if r
+            ]
+            historical = (
+                historical_workings.build_historical_workings(
+                    historical_roots,
+                    Path(deliverables),
+                    data_prefix=prefix,
+                    target_epsg=cfg.target_epsg,
+                    terrain_of=bodies.terrain_sampler(
+                        dem_path,
+                        epsg=cfg.target_epsg,
+                        fallback_elevation=bodies.surface_elevation_for(records),
+                        vertical_offset_m=bodies.campaign_dem_vertical_offset(Path(deliverables)),
+                    ),
+                )
+                if historical_roots
+                else historical_workings.load_historical_workings(Path(deliverables), prefix)
+            )
+            if historical is not None:
+                outputs.extend(historical.outputs)
             drapes = (
                 *extra_drapes,
                 *(
                     magnetic_atlas.context_drapes(context, surface_extent, epsg=cfg.target_epsg)
                     if surface_extent is not None and not context.is_empty
                     else ()
+                ),
+                *magnetic_atlas.historical_map_drapes(
+                    historical, surface_extent, epsg=cfg.target_epsg
                 ),
             )
             outputs.append(
@@ -709,7 +746,11 @@ def magnetics_bodies(
                     status="PROVISIONAL_NON_SCORING",
                     context_drapes=drapes,
                     surface_name=surface_name,
-                    overlays=delivered_vectors.scene_overlays(delivered, bounds=surface_extent),
+                    overlays=[
+                        *delivered_vectors.scene_overlays(delivered, bounds=surface_extent),
+                        *historical_workings.scene_overlays(historical, surface_extent),
+                    ],
+                    drillholes=historical_workings.scene_drillholes(historical, surface_extent),
                 )
             )
             if magnetic_followup.proposal_path(Path(deliverables), prefix).is_file():
@@ -723,6 +764,7 @@ def magnetics_bodies(
                     dem_path=dem_path,
                     context=context,
                     source_root=cfg.phase11_magnetic_root,
+                    previous_exploration_root=_previous_exploration_root(cfg),
                 )
                 outputs.extend(refreshed)
             else:
@@ -800,6 +842,7 @@ def magnetics_followup(
             context=magnetic_atlas.resolve_atlas_context_for_config(cfg, register),
             settings=settings,
             source_root=cfg.phase11_magnetic_root,
+            previous_exploration_root=_previous_exploration_root(cfg),
         )
     except (MagneticCampaignError, OSError, ValueError) as exc:
         typer.secho(str(exc), fg="red", err=True)

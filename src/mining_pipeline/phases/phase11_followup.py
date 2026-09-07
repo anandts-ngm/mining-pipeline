@@ -37,6 +37,16 @@ class Phase11DataError(Exception):
     """Phase 11 cannot proceed on the bound predecessor products."""
 
 
+def _previous_exploration_root(config) -> Path | None:
+    """The licence's previous-exploration folder, so the proposal knows what was drilled."""
+
+    try:
+        candidate = Path(config.raw_root) / "07_Previous_Exploration"
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return candidate if candidate.is_dir() else None
+
+
 class Phase11Followup(Phase):
     id = "11"
     name = "Follow-up Trench / Geophysics / Scout Drill Planning"
@@ -277,6 +287,7 @@ class Phase11Followup(Phase):
                         ctx.config, ctx.register
                     ),
                     link_external_context=False,
+                    previous_exploration_root=_previous_exploration_root(ctx.config),
                 )
             except magnetics.MagneticCampaignError as exc:
                 raise Phase11DataError(f"magnetics follow-up proposal failed: {exc}") from exc

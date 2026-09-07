@@ -82,6 +82,9 @@ class VectorOverlay:
     layer: str = ""
     #: Legend wording; empty falls back to the geology / structure reading of the stroke.
     legend_label: str = ""
+    #: For point layers: the marker drawn at each point (square, triangle or circle).
+    marker: str = ""
+    marker_size: float = 2.4
 
 
 @dataclass(frozen=True)
@@ -394,6 +397,7 @@ def write_anomaly_atlas(
     cutoff_percentile: float | None = None,
     section_count: int = 4,
     euler_window_m: float | None = None,
+    historical=None,
 ) -> Path:
     """Write ``<prefix>_Phase11_Magnetic_Anomaly_Atlas_v01.pdf`` and return its path.
 
@@ -437,7 +441,10 @@ def write_anomaly_atlas(
     underlay = _underlay_image(context, frame, epsg)
     basemap = _basemap_image(context, frame, epsg)
     vectors = _clip_vectors(context.vectors, frame_extent)
-    delivered_overlays = delivered_overlay_vectors(delivered, frame_extent)
+    delivered_overlays = [
+        *delivered_overlay_vectors(delivered, frame_extent),
+        *historical_overlay_vectors(historical, frame_extent),
+    ]
     summary = [
         f"Grid spacing {grid_spacing_m:g} m; {len(lines)} survey line(s).",
         f"{len(anomalies)} anomaly pick(s) on {_pick_basis(anomalies)}.",
@@ -468,7 +475,10 @@ def write_anomaly_atlas(
                 airborne_coverage=airborne_coverage,
                 ground_coverage=ground_coverage,
                 inferred_top_first=None if inferred is None else np.flipud(np.asarray(inferred)),
-                vectors=delivered_overlay_vectors(delivered, merged_extent),
+                vectors=[
+                    *delivered_overlay_vectors(delivered, merged_extent),
+                    *historical_overlay_vectors(historical, merged_extent),
+                ],
                 summary=[
                     "Every reading of both systems in one equivalent-source model at its own "
                     "elevation, predicted onto a single surface, so there is no seam to level.",
@@ -678,6 +688,7 @@ def write_anomaly_atlas(
         first_page=len(pages) + 1,
         count=section_count,
         cutoff_percentile=cutoff_percentile,
+        historical=historical,
     )
     pages.extend(section_sheets)
     if ip_support is not None and len(ip_support.readings):
@@ -699,6 +710,7 @@ def write_anomaly_atlas(
                 context=context,
                 ip_lines=ip_support.lines if ip_support is not None else None,
                 delivered=delivered,
+                historical=historical,
             )
         )
     pages.extend(_table_pages(anomalies, subtitle, epsg, len(pages) + 1))
@@ -826,6 +838,9 @@ def build_atlas_from_deliverables(
     from mining_pipeline.core import delivered_vectors
 
     delivered = delivered_vectors.load_delivered_vectors(directory, prefix)
+    from mining_pipeline.core import historical_workings
+
+    historical = historical_workings.load_historical_workings(directory, prefix)
     settings = manifest.get("settings", {}) or {}
     metrics = manifest.get("metrics", {}) or {}
     from mining_pipeline.core.magnetics import euler as euler_module
@@ -890,6 +905,7 @@ def build_atlas_from_deliverables(
         cutoff_percentile=float(settings.get("voxel_min_sensitivity_percentile") or 25.0),
         section_count=int(settings.get("section_count") or 4),
         euler_window_m=euler_window_cells * float(transform.a),
+        historical=historical,
     )
     csv_path = write_anomaly_csv(directory, prefix, picks)
     from mining_pipeline.core.magnetics import sections as model_sections
@@ -915,6 +931,9 @@ def build_atlas_from_deliverables(
                 "delivered_vector_layers": len(delivered.layers) if delivered is not None else 0,
                 "euler_solutions": int(len(euler_frame)) if euler_frame is not None else 0,
                 "model_sections": section_count,
+                "historical_collars": (
+                    int(len(historical.collars)) if historical is not None else 0
+                ),
                 "context_sources": list((context or AtlasContext()).sources),
                 **(merged or {}).get("metrics", {}),
                 **pick_summary(picks, grids),
@@ -1351,8 +1370,15 @@ def _vector_commands(frame: pdf_map.MapFrame, vectors: Sequence[VectorOverlay]) 
             )
         )
         for geometry in overlay.frame.geometry:
-            if geometry is not None and not geometry.is_empty:
-                commands.extend(frame.geometry_commands(geometry))
+            if geometry is None or geometry.is_empty:
+                continue
+            if geometry.geom_type in {"Point", "MultiPoint"}:
+                commands.append(f"{stroke} rg")
+                for point in getattr(geometry, "geoms", [geometry]):
+                    x, y = frame.transform(float(point.x), float(point.y))
+                    commands.extend(_marker_commands(overlay.marker, x, y, overlay.marker_size))
+                continue
+            commands.extend(frame.geometry_commands(geometry))
         commands.append("[] 0 d")
         if overlay.label_field and overlay.label_field in overlay.frame.columns:
             commands.append("0.15 0.15 0.15 rg")
@@ -1400,22 +1426,53 @@ def _overlay_commands(
     return commands
 
 
+def _marker_commands(kind: str, x: float, y: float, size: float) -> list[str]:
+    if kind == "triangle":
+        return [
+            f"{x:.2f} {y + size:.2f} m {x + size:.2f} {y - size * 0.8:.2f} l "
+            f"{x - size:.2f} {y - size * 0.8:.2f} l h f"
+        ]
+    if kind == "circle":
+        return pdf_map.circle_commands(x, y, size, fill=True)
+    return [f"{x - size:.2f} {y - size:.2f} {2 * size:.2f} {2 * size:.2f} re f"]
+
+
+def _legend_spacing(anomalies, vectors: Sequence[VectorOverlay]) -> tuple[float, float]:
+    """Row spacing and text size: tighter once the legend has more than seven entries."""
+
+    entries = 2 + (1 if len(anomalies) else 0) + len(_legend_keys(vectors))
+    return (16.0, 8.0) if entries <= 7 else (12.0, 7.0)
+
+
+def _legend_keys(vectors: Sequence[VectorOverlay]) -> list[tuple]:
+    keys: list[tuple] = []
+    for overlay in vectors:
+        label = overlay.legend_label or (
+            "Mapped structure" if overlay.stroke == FAULT_STROKE else "Geology unit outline"
+        )
+        key = (overlay.stroke, overlay.line_width, label)
+        if key not in keys:
+            keys.append(key)
+    return keys
+
+
 def _legend(frame_top: float, anomalies, vectors: Sequence[VectorOverlay] = ()) -> list[str]:
     commands = [pdf_map.pdf_text(LEGEND_X, frame_top, "Legend", 11)]
+    step, size = _legend_spacing(anomalies, vectors)
     y = frame_top - 18
     commands.extend(("0.75 0.05 0.05 RG", "1.2 w", "[4 3] 0 d"))
     commands.append(f"{LEGEND_X:.2f} {y:.2f} m {LEGEND_X + 30:.2f} {y:.2f} l S")
     commands.extend(("[] 0 d", "0 0 0 rg"))
-    commands.append(pdf_map.pdf_text(LEGEND_X + 38, y - 3, "Licence boundary", 8))
-    y -= 16
+    commands.append(pdf_map.pdf_text(LEGEND_X + 38, y - 3, "Licence boundary", size))
+    y -= step
     commands.extend(("0.1 0.1 0.35 RG", "0.5 w"))
     commands.append(f"{LEGEND_X:.2f} {y:.2f} m {LEGEND_X + 30:.2f} {y:.2f} l S")
-    commands.append(pdf_map.pdf_text(LEGEND_X + 38, y - 3, "Survey lines", 8))
+    commands.append(pdf_map.pdf_text(LEGEND_X + 38, y - 3, "Survey lines", size))
     if len(anomalies):
-        y -= 16
+        y -= step
         commands.extend(("0 0 0 RG", "0.7 w"))
         commands.extend(pdf_map.circle_commands(LEGEND_X + 15, y, 5.0))
-        commands.append(pdf_map.pdf_text(LEGEND_X + 38, y - 3, "Anomaly pick (AN-nnn)", 8))
+        commands.append(pdf_map.pdf_text(LEGEND_X + 38, y - 3, "Anomaly pick (AN-nnn)", size))
     seen: set[tuple[tuple[float, float, float], float, str]] = set()
     for overlay in vectors:
         label = overlay.legend_label or (
@@ -1425,19 +1482,49 @@ def _legend(frame_top: float, anomalies, vectors: Sequence[VectorOverlay] = ()) 
         if key in seen:
             continue
         seen.add(key)
-        y -= 16
+        y -= step
         stroke = " ".join(f"{value:g}" for value in overlay.stroke)
-        commands.extend(
-            (
-                f"{stroke} RG",
-                f"{overlay.line_width:g} w",
-                "[3 2] 0 d" if overlay.dashed else "[] 0 d",
+        if overlay.marker:
+            commands.append(f"{stroke} rg")
+            commands.extend(
+                _marker_commands(overlay.marker, LEGEND_X + 15, y, overlay.marker_size + 0.6)
             )
-        )
-        commands.append(f"{LEGEND_X:.2f} {y:.2f} m {LEGEND_X + 30:.2f} {y:.2f} l S")
+        else:
+            commands.extend(
+                (
+                    f"{stroke} RG",
+                    f"{overlay.line_width:g} w",
+                    "[3 2] 0 d" if overlay.dashed else "[] 0 d",
+                )
+            )
+            commands.append(f"{LEGEND_X:.2f} {y:.2f} m {LEGEND_X + 30:.2f} {y:.2f} l S")
         commands.append("[] 0 d")
-        commands.append(pdf_map.pdf_text(LEGEND_X + 38, y - 3, label, 8))
+        commands.append(pdf_map.pdf_text(LEGEND_X + 38, y - 3, label, size))
     commands.extend(("0 0 0 RG", "0 0 0 rg"))
+    return commands
+
+
+def _notes_column(summary: Sequence[str], y: float) -> list[str]:
+    """Notes under the legend; what would run into the footer continues along the page foot."""
+
+    commands: list[str] = []
+    spill: list[str] = []
+    for note in summary:
+        for line in textwrap.wrap(note, 34):
+            if y < 48.0:
+                spill.append(line)
+                continue
+            commands.append(pdf_map.pdf_text(LEGEND_X, y, line, 6))
+            y -= 8.5
+        if y >= 48.0:
+            y -= 3
+    if spill:
+        # One line between the graticule labels and the footer; the rest is in the manifest.
+        text = " ".join(spill)
+        line = textwrap.wrap(text, 165)[0] if text else ""
+        if len(text) > len(line):
+            line = line.rstrip(" ,;") + " ..."
+        commands.append(pdf_map.pdf_text(48, 42.0, line, 5.8))
     return commands
 
 
@@ -1490,14 +1577,14 @@ def _grid_page(
             pdf_map.pdf_text(48, 544, subtitle, 8),
         )
     )
-    content.extend(_colour_bar(LEGEND_X, 300, 130, ramp, vmin, vmax, units))
-    content.extend(_legend(275, anomalies, vectors))
-    y = min(190.0 if vectors else 200.0, _legend_bottom(275, anomalies, vectors) - 14.0)
-    for note in summary:
-        for line in textwrap.wrap(note, 34):
-            content.append(pdf_map.pdf_text(LEGEND_X, y, line, 6))
-            y -= 8.5
-        y -= 3
+    # A long legend (delivered outlines, historical workings) lifts the colour bar and the
+    # legend into the empty space under the north arrow so the notes keep their room.
+    long_legend = _legend_spacing(anomalies, vectors)[0] < 16.0
+    bar_y, legend_top = (360.0, 335.0) if long_legend else (300.0, 275.0)
+    content.extend(_colour_bar(LEGEND_X, bar_y, 130, ramp, vmin, vmax, units))
+    content.extend(_legend(legend_top, anomalies, vectors))
+    y = min(190.0 if vectors else 200.0, _legend_bottom(legend_top, anomalies, vectors) - 14.0)
+    content.extend(_notes_column(summary, y))
     content.append(pdf_map.pdf_text(48, 30, "Provisional, non-scoring magnetic interpretation.", 8))
     content.append(pdf_map.pdf_text(760, 30, f"Page {page_number}", 8))
     return pdf_map.PdfPage("\n".join(content), images)
@@ -2185,6 +2272,7 @@ def _followup_pages(
     context: AtlasContext | None = None,
     ip_lines=None,
     delivered=None,
+    historical=None,
 ) -> list[pdf_map.PdfPage]:
     """The magnetics-only trench and scout-hole proposal: a map sheet and its schedule."""
 
@@ -2252,9 +2340,11 @@ def _followup_pages(
     if bounds is not None:
         frame = pdf_map.map_frame(bounds)
     underlay = _underlay_image(context or AtlasContext(), frame, epsg)
-    overlays.extend(
-        delivered_overlay_vectors(delivered, (frame.xmin, frame.ymin, frame.xmax, frame.ymax))
-    )
+    sheet_extent = (frame.xmin, frame.ymin, frame.xmax, frame.ymax)
+    overlays.extend(delivered_overlay_vectors(delivered, sheet_extent))
+    # What was already drilled and dug sits on the proposal sheet, so no hole is proposed in
+    # ignorance of the one beside it.
+    overlays.extend(historical_overlay_vectors(historical, sheet_extent))
     pages = [
         _grid_page(
             frame,
@@ -2390,21 +2480,9 @@ def _followup_table_page(proposal, subtitle: str, epsg: int, page_number: int) -
 def _legend_bottom(frame_top: float, anomalies, vectors: Sequence[VectorOverlay]) -> float:
     """Page y of the legend's last entry text, so notes can start below it."""
 
-    entries = 2 + (1 if len(anomalies) else 0)
-    entries += len(
-        {
-            (
-                overlay.stroke,
-                overlay.line_width,
-                overlay.legend_label
-                or (
-                    "Mapped structure" if overlay.stroke == FAULT_STROKE else "Geology unit outline"
-                ),
-            )
-            for overlay in vectors
-        }
-    )
-    return frame_top - 18.0 - 16.0 * (entries - 1) - 3.0
+    entries = 2 + (1 if len(anomalies) else 0) + len(_legend_keys(vectors))
+    step, _size = _legend_spacing(anomalies, vectors)
+    return frame_top - 18.0 - step * (entries - 1) - 3.0
 
 
 def _proposal_bounds(
@@ -2558,6 +2636,86 @@ def _ip_pseudosection_page(
 
 
 # --------------------------------------------------------------------------- delivered outlines
+
+
+def historical_overlay_vectors(historical, extent) -> list[VectorOverlay]:
+    """Historical collars (labelled squares), trenches and pits within the sheet."""
+
+    from mining_pipeline.core import historical_workings
+
+    if historical is None:
+        return []
+    overlays: list[VectorOverlay] = []
+    report = historical.title.removeprefix("Historical workings").strip(" ()")
+    suffix = f" ({report})" if report else ""
+    collars = historical_workings.within(historical.collars, extent, 50.0)
+    if collars is not None and len(collars):
+        overlays.append(
+            VectorOverlay(
+                name="Historical drill holes",
+                frame=collars,
+                stroke=(0.47, 0.04, 0.35),
+                line_width=0.8,
+                label_field="label",
+                source=historical.geopackage.name if historical.geopackage else "",
+                path=historical.geopackage,
+                layer=historical_workings.COLLAR_LAYER,
+                legend_label=f"Historical drill hole{suffix}",
+                marker="square",
+                marker_size=2.4,
+            )
+        )
+    trenches = historical_workings.within(historical.trenches, extent, 50.0)
+    if trenches is not None and len(trenches):
+        overlays.append(
+            VectorOverlay(
+                name="Historical trenches",
+                frame=trenches,
+                stroke=(0.75, 0.45, 0.10),
+                line_width=0.7,
+                source=historical.geopackage.name if historical.geopackage else "",
+                path=historical.geopackage,
+                layer=historical_workings.TRENCH_LAYER,
+                legend_label=f"Historical trench{suffix}",
+            )
+        )
+    pits = historical_workings.within(historical.pits, extent, 50.0)
+    if pits is not None and len(pits):
+        overlays.append(
+            VectorOverlay(
+                name="Historical pits",
+                frame=pits,
+                stroke=(0.80, 0.62, 0.12),
+                line_width=0.5,
+                source=historical.geopackage.name if historical.geopackage else "",
+                path=historical.geopackage,
+                layer=historical_workings.PIT_LAYER,
+                legend_label=f"Historical pit{suffix}",
+                marker="triangle",
+                marker_size=1.8,
+            )
+        )
+    return overlays
+
+
+def historical_map_drapes(
+    historical, extent, *, epsg: int, pixels: int = 1024
+) -> tuple[tuple[str, np.ndarray, tuple[float, float, float, float]], ...]:
+    """The derived historical map rasters as scene drapes over the survey extent."""
+
+    if historical is None or not historical.maps or extent is None:
+        return ()
+    bounds = _Bounds(*(float(v) for v in extent))
+    drapes = []
+    for title, path in historical.maps:
+        if not Path(path).is_file():
+            continue
+        image = _basemap_image(
+            AtlasContext(basemap=Path(path), basemap_title=title), bounds, epsg, pixels=pixels
+        )
+        if image is not None:
+            drapes.append((title, _pdf_image_rgba(image), tuple(float(v) for v in extent)))
+    return tuple(drapes)
 
 
 def delivered_overlay_vectors(delivered, extent) -> list[VectorOverlay]:

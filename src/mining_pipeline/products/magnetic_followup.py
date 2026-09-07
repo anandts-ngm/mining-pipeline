@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -144,6 +145,12 @@ def load_parts(directory: Path) -> pd.DataFrame:
             for record in _records(bodies)
         }
         parts = parts.drop(columns=[c for c in ("geometry",) if c in parts.columns])
+        if "level_kind" in parts.columns:
+            # Absolute-susceptibility shells are display levels, not the percentile bodies
+            # the proposal and the sections are defined on.
+            parts = parts[parts["level_kind"].fillna("percentile") == "percentile"]
+        if parts.empty:
+            continue
         parts["ply_path"] = parts["body"].map(ply_by_body)
         parts["part_id"] = [_part_id(record) for record in _records(parts)]
         frames.append(parts)
@@ -174,7 +181,14 @@ def _part_id(record: Record) -> str:
     quantity = {"mvi_amplitude": "MVI", "susceptibility": "SUS"}.get(
         str(record.get("quantity")), str(record.get("quantity"))
     )
-    return f"{scope}-{quantity}-p{int(record['percentile'])}-{int(record['part'])}"
+    percentile = record.get("percentile")
+    if percentile is not None and math.isfinite(float(percentile)):
+        level = f"p{int(float(percentile))}"
+    else:
+        # An absolute-susceptibility shell: its level is in the body stem (…_si0p020_…).
+        match = re.search(r"_(si\d+p\d+)_", str(record.get("body", "")))
+        level = match.group(1) if match else "abs"
+    return f"{scope}-{quantity}-{level}-{int(record['part'])}"
 
 
 def _num(record: Record, key: str) -> float | None:
@@ -518,6 +532,9 @@ _COLLAR_COLUMNS = (
     "intercept_basis",
     "nearest_anomaly",
     "nearest_anomaly_distance_m",
+    "nearest_historical_hole",
+    "nearest_historical_distance_m",
+    "nearest_historical_depth_m",
     "target_rationale",
     "expected_mineralization",
     "section_line",
@@ -811,6 +828,74 @@ def drill_traces(collars) -> gpd.GeoDataFrame:
 # --------------------------------------------------------------------------- folder in, folder out
 
 
+def _with_nearest_historical(frame, historical):
+    """Name the nearest historical hole within 300 m of each proposed trench or collar."""
+
+    from mining_pipeline.core import historical_workings
+
+    if frame is None:
+        return frame
+    frame = frame.copy()
+    # The three columns sit with the other "nearest" facts, ahead of the decision columns
+    # that close every schedule.
+    columns = list(frame.columns)
+    if "nearest_anomaly_distance_m" in columns:
+        at = columns.index("nearest_anomaly_distance_m") + 1
+    elif "priority" in columns:
+        at = columns.index("priority")
+    else:
+        at = len(columns)
+    for offset, (name, value) in enumerate(
+        (
+            ("nearest_historical_hole", ""),
+            ("nearest_historical_distance_m", float("nan")),
+            ("nearest_historical_depth_m", float("nan")),
+        )
+    ):
+        if name in frame.columns:
+            frame = frame.drop(columns=[name])
+        frame.insert(min(at + offset, len(frame.columns)), name, value)
+    if historical is None or not len(frame) or not len(historical.collars):
+        return frame
+    centres = frame.geometry.centroid
+    matches = historical_workings.nearest_holes(
+        historical, centres.x.to_numpy(float), centres.y.to_numpy(float), radius_m=300.0
+    )
+    for position, match in enumerate(matches):
+        if match is None:
+            continue
+        label, distance, depth = match
+        frame.iloc[position, frame.columns.get_loc("nearest_historical_hole")] = label
+        frame.iloc[position, frame.columns.get_loc("nearest_historical_distance_m")] = round(
+            distance, 1
+        )
+        if depth is not None:
+            frame.iloc[position, frame.columns.get_loc("nearest_historical_depth_m")] = depth
+    return frame
+
+
+def _historical_notes(collars, trenches) -> list[str]:
+    notes = []
+    for kind, frame, id_column in (
+        ("scout hole", collars, "drill_hole_id"),
+        ("trench", trenches, "trench_id"),
+    ):
+        if frame is None or "nearest_historical_hole" not in frame.columns:
+            continue
+        for record in _records(frame):
+            hole = record.get("nearest_historical_hole")
+            if not hole:
+                continue
+            depth = record.get("nearest_historical_depth_m")
+            notes.append(
+                f"{kind} {record.get(id_column, '')}: historical hole {hole} "
+                f"({f'{float(depth):.0f} m deep' if depth is not None and math.isfinite(float(depth)) else 'depth unrecorded'}) "
+                f"lies {float(record['nearest_historical_distance_m']):.0f} m away; read its log before "
+                "committing the metres."
+            )
+    return notes
+
+
 def build_proposal(
     directory: Path,
     *,
@@ -857,6 +942,12 @@ def build_proposal(
         picks=picks,
     )
     notes = [*trench_notes, *collar_notes]
+    from mining_pipeline.core import historical_workings
+
+    historical = historical_workings.load_historical_workings(directory, prefix)
+    collars = _with_nearest_historical(collars, historical)
+    trenches = _with_nearest_historical(trenches, historical)
+    notes.extend(_historical_notes(collars, trenches))
     if not len(picks):
         notes.append("No anomaly pick in the campaign package: no anomaly-based trench.")
     if parts.empty:
@@ -941,6 +1032,7 @@ def run_followup(
     settings: ProposalSettings | None = None,
     link_external_context: bool = True,
     source_root: Path | None = None,
+    previous_exploration_root: Path | None = None,
 ) -> tuple[FollowupProposal, tuple[Path, ...]]:
     """Propose, then refresh the campaign's atlas and QGIS project so both carry the proposal.
 
@@ -997,6 +1089,19 @@ def run_followup(
         fallback_elevation=float("nan"),
         vertical_offset_m=bodies.campaign_dem_vertical_offset(campaign_dir),
     )
+    historical_roots = [r for r in (source_root, previous_exploration_root) if r is not None]
+    if historical_roots:
+        from mining_pipeline.core import historical_workings
+
+        historical = historical_workings.build_historical_workings(
+            [Path(r) for r in historical_roots],
+            campaign_dir,
+            data_prefix=prefix,
+            target_epsg=epsg,
+            terrain_of=terrain,
+        )
+        if historical is not None:
+            outputs.extend(historical.outputs)
     if settings is None:
         cell = base_cell_m(campaign_dir)
         settings = ProposalSettings(surface_tolerance_m=cell) if cell else ProposalSettings()

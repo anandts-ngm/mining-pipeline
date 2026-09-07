@@ -1169,6 +1169,7 @@ def write_scene_html(
     context_drapes: Sequence[tuple[str, np.ndarray, tuple[float, float, float, float]]] = (),
     surface_name: str = "Residual magnetic field",
     overlays: Sequence[dict] = (),
+    drillholes: Sequence[dict] = (),
 ) -> Path:
     """A self-contained WebGL page: bodies at true coordinates beneath the residual-field image.
 
@@ -1273,6 +1274,9 @@ def write_scene_html(
         "surfaces": surfaces,
         "boundary": boundary_lines,
         "overlays": list(overlays),
+        # Historical holes: collar, toe and caption, drawn as vertical lines with a
+        # hover title carrying depth, register facts and the position basis.
+        "drillholes": list(drillholes),
         "bodies": body_records,
     }
     path = Path(output_dir) / f"{prefix}_Phase11_Magnetic_3D_Scene_v01.html"
@@ -1341,6 +1345,7 @@ html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 sy
 #labels .tick{color:#9fb4c7}
 #labels .depth{color:#ffe08a;background:rgba(16,20,24,.7);padding:1px 4px;border-radius:3px}
 #labels .strike{color:#8ef0a4;background:rgba(16,20,24,.7);padding:1px 4px;border-radius:3px}
+#labels .hole{color:#f6b5f0;background:rgba(16,20,24,.72);padding:1px 4px;border-radius:3px;cursor:help}
 #labels .ground{color:#cfe6ff}
 #panel{position:fixed;right:12px;top:12px;background:rgba(16,20,24,.94);padding:8px 10px;border-radius:6px;max-width:min(560px,52vw);max-height:62vh;overflow:auto;z-index:3}
 #hud{z-index:3}
@@ -1426,6 +1431,10 @@ const dropVerts=[];
 parts.forEach(p=>{dropVerts.push(p.p.top_easting_m,p.p.top_northing_m,p.p.top_elevation_m,
                                  p.p.top_easting_m,p.p.top_northing_m,p.p.ground_elevation_m);});
 const droppers=dropVerts.length?{vb:buf(new Float32Array(dropVerts)),count:dropVerts.length/3}:null;
+// Historical drill holes: a vertical line from the collar to the toe (a 20 m stub when the
+// depth is unknown), at the ground where no collar elevation is recorded.
+const holeVerts=[];const holes=(S.drillholes||[]).map(h=>{const z=(h.z!=null&&isFinite(h.z))?h.z:SZ;const d=(h.depth_m!=null&&isFinite(h.depth_m))?h.depth_m:20;holeVerts.push(h.e,h.n,z,h.e,h.n,z-d);return {h:h,z:z,d:d};});
+const holeBuf=holeVerts.length?{vb:buf(new Float32Array(holeVerts)),count:holeVerts.length/3}:null;let showHoles=true;
 // Strike bar: a horizontal line through each part's centre along its own long axis, as long as the
 // part is. Azimuth is a strike, not a bearing, so the line runs both ways and carries no arrow.
 const strikeVerts=[];
@@ -1472,11 +1481,13 @@ function draw(){const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width
   parts.forEach((p,i)=>{if(shown(p,i))gl.drawArrays(gl.LINES,i*2,2);});}
  if(strikes&&showStrikes){gl.uniform4f(U.col,0.35,0.94,0.55,1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,strikes.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);
   parts.forEach((p,i)=>{if(p.strikeOk&&shown(p,i))gl.drawArrays(gl.LINES,i*2,2);});}
+ if(holeBuf&&showHoles){gl.uniform4f(U.col,0.96,0.55,0.95,1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,holeBuf.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,holeBuf.count);}
  document.getElementById('coords').textContent=`EPSG:${S.epsg}  E ${B.emin.toFixed(0)}..${B.emax.toFixed(0)}  N ${B.nmin.toFixed(0)}..${B.nmax.toFixed(0)}  Z ${B.zmin.toFixed(0)}..${B.zmax.toFixed(0)} m  | ground ${SZ.toFixed(0)} m  | vertical x${vexag.toFixed(1)}`;
  drawLabels();}
 function drawLabels(){const host=document.getElementById('labels');const out=[];
- function put(cls,text,pos){if(!pos||pos.x<-80||pos.y<-40||pos.x>viewW+80||pos.y>viewH+40)return;
-  out.push(`<div class="${cls}" style="left:${pos.x.toFixed(1)}px;top:${pos.y.toFixed(1)}px">${text}</div>`);}
+ function put(cls,text,pos,title){if(!pos||pos.x<-80||pos.y<-40||pos.x>viewW+80||pos.y>viewH+40)return;
+  const tip=title?` title="${String(title).replace(/"/g,'&quot;')}"`:'';
+  out.push(`<div class="${cls}"${tip} style="left:${pos.x.toFixed(1)}px;top:${pos.y.toFixed(1)}px">${text}</div>`);}
  if(showGround){
   gridE.forEach(x=>put('tick','E '+x.toFixed(0),project(x,GEXT[1],SZ)));
   gridN.forEach(y=>put('tick','N '+y.toFixed(0),project(GEXT[0],y,SZ)));
@@ -1488,6 +1499,7 @@ function drawLabels(){const host=document.getElementById('labels');const out=[];
   const a=q.strike_azimuth_deg*Math.PI/180,r=q.strike_length_m/2;
   put('strike',`${fmt(q.strike_azimuth_deg)}&deg;`,
       project(q.centroid_easting_m+Math.sin(a)*r,q.centroid_northing_m+Math.cos(a)*r,q.centroid_elevation_m));});
+ if(showHoles)holes.forEach(o=>put('hole',o.h.label,project(o.h.e,o.h.n,o.z+6),o.h.title));
  host.innerHTML=out.join('');}
 let drag=null;canvas.addEventListener('mousedown',e=>{drag={x:e.clientX,y:e.clientY,b:e.button};});window.addEventListener('mouseup',()=>drag=null);
 window.addEventListener('mousemove',e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.x=e.clientX;drag.y=e.clientY;if(drag.b===2||e.shiftKey){panX+=dx*span*zoom*0.0015;panY-=dy*span*zoom*0.0015;}else{yaw+=dx*0.01;pitch=Math.max(0.05,Math.min(1.55,pitch+dy*0.01));}draw();});
@@ -1498,8 +1510,9 @@ html+=`<div class="row"><label>Surface image opacity <input id="alp" type="range
 if(S.surfaces&&S.surfaces.length){html+=`<div class="row"><label>Draped image <select id="drape">${S.surfaces.map((sd,i)=>`<option value="${i}">${sd.name}</option>`).join('')}<option value="-1">None</option></select></label></div>`;}
 S.bodies.forEach((bd,i)=>{const c=bd.colour.map(v=>Math.round(v*255));html+=`<label><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${bd.name}${bd.depth_to_top_m!=null&&isFinite(bd.depth_to_top_m)?` - top ${bd.depth_to_top_m.toFixed(0)} m below ground`:''}</label>`;});
 html+=`<div class="row"><label><input id="grd" type="checkbox" checked> Ground grid and coordinates</label></div>`;
-if(S.overlays&&S.overlays.length){html+=`<div class="row"><label><input id="ovl" type="checkbox" checked> Delivered interpretation outlines</label></div>`;S.overlays.forEach(ov=>{html+=`<div class="row" style="font-size:11px;opacity:0.85">${ov.title}</div>`;ov.classes.forEach(c=>{const k=c.colour.map(v=>Math.round(v*255));html+=`<div class="row" style="font-size:11px"><span class="sw" style="background:rgb(${k[0]},${k[1]},${k[2]})"></span>${c.label} (${c.count})</div>`;});});}
+if(S.overlays&&S.overlays.length){html+=`<div class="row"><label><input id="ovl" type="checkbox" checked> Outlines on the ground (delivered interpretation, historical workings)</label></div>`;S.overlays.forEach(ov=>{html+=`<div class="row" style="font-size:11px;opacity:0.85">${ov.title}</div>`;ov.classes.forEach(c=>{const k=c.colour.map(v=>Math.round(v*255));html+=`<div class="row" style="font-size:11px"><span class="sw" style="background:rgb(${k[0]},${k[1]},${k[2]})"></span>${c.label} (${c.count})</div>`;});});}
 html+=`<div class="row"><label><input id="dep" type="checkbox" checked> Depth-to-top droppers</label></div>`;
+if(holeBuf){html+=`<div class="row"><label><input id="hol" type="checkbox" checked> Historical drill holes (${holes.length}; hover a caption for the record)</label></div>`;}
 html+=`<div class="row"><label><input id="stk" type="checkbox" checked> Strike bars and azimuth</label></div>`;
 if(arrows){html+=`<div class="row"><label><input id="arw" type="checkbox" checked> Magnetisation direction arrows (vector model)</label></div>`;}
 html+=`<div class="row"><label><input id="all" type="checkbox"> Label every part, not the largest ${LABELLED}</label></div>`;
@@ -1509,6 +1522,7 @@ const drape=document.getElementById('drape');if(drape){drape.addEventListener('c
 document.getElementById('grd').addEventListener('change',e=>{showGround=e.target.checked;draw();});
 const ovl=document.getElementById('ovl');if(ovl){ovl.addEventListener('change',e=>{showOverlays=e.target.checked;draw();});}
 document.getElementById('dep').addEventListener('change',e=>{showDepths=e.target.checked;draw();});
+const hol=document.getElementById('hol');if(hol){hol.addEventListener('change',e=>{showHoles=e.target.checked;draw();});}
 document.getElementById('stk').addEventListener('change',e=>{showStrikes=e.target.checked;draw();});
 const arw=document.getElementById('arw');if(arw){arw.addEventListener('change',e=>{showArrows=e.target.checked;draw();});}
 document.getElementById('all').addEventListener('change',e=>{labelAll=e.target.checked;draw();});

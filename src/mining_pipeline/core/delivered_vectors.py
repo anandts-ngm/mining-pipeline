@@ -101,13 +101,19 @@ class DeliveredVectors:
 def discover_delivered_vectors(root: Path) -> tuple[Path, ...]:
     """Every GeoPackage under the source that the pipeline did not write itself."""
 
+    from mining_pipeline.core import historical_workings
+
     root = Path(root)
     if not root.is_dir():
         return ()
     return tuple(
         path
         for path in sorted(root.rglob("*.gpkg"))
-        if "_Phase11_" not in path.name and not path.name.startswith("~")
+        if "_Phase11_" not in path.name
+        and not path.name.startswith("~")
+        # A package of historical collars is read by the workings module, not drawn
+        # as anonymous delivered outlines.
+        and not historical_workings.is_workings_package(path)
     )
 
 
