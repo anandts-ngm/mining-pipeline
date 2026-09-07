@@ -15,3 +15,4 @@ no,evidence_group,filename,file_type,is_sidecar,parent_file,drive_file_id,drive_
 14,07_Geochemistry,UB117988.CSV,table,false,,local-sha256:4c62d7193b7d362dc634e34622f16368b22774b56b539ff9aeedc1cd1e16598f,15650,Trench_2025_AKAZ,matched
 15,07_Geochemistry,UB117988.PDF,document,true,UB117988.CSV,local-sha256:f3eb1a9b093bef7335ce85a7c3eb90efd83a69ce81d27e7a64e6cb0530692061,193389,Trench_2025_AKAZ,matched
 16,07_Geochemistry,1. NGM  Дээж шинжлүүлэх төлбөр 2025-10-27 (7 Шурф).txt,document,false,,local-sha256:d3db30be270a9a5bdbf6dd2d547000b4f6d39fbdad57622759ac7f3e0f9d58e5,2361,Trench_2025_AKAZ,matched
+17,07_Geochemistry,Trench_2025_AKAZ_sample_register.csv,table,false,,local-sha256:da6132e91a8a40c7face5f6dc023d5539b481844cc42e809b411fd1f0a31e30a,15216,Trench_2025_AKAZ,derived

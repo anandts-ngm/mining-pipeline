@@ -6,6 +6,7 @@ import json
 import tempfile
 from importlib.metadata import version as package_version
 from pathlib import Path
+from typing import TypedDict
 
 import numpy as np
 
@@ -70,10 +71,68 @@ def run_inversions(
         scalar_model, scalar_predicted, scalar_sensitivity = _scalar_inversion(
             mesh, active, prepared, diagnostics=scalar_diagnostics, settings=settings
         )
+        scalar_fields = {"susceptibility_si": scalar_model, "sensitivity": scalar_sensitivity}
+        doi_metadata: dict[str, object] = {
+            "status": "NOT_ESTIMATED",
+            "available_proxy": "Jacobian sensitivity",
+            "display_min_sensitivity_percentile": settings.voxel_min_sensitivity_percentile,
+        }
+        if settings.depth_of_investigation:
+            from scipy.interpolate import NearestNDInterpolator
+
+            count = int(active.sum())
+            reference = float(settings.doi_reference_susceptibility_si)
+            doi_diagnostics: dict[str, object] = {}
+            second_model, _second_predicted, _second_sensitivity = _scalar_inversion(
+                mesh,
+                active,
+                prepared,
+                diagnostics=doi_diagnostics,
+                settings=settings,
+                reference_model=np.full(count, reference),
+                initial_model=np.full(count, reference),
+            )
+            doi = depth_of_investigation_index(scalar_model, second_model, 0.0, reference)
+            centres = mesh.cell_centers[active]
+            topography = np.asarray(prepared["topography"], float)
+            surface = NearestNDInterpolator(topography[:, :2], topography[:, 2])(centres[:, :2])
+            depth_below_surface = surface - centres[:, 2]
+            summary = doi_depth_summary(
+                doi,
+                depth_below_surface,
+                threshold=float(settings.doi_threshold),
+                bin_m=float(cell),
+            )
+            scalar_fields["doi_index"] = doi
+            scalar_fields["depth_below_surface_m"] = depth_below_surface
+            metrics[f"{scope}_doi_constrained_fraction"] = summary["constrained_fraction"]
+            metrics[f"{scope}_doi_depth_m"] = (
+                summary["doi_depth_m"] if summary["doi_depth_m"] is not None else "not reached"
+            )
+            doi_metadata = {
+                "status": "ESTIMATED",
+                "method": (
+                    "Oldenburg & Li (1999): two scalar inversions differing only in reference model; "
+                    "index = |m1 - m2| / |ref1 - ref2|, clipped to [0, 1]"
+                ),
+                "reference_models_si": [0.0, reference],
+                "threshold": float(settings.doi_threshold),
+                "constrained_fraction": summary["constrained_fraction"],
+                "doi_depth_m": summary["doi_depth_m"],
+                "depth_bin_m": float(cell),
+                "reading": (
+                    "cells with doi_index below the threshold are constrained by the data; "
+                    "doi_depth_m is the depth below surface where fewer than half the cells remain "
+                    "constrained, or null if the whole core depth is constrained"
+                ),
+                "second_inversion_convergence": doi_diagnostics,
+                "available_proxy": "Jacobian sensitivity",
+                "display_min_sensitivity_percentile": settings.voxel_min_sensitivity_percentile,
+            }
         scalar_path = _write_model(
             mesh,
             active,
-            {"susceptibility_si": scalar_model, "sensitivity": scalar_sensitivity},
+            scalar_fields,
             scope_dir / f"{scope}_Scalar_Susceptibility_Model_v01.vtu",
             settings.target_epsg,
         )
@@ -211,11 +270,7 @@ def run_inversions(
                     "uncertainty_max_nt": float(np.max(prepared["uncertainty"])),
                     "scalar_assumption": "induced magnetization parallel to IGRF-14",
                     "mvi": "Cartesian smooth start followed by sparse spherical inversion",
-                    "depth_of_investigation": {
-                        "status": "NOT_ESTIMATED",
-                        "available_proxy": "Jacobian sensitivity",
-                        "display_min_sensitivity_percentile": settings.voxel_min_sensitivity_percentile,
-                    },
+                    "depth_of_investigation": doi_metadata,
                     "regularization": {
                         "scalar": {
                             "model_bounds_si": [0.0, 1.0],
@@ -535,7 +590,79 @@ def _survey(prepared):
     return survey, observed
 
 
-def _scalar_inversion(mesh, active, prepared, *, diagnostics: dict | None = None, settings=None):
+def depth_of_investigation_index(
+    model_a: np.ndarray,
+    model_b: np.ndarray,
+    reference_a: float,
+    reference_b: float,
+) -> np.ndarray:
+    """Oldenburg & Li (1999) DOI index, clipped to [0, 1].
+
+    Two inversions of the same data that differ only in their reference model agree where the
+    data constrain the model and drift toward their references where they do not. The index is
+    the recovered difference normalised by the reference difference: ~0 constrained, ~1 not.
+    """
+
+    denominator = abs(float(reference_a) - float(reference_b))
+    if denominator <= 0.0:
+        raise MagneticCampaignError("DOI needs two distinct reference models")
+    index = np.abs(np.asarray(model_a, float) - np.asarray(model_b, float)) / denominator
+    return np.clip(index, 0.0, 1.0)
+
+
+class DoiSummary(TypedDict):
+    constrained_fraction: float
+    doi_depth_m: float | None
+    bins: int
+
+
+def doi_depth_summary(
+    doi: np.ndarray,
+    depth_below_surface_m: np.ndarray,
+    *,
+    threshold: float,
+    bin_m: float,
+) -> DoiSummary:
+    """Summarise a DOI field: constrained fraction and the depth at which constraint is lost.
+
+    Cells are binned by depth below the local surface; the DOI depth is the top of the first bin
+    in which fewer than half the cells are constrained (index < ``threshold``). ``None`` when every
+    bin stays constrained, meaning the data constrain the whole core depth.
+    """
+
+    doi = np.asarray(doi, float)
+    depth = np.asarray(depth_below_surface_m, float)
+    valid = np.isfinite(doi) & np.isfinite(depth)
+    if not valid.any():
+        return {"constrained_fraction": 0.0, "doi_depth_m": None, "bins": 0}
+    doi, depth = doi[valid], depth[valid]
+    constrained = doi < threshold
+    edges = np.arange(0.0, float(depth.max()) + bin_m, bin_m)
+    doi_depth: float | None = None
+    for lower, upper in zip(edges[:-1], edges[1:], strict=False):
+        in_bin = (depth >= lower) & (depth < upper)
+        if in_bin.sum() == 0:
+            continue
+        if constrained[in_bin].mean() < 0.5:
+            doi_depth = float(lower)
+            break
+    return {
+        "constrained_fraction": float(constrained.mean()),
+        "doi_depth_m": doi_depth,
+        "bins": int(len(edges) - 1),
+    }
+
+
+def _scalar_inversion(
+    mesh,
+    active,
+    prepared,
+    *,
+    diagnostics: dict | None = None,
+    settings=None,
+    reference_model: np.ndarray | None = None,
+    initial_model: np.ndarray | None = None,
+):
     from simpeg import (
         data_misfit,
         directives,
@@ -562,7 +689,7 @@ def _scalar_inversion(mesh, active, prepared, *, diagnostics: dict | None = None
         mesh,
         active_cells=active,
         mapping=mapping,
-        reference_model=np.zeros(count),
+        reference_model=np.zeros(count) if reference_model is None else np.asarray(reference_model),
         norms=[1.0, 1.0, 1.0, 1.0],
     )
     optimizer = optimization.ProjectedGNCG(
@@ -585,7 +712,8 @@ def _scalar_inversion(mesh, active, prepared, *, diagnostics: dict | None = None
             directives.UpdatePreconditioner(),
         ],
     )
-    model = runner.run(np.full(count, 1e-4))
+    start = np.full(count, 1e-4) if initial_model is None else np.asarray(initial_model, float)
+    model = runner.run(start)
     predicted = simulation.dpred(model)
     sensitivity = np.sqrt(np.maximum(simulation.getJtJdiag(model), 0.0))
     if diagnostics is not None:

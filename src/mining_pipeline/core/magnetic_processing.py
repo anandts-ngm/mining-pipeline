@@ -1121,39 +1121,57 @@ def _coverage_layers(lines, boundary_union, settings):
     import geopandas as gpd
 
     rows: list[dict[str, Any]] = []
+    gap_rows: list[dict[str, Any]] = []
     for block_id, block_lines in lines.groupby("block_id"):
-        geometry = _union_all(block_lines.geometry.buffer(settings.line_buffer_m)).intersection(
-            boundary_union
-        )
-        if not geometry.is_empty:
-            rows.append(
+        buffered = _union_all(block_lines.geometry.buffer(settings.line_buffer_m))
+        geometry = buffered.intersection(boundary_union)
+        if geometry.is_empty:
+            # A block flown wholly outside the licence contributes no in-licence coverage.
+            # Record it as a gap so the field QA finding survives into the deliverables,
+            # instead of dropping the block and letting _grid_products index a row that
+            # does not exist.
+            gap_rows.append(
                 {
+                    "gap_id": f"MAG-GAP-{len(gap_rows) + 1:03d}",
+                    "gap_type": "flight_block_outside_licence",
+                    "area_m2": buffered.area,
+                    "status": "DATA_GAP",
+                    "geometry": buffered,
                     "block_id": block_id,
-                    "line_count": len(block_lines),
-                    "buffer_m": settings.line_buffer_m,
-                    "coverage_status": "LOCAL_QUALITATIVE_ONLY",
-                    "geometry": geometry,
                 }
             )
+            continue
+        rows.append(
+            {
+                "block_id": block_id,
+                "line_count": len(block_lines),
+                "buffer_m": settings.line_buffer_m,
+                "coverage_status": "LOCAL_QUALITATIVE_ONLY",
+                "geometry": geometry,
+            }
+        )
     coverage = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        rows, geometry="geometry", crs=lines.crs
+        rows,
+        columns=["block_id", "line_count", "buffer_m", "coverage_status", "geometry"],
+        geometry="geometry",
+        crs=lines.crs,
     )
     envelope = _union_all(lines.geometry).convex_hull.intersection(boundary_union)
-    uncovered = envelope.difference(_union_all(coverage.geometry))
-    gap_rows = []
+    uncovered = envelope.difference(_union_all(coverage.geometry)) if len(coverage) else envelope
     if not uncovered.is_empty:
         gap_rows.append(
             {
-                "gap_id": "MAG-GAP-001",
+                "gap_id": f"MAG-GAP-{len(gap_rows) + 1:03d}",
                 "gap_type": "unsurveyed_between_flight_blocks",
                 "area_m2": uncovered.area,
                 "status": "DATA_GAP",
                 "geometry": uncovered,
+                "block_id": None,
             }
         )
     gaps = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         gap_rows,
-        columns=["gap_id", "gap_type", "area_m2", "status", "geometry"],
+        columns=["gap_id", "gap_type", "area_m2", "status", "block_id", "geometry"],
         geometry="geometry",
         crs=lines.crs,
     )
@@ -1185,6 +1203,11 @@ def _grid_products(observations, lines, coverage, wmm, settings):
     }
     prediction_height = math.ceil(float(observations["gps_altitude_m"].max()) / 10.0) * 10.0
     for block_id, block_lines in lines.groupby("block_id"):
+        coverage_rows = coverage.loc[coverage["block_id"].eq(block_id), "geometry"]
+        if coverage_rows.empty:
+            # No in-licence coverage for this block (recorded as a gap by _coverage_layers):
+            # every gridded cell would be masked away, so there is nothing to grid.
+            continue
         block = observations[observations["block_id"].eq(block_id)].copy()
         block["bin_x"] = (
             np.floor(block["easting_m"] / settings.block_reduce_m) * settings.block_reduce_m

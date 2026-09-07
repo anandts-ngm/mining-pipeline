@@ -57,6 +57,13 @@ class CampaignSettings:
     sensor_qaqc_validated: bool = False
     sensor_noise_max_nt: float = 0.5
     voxel_min_sensitivity_percentile: float = 25.0
+    #: Estimate depth of investigation by re-running the scalar inversion against a second,
+    #: non-zero reference model (Oldenburg & Li 1999). Doubles the scalar inversion cost.
+    depth_of_investigation: bool = False
+    #: Susceptibility (SI) of the second reference model; the first is zero.
+    doi_reference_susceptibility_si: float = 0.02
+    #: A cell whose normalised model difference exceeds this is "not constrained by the data".
+    doi_threshold: float = 0.2
     #: How observations are thinned before inversion. ``index`` keeps every n-th record of the
     #: ordered survey (the historical behaviour); ``block`` averages readings into mesh-cell
     #: sized bins so every line contributes and high-frequency noise is reduced before fitting.
