@@ -109,9 +109,10 @@ def test_phase_modules_stop_growing() -> None:
         # sheets, decision log, maps, report, QGIS master; scoring math lives in
         # core/target_integration.py.
         "phase10_integration.py": 1570,
-        # Phase 11's geometry lives in core/followup_planning.py; the module carries eight
-        # deliverable folders plus the execution-planning QGIS project.
-        "phase11_followup.py": 980,
+        # Phase 11's geometry lives in core/followup_planning.py and its magnetics-only
+        # proposal in products/magnetic_followup.py; the module carries eight deliverable
+        # folders, the execution-planning QGIS project and the hand-over of that proposal.
+        "phase11_followup.py": 1040,
         # Phase 99 assembles, verifies and registers the package; collection and integrity
         # logic lives in core/deliverables.py.
         "phase99_deliverables.py": 1000,

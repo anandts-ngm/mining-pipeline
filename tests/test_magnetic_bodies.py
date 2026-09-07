@@ -557,3 +557,37 @@ def test_four_bodies_get_four_distinct_colours_by_quantity_and_level():
     # An unknown quantity still gets a colour rather than failing.
     assert bodies.body_colour("something_else", 97.0, 1) in bodies.BODY_COLOURS
     assert bodies.body_colour(None, None, 0) in bodies.BODY_COLOURS
+
+
+def test_open_parts_get_a_voxel_counted_volume_from_the_grid():
+    """A decimated or truncated surface encloses nothing; the voxels it bounds still have a size."""
+
+    import pyvista as pv
+
+    centres, widths, amplitude = _voxel_model()
+    grid, origin, cell = bodies.build_regular_grid(centres, widths, amplitude, cell=CELL)
+    smoothed = bodies.smooth_grid(grid, 1.0)
+    level = float(np.percentile(amplitude, 97))
+    surface = bodies.extract_isosurface(smoothed, origin, cell, level)
+    assert surface is not None and surface.n_open_edges == 0
+    closed_volume = float(abs(surface.volume))
+
+    faces = np.asarray(surface.faces).reshape(-1, 4)
+    torn = pv.PolyData(surface.points, faces[12:].ravel())  # tear a hole: no longer watertight
+    assert torn.n_open_edges > 0
+
+    unmeasured = bodies.part_metrics(torn, _terrain)
+    assert len(unmeasured) == 1 and not unmeasured[0]["closed"]
+    assert np.isnan(unmeasured[0]["volume_m3"])
+    assert unmeasured[0]["volume_basis"] == "open surface, not measured"
+
+    measured = bodies.part_metrics(torn, _terrain, voxels=(smoothed, origin, cell, level))
+    part = measured[0]
+    assert not part["closed"] and part["volume_basis"] == bodies.OPEN_VOLUME_BASIS
+    # Voxel counting a ~100 m body on 20 m cells agrees with the mesh to well within a factor of two.
+    assert 0.5 * closed_volume < part["volume_m3"] < 1.5 * closed_volume
+    assert part["volume_m3"] % CELL**3 == 0.0  # whole voxels
+
+    intact = bodies.part_metrics(surface, _terrain, voxels=(smoothed, origin, cell, level))
+    assert intact[0]["closed"] and intact[0]["volume_basis"] == "closed surface"
+    assert intact[0]["volume_m3"] == closed_volume

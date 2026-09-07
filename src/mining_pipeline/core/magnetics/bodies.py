@@ -76,6 +76,7 @@ class IsoBody:
     centroid_elevation_m: float
     ply: str
     obj: str
+    volume_basis: str = "closed surface"
 
 
 def build_regular_grid(centres, widths, values, *, cell: float):
@@ -264,19 +265,27 @@ MIN_PART_CELLS = 8
 MIN_STRIKE_ELONGATION = 1.3
 
 
-def part_metrics(surface, terrain_of, *, min_cells: int = MIN_PART_CELLS) -> list[dict]:
+def part_metrics(
+    surface, terrain_of, *, min_cells: int = MIN_PART_CELLS, voxels=None
+) -> list[dict]:
     """Measure every connected part of an isosurface, largest first.
 
     An isosurface at one threshold is usually several separate blobs, so a single length and width
     for the whole surface would describe nothing. Each part is measured on its own: enclosed volume
     where the mesh is watertight, depth below the ground directly above it, and plan dimensions
     along the part's own principal axes, which is its strike and the width across it.
+
+    ``voxels`` is ``(grid, origin, cell, level)``, the regular grid the surface was contoured
+    from. With it, a part whose mesh is not watertight (decimated, or cut by the model floor or
+    the survey edge) still gets a volume: the connected voxel region above the threshold under
+    its vertices, flagged in ``volume_basis`` as a lower bound.
     """
 
     import numpy as np
 
     if surface is None or surface.n_cells == 0:
         return []
+    regions = _threshold_regions(*voxels) if voxels is not None else None
     labelled = surface.connectivity("all")
     ids = np.asarray(labelled.point_data["RegionId"], dtype=int)
     parts: list[dict] = []
@@ -301,9 +310,11 @@ def part_metrics(surface, terrain_of, *, min_cells: int = MIN_PART_CELLS) -> lis
         )
         length, width = float(np.ptp(projected[:, 0])), float(np.ptp(projected[:, 1]))
         elongation = length / width if width > 0 else float("inf")
+        volume, basis = _part_volume(component, closed, points, regions)
         parts.append(
             {
-                "volume_m3": float(abs(component.volume)) if closed else float("nan"),
+                "volume_m3": volume,
+                "volume_basis": basis,
                 "closed": closed,
                 "face_count": int(component.n_cells),
                 "depth_to_top_m": float(np.nanmin(depth))
@@ -342,6 +353,53 @@ def part_metrics(surface, terrain_of, *, min_cells: int = MIN_PART_CELLS) -> lis
     for index, part in enumerate(parts, start=1):
         part["part"] = index
     return parts
+
+
+OPEN_VOLUME_BASIS = "voxels above threshold (surface not watertight; lower bound)"
+
+
+def _threshold_regions(grid, origin, cell: float, level: float):
+    """Connected voxel regions above ``level``: what an open part's volume is counted from."""
+
+    from scipy import ndimage
+
+    above = np.isfinite(grid) & (grid >= level)
+    labels, _count = ndimage.label(above)
+    return labels, tuple(float(value) for value in origin), float(cell)
+
+
+def _part_volume(component, closed: bool, points, regions) -> tuple[float, str]:
+    """Enclosed mesh volume for a watertight part, else the voxel region it bounds.
+
+    Decimating a large surface, or cutting it at the core-depth floor or the survey edge, leaves
+    open edges, and an open mesh encloses nothing. The material is still in the grid: the grid
+    points under the part's vertices name the connected region above the threshold, and its
+    voxel count is the volume, a lower bound because a cut region was cut.
+    """
+
+    if closed:
+        return float(abs(component.volume)), "closed surface"
+    if regions is None:
+        return float("nan"), "open surface, not measured"
+    labels, origin, cell = regions
+    nz, ny, nx = labels.shape
+    # Grid values sit at origin + index * cell (see extract_isosurface), so round, not floor.
+    ix = np.clip(np.rint((points[:, 0] - origin[0]) / cell).astype(int), 0, nx - 1)
+    iy = np.clip(np.rint((points[:, 1] - origin[1]) / cell).astype(int), 0, ny - 1)
+    iz = np.clip(np.rint((points[:, 2] - origin[2]) / cell).astype(int), 0, nz - 1)
+    hits = labels[iz, iy, ix]
+    hits = hits[hits > 0]
+    if not hits.size:
+        return float("nan"), "open surface, no voxel region under it"
+    region = int(np.argmax(np.bincount(hits)))
+    return float((labels == region).sum()) * cell**3, OPEN_VOLUME_BASIS
+
+
+def _summed_volume(parts) -> float:
+    """A body's volume as the sum of its parts, NaN when no part could be measured."""
+
+    volumes = [float(part["volume_m3"]) for part in parts if np.isfinite(part["volume_m3"])]
+    return float(sum(volumes)) if volumes else float("nan")
 
 
 def footprints(grid: np.ndarray, origin, cell: float, level: float, terrain_of, *, epsg: int):
@@ -485,7 +543,9 @@ def write_scope_bodies(
             _write_obj(surface, obj, name=stem)
             outputs.extend((ply, obj))
             points = np.asarray(surface.points)
-            volume = float(abs(surface.volume)) if surface.n_open_edges == 0 else float("nan")
+            measured = part_metrics(surface, terrain_of, voxels=(grid, origin, spacing, level))
+            watertight = surface.n_open_edges == 0
+            volume = float(abs(surface.volume)) if watertight else _summed_volume(measured)
             footprint = footprints(grid, origin, spacing, level, terrain_of, epsg=epsg)
             footprint = footprint.assign(quantity=quantity, percentile=float(percentile), body=stem)
             footprint_frames.append(footprint)
@@ -507,9 +567,11 @@ def write_scope_bodies(
                 centroid_elevation_m=float(points[:, 2].mean()),
                 ply=ply.name,
                 obj=obj.name,
+                volume_basis="closed surface"
+                if watertight
+                else "sum of parts; " + OPEN_VOLUME_BASIS,
             )
             bodies.append(body)
-            measured = part_metrics(surface, terrain_of)
             body_parts[stem] = measured
             faces = np.asarray(surface.faces).reshape(-1, 4)[:, 1:]
             body_rows.append(
@@ -1195,12 +1257,12 @@ const panel=document.getElementById('panel');
 if(parts.length){
  const rows=parts.map((p,i)=>{const c=p.colour.map(v=>Math.round(v*255));const q=p.p;
   return `<tr data-i="${i}"><td class="l"><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${p.label}</td>`
-   +`<td>${q.volume_m3==null?'open':(q.volume_m3/1e6).toFixed(1)}</td><td>${fmt(q.strike_length_m)}</td><td>${q.strike_azimuth_deg==null?'-':fmt(q.strike_azimuth_deg)}</td><td>${fmt(q.elongation,1)}</td>`
+   +`<td>${q.volume_m3==null?'-':(q.volume_m3/1e6).toFixed(1)+(q.closed?'':'*')}</td><td>${fmt(q.strike_length_m)}</td><td>${q.strike_azimuth_deg==null?'-':fmt(q.strike_azimuth_deg)}</td><td>${fmt(q.elongation,1)}</td>`
    +`<td>${fmt(q.across_strike_width_m)}</td><td>${fmt(q.vertical_extent_m)}</td><td>${fmt(q.depth_to_top_m)}</td><td>${fmt(q.depth_to_base_m)}</td>`
    +`<td>${fmt(q.centroid_easting_m)}</td><td>${fmt(q.centroid_northing_m)}</td></tr>`;}).join('');
  panel.innerHTML=`<h2>Measured parts (${parts.length}) by body, largest first - click a row to isolate it</h2>`
-  +`<table><thead><tr><th class="l">Body / part</th><th>Vol Mm3</th><th>Strike m</th><th>Az deg</th><th>L:W</th><th>Width m</th><th>Vert m</th><th>Top m</th><th>Base m</th><th>Easting</th><th>Northing</th></tr></thead><tbody>${rows}</tbody></table>`
-  +`<div class="note">Volume is enclosed only where the surface closes; "open" means it meets the ${fmt(S.core_depth_m)} m core-depth floor or the survey edge, so its size is a lower bound. Depths are metres below the ground directly above each part. Strike and width are the part's own principal axes in plan; a part rounder than ${fmt(S.min_strike_elongation,1)}:1 has no meaningful long axis, so its azimuth reads "-" and it gets no strike bar. Read the azimuth of an irregular part loosely: L:W tells you how well a single direction describes it.</div>`;
+  +`<table><thead><tr><th class="l">Body / part</th><th>Volume Mm3</th><th>Length m</th><th>Az deg</th><th>L:W</th><th>Width m</th><th>Height m</th><th>Top m</th><th>Base m</th><th>Easting</th><th>Northing</th></tr></thead><tbody>${rows}</tbody></table>`
+  +`<div class="note">Volume is enclosed by the surface where it closes; * marks a part whose smoothed surface is not watertight (decimated, or cut at the ${fmt(S.core_depth_m)} m core-depth floor or the survey edge), so its volume is counted from the model voxels above the threshold and is a lower bound. Depths are metres below the ground directly above each part. Length and width are the part's own principal axes in plan (length along strike, width across it) and height is its vertical extent; a part rounder than ${fmt(S.min_strike_elongation,1)}:1 has no meaningful long axis, so its azimuth reads "-" and it gets no strike bar. Read the azimuth of an irregular part loosely: L:W tells you how well a single direction describes it.</div>`;
  panel.querySelectorAll('tbody tr').forEach(tr=>tr.addEventListener('click',()=>{
   const i=parseInt(tr.dataset.i,10);selected=selected===i?-1:i;
   panel.querySelectorAll('tbody tr').forEach(o=>o.classList.remove('sel'));

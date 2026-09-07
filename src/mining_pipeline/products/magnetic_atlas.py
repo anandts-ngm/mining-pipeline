@@ -76,6 +76,8 @@ class VectorOverlay:
     #: Where the layer was read from, so a QGIS project can reference it rather than a copy.
     path: Path | None = None
     layer: str = ""
+    #: Legend wording; empty falls back to the geology / structure reading of the stroke.
+    legend_label: str = ""
 
 
 @dataclass(frozen=True)
@@ -108,7 +110,8 @@ def resolve_atlas_context(records, raw_index, *, epsg: int) -> AtlasContext:
 
     DEM: ``processing_role == dem-elevation``. Basemap: a ``sentinel-composite`` or
     ``remote-sensing-composite`` raster, preferring a true-colour product. Ratio rasters:
-    ``received-alteration`` products covering the licence (``LicenseOnly``). Vectors: every
+    ``received-alteration`` products, one per ratio, the working-area clip (``WorkingArea``)
+    preferred over the licence-only clip because it covers the survey around the licence. Vectors: every
     polygon or line layer registered under a geology evidence group. Anything unresolved on disk
     is skipped and reported in ``sources`` rather than failing the atlas.
     """
@@ -119,6 +122,7 @@ def resolve_atlas_context(records, raw_index, *, epsg: int) -> AtlasContext:
     vectors: list[VectorOverlay] = []
     sources: list[str] = []
     basemap_candidates: list[tuple[int, Path, str]] = []
+    ratio_candidates: dict[str, list[tuple[int, Path, Any]]] = {}
     for record in records:
         if getattr(record, "is_sidecar", False):
             continue
@@ -137,10 +141,14 @@ def resolve_atlas_context(records, raw_index, *, epsg: int) -> AtlasContext:
         }:
             score = 2 if "true" in record.filename.casefold() else 1
             basemap_candidates.append((score, path, record.filename))
-        elif role == "received-alteration" and "licenseonly" in record.filename.casefold():
+        elif role == "received-alteration" and any(
+            clip in record.filename.casefold() for clip in ("workingarea", "licenseonly")
+        ):
             title = re.sub(r"_B\d+.*$", "", Path(record.filename).stem).replace("_", " ")
-            rasters.append((f"ASTER {title}", path))
-            sources.append(f"ASTER ratio: {record.filename} (register #{record.no})")
+            # The same ratio arrives clipped two ways. The working-area clip covers the survey
+            # around the licence, so it draws; the licence-only clip is the fallback.
+            preference = 0 if "workingarea" in record.filename.casefold() else 1
+            ratio_candidates.setdefault(title, []).append((preference, path, record))
         elif "geolog" in group and suffix in {".gpkg", ".shp"}:
             try:
                 layers = _vector_layers(path)
@@ -197,6 +205,11 @@ def resolve_atlas_context(records, raw_index, *, epsg: int) -> AtlasContext:
                     f"{'Structure' if fault_like else 'Geology'}: {record.filename}"
                     f"{' / ' + layer_name if layer_name else ''} (register #{record.no})"
                 )
+    for title, candidates in ratio_candidates.items():
+        candidates.sort(key=lambda item: item[0])
+        _preference, path, record = candidates[0]
+        rasters.append((f"ASTER {title}", path))
+        sources.append(f"ASTER ratio: {record.filename} (register #{record.no})")
     composites: list[tuple[str, Path]] = []
     if basemap_candidates:
         basemap_candidates.sort(key=lambda item: (-item[0], item[2]))
@@ -369,12 +382,14 @@ def write_anomaly_atlas(
     merged: dict | None = None,
     airborne_coverage=None,
     ground_coverage=None,
+    followup=None,
 ) -> Path:
     """Write ``<prefix>_Phase11_Magnetic_Anomaly_Atlas_v01.pdf`` and return its path.
 
     ``merged`` is the output of :func:`interpretation.build_merged_field`: one continuous field
     over everything both systems recorded, which leads the atlas because it is the sheet a reader
-    wants first.
+    wants first. ``followup`` is a :class:`magnetic_followup.FollowupProposal`; when one exists
+    the atlas closes with its map sheet and schedule, ahead of the anomaly table.
     """
 
     output_dir = Path(output_dir)
@@ -594,6 +609,23 @@ def write_anomaly_atlas(
                 page_number=len(pages) + 1,
             )
         )
+    if followup is not None and not followup.is_empty and "residual_tmi" in grids:
+        residual = np.asarray(grids["residual_tmi"], dtype=float)
+        pages.extend(
+            _followup_pages(
+                frame,
+                np.flipud(residual),
+                _grid_extent(residual.shape, transform),
+                followup,
+                boundary=boundary,
+                lines=lines,
+                anomalies=anomalies,
+                subtitle=subtitle,
+                epsg=epsg,
+                first_page=len(pages) + 1,
+                context=context,
+            )
+        )
     pages.extend(_table_pages(anomalies, subtitle, epsg, len(pages) + 1))
     if context.sources or vectors:
         pages.append(_sources_page(context, vectors, subtitle, len(pages) + 1))
@@ -675,6 +707,9 @@ def build_atlas_from_deliverables(
     picks = pick_anomalies(grids, transform, boundary, epsg=epsg, coverage=coverage)
     slices = tuple(sorted(directory.glob("inversion/**/*_Depth_*m_v01.tif")))
     body_records = iso_bodies.load_bodies(directory / "inversion")
+    from mining_pipeline.products import magnetic_followup
+
+    followup = magnetic_followup.load_proposal(directory, prefix)
     settings = manifest.get("settings", {})
     merged, ground_coverage = _merged_from_geopackage(
         gpkg, epsg=epsg, spacing=float(settings.get("grid_spacing_m", transform.a))
@@ -701,6 +736,7 @@ def build_atlas_from_deliverables(
         merged=merged,
         airborne_coverage=coverage,
         ground_coverage=ground_coverage,
+        followup=followup,
     )
     csv_path = write_anomaly_csv(directory, prefix, picks)
     if len(picks):
@@ -714,6 +750,8 @@ def build_atlas_from_deliverables(
                 "grids": sorted(grids),
                 "inversion_slices": [path.name for path in slices],
                 "inversion_bodies": len(body_records),
+                "followup_trenches": int(len(followup.trenches)) if followup is not None else 0,
+                "followup_scout_holes": int(len(followup.collars)) if followup is not None else 0,
                 "context_sources": list((context or AtlasContext()).sources),
                 **(merged or {}).get("metrics", {}),
                 **pick_summary(picks, grids),
@@ -1208,17 +1246,26 @@ def _legend(frame_top: float, anomalies, vectors: Sequence[VectorOverlay] = ()) 
         commands.extend(("0 0 0 RG", "0.7 w"))
         commands.extend(pdf_map.circle_commands(LEGEND_X + 15, y, 5.0))
         commands.append(pdf_map.pdf_text(LEGEND_X + 38, y - 3, "Anomaly pick (AN-nnn)", 8))
-    seen: set[tuple[tuple[float, float, float], float]] = set()
+    seen: set[tuple[tuple[float, float, float], float, str]] = set()
     for overlay in vectors:
-        key = (overlay.stroke, overlay.line_width)
+        label = overlay.legend_label or (
+            "Mapped structure" if overlay.stroke == FAULT_STROKE else "Geology unit outline"
+        )
+        key = (overlay.stroke, overlay.line_width, label)
         if key in seen:
             continue
         seen.add(key)
         y -= 16
         stroke = " ".join(f"{value:g}" for value in overlay.stroke)
-        commands.extend((f"{stroke} RG", f"{overlay.line_width:g} w"))
+        commands.extend(
+            (
+                f"{stroke} RG",
+                f"{overlay.line_width:g} w",
+                "[3 2] 0 d" if overlay.dashed else "[] 0 d",
+            )
+        )
         commands.append(f"{LEGEND_X:.2f} {y:.2f} m {LEGEND_X + 30:.2f} {y:.2f} l S")
-        label = "Mapped structure" if overlay.stroke == FAULT_STROKE else "Geology unit outline"
+        commands.append("[] 0 d")
         commands.append(pdf_map.pdf_text(LEGEND_X + 38, y - 3, label, 8))
     commands.extend(("0 0 0 RG", "0 0 0 rg"))
     return commands
@@ -1267,7 +1314,7 @@ def _grid_page(
     )
     content.extend(_colour_bar(LEGEND_X, 300, 130, ramp, vmin, vmax, units))
     content.extend(_legend(275, anomalies, vectors))
-    y = 190.0 if vectors else 200.0
+    y = min(190.0 if vectors else 200.0, _legend_bottom(275, anomalies, vectors) - 14.0)
     for note in summary:
         for line in textwrap.wrap(note, 34):
             content.append(pdf_map.pdf_text(LEGEND_X, y, line, 6))
@@ -1908,3 +1955,246 @@ def _pick_basis(anomalies) -> str:
         basis = str(anomalies["pick_basis"].iloc[0])
         return basis.replace("_", " ")
     return "residual tmi"
+
+
+# --------------------------------------------------------------------------- follow-up proposal
+
+
+def _followup_pages(
+    frame: pdf_map.MapFrame,
+    residual_top_first: np.ndarray,
+    extent: tuple[float, float, float, float],
+    proposal,
+    *,
+    boundary,
+    lines,
+    anomalies,
+    subtitle: str,
+    epsg: int,
+    first_page: int,
+    context: AtlasContext | None = None,
+) -> list[pdf_map.PdfPage]:
+    """The magnetics-only trench and scout-hole proposal: a map sheet and its schedule."""
+
+    from mining_pipeline.products import magnetic_followup
+
+    overlays: list[VectorOverlay] = []
+    if len(proposal.traces):
+        overlays.append(
+            VectorOverlay(
+                "Proposed hole trace",
+                proposal.traces,
+                stroke=magnetic_followup.DRILL_STROKE,
+                line_width=1.3,
+                legend_label="Proposed scout hole, collar to end",
+            )
+        )
+    if len(proposal.collars):
+        collars = proposal.collars.copy()
+        collars["geometry"] = collars.geometry.buffer(18.0)
+        overlays.append(
+            VectorOverlay(
+                "Proposed collar",
+                collars,
+                stroke=magnetic_followup.DRILL_STROKE,
+                line_width=1.6,
+                label_field="drill_hole_id",
+                legend_label="Proposed collar (MSC-nn)",
+            )
+        )
+    if len(proposal.trenches):
+        overlays.append(
+            VectorOverlay(
+                "Proposed trench",
+                proposal.trenches,
+                stroke=magnetic_followup.TRENCH_STROKE,
+                line_width=2.2,
+                label_field="trench_id",
+                legend_label="Proposed trench (MT-nn)",
+            )
+        )
+    summary = proposal.summary()
+    notes = [
+        f"{summary['trenches']} trench(es), {summary['trench_metres']:.0f} m; "
+        f"{summary['scout_holes']} scout hole(s), {summary['drill_metres']:.0f} m.",
+        "Trenches cross the halo strike at 90 deg where the modelled magnetisation reaches the "
+        "surface; each hole aims between its core's modelled top and centroid and drills across "
+        f"strike at {abs(float(proposal.settings.dip_deg)):.0f} deg.",
+        magnetic_followup.MAGNETICS_ONLY + ".",
+    ]
+    # The licence is many times the survey; the sheet frames the work so a reviewer can read
+    # trench and hole labels, with the hillshade re-rendered at that scale.
+    bounds = _proposal_bounds(proposal, anomalies)
+    if bounds is not None:
+        frame = pdf_map.map_frame(bounds)
+    underlay = _underlay_image(context or AtlasContext(), frame, epsg)
+    pages = [
+        _grid_page(
+            frame,
+            residual_top_first,
+            extent,
+            title="Proposed trenches and scout holes from the magnetics (for review)",
+            subtitle=subtitle,
+            units="nT",
+            ramp=DIVERGING,
+            stretch="symmetric",
+            boundary=boundary,
+            lines=lines,
+            anomalies=anomalies,
+            label_anomalies=True,
+            summary=notes,
+            page_number=first_page,
+            underlay=underlay,
+            vectors=overlays,
+            opacity=0.5,
+        )
+    ]
+    pages.append(_followup_table_page(proposal, subtitle, epsg, first_page + 1))
+    return pages
+
+
+def _followup_table_page(proposal, subtitle: str, epsg: int, page_number: int) -> pdf_map.PdfPage:
+    from mining_pipeline.products import magnetic_followup
+
+    content = [
+        "1 1 1 rg",
+        f"0 0 {PAGE_WIDTH:.2f} {PAGE_HEIGHT:.2f} re f",
+        "0 0 0 rg",
+        pdf_map.pdf_text(48, 560, "Proposed trenches and scout holes: schedule", 15),
+        pdf_map.pdf_text(48, 544, f"{subtitle}  |  coordinates in EPSG:{epsg}", 8),
+    ]
+    y = 515.0
+    trench_columns = (
+        ("ID", 48),
+        ("Centre E", 84),
+        ("Centre N", 150),
+        ("Len m", 222),
+        ("Az", 262),
+        ("Trend", 296),
+        ("Reason", 336),
+    )
+    content.append(pdf_map.pdf_text(48, y, "Trenches", 10))
+    y -= 14
+    for label, x in trench_columns:
+        content.append(pdf_map.pdf_text(x, y, label, 7))
+    content.extend(("0 0 0 RG", "0.5 w", f"48 {y - 4:.2f} m 794 {y - 4:.2f} l S"))
+    y -= 14
+    trenches = list(proposal.trenches.itertuples(index=False)) if len(proposal.trenches) else []
+    if not trenches:
+        content.append(
+            pdf_map.pdf_text(48, y, "No trench: no modelled magnetisation reaches the surface.", 7)
+        )
+        y -= 14
+    for row in trenches[:12]:
+        centre = row.geometry.centroid
+        values = (
+            str(row.trench_id),
+            f"{centre.x:,.0f}",
+            f"{centre.y:,.0f}",
+            f"{row.length_m:.0f}",
+            f"{row.azimuth_deg:.0f}",
+            f"{row.trend_azimuth_deg:.0f}",
+            textwrap.shorten(str(row.reason_for_trench), 150, placeholder="..."),
+        )
+        for (_label, x), value in zip(trench_columns, values, strict=True):
+            content.append(pdf_map.pdf_text(x, y, value, 7))
+        y -= 12
+    y -= 10
+    hole_columns = (
+        ("ID", 48),
+        ("Collar E", 84),
+        ("Collar N", 150),
+        ("RL", 222),
+        ("Az", 262),
+        ("Dip", 296),
+        ("Depth", 330),
+        ("Intercept m", 372),
+        ("Nearest", 440),
+        ("Target", 490),
+    )
+    content.append(pdf_map.pdf_text(48, y, "Scout holes", 10))
+    y -= 14
+    for label, x in hole_columns:
+        content.append(pdf_map.pdf_text(x, y, label, 7))
+    content.append(f"48 {y - 4:.2f} m 794 {y - 4:.2f} l S")
+    y -= 14
+    holes = list(proposal.collars.itertuples(index=False)) if len(proposal.collars) else []
+    if not holes:
+        content.append(
+            pdf_map.pdf_text(
+                48, y, "No scout hole: no inversion core within the scout depth limit.", 7
+            )
+        )
+        y -= 14
+    for row in holes[:12]:
+        values = (
+            str(row.drill_hole_id),
+            f"{row.easting:,.0f}",
+            f"{row.northing:,.0f}",
+            _format_value(row.rl_m),
+            f"{row.azimuth_deg:.0f}",
+            f"{row.dip_deg:.0f}",
+            f"{row.planned_depth_m:.0f}",
+            f"{row.target_intercept_from_m:.0f}-{row.target_intercept_to_m:.0f}",
+            str(row.nearest_anomaly),
+            textwrap.shorten(str(row.target_rationale), 100, placeholder="..."),
+        )
+        for (_label, x), value in zip(hole_columns, values, strict=True):
+            content.append(pdf_map.pdf_text(x, y, value, 7))
+        y -= 12
+    y -= 10
+    if proposal.notes:
+        content.append(pdf_map.pdf_text(48, y, "Not drawn, and why", 10))
+        y -= 14
+        for note in list(proposal.notes)[:8]:
+            for line in textwrap.wrap(str(note), 150):
+                content.append(pdf_map.pdf_text(48, y, line, 7))
+                y -= 9
+            y -= 3
+    note_y = 70.0
+    caveat = f"{magnetic_followup.CAVEAT} {magnetic_followup.MAGNETICS_ONLY}."
+    for line in textwrap.wrap(caveat, 150):
+        content.append(pdf_map.pdf_text(48, note_y, line, 7))
+        note_y -= 9
+    content.append(pdf_map.pdf_text(760, 30, f"Page {page_number}", 8))
+    return pdf_map.PdfPage("\n".join(content))
+
+
+def _legend_bottom(frame_top: float, anomalies, vectors: Sequence[VectorOverlay]) -> float:
+    """Page y of the legend's last entry text, so notes can start below it."""
+
+    entries = 2 + (1 if len(anomalies) else 0)
+    entries += len(
+        {
+            (
+                overlay.stroke,
+                overlay.line_width,
+                overlay.legend_label
+                or (
+                    "Mapped structure" if overlay.stroke == FAULT_STROKE else "Geology unit outline"
+                ),
+            )
+            for overlay in vectors
+        }
+    )
+    return frame_top - 18.0 - 16.0 * (entries - 1) - 3.0
+
+
+def _proposal_bounds(proposal, anomalies=None) -> tuple[float, float, float, float] | None:
+    """A square frame on the proposed work and every pick: at least 1.5 km across, padded.
+
+    The picks that earned no trench belong on the sheet too, beside the note that refused them.
+    """
+
+    frames = [f for f in (proposal.trenches, proposal.traces, proposal.collars) if len(f)]
+    if anomalies is not None and len(anomalies):
+        frames.append(anomalies)
+    if not frames:
+        return None
+    bounds = np.array([f.total_bounds for f in frames], dtype=float)
+    xmin, ymin = float(bounds[:, 0].min()), float(bounds[:, 1].min())
+    xmax, ymax = float(bounds[:, 2].max()), float(bounds[:, 3].max())
+    span = max(xmax - xmin, ymax - ymin, 1500.0)
+    half = span / 2.0 + max(300.0, 0.15 * span)
+    cx, cy = (xmin + xmax) / 2.0, (ymin + ymax) / 2.0
+    return (cx - half, cy - half, cx + half, cy + half)

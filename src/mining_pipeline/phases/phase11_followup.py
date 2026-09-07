@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from mining_pipeline.core import (
     drone_survey,
     followup_planning,
+    magnetic_processing,
     magnetics,
     pdf_map,
     processed_geophysics,
@@ -18,7 +19,13 @@ from mining_pipeline.core import (
 from mining_pipeline.core.ingestion import IngestFailure
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
-from mining_pipeline.products import followup_report, followup_tables, report_docx
+from mining_pipeline.products import (
+    followup_report,
+    followup_tables,
+    magnetic_atlas,
+    magnetic_followup,
+    report_docx,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
     import geopandas as gpd
@@ -82,6 +89,7 @@ class Phase11Followup(Phase):
         self._quantities: pd.DataFrame | None = None
         self._boundary_union = None
         self._magnetic_campaign = None
+        self._magnetic_proposal: magnetic_followup.FollowupProposal | None = None
         self._ddip_support: processed_geophysics.DdipSupportResult | None = None
 
     def ingest_failures(self) -> tuple[IngestFailure, ...]:
@@ -228,8 +236,40 @@ class Phase11Followup(Phase):
         self._readiness = magnetics.apply_readiness_coverage(
             self._readiness, self._magnetic_campaign
         )
+        if self._magnetic_campaign is not None:
+            # The chain ends here: the magnetics say where they would trench and drill,
+            # stamped magnetics-only, and the campaign's own atlas and project carry it.
+            try:
+                _support, dem_path = magnetic_processing.resolve_registered_support(
+                    ctx.config, ctx.register
+                )
+                self._magnetic_proposal, proposal_outputs = magnetic_followup.run_followup(
+                    self._magnetic_campaign.output_dir,
+                    boundary=boundary,
+                    epsg=ctx.config.target_epsg,
+                    project_name=ctx.config.project.name,
+                    dem_path=dem_path,
+                    context=magnetic_atlas.resolve_atlas_context_for_config(
+                        ctx.config, ctx.register
+                    ),
+                    link_external_context=False,
+                )
+            except magnetics.MagneticCampaignError as exc:
+                raise Phase11DataError(f"magnetics follow-up proposal failed: {exc}") from exc
+            result.outputs.extend(proposal_outputs)
+            result.outputs.extend(
+                magnetic_followup.write_phase11_products(
+                    root, ctx.config.data_prefix, self._magnetic_proposal
+                )
+            )
+            self._notes.extend(magnetic_followup.phase_notes(self._magnetic_proposal))
+        proposal = self._magnetic_proposal
         self._quantities = followup_planning.work_quantities(
-            self._trenches, self._ip_lines, self._magnetic_lines, self._infill, self._collars
+            magnetic_followup.combined(self._trenches, proposal.trenches if proposal else None),
+            self._ip_lines,
+            self._magnetic_lines,
+            self._infill,
+            magnetic_followup.combined(self._collars, proposal.collars if proposal else None),
         )
 
         for path in self._write_trench_package(ctx, root):
@@ -766,6 +806,7 @@ class Phase11Followup(Phase):
                     line_width=1.0,
                 )
             )
+        layers.extend(magnetic_followup.map_layers(self._magnetic_proposal))
         labels = tuple(
             pdf_map.MapLabel(
                 x=float(target.geometry.centroid.x),
@@ -849,6 +890,7 @@ class Phase11Followup(Phase):
                     if self._collars is not None
                     else None
                 ),
+                *magnetic_followup.frames(self._magnetic_proposal),
             )
             if frame is not None and len(frame)
         )
@@ -936,6 +978,18 @@ class Phase11Followup(Phase):
                     f"{self._ddip_support.inside_licence_count} inside the licence; "
                     "geophysics_complete remains PENDING."
                 ),
+            )
+        proposal = self._magnetic_proposal
+        if proposal is not None and not proposal.is_empty:
+            report.add(
+                "Magnetics-only proposals stand apart",
+                "Trenches and holes drawn from the magnetics alone are stamped MAGNETICS_ONLY "
+                "and never close a readiness row.",
+                decision=(
+                    Decision.PASS if magnetic_followup.all_stamped(proposal) else Decision.FAIL
+                ),
+                note=f"{len(proposal.trenches)} trench(es), {len(proposal.collars)} hole(s) "
+                "from the magnetics; readiness untouched.",
             )
         report.add(
             "Field, HSE, permit and cost work stated as human work",

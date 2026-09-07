@@ -453,6 +453,14 @@ def magnetics_process(
         "--induced-magnetization",
         help="Enable RTP only when geology or petrophysics supports the induced-field assumption.",
     ),
+    doi: bool = typer.Option(
+        False,
+        "--doi",
+        help=(
+            "Estimate depth of investigation: re-run the scalar inversion against a second "
+            "reference model and write a doi_index field plus a DOI depth. Doubles scalar cost."
+        ),
+    ),
     dem_vertical_offset: float | None = typer.Option(
         None,
         "--dem-vertical-offset",
@@ -517,6 +525,7 @@ def magnetics_process(
                 inversion_noise_floor_nt=inversion_noise_floor,
                 inversion_max_iterations=inversion_iterations,
                 inversion_irls_iterations=inversion_irls_iterations,
+                depth_of_investigation=doi,
             ),
             induced_magnetization_supported=induced_magnetization,
             atlas_context=magnetic_atlas.resolve_atlas_context_for_config(cfg, register),
@@ -621,7 +630,7 @@ def magnetics_bodies(
 
     from mining_pipeline.core.magnetic_processing import resolve_registered_support
     from mining_pipeline.core.magnetics import MagneticCampaignError, bodies
-    from mining_pipeline.products import magnetic_atlas
+    from mining_pipeline.products import magnetic_atlas, magnetic_followup
     from mining_pipeline.products import magnetics as magnetic_products
 
     try:
@@ -687,29 +696,105 @@ def magnetics_bodies(
                     surface_name=surface_name,
                 )
             )
-            outputs.extend(
-                magnetic_atlas.build_atlas_from_deliverables(
-                    deliverables,
+            if magnetic_followup.proposal_path(Path(deliverables), prefix).is_file():
+                # A proposal already rests on these bodies; re-derive it so the chain stays in
+                # order (bodies, then proposal, then the atlas and project that carry both).
+                _proposal, refreshed = magnetic_followup.run_followup(
+                    Path(deliverables),
                     boundary=boundary,
                     epsg=cfg.target_epsg,
                     project_name=cfg.project.name,
-                    context=context,
-                )
-            )
-            # The project must list the body surfaces so QGIS's 3D map shows them by default.
-            outputs.append(
-                magnetic_products.rebuild_qgis_from_deliverables(
-                    deliverables,
-                    project_name=cfg.project.name,
-                    epsg=cfg.target_epsg,
                     dem_path=dem_path,
                     context=context,
                 )
-            )
+                outputs.extend(refreshed)
+            else:
+                outputs.extend(
+                    magnetic_atlas.build_atlas_from_deliverables(
+                        deliverables,
+                        boundary=boundary,
+                        epsg=cfg.target_epsg,
+                        project_name=cfg.project.name,
+                        context=context,
+                    )
+                )
+                # The project must list the body surfaces so QGIS's 3D map shows them by default.
+                outputs.append(
+                    magnetic_products.rebuild_qgis_from_deliverables(
+                        deliverables,
+                        project_name=cfg.project.name,
+                        epsg=cfg.target_epsg,
+                        dem_path=dem_path,
+                        context=context,
+                    )
+                )
     except (MagneticCampaignError, OSError, ValueError) as exc:
         typer.secho(str(exc), fg="red", err=True)
         raise typer.Exit(2) from exc
     typer.secho(f"{len(records)} body surface(s) written.", fg="green")
+    for path in outputs:
+        typer.echo(str(path))
+
+
+@magnetics_app.command("followup")
+def magnetics_followup(
+    config: Path = _CONFIG_OPT,
+    deliverables: Path = typer.Option(
+        ...,
+        "--deliverables",
+        exists=True,
+        file_okay=False,
+        help="A Phase 11 magnetic campaign deliverables folder with anomaly picks (and bodies).",
+    ),
+    max_holes: int = typer.Option(
+        4, "--max-holes", min=1, max=12, help="Cap on proposed scout holes, largest cores first."
+    ),
+    dip: float = typer.Option(
+        -60.0, "--dip", min=-90.0, max=-30.0, help="Planned hole dip in degrees (negative down)."
+    ),
+) -> None:
+    """Propose trenches and scout holes from the magnetics alone; refresh the atlas and project.
+
+    The last step of the magnetics chain, the same one Phase 11 runs after a campaign. Every
+    feature is stamped MAGNETICS_ONLY and PENDING: there is no Phase 10 decided target behind
+    it, only the residual field and the inversion. It is a review proposal, not a plan.
+    """
+
+    from mining_pipeline.core.magnetic_processing import resolve_registered_support
+    from mining_pipeline.core.magnetics import MagneticCampaignError
+    from mining_pipeline.products import magnetic_atlas, magnetic_followup
+
+    try:
+        cfg, register = load_project(config)
+        boundary, dem_path = resolve_registered_support(cfg, register)
+        cell = magnetic_followup.base_cell_m(Path(deliverables))
+        defaults = magnetic_followup.ProposalSettings()
+        settings = magnetic_followup.ProposalSettings(
+            surface_tolerance_m=cell or defaults.surface_tolerance_m,
+            dip_deg=dip,
+            max_holes=max_holes,
+        )
+        proposal, outputs = magnetic_followup.run_followup(
+            Path(deliverables),
+            boundary=boundary,
+            epsg=cfg.target_epsg,
+            project_name=cfg.project.name,
+            dem_path=dem_path,
+            context=magnetic_atlas.resolve_atlas_context_for_config(cfg, register),
+            settings=settings,
+        )
+    except (MagneticCampaignError, OSError, ValueError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+    summary = proposal.summary()
+    typer.secho(
+        f"{summary['trenches']} trench(es), {summary['trench_metres']:.0f} m; "
+        f"{summary['scout_holes']} scout hole(s), {summary['drill_metres']:.0f} m - "
+        "MAGNETICS ONLY, for review.",
+        fg="green",
+    )
+    for note in summary.get("notes", ()):
+        typer.echo(f"  note: {note}")
     for path in outputs:
         typer.echo(str(path))
 

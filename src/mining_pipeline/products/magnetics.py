@@ -689,6 +689,7 @@ def write_qgis(
                 )
             )
     layers = styled_layers
+    layers.extend(_followup_qgis_layers(path, output_dir, prefix))
     inversion_rasters = tuple(item for item in inversion_outputs if item.suffix == ".tif")
     for raster in reversed((*rasters, *inversion_rasters)):
         with rasterio.open(raster) as dataset:
@@ -789,6 +790,63 @@ def _inversion_package_group(package: Path) -> str:
     if _is_bodies_package(package) or package.name.endswith("_Inversion_Body_Footprints_v01.gpkg"):
         return BODIES_GROUP
     return "3D inversion voxels"
+
+
+FOLLOWUP_GROUP = "Proposed follow-up (magnetics only)"
+
+
+def _followup_qgis_layers(project_path: Path, output_dir, prefix: str):
+    """The trench and scout-hole proposal layers, when ``magnetics followup`` has written one.
+
+    Styled to match the atlas sheet: trenches in the atlas's trench orange, holes in its drill
+    green, with the reasoning as the map tip so a reviewer reads why a line was drawn without
+    opening the attribute table.
+    """
+
+    from mining_pipeline.products import magnetic_followup
+
+    package = magnetic_followup.proposal_path(Path(output_dir), prefix)
+    if not package.is_file():
+        return ()
+    layers, _extent = qgis_project.layers_from_geopackages(
+        project_path, ((package, FOLLOWUP_GROUP),)
+    )
+    styled = []
+    for layer in layers:
+        layer_name = layer.source.rpartition("layername=")[2]
+        if layer_name == magnetic_followup.TRENCH_LAYER:
+            styled.append(
+                replace(
+                    layer,
+                    name="Proposed trench (MT-nn)",
+                    symbol=qgis_project.line_symbol("217,115,13,255", 0.9),
+                    map_tip='[% "trench_id" %]: [% "reason_for_trench" %]',
+                    read_only=True,
+                )
+            )
+        elif layer_name == magnetic_followup.TRACE_LAYER:
+            styled.append(
+                replace(
+                    layer,
+                    name="Proposed scout hole trace",
+                    symbol=qgis_project.line_symbol("0,115,31,255", 0.6),
+                    map_tip='[% "drill_hole_id" %]: [% "planned_depth_m" %] m at [% "dip_deg" %] deg',
+                    read_only=True,
+                )
+            )
+        elif layer_name == magnetic_followup.COLLAR_LAYER:
+            styled.append(
+                replace(
+                    layer,
+                    name="Proposed scout collar (MSC-nn)",
+                    symbol=qgis_project.point_symbol("0,115,31,255", 3.0),
+                    map_tip='[% "drill_hole_id" %]: [% "target_rationale" %]',
+                    read_only=True,
+                )
+            )
+        else:
+            styled.append(replace(layer, read_only=True))
+    return tuple(styled)
 
 
 def _body_qgis_layers(layer, package: Path):

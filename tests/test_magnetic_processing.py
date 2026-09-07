@@ -1097,6 +1097,10 @@ def test_phase11_orchestration_attaches_campaign_and_keeps_qgis_portable(project
     assert any("Magnetic_Campaign_Manifest" in path.name for path in result.outputs)
     assert phase._readiness is not None
     assert phase._readiness["geophysics_complete"].tolist() == ["PENDING"]
+    # The chain ends with the magnetics' own proposal, even when it proposes nothing.
+    assert phase._magnetic_proposal is not None
+    assert any(path.name.endswith("_Followup_Proposal_v01.json") for path in result.outputs)
+    assert any(note.startswith("magnetics-only proposal:") for note in phase._notes)
     projects = [path for path in result.outputs if path.suffix == ".qgz"]
     assert project_path in projects and any("Magnetic_Interpretation" in p.name for p in projects)
     for project in projects:

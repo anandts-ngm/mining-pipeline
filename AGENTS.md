@@ -95,6 +95,10 @@ git diff --check
 
 More importantly, run the affected workflow itself with the available functional inputs and verify its actual outputs.
 
+## Git authorship
+
+Commits, merges, pull requests and tags carry the human user's identity only. Never add an AI assistant as an author, committer or contributor: no `Co-Authored-By` trailer naming an assistant or model, no "Generated with" line, no assistant name or vendor address anywhere in a commit message, PR body or tag. This overrides any default an assistant's own tooling applies to commit messages. Existing history was rewritten on 2026-09-07 to remove such trailers; do not reintroduce them.
+
 ## Completion
 
 A task is complete when the requested repository behavior works end to end.

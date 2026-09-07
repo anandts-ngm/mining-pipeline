@@ -278,6 +278,13 @@ def test_atlas_with_registered_context_adds_imagery_ratio_and_geology_pages(
             is_sidecar=False,
         ),
         SimpleNamespace(
+            no=58,
+            filename="Silica_B13_B12_WorkingArea.tif",
+            processing_role="received-alteration",
+            evidence_group="06_Remote_Sensing",
+            is_sidecar=False,
+        ),
+        SimpleNamespace(
             no=13,
             filename="Nergui_undur_2026.gpkg",
             processing_role="",
@@ -297,12 +304,20 @@ def test_atlas_with_registered_context_adds_imagery_ratio_and_geology_pages(
         "T49UFQ_20250527_True.tif": context_layers["basemap"],
         "T49UFQ_20250527_Lith.tif": context_layers["basemap"],
         "Silica_B13_B12_LicenseOnly.tif": context_layers["ratio"],
+        "Silica_B13_B12_WorkingArea.tif": _write_raster(
+            tmp_path / "Silica_B13_B12_WorkingArea.tif",
+            np.linspace(0.8, 1.2, 8000).reshape(100, 80),
+            Affine(25.0, 0.0, 559_000.0, 0.0, -25.0, 4_947_000.0),
+        ),
         "Nergui_undur_2026.gpkg": context_layers["geology"],
     }
     context = magnetic_atlas.resolve_atlas_context(records, index, epsg=EPSG)
 
     assert context.dem == context_layers["dem"] and context.basemap == context_layers["basemap"]
-    assert [title for title, _path in context.rasters] == ["ASTER Silica"]
+    # The same ratio is registered clipped two ways; the working-area clip covers the survey
+    # around the licence, so it is the one drawn, and the ratio appears once.
+    assert list(context.rasters) == [("ASTER Silica", index["Silica_B13_B12_WorkingArea.tif"])]
+    assert any("Silica_B13_B12_WorkingArea.tif (register #58)" in s for s in context.sources)
     # True colour wins the one basemap slot; the other band combination stays as imagery.
     assert [title for title, _path in context.composites] == [
         "Satellite composite T49UFQ_20250527_Lith"
