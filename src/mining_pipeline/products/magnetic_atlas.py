@@ -385,6 +385,7 @@ def write_anomaly_atlas(
     ground_coverage=None,
     followup=None,
     ip_support=None,
+    delivered=None,
 ) -> Path:
     """Write ``<prefix>_Phase11_Magnetic_Anomaly_Atlas_v01.pdf`` and return its path.
 
@@ -393,7 +394,9 @@ def write_anomaly_atlas(
     wants first. ``followup`` is a :class:`magnetic_followup.FollowupProposal`; when one exists
     the atlas closes with its map sheet and schedule, ahead of the anomaly table.
     ``ip_support`` is an :class:`ip_survey.IpLineSupport`: each acquired IP line gets a
-    pseudo-section sheet and is drawn on the proposal sheet.
+    pseudo-section sheet and is drawn on the proposal sheet. ``delivered`` is a
+    :class:`delivered_vectors.DeliveredVectors`: its outlines are drawn on the merged, residual
+    and proposal sheets and listed on the sources page.
     """
 
     output_dir = Path(output_dir)
@@ -416,6 +419,7 @@ def write_anomaly_atlas(
     underlay = _underlay_image(context, frame, epsg)
     basemap = _basemap_image(context, frame, epsg)
     vectors = _clip_vectors(context.vectors, frame_extent)
+    delivered_overlays = delivered_overlay_vectors(delivered, frame_extent)
     summary = [
         f"Grid spacing {grid_spacing_m:g} m; {len(lines)} survey line(s).",
         f"{len(anomalies)} anomaly pick(s) on {_pick_basis(anomalies)}.",
@@ -446,6 +450,7 @@ def write_anomaly_atlas(
                 airborne_coverage=airborne_coverage,
                 ground_coverage=ground_coverage,
                 inferred_top_first=None if inferred is None else np.flipud(np.asarray(inferred)),
+                vectors=delivered_overlay_vectors(delivered, merged_extent),
                 summary=[
                     "Every reading of both systems in one equivalent-source model at its own "
                     "elevation, predicted onto a single surface, so there is no seam to level.",
@@ -493,7 +498,7 @@ def write_anomaly_atlas(
                 summary=summary if index == 0 else (),
                 page_number=len(pages) + 1,
                 underlay=underlay,
-                vectors=vectors if index == 0 else (),
+                vectors=[*vectors, *delivered_overlays] if index == 0 else (),
             )
         )
     if basemap is not None:
@@ -631,11 +636,14 @@ def write_anomaly_atlas(
                 first_page=len(pages) + 1,
                 context=context,
                 ip_lines=ip_support.lines if ip_support is not None else None,
+                delivered=delivered,
             )
         )
     pages.extend(_table_pages(anomalies, subtitle, epsg, len(pages) + 1))
-    if context.sources or vectors:
-        pages.append(_sources_page(context, vectors, subtitle, len(pages) + 1))
+    if context.sources or vectors or delivered_overlays:
+        pages.append(
+            _sources_page(context, [*vectors, *delivered_overlays], subtitle, len(pages) + 1)
+        )
     destination = output_dir / f"{prefix}_Phase11_Magnetic_Anomaly_Atlas_v01.pdf"
     return pdf_map.write_pdf_document(
         destination, pages, page_width=PAGE_WIDTH, page_height=PAGE_HEIGHT
@@ -720,6 +728,9 @@ def build_atlas_from_deliverables(
     from mining_pipeline.core import ip_survey
 
     ip_support = ip_survey.load_ip_support(directory, prefix)
+    from mining_pipeline.core import delivered_vectors
+
+    delivered = delivered_vectors.load_delivered_vectors(directory, prefix)
     settings = manifest.get("settings", {})
     merged, ground_coverage = _merged_from_geopackage(
         gpkg, epsg=epsg, spacing=float(settings.get("grid_spacing_m", transform.a))
@@ -748,6 +759,7 @@ def build_atlas_from_deliverables(
         ground_coverage=ground_coverage,
         followup=followup,
         ip_support=ip_support,
+        delivered=delivered,
     )
     csv_path = write_anomaly_csv(directory, prefix, picks)
     if len(picks):
@@ -764,6 +776,7 @@ def build_atlas_from_deliverables(
                 "followup_trenches": int(len(followup.trenches)) if followup is not None else 0,
                 "followup_scout_holes": int(len(followup.collars)) if followup is not None else 0,
                 "ip_lines": ip_support.line_count if ip_support is not None else 0,
+                "delivered_vector_layers": len(delivered.layers) if delivered is not None else 0,
                 "context_sources": list((context or AtlasContext()).sources),
                 **(merged or {}).get("metrics", {}),
                 **pick_summary(picks, grids),
@@ -1351,6 +1364,7 @@ def _merged_field_page(
     inferred_top_first: np.ndarray | None,
     summary: Sequence[str],
     page_number: int,
+    vectors: Sequence[VectorOverlay] = (),
 ) -> pdf_map.PdfPage:
     """The whole surveyed area as one continuous field, in the full colour range.
 
@@ -1382,7 +1396,9 @@ def _merged_field_page(
         content.append("[] 0 d")
     # The flight lines are deliberately left off: 150 traces across the sheet hide the very field
     # the page exists to show, and the closed coverage outline already says where they flew.
-    content.extend(_overlay_commands(frame, boundary, lines.iloc[:0], anomalies, label=True))
+    content.extend(
+        _overlay_commands(frame, boundary, lines.iloc[:0], anomalies, label=True, vectors=vectors)
+    )
     content.extend(frame.close_commands())
     content.extend(
         (
@@ -1400,6 +1416,20 @@ def _merged_field_page(
         content.append("{:g} {:g} {:g} RG".format(*swatch))
         content.append("1.4 w")
         content.append(f"{LEGEND_X:.2f} {y + 3:.2f} m {LEGEND_X + 14:.2f} {y + 3:.2f} l S")
+        content.append("0 0 0 rg")
+        content.append(pdf_map.pdf_text(LEGEND_X + 19, y, label, 6))
+        y -= 12
+    seen: set[str] = set()
+    for overlay in vectors:
+        label = overlay.legend_label or overlay.name
+        if label in seen:
+            continue
+        seen.add(label)
+        content.append("{:g} {:g} {:g} RG".format(*overlay.stroke))
+        content.append(f"{overlay.line_width:g} w")
+        content.append("[3 2] 0 d" if overlay.dashed else "[] 0 d")
+        content.append(f"{LEGEND_X:.2f} {y + 3:.2f} m {LEGEND_X + 14:.2f} {y + 3:.2f} l S")
+        content.append("[] 0 d")
         content.append("0 0 0 rg")
         content.append(pdf_map.pdf_text(LEGEND_X + 19, y, label, 6))
         y -= 12
@@ -1986,6 +2016,7 @@ def _followup_pages(
     first_page: int,
     context: AtlasContext | None = None,
     ip_lines=None,
+    delivered=None,
 ) -> list[pdf_map.PdfPage]:
     """The magnetics-only trench and scout-hole proposal: a map sheet and its schedule."""
 
@@ -2053,6 +2084,9 @@ def _followup_pages(
     if bounds is not None:
         frame = pdf_map.map_frame(bounds)
     underlay = _underlay_image(context or AtlasContext(), frame, epsg)
+    overlays.extend(
+        delivered_overlay_vectors(delivered, (frame.xmin, frame.ymin, frame.xmax, frame.ymax))
+    )
     pages = [
         _grid_page(
             frame,
@@ -2353,3 +2387,62 @@ def _ip_pseudosection_page(
     )
     content.append(pdf_map.pdf_text(760, 30, f"Page {page_number}", 8))
     return pdf_map.PdfPage("\n".join(content))
+
+
+# --------------------------------------------------------------------------- delivered outlines
+
+
+def delivered_overlay_vectors(delivered, extent) -> list[VectorOverlay]:
+    """One overlay per delivered class, clipped to the sheet and simplified for paper.
+
+    A digitised contour map runs to hundreds of thousands of vertices; a sheet needs only what
+    falls inside its frame, drawn thin in the scene's colours (solid positive red, dashed negative
+    blue, dash-dot zero grey) so the 1980s interpretation can be read under the new field.
+    """
+
+    from shapely.geometry import box
+
+    from mining_pipeline.core import delivered_vectors
+
+    if delivered is None or not getattr(delivered, "layers", ()):
+        return []
+    xmin, ymin, xmax, ymax = (float(value) for value in extent)
+    window = box(xmin, ymin, xmax, ymax)
+    overlays: list[VectorOverlay] = []
+    for index, layer in enumerate(delivered.layers):
+        colours = delivered_vectors.class_colours(layer, index)
+        frame = layer.frame
+        inside = frame[frame.geometry.intersects(window)]
+        if inside.empty:
+            continue
+        for key, colour in colours.items():
+            subset = inside
+            if layer.class_column and key != "all":
+                subset = inside[inside[layer.class_column].astype(str).str.strip() == key]
+            if subset.empty:
+                continue
+            clipped = subset.copy()
+            clipped["geometry"] = clipped.geometry.intersection(window).simplify(
+                2.0, preserve_topology=True
+            )
+            clipped = clipped[~clipped.geometry.is_empty]
+            if clipped.empty:
+                continue
+            label = delivered_vectors.class_label(key, layer.class_column)
+            legend = f"Delivered {label}" if layer.class_column else f"Delivered {layer.name}"
+            if (
+                len(legend) > 34
+            ):  # the legend column is narrow; a long layer name is on the sources page
+                legend = legend[:31] + "..."
+            overlays.append(
+                VectorOverlay(
+                    name=layer.name,
+                    frame=clipped,
+                    stroke=colour,
+                    line_width=0.7,
+                    dashed=key.casefold() == "dashed",
+                    source=f"delivered beside the survey: {layer.source_file} / {layer.source_layer}",
+                    legend_label=legend,
+                )
+            )
+    return overlays

@@ -598,6 +598,7 @@ def process_campaign(
         airborne_coverage=coverage,
         ground_coverage=None if ground_campaign is None else ground_campaign.coverage,
         ip_support=ip_support,
+        delivered=delivered,
     )
     picks_csv = magnetic_atlas.write_anomaly_csv(output_dir, data_prefix, picks)
     deliverables = (
@@ -863,6 +864,7 @@ def _process_ground_only_campaign(
         grid_spacing_m=settings.grid_spacing_m,
         context=atlas_context,
         ip_support=ip_support,
+        delivered=delivered,
     )
     picks_csv = magnetic_atlas.write_anomaly_csv(output_dir, data_prefix, picks)
     deliverables = (

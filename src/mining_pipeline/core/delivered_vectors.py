@@ -136,7 +136,7 @@ def read_delivered_layers(path: Path, *, epsg: int) -> list[DeliveredLayer]:
         types = set(frame.geom_type.dropna())
         if not types & GEOMETRY_TYPES:
             continue
-        frame = frame[frame.geometry.notna() & ~frame.geometry.is_empty]
+        frame = frame[~frame.geometry.is_empty & frame.geometry.notna()]
         if frame.crs is None:
             frame = frame.set_crs(epsg=epsg)
         elif frame.crs.to_epsg() != epsg:
