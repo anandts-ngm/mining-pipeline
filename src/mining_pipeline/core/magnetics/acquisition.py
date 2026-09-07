@@ -24,7 +24,7 @@ from mining_pipeline.core.magnetics.contracts import (
 
 _DATA_SUFFIXES = frozenset({".magdata", ".bas", ".csv", ".txt", ".parquet"})
 _REPORT_SUFFIXES = frozenset({".docx", ".pdf"})
-_REGENERABLE_NAMES = ("_10hz", "_100hz", "_1000hz")
+_REGENERABLE_NAMES = ("_10hz", "_100hz", "_1000hz", "susceptib", "petrophys", "constraint")
 
 
 def discover_campaign(root: Path) -> CampaignInputs:

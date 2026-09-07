@@ -1,0 +1,926 @@
+"""Inversion QC, model sections and Euler depth sheets for the anomaly atlas.
+
+These are the pages a geophysical reviewer turns to before believing a body: does the model fit
+the data and where does it not (observed, predicted, misfit, normalised-residual histogram,
+convergence); what does the model look like in a vertical cut through each core and along the
+IP lines, with the depth of investigation hatched and the proposed holes projected; and do the
+inversion-free Euler depths agree with the inverted core tops.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import math
+import textwrap
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from mining_pipeline.core import color_ramps, pdf_map
+from mining_pipeline.core.magnetics import bodies as iso_bodies
+from mining_pipeline.core.magnetics import euler as euler_module
+from mining_pipeline.core.magnetics import sections as section_module
+from mining_pipeline.core.magnetics import units
+from mining_pipeline.core.magnetics.anomalies import grid_axes
+
+PAGE_WIDTH, PAGE_HEIGHT = 842.0, 595.0
+LEGEND_X = 664.0
+SPECTRUM = color_ramps.ROLES["magnitude"]
+DIVERGING = color_ramps.ROLES["signed"]
+FOOTER = "Provisional, non-scoring magnetic interpretation."
+RTP_CAVEAT = (
+    "Reduction to the pole assumes the sources are magnetised along the inducing field; where "
+    "remanence is present the pole-reduced anomaly sits displaced from its source, so read it "
+    "beside the MVI remanent fraction."
+)
+#: Cells whose DOI index exceeds this are drawn hatched: the data no longer decide their value.
+DOI_DISPLAY_THRESHOLD = 0.4
+SI_MARKERS = {1.0: "square", 2.0: "diamond", 3.0: "circle"}
+
+
+def _atlas():
+    from mining_pipeline.products import magnetic_atlas
+
+    return magnetic_atlas
+
+
+def _place(name: str, x: float, y: float, width: float, height: float) -> list[str]:
+    return ["q", f"{width:.3f} 0 0 {height:.3f} {x:.3f} {y:.3f} cm", f"/{name} Do", "Q"]
+
+
+def _rect(
+    x: float, y: float, width: float, height: float, *, stroke: str = "0.3 0.3 0.3"
+) -> list[str]:
+    return [f"{stroke} RG", "0.6 w", f"{x:.2f} {y:.2f} {width:.2f} {height:.2f} re S"]
+
+
+def _header(title: str, subtitle: str, page_number: int) -> list[str]:
+    return [
+        "1 1 1 rg",
+        f"0 0 {PAGE_WIDTH:.2f} {PAGE_HEIGHT:.2f} re f",
+        "0 0 0 rg",
+        pdf_map.pdf_text(48, 560, title, 15),
+        pdf_map.pdf_text(48, 544, subtitle, 8),
+        pdf_map.pdf_text(48, 30, FOOTER, 8),
+        pdf_map.pdf_text(760, 30, f"Page {page_number}", 8),
+    ]
+
+
+def _notes(content: list[str], x: float, y: float, notes, *, width: int = 34, size: float = 6.0):
+    for note in notes:
+        for line in textwrap.wrap(str(note), width):
+            content.append(pdf_map.pdf_text(x, y, line, size))
+            y -= size * 1.42
+        y -= 3
+    return y
+
+
+# --------------------------------------------------------------------------- inversion QC
+
+
+def inversion_qc_pages(
+    inversion_dir: Path, subtitle: str, first_page: int
+) -> list[pdf_map.PdfPage]:
+    """One QC sheet per inverted model (scalar, MVI) of every scope that wrote residuals."""
+
+    import pandas as pd
+
+    inversion_dir = Path(inversion_dir)
+    if not inversion_dir.is_dir():
+        return []
+    pages: list[pdf_map.PdfPage] = []
+    for scope_dir in sorted(path for path in inversion_dir.iterdir() if path.is_dir()):
+        metadata = iso_bodies.scope_metadata(scope_dir)
+        if not metadata:
+            continue
+        scope = scope_dir.name
+        for label, stem, history_path, fit_key in (
+            ("scalar susceptibility", "Scalar", ("scalar",), "scalar"),
+            ("magnetisation vector (MVI)", "MVI", ("mvi", "spherical"), "mvi"),
+        ):
+            path = scope_dir / f"{scope}_{stem}_Data_Residuals_v01.parquet"
+            if not path.is_file():
+                continue
+            try:
+                frame = pd.read_parquet(path)
+            except (OSError, ValueError):
+                continue
+            needed = {"easting_m", "northing_m", "observed_nt", "predicted_nt", "residual_nt"}
+            if not needed.issubset(frame.columns) or frame.empty:
+                continue
+            pages.append(
+                _qc_page(
+                    scope,
+                    label,
+                    frame,
+                    metadata,
+                    history_path,
+                    fit_key,
+                    subtitle,
+                    first_page + len(pages),
+                )
+            )
+    return pages
+
+
+def _bin_image(x, y, values, side: float, ramp, vmin: float, vmax: float):
+    """Block means painted as one image on a ``side`` m raster, and the world extent it covers."""
+
+    atlas = _atlas()
+    xmin, ymin = float(np.nanmin(x)), float(np.nanmin(y))
+    columns = int(math.floor((float(np.nanmax(x)) - xmin) / side)) + 1
+    rows = int(math.floor((float(np.nanmax(y)) - ymin) / side)) + 1
+    grid = np.full((rows, columns), np.nan)
+    ix = np.clip(np.floor((x - xmin) / side).astype(int), 0, columns - 1)
+    iy = np.clip(np.floor((y - ymin) / side).astype(int), 0, rows - 1)
+    grid[iy, ix] = values
+    image = atlas._render_image(np.flipud(grid), ramp, vmin, vmax, opacity=1.0)
+    return image, (xmin, ymin, xmin + columns * side, ymin + rows * side)
+
+
+def _history_of(metadata: dict, path: tuple[str, ...]) -> dict[str, list[float]]:
+    node: Any = metadata.get("convergence", {})
+    for key in path:
+        node = node.get(key, {}) if isinstance(node, dict) else {}
+    if not isinstance(node, dict):
+        return {}
+    history = node.get("history")
+    if isinstance(history, dict):
+        return {
+            k: [float(v) for v in history.get(k, []) if v is not None]
+            for k in ("beta", "phi_d", "phi_m")
+        }
+    return {"final": node} if node else {}
+
+
+def _qc_page(scope, label, frame, metadata, history_path, fit_key, subtitle, page_number):
+    atlas = _atlas()
+    x = frame["easting_m"].to_numpy(float)
+    y = frame["northing_m"].to_numpy(float)
+    observed = frame["observed_nt"].to_numpy(float)
+    predicted = frame["predicted_nt"].to_numpy(float)
+    residual = frame["residual_nt"].to_numpy(float)
+    if "uncertainty_nt" in frame:
+        sigma = frame["uncertainty_nt"].to_numpy(float)
+    else:
+        sigma = np.full(len(frame), float(metadata.get("uncertainty_median_nt") or 1.0))
+    sigma = np.where(
+        np.isfinite(sigma) & (sigma > 0),
+        sigma,
+        np.nanmedian(sigma[sigma > 0]) if (sigma > 0).any() else 1.0,
+    )
+    count = len(frame)
+    span_x = max(float(np.ptp(x)), 1.0)
+    span_y = max(float(np.ptp(y)), 1.0)
+    side = max(math.sqrt(span_x * span_y / max(count, 1)), 1.0)
+    content = _header(f"Inversion QC: {scope}, {label}", subtitle, page_number)
+    limit = float(np.nanpercentile(np.abs(np.concatenate((observed, predicted))), 99.0)) or 1.0
+    misfit_limit = float(np.nanpercentile(np.abs(residual), 98.0)) or 1.0
+    images: dict[str, pdf_map.PdfImage] = {}
+    panels = (
+        ("Observed (nT)", observed, DIVERGING, -limit, limit),
+        ("Predicted (nT)", predicted, DIVERGING, -limit, limit),
+        ("Misfit: observed - predicted (nT)", residual, DIVERGING, -misfit_limit, misfit_limit),
+    )
+    panel_w, panel_h, bottom = 186.0, 200.0, 300.0
+    for index, (title, values, ramp, vmin, vmax) in enumerate(panels):
+        left = 48.0 + index * 262.0
+        image, extent = _bin_image(x, y, values, side, ramp, vmin, vmax)
+        name = f"Qc{index}"
+        images[name] = image
+        ex = extent[2] - extent[0]
+        ey = extent[3] - extent[1]
+        scale = min(panel_w / ex, panel_h / ey)
+        width, height = ex * scale, ey * scale
+        px = left + (panel_w - width) / 2.0
+        py = bottom + (panel_h - height) / 2.0
+        content.append(pdf_map.pdf_text(left, bottom + panel_h + 8, title, 8.5))
+        content.extend(_place(name, px, py, width, height))
+        content.extend(_rect(left, bottom, panel_w, panel_h))
+        content.append("0 0 0 rg")
+        content.append(pdf_map.pdf_text(left, bottom - 9, f"{extent[0]:,.0f} E", 5.5))
+        content.append(
+            pdf_map.pdf_text(left + panel_w - 46, bottom - 9, f"{extent[2]:,.0f} E", 5.5)
+        )
+        content.append(pdf_map.pdf_text(left - 2, bottom + panel_h - 6, f"{extent[3]:,.0f} N", 5.5))
+        content.extend(
+            atlas._colour_bar(left + panel_w + 8, bottom + 20, panel_h - 50, ramp, vmin, vmax, "nT")
+        )
+    # Normalised residual histogram against the unit normal the chi-factor-one fit expects.
+    normalised = residual / sigma
+    finite = normalised[np.isfinite(normalised)]
+    hx, hy, hw, hh = 48.0, 80.0, 330.0, 160.0
+    content.append(
+        pdf_map.pdf_text(
+            hx, hy + hh + 8, "Normalised residual (observed - predicted) / uncertainty", 8.5
+        )
+    )
+    edges = np.arange(-5.0, 5.01, 0.25)
+    counts, _ = np.histogram(np.clip(finite, -4.999, 4.999), bins=edges)
+    expected = (
+        len(finite) * 0.25 * np.exp(-0.5 * ((edges[:-1] + 0.125) ** 2)) / math.sqrt(2 * math.pi)
+    )
+    top = max(float(counts.max()) if counts.size else 1.0, float(expected.max()), 1.0)
+    bar_w = hw / len(counts)
+    for index, value in enumerate(counts):
+        height = hh * 0.9 * value / top
+        content.append(
+            f"0.35 0.55 0.85 rg {hx + index * bar_w:.2f} {hy:.2f} {bar_w * 0.9:.2f} {height:.2f} re f"
+        )
+    content.extend(("0.85 0.15 0.15 RG", "0.9 w"))
+    for index, value in enumerate(expected):
+        px = hx + (index + 0.5) * bar_w
+        py = hy + hh * 0.9 * value / top
+        content.append(f"{px:.2f} {py:.2f} {'m' if index == 0 else 'l'}")
+    content.append("S")
+    content.extend(_rect(hx, hy, hw, hh))
+    content.append("0 0 0 rg")
+    for tick in (-4, -2, 0, 2, 4):
+        px = hx + (tick + 5.0) / 10.0 * hw
+        content.append(f"{px:.2f} {hy:.2f} m {px:.2f} {hy - 3:.2f} l S")
+        content.append(pdf_map.pdf_text(px - 4, hy - 11, f"{tick:+d}" if tick else "0", 6))
+    mean = float(np.mean(finite)) if finite.size else float("nan")
+    std = float(np.std(finite)) if finite.size else float("nan")
+    rmse = float(np.sqrt(np.mean(residual**2)))
+    nrms = float(np.sqrt(np.mean((residual / sigma) ** 2)))
+    content.append(
+        pdf_map.pdf_text(
+            hx + 6,
+            hy + hh - 12,
+            f"n = {count:,}; mean {mean:+.2f}, sd {std:.2f} (unit normal expected); "
+            f"RMSE {rmse:.2f} nT; normalised RMSE {nrms:.2f}",
+            6.5,
+        )
+    )
+    content.append(
+        pdf_map.pdf_text(hx + 6, hy + hh - 22, "blue: data; red: N(0,1) for the same count", 6)
+    )
+    # Convergence: data misfit per iteration against the chi-factor-one target.
+    cx, cy, cw, ch = 440.0, 80.0, 354.0, 160.0
+    content.append(
+        pdf_map.pdf_text(
+            cx,
+            cy + ch + 8,
+            "Convergence: data misfit phi_d, model norm phi_m and beta per iteration (log10)",
+            8.5,
+        )
+    )
+    history = _history_of(metadata, history_path)
+    target = float(metadata.get("observations") or count)
+    phi_d = history.get("phi_d") or []
+    content.extend(_rect(cx, cy, cw, ch))
+    if phi_d:
+        series = {
+            "phi_d": (phi_d, "0.1 0.1 0.6", "[] 0 d"),
+            "phi_m": (history.get("phi_m") or [], "0.1 0.55 0.2", "[3 2] 0 d"),
+            "beta": (history.get("beta") or [], "0.5 0.5 0.5", "[1 2] 0 d"),
+        }
+        positive = [v for values, _c, _d in series.values() for v in values if v > 0]
+        lo = math.floor(math.log10(min(positive + [target]))) if positive else 0
+        hi = math.ceil(math.log10(max(positive + [target]))) if positive else 1
+        hi = max(hi, lo + 1)
+        iterations = max(len(phi_d), 2)
+
+        def px_of(i: int) -> float:
+            return cx + 12 + (cw - 24) * i / (iterations - 1)
+
+        def py_of(v: float) -> float:
+            return cy + 8 + (ch - 16) * (math.log10(max(v, 10.0**lo)) - lo) / (hi - lo)
+
+        content.extend(("0.85 0.15 0.15 RG", "0.6 w", "[4 2] 0 d"))
+        content.append(f"{cx:.2f} {py_of(target):.2f} m {cx + cw:.2f} {py_of(target):.2f} l S")
+        content.append("0 0 0 rg")
+        content.append(
+            pdf_map.pdf_text(
+                cx + cw - 118, py_of(target) + 3, f"target phi_d = N = {target:,.0f}", 6
+            )
+        )
+        for values, colour, dash in series.values():
+            if not values:
+                continue
+            content.extend((f"{colour} RG", "1.0 w", dash))
+            started = False
+            for i, v in enumerate(values[:iterations]):
+                if not (v > 0 and math.isfinite(v)):
+                    continue
+                content.append(f"{px_of(i):.2f} {py_of(v):.2f} {'l' if started else 'm'}")
+                started = True
+            if started:
+                content.append("S")
+        content.append("[] 0 d")
+        content.append("0 0 0 rg")
+        for decade in range(lo, hi + 1):
+            py = py_of(10.0**decade)
+            content.append(f"{cx:.2f} {py:.2f} m {cx - 3:.2f} {py:.2f} l S")
+            content.append(pdf_map.pdf_text(cx - 16, py - 2, f"{decade}", 6))
+        for i in range(0, iterations, max(1, iterations // 8)):
+            content.append(pdf_map.pdf_text(px_of(i) - 3, cy - 10, f"{i + 1}", 6))
+        content.append(pdf_map.pdf_text(cx + cw - 40, cy - 10, "iteration", 6))
+        content.append(
+            pdf_map.pdf_text(
+                cx + 6,
+                cy + ch - 12,
+                f"{len(phi_d)} iterations; final phi_d {phi_d[-1]:,.0f}"
+                + (f", beta {history['beta'][-1]:.3g}" if history.get("beta") else "")
+                + "; blue phi_d, green dashed phi_m, grey dotted beta",
+                6.5,
+            )
+        )
+    else:
+        final = history.get("final", {}) if isinstance(history, dict) else {}
+        content.append("0 0 0 rg")
+        _notes(
+            content,
+            cx + 8,
+            cy + ch - 16,
+            (
+                "No per-iteration history was recorded for this model (the run predates convergence "
+                "logging); the final state is:",
+                f"iterations {final.get('iterations', 'n/a')} of {final.get('maximum_iterations', 'n/a')}; "
+                f"phi_d {final.get('phi_d', float('nan')):,.0f} against a target of {target:,.0f}; "
+                f"phi_m {final.get('phi_m', float('nan')):,.0f}; beta {final.get('beta', float('nan')):.3g}.",
+            ),
+            width=80,
+            size=6.5,
+        )
+    fit = metadata.get("fit", {})
+    doi = metadata.get("depth_of_investigation") or {}
+    constraints = metadata.get("constraints") or {}
+    cutoff = metadata.get("display_cutoff") or {}
+    field = metadata.get("inducing_field") or {}
+    facts = [
+        f"Fit: RMSE {fit.get(f'{fit_key}_rmse_nt', float('nan')):.2f} nT, normalised RMSE "
+        f"{fit.get(f'{fit_key}_normalized_rmse', float('nan')):.2f}; uncertainty "
+        f"{metadata.get('uncertainty_min_nt', float('nan')):.1f}-{metadata.get('uncertainty_max_nt', float('nan')):.1f} nT "
+        f"({metadata.get('uncertainty', 'basis not recorded')}). Mesh: {metadata.get('active_cells', 0):,} active "
+        f"octree cells, base cell {metadata.get('base_cell_m', float('nan')):.1f} m, core depth {metadata.get('depth_core_m', float('nan')):.0f} m.",
+        f"Depth of investigation: {doi.get('status', 'NOT COMPUTED')}"
+        + (
+            f", threshold {doi['threshold']:g}, DOI depth {doi.get('doi_depth_m', float('nan')):.0f} m"
+            if doi.get("threshold") is not None
+            else ""
+        )
+        + f". Constraints: {constraints.get('status', 'NONE')} ({constraints.get('constrained_cells', 0):,} cells). "
+        + (
+            f"Display cutoff: sensitivity below P{cutoff['min_sensitivity_percentile']:g} blanked in voxels, shells and sections."
+            if isinstance(cutoff.get("min_sensitivity_percentile"), int | float)
+            else "Display cutoff: not recorded for this run."
+        )
+        + (
+            f" Inducing field {field['amplitude_nt']:,.0f} nT, inclination {field['inclination_deg']:.1f}, declination {field['declination_deg']:.1f}"
+            f" (H = {field.get('h_a_per_m', 0.0):.1f} A/m)."
+            if field.get("amplitude_nt")
+            else ""
+        ),
+    ]
+    y = 62.0
+    for fact in facts:
+        for line in textwrap.wrap(fact, 175):
+            content.append(pdf_map.pdf_text(48, y, line, 6.2))
+            y -= 7.5
+    return pdf_map.PdfPage("\n".join(content), images)
+
+
+# --------------------------------------------------------------------------- model sections
+
+
+def section_pages(
+    output_dir: Path,
+    prefix: str,
+    *,
+    epsg: int,
+    grids: dict[str, np.ndarray],
+    transform,
+    terrain_of,
+    parts,
+    ip_lines,
+    collars,
+    boundary,
+    subtitle: str,
+    first_page: int,
+    count: int = 4,
+    cutoff_percentile: float | None = None,
+) -> tuple[list[pdf_map.PdfPage], Path | None]:
+    """Plan the sections, write their lines beside the campaign, and render one sheet each."""
+
+    import pandas as pd
+
+    output_dir = Path(output_dir)
+    inversion_dir = output_dir / "inversion"
+    if not inversion_dir.is_dir():
+        return [], None
+    lines = section_module.plan_sections(parts, ip_lines, count=count)
+    if not lines:
+        return [], None
+    scopes: dict[str, dict[str, Any]] = {}
+    core_depths: dict[str, float] = {}
+    residuals: dict[str, Any] = {}
+    field_nt: float | None = None
+    for scope_dir in sorted(path for path in inversion_dir.iterdir() if path.is_dir()):
+        try:
+            loaded = section_module.load_scope_grids(
+                scope_dir, epsg=epsg, terrain_of=terrain_of, cutoff_percentile=cutoff_percentile
+            )
+        except Exception:  # noqa: BLE001 - a scope without a readable model has no section
+            continue
+        if loaded:
+            scopes[scope_dir.name] = loaded
+            metadata = iso_bodies.scope_metadata(scope_dir)
+            core_depths[scope_dir.name] = float(metadata.get("depth_core_m") or 0.0)
+            field_nt = field_nt or (metadata.get("inducing_field") or {}).get("amplitude_nt")
+            parquet = scope_dir / f"{scope_dir.name}_Scalar_Data_Residuals_v01.parquet"
+            if parquet.is_file():
+                with contextlib.suppress(OSError, ValueError, KeyError):
+                    residuals[scope_dir.name] = pd.read_parquet(
+                        parquet, columns=["easting_m", "northing_m", "observed_nt", "predicted_nt"]
+                    )
+    if not scopes:
+        return [], None
+    written = section_module.write_sections(output_dir, prefix, epsg, lines)
+    residual = grids.get("residual_tmi")
+    pages = []
+    for index, line in enumerate(lines):
+        scope = _scope_for(line, scopes)
+        pages.append(
+            _section_page(
+                line,
+                lines,
+                scopes[scope],
+                scope,
+                residual_grid=residual,
+                transform=transform,
+                residuals=residuals.get(scope),
+                terrain_of=terrain_of,
+                collars=collars,
+                boundary=boundary,
+                field_nt=field_nt,
+                cutoff_percentile=cutoff_percentile,
+                core_depth_m=core_depths.get(scope, 0.0),
+                subtitle=subtitle,
+                page_number=first_page + index,
+            )
+        )
+    return pages, written
+
+
+def _scope_for(line: section_module.SectionLine, scopes: dict[str, dict[str, Any]]) -> str:
+    mid_e = (line.start_easting + line.end_easting) / 2.0
+    mid_n = (line.start_northing + line.end_northing) / 2.0
+    for scope, loaded in scopes.items():
+        quantity = next(iter(loaded.values()))
+        origin, cell, grid = quantity["origin"], quantity["cell"], quantity["grid"]
+        if (
+            origin[0] <= mid_e <= origin[0] + grid.shape[2] * cell
+            and origin[1] <= mid_n <= origin[1] + grid.shape[1] * cell
+        ):
+            return scope
+    return next(iter(scopes))
+
+
+def _log_limits(grid: np.ndarray) -> tuple[float, float]:
+    finite = grid[np.isfinite(grid) & (grid > 0)]
+    if finite.size == 0:
+        return -4.0, -1.0
+    low = math.log10(max(float(np.percentile(finite, 5.0)), 1e-5))
+    high = math.log10(max(float(np.percentile(finite, 99.5)), 10 ** (low + 0.5)))
+    return low, high
+
+
+def _section_page(
+    line,
+    all_lines,
+    loaded,
+    scope,
+    *,
+    residual_grid,
+    transform,
+    residuals,
+    terrain_of,
+    collars,
+    boundary,
+    field_nt,
+    cutoff_percentile,
+    subtitle,
+    page_number,
+    core_depth_m: float = 0.0,
+):
+    atlas = _atlas()
+    content = _header(
+        f"Model section {line.section_id}: {line.basis} ({scope})", subtitle, page_number
+    )
+    images: dict[str, pdf_map.PdfImage] = {}
+    left, right = 60.0, 560.0
+    bar_x, column_x = 572.0, 628.0
+    sx = (right - left) / line.length_m
+    step = min(q["cell"] for q in loaded.values() if "grid" in q)
+    distance, east, north = line.coordinates(step_m=step)
+    ground = np.asarray(terrain_of(east, north), dtype=float)
+    if not np.isfinite(ground).any():
+        ground = np.full_like(
+            distance,
+            float(
+                np.nanmax(
+                    [q["origin"][2] + q["grid"].shape[0] * q["cell"] for q in loaded.values()]
+                )
+            ),
+        )
+    z_top = float(np.nanmax(ground)) + 20.0
+    z_bottom = min(q["origin"][2] for name, q in loaded.items() if name != "doi_index")
+    # Show the inverted core plus a margin, not the padding cells below it.
+    window = (core_depth_m + 150.0) if core_depth_m > 0 else 900.0
+    z_bottom = max(z_bottom, z_top - 20.0 - window)
+    slots = ((255.0, 415.0), (70.0, 230.0))
+    quantities = [
+        (name, label, units_label)
+        for name, label, units_label in (
+            ("susceptibility", "Scalar susceptibility", "log10 SI"),
+            ("mvi_amplitude", "MVI magnetisation amplitude (effective susceptibility)", "log10 SI"),
+        )
+        if name in loaded
+    ]
+    sy = (slots[0][1] - slots[0][0]) / (z_top - z_bottom)
+    doi = loaded.get("doi_index")
+    holes = []
+    if collars is not None and len(collars):
+        holes = [
+            h
+            for h in (section_module.project_hole(c, line) for c in collars.to_dict("records"))
+            if h
+        ]
+    for slot_index, (bottom, top) in enumerate(slots):
+        if slot_index >= len(quantities):
+            content.append("0 0 0 rg")
+            content.append(pdf_map.pdf_text(left, top - 12, "No second model for this scope.", 7))
+            continue
+        name, label, units_label = quantities[slot_index]
+        quantity = loaded[name]
+        _distance, elevations, values = section_module.sample_section(
+            quantity["grid"], quantity["origin"], quantity["cell"], line, step_m=step
+        )
+        vmin, vmax = _log_limits(quantity["grid"])
+        logged = np.log10(np.where(values > 0, values, np.nan))
+        image_name = f"Sec{slot_index}"
+        images[image_name] = atlas._render_image(
+            np.flipud(logged), SPECTRUM, vmin, vmax, opacity=1.0
+        )
+        cell = quantity["cell"]
+        z0 = float(elevations[0]) - cell / 2.0
+        img_y = bottom + (z0 - z_bottom) * sy
+        img_h = len(elevations) * cell * sy
+        content.append("0 0 0 rg")
+        content.append(pdf_map.pdf_text(left, top + 8, f"{label} ({units_label})", 8.5))
+        content.extend(
+            ("q", f"{left:.2f} {bottom:.2f} {right - left:.2f} {top - bottom:.2f} re W n")
+        )
+        content.extend(_place(image_name, left, img_y, right - left, img_h))
+        if doi is not None:
+            _d, d_elev, d_values = section_module.sample_section(
+                doi["grid"], doi["origin"], doi["cell"], line, step_m=step
+            )
+            mask = np.isfinite(d_values) & (d_values > DOI_DISPLAY_THRESHOLD)
+            if mask.any():
+                hatch_name = f"Doi{slot_index}"
+                fine = np.repeat(np.repeat(np.flipud(mask), 6, axis=0), 6, axis=1)
+                images[hatch_name] = atlas._hatch_image(fine)
+                d_y = bottom + (float(d_elev[0]) - doi["cell"] / 2.0 - z_bottom) * sy
+                content.extend(
+                    _place(hatch_name, left, d_y, right - left, len(d_elev) * doi["cell"] * sy)
+                )
+        # Topography, then the proposed holes that lie in this plane.
+        content.extend(("0 0 0 RG", "0.9 w"))
+        started = False
+        for d, g in zip(distance, ground, strict=True):
+            if not math.isfinite(g):
+                started = False
+                continue
+            content.append(
+                f"{left + d * sx:.2f} {bottom + (g - z_bottom) * sy:.2f} {'l' if started else 'm'}"
+            )
+            started = True
+        if started:
+            content.append("S")
+        content.extend(("0.85 0.1 0.1 RG", "1.4 w"))
+        for hole in holes:
+            x0 = left + hole["along_start_m"] * sx
+            y0 = bottom + (hole["elevation_start_m"] - z_bottom) * sy
+            x1 = left + hole["along_end_m"] * sx
+            y1 = bottom + (hole["elevation_end_m"] - z_bottom) * sy
+            content.append(f"{x0:.2f} {y0:.2f} m {x1:.2f} {y1:.2f} l S")
+            content.append("0.85 0.1 0.1 rg")
+            content.append(pdf_map.pdf_text(x0 + 3, y0 + 4, hole["hole_id"], 6))
+        content.append("Q")
+        content.extend(_rect(left, bottom, right - left, top - bottom))
+        content.append("0 0 0 rg")
+        tick = 500.0 if line.length_m > 2500 else 250.0
+        for d in np.arange(0.0, line.length_m + 0.1, tick):
+            px = left + d * sx
+            content.append(f"{px:.2f} {bottom:.2f} m {px:.2f} {bottom - 3:.2f} l S")
+            content.append(pdf_map.pdf_text(px - 8, bottom - 11, f"{d:.0f}", 6))
+        for z in np.arange(math.ceil(z_bottom / 100.0) * 100.0, z_top + 0.1, 100.0):
+            py = bottom + (z - z_bottom) * sy
+            content.append(f"{left:.2f} {py:.2f} m {left - 3:.2f} {py:.2f} l S")
+            content.append(pdf_map.pdf_text(left - 30, py - 2, f"{z:.0f}", 6))
+        content.append(pdf_map.pdf_text(left - 34, top + 3, "m RL", 5.5))
+        content.extend(
+            atlas._colour_bar(
+                bar_x, bottom + 6, top - bottom - 28, SPECTRUM, vmin, vmax, units_label
+            )
+        )
+        if field_nt:
+            content.append(
+                pdf_map.pdf_text(
+                    bar_x, bottom - 4, f"top = {units.si_and_a_per_m(10**vmax, field_nt)}", 5.5
+                )
+            )
+    # Profile: the gridded residual along the line, and the inversion's own observed and predicted block means.
+    p_bottom, p_top = 445.0, 525.0
+    content.append("0 0 0 rg")
+    content.append(
+        pdf_map.pdf_text(
+            left,
+            p_top + 8,
+            "Field along the section (nT): inversion observed (black) and predicted (orange) block "
+            "means at sensor height; blue line: residual grid on the common prediction surface",
+            7.5,
+        )
+    )
+    profile_values: list[tuple[np.ndarray, np.ndarray, str, str]] = []
+    if residual_grid is not None and transform is not None:
+        eastings, northings = grid_axes(residual_grid.shape, transform)
+        spacing = float(transform.a)
+        ix = np.rint((east - eastings[0]) / spacing).astype(int)
+        iy = np.rint((north - northings[0]) / spacing).astype(int)
+        inside = (ix >= 0) & (ix < len(eastings)) & (iy >= 0) & (iy < len(northings))
+        sampled = np.full(len(distance), np.nan)
+        sampled[inside] = np.asarray(residual_grid, dtype=float)[iy[inside], ix[inside]]
+        if np.isfinite(sampled).any():
+            profile_values.append(
+                (distance, sampled - np.nanmedian(sampled), "0.1 0.1 0.6", "line")
+            )
+    if residuals is not None and len(residuals):
+        dx, dy = section_module._direction(line.azimuth_deg)
+        rel_x = residuals["easting_m"].to_numpy(float) - line.start_easting
+        rel_y = residuals["northing_m"].to_numpy(float) - line.start_northing
+        along = rel_x * dx + rel_y * dy
+        offset = np.abs(-rel_x * dy + rel_y * dx)
+        near = (offset <= 1.5 * step) & (along >= 0) & (along <= line.length_m)
+        if near.sum() >= 3:
+            # At most ~160 block means per series, so a line that follows a flight line does
+            # not smear into a bar.
+            order = np.flatnonzero(near)[np.argsort(along[near])]
+            order = order[:: max(1, len(order) // 160)]
+            near = np.zeros_like(near)
+            near[order] = True
+            obs = residuals["observed_nt"].to_numpy(float)[near]
+            pred = residuals["predicted_nt"].to_numpy(float)[near]
+            shift = np.nanmedian(obs)
+            profile_values.append((along[near], obs - shift, "0 0 0", "dots"))
+            profile_values.append((along[near], pred - shift, "0.9 0.5 0.05", "dots"))
+    if profile_values:
+        stacked = np.concatenate([v for _d, v, _c, _k in profile_values])
+        finite = stacked[np.isfinite(stacked)]
+        lo, hi = (float(finite.min()), float(finite.max())) if finite.size else (-1.0, 1.0)
+        if hi <= lo:
+            hi = lo + 1.0
+        pad = (hi - lo) * 0.08
+        lo, hi = lo - pad, hi + pad
+        py_of = lambda v: p_bottom + (v - lo) / (hi - lo) * (p_top - p_bottom)  # noqa: E731
+        content.extend(
+            ("q", f"{left:.2f} {p_bottom:.2f} {right - left:.2f} {p_top - p_bottom:.2f} re W n")
+        )
+        if lo < 0 < hi:
+            content.extend(
+                (
+                    "0.6 0.6 0.6 RG",
+                    "0.4 w",
+                    f"{left:.2f} {py_of(0.0):.2f} m {right:.2f} {py_of(0.0):.2f} l S",
+                )
+            )
+        for d_values, values, colour, kind in profile_values:
+            if kind == "line":
+                content.extend((f"{colour} RG", "1.0 w"))
+                started = False
+                for d, v in zip(d_values, values, strict=True):
+                    if not math.isfinite(v):
+                        started = False
+                        continue
+                    content.append(f"{left + d * sx:.2f} {py_of(v):.2f} {'l' if started else 'm'}")
+                    started = True
+                if started:
+                    content.append("S")
+            else:
+                content.extend((f"{colour} rg", f"{colour} RG", "0.3 w"))
+                for d, v in zip(d_values, values, strict=True):
+                    if math.isfinite(v):
+                        content.extend(
+                            pdf_map.circle_commands(left + d * sx, py_of(v), 1.1, fill=True)
+                        )
+        content.append("Q")
+        content.append("0 0 0 rg")
+        for value in (lo + pad, 0.0 if lo < 0 < hi else (lo + hi) / 2, hi - pad):
+            content.append(pdf_map.pdf_text(left - 34, py_of(value) - 2, f"{value:+.0f}", 6))
+    content.extend(_rect(left, p_bottom, right - left, p_top - p_bottom))
+    # Location inset.
+    if residual_grid is not None and transform is not None:
+        extent = atlas._grid_extent(np.asarray(residual_grid).shape, transform)
+        inset = pdf_map.map_frame(
+            extent,
+            map_left=column_x,
+            map_bottom=440.0,
+            map_width=PAGE_WIDTH - 48.0 - column_x,
+            map_height=100.0,
+            padding_fraction=0.01,
+        )
+        vmin, vmax = atlas._stretch(np.asarray(residual_grid, dtype=float), "symmetric")
+        images["Loc"] = atlas._render_image(
+            np.flipud(np.asarray(residual_grid, dtype=float)), DIVERGING, vmin, vmax, opacity=0.9
+        )
+        content.extend(
+            (
+                "q",
+                f"{inset.map_left:.2f} {inset.map_bottom:.2f} {inset.map_width:.2f} {inset.map_height:.2f} re W n",
+            )
+        )
+        content.extend(inset.image_commands("Loc", *extent))
+        if boundary is not None:
+            content.extend(("0.75 0.05 0.05 RG", "0.6 w", "[2 2] 0 d"))
+            for geometry in boundary.geometry:
+                content.extend(inset.geometry_commands(geometry))
+            content.append("[] 0 d")
+        for other in all_lines:
+            bold = other.section_id == line.section_id
+            content.extend(
+                ("0 0 0 RG" if bold else "0.35 0.35 0.35 RG", "1.6 w" if bold else "0.5 w")
+            )
+            x0, y0 = inset.transform(other.start_easting, other.start_northing)
+            x1, y1 = inset.transform(other.end_easting, other.end_northing)
+            content.append(f"{x0:.2f} {y0:.2f} m {x1:.2f} {y1:.2f} l S")
+            if bold:
+                content.append("0 0 0 rg")
+                content.append(pdf_map.pdf_text(x0 - 4, y0 - 8, "A", 7))
+                content.append(pdf_map.pdf_text(x1 + 2, y1 + 2, "A'", 7))
+        content.append("Q")
+        content.extend(_rect(inset.map_left, inset.map_bottom, inset.map_width, inset.map_height))
+    content.append("0 0 0 rg")
+    content.append(pdf_map.pdf_text(left + 4, p_top - 10, "A", 8))
+    content.append(pdf_map.pdf_text(right - 12, p_top - 10, "A'", 8))
+    ve = (sy / sx) if sx > 0 else 1.0
+    notes = [
+        f"Section {line.section_id} {line.basis}; azimuth {line.azimuth_deg:.0f} deg, {line.length_m:,.0f} m; "
+        f"vertical exaggeration {ve:.1f}x; distance along section (m) and elevation (m RL).",
+        f"Colour: log10 effective susceptibility (SI); cells with sensitivity below P{cutoff_percentile:g} are blanked."
+        if cutoff_percentile
+        else "Colour: log10 effective susceptibility (SI).",
+        f"Hatched: DOI index above {DOI_DISPLAY_THRESHOLD:g}, where the two smooth reference-model runs disagree and the data no longer decide the value.",
+        "Red: proposed scout holes within 150 m of the plane, projected; black: ground.",
+    ]
+    _notes(content, column_x, 428.0, notes, width=46, size=5.8)
+    return pdf_map.PdfPage("\n".join(content), images)
+
+
+# --------------------------------------------------------------------------- Euler depths
+
+
+def _marker(kind: str, x: float, y: float, r: float) -> list[str]:
+    if kind == "square":
+        return [f"{x - r:.2f} {y - r:.2f} {2 * r:.2f} {2 * r:.2f} re f"]
+    if kind == "diamond":
+        return [
+            f"{x:.2f} {y + r:.2f} m {x + r:.2f} {y:.2f} l {x:.2f} {y - r:.2f} l {x - r:.2f} {y:.2f} l h f"
+        ]
+    return pdf_map.circle_commands(x, y, r, fill=True)
+
+
+def core_tops_near_picks(parts, picks, *, radius_m: float = 300.0) -> dict[str, float]:
+    """Shallowest core top (tightest percentile) within reach of each pick, by anomaly id."""
+
+    result: dict[str, float] = {}
+    if parts is None or len(parts) == 0 or picks is None or len(picks) == 0:
+        return result
+    table = parts[parts["percentile"].notna()]
+    if not len(table):
+        return result
+    cores = table[table["percentile"] >= float(table["percentile"].max())]
+    cx = cores["centroid_easting_m"].to_numpy(float)
+    cy = cores["centroid_northing_m"].to_numpy(float)
+    tops = cores["depth_to_top_m"].to_numpy(float)
+    for pick in picks.to_dict("records"):
+        geometry = pick.get("geometry")
+        if geometry is None:
+            continue
+        near = np.hypot(cx - geometry.x, cy - geometry.y) <= radius_m
+        if near.any() and np.isfinite(tops[near]).any():
+            result[str(pick.get("anomaly_id", ""))] = float(np.nanmin(tops[near]))
+    return result
+
+
+def euler_page(
+    frame,
+    residual_top_first,
+    extent,
+    solutions,
+    picks,
+    parts,
+    boundary,
+    lines,
+    anomalies,
+    *,
+    subtitle: str,
+    page_number: int,
+    underlay=None,
+    window_m: float | None = None,
+) -> pdf_map.PdfPage:
+    """Euler solution cloud over the residual field, with per-pick depths against core tops."""
+
+    atlas = _atlas()
+    content = _header(
+        "Euler deconvolution depths, independent of the inversion", subtitle, page_number
+    )
+    vmin, vmax = atlas._stretch(residual_top_first, "symmetric")
+    images = {"Im1": atlas._render_image(residual_top_first, DIVERGING, vmin, vmax, opacity=0.4)}
+    content.extend(frame.open_commands())
+    if underlay is not None:
+        images["Im0"] = underlay
+        content.extend(frame.image_commands("Im0", frame.xmin, frame.ymin, frame.xmax, frame.ymax))
+    content.extend(frame.image_commands("Im1", *extent))
+    content.extend(frame.graticule_commands())
+    depths = solutions["depth_below_ground_m"].to_numpy(float)
+    finite = depths[np.isfinite(depths)]
+    dmin, dmax = 0.0, float(np.percentile(finite, 95.0)) if finite.size else 100.0
+    dmax = dmax if dmax > 0 else 100.0
+    lookup = atlas._ramp(SPECTRUM)
+    counts: dict[float, int] = {}
+    for record in solutions.to_dict("records"):
+        depth = float(record.get("depth_below_ground_m", float("nan")))
+        if not math.isfinite(depth):
+            continue
+        index = int(np.clip(round((depth - dmin) / (dmax - dmin) * 255), 0, 255))
+        colour = lookup[index] / 255.0
+        si = float(record.get("structural_index", 3.0))
+        counts[si] = counts.get(si, 0) + 1
+        x, y = frame.transform(float(record["easting"]), float(record["northing"]))
+        content.append(f"{colour[0]:.3f} {colour[1]:.3f} {colour[2]:.3f} rg")
+        content.extend(_marker(SI_MARKERS.get(si, "circle"), x, y, 1.7))
+    content.extend(atlas._overlay_commands(frame, boundary, lines, anomalies, label=True))
+    content.extend(frame.close_commands())
+    content.extend(
+        atlas._colour_bar(LEGEND_X, 400, 110, SPECTRUM, dmin, dmax, "depth below ground (m)")
+    )
+    content.append("0 0 0 rg")
+    y = 380.0
+    content.append(pdf_map.pdf_text(LEGEND_X, y, "Structural index", 8))
+    y -= 14
+    for si in sorted(counts):
+        content.append("0.2 0.2 0.2 rg")
+        content.extend(_marker(SI_MARKERS.get(si, "circle"), LEGEND_X + 6, y + 2, 2.6))
+        content.append("0 0 0 rg")
+        meaning = euler_module.STRUCTURAL_INDEX_MEANING.get(si, "")
+        content.append(
+            pdf_map.pdf_text(LEGEND_X + 16, y, f"N={si:g} {meaning}: {counts[si]:,}", 6.5)
+        )
+        y -= 11
+    near = euler_module.depths_near_picks(solutions, picks)
+    tops = core_tops_near_picks(parts, picks)
+    y -= 6
+    columns = (
+        (0.0, "Pick"),
+        (32.0, "N"),
+        (44.0, "n"),
+        (60.0, "Euler m (p25-p75)"),
+        (124.0, "Core top m"),
+    )
+    for dx, heading in columns:
+        content.append(pdf_map.pdf_text(LEGEND_X + dx, y, heading, 6.2))
+    y -= 3
+    content.append(f"{LEGEND_X:.2f} {y:.2f} m {LEGEND_X + 166:.2f} {y:.2f} l S")
+    y -= 9
+    rows = near.to_dict("records") if len(near) else []
+    for record in rows[:21]:
+        top = tops.get(record["anomaly_id"])
+        cells = (
+            record["anomaly_id"],
+            f"{record['structural_index']:.0f}",
+            f"{record['solutions']}",
+            f"{record['depth_median_m']:.0f} ({record['depth_p25_m']:.0f}-{record['depth_p75_m']:.0f})",
+            "-" if top is None else f"{top:.0f}",
+        )
+        for (dx, _heading), cell in zip(columns, cells, strict=True):
+            content.append(pdf_map.pdf_text(LEGEND_X + dx, y, cell, 6.2))
+        y -= 8.5
+    if not rows:
+        content.append(
+            pdf_map.pdf_text(LEGEND_X, y, "No solution cluster within 200 m of a pick.", 6.2)
+        )
+        y -= 8.5
+    y -= 6
+    notes = [
+        (
+            "Moving-window Euler deconvolution of the residual field"
+            + (f" ({window_m:,.0f} m windows)" if window_m else "")
+            + ": solutions kept where the depth uncertainty is under 20 % and the source falls inside the window."
+        ),
+        "Depths are below ground under each solution. Where the Euler depth for the fitting index agrees with the inversion core top the two independent methods support one another; where they part, the structural index or the model is wrong.",
+    ]
+    _notes(content, LEGEND_X, y, notes, width=36, size=5.8)
+    return pdf_map.PdfPage("\n".join(content), images)

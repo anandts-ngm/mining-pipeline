@@ -28,6 +28,7 @@ from mining_pipeline.core.magnetics import bodies as iso_bodies
 from mining_pipeline.core.magnetics.anomalies import (
     INTERPRETATION_CAVEAT,
     PICK_COLUMNS,
+    grid_axes,
     pick_anomalies,
     pick_summary,
 )
@@ -39,6 +40,8 @@ CONTEXT_PIXELS = 1100
 LEGEND_X = 664.0
 TABLE_ROWS_PER_PAGE = 26
 GRID_OPACITY = 0.72
+#: Field grids drawn with a hillshade of their own surface, so texture reads through colour.
+SHADED_GRIDS = frozenset({"residual_tmi", "reduced_to_pole"})
 MAX_VECTOR_LABELS = 40
 
 #: name, title, units, ramp, stretch
@@ -386,6 +389,11 @@ def write_anomaly_atlas(
     followup=None,
     ip_support=None,
     delivered=None,
+    terrain_of=None,
+    euler=None,
+    cutoff_percentile: float | None = None,
+    section_count: int = 4,
+    euler_window_m: float | None = None,
 ) -> Path:
     """Write ``<prefix>_Phase11_Magnetic_Anomaly_Atlas_v01.pdf`` and return its path.
 
@@ -396,11 +404,21 @@ def write_anomaly_atlas(
     ``ip_support`` is an :class:`ip_survey.IpLineSupport`: each acquired IP line gets a
     pseudo-section sheet and is drawn on the proposal sheet. ``delivered`` is a
     :class:`delivered_vectors.DeliveredVectors`: its outlines are drawn on the merged, residual
-    and proposal sheets and listed on the sources page.
+    and proposal sheets and listed on the sources page. ``euler`` is the Euler solution cloud
+    (see :mod:`core.magnetics.euler`); ``terrain_of`` samples ground elevation for the model
+    sections, which are planned from the body parts under ``output_dir/inversion`` and drawn
+    with the sensitivity ``cutoff_percentile`` applied. Inversion QC sheets are built from the
+    residual tables and metadata every scope writes.
     """
+
+    from mining_pipeline.products import magnetic_atlas_qc as qc
 
     output_dir = Path(output_dir)
     context = context or AtlasContext()
+    parts = _load_parts(output_dir)
+    # The sheets draw the percentile bodies; absolute-cutoff shells live in the scene and
+    # the project, where they can be switched on beside them.
+    bodies = [body for body in bodies if str(body.get("level_kind") or "percentile") != "absolute"]
     grid_extent = _grid_extent(next(iter(grids.values())).shape, transform)
     bounds = _union_bounds(tuple(boundary.total_bounds), grid_extent)
     frame = pdf_map.map_frame(bounds)
@@ -495,10 +513,36 @@ def write_anomaly_atlas(
                 lines=lines,
                 anomalies=anomalies,
                 label_anomalies=index < 2,
-                summary=summary if index == 0 else (),
+                summary=(
+                    summary
+                    if index == 0
+                    else ((qc.RTP_CAVEAT,) if name == "reduced_to_pole" else ())
+                ),
                 page_number=len(pages) + 1,
                 underlay=underlay,
                 vectors=[*vectors, *delivered_overlays] if index == 0 else (),
+                shaded=name in SHADED_GRIDS,
+            )
+        )
+    if euler is not None and len(euler) and "residual_tmi" in grids:
+        # The solution cloud is read at survey scale, not licence scale.
+        residual = np.asarray(grids["residual_tmi"], dtype=float)
+        euler_frame = pdf_map.map_frame(_grid_extent(residual.shape, transform))
+        pages.append(
+            qc.euler_page(
+                euler_frame,
+                np.flipud(residual),
+                _grid_extent(residual.shape, transform),
+                euler,
+                anomalies,
+                parts,
+                boundary,
+                lines,
+                anomalies,
+                subtitle=subtitle,
+                page_number=len(pages) + 1,
+                underlay=_underlay_image(context, euler_frame, epsg),
+                window_m=euler_window_m,
             )
         )
     if basemap is not None:
@@ -618,6 +662,24 @@ def write_anomaly_atlas(
                 page_number=len(pages) + 1,
             )
         )
+    pages.extend(qc.inversion_qc_pages(output_dir / "inversion", subtitle, len(pages) + 1))
+    section_sheets, _sections_path = qc.section_pages(
+        output_dir,
+        prefix,
+        epsg=epsg,
+        grids=grids,
+        transform=transform,
+        terrain_of=terrain_of or _flat_terrain(bodies, surface_elevation_m),
+        parts=parts,
+        ip_lines=ip_support.lines if ip_support is not None else None,
+        collars=(followup.collars if followup is not None and len(followup.collars) else None),
+        boundary=boundary,
+        subtitle=subtitle,
+        first_page=len(pages) + 1,
+        count=section_count,
+        cutoff_percentile=cutoff_percentile,
+    )
+    pages.extend(section_sheets)
     if ip_support is not None and len(ip_support.readings):
         pages.extend(_ip_pseudosection_pages(ip_support, subtitle, len(pages) + 1))
     if followup is not None and not followup.is_empty and "residual_tmi" in grids:
@@ -648,6 +710,39 @@ def write_anomaly_atlas(
     return pdf_map.write_pdf_document(
         destination, pages, page_width=PAGE_WIDTH, page_height=PAGE_HEIGHT
     )
+
+
+def _load_parts(output_dir: Path):
+    """The body parts table under ``output_dir/inversion`` (empty when there is none)."""
+
+    import pandas as pd
+
+    from mining_pipeline.products import magnetic_followup
+
+    try:
+        return magnetic_followup.load_parts(output_dir)
+    except (OSError, ValueError, KeyError):
+        return pd.DataFrame()
+
+
+def _flat_terrain(bodies: Sequence[dict], fallback: float | None):
+    """A terrain sampler at one elevation, for sections without a DEM at hand."""
+
+    elevation = iso_bodies.surface_elevation_for(bodies, fallback)
+
+    def sample(eastings, northings):
+        return np.full(len(np.asarray(eastings)), elevation, dtype=float)
+
+    return sample
+
+
+def _field_shade(top_first: np.ndarray, vmin: float, vmax: float, *, relief: float = 24.0):
+    """Hillshade of the field surface itself: a 0-1 multiplier for the rendered colours."""
+
+    array = np.asarray(top_first, dtype=float)
+    span = (vmax - vmin) if vmax > vmin else 1.0
+    surface = np.clip((array - vmin) / span, -0.5, 1.5) * relief
+    return _hillshade(surface, 1.0)
 
 
 def write_anomaly_csv(output_dir: Path, prefix: str, anomalies) -> Path:
@@ -731,7 +826,37 @@ def build_atlas_from_deliverables(
     from mining_pipeline.core import delivered_vectors
 
     delivered = delivered_vectors.load_delivered_vectors(directory, prefix)
-    settings = manifest.get("settings", {})
+    settings = manifest.get("settings", {}) or {}
+    metrics = manifest.get("metrics", {}) or {}
+    from mining_pipeline.core.magnetics import euler as euler_module
+
+    terrain_elevation = iso_bodies.surface_elevation_for(
+        body_records, metrics.get("terrain_median_m")
+    )
+    flat_terrain = iso_bodies.terrain_sampler(None, epsg=epsg, fallback_elevation=terrain_elevation)
+    euler_window_cells = int(settings.get("euler_window_cells") or 11)
+    euler_frame = euler_module.load_euler_solutions(directory, prefix)
+    if euler_frame is None:
+        # A run finished before Euler existed gains the solution cloud here, on the plane
+        # the grids were predicted at (or, unrecorded, a nominal 40 m above the ground).
+        plane = metrics.get("prediction_height_m")
+        eastings, northings = grid_axes(next(iter(grids.values())).shape, transform)
+        computed = euler_module.solutions_for_grids(
+            grids,
+            eastings,
+            northings,
+            plane_elevation_m=(
+                float(plane) if isinstance(plane, int | float) else terrain_elevation + 40.0
+            ),
+            terrain_of=flat_terrain,
+            structural_indices=tuple(
+                float(v) for v in (settings.get("euler_structural_indices") or (1.0, 2.0, 3.0))
+            ),
+            window_cells=euler_window_cells,
+        )
+        if len(computed):
+            euler_module.write_euler_solutions(directory, prefix, epsg, computed)
+            euler_frame = euler_module.load_euler_solutions(directory, prefix)
     merged, ground_coverage = _merged_from_geopackage(
         gpkg, epsg=epsg, spacing=float(settings.get("grid_spacing_m", transform.a))
     )
@@ -760,8 +885,19 @@ def build_atlas_from_deliverables(
         followup=followup,
         ip_support=ip_support,
         delivered=delivered,
+        terrain_of=flat_terrain,
+        euler=euler_frame,
+        cutoff_percentile=float(settings.get("voxel_min_sensitivity_percentile") or 25.0),
+        section_count=int(settings.get("section_count") or 4),
+        euler_window_m=euler_window_cells * float(transform.a),
     )
     csv_path = write_anomaly_csv(directory, prefix, picks)
+    from mining_pipeline.core.magnetics import sections as model_sections
+
+    sections_json = directory / f"{prefix}{model_sections.SECTIONS_SUFFIX}.json"
+    section_count = (
+        len(json.loads(sections_json.read_text(encoding="utf-8"))) if sections_json.is_file() else 0
+    )
     if len(picks):
         vector_io.write_layer(picks, gpkg, "magnetic_anomaly_picks")
     sidecar = directory / f"{prefix}_Phase11_Magnetic_Anomaly_Atlas_Manifest_v01.json"
@@ -777,6 +913,8 @@ def build_atlas_from_deliverables(
                 "followup_scout_holes": int(len(followup.collars)) if followup is not None else 0,
                 "ip_lines": ip_support.line_count if ip_support is not None else 0,
                 "delivered_vector_layers": len(delivered.layers) if delivered is not None else 0,
+                "euler_solutions": int(len(euler_frame)) if euler_frame is not None else 0,
+                "model_sections": section_count,
                 "context_sources": list((context or AtlasContext()).sources),
                 **(merged or {}).get("metrics", {}),
                 **pick_summary(picks, grids),
@@ -1143,11 +1281,14 @@ def _render_image(
     vmax: float,
     *,
     opacity: float | None = None,
+    shade: np.ndarray | None = None,
 ) -> pdf_map.PdfImage:
     array = np.asarray(top_first, dtype=float)
     step = max(1, int(math.ceil(max(array.shape) / MAX_IMAGE_PIXELS)))
     if step > 1:
         array = array[::step, ::step]
+        if shade is not None:
+            shade = np.asarray(shade, dtype=float)[::step, ::step]
     lookup = _ramp(ramp)
     scaled = (array - vmin) / (vmax - vmin if vmax > vmin else 1.0)
     index = np.clip(np.round(scaled * 255.0), 0, 255)
@@ -1155,6 +1296,10 @@ def _render_image(
     rgb = np.empty((*array.shape, 3), dtype=np.uint8)
     rgb[...] = BACKGROUND
     rgb[finite] = lookup[index[finite].astype(int)]
+    if shade is not None:
+        factor = 0.55 + 0.45 * np.clip(np.asarray(shade, dtype=float), 0.0, 1.0)
+        shaded = np.clip(rgb.astype(float) * factor[..., None], 0, 255).astype(np.uint8)
+        rgb[finite] = shaded[finite]
     alpha = None
     if opacity is not None:
         alpha = np.where(finite, int(round(opacity * 255)), 0).astype(np.uint8).tobytes()
@@ -1315,10 +1460,18 @@ def _grid_page(
     underlay: pdf_map.PdfImage | None = None,
     vectors: Sequence[VectorOverlay] = (),
     opacity: float | None = None,
+    shaded: bool = False,
 ) -> pdf_map.PdfPage:
     vmin, vmax = _stretch(top_first, stretch)
     effective_opacity = opacity if opacity is not None else (GRID_OPACITY if underlay else None)
-    image = _render_image(top_first, ramp, vmin, vmax, opacity=effective_opacity)
+    image = _render_image(
+        top_first,
+        ramp,
+        vmin,
+        vmax,
+        opacity=effective_opacity,
+        shade=_field_shade(top_first, vmin, vmax) if shaded else None,
+    )
     images = {"Im1": image}
     content = ["1 1 1 rg", f"0 0 {PAGE_WIDTH:.2f} {PAGE_HEIGHT:.2f} re f"]
     content.extend(frame.open_commands())
@@ -1374,7 +1527,11 @@ def _merged_field_page(
     """
 
     vmin, vmax = _stretch(top_first, "percentile")
-    images = {"Im1": _render_image(top_first, SPECTRUM, vmin, vmax)}
+    images = {
+        "Im1": _render_image(
+            top_first, SPECTRUM, vmin, vmax, shade=_field_shade(top_first, vmin, vmax)
+        )
+    }
     content = ["1 1 1 rg", f"0 0 {PAGE_WIDTH:.2f} {PAGE_HEIGHT:.2f} re f"]
     content.extend(frame.open_commands())
     content.extend(frame.image_commands("Im1", *extent))
@@ -1569,13 +1726,24 @@ def _inversion_slice_page(
     else:
         title = path.stem
     positive = bool(np.nanmin(array) >= 0)
+    from mining_pipeline.core.magnetics import units as magnetic_units
+
+    field_nt = (iso_bodies.scope_metadata(path.parent).get("inducing_field") or {}).get(
+        "amplitude_nt"
+    )
+    if field_nt:
+        title += f"  |  1 SI = {magnetic_units.field_h_a_per_m(float(field_nt)):,.1f} A/m"
     return _grid_page(
         frame,
         array,
         extent,
         title=title,
         subtitle=subtitle,
-        units="SI (susceptibility)" if "scalar" in path.stem.casefold() else "model units",
+        units=(
+            "SI (susceptibility)"
+            if "scalar" in path.stem.casefold()
+            else "SI (effective susceptibility, MVI amplitude)"
+        ),
         ramp=SEQUENTIAL if positive else DIVERGING,
         stretch="positive" if positive else "symmetric",
         boundary=boundary,
@@ -1827,7 +1995,7 @@ def _oblique_page(
         )
         for line_index, text in enumerate(
             (
-                f"{body['scope']} {body['quantity']} p{int(body['percentile'])}",
+                f"{body['scope']} {body['quantity']} {iso_bodies.level_tag(body)}",
                 f">= {body['level']:.4g}; {depth_text}",
             )
         ):
@@ -1903,7 +2071,7 @@ def _footprint_page(
             label = f"top {depth:.0f} m" if math.isfinite(float(depth)) else "top n/a"
             content.append(pdf_map.pdf_text(x - 12, y - 2, label, 6))
         legend_rows.append(
-            (colour, f"{body['scope']} {body['quantity']} p{int(body['percentile'])}")
+            (colour, f"{body['scope']} {body['quantity']} {iso_bodies.level_tag(body)}")
         )
     content.extend(("0.75 0.05 0.05 RG", "1.2 w", "[4 3] 0 d"))
     for geometry in boundary.geometry:

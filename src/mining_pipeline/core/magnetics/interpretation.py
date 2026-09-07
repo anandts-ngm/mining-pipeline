@@ -43,7 +43,12 @@ def build_interpretation_grids(
         "tilt_derivative",
         *(f"upward_{int(height)}m" for height in settings.upward_continuations_m),
     ]
-    if induced_magnetization_supported:
+    # Reduction to the pole is a standard sheet wherever the field is steep enough for the
+    # operator to be stable; whether the induced assumption holds is recorded, not enforced,
+    # and the sheet carries the caveat.
+    inclination_median = float(np.nanmedian(observations["igrf_inclination_deg"].to_numpy(float)))
+    rtp_computed = abs(inclination_median) >= float(settings.reduced_to_pole_min_inclination_deg)
+    if rtp_computed:
         names.append("reduced_to_pole")
     grids = {name: np.full((len(northings), len(eastings)), np.nan, dtype=float) for name in names}
     prediction_height = _prediction_height(observations)
@@ -108,7 +113,7 @@ def build_interpretation_grids(
                 products[f"upward_{int(height)}m"] = (
                     xrft.unpad(hm.upward_continuation(padded, height), pad_width=pad) + mean
                 )
-            if induced_magnetization_supported:
+            if rtp_computed:
                 products["reduced_to_pole"] = (
                     xrft.unpad(
                         hm.reduction_to_pole(
@@ -148,6 +153,9 @@ def build_interpretation_grids(
     metrics = _cv_metrics(cv_rows)
     metrics["prediction_height_m"] = prediction_height
     metrics["grid_spacing_m"] = spacing
+    metrics["rtp_computed"] = bool(rtp_computed)
+    metrics["rtp_inclination_deg"] = inclination_median
+    metrics["rtp_assumption_supported"] = bool(induced_magnetization_supported)
     return grids, transform, cv_rows, metrics
 
 

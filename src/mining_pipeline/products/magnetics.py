@@ -692,6 +692,8 @@ def write_qgis(
     layers.extend(_followup_qgis_layers(path, output_dir, prefix))
     layers.extend(_ip_qgis_layers(path, output_dir, prefix))
     layers.extend(_delivered_qgis_layers(path, output_dir, prefix))
+    layers.extend(_euler_qgis_layers(path, output_dir, prefix))
+    layers.extend(_sections_qgis_layers(path, output_dir, prefix))
     inversion_rasters = tuple(item for item in inversion_outputs if item.suffix == ".tif")
     for raster in reversed((*rasters, *inversion_rasters)):
         with rasterio.open(raster) as dataset:
@@ -797,6 +799,69 @@ def _inversion_package_group(package: Path) -> str:
 FOLLOWUP_GROUP = "Proposed follow-up (magnetics only)"
 IP_GROUP = "Acquired IP"
 DELIVERED_GROUP = "Delivered interpretation"
+EULER_GROUP = "Euler depth solutions (independent of the inversion)"
+SECTIONS_GROUP = "Model sections"
+EULER_COLOURS = {1: "30,90,200,230", 2: "30,150,60,230", 3: "200,40,40,230"}
+
+
+def _euler_qgis_layers(project_path: Path, output_dir, prefix: str):
+    """The Euler solution cloud, one layer per structural index, coloured by index.
+
+    Only the sphere/dipole solutions open ticked: they answer the question a reader asks of a
+    compact body; the dyke and pipe clouds are there to switch on when the geology says so.
+    """
+
+    from mining_pipeline.core.magnetics import euler
+
+    package = Path(output_dir) / f"{prefix}{euler.EULER_SUFFIX}.gpkg"
+    if not package.is_file():
+        return ()
+    layers, _extent = qgis_project.layers_from_geopackages(project_path, ((package, EULER_GROUP),))
+    styled = []
+    for layer in layers:
+        if not layer.source.endswith(f"|layername={euler.SOLUTIONS_LAYER}"):
+            styled.append(replace(layer, read_only=True))
+            continue
+        for index in (3, 2, 1):
+            meaning = euler.STRUCTURAL_INDEX_MEANING.get(float(index), "")
+            styled.append(
+                replace(
+                    layer,
+                    name=f"Euler N={index} ({meaning})",
+                    symbol=qgis_project.point_symbol(EULER_COLOURS[index], 1.3),
+                    subset_string=f'"structural_index" = {index}',
+                    map_tip=(
+                        'N=[% "structural_index" %]: [% round("depth_below_ground_m") %] m below '
+                        'ground (+/- [% round("depth_error_m") %] m), window [% "window_m" %] m'
+                    ),
+                    visible=index == 3,
+                    read_only=True,
+                )
+            )
+    return tuple(styled)
+
+
+def _sections_qgis_layers(project_path: Path, output_dir, prefix: str):
+    """The section lines the atlas cut through the models, so a reader can place each sheet."""
+
+    from mining_pipeline.core.magnetics import sections
+
+    package = Path(output_dir) / f"{prefix}{sections.SECTIONS_SUFFIX}.gpkg"
+    if not package.is_file():
+        return ()
+    layers, _extent = qgis_project.layers_from_geopackages(
+        project_path, ((package, SECTIONS_GROUP),)
+    )
+    return tuple(
+        replace(
+            layer,
+            name="Model section line",
+            symbol=qgis_project.line_symbol("20,20,20,255", 0.7),
+            map_tip='[% "section_id" %]: [% "basis" %] ([% round("length_m") %] m, azimuth [% round("azimuth_deg") %])',
+            read_only=True,
+        )
+        for layer in layers
+    )
 
 
 def _delivered_qgis_layers(project_path: Path, output_dir, prefix: str):
@@ -976,21 +1041,36 @@ def _body_qgis_layers(layer, package: Path):
         rows = [dict(feature["properties"]) for feature in source]
     tightest: dict[str, float] = {}
     for row in rows:
+        if str(row.get("level_kind") or "percentile") != "percentile":
+            continue
         quantity = str(row.get("quantity"))
         percentile = float(row.get("percentile") or 0.0)
         tightest[quantity] = max(tightest.get(quantity, percentile), percentile)
     result = []
+    absolute_rank: dict[str, int] = {}
     for index, row in enumerate(rows):
         quantity = str(row.get("quantity"))
-        percentile = float(row.get("percentile") or 0.0)
-        colour = iso_bodies.body_colour(quantity, percentile, index)
+        level_kind = str(row.get("level_kind") or "percentile")
+        percentile = row.get("percentile")
+        rank = 0
+        if level_kind == "absolute":
+            rank = absolute_rank.get(quantity, 0)
+            absolute_rank[quantity] = rank + 1
+        colour = iso_bodies.body_colour(
+            quantity, percentile, index, level_kind=level_kind, rank=rank
+        )
         rgb = ",".join(str(round(channel * 255)) for channel in colour)
         dark = ",".join(str(round(channel * 128)) for channel in colour)
-        core = percentile >= tightest[quantity]
+        core = level_kind == "percentile" and float(percentile or 0.0) >= tightest.get(
+            quantity, 0.0
+        )
+        tag = iso_bodies.level_tag(
+            {"percentile": percentile, "level": row.get("level"), "level_kind": level_kind}
+        )
         result.append(
             replace(
                 layer,
-                name=f"{row.get('scope') or package.stem}: {quantity} p{percentile:g} body (3D)",
+                name=f"{row.get('scope') or package.stem}: {quantity} {tag} body (3D)",
                 subset_string=f"\"body\" = '{row['body']}'",
                 symbol=qgis_project.polygon_fill(f"{rgb},{110 if core else 60}", f"{rgb},255", 0.4),
                 polygon_3d_style=qgis_project.Polygon3DStyle(
@@ -998,7 +1078,9 @@ def _body_qgis_layers(layer, package: Path):
                     ambient_color=f"{dark},255",
                     opacity=1.0 if core else 0.45,
                 ),
-                visible=True,
+                # Absolute-cutoff shells are there for comparison between surveys; they start
+                # unticked so the percentile bodies read cleanly.
+                visible=level_kind != "absolute",
                 read_only=True,
             )
         )

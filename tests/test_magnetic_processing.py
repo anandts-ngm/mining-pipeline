@@ -820,7 +820,10 @@ def test_normalized_campaign_runs_end_to_end_as_non_scoring_without_base(tmp_pat
     assert result.status is CampaignStatus.PROVISIONAL_NON_SCORING
     assert result.production_line_count == 3
     assert result.observation_count_10hz == 303
-    assert len(result.rasters) == 8
+    # Eight interpretation grids plus reduction to the pole, which is computed wherever the
+    # field is steep enough and carries its caveat rather than being withheld.
+    assert len(result.rasters) == 9
+    assert any("reduced_to_pole" in path.name for path in result.rasters)
     assert all(path.is_file() and path.stat().st_size for path in result.outputs)
     from openpyxl import load_workbook
 

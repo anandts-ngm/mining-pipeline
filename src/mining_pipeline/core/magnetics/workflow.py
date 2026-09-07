@@ -18,6 +18,9 @@ from mining_pipeline.core.magnetics import (
     interpretation,
     qaqc,
 )
+from mining_pipeline.core.magnetics import constraints as constraint_models
+from mining_pipeline.core.magnetics import euler as euler_depths
+from mining_pipeline.core.magnetics import sections as model_sections
 from mining_pipeline.core.magnetics.contracts import (
     CampaignResult,
     CampaignSettings,
@@ -338,6 +341,23 @@ def process_campaign(
         grids, transform, boundary, epsg=target_epsg, coverage=coverage
     )
     state.metrics.update(anomalies.pick_summary(picks, grids))
+    terrain_of = bodies.terrain_sampler(
+        dem_path,
+        epsg=target_epsg,
+        fallback_elevation=float(observations["terrain_m"].median()),
+        vertical_offset_m=float(settings.dem_vertical_offset_m or 0.0),
+    )
+    euler_solutions, euler_path = _euler_support(
+        grids,
+        transform,
+        output_dir,
+        data_prefix=data_prefix,
+        target_epsg=target_epsg,
+        plane_elevation_m=float(grid_metrics["prediction_height_m"]),
+        terrain_of=terrain_of,
+        settings=settings,
+        state=state,
+    )
 
     ground_campaign = None
     if inputs.ground_survey:
@@ -416,6 +436,7 @@ def process_campaign(
             mode=settings.inversion_mode,
             coverage=coverage,
             dem_path=dem_path,
+            constraint_paths=constraint_models.discover_constraints(source_root),
             context={
                 "campaign_status": state.status.value,
                 "production_correction_checks": {
@@ -599,12 +620,19 @@ def process_campaign(
         ground_coverage=None if ground_campaign is None else ground_campaign.coverage,
         ip_support=ip_support,
         delivered=delivered,
+        terrain_of=terrain_of,
+        euler=euler_solutions,
+        cutoff_percentile=settings.voxel_min_sensitivity_percentile,
+        section_count=settings.section_count,
+        euler_window_m=settings.euler_window_cells * settings.grid_spacing_m,
     )
     picks_csv = magnetic_atlas.write_anomaly_csv(output_dir, data_prefix, picks)
     deliverables = (
         gpkg,
         *rasters,
         *ground_rasters,
+        *((euler_path,) if euler_path is not None else ()),
+        *_section_outputs(output_dir, data_prefix),
         *((merged_raster,) if merged_raster is not None else ()),
         *((compact,) if compact is not None else ()),
         workbook,
@@ -1114,6 +1142,60 @@ def _provisional_inversion_uncertainty(observations, metrics) -> tuple[float, st
     if finite.size:
         return float(np.max(finite)), "existing propagated measurement uncertainty"
     return 1.0, "fallback measurement uncertainty"
+
+
+def _euler_support(
+    grids,
+    transform,
+    output_dir,
+    *,
+    data_prefix,
+    target_epsg,
+    plane_elevation_m,
+    terrain_of,
+    settings,
+    state,
+):
+    """Euler deconvolution of the residual grid, written beside the campaign.
+
+    Returns the solution cloud and its GeoPackage, or ``(None, None)`` when no window solved.
+    """
+
+    if "residual_tmi" not in grids:
+        return None, None
+    eastings, northings = anomalies.grid_axes(grids["residual_tmi"].shape, transform)
+    frame = euler_depths.solutions_for_grids(
+        grids,
+        eastings,
+        northings,
+        plane_elevation_m=plane_elevation_m,
+        terrain_of=terrain_of,
+        structural_indices=settings.euler_structural_indices,
+        window_cells=settings.euler_window_cells,
+    )
+    state.metrics["euler_solutions"] = int(len(frame))
+    if not len(frame):
+        return None, None
+    for index, group in frame.groupby("structural_index"):
+        state.metrics[f"euler_si{int(index)}_solutions"] = int(len(group))
+        state.metrics[f"euler_si{int(index)}_median_depth_m"] = float(
+            group["depth_below_ground_m"].median()
+        )
+    path = euler_depths.write_euler_solutions(output_dir, data_prefix, target_epsg, frame)
+    return euler_depths.load_euler_solutions(output_dir, data_prefix), path
+
+
+def _section_outputs(output_dir, data_prefix) -> tuple[Path, ...]:
+    """The model-section line files the atlas wrote, when it planned any."""
+
+    return tuple(
+        path
+        for path in (
+            Path(output_dir) / f"{data_prefix}{model_sections.SECTIONS_SUFFIX}.gpkg",
+            Path(output_dir) / f"{data_prefix}{model_sections.SECTIONS_SUFFIX}.json",
+        )
+        if path.is_file()
+    )
 
 
 def _ip_line_support(source_root, output_dir, *, data_prefix, target_epsg, boundary, state):

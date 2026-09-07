@@ -1,0 +1,312 @@
+"""Petrophysical and geological constraints for the magnetic inversion.
+
+A susceptibility measured on an outcrop, a trench wall or core is a fact the model must honour;
+a mapped body with a known susceptibility range is a softer one. Both arrive as files beside the
+survey: a table of readings with coordinates, or a GeoPackage whose features carry a
+``susceptibility_si`` attribute. They become a per-cell reference model and bounds for the cells
+they touch; every other cell keeps the default reference and the physical bounds. Without any
+such file the inversion is, and is labelled, unconstrained.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+TABLE_SUFFIXES = {".csv", ".xlsx", ".xls"}
+VECTOR_SUFFIXES = {".gpkg"}
+#: A file whose stem carries one of these is a constraint delivery, not survey data.
+NAME_TOKENS = ("susceptib", "petrophys", "constraint")
+COLUMN_ALIASES = {
+    "easting": ("easting", "east", "x", "easting_m", "utm_e"),
+    "northing": ("northing", "north", "y", "northing_m", "utm_n"),
+    "elevation": ("elevation", "elevation_m", "z", "rl", "rl_m"),
+    "depth": ("depth", "depth_m", "downhole_m"),
+    "susceptibility": (
+        "susceptibility_si",
+        "susceptibility",
+        "susc",
+        "chi",
+        "kappa",
+        "k_si",
+        "susc_si",
+        "susceptibility_x1e-3_si",
+    ),
+    "tolerance": ("tolerance", "tolerance_fraction", "tol"),
+}
+DEFAULT_TOLERANCE = 0.5
+
+
+@dataclass(frozen=True)
+class ConstraintModel:
+    """Per-active-cell reference model and bounds, plus what produced them."""
+
+    reference: np.ndarray
+    lower: np.ndarray
+    upper: np.ndarray
+    constrained_cells: int
+    sources: tuple[dict[str, Any], ...] = ()
+    notes: tuple[str, ...] = field(default_factory=tuple)
+
+    @property
+    def applied(self) -> bool:
+        return self.constrained_cells > 0
+
+    def metadata(self) -> dict[str, Any]:
+        return {
+            "status": "APPLIED" if self.applied else "NONE",
+            "constrained_cells": int(self.constrained_cells),
+            "sources": list(self.sources),
+            "notes": list(self.notes),
+            "rule": (
+                "measured cells: reference = measurement, bounds = measurement x (1 -/+ tolerance); "
+                "mapped bodies: the same over their footprint and depth range; other cells keep the "
+                "default reference and the physical bounds"
+            ),
+        }
+
+
+def discover_constraints(root: Path | None) -> tuple[Path, ...]:
+    """Constraint tables and packages beside the survey, by name token."""
+
+    if root is None:
+        return ()
+    root = Path(root)
+    if not root.is_dir():
+        return ()
+    found = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        suffix = path.suffix.casefold()
+        if suffix not in TABLE_SUFFIXES | VECTOR_SUFFIXES:
+            continue
+        stem = path.stem.casefold()
+        if any(token in stem for token in NAME_TOKENS) and "_Phase11_" not in path.name:
+            found.append(path)
+    return tuple(found)
+
+
+def _column(columns, key: str) -> str | None:
+    lookup = {str(c).strip().casefold(): c for c in columns}
+    for alias in COLUMN_ALIASES[key]:
+        if alias in lookup:
+            return lookup[alias]
+    return None
+
+
+def read_constraint_points(path: Path, *, epsg: int):
+    """Susceptibility readings with a position: easting, northing, elevation or depth, value.
+
+    Values above 1 are taken as the field-meter convention of x10^-3 SI and scaled down; the
+    note says so. Rows without a position or a value are dropped.
+    """
+
+    import pandas as pd
+
+    path = Path(path)
+    table = pd.read_csv(path) if path.suffix.casefold() == ".csv" else pd.read_excel(path, header=0)
+    east = _column(table.columns, "easting")
+    north = _column(table.columns, "northing")
+    value = _column(table.columns, "susceptibility")
+    if east is None or north is None or value is None:
+        raise ValueError(
+            f"{path.name} needs easting, northing and susceptibility columns; has "
+            f"{[str(c) for c in table.columns]}"
+        )
+    frame = pd.DataFrame(
+        {
+            "easting": pd.to_numeric(table[east], errors="coerce"),
+            "northing": pd.to_numeric(table[north], errors="coerce"),
+            "susceptibility_si": pd.to_numeric(table[value], errors="coerce"),
+        }
+    )
+    elevation = _column(table.columns, "elevation")
+    depth = _column(table.columns, "depth")
+    tolerance = _column(table.columns, "tolerance")
+    frame["elevation_m"] = (
+        pd.to_numeric(table[elevation], errors="coerce") if elevation is not None else np.nan
+    )
+    frame["depth_m"] = pd.to_numeric(table[depth], errors="coerce") if depth is not None else np.nan
+    frame["tolerance"] = (
+        pd.to_numeric(table[tolerance], errors="coerce").fillna(DEFAULT_TOLERANCE)
+        if tolerance is not None
+        else DEFAULT_TOLERANCE
+    )
+    frame = frame[np.isfinite(frame["easting"]) & np.isfinite(frame["northing"])]
+    frame = frame[np.isfinite(frame["susceptibility_si"])]
+    scaled = False
+    if len(frame) and float(frame["susceptibility_si"].abs().max()) > 1.0:
+        frame["susceptibility_si"] = frame["susceptibility_si"] / 1000.0
+        scaled = True
+    frame.attrs["scaled_from_1e_minus_3"] = scaled
+    frame.attrs["source"] = path.name
+    return frame.reset_index(drop=True)
+
+
+def read_constraint_features(path: Path, *, epsg: int):
+    """Mapped bodies with a ``susceptibility_si`` attribute and an optional depth range."""
+
+    import fiona
+    import geopandas as gpd
+
+    frames = []
+    for layer in fiona.listlayers(path):
+        frame = gpd.read_file(path, layer=layer)
+        if not hasattr(frame, "geometry") or frame.empty:
+            continue
+        value = _column(frame.columns, "susceptibility")
+        if value is None:
+            continue
+        if frame.crs is None:
+            frame = frame.set_crs(epsg=epsg)
+        elif frame.crs.to_epsg() != epsg:
+            frame = frame.to_crs(epsg=epsg)
+        out = frame[[value, "geometry"]].rename(columns={value: "susceptibility_si"})
+        out["susceptibility_si"] = out["susceptibility_si"].astype(float)
+        if float(out["susceptibility_si"].abs().max()) > 1.0:
+            out["susceptibility_si"] = out["susceptibility_si"] / 1000.0
+        for column, default in (
+            ("depth_from_m", 0.0),
+            ("depth_to_m", np.nan),
+            ("tolerance", DEFAULT_TOLERANCE),
+        ):
+            match = next((c for c in frame.columns if str(c).casefold() == column), None)
+            out[column] = frame[match].astype(float) if match is not None else default
+        out["source_layer"] = layer
+        frames.append(out[np.isfinite(out["susceptibility_si"])])
+    if not frames:
+        return None
+    import pandas as pd
+
+    result = gpd.GeoDataFrame(
+        pd.concat(frames, ignore_index=True), geometry="geometry", crs=f"EPSG:{epsg}"
+    )  # ty: ignore[no-matching-overload]
+    result.attrs["source"] = Path(path).name
+    return result
+
+
+def build_for_scope(
+    mesh,
+    active: np.ndarray,
+    paths,
+    *,
+    epsg: int,
+    terrain_of,
+    cell: float,
+    core_depth_m: float,
+    default_reference: float = 0.0,
+    default_lower: float = 0.0,
+    default_upper: float = 1.0,
+) -> ConstraintModel | None:
+    """Reference model and bounds for the active cells of one inversion scope.
+
+    Returns ``None`` when no constraint touches the scope, so the caller keeps its defaults and
+    its "unconstrained" label.
+    """
+
+    from shapely import contains_xy
+
+    paths = tuple(Path(p) for p in paths)
+    if not paths:
+        return None
+    centres = np.asarray(mesh.cell_centers[active], dtype=float)
+    count = len(centres)
+    ground = np.asarray(terrain_of(centres[:, 0], centres[:, 1]), dtype=float)
+    depth = ground - centres[:, 2]
+    reference = np.full(count, float(default_reference))
+    lower = np.full(count, float(default_lower))
+    upper = np.full(count, float(default_upper))
+    touched = np.zeros(count, dtype=bool)
+    sources: list[dict[str, Any]] = []
+    notes: list[str] = []
+    radius = 1.5 * float(cell)
+    for path in paths:
+        if path.suffix.casefold() in TABLE_SUFFIXES:
+            try:
+                points = read_constraint_points(path, epsg=epsg)
+            except (ValueError, OSError) as exc:
+                notes.append(f"{path.name} skipped: {exc}")
+                continue
+            hits = 0
+            for row in points.to_dict("records"):
+                chi = float(row["susceptibility_si"])
+                tol = float(row.get("tolerance", DEFAULT_TOLERANCE))
+                horizontal = np.hypot(
+                    centres[:, 0] - row["easting"], centres[:, 1] - row["northing"]
+                )
+                if math.isfinite(float(row.get("elevation_m", np.nan))):
+                    vertical = np.abs(centres[:, 2] - float(row["elevation_m"]))
+                elif math.isfinite(float(row.get("depth_m", np.nan))):
+                    vertical = np.abs(depth - float(row["depth_m"]))
+                else:
+                    vertical = depth  # a surface reading binds the top cells only
+                # Half a cell: a reading binds the cell layer it sits in, not its neighbours.
+                select = (horizontal <= radius) & (vertical <= 0.5 * float(cell) + 1e-6)
+                if select.any():
+                    hits += int(select.sum())
+                    reference[select] = chi
+                    lower[select] = max(default_lower, chi * (1.0 - tol))
+                    upper[select] = min(default_upper, chi * (1.0 + tol))
+                    touched |= select
+            sources.append(
+                {
+                    "file": path.name,
+                    "kind": "susceptibility readings",
+                    "readings": int(len(points)),
+                    "cells": hits,
+                    "scaled_from_1e-3_si": bool(points.attrs.get("scaled_from_1e_minus_3", False)),
+                }
+            )
+        elif path.suffix.casefold() in VECTOR_SUFFIXES:
+            features = read_constraint_features(path, epsg=epsg)
+            if features is None:
+                notes.append(f"{path.name}: no layer carries a susceptibility attribute; skipped")
+                continue
+            hits = 0
+            for row in features.to_dict("records"):
+                geometry = row["geometry"]
+                if geometry is None or geometry.is_empty:
+                    continue
+                chi = float(row["susceptibility_si"])
+                tol = float(row.get("tolerance", DEFAULT_TOLERANCE))
+                top = float(row.get("depth_from_m", 0.0) or 0.0)
+                bottom = float(row.get("depth_to_m", np.nan))
+                if not math.isfinite(bottom):
+                    bottom = float(core_depth_m)
+                if geometry.geom_type in {"Point", "MultiPoint"}:
+                    select = np.zeros(count, dtype=bool)
+                    for part in getattr(geometry, "geoms", [geometry]):
+                        select |= np.hypot(centres[:, 0] - part.x, centres[:, 1] - part.y) <= radius
+                else:
+                    select = contains_xy(geometry, centres[:, 0], centres[:, 1])
+                select &= (depth >= top) & (depth <= bottom)
+                if select.any():
+                    hits += int(select.sum())
+                    reference[select] = chi
+                    lower[select] = max(default_lower, chi * (1.0 - tol))
+                    upper[select] = min(default_upper, chi * (1.0 + tol))
+                    touched |= select
+            sources.append(
+                {
+                    "file": path.name,
+                    "kind": "mapped bodies with susceptibility",
+                    "features": int(len(features)),
+                    "cells": hits,
+                }
+            )
+    if not touched.any():
+        return ConstraintModel(reference, lower, upper, 0, tuple(sources), tuple(notes))
+    lower = np.minimum(lower, upper)
+    return ConstraintModel(
+        reference, lower, upper, int(touched.sum()), tuple(sources), tuple(notes)
+    )
+
+
+def sanitize_name(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]+", "_", text).strip("_")

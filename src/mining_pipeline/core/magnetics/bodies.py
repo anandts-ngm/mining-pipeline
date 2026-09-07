@@ -22,6 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
+from mining_pipeline.core.magnetics import units
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 
 BODY_LEVELS: tuple[float, ...] = (90.0, 97.0)
@@ -36,18 +37,54 @@ QUANTITY_COLOURS: dict[str, tuple[tuple[float, float, float], tuple[float, float
 }
 
 
-def body_colour(quantity=None, percentile=None, index: int = 0) -> tuple[float, float, float]:
+#: Absolute-cutoff shells: the quantity's hue, lighter for the lower cutoffs.
+ABSOLUTE_SHADES: dict[str, tuple[tuple[float, float, float], ...]] = {
+    "mvi_amplitude": ((0.99, 0.88, 0.66), (0.97, 0.66, 0.30), (0.78, 0.25, 0.08)),
+    "susceptibility": ((0.80, 0.90, 0.98), (0.45, 0.68, 0.92), (0.12, 0.32, 0.68)),
+}
+
+
+def body_colour(
+    quantity=None,
+    percentile=None,
+    index: int = 0,
+    *,
+    level_kind: str = "percentile",
+    rank: int = 0,
+) -> tuple[float, float, float]:
     """Display colour for one body surface, consistent across scene, atlas and QGIS.
 
     The two quantities are told apart by hue and the two levels by shade, so a reader never has to
     check a legend to know whether an orange shell is magnetisation amplitude or susceptibility.
+    Absolute-cutoff shells take the same hue in a lighter-to-darker run by ``rank``.
     """
 
+    if level_kind == "absolute":
+        absolute = ABSOLUTE_SHADES.get(str(quantity or "").casefold())
+        if absolute is None:
+            return BODY_COLOURS[index % len(BODY_COLOURS)]
+        return absolute[int(rank) % len(absolute)]
     shades = QUANTITY_COLOURS.get(str(quantity or "").casefold())
     if shades is None:
         return BODY_COLOURS[index % len(BODY_COLOURS)]
     core = percentile is not None and float(percentile) >= max(BODY_LEVELS)
     return shades[1] if core else shades[0]
+
+
+def level_tag(body: dict) -> str:
+    """``p97`` for a percentile shell, ``0.02 SI shell`` for an absolute cutoff."""
+
+    percentile = body.get("percentile")
+    if percentile is not None:
+        return f"p{int(float(percentile))}"
+    return f"{float(body.get('level') or 0.0):.3g} SI shell"
+
+
+def body_label(body: dict, field_nt: float | None = None) -> str:
+    """Scene and project label: scope, quantity, level and the cutoff in SI and A/m."""
+
+    level = float(body.get("level") or 0.0)
+    return f"{body.get('scope', '')} {body.get('quantity', '')} {level_tag(body)} (>= {units.si_and_a_per_m(level, field_nt)})"
 
 
 #: GeoPackage layer holding each body as a MultiPolygon Z surface.
@@ -64,7 +101,7 @@ BODY_CAVEAT = (
 class IsoBody:
     quantity: str
     level: float
-    percentile: float
+    percentile: float | None
     vertex_count: int
     face_count: int
     volume_m3: float
@@ -77,6 +114,10 @@ class IsoBody:
     ply: str
     obj: str
     volume_basis: str = "closed surface"
+    level_kind: str = "percentile"
+    level_tag: str = ""
+    label: str = ""
+    rank: int = 0
 
 
 def build_regular_grid(centres, widths, values, *, cell: float):
@@ -266,7 +307,13 @@ MIN_STRIKE_ELONGATION = 1.3
 
 
 def part_metrics(
-    surface, terrain_of, *, min_cells: int = MIN_PART_CELLS, voxels=None
+    surface,
+    terrain_of,
+    *,
+    min_cells: int = MIN_PART_CELLS,
+    voxels=None,
+    vector_grids=None,
+    field=None,
 ) -> list[dict]:
     """Measure every connected part of an isosurface, largest first.
 
@@ -278,7 +325,10 @@ def part_metrics(
     ``voxels`` is ``(grid, origin, cell, level)``, the regular grid the surface was contoured
     from. With it, a part whose mesh is not watertight (decimated, or cut by the model floor or
     the survey edge) still gets a volume: the connected voxel region above the threshold under
-    its vertices, flagged in ``volume_basis`` as a lower bound.
+    its vertices, flagged in ``volume_basis`` as a lower bound. ``vector_grids`` are the three
+    magnetisation components painted on the same grid and ``field`` the inducing field
+    ``(amplitude_nt, inclination_deg, declination_deg)``; with both, each part reports its mean
+    magnetisation direction, its angle to the field and an apparent Koenigsberger ratio.
     """
 
     import numpy as np
@@ -311,11 +361,13 @@ def part_metrics(
         length, width = float(np.ptp(projected[:, 0])), float(np.ptp(projected[:, 1]))
         elongation = length / width if width > 0 else float("inf")
         volume, basis = _part_volume(component, closed, points, regions)
+        direction = _part_direction(points, regions, vector_grids, field)
         parts.append(
             {
                 "volume_m3": volume,
                 "volume_basis": basis,
                 "closed": closed,
+                **direction,
                 "face_count": int(component.n_cells),
                 "depth_to_top_m": float(np.nanmin(depth))
                 if np.isfinite(depth).any()
@@ -381,6 +433,16 @@ def _part_volume(component, closed: bool, points, regions) -> tuple[float, str]:
         return float(abs(component.volume)), "closed surface"
     if regions is None:
         return float("nan"), "open surface, not measured"
+    region = _region_of(points, regions)
+    if region is None:
+        return float("nan"), "open surface, no voxel region under it"
+    labels, _origin, cell = regions
+    return float((labels == region).sum()) * cell**3, OPEN_VOLUME_BASIS
+
+
+def _region_of(points, regions) -> int | None:
+    """The labelled voxel region most of a part's vertices sit on, or None."""
+
     labels, origin, cell = regions
     nz, ny, nx = labels.shape
     # Grid values sit at origin + index * cell (see extract_isosurface), so round, not floor.
@@ -390,9 +452,52 @@ def _part_volume(component, closed: bool, points, regions) -> tuple[float, str]:
     hits = labels[iz, iy, ix]
     hits = hits[hits > 0]
     if not hits.size:
-        return float("nan"), "open surface, no voxel region under it"
-    region = int(np.argmax(np.bincount(hits)))
-    return float((labels == region).sum()) * cell**3, OPEN_VOLUME_BASIS
+        return None
+    return int(np.argmax(np.bincount(hits)))
+
+
+_NO_DIRECTION = {
+    "mean_inclination_deg": None,
+    "mean_declination_deg": None,
+    "angle_to_field_deg": None,
+    "apparent_koenigsberger": None,
+    "amplitude_a_per_m_mean": None,
+}
+
+
+def _part_direction(points, regions, vector_grids, field) -> dict:
+    """Mean magnetisation of the voxels a part bounds, read against the inducing field.
+
+    Inclination is positive down, declination clockwise from north. The angle to the field
+    and the across-to-along ratio (an apparent Koenigsberger ratio) are what tell an induced
+    body from a remanent one; a scalar model has no direction and reports None.
+    """
+
+    if regions is None or vector_grids is None or field is None:
+        return dict(_NO_DIRECTION)
+    region = _region_of(points, regions)
+    if region is None:
+        return dict(_NO_DIRECTION)
+    labels = regions[0]
+    mask = labels == region
+    vectors = np.column_stack([np.asarray(grid, dtype=float)[mask] for grid in vector_grids])
+    summary = units.mean_direction(vectors)
+    if summary is None:
+        return dict(_NO_DIRECTION)
+    inclination, declination, mean = summary
+    unit = units.field_unit_vector(float(field[1]), float(field[2]))
+    norm = float(np.linalg.norm(mean))
+    along = float(mean @ unit)
+    across = float(np.linalg.norm(mean - along * unit))
+    finite = vectors[np.isfinite(vectors).all(axis=1)]
+    amplitude = float(np.mean(np.linalg.norm(finite, axis=1))) if len(finite) else float("nan")
+    return {
+        "mean_inclination_deg": float(inclination),
+        "mean_declination_deg": float(declination),
+        "angle_to_field_deg": float(np.degrees(np.arccos(np.clip(along / norm, -1.0, 1.0)))),
+        "apparent_koenigsberger": float(min(across / max(abs(along), 1e-9 * norm), 99.0)),
+        "amplitude_a_per_m_mean": float(units.magnetisation_a_per_m(amplitude, float(field[0]))),
+    }
 
 
 def _summed_volume(parts) -> float:
@@ -486,6 +591,11 @@ def write_scope_bodies(
     max_depth_m: float | None = None,
     footprint_geometry=None,
     footprint_basis: str | None = None,
+    sensitivity: dict[str, np.ndarray] | None = None,
+    min_sensitivity_percentile: float | None = None,
+    absolute_levels_si: Sequence[float] = (),
+    vector_components=None,
+    inducing_field: tuple[float, float, float] | None = None,
 ) -> tuple[Path, ...]:
     """Write isosurfaces, footprints and a manifest for one inversion scope.
 
@@ -494,7 +604,11 @@ def write_scope_bodies(
     than ``max_depth_m`` below ground or in columns outside ``footprint_geometry`` (the survey
     coverage) are blanked first, so the percentile levels and the bodies describe the constrained
     core of the model rather than its padding. ``footprint_basis`` names where that geometry
-    came from, for the manifest.
+    came from, for the manifest. ``sensitivity`` per quantity with ``min_sensitivity_percentile``
+    blanks the least-constrained cells before contouring, the same cutoff the voxel view uses, so a
+    shell never extends into ground the data do not see. ``absolute_levels_si`` adds shells at
+    fixed cutoffs beside the percentile ones. ``vector_components`` with ``inducing_field`` give
+    every part of a magnetisation-amplitude body its mean direction.
     """
 
     import pandas as pd
@@ -505,6 +619,9 @@ def write_scope_bodies(
     output_dir.mkdir(parents=True, exist_ok=True)
     outputs: list[Path] = []
     bodies: list[IsoBody] = []
+    stems: list[str] = []
+    cells_blanked: dict[str, int] = {}
+    field_nt = float(inducing_field[0]) if inducing_field is not None else None
     body_rows: list[dict] = []
     part_rows: list[dict] = []
     body_parts: dict[str, list[dict]] = {}
@@ -512,6 +629,14 @@ def write_scope_bodies(
     grids_meta = {}
     for quantity, values in quantities.items():
         values = np.asarray(values, dtype=float)
+        if sensitivity and quantity in sensitivity and min_sensitivity_percentile:
+            weights = np.asarray(sensitivity[quantity], dtype=float)
+            finite_weights = weights[np.isfinite(weights)]
+            if finite_weights.size:
+                threshold = float(np.percentile(finite_weights, float(min_sensitivity_percentile)))
+                weak = ~(weights >= threshold) & np.isfinite(values)
+                cells_blanked[quantity] = int(weak.sum())
+                values = np.where(weak, np.nan, values)
         finite = values[np.isfinite(values)]
         if finite.size < 8:
             continue
@@ -529,25 +654,55 @@ def write_scope_bodies(
             "cell_m": spacing,
             "shape_zyx": list(grid.shape),
         }
-        for percentile in levels:
-            level = float(np.percentile(finite, percentile))
+        level_specs: list[tuple[str, float | None, float]] = [
+            ("percentile", float(percentile), float(np.percentile(finite, percentile)))
+            for percentile in levels
+        ]
+        for cutoff in absolute_levels_si:
+            cutoff = float(cutoff)
+            # A cutoff below the median would wrap most of the model; above the maximum, nothing.
+            if finite.min() < cutoff < finite.max() and float((finite >= cutoff).mean()) < 0.5:
+                level_specs.append(("absolute", None, cutoff))
+        vector_grids = None
+        if quantity == "mvi_amplitude" and vector_components is not None and inducing_field:
+            components = np.asarray(vector_components, dtype=float).reshape(-1, 3)
+            vector_grids = tuple(
+                build_regular_grid(centres, widths, components[:, axis], cell=cell)[0]
+                for axis in range(3)
+            )
+        absolute_rank = 0
+        for level_kind, percentile, level in level_specs:
             if level <= 0 and quantity != "susceptibility":
                 continue
             surface = extract_isosurface(grid, origin, spacing, level)
             if surface is None or surface.n_cells == 0:
                 continue
-            stem = f"{scope}_{quantity}_p{int(percentile):02d}_Body_v01"
+            if level_kind == "percentile" and percentile is not None:
+                stem = f"{scope}_{quantity}_p{int(percentile):02d}_Body_v01"
+            else:
+                stem = f"{scope}_{quantity}_si{level:.3f}".replace(".", "p") + "_Body_v01"
             ply = output_dir / f"{stem}.ply"
             obj = output_dir / f"{stem}.obj"
             surface.save(ply, binary=True)
             _write_obj(surface, obj, name=stem)
             outputs.extend((ply, obj))
             points = np.asarray(surface.points)
-            measured = part_metrics(surface, terrain_of, voxels=(grid, origin, spacing, level))
+            measured = part_metrics(
+                surface,
+                terrain_of,
+                voxels=(grid, origin, spacing, level),
+                vector_grids=vector_grids,
+                field=inducing_field,
+            )
             watertight = surface.n_open_edges == 0
             volume = float(abs(surface.volume)) if watertight else _summed_volume(measured)
             footprint = footprints(grid, origin, spacing, level, terrain_of, epsg=epsg)
-            footprint = footprint.assign(quantity=quantity, percentile=float(percentile), body=stem)
+            footprint = footprint.assign(
+                quantity=quantity,
+                percentile=float(percentile) if percentile is not None else np.nan,
+                level_kind=level_kind,
+                body=stem,
+            )
             footprint_frames.append(footprint)
             depth_to_top = (
                 float(np.nanmin(footprint["depth_to_top_m"])) if len(footprint) else float("nan")
@@ -555,7 +710,7 @@ def write_scope_bodies(
             body = IsoBody(
                 quantity=quantity,
                 level=level,
-                percentile=float(percentile),
+                percentile=percentile,
                 vertex_count=int(surface.n_points),
                 face_count=int(surface.n_cells),
                 volume_m3=volume,
@@ -570,8 +725,23 @@ def write_scope_bodies(
                 volume_basis="closed surface"
                 if watertight
                 else "sum of parts; " + OPEN_VOLUME_BASIS,
+                level_kind=level_kind,
+                level_tag=level_tag({"percentile": percentile, "level": level}),
+                label=body_label(
+                    {
+                        "scope": scope,
+                        "quantity": quantity,
+                        "percentile": percentile,
+                        "level": level,
+                    },
+                    field_nt,
+                ),
+                rank=absolute_rank if level_kind == "absolute" else 0,
             )
+            if level_kind == "absolute":
+                absolute_rank += 1
             bodies.append(body)
+            stems.append(stem)
             body_parts[stem] = measured
             faces = np.asarray(surface.faces).reshape(-1, 4)[:, 1:]
             body_rows.append(
@@ -590,7 +760,8 @@ def write_scope_bodies(
                         "body": stem,
                         "scope": scope,
                         "quantity": quantity,
-                        "percentile": float(percentile),
+                        "percentile": percentile,
+                        "level_kind": level_kind,
                         **_json_safe(part),
                     }
                 )
@@ -636,19 +807,28 @@ def write_scope_bodies(
                     "scope": scope,
                     "crs_epsg": epsg,
                     "levels_percentile": list(levels),
+                    "levels_absolute_si": list(absolute_levels_si),
+                    "display_cutoff": {
+                        "min_sensitivity_percentile": min_sensitivity_percentile,
+                        "cells_blanked": cells_blanked,
+                    },
+                    "inducing_field": (
+                        {
+                            "amplitude_nt": float(inducing_field[0]),
+                            "inclination_deg": float(inducing_field[1]),
+                            "declination_deg": float(inducing_field[2]),
+                        }
+                        if inducing_field is not None
+                        else None
+                    ),
                     "smoothing_cells": smoothing_cells,
                     "core_depth_m": max_depth_m,
                     "footprint_basis": footprint_basis,
                     "terrain_median_m": terrain_median,
                     "grids": grids_meta,
                     "bodies": [
-                        {
-                            **asdict(body),
-                            "parts": body_parts.get(
-                                f"{scope}_{body.quantity}_p{int(body.percentile):02d}_Body_v01", []
-                            ),
-                        }
-                        for body in bodies
+                        {**asdict(body), "parts": body_parts.get(stem, [])}
+                        for body, stem in zip(bodies, stems, strict=True)
                     ],
                     "bodies_geopackage": (
                         f"{scope}_Inversion_Bodies_v01.gpkg" if body_rows else None
@@ -763,6 +943,10 @@ def load_bodies(inversion_dir: Path) -> list[dict]:
             body["terrain_median_m"] = manifest.get("terrain_median_m")
             body["core_depth_m"] = manifest.get("core_depth_m")
             body["path"] = manifest_path.parent / body["ply"]
+            body["field_nt"] = (manifest.get("inducing_field") or {}).get("amplitude_nt")
+            body.setdefault("level_kind", "percentile")
+            body.setdefault("level_tag", level_tag(body))
+            body.setdefault("label", body_label(body, body["field_nt"]))
             if body["path"].is_file():
                 bodies.append(body)
     return bodies
@@ -865,6 +1049,8 @@ def bodies_from_models(
     outputs: list[Path] = []
     for scope_dir in sorted(path for path in Path(inversion_dir).iterdir() if path.is_dir()):
         quantities: dict[str, np.ndarray] = {}
+        sensitivities: dict[str, np.ndarray] = {}
+        vector_components = None
         centres = widths = None
         for stem, array_name, quantity in (
             ("Scalar_Susceptibility_Model", "susceptibility_si", "susceptibility"),
@@ -877,6 +1063,17 @@ def bodies_from_models(
             if array_name not in grid.cell_data:
                 continue
             values = np.asarray(grid.cell_data[array_name], dtype=float)
+            if "sensitivity" in grid.cell_data:
+                sensitivities[quantity] = np.asarray(grid.cell_data["sensitivity"], dtype=float)
+            if quantity == "mvi_amplitude" and all(
+                f"magnetization_{axis}_si" in grid.cell_data for axis in "xyz"
+            ):
+                vector_components = np.column_stack(
+                    [
+                        np.asarray(grid.cell_data[f"magnetization_{axis}_si"], dtype=float)
+                        for axis in "xyz"
+                    ]
+                )
             if centres is None:
                 centres = np.asarray(grid.cell_centers().points, dtype=float)
                 edge = np.cbrt(np.abs(np.asarray(grid.compute_cell_sizes()["Volume"], dtype=float)))
@@ -895,6 +1092,22 @@ def bodies_from_models(
         max_depth_m, footprint, basis = _scope_constraints(
             scope_dir, footprints.get(scope_dir.name)
         )
+        metadata = scope_metadata(scope_dir)
+        field = metadata.get("inducing_field") or {}
+        inducing_field = (
+            (
+                float(field["amplitude_nt"]),
+                float(field["inclination_deg"]),
+                float(field["declination_deg"]),
+            )
+            if {"amplitude_nt", "inclination_deg", "declination_deg"} <= set(field)
+            else None
+        )
+        cutoff = (metadata.get("display_cutoff") or {}).get("min_sensitivity_percentile")
+        if cutoff is None:
+            cutoff = (metadata.get("depth_of_investigation") or {}).get(
+                "display_min_sensitivity_percentile"
+            )
         outputs.extend(
             write_scope_bodies(
                 centres=centres,
@@ -909,9 +1122,26 @@ def bodies_from_models(
                 max_depth_m=max_depth_m,
                 footprint_geometry=footprint,
                 footprint_basis=basis,
+                sensitivity=sensitivities or None,
+                min_sensitivity_percentile=float(cutoff) if cutoff is not None else None,
+                absolute_levels_si=tuple(metadata.get("body_absolute_levels_si") or ()),
+                vector_components=vector_components,
+                inducing_field=inducing_field,
             )
         )
     return tuple(outputs)
+
+
+def scope_metadata(scope_dir: Path) -> dict:
+    """The inversion metadata written beside a scope's models, or an empty dict."""
+
+    path = Path(scope_dir) / f"{Path(scope_dir).name}_Inversion_Metadata_v01.json"
+    if not path.is_file():
+        return {}
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 def read_surface(path: Path):
@@ -952,11 +1182,20 @@ def write_scene_html(
     for index, body in enumerate(bodies):
         points, faces = read_surface(body["path"])
         all_points.append(points)
-        colour = body_colour(body.get("quantity"), body.get("percentile"), index)
+        level_kind = str(body.get("level_kind") or "percentile")
+        colour = body_colour(
+            body.get("quantity"),
+            body.get("percentile"),
+            index,
+            level_kind=level_kind,
+            rank=int(body.get("rank") or 0),
+        )
         body_records.append(
             {
-                "name": f"{body['scope']} {body['quantity']} p{int(body['percentile'])} "
-                f"(>= {body['level']:.4g})",
+                "name": body.get("label") or body_label(body, body.get("field_nt")),
+                "level_kind": level_kind,
+                "level_tag": body.get("level_tag") or level_tag(body),
+                "visible_default": level_kind != "absolute",
                 "colour": list(colour),
                 "vertices": base64.b64encode(points.astype("<f4").tobytes()).decode("ascii"),
                 "faces": base64.b64encode(faces.astype("<u4").tobytes()).decode("ascii"),
@@ -1147,7 +1386,7 @@ function normals(v,f){const n=new Float32Array(v.length);for(let i=0;i<f.length;
 const meshes=[];
 S.bodies.forEach((bd,i)=>{const v=b64f(bd.vertices);const f=b64u(bd.faces);const idx=new Uint16Array(f.length);let ok=v.length/3<65536;for(let k=0;k<f.length;k++)idx[k]=f[k];
  const m={name:bd.name,colour:bd.colour,vb:buf(v),nb:buf(normals(v,f)),ib:buf(ok?idx:f,gl.ELEMENT_ARRAY_BUFFER),count:f.length,type:ok?gl.UNSIGNED_SHORT:gl.UNSIGNED_INT,visible:true,uint:!ok};
- if(!ok){gl.getExtension('OES_element_index_uint');}meshes.push(m);visible[i]=true;});
+ if(!ok){gl.getExtension('OES_element_index_uint');}meshes.push(m);visible[i]=bd.visible_default!==false;});
 const SZ=S.surface_elevation_m;
 const surfaces=(S.surfaces||[]).map(sd=>{const ex=sd.extent;
  const v=new Float32Array([ex[0],ex[1],SZ, ex[2],ex[1],SZ, ex[2],ex[3],SZ, ex[0],ex[3],SZ]);const uv=new Float32Array([0,1, 1,1, 1,0, 0,0]);const n=new Float32Array([0,0,1,0,0,1,0,0,1,0,0,1]);
@@ -1173,9 +1412,9 @@ gridVerts.push(GEXT[0],GEXT[1],SZ, GEXT[2],GEXT[1],SZ, GEXT[2],GEXT[1],SZ, GEXT[
 const groundGrid={vb:buf(new Float32Array(gridVerts)),count:gridVerts.length/3};
 // One dropper per measured part: a vertical line from its shallowest point up to the ground.
 const parts=[];
-S.bodies.forEach((bd,bi)=>{(bd.parts||[]).forEach(pt=>{
+S.bodies.forEach((bd,bi)=>{if(bd.level_kind==='absolute')return;(bd.parts||[]).forEach(pt=>{
   if(pt.top_elevation_m==null||pt.ground_elevation_m==null)return;
-  const label=`${bd.quantity||bd.name} p${bd.percentile==null?'':bd.percentile.toFixed(0)} #${pt.part}`;
+  const label=`${bd.quantity||bd.name} ${bd.level_tag||''} #${pt.part}`;
   parts.push({body:bi,name:bd.name,label:label,colour:bd.colour,p:pt,
               size:(pt.strike_length_m||0)*(pt.across_strike_width_m||0)*(pt.vertical_extent_m||0)});});});
 // Every part is listed, but labelling all of them buries the model; rank by size and mark the
@@ -1197,6 +1436,15 @@ parts.forEach(p=>{const q=p.p;const az=q.strike_azimuth_deg,len=q.strike_length_
  strikeVerts.push(q.centroid_easting_m-dx,q.centroid_northing_m-dy,z,
                   q.centroid_easting_m+dx,q.centroid_northing_m+dy,z);});
 const strikes=strikeVerts.length?{vb:buf(new Float32Array(strikeVerts)),count:strikeVerts.length/3}:null;
+// Magnetisation direction: one arrow per part of the vector model, from the centroid along the
+// part's mean magnetisation (inclination down-positive), with a small head; induced bodies point
+// along the inducing field, remanent ones do not.
+const arrowVerts=[];parts.forEach(p=>{const q=p.p;p.arrowOk=q.mean_inclination_deg!=null&&q.mean_declination_deg!=null&&q.centroid_elevation_m!=null;if(!p.arrowOk)return;
+ const inc=q.mean_inclination_deg*Math.PI/180,dec=q.mean_declination_deg*Math.PI/180;const L=Math.max(60,(q.strike_length_m||100)*0.6);
+ const dx=Math.cos(inc)*Math.sin(dec)*L,dy=Math.cos(inc)*Math.cos(dec)*L,dz=-Math.sin(inc)*L;const cx=q.centroid_easting_m,cy=q.centroid_northing_m,cz=q.centroid_elevation_m;
+ const tx=cx+dx,ty=cy+dy,tz=cz+dz;const hx=cx+dx*0.8,hy=cy+dy*0.8,hz=cz+dz*0.8;const s=L*0.08;
+ arrowVerts.push(cx,cy,cz,tx,ty,tz, tx,ty,tz,hx+s,hy,hz, tx,ty,tz,hx-s,hy,hz);});
+const arrows=arrowVerts.length?{vb:buf(new Float32Array(arrowVerts)),count:arrowVerts.length/3}:null;let showArrows=true;
 let selected=-1;let currentMvp=null,viewW=1,viewH=1;
 function mulVec(m,v){const o=[0,0,0,0];for(let i=0;i<4;i++){let s=0;for(let j=0;j<4;j++)s+=m[j*4+i]*v[j];o[i]=s;}return o;}
 function project(e,n,z){if(!currentMvp)return null;const c=mulVec(currentMvp,[e-O[0],n-O[1],(z-O[2])*vexag,1]);
@@ -1219,6 +1467,7 @@ function draw(){const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width
  gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,0.95,0.2,0.2,1);gl.uniform1f(U.alpha,1.0);gl.disableVertexAttribArray(A.n);gl.vertexAttrib3f(A.n,0,0,1);lines.forEach(l=>{gl.bindBuffer(gl.ARRAY_BUFFER,l.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINE_STRIP,0,l.count);});
  if(showOverlays){gl.uniform1f(U.alpha,0.95);overlayBufs.forEach(l=>{gl.uniform4f(U.col,l.col[0],l.col[1],l.col[2],1);gl.bindBuffer(gl.ARRAY_BUFFER,l.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINE_STRIP,0,l.count);});}
  if(showGround){gl.uniform4f(U.col,0.55,0.72,0.88,1);gl.uniform1f(U.alpha,0.5);gl.bindBuffer(gl.ARRAY_BUFFER,groundGrid.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,groundGrid.count);}
+ if(arrows&&showArrows){gl.uniform4f(U.col,0.95,0.35,0.95,1);gl.uniform1f(U.alpha,0.95);gl.bindBuffer(gl.ARRAY_BUFFER,arrows.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,arrows.count);}
  if(droppers&&showDepths){gl.uniform4f(U.col,1.0,0.88,0.54,1);gl.uniform1f(U.alpha,0.95);gl.bindBuffer(gl.ARRAY_BUFFER,droppers.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);
   parts.forEach((p,i)=>{if(shown(p,i))gl.drawArrays(gl.LINES,i*2,2);});}
  if(strikes&&showStrikes){gl.uniform4f(U.col,0.35,0.94,0.55,1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,strikes.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);
@@ -1247,11 +1496,12 @@ const hud=document.getElementById('hud');let html=`<h1>${S.project} - magnetic i
 html+=`<div class="row"><label>Vertical exaggeration <input id="vex" type="range" min="1" max="4" step="0.1" value="1"></label></div>`;
 html+=`<div class="row"><label>Surface image opacity <input id="alp" type="range" min="0" max="1" step="0.05" value="0.6"></label></div>`;
 if(S.surfaces&&S.surfaces.length){html+=`<div class="row"><label>Draped image <select id="drape">${S.surfaces.map((sd,i)=>`<option value="${i}">${sd.name}</option>`).join('')}<option value="-1">None</option></select></label></div>`;}
-S.bodies.forEach((bd,i)=>{const c=bd.colour.map(v=>Math.round(v*255));html+=`<label><input type="checkbox" data-i="${i}" checked><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${bd.name}${bd.depth_to_top_m!=null&&isFinite(bd.depth_to_top_m)?` - top ${bd.depth_to_top_m.toFixed(0)} m below ground`:''}</label>`;});
+S.bodies.forEach((bd,i)=>{const c=bd.colour.map(v=>Math.round(v*255));html+=`<label><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${bd.name}${bd.depth_to_top_m!=null&&isFinite(bd.depth_to_top_m)?` - top ${bd.depth_to_top_m.toFixed(0)} m below ground`:''}</label>`;});
 html+=`<div class="row"><label><input id="grd" type="checkbox" checked> Ground grid and coordinates</label></div>`;
 if(S.overlays&&S.overlays.length){html+=`<div class="row"><label><input id="ovl" type="checkbox" checked> Delivered interpretation outlines</label></div>`;S.overlays.forEach(ov=>{html+=`<div class="row" style="font-size:11px;opacity:0.85">${ov.title}</div>`;ov.classes.forEach(c=>{const k=c.colour.map(v=>Math.round(v*255));html+=`<div class="row" style="font-size:11px"><span class="sw" style="background:rgb(${k[0]},${k[1]},${k[2]})"></span>${c.label} (${c.count})</div>`;});});}
 html+=`<div class="row"><label><input id="dep" type="checkbox" checked> Depth-to-top droppers</label></div>`;
 html+=`<div class="row"><label><input id="stk" type="checkbox" checked> Strike bars and azimuth</label></div>`;
+if(arrows){html+=`<div class="row"><label><input id="arw" type="checkbox" checked> Magnetisation direction arrows (vector model)</label></div>`;}
 html+=`<div class="row"><label><input id="all" type="checkbox"> Label every part, not the largest ${LABELLED}</label></div>`;
 hud.innerHTML=html;
 document.getElementById('vex').addEventListener('input',e=>{vexag=parseFloat(e.target.value);draw();});document.getElementById('alp').addEventListener('input',e=>{surfaceAlpha=parseFloat(e.target.value);draw();});
@@ -1260,6 +1510,7 @@ document.getElementById('grd').addEventListener('change',e=>{showGround=e.target
 const ovl=document.getElementById('ovl');if(ovl){ovl.addEventListener('change',e=>{showOverlays=e.target.checked;draw();});}
 document.getElementById('dep').addEventListener('change',e=>{showDepths=e.target.checked;draw();});
 document.getElementById('stk').addEventListener('change',e=>{showStrikes=e.target.checked;draw();});
+const arw=document.getElementById('arw');if(arw){arw.addEventListener('change',e=>{showArrows=e.target.checked;draw();});}
 document.getElementById('all').addEventListener('change',e=>{labelAll=e.target.checked;draw();});
 const panel=document.getElementById('panel');
 if(parts.length){
@@ -1267,10 +1518,11 @@ if(parts.length){
   return `<tr data-i="${i}"><td class="l"><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${p.label}</td>`
    +`<td>${q.volume_m3==null?'-':(q.volume_m3/1e6).toFixed(1)+(q.closed?'':'*')}</td><td>${fmt(q.strike_length_m)}</td><td>${fmt(q.across_strike_width_m)}</td><td>${fmt(q.vertical_extent_m)}</td>`
    +`<td>${fmt(q.depth_to_top_m)}</td><td>${fmt(q.depth_to_base_m)}</td><td>${q.strike_azimuth_deg==null?'-':fmt(q.strike_azimuth_deg)}</td><td>${fmt(q.elongation,1)}</td>`
+   +`<td>${q.mean_inclination_deg==null?'-':fmt(q.mean_inclination_deg)+'/'+fmt(q.mean_declination_deg)}</td><td>${q.apparent_koenigsberger==null?'-':fmt(q.apparent_koenigsberger,2)}</td>`
    +`<td>${fmt(q.centroid_easting_m)}</td><td>${fmt(q.centroid_northing_m)}</td></tr>`;}).join('');
  panel.innerHTML=`<h2>Measured parts (${parts.length}) by body, largest first - click a row to isolate it</h2>`
-  +`<table><thead><tr><th class="l" title="Body (quantity and threshold) and the part number within it, largest first">Body / part</th><th title="Space enclosed by the part's surface, million cubic metres; * = counted from model voxels because the surface is open (lower bound)">Volume Mm3</th><th title="Extent along strike: the part's long axis in plan">Length m</th><th title="Extent across strike: the part's short axis in plan">Width m</th><th title="Vertical extent, top to base">Height m</th><th title="Depth of the shallowest point below the ground directly above it">Top m</th><th title="Depth of the deepest point below the ground directly above it">Base m</th><th title="Strike azimuth of the long axis, degrees clockwise from north (0-180); - when the part is too round">Az deg</th><th title="Length to width ratio; how well one direction describes the part">L:W</th><th title="Plan centroid, projected metres">Easting</th><th title="Plan centroid, projected metres">Northing</th></tr></thead><tbody>${rows}</tbody></table>`
-  +`<div class="note"><b>Columns.</b> Volume: space enclosed by the part's surface, in million cubic metres (Mm3); * marks a part whose smoothed surface is open (decimated, or cut at the ${fmt(S.core_depth_m)} m core-depth floor or the survey edge), so its volume is counted from the model voxels above the threshold and is a lower bound. Length: extent along strike, the part's long axis in plan. Width: extent across strike. Height: vertical extent from top to base. Top and Base: depth below the ground directly above the part. Az: strike azimuth of the long axis, degrees clockwise from north (0-180); a part rounder than ${fmt(S.min_strike_elongation,1)}:1 has no meaningful long axis, so it reads - and gets no strike bar. L:W: length divided by width, how well one direction describes the part. Easting and Northing: plan centroid in projected metres. Hover a column heading for the same key.</div>`;
+  +`<table><thead><tr><th class="l" title="Body (quantity and threshold) and the part number within it, largest first">Body / part</th><th title="Space enclosed by the part's surface, million cubic metres; * = counted from model voxels because the surface is open (lower bound)">Volume Mm3</th><th title="Extent along strike: the part's long axis in plan">Length m</th><th title="Extent across strike: the part's short axis in plan">Width m</th><th title="Vertical extent, top to base">Height m</th><th title="Depth of the shallowest point below the ground directly above it">Top m</th><th title="Depth of the deepest point below the ground directly above it">Base m</th><th title="Strike azimuth of the long axis, degrees clockwise from north (0-180); - when the part is too round">Az deg</th><th title="Length to width ratio; how well one direction describes the part">L:W</th><th title="Mean magnetisation direction of the part in the vector model: inclination (down-positive) / declination (clockwise from north), degrees">Mag dir</th><th title="Apparent Koenigsberger ratio: across-field to along-field magnetisation; well above 1 suggests remanence">Q</th><th title="Plan centroid, projected metres">Easting</th><th title="Plan centroid, projected metres">Northing</th></tr></thead><tbody>${rows}</tbody></table>`
+  +`<div class="note"><b>Columns.</b> Volume: space enclosed by the part's surface, in million cubic metres (Mm3); * marks a part whose smoothed surface is open (decimated, or cut at the ${fmt(S.core_depth_m)} m core-depth floor or the survey edge), so its volume is counted from the model voxels above the threshold and is a lower bound. Length: extent along strike, the part's long axis in plan. Width: extent across strike. Height: vertical extent from top to base. Top and Base: depth below the ground directly above the part. Az: strike azimuth of the long axis, degrees clockwise from north (0-180); a part rounder than ${fmt(S.min_strike_elongation,1)}:1 has no meaningful long axis, so it reads - and gets no strike bar. L:W: length divided by width, how well one direction describes the part. Mag dir: the part's mean magnetisation direction in the vector model, inclination (down-positive) / declination (clockwise from north); Q: across-field to along-field magnetisation, an apparent Koenigsberger ratio, well above 1 suggests remanence (scalar bodies show -). Easting and Northing: plan centroid in projected metres. Hover a column heading for the same key.</div>`;
  panel.querySelectorAll('tbody tr').forEach(tr=>tr.addEventListener('click',()=>{
   const i=parseInt(tr.dataset.i,10);selected=selected===i?-1:i;
   panel.querySelectorAll('tbody tr').forEach(o=>o.classList.remove('sel'));

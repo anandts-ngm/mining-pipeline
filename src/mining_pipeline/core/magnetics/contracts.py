@@ -77,6 +77,17 @@ class CampaignSettings:
     #: Upper bound on held-out lines in the leave-one-line-out gridding cross-validation; each
     #: held-out line costs one equivalent-source fit. 0 means every line.
     lolo_max_lines: int = 12
+    #: Absolute isosurface cutoffs (SI effective susceptibility) drawn beside the percentile
+    #: shells, so two surveys can be compared on the same thresholds.
+    body_absolute_levels_si: tuple[float, ...] = (0.01, 0.02, 0.05)
+    #: Euler deconvolution structural indices tried for independent depth estimates.
+    euler_structural_indices: tuple[float, ...] = (1.0, 2.0, 3.0)
+    euler_window_cells: int = 11
+    #: Across-strike model sections drawn through the largest cores.
+    section_count: int = 4
+    #: Reduction to the pole is drawn whenever the field is steeper than this; below it the
+    #: operator is unstable and the sheet is withheld rather than caveated.
+    reduced_to_pole_min_inclination_deg: float = 45.0
 
 
 @dataclass(frozen=True)
