@@ -86,7 +86,7 @@ def test_readings_are_placed_along_the_line_at_their_pseudo_depth(tmp_path):
     first = readings.iloc[0]
     # x = -50 sits at station -50: easting 599 950, on the line, 12.5 m below the ground there.
     assert (first["x_m"], first["easting"], first["northing"]) == (-50.0, 599_950.0, 5_000_000.0)
-    assert first["ground_elevation_m"] == 1002.0 and first["pseudo_depth_m"] == pytest.approx(12.5)
+    assert first["ground_elevation_m"] == 1002.0 and first["block_depth_m"] == pytest.approx(12.5)
     # A reading between stations is interpolated: x = 25 lies a quarter of the way from 0 to 50? No,
     # halfway between the 0 and 50 m stations, so its ground is the mean of theirs.
     mid = readings[readings["x_m"] == 25.0].iloc[0]
@@ -100,7 +100,7 @@ def test_readings_are_placed_along_the_line_at_their_pseudo_depth(tmp_path):
     assert record["length_m"] == 500.0 and record["instrument"] == "Elrec Pro"
     assert record["acquired_local"] == "9/6/2026 8:49:51 PM"
     assert record["inversion_delivered_as"] == "image only"
-    assert record["max_pseudo_depth_m"] == 50.0
+    assert record["max_block_depth_m"] == 50.0
 
 
 def test_interpolation_extends_linearly_past_the_end_stations():
@@ -128,7 +128,7 @@ def test_support_products_are_written_read_back_and_carried_by_atlas_and_project
         source, out, data_prefix="XV_Test", target_epsg=EPSG, boundary=boundary
     )
 
-    assert support is not None and support.line_count == 1 and support.reading_count == 30
+    assert support is not None and support.line_count == 1 and support.block_count == 30
     assert support.manifest is not None and support.geopackage is not None
     assert [p.name for p in support.outputs] == [
         "XV_Test_Phase11_IP_Line_Support_v01.gpkg",
@@ -138,16 +138,16 @@ def test_support_products_are_written_read_back_and_carried_by_atlas_and_project
     assert fiona.listlayers(support.geopackage) == [
         "ip_line",
         "ip_station",
-        "ip_apparent_reading",
+        "ip_delivered_model_block",
     ]
     manifest = json.loads(support.manifest.read_text(encoding="utf-8"))
     assert manifest["lines"][0]["intersects_licence"] is True
     assert (
-        manifest["quality"]["readings"] == 30
+        manifest["quality"]["model_blocks"] == 30
         and manifest["quality"]["non_positive_resistivity"] == 0
     )
     assert {s["role"] for s in manifest["sources"]} == {
-        "apparent resistivity / chargeability pseudo-section table",
+        "delivered inverted model table (block centres)",
         "station coordinates",
         "topography along the line",
         "receiver raw file",
@@ -157,7 +157,7 @@ def test_support_products_are_written_read_back_and_carried_by_atlas_and_project
     assert support.notes[0].startswith("IP line ZN-T1: 11 stations over 500 m at 50 m spacing")
 
     loaded = ip_survey.load_ip_support(out, "XV_Test")
-    assert loaded is not None and loaded.reading_count == 30 and loaded.line_count == 1
+    assert loaded is not None and loaded.block_count == 30 and loaded.line_count == 1
     assert loaded.images == (out / "XV_Test_IP_ZN-T1_res2d.jpg",)
     assert ip_survey.load_ip_support(out, "other") is None
     assert (
@@ -195,7 +195,10 @@ def test_support_products_are_written_read_back_and_carried_by_atlas_and_project
     )
     data = atlas.read_bytes()
     assert b"/Count 3" in data  # residual grid, IP pseudo-sections, anomaly table
-    assert b"(Acquired IP line ZN-T1: apparent resistivity and chargeability)" in data
+    assert (
+        b"(Delivered IP inversion on line ZN-T1 \\(contractor\\): resistivity and chargeability)"
+        in data
+    )
     assert b"(log10 ohm-m)" in data and b"(mV/V)" in data
 
     # The QGIS project lists the three layers in their own group, read-only.
@@ -205,7 +208,7 @@ def test_support_products_are_written_read_back_and_carried_by_atlas_and_project
     assert [layer.name for layer in layers] == [
         "Acquired IP line",
         "IP station",
-        "IP apparent reading",
+        "IP delivered model block (contractor inversion)",
     ]
     assert all(layer.group == magnetic_products.IP_GROUP and layer.read_only for layer in layers)
     assert magnetic_products._ip_qgis_layers(out / "project.qgz", out, "nobody") == ()

@@ -535,6 +535,10 @@ _COLLAR_COLUMNS = (
     "nearest_historical_hole",
     "nearest_historical_distance_m",
     "nearest_historical_depth_m",
+    "nearest_ip_zone",
+    "nearest_ip_zone_distance_m",
+    "nearest_ip_zone_depth_m",
+    "nearest_ip_zone_mv_v",
     "target_rationale",
     "expected_mineralization",
     "section_line",
@@ -874,6 +878,81 @@ def _with_nearest_historical(frame, historical):
     return frame
 
 
+def _with_nearest_ip_zone(frame, ip_model, radius_m: float = 300.0):
+    """Name the nearest inverted chargeable zone within reach of each proposed work item."""
+
+    if frame is None:
+        return frame
+    frame = frame.copy()
+    columns = list(frame.columns)
+    at = columns.index("priority") if "priority" in columns else len(columns)
+    if "nearest_historical_depth_m" in columns:
+        at = columns.index("nearest_historical_depth_m") + 1
+    for offset, (name, value) in enumerate(
+        (
+            ("nearest_ip_zone", ""),
+            ("nearest_ip_zone_distance_m", float("nan")),
+            ("nearest_ip_zone_depth_m", float("nan")),
+            ("nearest_ip_zone_mv_v", float("nan")),
+        )
+    ):
+        if name in frame.columns:
+            frame = frame.drop(columns=[name])
+        frame.insert(min(at + offset, len(frame.columns)), name, value)
+    if ip_model is None or ip_model.is_empty or not len(frame):
+        return frame
+    zones = [
+        zone
+        for line in ip_model.lines
+        if line.zones is not None and len(line.zones)
+        for zone in line.zones.to_dict("records")
+        if "easting" in zone and math.isfinite(float(zone.get("easting", float("nan"))))
+    ]
+    if not zones:
+        return frame
+    zx = np.array([float(z["easting"]) for z in zones])
+    zy = np.array([float(z["northing"]) for z in zones])
+    centres = frame.geometry.centroid
+    for position, (x, y) in enumerate(zip(centres.x, centres.y, strict=True)):
+        distance = np.hypot(zx - float(x), zy - float(y))
+        index = int(distance.argmin())
+        if distance[index] > radius_m:
+            continue
+        zone = zones[index]
+        frame.iloc[position, frame.columns.get_loc("nearest_ip_zone")] = str(zone["zone_id"])
+        frame.iloc[position, frame.columns.get_loc("nearest_ip_zone_distance_m")] = round(
+            float(distance[index]), 1
+        )
+        frame.iloc[position, frame.columns.get_loc("nearest_ip_zone_depth_m")] = float(
+            zone["depth_from_m"]
+        )
+        frame.iloc[position, frame.columns.get_loc("nearest_ip_zone_mv_v")] = float(
+            zone["chargeability_max_mv_v"]
+        )
+    return frame
+
+
+def _ip_zone_notes(collars, trenches) -> list[str]:
+    notes = []
+    for kind, frame, id_column in (
+        ("scout hole", collars, "drill_hole_id"),
+        ("trench", trenches, "trench_id"),
+    ):
+        if frame is None or "nearest_ip_zone" not in frame.columns:
+            continue
+        for record in _records(frame):
+            zone = record.get("nearest_ip_zone")
+            if not zone:
+                continue
+            notes.append(
+                f"{kind} {record.get(id_column, '')}: inverted chargeable zone {zone} "
+                f"(from {float(record['nearest_ip_zone_depth_m']):.0f} m, up to "
+                f"{float(record['nearest_ip_zone_mv_v']):.0f} mV/V) lies "
+                f"{float(record['nearest_ip_zone_distance_m']):.0f} m away."
+            )
+    return notes
+
+
 def _historical_notes(collars, trenches) -> list[str]:
     notes = []
     for kind, frame, id_column in (
@@ -948,6 +1027,12 @@ def build_proposal(
     collars = _with_nearest_historical(collars, historical)
     trenches = _with_nearest_historical(trenches, historical)
     notes.extend(_historical_notes(collars, trenches))
+    from mining_pipeline.core import ip_inversion
+
+    ip_model = ip_inversion.load_ip_inversion(directory, prefix)
+    collars = _with_nearest_ip_zone(collars, ip_model)
+    trenches = _with_nearest_ip_zone(trenches, ip_model)
+    notes.extend(_ip_zone_notes(collars, trenches))
     if not len(picks):
         notes.append("No anomaly pick in the campaign package: no anomaly-based trench.")
     if parts.empty:
@@ -1066,6 +1151,13 @@ def run_followup(
         )
         if ip_support is not None:
             outputs.extend(ip_support.outputs)
+            from mining_pipeline.core import ip_inversion
+
+            ip_model = ip_inversion.invert_delivered_lines(
+                ip_support, campaign_dir, data_prefix=prefix, target_epsg=epsg
+            )
+            if ip_model is not None:
+                outputs.extend(ip_model.outputs)
         from mining_pipeline.core import delivered_vectors
 
         delivered = delivered_vectors.build_delivered_vector_support(

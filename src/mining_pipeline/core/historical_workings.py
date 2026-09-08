@@ -14,6 +14,7 @@ digitiser's, and every row says which.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import re
@@ -254,9 +255,9 @@ def read_register(path: Path):
     samples = pd.DataFrame()
     hole_sheet = _sheet_named(workbook, ("цооног", "hole", "collar", "register"))
     if hole_sheet is not None:
-        raw = workbook.parse(hole_sheet, header=None)
+        raw = pd.read_excel(workbook, sheet_name=hole_sheet, header=None)
         header = _header_row(raw, "№") if not _has_token(str(raw.iloc[0, 0]), ("№",)) else 0
-        table = workbook.parse(hole_sheet, header=header)
+        table = pd.read_excel(workbook, sheet_name=hole_sheet, header=header)
         table = table.dropna(subset=[table.columns[1]])
         names = [
             "sequence",
@@ -279,8 +280,8 @@ def read_register(path: Path):
         holes["hole_number"] = holes["hole_id"].map(hole_number)
     lith_sheet = _sheet_named(workbook, ("литологи", "litholog", "geology"))
     if lith_sheet is not None:
-        raw = workbook.parse(lith_sheet, header=None)
-        table = workbook.parse(lith_sheet, header=_header_row(raw, "цооног"))
+        raw = pd.read_excel(workbook, sheet_name=lith_sheet, header=None)
+        table = pd.read_excel(workbook, sheet_name=lith_sheet, header=_header_row(raw, "цооног"))
         table = table.dropna(subset=[table.columns[0]])
         lithology = _rename_by_position(
             table,
@@ -300,9 +301,9 @@ def read_register(path: Path):
         lithology["hole_number"] = lithology["hole_id"].map(hole_number)
     sample_sheet = _sheet_named(workbook, ("сорьц", "sample", "assay"))
     if sample_sheet is not None:
-        raw = workbook.parse(sample_sheet, header=None)
+        raw = pd.read_excel(workbook, sheet_name=sample_sheet, header=None)
         header = _header_row(raw, "цооног")
-        table = workbook.parse(sample_sheet, header=None, skiprows=header + 2)
+        table = pd.read_excel(workbook, sheet_name=sample_sheet, header=None, skiprows=header + 2)
         table = table.dropna(subset=[table.columns[0]])
         samples = _rename_by_position(
             table,
@@ -663,7 +664,7 @@ def build_historical_workings(
         + "\n",
         encoding="utf-8",
     )
-    return HistoricalWorkings(**{**support.__dict__, "manifest": manifest})
+    return dataclasses.replace(support, manifest=manifest)
 
 
 def _first_number(*values):
@@ -746,7 +747,9 @@ def _resolve_collars(rows, notes: list[str]):
     frame = frame.sort_values(["precedence", "hole_number"]).reset_index(drop=True)
     keep = np.ones(len(frame), dtype=bool)
     waypoints = frame[frame["precedence"] == 0]
-    for index, record in frame[frame["precedence"] > 0].iterrows():
+    for position in np.flatnonzero((frame["precedence"] > 0).to_numpy()):
+        record = frame.iloc[int(position)]
+        index = int(position)
         if not len(waypoints):
             break
         distance = np.hypot(
@@ -882,7 +885,7 @@ def _derive_map(source: Path, target: Path, epsg: int, *, max_pixels: int) -> Pa
     """An 8-bit RGB copy of a georeferenced historical map in the target CRS, at most ``max_pixels`` wide."""
 
     import rasterio
-    from rasterio.enums import Resampling
+    from rasterio.enums import ColorInterp, Resampling
     from rasterio.warp import calculate_default_transform, reproject
 
     with rasterio.open(source) as dataset:
@@ -955,10 +958,10 @@ def _derive_map(source: Path, target: Path, epsg: int, *, max_pixels: int) -> Pa
             destination.write(out, indexes=[1, 2, 3])
             destination.write(alpha, indexes=4)
             destination.colorinterp = (
-                rasterio.enums.ColorInterp.red,
-                rasterio.enums.ColorInterp.green,
-                rasterio.enums.ColorInterp.blue,
-                rasterio.enums.ColorInterp.alpha,
+                ColorInterp.red,
+                ColorInterp.green,
+                ColorInterp.blue,
+                ColorInterp.alpha,
             )
             destination.update_tags(
                 source=source.name,

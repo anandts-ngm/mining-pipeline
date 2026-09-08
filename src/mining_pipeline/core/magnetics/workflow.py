@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from mining_pipeline.core import delivered_vectors, historical_workings, ip_survey
+from mining_pipeline.core import delivered_vectors, historical_workings, ip_inversion, ip_survey
 from mining_pipeline.core.magnetics import (
     acquisition,
     anomalies,
@@ -29,7 +29,7 @@ from mining_pipeline.core.magnetics.contracts import (
     MagneticCampaignError,
     ProcessingState,
 )
-from mining_pipeline.products import magnetic_atlas
+from mining_pipeline.products import magnetic_atlas, magnetic_atlas_qc
 from mining_pipeline.products import magnetics as products
 
 
@@ -367,6 +367,17 @@ def process_campaign(
         terrain_of=terrain_of,
         state=state,
     )
+    ip_support = _ip_line_support(
+        source_root,
+        output_dir,
+        data_prefix=data_prefix,
+        target_epsg=target_epsg,
+        boundary=boundary,
+        state=state,
+    )
+    ip_model = _ip_inversion_support(
+        ip_support, output_dir, data_prefix=data_prefix, target_epsg=target_epsg, state=state
+    )
 
     ground_campaign = None
     if inputs.ground_survey:
@@ -521,6 +532,9 @@ def process_campaign(
                     *historical_workings.scene_overlays(historical, scene_extent),
                 ],
                 drillholes=historical_workings.scene_drillholes(historical, scene_extent),
+                panels=magnetic_atlas_qc.ip_scene_panels(
+                    ip_model, ip_support.stations if ip_support is not None else None
+                ),
             )
             inversion_outputs = (*inversion_outputs, scene)
             state.metrics["inversion_bodies"] = len(body_records)
@@ -589,14 +603,6 @@ def process_campaign(
         state.status,
         ground_campaign,
     )
-    ip_support = _ip_line_support(
-        source_root,
-        output_dir,
-        data_prefix=data_prefix,
-        target_epsg=target_epsg,
-        boundary=boundary,
-        state=state,
-    )
     qgis = products.write_qgis(
         output_dir,
         project_name,
@@ -642,6 +648,7 @@ def process_campaign(
         section_count=settings.section_count,
         euler_window_m=settings.euler_window_cells * settings.grid_spacing_m,
         historical=historical,
+        ip_inversion=ip_model,
     )
     picks_csv = magnetic_atlas.write_anomaly_csv(output_dir, data_prefix, picks)
     deliverables = (
@@ -650,6 +657,7 @@ def process_campaign(
         *ground_rasters,
         *((euler_path,) if euler_path is not None else ()),
         *(historical.outputs if historical is not None else ()),
+        *(ip_model.outputs if ip_model is not None else ()),
         *_section_outputs(output_dir, data_prefix),
         *((merged_raster,) if merged_raster is not None else ()),
         *((compact,) if compact is not None else ()),
@@ -878,6 +886,9 @@ def _process_ground_only_campaign(
         boundary=boundary,
         state=state,
     )
+    ip_model = _ip_inversion_support(
+        ip_support, output_dir, data_prefix=data_prefix, target_epsg=target_epsg, state=state
+    )
     qgis = products.write_qgis(
         output_dir,
         project_name,
@@ -911,11 +922,13 @@ def _process_ground_only_campaign(
         context=atlas_context,
         ip_support=ip_support,
         delivered=delivered,
+        ip_inversion=ip_model,
     )
     picks_csv = magnetic_atlas.write_anomaly_csv(output_dir, data_prefix, picks)
     deliverables = (
         gpkg,
         *rasters,
+        *(ip_model.outputs if ip_model is not None else ()),
         workbook,
         report,
         map_pdf,
@@ -1216,6 +1229,25 @@ def _section_outputs(output_dir, data_prefix) -> tuple[Path, ...]:
     )
 
 
+def _ip_inversion_support(ip_support, output_dir, *, data_prefix, target_epsg, state):
+    """The pipeline's own DC/IP inversion of every delivered line with a readable raw file."""
+
+    if ip_support is None:
+        return None
+    support = ip_inversion.invert_delivered_lines(
+        ip_support, output_dir, data_prefix=data_prefix, target_epsg=target_epsg
+    )
+    if support is None:
+        return None
+    state.metrics["ip_inverted_lines"] = len(support.lines)
+    for line in support.lines:
+        line_key = line.line_id.replace("-", "_")
+        state.metrics[f"ip_{line_key}_dc_normalised_rms"] = line.metadata["dc"]["normalised_rms"]
+        state.metrics[f"ip_{line_key}_ip_normalised_rms"] = line.metadata["ip"]["normalised_rms"]
+        state.metrics[f"ip_{line_key}_chargeable_zones"] = int(len(line.zones))
+    return support
+
+
 def _ip_line_support(source_root, output_dir, *, data_prefix, target_epsg, boundary, state):
     """Delivered IP lines found beside the magnetics become portable support in the same folder.
 
@@ -1232,9 +1264,10 @@ def _ip_line_support(source_root, output_dir, *, data_prefix, target_epsg, bound
     )
     if support is not None:
         state.metrics["ip_lines"] = support.line_count
-        state.metrics["ip_apparent_readings"] = support.reading_count
+        state.metrics["ip_delivered_model_blocks"] = support.block_count
         state.gaps.append(
-            "IP inversion delivered as images only; no model export to validate or accept"
+            "Contractor IP inversion delivered as images and a block table only; the pipeline "
+            "inverts the raw readings itself (provisional), no accepted model export"
         )
     return support
 

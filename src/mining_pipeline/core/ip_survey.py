@@ -1,12 +1,13 @@
 """Delivered dipole-dipole IP / resistivity lines: discovery, georeferencing, portable support.
 
-A contractor delivers an IP line as the receiver's raw file, an apparent-value table (position
-along the line, plotting elevation, resistivity, conductivity, chargeability), the station
-coordinates, the topography, and the inverted sections as pictures. The pictures are the only
-inversion product, so the pipeline keeps the apparent data as the measurable record, puts every
-reading on the map along the surveyed line at its pseudo-depth below ground, and carries the
-images as delivered support. Nothing here is production-accepted geophysics: the readiness rows
-that depend on IP stay PENDING until a model export and its QA arrive.
+A contractor delivers an IP line as the receiver's raw file, a table of the inverted model
+(position along the line, block-centre elevation, resistivity, conductivity, chargeability),
+the station coordinates, the topography, and the inverted sections as pictures. The table is
+the contractor's model, not measured data: its rows sit at the block depths of a Res2DInv
+layering, so the pipeline places each block on the map along the surveyed line at its depth
+below ground and carries it, with the images, as delivered support. The measurable record is
+the raw receiver file, which :mod:`mining_pipeline.core.ip_inversion` reads and inverts.
+Nothing here is production-accepted geophysics.
 """
 
 from __future__ import annotations
@@ -30,16 +31,17 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 IP_SUPPORT_SUFFIX = "_Phase11_IP_Line_Support_v01"
 LINE_LAYER = "ip_line"
 STATION_LAYER = "ip_station"
-READING_LAYER = "ip_apparent_reading"
-#: Header the delivered apparent-value table must carry (case-insensitive; other columns ignored).
+READING_LAYER = "ip_delivered_model_block"
+#: Header the delivered model table must carry (case-insensitive; other columns ignored).
 READING_HEADER = ("x", "y", "resistivity", "i.p.")
 STATION_HEADER = ("station", "x", "y", "z")
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
 TABLE_SUFFIXES = {".xls", ".xlsx"}
 CAVEAT = (
-    "Apparent resistivity and chargeability from the delivered pseudo-section table, placed at the "
-    "contractor's pseudo-depth below ground; the inverted sections were delivered as images only. "
-    "Provisional support, not production-accepted geophysics."
+    "Resistivity and chargeability of the contractor's inverted model blocks (delivered as a "
+    "table and as pictures), placed at the block-centre depth below ground along the surveyed "
+    "line. Not measured data: the raw receiver file is the record, and the pipeline's own "
+    "inversion reads it. Provisional support, not production-accepted geophysics."
 )
 
 
@@ -88,7 +90,7 @@ class IpLineSupport:
         return int(len(self.lines))
 
     @property
-    def reading_count(self) -> int:
+    def block_count(self) -> int:
         return int(len(self.readings))
 
     @property
@@ -102,7 +104,7 @@ class IpLineSupport:
 
 
 def discover_ip_lines(root: Path) -> tuple[IpLineDelivery, ...]:
-    """Every ``<line>_data.xls[x]`` apparent-value table with its station file beside it."""
+    """Every ``<line>_data.xls[x]`` delivered model table with its station file beside it."""
 
     root = Path(root)
     if not root.is_dir():
@@ -212,7 +214,7 @@ def read_stations(delivery: IpLineDelivery, *, epsg: int) -> gpd.GeoDataFrame:
 
 
 def read_readings(delivery: IpLineDelivery) -> pd.DataFrame:
-    """The apparent-value table with pipeline column names; rows without a position are dropped."""
+    """The delivered model table with pipeline column names; rows without a position are dropped."""
 
     import pandas as pd
 
@@ -258,12 +260,12 @@ def read_raw_header(path: Path | None) -> dict[str, str]:
 
 
 def georeference_readings(readings: pd.DataFrame, stations: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
-    """Place each reading on the line at its position and read its pseudo-depth below ground.
+    """Place each model block on the line at its position and read its depth below ground.
 
     Station numbers are chainage along the line, so easting, northing and ground elevation are
-    interpolated between the two stations that bracket each reading. The delivered plotting
-    elevation is the contractor's pseudo-depth convention; subtracting it from the interpolated
-    ground gives a depth below ground that a reader can compare with drill depths.
+    interpolated between the two stations that bracket each block. The delivered elevation is
+    the block centre of the contractor's layering; subtracting it from the interpolated ground
+    gives a depth below ground that a reader can compare with drill depths.
     """
 
     import geopandas as gpd
@@ -281,12 +283,12 @@ def georeference_readings(readings: pd.DataFrame, stations: gpd.GeoDataFrame) ->
     frame["northing"] = _interpolate(x, chain, north)
     if np.isfinite(ground).any():
         frame["ground_elevation_m"] = _interpolate(x, chain, ground)
-        frame["pseudo_depth_m"] = np.clip(
+        frame["block_depth_m"] = np.clip(
             frame["ground_elevation_m"] - frame["plot_elevation_m"], 0.0, None
         )
     else:
         frame["ground_elevation_m"] = np.nan
-        frame["pseudo_depth_m"] = np.nan
+        frame["block_depth_m"] = np.nan
     resistivity = frame["resistivity_ohm_m"].to_numpy(dtype=float)
     frame["log10_resistivity"] = np.where(resistivity > 0, np.log10(np.abs(resistivity)), np.nan)
     frame["inside_line"] = (x >= chain.min()) & (x <= chain.max())
@@ -328,7 +330,8 @@ def line_record(delivery: IpLineDelivery, stations, readings, *, boundary=None) 
             inside = bool(geometry.intersects(boundary))
         except Exception:  # noqa: BLE001 - a broken boundary must not sink the record
             inside = None
-    depth = readings.get("pseudo_depth_m")
+    depth = readings.get("block_depth_m")
+    raw = _raw_facts(delivery)
     return {
         "line_id": delivery.line_id,
         "station_from_m": float(chain.min()) if len(chain) else float("nan"),
@@ -336,13 +339,14 @@ def line_record(delivery: IpLineDelivery, stations, readings, *, boundary=None) 
         "station_count": int(len(stations)),
         "length_m": round(float(geometry.length), 1) if geometry is not None else float("nan"),
         "electrode_spacing_m": spacing,
-        "reading_count": int(len(readings)),
-        "max_pseudo_depth_m": (
+        "model_block_count": int(len(readings)),
+        "raw_readings": raw.get("raw_readings", 0),
+        "max_block_depth_m": (
             round(float(np.nanmax(depth)), 1) if depth is not None and len(depth) else float("nan")
         ),
         "instrument": header.get("instrument", ""),
         "acquired_local": header.get("acquired_local", ""),
-        "array": "dipole-dipole (delivered apparent-value table)",
+        "array": raw.get("array", "unknown (delivered model table only)"),
         "inversion_delivered_as": ("image only" if delivery.section_images else "not delivered"),
         "intersects_licence": inside,
         "source_folder": str(delivery.folder),
@@ -400,8 +404,9 @@ def build_ip_line_support(
         notes.append(
             f"IP line {delivery.line_id}: {record['station_count']} stations over "
             f"{record['length_m']:.0f} m at {record['electrode_spacing_m']:.0f} m spacing, "
-            f"{record['reading_count']} apparent readings to {record['max_pseudo_depth_m']:.0f} m "
-            f"pseudo-depth; inversion {record['inversion_delivered_as']}."
+            f"{record['model_block_count']} delivered model blocks to "
+            f"{record['max_block_depth_m']:.0f} m depth; raw file {record['raw_readings']} "
+            f"readings ({record['array']}); inversion {record['inversion_delivered_as']}."
         )
         for path in delivery.source_files:
             sources.append(
@@ -499,9 +504,26 @@ def load_ip_support(directory: Path, prefix: str) -> IpLineSupport | None:
     )
 
 
+def _raw_facts(delivery: IpLineDelivery) -> dict[str, Any]:
+    """Reading count and array type from the receiver file, when it parses."""
+
+    if delivery.raw_binary is None or not delivery.raw_binary.is_file():
+        return {}
+    try:
+        from mining_pipeline.core import ip_inversion
+
+        _metadata, readings = ip_inversion.read_elrec_bin(delivery.raw_binary)
+    except Exception:  # noqa: BLE001 - an unreadable raw file leaves the facts blank
+        return {}
+    return {
+        "raw_readings": int(len(readings)),
+        "array": f"{ip_inversion.classify_array(readings)} (receiver file)",
+    }
+
+
 def _source_role(path: Path, delivery: IpLineDelivery) -> str:
     if path == delivery.readings:
-        return "apparent resistivity / chargeability pseudo-section table"
+        return "delivered inverted model table (block centres)"
     if path == delivery.stations:
         return "station coordinates"
     if path == delivery.topography:
@@ -517,7 +539,7 @@ def _quality(readings) -> dict[str, Any]:
     finite_r = resistivity[np.isfinite(resistivity)]
     finite_c = chargeability[np.isfinite(chargeability)]
     return {
-        "readings": int(len(readings)),
+        "model_blocks": int(len(readings)),
         "non_positive_resistivity": int((resistivity <= 0).sum()),
         "missing_chargeability": int((~np.isfinite(chargeability)).sum()),
         "resistivity_ohm_m_min": _json_safe(float(finite_r.min())) if finite_r.size else None,

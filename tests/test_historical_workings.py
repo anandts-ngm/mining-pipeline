@@ -373,6 +373,7 @@ def test_sources_are_discovered_joined_on_the_hole_number_and_written(tmp_path):
         "XV_Test_Phase11_Historical_Workings_v01.json",
         derived.name,
     }
+    assert support.manifest is not None
     manifest = json.loads(support.manifest.read_text(encoding="utf-8"))
     assert manifest["summary"]["collars"] == 4 and manifest["summary"]["collars_in_register"] == 3
     assert manifest["report"] == "3694" and "reinterpreted" in manifest["caveat"]
@@ -460,6 +461,7 @@ def test_products_draw_the_workings(tmp_path):
     assert magnetic_atlas.historical_overlay_vectors(None, extent) == []
     import rasterio
 
+    assert support is not None
     with rasterio.open(support.maps[0][1]) as dataset:
         map_extent = tuple(float(v) for v in dataset.bounds)
     drapes = magnetic_atlas.historical_map_drapes(support, map_extent, epsg=EPSG)

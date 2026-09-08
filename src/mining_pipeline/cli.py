@@ -697,7 +697,8 @@ def magnetics_bodies(
             )
             if delivered is not None:
                 outputs.extend(delivered.outputs)
-            from mining_pipeline.core import historical_workings
+            from mining_pipeline.core import historical_workings, ip_inversion, ip_survey
+            from mining_pipeline.products import magnetic_atlas_qc
 
             historical_roots = [
                 r for r in (cfg.phase11_magnetic_root, _previous_exploration_root(cfg)) if r
@@ -720,6 +721,7 @@ def magnetics_bodies(
             )
             if historical is not None:
                 outputs.extend(historical.outputs)
+            ip_loaded = ip_survey.load_ip_support(Path(deliverables), prefix)
             drapes = (
                 *extra_drapes,
                 *(
@@ -751,6 +753,10 @@ def magnetics_bodies(
                         *historical_workings.scene_overlays(historical, surface_extent),
                     ],
                     drillholes=historical_workings.scene_drillholes(historical, surface_extent),
+                    panels=magnetic_atlas_qc.ip_scene_panels(
+                        ip_inversion.load_ip_inversion(Path(deliverables), prefix),
+                        ip_loaded.stations if ip_loaded is not None else None,
+                    ),
                 )
             )
             if magnetic_followup.proposal_path(Path(deliverables), prefix).is_file():

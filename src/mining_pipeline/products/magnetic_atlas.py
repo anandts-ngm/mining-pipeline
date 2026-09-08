@@ -398,6 +398,7 @@ def write_anomaly_atlas(
     section_count: int = 4,
     euler_window_m: float | None = None,
     historical=None,
+    ip_inversion=None,
 ) -> Path:
     """Write ``<prefix>_Phase11_Magnetic_Anomaly_Atlas_v01.pdf`` and return its path.
 
@@ -693,6 +694,19 @@ def write_anomaly_atlas(
     pages.extend(section_sheets)
     if ip_support is not None and len(ip_support.readings):
         pages.extend(_ip_pseudosection_pages(ip_support, subtitle, len(pages) + 1))
+    if ip_inversion is not None and not ip_inversion.is_empty:
+        pages.extend(
+            qc.ip_inversion_pages(
+                ip_inversion,
+                subtitle,
+                len(pages) + 1,
+                stations=ip_support.stations if ip_support is not None else None,
+                collars=(
+                    followup.collars if followup is not None and len(followup.collars) else None
+                ),
+                historical_records=qc._historical_collar_records(historical),
+            )
+        )
     if followup is not None and not followup.is_empty and "residual_tmi" in grids:
         residual = np.asarray(grids["residual_tmi"], dtype=float)
         pages.extend(
@@ -841,6 +855,9 @@ def build_atlas_from_deliverables(
     from mining_pipeline.core import historical_workings
 
     historical = historical_workings.load_historical_workings(directory, prefix)
+    from mining_pipeline.core import ip_inversion as ip_inversion_module
+
+    ip_model = ip_inversion_module.load_ip_inversion(directory, prefix)
     settings = manifest.get("settings", {}) or {}
     metrics = manifest.get("metrics", {}) or {}
     from mining_pipeline.core.magnetics import euler as euler_module
@@ -906,6 +923,7 @@ def build_atlas_from_deliverables(
         section_count=int(settings.get("section_count") or 4),
         euler_window_m=euler_window_cells * float(transform.a),
         historical=historical,
+        ip_inversion=ip_model,
     )
     csv_path = write_anomaly_csv(directory, prefix, picks)
     from mining_pipeline.core.magnetics import sections as model_sections
@@ -934,6 +952,7 @@ def build_atlas_from_deliverables(
                 "historical_collars": (
                     int(len(historical.collars)) if historical is not None else 0
                 ),
+                "ip_inverted_lines": len(ip_model.lines) if ip_model is not None else 0,
                 "context_sources": list((context or AtlasContext()).sources),
                 **(merged or {}).get("metrics", {}),
                 **pick_summary(picks, grids),
@@ -2513,7 +2532,7 @@ def _proposal_bounds(
 
 
 def _ip_pseudosection_pages(ip_support, subtitle: str, first_page: int) -> list[pdf_map.PdfPage]:
-    """One sheet per acquired IP line: apparent resistivity and chargeability pseudo-sections."""
+    """One sheet per acquired IP line: the contractor's delivered resistivity and chargeability model."""
 
     pages: list[pdf_map.PdfPage] = []
     for line in ip_support.lines.to_dict("records"):
@@ -2531,17 +2550,17 @@ def _ip_pseudosection_pages(ip_support, subtitle: str, first_page: int) -> list[
 def _ip_pseudosection_page(
     line: dict, readings, stations, subtitle: str, page_number: int
 ) -> pdf_map.PdfPage:
-    """Apparent values plotted along the line against pseudo-depth, one panel per quantity.
+    """The delivered model blocks along the line against depth, one panel per quantity.
 
-    The delivered table places each reading at the contractor's pseudo-depth; the sheet keeps
-    that convention and says so, because the inverted sections exist only as pictures.
+    The table is the contractor's inverted model at its block centres; the sheet keeps that
+    layering and says so. The pipeline's own inversion of the raw readings has its own sheet.
     """
 
     from mining_pipeline.core import ip_survey
 
     line_id = str(line["line_id"])
     x = readings["x_m"].to_numpy(dtype=float)
-    depth = readings["pseudo_depth_m"].to_numpy(dtype=float)
+    depth = readings["block_depth_m"].to_numpy(dtype=float)
     if not np.isfinite(depth).any():
         plot = readings["plot_elevation_m"].to_numpy(dtype=float)
         depth = np.nanmax(plot) - plot
@@ -2563,13 +2582,16 @@ def _ip_pseudosection_page(
         f"0 0 {PAGE_WIDTH:.2f} {PAGE_HEIGHT:.2f} re f",
         "0 0 0 rg",
         pdf_map.pdf_text(
-            48, 560, f"Acquired IP line {line_id}: apparent resistivity and chargeability", 15
+            48,
+            560,
+            f"Delivered IP inversion on line {line_id} (contractor): resistivity and chargeability",
+            15,
         ),
         pdf_map.pdf_text(48, 544, subtitle, 8),
     ]
     panels = (
-        (455.0, 305.0, "log10_resistivity", "Apparent resistivity", "log10 ohm-m"),
-        (230.0, 85.0, "chargeability_mv_v", "Apparent chargeability", "mV/V"),
+        (455.0, 305.0, "log10_resistivity", "Resistivity, delivered model", "log10 ohm-m"),
+        (230.0, 85.0, "chargeability_mv_v", "Chargeability, delivered model", "mV/V"),
     )
     lookup = _ramp(SPECTRUM)
     for top, bottom, column, label, units in panels:
@@ -2579,7 +2601,9 @@ def _ip_pseudosection_page(
         vmin, vmax = _stretch(values, "percentile")
         content.append(pdf_map.pdf_text(left, top + 26, f"{label} ({units})", 9))
         content.append(
-            pdf_map.pdf_text(left, top + 14, "station (m along line); depth below ground (m)", 6)
+            pdf_map.pdf_text(
+                left, top + 14, "station (m along line); block-centre depth below ground (m)", 6
+            )
         )
         for xi, di, vi in zip(x, depth, values, strict=True):
             if not (math.isfinite(xi) and math.isfinite(di) and math.isfinite(vi)):
@@ -2618,7 +2642,12 @@ def _ip_pseudosection_page(
     facts = (
         f"Line {line_id}: {int(line.get('station_count') or 0)} stations over "
         f"{float(line.get('length_m') or 0.0):.0f} m at {spacing:.0f} m electrode spacing; "
-        f"{len(readings)} apparent readings to {float(np.nanmax(depth)):.0f} m pseudo-depth"
+        f"{len(readings)} delivered model blocks to {float(np.nanmax(depth)):.0f} m depth"
+        + (
+            f"; raw file {int(line['raw_readings'])} readings ({line.get('array', '')})"
+            if line.get("raw_readings")
+            else ""
+        )
         + (f"; {line['instrument']}" if line.get("instrument") else "")
         + (f", acquired {line['acquired_local']}" if line.get("acquired_local") else "")
         + f"; inversion {line.get('inversion_delivered_as', 'not delivered')}."
@@ -2714,7 +2743,8 @@ def historical_map_drapes(
             AtlasContext(basemap=Path(path), basemap_title=title), bounds, epsg, pixels=pixels
         )
         if image is not None:
-            drapes.append((title, _pdf_image_rgba(image), tuple(float(v) for v in extent)))
+            xmin, ymin, xmax, ymax = (float(v) for v in extent)
+            drapes.append((title, _pdf_image_rgba(image), (xmin, ymin, xmax, ymax)))
     return tuple(drapes)
 
 

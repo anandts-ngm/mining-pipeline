@@ -172,9 +172,10 @@ def solutions_for_grids(
     # noise rather than a body.
     cell = float(abs(eastings[1] - eastings[0])) if len(eastings) > 1 else 0.0
     frame = frame[~(frame["depth_below_ground_m"] <= cell)].reset_index(drop=True)
-    frame["meaning"] = frame["structural_index"].map(
-        lambda v: STRUCTURAL_INDEX_MEANING.get(float(v), f"structural index {v:g}")
-    )
+    frame["meaning"] = [
+        STRUCTURAL_INDEX_MEANING.get(float(v), f"structural index {float(v):g}")
+        for v in frame["structural_index"].to_numpy(float)
+    ]
     return frame
 
 

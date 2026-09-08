@@ -695,6 +695,7 @@ def write_qgis(
     layers.extend(_euler_qgis_layers(path, output_dir, prefix))
     layers.extend(_sections_qgis_layers(path, output_dir, prefix))
     layers.extend(_historical_qgis_layers(path, output_dir, prefix))
+    layers.extend(_ip_inversion_qgis_layers(path, output_dir, prefix))
     inversion_rasters = tuple(item for item in inversion_outputs if item.suffix == ".tif")
     for raster in reversed((*rasters, *inversion_rasters)):
         with rasterio.open(raster) as dataset:
@@ -803,6 +804,67 @@ DELIVERED_GROUP = "Delivered interpretation"
 EULER_GROUP = "Euler depth solutions (independent of the inversion)"
 SECTIONS_GROUP = "Model sections"
 HISTORICAL_COLOUR = "120,10,90,255"
+IP_INVERSION_GROUP = "IP inversion (SimPEG 2.5-D, pipeline)"
+
+
+def _ip_inversion_qgis_layers(project_path: Path, output_dir, prefix: str):
+    """The pipeline's own IP inversion: line with its fit, chargeable zones, model cells."""
+
+    from mining_pipeline.core import ip_inversion
+
+    package = Path(output_dir) / f"{prefix}{ip_inversion.IP_INVERSION_SUFFIX}_v01.gpkg"
+    if not package.is_file():
+        return ()
+    layers, _extent = qgis_project.layers_from_geopackages(
+        project_path, ((package, IP_INVERSION_GROUP),)
+    )
+    styled = []
+    for layer in layers:
+        layer_name = layer.source.rpartition("layername=")[2]
+        if layer_name == ip_inversion.LINE_LAYER:
+            styled.append(
+                replace(
+                    layer,
+                    name="Inverted IP line (fit)",
+                    symbol=qgis_project.line_symbol("60,20,140,255", 1.0),
+                    map_tip=(
+                        '[% "line_id" %] ([% "array" %], [% "readings" %] readings): resistivity nRMS '
+                        '[% round("dc_normalised_rms", 2) %], chargeability nRMS [% round("ip_normalised_rms", 2) %]; '
+                        '[% "chargeable_zones" %] chargeable zone(s) above [% round("chargeable_threshold_mv_v", 1) %] mV/V'
+                    ),
+                    read_only=True,
+                )
+            )
+        elif layer_name == ip_inversion.ZONE_LAYER:
+            styled.append(
+                replace(
+                    layer,
+                    name="Chargeable zone (inverted, inside DOI)",
+                    symbol=qgis_project.polygon_fill("250,200,40,110", "200,140,0,255", 0.5),
+                    map_tip=(
+                        '[% "zone_id" %]: [% round("depth_from_m") %]-[% round("depth_to_m") %] m below ground, '
+                        'up to [% round("chargeability_max_mv_v", 1) %] mV/V, resistivity ~[% round("resistivity_median_ohm_m") %] ohm-m'
+                    ),
+                    read_only=True,
+                )
+            )
+        elif layer_name == ip_inversion.CELL_LAYER:
+            styled.append(
+                replace(
+                    layer,
+                    name="IP model cell (resistivity, chargeability, DOI)",
+                    symbol=qgis_project.point_symbol("60,20,140,160", 1.0),
+                    map_tip=(
+                        '[% "line_id" %] chainage [% round("along_m") %] m, depth [% round("depth_m") %] m: '
+                        '[% round("resistivity_ohm_m") %] ohm-m, [% round("chargeability_mv_v", 1) %] mV/V, DOI [% round("doi_index", 2) %]'
+                    ),
+                    visible=False,
+                    read_only=True,
+                )
+            )
+        else:
+            styled.append(replace(layer, read_only=True))
+    return tuple(styled)
 
 
 def _historical_qgis_layers(project_path: Path, output_dir, prefix: str):
@@ -1017,7 +1079,7 @@ def _delivered_qgis_layers(project_path: Path, output_dir, prefix: str):
 
 
 def _ip_qgis_layers(project_path: Path, output_dir, prefix: str):
-    """Acquired IP lines, stations and apparent readings, when the campaign folder holds them."""
+    """Acquired IP lines, stations and the delivered model blocks, when the folder holds them."""
 
     from mining_pipeline.core import ip_survey
 
@@ -1034,7 +1096,10 @@ def _ip_qgis_layers(project_path: Path, output_dir, prefix: str):
                     layer,
                     name="Acquired IP line",
                     symbol=qgis_project.line_symbol("115,25,140,255", 0.8, dash=True),
-                    map_tip='[% "line_id" %]: [% "reading_count" %] readings, [% "instrument" %]',
+                    map_tip=(
+                        '[% "line_id" %]: [% "raw_readings" %] readings ([% "array" %]), '
+                        '[% "model_block_count" %] delivered model blocks, [% "instrument" %]'
+                    ),
                     read_only=True,
                 )
             )
@@ -1052,10 +1117,10 @@ def _ip_qgis_layers(project_path: Path, output_dir, prefix: str):
             styled.append(
                 replace(
                     layer,
-                    name="IP apparent reading",
+                    name="IP delivered model block (contractor inversion)",
                     symbol=qgis_project.point_symbol("170,120,190,200", 1.0),
                     map_tip=(
-                        '[% "line_id" %] x [% "x_m" %] m, [% "pseudo_depth_m" %] m: '
+                        '[% "line_id" %] x [% "x_m" %] m, block depth [% "block_depth_m" %] m: '
                         '[% "resistivity_ohm_m" %] ohm-m, [% "chargeability_mv_v" %] mV/V'
                     ),
                     visible=False,

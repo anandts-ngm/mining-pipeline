@@ -18,6 +18,8 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.core import color_ramps, pdf_map
+from mining_pipeline.core.ip_inversion import CAVEAT as CAVEAT_IP
+from mining_pipeline.core.ip_inversion import POLE_POLE_DEPTH_FRACTION
 from mining_pipeline.core.magnetics import bodies as iso_bodies
 from mining_pipeline.core.magnetics import euler as euler_module
 from mining_pipeline.core.magnetics import sections as section_module
@@ -139,7 +141,7 @@ def _bin_image(x, y, values, side: float, ramp, vmin: float, vmax: float):
     return image, (xmin, ymin, xmin + columns * side, ymin + rows * side)
 
 
-def _history_of(metadata: dict, path: tuple[str, ...]) -> dict[str, list[float]]:
+def _history_of(metadata: dict, path: tuple[str, ...]) -> dict[str, Any]:
     node: Any = metadata.get("convergence", {})
     for key in path:
         node = node.get(key, {}) if isinstance(node, dict) else {}
@@ -973,3 +975,438 @@ def euler_page(
     ]
     _notes(content, LEGEND_X, y, notes, width=36, size=5.8)
     return pdf_map.PdfPage("\n".join(content), images)
+
+
+# --------------------------------------------------------------------------- IP inversion
+
+
+def _cells_to_grid(cells, column: str, step: float | None = None):
+    """Paint irregular 2-D model cells (along, elevation, size) onto a regular grid.
+
+    Returns ``(grid, (x0, z0), step)`` with ``grid[iz, ix]`` and NaN where no cell paints.
+    """
+
+    along = cells["along_m"].to_numpy(float)
+    elevation = cells["elevation_m"].to_numpy(float)
+    size = cells["cell_m"].to_numpy(float)
+    values = cells[column].to_numpy(float)
+    step = float(step or np.nanmin(size))
+    x0 = float(np.floor((along - size / 2.0).min() / step) * step)
+    z0 = float(np.floor((elevation - size / 2.0).min() / step) * step)
+    nx = int(np.ceil(((along + size / 2.0).max() - x0) / step))
+    nz = int(np.ceil(((elevation + size / 2.0).max() - z0) / step))
+    grid = np.full((nz, nx), np.nan)
+    order = np.argsort(-size)  # large cells first so refinements overwrite them
+    for index in order:
+        ix0 = int(np.floor((along[index] - size[index] / 2.0 - x0) / step + 1e-6))
+        ix1 = int(np.ceil((along[index] + size[index] / 2.0 - x0) / step - 1e-6))
+        iz0 = int(np.floor((elevation[index] - size[index] / 2.0 - z0) / step + 1e-6))
+        iz1 = int(np.ceil((elevation[index] + size[index] / 2.0 - z0) / step - 1e-6))
+        grid[max(iz0, 0) : max(iz1, iz0 + 1), max(ix0, 0) : max(ix1, ix0 + 1)] = values[index]
+    return grid, (x0, z0), step
+
+
+def _ip_line_geometry(stations):
+    """Chainage origin, a SectionLine along the stations and the ground profile."""
+
+    frame = stations.sort_values("station_m")
+    chain = frame["station_m"].to_numpy(float)
+    east = frame["easting"].to_numpy(float)
+    north = frame["northing"].to_numpy(float)
+    ground = (
+        frame["elevation_m"].to_numpy(float)
+        if "elevation_m" in frame
+        else np.full(len(chain), np.nan)
+    )
+    length = float(math.hypot(east[-1] - east[0], north[-1] - north[0]))
+    azimuth = float(math.degrees(math.atan2(east[-1] - east[0], north[-1] - north[0])) % 360.0)
+    line = section_module.SectionLine(
+        section_id=str(frame["line_id"].iloc[0]) if "line_id" in frame else "IP",
+        kind="ip_line",
+        start_easting=float(east[0]),
+        start_northing=float(north[0]),
+        end_easting=float(east[-1]),
+        end_northing=float(north[-1]),
+        azimuth_deg=azimuth,
+        length_m=length,
+        basis="acquired IP line",
+    )
+    return float(chain[0]), line, (chain, ground)
+
+
+def ip_inversion_pages(
+    support,
+    subtitle: str,
+    first_page: int,
+    *,
+    stations=None,
+    collars=None,
+    historical_records=(),
+) -> list[pdf_map.PdfPage]:
+    """Two sheets per inverted IP line: the data fit, then the resistivity and chargeability models."""
+
+    if support is None or support.is_empty:
+        return []
+    pages: list[pdf_map.PdfPage] = []
+    for line in support.lines:
+        line_stations = None
+        if stations is not None and len(stations):
+            line_stations = stations[stations["line_id"] == line.line_id]
+            if not len(line_stations):
+                line_stations = None
+        pages.append(_ip_fit_page(line, subtitle, first_page + len(pages)))
+        pages.append(
+            _ip_model_page(
+                line,
+                subtitle,
+                first_page + len(pages),
+                stations=line_stations,
+                collars=collars,
+                historical_records=historical_records,
+            )
+        )
+    return pages
+
+
+def _pseudo_image(x, depth, values, ramp, vmin, vmax, dx: float, dz: float):
+    """Pseudo-section cells painted as one image; returns the image and its (x, depth) extent."""
+
+    atlas = _atlas()
+    xmin = float(np.nanmin(x)) - dx / 2.0
+    columns = int(np.floor((float(np.nanmax(x)) - xmin) / dx)) + 1
+    dmin = float(np.nanmin(depth)) - dz / 2.0
+    rows = int(np.floor((float(np.nanmax(depth)) - dmin) / dz)) + 1
+    grid = np.full((rows, columns), np.nan)
+    ix = np.clip(np.floor((x - xmin) / dx).astype(int), 0, columns - 1)
+    iz = np.clip(np.floor((depth - dmin) / dz).astype(int), 0, rows - 1)
+    grid[iz, ix] = values
+    # row 0 is the shallowest level; the image's top row must be the surface, so no flip.
+    image = atlas._render_image(grid, ramp, vmin, vmax, opacity=1.0)
+    return image, (xmin, dmin, xmin + columns * dx, dmin + rows * dz)
+
+
+def _ip_fit_page(line, subtitle: str, page_number: int) -> pdf_map.PdfPage:
+    atlas = _atlas()
+    readings = line.readings
+    meta = line.metadata
+    content = _header(
+        f"IP inversion QC: line {line.line_id} ({line.array}, {len(readings)} readings)",
+        subtitle,
+        page_number,
+    )
+    images: dict[str, pdf_map.PdfImage] = {}
+    x = readings["pseudo_x_m"].to_numpy(float)
+    depth = readings["pseudo_depth_m"].to_numpy(float)
+    spacing = float(meta.get("electrode_spacing_m") or 50.0)
+    # One column per station: a pole-pole level's midpoints step by the spacing, offset by half
+    # a spacing between odd and even levels, so half-spacing columns would alternate empty.
+    dx = spacing
+    levels = np.unique(np.round(depth, 3))
+    dz = float(np.min(np.diff(levels))) if len(levels) > 1 else spacing * 0.35
+    rho_obs = np.log10(np.abs(readings["rho_a_ohm_m"].to_numpy(float)))
+    rho_pred = np.log10(np.abs(readings["rho_a_predicted_ohm_m"].to_numpy(float)))
+    lim = (
+        float(np.nanpercentile(np.r_[rho_obs, rho_pred], 2)),
+        float(np.nanpercentile(np.r_[rho_obs, rho_pred], 98)),
+    )
+    m_obs = readings["m_mv_v"].to_numpy(float)
+    m_pred = readings["m_predicted_mv_v"].to_numpy(float)
+    mlim = (float(np.nanmin(np.r_[m_obs, m_pred])), float(np.nanmax(np.r_[m_obs, m_pred])))
+    rows = (
+        (330.0, "Apparent resistivity, observed (log10 ohm-m)", rho_obs, SPECTRUM, lim),
+        (330.0, "Apparent resistivity, predicted (log10 ohm-m)", rho_pred, SPECTRUM, lim),
+        (
+            330.0,
+            "Resistivity misfit / uncertainty",
+            readings["dc_normalised_residual"].to_numpy(float),
+            DIVERGING,
+            (-3.0, 3.0),
+        ),
+        (140.0, "Apparent chargeability, observed (mV/V)", m_obs, SPECTRUM, mlim),
+        (140.0, "Apparent chargeability, predicted (mV/V)", m_pred, SPECTRUM, mlim),
+        (
+            140.0,
+            "Chargeability misfit / uncertainty",
+            readings["ip_normalised_residual"].to_numpy(float),
+            DIVERGING,
+            (-3.0, 3.0),
+        ),
+    )
+    panel_w, panel_h = 190.0, 150.0
+    for index, (bottom, title, values, ramp, (vmin, vmax)) in enumerate(rows):
+        left = 48.0 + (index % 3) * 262.0
+        image, extent = _pseudo_image(x, depth, values, ramp, vmin, vmax, dx, dz)
+        name = f"Ip{index}"
+        images[name] = image
+        # Pseudo-sections are drawn with the depth stretched to fill the panel, as the trade
+        # does: a pole-pole line is ten times wider than it is deep.
+        width, height = panel_w, panel_h
+        px = left
+        py = bottom
+        content.append("0 0 0 rg")
+        content.append(pdf_map.pdf_text(left, bottom + panel_h + 8, title, 7.5))
+        content.extend(_place(name, px, py, width, height))
+        content.extend(_rect(left, bottom, panel_w, panel_h))
+        content.append("0 0 0 rg")
+        content.append(pdf_map.pdf_text(left, bottom - 9, f"{extent[0]:.0f} m", 5.5))
+        content.append(pdf_map.pdf_text(left + width - 30, bottom - 9, f"{extent[2]:.0f} m", 5.5))
+        content.append(pdf_map.pdf_text(left + width + 3, py + height - 6, f"{extent[1]:.0f}", 5.5))
+        content.append(pdf_map.pdf_text(left + width + 3, py + 2, f"{extent[3]:.0f} m", 5.5))
+        content.extend(
+            atlas._colour_bar(left + panel_w + 18, bottom + 10, panel_h - 30, ramp, vmin, vmax, "")
+        )
+    dc, ipm, doi = meta.get("dc", {}), meta.get("ip", {}), meta.get("depth_of_investigation", {})
+    facts = [
+        f"Array {line.array}; {len(readings)} readings on {meta.get('electrodes', '?')} electrodes at "
+        f"{spacing:g} m; largest separation {meta.get('max_separation_m', float('nan')):.0f} m; instrument "
+        f"{(meta.get('instrument') or {}).get('instrument', '')} {(meta.get('instrument') or {}).get('acquired', '')}; "
+        f"raw file {meta.get('source_file', '')}. Mesh: {meta.get('mesh', {}).get('active_cells', 0):,} active cells of "
+        f"{meta.get('mesh', {}).get('core_cell_m', float('nan')):g} m in the core, modelled to {meta.get('mesh', {}).get('depth_m', float('nan')):.0f} m.",
+        f"Resistivity: {dc.get('iterations', '?')} iterations, phi_d {dc.get('phi_d', float('nan')):.0f} against a target of "
+        f"{dc.get('target_phi_d', '?')}, normalised RMS {dc.get('normalised_rms', float('nan')):.2f}, uncertainty {dc.get('uncertainty', '')}; "
+        f"background {dc.get('background_resistivity_ohm_m', float('nan')):.0f} ohm-m. Chargeability: {ipm.get('iterations', '?')} iterations, phi_d "
+        f"{ipm.get('phi_d', float('nan')):.0f} against {ipm.get('target_phi_d', '?')}, normalised RMS {ipm.get('normalised_rms', float('nan')):.2f}, "
+        f"uncertainty {ipm.get('uncertainty', '')}, {ipm.get('bounds', '')}.",
+        f"Depth of investigation: {doi.get('constrained_fraction_of_core', float('nan')):.0%} of the core within the threshold "
+        f"{doi.get('threshold', float('nan')):g}. Pseudo-sections plot each reading at the midpoint of its active electrodes and "
+        f"{POLE_POLE_DEPTH_FRACTION:g} x separation; misfit panels are (observed - predicted) / uncertainty.",
+    ]
+    y = 106.0
+    for fact in facts:
+        for text_line in textwrap.wrap(fact, 175):
+            content.append(pdf_map.pdf_text(48, y, text_line, 6.0))
+            y -= 7.3
+        y -= 2
+    return pdf_map.PdfPage("\n".join(content), images)
+
+
+def _ip_model_page(
+    line, subtitle: str, page_number: int, *, stations, collars, historical_records
+) -> pdf_map.PdfPage:
+    atlas = _atlas()
+    cells = line.cells
+    meta = line.metadata
+    content = _header(
+        f"IP inversion models: line {line.line_id} resistivity and chargeability",
+        subtitle,
+        page_number,
+    )
+    images: dict[str, pdf_map.PdfImage] = {}
+    left, right = 60.0, 560.0
+    bar_x, column_x = 572.0, 628.0
+    x_min = float(cells["along_m"].min() - cells["cell_m"].max() / 2.0)
+    x_max = float(cells["along_m"].max() + cells["cell_m"].max() / 2.0)
+    sx = (right - left) / (x_max - x_min)
+    ground_top = float(cells["elevation_m"].max() + cells["cell_m"].max())
+    z_top = ground_top + 15.0
+    z_bottom = float(cells["elevation_m"].min() - cells["cell_m"].max() / 2.0)
+    slots = ((312.0, 520.0), (62.0, 270.0))
+    sy = (slots[0][1] - slots[0][0]) / (z_top - z_bottom)
+    doi_grid, doi_origin, step = _cells_to_grid(cells, "doi_index")
+    doi_mask = np.isfinite(doi_grid) & (
+        doi_grid
+        > float(meta.get("depth_of_investigation", {}).get("threshold", DOI_DISPLAY_THRESHOLD))
+    )
+    chain0, section_line = 0.0, None
+    chain, ground = np.zeros(0), np.zeros(0)
+    if stations is not None and len(stations) > 1:
+        chain0, section_line, (chain, ground) = _ip_line_geometry(stations)
+    has_ground = bool(len(chain)) and bool(np.isfinite(ground).any())
+    holes = []
+    if section_line is not None:
+        if collars is not None and len(collars):
+            holes += [
+                (h, "0.85 0.1 0.1")
+                for h in (
+                    section_module.project_hole(c, section_line) for c in collars.to_dict("records")
+                )
+                if h
+            ]
+        holes += [
+            (h, "0.47 0.04 0.35")
+            for h in (section_module.project_hole(c, section_line) for c in historical_records)
+            if h
+        ]
+    for slot_index, (bottom, top) in enumerate(slots):
+        if slot_index == 0:
+            column, label, units, log = "resistivity_ohm_m", "Resistivity", "log10 ohm-m", True
+        else:
+            column, label, units, log = "chargeability_mv_v", "Chargeability", "mV/V", False
+        grid, origin, step = _cells_to_grid(cells, column)
+        shown = np.log10(np.where(grid > 0, grid, np.nan)) if log else grid
+        finite = shown[np.isfinite(shown)]
+        if finite.size:
+            vmin, vmax = float(np.percentile(finite, 2)), float(np.percentile(finite, 98))
+            if vmax <= vmin:
+                vmax = vmin + 1.0
+        else:
+            vmin, vmax = 0.0, 1.0
+        name = f"Sec{slot_index}"
+        images[name] = atlas._render_image(np.flipud(shown), SPECTRUM, vmin, vmax, opacity=1.0)
+        img_x = left + (origin[0] - x_min) * sx
+        img_w = grid.shape[1] * step * sx
+        img_y = bottom + (origin[1] - z_bottom) * sy
+        img_h = grid.shape[0] * step * sy
+        content.append("0 0 0 rg")
+        content.append(pdf_map.pdf_text(left, top + 8, f"{label} ({units}), SimPEG 2.5-D", 8.5))
+        content.extend(
+            ("q", f"{left:.2f} {bottom:.2f} {right - left:.2f} {top - bottom:.2f} re W n")
+        )
+        content.extend(_place(name, img_x, img_y, img_w, img_h))
+        if doi_mask.any():
+            hatch = f"Doi{slot_index}"
+            fine = np.repeat(np.repeat(np.flipud(doi_mask), 6, axis=0), 6, axis=1)
+            images[hatch] = atlas._hatch_image(fine)
+            content.extend(
+                _place(
+                    hatch,
+                    left + (doi_origin[0] - x_min) * sx,
+                    bottom + (doi_origin[1] - z_bottom) * sy,
+                    doi_grid.shape[1] * step * sx,
+                    doi_grid.shape[0] * step * sy,
+                )
+            )
+        # Chargeable zones as outlines on both panels.
+        content.extend(("0.95 0.95 0.2 RG", "0.9 w", "[3 2] 0 d"))
+        for zone in (
+            line.zones.to_dict("records") if line.zones is not None and len(line.zones) else []
+        ):
+            zx0 = left + (float(zone["along_from_m"]) - x_min) * sx
+            zx1 = left + (float(zone["along_to_m"]) - x_min) * sx
+            g_mid = (
+                float(np.interp((zone["along_from_m"] + zone["along_to_m"]) / 2.0, chain, ground))
+                if has_ground
+                else ground_top
+            )
+            zy1 = bottom + (g_mid - float(zone["depth_from_m"]) - z_bottom) * sy
+            zy0 = bottom + (g_mid - float(zone["depth_to_m"]) - z_bottom) * sy
+            content.append(f"{zx0:.2f} {zy0:.2f} {zx1 - zx0:.2f} {zy1 - zy0:.2f} re S")
+        content.append("[] 0 d")
+        # Ground and electrodes.
+        if has_ground:
+            content.extend(("0 0 0 RG", "0.9 w"))
+            pts = [
+                f"{left + (c - x_min) * sx:.2f} {bottom + (g - z_bottom) * sy:.2f} {'l' if i else 'm'}"
+                for i, (c, g) in enumerate(zip(chain, ground, strict=True))
+                if math.isfinite(g)
+            ]
+            if pts:
+                content.extend((*pts, "S"))
+            content.append("0.2 0.2 0.2 rg")
+            for c, g in zip(chain, ground, strict=True):
+                if math.isfinite(g):
+                    content.append(
+                        f"{left + (c - x_min) * sx - 1.2:.2f} {bottom + (g - z_bottom) * sy - 1.2:.2f} 2.4 2.4 re f"
+                    )
+        for hole, colour in holes:
+            hx0 = left + (chain0 + hole["along_start_m"] - x_min) * sx
+            hy0 = bottom + (hole["elevation_start_m"] - z_bottom) * sy
+            hx1 = left + (chain0 + hole["along_end_m"] - x_min) * sx
+            hy1 = bottom + (hole["elevation_end_m"] - z_bottom) * sy
+            content.extend(
+                (
+                    f"{colour} RG",
+                    "1.3 w",
+                    f"{hx0:.2f} {hy0:.2f} m {hx1:.2f} {hy1:.2f} l S",
+                    f"{colour} rg",
+                )
+            )
+            content.append(pdf_map.pdf_text(hx0 + 3, hy0 + 4, hole["hole_id"], 6))
+        content.append("Q")
+        content.extend(_rect(left, bottom, right - left, top - bottom))
+        content.append("0 0 0 rg")
+        tick = 250.0 if (x_max - x_min) > 1200 else 100.0
+        for d in np.arange(math.ceil(x_min / tick) * tick, x_max + 0.1, tick):
+            px = left + (d - x_min) * sx
+            content.append(f"{px:.2f} {bottom:.2f} m {px:.2f} {bottom - 3:.2f} l S")
+            content.append(pdf_map.pdf_text(px - 8, bottom - 11, f"{d:.0f}", 6))
+        for z in np.arange(math.ceil(z_bottom / 50.0) * 50.0, z_top + 0.1, 50.0):
+            py = bottom + (z - z_bottom) * sy
+            content.append(f"{left:.2f} {py:.2f} m {left - 3:.2f} {py:.2f} l S")
+            content.append(pdf_map.pdf_text(left - 30, py - 2, f"{z:.0f}", 6))
+        content.append(pdf_map.pdf_text(left - 34, top + 3, "m RL", 5.5))
+        content.extend(
+            atlas._colour_bar(bar_x, bottom + 6, top - bottom - 28, SPECTRUM, vmin, vmax, units)
+        )
+    zones = line.zones if line.zones is not None else None
+    notes = [
+        f"Line {line.line_id}: chainage along the line (m) and elevation (m RL); vertical exaggeration "
+        f"{(sy / sx) if sx else 1.0:.1f}x. Resistivity inverted first (smooth, L2), chargeability with the resistivity fixed.",
+        f"Hatched: depth-of-investigation index above {meta.get('depth_of_investigation', {}).get('threshold', DOI_DISPLAY_THRESHOLD):g} "
+        "(two reference models disagree). Yellow dashed: chargeable zones, cells above "
+        f"{meta.get('chargeable_zones', {}).get('threshold_mv_v', float('nan')):.1f} mV/V inside the DOI"
+        + (f" ({len(zones)} zone(s))." if zones is not None and len(zones) else " (none)."),
+        "Red: proposed scout holes within 150 m of the line; dark magenta: historical holes; squares: electrodes.",
+        CAVEAT_IP,
+    ]
+    _notes(content, column_x, 520.0, notes, width=46, size=5.8)
+    return pdf_map.PdfPage("\n".join(content), images)
+
+
+def ip_scene_panels(
+    support, stations, *, column: str = "chargeability_mv_v", pixels_per_cell: int = 2
+):
+    """Vertical textured panels of the inverted sections for the 3-D scene.
+
+    One panel per line and quantity: an RGBA image of the model grid (transparent where no cell
+    or beyond the depth of investigation) and the four world corners of the section plane.
+    """
+
+    if support is None or support.is_empty or stations is None or not len(stations):
+        return []
+    from mining_pipeline.core import color_ramps
+    from mining_pipeline.core.ip_inversion import chainage_mapper
+
+    panels = []
+    lookup = color_ramps.lut(SPECTRUM, 256)
+    for line in support.lines:
+        line_stations = stations[stations["line_id"] == line.line_id]
+        if len(line_stations) < 2:
+            continue
+        mapper = chainage_mapper(line_stations)
+        grid, origin, step = _cells_to_grid(line.cells, column)
+        doi_grid, _o, _s = _cells_to_grid(line.cells, "doi_index")
+        threshold = float(
+            line.metadata.get("depth_of_investigation", {}).get("threshold", DOI_DISPLAY_THRESHOLD)
+        )
+        values = (
+            np.log10(np.where(grid > 0, grid, np.nan)) if column == "resistivity_ohm_m" else grid
+        )
+        finite = values[np.isfinite(values)]
+        if not finite.size:
+            continue
+        vmin, vmax = float(np.percentile(finite, 2)), float(np.percentile(finite, 98))
+        scaled = np.clip((values - vmin) / (vmax - vmin if vmax > vmin else 1.0), 0, 1)
+        index = np.nan_to_num(np.round(scaled * 255.0), nan=0).astype(int)
+        rgba = np.zeros((*values.shape, 4), dtype=np.uint8)
+        rgba[..., :3] = lookup[index]
+        alpha = np.where(np.isfinite(values), 235, 0)
+        alpha = np.where(
+            np.isfinite(doi_grid) & (doi_grid > threshold) & np.isfinite(values), 90, alpha
+        )
+        rgba[..., 3] = alpha.astype(np.uint8)
+        rgba = np.flipud(rgba)  # top row = highest elevation
+        if pixels_per_cell > 1:
+            rgba = np.repeat(np.repeat(rgba, pixels_per_cell, axis=0), pixels_per_cell, axis=1)
+        x0, z0 = origin
+        x1 = x0 + grid.shape[1] * step
+        z1 = z0 + grid.shape[0] * step
+        (e0, e1), (n0, n1), _z = mapper(np.array([x0, x1]))
+        label = (
+            "chargeability (mV/V)"
+            if column == "chargeability_mv_v"
+            else "resistivity (log10 ohm-m)"
+        )
+        panels.append(
+            {
+                "name": f"IP inversion {line.line_id}: {label}, {vmin:.2g}-{vmax:.2g}",
+                "rgba": rgba,
+                "corners": [
+                    [float(e0), float(n0), float(z0)],
+                    [float(e1), float(n1), float(z0)],
+                    [float(e1), float(n1), float(z1)],
+                    [float(e0), float(n0), float(z1)],
+                ],
+            }
+        )
+    return panels
