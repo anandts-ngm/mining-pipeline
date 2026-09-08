@@ -18,6 +18,7 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.core import color_ramps, pdf_map
+from mining_pipeline.core.geological_model import CAVEAT as CAVEAT_GEO
 from mining_pipeline.core.ip_inversion import CAVEAT as CAVEAT_IP
 from mining_pipeline.core.ip_inversion import POLE_POLE_DEPTH_FRACTION
 from mining_pipeline.core.magnetics import bodies as iso_bodies
@@ -1410,3 +1411,433 @@ def ip_scene_panels(
             }
         )
     return panels
+
+
+# --------------------------------------------------------------------------- geological model
+
+
+def geomodel_pages(
+    model,
+    subtitle: str,
+    first_page: int,
+    *,
+    extent,
+    boundary,
+    lines,
+    anomalies,
+    context,
+    epsg: int,
+    terrain_of,
+    collars=None,
+    historical_records=(),
+) -> list[pdf_map.PdfPage]:
+    """Two sheets: the modelled bedrock under cover with the drill check, then two cross-sections."""
+
+    if model is None or model.bedrock is None or not Path(model.bedrock).is_file():
+        return []
+    pages = [
+        _geomodel_map_page(
+            model,
+            subtitle,
+            first_page,
+            extent=extent,
+            boundary=boundary,
+            lines=lines,
+            anomalies=anomalies,
+            context=context,
+            epsg=epsg,
+        )
+    ]
+    pages.append(
+        _geomodel_section_page(
+            model,
+            subtitle,
+            first_page + 1,
+            extent=extent,
+            terrain_of=terrain_of,
+            collars=collars,
+            historical_records=historical_records,
+        )
+    )
+    return pages
+
+
+def _unit_label(unit) -> str:
+    """The unit's ASCII key: the PDF base font has no Greek letters or subscript digits."""
+
+    return unit.key
+
+
+def _unit_rgb(model):
+    return np.array([[int(round(v * 255)) for v in u.colour] for u in model.units], dtype=np.uint8)
+
+
+def _geomodel_map_page(
+    model, subtitle, page_number, *, extent, boundary, lines, anomalies, context, epsg
+):
+    import rasterio
+
+    atlas = _atlas()
+    frame = pdf_map.map_frame(extent)
+    content = _header(
+        "Geological model (GemPy): bedrock under cover, checked against the old holes",
+        subtitle,
+        page_number,
+    )
+    with rasterio.open(model.bedrock) as dataset:
+        unit_index = dataset.read(1)
+        thickness = dataset.read(2)
+        bounds = dataset.bounds
+    palette = _unit_rgb(model)
+    rgb = np.full((*unit_index.shape, 3), 247, dtype=np.uint8)
+    valid = unit_index >= 0
+    rgb[valid] = palette[np.clip(unit_index[valid].astype(int), 0, len(palette) - 1)]
+    alpha = np.where(valid, 200, 0).astype(np.uint8)
+    # Cover thickness darkens the colour a little, so thick cover reads as such.
+    shade = np.where(
+        np.isfinite(thickness) & (thickness > 0), np.clip(1.0 - thickness / 400.0, 0.55, 1.0), 1.0
+    )
+    rgb = np.clip(rgb.astype(float) * shade[..., None], 0, 255).astype(np.uint8)
+    images = {
+        "Im1": pdf_map.PdfImage(
+            width=rgb.shape[1], height=rgb.shape[0], rgb=rgb.tobytes(), alpha=alpha.tobytes()
+        )
+    }
+    underlay = (
+        atlas._underlay_image(context or atlas.AtlasContext(), frame, epsg)
+        if context is not None
+        else None
+    )
+    content.extend(frame.open_commands())
+    if underlay is not None:
+        images["Im0"] = underlay
+        content.extend(frame.image_commands("Im0", frame.xmin, frame.ymin, frame.xmax, frame.ymax))
+    content.extend(
+        frame.image_commands("Im1", bounds.left, bounds.bottom, bounds.right, bounds.top)
+    )
+    content.extend(frame.graticule_commands())
+    # Contacts used, faint; drill check, bold.
+    contacts = model.contacts
+    if contacts is not None and len(contacts):
+        content.append("0.25 0.25 0.25 rg")
+        for x, y in zip(contacts["easting"], contacts["northing"], strict=True):
+            px, py = frame.transform(float(x), float(y))
+            if frame.map_left <= px <= frame.map_left + frame.map_width:
+                content.append(f"{px - 0.7:.2f} {py - 0.7:.2f} 1.4 1.4 re f")
+    check = model.drill_check
+    if check is not None and len(check):
+        for row in check.to_dict("records"):
+            px, py = frame.transform(float(row["easting"]), float(row["northing"]))
+            agrees = str(row.get("agreement", "")).startswith("AGREES")
+            content.append("0.1 0.55 0.2 rg" if agrees else "0.8 0.1 0.1 rg")
+            content.extend(_marker("square", px, py, 2.8))
+            content.append("0 0 0 rg")
+            content.append(
+                pdf_map.pdf_text(
+                    px + 4,
+                    py - 2,
+                    f"{row.get('label', '')} {row.get('logged_bedrock', '')[:4]}/{row.get('modelled_kind', '')[:4]}",
+                    5.5,
+                )
+            )
+    no_lines = lines.iloc[0:0] if lines is not None and len(lines) else lines
+    content.extend(atlas._overlay_commands(frame, boundary, no_lines, anomalies, label=False))
+    content.extend(frame.close_commands())
+    y = 500.0
+    content.append("0 0 0 rg")
+    content.append(pdf_map.pdf_text(LEGEND_X, y, "Modelled units (young to old)", 8))
+    y -= 14
+    for unit, colour in zip(model.units, palette, strict=True):
+        content.append(f"{colour[0] / 255:.3f} {colour[1] / 255:.3f} {colour[2] / 255:.3f} rg")
+        content.append(f"{LEGEND_X:.2f} {y - 2:.2f} 10 8 re f")
+        content.append("0 0 0 rg")
+        content.append(
+            pdf_map.pdf_text(
+                LEGEND_X + 14, y, f"{_unit_label(unit)} {unit.kind}, {unit.age_ma:g} Ma", 6.5
+            )
+        )
+        y -= 11
+    y -= 6
+    content.append(pdf_map.pdf_text(LEGEND_X, y, "Drill check (square at the collar)", 7.5))
+    y -= 11
+    content.append("0.1 0.55 0.2 rg")
+    content.extend(_marker("square", LEGEND_X + 5, y + 2, 2.6))
+    content.append("0 0 0 rg")
+    content.append(
+        pdf_map.pdf_text(LEGEND_X + 14, y, "log and model agree on the bedrock kind", 6.2)
+    )
+    y -= 10
+    content.append("0.8 0.1 0.1 rg")
+    content.extend(_marker("square", LEGEND_X + 5, y + 2, 2.6))
+    content.append("0 0 0 rg")
+    content.append(
+        pdf_map.pdf_text(LEGEND_X + 14, y, "they disagree (label: logged/modelled)", 6.2)
+    )
+    y -= 14
+    manifest = model.manifest
+    dc = manifest.get("drill_check", {})
+    notes = [
+        f"Bedrock unit beneath the Quaternary cover from the implicit model; darker where the cover is thicker; "
+        "unit codes in ASCII (gamma as g, pi as p, subscripts as digits). "
+        f"{manifest.get('contact_points', 0)} contact points ({manifest.get('contact_points_from_logs', 0)} from logs), "
+        f"{manifest.get('orientations', 0)} derived orientations, {manifest.get('resolution', {}).get('cell_m', 0):g} m cells.",
+        f"Drill check: {dc.get('agree', 0)} of {dc.get('holes', 0)} logged holes agree with the model on the bedrock kind.",
+        *(manifest.get("notes") or []),
+        CAVEAT_GEO,
+    ]
+    _notes(content, LEGEND_X, y, notes, width=36, size=5.8)
+    return pdf_map.PdfPage("\n".join(content), images)
+
+
+def rasterio_rowcol(transform, xs, ys):
+    """Row and column index arrays of points in a north-up raster (integer floor)."""
+
+    xs = np.asarray(xs, dtype=float)
+    ys = np.asarray(ys, dtype=float)
+    cols = np.floor((xs - transform.c) / transform.a).astype(int)
+    rows = np.floor((ys - transform.f) / transform.e).astype(int)
+    return rows, cols
+
+
+def _geomodel_section_page(
+    model, subtitle, page_number, *, extent, terrain_of, collars, historical_records
+):
+    from mining_pipeline.core import geological_model
+
+    content = _header(
+        "Geological model (GemPy): cross-sections through the block", subtitle, page_number
+    )
+    images: dict[str, pdf_map.PdfImage] = {}
+    lookup_grid = geological_model.unit_grid_of(model)
+    if lookup_grid is None:
+        content.append(
+            pdf_map.pdf_text(60, 300, "The voxel block is not available; no sections.", 8)
+        )
+        return pdf_map.PdfPage("\n".join(content), images)
+    grid, origin, cell = lookup_grid
+    # ``sample_section`` wants the first cell centre; the voxel origin is the corner.
+    centre_origin = tuple(float(v) + cell / 2.0 for v in origin)
+    rasters = geological_model.bedrock_rasters(model)
+    palette = _unit_rgb(model)
+    cover_colour = next((u.colour for u in model.units if u.kind == "cover"), None)
+    xmin, ymin, xmax, ymax = (float(v) for v in extent)
+    # Two sections: east-west through the historical holes if any, else the centre; north-south through the centre.
+    ew_north = (ymin + ymax) / 2.0
+    if historical_records:
+        ys = [
+            float(r["geometry"].y)
+            for r in historical_records
+            if xmin <= r["geometry"].x <= xmax and ymin <= r["geometry"].y <= ymax
+        ]
+        if ys:
+            ew_north = float(np.median(ys))
+    ns_east = (xmin + xmax) / 2.0
+    lines = (
+        section_module.SectionLine(
+            "G1",
+            "geology",
+            xmin,
+            ew_north,
+            xmax,
+            ew_north,
+            90.0,
+            xmax - xmin,
+            f"east-west at N {ew_north:,.0f}",
+        ),
+        section_module.SectionLine(
+            "G2",
+            "geology",
+            ns_east,
+            ymin,
+            ns_east,
+            ymax,
+            0.0,
+            ymax - ymin,
+            f"north-south at E {ns_east:,.0f}",
+        ),
+    )
+    left, right = 60.0, 560.0
+    slots = ((312.0, 520.0), (62.0, 270.0))
+    for slot, ((bottom, top), line) in enumerate(zip(slots, lines, strict=True)):
+        step = max(cell / 2.0, 10.0)
+        distance, east, north = line.coordinates(step_m=step)
+        ground = np.asarray(terrain_of(east, north), dtype=float)
+        cover = np.zeros(len(distance))
+        if rasters is not None:
+            # The ground the model was built on, and its cover thickness, beat the atlas terrain.
+            _units, thickness, model_ground, transform = rasters
+            rows, cols = rasterio_rowcol(transform, east, north)
+            ok = (
+                (rows >= 0)
+                & (rows < model_ground.shape[0])
+                & (cols >= 0)
+                & (cols < model_ground.shape[1])
+            )
+            sampled = np.where(
+                ok,
+                model_ground[
+                    rows.clip(0, model_ground.shape[0] - 1), cols.clip(0, model_ground.shape[1] - 1)
+                ],
+                np.nan,
+            )
+            ground = np.where(np.isfinite(sampled), sampled, ground)
+            cover = np.where(
+                ok,
+                thickness[
+                    rows.clip(0, thickness.shape[0] - 1), cols.clip(0, thickness.shape[1] - 1)
+                ],
+                0.0,
+            )
+            cover = np.where(np.isfinite(cover), cover, 0.0)
+        z_top = (
+            float(np.nanmax(ground)) + 20.0
+            if np.isfinite(ground).any()
+            else origin[2] + grid.shape[0] * cell
+        )
+        z_bottom = float(origin[2])
+        sx = (right - left) / line.length_m
+        sy = (top - bottom) / (z_top - z_bottom)
+        _d, elevations, values = section_module.sample_section(
+            grid.astype(float), centre_origin, cell, line, step_m=step
+        )
+        # Blank only cells wholly above ground; the ground clip below trims the partial ones.
+        for k, g in enumerate(ground):
+            if math.isfinite(g):
+                values[elevations - cell / 2.0 > g, k] = np.nan
+        rgb = np.full((*values.shape, 3), 247, dtype=np.uint8)
+        finite = np.isfinite(values)
+        rgb[finite] = palette[np.clip(values[finite].astype(int), 0, len(palette) - 1)]
+        alpha = np.where(finite, 235, 0).astype(np.uint8)
+        name = f"Geo{slot}"
+        images[name] = pdf_map.PdfImage(
+            width=rgb.shape[1],
+            height=rgb.shape[0],
+            rgb=np.flipud(rgb).tobytes(),
+            alpha=np.flipud(alpha).tobytes(),
+        )
+        img_y = bottom + (float(elevations[0]) - cell / 2.0 - z_bottom) * sy
+        content.append("0 0 0 rg")
+        content.append(
+            pdf_map.pdf_text(
+                left, top + 8, f"Section {line.section_id}, {line.basis}: modelled units", 8.5
+            )
+        )
+        content.extend(
+            ("q", f"{left:.2f} {bottom:.2f} {right - left:.2f} {top - bottom:.2f} re W n")
+        )
+        # Clip the voxel image to the ground polygon: cells are 50 m tall, the ground is not.
+        ground_pts = [
+            (left + d * sx, bottom + (g - z_bottom) * sy)
+            for d, g in zip(distance, ground, strict=True)
+            if math.isfinite(g)
+        ]
+        if ground_pts:
+            content.extend(
+                (
+                    "q",
+                    f"{left:.2f} {bottom:.2f} m",
+                    *(f"{x:.2f} {min(y, top):.2f} l" for x, y in ground_pts),
+                    f"{right:.2f} {bottom:.2f} l h W n",
+                )
+            )
+        content.extend(_place(name, left, img_y, right - left, len(elevations) * cell * sy))
+        if ground_pts:
+            content.append("Q")
+        # The cover as a band from the ground down to its thickness (sub-cell, so not from voxels).
+        if cover_colour is not None and (cover > 0).any():
+            content.append(" ".join(f"{v:.3f}" for v in cover_colour) + " rg")
+            k = 0
+            while k < len(distance):
+                if cover[k] <= 0 or not math.isfinite(ground[k]):
+                    k += 1
+                    continue
+                start = k
+                while k < len(distance) and cover[k] > 0 and math.isfinite(ground[k]):
+                    k += 1
+                run = range(start, k)
+                top_edge = [
+                    f"{left + distance[i] * sx:.2f} {bottom + (ground[i] - z_bottom) * sy:.2f} {'l' if i > start else 'm'}"
+                    for i in run
+                ]
+                base_edge = [
+                    f"{left + distance[i] * sx:.2f} {bottom + (ground[i] - cover[i] - z_bottom) * sy:.2f} l"
+                    for i in reversed(run)
+                ]
+                content.extend((*top_edge, *base_edge, "h f"))
+        content.extend(("0 0 0 RG", "0.9 w"))
+        pts = [
+            f"{left + d * sx:.2f} {bottom + (g - z_bottom) * sy:.2f} {'l' if i else 'm'}"
+            for i, (d, g) in enumerate(zip(distance, ground, strict=True))
+            if math.isfinite(g)
+        ]
+        if pts:
+            content.extend((*pts, "S"))
+        holes = []
+        if collars is not None and len(collars):
+            holes += [
+                (h, "0.85 0.1 0.1")
+                for h in (
+                    section_module.project_hole(c, line, max_offset_m=200.0)
+                    for c in collars.to_dict("records")
+                )
+                if h
+            ]
+        holes += [
+            (h, "0.47 0.04 0.35")
+            for h in (
+                section_module.project_hole(c, line, max_offset_m=200.0) for c in historical_records
+            )
+            if h
+        ]
+        for hole, colour in holes:
+            hx0 = left + hole["along_start_m"] * sx
+            hy0 = bottom + (hole["elevation_start_m"] - z_bottom) * sy
+            hx1 = left + hole["along_end_m"] * sx
+            hy1 = bottom + (hole["elevation_end_m"] - z_bottom) * sy
+            content.extend(
+                (
+                    f"{colour} RG",
+                    "1.3 w",
+                    f"{hx0:.2f} {hy0:.2f} m {hx1:.2f} {hy1:.2f} l S",
+                    f"{colour} rg",
+                )
+            )
+            content.append(pdf_map.pdf_text(hx0 + 3, hy0 + 4, hole["hole_id"], 6))
+        content.append("Q")
+        content.extend(_rect(left, bottom, right - left, top - bottom))
+        content.append("0 0 0 rg")
+        tick = 1000.0 if line.length_m > 3000 else 500.0
+        for d in np.arange(0.0, line.length_m + 0.1, tick):
+            px = left + d * sx
+            content.append(f"{px:.2f} {bottom:.2f} m {px:.2f} {bottom - 3:.2f} l S")
+            content.append(pdf_map.pdf_text(px - 8, bottom - 11, f"{d:.0f}", 6))
+        for z in np.arange(math.ceil(z_bottom / 100.0) * 100.0, z_top + 0.1, 100.0):
+            py = bottom + (z - z_bottom) * sy
+            content.append(f"{left:.2f} {py:.2f} m {left - 3:.2f} {py:.2f} l S")
+            content.append(pdf_map.pdf_text(left - 30, py - 2, f"{z:.0f}", 6))
+        content.append(pdf_map.pdf_text(left - 34, top + 3, "m RL", 5.5))
+    y = 500.0
+    content.append("0 0 0 rg")
+    content.append(pdf_map.pdf_text(628.0, y, "Units", 8))
+    y -= 14
+    for unit, colour in zip(model.units, palette, strict=True):
+        content.append(f"{colour[0] / 255:.3f} {colour[1] / 255:.3f} {colour[2] / 255:.3f} rg")
+        content.append(f"628.00 {y - 2:.2f} 10 8 re f")
+        content.append("0 0 0 rg")
+        content.append(pdf_map.pdf_text(642.0, y, f"{_unit_label(unit)} {unit.kind}", 6.5))
+        y -= 11
+    y -= 8
+    _notes(
+        content,
+        628.0,
+        y,
+        (
+            "Distance along the section (m) and elevation (m RL); black: ground; red: proposed scout holes within 200 m; dark magenta: historical holes within 200 m.",
+            "Units below the ground only; the model is not evaluated in the air. The cover is drawn as a band from the ground to its modelled thickness (a few metres, thinner than a voxel).",
+            "Unit codes in ASCII: gamma written g, pi written p, subscript digits written plain.",
+            CAVEAT_GEO,
+        ),
+        width=44,
+        size=5.8,
+    )
+    return pdf_map.PdfPage("\n".join(content), images)

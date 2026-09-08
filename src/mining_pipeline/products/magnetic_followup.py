@@ -539,6 +539,8 @@ _COLLAR_COLUMNS = (
     "nearest_ip_zone_distance_m",
     "nearest_ip_zone_depth_m",
     "nearest_ip_zone_mv_v",
+    "modelled_unit_collar",
+    "modelled_unit_target",
     "target_rationale",
     "expected_mineralization",
     "section_line",
@@ -932,6 +934,58 @@ def _with_nearest_ip_zone(frame, ip_model, radius_m: float = 300.0):
     return frame
 
 
+def _with_modelled_units(collars, geomodel):
+    """The modelled unit at each proposed collar and at its aim depth (GemPy model)."""
+
+    from mining_pipeline.core import geological_model
+
+    if collars is None:
+        return collars
+    collars = collars.copy()
+    columns = list(collars.columns)
+    at = columns.index("priority") if "priority" in columns else len(columns)
+    if "nearest_ip_zone_mv_v" in columns:
+        at = columns.index("nearest_ip_zone_mv_v") + 1
+    for offset, name in enumerate(("modelled_unit_collar", "modelled_unit_target")):
+        if name in collars.columns:
+            collars = collars.drop(columns=[name])
+        collars.insert(min(at + offset, len(collars.columns)), name, "")
+    if geomodel is None or not len(collars):
+        return collars
+    lookup = geological_model.unit_lookup(geomodel)
+    for position, record in enumerate(_records(collars)):
+        geometry = record.get("geometry")
+        rl = _num(record, "rl_m")
+        if geometry is None or rl is None:
+            continue
+        aim = _num(record, "aim_depth_m") or 0.0
+        at_collar, at_target = lookup(
+            [geometry.x, geometry.x], [geometry.y, geometry.y], [rl - 5.0, rl - aim]
+        )
+        collars.iloc[position, collars.columns.get_loc("modelled_unit_collar")] = (
+            at_collar.code if at_collar else ""
+        )
+        collars.iloc[position, collars.columns.get_loc("modelled_unit_target")] = (
+            at_target.code if at_target else ""
+        )
+    return collars
+
+
+def _geomodel_notes(collars) -> list[str]:
+    notes = []
+    if collars is None or "modelled_unit_target" not in collars.columns:
+        return notes
+    for record in _records(collars):
+        target = record.get("modelled_unit_target")
+        if not target:
+            continue
+        notes.append(
+            f"scout hole {record.get('drill_hole_id', '')}: the geological model puts the collar in "
+            f"{record.get('modelled_unit_collar') or 'no unit'} and the aim in {target}."
+        )
+    return notes
+
+
 def _ip_zone_notes(collars, trenches) -> list[str]:
     notes = []
     for kind, frame, id_column in (
@@ -1033,6 +1087,11 @@ def build_proposal(
     collars = _with_nearest_ip_zone(collars, ip_model)
     trenches = _with_nearest_ip_zone(trenches, ip_model)
     notes.extend(_ip_zone_notes(collars, trenches))
+    from mining_pipeline.core import geological_model
+
+    geomodel = geological_model.load_geological_model(directory, prefix)
+    collars = _with_modelled_units(collars, geomodel)
+    notes.extend(_geomodel_notes(collars))
     if not len(picks):
         notes.append("No anomaly pick in the campaign package: no anomaly-based trench.")
     if parts.empty:
@@ -1194,6 +1253,30 @@ def run_followup(
         )
         if historical is not None:
             outputs.extend(historical.outputs)
+    from mining_pipeline.core import geological_model
+
+    geology = magnetic_atlas.geology_frame(context)
+    if geology is not None:
+        from mining_pipeline.core import historical_workings
+
+        residual = magnetic_atlas.residual_raster(campaign_dir, prefix)
+        if residual is not None:
+            import rasterio
+
+            with rasterio.open(residual) as dataset:
+                block = tuple(float(v) for v in dataset.bounds)
+            geomodel = geological_model.build_geological_model(
+                geology.to_crs(epsg=epsg) if geology.crs is not None else geology,
+                campaign_dir,
+                data_prefix=prefix,
+                target_epsg=epsg,
+                extent_xy=block,
+                terrain_of=terrain,
+                dem_path=dem_path,
+                historical=historical_workings.load_historical_workings(campaign_dir, prefix),
+            )
+            if geomodel is not None:
+                outputs.extend(geomodel.outputs)
     if settings is None:
         cell = base_cell_m(campaign_dir)
         settings = ProposalSettings(surface_tolerance_m=cell) if cell else ProposalSettings()

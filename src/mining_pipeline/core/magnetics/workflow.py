@@ -8,7 +8,13 @@ from pathlib import Path
 
 import numpy as np
 
-from mining_pipeline.core import delivered_vectors, historical_workings, ip_inversion, ip_survey
+from mining_pipeline.core import (
+    delivered_vectors,
+    geological_model,
+    historical_workings,
+    ip_inversion,
+    ip_survey,
+)
 from mining_pipeline.core.magnetics import (
     acquisition,
     anomalies,
@@ -378,6 +384,17 @@ def process_campaign(
     ip_model = _ip_inversion_support(
         ip_support, output_dir, data_prefix=data_prefix, target_epsg=target_epsg, state=state
     )
+    geomodel = _geological_model_support(
+        atlas_context,
+        output_dir,
+        data_prefix=data_prefix,
+        target_epsg=target_epsg,
+        extent_xy=magnetic_atlas.grid_extent(grids["residual_tmi"].shape, transform),
+        terrain_of=terrain_of,
+        dem_path=dem_path,
+        historical=historical,
+        state=state,
+    )
 
     ground_campaign = None
     if inputs.ground_survey:
@@ -535,6 +552,7 @@ def process_campaign(
                 panels=magnetic_atlas_qc.ip_scene_panels(
                     ip_model, ip_support.stations if ip_support is not None else None
                 ),
+                geology=geological_model.scene_meshes(geomodel),
             )
             inversion_outputs = (*inversion_outputs, scene)
             state.metrics["inversion_bodies"] = len(body_records)
@@ -649,12 +667,14 @@ def process_campaign(
         euler_window_m=settings.euler_window_cells * settings.grid_spacing_m,
         historical=historical,
         ip_inversion=ip_model,
+        geomodel=geomodel,
     )
     picks_csv = magnetic_atlas.write_anomaly_csv(output_dir, data_prefix, picks)
     deliverables = (
         gpkg,
         *rasters,
         *ground_rasters,
+        *(geomodel.outputs if geomodel is not None else ()),
         *((euler_path,) if euler_path is not None else ()),
         *(historical.outputs if historical is not None else ()),
         *(ip_model.outputs if ip_model is not None else ()),
@@ -1227,6 +1247,44 @@ def _section_outputs(output_dir, data_prefix) -> tuple[Path, ...]:
         )
         if path.is_file()
     )
+
+
+def _geological_model_support(
+    atlas_context,
+    output_dir,
+    *,
+    data_prefix,
+    target_epsg,
+    extent_xy,
+    terrain_of,
+    dem_path,
+    historical,
+    state,
+):
+    """The GemPy geological model of the block from the registered geology, when there is one."""
+
+    geology = magnetic_atlas.geology_frame(atlas_context)
+    if geology is None:
+        return None
+    try:
+        model = geological_model.build_geological_model(
+            geology.to_crs(epsg=target_epsg) if geology.crs is not None else geology,
+            output_dir,
+            data_prefix=data_prefix,
+            target_epsg=target_epsg,
+            extent_xy=extent_xy,
+            terrain_of=terrain_of,
+            dem_path=dem_path,
+            historical=historical,
+        )
+    except Exception as exc:  # noqa: BLE001 - the model is support; its failure is a recorded gap
+        state.gaps.append(f"geological model not built: {exc}")
+        return None
+    if model is not None:
+        state.metrics["geomodel_units"] = len(model.units)
+        state.metrics["geomodel_drill_agree"] = model.manifest["drill_check"]["agree"]
+        state.metrics["geomodel_drill_disagree"] = model.manifest["drill_check"]["disagree"]
+    return model
 
 
 def _ip_inversion_support(ip_support, output_dir, *, data_prefix, target_epsg, state):

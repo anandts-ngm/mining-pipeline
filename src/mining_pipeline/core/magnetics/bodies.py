@@ -1171,6 +1171,7 @@ def write_scene_html(
     overlays: Sequence[dict] = (),
     drillholes: Sequence[dict] = (),
     panels: Sequence[dict] = (),
+    geology: Sequence[dict] = (),
 ) -> Path:
     """A self-contained WebGL page: bodies at true coordinates beneath the residual-field image.
 
@@ -1289,6 +1290,21 @@ def write_scene_html(
             if panel.get("rgba") is not None
         ],
         "bodies": body_records,
+        # Geological model unit surfaces (GemPy), drawn translucent so the bodies stay legible.
+        "geology": [
+            {
+                "name": str(unit["name"]),
+                "colour": [float(v) for v in unit["colour"]],
+                "visible_default": bool(unit.get("visible_default", False)),
+                "vertices": base64.b64encode(
+                    np.asarray(unit["vertices"], dtype=float).astype("<f4").tobytes()
+                ).decode("ascii"),
+                "faces": base64.b64encode(np.asarray(unit["faces"]).astype("<u4").tobytes()).decode(
+                    "ascii"
+                ),
+            }
+            for unit in geology
+        ],
     }
     path = Path(output_dir) / f"{prefix}_Phase11_Magnetic_3D_Scene_v01.html"
     # Strict JSON: a bare NaN (an unclosed body's volume) makes the browser's parse throw and
@@ -1400,6 +1416,11 @@ const U={mvp:gl.getUniformLocation(prog,'mvp'),nm:gl.getUniformLocation(prog,'nm
 function buf(arr,target){const b=gl.createBuffer();gl.bindBuffer(target||gl.ARRAY_BUFFER,b);gl.bufferData(target||gl.ARRAY_BUFFER,arr,gl.STATIC_DRAW);return b;}
 function normals(v,f){const n=new Float32Array(v.length);for(let i=0;i<f.length;i+=3){const a=f[i]*3,b=f[i+1]*3,c=f[i+2]*3;const ux=v[b]-v[a],uy=v[b+1]-v[a+1],uz=v[b+2]-v[a+2];const wx=v[c]-v[a],wy=v[c+1]-v[a+1],wz=v[c+2]-v[a+2];const nx=uy*wz-uz*wy,ny=uz*wx-ux*wz,nz=ux*wy-uy*wx;for(const k of[a,b,c]){n[k]+=nx;n[k+1]+=ny;n[k+2]+=nz;}}return n;}
 const meshes=[];
+// Geological model unit surfaces (GemPy): translucent, toggled per unit.
+const geoMeshes=[];const geoVisible=[];
+(S.geology||[]).forEach((gd,i)=>{const v=b64f(gd.vertices);const f=b64u(gd.faces);const idx=new Uint16Array(f.length);let ok=v.length/3<65536;for(let k=0;k<f.length;k++)idx[k]=f[k];
+ if(!ok){gl.getExtension('OES_element_index_uint');}
+ geoMeshes.push({name:gd.name,colour:gd.colour,vb:buf(v),nb:buf(normals(v,f)),ib:buf(ok?idx:f,gl.ELEMENT_ARRAY_BUFFER),count:f.length,type:ok?gl.UNSIGNED_SHORT:gl.UNSIGNED_INT});geoVisible[i]=gd.visible_default!==false;});
 S.bodies.forEach((bd,i)=>{const v=b64f(bd.vertices);const f=b64u(bd.faces);const idx=new Uint16Array(f.length);let ok=v.length/3<65536;for(let k=0;k<f.length;k++)idx[k]=f[k];
  const m={name:bd.name,colour:bd.colour,vb:buf(v),nb:buf(normals(v,f)),ib:buf(ok?idx:f,gl.ELEMENT_ARRAY_BUFFER),count:f.length,type:ok?gl.UNSIGNED_SHORT:gl.UNSIGNED_INT,visible:true,uint:!ok};
  if(!ok){gl.getExtension('OES_element_index_uint');}meshes.push(m);visible[i]=bd.visible_default!==false;});
@@ -1487,6 +1508,7 @@ function draw(){const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width
  gl.uniformMatrix4fv(U.mvp,false,mvp);gl.uniformMatrix3fv(U.nm,false,new Float32Array([view[0],view[1],view[2],view[4],view[5],view[6],view[8],view[9],view[10]]));gl.uniform1f(U.vex,vexag);gl.uniform3f(U.org,O[0],O[1],O[2]);
  gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
  meshes.forEach((m,i)=>{if(!visible[i])return;gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,m.colour[0],m.colour[1],m.colour[2],1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(gl.TRIANGLES,m.count,m.type,0);});
+ geoMeshes.forEach((m,i)=>{if(!geoVisible[i])return;gl.depthMask(false);gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,m.colour[0],m.colour[1],m.colour[2],1);gl.uniform1f(U.alpha,0.45);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(gl.TRIANGLES,m.count,m.type,0);gl.depthMask(true);});
  const surf=surfaceIndex>=0?surfaces[surfaceIndex]:null;
  if(surf&&surf.tex){gl.depthMask(false);gl.uniform1i(U.useTex,1);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,surf.tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,surfaceAlpha);gl.bindBuffer(gl.ARRAY_BUFFER,surf.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,surf.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,surf.uvb);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,surf.ib);gl.drawElements(gl.TRIANGLES,6,gl.UNSIGNED_SHORT,0);gl.depthMask(true);}
  if(showPanels)panels.forEach(pn=>{if(!pn.tex)return;gl.uniform1i(U.useTex,1);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,pn.tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,0.95);gl.bindBuffer(gl.ARRAY_BUFFER,pn.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,pn.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,pn.uvb);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,pn.ib);gl.drawElements(gl.TRIANGLES,6,gl.UNSIGNED_SHORT,0);});
@@ -1531,6 +1553,7 @@ if(S.overlays&&S.overlays.length){html+=`<div class="row"><label><input id="ovl"
 html+=`<div class="row"><label><input id="dep" type="checkbox" checked> Depth-to-top droppers</label></div>`;
 if(holeBuf){html+=`<div class="row"><label><input id="hol" type="checkbox" checked> Historical drill holes (${holes.length}; hover a caption for the record)</label></div>`;}
 if(panels.length){html+=`<div class="row"><label><input id="ipp" type="checkbox" checked> IP inversion sections (${panels.length})</label></div>`;panels.forEach(pn=>{html+=`<div class="row" style="font-size:11px;opacity:0.85">${pn.name}</div>`;});}
+if(geoMeshes.length){html+=`<div class="row" style="font-size:11px;opacity:0.85">Geological model unit surfaces (GemPy, translucent)</div>`;geoMeshes.forEach((m,i)=>{const c=m.colour.map(v=>Math.round(v*255));html+=`<label><input type="checkbox" data-g="${i}" ${geoVisible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${m.name}</label>`;});}
 html+=`<div class="row"><label><input id="stk" type="checkbox" checked> Strike bars and azimuth</label></div>`;
 if(arrows){html+=`<div class="row"><label><input id="arw" type="checkbox" checked> Magnetisation direction arrows (vector model)</label></div>`;}
 html+=`<div class="row"><label><input id="all" type="checkbox"> Label every part, not the largest ${LABELLED}</label></div>`;
@@ -1542,6 +1565,8 @@ const ovl=document.getElementById('ovl');if(ovl){ovl.addEventListener('change',e
 document.getElementById('dep').addEventListener('change',e=>{showDepths=e.target.checked;draw();});
 const hol=document.getElementById('hol');if(hol){hol.addEventListener('change',e=>{showHoles=e.target.checked;draw();});}
 const ipp=document.getElementById('ipp');if(ipp){ipp.addEventListener('change',e=>{showPanels=e.target.checked;draw();});}
+
+document.querySelectorAll('input[data-g]').forEach(cb=>cb.addEventListener('change',e=>{geoVisible[parseInt(e.target.dataset.g,10)]=e.target.checked;draw();}));
 document.getElementById('stk').addEventListener('change',e=>{showStrikes=e.target.checked;draw();});
 const arw=document.getElementById('arw');if(arw){arw.addEventListener('change',e=>{showArrows=e.target.checked;draw();});}
 document.getElementById('all').addEventListener('change',e=>{labelAll=e.target.checked;draw();});

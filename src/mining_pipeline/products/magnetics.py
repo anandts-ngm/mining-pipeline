@@ -696,6 +696,7 @@ def write_qgis(
     layers.extend(_sections_qgis_layers(path, output_dir, prefix))
     layers.extend(_historical_qgis_layers(path, output_dir, prefix))
     layers.extend(_ip_inversion_qgis_layers(path, output_dir, prefix))
+    layers.extend(_geomodel_qgis_layers(path, output_dir, prefix))
     inversion_rasters = tuple(item for item in inversion_outputs if item.suffix == ".tif")
     for raster in reversed((*rasters, *inversion_rasters)):
         with rasterio.open(raster) as dataset:
@@ -805,6 +806,94 @@ EULER_GROUP = "Euler depth solutions (independent of the inversion)"
 SECTIONS_GROUP = "Model sections"
 HISTORICAL_COLOUR = "120,10,90,255"
 IP_INVERSION_GROUP = "IP inversion (SimPEG 2.5-D, pipeline)"
+GEOMODEL_GROUP = "Geological model (GemPy, pipeline)"
+
+
+def _geomodel_qgis_layers(project_path: Path, output_dir, prefix: str):
+    """The implicit geological model: bedrock raster, unit surfaces in 3-D, its inputs and the drill check."""
+
+    from mining_pipeline.core import geological_model
+
+    model = geological_model.load_geological_model(Path(output_dir), prefix)
+    if model is None or model.geopackage is None:
+        return ()
+    entries, _extent = qgis_project.layers_from_geopackages(
+        project_path, ((model.geopackage, GEOMODEL_GROUP),)
+    )
+    styled = []
+    for entry in entries:
+        layer_name = entry.source.rpartition("layername=")[2]
+        if layer_name == geological_model.SURFACE_LAYER:
+            for unit in model.units:
+                rgb = ",".join(str(int(round(v * 255))) for v in unit.colour)
+                styled.append(
+                    replace(
+                        entry,
+                        name=f"Unit {unit.code} {unit.kind} surface (3D, GemPy)",
+                        subset_string=f"\"unit_key\" = '{unit.key}'",
+                        symbol=qgis_project.polygon_outline(f"{rgb},255", 0.3),
+                        polygon_3d_style=qgis_project.Polygon3DStyle(
+                            diffuse_color=f"{rgb},255", ambient_color=f"{rgb},255", opacity=0.55
+                        ),
+                        visible=unit.kind == "intrusive",
+                        read_only=True,
+                    )
+                )
+        elif layer_name == geological_model.CONTACT_LAYER:
+            styled.append(
+                replace(
+                    entry,
+                    name="Model contact point (mapped boundary / logged cover base)",
+                    symbol=qgis_project.point_symbol("60,60,60,200", 0.9),
+                    map_tip='[% "unit" %]: [% "basis" %]',
+                    visible=False,
+                    read_only=True,
+                )
+            )
+        elif layer_name == geological_model.ORIENTATION_LAYER:
+            styled.append(
+                replace(
+                    entry,
+                    name="Model orientation (derived)",
+                    symbol=qgis_project.point_symbol("20,20,120,220", 1.4),
+                    map_tip='[% "unit" %]: dip [% round("dip_deg") %] toward [% round("dip_azimuth_deg") %]; [% "basis" %]',
+                    visible=False,
+                    read_only=True,
+                )
+            )
+        elif layer_name == geological_model.UNIT_TABLE:
+            styled.append(replace(entry, name="Model units (table)", read_only=True))
+        elif layer_name == geological_model.DRILL_CHECK_TABLE:
+            styled.append(
+                replace(
+                    entry,
+                    name="Model vs historical log (agreement)",
+                    symbol=qgis_project.point_symbol("200,120,20,255", 2.4),
+                    map_tip=(
+                        '[% "label" %]: logged [% "logged_bedrock" %] under [% round("logged_cover_m") %] m cover; '
+                        'model [% "modelled_unit" %] ([% "modelled_kind" %]) under [% round("modelled_cover_m") %] m: [% "agreement" %]'
+                    ),
+                    read_only=True,
+                )
+            )
+        else:
+            styled.append(replace(entry, read_only=True))
+    if model.bedrock is not None and model.bedrock.is_file():
+        styled.append(
+            qgis_project.QgzLayer(
+                "Modelled bedrock unit under cover (band 1 = unit index, band 2 = cover m)",
+                os.path.relpath(model.bedrock, project_path.parent).replace("\\", "/"),
+                "Raster",
+                provider="gdal",
+                raster_style=qgis_project.pseudocolor_style(
+                    0.0, float(max(len(model.units) - 1, 1)), ramp="spectral", opacity=0.6
+                ),
+                group=GEOMODEL_GROUP,
+                visible=False,
+                read_only=True,
+            )
+        )
+    return tuple(styled)
 
 
 def _ip_inversion_qgis_layers(project_path: Path, output_dir, prefix: str):

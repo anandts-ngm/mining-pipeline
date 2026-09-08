@@ -399,6 +399,7 @@ def write_anomaly_atlas(
     euler_window_m: float | None = None,
     historical=None,
     ip_inversion=None,
+    geomodel=None,
 ) -> Path:
     """Write ``<prefix>_Phase11_Magnetic_Anomaly_Atlas_v01.pdf`` and return its path.
 
@@ -707,6 +708,26 @@ def write_anomaly_atlas(
                 historical_records=qc._historical_collar_records(historical),
             )
         )
+    if geomodel is not None and "residual_tmi" in grids:
+        residual = np.asarray(grids["residual_tmi"], dtype=float)
+        pages.extend(
+            qc.geomodel_pages(
+                geomodel,
+                subtitle,
+                len(pages) + 1,
+                extent=_grid_extent(residual.shape, transform),
+                boundary=boundary,
+                lines=lines,
+                anomalies=anomalies,
+                context=context,
+                epsg=epsg,
+                terrain_of=terrain_of or _flat_terrain(bodies, surface_elevation_m),
+                collars=(
+                    followup.collars if followup is not None and len(followup.collars) else None
+                ),
+                historical_records=qc._historical_collar_records(historical),
+            )
+        )
     if followup is not None and not followup.is_empty and "residual_tmi" in grids:
         residual = np.asarray(grids["residual_tmi"], dtype=float)
         pages.extend(
@@ -858,6 +879,9 @@ def build_atlas_from_deliverables(
     from mining_pipeline.core import ip_inversion as ip_inversion_module
 
     ip_model = ip_inversion_module.load_ip_inversion(directory, prefix)
+    from mining_pipeline.core import geological_model
+
+    geomodel = geological_model.load_geological_model(directory, prefix)
     settings = manifest.get("settings", {}) or {}
     metrics = manifest.get("metrics", {}) or {}
     from mining_pipeline.core.magnetics import euler as euler_module
@@ -924,6 +948,7 @@ def build_atlas_from_deliverables(
         euler_window_m=euler_window_cells * float(transform.a),
         historical=historical,
         ip_inversion=ip_model,
+        geomodel=geomodel,
     )
     csv_path = write_anomaly_csv(directory, prefix, picks)
     from mining_pipeline.core.magnetics import sections as model_sections
@@ -953,6 +978,7 @@ def build_atlas_from_deliverables(
                     int(len(historical.collars)) if historical is not None else 0
                 ),
                 "ip_inverted_lines": len(ip_model.lines) if ip_model is not None else 0,
+                "geological_model_units": len(geomodel.units) if geomodel is not None else 0,
                 "context_sources": list((context or AtlasContext()).sources),
                 **(merged or {}).get("metrics", {}),
                 **pick_summary(picks, grids),
@@ -2665,6 +2691,27 @@ def _ip_pseudosection_page(
 
 
 # --------------------------------------------------------------------------- delivered outlines
+
+
+def geology_frame(context: AtlasContext | None):
+    """The registered geology polygons with a unit-code column, for the geological model."""
+
+    from mining_pipeline.core import geological_model
+
+    if context is None:
+        return None
+    best = None
+    for overlay in context.vectors:
+        frame = overlay.frame
+        if frame is None or not len(frame):
+            continue
+        if not set(frame.geom_type.dropna()) & {"Polygon", "MultiPolygon"}:
+            continue
+        if geological_model._column(frame, geological_model.CODE_COLUMNS) is None:
+            continue
+        if best is None or float(frame.area.sum()) > float(best.area.sum()):
+            best = frame
+    return best
 
 
 def historical_overlay_vectors(historical, extent) -> list[VectorOverlay]:

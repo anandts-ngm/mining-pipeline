@@ -707,6 +707,33 @@ wheels = [
 ]
 
 [[package]]
+name = "gempy"
+version = "2026.0.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "gempy-engine" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/20/6b/47a0a99556e326bb2fb25b1a1399221ce789718c9e792c75d4772d6c9c0f/gempy-2026.0.3.tar.gz", hash = "sha256:35f7b181a92767a925b3714dbee03cf6fa3b7315c3cddc4753c0f440dd1173c5", size = 25379084, upload-time = "2026-06-18T08:07:33.055Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b1/39/d10ab8a796f78ca94f0aa679e2767ccbf6062d912a4a0fa1bdff6842c9d7/gempy-2026.0.3-py3-none-any.whl", hash = "sha256:40aabf7e0b9cab0b5a518a587e25f0fa48c57a0d748691467653b7ab8a8620fb", size = 140400, upload-time = "2026-06-18T08:07:30.161Z" },
+]
+
+[[package]]
+name = "gempy-engine"
+version = "2026.0.3.post1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "pydantic" },
+    { name = "python-dotenv" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/f3/3d/a38027283ddf65116fa3373ce746f2a0d8acd27600a5180a3691aa03163c/gempy_engine-2026.0.3.post1.tar.gz", hash = "sha256:d4c708d5f4a9435bd4e7838d428294923f81eb163ef6cc8840fd19612536e430", size = 1165453, upload-time = "2026-06-18T09:19:18.482Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/58/78/b0992b5f55ad4c02a1d9e0f95f808047f7512d5f7596a89fbe401e954176/gempy_engine-2026.0.3.post1-py3-none-any.whl", hash = "sha256:ada0295bf0e1407e7a840d28e2d89e46caaf055548a0f3936cdc1ae17b3a2605", size = 290583, upload-time = "2026-06-18T09:19:16.56Z" },
+]
+
+[[package]]
 name = "geoana"
 version = "0.8.1"
 source = { registry = "https://pypi.org/simple" }
@@ -1330,6 +1357,7 @@ source = { editable = "." }
 dependencies = [
     { name = "affine" },
     { name = "fiona" },
+    { name = "gempy" },
     { name = "geopandas" },
     { name = "harmonica" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
@@ -1399,6 +1427,7 @@ requires-dist = [
     { name = "discretize", marker = "extra == 'inversion'", specifier = "==0.12.0" },
     { name = "discretize", marker = "extra == 'magnetics'", specifier = "==0.12.0" },
     { name = "fiona", specifier = ">=1.9" },
+    { name = "gempy", specifier = "==2026.0.3" },
     { name = "geomaglib", marker = "extra == 'magnetics'", specifier = "==1.2.4" },
     { name = "geopandas", specifier = ">=0.14" },
     { name = "harmonica", specifier = "==0.7.0" },
@@ -2291,6 +2320,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/a9/f7/eddfe33871520adab45aaa1a71f0402a2252050c14c7e3009446c8f4701c/python_docx-1.2.0.tar.gz", hash = "sha256:7bc9d7b7d8a69c9c02ca09216118c86552704edc23bac179283f2e38f86220ce", size = 5723256, upload-time = "2025-06-16T20:46:27.921Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d0/00/1e03a4989fa5795da308cd774f05b704ace555a70f9bf9d3be057b680bcf/python_docx-1.2.0-py3-none-any.whl", hash = "sha256:3fd478f3250fbbbfd3b94fe1e985955737c145627498896a8a6bf81f4baf66c7", size = 252987, upload-time = "2025-06-16T20:46:22.506Z" },
+]
+
+[[package]]
+name = "python-dotenv"
+version = "1.2.3"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/6a/53/ed9d74092561d4b01a2ef1349d52cdbc135e526c245f366b089cfca6de49/python_dotenv-1.2.3.tar.gz", hash = "sha256:a20a594dabeaa385725aa239d5244871c143ecb356add8a20fcf23773a6c3a35", size = 58945, upload-time = "2026-08-16T16:54:54.067Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/0d/17/c5c6b53ddc18f297992099b3d9ec16c855c0ccc83263a21fe4d1c625ec6c/python_dotenv-1.2.3-py3-none-any.whl", hash = "sha256:904552145e8bfed22162c09dab1c2b9b54fefa7b23ba780f4f26ca0316b0f0d9", size = 22780, upload-time = "2026-08-16T16:54:52.473Z" },
 ]
 
 [[package]]
