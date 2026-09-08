@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import numpy as np
 import pytest
@@ -591,3 +592,153 @@ def test_open_parts_get_a_voxel_counted_volume_from_the_grid():
     intact = bodies.part_metrics(surface, _terrain, voxels=(smoothed, origin, cell, level))
     assert intact[0]["closed"] and intact[0]["volume_basis"] == "closed surface"
     assert intact[0]["volume_m3"] == closed_volume
+
+
+def test_block_summaries_name_and_place_each_flight_block():
+    """A block heading has to say which survey a body surface came from, and how well it fitted."""
+
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "block_id": ["MAG-B01", "MAG-B01", "MAG-B02"],
+            "source_stem": ["SRVY0-ACQU58", "SRVY0-ACQU59", "SRVY0-ACQU1"],
+            "start_utc": [
+                "2026-09-05T01:00:00Z",
+                "2026-09-06T02:00:00Z",
+                "2026-08-22T03:00:00Z",
+            ],
+        },
+        geometry=[
+            LineString([(681_600.0, 5_455_000.0), (683_600.0, 5_455_000.0)]),
+            LineString([(681_600.0, 5_455_100.0), (683_600.0, 5_455_100.0)]),
+            LineString([(684_000.0, 5_450_000.0), (687_000.0, 5_450_000.0)]),
+        ],
+        crs=f"EPSG:{EPSG}",
+    )
+    metrics = {
+        "block_MAG_B01_observations": 2030,
+        "block_MAG_B01_representative_line_spacing_m": 49.7,
+        "block_MAG_B01_scalar_normalized_rmse": 1.3378,
+        "block_MAG_B01_mvi_normalized_rmse": 1.2812,
+    }
+
+    blocks = bodies.block_summaries(frame, metrics)
+
+    assert [block["scope"] for block in blocks] == ["block_MAG_B01", "block_MAG_B02"]
+    first = blocks[0]
+    assert "MAG-B01" in first["title"] and "north-west of the survey centre" in first["title"]
+    assert "2 lines about 50 m apart" in first["facts"]
+    assert "flown 2026-09-05 to 2026-09-06, 2 flight file(s)" in first["facts"]
+    assert "2,030 block-averaged readings inverted" in first["facts"]
+    assert "fit 1.34 x the noise floor (susceptibility), 1.28 x (MVI)" in first["facts"]
+    assert "E 681.6-683.6 km, N 5455.0-5455.1 km" in first["facts"]
+    # A block the inversion skipped has no metrics, and still says where it is and when it flew.
+    assert "south-east of the survey centre" in blocks[1]["title"]
+    assert "1 line;" in blocks[1]["facts"] and "readings inverted" not in blocks[1]["facts"]
+    assert bodies.block_summaries(None) == ()
+    assert bodies.block_summaries(frame.drop(columns="block_id")) == ()
+
+
+def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_floor(tmp_path):
+    """The scene has to say which block a surface belongs to, which hole tests it, and where the
+    contouring floor is: a flat base is that cut, not geology."""
+
+    import geopandas as gpd
+    from shapely.geometry import Point, box
+
+    centres, widths, amplitude = _voxel_model()
+    scope_dir = tmp_path / "inversion" / "block_MAG_B01"
+    bodies.write_scope_bodies(
+        centres=centres,
+        widths=widths,
+        quantities={"mvi_amplitude": amplitude},
+        output_dir=scope_dir,
+        scope="block_MAG_B01",
+        cell=CELL,
+        epsg=EPSG,
+        terrain_of=_terrain,
+        max_depth_m=250.0,
+    )
+    records = bodies.load_bodies(tmp_path / "inversion")
+    target = records[0]
+    stem = target["path"].stem
+    part_number = int(target["parts"][0]["part"])
+    collars = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "drill_hole_id": ["MSC-01"],
+            "rl_m": [GROUND],
+            "planned_depth_m": [240.0],
+            "azimuth_deg": [330.0],
+            "dip_deg": [-60.0],
+            "aim_depth_m": [150.0],
+            "source_body": [stem],
+            "source_part": [f"MAG-B01-MVI-p97-{part_number}"],
+            "nearest_anomaly": ["AN-001"],
+        },
+        geometry=[Point(BODY_CENTRE[0], BODY_CENTRE[1])],
+        crs=f"EPSG:{EPSG}",
+    )
+
+    holes = bodies.scene_proposed_holes(collars)
+    # The part number comes from the part label, not from a column of its own.
+    assert holes[0]["kind"] == "proposed" and holes[0]["body"] == stem
+    assert holes[0]["part"] == part_number and holes[0]["z1"] < GROUND
+
+    scene = bodies.write_scene_html(
+        tmp_path,
+        "XV023099_Test",
+        project_name="Nergui Undur",
+        run_id="scene-test",
+        epsg=EPSG,
+        bodies=records,
+        surface_rgb=None,
+        surface_extent=None,
+        surface_elevation_m=GROUND,
+        boundary=gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {"name": ["licence"]},
+            geometry=[box(683_000.0, 5_452_000.0, 683_600.0, 5_452_600.0)],
+            crs=f"EPSG:{EPSG}",
+        ),
+        status="PROVISIONAL_NON_SCORING",
+        drillholes=holes,
+        blocks=[
+            {
+                "scope": "block_MAG_B01",
+                "id": "MAG-B01",
+                "title": "Flight block MAG-B01, north of the survey centre",
+                "facts": "38 lines about 50 m apart.",
+            }
+        ],
+    )
+    html = scene.read_text(encoding="utf-8")
+    start = html.index('<script id="scene" type="application/json">')
+    payload = html[html.index(">", start) + 1 : html.index("</script>", start)]
+    data = json.loads(payload, parse_constant=_reject_non_finite)
+
+    assert data["blocks"][0]["title"].startswith("Flight block MAG-B01")
+    assert {body["scope"] for body in data["bodies"]} == {"block_MAG_B01"}
+    assert any(body["stem"] == stem for body in data["bodies"])
+    proposed = [hole for hole in data["drillholes"] if hole["kind"] == "proposed"]
+    assert proposed and proposed[0]["body"] == stem and proposed[0]["part"] == part_number
+    # Volumes read in cubic metres, and the depth columns say what they measure from.
+    assert "Volume m3" in html and "Mm3" not in html
+    assert "Top m below ground" in html and "Base m below ground" in html
+    assert "Test hole" in html and "Where this survey says to test" in html
+    # The contouring floor is drawn and named, so a flat base is not a mystery.
+    assert "floorGrid" in html and "Extraction floor" in html and "contouring stops" in html
+    # Magnetisation arrows are no longer the drill-hole colour.
+    assert "cyan arrow" in html and "purple arrow" not in html
+    # Zoom and pitch are only guarded against zero and infinity.
+    assert "Math.max(1e-4,Math.min(1e4,zoom))" in html and "Math.max(-1.5707" in html
+    assert "R: reset the view" in html and "zoom, unlimited" in html
+    # An unterminated template literal once killed the whole page, so the script is checked.
+    scripts = re.findall(
+        r"<script(?![^>]*(?:src=|type=\"application/json\"))[^>]*>(.*?)</script>", html, re.S
+    )
+    assert len(scripts) == 1
+    app = scripts[0]
+    assert app.count("`") % 2 == 0
+    assert app.count("{") == app.count("}") and app.count("(") == app.count(")")
+    assert app.count("[") == app.count("]")

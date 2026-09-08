@@ -816,6 +816,7 @@ def magnetics_bodies(
                     geology=geological_model.scene_meshes(
                         geological_model.load_geological_model(Path(deliverables), prefix)
                     ),
+                    blocks=bodies.campaign_block_summaries(Path(deliverables), prefix),
                 )
             )
     except (MagneticCampaignError, OSError, ValueError) as exc:

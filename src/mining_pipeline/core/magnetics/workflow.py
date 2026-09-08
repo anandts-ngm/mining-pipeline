@@ -558,6 +558,7 @@ def process_campaign(
                     ip_model, ip_support.stations if ip_support is not None else None
                 ),
                 geology=geological_model.scene_meshes(geomodel),
+                blocks=bodies.block_summaries(lines, state.metrics),
             )
             inversion_outputs = (*inversion_outputs, scene)
             state.metrics["inversion_bodies"] = len(body_records)
@@ -679,6 +680,7 @@ def process_campaign(
             roots=inputs.roots or (inputs.root,),
             duplicates=len(inputs.duplicates),
             metrics=state.metrics,
+            blocks=bodies.block_summaries(lines, state.metrics),
         ),
     )
     picks_csv = magnetic_atlas.write_anomaly_csv(output_dir, data_prefix, picks)

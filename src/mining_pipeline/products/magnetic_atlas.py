@@ -838,6 +838,7 @@ def build_atlas_from_deliverables(
         roots=manifest.get("source_roots", ()),
         duplicates=int((manifest.get("metrics") or {}).get("source_files_duplicated", 0) or 0),
         metrics=manifest.get("metrics"),
+        blocks=iso_bodies.campaign_block_summaries(directory, prefix),
     )
     from mining_pipeline.core import geological_model
 
@@ -2232,7 +2233,7 @@ def _footprint_page(
 
 
 def campaign_inventory(
-    sources, ground=None, *, roots=(), duplicates: int = 0, metrics=None
+    sources, ground=None, *, roots=(), duplicates: int = 0, metrics=None, blocks=()
 ) -> dict:
     """What the inventory sheet lists: every source file by role and system, with its counts.
 
@@ -2273,6 +2274,7 @@ def campaign_inventory(
         "roots": [str(r) for r in roots] or inferred_roots,
         "duplicates": int(duplicates or 0),
         "metrics": dict(metrics or {}),
+        "blocks": [dict(block) for block in blocks or ()],
     }
 
 
@@ -2343,6 +2345,21 @@ def _inventory_page(inventory: dict, subtitle: str, page_number: int) -> pdf_map
             content.append(pdf_map.pdf_text(48, y, piece, 7.5))
             y -= 10
     y -= 6
+    if inventory.get("blocks"):
+        content.append(
+            pdf_map.pdf_text(
+                48,
+                y,
+                "Flight blocks: the survey was flown in separate blocks, each inverted on its own",
+                8,
+            )
+        )
+        y -= 11
+        for block in inventory["blocks"]:
+            for piece in textwrap.wrap(f"{block.get('title', '')}: {block.get('facts', '')}", 150):
+                content.append(pdf_map.pdf_text(60, y, piece, 6.5))
+                y -= 9
+        y -= 5
     # Non-airborne files first, one line each.
     for title, rows in (
         ("Ground walking survey", ground),
