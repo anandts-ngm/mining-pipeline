@@ -71,16 +71,16 @@ class ConstraintModel:
         }
 
 
-def discover_constraints(root: Path | None) -> tuple[Path, ...]:
-    """Constraint tables and packages beside the survey, by name token."""
+def discover_constraints(root) -> tuple[Path, ...]:
+    """Constraint tables and packages beside the survey (one folder or several), by name token."""
 
-    if root is None:
-        return ()
-    root = Path(root)
-    if not root.is_dir():
+    from mining_pipeline.core.magnetics.acquisition import as_roots
+
+    roots = [r for r in as_roots(root) if r.is_dir()]
+    if not roots:
         return ()
     found = []
-    for path in sorted(root.rglob("*")):
+    for path in sorted(p for r in roots for p in r.rglob("*")):
         if not path.is_file():
             continue
         suffix = path.suffix.casefold()

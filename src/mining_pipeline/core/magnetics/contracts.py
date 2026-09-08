@@ -100,6 +100,10 @@ class CampaignInputs:
     ground_survey: tuple[Path, ...] = ()
     reports: tuple[Path, ...] = ()
     ignored: tuple[Path, ...] = ()
+    #: Every folder searched; ``root`` is the first of them. Files whose bytes repeat
+    #: across roots are kept once and listed here.
+    roots: tuple[Path, ...] = ()
+    duplicates: tuple[Path, ...] = ()
 
     @property
     def consumed(self) -> tuple[Path, ...]:

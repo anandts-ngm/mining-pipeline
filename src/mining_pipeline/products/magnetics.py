@@ -809,6 +809,10 @@ IP_INVERSION_GROUP = "IP inversion (SimPEG 2.5-D, pipeline)"
 GEOMODEL_GROUP = "Geological model (GemPy, pipeline)"
 
 
+def _hex_colour(colour) -> str:
+    return "#" + "".join(f"{int(round(float(v) * 255)):02x}" for v in colour)
+
+
 def _geomodel_qgis_layers(project_path: Path, output_dir, prefix: str):
     """The implicit geological model: bedrock raster, unit surfaces in 3-D, its inputs and the drill check."""
 
@@ -824,7 +828,8 @@ def _geomodel_qgis_layers(project_path: Path, output_dir, prefix: str):
     for entry in entries:
         layer_name = entry.source.rpartition("layername=")[2]
         if layer_name == geological_model.SURFACE_LAYER:
-            for unit in model.units:
+            # The cover is a thickness layer (bedrock raster band 2), not a modelled surface.
+            for unit in (u for u in model.units if u.kind != "cover"):
                 rgb = ",".join(str(int(round(v * 255))) for v in unit.colour)
                 styled.append(
                     replace(
@@ -885,8 +890,17 @@ def _geomodel_qgis_layers(project_path: Path, output_dir, prefix: str):
                 os.path.relpath(model.bedrock, project_path.parent).replace("\\", "/"),
                 "Raster",
                 provider="gdal",
-                raster_style=qgis_project.pseudocolor_style(
-                    0.0, float(max(len(model.units) - 1, 1)), ramp="spectral", opacity=0.6
+                # One stop per unit at its index, in the unit's own (ICS chart) colour; the
+                # raster holds integers, so the interpolated shader never blends two units.
+                raster_style=qgis_project.RasterStyle(
+                    kind="pseudocolor",
+                    minimum=0.0,
+                    maximum=float(max(len(model.units) - 1, 1)),
+                    ramp=tuple(
+                        (index / max(len(model.units) - 1, 1), _hex_colour(unit.colour))
+                        for index, unit in enumerate(model.units)
+                    ),
+                    opacity=0.6,
                 ),
                 group=GEOMODEL_GROUP,
                 visible=False,

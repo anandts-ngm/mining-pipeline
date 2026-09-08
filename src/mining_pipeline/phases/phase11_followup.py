@@ -197,13 +197,17 @@ class Phase11Followup(Phase):
             self._trenches, targets, boundary_union
         )
         self._readiness = followup_planning.readiness_matrix(targets)
-        geophysics_root = ctx.config.phase11_magnetic_root
+        geophysics_roots = ctx.config.phase11_magnetic_roots
+        geophysics_root = geophysics_roots[0] if geophysics_roots else None
         try:
-            if geophysics_root is not None and not geophysics_root.is_dir():
-                raise Phase11DataError(
-                    f"configured Phase 11 geophysics source is absent: {geophysics_root}"
-                )
-            if geophysics_root is not None and _has_native_magnetic_campaign(geophysics_root):
+            for candidate in geophysics_roots:
+                if not candidate.is_dir():
+                    raise Phase11DataError(
+                        f"configured Phase 11 geophysics source is absent: {candidate}"
+                    )
+            if geophysics_root is not None and any(
+                _has_native_magnetic_campaign(candidate) for candidate in geophysics_roots
+            ):
                 self._magnetic_campaign = magnetics.attach_configured_phase11_campaign(
                     ctx, root, boundary, targets, result, self._sources, self._notes, self._gaps
                 )

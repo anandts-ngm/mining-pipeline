@@ -414,7 +414,11 @@ def magnetics_trial(
 @magnetics_app.command("process")
 def magnetics_process(
     config: Path = _CONFIG_OPT,
-    source: Path | None = typer.Option(None, "--source"),
+    source: list[Path] | None = typer.Option(
+        None,
+        "--source",
+        help="Campaign folder(s); repeat for several. Defaults to paths.phase11_magnetic_source.",
+    ),
     output: Path | None = typer.Option(None, "--output"),
     converter: Path | None = typer.Option(None, "--converter"),
     refresh_cache: bool = typer.Option(False, "--refresh-cache"),
@@ -489,15 +493,19 @@ def magnetics_process(
 
     try:
         cfg, register = load_project(config)
-        source_root = source or cfg.phase11_magnetic_root or cfg.phase10_magnetic_root
-        if source_root is None:
+        source_roots = tuple(Path(item) for item in source) if source else ()
+        if not source_roots:
+            source_roots = cfg.phase11_magnetic_roots
+        if not source_roots and cfg.phase10_magnetic_root is not None:
+            source_roots = (cfg.phase10_magnetic_root,)
+        if not source_roots:
             raise MagneticCampaignError("no Phase 11 magnetic source is configured")
-        source_root = Path(source_root)
+        run_name = "+".join(root.name for root in source_roots)
         project_root = cfg.project_root or cfg.output_root
-        work = project_root / "trials" / "phase11_magnetics" / source_root.name
+        work = project_root / "trials" / "phase11_magnetics" / run_name
         boundary, dem_path = resolve_registered_support(cfg, register)
         result = process_campaign(
-            source_root=source_root,
+            source_root=source_roots,
             output_dir=output or work / "deliverables",
             cache_root=project_root / "cache" / "magnetics" / cfg.project.storage_slug,
             project_name=cfg.project.name,
@@ -505,7 +513,7 @@ def magnetics_process(
             target_epsg=cfg.target_epsg,
             boundary=boundary,
             dem_path=dem_path,
-            run_id=f"magnetic-{source_root.name.replace('.', '')}",
+            run_id=f"magnetic-{run_name.replace('.', '')}",
             converter_path=converter,
             refresh_exports=refresh_cache,
             settings=CampaignSettings(
@@ -687,12 +695,12 @@ def magnetics_bodies(
             # bodies) is copied into the folder and drawn on the ground in the scene.
             delivered = (
                 delivered_vectors.build_delivered_vector_support(
-                    cfg.phase11_magnetic_root,
+                    cfg.phase11_magnetic_roots,
                     Path(deliverables),
                     data_prefix=prefix,
                     target_epsg=cfg.target_epsg,
                 )
-                if cfg.phase11_magnetic_root is not None
+                if cfg.phase11_magnetic_roots
                 else delivered_vectors.load_delivered_vectors(Path(deliverables), prefix)
             )
             if delivered is not None:
@@ -706,7 +714,7 @@ def magnetics_bodies(
             from mining_pipeline.products import magnetic_atlas_qc
 
             historical_roots = [
-                r for r in (cfg.phase11_magnetic_root, _previous_exploration_root(cfg)) if r
+                r for r in (*cfg.phase11_magnetic_roots, _previous_exploration_root(cfg)) if r
             ]
             historical = (
                 historical_workings.build_historical_workings(
@@ -714,6 +722,7 @@ def magnetics_bodies(
                     Path(deliverables),
                     data_prefix=prefix,
                     target_epsg=cfg.target_epsg,
+                    extent_xy=surface_extent,
                     terrain_of=bodies.terrain_sampler(
                         dem_path,
                         epsg=cfg.target_epsg,
@@ -738,35 +747,8 @@ def magnetics_bodies(
                     historical, surface_extent, epsg=cfg.target_epsg
                 ),
             )
-            outputs.append(
-                bodies.write_scene_html(
-                    Path(deliverables),
-                    prefix,
-                    project_name=cfg.project.name,
-                    run_id=prefix,
-                    epsg=cfg.target_epsg,
-                    bodies=records,
-                    surface_rgb=surface_rgb,
-                    surface_extent=surface_extent,
-                    surface_elevation_m=bodies.surface_elevation_for(records),
-                    boundary=boundary.to_crs(epsg=cfg.target_epsg),
-                    status="PROVISIONAL_NON_SCORING",
-                    context_drapes=drapes,
-                    surface_name=surface_name,
-                    overlays=[
-                        *delivered_vectors.scene_overlays(delivered, bounds=surface_extent),
-                        *historical_workings.scene_overlays(historical, surface_extent),
-                    ],
-                    drillholes=historical_workings.scene_drillholes(historical, surface_extent),
-                    panels=magnetic_atlas_qc.ip_scene_panels(
-                        ip_inversion.load_ip_inversion(Path(deliverables), prefix),
-                        ip_loaded.stations if ip_loaded is not None else None,
-                    ),
-                    geology=geological_model.scene_meshes(
-                        geological_model.load_geological_model(Path(deliverables), prefix)
-                    ),
-                )
-            )
+            # The proposal (and the atlas and project that carry it) is re-derived before the
+            # scene, so the scene shows the proposed holes that rest on these bodies.
             if magnetic_followup.proposal_path(Path(deliverables), prefix).is_file():
                 # A proposal already rests on these bodies; re-derive it so the chain stays in
                 # order (bodies, then proposal, then the atlas and project that carry both).
@@ -777,7 +759,7 @@ def magnetics_bodies(
                     project_name=cfg.project.name,
                     dem_path=dem_path,
                     context=context,
-                    source_root=cfg.phase11_magnetic_root,
+                    source_root=cfg.phase11_magnetic_roots or None,
                     previous_exploration_root=_previous_exploration_root(cfg),
                 )
                 outputs.extend(refreshed)
@@ -801,6 +783,41 @@ def magnetics_bodies(
                         context=context,
                     )
                 )
+            proposal = magnetic_followup.load_proposal(Path(deliverables), prefix)
+            outputs.append(
+                bodies.write_scene_html(
+                    Path(deliverables),
+                    prefix,
+                    project_name=cfg.project.name,
+                    run_id=prefix,
+                    epsg=cfg.target_epsg,
+                    bodies=records,
+                    surface_rgb=surface_rgb,
+                    surface_extent=surface_extent,
+                    surface_elevation_m=bodies.surface_elevation_for(records),
+                    boundary=boundary.to_crs(epsg=cfg.target_epsg),
+                    status="PROVISIONAL_NON_SCORING",
+                    context_drapes=drapes,
+                    surface_name=surface_name,
+                    overlays=[
+                        *delivered_vectors.scene_overlays(delivered, bounds=surface_extent),
+                        *historical_workings.scene_overlays(historical, surface_extent),
+                    ],
+                    drillholes=[
+                        *historical_workings.scene_drillholes(historical, surface_extent),
+                        *bodies.scene_proposed_holes(
+                            proposal.collars if proposal is not None else None
+                        ),
+                    ],
+                    panels=magnetic_atlas_qc.ip_scene_panels(
+                        ip_inversion.load_ip_inversion(Path(deliverables), prefix),
+                        ip_loaded.stations if ip_loaded is not None else None,
+                    ),
+                    geology=geological_model.scene_meshes(
+                        geological_model.load_geological_model(Path(deliverables), prefix)
+                    ),
+                )
+            )
     except (MagneticCampaignError, OSError, ValueError) as exc:
         typer.secho(str(exc), fg="red", err=True)
         raise typer.Exit(2) from exc
@@ -855,7 +872,7 @@ def magnetics_followup(
             dem_path=dem_path,
             context=magnetic_atlas.resolve_atlas_context_for_config(cfg, register),
             settings=settings,
-            source_root=cfg.phase11_magnetic_root,
+            source_root=cfg.phase11_magnetic_roots or None,
             previous_exploration_root=_previous_exploration_root(cfg),
         )
     except (MagneticCampaignError, OSError, ValueError) as exc:

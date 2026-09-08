@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -232,8 +233,10 @@ def test_write_anomaly_atlas_renders_one_page_per_grid_plus_the_table(tmp_path, 
     )
     data = atlas.read_bytes()
     assert atlas.name == "XV022954_Test_Phase11_Magnetic_Anomaly_Atlas_v01.pdf"
-    assert b"/Count 7" in data  # six grids + one table page
-    assert data.count(b"/Subtype /Image") == 6
+    # Four grid sheets (the horizontal gradient and the upward continuation stay in the QGIS
+    # project only) + the table.
+    assert b"/Count 5" in data
+    assert data.count(b"/Subtype /Image") == 4  # one image per grid sheet
     assert b"/SMask" not in data  # no underlay, so the grids are opaque
     assert b"(AN-001)" in data and b"(Anomaly picks with coordinates)" in data
     assert b"(Tilt derivative \\(degrees\\))" in data
@@ -351,17 +354,19 @@ def test_atlas_with_registered_context_adds_imagery_ratio_and_geology_pages(
     )
     data = atlas.read_bytes()
     # 6 grids + basemap + 1 further composite + residual-over-imagery + 1 ASTER + table + sources
-    assert b"/Count 12" in data
-    assert data.count(b"/SMask ") == 7  # six hillshaded grids + the residual over imagery
+    # Four grid sheets, the one location sheet on the satellite basemap, and the table: the
+    # band-combination composites and the ASTER ratio stay in the QGIS project only.
+    # Four grid sheets, the location sheet on the satellite basemap, the sources sheet and
+    # the table: composites and ASTER ratios stay in the QGIS project only.
+    assert re.findall(rb"/Count (\d+)", data) == [b"7"]
+    assert data.count(b"/SMask ") == 4  # the four hillshaded grid sheets
     assert (
         b"(Satellite composite T49UFQ_20250527_True with survey lines, geology and anomaly picks)"
         in data
     )
-    assert (
-        b"(Satellite composite T49UFQ_20250527_Lith with survey lines, geology and anomaly picks)"
-        in data
-    )
-    assert b"(ASTER Silica ratio with geology and magnetic anomaly picks)" in data
+    # The other band combinations and the alteration ratios are QGIS-only context now.
+    assert b"T49UFQ_20250527_Lith with survey lines" not in data
+    assert b"(ASTER Silica ratio with geology and magnetic anomaly picks)" not in data
     assert b"(Context layers and their sources)" in data
     assert b"(P1gd)" in data and b"(Mapped structure)" in data and b"(Geology unit outline)" in data
 

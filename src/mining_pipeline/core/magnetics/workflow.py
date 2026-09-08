@@ -41,7 +41,7 @@ from mining_pipeline.products import magnetics as products
 
 def process_campaign(
     *,
-    source_root: Path,
+    source_root,
     output_dir: Path,
     cache_root: Path,
     project_name: str,
@@ -76,7 +76,8 @@ def process_campaign(
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     boundary = boundary.to_crs(epsg=target_epsg)
-    inputs = acquisition.discover_campaign(source_root)
+    roots = acquisition.as_roots(source_root)
+    inputs = acquisition.discover_campaign(roots)
     vertical_alignment_metrics: dict[str, float | int | str | bool] = {}
     if settings.dem_vertical_offset_m is None:
         vertical_offset, vertical_alignment_metrics = ground.estimate_dem_vertical_alignment(
@@ -124,9 +125,12 @@ def process_campaign(
     )
     state = ProcessingState()
     delivered = _delivered_support(
-        source_root, output_dir, data_prefix=data_prefix, target_epsg=target_epsg, state=state
+        roots, output_dir, data_prefix=data_prefix, target_epsg=target_epsg, state=state
     )
     state.metrics.update(vertical_alignment_metrics)
+    if inputs.duplicates:
+        state.metrics["source_files_duplicated"] = len(inputs.duplicates)
+        state.metrics["source_folders"] = len(roots)
     observations, lines, coverage, gaps, ties, crossovers, geometry_metrics = qaqc.prepare_survey(
         inputs,
         exports,
@@ -366,15 +370,16 @@ def process_campaign(
         state=state,
     )
     historical = _historical_support(
-        (source_root, previous_exploration_root),
+        (*roots, previous_exploration_root),
         output_dir,
         data_prefix=data_prefix,
         target_epsg=target_epsg,
         terrain_of=terrain_of,
         state=state,
+        extent_xy=magnetic_atlas.grid_extent(grids["residual_tmi"].shape, transform),
     )
     ip_support = _ip_line_support(
-        source_root,
+        roots,
         output_dir,
         data_prefix=data_prefix,
         target_epsg=target_epsg,
@@ -473,7 +478,7 @@ def process_campaign(
             mode=settings.inversion_mode,
             coverage=coverage,
             dem_path=dem_path,
-            constraint_paths=constraint_models.discover_constraints(source_root),
+            constraint_paths=constraint_models.discover_constraints(roots),
             context={
                 "campaign_status": state.status.value,
                 "production_correction_checks": {
@@ -668,6 +673,13 @@ def process_campaign(
         historical=historical,
         ip_inversion=ip_model,
         geomodel=geomodel,
+        inventory=magnetic_atlas.campaign_inventory(
+            provenance,
+            ground_campaign,
+            roots=inputs.roots or (inputs.root,),
+            duplicates=len(inputs.duplicates),
+            metrics=state.metrics,
+        ),
     )
     picks_csv = magnetic_atlas.write_anomaly_csv(output_dir, data_prefix, picks)
     deliverables = (
@@ -706,6 +718,7 @@ def process_campaign(
             "metrics": state.metrics,
             "data_gaps": state.gaps,
             "sources": provenance,
+            "source_roots": [str(r) for r in (inputs.roots or (inputs.root,))],
             "target_coverage": target_coverage,
             "ground_campaign": (
                 {
@@ -784,7 +797,11 @@ def _process_ground_only_campaign(
     state = ProcessingState()
     state.metrics.update(vertical_alignment_metrics)
     delivered = _delivered_support(
-        inputs.root, output_dir, data_prefix=data_prefix, target_epsg=target_epsg, state=state
+        inputs.roots or (inputs.root,),
+        output_dir,
+        data_prefix=data_prefix,
+        target_epsg=target_epsg,
+        state=state,
     )
     base = corrections.parse_base_files(inputs.base) if inputs.base else None
     ground_campaign = ground.process_ground_campaign(
@@ -899,7 +916,7 @@ def _process_ground_only_campaign(
         state.status,
     )
     ip_support = _ip_line_support(
-        inputs.root,
+        inputs.roots or (inputs.root,),
         output_dir,
         data_prefix=data_prefix,
         target_epsg=target_epsg,
@@ -973,6 +990,7 @@ def _process_ground_only_campaign(
             "metrics": state.metrics,
             "data_gaps": state.gaps,
             "sources": provenance,
+            "source_roots": [str(r) for r in (inputs.roots or (inputs.root,))],
             "target_coverage": target_coverage,
             "ground_campaign": {
                 "status": "PROVISIONAL_NON_SCORING",
@@ -1019,11 +1037,14 @@ def attach_configured_phase11_campaign(
     notes: list[str],
     gaps: list[str],
 ) -> CampaignResult | None:
-    source_root = ctx.config.phase11_magnetic_root
-    if source_root is None:
+    source_roots = ctx.config.phase11_magnetic_roots
+    if not source_roots:
         return None
-    if not source_root.is_dir():
-        raise MagneticCampaignError(f"configured Phase 11 magnetic source is absent: {source_root}")
+    for source_root in source_roots:
+        if not source_root.is_dir():
+            raise MagneticCampaignError(
+                f"configured Phase 11 magnetic source is absent: {source_root}"
+            )
     from mining_pipeline.core.magnetic_processing import resolve_registered_support
 
     _registered_boundary, dem_path = resolve_registered_support(ctx.config, ctx.register)
@@ -1034,7 +1055,7 @@ def attach_configured_phase11_campaign(
         / ctx.config.project.storage_slug
     )
     campaign = process_campaign(
-        source_root=source_root,
+        source_root=source_roots,
         output_dir=Path(root) / "02_Geophysics" / "01_Magnetic_Campaign",
         cache_root=cache_root,
         project_name=ctx.config.project.name,
@@ -1314,7 +1335,7 @@ def _ip_line_support(source_root, output_dir, *, data_prefix, target_epsg, bound
     """
 
     support = ip_survey.build_ip_line_support(
-        Path(source_root),
+        source_root,
         output_dir,
         data_prefix=data_prefix,
         target_epsg=target_epsg,
@@ -1330,7 +1351,9 @@ def _ip_line_support(source_root, output_dir, *, data_prefix, target_epsg, bound
     return support
 
 
-def _historical_support(roots, output_dir, *, data_prefix, target_epsg, terrain_of, state):
+def _historical_support(
+    roots, output_dir, *, data_prefix, target_epsg, terrain_of, state, extent_xy=None
+):
     """Previous exploration (collars, trenches, pits, report maps) joined into the folder.
 
     Read from the geophysics source and the licence's previous-exploration folder; counted
@@ -1343,6 +1366,7 @@ def _historical_support(roots, output_dir, *, data_prefix, target_epsg, terrain_
         data_prefix=data_prefix,
         target_epsg=target_epsg,
         terrain_of=terrain_of,
+        extent_xy=extent_xy,
     )
     if support is not None:
         summary = support.summary()
@@ -1361,7 +1385,7 @@ def _delivered_support(source_root, output_dir, *, data_prefix, target_epsg, sta
     """
 
     support = delivered_vectors.build_delivered_vector_support(
-        Path(source_root), output_dir, data_prefix=data_prefix, target_epsg=target_epsg
+        source_root, output_dir, data_prefix=data_prefix, target_epsg=target_epsg
     )
     if support is not None:
         state.metrics["delivered_vector_layers"] = len(support.layers)

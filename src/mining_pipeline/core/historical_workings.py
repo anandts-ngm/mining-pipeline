@@ -134,6 +134,24 @@ def is_workings_package(path: Path) -> bool:
         return False
 
 
+#: A georeferenced raster is a historical map only when its path says so: a report number,
+#: a twentieth-century year, a scan or archive folder. Contractor grids (RTP, total field)
+#: are georeferenced too and must not become drapes of "history".
+_HISTORICAL_PATH = re.compile(
+    r"(19\d\d|f-?\d{4}|georef|scan|histor|archive|previous|\b\d{4}\b/)", re.I
+)
+
+
+def _file_digest(path: Path) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def discover_sources(roots) -> dict[str, list]:
     """Wells, trenches, pits, section lines, registers, waypoints and georeferenced maps.
 
@@ -151,6 +169,9 @@ def discover_sources(roots) -> dict[str, list]:
         "maps": [],
     }
     seen: set[Path] = set()
+    # The same package or scan often sits in several folders (field returns, archive
+    # copies); bytes decide, so each is read once.
+    digests: set[str] = set()
     for root in roots:
         if root is None:
             continue
@@ -164,6 +185,17 @@ def discover_sources(roots) -> dict[str, list]:
             if "_Phase11_" in name or name.startswith("~"):
                 continue
             suffix = path.suffix.casefold()
+            if suffix not in {".gpkg", ".shp", ".xlsx", ".xls", ".tif", ".tiff"}:
+                continue
+            if suffix in {".tif", ".tiff"} and not _HISTORICAL_PATH.search(
+                path.relative_to(root).as_posix()
+            ):
+                continue
+            digest = _file_digest(path)
+            if digest in digests:
+                seen.add(path)
+                continue
+            digests.add(digest)
             if suffix == ".gpkg":
                 _classify_package(path, found)
             elif suffix == ".shp":
@@ -357,11 +389,14 @@ def build_historical_workings(
     target_epsg: int,
     terrain_of=None,
     max_map_pixels: int = 4000,
+    extent_xy=None,
 ) -> HistoricalWorkings | None:
     """Join every discovered record and write the GeoPackage, manifest and derived map rasters.
 
     Returns ``None`` when the roots hold nothing historical, so callers keep their products as
-    they are and the atlas simply has no historical sheet content.
+    they are and the atlas simply has no historical sheet content. ``extent_xy`` is the survey
+    block (xmin, ymin, xmax, ymax): report maps are derived only within 3 km of it, else within
+    3 km of the located workings.
     """
 
     import geopandas as gpd
@@ -603,7 +638,19 @@ def build_historical_workings(
         PROVENANCE_TABLE,
     )
     maps: list[tuple[str, Path]] = []
+    # Only maps of the ground the workings are on: an archive also holds sheets of other
+    # prospects, which would only add megabytes of drape nobody can see from this block.
+    window = (
+        _pad_window(extent_xy, 3000.0)
+        if extent_xy is not None
+        else _workings_window((collar_frame, trenches, pits, sections), margin_m=3000.0)
+    )
+    for stale in output_dir.glob(f"{data_prefix}_Phase11_Historical_Map_*_v01.tif"):
+        stale.unlink()
     for path in found["maps"]:
+        if window is not None and not _map_intersects(path, target_epsg, window):
+            notes.append(f"map {path.name} lies beyond 3 km of the located workings; skipped")
+            continue
         slug = re.sub(
             r"[^A-Za-z0-9]+",
             "_",
@@ -879,6 +926,46 @@ def grade_summary(record) -> str:
         unit = "g/t" if column.endswith("_gpt") else "%"
         parts.append(f"{element} {float(value):.3g} {unit}")
     return ", ".join(parts)
+
+
+def _pad_window(extent_xy, margin_m: float):
+    xmin, ymin, xmax, ymax = (float(v) for v in extent_xy)
+    return (xmin - margin_m, ymin - margin_m, xmax + margin_m, ymax + margin_m)
+
+
+def _workings_window(frames, *, margin_m: float):
+    """Bounding box (xmin, ymin, xmax, ymax) of the located workings plus a margin, or None."""
+
+    boxes = [
+        frame.total_bounds
+        for frame in frames
+        if frame is not None and len(frame) and not frame.geometry.is_empty.all()
+    ]
+    if not boxes:
+        return None
+    stacked = np.array(boxes, dtype=float)
+    return (
+        float(stacked[:, 0].min()) - margin_m,
+        float(stacked[:, 1].min()) - margin_m,
+        float(stacked[:, 2].max()) + margin_m,
+        float(stacked[:, 3].max()) + margin_m,
+    )
+
+
+def _map_intersects(source: Path, epsg: int, window) -> bool:
+    import rasterio
+    from rasterio.warp import transform_bounds
+
+    try:
+        with rasterio.open(source) as dataset:
+            if dataset.crs is None:
+                return True
+            left, bottom, right, top = transform_bounds(
+                dataset.crs, f"EPSG:{epsg}", *dataset.bounds, densify_pts=5
+            )
+    except Exception:  # noqa: BLE001 - an unreadable map is reported by the warp, not here
+        return True
+    return not (right < window[0] or left > window[2] or top < window[1] or bottom > window[3])
 
 
 def _derive_map(source: Path, target: Path, epsg: int, *, max_pixels: int) -> Path:

@@ -642,7 +642,7 @@ def test_campaign_discovery_assigns_every_supported_role(tmp_path):
     ):
         path = tmp_path / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("input", encoding="utf-8")
+        path.write_text(f"input {relative}", encoding="utf-8")
 
     inputs = discover_campaign(tmp_path)
 

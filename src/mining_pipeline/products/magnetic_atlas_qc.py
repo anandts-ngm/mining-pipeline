@@ -1582,6 +1582,9 @@ def _geomodel_map_page(
         f"{manifest.get('contact_points', 0)} contact points ({manifest.get('contact_points_from_logs', 0)} from logs), "
         f"{manifest.get('orientations', 0)} derived orientations, {manifest.get('resolution', {}).get('cell_m', 0):g} m cells.",
         f"Drill check: {dc.get('agree', 0)} of {dc.get('holes', 0)} logged holes agree with the model on the bedrock kind.",
+        "Unit colours: "
+        + "; ".join(sorted({u.colour_source for u in model.units if u.colour_source}))
+        + ".",
         *(manifest.get("notes") or []),
         CAVEAT_GEO,
     ]

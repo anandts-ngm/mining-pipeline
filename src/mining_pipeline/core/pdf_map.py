@@ -967,5 +967,192 @@ def _wrap_text(text: str, *, width: int) -> list[str]:
     return lines or [""]
 
 
+#: The base font is Latin-1 only. Greek unit-code letters, sub- and superscripts, Cyrillic
+#: names and typographic punctuation are written in Latin letters rather than as "?".
+_TRANSLITERATION: dict[str, str] = {
+    **dict(
+        zip(
+            "αβγδεζηθικλμνξοπρστυφχψω",
+            [
+                "a",
+                "b",
+                "g",
+                "d",
+                "e",
+                "z",
+                "h",
+                "th",
+                "i",
+                "k",
+                "l",
+                "m",
+                "n",
+                "x",
+                "o",
+                "p",
+                "r",
+                "s",
+                "t",
+                "u",
+                "f",
+                "ch",
+                "ps",
+                "w",
+            ],
+            strict=True,
+        )
+    ),
+    **dict(
+        zip(
+            "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ",
+            [
+                "A",
+                "B",
+                "G",
+                "D",
+                "E",
+                "Z",
+                "H",
+                "Th",
+                "I",
+                "K",
+                "L",
+                "M",
+                "N",
+                "X",
+                "O",
+                "P",
+                "R",
+                "S",
+                "T",
+                "U",
+                "F",
+                "Ch",
+                "Ps",
+                "W",
+            ],
+            strict=True,
+        )
+    ),
+    **dict(zip("₀₁₂₃₄₅₆₇₈₉₊₋", "0123456789+-", strict=True)),
+    **dict(zip("⁰⁴⁵⁶⁷⁸⁹⁺⁻", "0456789+-", strict=True)),
+    **dict(
+        zip(
+            "абвгдеёжзийклмнопрстуфхцчшщъыьэюяөү",
+            [
+                "a",
+                "b",
+                "v",
+                "g",
+                "d",
+                "e",
+                "yo",
+                "zh",
+                "z",
+                "i",
+                "i",
+                "k",
+                "l",
+                "m",
+                "n",
+                "o",
+                "p",
+                "r",
+                "s",
+                "t",
+                "u",
+                "f",
+                "kh",
+                "ts",
+                "ch",
+                "sh",
+                "sh",
+                "",
+                "y",
+                "",
+                "e",
+                "yu",
+                "ya",
+                "o",
+                "u",
+            ],
+            strict=True,
+        )
+    ),
+    **dict(
+        zip(
+            "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯӨҮ",
+            [
+                "A",
+                "B",
+                "V",
+                "G",
+                "D",
+                "E",
+                "Yo",
+                "Zh",
+                "Z",
+                "I",
+                "I",
+                "K",
+                "L",
+                "M",
+                "N",
+                "O",
+                "P",
+                "R",
+                "S",
+                "T",
+                "U",
+                "F",
+                "Kh",
+                "Ts",
+                "Ch",
+                "Sh",
+                "Sh",
+                "",
+                "Y",
+                "",
+                "E",
+                "Yu",
+                "Ya",
+                "O",
+                "U",
+            ],
+            strict=True,
+        )
+    ),
+    "–": "-",
+    "—": "-",
+    "―": "-",
+    "‘": "'",
+    "’": "'",
+    "“": '"',
+    "”": '"',
+    "…": "...",
+    "×": "x",
+    "≥": ">=",
+    "≤": "<=",
+    "≈": "~",
+    "→": "->",
+    "•": "-",
+    "№": "No.",
+    "′": "'",
+    "″": '"',
+}
+
+
+def latin_text(text) -> str:
+    """``text`` with every character the base font lacks written in Latin letters."""
+
+    out = []
+    for char in str(text):
+        if ord(char) < 256:
+            out.append(char)
+        else:
+            out.append(_TRANSLITERATION.get(char, "?"))
+    return "".join(out)
+
+
 def _escape_text(text: str) -> str:
-    return str(text).replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    return latin_text(text).replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")

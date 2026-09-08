@@ -1153,6 +1153,72 @@ def read_surface(path: Path):
     return points, faces
 
 
+def scene_proposed_holes(collars) -> list[dict]:
+    """Proposed scout holes as scene drill-hole records: collar, planned toe, caption, facts.
+
+    ``collars`` is the proposal's collar layer (``rl_m``, ``azimuth_deg``, ``dip_deg``,
+    ``planned_depth_m``, ``end_*``); the toe comes from the planned end when recorded,
+    else from azimuth, dip and length.
+    """
+
+    if collars is None or not len(collars):
+        return []
+
+    def number(value):
+        try:
+            out = float(value)
+        except (TypeError, ValueError):
+            return None
+        return out if math.isfinite(out) else None
+
+    holes = []
+    for record in collars.to_dict("records"):
+        geometry = record.get("geometry")
+        if geometry is None or geometry.is_empty:
+            continue
+        e, n = float(geometry.x), float(geometry.y)
+        rl = number(record.get("rl_m"))
+        length = number(record.get("planned_depth_m"))
+        azimuth = number(record.get("azimuth_deg"))
+        dip = number(record.get("dip_deg"))
+        e1, n1, z1 = (
+            number(record.get(k)) for k in ("end_easting", "end_northing", "end_elevation_m")
+        )
+        if (e1 is None or n1 is None or z1 is None) and None not in (rl, length, azimuth, dip):
+            plan = length * math.cos(math.radians(abs(dip)))
+            e1 = e + plan * math.sin(math.radians(azimuth))
+            n1 = n + plan * math.cos(math.radians(azimuth))
+            z1 = rl - length * math.sin(math.radians(abs(dip)))
+        hole_id = str(record.get("drill_hole_id") or "")
+        facts = [
+            f"{hole_id}: proposed scout hole (magnetics only, for review)",
+            f"azimuth {azimuth:.0f}, dip {dip:.0f}, planned {length:.0f} m"
+            if None not in (azimuth, dip, length)
+            else "geometry incomplete",
+            f"on {record.get('source_body', '')} part {record.get('source_part', '')}, aim {number(record.get('aim_depth_m')) or 0:.0f} m down",
+        ]
+        if record.get("nearest_anomaly"):
+            facts.append(f"near pick {record['nearest_anomaly']}")
+        holes.append(
+            {
+                "id": hole_id,
+                "label": f"{hole_id} {length:.0f} m (proposed)"
+                if length
+                else f"{hole_id} (proposed)",
+                "title": " | ".join(facts),
+                "e": e,
+                "n": n,
+                "z": rl,
+                "depth_m": length,
+                "e1": e1,
+                "n1": n1,
+                "z1": z1,
+                "kind": "proposed",
+            }
+        )
+    return holes
+
+
 def write_scene_html(
     output_dir: Path,
     prefix: str,
@@ -1360,7 +1426,7 @@ _SCENE_TEMPLATE = r"""<!DOCTYPE html>
 <style>
 html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 system-ui,Segoe UI,Arial}
 #c{display:block;width:100vw;height:100vh}
-#hud{position:fixed;left:12px;top:12px;background:rgba(16,20,24,.86);padding:10px 12px;border-radius:6px;max-width:360px}
+#hud{position:fixed;left:12px;top:12px;background:rgba(16,20,24,.86);padding:10px 12px;border-radius:6px;max-width:360px;max-height:calc(100vh - 24px);overflow-y:auto;box-sizing:border-box}
 #hud h1{font-size:14px;margin:0 0 6px}
 #hud label{display:block;margin:4px 0}
 #hud .row{display:flex;gap:8px;align-items:center}
@@ -1373,6 +1439,7 @@ html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 sy
 #labels .depth{color:#ffe08a;background:rgba(16,20,24,.7);padding:1px 4px;border-radius:3px}
 #labels .strike{color:#8ef0a4;background:rgba(16,20,24,.7);padding:1px 4px;border-radius:3px}
 #labels .hole{color:#f6b5f0;background:rgba(16,20,24,.72);padding:1px 4px;border-radius:3px;cursor:help}
+#labels .hole.proposed{color:#ff9d93}
 #labels .ground{color:#cfe6ff}
 #panel{position:fixed;right:12px;top:12px;background:rgba(16,20,24,.94);padding:8px 10px;border-radius:6px;max-width:min(560px,52vw);max-height:62vh;overflow:auto;z-index:3}
 #hud{z-index:3}
@@ -1468,10 +1535,14 @@ const dropVerts=[];
 parts.forEach(p=>{dropVerts.push(p.p.top_easting_m,p.p.top_northing_m,p.p.top_elevation_m,
                                  p.p.top_easting_m,p.p.top_northing_m,p.p.ground_elevation_m);});
 const droppers=dropVerts.length?{vb:buf(new Float32Array(dropVerts)),count:dropVerts.length/3}:null;
-// Historical drill holes: a vertical line from the collar to the toe (a 20 m stub when the
-// depth is unknown), at the ground where no collar elevation is recorded.
-const holeVerts=[];const holes=(S.drillholes||[]).map(h=>{const z=(h.z!=null&&isFinite(h.z))?h.z:SZ;const d=(h.depth_m!=null&&isFinite(h.depth_m))?h.depth_m:20;holeVerts.push(h.e,h.n,z,h.e,h.n,z-d);return {h:h,z:z,d:d};});
-const holeBuf=holeVerts.length?{vb:buf(new Float32Array(holeVerts)),count:holeVerts.length/3}:null;let showHoles=true;
+// Drill holes as thin cylinders from the collar to the toe: historical holes vertical (a 20 m
+// stub when the depth is unknown, at the ground where no collar elevation is recorded),
+// proposed holes along their planned azimuth and dip. Radius scales with the scene.
+const HOLE_R=Math.max(6,span*0.003);
+function tube(x0,y0,z0,x1,y1,z1,r,n){const dx=x1-x0,dy=y1-y0,dz=z1-z0;const len=Math.hypot(dx,dy,dz)||1;const ax=dx/len,ay=dy/len,az=dz/len;let ux,uy,uz;if(Math.abs(az)<0.9){ux=-ay;uy=ax;uz=0;}else{ux=1;uy=0;uz=0;}const ul=Math.hypot(ux,uy,uz)||1;ux/=ul;uy/=ul;uz/=ul;const vx=ay*uz-az*uy,vy=az*ux-ax*uz,vz=ax*uy-ay*ux;const pos=[],nrm=[],idx=[];for(let i=0;i<n;i++){const t=i/n*2*Math.PI,c=Math.cos(t),s=Math.sin(t);const nx=ux*c+vx*s,ny=uy*c+vy*s,nz=uz*c+vz*s;pos.push(x0+nx*r,y0+ny*r,z0+nz*r,x1+nx*r,y1+ny*r,z1+nz*r);nrm.push(nx,ny,nz,nx,ny,nz);}for(let i=0;i<n;i++){const a=2*i,b=2*i+1,c=2*((i+1)%n),d=2*((i+1)%n)+1;idx.push(a,b,c,b,d,c);}return {pos:pos,nrm:nrm,idx:idx};}
+const holes=(S.drillholes||[]).map(h=>{const z=(h.z!=null&&isFinite(h.z))?h.z:SZ;const d=(h.depth_m!=null&&isFinite(h.depth_m))?h.depth_m:20;const e1=(h.e1!=null&&isFinite(h.e1))?h.e1:h.e,n1=(h.n1!=null&&isFinite(h.n1))?h.n1:h.n,z1=(h.z1!=null&&isFinite(h.z1))?h.z1:z-d;return {h:h,z:z,d:d,e1:e1,n1:n1,z1:z1,kind:h.kind||'historical'};});
+function holeMesh(list,colour){if(!list.length)return null;const P=[],N=[],I=[];list.forEach(o=>{const t=tube(o.h.e,o.h.n,o.z,o.e1,o.n1,o.z1,HOLE_R,12);const base=P.length/3;for(let k=0;k<t.pos.length;k++)P.push(t.pos[k]);for(let k=0;k<t.nrm.length;k++)N.push(t.nrm[k]);for(let k=0;k<t.idx.length;k++)I.push(base+t.idx[k]);});const wide=P.length/3>65535;if(wide)gl.getExtension('OES_element_index_uint');return {vb:buf(new Float32Array(P)),nb:buf(new Float32Array(N)),ib:buf(wide?new Uint32Array(I):new Uint16Array(I),gl.ELEMENT_ARRAY_BUFFER),count:I.length,type:wide?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT,colour:colour};}
+const histMesh=holeMesh(holes.filter(o=>o.kind!=='proposed'),[0.96,0.55,0.95]);const propMesh=holeMesh(holes.filter(o=>o.kind==='proposed'),[0.95,0.25,0.2]);const holeBuf=(histMesh||propMesh)?true:null;let showHoles=true;
 // Strike bar: a horizontal line through each part's centre along its own long axis, as long as the
 // part is. Azimuth is a strike, not a bearing, so the line runs both ways and carries no arrow.
 const strikeVerts=[];
@@ -1482,15 +1553,16 @@ parts.forEach(p=>{const q=p.p;const az=q.strike_azimuth_deg,len=q.strike_length_
  strikeVerts.push(q.centroid_easting_m-dx,q.centroid_northing_m-dy,z,
                   q.centroid_easting_m+dx,q.centroid_northing_m+dy,z);});
 const strikes=strikeVerts.length?{vb:buf(new Float32Array(strikeVerts)),count:strikeVerts.length/3}:null;
+const ARROW_M=150;
 // Magnetisation direction: one arrow per part of the vector model, from the centroid along the
 // part's mean magnetisation (inclination down-positive), with a small head; induced bodies point
 // along the inducing field, remanent ones do not.
 const arrowVerts=[];parts.forEach(p=>{const q=p.p;p.arrowOk=q.mean_inclination_deg!=null&&q.mean_declination_deg!=null&&q.centroid_elevation_m!=null;if(!p.arrowOk)return;
- const inc=q.mean_inclination_deg*Math.PI/180,dec=q.mean_declination_deg*Math.PI/180;const L=Math.max(60,(q.strike_length_m||100)*0.6);
+ const inc=q.mean_inclination_deg*Math.PI/180,dec=q.mean_declination_deg*Math.PI/180;const L=ARROW_M;
  const dx=Math.cos(inc)*Math.sin(dec)*L,dy=Math.cos(inc)*Math.cos(dec)*L,dz=-Math.sin(inc)*L;const cx=q.centroid_easting_m,cy=q.centroid_northing_m,cz=q.centroid_elevation_m;
  const tx=cx+dx,ty=cy+dy,tz=cz+dz;const hx=cx+dx*0.8,hy=cy+dy*0.8,hz=cz+dz*0.8;const s=L*0.08;
  arrowVerts.push(cx,cy,cz,tx,ty,tz, tx,ty,tz,hx+s,hy,hz, tx,ty,tz,hx-s,hy,hz);});
-const arrows=arrowVerts.length?{vb:buf(new Float32Array(arrowVerts)),count:arrowVerts.length/3}:null;let showArrows=true;
+const arrows=arrowVerts.length?{vb:buf(new Float32Array(arrowVerts)),count:arrowVerts.length/3}:null;let showArrows=false;
 let selected=-1;let currentMvp=null,viewW=1,viewH=1;
 function mulVec(m,v){const o=[0,0,0,0];for(let i=0;i<4;i++){let s=0;for(let j=0;j<4;j++)s+=m[j*4+i]*v[j];o[i]=s;}return o;}
 function project(e,n,z){if(!currentMvp)return null;const c=mulVec(currentMvp,[e-O[0],n-O[1],(z-O[2])*vexag,1]);
@@ -1520,7 +1592,7 @@ function draw(){const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width
   parts.forEach((p,i)=>{if(shown(p,i))gl.drawArrays(gl.LINES,i*2,2);});}
  if(strikes&&showStrikes){gl.uniform4f(U.col,0.35,0.94,0.55,1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,strikes.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);
   parts.forEach((p,i)=>{if(p.strikeOk&&shown(p,i))gl.drawArrays(gl.LINES,i*2,2);});}
- if(holeBuf&&showHoles){gl.uniform4f(U.col,0.96,0.55,0.95,1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,holeBuf.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,holeBuf.count);}
+ if(showHoles)[histMesh,propMesh].forEach(m=>{if(!m)return;gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,m.colour[0],m.colour[1],m.colour[2],1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(gl.TRIANGLES,m.count,m.type,0);gl.disableVertexAttribArray(A.n);gl.vertexAttrib3f(A.n,0,0,1);});
  document.getElementById('coords').textContent=`EPSG:${S.epsg}  E ${B.emin.toFixed(0)}..${B.emax.toFixed(0)}  N ${B.nmin.toFixed(0)}..${B.nmax.toFixed(0)}  Z ${B.zmin.toFixed(0)}..${B.zmax.toFixed(0)} m  | ground ${SZ.toFixed(0)} m  | vertical x${vexag.toFixed(1)}`;
  drawLabels();}
 function drawLabels(){const host=document.getElementById('labels');const out=[];
@@ -1538,7 +1610,7 @@ function drawLabels(){const host=document.getElementById('labels');const out=[];
   const a=q.strike_azimuth_deg*Math.PI/180,r=q.strike_length_m/2;
   put('strike',`${fmt(q.strike_azimuth_deg)}&deg;`,
       project(q.centroid_easting_m+Math.sin(a)*r,q.centroid_northing_m+Math.cos(a)*r,q.centroid_elevation_m));});
- if(showHoles)holes.forEach(o=>put('hole',o.h.label,project(o.h.e,o.h.n,o.z+6),o.h.title));
+ if(showHoles)holes.forEach(o=>put(o.kind==='proposed'?'hole proposed':'hole',o.h.label,project(o.h.e,o.h.n,o.z+6),o.h.title));
  host.innerHTML=out.join('');}
 let drag=null;canvas.addEventListener('mousedown',e=>{drag={x:e.clientX,y:e.clientY,b:e.button};});window.addEventListener('mouseup',()=>drag=null);
 window.addEventListener('mousemove',e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.x=e.clientX;drag.y=e.clientY;if(drag.b===2||e.shiftKey){panX+=dx*span*zoom*0.0015;panY-=dy*span*zoom*0.0015;}else{yaw+=dx*0.01;pitch=Math.max(0.05,Math.min(1.55,pitch+dy*0.01));}draw();});
@@ -1551,11 +1623,11 @@ S.bodies.forEach((bd,i)=>{const c=bd.colour.map(v=>Math.round(v*255));html+=`<la
 html+=`<div class="row"><label><input id="grd" type="checkbox" checked> Ground grid and coordinates</label></div>`;
 if(S.overlays&&S.overlays.length){html+=`<div class="row"><label><input id="ovl" type="checkbox" checked> Outlines on the ground (delivered interpretation, historical workings)</label></div>`;S.overlays.forEach(ov=>{html+=`<div class="row" style="font-size:11px;opacity:0.85">${ov.title}</div>`;ov.classes.forEach(c=>{const k=c.colour.map(v=>Math.round(v*255));html+=`<div class="row" style="font-size:11px"><span class="sw" style="background:rgb(${k[0]},${k[1]},${k[2]})"></span>${c.label} (${c.count})</div>`;});});}
 html+=`<div class="row"><label><input id="dep" type="checkbox" checked> Depth-to-top droppers</label></div>`;
-if(holeBuf){html+=`<div class="row"><label><input id="hol" type="checkbox" checked> Historical drill holes (${holes.length}; hover a caption for the record)</label></div>`;}
+if(holeBuf){const nh=holes.filter(o=>o.kind!=='proposed').length,np=holes.filter(o=>o.kind==='proposed').length;html+=`<div class="row"><label><input id="hol" type="checkbox" checked> Drill holes as cylinders: ${nh} historical (magenta)${np?`, ${np} proposed (red)`:''}; hover a caption for the record</label></div>`;}
 if(panels.length){html+=`<div class="row"><label><input id="ipp" type="checkbox" checked> IP inversion sections (${panels.length})</label></div>`;panels.forEach(pn=>{html+=`<div class="row" style="font-size:11px;opacity:0.85">${pn.name}</div>`;});}
 if(geoMeshes.length){html+=`<div class="row" style="font-size:11px;opacity:0.85">Geological model unit surfaces (GemPy, translucent)</div>`;geoMeshes.forEach((m,i)=>{const c=m.colour.map(v=>Math.round(v*255));html+=`<label><input type="checkbox" data-g="${i}" ${geoVisible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${m.name}</label>`;});}
 html+=`<div class="row"><label><input id="stk" type="checkbox" checked> Strike bars and azimuth</label></div>`;
-if(arrows){html+=`<div class="row"><label><input id="arw" type="checkbox" checked> Magnetisation direction arrows (vector model)</label></div>`;}
+if(arrows){html+=`<div class="row"><label><input id="arw" type="checkbox"> Magnetisation direction (MVI): a ${ARROW_M} m purple arrow from each part centroid along the part's mean magnetisation; a body magnetised by induction alone points along the Earth's field, a remanent one does not</label></div>`;}
 html+=`<div class="row"><label><input id="all" type="checkbox"> Label every part, not the largest ${LABELLED}</label></div>`;
 hud.innerHTML=html;
 document.getElementById('vex').addEventListener('input',e=>{vexag=parseFloat(e.target.value);draw();});document.getElementById('alp').addEventListener('input',e=>{surfaceAlpha=parseFloat(e.target.value);draw();});

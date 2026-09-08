@@ -98,23 +98,47 @@ class DeliveredVectors:
 # --------------------------------------------------------------------------- discovery
 
 
-def discover_delivered_vectors(root: Path) -> tuple[Path, ...]:
-    """Every GeoPackage under the source that the pipeline did not write itself."""
+#: A GeoPackage counts as delivered interpretation when it sits near the top of a source
+#: folder or inside a geophysics folder; field-mapping packages buried in a raw archive
+#: (daily points, routes, QField returns) are not interpretation of the survey.
+_INTERPRETATION_PATH_TOKENS = ("geophys", "interpret", "anomal", "magnet", "/ip/")
+_INTERPRETATION_MAX_DEPTH = 2
+
+
+def discover_delivered_vectors(root) -> tuple[Path, ...]:
+    """GeoPackages delivered beside the survey that the pipeline did not write itself.
+
+    ``root`` is one folder or several; a package whose bytes repeat across them is read
+    once.
+    """
 
     from mining_pipeline.core import historical_workings
+    from mining_pipeline.core.magnetics.acquisition import as_roots
 
-    root = Path(root)
-    if not root.is_dir():
-        return ()
-    return tuple(
-        path
-        for path in sorted(root.rglob("*.gpkg"))
-        if "_Phase11_" not in path.name
-        and not path.name.startswith("~")
-        # A package of historical collars is read by the workings module, not drawn
-        # as anonymous delivered outlines.
-        and not historical_workings.is_workings_package(path)
-    )
+    found: list[Path] = []
+    digests: set[str] = set()
+    for source_root in as_roots(root):
+        if not source_root.is_dir():
+            continue
+        for path in sorted(source_root.rglob("*.gpkg")):
+            if "_Phase11_" in path.name or path.name.startswith("~"):
+                continue
+            relative = path.relative_to(source_root)
+            text = "/" + relative.as_posix().casefold()
+            if len(relative.parts) - 1 > _INTERPRETATION_MAX_DEPTH and not any(
+                token in text for token in _INTERPRETATION_PATH_TOKENS
+            ):
+                continue
+            # A package of historical collars is read by the workings module, not drawn
+            # as anonymous delivered outlines.
+            if historical_workings.is_workings_package(path):
+                continue
+            digest = _sha256(path)
+            if digest in digests:
+                continue
+            digests.add(digest)
+            found.append(path)
+    return tuple(found)
 
 
 def sanitize_layer_name(source_layer: str, source_stem: str) -> str:
@@ -179,7 +203,7 @@ def _class_column(frame) -> str | None:
 
 
 def build_delivered_vector_support(
-    source_root: Path,
+    source_root,
     output_dir: Path,
     *,
     data_prefix: str,
@@ -189,7 +213,7 @@ def build_delivered_vector_support(
 
     import pandas as pd
 
-    sources = discover_delivered_vectors(Path(source_root))
+    sources = discover_delivered_vectors(source_root)
     if not sources:
         return None
     output_dir = Path(output_dir)

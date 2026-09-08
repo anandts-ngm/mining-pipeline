@@ -244,8 +244,46 @@ def _is_gsm19w(path: Path) -> bool:
     return re.search(r"(?im)^/time\s+nT\s+sq", header) is not None
 
 
+_PATH_DATE = re.compile(r"(20\d\d)[._-](\d{2})[._-](\d{2})")
+_PATH_MONTH_DAY = re.compile(r"(?<!\d)(\d{2})[._-](\d{2})(?!\d)")
+
+
+def gsm_date_from_path(path: Path) -> tuple[datetime, str] | None:
+    """The acquisition date a headerless GEM file carries only in its folder or file name.
+
+    Field crews save the base record straight from the instrument display without the ``/ID``
+    banner; the day then lives in the folder (``2026.09.06``) or the file name
+    (``Proton magnetometer09.06.txt``, year from the nearest dated folder). Returns the date
+    and the basis it rests on, or None when nothing in the path names a day.
+    """
+
+    for part in reversed(path.parts):
+        match = _PATH_DATE.search(part)
+        if match:
+            year, month, day = (int(v) for v in match.groups())
+            try:
+                return datetime(year, month, day, tzinfo=UTC), f"folder or file name {part!r}"
+            except ValueError:
+                continue
+    year_match = next(
+        (re.search(r"20\d\d", part) for part in reversed(path.parts) if re.search(r"20\d\d", part)),
+        None,
+    )
+    month_day = _PATH_MONTH_DAY.search(path.stem)
+    if year_match and month_day:
+        month, day = (int(v) for v in month_day.groups())
+        try:
+            return datetime(
+                int(year_match.group(0)), month, day, tzinfo=UTC
+            ), f"file name {path.name!r} with the year of its folder"
+        except ValueError:
+            return None
+    return None
+
+
 def _parse_gsm19w(path: Path, pd):
     date = None
+    date_basis = "GSM-19W instrument date/time interpreted as UTC against GPS campaign chronology"
     reading = False
     rows = []
     with path.open("r", encoding="utf-8-sig", errors="replace") as source:
@@ -263,8 +301,16 @@ def _parse_gsm19w(path: Path, pd):
             if len(values) < 2:
                 continue
             if date is None:
-                raise MagneticCampaignError(
-                    f"base file {path.name} has GSM-19W rows but no dated /ID header"
+                inferred = gsm_date_from_path(path)
+                if inferred is None:
+                    raise MagneticCampaignError(
+                        f"base file {path.name} has GSM-19W rows but no dated /ID header "
+                        "and no date in its folder or file name"
+                    )
+                date, source = inferred
+                date_basis = (
+                    f"no dated /ID header; day taken from the {source}, instrument time "
+                    "interpreted as UTC against GPS campaign chronology"
                 )
             timestamp = _gsm_timestamp(date, values[0], path)
             try:
@@ -278,9 +324,7 @@ def _parse_gsm19w(path: Path, pd):
     if not rows:
         raise MagneticCampaignError(f"base file {path.name} contains no GSM-19W field rows")
     frame = pd.DataFrame(rows, columns=["timestamp_utc", "mag_nt", "base_quality_code"])
-    frame["base_time_basis"] = (
-        "GSM-19W instrument date/time interpreted as UTC against GPS campaign chronology"
-    )
+    frame["base_time_basis"] = date_basis
     frame["base_reconciliation"] = "single GSM-19W time series"
     frame["_base_format"] = "gsm19w"
     return frame

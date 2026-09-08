@@ -103,20 +103,30 @@ class IpLineSupport:
 # --------------------------------------------------------------------------- discovery
 
 
-def discover_ip_lines(root: Path) -> tuple[IpLineDelivery, ...]:
-    """Every ``<line>_data.xls[x]`` delivered model table with its station file beside it."""
+def discover_ip_lines(root) -> tuple[IpLineDelivery, ...]:
+    """Every ``<line>_data.xls[x]`` delivered model table with its station file beside it.
 
-    root = Path(root)
-    if not root.is_dir():
+    ``root`` is one folder or several; a line delivered twice (the same table bytes under
+    two folders) is read once.
+    """
+
+    from mining_pipeline.core.magnetics.acquisition import as_roots
+
+    roots = [r for r in as_roots(root) if r.is_dir()]
+    if not roots:
         return ()
     deliveries: list[IpLineDelivery] = []
-    for table in sorted(root.rglob("*_data.xls*")):
+    seen_lines: set[str] = set()
+    for table in sorted(t for r in roots for t in r.rglob("*_data.xls*")):
+        if re.sub(r"_data$", "", table.stem) in seen_lines:
+            continue
         if table.suffix.casefold() not in TABLE_SUFFIXES or not _is_reading_table(table):
             continue
         line_id = re.sub(r"_data$", "", table.stem)
         stations = _station_file(table.parent, line_id)
         if stations is None:
             continue
+        seen_lines.add(line_id)
         folder = table.parent
         topography = next(iter(sorted(folder.glob(f"{line_id}_topo.*"))), None)
         raw_binary = next(iter(sorted(folder.glob(f"{line_id}.bin"))), None)
@@ -358,7 +368,7 @@ def line_record(delivery: IpLineDelivery, stations, readings, *, boundary=None) 
 
 
 def build_ip_line_support(
-    source_root: Path,
+    source_root,
     output_dir: Path,
     *,
     data_prefix: str,
@@ -375,7 +385,7 @@ def build_ip_line_support(
     import geopandas as gpd
     import pandas as pd
 
-    deliveries = discover_ip_lines(Path(source_root))
+    deliveries = discover_ip_lines(source_root)
     if not deliveries:
         return None
     output_dir = Path(output_dir)

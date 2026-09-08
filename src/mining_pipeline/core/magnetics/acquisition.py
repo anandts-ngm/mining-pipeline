@@ -7,7 +7,7 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -25,26 +25,61 @@ from mining_pipeline.core.magnetics.contracts import (
 _DATA_SUFFIXES = frozenset({".magdata", ".bas", ".csv", ".txt", ".parquet"})
 _REPORT_SUFFIXES = frozenset({".docx", ".pdf"})
 _REGENERABLE_NAMES = ("_10hz", "_100hz", "_1000hz", "susceptib", "petrophys", "constraint")
+#: Folders holding a contractor's re-worked copies of the acquisition (levelled or
+#: gridded exports beside the raw files): not acquisition, so never a second reading.
+_DERIVED_FOLDER_TOKENS = ("correcd", "corrected", "map data", "skarn map", "processed")
+_REPORT_CONTEXT_TOKENS = ("geophys", "magnet", "soronzon", "/mag")
 
 
-def discover_campaign(root: Path) -> CampaignInputs:
-    root = Path(root)
-    if not root.is_dir():
-        raise MagneticCampaignError(f"magnetic campaign root does not exist: {root}")
+def as_roots(source) -> tuple[Path, ...]:
+    """One or several source folders as a tuple of paths, in the order given."""
+
+    if source is None:
+        return ()
+    if isinstance(source, str | Path):
+        return (Path(source),)
+    if isinstance(source, Sequence):
+        return tuple(Path(item) for item in source)
+    return (Path(source),)
+
+
+def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
+    """Classify every file under one or several campaign folders.
+
+    A campaign may be delivered in more than one folder (a survey block per folder, a
+    contractor's copy beside the operator's). Files whose bytes repeat across the folders
+    are read once; copies under a contractor's derived-data folders are ignored.
+    """
+
+    roots = as_roots(root)
+    if not roots:
+        raise MagneticCampaignError("no magnetic campaign root given")
+    for candidate in roots:
+        if not candidate.is_dir():
+            raise MagneticCampaignError(f"magnetic campaign root does not exist: {candidate}")
+    root = roots[0]
+    files, duplicates, derived = _unique_files(roots)
     survey: list[Path] = []
     base: list[Path] = []
     compensation: list[Path] = []
     navigation: list[Path] = []
     ground_survey: list[Path] = []
     reports: list[Path] = []
-    ignored: list[Path] = []
-    for path in sorted(item for item in root.rglob("*") if item.is_file()):
+    ignored: list[Path] = [*derived]
+    for path, path_root in files:
         suffix = path.suffix.casefold()
-        relative = path.relative_to(root).as_posix().casefold()
+        relative = path.relative_to(path_root).as_posix().casefold()
         if suffix in _REPORT_SUFFIXES and any(
             token in relative for token in ("qaqc", "qa_qc", "report", "tailan")
         ):
-            reports.append(path)
+            # A QA/QC report counts only beside the survey or in a geophysics folder: a raw
+            # archive also holds daily field and geochemistry reports.
+            if relative.count("/") <= 2 or any(
+                token in relative for token in _REPORT_CONTEXT_TOKENS
+            ):
+                reports.append(path)
+            else:
+                ignored.append(path)
             continue
         if suffix not in _DATA_SUFFIXES:
             ignored.append(path)
@@ -87,7 +122,8 @@ def discover_campaign(root: Path) -> CampaignInputs:
             ignored.append(path)
     if not survey and not ground_survey:
         raise MagneticCampaignError(
-            f"no native, normalized or ground walking survey data found under {root}"
+            "no native, normalized or ground walking survey data found under "
+            + ", ".join(str(r) for r in roots)
         )
     native = [path for path in survey if path.suffix.casefold() == ".magdata"]
     if native:
@@ -102,7 +138,43 @@ def discover_campaign(root: Path) -> CampaignInputs:
         ground_survey=tuple(ground_survey),
         reports=tuple(reports),
         ignored=tuple(sorted(ignored)),
+        roots=roots,
+        duplicates=tuple(duplicates),
     )
+
+
+def _unique_files(roots: Sequence[Path]):
+    """``(kept (path, root) pairs, duplicate paths, derived-folder paths)`` across the roots.
+
+    Duplicates are found by size first and SHA-256 second, so only files that share a size
+    are hashed; the first root's copy is the one kept.
+    """
+
+    candidates: list[tuple[Path, Path]] = []
+    derived: list[Path] = []
+    for root in roots:
+        for path in sorted(item for item in root.rglob("*") if item.is_file()):
+            folder = path.parent.relative_to(root).as_posix().casefold()
+            if any(token in folder for token in _DERIVED_FOLDER_TOKENS):
+                derived.append(path)
+                continue
+            candidates.append((path, root))
+    by_size: dict[int, list[Path]] = {}
+    for path, _root in candidates:
+        by_size.setdefault(path.stat().st_size, []).append(path)
+    duplicates: set[Path] = set()
+    for paths in by_size.values():
+        if len(paths) < 2:
+            continue
+        seen: dict[str, Path] = {}
+        for path in paths:
+            digest = sha256(path)
+            if digest in seen:
+                duplicates.add(path)
+            else:
+                seen[digest] = path
+    kept = [(path, root) for path, root in candidates if path not in duplicates]
+    return kept, sorted(duplicates), derived
 
 
 def _is_gsm_base_station(path: Path) -> bool:

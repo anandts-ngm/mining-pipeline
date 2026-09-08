@@ -1175,7 +1175,7 @@ def run_followup(
     context=None,
     settings: ProposalSettings | None = None,
     link_external_context: bool = True,
-    source_root: Path | None = None,
+    source_root=None,
     previous_exploration_root: Path | None = None,
 ) -> tuple[FollowupProposal, tuple[Path, ...]]:
     """Propose, then refresh the campaign's atlas and QGIS project so both carry the proposal.
@@ -1192,17 +1192,19 @@ def run_followup(
     import fiona
 
     from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.core.magnetics.acquisition import as_roots
     from mining_pipeline.products import magnetic_atlas
     from mining_pipeline.products import magnetics as magnetic_products
 
     campaign_dir = Path(campaign_dir)
     prefix, gpkg = _campaign_package(campaign_dir)
     outputs: list[Path] = []
-    if source_root is not None:
+    source_roots = as_roots(source_root)
+    if source_roots:
         from mining_pipeline.core import ip_survey
 
         ip_support = ip_survey.build_ip_line_support(
-            Path(source_root),
+            source_roots,
             campaign_dir,
             data_prefix=prefix,
             target_epsg=epsg,
@@ -1220,7 +1222,7 @@ def run_followup(
         from mining_pipeline.core import delivered_vectors
 
         delivered = delivered_vectors.build_delivered_vector_support(
-            Path(source_root), campaign_dir, data_prefix=prefix, target_epsg=epsg
+            source_roots, campaign_dir, data_prefix=prefix, target_epsg=epsg
         )
         if delivered is not None:
             outputs.extend(delivered.outputs)
@@ -1240,7 +1242,7 @@ def run_followup(
         fallback_elevation=float("nan"),
         vertical_offset_m=bodies.campaign_dem_vertical_offset(campaign_dir),
     )
-    historical_roots = [r for r in (source_root, previous_exploration_root) if r is not None]
+    historical_roots = [r for r in (*source_roots, previous_exploration_root) if r is not None]
     if historical_roots:
         from mining_pipeline.core import historical_workings
 
@@ -1250,6 +1252,7 @@ def run_followup(
             data_prefix=prefix,
             target_epsg=epsg,
             terrain_of=terrain,
+            extent_xy=_campaign_block(campaign_dir, prefix),
         )
         if historical is not None:
             outputs.extend(historical.outputs)
@@ -1299,6 +1302,20 @@ def run_followup(
         )
     )
     return proposal, tuple(outputs)
+
+
+def _campaign_block(campaign_dir: Path, prefix: str):
+    """The airborne residual grid's bounds (xmin, ymin, xmax, ymax), or None without a grid."""
+
+    from mining_pipeline.products import magnetic_atlas
+
+    residual = magnetic_atlas.residual_raster(Path(campaign_dir), prefix)
+    if residual is None:
+        return None
+    import rasterio
+
+    with rasterio.open(residual) as dataset:
+        return tuple(float(v) for v in dataset.bounds)
 
 
 def _campaign_package(directory: Path) -> tuple[str, Path]:

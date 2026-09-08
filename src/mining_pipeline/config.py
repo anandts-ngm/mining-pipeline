@@ -237,8 +237,9 @@ class PathsConfig(BaseModel):
     #: Native MagArrow files and/or delivered processed magnetic/IP support available to final
     #: integration. Processed-only exports remain non-scoring until production acceptance passes.
     phase10_magnetic_source: Path | None = None
-    #: Acquired MagArrow inputs and/or delivered processed geophysics consumed by Phase 11.
-    phase11_magnetic_source: Path | None = None
+    #: Acquired MagArrow inputs and/or delivered processed geophysics consumed by Phase 11;
+    #: one folder, or a list when the campaign is delivered in several.
+    phase11_magnetic_source: Path | list[Path] | None = None
 
 
 class RegisterConfig(BaseModel):
@@ -701,11 +702,22 @@ class ProjectConfig(BaseModel):
         return Path(value).expanduser() if value else None
 
     @property
-    def phase11_magnetic_root(self) -> Path | None:
-        if self.paths.phase11_magnetic_source is not None:
-            return Path(self.paths.phase11_magnetic_source).expanduser()
+    def phase11_magnetic_roots(self) -> tuple[Path, ...]:
+        """Every configured Phase 11 magnetic source folder, in declaration order."""
+
+        configured = self.paths.phase11_magnetic_source
+        if configured is not None:
+            items = configured if isinstance(configured, list) else [configured]
+            return tuple(Path(item).expanduser() for item in items)
         value = os.environ.get(PHASE11_MAGNETIC_SOURCE_ROOT_ENV)
-        return Path(value).expanduser() if value else None
+        return (Path(value).expanduser(),) if value else ()
+
+    @property
+    def phase11_magnetic_root(self) -> Path | None:
+        """The first Phase 11 magnetic source folder (see ``phase11_magnetic_roots``)."""
+
+        roots = self.phase11_magnetic_roots
+        return roots[0] if roots else None
 
     @property
     def phase06_pxrf_roots(self) -> tuple[Path, ...]:

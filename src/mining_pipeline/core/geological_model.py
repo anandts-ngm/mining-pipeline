@@ -112,6 +112,29 @@ LOG_SEDIMENT_TOKENS = (
     "элсэн чулуу",
 )
 LOG_VOLCANIC_TOKENS = ("лав", "туф", "липарит", "дацит", "андезит", "риодацит")
+#: ICS International Chronostratigraphic Chart colours (CGMW scheme) by period, youngest
+#: first; the geology layer's own ``ICS_color`` column wins when it carries one.
+ICS_PERIOD_COLOURS = (
+    (("quaternary", "дөрөвдөгч", "holocene", "pleistocene"), "#F9F97F"),
+    (("neogene", "неоген"), "#FFE619"),
+    (("paleogene", "палеоген"), "#FD9A52"),
+    (("early cretaceous", "доод цэрд"), "#8CCD57"),
+    (("cretaceous", "цэрд"), "#7FC64E"),
+    (("late jurassic", "дээд юра"), "#B3E3EE"),
+    (("jurassic", "юра"), "#34B2C9"),
+    (("triassic", "триас"), "#812B92"),
+    (("early permian", "доод пермь", "cisuralian"), "#EF5845"),
+    (("permian", "пермь"), "#F04028"),
+    (("carboniferous", "карбон"), "#67A599"),
+    (("middle devonian", "дунд девон"), "#F1C868"),
+    (("devonian", "девон"), "#CB8C37"),
+    (("silurian", "силур"), "#B3E1B6"),
+    (("ordovician", "ордовик"), "#009270"),
+    (("cambrian", "кембри"), "#7FA056"),
+    (("proterozoic", "протерозой", "precambrian"), "#F73563"),
+)
+ICS_COLOUR_COLUMNS = ("ICS_color", "ICS_colour", "ics_color")
+LEGEND_COLOUR_COLUMNS = ("legend_color", "legend_colour", "color", "colour")
 UNIT_COLOURS = {
     "cover": (0.95, 0.90, 0.60),
     "intrusive": (0.85, 0.35, 0.35),
@@ -160,6 +183,7 @@ class UnitSpec:
     age_ma: float
     colour: tuple[float, float, float]
     description: str = ""
+    colour_source: str = "kind default"
 
 
 @dataclass(frozen=True)
@@ -223,6 +247,44 @@ def classify_unit(code: str, description: str, age_text: str = "") -> str:
     if any(t in text for t in INTRUSIVE_TOKENS) or "γ" in code_text:
         return "intrusive"
     return "sediment"
+
+
+def _hex_colour(text) -> tuple[float, float, float] | None:
+    match = re.fullmatch(r"#?([0-9A-Fa-f]{6})", str(text or "").strip())
+    if not match:
+        return None
+    digits = match.group(1)
+    return tuple(int(digits[i : i + 2], 16) / 255.0 for i in (0, 2, 4))  # ty: ignore[invalid-return-type]
+
+
+def ics_period_colour(age_text) -> tuple[float, float, float] | None:
+    """The ICS chart colour of the period named in ``age_text``, or None."""
+
+    lowered = str(age_text or "").casefold()
+    for tokens, colour in ICS_PERIOD_COLOURS:
+        if any(token in lowered for token in tokens):
+            return _hex_colour(colour)
+    return None
+
+
+def unit_colour(group, geology, kind: str, age_text: str):
+    """``(colour, source)``: the layer's ICS colour, else its legend colour, else the ICS period."""
+
+    for columns, source in (
+        (ICS_COLOUR_COLUMNS, "ICS_color column (ICS chart, CGMW)"),
+        (LEGEND_COLOUR_COLUMNS, "legend_color column (report legend)"),
+    ):
+        column = _column(geology, columns)
+        if column is None:
+            continue
+        for value in group[column]:
+            colour = _hex_colour(value)
+            if colour is not None:
+                return colour, source
+    colour = ics_period_colour(age_text)
+    if colour is not None:
+        return colour, "ICS chart colour of the period (CGMW)"
+    return UNIT_COLOURS[kind], "kind default"
 
 
 def unit_key(code: str) -> str:
@@ -300,6 +362,7 @@ def prepare_units(geology, extent, settings: ModelSettings = ModelSettings()):
         )
         age_text = str(group[age_column].iloc[0]) if age_column else ""
         kind = classify_unit(str(code), description, age_text)
+        colour, colour_source = unit_colour(group, geology, kind, age_text)
         age = period_age_ma(age_text)
         if not math.isfinite(age):
             age = {"cover": 1.0, "intrusive": 200.0, "volcanic": 300.0, "sediment": 400.0}[kind]
@@ -312,8 +375,9 @@ def prepare_units(geology, extent, settings: ModelSettings = ModelSettings()):
                 else str(code),
                 kind=kind,
                 age_ma=float(age),
-                colour=UNIT_COLOURS[kind],
+                colour=colour,
                 description=description[:300],
+                colour_source=colour_source,
             )
         )
         dissolved.append({"code": str(code), "geometry": geometry})
@@ -322,14 +386,14 @@ def prepare_units(geology, extent, settings: ModelSettings = ModelSettings()):
     polygons = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         [dissolved[i] for i in order], geometry="geometry", crs=geology.crs
     )
-    # Distinct colours per unit within a kind.
-    shades: dict[str, int] = {}
+    # Two units of one period share an ICS colour; the later one is shaded so both read.
+    seen: dict[tuple[float, float, float], int] = {}
     coloured = []
     for unit in units:
-        n = shades.get(unit.kind, 0)
-        shades[unit.kind] = n + 1
+        n = seen.get(unit.colour, 0)
+        seen[unit.colour] = n + 1
         base = np.array(unit.colour)
-        colour = tuple(float(v) for v in np.clip(base * (1.0 - 0.18 * n) + 0.05 * n, 0.05, 0.98))
+        colour = tuple(float(v) for v in np.clip(base * (1.0 - 0.18 * n), 0.05, 0.98))
         coloured.append(dataclasses.replace(unit, colour=colour))
     return tuple(coloured), polygons
 
@@ -818,6 +882,7 @@ def build_geological_model(
             "kind": u.kind,
             "age_ma": u.age_ma,
             "colour_hex": _hex(u.colour),
+            "colour_source": u.colour_source,
             "relation": _relation(u, i, len(units)),
             "description": u.description,
             "contact_points": int(counts.get(u.code, 0)),
@@ -1195,6 +1260,7 @@ def load_geological_model(directory: Path, prefix: str) -> GeologicalModel | Non
             age_ma=float(u["age_ma"]),
             colour=_from_hex(u["colour_hex"]),
             description=u.get("description", ""),
+            colour_source=u.get("colour_source", ""),
         )
         for u in manifest.get("units", [])
     )

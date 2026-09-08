@@ -286,7 +286,8 @@ def _sources(tmp_path):
     # A small georeferenced map in another CRS, so the derivation has to warp it.
     map_dir = source / "Kheseg_Uul_fact_map_1982"
     map_dir.mkdir()
-    transform = from_origin(500_000.0, 5_453_600.0, 25.0, 25.0)
+    # Pulkovo GK origin chosen so the sheet covers the synthetic workings in UTM 49N.
+    transform = from_origin(684_000.0, 5_456_200.0, 25.0, 25.0)
     rgb = np.random.default_rng(1).integers(40, 220, size=(3, 40, 40), dtype=np.uint8)
     with rasterio.open(
         map_dir / "171.tif",
