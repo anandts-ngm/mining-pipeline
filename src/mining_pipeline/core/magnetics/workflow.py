@@ -35,7 +35,7 @@ from mining_pipeline.core.magnetics.contracts import (
     MagneticCampaignError,
     ProcessingState,
 )
-from mining_pipeline.products import magnetic_atlas, magnetic_atlas_qc
+from mining_pipeline.products import magnetic_atlas
 from mining_pipeline.products import magnetics as products
 
 
@@ -554,9 +554,6 @@ def process_campaign(
                     *historical_workings.scene_overlays(historical, scene_extent),
                 ],
                 drillholes=historical_workings.scene_drillholes(historical, scene_extent),
-                panels=magnetic_atlas_qc.ip_scene_panels(
-                    ip_model, ip_support.stations if ip_support is not None else None
-                ),
                 geology=geological_model.scene_meshes(geomodel),
                 blocks=bodies.block_summaries(lines, state.metrics),
             )

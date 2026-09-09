@@ -289,7 +289,7 @@ def test_inversion_recovers_the_chargeable_block_and_writes_its_products(inverte
     assert len(history["phi_d"]) == line.metadata["dc"]["iterations"] >= 1
 
 
-def test_sheets_scene_panels_project_layers_and_proposal_columns_read_the_inversion(inverted):
+def test_sheets_project_layers_and_proposal_columns_read_the_inversion(inverted):
     import geopandas as gpd
     from shapely.geometry import Point
 
@@ -307,14 +307,6 @@ def test_sheets_scene_panels_project_layers_and_proposal_columns_read_the_invers
     pdf = pdf_map.write_pdf_document(out / "ip.pdf", pages, page_width=842.0, page_height=595.0)
     assert b"/Count 2" in pdf.read_bytes()
     assert qc.ip_inversion_pages(None, "s", 1) == []
-
-    panels = qc.ip_scene_panels(result, stations)
-    assert len(panels) == 1 and panels[0]["name"].startswith("IP inversion T1: chargeability")
-    assert panels[0]["rgba"].shape[2] == 4 and len(panels[0]["corners"]) == 4
-    corners = np.array(panels[0]["corners"])
-    assert corners[:, 1].tolist() == pytest.approx([5_000_000.0] * 4)  # the line runs east-west
-    assert corners[2, 2] > corners[0, 2]  # top corners above bottom corners
-    assert qc.ip_scene_panels(result, None) == []
 
     layers = magnetic_products._ip_inversion_qgis_layers(out / "p.qgz", out, "XV_Test")
     assert [layer.name for layer in layers] == [
