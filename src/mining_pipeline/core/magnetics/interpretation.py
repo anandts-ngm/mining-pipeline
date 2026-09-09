@@ -223,24 +223,31 @@ def build_merged_field(
         (reduced["easting_m"].to_numpy(), reduced["northing_m"].to_numpy(), altitude),
         reduced["field_nt"].to_numpy(),
     )
-    field = np.asarray(gridder.predict((xx, yy, np.full_like(xx, prediction_height))), dtype=float)
-
     transform = Affine(spacing, 0, xmin, 0, -spacing, ymax)
     mask = np.flipud(
         rasterio.features.rasterize(
             [(mapping(mask_geometry), 1)],
-            out_shape=field.shape,
+            out_shape=xx.shape,
             transform=transform,
             fill=0,
             dtype="uint8",
         ).astype(bool)
     )
-    field[~mask] = np.nan
+    # Predict only where the sheet is drawn. Over a whole licence the bounding box is mostly
+    # ground nobody surveyed, and an equivalent source costs the same per cell either way:
+    # at Nergui Undur the box is 2.1 million cells and the surveyed part a tenth of that.
+    field = np.full(xx.shape, np.nan)
+    if mask.any():
+        field[mask] = np.asarray(
+            gridder.predict((xx[mask], yy[mask], np.full(int(mask.sum()), prediction_height))),
+            dtype=float,
+        )
 
     tree = cKDTree(np.column_stack((reduced["easting_m"], reduced["northing_m"])))
-    distance, _index = tree.query(np.column_stack((xx.ravel(), yy.ravel())))
-    distance_m = distance.reshape(field.shape)
-    distance_m[~mask] = np.nan
+    distance_m = np.full(xx.shape, np.nan)
+    if mask.any():
+        distance, _index = tree.query(np.column_stack((xx[mask], yy[mask])))
+        distance_m[mask] = distance
     # Interpolating within the survey's own line spacing is what a survey is for, so only ground
     # several line spacings from any reading counts as inferred.
     reach = max(float(nominal_spacing_m or 0.0) * 4.0, spacing * 10.0)

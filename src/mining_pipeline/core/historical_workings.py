@@ -36,6 +36,18 @@ SAMPLE_TABLE = "historical_sample"
 PROVENANCE_TABLE = "source_provenance"
 
 #: Layer or file names that carry each kind of record (matched case-insensitively).
+#: Layers naming work that has not happened: an interpretation package can sit on a path that
+#: says "historical" and still hold candidate trenches and modelled traces.
+PLANNED_TOKENS = (
+    "candidate",
+    "proposed",
+    "planned",
+    "target",
+    "display",
+    "conceptual",
+    "predicted",
+    "modelled",
+)
 WELL_TOKENS = ("well", "tsoonog", "цооног", "collar", "borehole", "drillhole", "drill_hole")
 TRENCH_TOKENS = ("trench", "kanav", "канав")
 PIT_TOKENS = ("shurf", "шурф", "pit")
@@ -138,7 +150,7 @@ def is_workings_package(path: Path) -> bool:
 #: a twentieth-century year, a scan or archive folder. Contractor grids (RTP, total field)
 #: are georeferenced too and must not become drapes of "history".
 _HISTORICAL_PATH = re.compile(
-    r"(19\d\d|f-?\d{4}|georef|scan|histor|archive|previous|\b\d{4}\b/)", re.I
+    r"(19\d\d|f-?\d{4}|\d{4}_report|georef|scan|histor|archive|previous|\b\d{4}\b/)", re.I
 )
 
 
@@ -187,9 +199,10 @@ def discover_sources(roots) -> dict[str, list]:
             suffix = path.suffix.casefold()
             if suffix not in {".gpkg", ".shp", ".xlsx", ".xls", ".tif", ".tiff"}:
                 continue
-            if suffix in {".tif", ".tiff"} and not _HISTORICAL_PATH.search(
-                path.relative_to(root).as_posix()
-            ):
+            # A richer archive holds plenty that merely sounds historical: a conceptual 3-D
+            # model with a drillhole-trace layer, this year's collars, candidate trenches from
+            # an IP study. Previous exploration announces itself in the path, so require it.
+            if not _HISTORICAL_PATH.search(path.relative_to(root).as_posix()):
                 continue
             digest = _file_digest(path)
             if digest in digests:
@@ -221,16 +234,47 @@ def _classify_package(path: Path, found: dict[str, list]) -> None:
     except Exception:  # noqa: BLE001
         return
     for layer in layers:
+        if _has_token(layer, PLANNED_TOKENS):
+            continue
         if _has_token(layer, WAYPOINT_TOKENS):
-            found["waypoints"].append((path, layer))
+            if _is_point_layer(path, layer):
+                found["waypoints"].append((path, layer))
         elif _has_token(layer, WELL_TOKENS):
-            found["wells"].append((path, layer))
+            # A collar is a point. A layer of the same name holding traces is a 3-D display
+            # of the holes, not the collars, and reading it as points fails on the geometry.
+            if _is_point_layer(path, layer):
+                found["wells"].append((path, layer))
         elif _has_token(layer, TRENCH_TOKENS):
             found["trenches"].append((path, layer))
         elif _has_token(layer, PIT_TOKENS):
             found["pits"].append((path, layer))
-        elif _has_token(layer, SECTION_TOKENS):
+        # A drill section is a line; points that merely intersect one are not.
+        elif _has_token(layer, SECTION_TOKENS) and _is_line_layer(path, layer):
             found["sections"].append((path, layer))
+
+
+def _is_line_layer(path: Path, layer: str | None) -> bool:
+    """Whether the layer holds lines, which is what a drill section line has to be."""
+
+    return _geometry_kind(path, layer).endswith("linestring")
+
+
+def _is_point_layer(path: Path, layer: str | None) -> bool:
+    """Whether the layer holds points, which is what a collar or a waypoint has to be."""
+
+    return "point" in _geometry_kind(path, layer)
+
+
+def _geometry_kind(path: Path, layer: str | None) -> str:
+    """The layer's geometry type in lower case, or an empty string when it cannot be read."""
+
+    import fiona
+
+    try:
+        with fiona.open(path, layer=layer) if layer else fiona.open(path) as source:
+            return str(source.schema.get("geometry", "")).casefold()
+    except Exception:  # noqa: BLE001 - an unreadable layer is not one of ours
+        return ""
 
 
 def _georeferenced(path: Path) -> bool:
@@ -482,9 +526,9 @@ def build_historical_workings(
             number = hole_number(label)
             if number is None:
                 continue
-            report = record.get("report") or record.get("REPORT")
-            if report and str(report) not in ("0", "0.0") and not report_label:
-                report_label = str(int(float(report)))
+            report = _first_number(record.get("report"), record.get("REPORT"))
+            if report and not report_label:
+                report_label = f"{report:.0f}"
             year = _first_number(record.get("Year"))
             collar_rows.append(
                 {
@@ -725,6 +769,14 @@ def _first_number(*values):
         if math.isfinite(number):
             return number
     return None
+
+
+def _text(value) -> str:
+    """A register cell as caption text: a missing or NaN cell reads as nothing, not ``nan``."""
+
+    if value is None or (isinstance(value, float) and not math.isfinite(value)):
+        return ""
+    return str(value)
 
 
 def _read_vector(path: Path, layer: str | None, epsg: int):
@@ -1155,17 +1207,19 @@ def scene_drillholes(
             if finite_depth
             else "depth not recorded",
         ]
-        if record.get("year"):
-            detail.append(str(int(record["year"])))
-        if record.get("profile") or record.get("picket"):
-            detail.append(f"{record.get('profile', '')} {record.get('picket', '')}".strip())
-        if record.get("lithology_intervals"):
-            detail.append(
-                f"{int(record['lithology_intervals'])} lithology intervals, {int(record.get('samples') or 0)} samples"
-            )
+        year = _first_number(record.get("year"))
+        if year is not None:
+            detail.append(f"{year:.0f}")
+        station = f"{_text(record.get('profile'))} {_text(record.get('picket'))}".strip()
+        if station:
+            detail.append(station)
+        intervals = _first_number(record.get("lithology_intervals"))
+        if intervals:
+            samples = _first_number(record.get("samples")) or 0.0
+            detail.append(f"{intervals:.0f} lithology intervals, {samples:.0f} samples")
         if record.get("grade_summary"):
             detail.append(f"peak {record['grade_summary']}")
-        detail.append(str(record.get("position_basis", "")))
+        detail.append(_text(record.get("position_basis")))
         holes.append(
             {
                 "id": record["hole_id"],

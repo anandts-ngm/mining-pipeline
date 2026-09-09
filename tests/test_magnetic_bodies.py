@@ -292,8 +292,8 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
         surface_elevation_m=GROUND,
     )
     data = atlas.read_bytes()
-    # residual + analytic signal + oblique + footprints + table
-    assert b"/Count 5" in data
+    # summary + residual + analytic signal + oblique + footprints + table
+    assert b"/Count 6" in data
     assert b"(Oblique 3-D view: inversion bodies beneath the residual field)" in data
     assert b"(Inversion body footprints and depth to top \\(m below ground\\))" in data
     assert b"vertical exaggeration" in data.lower()

@@ -261,7 +261,46 @@ def test_atlas_sheets_carry_the_delivered_outlines(tmp_path):
         delivered=delivered,
     )
     data = atlas.read_bytes()
-    assert b"/Count 3" in data  # residual sheet with the outlines, anomaly table, sources
+    assert b"/Count 4" in data  # summary, residual sheet with the outlines, anomaly table, sources
     assert b"(Delivered solid \\(positive\\))" in data
     assert b"(Delivered dashed \\(negative\\))" in data
     assert b"(Context layers and their sources)" in data
+
+
+def test_two_packages_with_the_same_layer_name_are_kept_apart(tmp_path):
+    """One contractor's packages can repeat a layer name with different columns; merging them
+    into one output layer appends rows to a schema that lacks their fields and the write fails."""
+
+    import fiona
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    source = tmp_path / "source"
+    source.mkdir()
+    first = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"zone_id": ["Z1"], "peak_eta_pct": [3.4]},
+        geometry=[LineString([(600_000.0, 5_000_000.0), (600_500.0, 5_000_000.0)])],
+        crs="EPSG:32649",
+    )
+    second = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"zone_id": ["Z9"], "peak_chainage_m": [120.0], "note": ["from the section"]},
+        geometry=[LineString([(601_000.0, 5_000_000.0), (601_500.0, 5_000_000.0)])],
+        crs="EPSG:32649",
+    )
+    first.to_file(source / "profile_targeting.gpkg", layer="ip_anomaly_segments", driver="GPKG")
+    second.to_file(source / "profile_constraints.gpkg", layer="ip_anomaly_segments", driver="GPKG")
+
+    support = delivered_vectors.build_delivered_vector_support(
+        source, tmp_path / "out", data_prefix="XV_Test", target_epsg=32649
+    )
+
+    assert support is not None
+    names = [layer.name for layer in support.layers]
+    assert len(names) == 2 and len(set(names)) == 2
+    assert "ip_anomaly_segments" in names
+    assert any(name.startswith("ip_anomaly_segments_") for name in names)
+    assert set(names) <= set(fiona.listlayers(support.geopackage))
+    # Each keeps its own columns, which is the point: one has a field the other never had.
+    columns = {name: set(gpd.read_file(support.geopackage, layer=name).columns) for name in names}
+    assert sum("peak_chainage_m" in cols for cols in columns.values()) == 1
+    assert sum("peak_eta_pct" in cols for cols in columns.values()) == 1

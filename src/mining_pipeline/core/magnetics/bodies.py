@@ -1173,8 +1173,10 @@ def _bearing_word(dx: float, dy: float, span: float) -> str:
     return f"{names[int(((angle + 22.5) % 360.0) // 45)]} of the survey centre"
 
 
-def block_summaries(lines, metrics=None) -> tuple[dict[str, Any], ...]:
-    """One record per flight block: where it is, how it was flown and how well the model fitted.
+def block_summaries(
+    lines, metrics=None, *, label: str = "Flight block"
+) -> tuple[dict[str, Any], ...]:
+    """One record per survey block: where it is, how it was flown and how well the model fitted.
 
     The scene groups its body surfaces under these. Colour carries the quantity and the threshold,
     which repeat in every block by design, so only the block itself tells two identical-looking
@@ -1228,7 +1230,8 @@ def block_summaries(lines, metrics=None) -> tuple[dict[str, Any], ...]:
             {
                 "scope": scope,
                 "id": str(block_id),
-                "title": f"Flight block {block_id}, "
+                "bounds": [float(v) for v in bounds],
+                "title": f"{label} {str(block_id).removeprefix('GROUND-')}, "
                 + _bearing_word(
                     (bounds[0] + bounds[2]) / 2.0 - centre[0],
                     (bounds[1] + bounds[3]) / 2.0 - centre[1],

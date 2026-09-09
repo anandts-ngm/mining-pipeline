@@ -184,6 +184,71 @@ def _pick_basis(grids: dict[str, np.ndarray]) -> str:
     raise MagneticCampaignError("anomaly picking needs a residual_tmi or analytic_signal grid")
 
 
+GROUND_BLOCK_ID = "GROUND"
+GROUND_PICK_PREFIX = "GN-"
+
+
+def pick_with_ground_survey(
+    grids,
+    transform,
+    boundary,
+    *,
+    epsg: int,
+    coverage=None,
+    ground_grids=None,
+    ground_transform=None,
+    ground_coverage=None,
+    **kwargs,
+):
+    """Airborne picks, plus walking-survey picks on the ground the aircraft never flew.
+
+    A walking magnetometer reads at the surface, so one body gives a far larger amplitude
+    there than it does at flight height; picking both grids over the same ground would list
+    that body twice with two irreconcilable numbers. The ground grid therefore contributes
+    only outside the flown coverage, which is where it adds something no flight recorded.
+    Ground picks are numbered GN-nnn against the airborne AN-nnn and the merged table is
+    ordered by residual amplitude, so the strongest anomaly leads whichever system found it.
+    """
+
+    import geopandas as gpd
+    import pandas as pd
+
+    picks = pick_anomalies(grids, transform, boundary, epsg=epsg, coverage=coverage, **kwargs)
+    if not ground_grids or ground_transform is None:
+        return picks
+    ground = pick_anomalies(
+        ground_grids,
+        ground_transform,
+        boundary,
+        epsg=epsg,
+        coverage=ground_coverage,
+        **kwargs,
+    )
+    if len(ground) and ground_coverage is not None and len(ground_coverage):
+        # The grid runs a line buffer beyond the walk; a pick out there is interpolated.
+        walked = ground_coverage.geometry.union_all().buffer(float(ground_transform.a))
+        ground = ground[ground.geometry.within(walked)]
+    if len(ground) and coverage is not None and len(coverage):
+        ground = ground[~ground.geometry.within(coverage.geometry.union_all())]
+    if not len(ground):
+        return picks
+    ground = ground.assign(
+        block_id=GROUND_BLOCK_ID,
+        pick_basis="ground_" + ground["pick_basis"].astype(str),
+        anomaly_id=[f"{GROUND_PICK_PREFIX}{index:03d}" for index in range(1, len(ground) + 1)],
+    )
+    merged = pd.concat([picks, ground], ignore_index=True)
+    amplitude = merged["residual_tmi_nt"].abs()
+    if "analytic_signal_nt_m" in merged:
+        amplitude = amplitude.fillna(merged["analytic_signal_nt_m"].abs())
+    order = amplitude.fillna(0.0).sort_values(ascending=False).index
+    merged = merged.loc[order].reset_index(drop=True)
+    merged["rank"] = np.arange(1, len(merged) + 1)
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        merged, geometry="geometry", crs=picks.crs or f"EPSG:{epsg}"
+    )
+
+
 def pick_summary(picks, grids: dict[str, np.ndarray]) -> dict[str, float | int | str]:
     basis = _pick_basis(grids)
     summary: dict[str, float | int | str] = {
@@ -192,8 +257,18 @@ def pick_summary(picks, grids: dict[str, np.ndarray]) -> dict[str, float | int |
         "anomaly_regional_removed": "first-order plane" if basis == "residual_tmi" else "none",
         "anomaly_picks_high": int((picks["strength"] == "high").sum()) if len(picks) else 0,
     }
+    if len(picks) and "block_id" in picks:
+        ground = int((picks["block_id"] == GROUND_BLOCK_ID).sum())
+        if ground:
+            summary["anomaly_picks_ground_survey"] = ground
     if len(picks) and "threshold_value" in picks:
-        threshold = float(picks["threshold_value"].iloc[0])
+        # Each system has its own robust threshold and a merged table holds both; report
+        # the one belonging to the grids this summary describes.
+        own = picks
+        if "pick_basis" in picks:
+            matching = picks[picks["pick_basis"] == basis]
+            own = matching if len(matching) else picks
+        threshold = float(own["threshold_value"].iloc[0])
         if math.isfinite(threshold):
             summary["anomaly_threshold"] = threshold
     return summary

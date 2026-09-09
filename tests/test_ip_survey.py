@@ -194,7 +194,7 @@ def test_support_products_are_written_read_back_and_carried_by_atlas_and_project
         ip_support=loaded,
     )
     data = atlas.read_bytes()
-    assert b"/Count 3" in data  # residual grid, IP pseudo-sections, anomaly table
+    assert b"/Count 4" in data  # overview, residual grid, IP pseudo-sections, anomaly table
     assert (
         b"(Delivered IP inversion on line ZN-T1 \\(contractor\\): resistivity and chargeability)"
         in data

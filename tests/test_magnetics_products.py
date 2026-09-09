@@ -72,6 +72,8 @@ def test_constraint_files_bind_the_cells_they_touch(tmp_path):
 
     source = tmp_path / "source"
     source.mkdir()
+    petrophysics = source / "petrophysics"
+    petrophysics.mkdir()
     # KT-10 style readings in x10^-3 SI at the surface and one down a trench, plus a mapped body.
     pd.DataFrame(
         {
@@ -85,8 +87,20 @@ def test_constraint_files_bind_the_cells_they_touch(tmp_path):
         {"susceptibility_si": [0.005], "depth_from_m": [60.0], "depth_to_m": [100.0]},
         geometry=[box(683_180.0, 5_452_180.0, 683_260.0, 5_452_260.0)],
         crs=f"EPSG:{EPSG}",
-    ).to_file(source / "mapped_body_constraints.gpkg", layer="bodies", driver="GPKG")
+    ).to_file(petrophysics / "mapped_body_constraints.gpkg", layer="bodies", driver="GPKG")
     (source / "SRVY0-ACQU1.magdata").write_bytes(b"not a constraint")
+    # "Constraint" on its own names other disciplines' deliveries too, and a licence-wide run
+    # sweeps the lot: an excavator access register and an IP depth table are not petrophysics.
+    access = source / "08_Constraints" / "01_HX300_Excavator_Access_Hard_NoGo"
+    access.mkdir(parents=True)
+    (access / "HX300_ACCESS_CONSTRAINT_REGISTER.csv").write_text(
+        "id,zone\n1,hard\n", encoding="utf-8"
+    )
+    depth = source / "Geophysic" / "02_IP" / "05_Borehole_Constrained_Interpretation"
+    depth.mkdir(parents=True)
+    (depth / "profile_2_30_depth_constraints.csv").write_text(
+        "x,depth_m\n30,42\n", encoding="utf-8"
+    )
 
     found = constraints.discover_constraints(source)
     assert [p.name for p in found] == [

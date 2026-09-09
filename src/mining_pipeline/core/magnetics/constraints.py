@@ -21,7 +21,11 @@ import numpy as np
 TABLE_SUFFIXES = {".csv", ".xlsx", ".xls"}
 VECTOR_SUFFIXES = {".gpkg"}
 #: A file whose stem carries one of these is a constraint delivery, not survey data.
-NAME_TOKENS = ("susceptib", "petrophys", "constraint")
+#: A petrophysical table announces itself; "constraint" alone also names an excavator
+#: access register and an IP depth-estimation table, so it needs a magnetic qualifier.
+NAME_TOKENS = ("susceptib", "petrophys")
+QUALIFIED_TOKENS = ("constraint",)
+QUALIFIERS = ("magnet", "suscept", "petro", "chi")
 COLUMN_ALIASES = {
     "easting": ("easting", "east", "x", "easting_m", "utm_e"),
     "northing": ("northing", "north", "y", "northing_m", "utm_n"),
@@ -87,7 +91,18 @@ def discover_constraints(root) -> tuple[Path, ...]:
         if suffix not in TABLE_SUFFIXES | VECTOR_SUFFIXES:
             continue
         stem = path.stem.casefold()
-        if any(token in stem for token in NAME_TOKENS) and "_Phase11_" not in path.name:
+        if "_Phase11_" in path.name:
+            continue
+        # Only the part of the path below the campaign root says anything about the file: a
+        # qualifier that happens to sit in a parent directory name is not evidence about it.
+        below = next(
+            (path.relative_to(r).as_posix().casefold() for r in roots if r in path.parents),
+            path.name.casefold(),
+        )
+        qualified = any(token in stem for token in QUALIFIED_TOKENS) and any(
+            token in below for token in QUALIFIERS
+        )
+        if any(token in stem for token in NAME_TOKENS) or qualified:
             found.append(path)
     return tuple(found)
 

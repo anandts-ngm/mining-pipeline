@@ -362,7 +362,9 @@ def _campaign_folder(tmp_path):
     coverage = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"block_id": ["B01"]}, geometry=[boundary.geometry.iloc[0]], crs=f"EPSG:{EPSG}"
     )
-    picks = magnetic_atlas.pick_anomalies(grids, transform, boundary, epsg=EPSG, coverage=coverage)
+    from mining_pipeline.core.magnetics.anomalies import pick_anomalies
+
+    picks = pick_anomalies(grids, transform, boundary, epsg=EPSG, coverage=coverage)
     assert len(picks) >= 1
     for name in ("residual_tmi", "analytic_signal", "tilt_derivative", "first_vertical_derivative"):
         _write_raster(tmp_path / f"{prefix}_Phase11_Magnetic_{name}_v01.tif", grids[name])
@@ -457,7 +459,7 @@ def test_folder_round_trip_reaches_the_atlas_and_the_qgis_project(tmp_path):
         tmp_path, boundary=boundary, epsg=EPSG, project_name="Test"
     )
     data = atlas_outputs[0].read_bytes()
-    assert b"/Count 7" in data  # four grids + proposal map + schedule + anomaly table
+    assert b"/Count 8" in data  # summary + four grids + proposal map + schedule + anomaly table
     assert b"(Proposed trenches and scout holes from the magnetics" in data
     assert b"(Proposed trenches and scout holes: schedule)" in data
     assert b"(MT-01)" in data and b"(MSC-01)" in data

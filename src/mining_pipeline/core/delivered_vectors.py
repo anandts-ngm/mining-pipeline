@@ -102,6 +102,9 @@ class DeliveredVectors:
 #: folder or inside a geophysics folder; field-mapping packages buried in a raw archive
 #: (daily points, routes, QField returns) are not interpretation of the survey.
 _INTERPRETATION_PATH_TOKENS = ("geophys", "interpret", "anomal", "magnet", "/ip/")
+#: Alteration polygons, geochemistry and field mapping are interpretation of something else;
+#: they are context for the licence, not interpretation delivered beside this survey.
+_OTHER_DISCIPLINE_TOKENS = ("remote_sensing", "satellite", "aster", "geochem", "sampling")
 _INTERPRETATION_MAX_DEPTH = 2
 
 
@@ -125,6 +128,11 @@ def discover_delivered_vectors(root) -> tuple[Path, ...]:
                 continue
             relative = path.relative_to(source_root)
             text = "/" + relative.as_posix().casefold()
+            # Matched on folders only: a magnetics package is not remote sensing because
+            # its own file name happens to carry a word like sampling.
+            folders = "/".join(relative.parts[:-1]).casefold()
+            if any(token in folders for token in _OTHER_DISCIPLINE_TOKENS):
+                continue
             if len(relative.parts) - 1 > _INTERPRETATION_MAX_DEPTH and not any(
                 token in text for token in _INTERPRETATION_PATH_TOKENS
             ):
@@ -139,6 +147,28 @@ def discover_delivered_vectors(root) -> tuple[Path, ...]:
             digests.add(digest)
             found.append(path)
     return tuple(found)
+
+
+def _uniquely_named(layer: DeliveredLayer, source: Path, taken: set[str]) -> DeliveredLayer:
+    """A layer name no other delivered package has already taken.
+
+    Two packages from one contractor can both hold, say, ``ip_anomaly_segments`` with different
+    columns. Writing both under one name appends the second to the first layer's schema and the
+    write fails on the first column the first layer lacks, so the later copy takes a tag from
+    its own file.
+    """
+
+    import dataclasses
+
+    if layer.name not in taken:
+        return layer
+    tag = sanitize_layer_name(source.stem, source.stem)[:24].strip("_")
+    candidate = f"{layer.name}_{tag}"[:60].rstrip("_")
+    suffix = 2
+    while candidate in taken:
+        candidate = f"{layer.name}_{tag}_{suffix}"[:60].rstrip("_")
+        suffix += 1
+    return dataclasses.replace(layer, name=candidate)
 
 
 def sanitize_layer_name(source_layer: str, source_stem: str) -> str:
@@ -221,9 +251,12 @@ def build_delivered_vector_support(
     layers: list[DeliveredLayer] = []
     provenance: list[dict[str, Any]] = []
     notes: list[str] = []
+    taken: set[str] = set()
     for source in sources:
         digest = _sha256(source)
         for layer in read_delivered_layers(source, epsg=target_epsg):
+            layer = _uniquely_named(layer, source, taken)
+            taken.add(layer.name)
             layers.append(layer)
             bounds = [round(float(v), 1) for v in layer.frame.total_bounds]
             provenance.append(

@@ -24,13 +24,14 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.core import color_ramps, pdf_map
+from mining_pipeline.core.magnetics import anomalies as anomalies_module
 from mining_pipeline.core.magnetics import bodies as iso_bodies
 from mining_pipeline.core.magnetics.anomalies import (
     INTERPRETATION_CAVEAT,
     PICK_COLUMNS,
     grid_axes,
-    pick_anomalies,
     pick_summary,
+    pick_with_ground_survey,
 )
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 
@@ -411,6 +412,7 @@ def write_anomaly_atlas(
     ip_inversion=None,
     geomodel=None,
     inventory: dict | None = None,
+    ground: dict | None = None,
 ) -> Path:
     """Write ``<prefix>_Phase11_Magnetic_Anomaly_Atlas_v01.pdf`` and return its path.
 
@@ -475,6 +477,22 @@ def write_anomaly_atlas(
         INTERPRETATION_CAVEAT,
     ]
     pages: list[pdf_map.PdfPage] = []
+    pages.extend(
+        _summary_pages(
+            subtitle,
+            inventory=inventory,
+            anomalies=anomalies,
+            parts=parts,
+            bodies=bodies,
+            followup=followup,
+            ip_inversion=ip_inversion,
+            geomodel=geomodel,
+            historical=historical,
+            merged=merged,
+            ground=ground,
+            notes=notes,
+        )
+    )
     if merged is not None:
         merged_field = np.asarray(merged["field"], dtype=float)
         metrics = merged.get("metrics", {})
@@ -526,7 +544,7 @@ def write_anomaly_atlas(
                     ),
                     INTERPRETATION_CAVEAT,
                 ],
-                page_number=1,
+                page_number=len(pages) + 1,
             )
         )
     if inventory and inventory.get("sources"):
@@ -556,6 +574,19 @@ def write_anomaly_atlas(
                 underlay=underlay,
                 vectors=[*survey_vectors, *residual_overlays] if index == 0 else (),
                 shaded=name in SHADED_GRIDS,
+            )
+        )
+    if ground is not None and "residual_tmi" in (ground.get("grids") or {}):
+        pages.extend(
+            _ground_field_pages(
+                ground,
+                subtitle=subtitle,
+                boundary=boundary,
+                anomalies=anomalies,
+                context=context,
+                epsg=epsg,
+                airborne_coverage=airborne_coverage,
+                first_page=len(pages) + 1,
             )
         )
     if euler is not None and len(euler) and "residual_tmi" in grids:
@@ -770,6 +801,7 @@ def build_atlas_from_deliverables(
     Appends the ``magnetic_anomaly_picks`` layer to the GeoPackage and writes a sidecar manifest.
     """
 
+    import fiona
     import geopandas as gpd
     import rasterio
 
@@ -790,6 +822,7 @@ def build_atlas_from_deliverables(
 
     grids: dict[str, np.ndarray] = {}
     transform = None
+    grid_family = ""
     for family in ("Magnetic", "Ground_Magnetic"):
         for raster in sorted(directory.glob(f"{prefix}_Phase11_{family}_*_v01.tif")):
             name = raster.name.removeprefix(f"{prefix}_Phase11_{family}_").removesuffix("_v01.tif")
@@ -809,12 +842,52 @@ def build_atlas_from_deliverables(
                     continue
             grids[name] = np.flipud(array)
         if grids:
+            grid_family = family
             break
+    ground_grids: dict[str, np.ndarray] = {}
+    ground_transform = None
+    # A ground-only campaign has no airborne family, so the loop above already loaded these
+    # very rasters as the interpretation grids; loading them again would pick every anomaly
+    # twice and draw one field as two sheets.
+    for raster in (
+        sorted(directory.glob(f"{prefix}_Phase11_Ground_Magnetic_*_v01.tif"))
+        if grid_family == "Magnetic"
+        else ()
+    ):
+        name = raster.name.removeprefix(f"{prefix}_Phase11_Ground_Magnetic_").removesuffix(
+            "_v01.tif"
+        )
+        with rasterio.open(raster) as dataset:
+            array = dataset.read(1).astype(float)
+            if dataset.nodata is not None:
+                array[array == dataset.nodata] = np.nan
+            if ground_transform is None:
+                ground_transform = dataset.transform
+            elif not _same_transform(
+                ground_transform, dataset.transform, array.shape, ground_grids
+            ):
+                continue
+        ground_grids[name] = np.flipud(array)
     if not grids or transform is None:
         raise MagneticCampaignError(f"no interpretation rasters under {directory}")
 
     boundary = boundary.to_crs(epsg=epsg)
-    picks = pick_anomalies(grids, transform, boundary, epsg=epsg, coverage=coverage)
+    ground_coverage = None
+    if "ground_magnetic_coverage" in fiona.listlayers(gpkg):
+        ground_coverage = gpd.read_file(gpkg, layer="ground_magnetic_coverage")
+    ground_lines = None
+    if "ground_magnetic_lines" in fiona.listlayers(gpkg):
+        ground_lines = gpd.read_file(gpkg, layer="ground_magnetic_lines")
+    picks = pick_with_ground_survey(
+        grids,
+        transform,
+        boundary,
+        epsg=epsg,
+        coverage=coverage,
+        ground_grids=ground_grids,
+        ground_transform=ground_transform,
+        ground_coverage=ground_coverage,
+    )
     slices = tuple(sorted(directory.glob("inversion/**/*_Depth_*m_v01.tif")))
     body_records = iso_bodies.load_bodies(directory / "inversion")
     from mining_pipeline.products import magnetic_followup
@@ -874,7 +947,7 @@ def build_atlas_from_deliverables(
         if len(computed):
             euler_module.write_euler_solutions(directory, prefix, epsg, computed)
             euler_frame = euler_module.load_euler_solutions(directory, prefix)
-    merged, ground_coverage = _merged_from_geopackage(
+    merged, merged_ground_coverage = _merged_from_geopackage(
         gpkg, epsg=epsg, spacing=float(settings.get("grid_spacing_m", transform.a))
     )
     if merged is not None:
@@ -911,6 +984,14 @@ def build_atlas_from_deliverables(
         ip_inversion=ip_model,
         geomodel=geomodel,
         inventory=inventory,
+        ground=ground_survey_support(
+            ground_grids,
+            ground_transform,
+            ground_coverage,
+            coverage,
+            manifest,
+            lines=ground_lines,
+        ),
     )
     csv_path = write_anomaly_csv(directory, prefix, picks)
     from mining_pipeline.core.magnetics import sections as model_sections
@@ -1482,7 +1563,12 @@ def _legend(
         y -= step
         commands.extend(("0 0 0 RG", "0.7 w"))
         commands.extend(pdf_map.circle_commands(LEGEND_X + 15, y, 5.0))
-        commands.append(pdf_map.pdf_text(LEGEND_X + 38, y - 3, "Anomaly pick (AN-nnn)", size))
+        ground = any(
+            str(value).startswith(anomalies_module.GROUND_PICK_PREFIX)
+            for value in anomalies.get("anomaly_id", [])
+        )
+        label = "Anomaly pick (AN-nnn UAV, GN-nnn ground)" if ground else "Anomaly pick (AN-nnn)"
+        commands.append(pdf_map.pdf_text(LEGEND_X + 38, y - 3, label, size))
     seen: set[tuple[tuple[float, float, float], float, str]] = set()
     for overlay in vectors:
         label = overlay.legend_label or (
@@ -2230,6 +2316,376 @@ def _footprint_page(
         y -= 4
     content.append(pdf_map.pdf_text(760, 30, f"Page {page_number}", 8))
     return pdf_map.PdfPage("\n".join(content), {"Im1": image})
+
+
+def ground_survey_support(
+    grids, transform, coverage, airborne_coverage, manifest=None, lines=None
+) -> dict | None:
+    """What the walking survey contributes to the report: its grids, extent and facts."""
+
+    if not grids or transform is None:
+        return None
+    metrics = {}
+    if isinstance(manifest, dict):
+        metrics = (manifest.get("ground_campaign") or {}).get("metrics", {}) or {}
+    elif manifest is not None:
+        metrics = dict(getattr(manifest, "metrics", {}) or {})
+    outside = None
+    if (
+        coverage is not None
+        and len(coverage)
+        and airborne_coverage is not None
+        and len(airborne_coverage)
+    ):
+        outside = (
+            coverage.geometry.union_all().difference(airborne_coverage.geometry.union_all()).area
+            / 1e4
+        )
+    return {
+        "grids": grids,
+        "transform": transform,
+        "coverage": coverage,
+        "metrics": metrics,
+        "outside_flight_ha": outside,
+        "blocks": iso_bodies.block_summaries(lines, metrics, label="Walking block"),
+    }
+
+
+def _text_pages(title: str, subtitle: str, sections, page_number: int) -> list[pdf_map.PdfPage]:
+    """A page of headed prose: the summary and the inventory read better as text than as a map."""
+
+    content = [
+        "1 1 1 rg",
+        f"0 0 {PAGE_WIDTH:.2f} {PAGE_HEIGHT:.2f} re f",
+        "0 0 0 rg",
+        pdf_map.pdf_text(48, 560, title, 15),
+        pdf_map.pdf_text(48, 544, subtitle, 8),
+    ]
+    pages: list[pdf_map.PdfPage] = []
+    y = 516.0
+
+    def finish():
+        content.append(pdf_map.pdf_text(PAGE_WIDTH - 90, 28, f"Page {page_number + len(pages)}", 8))
+        pages.append(pdf_map.PdfPage("\n".join(content), {}))
+
+    for heading, lines in sections:
+        if not lines:
+            continue
+        content.append(pdf_map.pdf_text(48, y, heading, 9))
+        y -= 13
+        for line in lines:
+            for piece in textwrap.wrap(str(line), 148):
+                # Rather than run off the sheet, carry on over the page.
+                if y < 48.0:
+                    finish()
+                    content = [
+                        "1 1 1 rg",
+                        f"0 0 {PAGE_WIDTH:.2f} {PAGE_HEIGHT:.2f} re f",
+                        "0 0 0 rg",
+                        pdf_map.pdf_text(48, 560, f"{title} (continued)", 15),
+                        pdf_map.pdf_text(48, 544, subtitle, 8),
+                    ]
+                    y = 516.0
+                content.append(pdf_map.pdf_text(60, y, piece, 7.5))
+                y -= 10
+        y -= 8
+    finish()
+    return pages
+
+
+def _summary_pages(
+    subtitle: str,
+    *,
+    inventory,
+    anomalies,
+    parts,
+    bodies,
+    followup,
+    ip_inversion,
+    geomodel,
+    historical,
+    merged,
+    ground,
+    notes,
+) -> list[pdf_map.PdfPage]:
+    """What was surveyed, what it found and what it proposes: the page to read if you read one."""
+
+    inventory = inventory or {}
+    ground_metrics = (ground or {}).get("metrics", {}) or inventory.get("ground_metrics", {}) or {}
+    merged_metrics = (merged or {}).get("metrics", {}) or {}
+    records = inventory.get("sources", []) or []
+    airborne = [r for r in records if "airborne" in r.get("role", "")]
+
+    def total(rows, key):
+        return sum(int(r[key]) for r in rows if isinstance(r.get(key), int | float))
+
+    surveyed = []
+    if airborne:
+        surveyed.append(
+            f"UAV magnetics (Geometrics MagArrow): {len(airborne)} flights on "
+            f"{len({r['folder'] for r in airborne})} days, {total(airborne, 'lines')} production lines, "
+            f"{total(airborne, 'observations'):,} readings."
+        )
+    if ground_metrics:
+        line = (
+            f"Ground magnetics (GEM Systems GSM-19W, walking): "
+            f"{int(ground_metrics.get('reconstructed_lines', 0))} lines about "
+            f"{float(ground_metrics.get('line_spacing_nominal_m', 0)):.0f} m apart, "
+            f"{int(ground_metrics.get('retained_line_observations', 0)):,} readings over "
+            f"{float(ground_metrics.get('coverage_area_ha', 0)):,.0f} ha"
+        )
+        outside = (ground or {}).get("outside_flight_ha")
+        if outside:
+            line += f", {float(outside):,.0f} ha of it on ground no flight covered"
+        surveyed.append(line + ".")
+    if merged_metrics:
+        surveyed.append(
+            f"Merged field of both systems over {float(merged_metrics.get('merged_area_ha', 0)):,.0f} ha "
+            f"with {int(merged_metrics.get('merged_gap_cells', 0))} gap cells; where they overlap the two "
+            f"systems differ by {float(merged_metrics.get('merged_overlap_median_difference_nt', 0)):+,.0f} nT."
+        )
+    flight_blocks = len(inventory.get("blocks", []) or [])
+    walking_blocks = len((ground or {}).get("blocks", []) or [])
+    if flight_blocks or walking_blocks:
+        surveyed.append(
+            f"{flight_blocks} flight block(s) and {walking_blocks} walking block(s); the "
+            "survey data inventory names each one and what was inverted from it."
+        )
+
+    found = []
+    if anomalies is not None and len(anomalies):
+        ordered = anomalies.sort_values("rank") if "rank" in anomalies else anomalies
+        # The walking survey reads far larger amplitudes than the aircraft, so a plain top-four
+        # would hide the best the aircraft found; each system contributes its strongest.
+        from_ground = (
+            ordered["anomaly_id"].astype(str).str.startswith(anomalies_module.GROUND_PICK_PREFIX)
+        )
+        chosen = list(ordered.head(3).index)
+        for mask in (from_ground, ~from_ground):
+            rest = ordered[mask & ~ordered.index.isin(chosen)]
+            if len(rest):
+                chosen.append(rest.index[0])
+        for record in ordered.loc[sorted(chosen)].to_dict("records"):
+            system = (
+                "walking survey"
+                if str(record.get("pick_basis", "")).startswith("ground")
+                else "UAV survey"
+            )
+            found.append(
+                f"{record.get('anomaly_id')}: {float(record.get('residual_tmi_nt') or 0):+,.0f} nT "
+                f"({record.get('strength')}, {record.get('polarity')}) at E {float(record.get('easting_m') or 0):,.0f} "
+                f"N {float(record.get('northing_m') or 0):,.0f}, {system}."
+            )
+    percentile_parts = (
+        parts[parts["level_kind"] != "absolute"]
+        if parts is not None and len(parts) and "level_kind" in parts
+        else parts
+    )
+    if percentile_parts is not None and len(percentile_parts):
+        largest = percentile_parts.sort_values("volume_m3", ascending=False).iloc[0]
+        found.append(
+            f"{len(percentile_parts)} measured parts in {len([b for b in bodies if str(b.get('level_kind') or 'percentile') != 'absolute'])} "
+            f"body surfaces; the largest is {float(largest.get('volume_m3') or 0):,.0f} m3 with its top "
+            f"{float(largest.get('depth_to_top_m') or 0):,.0f} m below ground."
+        )
+    if ip_inversion is not None and not getattr(ip_inversion, "is_empty", True):
+        zones = sum(len(line.zones) for line in ip_inversion.lines)
+        found.append(
+            f"IP: {len(ip_inversion.lines)} line(s) inverted in-house, {zones} chargeable zone(s)."
+        )
+    if geomodel is not None:
+        check = geomodel.manifest.get("drill_check", {})
+        found.append(
+            f"Geological model: {len(geomodel.units)} units; {check.get('agree', 0)} of "
+            f"{check.get('holes', 0)} logged historical holes agree with it on the bedrock kind."
+        )
+    if historical is not None and len(getattr(historical, "collars", [])):
+        found.append(f"{len(historical.collars)} historical holes located and drawn.")
+
+    proposed = []
+    if followup is not None and not followup.is_empty:
+        trench_m = float(followup.trenches["length_m"].sum()) if len(followup.trenches) else 0.0
+        hole_m = float(followup.collars["planned_depth_m"].sum()) if len(followup.collars) else 0.0
+        proposed.append(
+            f"{len(followup.trenches)} trenches ({trench_m:,.0f} m) and {len(followup.collars)} scout "
+            f"holes ({hole_m:,.0f} m), from the magnetics alone, for review."
+        )
+        for record in followup.collars.to_dict("records"):
+            proposed.append(
+                f"{record.get('drill_hole_id')}: {float(record.get('planned_depth_m') or 0):,.0f} m at "
+                f"{float(record.get('azimuth_deg') or 0):.0f}/{float(record.get('dip_deg') or 0):.0f} on "
+                f"{record.get('source_part')}, near {record.get('nearest_anomaly') or 'no pick'}."
+            )
+    if anomalies is not None and len(anomalies) and "block_id" in anomalies:
+        stranded = anomalies[anomalies["block_id"] == anomalies_module.GROUND_BLOCK_ID]
+        if len(stranded):
+            proposed.append(
+                f"{len(stranded)} of the picks come from the walking survey on ground no flight covered, "
+                "so no inversion block and no proposed hole rests on them; extending the flight over that "
+                "ground is the cheapest way to bring them into the model."
+            )
+
+    return _text_pages(
+        "Summary: what was surveyed, what it found, what it proposes",
+        subtitle,
+        (
+            ("Surveyed", surveyed),
+            ("Found", found),
+            ("Proposed", proposed),
+            ("Standing", [*notes, INTERPRETATION_CAVEAT]),
+        ),
+        1,
+    )
+
+
+def _crop_grid(grid, transform, bounds, *, margin_m: float = 150.0):
+    """``(sub-grid, extent)`` of a south-first grid cropped to ``bounds`` plus a margin."""
+
+    eastings, northings = grid_axes(grid.shape, transform)
+    x0, y0, x1, y1 = (float(v) for v in bounds)
+    columns = np.flatnonzero((eastings >= x0 - margin_m) & (eastings <= x1 + margin_m))
+    rows = np.flatnonzero((northings >= y0 - margin_m) & (northings <= y1 + margin_m))
+    if not columns.size or not rows.size:
+        return None
+    spacing = float(transform.a)
+    sub = grid[rows[0] : rows[-1] + 1, columns[0] : columns[-1] + 1]
+    extent = (
+        float(eastings[columns[0]] - spacing / 2),
+        float(northings[rows[0]] - spacing / 2),
+        float(eastings[columns[-1]] + spacing / 2),
+        float(northings[rows[-1]] + spacing / 2),
+    )
+    return sub, extent
+
+
+def _ground_field_pages(
+    ground: dict,
+    *,
+    subtitle: str,
+    boundary,
+    anomalies,
+    context,
+    epsg: int,
+    airborne_coverage,
+    first_page: int,
+    limit: int = 8,
+) -> list[pdf_map.PdfPage]:
+    """One sheet per walking block: separate ground kilometres apart share no useful frame."""
+
+    grid = np.asarray(ground["grids"]["residual_tmi"], dtype=float)
+    blocks = list(ground.get("blocks") or ())
+    if not blocks:
+        blocks = [
+            {
+                "title": "Ground walking survey",
+                "facts": "",
+                "bounds": _grid_extent(grid.shape, ground["transform"]),
+            }
+        ]
+    pages: list[pdf_map.PdfPage] = []
+    dropped = blocks[limit:]
+    for block in blocks[:limit]:
+        cropped = _crop_grid(grid, ground["transform"], block["bounds"])
+        if cropped is None:
+            continue
+        field, extent = cropped
+        if not np.isfinite(field).any():
+            continue
+        pages.append(
+            _ground_field_page(
+                field,
+                extent,
+                block,
+                ground,
+                subtitle=subtitle,
+                boundary=boundary,
+                anomalies=anomalies,
+                context=context,
+                epsg=epsg,
+                airborne_coverage=airborne_coverage,
+                page_number=first_page + len(pages),
+                dropped=dropped if len(pages) == len(blocks[:limit]) - 1 else (),
+            )
+        )
+    return pages
+
+
+def _ground_field_page(
+    field,
+    extent,
+    block: dict,
+    ground: dict,
+    *,
+    subtitle: str,
+    boundary,
+    anomalies,
+    context,
+    epsg: int,
+    airborne_coverage,
+    page_number: int,
+    dropped=(),
+) -> pdf_map.PdfPage:
+    """The walking survey on its own ground, at its own scale.
+
+    It is a tenth of the flown area but reads at the surface rather than at flight height, so
+    it resolves what the aircraft smooths and it covers ground no flight reached. On the
+    merged sheet that detail is averaged into the joint model; here it is not.
+    """
+
+    frame = pdf_map.map_frame(_pad_extent(extent, SURVEY_FRAME_MARGIN))
+    metrics = ground.get("metrics", {}) or {}
+    finite = field[np.isfinite(field)]
+    summary = [
+        block.get("facts", ""),
+        f"GEM Systems GSM-19W walking magnetometer: {int(metrics.get('reconstructed_lines', 0))} lines "
+        f"about {float(metrics.get('line_spacing_nominal_m', 0)):.0f} m apart, "
+        f"{int(metrics.get('retained_line_observations', 0)):,} readings over "
+        f"{float(metrics.get('coverage_area_ha', 0)):,.0f} ha.",
+    ]
+    outside = ground.get("outside_flight_ha")
+    if outside:
+        summary.append(
+            f"{float(outside):,.0f} ha of this sits on ground no flight covered, so it is the only "
+            "magnetic reading there."
+        )
+    if finite.size:
+        summary.append(
+            f"Residual field {finite.min():+,.0f} to {finite.max():+,.0f} nT at the surface; a walking "
+            "survey reads far larger amplitudes than the same body gives at flight height."
+        )
+    summary.append(
+        f"Diurnal correction from the GSM-19T base: coverage "
+        f"{float(metrics.get('base_coverage_fraction', 0)) * 100:.0f} %, base noise "
+        f"{float(metrics.get('base_noise_nt', 0)):.2f} nT; stage {metrics.get('stage', '-')}."
+    )
+    if dropped:
+        summary.append(
+            f"{len(dropped)} further walking block(s) are not drawn: "
+            + "; ".join(str(block.get("title", "")) for block in dropped)
+            + ". Their readings are in the merged field and the picks all the same."
+        )
+    summary.append(INTERPRETATION_CAVEAT)
+    return _grid_page(
+        frame,
+        np.flipud(field),
+        extent,
+        title=(
+            f"{block.get('title') or 'Ground walking survey'} (GEM GSM-19W): "
+            "residual total magnetic intensity (nT)"
+        ),
+        subtitle=subtitle,
+        units="nT",
+        ramp=DIVERGING,
+        stretch="symmetric",
+        boundary=boundary,
+        lines=boundary.iloc[0:0],
+        anomalies=anomalies,
+        label_anomalies=True,
+        summary=summary,
+        page_number=page_number,
+        underlay=_underlay_image(context, frame, epsg) if context is not None else None,
+        shaded=True,
+    )
 
 
 def campaign_inventory(

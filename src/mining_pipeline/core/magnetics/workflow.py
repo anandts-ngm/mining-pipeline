@@ -348,10 +348,6 @@ def process_campaign(
     state.metrics.update(grid_metrics)
     state.checks["rtp_assumption_supported"] = induced_magnetization_supported
     state.advance(CampaignStage.INTERPRETATION_READY)
-    picks = anomalies.pick_anomalies(
-        grids, transform, boundary, epsg=target_epsg, coverage=coverage
-    )
-    state.metrics.update(anomalies.pick_summary(picks, grids))
     terrain_of = bodies.terrain_sampler(
         dem_path,
         epsg=target_epsg,
@@ -412,6 +408,20 @@ def process_campaign(
         state.checks["ground_campaign_processed"] = True
         state.metrics["ground_lines"] = len(ground_campaign.lines)
         state.metrics["ground_observations"] = len(ground_campaign.observations)
+
+    # Picked after the walking survey is processed: it covers ground no flight reached, and
+    # the strongest anomaly on a block can be one only it recorded.
+    picks = anomalies.pick_with_ground_survey(
+        grids,
+        transform,
+        boundary,
+        epsg=target_epsg,
+        coverage=coverage,
+        ground_grids=None if ground_campaign is None else ground_campaign.grids,
+        ground_transform=None if ground_campaign is None else ground_campaign.transform,
+        ground_coverage=None if ground_campaign is None else ground_campaign.coverage,
+    )
+    state.metrics.update(anomalies.pick_summary(picks, grids))
 
     inversion_outputs: tuple[Path, ...] = ()
     run_provisional_inversion = not production and _inversion_execution_allowed(
@@ -671,6 +681,14 @@ def process_campaign(
         historical=historical,
         ip_inversion=ip_model,
         geomodel=geomodel,
+        ground=magnetic_atlas.ground_survey_support(
+            None if ground_campaign is None else ground_campaign.grids,
+            None if ground_campaign is None else ground_campaign.transform,
+            None if ground_campaign is None else ground_campaign.coverage,
+            coverage,
+            ground_campaign,
+            lines=None if ground_campaign is None else ground_campaign.lines,
+        ),
         inventory=magnetic_atlas.campaign_inventory(
             provenance,
             ground_campaign,

@@ -233,9 +233,9 @@ def test_write_anomaly_atlas_renders_one_page_per_grid_plus_the_table(tmp_path, 
     )
     data = atlas.read_bytes()
     assert atlas.name == "XV022954_Test_Phase11_Magnetic_Anomaly_Atlas_v01.pdf"
-    # Four grid sheets (the horizontal gradient and the upward continuation stay in the QGIS
-    # project only) + the table.
-    assert b"/Count 5" in data
+    # The summary sheet, four grid sheets (the horizontal gradient and the upward continuation
+    # stay in the QGIS project only) and the table.
+    assert b"/Count 6" in data
     assert data.count(b"/Subtype /Image") == 4  # one image per grid sheet
     assert b"/SMask" not in data  # no underlay, so the grids are opaque
     assert b"(AN-001)" in data and b"(Anomaly picks with coordinates)" in data
@@ -356,9 +356,9 @@ def test_atlas_with_registered_context_adds_imagery_ratio_and_geology_pages(
     # 6 grids + basemap + 1 further composite + residual-over-imagery + 1 ASTER + table + sources
     # Four grid sheets, the one location sheet on the satellite basemap, and the table: the
     # band-combination composites and the ASTER ratio stay in the QGIS project only.
-    # Four grid sheets, the location sheet on the satellite basemap, the sources sheet and
-    # the table: composites and ASTER ratios stay in the QGIS project only.
-    assert re.findall(rb"/Count (\d+)", data) == [b"7"]
+    # Summary, four grid sheets, the location sheet on the satellite basemap, the sources sheet
+    # and the table: composites and ASTER ratios stay in the QGIS project only.
+    assert re.findall(rb"/Count (\d+)", data) == [b"8"]
     assert data.count(b"/SMask ") == 4  # the four hillshaded grid sheets
     assert (
         b"(Satellite composite T49UFQ_20250527_True with survey lines, geology and anomaly picks)"
@@ -410,7 +410,7 @@ def test_build_atlas_from_an_existing_deliverables_folder(tmp_path, boundary, li
         f"{prefix}_Phase11_Magnetic_Anomaly_Atlas_Manifest_v01.json",
     ]
     assert all(path.is_file() and path.stat().st_size for path in outputs)
-    assert b"/Count 4" in outputs[0].read_bytes()  # three grids + table
+    assert b"/Count 5" in outputs[0].read_bytes()  # summary + three grids + table
     picks = gpd.read_file(gpkg, layer="magnetic_anomaly_picks")
     assert len(picks) >= 1 and picks.iloc[0]["block_id"] == "B01"
     sidecar = json.loads(outputs[2].read_text(encoding="utf-8"))
@@ -943,3 +943,184 @@ def test_composite_layers_get_a_finite_per_band_stretch_despite_undeclared_nan(t
     from mining_pipeline.core.qgis_project import rgb_style
 
     assert rgb_style(band_limits=tuple(limits)).band_limits == tuple(limits)
+
+
+def _polygon(*bounds, epsg: int = EPSG):
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"id": [1]}, geometry=[box(*bounds)], crs=f"EPSG:{epsg}"
+    )
+
+
+def _ground_grids(peaks) -> dict[str, np.ndarray]:
+    """A walking-survey grid: read at the surface, so far larger amplitudes than at flight height."""
+
+    eastings, northings = anomalies.grid_axes(SHAPE, TRANSFORM)
+    xx, yy = np.meshgrid(eastings, northings)
+    residual = 0.2 * np.sin(xx / 37.0) * np.cos(yy / 53.0)
+    for (x, y), amplitude in peaks:
+        residual = residual + amplitude * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / 20_000.0)
+    dy, dx = np.gradient(residual, SPACING)
+    vertical = np.gradient(np.gradient(residual, SPACING, axis=0), SPACING, axis=0) * 5.0
+    horizontal = np.hypot(dx, dy)
+    return {
+        "residual_tmi": residual,
+        "analytic_signal": np.sqrt(dx**2 + dy**2 + vertical**2),
+        "tilt_derivative": np.degrees(np.arctan2(vertical, horizontal + 1e-9)),
+        "first_vertical_derivative": vertical,
+        "horizontal_gradient": horizontal,
+    }
+
+
+WALKED_ONLY = (559_900.0, 4_945_000.0)
+
+
+def test_ground_picks_are_added_only_where_the_walk_went_and_no_flight_did(boundary):
+    """One body must not appear twice with two irreconcilable amplitudes.
+
+    A walking magnetometer reads at the surface and an aircraft 40 m above it, so the same body
+    gives wildly different numbers to the two systems. The ground grid therefore contributes only
+    where the walk actually went and no flight covered, and the merged table is re-ranked so the
+    strongest anomaly leads whichever system found it.
+    """
+
+    flown = _polygon(559_950.0, 4_945_200.0, 560_350.0, 4_946_150.0)
+    walked = _polygon(559_850.0, 4_944_900.0, 560_340.0, 4_945_700.0)
+    ground = _ground_grids(
+        [
+            (WALKED_ONLY, 900.0),  # walked, never flown: this is what the ground survey adds
+            (BODY, 700.0),  # under the flight lines: the aircraft already reported it
+            ((559_880.0, 4_946_050.0), 800.0),  # beyond the walk: grid buffer, not a reading
+        ]
+    )
+
+    picks = anomalies.pick_with_ground_survey(
+        _synthetic_grids(),
+        TRANSFORM,
+        boundary,
+        epsg=EPSG,
+        coverage=flown,
+        ground_grids=ground,
+        ground_transform=TRANSFORM,
+        ground_coverage=walked,
+    )
+
+    from_ground = picks[picks["block_id"] == anomalies.GROUND_BLOCK_ID]
+    assert len(from_ground) == 1
+    added = from_ground.iloc[0]
+    assert added.anomaly_id == f"{anomalies.GROUND_PICK_PREFIX}001"
+    assert added.pick_basis.startswith("ground_")
+    assert abs(added.easting_m - WALKED_ONLY[0]) <= 2 * SPACING
+    assert abs(added.northing_m - WALKED_ONLY[1]) <= 2 * SPACING
+    # The ground reads the strongest amplitude, so it leads the merged, re-ranked table.
+    assert list(picks["rank"]) == list(range(1, len(picks) + 1))
+    assert picks.sort_values("rank").iloc[0].anomaly_id == added.anomaly_id
+
+    airborne_ids = set(picks.loc[picks["block_id"] != anomalies.GROUND_BLOCK_ID, "anomaly_id"])
+    assert airborne_ids and all(
+        not str(value).startswith(anomalies.GROUND_PICK_PREFIX) for value in airborne_ids
+    )
+
+    summary = anomalies.pick_summary(picks, _synthetic_grids())
+    assert summary["anomaly_picks_ground_survey"] == 1
+    # The threshold belongs to the system this summary describes, not to whichever row came first.
+    airborne_thresholds = set(
+        picks.loc[picks["pick_basis"] == "residual_tmi", "threshold_value"].round(6)
+    )
+    assert round(float(summary["anomaly_threshold"]), 6) in airborne_thresholds
+
+    without = anomalies.pick_with_ground_survey(
+        _synthetic_grids(), TRANSFORM, boundary, epsg=EPSG, coverage=flown
+    )
+    assert not (without["block_id"] == anomalies.GROUND_BLOCK_ID).any()
+
+
+def test_ground_survey_support_measures_the_ground_no_flight_covered(lines):
+    """The walking survey earns its sheets by the hectares the aircraft never saw."""
+
+    grids = _ground_grids([(WALKED_ONLY, 900.0)])
+    walked = _polygon(559_900.0, 4_945_000.0, 560_100.0, 4_945_400.0)  # 200 x 400 m = 8 ha
+    flown = _polygon(560_000.0, 4_945_000.0, 560_300.0, 4_945_400.0)  # overlaps the eastern half
+    metrics = {"reconstructed_lines": 7, "retained_line_observations": 4_321}
+
+    support = magnetic_atlas.ground_survey_support(
+        grids,
+        TRANSFORM,
+        walked,
+        flown,
+        manifest={"ground_campaign": {"metrics": metrics}},
+        lines=lines,
+    )
+
+    assert support is not None
+    assert support["grids"] is grids and support["transform"] is TRANSFORM
+    assert support["metrics"] == metrics
+    assert support["outside_flight_ha"] == pytest.approx(4.0)
+    assert len(support["blocks"]) == 1
+    assert support["blocks"][0]["title"].startswith("Walking block B01")
+
+    assert magnetic_atlas.ground_survey_support({}, TRANSFORM, walked, flown) is None
+    assert magnetic_atlas.ground_survey_support(grids, None, walked, flown) is None
+    # No flight to compare against: the walking survey still reports, without the comparison.
+    alone = magnetic_atlas.ground_survey_support(grids, TRANSFORM, walked, None)
+    assert alone is not None and alone["outside_flight_ha"] is None and alone["metrics"] == {}
+
+
+def test_crop_grid_frames_the_walking_block_and_declines_when_it_is_elsewhere():
+    """A walking block is a fraction of the licence, so its sheet is cut to its own ground."""
+
+    grid = _ground_grids([(WALKED_ONLY, 900.0)])["residual_tmi"]
+    bounds = (560_000.0, 4_945_300.0, 560_200.0, 4_945_600.0)
+
+    cropped = magnetic_atlas._crop_grid(grid, TRANSFORM, bounds, margin_m=50.0)
+
+    assert cropped is not None
+    sub, extent = cropped
+    assert sub.shape == (40, 30)  # (300 + 2 * 50) / 10 rows by (200 + 2 * 50) / 10 columns
+    assert extent[0] <= bounds[0] - 50.0 and extent[2] >= bounds[2] + 50.0
+    assert extent[1] <= bounds[1] - 50.0 and extent[3] >= bounds[3] + 50.0
+    assert sub.size < grid.size
+
+    assert magnetic_atlas._crop_grid(grid, TRANSFORM, (0.0, 0.0, 100.0, 100.0)) is None
+
+
+def test_the_summary_carries_on_over_the_page_rather_than_off_it():
+    """A licence-wide run has more to say than one sheet holds, and none of it may be lost."""
+
+    notes = [
+        f"Note {index}: " + "a caveat that runs the width of the sheet " * 3 for index in range(60)
+    ]
+    inventory = {
+        "sources": [
+            {"role": "airborne", "folder": "zuun", "lines": 40, "observations": 120_000},
+        ],
+        "blocks": [{"title": "Flight block B01", "facts": "40 lines"}],
+    }
+
+    pages = magnetic_atlas._summary_pages(
+        "XV023099 Nergui Undur",
+        inventory=inventory,
+        anomalies=None,
+        parts=None,
+        bodies=None,
+        followup=None,
+        ip_inversion=None,
+        geomodel=None,
+        historical=None,
+        merged=None,
+        ground=None,
+        notes=notes,
+    )
+
+    assert len(pages) > 1
+    # PDF text operators escape the brackets, so match the word.
+    assert "continued" in pages[1].content
+    # Every note reached a sheet, and the sheets are numbered on from where the summary starts.
+    text = " ".join(page.content for page in pages)
+    assert text.count("Note 0:") == 1 and text.count("Note 59:") == 1
+    assert all(f"(Page {n})" in page.content for n, page in enumerate(pages, start=1))
+    # The block paragraphs are left to the inventory sheet; the summary just counts them.
+    assert "1 flight block" in text and "0 walking block" in text
+    assert "40 lines" not in text

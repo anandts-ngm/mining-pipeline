@@ -483,3 +483,45 @@ def test_products_draw_the_workings(tmp_path):
     raster_layer = next(layer for layer in layers if layer.name == "Kheseg Uul fact map 1982")
     assert raster_layer.visible is False and raster_layer.provider == "gdal"
     assert magnetic_products._historical_qgis_layers(project, tmp_path / "none", "x") == ()
+
+
+def test_scene_drillholes_tolerates_unregistered_collars():
+    """A collar the register never listed carries NaN year and station cells, not blanks.
+
+    Under a licence-wide extent most collars fall outside the one report that has a register, so
+    the caption has to read those cells as missing. NaN is truthy, so a plain ``if record[...]``
+    guard let it through to ``int()``, which is what stopped the run before the rasters.
+    """
+
+    import geopandas as gpd
+    from shapely.geometry import Point
+
+    collars = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "hole_id": ["S-01"],
+            "label": ["S-01"],
+            "easting": [685_000.0],
+            "northing": [5_453_000.0],
+            "elevation_m": [np.nan],
+            "depth_m": [np.nan],
+            "depth_basis": [""],
+            "year": [np.nan],
+            "profile": [np.nan],
+            "picket": [np.nan],
+            "lithology_intervals": [np.nan],
+            "samples": [np.nan],
+            "grade_summary": [""],
+            "position_basis": [np.nan],
+            "geometry": [Point(685_000.0, 5_453_000.0)],
+        },
+        crs=f"EPSG:{EPSG}",
+    )
+    support = hw.HistoricalWorkings(collars=collars, traces=None, lithology=None, samples=None)
+
+    holes = hw.scene_drillholes(support, (684_000.0, 5_452_000.0, 686_000.0, 5_454_000.0))
+
+    assert len(holes) == 1
+    assert holes[0]["label"] == "S-01 depth n/a" and holes[0]["z"] is None
+    assert holes[0]["depth_m"] is None
+    assert "nan" not in holes[0]["title"]
+    assert holes[0]["title"] == "S-01 | depth not recorded"
