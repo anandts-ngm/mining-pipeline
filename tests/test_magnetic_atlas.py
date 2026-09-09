@@ -1124,3 +1124,132 @@ def test_the_summary_carries_on_over_the_page_rather_than_off_it():
     # The block paragraphs are left to the inventory sheet; the summary just counts them.
     assert "1 flight block" in text and "0 walking block" in text
     assert "40 lines" not in text
+
+
+def test_the_regional_plane_is_fitted_inside_each_block_not_across_the_gap_between_them():
+    """Two survey blocks kilometres apart are two datums, not one regional trend.
+
+    Each block is levelled against its own base, so their backgrounds differ by hundreds of nT.
+    Fitting one plane through both lays a ramp across ground nobody surveyed, and that ramp is
+    large enough to report a low inside the high block as a high, and to rank a block by its
+    datum rather than by its geology.
+    """
+
+    eastings, northings = anomalies.grid_axes(SHAPE, TRANSFORM)
+    xx, _yy = np.meshgrid(eastings, northings)
+    west = xx < 560_100.0
+    field = np.where(west, -160.0, 240.0)
+    # A genuine low inside the eastern block: 180 nT under its own background, still positive.
+    low = (xx > 560_250.0) & (xx < 560_310.0)
+    field = np.where(low, 60.0, field)
+    field[~(west | (xx > 560_200.0))] = np.nan  # unsurveyed ground between the two blocks
+
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    coverage = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"block_id": ["W", "E"]},
+        geometry=[
+            box(559_805.0, 4_944_805.0, 560_095.0, 4_946_195.0),
+            box(560_205.0, 4_944_805.0, 560_395.0, 4_946_195.0),
+        ],
+        crs=f"EPSG:{EPSG}",
+    )
+
+    # The same eastern block, with the western block's datum moved 660 nT.
+    far = np.where(west, 500.0, field)
+    far[~np.isfinite(field)] = np.nan
+
+    per_block = anomalies._remove_plane(field, TRANSFORM, coverage)
+    per_block_far = anomalies._remove_plane(far, TRANSFORM, coverage)
+    single = anomalies._remove_plane(field, TRANSFORM, None)
+    single_far = anomalies._remove_plane(far, TRANSFORM, None)
+
+    east = np.isfinite(field) & ~west
+    # Each block sits on its own zero, so a value means the same thing in either of them.
+    assert abs(float(np.nanmedian(per_block[west]))) < 1.0
+    assert abs(float(np.nanmedian(per_block[east]))) < 100.0
+    # The low reads as a low against its own background, which is the whole point.
+    assert float(np.nanmean(per_block[low])) < -100.0
+
+    # What the eastern block reports must not depend on the western block's datum.
+    assert float(np.nanmean(per_block_far[low])) == pytest.approx(
+        float(np.nanmean(per_block[low])), abs=1.0
+    )
+    # Fitted across the gap it does: someone else's level lands on this reading. These two
+    # blocks are 300 m apart and the same size, which is the mild case; at licence scale they
+    # are kilometres apart and unequal, and the drift runs to hundreds of nT.
+    drift = abs(float(np.nanmean(single_far[low])) - float(np.nanmean(single[low])))
+    assert drift > 50.0
+
+    # One block is nothing to partition, so the whole-grid fit stands.
+    whole = anomalies._remove_plane(
+        field, TRANSFORM, _polygon(559_805.0, 4_944_805.0, 560_395.0, 4_946_195.0)
+    )
+    assert np.allclose(whole[np.isfinite(whole)], single[np.isfinite(single)], atol=1e-6)
+
+
+def test_only_magnetic_interpretation_is_drawn_over_a_magnetic_field():
+    """A licence-wide delivery brings twenty layers; nineteen of them bury the field."""
+
+    from mining_pipeline.core import delivered_vectors
+
+    def layer(name, source_file):
+        return delivered_vectors.DeliveredLayer(
+            name=name, source_file=source_file, source_layer=name, frame=None
+        )
+
+    keep = layer("hesegUul_magnetic_anomaly_final_h", "HesegUul_magnetic_anomaly.gpkg")
+    assert delivered_vectors.is_magnetic_interpretation(keep)
+
+    for name, source in (
+        ("hesegUul_magnetic_anomaly_removed_rows_h", "HesegUul_magnetic_anomaly.gpkg"),
+        ("ip_anomaly_segments", "profile_2_30_integrated_targeting.gpkg"),
+        ("historical_geochem_near", "profile_2_30_integrated_targeting.gpkg"),
+        ("current_pxrf_near", "profile_2_30_integrated_targeting.gpkg"),
+        ("candidate_trenches", "profile_2_30_integrated_targeting.gpkg"),
+        ("profile_stations_20m", "profile_2_30_processed.gpkg"),
+        ("digitized_vertices", "profile_2_30_processed.gpkg"),
+        ("beresite_projected_points", "profile_2_30_historical_section_constraints.gpkg"),
+        ("structure_surface_intersections", "profile_2_30_historical_section_constraints.gpkg"),
+        ("current_field_geology", "profile_2_30_integrated_targeting.gpkg"),
+    ):
+        assert not delivered_vectors.is_magnetic_interpretation(layer(name, source)), name
+
+
+def test_one_anomaly_is_picked_once_not_once_per_shoulder(boundary):
+    """A body a few hundred metres across offers several local maxima; it is still one body.
+
+    The maximum filter runs at five cells, so on a 10 m grid a broad anomaly is listed six times
+    over, its shoulders ranked as separate finds. That crowds the ranking and stacks six labels
+    on one spot until none of them can be read.
+    """
+
+    eastings, northings = anomalies.grid_axes(SHAPE, TRANSFORM)
+    xx, yy = np.meshgrid(eastings, northings)
+    # One broad body, plus a small separate one far enough away to survive on its own.
+    residual = 900.0 * np.exp(-((xx - BODY[0]) ** 2 + (yy - BODY[1]) ** 2) / 90_000.0)
+    residual += 800.0 * np.exp(-((xx - 559_950.0) ** 2 + (yy - 4_944_950.0) ** 2) / 9_000.0)
+    residual += 0.2 * np.sin(xx / 37.0) * np.cos(yy / 53.0)
+    dy, dx = np.gradient(residual, SPACING)
+    vertical = np.gradient(np.gradient(residual, SPACING, axis=0), SPACING, axis=0) * 5.0
+    grids = {
+        "residual_tmi": residual,
+        "analytic_signal": np.sqrt(dx**2 + dy**2 + vertical**2),
+        "tilt_derivative": np.degrees(np.arctan2(vertical, np.hypot(dx, dy) + 1e-9)),
+        "first_vertical_derivative": vertical,
+    }
+
+    picks = anomalies.pick_anomalies(grids, TRANSFORM, boundary, epsg=EPSG)
+
+    assert len(picks) == 2
+    top = picks.sort_values("rank").iloc[0]
+    assert abs(top.easting_m - BODY[0]) <= 2 * SPACING
+    assert abs(top.northing_m - BODY[1]) <= 2 * SPACING
+    # Nothing kept sits inside another pick's half-width.
+    xy = list(zip(picks["easting_m"], picks["northing_m"], picks["footprint_m"], strict=True))
+    for index, (east, north, _foot) in enumerate(xy):
+        for other_east, other_north, other_foot in xy[:index]:
+            assert np.hypot(east - other_east, north - other_north) >= other_foot / 2.0
+    # The ids run without gaps, so a reader is not hunting for a missing anomaly.
+    assert list(picks.sort_values("rank")["anomaly_id"]) == ["AN-001", "AN-002"]

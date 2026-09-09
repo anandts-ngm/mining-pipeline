@@ -78,7 +78,7 @@ def pick_anomalies(
     if basis == "residual_tmi":
         # A residual still carries the regional level IGRF did not remove; a body then shows as a
         # dip in |residual| instead of a peak. Take a first-order surface out before picking.
-        signed = _remove_plane(signed, transform)
+        signed = _remove_plane(signed, transform, coverage)
     values = np.abs(signed) if basis == "residual_tmi" else signed
     spacing = float(transform.a)
     eastings, northings = grid_axes(values.shape, transform)
@@ -141,7 +141,8 @@ def pick_anomalies(
         )
     if not rows:
         return empty
-    frame = pd.DataFrame(rows).sort_values("_amplitude", ascending=False).head(max_picks)
+    frame = pd.DataFrame(rows).sort_values("_amplitude", ascending=False)
+    frame = _one_pick_per_anomaly(frame.reset_index(drop=True)).head(max_picks)
     frame = frame.reset_index(drop=True)
     frame["rank"] = np.arange(1, len(frame) + 1)
     frame["anomaly_id"] = [f"AN-{index:03d}" for index in frame["rank"]]
@@ -159,15 +160,115 @@ def pick_anomalies(
     ).assign(threshold_value=threshold)
 
 
-def _remove_plane(values: np.ndarray, transform) -> np.ndarray:
-    """Subtract the least-squares plane through the finite cells (first-order regional)."""
+def _one_pick_per_anomaly(frame):
+    """Keep the strongest pick on each anomaly and drop the shoulders of the same one.
+
+    The local-maximum filter runs at five cells, which on a 10 m grid is 50 m, so a body a few
+    hundred metres across offers several maxima and gets listed several times over. A pick
+    within half of a stronger pick's own half-amplitude width is that pick's shoulder, not
+    another body; six rows on one anomaly crowd the sheet and make the labels unreadable.
+    ``frame`` must already be in descending order of amplitude.
+    """
+
+    kept: list[int] = []
+    eastings = frame["easting_m"].to_numpy(float)
+    northings = frame["northing_m"].to_numpy(float)
+    footprints = frame["footprint_m"].to_numpy(float)
+    for index in range(len(frame)):
+        shoulder = False
+        for other in kept:
+            reach = footprints[other] / 2.0
+            if not math.isfinite(reach) or reach <= 0:
+                continue
+            if (
+                math.hypot(eastings[index] - eastings[other], northings[index] - northings[other])
+                < reach
+            ):
+                shoulder = True
+                break
+        if not shoulder:
+            kept.append(index)
+    return frame.iloc[kept]
+
+
+def _remove_plane(values: np.ndarray, transform, coverage=None) -> np.ndarray:
+    """Subtract a first-order regional surface, fitted inside each survey block on its own.
+
+    One plane across the whole grid treats the unsurveyed ground between blocks as if it carried
+    readings. Over a licence the blocks sit kilometres apart, each levelled against its own base,
+    and the ramp the fit lays across the gap reaches a few hundred nT: enough to invert the sign
+    of a pick and to rank a block by its datum instead of its geology. So each block gets its own
+    plane, which is what an anomaly against the local background means for a survey block.
+
+    Every finite cell is assigned to a block, not only the cells inside a coverage polygon: the
+    grid runs a buffer past the outermost line, and leaving that fringe on a different plane from
+    the data it borders would put a step along the edge and pick the step as an anomaly.
+    """
 
     finite = np.isfinite(values)
-    if finite.sum() < 3:
+    blocks = _block_labels(values.shape, transform, coverage, finite)
+    if blocks is None:
+        return _plane_removed(values, finite, transform)
+    result = np.array(values, dtype=float)
+    for label in np.unique(blocks[finite]):
+        block = finite & (blocks == label)
+        if block.sum() >= 3:
+            result[block] = _plane_removed(values, block, transform)[block]
+    return result
+
+
+def _block_labels(shape, transform, coverage, finite: np.ndarray):
+    """Index of the survey block each finite cell belongs to, or None if there is one block.
+
+    A cell inside a coverage polygon takes that block; the rest take the block whose extent lies
+    nearest, so a buffer fringe stays with the data it came from.
+    """
+
+    if coverage is None or getattr(coverage, "empty", True) or len(coverage) < 2:
+        return None
+
+    import rasterio.features
+    from shapely.geometry import mapping
+
+    geometries = [g for g in coverage.geometry if g is not None and not g.is_empty]
+    if len(geometries) < 2:
+        return None
+    labels = np.full(shape, -1, dtype=int)
+    for index, geometry in enumerate(geometries):
+        inside = np.flipud(
+            rasterio.features.rasterize(
+                [(mapping(geometry), 1)],
+                out_shape=shape,
+                transform=transform,
+                fill=0,
+                dtype="uint8",
+            ).astype(bool)
+        )
+        labels[inside & (labels < 0)] = index
+    loose = finite & (labels < 0)
+    if loose.any():
+        eastings, northings = grid_axes(shape, transform)
+        xx, yy = np.meshgrid(eastings, northings)
+        best = np.full(shape, np.inf)
+        for index, geometry in enumerate(geometries):
+            x0, y0, x1, y1 = geometry.bounds
+            dx = np.maximum(np.maximum(x0 - xx, 0.0), xx - x1)
+            dy = np.maximum(np.maximum(y0 - yy, 0.0), yy - y1)
+            distance = dx * dx + dy * dy
+            closer = loose & (distance < best)
+            best[closer] = distance[closer]
+            labels[closer] = index
+    return labels
+
+
+def _plane_removed(values: np.ndarray, fit_on: np.ndarray, transform) -> np.ndarray:
+    """``values`` less the least-squares plane through the cells ``fit_on`` selects."""
+
+    if fit_on.sum() < 3:
         return values
     eastings, northings = grid_axes(values.shape, transform)
     xx, yy = np.meshgrid(eastings - eastings.mean(), northings - northings.mean())
-    rows, columns = np.nonzero(finite)
+    rows, columns = np.nonzero(fit_on)
     if len(rows) > 200_000:
         step = len(rows) // 200_000 + 1
         rows, columns = rows[::step], columns[::step]
@@ -242,8 +343,18 @@ def pick_with_ground_survey(
     if "analytic_signal_nt_m" in merged:
         amplitude = amplitude.fillna(merged["analytic_signal_nt_m"].abs())
     order = amplitude.fillna(0.0).sort_values(ascending=False).index
-    merged = merged.loc[order].reset_index(drop=True)
+    merged = _one_pick_per_anomaly(merged.loc[order].reset_index(drop=True))
+    merged = merged.reset_index(drop=True)
     merged["rank"] = np.arange(1, len(merged) + 1)
+    # Suppression can drop a pick from either system, so both families are numbered again:
+    # a table that runs AN-001, AN-003 reads as a missing anomaly rather than a tidy one.
+    from_ground = merged["block_id"] == GROUND_BLOCK_ID
+    merged.loc[from_ground, "anomaly_id"] = [
+        f"{GROUND_PICK_PREFIX}{index:03d}" for index in range(1, int(from_ground.sum()) + 1)
+    ]
+    merged.loc[~from_ground, "anomaly_id"] = [
+        f"AN-{index:03d}" for index in range(1, int((~from_ground).sum()) + 1)
+    ]
     return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         merged, geometry="geometry", crs=picks.crs or f"EPSG:{epsg}"
     )

@@ -445,7 +445,20 @@ def write_anomaly_atlas(
     # is five times the survey and would shrink the grids to a corner.
     frame = pdf_map.map_frame(bounds)
     frame_extent = (frame.xmin, frame.ymin, frame.xmax, frame.ymax)
-    survey_frame = pdf_map.map_frame(_pad_extent(grid_extent, SURVEY_FRAME_MARGIN))
+    # The data sheets frame every surveyed piece of ground, flown and walked: a walking
+    # block outside the flight box would otherwise be cropped off the very sheets that
+    # are supposed to show the field.
+    ground_grids = (ground or {}).get("grids") or {}
+    ground_transform = (ground or {}).get("transform")
+    ground_extent = (
+        _grid_extent(next(iter(ground_grids.values())).shape, ground_transform)
+        if ground_grids and ground_transform is not None
+        else None
+    )
+    surveyed_extent = (
+        grid_extent if ground_extent is None else _union_bounds(grid_extent, ground_extent)
+    )
+    survey_frame = pdf_map.map_frame(_pad_extent(surveyed_extent, SURVEY_FRAME_MARGIN))
     survey_extent = (survey_frame.xmin, survey_frame.ymin, survey_frame.xmax, survey_frame.ymax)
     # At survey scale the line traces overprint the grids; coverage is read from the merged
     # sheet and the location sheet, so the data sheets draw the picks and outlines only.
@@ -549,13 +562,32 @@ def write_anomaly_atlas(
         )
     if inventory and inventory.get("sources"):
         pages.append(_inventory_page(inventory, subtitle, len(pages) + 1))
+    ground_note = (
+        "Both systems, one colour scale: the UAV grid plus the GEM GSM-19W walking grid, "
+        "on top where they overlap."
+    )
     for index, (name, title, units, ramp_name, stretch) in enumerate(page_specs):
         grid = np.asarray(grids[name], dtype=float)
+        companion = ground_grids.get(name)
+        walked = (
+            (np.flipud(np.asarray(companion, dtype=float)), ground_extent)
+            if companion is not None and ground_extent is not None
+            else None
+        )
         pages.append(
             _grid_page(
                 survey_frame,
                 np.flipud(grid),
                 _grid_extent(grid.shape, transform),
+                walked=walked,
+                coverages=(
+                    (
+                        (airborne_coverage, (0.05, 0.05, 0.05), False),
+                        (ground_coverage, (0.00, 0.35, 0.85), True),
+                    )
+                    if walked is not None
+                    else ()
+                ),
                 title=f"{title} ({units})",
                 subtitle=subtitle,
                 units=units,
@@ -566,9 +598,12 @@ def write_anomaly_atlas(
                 anomalies=anomalies,
                 label_anomalies=index < 2,
                 summary=(
-                    summary
+                    [*summary, *((ground_note,) if walked is not None else ())]
                     if index == 0
-                    else ((qc.RTP_CAVEAT,) if name == "reduced_to_pole" else ())
+                    else (
+                        *((qc.RTP_CAVEAT,) if name == "reduced_to_pole" else ()),
+                        *((ground_note,) if walked is not None else ()),
+                    )
                 ),
                 page_number=len(pages) + 1,
                 underlay=underlay,
@@ -1644,8 +1679,14 @@ def _grid_page(
     vectors: Sequence[VectorOverlay] = (),
     opacity: float | None = None,
     shaded: bool = False,
+    walked: tuple[np.ndarray, tuple[float, float, float, float]] | None = None,
+    coverages: Sequence[tuple[Any, tuple[float, float, float], bool]] = (),
 ) -> pdf_map.PdfPage:
-    vmin, vmax = _stretch(top_first, stretch)
+    # One colour scale has to describe everything drawn, so it is stretched over both grids.
+    vmin, vmax = _stretch(
+        top_first if walked is None else np.concatenate((top_first.ravel(), walked[0].ravel())),
+        stretch,
+    )
     effective_opacity = opacity if opacity is not None else (GRID_OPACITY if underlay else None)
     image = _render_image(
         top_first,
@@ -1662,7 +1703,29 @@ def _grid_page(
         images["Im0"] = underlay
         content.extend(frame.image_commands("Im0", frame.xmin, frame.ymin, frame.xmax, frame.ymax))
     content.extend(frame.image_commands("Im1", *extent))
+    if walked is not None:
+        # This layer must carry alpha: without an opacity the renderer paints the cells outside
+        # the walked ground in the background colour, and the opaque rectangle that makes would
+        # rub out the flown grid underneath it.
+        images["Im2"] = _render_image(
+            walked[0],
+            ramp,
+            vmin,
+            vmax,
+            opacity=effective_opacity if effective_opacity is not None else 1.0,
+            shade=_field_shade(walked[0], vmin, vmax) if shaded else None,
+        )
+        content.extend(frame.image_commands("Im2", *walked[1]))
     content.extend(frame.graticule_commands())
+    for coverage_frame, stroke, dashed in coverages:
+        if coverage_frame is None or not len(coverage_frame):
+            continue
+        content.append("1.6 w" if dashed else "1.4 w")
+        content.append("[6 3] 0 d" if dashed else "[] 0 d")
+        content.append("{:g} {:g} {:g} RG".format(*stroke))
+        for geometry in _coverage_outline(coverage_frame):
+            content.extend(frame.geometry_commands(geometry))
+        content.append("[] 0 d")
     content.extend(
         _overlay_commands(frame, boundary, lines, anomalies, label=label_anomalies, vectors=vectors)
     )
@@ -2650,8 +2713,10 @@ def _ground_field_page(
         )
     if finite.size:
         summary.append(
-            f"Residual field {finite.min():+,.0f} to {finite.max():+,.0f} nT at the surface; a walking "
-            "survey reads far larger amplitudes than the same body gives at flight height."
+            f"Residual field {finite.min():+,.0f} to {finite.max():+,.0f} nT on the grid. The "
+            f"sensor reads at the surface, but the grid is predicted onto one common surface at "
+            f"{float(metrics.get('grid_prediction_height_m', 0)):,.0f} m, above every reading in "
+            "the campaign, so the shortest wavelengths the walk recorded are smoothed here."
         )
     summary.append(
         f"Diurnal correction from the GSM-19T base: coverage "
@@ -3434,6 +3499,10 @@ def delivered_overlay_vectors(delivered, extent) -> list[VectorOverlay]:
     window = box(xmin, ymin, xmax, ymax)
     overlays: list[VectorOverlay] = []
     for index, layer in enumerate(delivered.layers):
+        # A magnetic sheet carries magnetic interpretation; the rest of a licence-wide
+        # delivery (IP profiles, geochemistry, targeting) is in the QGIS project.
+        if not delivered_vectors.is_magnetic_interpretation(layer):
+            continue
         colours = delivered_vectors.class_colours(layer, index)
         frame = layer.frame
         inside = frame[frame.geometry.intersects(window)]
