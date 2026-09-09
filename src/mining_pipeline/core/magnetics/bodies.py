@@ -1174,7 +1174,7 @@ def _bearing_word(dx: float, dy: float, span: float) -> str:
 
 
 def block_summaries(
-    lines, metrics=None, *, label: str = "Flight block"
+    lines, metrics=None, *, label: str = "Flight block", note: str = ""
 ) -> tuple[dict[str, Any], ...]:
     """One record per survey block: where it is, how it was flown and how well the model fitted.
 
@@ -1230,6 +1230,7 @@ def block_summaries(
             {
                 "scope": scope,
                 "id": str(block_id),
+                "note": note,
                 "bounds": [float(v) for v in bounds],
                 "title": f"{label} {str(block_id).removeprefix('GROUND-')}, "
                 + _bearing_word(
@@ -1241,6 +1242,14 @@ def block_summaries(
             }
         )
     return tuple(records)
+
+
+#: Why a walking block shows no body surfaces: the ground campaign is levelled, gridded and
+#: picked, but only the airborne blocks are inverted.
+WALKING_NOTE = (
+    "Walked, not flown. The ground campaign is levelled, gridded and picked, but it is not "
+    "inverted, so this block has no bodies; its field is the 'ground walking survey only' drape."
+)
 
 
 def campaign_block_summaries(campaign_dir: Path, prefix: str) -> tuple[dict[str, Any], ...]:
@@ -1259,8 +1268,25 @@ def campaign_block_summaries(campaign_dir: Path, prefix: str) -> tuple[dict[str,
     try:
         frame = gpd.read_file(gpkg, layer="flight_lines")
     except Exception:  # noqa: BLE001 - a folder without flight lines simply has no blocks
-        return ()
-    return block_summaries(frame, metrics)
+        frame = None
+    # The walking blocks belong in the same list: they carry no bodies, but a reader looking for
+    # the ground survey in the scene has to find it named somewhere.
+    try:
+        walked = gpd.read_file(gpkg, layer="ground_magnetic_lines")
+    except Exception:  # noqa: BLE001 - an airborne-only campaign simply has none
+        walked = None
+    ground_metrics = {}
+    if manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        ground_metrics = (manifest.get("ground_campaign") or {}).get("metrics", {}) or {}
+    return (
+        *(block_summaries(frame, metrics) if frame is not None else ()),
+        *(
+            block_summaries(walked, ground_metrics, label="Walking block", note=WALKING_NOTE)
+            if walked is not None
+            else ()
+        ),
+    )
 
 
 def scene_proposed_holes(collars) -> list[dict]:
@@ -1468,6 +1494,7 @@ def write_scene_html(
                 "id": str(block.get("id") or ""),
                 "title": str(block.get("title") or ""),
                 "facts": str(block.get("facts") or ""),
+                "note": str(block.get("note") or ""),
             }
             for block in blocks
         ],
@@ -1773,7 +1800,7 @@ Object.keys(byScope).forEach(scope=>{const info=blockInfo[scope];
  byScope[scope].forEach(i=>{const bd=S.bodies[i];const c=bd.colour.map(v=>Math.round(v*255));
   const tested=targetsByBody[bd.stem||''];
   html+=`<label><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${bd.name}${bd.depth_to_top_m!=null&&isFinite(bd.depth_to_top_m)?` - top ${bd.depth_to_top_m.toFixed(0)} m below ground`:''}${tested?` - proposed ${tested.join(', ')}`:''}</label>`;});});
-(S.blocks||[]).filter(b=>!byScope[b.scope]).forEach(b=>{html+=`<div class="grp">${b.title}</div><div class="grpnote">${b.facts} Too few lines to invert on their own, so this block has no bodies.</div>`;});
+(S.blocks||[]).filter(b=>!byScope[b.scope]).forEach(b=>{html+=`<div class="grp">${b.title}</div><div class="grpnote">${b.facts} ${b.note||'Too few lines to invert on their own, so this block has no bodies.'}</div>`;});
 html+=`<div class="grpnote"><b>Reading the surfaces.</b> susceptibility is the scalar model, which assumes the rock is magnetised along the Earth's field; mvi_amplitude is how strongly the vector model says it is magnetised, with the direction solved, so a remanent body is not mistaken for a weak one. p90 is the wide halo of a contrast and p97 the tight core inside it: the core is the likeliest body, and a core that both quantities agree on is the strongest case. The 0.01/0.02/0.05 SI shells are fixed thresholds, off by default, for comparing one block with another. These surfaces are magnetisation contrasts, not ore: nothing here is a deposit until it is drilled.</div>`;
 if(targets.length){html+=`<div class="grp">Where this survey says to test (${targets.length})</div>`;
  targets.forEach(o=>{const idx=parts.findIndex(p=>(S.bodies[p.body].stem||'')===o.h.body&&p.p.part===o.h.part);

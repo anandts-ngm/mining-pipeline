@@ -177,7 +177,7 @@ def test_support_products_are_written_read_back_and_carried_by_atlas_and_project
     picks = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"anomaly_id": [], "pick_basis": []}, geometry=[], crs=f"EPSG:{EPSG}"
     )
-    atlas = magnetic_atlas.write_anomaly_atlas(
+    atlas, *side_reports = magnetic_atlas.write_anomaly_atlas(
         out,
         "XV_Test",
         project_name="Test",
@@ -194,12 +194,17 @@ def test_support_products_are_written_read_back_and_carried_by_atlas_and_project
         ip_support=loaded,
     )
     data = atlas.read_bytes()
-    assert b"/Count 4" in data  # overview, residual grid, IP pseudo-sections, anomaly table
+    assert b"/Count 2" in data  # residual grid, anomaly table
+    # IP has a report of its own now, so the field atlas does not carry its sheets.
+    assert b"(Delivered IP inversion on line ZN-T1" not in data
+    ip_report = next(p for p in side_reports if p.name.endswith("_Phase11_IP_Report_v01.pdf"))
+    report = ip_report.read_bytes()
+    assert b"/Count 1" in report
     assert (
         b"(Delivered IP inversion on line ZN-T1 \\(contractor\\): resistivity and chargeability)"
-        in data
+        in report
     )
-    assert b"(log10 ohm-m)" in data and b"(mV/V)" in data
+    assert b"(log10 ohm-m)" in report and b"(mV/V)" in report
 
     # The QGIS project lists the three layers in their own group, read-only.
     from mining_pipeline.products import magnetics as magnetic_products

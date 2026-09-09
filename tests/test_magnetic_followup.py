@@ -459,7 +459,7 @@ def test_folder_round_trip_reaches_the_atlas_and_the_qgis_project(tmp_path):
         tmp_path, boundary=boundary, epsg=EPSG, project_name="Test"
     )
     data = atlas_outputs[0].read_bytes()
-    assert b"/Count 8" in data  # summary + four grids + proposal map + schedule + anomaly table
+    assert b"/Count 7" in data  # four grids + proposal map + schedule + anomaly table
     assert b"(Proposed trenches and scout holes from the magnetics" in data
     assert b"(Proposed trenches and scout holes: schedule)" in data
     assert b"(MT-01)" in data and b"(MSC-01)" in data

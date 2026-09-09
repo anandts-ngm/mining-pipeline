@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import math
 import textwrap
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -83,9 +84,17 @@ def _notes(content: list[str], x: float, y: float, notes, *, width: int = 34, si
 
 
 def inversion_qc_pages(
-    inversion_dir: Path, subtitle: str, first_page: int
+    inversion_dir: Path,
+    subtitle: str,
+    first_page: int,
+    *,
+    kinds: Sequence[str] = ("scalar", "mvi"),
 ) -> list[pdf_map.PdfPage]:
-    """One QC sheet per inverted model (scalar, MVI) of every scope that wrote residuals."""
+    """QC sheets for the inverted models named in ``kinds``, per scope that wrote residuals.
+
+    The scalar and vector inversions answer different questions and now report separately,
+    so each document asks for its own kind.
+    """
 
     import pandas as pd
 
@@ -102,6 +111,8 @@ def inversion_qc_pages(
             ("scalar susceptibility", "Scalar", ("scalar",), "scalar"),
             ("magnetisation vector (MVI)", "MVI", ("mvi", "spherical"), "mvi"),
         ):
+            if fit_key not in kinds:
+                continue
             path = scope_dir / f"{scope}_{stem}_Data_Residuals_v01.parquet"
             if not path.is_file():
                 continue

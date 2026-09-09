@@ -274,7 +274,7 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
     )
     grids = {"residual_tmi": residual, "analytic_signal": np.hypot(*np.gradient(residual, CELL))}
     picks = anomalies.pick_anomalies(grids, transform, boundary, epsg=EPSG)
-    atlas = magnetic_atlas.write_anomaly_atlas(
+    atlas, *side_reports = magnetic_atlas.write_anomaly_atlas(
         tmp_path,
         "XV023099_Test",
         project_name="Nergui Undur",
@@ -293,7 +293,7 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
     )
     data = atlas.read_bytes()
     # summary + residual + analytic signal + oblique + footprints + table
-    assert b"/Count 6" in data
+    assert b"/Count 5" in data
     assert b"(Oblique 3-D view: inversion bodies beneath the residual field)" in data
     assert b"(Inversion body footprints and depth to top \\(m below ground\\))" in data
     assert b"vertical exaggeration" in data.lower()

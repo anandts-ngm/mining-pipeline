@@ -413,8 +413,13 @@ def write_anomaly_atlas(
     geomodel=None,
     inventory: dict | None = None,
     ground: dict | None = None,
-) -> Path:
-    """Write ``<prefix>_Phase11_Magnetic_Anomaly_Atlas_v01.pdf`` and return its path.
+) -> tuple[Path, ...]:
+    """Write the anomaly atlas and its two side reports; the atlas path comes first.
+
+    Three documents, because they answer three questions: the atlas is the magnetic field and the
+    anomalies picked from it, ``<prefix>_Phase11_MVI_Report_v01.pdf`` is the magnetisation-vector
+    inversion, and ``<prefix>_Phase11_IP_Report_v01.pdf`` is the induced-polarisation line. A
+    side report is only written when the campaign holds that kind of data.
 
     ``merged`` is the output of :func:`interpretation.build_merged_field`: one continuous field
     over everything both systems recorded, which leads the atlas because it is the sheet a reader
@@ -489,23 +494,9 @@ def write_anomaly_atlas(
         *(("Underlay: DEM hillshade.",) if underlay is not None else ()),
         INTERPRETATION_CAVEAT,
     ]
+    # No summary or file-inventory sheet: the reader asked for the maps. What was read, file by
+    # file, is in the campaign manifest JSON, which is the record that has to be complete.
     pages: list[pdf_map.PdfPage] = []
-    pages.extend(
-        _summary_pages(
-            subtitle,
-            inventory=inventory,
-            anomalies=anomalies,
-            parts=parts,
-            bodies=bodies,
-            followup=followup,
-            ip_inversion=ip_inversion,
-            geomodel=geomodel,
-            historical=historical,
-            merged=merged,
-            ground=ground,
-            notes=notes,
-        )
-    )
     if merged is not None:
         merged_field = np.asarray(merged["field"], dtype=float)
         metrics = merged.get("metrics", {})
@@ -560,8 +551,6 @@ def write_anomaly_atlas(
                 page_number=len(pages) + 1,
             )
         )
-    if inventory and inventory.get("sources"):
-        pages.append(_inventory_page(inventory, subtitle, len(pages) + 1))
     ground_note = (
         "Both systems, one colour scale: the UAV grid plus the GEM GSM-19W walking grid, "
         "on top where they overlap."
@@ -661,7 +650,7 @@ def write_anomaly_atlas(
                 legend_note="Location sheet: imagery is orientation context only; colours are not calibrated.",
             )
         )
-    for path in _lean_slices(inversion_slices):
+    for path in _lean_slices(inversion_slices, ("Susceptibility",)):
         page = _inversion_slice_page(
             survey_frame, path, subtitle, boundary, no_lines, anomalies, len(pages) + 1, underlay
         )
@@ -694,7 +683,9 @@ def write_anomaly_atlas(
                 page_number=len(pages) + 1,
             )
         )
-    pages.extend(qc.inversion_qc_pages(output_dir / "inversion", subtitle, len(pages) + 1))
+    pages.extend(
+        qc.inversion_qc_pages(output_dir / "inversion", subtitle, len(pages) + 1, kinds=("scalar",))
+    )
     section_sheets, _sections_path = qc.section_pages(
         output_dir,
         prefix,
@@ -713,21 +704,6 @@ def write_anomaly_atlas(
         historical=historical,
     )
     pages.extend(section_sheets)
-    if ip_support is not None and len(ip_support.readings):
-        pages.extend(_ip_pseudosection_pages(ip_support, subtitle, len(pages) + 1))
-    if ip_inversion is not None and not ip_inversion.is_empty:
-        pages.extend(
-            qc.ip_inversion_pages(
-                ip_inversion,
-                subtitle,
-                len(pages) + 1,
-                stations=ip_support.stations if ip_support is not None else None,
-                collars=(
-                    followup.collars if followup is not None and len(followup.collars) else None
-                ),
-                historical_records=qc._historical_collar_records(historical),
-            )
-        )
     if geomodel is not None and "residual_tmi" in grids:
         residual = np.asarray(grids["residual_tmi"], dtype=float)
         pages.extend(
@@ -773,9 +749,136 @@ def write_anomaly_atlas(
     if context.sources or vectors or drawn_overlays:
         pages.append(_sources_page(context, [*vectors, *drawn_overlays], subtitle, len(pages) + 1))
     destination = output_dir / f"{prefix}_Phase11_Magnetic_Anomaly_Atlas_v01.pdf"
-    return pdf_map.write_pdf_document(
-        destination, pages, page_width=PAGE_WIDTH, page_height=PAGE_HEIGHT
+    written = [
+        pdf_map.write_pdf_document(
+            destination, pages, page_width=PAGE_WIDTH, page_height=PAGE_HEIGHT
+        )
+    ]
+    # The vector inversion and the IP line each answer their own question, on their own sheets,
+    # rather than as a minority of a magnetic-field atlas.
+    written.extend(
+        _write_report(
+            output_dir / f"{prefix}_Phase11_MVI_Report_v01.pdf",
+            _mvi_report_pages(
+                output_dir,
+                subtitle=subtitle,
+                slices=inversion_slices,
+                survey_frame=survey_frame,
+                boundary=boundary,
+                lines=no_lines,
+                anomalies=anomalies,
+                underlay=underlay,
+                bodies=bodies,
+                grids=grids,
+                transform=transform,
+            ),
+        )
     )
+    written.extend(
+        _write_report(
+            output_dir / f"{prefix}_Phase11_IP_Report_v01.pdf",
+            _ip_report_pages(
+                subtitle=subtitle,
+                ip_support=ip_support,
+                ip_inversion=ip_inversion,
+                followup=followup,
+                historical=historical,
+            ),
+        )
+    )
+    return tuple(written)
+
+
+def _write_report(destination: Path, pages: Sequence[pdf_map.PdfPage]) -> tuple[Path, ...]:
+    """Write a side report, or nothing at all when the campaign has no such data."""
+
+    if not pages:
+        return ()
+    return (
+        pdf_map.write_pdf_document(
+            destination, list(pages), page_width=PAGE_WIDTH, page_height=PAGE_HEIGHT
+        ),
+    )
+
+
+def _mvi_report_pages(
+    output_dir: Path,
+    *,
+    subtitle: str,
+    slices,
+    survey_frame,
+    boundary,
+    lines,
+    anomalies,
+    underlay,
+    bodies,
+    grids,
+    transform,
+) -> list[pdf_map.PdfPage]:
+    """The magnetisation-vector inversion on its own: its slices, its fit, its bodies.
+
+    MVI solves the direction of magnetisation as well as its strength, so it answers a different
+    question from the scalar model - whether a body is weakly magnetised or strongly magnetised
+    in an unhelpful direction - and its sheets read together rather than scattered through a
+    field atlas.
+    """
+
+    pages: list[pdf_map.PdfPage] = []
+    for path in _lean_slices(slices, ("Amplitude",)):
+        page = _inversion_slice_page(
+            survey_frame, path, subtitle, boundary, lines, anomalies, len(pages) + 1, underlay
+        )
+        if page is not None:
+            pages.append(page)
+    vector_bodies = [body for body in bodies if "mvi" in str(body.get("quantity") or "").casefold()]
+    if vector_bodies and "residual_tmi" in grids:
+        residual = np.asarray(grids["residual_tmi"], dtype=float)
+        pages.append(
+            _footprint_page(
+                survey_frame,
+                np.flipud(residual),
+                _grid_extent(residual.shape, transform),
+                vector_bodies,
+                boundary,
+                lines,
+                subtitle=subtitle,
+                page_number=len(pages) + 1,
+            )
+        )
+    from mining_pipeline.products import magnetic_atlas_qc as qc
+
+    pages.extend(
+        qc.inversion_qc_pages(
+            Path(output_dir) / "inversion", subtitle, len(pages) + 1, kinds=("mvi",)
+        )
+    )
+    return pages
+
+
+def _ip_report_pages(
+    *, subtitle: str, ip_support, ip_inversion, followup, historical
+) -> list[pdf_map.PdfPage]:
+    """Every acquired IP line on its own sheets: the readings, the fit, and the models."""
+
+    from mining_pipeline.products import magnetic_atlas_qc as qc
+
+    pages: list[pdf_map.PdfPage] = []
+    if ip_support is not None and len(ip_support.readings):
+        pages.extend(_ip_pseudosection_pages(ip_support, subtitle, len(pages) + 1))
+    if ip_inversion is not None and not ip_inversion.is_empty:
+        pages.extend(
+            qc.ip_inversion_pages(
+                ip_inversion,
+                subtitle,
+                len(pages) + 1,
+                stations=ip_support.stations if ip_support is not None else None,
+                collars=(
+                    followup.collars if followup is not None and len(followup.collars) else None
+                ),
+                historical_records=qc._historical_collar_records(historical),
+            )
+        )
+    return pages
 
 
 def _load_parts(output_dir: Path):
@@ -987,7 +1090,7 @@ def build_atlas_from_deliverables(
     )
     if merged is not None:
         write_merged_raster(directory, prefix, epsg, merged)
-    atlas = write_anomaly_atlas(
+    atlas, *side_reports = write_anomaly_atlas(
         directory,
         prefix,
         project_name=project_name,
@@ -1060,7 +1163,7 @@ def build_atlas_from_deliverables(
                 "context_sources": list((context or AtlasContext()).sources),
                 **(merged or {}).get("metrics", {}),
                 **pick_summary(picks, grids),
-                "outputs": [atlas.name, csv_path.name],
+                "outputs": [atlas.name, csv_path.name, *(p.name for p in side_reports)],
                 "caveat": INTERPRETATION_CAVEAT,
             },
             indent=2,
@@ -1069,7 +1172,7 @@ def build_atlas_from_deliverables(
         + "\n",
         encoding="utf-8",
     )
-    return (atlas, csv_path, sidecar)
+    return (atlas, csv_path, sidecar, *side_reports)
 
 
 # --------------------------------------------------------------------------- context rasters
@@ -1280,7 +1383,7 @@ def field_drape_name(path: Path) -> str:
     if f"_{MERGED_TAG.casefold()}_residual_tmi" in name:
         return "Merged residual field (UAV + ground)"
     if "_ground_magnetic_residual_tmi" in name:
-        return "Residual field, ground survey only"
+        return "Residual field, ground walking survey only"
     return "Residual field, UAV survey only"
 
 
@@ -1416,6 +1519,27 @@ def _stretch(values: np.ndarray, mode: str) -> tuple[float, float]:
     return (low, high) if high > low else (low - 1.0, high + 1.0)
 
 
+def _block_mean(array: np.ndarray, step: int) -> np.ndarray:
+    """``array`` averaged over ``step`` x ``step`` blocks, ignoring the cells that hold no data.
+
+    The block grid tiles the input exactly - the last block is simply smaller - so the result
+    covers the same ground as the original and can be drawn over the same extent.
+    """
+
+    rows, columns = array.shape
+    pad_rows = (-rows) % step
+    pad_columns = (-columns) % step
+    if pad_rows or pad_columns:
+        array = np.pad(
+            array, ((0, pad_rows), (0, pad_columns)), mode="constant", constant_values=np.nan
+        )
+    blocks = array.reshape(array.shape[0] // step, step, array.shape[1] // step, step)
+    finite = np.isfinite(blocks)
+    counts = finite.sum(axis=(1, 3))
+    totals = np.where(finite, blocks, 0.0).sum(axis=(1, 3))
+    return np.where(counts > 0, totals / np.maximum(counts, 1), np.nan)
+
+
 def _render_image(
     top_first: np.ndarray,
     ramp: str,
@@ -1428,9 +1552,13 @@ def _render_image(
     array = np.asarray(top_first, dtype=float)
     step = max(1, int(math.ceil(max(array.shape) / MAX_IMAGE_PIXELS)))
     if step > 1:
-        array = array[::step, ::step]
+        # Averaged in blocks rather than sampled every nth cell: a stride drops the remainder at
+        # the far edge, and the shrunken array is then stretched over the full extent, which
+        # slides the image against everything else on the sheet by up to a cell. Blocks tile the
+        # extent exactly however ragged the last one is.
+        array = _block_mean(array, step)
         if shade is not None:
-            shade = np.asarray(shade, dtype=float)[::step, ::step]
+            shade = _block_mean(np.asarray(shade, dtype=float), step)
     lookup = _ramp(ramp)
     scaled = (array - vmin) / (vmax - vmin if vmax > vmin else 1.0)
     index = np.clip(np.round(scaled * 255.0), 0, 255)
@@ -1543,9 +1671,26 @@ def _overlay_commands(
             commands.extend(pdf_map.circle_commands(x, y, 5.0))
         if label:
             commands.append("0 0 0 rg")
-            for anomaly_id, point in zip(anomalies["anomaly_id"], anomalies.geometry, strict=True):
+            # Picks strung along one strike sit tens of metres apart on the ground and a few
+            # points apart on paper, and stacked labels read as a smear. Strongest first, and a
+            # label that would land on one already placed is left off; the circle still marks it
+            # and the anomaly table carries every row.
+            placed: list[tuple[float, float, float, float]] = []
+            ordered = anomalies.sort_values("rank") if "rank" in anomalies else anomalies
+            for anomaly_id, point in zip(ordered["anomaly_id"], ordered.geometry, strict=True):
                 x, y = frame.transform(float(point.x), float(point.y))
-                commands.append(pdf_map.pdf_text(x + 6, y + 4, str(anomaly_id), 6))
+                text = str(anomaly_id)
+                box = (x + 6, y, x + 6 + 3.4 * len(text), y + 8)
+                if any(
+                    box[0] < other[2]
+                    and other[0] < box[2]
+                    and box[1] < other[3]
+                    and other[1] < box[3]
+                    for other in placed
+                ):
+                    continue
+                placed.append(box)
+                commands.append(pdf_map.pdf_text(x + 6, y + 4, text, 6))
     return commands
 
 
@@ -1943,15 +2088,17 @@ def _pad_extent(extent, fraction: float):
     return (xmin - dx, ymin - dy, xmax + dx, ymax + dy)
 
 
-def _lean_slices(paths: Sequence[Path]) -> list[Path]:
-    """Susceptibility and MVI amplitude slices nearest the depths in LEAN_SLICE_DEPTHS_M."""
+def _lean_slices(
+    paths: Sequence[Path], quantities: Sequence[str] = LEAN_SLICE_QUANTITIES
+) -> list[Path]:
+    """Slices of ``quantities`` nearest the depths in LEAN_SLICE_DEPTHS_M."""
 
     def depth(path: Path) -> float:
         match = re.search(r"_Depth_(\d+)m", path.name)
         return float(match.group(1)) if match else float("inf")
 
     chosen: list[Path] = []
-    for quantity in LEAN_SLICE_QUANTITIES:
+    for quantity in quantities:
         candidates = [p for p in paths if quantity in p.name and math.isfinite(depth(p))]
         for target in LEAN_SLICE_DEPTHS_M:
             if not candidates:
@@ -2414,193 +2561,6 @@ def ground_survey_support(
     }
 
 
-def _text_pages(title: str, subtitle: str, sections, page_number: int) -> list[pdf_map.PdfPage]:
-    """A page of headed prose: the summary and the inventory read better as text than as a map."""
-
-    content = [
-        "1 1 1 rg",
-        f"0 0 {PAGE_WIDTH:.2f} {PAGE_HEIGHT:.2f} re f",
-        "0 0 0 rg",
-        pdf_map.pdf_text(48, 560, title, 15),
-        pdf_map.pdf_text(48, 544, subtitle, 8),
-    ]
-    pages: list[pdf_map.PdfPage] = []
-    y = 516.0
-
-    def finish():
-        content.append(pdf_map.pdf_text(PAGE_WIDTH - 90, 28, f"Page {page_number + len(pages)}", 8))
-        pages.append(pdf_map.PdfPage("\n".join(content), {}))
-
-    for heading, lines in sections:
-        if not lines:
-            continue
-        content.append(pdf_map.pdf_text(48, y, heading, 9))
-        y -= 13
-        for line in lines:
-            for piece in textwrap.wrap(str(line), 148):
-                # Rather than run off the sheet, carry on over the page.
-                if y < 48.0:
-                    finish()
-                    content = [
-                        "1 1 1 rg",
-                        f"0 0 {PAGE_WIDTH:.2f} {PAGE_HEIGHT:.2f} re f",
-                        "0 0 0 rg",
-                        pdf_map.pdf_text(48, 560, f"{title} (continued)", 15),
-                        pdf_map.pdf_text(48, 544, subtitle, 8),
-                    ]
-                    y = 516.0
-                content.append(pdf_map.pdf_text(60, y, piece, 7.5))
-                y -= 10
-        y -= 8
-    finish()
-    return pages
-
-
-def _summary_pages(
-    subtitle: str,
-    *,
-    inventory,
-    anomalies,
-    parts,
-    bodies,
-    followup,
-    ip_inversion,
-    geomodel,
-    historical,
-    merged,
-    ground,
-    notes,
-) -> list[pdf_map.PdfPage]:
-    """What was surveyed, what it found and what it proposes: the page to read if you read one."""
-
-    inventory = inventory or {}
-    ground_metrics = (ground or {}).get("metrics", {}) or inventory.get("ground_metrics", {}) or {}
-    merged_metrics = (merged or {}).get("metrics", {}) or {}
-    records = inventory.get("sources", []) or []
-    airborne = [r for r in records if "airborne" in r.get("role", "")]
-
-    def total(rows, key):
-        return sum(int(r[key]) for r in rows if isinstance(r.get(key), int | float))
-
-    surveyed = []
-    if airborne:
-        surveyed.append(
-            f"UAV magnetics (Geometrics MagArrow): {len(airborne)} flights on "
-            f"{len({r['folder'] for r in airborne})} days, {total(airborne, 'lines')} production lines, "
-            f"{total(airborne, 'observations'):,} readings."
-        )
-    if ground_metrics:
-        line = (
-            f"Ground magnetics (GEM Systems GSM-19W, walking): "
-            f"{int(ground_metrics.get('reconstructed_lines', 0))} lines about "
-            f"{float(ground_metrics.get('line_spacing_nominal_m', 0)):.0f} m apart, "
-            f"{int(ground_metrics.get('retained_line_observations', 0)):,} readings over "
-            f"{float(ground_metrics.get('coverage_area_ha', 0)):,.0f} ha"
-        )
-        outside = (ground or {}).get("outside_flight_ha")
-        if outside:
-            line += f", {float(outside):,.0f} ha of it on ground no flight covered"
-        surveyed.append(line + ".")
-    if merged_metrics:
-        surveyed.append(
-            f"Merged field of both systems over {float(merged_metrics.get('merged_area_ha', 0)):,.0f} ha "
-            f"with {int(merged_metrics.get('merged_gap_cells', 0))} gap cells; where they overlap the two "
-            f"systems differ by {float(merged_metrics.get('merged_overlap_median_difference_nt', 0)):+,.0f} nT."
-        )
-    flight_blocks = len(inventory.get("blocks", []) or [])
-    walking_blocks = len((ground or {}).get("blocks", []) or [])
-    if flight_blocks or walking_blocks:
-        surveyed.append(
-            f"{flight_blocks} flight block(s) and {walking_blocks} walking block(s); the "
-            "survey data inventory names each one and what was inverted from it."
-        )
-
-    found = []
-    if anomalies is not None and len(anomalies):
-        ordered = anomalies.sort_values("rank") if "rank" in anomalies else anomalies
-        # The walking survey reads far larger amplitudes than the aircraft, so a plain top-four
-        # would hide the best the aircraft found; each system contributes its strongest.
-        from_ground = (
-            ordered["anomaly_id"].astype(str).str.startswith(anomalies_module.GROUND_PICK_PREFIX)
-        )
-        chosen = list(ordered.head(3).index)
-        for mask in (from_ground, ~from_ground):
-            rest = ordered[mask & ~ordered.index.isin(chosen)]
-            if len(rest):
-                chosen.append(rest.index[0])
-        for record in ordered.loc[sorted(chosen)].to_dict("records"):
-            system = (
-                "walking survey"
-                if str(record.get("pick_basis", "")).startswith("ground")
-                else "UAV survey"
-            )
-            found.append(
-                f"{record.get('anomaly_id')}: {float(record.get('residual_tmi_nt') or 0):+,.0f} nT "
-                f"({record.get('strength')}, {record.get('polarity')}) at E {float(record.get('easting_m') or 0):,.0f} "
-                f"N {float(record.get('northing_m') or 0):,.0f}, {system}."
-            )
-    percentile_parts = (
-        parts[parts["level_kind"] != "absolute"]
-        if parts is not None and len(parts) and "level_kind" in parts
-        else parts
-    )
-    if percentile_parts is not None and len(percentile_parts):
-        largest = percentile_parts.sort_values("volume_m3", ascending=False).iloc[0]
-        found.append(
-            f"{len(percentile_parts)} measured parts in {len([b for b in bodies if str(b.get('level_kind') or 'percentile') != 'absolute'])} "
-            f"body surfaces; the largest is {float(largest.get('volume_m3') or 0):,.0f} m3 with its top "
-            f"{float(largest.get('depth_to_top_m') or 0):,.0f} m below ground."
-        )
-    if ip_inversion is not None and not getattr(ip_inversion, "is_empty", True):
-        zones = sum(len(line.zones) for line in ip_inversion.lines)
-        found.append(
-            f"IP: {len(ip_inversion.lines)} line(s) inverted in-house, {zones} chargeable zone(s)."
-        )
-    if geomodel is not None:
-        check = geomodel.manifest.get("drill_check", {})
-        found.append(
-            f"Geological model: {len(geomodel.units)} units; {check.get('agree', 0)} of "
-            f"{check.get('holes', 0)} logged historical holes agree with it on the bedrock kind."
-        )
-    if historical is not None and len(getattr(historical, "collars", [])):
-        found.append(f"{len(historical.collars)} historical holes located and drawn.")
-
-    proposed = []
-    if followup is not None and not followup.is_empty:
-        trench_m = float(followup.trenches["length_m"].sum()) if len(followup.trenches) else 0.0
-        hole_m = float(followup.collars["planned_depth_m"].sum()) if len(followup.collars) else 0.0
-        proposed.append(
-            f"{len(followup.trenches)} trenches ({trench_m:,.0f} m) and {len(followup.collars)} scout "
-            f"holes ({hole_m:,.0f} m), from the magnetics alone, for review."
-        )
-        for record in followup.collars.to_dict("records"):
-            proposed.append(
-                f"{record.get('drill_hole_id')}: {float(record.get('planned_depth_m') or 0):,.0f} m at "
-                f"{float(record.get('azimuth_deg') or 0):.0f}/{float(record.get('dip_deg') or 0):.0f} on "
-                f"{record.get('source_part')}, near {record.get('nearest_anomaly') or 'no pick'}."
-            )
-    if anomalies is not None and len(anomalies) and "block_id" in anomalies:
-        stranded = anomalies[anomalies["block_id"] == anomalies_module.GROUND_BLOCK_ID]
-        if len(stranded):
-            proposed.append(
-                f"{len(stranded)} of the picks come from the walking survey on ground no flight covered, "
-                "so no inversion block and no proposed hole rests on them; extending the flight over that "
-                "ground is the cheapest way to bring them into the model."
-            )
-
-    return _text_pages(
-        "Summary: what was surveyed, what it found, what it proposes",
-        subtitle,
-        (
-            ("Surveyed", surveyed),
-            ("Found", found),
-            ("Proposed", proposed),
-            ("Standing", [*notes, INTERPRETATION_CAVEAT]),
-        ),
-        1,
-    )
-
-
 def _crop_grid(grid, transform, bounds, *, margin_m: float = 150.0):
     """``(sub-grid, extent)`` of a south-first grid cropped to ``bounds`` plus a margin."""
 
@@ -2817,113 +2777,6 @@ def _instrument_of(path: Path, role: str) -> str:
     if "base" in role:
         return "GEM Systems GSM-19 (base)"
     return "-"
-
-
-def _inventory_page(inventory: dict, subtitle: str, page_number: int) -> pdf_map.PdfPage:
-    """Every source file by system: what was flown, walked, recorded at base, and skipped."""
-
-    content = [
-        "1 1 1 rg",
-        f"0 0 {PAGE_WIDTH:.2f} {PAGE_HEIGHT:.2f} re f",
-        "0 0 0 rg",
-        pdf_map.pdf_text(48, 560, "Survey data inventory: every file read, by system", 15),
-        pdf_map.pdf_text(48, 544, subtitle, 8),
-    ]
-    records = inventory.get("sources", [])
-    airborne = [r for r in records if "airborne" in r["role"]]
-    ground = [r for r in records if "walking" in r["role"] or "ground" in r["role"]]
-    bases = [r for r in records if "base" in r["role"]]
-    others = [r for r in records if r not in airborne and r not in ground and r not in bases]
-    gm = inventory.get("ground_metrics", {})
-    metrics = inventory.get("metrics", {})
-
-    def total(rows, key):
-        return sum(int(r[key]) for r in rows if isinstance(r.get(key), int | float))
-
-    y = 520.0
-    summary = [
-        f"Source folders: {'; '.join(inventory.get('roots', [])) or '-'}.",
-        f"Airborne: {len(airborne)} MagArrow file(s) on {len({r['folder'] for r in airborne})} day(s), "
-        f"{total(airborne, 'lines')} production lines, {total(airborne, 'observations'):,} retained observations.",
-        f"Ground walking: {len(ground)} GEM file(s), {total(ground, 'lines')} lines, {total(ground, 'observations'):,} observations"
-        + (
-            f", {float(gm.get('coverage_area_ha', 0)):,.0f} ha, {float(gm.get('line_spacing_nominal_m', 0)):,.0f} m line spacing, stage {gm.get('stage', '-')}"
-            if gm
-            else ""
-        )
-        + ".",
-        f"Base stations: {len(bases)} GEM proton file(s) on {len({r['folder'] for r in bases})} day(s)"
-        + (
-            f"; base coverage {float(metrics.get('base_coverage_fraction', gm.get('base_coverage_fraction', 0)) or 0):.0%}"
-            if (metrics.get("base_coverage_fraction") or gm.get("base_coverage_fraction"))
-            else ""
-        )
-        + ".",
-        f"Byte-identical copies read once: {inventory.get('duplicates', 0)}. Contractor-derived copies (levelled, gridded) are not acquisition and were not read.",
-    ]
-    for line in summary:
-        for piece in textwrap.wrap(line, 150):
-            content.append(pdf_map.pdf_text(48, y, piece, 7.5))
-            y -= 10
-    y -= 6
-    if inventory.get("blocks"):
-        content.append(
-            pdf_map.pdf_text(
-                48,
-                y,
-                "Flight blocks: the survey was flown in separate blocks, each inverted on its own",
-                8,
-            )
-        )
-        y -= 11
-        for block in inventory["blocks"]:
-            for piece in textwrap.wrap(f"{block.get('title', '')}: {block.get('facts', '')}", 150):
-                content.append(pdf_map.pdf_text(60, y, piece, 6.5))
-                y -= 9
-        y -= 5
-    # Non-airborne files first, one line each.
-    for title, rows in (
-        ("Ground walking survey", ground),
-        ("Base stations", bases),
-        ("Reports and other inputs", others),
-    ):
-        if not rows:
-            continue
-        content.append(pdf_map.pdf_text(48, y, title, 8))
-        y -= 11
-        for r in rows:
-            facts = f"{r['folder']}  {r['file']}  |  {r['system']}"
-            if r.get("lines") is not None:
-                facts += f"  |  {r['lines']} lines, {int(r['observations'] or 0):,} obs"
-            if r.get("disposition"):
-                facts += f"  |  {r['disposition'].replace('_', ' ').lower()}"
-            content.append(pdf_map.pdf_text(60, y, facts[:170], 6.5))
-            y -= 9
-        y -= 4
-    # Airborne files in columns, one line each.
-    if airborne:
-        content.append(
-            pdf_map.pdf_text(
-                48,
-                y,
-                f"Airborne flights ({airborne[0]['system']}), file  |  day  |  lines  |  retained obs  |  acceptance",
-                8,
-            )
-        )
-        y -= 11
-        top = y
-        per_column = max(1, math.ceil(len(airborne) / 2))
-        for column, start in enumerate(range(0, len(airborne), per_column)):
-            x = 48 + column * 396
-            yy = top
-            for r in airborne[start : start + per_column]:
-                text = f"{r['file'][:26]:<26} {r['folder']:>10} {str(r.get('lines') or '-'):>4} {int(r['observations'] or 0):>7,} {r['acceptance'].replace('_', ' ').lower()[:26]}"
-                content.append(pdf_map.pdf_text(x, yy, text, 5.6))
-                yy -= 7.2
-                if yy < 40:
-                    break
-        y = top - per_column * 7.2
-    return pdf_map.PdfPage("\n".join(content), {})
 
 
 def _sources_page(

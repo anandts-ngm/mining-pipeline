@@ -216,7 +216,7 @@ def test_pick_anomalies_finds_the_synthetic_body_with_coordinates(boundary, line
 def test_write_anomaly_atlas_renders_one_page_per_grid_plus_the_table(tmp_path, boundary, lines):
     grids = _synthetic_grids()
     picks = anomalies.pick_anomalies(grids, TRANSFORM, boundary, epsg=EPSG)
-    atlas = magnetic_atlas.write_anomaly_atlas(
+    atlas, *side_reports = magnetic_atlas.write_anomaly_atlas(
         tmp_path,
         "XV022954_Test",
         project_name="Darhan Suujiin Hudag",
@@ -235,7 +235,7 @@ def test_write_anomaly_atlas_renders_one_page_per_grid_plus_the_table(tmp_path, 
     assert atlas.name == "XV022954_Test_Phase11_Magnetic_Anomaly_Atlas_v01.pdf"
     # The summary sheet, four grid sheets (the horizontal gradient and the upward continuation
     # stay in the QGIS project only) and the table.
-    assert b"/Count 6" in data
+    assert b"/Count 5" in data
     assert data.count(b"/Subtype /Image") == 4  # one image per grid sheet
     assert b"/SMask" not in data  # no underlay, so the grids are opaque
     assert b"(AN-001)" in data and b"(Anomaly picks with coordinates)" in data
@@ -336,7 +336,7 @@ def test_atlas_with_registered_context_adds_imagery_ratio_and_geology_pages(
 
     grids = _synthetic_grids()
     picks = anomalies.pick_anomalies(grids, TRANSFORM, boundary, epsg=EPSG)
-    atlas = magnetic_atlas.write_anomaly_atlas(
+    atlas, *side_reports = magnetic_atlas.write_anomaly_atlas(
         tmp_path,
         "XV023099_Test",
         project_name="Nergui Undur",
@@ -358,7 +358,7 @@ def test_atlas_with_registered_context_adds_imagery_ratio_and_geology_pages(
     # band-combination composites and the ASTER ratio stay in the QGIS project only.
     # Summary, four grid sheets, the location sheet on the satellite basemap, the sources sheet
     # and the table: composites and ASTER ratios stay in the QGIS project only.
-    assert re.findall(rb"/Count (\d+)", data) == [b"8"]
+    assert re.findall(rb"/Count (\d+)", data) == [b"7"]
     assert data.count(b"/SMask ") == 4  # the four hillshaded grid sheets
     assert (
         b"(Satellite composite T49UFQ_20250527_True with survey lines, geology and anomaly picks)"
@@ -410,7 +410,7 @@ def test_build_atlas_from_an_existing_deliverables_folder(tmp_path, boundary, li
         f"{prefix}_Phase11_Magnetic_Anomaly_Atlas_Manifest_v01.json",
     ]
     assert all(path.is_file() and path.stat().st_size for path in outputs)
-    assert b"/Count 5" in outputs[0].read_bytes()  # summary + three grids + table
+    assert b"/Count 4" in outputs[0].read_bytes()  # three grids + the anomaly table
     picks = gpd.read_file(gpkg, layer="magnetic_anomaly_picks")
     assert len(picks) >= 1 and picks.iloc[0]["block_id"] == "B01"
     sidecar = json.loads(outputs[2].read_text(encoding="utf-8"))
@@ -885,7 +885,7 @@ def test_merged_raster_is_skipped_by_the_grid_loader_but_leads_the_scene(tmp_pat
     # Names tell the reader which survey a drape came from.
     assert magnetic_atlas.field_drape_name(merged) == "Merged residual field (UAV + ground)"
     assert magnetic_atlas.field_drape_name(airborne) == "Residual field, UAV survey only"
-    assert magnetic_atlas.field_drape_name(ground) == "Residual field, ground survey only"
+    assert magnetic_atlas.field_drape_name(ground) == "Residual field, ground walking survey only"
     # And the family name used everywhere is a single constant.
     assert f"Magnetic_{magnetic_atlas.MERGED_TAG}" == magnetic_atlas.RASTER_FAMILIES[0]
 
@@ -1086,46 +1086,6 @@ def test_crop_grid_frames_the_walking_block_and_declines_when_it_is_elsewhere():
     assert magnetic_atlas._crop_grid(grid, TRANSFORM, (0.0, 0.0, 100.0, 100.0)) is None
 
 
-def test_the_summary_carries_on_over_the_page_rather_than_off_it():
-    """A licence-wide run has more to say than one sheet holds, and none of it may be lost."""
-
-    notes = [
-        f"Note {index}: " + "a caveat that runs the width of the sheet " * 3 for index in range(60)
-    ]
-    inventory = {
-        "sources": [
-            {"role": "airborne", "folder": "zuun", "lines": 40, "observations": 120_000},
-        ],
-        "blocks": [{"title": "Flight block B01", "facts": "40 lines"}],
-    }
-
-    pages = magnetic_atlas._summary_pages(
-        "XV023099 Nergui Undur",
-        inventory=inventory,
-        anomalies=None,
-        parts=None,
-        bodies=None,
-        followup=None,
-        ip_inversion=None,
-        geomodel=None,
-        historical=None,
-        merged=None,
-        ground=None,
-        notes=notes,
-    )
-
-    assert len(pages) > 1
-    # PDF text operators escape the brackets, so match the word.
-    assert "continued" in pages[1].content
-    # Every note reached a sheet, and the sheets are numbered on from where the summary starts.
-    text = " ".join(page.content for page in pages)
-    assert text.count("Note 0:") == 1 and text.count("Note 59:") == 1
-    assert all(f"(Page {n})" in page.content for n, page in enumerate(pages, start=1))
-    # The block paragraphs are left to the inventory sheet; the summary just counts them.
-    assert "1 flight block" in text and "0 walking block" in text
-    assert "40 lines" not in text
-
-
 def test_the_regional_plane_is_fitted_inside_each_block_not_across_the_gap_between_them():
     """Two survey blocks kilometres apart are two datums, not one regional trend.
 
@@ -1253,3 +1213,34 @@ def test_one_anomaly_is_picked_once_not_once_per_shoulder(boundary):
             assert np.hypot(east - other_east, north - other_north) >= other_foot / 2.0
     # The ids run without gaps, so a reader is not hunting for a missing anomaly.
     assert list(picks.sort_values("rank")["anomaly_id"]) == ["AN-001", "AN-002"]
+
+
+def test_a_decimated_image_still_covers_the_ground_it_is_drawn_over():
+    """A big grid is shrunk to fit the page, and the shrunken image must not slide.
+
+    Sampling every nth cell drops the remainder at the far edge; the smaller array is then
+    stretched across the full extent, which walks the image against the coverage outlines, the
+    picks and the other system's grid on the same sheet. Averaging in blocks tiles the input
+    exactly, however ragged the last block.
+    """
+
+    # 7 columns in blocks of 3 is the ragged case: 3 + 3 + 1.
+    array = np.arange(35, dtype=float).reshape(5, 7)
+    reduced = magnetic_atlas._block_mean(array, 3)
+
+    assert reduced.shape == (2, 3)
+    # Top-left block is the mean of rows 0-2 and columns 0-2 of the original.
+    assert reduced[0, 0] == pytest.approx(array[0:3, 0:3].mean())
+    # The last column is the remainder on its own, not dropped.
+    assert reduced[0, 2] == pytest.approx(array[0:3, 6].mean())
+    assert reduced[1, 2] == pytest.approx(array[3:5, 6].mean())
+
+    # Cells with no data are ignored rather than poisoning their block.
+    holed = array.copy()
+    holed[0, 0] = np.nan
+    assert magnetic_atlas._block_mean(holed, 3)[0, 0] == pytest.approx(
+        (array[0:3, 0:3].sum() - array[0, 0]) / 8.0
+    )
+    # A block with nothing in it stays empty.
+    empty = np.full((3, 3), np.nan)
+    assert np.isnan(magnetic_atlas._block_mean(empty, 3)[0, 0])

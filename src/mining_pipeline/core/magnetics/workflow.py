@@ -529,6 +529,20 @@ def process_campaign(
                 surface_rgba = magnetic_atlas.residual_rgba(merged["field"])
                 surface_name = "Merged residual field (UAV + ground)"
                 field_drapes = [("Residual field, UAV survey only", airborne_rgba, airborne_extent)]
+                # The walking survey reads at the surface and covers ground no flight reached, so
+                # it earns a drape of its own: inside the merged model its own contrast is set by
+                # the far larger airborne area, and the reader cannot see it by itself.
+                if ground_campaign is not None and "residual_tmi" in ground_campaign.grids:
+                    walked_grid = ground_campaign.grids["residual_tmi"]
+                    field_drapes.append(
+                        (
+                            "Residual field, ground walking survey only",
+                            magnetic_atlas.residual_rgba(walked_grid),
+                            magnetic_atlas.grid_extent(
+                                walked_grid.shape, ground_campaign.transform
+                            ),
+                        )
+                    )
             else:
                 scene_extent, surface_rgba = airborne_extent, airborne_rgba
                 surface_name = "Residual field, UAV survey only"
@@ -560,12 +574,33 @@ def process_campaign(
                 ),
                 surface_name=surface_name,
                 overlays=[
+                    *(
+                        ground.scene_overlays(
+                            ground_campaign.coverage,
+                            ground_campaign.lines,
+                            scene_extent,
+                        )
+                        if ground_campaign is not None
+                        else ()
+                    ),
                     *delivered_vectors.scene_overlays(delivered, bounds=scene_extent),
                     *historical_workings.scene_overlays(historical, scene_extent),
                 ],
                 drillholes=historical_workings.scene_drillholes(historical, scene_extent),
                 geology=geological_model.scene_meshes(geomodel),
-                blocks=bodies.block_summaries(lines, state.metrics),
+                blocks=[
+                    *bodies.block_summaries(lines, state.metrics),
+                    *(
+                        bodies.block_summaries(
+                            ground_campaign.lines,
+                            ground_campaign.metrics,
+                            label="Walking block",
+                            note=bodies.WALKING_NOTE,
+                        )
+                        if ground_campaign is not None
+                        else ()
+                    ),
+                ],
             )
             inversion_outputs = (*inversion_outputs, scene)
             state.metrics["inversion_bodies"] = len(body_records)
@@ -650,7 +685,7 @@ def process_campaign(
         dem_vertical_offset_m=float(settings.dem_vertical_offset_m or 0.0),
         context=atlas_context if link_external_context else None,
     )
-    atlas = magnetic_atlas.write_anomaly_atlas(
+    atlas, *side_reports = magnetic_atlas.write_anomaly_atlas(
         output_dir,
         data_prefix,
         project_name=project_name,
@@ -714,6 +749,7 @@ def process_campaign(
         report,
         map_pdf,
         atlas,
+        *side_reports,
         picks_csv,
         qgis,
         *inversion_outputs,
@@ -959,7 +995,7 @@ def _process_ground_only_campaign(
         dem_vertical_offset_m=float(settings.dem_vertical_offset_m or 0.0),
         context=atlas_context if link_external_context else None,
     )
-    atlas = magnetic_atlas.write_anomaly_atlas(
+    atlas, *side_reports = magnetic_atlas.write_anomaly_atlas(
         output_dir,
         data_prefix,
         project_name=project_name,
@@ -987,6 +1023,7 @@ def _process_ground_only_campaign(
         report,
         map_pdf,
         atlas,
+        *side_reports,
         picks_csv,
         qgis,
         *(ip_support.outputs if ip_support is not None else ()),

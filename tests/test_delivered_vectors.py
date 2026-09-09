@@ -244,7 +244,7 @@ def test_atlas_sheets_carry_the_delivered_outlines(tmp_path):
     picks = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"anomaly_id": [], "pick_basis": []}, geometry=[], crs=f"EPSG:{EPSG}"
     )
-    atlas = magnetic_atlas.write_anomaly_atlas(
+    atlas, *side_reports = magnetic_atlas.write_anomaly_atlas(
         out,
         "XV_Test",
         project_name="Test",
@@ -261,7 +261,7 @@ def test_atlas_sheets_carry_the_delivered_outlines(tmp_path):
         delivered=delivered,
     )
     data = atlas.read_bytes()
-    assert b"/Count 4" in data  # summary, residual sheet with the outlines, anomaly table, sources
+    assert b"/Count 3" in data  # residual sheet with the outlines, anomaly table, sources
     assert b"(Delivered solid \\(positive\\))" in data
     assert b"(Delivered dashed \\(negative\\))" in data
     assert b"(Context layers and their sources)" in data

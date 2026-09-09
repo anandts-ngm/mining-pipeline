@@ -550,6 +550,27 @@ def magnetics_process(
     typer.echo(f"QGIS:         {result.qgis_project}")
 
 
+def _ground_coverage_frames(campaign_dir: Path, prefix: str):
+    """``(coverage, lines)`` for the walking survey, read back from a finished campaign folder.
+
+    Returns ``(None, None)`` for an airborne-only campaign, which the scene overlay treats as
+    nothing to draw.
+    """
+
+    import geopandas as gpd
+
+    gpkg = campaign_dir / f"{prefix}_Phase11_Magnetic_Campaign_Data_v01.gpkg"
+    if not gpkg.is_file():
+        return None, None
+    frames = []
+    for layer in ("ground_magnetic_coverage", "ground_magnetic_lines"):
+        try:
+            frames.append(gpd.read_file(gpkg, layer=layer))
+        except Exception:  # noqa: BLE001 - an airborne-only campaign has neither layer
+            frames.append(None)
+    return frames[0], frames[1]
+
+
 def _previous_exploration_root(cfg) -> Path | None:
     """The licence's previous-exploration folder in the raw archive, when it has one."""
 
@@ -649,7 +670,7 @@ def magnetics_bodies(
 
     from mining_pipeline.core import delivered_vectors
     from mining_pipeline.core.magnetic_processing import resolve_registered_support
-    from mining_pipeline.core.magnetics import MagneticCampaignError, bodies
+    from mining_pipeline.core.magnetics import MagneticCampaignError, bodies, ground
     from mining_pipeline.products import magnetic_atlas, magnetic_followup
     from mining_pipeline.products import magnetics as magnetic_products
 
@@ -688,9 +709,16 @@ def magnetics_bodies(
                 surface_name = magnetic_atlas.field_drape_name(residual)
                 # When the merged field leads, keep the UAV-only field beside it for comparison.
                 airborne = Path(deliverables) / f"{prefix}_Phase11_Magnetic_residual_tmi_v01.tif"
-                if airborne.is_file() and airborne != residual:
-                    rgba, extent = magnetic_atlas.raster_drape(airborne)
-                    extra_drapes.append((magnetic_atlas.field_drape_name(airborne), rgba, extent))
+                walked = (
+                    Path(deliverables) / f"{prefix}_Phase11_Ground_Magnetic_residual_tmi_v01.tif"
+                )
+                # The walking survey gets a drape of its own beside the UAV one: inside the merged
+                # model its contrast is set by the far larger flown area, so it cannot be read
+                # there on its own.
+                for field in (airborne, walked):
+                    if field.is_file() and field != residual:
+                        rgba, extent = magnetic_atlas.raster_drape(field)
+                        extra_drapes.append((magnetic_atlas.field_drape_name(field), rgba, extent))
             # Interpretation delivered beside the survey (a digitised anomaly map, mapped
             # bodies) is copied into the folder and drawn on the ground in the scene.
             delivered = (
@@ -777,6 +805,7 @@ def magnetics_bodies(
                     )
                 )
             proposal = magnetic_followup.load_proposal(Path(deliverables), prefix)
+            walked_coverage, walked_lines = _ground_coverage_frames(Path(deliverables), prefix)
             outputs.append(
                 bodies.write_scene_html(
                     Path(deliverables),
@@ -793,6 +822,7 @@ def magnetics_bodies(
                     context_drapes=drapes,
                     surface_name=surface_name,
                     overlays=[
+                        *ground.scene_overlays(walked_coverage, walked_lines, surface_extent),
                         *delivered_vectors.scene_overlays(delivered, bounds=surface_extent),
                         *historical_workings.scene_overlays(historical, surface_extent),
                     ],
