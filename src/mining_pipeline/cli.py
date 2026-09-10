@@ -616,6 +616,53 @@ def magnetics_atlas(
         typer.echo(str(path))
 
 
+@magnetics_app.command("translate")
+def magnetics_translate(
+    deliverables: Path = typer.Option(
+        ...,
+        "--deliverables",
+        exists=True,
+        file_okay=False,
+        help="A Phase 11 magnetic campaign deliverables folder.",
+    ),
+    language: str = typer.Option(
+        "mn", "--language", help="Language to write, by its glossary in config/glossary_<lang>.csv."
+    ),
+    glossary: Path | None = typer.Option(
+        None, "--glossary", exists=True, dir_okay=False, help="An alternative glossary CSV."
+    ),
+) -> None:
+    """Write Mongolian copies of the QGIS project and the 3-D view beside the English ones.
+
+    The wording comes from ``config/glossary_mn.csv``, which is meant to be corrected by whoever
+    reads the products: fix a term there and run this again. The English originals stay put, so
+    the provenance chain and every file name they carry are unchanged.
+    """
+
+    from mining_pipeline.core import translations
+    from mining_pipeline.core.magnetics import MagneticCampaignError
+
+    try:
+        manifest = sorted(Path(deliverables).glob("*_Phase11_Magnetic_Campaign_Manifest_v01.json"))
+        if not manifest:
+            raise MagneticCampaignError(
+                f"no Phase 11 campaign manifest under {deliverables}; nothing to translate"
+            )
+        prefix = manifest[0].name.removesuffix("_Phase11_Magnetic_Campaign_Manifest_v01.json")
+        written = translations.translate_deliverables(
+            Path(deliverables), prefix, language=language, glossary_file=glossary
+        )
+    except (MagneticCampaignError, FileNotFoundError, OSError, ValueError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+    if not written:
+        typer.secho("nothing to translate: no QGIS project and no 3-D scene", fg="yellow")
+        raise typer.Exit(1)
+    typer.secho(f"{len(written)} file(s) written in {language}.", fg="green")
+    for path in written:
+        typer.echo(str(path))
+
+
 @magnetics_app.command("project")
 def magnetics_project(
     config: Path = _CONFIG_OPT,
