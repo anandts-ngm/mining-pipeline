@@ -60,8 +60,12 @@ class CampaignSettings:
     #: Estimate depth of investigation by re-running the scalar inversion against a second,
     #: non-zero reference model (Oldenburg & Li 1999). Doubles the scalar inversion cost.
     depth_of_investigation: bool = False
-    #: Susceptibility (SI) of the second reference model; the first is zero.
-    doi_reference_susceptibility_si: float = 0.02
+    #: Susceptibility (SI) of the second reference model; the first is zero. ``None`` takes it
+    #: from the recovered model's own p90, which is what keeps the test honest: the pair has to
+    #: bracket values the data could plausibly support. A fixed 0.02 SI against a model whose
+    #: median is 0.00075 pulls the two runs 27x further apart than the model ever goes, and the
+    #: index saturates at 1 everywhere for that reason alone.
+    doi_reference_susceptibility_si: float | None = None
     #: A cell whose normalised model difference exceeds this is "not constrained by the data".
     doi_threshold: float = 0.2
     #: How observations are thinned before inversion. ``index`` keeps every n-th record of the

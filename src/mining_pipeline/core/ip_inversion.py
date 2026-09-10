@@ -52,8 +52,12 @@ class InversionSettings:
     padding_m: float = 1500.0
     dc_relative_error: float = 0.05
     dc_noise_floor_fraction: float = 0.02
-    ip_relative_error: float = 0.10
-    ip_noise_floor_mv_v: float = 1.0
+    #: The receiver reports a repeatability figure per reading (``q``), so the error model
+    #: is per datum rather than one number for the line. A flat 10% + 1 mV/V on a 4-12 mV/V
+    #: line is twenty times the instrument's own q and reaches target misfit on the first
+    #: Gauss-Newton step, which returns the most heavily damped model that fits.
+    ip_relative_error: float = 0.03
+    ip_noise_floor_mv_v: float = 0.2
     max_iterations: int = 20
     doi_reference_factor: float = 3.0
     doi_threshold: float = DOI_DISPLAY_THRESHOLD
@@ -250,6 +254,25 @@ def pseudo_positions(frame) -> tuple[np.ndarray, np.ndarray]:
 
 def _next_power_of_two(value: float) -> int:
     return int(2 ** math.ceil(math.log2(max(value, 2.0))))
+
+
+def _ip_standard_deviation(frame, eta_obs, settings):
+    """Per-datum chargeability uncertainty, as a fraction, from the receiver's own q.
+
+    ``q`` is the spread the instrument saw across its stacks for that reading, in mV/V. It tells
+    a quiet datum from a noisy one, which one number for the whole line cannot, and on ZN-L1 the
+    strong readings are the quiet ones. It is not the whole error - geometry, electrode contact
+    and the 2.5-D approximation are outside it - so it is used above a floor, never below.
+    """
+
+    relative = settings.ip_relative_error * np.abs(eta_obs)
+    floor = settings.ip_noise_floor_mv_v / 1000.0
+    if "q" in frame:
+        q = np.abs(frame["q"].to_numpy(float)) / 1000.0
+        q = np.where(np.isfinite(q), q, floor)
+    else:
+        q = np.full(np.shape(eta_obs), floor)
+    return relative + np.maximum(q, floor)
 
 
 def invert_line(
@@ -457,12 +480,8 @@ def invert_line(
     sim_ip = ip.Simulation2DNodal(
         mesh, survey=ip_survey, sigma=active_map * sigma, etaMap=active_map, storeJ=True
     )
-    ip_data = data.Data(
-        ip_survey,
-        dobs=eta_obs,
-        relative_error=settings.ip_relative_error,
-        noise_floor=settings.ip_noise_floor_mv_v / 1000.0,
-    )
+    eta_std = _ip_standard_deviation(frame, eta_obs, settings)
+    ip_data = data.Data(ip_survey, dobs=eta_obs, standard_deviation=eta_std)
     dmis_ip = data_misfit.L2DataMisfit(data=ip_data, simulation=sim_ip)
     reg_ip = regularization.WeightedLeastSquares(
         mesh,
@@ -508,9 +527,7 @@ def invert_line(
     frame["r_uncertainty_ohm"] = settings.dc_relative_error * np.abs(dobs) + floor
     frame["dc_normalised_residual"] = (dobs - predicted_r) / frame["r_uncertainty_ohm"]
     frame["m_predicted_mv_v"] = predicted_eta * 1000.0
-    frame["m_uncertainty_mv_v"] = (
-        settings.ip_relative_error * np.abs(frame["m_mv_v"]) + settings.ip_noise_floor_mv_v
-    )
+    frame["m_uncertainty_mv_v"] = eta_std * 1000.0
     frame["ip_normalised_residual"] = (frame["m_mv_v"] - frame["m_predicted_mv_v"]) / frame[
         "m_uncertainty_mv_v"
     ]
@@ -591,7 +608,11 @@ def invert_line(
         },
         "ip": {
             "data": "total chargeability M (mV/V) / 1000, resistivity fixed at the DC model",
-            "uncertainty": f"{settings.ip_relative_error:.0%} relative + {settings.ip_noise_floor_mv_v:g} mV/V floor",
+            "uncertainty": (
+                f"{settings.ip_relative_error:.0%} relative + per-datum q above a "
+                f"{settings.ip_noise_floor_mv_v:g} mV/V floor"
+            ),
+            "uncertainty_mv_v_median": float(np.median(eta_std) * 1000.0),
             "iterations": int(opt_ip.iter),
             "phi_d": float(dmis_ip(eta)),
             "target_phi_d": int(len(frame)),

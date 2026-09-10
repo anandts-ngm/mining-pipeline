@@ -367,3 +367,43 @@ def test_chargeable_zones_group_contiguous_columns_inside_the_doi():
     assert zone["chargeability_max_mv_v"] == 15.0 and zone["cells"] == 3
     empty, _t = ip_inversion.chargeable_zones(cells.iloc[:0])
     assert empty.empty
+
+
+def test_the_chargeability_error_model_is_per_datum_and_never_below_its_floor():
+    """One number for the whole line cannot tell a quiet reading from a noisy one.
+
+    The receiver reports a stacking repeatability `q` per reading. On ZN-L1 a flat 10% + 1 mV/V
+    was twenty times the median q, so the inversion reached target misfit on its first
+    Gauss-Newton step and returned the most heavily damped model that fits. q is now the
+    per-datum term - but only above a floor, because geometry, electrode contact and the 2.5-D
+    approximation are not in it.
+    """
+
+    import numpy as np
+    import pandas as pd
+
+    from mining_pipeline.core.ip_inversion import InversionSettings, _ip_standard_deviation
+
+    settings = InversionSettings()
+    assert settings.ip_relative_error == 0.03 and settings.ip_noise_floor_mv_v == 0.2
+
+    frame = pd.DataFrame({"q": [0.008, 0.079, 0.588, np.nan]})
+    eta = np.array([0.004, 0.008228, 0.01205, 0.008])  # mV/V / 1000
+
+    std = _ip_standard_deviation(frame, eta, settings)
+
+    # A quiet reading sits on the floor; a noisy one is weighted down by its own q.
+    assert std[0] == pytest.approx(0.03 * 0.004 + 0.0002)
+    assert std[1] == pytest.approx(0.03 * 0.008228 + 0.0002)
+    assert std[2] == pytest.approx(0.03 * 0.01205 + 0.000588)
+    # A missing q falls back to the floor rather than to zero uncertainty.
+    assert std[3] == pytest.approx(0.03 * 0.008 + 0.0002)
+    assert np.all(std >= 0.0002)
+
+    # And the whole point: the median is far below the flat model it replaces.
+    flat = 0.10 * np.abs(eta) + 0.001
+    assert np.median(std) < np.median(flat) / 2
+
+    # A line whose file carried no q column still inverts, at the floor.
+    bare = _ip_standard_deviation(pd.DataFrame({"x": [1, 2, 3, 4]}), eta, settings)
+    assert np.all(bare == 0.03 * np.abs(eta) + 0.0002)

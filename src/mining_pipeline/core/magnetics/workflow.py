@@ -604,12 +604,23 @@ def process_campaign(
             )
             inversion_outputs = (*inversion_outputs, scene)
             state.metrics["inversion_bodies"] = len(body_records)
-    elif settings.inversion_mode in {"scalar", "both"} and not terrain_samples_complete:
+    elif settings.inversion_mode != "off":
+        # Every skip is recorded, whatever the mode. A provisional campaign declines `auto` on
+        # purpose, but it used to decline it in silence: the run wrote rasters, an atlas and a
+        # QGIS project, reported itself complete and exited 0 with no inversion and nothing
+        # saying so. The reason differs; the obligation to state it does not.
         state.checks["inversion_completed"] = False
-        state.gaps.append(
-            "The explicitly requested inversion was not run because observation elevations "
-            "cannot be referenced to a complete terrain surface."
-        )
+        if not terrain_samples_complete:
+            state.gaps.append(
+                "The requested inversion was not run because observation elevations cannot be "
+                "referenced to a complete terrain surface."
+            )
+        else:
+            state.gaps.append(
+                "No inversion was run: this campaign is provisional and the inversion mode was "
+                f"{settings.inversion_mode!r}, which does not request one. Pass "
+                "--inversion both (or scalar) to invert."
+            )
 
     target_coverage = _target_coverage(targets, coverage, production)
     provenance = _provenance(inputs, exports, lines, observations, ground_campaign)
@@ -911,10 +922,12 @@ def _process_ground_only_campaign(
         "tie-line levelling, terrain clearance and production acceptance were not evaluated; "
         "every product is provisional and non-scoring."
     )
-    if settings.inversion_mode in {"scalar", "both"}:
+    if settings.inversion_mode != "off":
+        # Same obligation as the airborne path: `inversion_completed` is already False above,
+        # and a reader who never passed --inversion has no way to learn that from the products.
         state.gaps.append(
-            "The explicitly requested inversion was not run because ground-only campaigns are "
-            "not inverted."
+            "No inversion was run: a ground-only campaign is not inverted, whatever the "
+            f"inversion mode ({settings.inversion_mode!r}) asks for."
         )
     state.advance(CampaignStage.GEOMETRY_VALID)
     state.advance(CampaignStage.QA_VALID)
@@ -1246,10 +1259,20 @@ def _finite_or(value, default: float) -> float:
 
 
 def _inversion_execution_allowed(*, production: bool, terrain_complete: bool, mode: str) -> bool:
+    """Whether to invert at all. Only ``off``, or terrain we cannot stand the data on, says no.
+
+    ``auto`` used to be excluded here while meaning "scalar and vector" everywhere else, so the
+    CLI's own default ran a provisional campaign to completion - rasters, atlas, QGIS project,
+    exit 0 - with no inversion and no gap recorded to say so.
+    """
+
     if mode == "off":
         return False
     if production:
         return True
+    # A provisional campaign inverts only when asked for it by name. An hour of inversion on
+    # corrections that are not production-accepted is a cost, and a product people over-read,
+    # so `auto` declines - but it must say so, which is what the caller's gap now does.
     return terrain_complete and mode in {"scalar", "both"}
 
 

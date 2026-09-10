@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import tempfile
 from collections.abc import Sequence
@@ -107,70 +108,91 @@ def run_inversions(
         if settings.depth_of_investigation:
             from scipy.interpolate import NearestNDInterpolator
 
-            reference = float(settings.doi_reference_susceptibility_si)
             # The index needs two models that differ only in their reference. Sparse
             # (focused) models differ everywhere by construction, so the pair is smooth (L2)
-            # and short: the production model is not used for the index.
+            # and short: the production model is not used for the index, and neither is its
+            # scale - the reference comes from the zero-reference run below.
             smooth_iterations = max(6, _iterations(settings, 8) // 2)
-            doi_models = []
             doi_diagnostics: dict[str, object] = {}
-            for doi_reference in (0.0, reference):
-                run_diagnostics: dict[str, object] = {}
-                doi_model, _doi_predicted, _doi_sensitivity = _scalar_inversion(
-                    mesh,
-                    active,
-                    prepared,
-                    diagnostics=run_diagnostics,
-                    settings=settings,
-                    reference_model=np.full(count, doi_reference),
-                    initial_model=np.full(count, max(doi_reference, 1e-4)),
-                    norms=(2.0, 2.0, 2.0, 2.0),
-                    irls_iterations=0,
-                    max_iterations=smooth_iterations,
-                    lower=bound_lower,
-                    upper=bound_upper,
-                )
-                doi_models.append(doi_model)
-                doi_diagnostics[f"reference_{doi_reference:g}"] = run_diagnostics
-            doi = depth_of_investigation_index(doi_models[0], doi_models[1], 0.0, reference)
+            smooth = functools.partial(
+                _doi_smooth_run,
+                mesh,
+                active,
+                prepared,
+                settings=settings,
+                count=count,
+                iterations=smooth_iterations,
+                lower=bound_lower,
+                upper=bound_upper,
+                diagnostics=doi_diagnostics,
+            )
+            smooth_zero = smooth(0.0)
+            reference = _doi_reference(smooth_zero, settings)
             centres = mesh.cell_centers[active]
             topography = np.asarray(prepared["topography"], float)
             surface = NearestNDInterpolator(topography[:, :2], topography[:, 2])(centres[:, :2])
             depth_below_surface = surface - centres[:, 2]
-            summary = doi_depth_summary(
-                doi,
-                depth_below_surface,
-                threshold=float(settings.doi_threshold),
-                bin_m=float(cell),
-            )
-            scalar_fields["doi_index"] = doi
             scalar_fields["depth_below_surface_m"] = depth_below_surface
-            metrics[f"{scope}_doi_constrained_fraction"] = summary["constrained_fraction"]
-            metrics[f"{scope}_doi_depth_m"] = (
-                summary["doi_depth_m"] if summary["doi_depth_m"] is not None else "not reached"
-            )
-            doi_metadata = {
-                "status": "ESTIMATED",
-                "method": (
-                    "Oldenburg & Li (1999): two smooth (L2) scalar inversions of the same data "
-                    "differing only in reference model; index = |m1 - m2| / |ref1 - ref2|, clipped "
-                    "to [0, 1]. The sparse production model is not used: focusing makes its cell "
-                    "values reference-dependent by construction."
-                ),
-                "reference_models_si": [0.0, reference],
-                "threshold": float(settings.doi_threshold),
-                "constrained_fraction": summary["constrained_fraction"],
-                "doi_depth_m": summary["doi_depth_m"],
-                "depth_bin_m": float(cell),
-                "reading": (
-                    "cells with doi_index below the threshold are constrained by the data; "
-                    "doi_depth_m is the depth below surface where fewer than half the cells remain "
-                    "constrained, or null if the whole core depth is constrained"
-                ),
-                "smooth_pair_convergence": doi_diagnostics,
-                "available_proxy": "Jacobian sensitivity",
-                "display_min_sensitivity_percentile": settings.voxel_min_sensitivity_percentile,
-            }
+            if reference is None:
+                # Saying nothing is the honest answer. An index formed against a reference at
+                # the solver's own noise level reports every cell unconstrained whatever the
+                # data say, and that reading is indistinguishable from a real one.
+                doi_metadata = {
+                    "status": "NOT_ESTIMATED",
+                    "reason": (
+                        "the smooth zero-reference inversion recovered no susceptibility scale "
+                        "to set a second reference from, so any index would divide the "
+                        "difference between two near-identical models by a near-zero number"
+                    ),
+                    "smooth_pair_convergence": doi_diagnostics,
+                    "available_proxy": "Jacobian sensitivity",
+                    "display_min_sensitivity_percentile": (
+                        settings.voxel_min_sensitivity_percentile
+                    ),
+                }
+            else:
+                doi = depth_of_investigation_index(smooth_zero, smooth(reference), 0.0, reference)
+                summary = doi_depth_summary(
+                    doi,
+                    depth_below_surface,
+                    threshold=float(settings.doi_threshold),
+                    bin_m=float(cell),
+                )
+                scalar_fields["doi_index"] = doi
+                metrics[f"{scope}_doi_constrained_fraction"] = summary["constrained_fraction"]
+                metrics[f"{scope}_doi_depth_m"] = (
+                    summary["doi_depth_m"] if summary["doi_depth_m"] is not None else "not reached"
+                )
+                doi_metadata = {
+                    "status": "ESTIMATED",
+                    "method": (
+                        "Oldenburg & Li (1999): two smooth (L2) scalar inversions of the same "
+                        "data differing only in reference model; index = |m1 - m2| / "
+                        "|ref1 - ref2|, clipped to [0, 1]. The sparse production model is used "
+                        "for neither the pair nor its scale: focusing makes cell values "
+                        "reference-dependent by construction and overstates the smooth scale."
+                    ),
+                    "reference_models_si": [0.0, reference],
+                    "reference_basis": (
+                        "p90 of the smooth zero-reference run"
+                        if settings.doi_reference_susceptibility_si is None
+                        else "configured"
+                    ),
+                    "threshold": float(settings.doi_threshold),
+                    "constrained_fraction": summary["constrained_fraction"],
+                    "doi_depth_m": summary["doi_depth_m"],
+                    "depth_bin_m": float(cell),
+                    "reading": (
+                        "cells with doi_index below the threshold are constrained by the data; "
+                        "doi_depth_m is the depth below surface where fewer than half the cells "
+                        "remain constrained, or null if the whole core depth is constrained"
+                    ),
+                    "smooth_pair_convergence": doi_diagnostics,
+                    "available_proxy": "Jacobian sensitivity",
+                    "display_min_sensitivity_percentile": (
+                        settings.voxel_min_sensitivity_percentile
+                    ),
+                }
         scalar_path = _write_model(
             mesh,
             active,
@@ -700,6 +722,78 @@ def _survey(prepared):
         standard_deviation=prepared["uncertainty"],
     )
     return survey, observed
+
+
+def _doi_smooth_run(
+    mesh,
+    active,
+    prepared,
+    doi_reference: float,
+    *,
+    settings,
+    count: int,
+    iterations: int,
+    lower: np.ndarray | float,
+    upper: np.ndarray | float,
+    diagnostics: dict,
+) -> np.ndarray:
+    """One smooth (L2) scalar inversion at a fixed reference, for the DOI pair.
+
+    Short, unfocused and identical between the two runs apart from the reference, which is the
+    only difference the index is entitled to attribute to the data.
+    """
+
+    run_diagnostics: dict[str, object] = {}
+    model, _predicted, _sensitivity = _scalar_inversion(
+        mesh,
+        active,
+        prepared,
+        diagnostics=run_diagnostics,
+        settings=settings,
+        reference_model=np.full(count, doi_reference),
+        initial_model=np.full(count, max(doi_reference, 1e-4)),
+        norms=(2.0, 2.0, 2.0, 2.0),
+        irls_iterations=0,
+        max_iterations=iterations,
+        lower=lower,
+        upper=upper,
+    )
+    diagnostics[f"reference_{doi_reference:g}"] = run_diagnostics
+    return model
+
+
+def _doi_reference(smooth_zero_model: np.ndarray, settings) -> float | None:
+    """The second DOI reference, on the scale of the smooth run it will be compared against.
+
+    Oldenburg & Li ask for two references that are plausible alternatives for the model under
+    test. Two ways to get that wrong, and this survey found both. A constant chosen without
+    looking at the data sits above everything the model recovered - 0.02 SI against a median of
+    0.00075 - so both runs are dragged further than the model ever goes and the index saturates
+    at 1 whatever the data say. Taking it from the *sparse* production model is subtler but also
+    wrong: focusing concentrates susceptibility, so its p90 overstates the scale of the smooth
+    pair that actually parameterises the index.
+
+    So the reference comes from the first smooth run, at zero reference, which is the same
+    solver on the same data with the same regularisation as the run it will be differenced
+    against. ``None`` means the smooth model recovered nothing to set a scale from, and a DOI
+    computed against a reference near zero would divide solver noise by solver noise and report
+    the whole block unconstrained - the very artefact this is here to avoid.
+    """
+
+    configured = settings.doi_reference_susceptibility_si
+    if configured is not None:
+        return float(configured)
+    finite = np.asarray(smooth_zero_model, float)
+    finite = finite[np.isfinite(finite)]
+    if not finite.size:
+        return None
+    reference = float(np.percentile(finite, 90.0))
+    # Below this the separation is not meaningfully above what the two runs differ by from
+    # convergence alone, and the index would be noise normalised by noise.
+    scale = float(np.max(np.abs(finite))) if finite.size else 0.0
+    if reference <= 0.0 or reference < 0.01 * scale:
+        return None
+    return reference
 
 
 def depth_of_investigation_index(
