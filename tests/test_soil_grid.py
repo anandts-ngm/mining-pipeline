@@ -307,3 +307,45 @@ def test_grid_series_takes_the_pattern_its_campaign_codes_the_grid_with():
     assert kept == ["NU26-1-SS", "NU-26-77-SS", "NU26-12-1-SS"]
     # The default still belongs to the campaign it was written for.
     assert soil_grid.grid_series(journal)["sample_id"].tolist() == []
+
+
+def test_an_area_with_no_certificate_reports_a_gap_rather_than_crashing():
+    """Kheseg Uul's assays were submitted and not yet issued; Zuun has none at all.
+
+    The empty tables were built from column names alone, which gives every column object
+    dtype - and `tidy[tidy["routine"]]` on an empty object Series is read by pandas as a list
+    of column labels rather than a boolean mask, returning a frame with no columns. Phase 09
+    then died on a missing 'censored' instead of reporting that no assays had arrived.
+    """
+
+    wide, tidy = soil_grid.validate_assays(None, set())
+
+    assert list(tidy.columns) == ["sample_id", "element", "value_ppm", "censored", "routine"]
+    assert tidy["routine"].dtype == bool and tidy["censored"].dtype == bool
+    routine = tidy[tidy["routine"]]
+    assert list(routine.columns) == list(tidy.columns)
+
+    thresholds = soil_grid.percentile_thresholds(routine, elements=("Cu", "Pb"))
+
+    assert list(thresholds["element"]) == ["Cu", "Pb"]
+    assert not thresholds["usable"].any()
+    assert thresholds["n_values"].eq(0).all()
+
+
+def test_an_area_with_no_anomalous_sample_returns_typed_empty_corridors():
+    """`element_suite.str.contains(',')` is asked of this frame, and `[]` is float64."""
+
+    import geopandas as gpd
+
+    points = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"sample_id": [], "Cu_class": []},
+        geometry=gpd.GeoSeries(dtype="geometry"),
+        crs="EPSG:32649",
+    )
+
+    corridors = soil_grid.anomaly_corridors(points, class_columns=("Cu_class",), buffer_m=100.0)
+
+    assert len(corridors) == 0
+    assert corridors["element_suite"].dtype == object
+    # The operation the caller actually performs must not raise on the empty frame.
+    assert corridors["element_suite"].str.contains(",").sum() == 0

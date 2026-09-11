@@ -297,19 +297,21 @@ def anomaly_corridors(
     minimum_rank = class_rank(minimum_class)
     ranks = points[list(class_columns)].map(class_rank) if len(points) else None
     anomalous = points[ranks.max(axis=1) >= minimum_rank] if ranks is not None else points.iloc[:0]
+    import pandas as pd
+
+    # Typed, because a caller asks `element_suite.str.contains(",")` and an empty column built
+    # from `[]` is float64, where `.str` raises. An area whose assays have not come back has
+    # no corridors, and that is a gap to report rather than an AttributeError three phases on.
     empty = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {
-            column: []
-            for column in (
-                "corridor_id",
-                "sample_count",
-                "element_suite",
-                "max_class",
-                "length_m",
-                "width_m",
-                "orientation_deg",
-                "geometry",
-            )
+            "corridor_id": pd.Series(dtype="object"),
+            "sample_count": pd.Series(dtype="int64"),
+            "element_suite": pd.Series(dtype="object"),
+            "max_class": pd.Series(dtype="object"),
+            "length_m": pd.Series(dtype="float64"),
+            "width_m": pd.Series(dtype="float64"),
+            "orientation_deg": pd.Series(dtype="float64"),
+            "geometry": gpd.GeoSeries(dtype="geometry"),
         },
         geometry="geometry",
         crs=points.crs,
@@ -611,8 +613,22 @@ def validate_assays(lab, primaries):
     from mining_pipeline.core import geochem
 
     if lab is None:
-        wide = pd.DataFrame(columns=["sample_id"])
-        tidy = pd.DataFrame(columns=["sample_id", "element", "value_ppm", "censored", "routine"])
+        # Typed, not just named. An empty frame built from column names alone gives every
+        # column object dtype, and `tidy[tidy["routine"]]` on an empty object Series is read
+        # by pandas as a list of column labels rather than a boolean mask - so it returns a
+        # frame with no columns at all, and the next caller fails on a missing `censored`
+        # rather than on the absence of assays. An area awaiting its certificates is a gap to
+        # report, not a crash.
+        wide = pd.DataFrame({"sample_id": pd.Series(dtype="object")})
+        tidy = pd.DataFrame(
+            {
+                "sample_id": pd.Series(dtype="object"),
+                "element": pd.Series(dtype="object"),
+                "value_ppm": pd.Series(dtype="float64"),
+                "censored": pd.Series(dtype="bool"),
+                "routine": pd.Series(dtype="bool"),
+            }
+        )
         return wide, tidy
     tidy = lab.results[lab.results["element"].notna() & ~lab.results["not_analysed"]].copy()
     limits = {analyte.name: analyte.lower_detection_ppm for analyte in lab.analytes}
