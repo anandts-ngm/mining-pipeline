@@ -194,6 +194,11 @@ def build_regular_grid(centres, widths, values, *, cell: float, lattice=None):
         nx, ny, nz = (int(max(1, value)) for value in extent)
     low = centres[finite] - widths[finite] / 2.0
     high = centres[finite] + widths[finite] / 2.0
+    # Hoisted out of the loop below, where `values[finite][index]` re-applied the mask on
+    # every iteration and so copied the whole array once per cell. That is quadratic in the
+    # cell count and invisible at the scale of a test: a 40,000-cell octree took under a
+    # second, and the 405,000-cell geological model took 464.
+    painted = values[finite]
     grid = np.full((nz, ny, nx), np.nan, dtype=float)
     order = np.argsort(-widths[finite].max(axis=1))  # large cells first, refinements overwrite
     starts = np.floor((low - origin) / cell + 1e-6).astype(int)
@@ -205,7 +210,7 @@ def build_regular_grid(centres, widths, values, *, cell: float, lattice=None):
             max(sz, 0) : max(ez, sz + 1),
             max(sy, 0) : max(ey, sy + 1),
             max(sx, 0) : max(ex, sx + 1),
-        ] = values[finite][index]
+        ] = painted[index]
     return grid, tuple(float(value) for value in origin), float(cell)
 
 
