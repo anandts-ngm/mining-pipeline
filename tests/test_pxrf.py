@@ -587,3 +587,19 @@ def test_a_csv_that_is_not_a_backup_is_refused_by_name(tmp_path):
 
     with pytest.raises(pxrf.PXRFError, match="no reading under a 'File #' header"):
         pxrf.read_pxrf(path)
+
+
+def test_the_instrument_backup_is_discoverable_not_only_readable():
+    """Recognising the dialect but not its extension leaves the readings undiscovered.
+
+    Kheseg Uul's phase 06 ingested nothing and blocked its gate for exactly this: the reader
+    handled the backup CSV and the candidate test still only admitted `.xlsx`, so the file was
+    never offered to it.
+    """
+
+    assert pxrf.is_pxrf_workbook_candidate("Results.csv")
+    assert pxrf.is_pxrf_workbook_candidate("NU26_XRF_Sant_20260804.xlsx")
+    # The existing exclusions still hold, whatever the extension.
+    assert not pxrf.is_pxrf_workbook_candidate("~$Results.csv")
+    assert not pxrf.is_pxrf_workbook_candidate("pXRF_summary.csv")
+    assert not pxrf.is_pxrf_workbook_candidate("readme.txt")

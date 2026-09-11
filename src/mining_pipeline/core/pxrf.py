@@ -106,7 +106,13 @@ DEPOSIT_INDICES: dict[str, tuple[str, ...]] = {
 _ELEMENT_FIELD = re.compile(r"^(?P<element>[A-Z][a-z]?|LE) (?P<field>Concentration|Error1s)$")
 
 #: Processed dialect: "Cu_ppm".
-_ELEMENT_PPM = re.compile(r"^(?P<element>[A-Z][a-z]?|LE)_ppm$", re.IGNORECASE)
+#: ``Cu_ppm``, and the same column with the instrument named in front of it. Urtiin Gol's
+#: master database writes ``pXRF_Cu_ppm`` beside ``SGS_Cu_value`` and Kheseg Uul's soil
+#: register writes ``pXRF Cu ppm``, because both carry two analyses per sample; the prefix is
+#: which instrument and the separator is whose spreadsheet, neither a different dialect.
+#: Optional rather than assumed, and a workbook carrying both spellings of one element would
+#: be a contradiction the caller should see rather than a merge.
+_ELEMENT_PPM = re.compile(r"^(?:pXRF[ _])?(?P<element>[A-Z][a-z]?|LE)[ _]ppm$", re.IGNORECASE)
 
 #: Raw-export reading columns. The units column really does carry a leading space.
 #: The instrument backup's own header. ``Name`` carries the sample and ``ID`` is empty in this
@@ -155,6 +161,10 @@ _RAW_META: dict[str, str] = {
 #: Processed-workbook reading columns.
 _PROCESSED_META: dict[str, str] = {
     "Sample_ID": "sample_code",
+    # The contractor's master database keys on Master_ID and keeps the field's own label in
+    # Original_Sample_ID; without this the readings parse and none of them is identified.
+    "Master_ID": "sample_code",
+    "Original_Sample_ID": "field_sample_code",
     "Reading_No": "reading_number",
     "QA_Type": "qa_type",
     "QAQC_Known": "qa_type",
@@ -312,10 +322,18 @@ class VantaExport:
 
 
 def is_pxrf_workbook_candidate(path: str | Path) -> bool:
+    """Whether a file is worth handing to :func:`read_pxrf`.
+
+    ``.csv`` is here for the instrument's own session backup, which is the only dialect that
+    does not arrive as a workbook. Recognising the reader's dialects without recognising the
+    file extension they come in leaves the readings undiscovered, which looks from the outside
+    exactly like an area with no portable-XRF data.
+    """
+
     candidate = Path(path)
     name = candidate.name.casefold()
     return (
-        candidate.suffix.casefold() == ".xlsx"
+        candidate.suffix.casefold() in {".xlsx", ".csv"}
         and not candidate.name.startswith("~$")
         and not any(token in name for token in ("summary", "template", "superseded"))
     )
@@ -676,6 +694,11 @@ def read_screening_workbook(path: str | Path, *, projected_epsg: int | None = No
             workbook = pd.ExcelFile(path)
         except Exception as exc:  # noqa: BLE001 - converted to the reader's domain error below
             raise PXRFError(f"cannot inspect pXRF workbook {path.name}: {exc}") from exc
+        # The richest table, not the first one. A campaign workbook can carry a short
+        # selection extract - Kheseg Uul's `Au_Final_15`, fifteen rows - ahead of the register
+        # it was drawn from, and taking the first match reports 15 readings of 333 without
+        # complaining about either.
+        best: tuple[int, int] = (0, 0)
         for sheet in workbook.sheet_names:
             preview = pd.read_excel(workbook, sheet_name=sheet, header=None, nrows=12)
             for header, row in enumerate(preview.itertuples(index=False, name=None)):
@@ -683,10 +706,11 @@ def read_screening_workbook(path: str | Path, *, projected_epsg: int | None = No
                     continue
                 candidate = pd.read_excel(workbook, sheet_name=sheet, header=header)
                 candidate_columns = _ppm_columns(candidate)
-                if candidate_columns:
-                    frame, columns = candidate, candidate_columns
-                    break
-            if columns:
+                if not candidate_columns:
+                    continue
+                rank = (len(candidate), len(candidate_columns))
+                if rank > best:
+                    best, frame, columns = rank, candidate, candidate_columns
                 break
     if not columns:
         raise PXRFError(f"pXRF workbook {path.name} carries no '<element>_ppm' columns")
