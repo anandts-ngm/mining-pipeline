@@ -1,0 +1,223 @@
+"""Data rasters rendered to colour, so a GeoTIFF looks outside QGIS like it does inside it.
+
+Every grid this pipeline writes is a single band of float: susceptibility in SI, a derivative
+in nT/m, a slope in degrees. QGIS makes them legible by applying a ramp and a stretch at draw
+time, and that styling lives in the project rather than in the file - so the same GeoTIFF
+opened in an image viewer, pasted into a report, or sent to somebody without the project is a
+flat grey rectangle, and usually a black one, because a float band stretched over the whole
+float range has no contrast at all.
+
+This writes the ramp into the pixels: a three-band uint8 GeoTIFF, georeferenced exactly as
+its source, with nodata carried as an alpha band so transparent stays transparent. It is a
+picture, not data - the values are gone and the original stays beside it - which is why the
+stretch that produced it is written into the file's own metadata rather than left implicit.
+
+Which ramp is not a choice made here: ``color_ramps.ROLES`` fixes one ramp per kind of
+quantity across the whole project, so a magnitude is spectral wherever it appears and a signed
+quantity is diverging, and a reader who has learnt one sheet can read the next.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from mining_pipeline.core import color_ramps
+
+__all__ = [
+    "RenderedRaster",
+    "render_rgb",
+    "role_for",
+]
+
+
+def _token(*words: str) -> str:
+    r"""Match a whole acronym in a filename.
+
+    ``\b`` cannot do this: an underscore is a word character, so ``\bdtm\b`` never matches
+    ``Drone_DTM_0.5m`` and every terrain product fell through to the default ramp instead.
+    The boundary that matters in these names is a letter, not a word character.
+    """
+
+    return "|".join(rf"(?<![a-z]){word}(?![a-z])" for word in words)
+
+
+#: Filename fragment -> the kind of quantity it holds, and therefore its ramp. Ordered: the
+#: first match wins, so the specific patterns come before the general ones.
+_ROLE_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"hillshade|shaded_relief", "hillshade"),
+    (r"aspect", "direction"),
+    # Upward continuation is the residual field carried to height - still a signed field,
+    # not a magnitude. Rendered as one it came out all-negative on a spectral ramp, which
+    # reads as "weak everywhere" rather than as a polarity map.
+    (
+        r"reduced_to_pole|residual_tmi|first_vertical_derivative|tilt_derivative|upward",
+        "signed",
+    ),
+    (rf"curvature|local_relief|topographic_position|{_token('lrm', 'tpi')}", "signed"),
+    (r"remanent|induced", "signed"),
+    (rf"elevation|terrain|{_token('dtm', 'dsm', 'dem')}", "elevation"),
+    (r"analytic_signal|horizontal_gradient|amplitude|susceptibility", "magnitude"),
+    (rf"slope|roughness|{_token('tri')}", "magnitude"),
+)
+
+#: Percentile stretch. A magnetic grid has outliers by construction - a pick is an outlier -
+#: and stretching to the true min/max hands the whole ramp to a handful of pixels.
+LOW_PERCENTILE = 2.0
+HIGH_PERCENTILE = 98.0
+
+
+@dataclass(frozen=True)
+class RenderedRaster:
+    """One rendered picture and the stretch that made it."""
+
+    path: Path
+    source: Path
+    role: str
+    ramp: str
+    minimum: float
+    maximum: float
+    width: int
+    height: int
+    transparent_pixels: int
+
+
+def role_for(path: str | Path) -> str:
+    """The quantity kind a raster holds, from its name; ``magnitude`` when nothing matches."""
+
+    name = Path(path).name.casefold()
+    for pattern, role in _ROLE_PATTERNS:
+        if re.search(pattern, name):
+            return role
+    return "magnitude"
+
+
+def _limits(values: np.ndarray, role: str) -> tuple[float, float]:
+    """The stretch: symmetric about zero for a signed quantity, percentile otherwise.
+
+    A diverging ramp only reads correctly when its midpoint is zero. Stretching a signed
+    grid to its own 2nd and 98th percentiles puts the colour break at whatever the data's
+    middle happens to be, which draws a polarity boundary that is not there.
+    """
+
+    finite = values[np.isfinite(values)]
+    if finite.size == 0:
+        return (0.0, 1.0)
+    low = float(np.percentile(finite, LOW_PERCENTILE))
+    high = float(np.percentile(finite, HIGH_PERCENTILE))
+    if role == "signed":
+        bound = max(abs(low), abs(high))
+        if bound <= 0:
+            bound = 1.0
+        return (-bound, bound)
+    if role == "direction":
+        # Aspect is a compass bearing; its range is the circle, not its own percentiles.
+        return (0.0, 360.0)
+    if high <= low:
+        high = low + (abs(low) or 1.0) * 1e-6
+    return (low, high)
+
+
+def render_rgb(
+    source: str | Path,
+    destination: str | Path,
+    *,
+    role: str | None = None,
+    minimum: float | None = None,
+    maximum: float | None = None,
+    band: int = 1,
+) -> RenderedRaster:
+    """Write ``source``'s band as a colour GeoTIFF with the project's ramp for its quantity."""
+
+    import rasterio
+    from rasterio.enums import ColorInterp
+
+    source = Path(source)
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    role = role or role_for(source)
+    ramp = color_ramps.ROLES.get(role, "spectral") if role != "hillshade" else "greyscale"
+
+    with rasterio.open(source) as reader:
+        values = reader.read(band, masked=True).astype("float32").filled(np.nan)
+        profile = reader.profile
+        transform, crs = reader.transform, reader.crs
+
+    low = minimum if minimum is not None else None
+    high = maximum if maximum is not None else None
+    if low is None or high is None:
+        stretched = _limits(values, role)
+        low = stretched[0] if low is None else low
+        high = stretched[1] if high is None else high
+    if not (math.isfinite(low) and math.isfinite(high)) or high <= low:
+        low, high = 0.0, 1.0
+
+    valid = np.isfinite(values)
+    position = np.clip((values - low) / (high - low), 0.0, 1.0)
+    position = np.where(valid, position, 0.0)
+
+    if role == "hillshade":
+        grey = np.round(position * 255.0).astype(np.uint8)
+        rgb = np.stack([grey, grey, grey])
+    else:
+        table = color_ramps.lut(ramp, 256)
+        index = np.round(position * 255.0).astype(np.uint8)
+        rgb = np.transpose(table[index], (2, 0, 1))
+
+    alpha = np.where(valid, 255, 0).astype(np.uint8)
+    profile.update(
+        driver="GTiff",
+        dtype="uint8",
+        count=4,
+        nodata=None,
+        photometric="RGB",
+        alpha="unspecified",
+        compress="deflate",
+        predictor=2,
+        tiled=True,
+        blockxsize=512,
+        blockysize=512,
+        transform=transform,
+        crs=crs,
+        BIGTIFF="IF_SAFER",
+    )
+    with rasterio.open(destination, "w", **profile) as writer:
+        writer.write(rgb[0], 1)
+        writer.write(rgb[1], 2)
+        writer.write(rgb[2], 3)
+        writer.write(alpha, 4)
+        writer.colorinterp = [
+            ColorInterp.red,
+            ColorInterp.green,
+            ColorInterp.blue,
+            ColorInterp.alpha,
+        ]
+        # The picture cannot be turned back into numbers, so it carries what made it.
+        writer.update_tags(
+            RENDERED_FROM=source.name,
+            RENDER_ROLE=role,
+            RENDER_RAMP=ramp,
+            RENDER_MIN=f"{low:.6g}",
+            RENDER_MAX=f"{high:.6g}",
+            RENDER_STRETCH=(
+                f"p{LOW_PERCENTILE:g}-p{HIGH_PERCENTILE:g}"
+                if role not in {"signed", "direction"}
+                else ("symmetric about zero" if role == "signed" else "full circle")
+            ),
+            RENDER_NOTE="colour baked in; this is a picture, not data - use the source for values",
+        )
+    return RenderedRaster(
+        path=destination,
+        source=source,
+        role=role,
+        ramp=ramp,
+        minimum=float(low),
+        maximum=float(high),
+        width=int(values.shape[1]),
+        height=int(values.shape[0]),
+        transparent_pixels=int((~valid).sum()),
+    )
