@@ -169,3 +169,65 @@ def test_hillshade_stays_grey(tmp_path):
     with rasterio.open(result.path) as reader:
         red, green, blue = reader.read(1), reader.read(2), reader.read(3)
     assert (red == green).all() and (green == blue).all()
+
+
+def test_upsampling_makes_a_bigger_picture_and_says_it_is_not_a_finer_one(tmp_path):
+    """An 84x84 inversion slice is unusable in a report, and enlarging it in Word is worse.
+
+    Resampling adds no information and the file has to say so, or the next reader takes the
+    render cell for the mesh cell.
+    """
+
+    values = np.linspace(0, 100, 100, dtype="float32").reshape(10, 10)
+    source = _write(tmp_path / "XV_susceptibility.tif", values)
+
+    result = raster_render.render_rgb(source, tmp_path / "out.tif", target_cell_m=2.0)
+
+    with rasterio.open(source) as a, rasterio.open(result.path) as b:
+        assert a.res[0] == 10.0 and b.res[0] == pytest.approx(2.0)
+        assert (b.width, b.height) == (a.width * 5, a.height * 5)
+        # Same ground, not a shifted or grown extent.
+        assert b.bounds.left == pytest.approx(a.bounds.left)
+        assert b.bounds.top == pytest.approx(a.bounds.top)
+        tags = b.tags()
+        assert tags["NATIVE_CELL_M"] == "10"
+        assert tags["RENDER_CELL_M"] == "2"
+        assert "smoother, not finer" in tags["RENDER_RESAMPLING"]
+
+
+def test_a_coarser_target_is_ignored_rather_than_throwing_detail_away(tmp_path):
+    source = _write(
+        tmp_path / "XV_susceptibility.tif", np.arange(100, dtype="float32").reshape(10, 10)
+    )
+
+    result = raster_render.render_rgb(source, tmp_path / "out.tif", target_cell_m=50.0)
+
+    with rasterio.open(result.path) as reader:
+        assert reader.res[0] == 10.0
+        assert reader.tags()["RENDER_RESAMPLING"] == "none"
+
+
+def test_values_are_interpolated_before_colouring_not_after(tmp_path):
+    """Interpolating colours on a rainbow invents hues that are nowhere on the ramp.
+
+    A step from one end of the stretch to the other must pass through the ramp's own middle
+    colours, not blend the two ends into something that reads as a value never measured.
+    """
+
+    values = np.zeros((2, 2), dtype="float32")
+    values[:, 1] = 100.0
+    source = _write(tmp_path / "XV_susceptibility.tif", values)
+
+    result = raster_render.render_rgb(source, tmp_path / "out.tif", target_cell_m=0.25)
+
+    with rasterio.open(result.path) as reader:
+        rgb = np.stack([reader.read(1), reader.read(2), reader.read(3)])
+    table = raster_render.color_ramps.lut("spectral", 256)
+    # Every rendered pixel must be a colour that exists on the ramp.
+    pixels = {
+        tuple(int(v) for v in rgb[:, y, x])
+        for y in range(rgb.shape[1])
+        for x in range(rgb.shape[2])
+    }
+    on_ramp = {tuple(int(v) for v in row) for row in table}
+    assert pixels <= on_ramp

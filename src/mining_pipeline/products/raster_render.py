@@ -130,11 +130,21 @@ def render_rgb(
     minimum: float | None = None,
     maximum: float | None = None,
     band: int = 1,
+    target_cell_m: float | None = None,
 ) -> RenderedRaster:
-    """Write ``source``'s band as a colour GeoTIFF with the project's ramp for its quantity."""
+    """Write ``source``'s band as a colour GeoTIFF with the project's ramp for its quantity.
+
+    ``target_cell_m`` resamples to a finer cell before colouring. It adds no information -
+    an inversion slice on a 25 m mesh knows nothing at 5 m - but an 84 x 84 pixel image is
+    unusable in a report or on a screen, and the alternative is somebody enlarging it in Word
+    with nearest-neighbour and getting blocks. The values are interpolated first and coloured
+    second: interpolating the colours instead would invent hues that are nowhere on the ramp,
+    which on a rainbow reads as a value that was never measured. Both cells go in the tags.
+    """
 
     import rasterio
-    from rasterio.enums import ColorInterp
+    from rasterio.enums import ColorInterp, Resampling
+    from rasterio.warp import reproject
 
     source = Path(source)
     destination = Path(destination)
@@ -146,6 +156,38 @@ def render_rgb(
         values = reader.read(band, masked=True).astype("float32").filled(np.nan)
         profile = reader.profile
         transform, crs = reader.transform, reader.crs
+        native_cell = float(abs(reader.res[0]))
+
+    render_cell = native_cell
+    if target_cell_m is not None and 0 < float(target_cell_m) < native_cell:
+        render_cell = float(target_cell_m)
+        scale = native_cell / render_cell
+        height = int(round(values.shape[0] * scale))
+        width = int(round(values.shape[1] * scale))
+        fine = np.full((height, width), np.nan, dtype="float32")
+        fine_transform = rasterio.Affine(
+            transform.a / scale,
+            transform.b,
+            transform.c,
+            transform.d,
+            transform.e / scale,
+            transform.f,
+        )
+        reproject(
+            source=values,
+            destination=fine,
+            src_transform=transform,
+            src_crs=crs,
+            dst_transform=fine_transform,
+            dst_crs=crs,
+            # Bilinear, not cubic: cubic overshoots at a sharp edge and manufactures values
+            # outside the data's own range, which then colour off the end of the stretch.
+            resampling=Resampling.bilinear,
+            src_nodata=np.nan,
+            dst_nodata=np.nan,
+        )
+        values, transform = fine, fine_transform
+        profile.update(width=width, height=height)
 
     low = minimum if minimum is not None else None
     high = maximum if maximum is not None else None
@@ -207,6 +249,13 @@ def render_rgb(
                 f"p{LOW_PERCENTILE:g}-p{HIGH_PERCENTILE:g}"
                 if role not in {"signed", "direction"}
                 else ("symmetric about zero" if role == "signed" else "full circle")
+            ),
+            NATIVE_CELL_M=f"{native_cell:.6g}",
+            RENDER_CELL_M=f"{render_cell:.6g}",
+            RENDER_RESAMPLING=(
+                "none"
+                if render_cell == native_cell
+                else f"bilinear {native_cell:.4g} m -> {render_cell:.4g} m; smoother, not finer"
             ),
             RENDER_NOTE="colour baked in; this is a picture, not data - use the source for values",
         )
