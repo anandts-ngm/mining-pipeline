@@ -283,6 +283,7 @@ def _licence_section(
     uncarried: Sequence[str] = (),
     licence_manifest: dict | None = None,
     covered: frozenset[str] = frozenset(),
+    interpretation: dict[str, int] | None = None,
 ) -> Section:
     surveyed = [a.name for a in areas if a.magnetics is not None or a.slug.casefold() in covered]
     assayed = [a.name for a in areas if a.geochemistry is not None or a.delivered is not None]
@@ -310,6 +311,23 @@ def _licence_section(
             )
         )
     blocks.append(_survey_table(areas, manifests, licence_manifest, covered))
+    if interpretation:
+        blocks.append(
+            Paragraph(
+                "Licence-wide interpretation derived from the sealed area work, in 00_Licence. "
+                "These are model-derived estimates over ground the surveys covered, not "
+                "measurements of geological boundaries, and each product states the threshold "
+                "it was cut at and the band that threshold is worth:"
+            )
+        )
+        blocks.append(
+            Bullets(
+                items=tuple(
+                    f"{label.replace('_', ' ')}: {count} file(s)"
+                    for label, count in sorted(interpretation.items())
+                )
+            )
+        )
     gaps = [f"{area.name}: {gap}" for area in areas for gap in area.gaps]
     if uncarried:
         gaps.append(
@@ -395,8 +413,15 @@ def build_licence_view(
     output_dir: Path,
     generated_at: str,
     licence_magnetics: Path | None = None,
+    licence_interpretation: Sequence[tuple[str, Path]] = (),
 ) -> LicenceView:
-    """Assemble one delivery folder for a licence and write its combined report."""
+    """Assemble one delivery folder for a licence and write its combined report.
+
+    ``licence_interpretation`` carries licence-wide products derived from the sealed area work
+    - a target-geometry table, a coincidence stack, the historical drilling in 3-D - into
+    ``00_Licence``. They have to be named here rather than written into the delivery by hand,
+    because the first act of a rebuild is to delete the folder.
+    """
 
     root = Path(output_dir)
     sources = [
@@ -406,6 +431,7 @@ def build_licence_view(
         if path is not None
     ]
     sources.extend(Path(path) for area in areas for _label, path in area.supporting)
+    sources.extend(Path(path) for _label, path in licence_interpretation)
     if licence_magnetics is not None:
         sources.append(Path(licence_magnetics))
     _refuse_unsafe_destination(root, sources)
@@ -475,6 +501,13 @@ def build_licence_view(
         uncarried.extend(unreadable)
         qgis.extend(sorted((licence_dir / "magnetics").rglob("*.qgz")))
         scenes.extend(sorted((licence_dir / "magnetics").rglob("*_3D_Scene_*.html")))
+    interpretation: dict[str, int] = {}
+    for label, source in licence_interpretation:
+        carried, unreadable = _copy_tree(Path(source), licence_dir / label)
+        uncarried.extend(unreadable)
+        interpretation[label] = carried
+        qgis.extend(sorted((licence_dir / label).rglob("*.qgz")))
+        scenes.extend(sorted((licence_dir / label).rglob("*_3D_Scene_*.html")))
     report = Report(
         title=f"{licence_name} - geochemistry and geophysics across {len(areas)} areas",
         subtitle=(
@@ -483,7 +516,9 @@ def build_licence_view(
             "Each area is reported on its own ground; nothing is averaged across areas.",
         ),
         sections=(
-            _licence_section(areas, manifests, uncarried, licence_manifest, covered),
+            _licence_section(
+                areas, manifests, uncarried, licence_manifest, covered, interpretation
+            ),
             *(
                 _area_section(
                     area,

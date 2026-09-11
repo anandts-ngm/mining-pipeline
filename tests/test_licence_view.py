@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 
+import pytest
+from docx import Document
+
 from mining_pipeline.products.licence_view import AreaContribution, build_licence_view
 
 
@@ -178,3 +181,51 @@ def test_rebuilding_its_own_delivery_is_allowed(tmp_path):
     )
 
     assert second.report.is_file()
+
+
+def test_licence_wide_interpretation_is_carried_and_reported(tmp_path):
+    """A target table derived from sealed area work belongs in the delivery, not beside it.
+
+    The first act of a rebuild is to delete the delivery folder, so a product written into it
+    by hand is lost on the next build. Naming it here is what makes it survive.
+    """
+
+    interpretation = tmp_path / "derived" / "target_geometry"
+    interpretation.mkdir(parents=True)
+    (interpretation / "targets.csv").write_text("target_id,depth_to_top_m\nT01,60\n", "utf-8")
+    (interpretation / "targets.json").write_text("{}", "utf-8")
+
+    view = build_licence_view(
+        licence_name="Nergui Undur",
+        project_code="XV-023099",
+        areas=(AreaContribution(slug="zuun", name="Zuun"),),
+        output_dir=tmp_path / "delivery",
+        generated_at="2026-09-11",
+        licence_interpretation=(("target_geometry", interpretation),),
+    )
+
+    carried = view.root / "00_Licence" / "target_geometry"
+    assert sorted(path.name for path in carried.iterdir()) == ["targets.csv", "targets.json"]
+    body = "\n".join(p.text for p in Document(str(view.report)).paragraphs)
+    assert "Licence-wide interpretation" in body
+    assert "target geometry: 2 file(s)" in body
+    # And the estimate/measurement distinction is stated where the products are listed.
+    assert "not measurements of geological boundaries" in body
+
+
+def test_an_interpretation_folder_inside_the_delivery_is_refused(tmp_path):
+    """Generating into the delivery is the mistake the rebuild would silently punish."""
+
+    root = tmp_path / "delivery"
+    inside = root / "00_Licence" / "target_geometry"
+    inside.mkdir(parents=True)
+
+    with pytest.raises(ValueError, match="overlaps a source"):
+        build_licence_view(
+            licence_name="Nergui Undur",
+            project_code="XV-023099",
+            areas=(AreaContribution(slug="zuun", name="Zuun"),),
+            output_dir=root,
+            generated_at="2026-09-11",
+            licence_interpretation=(("target_geometry", inside),),
+        )
