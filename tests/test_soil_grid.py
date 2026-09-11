@@ -300,9 +300,9 @@ def test_grid_series_takes_the_pattern_its_campaign_codes_the_grid_with():
         {"sample_id": ["NU26-1-SS", "NU-26-77-SS", "NU26-12-1-SS", "NU26-85-RC", "NU26-1"]}
     )
 
-    kept = soil_grid.grid_series(
-        journal, pattern=r"^[A-Za-z]+\d*-\d+(?:-\d+)?-SS$"
-    )["sample_id"].tolist()
+    kept = soil_grid.grid_series(journal, pattern=r"^[A-Za-z]+\d*-\d+(?:-\d+)?-SS$")[
+        "sample_id"
+    ].tolist()
 
     assert kept == ["NU26-1-SS", "NU-26-77-SS", "NU26-12-1-SS"]
     # The default still belongs to the campaign it was written for.

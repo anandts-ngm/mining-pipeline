@@ -238,33 +238,53 @@ def decay_diagnostics(frame):
                 "physical",
             ]
         )
+    # Each curve is assessed at its own length. Truncating every reading to the shortest one
+    # in the file would compute a twenty-window decay from two windows, collapsing its ratio
+    # toward 1.0 and turning a clean decay into a borderline call; and one blank window cell
+    # would make the stack ragged and lose the diagnostic for every other reading.
     curves = [_windows(value) for value in frame["window_m_mv_v"]]
-    width = min((len(c) for c in curves if len(c)), default=0)
-    if width < 2:
+    if not any(len(curve) >= 2 for curve in curves):
         raise ValueError("decay windows are absent or too short to assess")
-    stack = np.array([c[:width] for c in curves], dtype=float)
-    steps = np.diff(stack, axis=1)
-    monotone = (steps <= 0).sum(axis=1) / steps.shape[1]
-    span = max(1, min(3, width // 2))
-    early = stack[:, :span].mean(axis=1)
-    late = stack[:, -span:].mean(axis=1)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        ratio = np.where(late != 0, early / late, np.nan)
-    negative = (stack < 0).any(axis=1)
-    rises = late > early
-    return pd.DataFrame(
-        {
-            "reading": frame.get("reading", pd.RangeIndex(len(frame))),
-            "windows": width,
-            "monotone_fraction": monotone,
-            "early_mv_v": early,
-            "late_mv_v": late,
-            "decay_ratio": ratio,
-            "has_negative_window": negative,
-            "rises": rises,
-            "physical": (~negative) & (~rises) & (monotone >= MONOTONE_FRACTION_FLOOR),
-        }
+    rows = []
+    for curve in curves:
+        values = np.asarray(curve, dtype=float)
+        if values.size < 2:
+            # A reading whose windows are missing or unreadable is reported as unassessable
+            # rather than dropped: the count of readings has to keep matching the file.
+            rows.append((values.size, np.nan, np.nan, np.nan, np.nan, False, False, False))
+            continue
+        steps = np.diff(values)
+        span = max(1, min(3, values.size // 2))
+        early = float(values[:span].mean())
+        late = float(values[-span:].mean())
+        monotone = float((steps <= 0).sum() / steps.size)
+        negative = bool((values < 0).any())
+        rises = bool(late > early)
+        rows.append(
+            (
+                int(values.size),
+                monotone,
+                early,
+                late,
+                float(early / late) if late != 0 else np.nan,
+                negative,
+                rises,
+                (not negative) and (not rises) and monotone >= MONOTONE_FRACTION_FLOOR,
+            )
+        )
+    columns = (
+        "windows",
+        "monotone_fraction",
+        "early_mv_v",
+        "late_mv_v",
+        "decay_ratio",
+        "has_negative_window",
+        "rises",
+        "physical",
     )
+    table = pd.DataFrame(rows, columns=list(columns))
+    table.insert(0, "reading", list(frame.get("reading", pd.RangeIndex(len(frame)))))
+    return table
 
 
 def _windows(value) -> list[float]:

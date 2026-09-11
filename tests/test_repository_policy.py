@@ -123,7 +123,7 @@ def test_reviewed_methodology_documents_are_secret_free() -> None:
 
 
 def test_consolidated_repository_documents_are_exact_and_secret_free() -> None:
-    assert len(APPROVED_REPOSITORY_DOCUMENTS) == 7
+    assert len(APPROVED_REPOSITORY_DOCUMENTS) == 8
     assert artifact_violations(REPOSITORY_ROOT, APPROVED_REPOSITORY_DOCUMENTS) == ()
     for path in APPROVED_REPOSITORY_DOCUMENTS:
         candidate = REPOSITORY_ROOT / Path(path.as_posix())

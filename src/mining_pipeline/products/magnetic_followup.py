@@ -582,6 +582,8 @@ def _doi_of(core) -> float | None:
     import math
 
     value = core.get("doi_constrained_fraction") if hasattr(core, "get") else None
+    if not isinstance(value, int | float | str):
+        return None
     try:
         number = float(value)
     except (TypeError, ValueError):

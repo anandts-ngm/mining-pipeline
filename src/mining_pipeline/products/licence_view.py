@@ -19,6 +19,7 @@ registers the phases and campaigns already sealed.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -88,6 +89,38 @@ class LicenceView:
     uncarried: tuple[str, ...] = field(default_factory=tuple)
 
 
+#: Written into every delivery root. A rebuild replaces a folder only if it finds this, so
+#: an output_dir aimed by accident at an archive or a results root is refused rather than
+#: recursively deleted before anything has been validated.
+_MARKER = ".licence-view"
+
+
+def _refuse_unsafe_destination(root: Path, sources: Sequence[Path]) -> None:
+    """Refuse to build into anything but an empty folder or a previous delivery.
+
+    The first act of building is to remove what is there. That is safe for a folder this
+    function wrote and unsafe for everything else, so the two are told apart by a marker
+    rather than by hoping the caller passed the right path.
+    """
+
+    resolved = root.expanduser().resolve(strict=False)
+    for source in sources:
+        other = Path(source).expanduser().resolve(strict=False)
+        if resolved == other or resolved in other.parents or other in resolved.parents:
+            raise ValueError(
+                f"delivery root overlaps a source it is being built from: {resolved} ; {other}"
+            )
+    if not resolved.exists():
+        return
+    if not resolved.is_dir():
+        raise ValueError(f"delivery root is not a directory: {resolved}")
+    if any(resolved.iterdir()) and not (resolved / _MARKER).is_file():
+        raise ValueError(
+            f"delivery root is not empty and was not written by this product: {resolved}. "
+            "Remove it deliberately, or build into a new folder."
+        )
+
+
 def _copy_tree(source: Path, destination: Path) -> tuple[int, tuple[str, ...]]:
     """Copy a folder, carrying what the platform can read and naming what it cannot.
 
@@ -102,18 +135,22 @@ def _copy_tree(source: Path, destination: Path) -> tuple[int, tuple[str, ...]]:
         return (0, ())
     copied = 0
     unreadable: list[str] = []
-    for item in sorted(source.rglob("*")):
-        try:
-            relative = item.relative_to(source)
-            if item.is_dir():
-                (destination / relative).mkdir(parents=True, exist_ok=True)
-                continue
-            target = destination / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(item, target)
-            copied += 1
-        except OSError:
-            unreadable.append(str(item))
+
+    def _unwalkable(error: OSError) -> None:
+        # An over-length path fails during traversal, not during the copy, so a walk that
+        # materialises its whole tree first defeats the tolerance this function is for.
+        unreadable.append(str(getattr(error, "filename", "") or source))
+
+    for directory, _subdirs, names in os.walk(source, onerror=_unwalkable):
+        for name in sorted(names):
+            item = Path(directory) / name
+            try:
+                target = destination / item.relative_to(source)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(item, target)
+                copied += 1
+            except OSError:
+                unreadable.append(str(item))
     return (copied, tuple(unreadable))
 
 
@@ -247,9 +284,7 @@ def _licence_section(
     licence_manifest: dict | None = None,
     covered: frozenset[str] = frozenset(),
 ) -> Section:
-    surveyed = [
-        a.name for a in areas if a.magnetics is not None or a.slug.casefold() in covered
-    ]
+    surveyed = [a.name for a in areas if a.magnetics is not None or a.slug.casefold() in covered]
     assayed = [a.name for a in areas if a.geochemistry is not None or a.delivered is not None]
     blocks: list = [
         Paragraph(
@@ -364,9 +399,25 @@ def build_licence_view(
     """Assemble one delivery folder for a licence and write its combined report."""
 
     root = Path(output_dir)
+    sources = [
+        Path(path)
+        for area in areas
+        for path in (area.magnetics, area.geochemistry, area.delivered, area.delivered_geophysics)
+        if path is not None
+    ]
+    sources.extend(Path(path) for area in areas for _label, path in area.supporting)
+    if licence_magnetics is not None:
+        sources.append(Path(licence_magnetics))
+    _refuse_unsafe_destination(root, sources)
     if root.exists():
         shutil.rmtree(root)
     root.mkdir(parents=True)
+    (root / _MARKER).write_text(
+        "Written by mining_pipeline.products.licence_view. Its presence is what allows "
+        "a rebuild to replace this folder; without it the delivery refuses to delete "
+        "anything.\n",
+        encoding="utf-8",
+    )
 
     licence_manifest = _manifest(licence_magnetics)
     covered = _covered_slugs(licence_manifest)

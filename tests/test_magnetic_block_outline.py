@@ -11,7 +11,7 @@ from mining_pipeline.core.magnetics.interpretation import block_outline
 
 
 def _coverage(*block_ids: str) -> gpd.GeoDataFrame:
-    return gpd.GeoDataFrame(
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"block_id": list(block_ids)},
         geometry=[box(0, 0, 100, 100) for _ in block_ids],
         crs="EPSG:32649",

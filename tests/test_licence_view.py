@@ -114,3 +114,67 @@ def test_a_file_the_platform_cannot_read_is_named_rather_than_fatal(tmp_path):
 
     assert (view.root / "01_urtiin_gol" / "delivered_geochemistry" / "kept.csv").is_file()
     assert view.uncarried == ()
+
+
+def test_a_delivery_never_deletes_a_folder_it_did_not_write(tmp_path):
+    """Building starts by removing what is there, which is only safe for its own output.
+
+    An output_dir aimed by accident at an archive would be recursively deleted before
+    anything was validated, so the two are told apart by a marker, not by hope.
+    """
+
+    import pytest
+
+    archive = tmp_path / "raw"
+    archive.mkdir()
+    (archive / "UB125476.CSV").write_text("precious", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="not written by this product"):
+        build_licence_view(
+            licence_name="Nergui Undur",
+            project_code="XV-023099",
+            areas=(AreaContribution(slug="sant", name="Sant"),),
+            output_dir=archive,
+            generated_at="2026-09-11",
+        )
+
+    assert (archive / "UB125476.CSV").read_text(encoding="utf-8") == "precious"
+
+
+def test_a_delivery_refuses_to_build_inside_a_source_it_is_copying(tmp_path):
+    import pytest
+
+    source = tmp_path / "campaign"
+    source.mkdir()
+    (source / "model.vtu").write_text("x", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="overlaps a source"):
+        build_licence_view(
+            licence_name="Nergui Undur",
+            project_code="XV-023099",
+            areas=(AreaContribution(slug="sant", name="Sant", magnetics=source),),
+            output_dir=source / "delivery",
+            generated_at="2026-09-11",
+        )
+
+
+def test_rebuilding_its_own_delivery_is_allowed(tmp_path):
+    areas = (AreaContribution(slug="sant", name="Sant"),)
+    first = build_licence_view(
+        licence_name="Nergui Undur",
+        project_code="XV-023099",
+        areas=areas,
+        output_dir=tmp_path / "delivery",
+        generated_at="2026-09-11",
+    )
+    assert (first.root / ".licence-view").is_file()
+
+    second = build_licence_view(
+        licence_name="Nergui Undur",
+        project_code="XV-023099",
+        areas=areas,
+        output_dir=tmp_path / "delivery",
+        generated_at="2026-09-12",
+    )
+
+    assert second.report.is_file()

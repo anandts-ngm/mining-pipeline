@@ -454,7 +454,7 @@ def test_decay_diagnostics_read_windows_after_a_parquet_round_trip():
     from mining_pipeline.core import ip_inversion
 
     curve = [8.0, 6.0, 5.0, 4.0, 3.0, 2.0]
-    as_text = pd.DataFrame({"reading": [1], "window_m_mv_v": ['[8.0,6.0,5.0,4.0,3.0,2.0]']})
+    as_text = pd.DataFrame({"reading": [1], "window_m_mv_v": ["[8.0,6.0,5.0,4.0,3.0,2.0]"]})
     as_list = pd.DataFrame({"reading": [1], "window_m_mv_v": [curve]})
 
     text = ip_inversion.decay_diagnostics(as_text)
@@ -471,3 +471,53 @@ def test_decay_diagnostics_on_a_frame_without_windows_is_empty_not_an_error():
     from mining_pipeline.core import ip_inversion
 
     assert ip_inversion.decay_diagnostics(pd.DataFrame({"reading": [1]})).empty
+
+
+def test_one_blank_window_cell_does_not_cost_the_whole_file_its_qc():
+    """The reviewer's case: a ragged stack lost the diagnostic for every other reading."""
+
+    import json
+
+    import pandas as pd
+
+    from mining_pipeline.core import ip_inversion
+
+    frame = pd.DataFrame(
+        {
+            "reading": [1, 2, 3],
+            "window_m_mv_v": [
+                json.dumps([10.0 - 0.4 * i for i in range(20)]),
+                None,  # what a blank cell or malformed JSON parses to
+                json.dumps([9.0 - 0.3 * i for i in range(20)]),
+            ],
+        }
+    )
+
+    q = ip_inversion.decay_diagnostics(frame).set_index("reading")
+
+    assert len(q) == 3
+    assert bool(q.loc[1, "physical"]) and bool(q.loc[3, "physical"])
+    # The unreadable one is reported as unassessable, not silently dropped.
+    assert not bool(q.loc[2, "physical"])
+    assert q.loc[2, "windows"] == 0
+
+
+def test_a_short_curve_does_not_truncate_the_readings_beside_it():
+    """Assessing every reading at the shortest length collapses real decays toward 1.0."""
+
+    import json
+
+    import pandas as pd
+
+    from mining_pipeline.core import ip_inversion
+
+    full = [10.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0]
+    frame = pd.DataFrame(
+        {"reading": [1, 2], "window_m_mv_v": [json.dumps(full), json.dumps([5.0, 4.9])]}
+    )
+
+    q = ip_inversion.decay_diagnostics(frame).set_index("reading")
+
+    assert q.loc[1, "windows"] == 10 and q.loc[2, "windows"] == 2
+    # The long curve keeps its real decay instead of being cut to two windows.
+    assert q.loc[1, "decay_ratio"] > 4.0

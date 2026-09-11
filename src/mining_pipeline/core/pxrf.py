@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from hashlib import sha256
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
     import pandas as pd
@@ -730,7 +730,7 @@ def _declared_units(workbook) -> dict[str, str]:
     return {}
 
 
-def _element_sheets(workbook, declared: dict[str, str]) -> dict[str, tuple[str, object]]:
+def _element_sheets(workbook, declared: dict[str, str]) -> dict[str, tuple[str, Any]]:
     """For each declared element, the sheet holding it in the unit that was declared.
 
     A workbook of this dialect keeps its trace elements on one sheet in ppm and its major
@@ -747,14 +747,14 @@ def _element_sheets(workbook, declared: dict[str, str]) -> dict[str, tuple[str, 
     for element, unit in declared.items():
         groups.setdefault(unit.casefold(), set()).add(element)
 
-    carried: list[tuple[set[str], object]] = []
+    carried: list[tuple[set[str], Any]] = []
     for sheet in workbook.sheet_names:
         frame = pd.read_excel(workbook, sheet_name=sheet)
         present = {str(column).strip() for column in frame.columns} & set(declared)
         if present and "File #" in frame.columns:
             carried.append((present, frame))
 
-    chosen: dict[str, tuple[str, object]] = {}
+    chosen: dict[str, tuple[str, Any]] = {}
     claimed: set[str] = set()
     # A sheet holding exactly one unit group is that group's, unambiguously.
     for present, frame in carried:

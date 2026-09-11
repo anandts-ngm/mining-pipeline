@@ -41,7 +41,7 @@ def test_an_inversion_run_without_a_doi_pair_reports_nothing_rather_than_a_defau
 
 
 def test_a_block_summary_states_the_constrained_share_beside_its_fit():
-    lines = gpd.GeoDataFrame(
+    lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"block_id": ["MAG_B01"]},
         geometry=[LineString([(0, 0), (1000, 0)])],
         crs="EPSG:32649",
@@ -65,7 +65,7 @@ def test_a_zero_doi_depth_is_reported_as_a_finding_not_as_zero_metres():
     Printing "to about 0 m" reads as a formatting fault and invites a reader to discount it.
     """
 
-    lines = gpd.GeoDataFrame(
+    lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"block_id": ["MAG_B01"]},
         geometry=[LineString([(0, 0), (1000, 0)])],
         crs="EPSG:32649",
@@ -82,7 +82,7 @@ def test_a_zero_doi_depth_is_reported_as_a_finding_not_as_zero_metres():
 
 
 def test_a_block_without_a_doi_measurement_claims_nothing_about_it():
-    lines = gpd.GeoDataFrame(
+    lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"block_id": ["MAG_B02"]},
         geometry=[LineString([(0, 0), (1000, 0)])],
         crs="EPSG:32649",
@@ -113,3 +113,52 @@ def test_the_collar_schema_carries_the_doi_column():
     from mining_pipeline.products.magnetic_followup import _COLLAR_COLUMNS
 
     assert "target_doi_constrained_fraction" in _COLLAR_COLUMNS
+
+
+def test_a_body_measured_in_one_corner_is_not_reported_as_fully_constrained():
+    """The reviewer's case, and the exact overstatement this function exists to prevent.
+
+    Dividing only by the cells that carry a DOI value turns "we measured one cell of this
+    body and it was constrained" into "the data constrain all of it".
+    """
+
+    grid = np.full((1, 1, 10), 9.0)
+    doi = np.full((1, 1, 10), np.nan)
+    doi[0, 0, 0] = 0.05
+
+    assert constrained_fraction(grid, doi, 1.0, 0.2) == 0.1
+
+
+def test_a_body_with_no_doi_measurement_at_all_is_distinguished_from_an_unconstrained_one():
+    """Unmeasured and unconstrained are different findings and must not share a number."""
+
+    grid = np.full((1, 1, 4), 9.0)
+
+    assert math.isnan(constrained_fraction(grid, np.full((1, 1, 4), np.nan), 1.0, 0.2))
+    # Measured everywhere and constrained nowhere is a real zero, not a missing value.
+    assert constrained_fraction(grid, np.full((1, 1, 4), 0.9), 1.0, 0.2) == 0.0
+
+
+def test_a_doi_cube_with_nan_elsewhere_still_lines_up_with_its_model():
+    """build_regular_grid sizes its lattice from cells with finite values.
+
+    A DOI cube whose NaN fall in different places than the model's would otherwise come back
+    a different shape, and indexing it by the model's mask raises IndexError deep inside the
+    body write - taking every body for that block with it.
+    """
+
+    from mining_pipeline.core.magnetics.bodies import build_regular_grid
+
+    centres = np.array([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [200.0, 0.0, 0.0]])
+    widths = np.full((3, 3), 100.0)
+    values = np.array([1.0, 2.0, 3.0])
+    doi = np.array([0.1, 0.2, np.nan])
+
+    grid, origin, _ = build_regular_grid(centres, widths, values, cell=100.0)
+    doi_grid, _, _ = build_regular_grid(
+        centres, widths, doi, cell=100.0, lattice=(origin, grid.shape)
+    )
+
+    assert doi_grid.shape == grid.shape
+    # And it does not raise, which it did before the lattice was shared.
+    assert 0.0 <= constrained_fraction(grid, doi_grid, 1.0, 0.2) <= 1.0

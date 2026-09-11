@@ -100,7 +100,11 @@ def read_certificates_under(root: str | Path) -> CertificateHarvest:
     """Read every SGS certificate beneath ``root``, sorting out what was never one."""
 
     candidates = tuple(
-        sorted(path for path in Path(root).rglob("*") if path.is_file() and is_sgs_certificate_path(path))
+        sorted(
+            path
+            for path in Path(root).rglob("*")
+            if path.is_file() and is_sgs_certificate_path(path)
+        )
     )
     certificates: list[SgsCertificate] = []
     not_certificates: list[tuple[Path, NotAnSgsCertificate]] = []

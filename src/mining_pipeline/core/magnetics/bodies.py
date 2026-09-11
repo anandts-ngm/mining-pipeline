@@ -147,26 +147,53 @@ def constrained_fraction(grid, doi_grid, level: float, threshold: float) -> floa
     if not inside.any():
         return float("nan")
     doi = np.asarray(doi_grid, dtype=float)[inside]
-    doi = doi[np.isfinite(doi)]
-    if not doi.size:
+    measured = np.isfinite(doi)
+    if not measured.any():
+        # Nothing in this body was measured for depth of investigation. That is not a body
+        # the data fail to constrain, it is a body with no such measurement, and the two must
+        # not be reported as the same number.
         return float("nan")
-    return float((doi <= threshold).mean())
+    # A cell with no DOI value is a cell the data did not resolve, so it belongs in the
+    # denominator. Dividing only by the measured cells reports a body sampled in one corner
+    # as fully constrained, which is the overstatement this function exists to prevent.
+    return float(np.count_nonzero(measured & (doi <= threshold)) / inside.sum())
 
 
-def build_regular_grid(centres, widths, values, *, cell: float):
-    """Paint octree cells onto a regular (z, y, x) grid of ``cell`` metres; NaN where no cell."""
+def build_regular_grid(centres, widths, values, *, cell: float, lattice=None):
+    """Paint octree cells onto a regular (z, y, x) grid of ``cell`` metres; NaN where no cell.
+
+    ``lattice`` is ``(origin, shape)`` from a grid already built, for painting a second
+    quantity onto the same cells. Without it the extent is taken from the cells whose values
+    are finite, which is right for contouring but means two quantities with NaN in different
+    places get different shapes - and a second array that has to line up with the first, a
+    depth-of-investigation cube against the model it describes, then cannot be indexed by it.
+    Given a lattice, an array with no finite value at all is a legitimate "nothing measured
+    here" rather than a model that cannot be contoured, and comes back as all-NaN.
+    """
 
     centres = np.asarray(centres, dtype=float)
     widths = np.asarray(widths, dtype=float)
     values = np.asarray(values, dtype=float)
     finite = np.isfinite(values)
-    if not finite.any():
-        raise MagneticCampaignError("inversion model has no finite cells to contour")
+    if lattice is not None:
+        origin = np.asarray(lattice[0], dtype=float)
+        nz, ny, nx = (int(value) for value in lattice[1])
+        if not finite.any():
+            return (
+                np.full((nz, ny, nx), np.nan, dtype=float),
+                tuple(float(value) for value in origin),
+                float(cell),
+            )
+    else:
+        if not finite.any():
+            raise MagneticCampaignError("inversion model has no finite cells to contour")
+        low = centres[finite] - widths[finite] / 2.0
+        high = centres[finite] + widths[finite] / 2.0
+        origin = np.floor(low.min(axis=0) / cell) * cell
+        extent = np.ceil((high.max(axis=0) - origin) / cell).astype(int)
+        nx, ny, nz = (int(max(1, value)) for value in extent)
     low = centres[finite] - widths[finite] / 2.0
     high = centres[finite] + widths[finite] / 2.0
-    origin = np.floor(low.min(axis=0) / cell) * cell
-    extent = np.ceil((high.max(axis=0) - origin) / cell).astype(int)
-    nx, ny, nz = (int(max(1, value)) for value in extent)
     grid = np.full((nz, ny, nx), np.nan, dtype=float)
     order = np.argsort(-widths[finite].max(axis=1))  # large cells first, refinements overwrite
     starts = np.floor((low - origin) / cell + 1e-6).astype(int)
@@ -682,7 +709,13 @@ def write_scope_bodies(
         doi_grid = (
             None
             if doi_index is None
-            else build_regular_grid(centres, widths, np.asarray(doi_index, dtype=float), cell=cell)[0]
+            else build_regular_grid(
+                centres,
+                widths,
+                np.asarray(doi_index, dtype=float),
+                cell=cell,
+                lattice=(origin, grid.shape),
+            )[0]
         )
         grid = mask_above_terrain(grid, origin, spacing, terrain_of)
         grid = mask_outside_core(grid, origin, spacing, terrain_of, max_depth_m, footprint_geometry)
@@ -1179,7 +1212,9 @@ def bodies_from_models(
                 vector_components=vector_components,
                 inducing_field=inducing_field,
                 doi_index=doi_index,
-                doi_threshold=float(metadata.get("depth_of_investigation", {}).get("threshold", 0.2)),
+                doi_threshold=float(
+                    metadata.get("depth_of_investigation", {}).get("threshold", 0.2)
+                ),
             )
         )
     return tuple(outputs)
