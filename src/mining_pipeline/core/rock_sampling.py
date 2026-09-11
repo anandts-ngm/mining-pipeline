@@ -247,6 +247,12 @@ def read_sampling_journal(path: str | Path):
     journal = pd.concat(frames, ignore_index=True)
     for column in _NUMERIC:
         journal[column] = pd.to_numeric(journal[column], errors="coerce")
+    # Excel hands back a column of Timestamps under `object` dtype when any cell is blank or
+    # text, and GDAL cannot type that - it fails writing the layer with "Cannot cast
+    # DatetimeArray to dtype timedelta64". The reader owns the dtype, so it settles it here
+    # rather than leaving every downstream writer to guess.
+    if "date" in journal.columns:
+        journal["date"] = pd.to_datetime(journal["date"], errors="coerce")
     journal["sample_id"] = journal["sample_id_raw"].map(lambda v: sample_ids.normalise(str(v)))
     journal["control_kind"] = journal["qa_qc"].map(lambda v: classify_reading(v).value)
     return journal

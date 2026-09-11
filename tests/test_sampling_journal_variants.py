@@ -289,3 +289,50 @@ def test_line_spacing_has_a_stable_empty_schema():
         "median_spacing_m",
         "length_m",
     ]
+
+
+def test_a_date_column_comes_back_typed_so_the_layer_can_be_written(tmp_path):
+    """Excel hands back Timestamps under `object` dtype whenever a cell is blank or text.
+
+    GDAL cannot type that column and fails writing the GeoPackage with "Cannot cast
+    DatetimeArray to dtype timedelta64" - three phases away from the workbook that caused it.
+    The reader owns the dtype, so it settles it rather than leaving each writer to guess.
+    """
+
+    workbook = tmp_path / "NU26_all sampling.xlsx"
+    with pd.ExcelWriter(workbook) as writer:
+        pd.DataFrame(
+            [
+                {
+                    "Master Sample ID": "NU-26-85-RC",
+                    "QA_QC": "Routine sample",
+                    "Easting": 683000,
+                    "Northing": 5452000,
+                    "Date": pd.Timestamp("2026-07-20"),
+                    "Sample mode (chip/channel)": "chip",
+                },
+                {
+                    "Master Sample ID": "NU-26-87-RC",
+                    "QA_QC": "Routine sample",
+                    "Easting": 683010,
+                    "Northing": 5452010,
+                    # Blank and text cells are what push the column to object dtype.
+                    "Date": None,
+                },
+                {
+                    "Master Sample ID": "NU-26-88-RC",
+                    "QA_QC": "Routine sample",
+                    "Easting": 683020,
+                    "Northing": 5452020,
+                    "Date": "not a date",
+                },
+            ]
+        ).to_excel(writer, sheet_name="01_rock_chip", index=False)
+
+    journal = rock_sampling.read_sampling_journal(workbook)
+
+    assert pd.api.types.is_datetime64_any_dtype(journal["date"])
+    assert journal["date"].notna().sum() == 1
+    assert journal.loc[journal["sample_id_raw"] == "NU-26-85-RC", "date"].iloc[0] == (
+        pd.Timestamp("2026-07-20")
+    )
