@@ -1,0 +1,17 @@
+{
+  "schema_version": "2.0.0",
+  "extends": "nergui_undur",
+  "survey_area": {
+    "name": "Zuun",
+    "slug": "zuun"
+  },
+  "paths": {
+    "raw_archive": "C:/MINING_PIPELINE_INPUTS/nergui_undur/zuun",
+    "phase11_magnetic_source": [
+      "C:/MINING_PIPELINE_INPUTS/nergui_undur/zuun"
+    ]
+  },
+  "boundary": {
+    "input_no": 6
+  }
+}

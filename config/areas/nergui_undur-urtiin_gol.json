@@ -1,0 +1,33 @@
+{
+  "schema_version": "2.0.0",
+  "extends": "nergui_undur",
+  "survey_area": {
+    "name": "Urtiin Gol",
+    "slug": "urtiin_gol"
+  },
+  "paths": {
+    "raw_archive": "C:/MINING_PIPELINE_INPUTS/nergui_undur/urtiin_gol/raw_canonical",
+    "phase06_capture_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/urtiin_gol/raw_canonical/1. Mapping & Sampling/Daily_points_and_route/Return/2. Urtiin_gol",
+    "phase06_pxrf_sources": [
+      "C:/MINING_PIPELINE_INPUTS/nergui_undur/urtiin_gol/raw_canonical/3. Geochemistry/2. Processed_Data/SGS Result/2. Urtiin Gol/UT_FINAL_GEOCHEMISTRY/01_Master_Database/01_UT_Master_Analytical_Database.xlsx"
+    ],
+    "phase07_geochem_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/urtiin_gol/raw_canonical/3. Geochemistry",
+    "phase07_lab_sources": [
+      "C:/MINING_PIPELINE_INPUTS/nergui_undur/urtiin_gol/raw_canonical/3. Geochemistry/1. Raw_Data/SGS result",
+      "C:/MINING_PIPELINE_INPUTS/nergui_undur/urtiin_gol/raw_canonical/3. Geochemistry/2. Processed_Data/SGS Result/2. Urtiin Gol/UT_FINAL_GEOCHEMISTRY/02_Laboratory_QAQC"
+    ],
+    "phase08_geochem_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/urtiin_gol/raw_canonical/3. Geochemistry",
+    "phase09_lab_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/urtiin_gol/raw_canonical/3. Geochemistry/2. Processed_Data/SGS Result/2. Urtiin Gol/UT_FINAL_GEOCHEMISTRY/01_Master_Database",
+    "phase09_geochem_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/urtiin_gol/raw_canonical/3. Geochemistry",
+    "phase08_pxrf_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/urtiin_gol/raw_canonical/3. Geochemistry/2. Processed_Data/SGS Result/2. Urtiin Gol/UT_FINAL_GEOCHEMISTRY/01_Master_Database/01_UT_Master_Analytical_Database.xlsx",
+    "phase07_journal_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/_licence_wide/raw_canonical/1. Mapping & Sampling/00. Archive/NU26_all_sampling(08 28).xlsx",
+    "phase08_journal_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/_licence_wide/raw_canonical/1. Mapping & Sampling/00. Archive/NU26_all_sampling(08 28).xlsx",
+    "phase09_journal_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/_licence_wide/raw_canonical/1. Mapping & Sampling/00. Archive/NU26_all_sampling(08 28).xlsx"
+  },
+  "boundary": {
+    "input_no": 6
+  },
+  "phase09_soil_grid": {
+    "series_pattern": "^NU26-UT-\\d+-SS$"
+  }
+}
