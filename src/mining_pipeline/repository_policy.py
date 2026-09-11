@@ -273,6 +273,9 @@ APPROVED_REPOSITORY_DOCUMENTS: Mapping[PurePosixPath, str] = MappingProxyType(
             "docs_v2/evidence-decisions.md"
         ): "293a2dae0d29ea8b39d17c6578c5f4f10c5a3f837d6c98accfec36b2a0b49c8b",
         PurePosixPath(
+            "docs_v2/inversion-reference.md"
+        ): "30ed5c8563dc2538c1047d6aad155fee198933ec9a8b3c6f18918ab395124a13",
+        PurePosixPath(
             "docs_v2/magnetics.md"
         ): "f7d3751df8ef6823c8915fbf361f65b31c4e8d4143072a23aa65bd1ea9bfa186",
         PurePosixPath(
