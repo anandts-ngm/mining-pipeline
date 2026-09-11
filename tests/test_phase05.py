@@ -10,6 +10,7 @@ import geopandas as gpd
 import numpy as np
 import pytest
 import rasterio
+from rasterio.enums import ColorInterp, Compression
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
@@ -105,6 +106,66 @@ def _phase04_output(config) -> None:
         crs="EPSG:32647",
     )
     vector_io.write_layer(prospects, target, layer="prospect_candidate_areas")
+
+
+def test_processed_masters_are_selected_and_tracked(tmp_path):
+    campaign = tmp_path / "campaign"
+    processed = tmp_path / "photogrammetry"
+    _raster(campaign / "B1" / "dom.tif", x=314_000, bands=4, dtype="uint8")
+    master = _raster(
+        processed / "B1" / "runs" / "run1" / "master" / "B1_ORTHO_MASTER.tif",
+        x=314_000,
+        bands=4,
+        dtype="uint8",
+    )
+    spec = drone_survey.SurveyLayoutSpec(processed_ortho_root=processed)
+    survey = drone_survey.inspect_survey(campaign, target_epsg=32647, survey=spec)
+    ortho = survey.blocks[0].preferred_ortho
+    assert ortho is not None
+    assert ortho.path == master
+    assert ortho.relative_path == master.as_posix()
+    assert survey.blocks[0].colour_ortho is None
+    before = drone_survey.source_tree_identity(campaign, survey=spec)
+    (master.parent / "qa.json").write_text('{"status":"PASS"}')
+    assert drone_survey.source_tree_identity(campaign, survey=spec) != before
+    master.unlink()
+    with pytest.raises(drone_survey.Phase05DataError, match="missing=\\[1\\]"):
+        drone_survey.inspect_survey(campaign, target_epsg=32647, survey=spec)
+
+
+def test_jpeg_mosaic_preserves_validity_mask(tmp_path):
+    from mining_pipeline.core import raster_writers, vrt_mosaic
+
+    source = tmp_path / "rgba.tif"
+    data = np.full((4, 64, 64), 180, dtype="uint8")
+    data[3] = 255
+    data[3, :16, :16] = 0
+    with rasterio.open(
+        source,
+        "w",
+        driver="GTiff",
+        width=64,
+        height=64,
+        count=4,
+        dtype="uint8",
+        crs="EPSG:32647",
+        transform=from_origin(314_000, 5_096_000, 1, 1),
+        photometric="RGB",
+        alpha="YES",
+    ) as writer:
+        writer.write(data)
+        writer.colorinterp = tuple(ColorInterp(i) for i in (3, 4, 5, 6))
+    destination = tmp_path / "jpeg.tif"
+    raster_writers.write_cog(source, destination, compress="JPEG", quality=90)
+    with rasterio.open(source) as original, rasterio.open(destination) as compressed:
+        assert compressed.compression == Compression.jpeg
+        assert compressed.crs == original.crs
+        assert compressed.transform == original.transform
+        np.testing.assert_array_equal(compressed.dataset_mask(), original.dataset_mask())
+    vrt = tmp_path / "portable.vrt"
+    vrt_mosaic.build_vrt_mosaic((destination,), vrt)
+    with rasterio.open(vrt) as virtual, rasterio.open(destination) as compressed:
+        np.testing.assert_array_equal(virtual.dataset_mask(), compressed.dataset_mask())
 
 
 def test_phase05_postflight_slice_produces_real_outputs(project, monkeypatch):

@@ -57,6 +57,18 @@ def phase_input_candidates(
         )
     elif phase.id == "05":
         candidates.extend(_campaign_candidates(config.phase05_source_root))
+        if config.phase05_survey.processed_ortho_root is not None:
+            candidates.extend(
+                _directory_candidates(
+                    "phase05_processed_orthos",
+                    config.phase05_survey.processed_ortho_root,
+                    selected=lambda path: (
+                        path.name.endswith("_ORTHO_MASTER.tif") or path.suffix == ".json"
+                    ),
+                    considered=lambda path: True,
+                    selection_reason="preview or log; processed master and QA metadata selected",
+                )
+            )
     elif phase.id == "06":
         candidates.extend(
             _directory_candidates(

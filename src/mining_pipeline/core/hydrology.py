@@ -62,7 +62,9 @@ def find_whitebox():
     try:
         whitebox = import_module("whitebox")
         wbt = whitebox.WhiteboxTools()
-        wbt.set_verbose_mode(False)
+        # The setter launches the binary and rewrites its shared settings.json. Discovery must
+        # remain read-only when separate runs or test workers inspect the same installation.
+        wbt.verbose = False
         return wbt
     except Exception:  # noqa: BLE001 - optional dependency, any failure -> unavailable
         return None

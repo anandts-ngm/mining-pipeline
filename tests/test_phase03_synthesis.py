@@ -27,6 +27,16 @@ from mining_pipeline.phases.phase03_geology_synthesis import (
 _MANDATORY = set(EVIDENCE_FIELDS)  # 13 provenance fields + feature_id = 14 columns
 
 
+def test_phase02_support_ramps_render_with_current_palette():
+    from mining_pipeline.core import qgis_project
+    from mining_pipeline.products.geology_synthesis import PHASE02_SUPPORT
+
+    for _marker, _display, ramp in PHASE02_SUPPORT:
+        if ramp not in (None, "rgb"):
+            style = qgis_project.pseudocolor_style(0.0, 100.0, ramp=ramp)
+            assert len(style.ramp) >= 2
+
+
 def _ctx(config, register, *, dry_run=False):
     return RunContext(config=config, register=register, run_id="test03", dry_run=dry_run)
 

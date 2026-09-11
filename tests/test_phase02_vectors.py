@@ -135,6 +135,19 @@ def test_aggregation_factor_only_coarsens():
 
 @pytest.mark.xdist_group("whitebox")
 @pytest.mark.skipif(hydrology.find_whitebox() is None, reason="whitebox not installed")
+def test_whitebox_discovery_does_not_rewrite_installation_settings():
+    tool = hydrology.find_whitebox()
+    settings = Path(tool.exe_path) / "settings.json"
+    if not settings.exists():
+        pytest.skip("Whitebox installation has no settings file")
+    before = (settings.read_bytes(), settings.stat().st_mtime_ns)
+    discovered = hydrology.find_whitebox()
+    assert discovered is not None and not discovered.verbose
+    assert (settings.read_bytes(), settings.stat().st_mtime_ns) == before
+
+
+@pytest.mark.xdist_group("whitebox")
+@pytest.mark.skipif(hydrology.find_whitebox() is None, reason="whitebox not installed")
 def test_contour_resolution_coarsens_contours_and_leaves_streams_alone(tmp_path):
     """The point of the setting: fewer contour vertices, identical flow routing.
 

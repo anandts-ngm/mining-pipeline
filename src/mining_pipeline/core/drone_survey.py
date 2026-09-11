@@ -42,6 +42,7 @@ class SurveyLayoutSpec:
     block_range: tuple[int, int] | None = None
     original_exports_prefix: str = "01_"
     colour_ortho_prefix: str = "02_"
+    processed_ortho_root: Path | None = None
     final_dem_prefix: str = "03_"
 
     @property
@@ -194,6 +195,8 @@ def source_tree_identity(root: Path, *, survey: SurveyLayoutSpec | None = None) 
 
     layout = resolve_layout(root, survey=survey)
     roots = [layout.processed, layout.control, layout.daily_reports]
+    if survey is not None and survey.processed_ortho_root is not None:
+        roots.append(survey.processed_ortho_root)
     records: list[dict[str, object]] = []
     for selected in roots:
         if selected is None:
@@ -204,7 +207,7 @@ def source_tree_identity(root: Path, *, survey: SurveyLayoutSpec | None = None) 
             stat = path.stat()
             records.append(
                 {
-                    "path": path.relative_to(layout.root).as_posix(),
+                    "path": path.resolve().as_posix(),
                     "size_bytes": stat.st_size,
                     "mtime_ns": stat.st_mtime_ns,
                 }
@@ -234,6 +237,23 @@ def inspect_survey(
     layout = resolve_layout(root, survey=spec)
     colour = _colour_ortho_index(layout.colour_orthos)
     block_dirs = _block_directories(layout.original_exports, spec.block_regex)
+    masters: dict[int, Path] = {}
+    if spec.processed_ortho_root is not None:
+        processed_root = spec.processed_ortho_root.expanduser().resolve(strict=True)
+        for path in sorted(processed_root.rglob("*_ORTHO_MASTER.tif")):
+            match = spec.block_regex.match(path.name)
+            if match is None:
+                raise Phase05DataError(f"processed orthomosaic has no block identity: {path}")
+            number = int(match.group(1))
+            if number in masters:
+                raise Phase05DataError(f"multiple processed orthomosaic masters for block {number}")
+            masters[number] = path
+        if set(masters) != set(block_dirs):
+            raise Phase05DataError(
+                f"processed orthomosaic blocks differ from campaign: "
+                f"missing={sorted(set(block_dirs) - set(masters))}, "
+                f"extra={sorted(set(masters) - set(block_dirs))}"
+            )
     if not block_dirs:
         raise Phase05DataError(
             f"Phase 05 processed export contains no block directory matching "
@@ -279,6 +299,9 @@ def inspect_survey(
         dom_path = _one_optional(
             files, lambda path: path.name.casefold() == "dom.tif", "DOM", number
         )
+        dom_path = masters.get(number, dom_path)
+        if number in masters:
+            colour.pop(number, None)
         las_path = _one_optional(
             files,
             lambda path: path.suffix.casefold() in {".las", ".laz"},
@@ -333,7 +356,7 @@ def inspect_raster(path: Path, root: Path) -> RasterMetadata:
     import rasterio
 
     path = Path(path)
-    relative = path.relative_to(root).as_posix()
+    relative = path.relative_to(root).as_posix() if path.is_relative_to(root) else path.as_posix()
     size = path.stat().st_size
     try:
         with rasterio.open(path) as dataset:
@@ -791,6 +814,8 @@ def build_mosaic(
     label: str = "raster",
     bounds: tuple[float, float, float, float] | None = None,
     reuse: Path | None = None,
+    compress: str = "DEFLATE",
+    quality: int | None = None,
 ) -> MosaicResult:
     """Merge per-block rasters into one full-area product.
 
@@ -837,6 +862,13 @@ def build_mosaic(
         plain = Path(temp) / "mosaic.tif"
         datasets = [rasterio.open(item.path) for item in usable]
         try:
+            output_options: dict[str, object] = {"compress": "DEFLATE", "BIGTIFF": "YES"}
+            if compress == "JPEG":
+                if datasets[0].dtypes[0] != "uint8" or datasets[0].count not in (3, 4):
+                    raise Phase05DataError("JPEG viewing mosaics require RGB or RGBA byte imagery")
+                output_options["photometric"] = "RGB"
+                if datasets[0].count == 4:
+                    output_options["alpha"] = "YES"
             merge(
                 datasets,
                 dst_path=plain,
@@ -846,13 +878,13 @@ def build_mosaic(
                 bounds=bounds,
                 resampling=Resampling[resampling],
                 # See raster_writers.write_cog: past 4 GB a classic TIFF fails mid-write.
-                dst_kwds={"compress": "DEFLATE", "BIGTIFF": "YES"},
+                dst_kwds=output_options,
             )
         finally:
             for dataset in datasets:
                 dataset.close()
         raster_writers.write_cog(
-            plain, destination, compress="DEFLATE", overview_resampling="AVERAGE"
+            plain, destination, compress=compress, quality=quality, overview_resampling="AVERAGE"
         )
     merged = inspect_raster(destination, destination.parent)
     if merged.open_status != "pass" or merged.epsg != target_epsg:

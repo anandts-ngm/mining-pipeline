@@ -50,8 +50,8 @@ SYNTHESIS_SYMBOLS: dict[str, tuple[str, float]] = {
 PHASE02_SUPPORT: tuple[tuple[str, str, str | None], ...] = (
     ("ALOS-PALSAR_DEM_12p5m_UTM47N_Clip5km", "Terrain (ALOS-PALSAR DEM)", "terrain"),
     ("ALOS-PALSAR_DEM_12p5m_UTM47N_Hillshade_Az315", "Hillshade 315 deg", None),
-    ("ASTER_Alteration_Support_Class", "ASTER alteration support class", "intensity"),
-    ("ASTER_Porphyry_Target_Score", "ASTER alteration score", "intensity"),
+    ("ASTER_Alteration_Support_Class", "ASTER alteration support class", "spectral"),
+    ("ASTER_Porphyry_Target_Score", "ASTER alteration score", "spectral"),
     ("Sentinel2_Geology_RGB_B12_B08_B03", "Sentinel-2 geological composite", "rgb"),
     ("KOMPSAT2_Pansharpened_Orthobasemap", "KOMPSAT-2 pansharpened basemap", "rgb"),
 )

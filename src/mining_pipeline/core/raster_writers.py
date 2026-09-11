@@ -67,6 +67,7 @@ def write_cog(
     predictor: str | None = None,
     overview_resampling: str = "NEAREST",
     blocksize: int = COG_BLOCKSIZE,
+    quality: int | None = None,
 ) -> Path:
     """Convert a GeoTIFF to a Cloud-Optimized GeoTIFF (tiled + internal overviews +
     compression). ``predictor`` is passed to GDAL as a string ('2' int, '3' float)."""
@@ -89,6 +90,8 @@ def write_cog(
     }
     if predictor is not None:
         opts["PREDICTOR"] = str(predictor)
+    if quality is not None:
+        opts["QUALITY"] = str(quality)
     rio_shutil.copy(src, dst, **opts)
     return dst
 

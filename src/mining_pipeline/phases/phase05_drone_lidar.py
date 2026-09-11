@@ -176,12 +176,20 @@ class Phase05DroneLidar(Phase):
             ctx.config.results_root,
         )
         configured = ctx.config.phase05_survey
+        if configured.processed_ortho_root is not None:
+            drone_survey.validate_source_separation(
+                configured.processed_ortho_root,
+                ctx.config.output_root,
+                ctx.config.runs_root,
+                ctx.config.results_root,
+            )
         spec = drone_survey.SurveyLayoutSpec(
             block_pattern=configured.block_pattern,
             expected_block_count=configured.expected_block_count,
             block_range=configured.block_range,
             original_exports_prefix=configured.original_exports_prefix,
             colour_ortho_prefix=configured.colour_ortho_prefix,
+            processed_ortho_root=configured.processed_ortho_root,
             final_dem_prefix=configured.final_dem_prefix,
         )
         self._survey_spec = spec
@@ -244,6 +252,13 @@ class Phase05DroneLidar(Phase):
                     "project": ctx.config.project.name,
                     "run_id": ctx.run_id,
                     "source_root": str(survey.layout.root),
+                    "processed_ortho_root": str(configured.processed_ortho_root)
+                    if configured.processed_ortho_root is not None
+                    else None,
+                    "ortho_compression": configured.ortho_compression,
+                    "ortho_quality": configured.ortho_quality
+                    if configured.ortho_compression == "JPEG"
+                    else None,
                     "source_tree_metadata_identity": tree_identity,
                     "identity_basis": (
                         "This phase inventory records a fast metadata identity; the run input "
@@ -371,6 +386,8 @@ class Phase05DroneLidar(Phase):
             resolution=configured.ortho_preview_resolution_m,
             resampling="average",
             label="orthomosaic",
+            compress=configured.ortho_compression,
+            quality=configured.ortho_quality if configured.ortho_compression == "JPEG" else None,
         )
         self._mosaics = {"surface": surface, "orthomosaic": ortho}
         self._surface_outputs = (surface.raster.path, height, ortho.raster.path)
@@ -614,18 +631,7 @@ class Phase05DroneLidar(Phase):
         return self.apply_product_contract(report, ctx)
 
     def _regrid_terrain_from_point_clouds(self, ctx: RunContext, survey, root: Path):
-        """Replace the delivered per-block DEM/DSM with models gridded from the point clouds.
-
-        The delivered pair could not be used together. Each dem.tif covered two to three times the
-        area its cloud spans - a quarter to a third of it carried data - and each dsm.tif arrived
-        at its own resolution, 0.051 to 0.100 m across neighbouring blocks, against a uniform 0.5 m
-        DEM. Their elevations were sound to about five centimetres; the coverage and the gridding
-        were not, and no downstream resample repairs that.
-
-        Gridding both from the cloud puts them on one grid at one resolution, which is what makes
-        the object-height model a measurement rather than a resampling artefact. A block with no
-        cloud keeps whatever it was delivered, and says so in the register.
-        """
+        """Grid DTM and DSM on one lattice; retain delivered rasters where clouds are absent."""
 
         import dataclasses
         from concurrent.futures import ProcessPoolExecutor
@@ -650,7 +656,10 @@ class Phase05DroneLidar(Phase):
                 )
             )
 
-        workers = min(vrt_mosaic.worker_count(), max(1, len(pending)))
+        workers = min(
+            vrt_mosaic.worker_count(ctx.config.phase05_survey.terrain_workers),
+            max(1, len(pending)),
+        )
         if pending:
             with ProcessPoolExecutor(max_workers=workers) as pool:
                 futures = {

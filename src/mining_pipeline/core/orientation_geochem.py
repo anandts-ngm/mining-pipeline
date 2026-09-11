@@ -606,3 +606,30 @@ def line_spacing(journal):
         rows,
         columns=("line_id", "stations", "median_spacing_m", "length_m"),
     ).sort_values("line_id", ignore_index=True)
+
+
+def pxrf_thresholds(wide, *, elements: tuple[str, ...]):
+    """Background fences for the pXRF columns that the spatial layer classifies."""
+
+    import pandas as pd
+
+    from mining_pipeline.core import geochem
+
+    columns = [f"{element}_ppm" for element in elements if f"{element}_ppm" in wide.columns]
+    if columns:
+        tidy = (
+            wide[columns]
+            .rename(columns=lambda column: column.removesuffix("_ppm"))
+            .melt(
+                var_name="element",
+                value_name="value_ppm",
+            )
+        )
+        tidy["value_ppm"] = pd.to_numeric(tidy["value_ppm"], errors="coerce")
+        tidy = tidy.dropna(subset=["value_ppm"])
+    else:
+        tidy = pd.DataFrame(columns=["element", "value_ppm"])
+    tidy["censored"] = False
+    thresholds = geochem.element_thresholds(tidy, elements=elements)
+    thresholds.insert(0, "measurement_method", "pXRF")
+    return thresholds

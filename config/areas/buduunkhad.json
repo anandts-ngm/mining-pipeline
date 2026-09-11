@@ -42,6 +42,10 @@
     "path": "config/raw_manifest.csv"
   },
   "phase05_survey": {
+    "processed_ortho_root": "D:/photogrammetry_outputs/buduunkhad",
+    "ortho_compression": "JPEG",
+    "ortho_quality": 90,
+    "terrain_workers": 2,
     "expected_block_count": 79
   },
   "boundary": {

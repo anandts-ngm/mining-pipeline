@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import math
 import os
 from collections.abc import Mapping
@@ -40,6 +41,7 @@ def build_vrt_mosaic(sources: tuple[Path, ...], destination: Path) -> VrtResult 
     """
 
     import rasterio
+    from rasterio.enums import MaskFlags
 
     readable = []
     for path in sources:
@@ -128,6 +130,23 @@ def build_vrt_mosaic(sources: tuple[Path, ...], destination: Path) -> VrtResult 
             if nd is not None:
                 ET.SubElement(source, "NODATA").text = f"{nd:g}"
 
+    if any(
+        MaskFlags.per_dataset in mask_flags
+        for item in readable
+        for mask_flags in _mask_flags(item[0])
+    ):
+        mask_band = ET.SubElement(
+            ET.SubElement(root, "MaskBand"), "VRTRasterBand", {"dataType": "Byte"}
+        )
+        for original_source in root.findall("VRTRasterBand[@band='1']/ComplexSource"):
+            mask_source = copy.deepcopy(original_source)
+            band_node = mask_source.find("SourceBand")
+            if band_node is not None:
+                band_node.text = "mask,1"
+            properties = mask_source.find("SourceProperties")
+            if properties is not None:
+                properties.set("DataType", "Byte")
+            mask_band.append(mask_source)
     ET.indent(root)
     destination.write_bytes(ET.tostring(root, encoding="utf-8", xml_declaration=False))
     return VrtResult(
@@ -137,6 +156,13 @@ def build_vrt_mosaic(sources: tuple[Path, ...], destination: Path) -> VrtResult 
         width=width,
         height=height,
     )
+
+
+def _mask_flags(path: Path):
+    import rasterio
+
+    with rasterio.open(path) as reader:
+        return reader.mask_flag_enums
 
 
 def copy_vrt_rebased(
