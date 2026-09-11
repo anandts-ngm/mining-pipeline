@@ -3,11 +3,79 @@
 from __future__ import annotations
 
 import math
-import warnings
 
 import numpy as np
 
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
+
+
+def derivative_products(
+    data,
+    *,
+    upward_heights_m=(),
+    inclination_deg: float | None = None,
+    declination_deg: float | None = None,
+):
+    """The standard derivative suite from one gridded total-field grid.
+
+    One implementation for every field this campaign grids - per survey block, and the merged
+    UAV-plus-ground field. Two versions of these operators would drift, and the drift would
+    show up as a tilt derivative that disagrees with itself across a survey boundary rather
+    than as a failure anybody could see.
+
+    The field is padded before transforming and unpadded after: a Fourier derivative wraps at
+    the edge, and without the pad every sheet carries a rim of anomalies that are the grid's
+    own boundary. The mean is removed first and added back to the quantities that keep a
+    datum - upward continuation and reduction to the pole - and not to the derivatives, which
+    are differences and have none.
+
+    ``reduced_to_pole`` is computed only when both angles are supplied; the caller decides
+    whether the inducing field is steep enough for the operator to be stable.
+    """
+
+    import warnings
+
+    import harmonica as hm
+    import numpy as np
+    import xrft
+
+    pad = {
+        "northing": max(8, min(64, len(data.coords["northing"]) // 2)),
+        "easting": max(8, min(64, len(data.coords["easting"]) // 2)),
+    }
+    mean = float(data.mean())
+    padded = xrft.pad(data - mean, pad_width=pad)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", category=FutureWarning, module=r"harmonica|xrft")
+        derivative_x = hm.derivative_easting(padded)
+        derivative_y = hm.derivative_northing(padded)
+        derivative_z = hm.derivative_upward(padded)
+        products = {
+            "residual_tmi": data,
+            "first_vertical_derivative": xrft.unpad(derivative_z, pad_width=pad),
+            "horizontal_gradient": xrft.unpad(
+                np.sqrt(derivative_x**2 + derivative_y**2), pad_width=pad
+            ),
+            "analytic_signal": xrft.unpad(
+                np.sqrt(derivative_x**2 + derivative_y**2 + derivative_z**2), pad_width=pad
+            ),
+            "tilt_derivative": np.degrees(xrft.unpad(hm.tilt_angle(padded), pad_width=pad)),
+        }
+        for height in upward_heights_m:
+            products[f"upward_{int(height)}m"] = (
+                xrft.unpad(hm.upward_continuation(padded, height), pad_width=pad) + mean
+            )
+        if inclination_deg is not None and declination_deg is not None:
+            products["reduced_to_pole"] = (
+                xrft.unpad(
+                    hm.reduction_to_pole(
+                        padded, inclination=inclination_deg, declination=declination_deg
+                    ),
+                    pad_width=pad,
+                )
+                + mean
+            )
+    return products
 
 
 def block_outline(coverage, block_id: str):
@@ -36,10 +104,8 @@ def build_interpretation_grids(
     *,
     induced_magnetization_supported: bool,
 ):
-    import harmonica as hm
     import rasterio.features
     import xarray as xr
-    import xrft
     from affine import Affine
     from shapely.geometry import mapping
 
@@ -104,45 +170,16 @@ def build_interpretation_grids(
             coords={"northing": block_y, "easting": block_x},
             dims=("northing", "easting"),
         )
-        pad = {
-            "northing": max(8, min(64, len(block_y) // 2)),
-            "easting": max(8, min(64, len(block_x) // 2)),
-        }
-        mean = float(data.mean())
-        padded = xrft.pad(data - mean, pad_width=pad)
-        with warnings.catch_warnings():
-            warnings.filterwarnings("ignore", category=FutureWarning, module=r"harmonica|xrft")
-            derivative_x = hm.derivative_easting(padded)
-            derivative_y = hm.derivative_northing(padded)
-            derivative_z = hm.derivative_upward(padded)
-            products = {
-                "residual_tmi": data,
-                "first_vertical_derivative": xrft.unpad(derivative_z, pad_width=pad),
-                "horizontal_gradient": xrft.unpad(
-                    np.sqrt(derivative_x**2 + derivative_y**2), pad_width=pad
-                ),
-                "analytic_signal": xrft.unpad(
-                    np.sqrt(derivative_x**2 + derivative_y**2 + derivative_z**2),
-                    pad_width=pad,
-                ),
-                "tilt_derivative": np.degrees(xrft.unpad(hm.tilt_angle(padded), pad_width=pad)),
-            }
-            for height in settings.upward_continuations_m:
-                products[f"upward_{int(height)}m"] = (
-                    xrft.unpad(hm.upward_continuation(padded, height), pad_width=pad) + mean
-                )
-            if rtp_computed:
-                products["reduced_to_pole"] = (
-                    xrft.unpad(
-                        hm.reduction_to_pole(
-                            padded,
-                            inclination=float(block["igrf_inclination_deg"].median()),
-                            declination=float(block["igrf_declination_deg"].median()),
-                        ),
-                        pad_width=pad,
-                    )
-                    + mean
-                )
+        products = derivative_products(
+            data,
+            upward_heights_m=settings.upward_continuations_m,
+            inclination_deg=(
+                float(block["igrf_inclination_deg"].median()) if rtp_computed else None
+            ),
+            declination_deg=(
+                float(block["igrf_declination_deg"].median()) if rtp_computed else None
+            ),
+        )
         geometry = block_outline(coverage, block_id)
         block_transform = Affine(
             spacing,

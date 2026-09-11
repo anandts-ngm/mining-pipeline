@@ -22,7 +22,8 @@
       "C:/MINING_PIPELINE_INPUTS/nergui_undur/zuun",
       "C:/MINING_PIPELINE_INPUTS/nergui_undur/kheseg_uul",
       "C:/MINING_PIPELINE_INPUTS/nergui_undur/urtiin_gol"
-    ]
+    ],
+    "phase05_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/drone/01_DJI_TERRA_ORIGINAL_EXPORT_DO_NOT_EDIT"
   },
   "phase09_soil_grid": {
     "series_pattern": "^[A-Za-z]+\\d*-\\d+(?:-\\d+)?-SS$"
@@ -140,5 +141,13 @@
   "versioning": {
     "default_version": 1,
     "draft_suffix": "_DRAFT"
+  },
+  "phase05_survey": {
+    "block_pattern": "^N(\\d+)$",
+    "expected_block_count": 23,
+    "block_range": [
+      1,
+      23
+    ]
   }
 }
