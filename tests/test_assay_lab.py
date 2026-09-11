@@ -144,3 +144,42 @@ def test_numbered_archive_copy_is_reconciled_by_sgs_job(tmp_path):
     assert selected == [complete]
     assert len(findings) == 1
     assert "UB999999" in findings[0]
+
+
+def test_a_structural_rejection_is_distinguishable_from_an_unreadable_certificate(tmp_path):
+    """A folder of certificates also holds working copies that carry a job number.
+
+    ``NU26_UB125476-UB125479_MERGED.csv`` is a merge of four jobs, nominated by its filename
+    alone. A caller that must fail on a certificate it cannot read still has to be able to
+    pass over a file that was never a certificate, or one convenience copy discards the four
+    real certificates beside it.
+    """
+
+    merged = tmp_path / "NU26_UB125476-UB125479_MERGED.csv"
+    merged.write_bytes(b'"job"\r\na,b,c\r\n1,2,3\r\n4,5,6\r\n7,8,9\r\n1,2,3\r\n4,5,6\r\n7,8,9\r\n')
+
+    with pytest.raises(assay_lab.NotAnSgsCertificate):
+        assay_lab.read_sgs_certificate(merged)
+    # Still an AssayLabError, so existing callers that catch the base class are unaffected.
+    assert issubclass(assay_lab.NotAnSgsCertificate, assay_lab.AssayLabError)
+    # And it is a candidate by name, which is why the distinction is needed at all.
+    assert assay_lab.is_sgs_certificate_path(merged)
+
+
+def test_harvesting_a_folder_keeps_the_certificates_and_reports_the_rest(tmp_path, certificate):
+    """One convenience copy must not cost a caller the certificates filed beside it."""
+
+    folder = tmp_path / "lab"
+    folder.mkdir()
+    real = folder / "UB125476.CSV"
+    real.write_bytes(certificate.source.read_bytes())
+    merged = folder / "NU26_UB125476-UB125479_MERGED.csv"
+    merged.write_bytes(b'"job"\r\na,b,c\r\n1,2,3\r\n4,5,6\r\n7,8,9\r\n1,2,3\r\n4,5,6\r\n7,8,9\r\n')
+    (folder / "notes.txt").write_text("carries no job token, never a candidate", encoding="utf-8")
+
+    harvest = assay_lab.read_certificates_under(folder)
+
+    assert [p.name for p in harvest.candidates] == [merged.name, real.name]
+    assert [c.source.name for c in harvest.certificates] == [real.name]
+    assert [p.name for p, _ in harvest.not_certificates] == [merged.name]
+    assert harvest.unreadable == ()

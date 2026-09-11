@@ -287,3 +287,23 @@ def test_combine_certificates_merges_jobs_and_refuses_contradictions():
         assay_lab.combine_certificates(
             [_certificate("UB1", "BK26-001S", 10.0), _certificate("UB2", "BK26-001S", 99.0)]
         )
+
+
+def test_grid_series_takes_the_pattern_its_campaign_codes_the_grid_with():
+    """Nergui Undur codes its systematic 100 x 100 m grid ``NU26-1-SS``.
+
+    Under the default that reads as Buduunkhad's orientation batch and the grid disappears,
+    which is a statement about the naming and not about the ground.
+    """
+
+    journal = pd.DataFrame(
+        {"sample_id": ["NU26-1-SS", "NU-26-77-SS", "NU26-12-1-SS", "NU26-85-RC", "NU26-1"]}
+    )
+
+    kept = soil_grid.grid_series(
+        journal, pattern=r"^[A-Za-z]+\d*-\d+(?:-\d+)?-SS$"
+    )["sample_id"].tolist()
+
+    assert kept == ["NU26-1-SS", "NU-26-77-SS", "NU26-12-1-SS"]
+    # The default still belongs to the campaign it was written for.
+    assert soil_grid.grid_series(journal)["sample_id"].tolist() == []

@@ -256,7 +256,7 @@ class Phase09SoilGrid(Phase):
                 f"workbook (configured: {source!r})"
             )
         soil = orientation_geochem.read_soil_journal(source)
-        grid = soil_grid.grid_series(soil)
+        grid = soil_grid.grid_series(soil, pattern=ctx.config.phase09_soil_grid.series_pattern)
         if grid.empty:
             raise Phase09DataError(
                 "the sampling journal holds no systematic-grid (single-S) soil series"
@@ -272,23 +272,19 @@ class Phase09SoilGrid(Phase):
             self._lab_state = "absent"
             return None
         grid_ids = set(grid["sample_id"])
-        candidates = sorted(
-            path
-            for path in Path(root).rglob("*")
-            if path.is_file() and assay_lab.is_sgs_certificate_path(path)
-        )
-        self._certificate_candidates = len(candidates)
+        harvest = assay_lab.read_certificates_under(root)
+        self._certificate_candidates = len(harvest.candidates)
+        for path, reason in harvest.not_certificates:
+            self._notes.append(f"not a certificate, skipped: {path.name} ({reason})")
+        for path, error in harvest.unreadable:
+            failure = IngestFailure.from_exception(
+                path, input_kind="sgs_certificate", stage="parse", error=error
+            )
+            self._ingest_failures.append(failure)
+            self._notes.append(f"configured input failed: {failure.note()}")
         matching = []
-        for path in candidates:
-            try:
-                certificate = assay_lab.read_sgs_certificate(path)
-            except Exception as exc:  # noqa: BLE001 - account for the bad file, keep good ones
-                failure = IngestFailure.from_exception(
-                    path, input_kind="sgs_certificate", stage="parse", error=exc
-                )
-                self._ingest_failures.append(failure)
-                self._notes.append(f"configured input failed: {failure.note()}")
-                continue
+        for certificate in harvest.certificates:
+            path = certificate.source
             self._certificates_parsed += 1
             matched = sum(1 for s in certificate.sample_ids if sample_ids.normalise(s) in grid_ids)
             if matched:

@@ -54,16 +54,29 @@ class ExecutedGrid:
     lines: gpd.GeoDataFrame
 
 
-def grid_series(soil: pd.DataFrame, *, id_column: str = "sample_id") -> pd.DataFrame:
-    """The systematic-grid rows of a soil journal: the single-S series.
+#: How Buduunkhad codes its systematic grid, and the default every project keeps.
+DEFAULT_GRID_SERIES_PATTERN = r"^[A-Za-z]+\d*-\d+(?:-\d+)?S$"
 
-    The campaign codes its systematic grid ``<area>-NNNS`` (QC inserts ``<area>-NNN-1S``) and its
+
+def grid_series(
+    soil: pd.DataFrame,
+    *,
+    id_column: str = "sample_id",
+    pattern: str = DEFAULT_GRID_SERIES_PATTERN,
+) -> pd.DataFrame:
+    """The systematic-grid rows of a soil journal.
+
+    Buduunkhad codes its systematic grid ``<area>-NNNS`` (QC inserts ``<area>-NNN-1S``) and its
     later orientation batch ``...SS``. Matching the suffix exactly keeps the two surveys apart -
     a filter on "contains S" would swallow both.
+
+    The pattern is the caller's because the coding is the campaign's: Nergui Undur codes its
+    systematic 100 x 100 m grid ``NU26-1-SS``, which the default reads as an orientation batch.
+    See ``Phase09SoilGridConfig``.
     """
 
     ids = soil[id_column].astype(str)
-    mask = ids.str.match(r"^[A-Za-z]+\d*-\d+(?:-\d+)?S$", na=False)
+    mask = ids.str.match(pattern, na=False)
     return soil[mask].copy()
 
 
@@ -546,12 +559,24 @@ def repeat_pairs(primary_tidy: pd.DataFrame, repeat_certificates, survey_ids) ->
 
     from mining_pipeline.core import sample_ids as sample_id_rules
 
-    primary = primary_tidy[~primary_tidy["censored"] & ~primary_tidy["not_analysed"]]
+    primary = primary_tidy[
+        ~primary_tidy["censored"]
+        & ~primary_tidy["not_analysed"]
+        & ~primary_tidy["over_limit"]
+        & primary_tidy["analyte"].eq(primary_tidy["element"])
+    ]
     values = primary.set_index(["sample_id", "element"])["value_ppm"]
+    if not values.index.is_unique:
+        raise ValueError("inter-batch pairing requires unique primary sample/element assays")
     rows = []
     for certificate in repeat_certificates:
         results = certificate.results
-        results = results[~results["censored"] & ~results["not_analysed"]]
+        results = results[
+            ~results["censored"]
+            & ~results["not_analysed"]
+            & ~results["over_limit"]
+            & results["analyte"].eq(results["element"])
+        ]
         for record in results.itertuples():
             sample_id = sample_id_rules.normalise(str(record.sample_id))
             if sample_id not in survey_ids or record.element is None:
@@ -597,7 +622,7 @@ def validate_assays(lab, primaries):
         tidy["detection_ppm"],
         convention=geochem.CensorConvention.HALF_DETECTION_LIMIT,
     )
-    tidy["routine"] = tidy["sample_id"].isin(set(primaries))
+    tidy["routine"] = tidy["sample_id"].isin(set(primaries)) & tidy["analyte"].eq(tidy["element"])
     wide = (
         tidy[tidy["routine"]]
         .pivot_table(index="sample_id", columns="element", values="value_validated_ppm")
@@ -631,8 +656,15 @@ def duplicate_pairs(qc_key: pd.DataFrame, lab_results: pd.DataFrame) -> pd.DataF
 
     import pandas as pd
 
-    tidy = lab_results[~lab_results["censored"] & ~lab_results["not_analysed"]]
+    tidy = lab_results[
+        ~lab_results["censored"]
+        & ~lab_results["not_analysed"]
+        & ~lab_results["over_limit"]
+        & lab_results["analyte"].eq(lab_results["element"])
+    ]
     values = tidy.set_index(["sample_id", "element"])["value_ppm"]
+    if not values.index.is_unique:
+        raise ValueError("duplicate pairing requires unique primary sample/element assays")
     rows = []
     for duplicate_id in qc_key.loc[qc_key["kind"] == "field_duplicate", "sample_id"]:
         match = re.fullmatch(r"(.*)-\d+(S+)", str(duplicate_id))

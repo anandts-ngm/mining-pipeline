@@ -350,6 +350,10 @@ class Phase05SurveyConfig(BaseModel):
     #: block directories sit directly in the processed root.
     original_exports_prefix: str = "01_"
     colour_ortho_prefix: str = "02_"
+    processed_ortho_root: Path | None = None
+    ortho_compression: Literal["DEFLATE", "ZSTD", "JPEG"] = "DEFLATE"
+    ortho_quality: int = Field(default=90, ge=1, le=100)
+    terrain_workers: int | None = Field(default=None, ge=1)
     final_dem_prefix: str = "03_"
     #: Resolution of the full-area orthomosaic, in metres. The per-block orthos remain the master
     #: detail source; merging them at the delivered ~1.7 cm would produce an 80 GB raster nobody
@@ -390,6 +394,27 @@ class Phase05SurveyConfig(BaseModel):
         return re.compile(self.block_pattern, re.IGNORECASE)
 
 
+class Phase09SoilGridConfig(BaseModel):
+    """How one campaign codes the soil series Phase 09 delineates its grid from.
+
+    Buduunkhad codes its systematic grid ``<area>-NNNS`` and a later orientation batch
+    ``...SS``, and the default keeps that reading. Nergui Undur codes its systematic
+    100 x 100 m grid ``NU26-1-SS``, so under the default its 387 stations look like an
+    orientation batch and Phase 09 reports no grid at all - which is a statement about the
+    naming, not about the ground. The pattern selects Phase 09's dataset only; Phase 08
+    chooses its own, so declaring one here never takes a survey away from the other phase.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: Regex matching a systematic-grid sample identifier, anchored at both ends.
+    series_pattern: str = r"^[A-Za-z]+\d*-\d+(?:-\d+)?S$"
+
+    @property
+    def series_regex(self) -> re.Pattern[str]:
+        return re.compile(self.series_pattern)
+
+
 class VersioningConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -421,6 +446,7 @@ class ProjectConfig(BaseModel):
     georeferenced_maps: tuple[GeoreferencedMapConfig, ...] = ()
     versioning: VersioningConfig = Field(default_factory=VersioningConfig)
     phase05_survey: Phase05SurveyConfig = Field(default_factory=Phase05SurveyConfig)
+    phase09_soil_grid: Phase09SoilGridConfig = Field(default_factory=Phase09SoilGridConfig)
     survey_area: SurveyArea | None = None
 
     # Filled in by the loader; not part of the JSON document.
@@ -502,6 +528,7 @@ class ProjectConfig(BaseModel):
             # campaign layout or its own source locations gets the previous behaviour, and the
             # legacy serialized shape is unchanged.
             data.pop("phase05_survey", None)
+            data.pop("phase09_soil_grid", None)
             data.pop("georeferenced_maps", None)
             # Likewise additive: a licence config declares no survey area, so the legacy shape is
             # unchanged for every project that existed before areas could nest.

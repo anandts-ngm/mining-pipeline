@@ -32,6 +32,7 @@ if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
 __all__ = [
     "Analyte",
     "AssayLabError",
+    "NotAnSgsCertificate",
     "SgsCertificate",
     "is_sgs_certificate_path",
     "read_sgs_certificate",
@@ -40,6 +41,17 @@ __all__ = [
 
 class AssayLabError(Exception):
     """The file is not a readable SGS certificate."""
+
+
+class NotAnSgsCertificate(AssayLabError):
+    """The file was nominated by its name alone and has no certificate structure at all.
+
+    A folder of certificates also holds working copies that carry a job number in their
+    filename - a merge of four jobs, a submission list - and those are not damaged
+    certificates to be repaired but files that were never certificates. Callers that must
+    fail on a certificate they cannot read can still skip these, which is the difference
+    between "this laboratory result is unreadable" and "this is not a laboratory result".
+    """
 
 
 #: Concentration units the lab reports, as multiples of one ppm.
@@ -66,6 +78,46 @@ def is_sgs_certificate_path(path: str | Path) -> bool:
         suffix == ".xlsx" and candidate.name.casefold().endswith(".csv.xlsx")
     )
     return supported and _SGS_JOB_IN_NAME.search(candidate.name) is not None
+
+
+@dataclass(frozen=True)
+class CertificateHarvest:
+    """Every certificate under one root, with the two ways a candidate can fail to be one.
+
+    ``candidates`` are the files whose names carry a job token. ``not_certificates`` were
+    never certificates - a merge of several jobs, a submission list - and are reported, not
+    repaired. ``unreadable`` are the ones that look like certificates and could not be read,
+    which is the failure a caller should refuse to proceed past.
+    """
+
+    candidates: tuple[Path, ...]
+    certificates: tuple[SgsCertificate, ...]
+    not_certificates: tuple[tuple[Path, NotAnSgsCertificate], ...]
+    unreadable: tuple[tuple[Path, Exception], ...]
+
+
+def read_certificates_under(root: str | Path) -> CertificateHarvest:
+    """Read every SGS certificate beneath ``root``, sorting out what was never one."""
+
+    candidates = tuple(
+        sorted(path for path in Path(root).rglob("*") if path.is_file() and is_sgs_certificate_path(path))
+    )
+    certificates: list[SgsCertificate] = []
+    not_certificates: list[tuple[Path, NotAnSgsCertificate]] = []
+    unreadable: list[tuple[Path, Exception]] = []
+    for path in candidates:
+        try:
+            certificates.append(read_sgs_certificate(path))
+        except NotAnSgsCertificate as exc:
+            not_certificates.append((path, exc))
+        except Exception as exc:  # noqa: BLE001 - account for the bad file, keep the good ones
+            unreadable.append((path, exc))
+    return CertificateHarvest(
+        candidates=candidates,
+        certificates=tuple(certificates),
+        not_certificates=tuple(not_certificates),
+        unreadable=tuple(unreadable),
+    )
 
 
 @dataclass(frozen=True)
@@ -129,18 +181,18 @@ def read_sgs_certificate(path: str | Path) -> SgsCertificate:
         # The lab exports cp1252 (µ appears in screen-size analytes); utf-8 refuses these bytes.
         rows = list(csv.reader(path.read_text(encoding="cp1252").splitlines()))
     if len(rows) < 8:
-        raise AssayLabError(f"{path.name} is too short to be an SGS certificate")
+        raise NotAnSgsCertificate(f"{path.name} is too short to be an SGS certificate")
 
     identity_row = next((row for row in rows if row and row[0].strip()), None)
     if identity_row is None:
-        raise AssayLabError(f"{path.name} contains no certificate identity")
+        raise NotAnSgsCertificate(f"{path.name} contains no certificate identity")
     job = (identity_row[0].split() or ["?"])[0]
     received = _dated(rows, "Received")
     reported = _dated(rows, "Reported")
 
     method_index = _row_starting(rows, "METHOD")
     if method_index < 0:
-        raise AssayLabError(f"{path.name} carries no METHOD row; not an SGS certificate")
+        raise NotAnSgsCertificate(f"{path.name} carries no METHOD row; not an SGS certificate")
     header_index = next(
         (
             index
