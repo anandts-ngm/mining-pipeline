@@ -10,6 +10,24 @@ import numpy as np
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
 
 
+def block_outline(coverage, block_id: str):
+    """The coverage polygon that trims one block's grid to ground that was surveyed.
+
+    Without it the alternative is not a smaller product but an unmasked one, predicting over
+    ground nobody flew, so an absent polygon is a campaign fault rather than a shrug. It is
+    named here instead of surfacing as an out-of-bounds index deep inside the gridding, after
+    the expensive work and with nothing in the message to say which block was missing.
+    """
+
+    outlines = coverage.loc[coverage["block_id"].eq(block_id), "geometry"]
+    if outlines.empty:
+        raise MagneticCampaignError(
+            f"{block_id} has no coverage polygon, so its grid cannot be masked to surveyed "
+            f"ground; coverage carries {sorted(set(coverage['block_id']))}"
+        )
+    return outlines.iloc[0]
+
+
 def build_interpretation_grids(
     observations,
     lines,
@@ -125,7 +143,7 @@ def build_interpretation_grids(
                     )
                     + mean
                 )
-        geometry = coverage.loc[coverage["block_id"].eq(block_id), "geometry"].iloc[0]
+        geometry = block_outline(coverage, block_id)
         block_transform = Affine(
             spacing,
             0,

@@ -200,6 +200,91 @@ def read_elrec_bin(path: Path):
     return metadata, frame
 
 
+#: A curve is treated as physical when at least this fraction of its window-to-window steps
+#: fall. Real decays are not perfectly monotonic - late windows are small and noisy - so the
+#: threshold sits well below 1.0; both Nergui Undur lines median 0.95.
+MONOTONE_FRACTION_FLOOR = 0.5
+
+
+def decay_diagnostics(frame):
+    """Per-reading decay-curve QC: whether each chargeability rests on a physical decay.
+
+    The receiver records a chargeability per time window - twenty 80 ms windows after a
+    240 ms delay on these lines - and the pipeline has until now used only the integrated
+    value, discarding the shape it came from. That shape is the standard check: a real
+    chargeability falls from the first window to the last, while a flat or rising curve is
+    electrode coupling, a saturated receiver or a cable fault, and reads identically in the
+    single number. Without it a chargeable zone cannot be told from an artefact.
+
+    Returns one row per reading with the fraction of steps that fall, the early and late
+    window means, their ratio, and the two conditions that disqualify a curve outright - a
+    negative window and a curve that ends higher than it began.
+    """
+
+    import numpy as np
+    import pandas as pd
+
+    if frame is None or not len(frame) or "window_m_mv_v" not in frame:
+        return pd.DataFrame(
+            columns=[
+                "reading",
+                "windows",
+                "monotone_fraction",
+                "early_mv_v",
+                "late_mv_v",
+                "decay_ratio",
+                "has_negative_window",
+                "rises",
+                "physical",
+            ]
+        )
+    curves = [_windows(value) for value in frame["window_m_mv_v"]]
+    width = min((len(c) for c in curves if len(c)), default=0)
+    if width < 2:
+        raise ValueError("decay windows are absent or too short to assess")
+    stack = np.array([c[:width] for c in curves], dtype=float)
+    steps = np.diff(stack, axis=1)
+    monotone = (steps <= 0).sum(axis=1) / steps.shape[1]
+    span = max(1, min(3, width // 2))
+    early = stack[:, :span].mean(axis=1)
+    late = stack[:, -span:].mean(axis=1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = np.where(late != 0, early / late, np.nan)
+    negative = (stack < 0).any(axis=1)
+    rises = late > early
+    return pd.DataFrame(
+        {
+            "reading": frame.get("reading", pd.RangeIndex(len(frame))),
+            "windows": width,
+            "monotone_fraction": monotone,
+            "early_mv_v": early,
+            "late_mv_v": late,
+            "decay_ratio": ratio,
+            "has_negative_window": negative,
+            "rises": rises,
+            "physical": (~negative) & (~rises) & (monotone >= MONOTONE_FRACTION_FLOOR),
+        }
+    )
+
+
+def _windows(value) -> list[float]:
+    """The receiver's per-window chargeabilities, however they were carried.
+
+    ``read_elrec_bin`` serialises them as JSON so the frame stays writable to parquet, so a
+    reader that has been through a round trip holds text where the parser held floats.
+    """
+
+    if isinstance(value, str):
+        try:
+            return [float(v) for v in json.loads(value)]
+        except (TypeError, ValueError):
+            return []
+    try:
+        return [float(v) for v in value]
+    except TypeError:
+        return []
+
+
 def classify_array(frame) -> str:
     """pole-pole, pole-dipole, dipole-dipole or mixed, from which electrodes sit at infinity."""
 

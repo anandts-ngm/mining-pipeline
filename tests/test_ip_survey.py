@@ -217,3 +217,33 @@ def test_support_products_are_written_read_back_and_carried_by_atlas_and_project
     ]
     assert all(layer.group == magnetic_products.IP_GROUP and layer.read_only for layer in layers)
     assert magnetic_products._ip_qgis_layers(out / "project.qgz", out, "nobody") == ()
+
+
+def test_a_line_delivered_without_the_data_suffix_is_still_discovered(tmp_path):
+    """ZN-L1 arrived as ``ZN-L1_data.xls`` and ZN-L6 as plain ``ZN-L6.xls``.
+
+    Globbing the ``_data`` spelling alone left the second line on disk and invisible, which
+    is indistinguishable from never having pulled it.
+    """
+
+    folder = _write_line(tmp_path / "IP", line_id="ZN-T6")
+    (folder / "ZN-T6_data.xlsx").rename(folder / "ZN-T6.xlsx")
+
+    deliveries = ip_survey.discover_ip_lines(tmp_path)
+
+    assert [d.line_id for d in deliveries] == ["ZN-T6"]
+    assert deliveries[0].readings.name == "ZN-T6.xlsx"
+    assert deliveries[0].stations.name == "ZN-T6_point.xlsx"
+    assert deliveries[0].raw_binary is not None
+
+
+def test_the_data_spelling_wins_where_a_folder_carries_both(tmp_path):
+    folder = _write_line(tmp_path / "IP", line_id="ZN-T7")
+    import shutil
+
+    shutil.copy(folder / "ZN-T7_data.xlsx", folder / "ZN-T7.xlsx")
+
+    deliveries = ip_survey.discover_ip_lines(tmp_path)
+
+    assert [d.line_id for d in deliveries] == ["ZN-T7"]
+    assert deliveries[0].readings.name == "ZN-T7_data.xlsx"

@@ -1326,6 +1326,8 @@ def _write_qgis_products(
                 absolute_levels_si=settings.body_absolute_levels_si,
                 vector_components=vector,
                 inducing_field=inducing_field,
+                doi_index=doi_index,
+                doi_threshold=float(settings.doi_threshold),
             )
         )
     except (MagneticCampaignError, ValueError, RuntimeError, OSError) as exc:

@@ -152,6 +152,15 @@ def load_parts(directory: Path) -> pd.DataFrame:
         if parts.empty:
             continue
         parts["ply_path"] = parts["body"].map(ply_by_body)
+        if "doi_constrained_fraction" in bodies.columns:
+            # A part inherits its body's constrained share so a hole proposed into it can say
+            # how much of the target the data actually resolved.
+            parts["doi_constrained_fraction"] = parts["body"].map(
+                {
+                    str(record["body"]): record.get("doi_constrained_fraction")
+                    for record in _records(bodies)
+                }
+            )
         parts["part_id"] = [_part_id(record) for record in _records(parts)]
         frames.append(parts)
     if not frames:
@@ -527,6 +536,7 @@ _COLLAR_COLUMNS = (
     "aim_depth_m",
     "core_depth_to_top_m",
     "core_strike_azimuth_deg",
+    "target_doi_constrained_fraction",
     "target_intercept_from_m",
     "target_intercept_to_m",
     "intercept_basis",
@@ -564,6 +574,19 @@ _TRACE_COLUMNS = (
     "azimuth_deg",
     "geometry",
 )
+
+
+def _doi_of(core) -> float | None:
+    """The constrained share of the body a hole targets, where the inversion measured one."""
+
+    import math
+
+    value = core.get("doi_constrained_fraction") if hasattr(core, "get") else None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return round(number, 3) if math.isfinite(number) else None
 
 
 def propose_collars(
@@ -702,6 +725,9 @@ def propose_collars(
                 "aim_northing": round(aim[1], 1),
                 "aim_depth_m": round(aim_depth, 0),
                 "core_depth_to_top_m": round(depth_top, 1),
+                # How much of the body this hole is aimed at the survey actually resolved.
+                # A collar listed without it invites the reader to assume all of it.
+                "target_doi_constrained_fraction": _doi_of(core),
                 "core_strike_azimuth_deg": round(strike, 1) if strike is not None else None,
                 "target_intercept_from_m": round(intercept_from, 0),
                 "target_intercept_to_m": round(intercept_to, 0),

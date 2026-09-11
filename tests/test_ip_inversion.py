@@ -407,3 +407,67 @@ def test_the_chargeability_error_model_is_per_datum_and_never_below_its_floor():
     # A line whose file carried no q column still inverts, at the floor.
     bare = _ip_standard_deviation(pd.DataFrame({"x": [1, 2, 3, 4]}), eta, settings)
     assert np.all(bare == 0.03 * np.abs(eta) + 0.0002)
+
+
+def test_decay_diagnostics_separate_a_real_decay_from_coupling():
+    """The integrated chargeability cannot tell a body from a cable fault; the curve can.
+
+    A chargeability of 5 mV/V reads the same whether it came from a curve that fell from 10
+    to 2 or from one that sat flat at 5, and only the first is a polarisable body.
+    """
+
+    import json
+
+    import pandas as pd
+
+    from mining_pipeline.core import ip_inversion
+
+    falling = [10.0 - 0.4 * i for i in range(20)]
+    rising = [2.0 + 0.4 * i for i in range(20)]
+    negative = [5.0] * 19 + [-1.0]
+    frame = pd.DataFrame(
+        {
+            "reading": [1, 2, 3],
+            "window_m_mv_v": [json.dumps(falling), json.dumps(rising), json.dumps(negative)],
+        }
+    )
+
+    q = ip_inversion.decay_diagnostics(frame).set_index("reading")
+
+    assert bool(q.loc[1, "physical"])
+    assert q.loc[1, "monotone_fraction"] == 1.0
+    assert q.loc[1, "decay_ratio"] > 1.0
+    # A curve that ends higher than it began is disqualified however smooth it is.
+    assert not bool(q.loc[2, "physical"])
+    assert bool(q.loc[2, "rises"])
+    assert q.loc[2, "monotone_fraction"] == 0.0
+    # So is one that goes negative, which no polarisable ground does.
+    assert not bool(q.loc[3, "physical"])
+    assert bool(q.loc[3, "has_negative_window"])
+
+
+def test_decay_diagnostics_read_windows_after_a_parquet_round_trip():
+    """``read_elrec_bin`` serialises the windows as JSON so the frame stays writable."""
+
+    import pandas as pd
+
+    from mining_pipeline.core import ip_inversion
+
+    curve = [8.0, 6.0, 5.0, 4.0, 3.0, 2.0]
+    as_text = pd.DataFrame({"reading": [1], "window_m_mv_v": ['[8.0,6.0,5.0,4.0,3.0,2.0]']})
+    as_list = pd.DataFrame({"reading": [1], "window_m_mv_v": [curve]})
+
+    text = ip_inversion.decay_diagnostics(as_text)
+    native = ip_inversion.decay_diagnostics(as_list)
+
+    assert text["windows"].tolist() == native["windows"].tolist() == [6]
+    assert bool(text.loc[0, "physical"]) and bool(native.loc[0, "physical"])
+    assert text.loc[0, "decay_ratio"] == pytest.approx(native.loc[0, "decay_ratio"])
+
+
+def test_decay_diagnostics_on_a_frame_without_windows_is_empty_not_an_error():
+    import pandas as pd
+
+    from mining_pipeline.core import ip_inversion
+
+    assert ip_inversion.decay_diagnostics(pd.DataFrame({"reading": [1]})).empty

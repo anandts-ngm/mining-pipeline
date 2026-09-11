@@ -104,7 +104,13 @@ class IpLineSupport:
 
 
 def discover_ip_lines(root) -> tuple[IpLineDelivery, ...]:
-    """Every ``<line>_data.xls[x]`` delivered model table with its station file beside it.
+    """Every delivered model table with its station file beside it.
+
+    The table is named ``<line>_data.xls[x]`` or plainly ``<line>.xls[x]`` - the contractor
+    delivered ZN-L1 the first way and ZN-L6 the second, and a line the pipeline cannot see is
+    a line that never reaches the inversion. The name only nominates a candidate: what makes
+    it a reading table is :func:`_is_reading_table` reading its header, and a station file
+    beside it. ``_data`` wins where a folder somehow carries both.
 
     ``root`` is one folder or several; a line delivered twice (the same table bytes under
     two folders) is read once.
@@ -117,7 +123,8 @@ def discover_ip_lines(root) -> tuple[IpLineDelivery, ...]:
         return ()
     deliveries: list[IpLineDelivery] = []
     seen_lines: set[str] = set()
-    for table in sorted(t for r in roots for t in r.rglob("*_data.xls*")):
+    candidates = {t for r in roots for t in r.rglob("*.xls*")}
+    for table in sorted(candidates, key=lambda p: (not p.stem.endswith("_data"), str(p))):
         if re.sub(r"_data$", "", table.stem) in seen_lines:
             continue
         if table.suffix.casefold() not in TABLE_SUFFIXES or not _is_reading_table(table):

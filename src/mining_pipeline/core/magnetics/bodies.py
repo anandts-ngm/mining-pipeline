@@ -119,6 +119,38 @@ class IsoBody:
     level_tag: str = ""
     label: str = ""
     rank: int = 0
+    #: Fraction of the cells this body encloses that the data constrain, by the depth-of-
+    #: investigation index. ``nan`` where the inversion was run without a DOI pair. A body
+    #: drawn at 0.09 is nine parts regularisation to one part measurement, and every product
+    #: that tabulates bodies should say so rather than let the shell imply otherwise.
+    doi_constrained_fraction: float = float("nan")
+
+
+def constrained_fraction(grid, doi_grid, level: float, threshold: float) -> float:
+    """How much of the ground a body encloses the data actually see.
+
+    An isosurface is a contour of a model, and a model fills ground the survey never
+    resolved: the inversion puts something there because the regularisation asks it to, not
+    because a reading required it. The depth-of-investigation index separates the two, and
+    this reports the fraction of the body's cells that fall on the measured side.
+
+    It is deliberately not a filter. A body cut down to its constrained core would hide where
+    the magnetisation was inferred to go, which a geologist reading a section needs to see;
+    what the products were missing is the number beside the shell, not a smaller shell.
+    """
+
+    import numpy as np
+
+    if doi_grid is None:
+        return float("nan")
+    inside = np.isfinite(grid) & (grid >= level)
+    if not inside.any():
+        return float("nan")
+    doi = np.asarray(doi_grid, dtype=float)[inside]
+    doi = doi[np.isfinite(doi)]
+    if not doi.size:
+        return float("nan")
+    return float((doi <= threshold).mean())
 
 
 def build_regular_grid(centres, widths, values, *, cell: float):
@@ -597,6 +629,8 @@ def write_scope_bodies(
     absolute_levels_si: Sequence[float] = (),
     vector_components=None,
     inducing_field: tuple[float, float, float] | None = None,
+    doi_index=None,
+    doi_threshold: float = 0.2,
 ) -> tuple[Path, ...]:
     """Write isosurfaces, footprints and a manifest for one inversion scope.
 
@@ -609,7 +643,10 @@ def write_scope_bodies(
     blanks the least-constrained cells before contouring, the same cutoff the voxel view uses, so a
     shell never extends into ground the data do not see. ``absolute_levels_si`` adds shells at
     fixed cutoffs beside the percentile ones. ``vector_components`` with ``inducing_field`` give
-    every part of a magnetisation-amplitude body its mean direction.
+    every part of a magnetisation-amplitude body its mean direction. ``doi_index`` with
+    ``doi_threshold`` records, per body, the fraction of the ground it encloses that the data
+    constrain - reported, never used to trim the shell, because where the magnetisation was
+    inferred to go is itself a thing a reader needs to see.
     """
 
     import pandas as pd
@@ -642,6 +679,11 @@ def write_scope_bodies(
         if finite.size < 8:
             continue
         grid, origin, spacing = build_regular_grid(centres, widths, values, cell=cell)
+        doi_grid = (
+            None
+            if doi_index is None
+            else build_regular_grid(centres, widths, np.asarray(doi_index, dtype=float), cell=cell)[0]
+        )
         grid = mask_above_terrain(grid, origin, spacing, terrain_of)
         grid = mask_outside_core(grid, origin, spacing, terrain_of, max_depth_m, footprint_geometry)
         grid = smooth_grid(grid, smoothing_cells)
@@ -698,11 +740,13 @@ def write_scope_bodies(
             watertight = surface.n_open_edges == 0
             volume = float(abs(surface.volume)) if watertight else _summed_volume(measured)
             footprint = footprints(grid, origin, spacing, level, terrain_of, epsg=epsg)
+            constrained = constrained_fraction(grid, doi_grid, level, doi_threshold)
             footprint = footprint.assign(
                 quantity=quantity,
                 percentile=float(percentile) if percentile is not None else np.nan,
                 level_kind=level_kind,
                 body=stem,
+                doi_constrained_fraction=constrained,
             )
             footprint_frames.append(footprint)
             depth_to_top = (
@@ -718,6 +762,7 @@ def write_scope_bodies(
                 elevation_top_m=float(points[:, 2].max()),
                 elevation_bottom_m=float(points[:, 2].min()),
                 depth_to_top_m=depth_to_top,
+                doi_constrained_fraction=constrained,
                 centroid_easting_m=float(points[:, 0].mean()),
                 centroid_northing_m=float(points[:, 1].mean()),
                 centroid_elevation_m=float(points[:, 2].mean()),
@@ -1053,6 +1098,7 @@ def bodies_from_models(
         sensitivities: dict[str, np.ndarray] = {}
         vector_components = None
         centres = widths = None
+        doi_index = None
         for stem, array_name, quantity in (
             ("Scalar_Susceptibility_Model", "susceptibility_si", "susceptibility"),
             ("MVI_Sparse_Spherical_Model", "magnetization_amplitude_si", "mvi_amplitude"),
@@ -1066,6 +1112,10 @@ def bodies_from_models(
             values = np.asarray(grid.cell_data[array_name], dtype=float)
             if "sensitivity" in grid.cell_data:
                 sensitivities[quantity] = np.asarray(grid.cell_data["sensitivity"], dtype=float)
+            if "doi_index" in grid.cell_data and doi_index is None:
+                # The scalar model carries the DOI cube when the inversion was run with a
+                # reference pair, so a rebuild reports the same constrained share as the run.
+                doi_index = np.asarray(grid.cell_data["doi_index"], dtype=float)
             if quantity == "mvi_amplitude" and all(
                 f"magnetization_{axis}_si" in grid.cell_data for axis in "xyz"
             ):
@@ -1128,6 +1178,8 @@ def bodies_from_models(
                 absolute_levels_si=tuple(metadata.get("body_absolute_levels_si") or ()),
                 vector_components=vector_components,
                 inducing_field=inducing_field,
+                doi_index=doi_index,
+                doi_threshold=float(metadata.get("depth_of_investigation", {}).get("threshold", 0.2)),
             )
         )
     return tuple(outputs)
@@ -1222,6 +1274,23 @@ def block_summaries(
             if isinstance(mvi, int | float):
                 fit += f", {float(mvi):.2f} x (MVI)"
             facts.append(fit)
+        # A block's surfaces are grouped under this record in the scene, so the share of the
+        # model the data actually constrain belongs here rather than only in a metrics file.
+        # A reader who sees bodies and no such number will read the shells as measured.
+        constrained = metrics.get(f"{scope}_doi_constrained_fraction")
+        if isinstance(constrained, int | float) and math.isfinite(float(constrained)):
+            depth = metrics.get(f"{scope}_doi_depth_m")
+            fact = f"data constrain {100 * float(constrained):.0f}% of the inverted core"
+            if isinstance(depth, int | float) and math.isfinite(float(depth)):
+                # The depth is the top of the first bin where under half the cells are
+                # constrained. Zero means that is already true at the surface, and reporting
+                # it as "to about 0 m" reads as a formatting fault rather than as the finding.
+                fact += (
+                    ", with under half of them constrained even in the shallowest bin"
+                    if float(depth) <= 0.0
+                    else f", to about {float(depth):,.0f} m"
+                )
+            facts.append(fact + "; the rest is regularisation")
         facts.append(
             f"E {bounds[0] / 1000:.1f}-{bounds[2] / 1000:.1f} km, "
             f"N {bounds[1] / 1000:.1f}-{bounds[3] / 1000:.1f} km"
@@ -1415,6 +1484,10 @@ def write_scene_html(
                 "level": body.get("level"),
                 "depth_to_top_m": body.get("depth_to_top_m"),
                 "volume_m3": body.get("volume_m3"),
+                # The block's share is an average over its whole inverted volume, padding
+                # included; a p97 core sits where the data are and scores far higher. The
+                # reader picking a body off this list needs that body's number, not the block's.
+                "doi_constrained_fraction": body.get("doi_constrained_fraction"),
                 "parts": body.get("parts") or [],
             }
         )
@@ -1799,7 +1872,7 @@ Object.keys(byScope).forEach(scope=>{const info=blockInfo[scope];
  else if(scope){html+=`<div class="grp">${scope.replace(/_/g,' ')}</div>`;}
  byScope[scope].forEach(i=>{const bd=S.bodies[i];const c=bd.colour.map(v=>Math.round(v*255));
   const tested=targetsByBody[bd.stem||''];
-  html+=`<label><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${bd.name}${bd.depth_to_top_m!=null&&isFinite(bd.depth_to_top_m)?` - top ${bd.depth_to_top_m.toFixed(0)} m below ground`:''}${tested?` - proposed ${tested.join(', ')}`:''}</label>`;});});
+  html+=`<label><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${bd.name}${bd.depth_to_top_m!=null&&isFinite(bd.depth_to_top_m)?` - top ${bd.depth_to_top_m.toFixed(0)} m below ground`:''}${bd.doi_constrained_fraction!=null&&isFinite(bd.doi_constrained_fraction)?` - data constrain ${(100*bd.doi_constrained_fraction).toFixed(0)}%`:''}${tested?` - proposed ${tested.join(', ')}`:''}</label>`;});});
 (S.blocks||[]).filter(b=>!byScope[b.scope]).forEach(b=>{html+=`<div class="grp">${b.title}</div><div class="grpnote">${b.facts} ${b.note||'Too few lines to invert on their own, so this block has no bodies.'}</div>`;});
 html+=`<div class="grpnote"><b>Reading the surfaces.</b> susceptibility is the scalar model, which assumes the rock is magnetised along the Earth's field; mvi_amplitude is how strongly the vector model says it is magnetised, with the direction solved, so a remanent body is not mistaken for a weak one. p90 is the wide halo of a contrast and p97 the tight core inside it: the core is the likeliest body, and a core that both quantities agree on is the strongest case. The 0.01/0.02/0.05 SI shells are fixed thresholds, off by default, for comparing one block with another. These surfaces are magnetisation contrasts, not ore: nothing here is a deposit until it is drilled.</div>`;
 if(targets.length){html+=`<div class="grp">Where this survey says to test (${targets.length})</div>`;
