@@ -193,7 +193,7 @@ def test_phase07_missing_submission_is_an_acquisition_gap():
     assert _item(report, "Submission reconciles with the register").decision is Decision.PENDING
 
 
-def test_phase07_supplied_submission_mismatch_fails_reconciliation():
+def test_phase07_partial_submission_retains_the_remaining_acquisition_gap():
     phase = Phase07RockChipSampling()
     phase._journal_rows = 2
     phase._submission_candidates = 1
@@ -202,7 +202,19 @@ def test_phase07_supplied_submission_mismatch_fails_reconciliation():
 
     report = phase.qaqc(cast(Any, SimpleNamespace()))
 
+    assert _item(report, "Submission reconciles with the register").decision is Decision.PENDING
+
+
+@pytest.mark.parametrize("submitted,extra", [(1, 1), (0, 0)])
+def test_phase07_unmatched_submission_still_fails_reconciliation(submitted, extra):
+    phase = Phase07RockChipSampling()
+    phase._journal_rows = 2
+    phase._submission_candidates = phase._submissions_parsed = 1
+    phase._summary = {"submitted": submitted, "extra_in_submission": extra}
+    phase._certificates = ["UB123381 (39 sample(s))"]
+    report = phase.qaqc(cast(Any, SimpleNamespace()))
     assert _item(report, "Submission reconciles with the register").decision is Decision.FAIL
+    assert "not delivered" not in _item(report, "Delivered certificates imported").note
 
 
 def test_phase07_csv_journal_is_not_misread_as_a_crm_certificate(tmp_path):
@@ -409,6 +421,53 @@ def test_phase08_refuses_conflicting_duplicate_lab_results(tmp_path):
 
     with pytest.raises(Phase08DataError, match="conflicting results"):
         Phase08OrientationGeochem()._read_lab(ctx, soil)
+
+
+def test_phase08_retains_incidental_reassays_as_qaqc_instead_of_primary_values(tmp_path):
+    samples = [f"BK26-{index:03d}SS" for index in range(1, 11)]
+    _write_certificate(tmp_path / "UB100001.CSV", samples)
+    repeat = _write_certificate(tmp_path / "UB100002.CSV", [samples[0], "RC-001", "RC-002"])
+    repeat.write_bytes(
+        repeat.read_bytes().replace(b"FAA505", b"FAA506").replace(b",1.25", b",2.50")
+    )
+    ctx: Any = SimpleNamespace(config=SimpleNamespace(phase08_geochem_root=tmp_path))
+    phase = Phase08OrientationGeochem()
+    certificate = phase._read_lab(ctx, pd.DataFrame({"sample_id": samples}))
+    assert certificate.job == "UB100001"
+    assert certificate.results.value_ppm.eq(1.25).all()
+    assert phase._lab_repeats is not None and len(phase._lab_repeats) == 1
+    assert phase._lab_repeats.iloc[0].duplicate_ppm == 2.50
+    assert phase._lab_repeats.iloc[0].verdict == "INVESTIGATE"
+
+
+def test_lab_repeats_use_primary_analytes_without_pandas_series_in_numeric_cells(tmp_path):
+    from dataclasses import replace
+
+    from mining_pipeline.core import assay_lab, qc_controls, soil_grid
+
+    source = _write_certificate(tmp_path / "UB100001.CSV", ["SOIL-001", "SOIL-002"])
+    primary = assay_lab.read_sgs_certificate(source).results
+    analytical_repeat = primary.iloc[[0]].copy()
+    analytical_repeat["analyte"] = "Au(R)"
+    analytical_repeat["value_ppm"] = 999.0
+    primary = pd.concat([primary, analytical_repeat], ignore_index=True)
+    repeat = assay_lab.read_sgs_certificate(source)
+    pairs = soil_grid.repeat_pairs(primary, [repeat], {"SOIL-001", "SOIL-002"})
+    assert len(pairs) == 2
+    assert pairs.original_ppm.eq(1.25).all()
+    assert qc_controls.duplicate_rpd(pairs).verdict.eq("GOOD").all()
+    with_repeat = assay_lab.combine_certificates(
+        [
+            replace(
+                repeat,
+                results=primary,
+                analytes=(*repeat.analytes, replace(repeat.analytes[0], name="Au(R)", variant="R")),
+            )
+        ]
+    )
+    wide, tidy = soil_grid.validate_assays(with_repeat, {"SOIL-001", "SOIL-002"})
+    assert wide.Au_ppm.eq(1.25).all()
+    assert not tidy.loc[tidy.analyte.eq("Au(R)"), "routine"].any()
 
 
 def test_phase08_stream_keeps_job_level_results_when_method_names_change(tmp_path):

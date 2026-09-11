@@ -15,6 +15,7 @@ from mining_pipeline.core import (
     qgis_project,
     raw_guard,
     sample_ids,
+    soil_grid,
     vector_io,
 )
 from mining_pipeline.core.ingestion import IngestFailure
@@ -78,6 +79,7 @@ class Phase08OrientationGeochem(Phase):
         self._insertion: pd.DataFrame | None = None
         self._comparison: pd.DataFrame | None = None
         self._crm_lab: pd.DataFrame | None = None
+        self._lab_repeats: pd.DataFrame | None = None
         self._thresholds: pd.DataFrame | None = None
         self._spacing_median: float | None = None
         self._line_count = 0
@@ -431,7 +433,7 @@ class Phase08OrientationGeochem(Phase):
                     f"laboratory certificate {certificate.job}: {matched} of "
                     f"{len(certificate.sample_ids)} sample(s) belong to the soil register."
                 )
-                matching.append((path.name.casefold(), certificate))
+                matching.append((path.name.casefold(), certificate, matched))
         if candidates and not self._certificates_parsed:
             raise Phase08DataError(
                 f"none of {len(candidates)} configured SGS certificate candidate(s) could be "
@@ -444,10 +446,21 @@ class Phase08OrientationGeochem(Phase):
             )
         if matching:
             matching.sort(key=lambda item: item[0])
-            selected = _combine_lab_certificates([item[1] for item in matching])
+            primaries, repeats = soil_grid.split_primary_and_repeat_jobs(
+                [(certificate, matched) for _, certificate, matched in matching]
+            )
+            if not primaries:
+                self._notes.append(
+                    "Only inter-batch repeats cover the soil register; no primary job."
+                )
+                return None
+            selected = _combine_lab_certificates(primaries)
+            pairs = soil_grid.repeat_pairs(selected.results, repeats, journal_ids)
+            if not pairs.empty:
+                self._lab_repeats = qc_controls.duplicate_rpd(pairs)
             self._notes.append(
-                f"combined {len(matching)} soil-related laboratory certificate(s) for "
-                f"comparison: {selected.job}."
+                f"combined {len(primaries)} primary soil certificate(s): {selected.job}; "
+                f"{len(repeats)} inter-batch repeat job(s), {len(pairs)} QA/QC result pair(s)."
             )
             return selected
         self._notes.append("No laboratory certificate covers the soil register.")
@@ -603,6 +616,10 @@ class Phase08OrientationGeochem(Phase):
             comparison.to_excel(workbook, sheet_name="element_verdicts", index=False)
             if self._crm_lab is not None:
                 self._crm_lab.to_excel(workbook, sheet_name="lab_crm_recovery", index=False)
+            if self._lab_repeats is not None:
+                self._lab_repeats.to_excel(
+                    workbook, sheet_name="lab_interbatch_repeats", index=False
+                )
             if self._thresholds is not None:
                 self._thresholds.to_excel(workbook, sheet_name="element_thresholds", index=False)
             if lab is not None:
@@ -1007,28 +1024,7 @@ def _combine_lab_certificates(certificates):
 
 
 def _pxrf_thresholds(wide):
-    """Background fences for the pXRF columns that the spatial layer classifies."""
-
-    import pandas as pd
-
-    columns = [f"{element}_ppm" for element in _ELEMENTS if f"{element}_ppm" in wide.columns]
-    if columns:
-        tidy = (
-            wide[columns]
-            .rename(columns=lambda column: column.removesuffix("_ppm"))
-            .melt(
-                var_name="element",
-                value_name="value_ppm",
-            )
-        )
-        tidy["value_ppm"] = pd.to_numeric(tidy["value_ppm"], errors="coerce")
-        tidy = tidy.dropna(subset=["value_ppm"])
-    else:
-        tidy = pd.DataFrame(columns=["element", "value_ppm"])
-    tidy["censored"] = False
-    thresholds = geochem.element_thresholds(tidy, elements=_ELEMENTS)
-    thresholds.insert(0, "measurement_method", "pXRF")
-    return thresholds
+    return orientation_geochem.pxrf_thresholds(wide, elements=_ELEMENTS)
 
 
 PHASE = Phase08OrientationGeochem

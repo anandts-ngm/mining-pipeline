@@ -91,6 +91,7 @@ class Phase06ReconPXRF(Phase):
         self._ingest_failures: list[IngestFailure] = []
         self._pxrf_candidates = 0
         self._pxrf_parsed = 0
+        self._pxrf_support = 0
 
     def ingest_failures(self) -> tuple[IngestFailure, ...]:
         return tuple(self._ingest_failures)
@@ -242,11 +243,36 @@ class Phase06ReconPXRF(Phase):
         import pandas as pd
 
         parsed = []
+        written: list[Path] = []
         self._pxrf_candidates = len(exports)
-        for path in exports:
+        for index, path in enumerate(exports, start=1):
             try:
                 parsed.append(pxrf.read_pxrf(path, projected_epsg=ctx.config.target_epsg))
             except Exception as exc:  # noqa: BLE001 - account for the bad file and keep good ones
+                try:
+                    support = pxrf.read_support_workbook(path)
+                except Exception:  # noqa: BLE001 - retain the original parser failure below
+                    support = None
+                if support is not None:
+                    destination = (
+                        root
+                        / "05_pXRF_QAQC_CRM_Blank_Duplicate"
+                        / ctx.data_name(f"pXRF_Supporting_Records_{index:02}", ext="xlsx")
+                    )
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    with pd.ExcelWriter(destination) as workbook:
+                        for sheet, table in support.items():
+                            table.to_excel(workbook, sheet_name=sheet, header=False, index=False)
+                        pd.DataFrame({"source_path": [str(path.resolve())]}).to_excel(
+                            workbook, sheet_name="source_provenance", index=False
+                        )
+                    written.append(destination)
+                    self._pxrf_support += 1
+                    self._notes.append(
+                        f"retained {path.name}: {len(support)} sampling/QC source table(s); "
+                        "excluded from instrument reading counts"
+                    )
+                    continue
                 failure = IngestFailure.from_exception(
                     path,
                     input_kind="pxrf_workbook",
@@ -290,7 +316,6 @@ class Phase06ReconPXRF(Phase):
         )
         self._screening = pxrf.screen_anomalies(merged)
 
-        written: list[Path] = []
         register = (
             root
             / "03_pXRF_VantaM_Primary"
@@ -389,6 +414,7 @@ class Phase06ReconPXRF(Phase):
                     "repeated_records_dropped": dataset.duplicates,
                     "pxrf_exports": [p.name for p in exports],
                     "pxrf_exports_parsed": self._pxrf_parsed,
+                    "pxrf_support_workbooks": self._pxrf_support,
                     "pxrf_readings": self._readings,
                     "pxrf_georeferenced_readings": self._georeferenced,
                     "pxrf_instrument_serials": list(self._instruments),

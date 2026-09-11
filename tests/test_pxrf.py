@@ -311,6 +311,22 @@ def test_explicitly_superseded_workbook_is_not_a_current_candidate(tmp_path):
     assert not pxrf.is_pxrf_workbook_candidate(superseded)
 
 
+@pytest.mark.parametrize(
+    "columns",
+    [("Sample No", "Sample Type", "QA/QC Type"), ("Sample ID", "Код", "Элемент", "Хэмжил.\n(ppm)")],
+)
+def test_support_workbook_is_preserved_without_becoming_an_instrument_export(tmp_path, columns):
+    path = tmp_path / "support.xlsx"
+    pd.DataFrame([["source value"] * len(columns)], columns=columns).to_excel(path, index=False)
+    support = pxrf.read_support_workbook(path)
+    assert support is not None
+    assert support["Sheet1"].iloc[1].tolist() == ["source value"] * len(columns)
+    with pytest.raises(pxrf.PXRFError):
+        pxrf.read_pxrf(path)
+    pd.DataFrame({"unrecognized": [1]}).to_excel(path, index=False)
+    assert pxrf.read_support_workbook(path) is None
+
+
 def test_declared_controls_are_excluded_from_the_background(tmp_path):
     """A check standard must not set the background nor count as an anomaly.
 
@@ -372,6 +388,27 @@ def test_reading_keys_are_namespaced_so_two_exports_cannot_collide(tmp_path):
     assert len(keys) == 2, "two exports numbered from 1 must not share a join key"
 
 
+def test_same_named_workbooks_preserve_distinct_readings_and_overlay_shared_rows(tmp_path):
+    folders = [tmp_path / name for name in ("daily", "archive")]
+    for folder in folders:
+        folder.mkdir()
+    paths = [folder / "readings.xlsx" for folder in folders]
+    for path, copper in zip(paths, ([10, 20], [10, 30]), strict=True):
+        _write_export(path, cu=copper, cu_error=[1, 1])
+        frame = pd.read_excel(path)
+        for element, value in (("Zn", 40), ("Fe", 50), ("Mn", 60), ("As", 70)):
+            frame[f"{element} Concentration"] = value
+            frame[f"{element} Error1s"] = 1
+        frame.to_excel(path, index=False)
+    first, second = (pxrf.read_pxrf(path) for path in paths)
+    assert set(first.readings.reading_key).isdisjoint(second.readings.reading_key)
+    combined = pxrf.combine_exports([first, second])
+    assert len(combined.readings) == 3
+    assert combined.readings.reading_key.is_unique
+    assert set(combined.readings.source_path) == {str(path.resolve()) for path in paths}
+    assert sorted(combined.results.query("element == 'Cu'").concentration_ppm) == [10, 20, 30]
+
+
 def test_projected_coordinates_are_preferred_over_the_instrument_fix(tmp_path):
     path = _write_export(tmp_path / "v.xlsx", cu=[10, 20], cu_error=[1, 1])
     frame = pd.read_excel(path)
@@ -400,3 +437,78 @@ def test_mislabeled_vanta_utm_coordinates_are_not_projected_as_wgs84(tmp_path):
     assert row["coordinate_source"] == "easting_northing"
     assert row["easting"] == pytest.approx(459_118.220)
     assert row["northing"] == pytest.approx(5_114_637.766)
+
+
+def _declared_unit_workbook(path):
+    """A workbook shaped like the Nergui Undur campaign's: units declared, scales split.
+
+    The trace elements sit in ppm on their own sheet and are repeated on the combined
+    sheet at weight-percent scale, which is also where the surveyed position lives.
+    """
+
+    units = pd.DataFrame(
+        {
+            "Элемент": ["Cu", "Zn", "Fe", "Mn"],
+            "Нэгж": ["ppm", "ppm", "wt.%", "wt.%"],
+        }
+    )
+    trace_ppm = pd.DataFrame({"File #": [11, 12], "Cu": [10.0, 34.0], "Zn": [44.0, 61.0]})
+    combined = pd.DataFrame(
+        {
+            "File #": [11, 12],
+            "Easting": [671_699.951, 671_799.866],
+            "Northing": [5_446_299.966, 5_446_299.553],
+            "Cu": [0.001, 0.0034],
+            "Zn": [0.0044, 0.0061],
+            "Fe": [2.25, 3.10],
+            "Mn": [0.0583, 0.0611],
+        }
+    )
+    with pd.ExcelWriter(path) as workbook:
+        units.to_excel(workbook, sheet_name="stats", index=False)
+        trace_ppm.to_excel(workbook, sheet_name="trace_ppm", index=False)
+        combined.to_excel(workbook, sheet_name="combined", index=False)
+
+
+def test_declared_units_read_each_element_at_the_scale_its_workbook_declares(tmp_path):
+    path = tmp_path / "campaign_xrf.xlsx"
+    _declared_unit_workbook(path)
+
+    export = pxrf.read_pxrf(path, projected_epsg=32649)
+    results = export.results.set_index(["element", "reading_key"])["concentration_ppm"]
+    first = export.readings.loc[0, "reading_key"]
+
+    # ppm is taken as given; weight percent is carried up to ppm.
+    assert results[("Cu", first)] == pytest.approx(10.0)
+    assert results[("Zn", first)] == pytest.approx(44.0)
+    assert results[("Fe", first)] == pytest.approx(22_500.0)
+    assert results[("Mn", first)] == pytest.approx(583.0)
+    assert set(export.results["reported_unit"]) == {"ppm", "wt.%"}
+    assert not export.results["missing"].any()
+
+
+def test_a_ppm_element_is_never_read_from_the_weight_percent_sheet(tmp_path):
+    """The combined sheet repeats copper at 0.001 where the survey measured 10 ppm.
+
+    Reading the first sheet that carries enough element columns picks up that copy and
+    reports a tenth of a part per million as though it were the measurement.
+    """
+
+    path = tmp_path / "campaign_xrf.xlsx"
+    _declared_unit_workbook(path)
+
+    export = pxrf.read_pxrf(path, projected_epsg=32649)
+    copper = export.results[export.results["element"] == "Cu"]["concentration_ppm"]
+
+    assert copper.min() >= 10.0
+    assert copper.max() == pytest.approx(34.0)
+
+
+def test_declared_unit_workbook_takes_its_positions_from_the_sheet_that_has_them(tmp_path):
+    path = tmp_path / "campaign_xrf.xlsx"
+    _declared_unit_workbook(path)
+
+    export = pxrf.read_pxrf(path, projected_epsg=32649)
+
+    assert export.georeferenced == 2
+    assert export.readings["easting"].tolist() == pytest.approx([671_699.951, 671_799.866])

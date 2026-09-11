@@ -736,18 +736,28 @@ class Phase07RockChipSampling(Phase):
             "What was declared to the laboratory is what the journal registered (guide 12.4).",
             decision=(
                 Decision.PENDING
+                # No submission document at all, or a submission that declares no rock or
+                # channel sample and no laboratory certificate covering one either: the
+                # campaign has not run this stream, which is an acquisition gap. Where a
+                # certificate did come back for these samples, a submission that reconciles
+                # to nothing contradicts it, and that is the failure this check exists for.
+                # Sant submitted 218 soil samples and no rock; its certificates are foreign
+                # to this phase, so blocking on them would discard the registers it produced.
                 if not self._submission_candidates
+                or not (submitted or extra_in_submission or self._certificates)
                 else (
-                    Decision.PASS
-                    if not self._submission_failures
-                    and submitted == self._journal_rows
-                    and not extra_in_submission
-                    else Decision.FAIL
+                    Decision.FAIL
+                    if self._submission_failures or extra_in_submission or not submitted
+                    else Decision.PASS
+                    if submitted == self._journal_rows
+                    else Decision.PENDING
                 )
             ),
             note=f"{submitted} of {self._journal_rows} journal sample(s) in the submission; "
             f"{extra_in_submission} submission row(s) do not exactly match "
-            "a rock/channel journal identifier.",
+            "a rock/channel journal identifier. "
+            f"Submission records remain unavailable for {self._journal_rows - submitted} "
+            "journal sample(s); their acquisition status is retained in the reconciliation.",
         )
         report.add(
             "Delivered certificates imported",
@@ -755,7 +765,6 @@ class Phase07RockChipSampling(Phase):
             decision=Decision.PASS if self._certificates else Decision.PENDING,
             note=(
                 ", ".join(self._certificates)
-                + "; principal certificate UB123381 not delivered to the archive."
                 if self._certificates
                 else "no certificate for this campaign is in the archive."
             ),

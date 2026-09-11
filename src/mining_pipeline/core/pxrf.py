@@ -30,6 +30,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from enum import StrEnum
+from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -122,6 +123,13 @@ _RAW_META: dict[str, str] = {
     "info_bk26_sample": "sample_code",
     "easting": "easting",
     "northing": "northing",
+    # The Nergui Undur campaign's workbooks are Mongolian-headed and carry the surveyed
+    # position on the same combined sheet as the elements, capitalised. Without these the
+    # reader finds every element and no coordinate, and the anomaly layer cannot be written
+    # even though the workbook states where each reading was taken.
+    "Easting": "easting",
+    "Northing": "northing",
+    "Дээжийн ID": "sample_code",
     "Real Time 1": "real_time_1",
     "Real Time 2": "real_time_2",
     "Real Time 3": "real_time_3",
@@ -213,7 +221,7 @@ class VantaExport:
     """One pXRF result set, reshaped.
 
     ``readings`` holds per-reading metadata, one row each, keyed by ``reading_key`` - the file
-    stem and the row's position. The key is namespaced because every export numbers its own rows
+    source identity and the row's position. The key is namespaced because every export numbers its own rows
     from one, and merging two days of readings on a bare index silently averages different rocks.
 
     ``results`` is the tidy table - one row per reading per element - carrying
@@ -294,6 +302,23 @@ def is_pxrf_workbook_candidate(path: str | Path) -> bool:
         and not candidate.name.startswith("~$")
         and not any(token in name for token in ("summary", "template", "superseded"))
     )
+
+
+def read_support_workbook(path: Path) -> dict[str, pd.DataFrame] | None:
+    """Recognize sampling plans and supplied CRM assessments without inventing readings."""
+    import pandas as pd
+
+    tables = pd.read_excel(path, sheet_name=None, header=None)
+    schemas = (
+        {"Sample No", "Sample Type", "QA/QC Type"},
+        {"Sample ID", "Код", "Элемент", "Хэмжил. (ppm)"},
+    )
+    for frame in tables.values():
+        for row in frame.head(5).itertuples(index=False, name=None):
+            fields = {" ".join(str(value).split()) for value in row if pd.notna(value)}
+            if any(schema <= fields for schema in schemas):
+                return tables
+    return None
 
 
 def combine_exports(exports: list[VantaExport]) -> VantaExport:
@@ -383,7 +408,8 @@ def combine_exports(exports: list[VantaExport]) -> VantaExport:
     for matched_keys in matching.values():
         by_source: dict[str, list[str]] = {}
         for key in matched_keys:
-            by_source.setdefault(str(indexed_row(key).get("source")), []).append(key)
+            row = indexed_row(key)
+            by_source.setdefault(str(row.get("source_path", row.get("source"))), []).append(key)
         if len(by_source) < 2:
             continue
         canonical_source, canonical_keys = max(
@@ -560,8 +586,11 @@ def _base_readings(frame, path: Path, meta: dict[str, str]):
             readings[target] = pd.NA
     readings.insert(0, "reading_index", np.arange(1, len(frame) + 1))
     readings.insert(1, "source", path.name)
-    # Namespaced so two exports can be concatenated without their row numbers colliding.
-    readings.insert(2, "reading_key", [f"{path.stem}:{i}" for i in readings["reading_index"]])
+    readings["source_path"] = str(path.resolve())
+    namespace = sha256(str(path.resolve()).encode()).hexdigest()[:20]
+    readings.insert(
+        2, "reading_key", [f"{path.stem}:{namespace}:{i}" for i in readings["reading_index"]]
+    )
     for column in ("latitude", "longitude", "easting", "northing"):
         if column in readings.columns:
             readings[column] = pd.to_numeric(readings[column], errors="coerce")
@@ -663,6 +692,163 @@ def _ppm_columns(frame) -> dict[str, str]:
     return columns
 
 
+#: Headers of a per-element unit table, in the dialects seen so far.
+_UNIT_TABLE_ELEMENT = {"элемент", "element"}
+_UNIT_TABLE_UNIT = {"нэгж", "unit", "units"}
+#: Multiplier from a declared unit to ppm. Anything absent stays undocumented.
+_DECLARED_UNIT_TO_PPM: dict[str, float] = {
+    "ppm": 1.0,
+    "mg/kg": 1.0,
+    "wt.%": 10_000.0,
+    "wt%": 10_000.0,
+    "%": 10_000.0,
+}
+
+
+def _declared_units(workbook) -> dict[str, str]:
+    """``{element: unit}`` where the workbook states each element's unit itself."""
+
+    import pandas as pd
+
+    for sheet in workbook.sheet_names:
+        preview = pd.read_excel(workbook, sheet_name=sheet, header=None, nrows=12)
+        for header, row in enumerate(preview.itertuples(index=False, name=None)):
+            labels = {str(value).strip().casefold() for value in row if pd.notna(value)}
+            if not (labels & _UNIT_TABLE_ELEMENT and labels & _UNIT_TABLE_UNIT):
+                continue
+            table = pd.read_excel(workbook, sheet_name=sheet, header=header)
+            named = {str(column).strip().casefold(): column for column in table.columns}
+            element_column = next(named[key] for key in named if key in _UNIT_TABLE_ELEMENT)
+            unit_column = next(named[key] for key in named if key in _UNIT_TABLE_UNIT)
+            pairs = table[[element_column, unit_column]].dropna()
+            declared = {
+                str(element).strip(): str(unit).strip()
+                for element, unit in pairs.itertuples(index=False)
+            }
+            if declared:
+                return declared
+    return {}
+
+
+def _element_sheets(workbook, declared: dict[str, str]) -> dict[str, tuple[str, object]]:
+    """For each declared element, the sheet holding it in the unit that was declared.
+
+    A workbook of this dialect keeps its trace elements on one sheet in ppm and its major
+    elements on another in wt.%, and repeats the trace columns on the wt.% sheet at wt.%
+    scale. Reading the first sheet that happens to carry enough element columns therefore
+    picks up copper at 0.00 where the survey measured 10 ppm. The sheet whose element set
+    matches a declared-unit group exactly is that group's sheet; nothing is inferred from
+    magnitudes or from sheet names.
+    """
+
+    import pandas as pd
+
+    groups: dict[str, set[str]] = {}
+    for element, unit in declared.items():
+        groups.setdefault(unit.casefold(), set()).add(element)
+
+    carried: list[tuple[set[str], object]] = []
+    for sheet in workbook.sheet_names:
+        frame = pd.read_excel(workbook, sheet_name=sheet)
+        present = {str(column).strip() for column in frame.columns} & set(declared)
+        if present and "File #" in frame.columns:
+            carried.append((present, frame))
+
+    chosen: dict[str, tuple[str, object]] = {}
+    claimed: set[str] = set()
+    # A sheet holding exactly one unit group is that group's, unambiguously.
+    for present, frame in carried:
+        for unit, members in groups.items():
+            if present == members:
+                claimed.add(unit)
+                for element in members:
+                    chosen[element] = (unit, frame)
+    # The combined sheet repeats every element at the major-element scale, so it can only be
+    # trusted for the groups no dedicated sheet claimed - never for one already resolved above.
+    for unit, members in groups.items():
+        if unit in claimed:
+            continue
+        for present, frame in carried:
+            if members <= present:
+                for element in members:
+                    chosen.setdefault(element, (unit, frame))
+                break
+    return chosen
+
+
+def read_declared_unit_workbook(
+    path: str | Path, *, projected_epsg: int | None = None
+) -> VantaExport:
+    """An element table whose workbook states the unit of every element it reports.
+
+    The Nergui Undur campaign files its portable-XRF results this way: a statistics sheet
+    naming each element and its unit, the trace elements in ppm on their own sheet, and a
+    combined sheet carrying the surveyed easting and northing. Because the unit is declared
+    rather than guessed, these readings can carry a real ``concentration_ppm`` instead of the
+    undocumented scale :func:`read_native_element_table` has to fall back to.
+    """
+
+    import numpy as np
+    import pandas as pd
+
+    path = Path(path)
+    try:
+        workbook = pd.ExcelFile(path)
+    except Exception as exc:  # noqa: BLE001
+        raise PXRFError(f"cannot inspect pXRF workbook {path.name}: {exc}") from exc
+    declared = _declared_units(workbook)
+    if not declared:
+        raise PXRFError(f"pXRF workbook {path.name} declares no element units")
+    chosen = _element_sheets(workbook, declared)
+    if not chosen:
+        raise PXRFError(f"pXRF workbook {path.name} declares units for no readable sheet")
+
+    position = None
+    for sheet in workbook.sheet_names:
+        frame = pd.read_excel(workbook, sheet_name=sheet)
+        columns = {str(column).strip() for column in frame.columns}
+        if "File #" in columns and {"Easting", "Northing"} <= columns:
+            position = frame
+            break
+    if position is None:
+        position = next(iter(chosen.values()))[1]
+
+    position = position[pd.to_numeric(position["File #"], errors="coerce").notna()].reset_index(
+        drop=True
+    )
+    readings = _base_readings(position, path, {**_RAW_META, "File #": "reading_number"})
+    readings["control_kind"] = ControlKind.UNKNOWN.value
+    readings = _coordinates(readings, projected_epsg)
+
+    order = pd.to_numeric(position["File #"], errors="coerce")
+    tidy = []
+    for element, (unit, frame) in sorted(chosen.items()):
+        # Rows whose File # is not a number are the sheet's own notes and totals; they all
+        # coerce to NaN and would collide into one unusable key.
+        numbered = pd.to_numeric(frame["File #"], errors="coerce")
+        keyed = frame[numbered.notna()].set_index(numbered[numbered.notna()])
+        keyed = keyed[~keyed.index.duplicated(keep="first")]
+        values = pd.to_numeric(keyed[element].reindex(order), errors="coerce").to_numpy()
+        factor = _DECLARED_UNIT_TO_PPM.get(unit)
+        tidy.append(
+            pd.DataFrame(
+                {
+                    "reading_key": readings["reading_key"].to_numpy(),
+                    "element": canonical_element(element),
+                    "concentration_ppm": values * factor if factor else np.nan,
+                    "error_1s_ppm": np.nan,
+                    "detection_limit_ppm": np.nan,
+                    "censored": False,
+                    "missing": np.isnan(values) if factor else True,
+                    "reported_value": values,
+                    "reported_below_detection": False,
+                    "reported_unit": unit if factor else f"undeclared scale ({unit})",
+                }
+            )
+        )
+    return VantaExport(source=path, readings=readings, results=pd.concat(tidy, ignore_index=True))
+
+
 def read_native_element_table(
     path: str | Path, *, projected_epsg: int | None = None
 ) -> VantaExport:
@@ -735,7 +921,12 @@ def read_pxrf(path: str | Path, *, projected_epsg: int | None = None) -> VantaEx
         try:
             return read_screening_workbook(path, projected_epsg=projected_epsg)
         except PXRFError:
-            return read_native_element_table(path, projected_epsg=projected_epsg)
+            try:
+                # Before falling back to an undocumented scale, take the workbook at its
+                # word where it states the unit of every element it reports.
+                return read_declared_unit_workbook(path, projected_epsg=projected_epsg)
+            except PXRFError:
+                return read_native_element_table(path, projected_epsg=projected_epsg)
 
 
 def background_fence(values, *, ceiling_ppm: float = PHYSICAL_CEILING_PPM):
