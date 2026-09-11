@@ -512,3 +512,78 @@ def test_declared_unit_workbook_takes_its_positions_from_the_sheet_that_has_them
 
     assert export.georeferenced == 2
     assert export.readings["easting"].tolist() == pytest.approx([671_699.951, 671_799.866])
+
+
+#: The instrument's own backup export: a header before every reading, and the width changes
+#: between readings because the element set does. Real Kheseg Uul shape, trimmed.
+_BACKUP_CSV = """\
+File #,DateTime,Operator,Name,ID,Field1,Field2,Application,Method,ElapsedTime,Mg,Mg Err,Al,Al Err,Cu,Cu Err,Ag,Ag Err,Pb,Pb Err
+1,08-15-2026 05:10,User,502d,,,,GeoExploration,Oxide3phase, 90.0,< LOD,0.3103,0.7029,0.0890,0.0158,0.0110,< LOD,0.0135,0.4786,0.0187
+File #,DateTime,Operator,Name,ID,Field1,Field2,Application,Method,ElapsedTime,Mg,Mg Err,Al,Al Err,Cu,Cu Err,Ag,Ag Err,Pb,Pb Err,Zn,Zn Err
+2,08-15-2026 05:17,User,NU26-HU-001-SS,,,,GeoExploration,Oxide3phase, 90.0,0.6568,0.2960,0.1642,0.0571,0.2480,0.0457,0.0093,0.0102,0.5352,0.0193,1.2,0.03
+File #,DateTime,Operator,Name,ID,Field1,Field2,Application,Method,ElapsedTime,Mg,Mg Err,Al,Al Err,Cu,Cu Err,Ag,Ag Err
+3,08-15-2026 05:19,User,NU26-HU-002-SS,,,,GeoExploration,Oxide3phase, 90.0,0.6355,0.2773,0.2644,0.0587,0.2023,0.0446,0.0094,0.0105
+"""
+
+
+def test_the_instrument_backup_export_is_read_despite_a_header_per_reading(tmp_path):
+    """Every other reader assumes one header and a rectangle, so this file was unreadable.
+
+    Kheseg Uul's whole soil screening - 573 readings over 165 samples plus CRMs - sat inside
+    three zipped instrument backups of exactly this shape and no phase could see any of it.
+    """
+
+    path = tmp_path / "Results.csv"
+    path.write_text(_BACKUP_CSV, encoding="utf-8")
+
+    export = pxrf.read_pxrf(path)
+
+    assert len(export.readings) == 3
+    # The sample name is in Name; ID is empty in this export, which is the reverse of every
+    # other dialect. Reading ID would leave all three unidentified.
+    assert list(export.readings["sample_code"]) == ["502d", "NU26-HU-001-SS", "NU26-HU-002-SS"]
+    # A reading never acquires a column its own header did not carry.
+    zinc = export.results[
+        (export.results["element"] == "Zn") & export.results["reported_value"].notna()
+    ]
+    assert len(zinc) == 1
+    assert float(zinc.iloc[0]["reported_value"]) == pytest.approx(1.2)
+
+
+def test_the_backup_scale_is_retained_rather_than_assumed(tmp_path):
+    """The app reports oxides and elements with no unit row, so nobody converts anything."""
+
+    path = tmp_path / "Results.csv"
+    path.write_text(_BACKUP_CSV, encoding="utf-8")
+
+    export = pxrf.read_pxrf(path)
+
+    assert set(export.results["reported_unit"]) == {"unverified native scale"}
+    assert export.results["concentration_ppm"].isna().all()
+    assert bool(export.results["missing"].all())
+    # Below-detection is carried as the instrument stated it, not as a zero.
+    censored = export.results[export.results["reported_below_detection"]]
+    assert len(censored) == 2
+    assert censored["reported_value"].isna().all()
+
+
+def test_a_metadata_column_is_not_mistaken_for_an_element(tmp_path):
+    """`ID` matches a chemical-symbol pattern and is not one."""
+
+    path = tmp_path / "Results.csv"
+    path.write_text(_BACKUP_CSV, encoding="utf-8")
+
+    elements = set(pxrf.read_pxrf(path).results["element"])
+
+    assert "ID" not in elements
+    assert {"Mg", "Al", "Cu", "Ag", "Pb", "Zn"} <= elements
+    # And the paired error columns are errors, not elements of their own.
+    assert not any(name.endswith("Err") for name in elements)
+
+
+def test_a_csv_that_is_not_a_backup_is_refused_by_name(tmp_path):
+    path = tmp_path / "Results.csv"
+    path.write_text("a,b,c\n1,2,3\n", encoding="utf-8")
+
+    with pytest.raises(pxrf.PXRFError, match="no reading under a 'File #' header"):
+        pxrf.read_pxrf(path)

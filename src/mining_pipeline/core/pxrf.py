@@ -109,6 +109,23 @@ _ELEMENT_FIELD = re.compile(r"^(?P<element>[A-Z][a-z]?|LE) (?P<field>Concentrati
 _ELEMENT_PPM = re.compile(r"^(?P<element>[A-Z][a-z]?|LE)_ppm$", re.IGNORECASE)
 
 #: Raw-export reading columns. The units column really does carry a leading space.
+#: The instrument backup's own header. ``Name`` carries the sample and ``ID`` is empty in this
+#: export, which is the reverse of every other dialect - reading ``ID`` instead leaves every
+#: one of 573 readings unidentified and the whole file useless. These names are also the ones
+#: the element scan must skip, or ``ID`` is read as a chemical symbol.
+_BACKUP_META: dict[str, str] = {
+    "File #": "reading_number",
+    "DateTime": "measured_at",
+    "Operator": "operator",
+    "Name": "sample_code",
+    "Application": "method",
+    "Method": "test_label",
+    "ElapsedTime": "elapsed_time_s",
+    "ID": "info",
+    "Field1": "field_1",
+    "Field2": "field_2",
+}
+
 _RAW_META: dict[str, str] = {
     "Instrument Serial Num": "instrument_serial",
     "Reading #": "reading_number",
@@ -912,9 +929,103 @@ def read_native_element_table(
     return VantaExport(source=path, readings=readings, results=pd.concat(tidy, ignore_index=True))
 
 
+def read_instrument_backup_csv(
+    path: str | Path, *, projected_epsg: int | None = None
+) -> VantaExport:
+    """Read the instrument's own backup export: a header repeated before every reading.
+
+    A Bruker handheld backed up from the instrument writes one CSV per session in which each
+    reading is preceded by its own header row, and the width varies between readings because
+    the element set does - 104, 108 and 110 fields in the same file. Every table reader in
+    this module assumes one header and a rectangle, so this export has been unreadable, and
+    Kheseg Uul's whole soil screening - 573 readings over 165 samples plus CRMs - sat inside
+    three zipped backups that no phase could see.
+
+    The scale is undocumented, as in :func:`read_native_element_table`: the app reports a mix
+    of oxides and elements with no unit row, so the values are retained as reported and
+    converted by nobody.
+    """
+
+    import csv as _csv
+    import io
+
+    import numpy as np
+    import pandas as pd
+
+    path = Path(path)
+    try:
+        text = path.read_bytes().decode("utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PXRFError(f"cannot read pXRF backup {path.name}: {exc}") from exc
+
+    header: list[str] | None = None
+    records: list[dict[str, str]] = []
+    for row in _csv.reader(io.StringIO(text)):
+        if not row:
+            continue
+        first = row[0].strip()
+        if first == "File #":
+            header = [str(name).strip() for name in row]
+            continue
+        if header is None or not first.isdigit():
+            continue
+        # Ragged by design: zip to the shorter of the two rather than padding, so a reading
+        # never acquires a column its own header did not carry.
+        records.append(dict(zip(header, row, strict=False)))
+    if not records:
+        raise PXRFError(f"pXRF backup {path.name} carries no reading under a 'File #' header")
+
+    frame = pd.DataFrame(records)
+    element_columns = [
+        str(column)
+        for column in frame.columns
+        if str(column) not in _BACKUP_META
+        and not str(column).endswith(" Err")
+        and re.fullmatch(r"(?:[A-Z][a-z]?\d?)+", str(column))
+    ]
+    if len(element_columns) < 5:
+        raise PXRFError(f"pXRF backup {path.name} carries no supported element table")
+
+    readings = _base_readings(frame, path, {**_RAW_META, **_BACKUP_META})
+    readings["control_kind"] = ControlKind.UNKNOWN.value
+    readings = _coordinates(readings, projected_epsg)
+    tidy = []
+    for element in element_columns:
+        raw = frame[element]
+        reported = pd.to_numeric(raw, errors="coerce")
+        below = raw.astype(str).str.strip().str.match(r"^<")
+        error = (
+            pd.to_numeric(frame[f"{element} Err"], errors="coerce")
+            if f"{element} Err" in frame.columns
+            else pd.Series(np.nan, index=frame.index)
+        )
+        tidy.append(
+            pd.DataFrame(
+                {
+                    "reading_key": readings["reading_key"].to_numpy(),
+                    "element": element,
+                    "concentration_ppm": np.nan,
+                    "error_1s_ppm": np.nan,
+                    "detection_limit_ppm": np.nan,
+                    "censored": False,
+                    "missing": True,
+                    "reported_value": reported,
+                    "reported_error": error,
+                    "reported_below_detection": below,
+                    "reported_unit": "unverified native scale",
+                }
+            )
+        )
+    return VantaExport(source=path, readings=readings, results=pd.concat(tidy, ignore_index=True))
+
+
 def read_pxrf(path: str | Path, *, projected_epsg: int | None = None) -> VantaExport:
     """Read either dialect, whichever the workbook turns out to be."""
 
+    if Path(path).suffix.lower() == ".csv":
+        # Only the instrument backup arrives as a CSV; the workbook readers below all open it
+        # through pandas' Excel machinery, which cannot.
+        return read_instrument_backup_csv(path, projected_epsg=projected_epsg)
     try:
         return read_vanta_export(path, projected_epsg=projected_epsg)
     except PXRFError:
