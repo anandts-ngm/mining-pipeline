@@ -69,7 +69,9 @@ def test_a_campaign_spanning_areas_is_the_licence_s_and_not_the_first_area_s(tmp
     # sits rather than copied away from the data it addresses.
     assert (view.root / "00_Licence" / "magnetics").is_dir()
     assert [p.parent.parent.name for p in view.qgis_projects] == ["00_Licence"]
-    index = (view.root / "90_GIS" / "README.txt").read_text(encoding="utf-8")
+    index = (view.root / "90_Interactive_Viewers" / "QGIS_Projects" / "README.txt").read_text(
+        encoding="utf-8"
+    )
     assert "00_Licence" in index
 
 
@@ -229,3 +231,29 @@ def test_an_interpretation_folder_inside_the_delivery_is_refused(tmp_path):
             generated_at="2026-09-11",
             licence_interpretation=(("target_geometry", inside),),
         )
+
+
+def test_the_viewers_are_grouped_apart_from_the_reports(tmp_path):
+    """A QGIS project needs software and an archive; a PDF needs neither.
+
+    Seven sibling folders leave a reader to work out which of them they can actually open, so
+    the two that are viewers sit together under one heading that says what they are.
+    """
+
+    view = build_licence_view(
+        licence_name="Nergui Undur",
+        project_code="XV-023099",
+        areas=(AreaContribution(slug="zuun", name="Zuun"),),
+        output_dir=tmp_path / "delivery",
+        generated_at="2026-09-11",
+    )
+
+    viewers = view.root / "90_Interactive_Viewers"
+    assert (viewers / "QGIS_Projects" / "README.txt").is_file()
+    assert (viewers / "WebGL_3D_Scenes" / "README.txt").is_file()
+    note = (viewers / "README.txt").read_text(encoding="utf-8")
+    assert "not the deliverable itself" in note
+    assert "00_Licence" in note
+    # And the old flat folders are gone, so nothing is indexed in two places.
+    assert not (view.root / "90_GIS").exists()
+    assert not (view.root / "91_3D_Scene").exists()

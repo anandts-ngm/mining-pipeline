@@ -43,8 +43,27 @@ __all__ = [
 #: Folder each area occupies in the delivery, numbered so the order is the reading order.
 _AREA_DIRECTORY = "{index:02d}_{slug}"
 _LICENCE_DIRECTORY = "00_Licence"
-_GIS_DIRECTORY = "90_GIS"
-_SCENE_DIRECTORY = "91_3D_Scene"
+#: The interactive viewers, kept together and kept apart from the reports. A QGIS project and
+#: a WebGL scene both need software and a working archive to be worth anything, while the PDFs
+#: and the report in 00_Licence stand on their own - so a reader who has only a laptop and a
+#: deadline should not have to work out which of seven top-level folders they can open.
+_VIEWER_DIRECTORY = "90_Interactive_Viewers"
+_GIS_DIRECTORY = f"{_VIEWER_DIRECTORY}/QGIS_Projects"
+_SCENE_DIRECTORY = f"{_VIEWER_DIRECTORY}/WebGL_3D_Scenes"
+_VIEWER_NOTE = """Interactive viewers - not the deliverable itself
+================================================
+
+Everything in this folder needs software to open and, in the case of the QGIS projects, the
+working archive the campaign was run from. Nothing here carries a finding that is not also in
+the reports.
+
+The deliverable that stands on its own is in 00_Licence:
+  - the drill-target reports (PDF), one for the licence and one per area
+  - the licence report (DOCX)
+  - the magnetic anomaly atlas and the MVI and IP reports (PDF)
+
+Open these viewers to interrogate the data. Read the reports to know what it says.
+"""
 
 
 @dataclass(frozen=True)
@@ -479,12 +498,13 @@ def build_licence_view(
             encoding="utf-8",
         )
 
-    # The GIS projects and the 3-D scenes are what a reader opens first, so they are lifted
-    # out of the area folders they were copied into rather than left to be hunted for.
+    # The GIS projects and the 3-D scenes are indexed from one place so they need not be
+    # hunted for - and that place is deliberately apart from the reports, because a viewer
+    # needs software and an archive while a report needs neither.
     gis_dir = root / _GIS_DIRECTORY
     scene_dir = root / _SCENE_DIRECTORY
-    gis_dir.mkdir()
-    scene_dir.mkdir()
+    gis_dir.mkdir(parents=True)
+    scene_dir.mkdir(parents=True)
     # A QGIS project addresses its layers relative to itself, and a campaign project also
     # reaches out to the licence's imagery, geology and terrain. Copying one into an index
     # folder silently invalidates every layer outside the tree that moved with it - 21 of
@@ -532,6 +552,7 @@ def build_licence_view(
     )
     report_path = write_report(report, licence_dir / f"{project_code}_Licence_Report_v01.docx")
 
+    (root / _VIEWER_DIRECTORY / "README.txt").write_text(_VIEWER_NOTE, encoding="utf-8")
     _write_index(
         gis_dir / "README.txt",
         "QGIS projects in this delivery",
