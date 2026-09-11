@@ -14,13 +14,14 @@ import re
 import struct
 import subprocess
 import tempfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 from shapely.geometry import box
 
-from mining_pipeline.core import dem, raster_writers, toolchain
+from mining_pipeline.core import dem, raster_writers, toolchain, vrt_mosaic
 from mining_pipeline.core.qaqc import Decision
 
 _BLOCK = re.compile(r"^B(\d+)(?:_|$)", re.IGNORECASE)
@@ -1110,6 +1111,88 @@ def terrain_stack_keys(
     )
 
 
+#: Set in each worker process by ``_open_terrain_source``. A window is 0.25 s of work and the
+#: source is a COG, so reopening it 2,856 times would spend real time re-reading headers.
+_TERRAIN_SOURCE: Any = None
+
+
+def _open_terrain_source(path: str) -> None:
+    import atexit
+
+    import rasterio
+
+    global _TERRAIN_SOURCE
+    _TERRAIN_SOURCE = rasterio.open(path)
+    # Left to the interpreter's own teardown, closing this dataset raises inside a half-torn-down
+    # worker and every process prints a bodiless "Error in sys.excepthook" into the run log.
+    atexit.register(_TERRAIN_SOURCE.close)
+
+
+def _terrain_window_arrays(
+    source: Any,
+    bounds: tuple[int, int, int, int],
+    halo: int,
+    xres: float,
+    yres: float,
+    azimuths: tuple[float, ...],
+    lrm_px: tuple[tuple[int, int], ...],
+    tpi_px: int,
+) -> dict[str, Any]:
+    """Every terrain product for one window, masked and cast as it will be stored.
+
+    The casting happens here rather than at the write so a worker returns the bytes that go to
+    disk and nothing larger: a 512-cell window is 11 MB across the fourteen products, and a
+    float64 intermediate crossing the process boundary would double that for no purpose.
+    """
+
+    import numpy as np
+    from rasterio.windows import Window
+
+    col_off, row_off, width, height = bounds
+    padded = Window(
+        col_off - halo,  # ty: ignore[too-many-positional-arguments]
+        row_off - halo,
+        width + 2 * halo,
+        height + 2 * halo,
+    )
+    elevation = source.read(1, window=padded, boundless=True, masked=True)
+    invalid = np.ma.getmaskarray(elevation)
+    values = dem.fill_nan_with_mean(elevation.astype("float64").filled(np.nan))
+    inner = (slice(halo, -halo), slice(halo, -halo))
+    invalid_inner = invalid[inner]
+
+    computed: dict[str, Any] = {}
+    for azimuth in azimuths:
+        computed[f"hillshade_{int(azimuth):03d}"] = dem.hillshade(
+            values, xres, yres, azimuth=azimuth
+        )[inner]
+    computed["slope"] = dem.slope_degrees(values, xres, yres)[inner]
+    computed["aspect"] = dem.aspect_degrees(values, xres, yres)[inner]
+    profile_curvature, plan_curvature = dem.curvature(values, xres, yres)
+    computed["curvature_profile"] = profile_curvature[inner]
+    computed["curvature_plan"] = plan_curvature[inner]
+    computed["tpi"] = dem.local_relief(values, tpi_px)[inner]
+    for radius, pixels in lrm_px:
+        computed[f"lrm_{int(radius):02d}m"] = dem.local_relief(values, pixels)[inner]
+    computed["tri"] = dem.terrain_ruggedness_index(values)[inner]
+    computed["roughness"] = dem.roughness(values)[inner]
+
+    return {
+        key: (
+            np.where(invalid_inner, 0, array).astype("uint8")
+            if key.startswith("hillshade_")
+            else np.where(invalid_inner, -9999.0, array).astype("float32")
+        )
+        for key, array in computed.items()
+    }
+
+
+def _terrain_window_job(job: tuple[Any, ...]) -> tuple[tuple[int, int, int, int], dict[str, Any]]:
+    """One window computed against this worker's own open source handle."""
+
+    return job[0], _terrain_window_arrays(_TERRAIN_SOURCE, *job)
+
+
 def write_terrain_stack(
     source_dem: Path,
     destinations: dict[str, Path],
@@ -1117,6 +1200,7 @@ def write_terrain_stack(
     azimuths: tuple[float, ...] = TERRAIN_AZIMUTHS,
     lrm_radii_m: tuple[float, ...] = LRM_RADII_M,
     tpi_radius_m: float = TPI_RADIUS_M,
+    workers: int | None = None,
 ) -> tuple[Path, ...]:
     """Derive the structural terrain stack from one DEM in a single bounded-memory pass.
 
@@ -1124,9 +1208,22 @@ def write_terrain_stack(
     size rather than the mosaic: the Buduunkhad DEM is 208 Mpx, which no whole-array derivation
     would survive. The halo is sized to the widest analysis window so a cell near a block edge sees
     the same neighbourhood it would in a whole-array computation.
+
+    The windows are independent, so they are computed across processes and written by this one.
+    Three things had to change together for that to be a gain rather than a rearrangement, and on
+    the 732 Mpx Nergui Undur mosaic the pass fell from 19.3 minutes to a few:
+
+    * **Submission is bounded.** ``Executor.map`` queues every task and holds each result until it
+      is consumed; at 11 MB a window and a writer slower than sixteen workers, that is the whole
+      raster in memory.
+    * **The intermediates are ZSTD, not DEFLATE.** Compressing fourteen products per window was
+      itself most of a single-threaded window's cost, so parallel compute alone would only have
+      moved the bottleneck onto the writer. These files are deleted at the end of this function;
+      the delivered COGs are DEFLATE as before.
+    * **The COG conversions run in parallel too.** They are fourteen independent files and took
+      16.5 minutes one after another.
     """
 
-    import numpy as np
     import rasterio
     from rasterio.windows import Window
 
@@ -1144,15 +1241,23 @@ def write_terrain_stack(
         profile = source.profile.copy()
         profile.update(driver="GTiff", count=1)
         _apply_tiling(profile, source.width, source.height)
-        float_profile = dict(
-            profile, dtype="float32", nodata=-9999.0, compress="DEFLATE", predictor=3
-        )
-        shade_profile = dict(profile, dtype="uint8", nodata=0, compress="DEFLATE")
+        # ZSTD at its fastest level, because these are scratch: they are read once by the COG
+        # conversion below and deleted with the temporary directory. DEFLATE here cost more time
+        # than the derivation it was storing.
+        scratch = {"compress": "ZSTD", "zstd_level": 1}
+        float_profile = dict(profile, dtype="float32", nodata=-9999.0, predictor=3, **scratch)
+        shade_profile = dict(profile, dtype="uint8", nodata=0, **scratch)
 
         keys = terrain_stack_keys(azimuths=azimuths, lrm_radii_m=lrm_radii_m)
         missing = [key for key in keys if key not in destinations]
         if missing:
             raise Phase05DataError(f"terrain stack is missing destinations for: {missing}")
+
+        windows = [window for _index, window in source.block_windows(1)]
+        lrm_items = tuple(lrm_px.items())
+        shared = (halo, xres, yres, tuple(azimuths), lrm_items, tpi_px)
+        jobs = [((w.col_off, w.row_off, w.width, w.height), *shared) for w in windows]
+        pool_size = min(vrt_mosaic.worker_count(workers), max(1, len(jobs)))
 
         plain = {key: Path(temp) / f"{key}.tif" for key in keys}
         handles = {
@@ -1164,63 +1269,93 @@ def write_terrain_stack(
             for key, path in plain.items()
         }
         try:
-            for _index, window in source.block_windows(1):
-                padded = Window(
-                    window.col_off - halo,  # ty: ignore[too-many-positional-arguments]
-                    window.row_off - halo,
-                    window.width + 2 * halo,
-                    window.height + 2 * halo,
-                )
-                elevation = source.read(1, window=padded, boundless=True, masked=True)
-                invalid = np.ma.getmaskarray(elevation)
-                values = dem.fill_nan_with_mean(elevation.astype("float64").filled(np.nan))
-                inner = (slice(halo, -halo), slice(halo, -halo))
-                invalid_inner = invalid[inner]
-
-                computed: dict[str, np.ndarray] = {}
-                for azimuth in azimuths:
-                    computed[f"hillshade_{int(azimuth):03d}"] = dem.hillshade(
-                        values, xres, yres, azimuth=azimuth
-                    )[inner]
-                computed["slope"] = dem.slope_degrees(values, xres, yres)[inner]
-                computed["aspect"] = dem.aspect_degrees(values, xres, yres)[inner]
-                prof, plan = dem.curvature(values, xres, yres)
-                computed["curvature_profile"] = prof[inner]
-                computed["curvature_plan"] = plan[inner]
-                computed["tpi"] = dem.local_relief(values, tpi_px)[inner]
-                for radius, pixels in lrm_px.items():
-                    computed[f"lrm_{int(radius):02d}m"] = dem.local_relief(values, pixels)[inner]
-                computed["tri"] = dem.terrain_ruggedness_index(values)[inner]
-                computed["roughness"] = dem.roughness(values)[inner]
-
-                for key, array in computed.items():
-                    if key.startswith("hillshade_"):
-                        handles[key].write(
-                            np.where(invalid_inner, 0, array).astype("uint8"), 1, window=window
-                        )
-                    else:
-                        handles[key].write(
-                            np.where(invalid_inner, -9999.0, array).astype("float32"),
-                            1,
-                            window=window,
-                        )
+            for bounds, arrays in _terrain_windows(source, source_dem, jobs, pool_size):
+                window = Window(*bounds)  # ty: ignore[too-many-positional-arguments]
+                for key, array in arrays.items():
+                    handles[key].write(array, 1, window=window)
         finally:
             for handle in handles.values():
                 handle.close()
 
-        written: list[Path] = []
-        for key in keys:
-            destination = destinations[key]
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            raster_writers.write_cog(
-                plain[key],
-                destination,
-                compress="DEFLATE",
-                predictor=None if key.startswith("hillshade_") else "3",
-                overview_resampling="AVERAGE",
-            )
-            written.append(destination)
-    return tuple(written)
+        written = _write_terrain_cogs(keys, plain, destinations, pool_size)
+    return written
+
+
+def _terrain_windows(
+    source: Any, source_dem: Path, jobs: list[tuple[Any, ...]], pool_size: int
+) -> Iterator[tuple[tuple[int, int, int, int], dict[str, Any]]]:
+    """Each window's products, computed in ``pool_size`` processes and yielded for writing.
+
+    At most ``2 * pool_size`` windows are in flight. Without that ceiling the pool outruns the
+    writer - compressing fourteen products is slower than deriving them across sixteen cores -
+    and every finished result waits in memory until the writer reaches it.
+    """
+
+    from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+
+    if pool_size <= 1:
+        for job in jobs:
+            yield job[0], _terrain_window_arrays(source, *job)
+        return
+
+    pending: set[Any] = set()
+    queue = iter(jobs)
+    with ProcessPoolExecutor(
+        max_workers=pool_size, initializer=_open_terrain_source, initargs=(str(source_dem),)
+    ) as pool:
+        while True:
+            while len(pending) < pool_size * 2:
+                job = next(queue, None)
+                if job is None:
+                    break
+                pending.add(pool.submit(_terrain_window_job, job))
+            if not pending:
+                return
+            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            for future in done:
+                yield future.result()
+
+
+def _write_terrain_cogs(
+    keys: tuple[str, ...], plain: dict[str, Path], destinations: dict[str, Path], pool_size: int
+) -> tuple[Path, ...]:
+    """Convert each scratch raster to its delivered COG, all of them at once."""
+
+    from concurrent.futures import ProcessPoolExecutor
+
+    for key in keys:
+        destinations[key].parent.mkdir(parents=True, exist_ok=True)
+    # Two GDAL threads per file rather than ALL_CPUS: fourteen conversions are already running,
+    # and letting each of them claim every core turns the gain into contention.
+    calls = [
+        (
+            plain[key],
+            destinations[key],
+            None if key.startswith("hillshade_") else "3",
+            "2",
+        )
+        for key in keys
+    ]
+    if pool_size <= 1 or len(calls) == 1:
+        for call in calls:
+            _write_terrain_cog(call)
+    else:
+        with ProcessPoolExecutor(max_workers=min(pool_size, len(calls))) as pool:
+            for _ in pool.map(_write_terrain_cog, calls):
+                pass
+    return tuple(destinations[key] for key in keys)
+
+
+def _write_terrain_cog(call: tuple[Path, Path, str | None, str]) -> Path:
+    source, destination, predictor, num_threads = call
+    return raster_writers.write_cog(
+        source,
+        destination,
+        compress="DEFLATE",
+        predictor=predictor,
+        overview_resampling="AVERAGE",
+        num_threads=num_threads,
+    )
 
 
 def write_terrain_products(

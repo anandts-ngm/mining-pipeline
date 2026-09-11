@@ -68,9 +68,15 @@ def write_cog(
     overview_resampling: str = "NEAREST",
     blocksize: int = COG_BLOCKSIZE,
     quality: int | None = None,
+    num_threads: str = "ALL_CPUS",
 ) -> Path:
     """Convert a GeoTIFF to a Cloud-Optimized GeoTIFF (tiled + internal overviews +
-    compression). ``predictor`` is passed to GDAL as a string ('2' int, '3' float)."""
+    compression). ``predictor`` is passed to GDAL as a string ('2' int, '3' float).
+
+    ``num_threads`` parallelises the compression and the overview build, which is the whole cost
+    of this call on a campaign raster - a 732 Mpx terrain product took 38 seconds on one core.
+    Lower it when several of these run at once, so they do not each claim the same machine.
+    """
     import rasterio.shutil as rio_shutil  # ty: ignore[unresolved-import]
 
     src = Path(src)
@@ -80,6 +86,7 @@ def write_cog(
         "driver": "COG",
         "BLOCKSIZE": str(blocksize),
         "COMPRESS": compress,
+        "NUM_THREADS": num_threads,
         "OVERVIEW_RESAMPLING": overview_resampling,
         # A classic TIFF cannot address beyond 4 GB, and the driver only discovers that once the
         # write crosses it - reported as a bare "Write failed" with the partial file discarded.

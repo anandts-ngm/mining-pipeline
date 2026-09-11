@@ -709,3 +709,50 @@ def test_a_range_that_covers_the_zone_accepts_it(tmp_path):
     survey = drone_survey.inspect_survey(tmp_path, target_epsg=32647, survey=spec)
 
     assert {b.block_number for b in survey.blocks} == {10, 24}
+
+
+def test_the_terrain_stack_is_the_same_however_many_processes_derive_it(tmp_path):
+    """Splitting the window pass across processes must not change a single cell.
+
+    Each window is computed from a halo-padded read so a cell near an edge sees the same
+    neighbourhood it would in a whole-array derivation. A worker that read its window without
+    that padding, or wrote it at the wrong offset, would still produce fourteen plausible
+    rasters - the seams are the only place it would show, and only against a serial run.
+    """
+
+    rng = np.random.default_rng(1)
+    size = 1536  # three 512-blocks square: nine windows, so the pool is really used
+    relief = np.add.outer(
+        np.sin(np.linspace(0, 8, size)) * 40.0, np.cos(np.linspace(0, 6, size)) * 25.0
+    )
+    elevation = (1200.0 + relief + rng.normal(0, 0.4, (size, size))).astype("float32")
+    source = tmp_path / "dem.tif"
+    with rasterio.open(
+        source,
+        "w",
+        driver="GTiff",
+        height=size,
+        width=size,
+        count=1,
+        dtype="float32",
+        crs="EPSG:32649",
+        transform=from_origin(670_000, 5_447_000, 0.5, 0.5),
+        tiled=True,
+        blockxsize=512,
+        blockysize=512,
+    ) as writer:
+        writer.write(elevation, 1)
+
+    keys = drone_survey.terrain_stack_keys()
+    written = {
+        label: drone_survey.write_terrain_stack(
+            source, {key: tmp_path / label / f"{key}.tif" for key in keys}, workers=workers
+        )
+        for label, workers in (("serial", 1), ("parallel", None))
+    }
+
+    assert len(written["serial"]) == len(keys) == len(written["parallel"])
+    for serial_path, parallel_path in zip(written["serial"], written["parallel"], strict=True):
+        with rasterio.open(serial_path) as one, rasterio.open(parallel_path) as many:
+            assert one.profile["dtype"] == many.profile["dtype"]
+            assert np.array_equal(one.read(1), many.read(1)), serial_path.name
