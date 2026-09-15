@@ -128,6 +128,12 @@ magnetics_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(magnetics_app, name="magnetics")
+interpret_app = typer.Typer(
+    add_completion=False,
+    help="Interpret a campaign's inversions into drill targets and reports; re-inverts nothing.",
+    no_args_is_help=True,
+)
+app.add_typer(interpret_app, name="interpret")
 
 _CONFIG_OPT = typer.Option(
     "config/areas/buduunkhad.json", "--config", "-c", help="Path to project JSON."
@@ -986,6 +992,396 @@ def magnetics_followup(
         typer.echo(f"  note: {note}")
     for path in outputs:
         typer.echo(str(path))
+
+
+_DELIVERABLES_OPT = typer.Option(
+    None,
+    "--deliverables",
+    exists=True,
+    file_okay=False,
+    help=(
+        "A Phase 11 campaign folder written by `magnetics process`. Defaults to "
+        "paths.phase11_magnetic_deliverables."
+    ),
+)
+
+
+def _campaign_folder(cfg, deliverables: Path | None) -> Path:
+    folder = deliverables or cfg.phase11_magnetic_deliverables_root
+    if folder is None:
+        raise ValueError(
+            "no campaign folder: pass --deliverables or set paths.phase11_magnetic_deliverables"
+        )
+    return folder
+
+
+@interpret_app.command("target-table")
+def interpret_target_table(
+    config: Path = _CONFIG_OPT,
+    deliverables: Path | None = _DELIVERABLES_OPT,
+    output: Path | None = typer.Option(
+        None, "--output", help="Defaults to <interpretation root>/target_geometry."
+    ),
+    block: list[str] | None = typer.Option(
+        None, "--block", help="Inverted block to read (repeatable); defaults to every one found."
+    ),
+) -> None:
+    """Interpret the inversions into 3-D bodies, IP zones and their overlaps."""
+
+    from mining_pipeline.core.interpretation import write_target_table
+
+    try:
+        cfg, _register = load_project(config)
+        result = write_target_table(
+            _campaign_folder(cfg, deliverables),
+            output or cfg.interpretation_root / "target_geometry",
+            data_prefix=cfg.data_prefix,
+            epsg=cfg.target_epsg,
+            blocks=tuple(block) if block else None,
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+    typer.secho(
+        f"{result.bodies} 3-D bodies, {result.zones} IP zones, {result.overlaps} overlaps "
+        f"from blocks {', '.join(result.blocks)}.",
+        fg="green",
+    )
+    typer.echo(str(result.document))
+
+
+@interpret_app.command("target-reports")
+def interpret_target_reports(
+    config: Path = _CONFIG_OPT,
+    deliverables: Path | None = _DELIVERABLES_OPT,
+    geometry: Path | None = typer.Option(
+        None,
+        "--geometry",
+        exists=True,
+        dir_okay=False,
+        help="The target-geometry JSON `interpret target-table` wrote; defaults to its location.",
+    ),
+    output: Path | None = typer.Option(
+        None, "--output", help="Defaults to <interpretation root>/target_reports."
+    ),
+) -> None:
+    """Render the licence drill-target report and one per area from the target table."""
+
+    from mining_pipeline.core.interpretation import AreaFacts, write_target_reports
+
+    try:
+        cfg, _register = load_project(config)
+        if cfg.target_reports is None:
+            raise ValueError(
+                "the project declares no target_reports section, so bodies cannot be filed "
+                "under areas"
+            )
+        declared = cfg.target_reports
+        root = cfg.project_root or cfg.output_root
+        facts = AreaFacts(
+            areas=tuple(tuple(pair) for pair in declared.areas),
+            block_area=dict(declared.block_area),
+            line_area=dict(declared.line_area),
+            coverage_area=dict(declared.coverage_area),
+            own_campaigns={
+                slug: (path if path.is_absolute() else root / path)
+                for slug, path in declared.own_campaigns.items()
+            },
+            pick_tolerance_m=declared.pick_tolerance_m,
+        )
+        document = geometry or (
+            cfg.interpretation_root / "target_geometry" / f"{cfg.data_prefix}_Target_Geometry.json"
+        )
+        result = write_target_reports(
+            document,
+            _campaign_folder(cfg, deliverables),
+            output or cfg.interpretation_root / "target_reports",
+            facts=facts,
+            data_prefix=cfg.data_prefix,
+            project_title=f"{cfg.project.project_code} {cfg.project.name}",
+            licence_name=cfg.project.name,
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+    typer.secho(
+        f"Licence report: {result.bodies} bodies, {result.zones} zones, {result.overlaps} "
+        f"overlaps, {result.picks} picks; {len(result.per_area)} area report(s).",
+        fg="green",
+    )
+    typer.echo(str(result.licence))
+    for path in result.per_area.values():
+        typer.echo(str(path))
+
+
+@interpret_app.command("merged-field")
+def interpret_merged_field(
+    config: Path = _CONFIG_OPT,
+    deliverables: Path | None = _DELIVERABLES_OPT,
+    output: Path | None = typer.Option(
+        None, "--output", help="Defaults to <interpretation root>/merged_field."
+    ),
+) -> None:
+    """Derive the standard suite from the merged UAV + ground field, continuous across the join."""
+
+    from mining_pipeline.core.interpretation.merged_field import write_merged_field_derivatives
+
+    try:
+        cfg, _register = load_project(config)
+        result = write_merged_field_derivatives(
+            _campaign_folder(cfg, deliverables),
+            output or cfg.interpretation_root / "merged_field",
+            data_prefix=cfg.data_prefix,
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+    overlap = result.overlap_median_difference_nt
+    typer.secho(
+        f"{len(result.grids)} merged grid(s); RTP {'computed' if result.reduced_to_pole else 'not computed'}; "
+        f"instrument overlap {overlap:.2f} nT."
+        if overlap is not None
+        else f"{len(result.grids)} merged grid(s); RTP {'computed' if result.reduced_to_pole else 'not computed'}.",
+        fg="green",
+    )
+    typer.echo(str(result.document))
+
+
+@interpret_app.command("render")
+def interpret_render(
+    config: Path = _CONFIG_OPT,
+    source: Path = typer.Option(
+        ..., "--source", exists=True, file_okay=False, help="A tree of single-band GeoTIFFs."
+    ),
+    output: Path | None = typer.Option(
+        None, "--output", help="Defaults to <interpretation root>/colour_rasters/<source name>."
+    ),
+    cell: float | None = typer.Option(
+        2.0,
+        "--cell",
+        min=0.01,
+        help="Picture cell in metres; a source already finer than this is left at its own.",
+    ),
+) -> None:
+    """Render every data raster under a tree to a colour GeoTIFF, one ramp per kind of quantity."""
+
+    from mining_pipeline.core.interpretation.render import render_tree
+
+    try:
+        cfg, _register = load_project(config)
+        result = render_tree(
+            source,
+            output or cfg.interpretation_root / "colour_rasters" / source.name,
+            target_cell_m=cell,
+        )
+    except (OSError, ValueError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+    typer.secho(
+        f"rendered {result.rendered}; skipped {result.skipped}; failed {result.failed}; "
+        f"{result.total_bytes / 2**20:,.0f} MiB; by role {result.by_role}.",
+        fg="green" if not result.failed else "yellow",
+    )
+    typer.echo(str(result.index))
+
+
+@interpret_app.command("evidence-stack")
+def interpret_evidence_stack(
+    config: Path = _CONFIG_OPT,
+    deliverables: Path | None = _DELIVERABLES_OPT,
+    soil: Path | None = typer.Option(
+        None,
+        "--soil",
+        exists=True,
+        dir_okay=False,
+        help="Soil geochemistry GeoPackage; defaults to paths.soil_geochemistry_source.",
+    ),
+    output: Path | None = typer.Option(
+        None, "--output", help="Defaults to <interpretation root>/evidence_stack."
+    ),
+    block: list[str] | None = typer.Option(
+        None, "--block", help="Inverted block to stack (repeatable); defaults to every one found."
+    ),
+) -> None:
+    """Stack magnetics, geology, IP and soil per block, counting only what could have spoken."""
+
+    from mining_pipeline.core.interpretation.evidence_stack import (
+        SoilSource,
+        write_evidence_stack,
+    )
+
+    try:
+        cfg, _register = load_project(config)
+        settings = cfg.evidence_stack
+        soil_path = soil or cfg.soil_geochemistry_root
+        result = write_evidence_stack(
+            _campaign_folder(cfg, deliverables),
+            output or cfg.interpretation_root / "evidence_stack",
+            data_prefix=cfg.data_prefix,
+            epsg=cfg.target_epsg,
+            blocks=tuple(block) if block else None,
+            soil=SoilSource(
+                path=soil_path,
+                element_column=settings.soil_element_column,
+                easting_column=settings.soil_easting_column,
+                northing_column=settings.soil_northing_column,
+                percentile=settings.soil_percentile,
+                label=settings.soil_label,
+            )
+            if soil_path is not None
+            else None,
+            susceptibility_si=settings.susceptibility_si,
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+    typer.secho(
+        "Corroborated cells per block: "
+        + ", ".join(f"{b} {n}" for b, n in result.corroborated_cells.items())
+        + ".",
+        fg="green",
+    )
+    typer.echo(str(result.summary))
+
+
+@interpret_app.command("drilling-3d")
+def interpret_drilling_3d(
+    config: Path = _CONFIG_OPT,
+    deliverables: Path | None = _DELIVERABLES_OPT,
+    halos: Path | None = typer.Option(
+        None,
+        "--halos",
+        exists=True,
+        dir_okay=False,
+        help="Digitised geochemistry GeoPackage to carry through; defaults to "
+        "paths.historical_geochemistry_source.",
+    ),
+    output: Path | None = typer.Option(
+        None, "--output", help="Defaults to <interpretation root>/historical_drilling."
+    ),
+) -> None:
+    """Historical drill holes in 3-D with grades at depth and downhole intercepts."""
+
+    from mining_pipeline.core.interpretation.drilling_3d import write_drilling_3d
+
+    try:
+        cfg, _register = load_project(config)
+        result = write_drilling_3d(
+            _campaign_folder(cfg, deliverables),
+            output or cfg.interpretation_root / "historical_drilling",
+            data_prefix=cfg.data_prefix,
+            epsg=cfg.target_epsg,
+            halos=halos or cfg.historical_geochemistry_root,
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+    typer.secho(
+        f"{result.collars} collars; {result.placed_samples} sample intervals placed in 3-D, "
+        f"{result.unplaced_samples} unplaced; {result.intercepts} intercepts; "
+        f"{result.halo_layers} halo layer(s) carried.",
+        fg="green",
+    )
+    typer.echo(str(result.geopackage))
+
+
+@interpret_app.command("licence-view")
+def interpret_licence_view(
+    config: Path = _CONFIG_OPT,
+    output: Path | None = typer.Option(
+        None,
+        "--output",
+        help="Delivery folder; defaults to <results mirror>/<storage path>/licence_<YYYYMMDD>.",
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Resolve and report every source without writing anything."
+    ),
+) -> None:
+    """Assemble the licence delivery: every area's sealed work plus the licence-wide products."""
+
+    from datetime import UTC, datetime
+
+    from mining_pipeline.core.interpretation.licence import (
+        assemble_licence_view,
+        plan_licence_view,
+    )
+
+    try:
+        cfg, _register = load_project(config)
+        declared = cfg.licence_view
+        if declared is None:
+            raise ValueError("the project declares no licence_view section")
+        root = cfg.project_root or cfg.output_root
+        own = {
+            slug: (path if path.is_absolute() else root / path)
+            for slug, path in (
+                cfg.target_reports.own_campaigns if cfg.target_reports else {}
+            ).items()
+        }
+        areas = {}
+        for slug, area in declared.areas.items():
+            sub_config = config.with_name(f"{config.stem}-{slug}{config.suffix}")
+            raw_root = geochemistry = None
+            if sub_config.is_file():
+                sub, _sub_register = load_project(sub_config)
+                raw_root, geochemistry = sub.raw_root, sub.output_root
+            areas[slug] = (
+                area.name,
+                raw_root,
+                geochemistry,
+                area.delivered,
+                area.delivered_geophysics,
+                dict(area.supporting),
+                list(area.gaps),
+            )
+        plan = plan_licence_view(
+            areas=areas,
+            own_campaigns=own,
+            licence_magnetics=cfg.phase11_magnetic_deliverables_root,
+            interpretation_root=cfg.interpretation_root,
+            interpretation_products=list(declared.interpretation_products),
+        )
+        for area in plan.areas:
+            for label, path in area.missing():
+                typer.secho(f"  ! {area.slug} {label} missing: {path}", fg="yellow", err=True)
+        for label, folder in plan.skipped_interpretation:
+            typer.secho(f"  - {label}: not built yet ({folder})", fg="yellow", err=True)
+        if dry_run:
+            for area in plan.areas:
+                typer.echo(
+                    f"{area.slug}: magnetics={area.magnetics} geochemistry={area.geochemistry}"
+                )
+                typer.echo(f"  delivered={area.delivered} geophysics={area.delivered_geophysics}")
+                for label, path in area.supporting:
+                    typer.echo(f"  {label}={path}")
+            typer.echo(f"licence magnetics: {plan.licence_magnetics}")
+            for label, folder in plan.interpretation:
+                typer.echo(f"interpretation {label}: {folder}")
+            return
+        stamp = datetime.now(UTC).strftime("%Y%m%d")
+        destination = output or (
+            (cfg.results_mirror_root or cfg.results_root) / cfg.storage_path / f"licence_{stamp}"
+        )
+        view = assemble_licence_view(
+            plan,
+            destination,
+            licence_name=cfg.project.name,
+            project_code=cfg.project.project_code,
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+    for note in declared.notes:
+        typer.secho(f"note: {note}", fg="yellow")
+    typer.secho(
+        f"{view.files:,} files ({view.bytes / 1024**3:.2f} GiB), {len(view.areas)} areas, "
+        f"{len(view.qgis_projects)} QGIS project(s), {len(view.scenes)} scene(s)"
+        + (f"; {len(view.uncarried)} source(s) uncarried" if view.uncarried else "")
+        + ".",
+        fg="green",
+    )
+    typer.echo(str(view.root))
+    typer.echo(str(view.report))
 
 
 @config_app.command("migrate")

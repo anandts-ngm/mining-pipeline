@@ -1,0 +1,435 @@
+"""The drill-target table: 3-D MVI/scalar bodies, 2.5-D IP zones, and where they meet.
+
+Reads a campaign's own inversion outputs - it re-inverts nothing - and writes one table per
+source plus the body-to-IP-zone overlaps, as CSV, GeoPackage and JSON.
+
+Two decisions carry most of the weight, and both are recorded in the JSON so a reader can
+disagree with them:
+
+**What counts as model worth interpreting.** The octree is masked before it is painted onto a
+regular grid: sensitivity at or above the campaign's own 25th-percentile display cutoff, DOI
+at or below the campaign's threshold so the cell is data and not regularisation, and depth
+between the ground and the depth core. Without that mask the outer padding cells - up to
+400 m across - paint over thousands of 25 m grid cells and a threshold returns one blob
+covering the whole block.
+
+**Where the body ends.** There is no contact in an inversion, so the level is the 90th
+percentile of the masked population, bracketed by the 80th and 95th. Every geometric quantity
+is reported as the span across those three, because that span is the estimate.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import numpy as np
+
+from mining_pipeline.core import target_geometry as tg
+from mining_pipeline.core.magnetics.bodies import build_regular_grid
+
+__all__ = ["TargetTableResult", "write_target_table"]
+
+log = logging.getLogger(__name__)
+
+#: The inversion base cell, so the table claims the model's own resolution and no finer.
+CELL_M = 25.0
+SENSITIVITY_PERCENTILE = 25.0
+LEVEL_PERCENTILE = 90.0
+BRACKET_PERCENTILES = (80.0, 95.0)
+#: Fewer connected grid cells than this is a couple of voxels, not a body.
+MIN_BODY_CELLS = 8
+#: 2,500 m2 in section: below that is a couple of refined cells, not a target.
+MIN_SECTION_AREA_M2 = 2500.0
+
+#: (model file stem, cell array, quantity, unit, tag) for each inversion the table reads.
+QUANTITIES = (
+    ("Scalar_Susceptibility_Model", "susceptibility_si", "susceptibility", "SI", "SCALAR"),
+    (
+        "MVI_Sparse_Spherical_Model",
+        "magnetization_amplitude_a_per_m",
+        "magnetisation amplitude",
+        "A/m",
+        "MVI",
+    ),
+)
+
+
+@dataclass(frozen=True)
+class TargetTableResult:
+    """What was written, and the counts a caller will want to echo."""
+
+    output_dir: Path
+    document: Path
+    bodies: int
+    zones: int
+    overlaps: int
+    blocks: tuple[str, ...]
+
+
+def _mesh(path: Path):
+    import pyvista as pv
+
+    mesh = pv.read(path)
+    centres = np.asarray(mesh.cell_centers().points, dtype=float)
+    edge = np.cbrt(np.abs(np.asarray(mesh.compute_cell_sizes()["Volume"], dtype=float)))
+    widths = np.column_stack((edge, edge, edge))
+    arrays = {name: np.asarray(mesh.cell_data[name], dtype=float) for name in mesh.cell_data}
+    return centres, widths, arrays
+
+
+def discover_blocks(deliverables: Path) -> tuple[str, ...]:
+    """Every inverted block in a campaign folder, from its ``inversion/block_*`` directories."""
+
+    root = deliverables / "inversion"
+    if not root.is_dir():
+        return ()
+    return tuple(
+        sorted(path.name.removeprefix("block_") for path in root.iterdir() if path.is_dir())
+    )
+
+
+def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dict, dict]:
+    directory = deliverables / "inversion" / f"block_{block}"
+    meta = json.loads(
+        (directory / f"block_{block}_Inversion_Metadata_v01.json").read_text(encoding="utf-8")
+    )
+    doi_threshold = float(meta["depth_of_investigation"].get("threshold", 0.2))
+    core_depth = float(meta["mesh"].get("depth_core_m", 250.0))
+
+    # The scalar model is the only one that carries per-cell depth below surface, and both
+    # models are the same TreeMesh, so the MVI borrows it rather than re-deriving depth from
+    # a DEM that would not agree with the mesh the inversion was actually built on.
+    scalar_centres, _widths, scalar_arrays = _mesh(
+        directory / f"block_{block}_Scalar_Susceptibility_Model_v01.vtu"
+    )
+
+    targets: list[tg.VolumeTarget] = []
+    masks: dict[str, np.ndarray] = {}
+    lattices: dict[str, tuple] = {}
+    facts: dict[str, dict] = {}
+    for stem, array_name, quantity, unit, tag in QUANTITIES:
+        path = directory / f"block_{block}_{stem}_v01.vtu"
+        if not path.is_file():
+            log.info("%s %s: no %s, skipped", block, tag, path.name)
+            continue
+        centres, widths, arrays = _mesh(path)
+        if array_name not in arrays:
+            log.info("%s %s: no %s array, skipped", block, tag, array_name)
+            continue
+        depth = arrays.get("depth_below_surface_m")
+        if depth is None:
+            if centres.shape != scalar_centres.shape or not np.allclose(centres, scalar_centres):
+                raise ValueError(
+                    f"{block} {tag}: no depth array and its mesh is not the scalar model's, "
+                    "so depth below ground cannot be established"
+                )
+            depth = scalar_arrays["depth_below_surface_m"]
+
+        values = arrays[array_name]
+        sensitivity = arrays.get("sensitivity")
+        doi = arrays.get("doi_index")
+        finite = np.isfinite(values)
+        floor = (
+            float(
+                np.percentile(
+                    sensitivity[finite & np.isfinite(sensitivity)], SENSITIVITY_PERCENTILE
+                )
+            )
+            if sensitivity is not None
+            else -np.inf
+        )
+        keep = finite
+        if sensitivity is not None:
+            keep = keep & (sensitivity >= floor)
+        if doi is not None:
+            keep = keep & np.isfinite(doi) & (doi <= doi_threshold)
+        keep = keep & np.isfinite(depth) & (depth >= 0.0) & (depth <= core_depth)
+        if not keep.any():
+            log.info("%s %s: nothing survives the interpretable-model mask", block, tag)
+            continue
+
+        grid, origin, cell = build_regular_grid(
+            centres, widths, np.where(keep, values, np.nan), cell=CELL_M
+        )
+        lattice = (origin, grid.shape)
+        depth_cube = build_regular_grid(
+            centres, widths, np.where(keep, depth, np.nan), cell=CELL_M, lattice=lattice
+        )[0]
+        doi_cube = (
+            build_regular_grid(
+                centres, widths, np.where(keep, doi, np.nan), cell=CELL_M, lattice=lattice
+            )[0]
+            if doi is not None
+            else None
+        )
+
+        population = grid[np.isfinite(grid)]
+        level = float(np.percentile(population, LEVEL_PERCENTILE))
+        bracket = [float(np.percentile(population, q)) for q in BRACKET_PERCENTILES]
+        short = block.replace("MAG_", "")
+        found = tg.volume_targets(
+            grid,
+            origin=origin,
+            cell=cell,
+            level=level,
+            quantity=quantity,
+            unit=unit,
+            source=f"{block} {tag} inversion",
+            level_basis=(
+                f"p{LEVEL_PERCENTILE:g} = {level:.5g} {unit} of the interpretable model "
+                f"(sensitivity >= p{SENSITIVITY_PERCENTILE:g}, DOI <= {doi_threshold}, "
+                f"0-{core_depth:g} m depth core), {population.size:,} cells; bracketed at "
+                f"p{BRACKET_PERCENTILES[0]:g}/p{BRACKET_PERCENTILES[1]:g}"
+            ),
+            doi=doi_cube,
+            doi_threshold=doi_threshold,
+            depth_below_surface=depth_cube,
+            bracket=bracket,
+            min_cells=MIN_BODY_CELLS,
+            prefix=f"{short}-{tag}-",
+        )
+        # volume_targets returns one target per connected body, in the same order
+        # connected_bodies produced them, so the masks pair up positionally.
+        bodies = tg.connected_bodies(grid, level, min_cells=MIN_BODY_CELLS)
+        if len(bodies) != len(found):
+            raise ValueError(f"{block} {tag}: {len(bodies)} bodies but {len(found)} targets")
+        for target, mask in zip(found, bodies, strict=True):
+            masks[target.target_id] = mask
+        lattices[f"{block}:{tag}"] = (origin, cell, grid.shape)
+        facts[f"{block}:{tag}"] = {
+            "octree_cells_finite": int(finite.sum()),
+            "octree_cells_interpretable": int(keep.sum()),
+            "sensitivity_floor": floor if np.isfinite(floor) else None,
+            "doi_threshold": doi_threshold,
+            "depth_core_m": core_depth,
+            "grid_cells": int(population.size),
+            "level": level,
+            "bracket": bracket,
+            "population_percentiles": {
+                f"p{q:g}": float(np.percentile(population, q)) for q in (50, 80, 90, 95, 99)
+            },
+        }
+        targets.extend(found)
+        log.info(
+            "%s %s: %s of %s octree cells interpretable; %d bodies at >= %.5g %s",
+            block,
+            tag,
+            f"{keep.sum():,}",
+            f"{finite.sum():,}",
+            len(found),
+            level,
+            unit,
+        )
+    return targets, masks, lattices, facts
+
+
+def _section_targets_for(deliverables: Path, data_prefix: str) -> tuple[list, dict, dict]:
+    import geopandas as gpd
+    import pandas as pd
+
+    package = deliverables / f"{data_prefix}_Phase11_IP_Inversion_v01.gpkg"
+    targets: list[tg.SectionTarget] = []
+    cells: dict[str, pd.DataFrame] = {}
+    geometry: dict[str, object] = {}
+    if not package.is_file():
+        log.info("no IP inversion package at %s; no section targets", package.name)
+        return targets, cells, geometry
+    lines = gpd.read_file(package, layer="ip_inversion_line")
+    for _, line in lines.iterrows():
+        line_id = str(line["line_id"])
+        stem = line_id.replace("-", "_")
+        model = pd.read_parquet(
+            deliverables / f"{data_prefix}_Phase11_IP_Inversion_{stem}_Model_v01.parquet"
+        )
+        threshold = float(line["chargeable_threshold_mv_v"])
+        found = tg.section_targets(
+            model,
+            line_id=line_id,
+            level=threshold,
+            quantity="chargeability_mv_v",
+            unit="mV/V",
+            source=f"{line_id} 2.5-D DC/IP inversion",
+            level_basis=(
+                f"{threshold:.2f} mV/V, the line's own chargeable threshold from the "
+                "inversion; bracketed +/-20 % because the zone boundary is a choice"
+            ),
+            bracket=(threshold * 0.8, threshold * 1.2),
+            min_area_m2=MIN_SECTION_AREA_M2,
+            prefix=f"{line_id}-IP",
+        )
+        for target in found:
+            inside = (
+                (model["chargeability_mv_v"] >= target.level)
+                & model["along_m"].between(target.along_from_m, target.along_to_m)
+                & model["elevation_m"].between(target.elevation_bottom_m, target.elevation_top_m)
+            )
+            cells[target.target_id] = model[inside]
+        geometry[line_id] = line.geometry
+        targets.extend(found)
+        log.info("%s: %d chargeable zones at >= %.2f mV/V", line_id, len(found), threshold)
+    return targets, cells, geometry
+
+
+def target_row(target) -> dict:
+    """One target flattened for a table: orientation and bands become columns."""
+
+    record = asdict(target)
+    orientation = record.pop("orientation", None)
+    if orientation:
+        for key, value in orientation.items():
+            record[f"orientation_{key}" if key == "basis" else key] = value
+        record["shape_class"] = target.orientation.shape_class
+    for name, (low, high) in record.pop("bands", {}).items():
+        record[f"{name}_low"] = low
+        record[f"{name}_high"] = high
+    record.pop("not_estimable", None)
+    return record
+
+
+def write_target_table(
+    deliverables: Path,
+    output_dir: Path,
+    *,
+    data_prefix: str,
+    epsg: int,
+    blocks: tuple[str, ...] | None = None,
+) -> TargetTableResult:
+    """Interpret one campaign folder's inversions into the target-geometry tables.
+
+    ``deliverables`` is what `magnetics process` wrote; ``blocks`` defaults to every
+    ``inversion/block_*`` directory in it. Output file names carry ``data_prefix`` so the
+    tables sit beside the campaign's own products under the same name.
+    """
+
+    import geopandas as gpd
+    import pandas as pd
+
+    deliverables = Path(deliverables)
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    chosen = tuple(blocks) if blocks else discover_blocks(deliverables)
+    if not chosen:
+        raise ValueError(f"no inverted blocks under {deliverables / 'inversion'}")
+
+    volume: list[tg.VolumeTarget] = []
+    masks: dict[str, np.ndarray] = {}
+    lattices: dict[str, tuple] = {}
+    facts: dict[str, dict] = {}
+    for block in chosen:
+        found, block_masks, block_lattices, block_facts = _volume_targets_for(deliverables, block)
+        volume.extend(found)
+        masks.update(block_masks)
+        lattices.update(block_lattices)
+        facts.update(block_facts)
+
+    sections, section_cells, line_geometry = _section_targets_for(deliverables, data_prefix)
+
+    found_overlaps: list[tg.TargetOverlap] = []
+    for key, (origin, cell, shape) in lattices.items():
+        block, tag = key.split(":")
+        prefix = f"{block.replace('MAG_', '')}-{tag}-"
+        subset = [target for target in volume if target.target_id.startswith(prefix)]
+        found_overlaps.extend(
+            tg.overlaps_with_sections(
+                subset,
+                sections,
+                masks=masks,
+                origin=origin,
+                cell=cell,
+                shape=shape,
+                section_cells=section_cells,
+                line_geometry=line_geometry,
+            )
+        )
+
+    volume_table = pd.DataFrame([target_row(target) for target in volume])
+    section_table = pd.DataFrame([target_row(target) for target in sections])
+    overlap_table = pd.DataFrame([asdict(item) for item in found_overlaps])
+
+    stem = f"{data_prefix}_Target_Geometry"
+    volume_table.to_csv(output_dir / f"{stem}_3D_Bodies.csv", index=False)
+    section_table.to_csv(output_dir / f"{stem}_IP_Sections.csv", index=False)
+    if len(overlap_table):
+        overlap_table.to_csv(output_dir / f"{stem}_MVI_IP_Overlap.csv", index=False)
+
+    gpkg = output_dir / f"{stem}.gpkg"
+    if gpkg.exists():
+        gpkg.unlink()
+    if len(volume_table):
+        gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            volume_table,
+            geometry=gpd.points_from_xy(
+                volume_table["centroid_easting_m"], volume_table["centroid_northing_m"]
+            ),
+            crs=f"EPSG:{epsg}",
+        ).to_file(gpkg, layer="target_body_centroid", driver="GPKG")
+    if len(section_table):
+        gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            section_table,
+            geometry=gpd.points_from_xy(
+                section_table["centroid_easting_m"], section_table["centroid_northing_m"]
+            ),
+            crs=f"EPSG:{epsg}",
+        ).to_file(gpkg, layer="target_ip_zone_centroid", driver="GPKG")
+
+    document = output_dir / f"{stem}.json"
+    document.write_text(
+        json.dumps(
+            {
+                "campaign_deliverables": str(deliverables),
+                "blocks": list(chosen),
+                "cell_m": CELL_M,
+                "interpretable_model_mask": {
+                    "sensitivity_percentile": SENSITIVITY_PERCENTILE,
+                    "why": (
+                        "the campaign's own voxel display cutoff; without it the outer "
+                        "padding cells, up to 400 m across, paint over thousands of 25 m "
+                        "grid cells and one threshold returns a blob covering the block"
+                    ),
+                },
+                "doi_constrained_fraction_note": (
+                    "1.0 for every body by construction: the interpretable-model mask keeps "
+                    "only cells with DOI at or below the threshold, so a body cannot contain "
+                    "an unconstrained cell. It is the mask that earns the number, not the "
+                    "body - read it as 'this table interprets data-constrained model only'."
+                ),
+                "attitude_note": (
+                    "shape_class says whether dip and strike are worth reading. At this "
+                    "resolution these smooth inversions recover near-equant bodies, so most "
+                    "rows are blob-like and their dip/strike are arithmetic on a shape that "
+                    "does not support them."
+                ),
+                "level_percentile": LEVEL_PERCENTILE,
+                "bracket_percentiles": list(BRACKET_PERCENTILES),
+                "per_model": facts,
+                "what_3d_gives": [
+                    "centroid and peak X/Y/Z",
+                    "depth to top and bottom below ground",
+                    "length, width, true thickness, vertical extent",
+                    "strike, dip, dip azimuth, long-axis plunge",
+                    "volume",
+                ],
+                "what_a_single_25d_section_cannot_give": list(tg.SectionTarget.not_estimable),
+                "why": tg.SECTION_BLIND,
+                "magnetic_depth_caveat": tg.MAGNETIC_DEPTH_CAVEAT,
+                "electrical_depth_caveat": tg.ELECTRICAL_DEPTH_CAVEAT,
+                "bodies": [target_row(target) for target in volume],
+                "ip_zones": [target_row(target) for target in sections],
+                "overlaps": [asdict(item) for item in found_overlaps],
+            },
+            indent=2,
+            default=str,
+        ),
+        encoding="utf-8",
+    )
+    return TargetTableResult(
+        output_dir=output_dir,
+        document=document,
+        bodies=len(volume_table),
+        zones=len(section_table),
+        overlaps=len(overlap_table),
+        blocks=chosen,
+    )

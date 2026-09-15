@@ -23,7 +23,10 @@
       "C:/MINING_PIPELINE_INPUTS/nergui_undur/kheseg_uul",
       "C:/MINING_PIPELINE_INPUTS/nergui_undur/urtiin_gol"
     ],
-    "phase05_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/drone/01_DJI_TERRA_ORIGINAL_EXPORT_DO_NOT_EDIT"
+    "phase05_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/drone/01_DJI_TERRA_ORIGINAL_EXPORT_DO_NOT_EDIT",
+    "phase11_magnetic_deliverables": "C:/MINING_PIPELINE_WORK/nergui_undur/trials/phase11_magnetics/licence_20260911/deliverables",
+    "historical_geochemistry_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/kheseg_uul/Heseg_Uul_geochem_3694_final.gpkg",
+    "soil_geochemistry_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/urtiin_gol/raw_canonical/3. Geochemistry/2. Processed_Data/SGS Result/2. Urtiin Gol/UT_FINAL_GEOCHEMISTRY/05_Element_Maps/UT_Final_Geochemistry.gpkg"
   },
   "phase09_soil_grid": {
     "series_pattern": "^[A-Za-z]+\\d*-\\d+(?:-\\d+)?-SS$"
@@ -148,6 +151,126 @@
     "block_range": [
       1,
       23
+    ]
+  },
+  "target_reports": {
+    "areas": [
+      [
+        "sant",
+        "Sant"
+      ],
+      [
+        "urtiin_gol",
+        "Urtiin Gol"
+      ],
+      [
+        "kheseg_uul",
+        "Kheseg Uul"
+      ],
+      [
+        "zuun",
+        "Zuun"
+      ]
+    ],
+    "block_area": {
+      "B01": "kheseg_uul",
+      "B02": "zuun"
+    },
+    "line_area": {
+      "ZN-L1": "zuun",
+      "ZN-L6": "zuun"
+    },
+    "coverage_area": {
+      "GROUND-B01": "urtiin_gol",
+      "GROUND-B02": "zuun",
+      "MAG-B01": "kheseg_uul",
+      "MAG-B02": "zuun",
+      "MAG-B03": "zuun"
+    },
+    "own_campaigns": {
+      "sant": "trials/phase11_magnetics/sant_20260911/deliverables"
+    },
+    "pick_tolerance_m": 300.0
+  },
+  "evidence_stack": {
+    "soil_element_column": "SGS_Cu_value",
+    "soil_percentile": 95.0,
+    "susceptibility_si": 0.01,
+    "soil_label": "soil copper"
+  },
+  "licence_view": {
+    "areas": {
+      "sant": {
+        "name": "Sant",
+        "delivered_geophysics": "05_Geophysics/02_IP",
+        "supporting": {
+          "ip_information_gain_study": "09_IP_Information_Gain_Study",
+          "previous_exploration": "07_Previous_Exploration"
+        },
+        "gaps": [
+          "No channel sampling has been executed; the channel journal is an unfilled template.",
+          "No chain-of-custody record exists in the archive.",
+          "No sample photographs are held, so the Phase 07 photo index is empty.",
+          "The raw handheld XRF export for the grid series is on Drive only.",
+          "Historical IP profile 2(30) is reconstructed from a digitised 1984 report figure; its electrode geometry, current, primary voltage and time windows were never recovered, so no inversion or pseudo-depth is defensible and none was attempted."
+        ]
+      },
+      "urtiin_gol": {
+        "name": "Urtiin Gol",
+        "delivered": "3. Geochemistry/2. Processed_Data/SGS Result/2. Urtiin Gol/UT_FINAL_GEOCHEMISTRY",
+        "gaps": [
+          "The area has no sampling journal of its own; phases 07-09 read the licence-wide journal and scope this area by its NU26-UT grid series.",
+          "No magnetic campaign is reported separately; its lines are in the licence campaign."
+        ]
+      },
+      "kheseg_uul": {
+        "name": "Kheseg Uul",
+        "delivered": "3. Geochemistry/1. Raw_Data/SGS selection",
+        "gaps": [
+          "155 soil samples were submitted to SGS on 2026-09-10; no results have been issued, so the laboratory half of Phase 09 is a submission record.",
+          "The area's own sampling workbook has an empty Master Sample ID column on its soil sheet - 832 rows with no identifiers - so phases 08 and 09 read the licence-wide journal instead. The area workbook should be repaired or withdrawn.",
+          "Portable-XRF readings were recovered from three zipped instrument backups; their concentration scale is undocumented and is retained, not converted."
+        ]
+      },
+      "zuun": {
+        "name": "Zuun",
+        "gaps": [
+          "No geochemical sampling has been carried out over this area."
+        ]
+      }
+    },
+    "interpretation_products": [
+      [
+        "drill_target_reports",
+        "target_reports"
+      ],
+      [
+        "target_geometry",
+        "target_geometry"
+      ],
+      [
+        "historical_drilling_3d",
+        "historical_drilling"
+      ],
+      [
+        "evidence_stack",
+        "evidence_stack"
+      ],
+      [
+        "merged_field",
+        "merged_field"
+      ],
+      [
+        "drone_terrain",
+        "terrain"
+      ],
+      [
+        "kheseg_uul_pxrf",
+        "kheseg_pxrf"
+      ]
+    ],
+    "notes": [
+      "Magnetic campaign projects drape licence imagery, geology and terrain (Phase 02/03 products) that this delivery does not carry; those context layers resolve only from the working archive. All magnetic layers are present."
     ]
   }
 }
