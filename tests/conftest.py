@@ -311,6 +311,7 @@ _MACHINE_SPECIFIC_PATH_KEYS = (
     "phase09_geochem_source",
     "phase10_magnetic_source",
     "phase11_magnetic_source",
+    "phase99_drone_results_source",
 )
 
 

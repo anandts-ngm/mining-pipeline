@@ -256,6 +256,7 @@ class PathsConfig(BaseModel):
     #: Acquired MagArrow inputs and/or delivered processed geophysics consumed by Phase 11;
     #: one folder, or a list when the campaign is delivered in several.
     phase11_magnetic_source: Path | list[Path] | None = None
+    phase99_drone_results_source: Path | None = None
 
 
 class RegisterConfig(BaseModel):
@@ -591,6 +592,7 @@ class ProjectConfig(BaseModel):
                 paths.pop("phase09_geochem_source", None)
                 paths.pop("phase10_magnetic_source", None)
                 paths.pop("phase11_magnetic_source", None)
+                paths.pop("phase99_drone_results_source", None)
             boundary = data.get("boundary")
             if isinstance(boundary, dict):
                 boundary.pop("source_epsg", None)
@@ -726,6 +728,11 @@ class ProjectConfig(BaseModel):
     @property
     def phase05_processed_ortho_root(self) -> Path | None:
         path = self.paths.phase05_processed_ortho_root
+        return self._resolve(path.expanduser()) if path is not None else None
+
+    @property
+    def phase99_drone_results_root(self) -> Path | None:
+        path = self.paths.phase99_drone_results_source
         return self._resolve(path.expanduser()) if path is not None else None
 
     @property

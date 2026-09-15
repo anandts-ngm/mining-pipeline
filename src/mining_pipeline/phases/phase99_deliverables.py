@@ -107,6 +107,7 @@ class Phase99Deliverables(Phase):
         self._unrebased_projects: list[str] = []
         self._externally_linked_projects: list[str] = []
         self._inventory_generated: list[Path] = []
+        self._source_aliases: dict[Path, Path] = {}
 
     # -- run ------------------------------------------------------------------------------
 
@@ -131,6 +132,14 @@ class Phase99Deliverables(Phase):
 
         self._package_root = root
         phase_artifacts = {phase_id: ctx.output_artifacts_for(phase_id) for phase_id in phase_dirs}
+        from mining_pipeline.phases.delivery_sources import preserved_drone_sources
+
+        self._source_aliases, note = preserved_drone_sources(
+            ctx, root, phase_dirs, phase_artifacts, result
+        )
+        if note:
+            self._notes.append(note)
+        generated = list(result.outputs)
         self._collected, self._missing_phases, self._duplicates = deliverables.collect(
             phase_dirs, phase_artifacts, root
         )
@@ -143,7 +152,7 @@ class Phase99Deliverables(Phase):
                 result.add_output(item.packaged_path)
         self._rebase_collected_projects()
         self._verify(ctx)
-        generated = self._write_final_gis(ctx, root)
+        generated.extend(self._write_final_gis(ctx, root))
         self._validate_master_with_qgis()
         generated.extend(
             (
@@ -168,7 +177,8 @@ class Phase99Deliverables(Phase):
             )
         )
         for path in generated:
-            result.add_output(path)
+            if path not in result.outputs:
+                result.add_output(path)
         metadata = self._write_metadata_register(ctx, root, generated)
         self._inventory_generated = [*generated, metadata]
         inventory = self._write_inventory(ctx, root, self._inventory_generated)
@@ -226,6 +236,13 @@ class Phase99Deliverables(Phase):
             for item in self._collected
             if item.packaged_path is not None and item.source_path.suffix.casefold() != ".qgz"
         }
+        mapping.update(
+            {
+                source: mapping[target]
+                for source, target in self._source_aliases.items()
+                if target in mapping
+            }
+        )
         for item in self._collected:
             if item.source_path.suffix.casefold() != ".vrt" or item.packaged_path is None:
                 continue
@@ -489,9 +506,9 @@ class Phase99Deliverables(Phase):
         import pandas as pd
 
         files = [*self._collected, *self._generated_records(root, generated)]
-        raw_inputs = _raw_inputs_by_phase(
-            {item.source_phase for item in files if item.source_phase}
-        )
+        from mining_pipeline.phases.delivery_sources import raw_inputs_by_phase
+
+        raw_inputs = raw_inputs_by_phase({item.source_phase for item in files if item.source_phase})
         rows = []
         for index, item in enumerate(files, start=1):
             path = item.packaged_path or item.source_path
@@ -959,42 +976,6 @@ def _datasource_resolves_inside(
     except Exception:  # noqa: BLE001 - a failed provider open is a closure failure
         return False
     return True
-
-
-def _raw_inputs_by_phase(phase_ids: set[str]) -> dict[str, str]:
-    """The registered raw-input numbers behind each producing phase, for metadata lineage.
-
-    The guide asks each packaged file to link back to raw inputs No.1-78. Per-file lineage does
-    not exist - a phase's products draw on its whole input set - so the honest statement is the
-    producing phase's registered numbers, and campaign-acquired phases say so explicitly.
-    """
-
-    from functools import cache
-
-    from mining_pipeline.engine.phase_registry import phase_spec
-
-    lineage: dict[str, str] = {}
-
-    @cache
-    def numbers_for(phase_id: str) -> frozenset[int]:
-        spec = phase_spec(phase_id)
-        direct = set(spec.load_class().input_numbers)
-        predecessors = (spec.required_predecessors | spec.optional_predecessors) & phase_ids
-        for predecessor in predecessors:
-            direct.update(numbers_for(predecessor))
-        return frozenset(direct)
-
-    for phase_id in sorted(phase_ids):
-        if phase_id == "99":
-            lineage[phase_id] = "derived package control from sealed phase products"
-            continue
-        try:
-            numbers = sorted(numbers_for(phase_id))
-        except (ValueError, RuntimeError, TypeError, ImportError):
-            continue
-        if numbers:
-            lineage[phase_id] = "raw inputs " + ", ".join(str(number) for number in numbers)
-    return lineage
 
 
 PHASE = Phase99Deliverables

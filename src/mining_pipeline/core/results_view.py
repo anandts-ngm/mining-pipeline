@@ -531,6 +531,7 @@ def materialize_results_view(
     results_root: Path,
     run_id: str,
     view_path: str = RESULTS_LATEST_NAME,
+    preserved_drone_root: Path | None = None,
 ) -> ResultsViewResult:
     """Create or verify one results view from the coherent lineage of a sealed run."""
 
@@ -578,19 +579,68 @@ def materialize_results_view(
     staging.mkdir()
     try:
         plans = list(_artifact_targets(resolved, runs_root=runs, staging=staging))
+        all_plans = list(plans)
+        preserved: tuple[ResultsFile, ...] = ()
+        drone_aliases: dict[Path, Path] = {}
+        if preserved_drone_root is None and latest.is_dir():
+            current = _load_results_manifest(latest / RESULTS_SUMMARY_NAME)
+            current_drone = next(
+                (phase for phase in current.phases if phase.phase_id == "05"), None
+            )
+            bound_drone = next(
+                (phase for phase in resolved if phase.binding.phase_id == "05"), None
+            )
+            if (
+                current_drone is not None
+                and bound_drone is not None
+                and current_drone.source_run_id == bound_drone.binding.source_run_id
+                and any(file.origin == "imagery-refresh" for file in current.files)
+            ):
+                preserved_drone_root = latest
+        if preserved_drone_root is not None:
+            from mining_pipeline.core.results_preservation import (
+                copy_drone_view,
+                drone_source_aliases,
+                drone_view,
+            )
+
+            bound_drone = next(
+                (phase for phase in resolved if phase.binding.phase_id == "05"), None
+            )
+            if bound_drone is None:
+                raise ResultsViewError(
+                    "preserved drone imagery requires a bound Phase 05 terrain run"
+                )
+            _, preserved = drone_view(preserved_drone_root, bound_drone.binding.source_run_id)
+            original_sources = tuple(plan.source for plan in plans if plan.phase_id == "05")
+            aliases = drone_source_aliases(original_sources, preserved_drone_root, preserved)
+            drone_aliases = {
+                source: staging / target.relative_to(preserved_drone_root.resolve())
+                for source, target in aliases.items()
+            }
+            drone_aliases.update(
+                {
+                    (preserved_drone_root / file.path).resolve(): staging / file.path
+                    for file in preserved
+                }
+            )
+            plans = [plan for plan in plans if plan.phase_id != "05"]
+            copy_drone_view(preserved_drone_root, staging, preserved)
         source_targets = _validate_plans(plans, staging=staging)
+        source_targets.update(drone_aliases)
         # Rebasing resolves a project's datasources wherever the project points; copying reads only
         # the sealed run copy. The aliases belong to the first and must never widen the second.
         rebase_targets = {
             **source_targets,
             **_compatibility_root_aliases(
-                plans,
+                all_plans,
                 runs_root=runs,
                 output_root=output,
                 source_targets=source_targets,
             ),
         }
         files = _copy_artifacts(plans, staging=staging, source_targets=rebase_targets)
+        files.extend(preserved)
         phase_records = tuple(
             ResultsPhase(
                 phase_id=phase.binding.phase_id,
@@ -607,6 +657,7 @@ def materialize_results_view(
             for phase in resolved
         )
         manifest = ResultsViewManifest.create(
+            format_version="1.4.0" if preserved else "1.3.0",
             project_name=project_name,
             storage_path=storage_path,
             source_run_id=run_id,

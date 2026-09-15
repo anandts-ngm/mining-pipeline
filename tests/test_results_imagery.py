@@ -22,6 +22,124 @@ from mining_pipeline.core.results_view import (
 RUN = "01a084f6-0ae5-77c5-808a-d3464b7b7c4d"
 
 
+def test_preserved_drone_source_rejects_wrong_terrain_and_changed_bytes(tmp_path):
+    from mining_pipeline.core.results_preservation import drone_package_source
+    from mining_pipeline.core.results_view import ResultsViewError
+    from mining_pipeline.core.run_artifacts import RunOutputArtifact
+
+    original_root = tmp_path / "original"
+    original = _fixture(original_root)
+    phase_root = original_root / "05_drone_lidar"
+    artifacts = tuple(
+        RunOutputArtifact(
+            path="phases/05/" + Path(file.path).relative_to("05_drone_lidar").as_posix(),
+            sha256=file.sha256,
+            size_bytes=file.size_bytes,
+        )
+        for file in original.files
+    )
+    sources = {"L": _image(tmp_path / "preview.tif", resolution=0.5)}
+    stage = results_imagery.prepare_refresh(
+        original_root, tmp_path / "refresh", sources, target_epsg=32647
+    )
+    directory, admitted, aliases, manifest = drone_package_source(stage, RUN, phase_root, artifacts)
+    assert directory == stage / "05_drone_lidar"
+    assert len(admitted) == len(manifest.files)
+    original_vrt = next(phase_root.rglob("*.vrt"))
+    assert "0p50m" in aliases[original_vrt].name
+    with pytest.raises(ResultsViewError, match="terrain run"):
+        drone_package_source(stage, "another-run", phase_root, artifacts)
+    next(directory.rglob("*.tif")).write_bytes(b"changed")
+    with pytest.raises(ResultsViewError, match="changed"):
+        drone_package_source(stage, RUN, phase_root, artifacts)
+
+
+def test_recuration_keeps_verified_preview_refresh(tmp_path):
+    import shutil
+
+    from mining_pipeline.core.results_view import materialize_results_view
+    from mining_pipeline.core.run_storage import RUN_LAYOUT_VERSION
+
+    fixture = tmp_path / "fixture"
+    _fixture(fixture)
+    runs = tmp_path / "runs"
+    run = runs / RUN
+    phase = run / "phases/05"
+    shutil.copytree(fixture / "05_drone_lidar", phase)
+    artifacts = [
+        {
+            "path": path.relative_to(run).as_posix(),
+            "sha256": sha256_file(path),
+            "size_bytes": path.stat().st_size,
+        }
+        for path in phase.rglob("*")
+        if path.is_file()
+    ]
+    document = {
+        "manifest_format_version": "2.0.0",
+        "run_layout_version": RUN_LAYOUT_VERSION,
+        "run_id": RUN,
+        "started_at": "2026-09-14T00:00:00Z",
+        "finished_at": "2026-09-14T00:01:00Z",
+        "dry_run": False,
+        "override": False,
+        "selected_phases": ["05"],
+        "stopped_at": "",
+        "error": "",
+        "warnings": [],
+        "execution_identity": {},
+        "phases": [
+            {
+                "phase_id": "05",
+                "name": "Drone",
+                "mode": "orchestrate",
+                "status": "ok",
+                "outputs": [item["path"] for item in artifacts],
+                "output_artifacts": artifacts,
+                "sealed_files": artifacts,
+                "qaqc_passed": True,
+                "qaqc_pending": False,
+                "pending_human_review_or_qaqc_count": 0,
+                "error": "",
+                "gate": {
+                    "status": "go",
+                    "reason": "fixture",
+                    "overridden": False,
+                    "provisional": False,
+                },
+            }
+        ],
+    }
+    (run / "run_manifest.json").write_text(json.dumps(document))
+    raw = tmp_path / "raw"
+    raw.mkdir()
+
+    def curate():
+        return materialize_results_view(
+            project_name="Test",
+            raw_root=raw,
+            output_root=tmp_path / "current",
+            runs_root=runs,
+            results_root=tmp_path / "delivery",
+            run_id=RUN,
+        )
+
+    initial = curate()
+    sources = {
+        "L": _image(tmp_path / "L.tif", resolution=0.5),
+        "P1": _image(tmp_path / "P1.tif", resolution=0.2),
+    }
+    staged = results_imagery.prepare_refresh(
+        initial.root, tmp_path / "refresh", sources, target_epsg=32647
+    )
+    results_imagery.install_refresh(initial.root, staged)
+    before = verify_results_view(initial.root)
+    repeated = curate()
+    assert repeated.manifest.files == before.files
+    assert any("Portable_0p50m" in item.path for item in repeated.manifest.files)
+    assert not any("Portable_0p10m" in item.path for item in repeated.manifest.files)
+
+
 def _image(path: Path, *, resolution: float = 1) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     values = np.full((4, 64, 64), 180, dtype="uint8")

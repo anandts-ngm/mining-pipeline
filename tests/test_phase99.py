@@ -13,6 +13,58 @@ from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase99_deliverables import Phase99Deliverables
 
 
+def test_phase99_packages_refreshed_previews_with_original_terrain(project, monkeypatch):
+    from mining_pipeline.core import results_imagery
+    from mining_pipeline.core.fingerprints import sha256_file
+    from tests.test_results_imagery import RUN, _fixture, _image
+
+    config, register, work = project
+    monkeypatch.setenv("MINING_PIPELINE_QGIS_BIN", "")
+    original = work / "original_view"
+    _fixture(original)
+    sources = {"L": _image(work / "preview.tif", resolution=0.5)}
+    refreshed = results_imagery.prepare_refresh(
+        original, work / "refresh", sources, target_epsg=32647
+    )
+    phase_dirs = _predecessor_products(work / "predecessors", epsg=config.target_epsg)
+    phase_dirs["05"] = original / "05_drone_lidar"
+    artifacts = _artifact_map(phase_dirs)
+    config.paths.phase99_drone_results_source = refreshed
+    ids = {phase: f"source-{phase}" for phase in phase_dirs}
+    ids["05"] = RUN
+    ctx = RunContext(
+        config=config,
+        register=register,
+        run_id="preserved-drone-package",
+        run_isolated=True,
+        active_phase_id="99",
+        source_phase_dirs=phase_dirs,
+        source_phase_run_ids=ids,
+        source_phase_output_artifacts=artifacts,
+    )
+    phase = Phase99Deliverables()
+    phase.prepare(ctx)
+    result = phase.run(ctx)
+    assert not phase._unrebased_projects
+    assert not phase._externally_linked_projects
+    source_ortho = next(refreshed.rglob("*Orthomosaic_EPSG*.tif"))
+    packaged_ortho = next(path for path in result.outputs if path.name == source_ortho.name)
+    assert sha256_file(packaged_ortho) == sha256_file(source_ortho)
+    assert sha256_file(packaged_ortho) != sha256_file(
+        next(original.rglob("*Orthomosaic_EPSG*.tif"))
+    )
+    assert any(path.name == "Preserved_Drone_View_v01.json" for path in result.outputs)
+    import pandas as pd
+
+    inventory = next(path for path in result.outputs if "Final_File_Inventory" in path.name)
+    assert "Preserved_Drone_View_v01.json" in set(pd.read_excel(inventory).file_name)
+    archive_path = next(path for path in result.outputs if path.suffix == ".zip")
+    with zipfile.ZipFile(archive_path) as archive:
+        assert archive.testzip() is None
+        assert any("Portable_0p50m" in member for member in archive.namelist())
+        assert not any("Portable_0p10m" in member for member in archive.namelist())
+
+
 def test_phase99_routes_phase04_geochemistry_rasters_as_gis_evidence():
     assert deliverables._collection_route(  # noqa: SLF001 - package routing contract
         "04", PurePosixPath("02_Geochemistry/Artsat_Au_PPM_Grid.tif")

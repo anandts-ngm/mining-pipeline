@@ -34,6 +34,7 @@
     "phase09_journal_source": "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/all sampling.xlsx",
     "phase09_lab_source": "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/3. Geochemistry",
     "phase09_geochem_source": "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/3. Geochemistry",
+    "phase99_drone_results_source": "C:/MINING_PIPELINE_OUTPUTS/buduunkhad",
     "phase05_ortho_preview_sources": {
       "L": "//192.168.1.231/products/buduunkhad/derived/buduunkhad_overview.tif",
       "P1": "//192.168.1.231/products/p1/derived/p1_B30_overview.tif"

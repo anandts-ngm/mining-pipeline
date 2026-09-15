@@ -206,6 +206,15 @@ def phase_input_candidates(
                 selection_reason="Phase 10 TMI support or regenerable converter export",
             )
         )
+    if phase.id == "99" and config.phase99_drone_results_root is not None:
+        from mining_pipeline.core.results_view import verify_results_view
+
+        root = config.phase99_drone_results_root
+        manifest = verify_results_view(root)
+        candidates.extend(_exact_candidate("phase99_drone_view", root / "run-summary.json"))
+        for record in manifest.files:
+            if record.phase_id == "05":
+                candidates.extend(_exact_candidate("phase99_drone_view", root / record.path))
     return tuple(candidates)
 
 

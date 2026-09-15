@@ -189,6 +189,7 @@ def _curate_and_upload_results(
         results_root=cfg.results_mirror_root if direct_mirror else cfg.results_root,
         run_id=selected_run_id,
         view_path=str(cfg.storage_path) if direct_mirror else "latest",
+        preserved_drone_root=cfg.phase99_drone_results_root,
     )
     protected_roots = (
         cfg.raw_root,
