@@ -59,6 +59,7 @@ def build_vrt_mosaic(sources: tuple[Path, ...], destination: Path) -> VrtResult 
                         reader.nodata,
                         reader.crs,
                         reader.block_shapes[0],
+                        any(MaskFlags.per_dataset in flags for flags in reader.mask_flag_enums),
                     )
                 )
         except Exception:  # noqa: BLE001 - an unreadable block is reported by the survey register
@@ -90,9 +91,9 @@ def build_vrt_mosaic(sources: tuple[Path, ...], destination: Path) -> VrtResult 
         )
         if band <= len(_COLOUR_INTERP):
             ET.SubElement(vrt_band, "ColorInterp").text = _COLOUR_INTERP[band - 1]
-        if nodata is not None:
+        if nodata is not None and not any(item[10] for item in readable):
             ET.SubElement(vrt_band, "NoDataValue").text = f"{nodata:g}"
-        for path, bounds, _res, w, h, _c, dt, nd, _crs, blocksize in readable:
+        for path, bounds, _res, w, h, _c, dt, nd, _crs, blocksize, masked in readable:
             source = ET.SubElement(vrt_band, "ComplexSource", {"resampling": _RESAMPLING})
             try:
                 source_name = os.path.relpath(path, destination.parent).replace("\\", "/")
@@ -127,14 +128,12 @@ def build_vrt_mosaic(sources: tuple[Path, ...], destination: Path) -> VrtResult 
                     "ySize": f"{(bounds.top - bounds.bottom) / resolution:.6f}",
                 },
             )
-            if nd is not None:
+            if masked:
+                ET.SubElement(source, "UseMaskBand").text = "true"
+            elif nd is not None:
                 ET.SubElement(source, "NODATA").text = f"{nd:g}"
 
-    if any(
-        MaskFlags.per_dataset in mask_flags
-        for item in readable
-        for mask_flags in _mask_flags(item[0])
-    ):
+    if any(item[10] for item in readable):
         mask_band = ET.SubElement(
             ET.SubElement(root, "MaskBand"), "VRTRasterBand", {"dataType": "Byte"}
         )
@@ -146,6 +145,10 @@ def build_vrt_mosaic(sources: tuple[Path, ...], destination: Path) -> VrtResult 
             properties = mask_source.find("SourceProperties")
             if properties is not None:
                 properties.set("DataType", "Byte")
+            for tag in ("NODATA", "UseMaskBand"):
+                for node in mask_source.findall(tag):
+                    mask_source.remove(node)
+            ET.SubElement(mask_source, "NODATA").text = "0"
             mask_band.append(mask_source)
     ET.indent(root)
     destination.write_bytes(ET.tostring(root, encoding="utf-8", xml_declaration=False))
@@ -156,13 +159,6 @@ def build_vrt_mosaic(sources: tuple[Path, ...], destination: Path) -> VrtResult 
         width=width,
         height=height,
     )
-
-
-def _mask_flags(path: Path):
-    import rasterio
-
-    with rasterio.open(path) as reader:
-        return reader.mask_flag_enums
 
 
 def copy_vrt_rebased(

@@ -375,7 +375,8 @@ def test_a_survey_area_nests_inside_the_licence_it_extends(monkeypatch, tmp_path
     assert sant.survey_area.slug == "sant"
     assert licence.survey_area is None
     assert sant.phase05_survey.expected_block_count == 9
-    assert licence.phase05_survey.expected_block_count is None
+    assert licence.phase05_survey.expected_block_count == 23
+    assert licence.phase05_survey.block_range == (1, 23)
 
     assert sant.storage_path.as_posix() == "nergui_undur/sant"
     assert licence.storage_path.as_posix() == "nergui_undur"
@@ -481,3 +482,20 @@ def test_block_range_must_be_ascending():
     assert Phase05SurveyConfig().block_range is None
     with pytest.raises(ValidationError, match="ascending"):
         Phase05SurveyConfig(block_range=(24, 10))
+
+
+def test_ortho_paths_resolve_from_project_base_and_legacy_settings_migrate(project):
+    from mining_pipeline.config import ProjectConfig
+
+    config, _register, work = project
+    config.paths.phase05_ortho_preview_sources = {"L": Path("imagery/overview.tif")}
+    assert config.phase05_ortho_preview_sources == {"L": config.base_dir / "imagery/overview.tif"}
+    data = config.model_dump(context={"config_serialization_version": "v2"})
+    data["phase05_survey"]["ortho_preview_sources"] = data["paths"].pop(
+        "phase05_ortho_preview_sources"
+    )
+    migrated = ProjectConfig.model_validate(data)
+    assert migrated.phase05_ortho_preview_sources == config.phase05_ortho_preview_sources
+    serialized = migrated.model_dump(context={"config_serialization_version": "v2"})
+    assert "ortho_preview_sources" not in serialized["phase05_survey"]
+    assert serialized["paths"]["phase05_ortho_preview_sources"]

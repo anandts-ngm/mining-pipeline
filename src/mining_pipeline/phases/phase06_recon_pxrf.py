@@ -516,6 +516,17 @@ class Phase06ReconPXRF(Phase):
             ),
             sections=(
                 report_docx.Section(
+                    "Input accounting",
+                    (
+                        report_docx.Paragraph(
+                            f"{self._pxrf_candidates} pXRF candidates: "
+                            f"{self._pxrf_parsed} parsed as instrument readings; "
+                            f"{self._pxrf_support} retained as supporting sampling/QC tables. "
+                            f"{len(self._ingest_failures)} capture/workbook/layer read failure(s)."
+                        ),
+                    ),
+                ),
+                report_docx.Section(
                     "Readings",
                     (
                         report_docx.Paragraph(
@@ -633,7 +644,11 @@ class Phase06ReconPXRF(Phase):
                 f"pXRF workbooks parsed {self._pxrf_parsed} of {self._pxrf_candidates}: "
                 + "; ".join(failure.note() for failure in self._ingest_failures[:6])
                 if self._ingest_failures
-                else "all discovered capture and pXRF candidates parsed."
+                else (
+                    f"All capture candidates parsed; {self._pxrf_parsed} of "
+                    f"{self._pxrf_candidates} pXRF candidates parsed as readings, "
+                    f"{self._pxrf_support} retained as supporting sampling/QC tables."
+                )
             ),
         )
         if self._readings:

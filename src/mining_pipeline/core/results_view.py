@@ -117,7 +117,7 @@ class _StrictModel(BaseModel):
 
 class ResultsFile(_StrictModel):
     phase_id: str | None
-    origin: Literal["pipeline-output", "review-package", "integrated-project"]
+    origin: Literal["pipeline-output", "review-package", "integrated-project", "imagery-refresh"]
     source_run_id: NonEmpty | None = None
     path: str
     sha256: Sha256
@@ -153,6 +153,8 @@ class ResultsFile(_StrictModel):
     def _coherent_origin(self) -> ResultsFile:
         if (self.phase_id is None) != (self.origin == "integrated-project"):
             raise ValueError("only the integrated project may omit a phase identity")
+        if self.origin == "imagery-refresh" and self.source_run_id is not None:
+            raise ValueError("an imagery refresh must not claim to be a phase execution")
         return self
 
 
@@ -174,7 +176,7 @@ class ResultsPhase(_StrictModel):
 
 
 class _ResultsViewIdentity(_StrictModel):
-    format_version: Literal["1.1.0", "1.2.0", "1.3.0"] = RESULTS_VIEW_FORMAT_VERSION
+    format_version: Literal["1.1.0", "1.2.0", "1.3.0", "1.4.0"] = RESULTS_VIEW_FORMAT_VERSION
     project_name: NonEmpty
     source_run_id: NonEmpty
     source_run_manifest_sha256: Sha256
@@ -206,7 +208,13 @@ class _ResultsViewIdentity(_StrictModel):
             raise ValueError("results phase output count is inconsistent")
         phase_runs = {phase.phase_id: phase.source_run_id for phase in self.phases}
         for file in self.files:
-            if self.format_version == "1.3.0" and file.source_run_id is None:
+            if file.origin == "imagery-refresh" and self.format_version != "1.4.0":
+                raise ValueError("imagery refresh provenance requires results format 1.4.0")
+            if (
+                self.format_version in {"1.3.0", "1.4.0"}
+                and file.source_run_id is None
+                and file.origin != "imagery-refresh"
+            ):
                 raise ValueError("results file source run identity is required")
             if file.source_run_id is None:
                 continue

@@ -8,6 +8,7 @@ from pathlib import Path
 from mining_pipeline.config import InputRecord, ProjectConfig
 from mining_pipeline.core import (
     assay_lab,
+    drone_survey,
     field_mapping,
     orientation_geochem,
     paths,
@@ -56,19 +57,27 @@ def phase_input_candidates(
             )
         )
     elif phase.id == "05":
-        candidates.extend(_campaign_candidates(config.phase05_source_root))
-        if config.phase05_survey.processed_ortho_root is not None:
-            candidates.extend(
-                _directory_candidates(
-                    "phase05_processed_orthos",
-                    config.phase05_survey.processed_ortho_root,
-                    selected=lambda path: (
-                        path.name.endswith("_ORTHO_MASTER.tif") or path.suffix == ".json"
-                    ),
-                    considered=lambda path: True,
-                    selection_reason="preview or log; processed master and QA metadata selected",
+        previews = config.phase05_ortho_preview_sources
+        candidates.extend(
+            _campaign_candidates(config.phase05_source_root, include_orthos=not previews)
+        )
+        for name, path in previews.items():
+            candidates.extend(_exact_candidate(f"phase05_ortho_preview:{name}", path))
+        if config.phase05_processed_ortho_root is not None:
+            processed_root = config.phase05_processed_ortho_root
+            found = drone_survey.processed_ortho_files(processed_root)
+            if found:
+                for path in found:
+                    candidates.extend(_exact_candidate("phase05_processed_orthos", path))
+            else:
+                candidates.append(
+                    InputCandidate(
+                        source_key="phase05_processed_orthos",
+                        configured_path=str(processed_root),
+                        status=InputStatus.MISSING,
+                        reason="configured directory contains no processed orthomosaic inputs",
+                    )
                 )
-            )
     elif phase.id == "06":
         candidates.extend(
             _directory_candidates(
@@ -314,12 +323,13 @@ def _exact_candidate(source_key: str, value: Path | None) -> list[InputCandidate
     ]
 
 
-def _campaign_candidates(root: Path | None) -> list[InputCandidate]:
+def _campaign_candidates(root: Path | None, *, include_orthos: bool = True) -> list[InputCandidate]:
     return _directory_candidates(
         "phase05_campaign",
         root,
         selected=lambda path: path.name.casefold() not in _IGNORED_CAMPAIGN_NAMES,
         selection_reason="operating-system metadata is not a survey input",
+        considered=lambda path: include_orthos or not drone_survey.is_campaign_ortho(path),
     )
 
 
@@ -331,7 +341,7 @@ def _pxrf_candidates(source_key: str, root: Path) -> list[InputCandidate]:
         source_key,
         path,
         selected=pxrf.is_pxrf_workbook_candidate,
-        considered=lambda item: item.suffix.casefold() == ".xlsx",
+        considered=lambda item: item.suffix.casefold() in {".xlsx", ".csv"},
         selection_reason=(
             "temporary, summary, template, or explicitly superseded workbook is not current pXRF"
         ),

@@ -679,8 +679,6 @@ def duplicate_pairs(qc_key: pd.DataFrame, lab_results: pd.DataFrame) -> pd.DataF
         & lab_results["analyte"].eq(lab_results["element"])
     ]
     values = tidy.set_index(["sample_id", "element"])["value_ppm"]
-    if not values.index.is_unique:
-        raise ValueError("duplicate pairing requires unique primary sample/element assays")
     rows = []
     for duplicate_id in qc_key.loc[qc_key["kind"] == "field_duplicate", "sample_id"]:
         match = re.fullmatch(r"(.*)-\d+(S+)", str(duplicate_id))
@@ -692,6 +690,13 @@ def duplicate_pairs(qc_key: pd.DataFrame, lab_results: pd.DataFrame) -> pd.DataF
             pair = values.get((duplicate_id, element))
             if original is None or pair is None:
                 continue
+            if any(isinstance(value, pd.Series) and len(value) != 1 for value in (original, pair)):
+                raise ValueError(
+                    f"duplicate pairing requires unique primary sample/element assays: "
+                    f"{parent_id}, {duplicate_id}, {element}"
+                )
+            original = original.iloc[0] if isinstance(original, pd.Series) else original
+            pair = pair.iloc[0] if isinstance(pair, pd.Series) else pair
             rows.append(
                 {
                     "original_id": parent_id,

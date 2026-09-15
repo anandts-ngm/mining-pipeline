@@ -44,6 +44,7 @@ class SurveyLayoutSpec:
     original_exports_prefix: str = "01_"
     colour_ortho_prefix: str = "02_"
     processed_ortho_root: Path | None = None
+    ortho_preview_sources: tuple[Path, ...] = ()
     final_dem_prefix: str = "03_"
 
     @property
@@ -140,6 +141,7 @@ class DroneSurvey:
     final_dem: RasterMetadata | None
     control_files: tuple[Path, ...]
     daily_report_files: tuple[Path, ...]
+    uses_ortho_previews: bool = False
 
 
 def resolve_layout(root: Path, *, survey: SurveyLayoutSpec | None = None) -> Phase05Layout:
@@ -191,6 +193,24 @@ def _block_directories(root: Path, block_regex: re.Pattern[str]) -> dict[int, Pa
     return found
 
 
+def processed_ortho_files(root: Path) -> tuple[Path, ...]:
+    """Select processed masters and their metadata without walking preview products."""
+    import os
+
+    found = []
+    for directory, subdirs, names in os.walk(root.expanduser()):
+        subdirs[:] = [
+            name for name in subdirs if name.casefold() not in {"derived", "previews", "logs"}
+        ]
+        found.extend(
+            Path(directory) / name
+            for name in names
+            if name.casefold().endswith("_ortho_master.tif")
+            or Path(name).suffix.casefold() == ".json"
+        )
+    return tuple(sorted(found, key=lambda path: path.as_posix().casefold()))
+
+
 def source_tree_identity(root: Path, *, survey: SurveyLayoutSpec | None = None) -> str:
     """Hash the campaign's path/size/mtime inventory without streaming hundreds of GB."""
 
@@ -198,23 +218,49 @@ def source_tree_identity(root: Path, *, survey: SurveyLayoutSpec | None = None) 
     roots = [layout.processed, layout.control, layout.daily_reports]
     if survey is not None and survey.processed_ortho_root is not None:
         roots.append(survey.processed_ortho_root)
+    if survey is not None:
+        roots.extend(survey.ortho_preview_sources)
     records: list[dict[str, object]] = []
-    for selected in roots:
+    for root_index, selected in enumerate(roots):
         if selected is None:
             continue
-        for path in sorted(selected.rglob("*"), key=lambda item: item.as_posix().casefold()):
+        selected = selected.expanduser().resolve(strict=True)
+        files = (
+            processed_ortho_files(selected)
+            if root_index == 3 and survey is not None and survey.processed_ortho_root is not None
+            else [selected]
+            if selected.is_file()
+            else selected.rglob("*")
+        )
+        for path in sorted(files, key=lambda item: item.as_posix().casefold()):
             if not path.is_file() or path.name.casefold() in _IGNORED_NAMES:
+                continue
+            if (
+                survey is not None
+                and survey.ortho_preview_sources
+                and path not in survey.ortho_preview_sources
+                and is_campaign_ortho(path)
+            ):
                 continue
             stat = path.stat()
             records.append(
                 {
-                    "path": path.resolve().as_posix(),
+                    "root": root_index,
+                    "path": path.relative_to(selected).as_posix() if selected.is_dir() else ".",
                     "size_bytes": stat.st_size,
                     "mtime_ns": stat.st_mtime_ns,
                 }
             )
     payload = json.dumps(records, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
+
+
+def is_campaign_ortho(path: Path) -> bool:
+    return (
+        path.name.casefold() == "dom.tif"
+        or path.name.upper().endswith("_ORTHO_MASTER.TIF")
+        or any(parent.name.startswith("02_") for parent in path.parents)
+    )
 
 
 def validate_source_separation(root: Path, *writable_roots: Path) -> None:
@@ -236,12 +282,14 @@ def inspect_survey(
 
     spec = survey or DEFAULT_SURVEY_LAYOUT
     layout = resolve_layout(root, survey=spec)
-    colour = _colour_ortho_index(layout.colour_orthos)
+    colour = _colour_ortho_index(None if spec.ortho_preview_sources else layout.colour_orthos)
     block_dirs = _block_directories(layout.original_exports, spec.block_regex)
     masters: dict[int, Path] = {}
     if spec.processed_ortho_root is not None:
         processed_root = spec.processed_ortho_root.expanduser().resolve(strict=True)
-        for path in sorted(processed_root.rglob("*_ORTHO_MASTER.tif")):
+        for path in processed_ortho_files(processed_root):
+            if not path.name.casefold().endswith("_ortho_master.tif"):
+                continue
             match = spec.block_regex.match(path.name)
             if match is None:
                 raise Phase05DataError(f"processed orthomosaic has no block identity: {path}")
@@ -297,8 +345,10 @@ def inspect_survey(
         dsm_path = _one_optional(
             files, lambda path: path.name.casefold() == "dsm.tif", "DSM", number
         )
-        dom_path = _one_optional(
-            files, lambda path: path.name.casefold() == "dom.tif", "DOM", number
+        dom_path = (
+            None
+            if spec.ortho_preview_sources
+            else _one_optional(files, lambda path: path.name.casefold() == "dom.tif", "DOM", number)
         )
         dom_path = masters.get(number, dom_path)
         if number in masters:
@@ -321,7 +371,9 @@ def inspect_survey(
                 source_directory=directory,
                 dem=inspect_raster(dem_path, layout.root) if dem_path else None,
                 dsm=inspect_raster(dsm_path, layout.root) if dsm_path else None,
-                dom=inspect_raster(dom_path, layout.root) if dom_path else None,
+                dom=inspect_raster(dom_path, processed_root if number in masters else layout.root)
+                if dom_path
+                else None,
                 colour_ortho=(
                     inspect_raster(colour[number], layout.root) if number in colour else None
                 ),
@@ -350,6 +402,7 @@ def inspect_survey(
         final_dem=final_dem,
         control_files=_files_below(layout.control),
         daily_report_files=_files_below(layout.daily_reports),
+        uses_ortho_previews=bool(spec.ortho_preview_sources),
     )
 
 
@@ -643,7 +696,12 @@ def block_rows(survey: DroneSurvey, *, target_epsg: int) -> list[dict[str, objec
             if value is not None and value.open_status == "pass" and value.epsg != target_epsg
         )
         gaps = []
-        if not block.complete_core_products:
+        core_complete = block.complete_core_products
+        if survey.uses_ortho_previews:
+            core_complete = block.dem is not None and block.dsm is not None
+            if not core_complete:
+                gaps.append("missing DEM/DSM")
+        elif not core_complete:
             gaps.append("missing DEM/DSM/DOM")
         if block.point_cloud is None:
             gaps.append("missing point cloud")
@@ -677,7 +735,10 @@ def block_rows(survey: DroneSurvey, *, target_epsg: int) -> list[dict[str, objec
                     if block.quality_report
                     else ""
                 ),
-                "core_products_complete": block.complete_core_products,
+                "core_products_complete": core_complete,
+                "ortho_selection": "campaign preview; see preview coverage inventory"
+                if survey.uses_ortho_previews
+                else "block orthophoto",
                 "raster_failures": "; ".join(raster_failures),
                 "crs_mismatches": "; ".join(wrong_crs),
                 "data_gaps": "; ".join(gaps),
@@ -859,14 +920,21 @@ def build_mosaic(
                 output_resolution_m=existing.x_resolution,
                 resampled=existing.x_resolution > native * 1.001,
             )
-    with tempfile.TemporaryDirectory(prefix="p05-mosaic-") as temp:
+    from contextlib import ExitStack
+
+    with tempfile.TemporaryDirectory(prefix="p05-mosaic-") as temp, ExitStack() as stack:
         plain = Path(temp) / "mosaic.tif"
-        datasets = [rasterio.open(item.path) for item in usable]
+        datasets = [stack.enter_context(rasterio.open(item.path)) for item in usable]
         try:
             output_options: dict[str, object] = {"compress": "DEFLATE", "BIGTIFF": "YES"}
             if compress == "JPEG":
-                if datasets[0].dtypes[0] != "uint8" or datasets[0].count not in (3, 4):
+                if any(
+                    set(dataset.dtypes) != {"uint8"} or dataset.count not in (3, 4)
+                    for dataset in datasets
+                ):
                     raise Phase05DataError("JPEG viewing mosaics require RGB or RGBA byte imagery")
+                if len({dataset.count for dataset in datasets}) != 1:
+                    raise Phase05DataError("JPEG viewing mosaics require consistent band counts")
                 output_options["photometric"] = "RGB"
                 if datasets[0].count == 4:
                     output_options["alpha"] = "YES"

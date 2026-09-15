@@ -341,6 +341,35 @@ def toolchain_status() -> None:
         typer.echo(f"{item.name:<28} {item.status:<20} {item.importance:<22} {item.role}{detail}")
 
 
+@app.command("drone-previews")
+def drone_previews(
+    output: Path = typer.Option(
+        ..., "--output", help="Directory for the portable preview package."
+    ),
+    config: Path = _CONFIG_OPT,
+) -> None:
+    """Build Phase 05 imagery from configured previews without rerunning LiDAR processing."""
+    from mining_pipeline.core import drone_survey, ortho_previews
+
+    cfg, _ = load_project(config)
+    try:
+        for path in cfg.phase05_ortho_preview_sources.values():
+            drone_survey.validate_source_separation(path, output)
+        products = ortho_previews.write_package(
+            cfg.phase05_ortho_preview_sources,
+            output,
+            target_epsg=cfg.target_epsg,
+            prefix=cfg.register_prefix,
+            compress=cfg.phase05_survey.ortho_compression,
+            quality=cfg.phase05_survey.ortho_quality,
+        )
+    except (drone_survey.Phase05DataError, ValueError, OSError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    for path in products:
+        typer.echo(str(path))
+
+
 @app.command("magnetics-trial")
 def magnetics_trial(
     config: Path = _CONFIG_OPT,

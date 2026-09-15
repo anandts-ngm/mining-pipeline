@@ -294,6 +294,8 @@ _MACHINE_SPECIFIC_PATH_KEYS = (
     "raw_archive",
     "phase03_field_source",
     "phase05_source",
+    "phase05_processed_ortho_root",
+    "phase05_ortho_preview_sources",
     "phase06_source",
     "phase06_capture_source",
     "phase06_pxrf_sources",
@@ -339,9 +341,6 @@ def _assert_writes_stay_inside(config: object, work: Path) -> None:
 
 def _copy_area_config_without_machine_paths(source: Path, destination: Path) -> None:
     document = json.loads(source.read_text(encoding="utf-8"))
-    survey = document.get("phase05_survey", {})
-    for key in ("processed_ortho_root", "ortho_compression", "ortho_quality"):
-        survey.pop(key, None)
     paths = document.get("paths")
     if isinstance(paths, dict):
         for key in _MACHINE_SPECIFIC_PATH_KEYS:

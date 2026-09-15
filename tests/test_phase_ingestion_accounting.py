@@ -117,6 +117,21 @@ def test_phase06_keeps_good_pxrf_output_but_fails_qaqc_for_bad_peer(tmp_path):
     assert _item(report, "pXRF control samples identifiable").decision is Decision.PENDING
 
 
+def test_phase06_distinguishes_support_workbooks_from_parsed_readings(tmp_path):
+    valid = _write_pxrf(tmp_path / "readings.xlsx")
+    support = tmp_path / "sampling_plan.xlsx"
+    pd.DataFrame({"Sample No": [1], "Sample Type": ["Soil"], "QA/QC Type": ["CRM"]}).to_excel(
+        support, index=False
+    )
+    phase = Phase06ReconPXRF()
+    ctx = cast(Any, _PXRFContext())
+    phase._write_pxrf_products(ctx, tmp_path, [valid, support])
+    item = _item(phase.qaqc(ctx), "Configured input failures accounted")
+    assert item.decision is Decision.PASS
+    assert "1 of 2 pXRF candidates parsed as readings" in item.note
+    assert "1 retained as supporting" in item.note
+
+
 def test_phase07_refuses_geochemistry_set_when_no_certificate_parses(tmp_path):
     (tmp_path / "UB000001.CSV").write_text("not a certificate", encoding="utf-8")
     ctx: Any = SimpleNamespace(

@@ -30,7 +30,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from enum import StrEnum
-from hashlib import sha256
+from hashlib import file_digest
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -368,7 +368,12 @@ def combine_exports(exports: list[VantaExport]) -> VantaExport:
         ignore_index=True,
         sort=False,
     )
+    # Identical source bytes mounted twice describe the same readings.
+    readings = readings.drop_duplicates("reading_key", keep="first").reset_index(drop=True)
     results = pd.concat([item.results for item in exports], ignore_index=True, sort=False)
+    results = results.drop_duplicates(["reading_key", "element"], keep="first").reset_index(
+        drop=True
+    )
     has_error = results.groupby("reading_key")["error_1s_ppm"].apply(
         lambda values: bool(values.notna().any())
     )
@@ -597,6 +602,16 @@ def _read_frame(path: Path):
     import pandas as pd
 
     try:
+        if path.suffix.casefold() == ".csv":
+            with path.open(encoding="utf-8-sig") as source:
+                first = source.readline().strip()
+            separator = first[4:] if first.casefold().startswith("sep=") else ","
+            return pd.read_csv(
+                path,
+                encoding="utf-8-sig",
+                sep=separator,
+                skiprows=1 if first.casefold().startswith("sep=") else 0,
+            )
         return pd.read_excel(path)
     except Exception as exc:  # noqa: BLE001 - surfaced as a phase-level data error
         raise PXRFError(f"cannot read pXRF workbook {path.name}: {exc}") from exc
@@ -622,10 +637,9 @@ def _base_readings(frame, path: Path, meta: dict[str, str]):
     readings.insert(0, "reading_index", np.arange(1, len(frame) + 1))
     readings.insert(1, "source", path.name)
     readings["source_path"] = str(path.resolve())
-    namespace = sha256(str(path.resolve()).encode()).hexdigest()[:20]
-    readings.insert(
-        2, "reading_key", [f"{path.stem}:{namespace}:{i}" for i in readings["reading_index"]]
-    )
+    with path.open("rb") as source:
+        namespace = file_digest(source, "sha256").hexdigest()
+    readings.insert(2, "reading_key", [f"{namespace}:{i}" for i in readings["reading_index"]])
     for column in ("latitude", "longitude", "easting", "northing"):
         if column in readings.columns:
             readings[column] = pd.to_numeric(readings[column], errors="coerce")
@@ -1047,9 +1061,10 @@ def read_pxrf(path: str | Path, *, projected_epsg: int | None = None) -> VantaEx
     """Read either dialect, whichever the workbook turns out to be."""
 
     if Path(path).suffix.lower() == ".csv":
-        # Only the instrument backup arrives as a CSV; the workbook readers below all open it
-        # through pandas' Excel machinery, which cannot.
-        return read_instrument_backup_csv(path, projected_epsg=projected_epsg)
+        try:
+            return read_vanta_export(path, projected_epsg=projected_epsg)
+        except PXRFError:
+            return read_instrument_backup_csv(path, projected_epsg=projected_epsg)
     try:
         return read_vanta_export(path, projected_epsg=projected_epsg)
     except PXRFError:

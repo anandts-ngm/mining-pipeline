@@ -756,8 +756,11 @@ class Phase07RockChipSampling(Phase):
             note=f"{submitted} of {self._journal_rows} journal sample(s) in the submission; "
             f"{extra_in_submission} submission row(s) do not exactly match "
             "a rock/channel journal identifier. "
-            f"Submission records remain unavailable for {self._journal_rows - submitted} "
-            "journal sample(s); their acquisition status is retained in the reconciliation.",
+            + (
+                f"{self._journal_rows - submitted} journal samples have no submission record."
+                if submitted < self._journal_rows
+                else "Every journal sample has a submission record."
+            ),
         )
         report.add(
             "Delivered certificates imported",

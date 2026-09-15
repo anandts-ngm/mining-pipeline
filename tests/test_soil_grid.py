@@ -12,6 +12,29 @@ from mining_pipeline.core import assay_lab, soil_grid
 from mining_pipeline.phases.phase09_soil_grid import _verdict_decision
 
 
+@pytest.mark.parametrize("ambiguous_pair", [False, True])
+def test_duplicate_pairing_only_requires_uniqueness_for_referenced_assays(ambiguous_pair):
+    assays = pd.DataFrame(
+        {
+            "sample_id": ["BK26-020S", "BK26-020-1S", "unrelated", "unrelated"],
+            "element": ["Cu"] * 4,
+            "analyte": ["Cu"] * 4,
+            "value_ppm": [10, 12, 30, 40],
+            "censored": [False] * 4,
+            "not_analysed": [False] * 4,
+            "over_limit": [False] * 4,
+        }
+    )
+    key = pd.DataFrame({"sample_id": ["BK26-020-1S"], "kind": ["field_duplicate"]})
+    if ambiguous_pair:
+        assays.loc[2, "sample_id"] = "BK26-020S"
+        with pytest.raises(ValueError, match="BK26-020S"):
+            soil_grid.duplicate_pairs(key, assays)
+    else:
+        result = soil_grid.duplicate_pairs(key, assays)
+        assert result[["original_ppm", "duplicate_ppm"]].values.tolist() == [[10, 12]]
+
+
 def _station_points(
     *, lines: int = 3, stations: int = 10, line_sep: float = 100.0, station_sep: float = 25.0
 ) -> gpd.GeoDataFrame:

@@ -123,7 +123,7 @@ def test_processed_masters_are_selected_and_tracked(tmp_path):
     ortho = survey.blocks[0].preferred_ortho
     assert ortho is not None
     assert ortho.path == master
-    assert ortho.relative_path == master.as_posix()
+    assert ortho.relative_path == master.relative_to(processed).as_posix()
     assert survey.blocks[0].colour_ortho is None
     before = drone_survey.source_tree_identity(campaign, survey=spec)
     (master.parent / "qa.json").write_text('{"status":"PASS"}')
@@ -168,9 +168,46 @@ def test_jpeg_mosaic_preserves_validity_mask(tmp_path):
         np.testing.assert_array_equal(virtual.dataset_mask(), compressed.dataset_mask())
 
 
-def test_phase05_postflight_slice_produces_real_outputs(project, monkeypatch):
+def test_campaign_inventory_identity_survives_relocation(tmp_path):
+    import shutil
+
+    source = _campaign(tmp_path / "original")
+    before = drone_survey.source_tree_identity(source)
+    moved = tmp_path / "another_mount" / "campaign"
+    shutil.copytree(source, moved)
+    assert drone_survey.source_tree_identity(moved) == before
+
+
+@pytest.mark.parametrize("bands,dtype", [(3, "uint16"), (1, "uint8"), (4, "uint8")])
+def test_jpeg_mosaic_validates_later_blocks_before_merge(tmp_path, bands, dtype):
+    paths = [
+        _raster(tmp_path / "first.tif", x=314_000, bands=3, dtype="uint8"),
+        _raster(tmp_path / "second.tif", x=314_010, bands=bands, dtype=dtype),
+    ]
+    sources = tuple(drone_survey.inspect_raster(path, tmp_path) for path in paths)
+    with pytest.raises(drone_survey.Phase05DataError, match="JPEG viewing mosaics require"):
+        drone_survey.build_mosaic(
+            sources,
+            tmp_path / "mosaic.tif",
+            target_epsg=32647,
+            label="orthomosaic",
+            compress="JPEG",
+        )
+
+
+@pytest.mark.parametrize("use_previews", [False, True])
+def test_phase05_postflight_slice_produces_real_outputs(project, monkeypatch, use_previews):
     config, register, work = project
     campaign = _campaign(work / "campaign")
+    if use_previews:
+        config.paths.phase05_ortho_preview_sources = {
+            name: _raster(
+                work / "producer" / f"{name}_overview.tif", x=314_000, bands=4, dtype="uint8"
+            )
+            for name in ("L", "P1")
+        }
+        for master in campaign.rglob("dom.tif"):
+            master.unlink()
     monkeypatch.setenv("MINING_PIPELINE_PHASE05_SOURCE_ROOT", str(campaign))
     monkeypatch.setenv("MINING_PIPELINE_PDAL_BIN", "")
     _phase04_output(config)
@@ -225,7 +262,13 @@ def test_phase05_postflight_slice_produces_real_outputs(project, monkeypatch):
         "Sample planning targets": Decision.NA,
     }
     portable_vrt = next(path for path in result.outputs if path.suffix == ".vrt")
-    assert "Orthomosaic_Portable_0p10m" in portable_vrt.name
+    assert (
+        "Orthomosaic_Portable_1p00m" if use_previews else "Orthomosaic_Portable_0p10m"
+    ) in portable_vrt.name
+    if use_previews:
+        assert len(phase._preview_products) == 2
+        assert any("Drone_Orthomosaic_P1" in path.name for path in result.outputs)
+        assert all("missing DEM/DSM/DOM" not in str(row["data_gaps"]) for row in phase._block_rows)
     vrt_xml = ET.parse(portable_vrt).getroot()
     sources = list(vrt_xml.iter("SourceFilename"))
     assert sources

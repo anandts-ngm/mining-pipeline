@@ -49,6 +49,21 @@ def test_zero_concentration_is_censored_not_measured(tmp_path):
     assert copper.loc[2, "detection_limit_ppm"] == pytest.approx(12.0)
 
 
+@pytest.mark.parametrize("preamble", ["", "sep=,\n"])
+def test_vanta_csv_uses_the_same_readings_and_detection_limits_as_workbook(tmp_path, preamble):
+    workbook = _write_export(tmp_path / "vanta.xlsx", cu=[0, 120], cu_error=[3, 5])
+    csv = tmp_path / "chemistry.csv"
+    csv.write_text(preamble + pd.read_excel(workbook).to_csv(index=False), encoding="utf-8-sig")
+    expected = pxrf.read_pxrf(workbook)
+    actual = pxrf.read_pxrf(csv)
+    pd.testing.assert_frame_equal(
+        actual.results.drop(columns="reading_key"), expected.results.drop(columns="reading_key")
+    )
+    assert (
+        actual.readings.instrument_serial.tolist() == expected.readings.instrument_serial.tolist()
+    )
+
+
 def test_reading_metadata_and_georeferencing(tmp_path):
     path = _write_export(tmp_path / "vanta.xlsx", cu=[10, 20], cu_error=[1, 1])
     export = pxrf.read_vanta_export(path)
@@ -386,6 +401,20 @@ def test_reading_keys_are_namespaced_so_two_exports_cannot_collide(tmp_path):
     second = pxrf.read_pxrf(_write_export(tmp_path / "day2.xlsx", cu=[20], cu_error=[1]))
     keys = set(first.readings["reading_key"]) | set(second.readings["reading_key"])
     assert len(keys) == 2, "two exports numbered from 1 must not share a join key"
+
+
+def test_reading_identity_survives_copy_and_rename_without_double_counting(tmp_path):
+    import shutil
+
+    source = _write_export(tmp_path / "source.xlsx", cu=[10, 20], cu_error=[1, 1])
+    copy = tmp_path / "another_mount" / "renamed.xlsx"
+    copy.parent.mkdir()
+    shutil.copy2(source, copy)
+    first, second = (pxrf.read_pxrf(path) for path in (source, copy))
+    assert first.readings.reading_key.tolist() == second.readings.reading_key.tolist()
+    combined = pxrf.combine_exports([first, second])
+    assert len(combined.readings) == 2
+    assert combined.results.query("element == 'Cu'").concentration_ppm.tolist() == [10, 20]
 
 
 def test_same_named_workbooks_preserve_distinct_readings_and_overlay_shared_rows(tmp_path):

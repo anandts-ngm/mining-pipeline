@@ -201,6 +201,22 @@ class PathsConfig(BaseModel):
     #: observations, executed routes, and explicitly labelled mineral occurrences.
     phase03_field_source: Path | None = None
     phase05_source: Path | None = None
+    phase05_processed_ortho_root: Path | None = None
+    phase05_ortho_preview_sources: dict[str, Path] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_ortho_sources(self) -> Self:
+        if self.phase05_ortho_preview_sources and self.phase05_processed_ortho_root is not None:
+            raise ValueError("select ortho_preview_sources or processed_ortho_root, not both")
+        for name in self.phase05_ortho_preview_sources:
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name):
+                raise ValueError("ortho preview names must be safe alphanumeric layer identifiers")
+        if len({str(p).casefold() for p in self.phase05_ortho_preview_sources.values()}) != len(
+            self.phase05_ortho_preview_sources
+        ):
+            raise ValueError("ortho preview sources must be distinct")
+        return self
+
     #: Deprecated single root for Phase 06. One root cannot serve both halves of the recon
     #: campaign: pointed at the capture folder it hides the pXRF workbooks, and pointed at their
     #: shared parent it sweeps in deleted archives and QField templates as though they were
@@ -350,7 +366,6 @@ class Phase05SurveyConfig(BaseModel):
     #: block directories sit directly in the processed root.
     original_exports_prefix: str = "01_"
     colour_ortho_prefix: str = "02_"
-    processed_ortho_root: Path | None = None
     ortho_compression: Literal["DEFLATE", "ZSTD", "JPEG"] = "DEFLATE"
     ortho_quality: int = Field(default=90, ge=1, le=100)
     terrain_workers: int | None = Field(default=None, ge=1)
@@ -452,6 +467,27 @@ class ProjectConfig(BaseModel):
     # Filled in by the loader; not part of the JSON document.
     base_dir: Path
 
+    @model_validator(mode="before")
+    @classmethod
+    def _relocate_legacy_ortho_paths(cls, value: object) -> object:
+        if not isinstance(value, dict) or not isinstance(value.get("phase05_survey"), dict):
+            return value
+        document = dict(value)
+        survey = dict(document["phase05_survey"])
+        paths = document.get("paths", {})
+        if not isinstance(paths, dict):
+            return value
+        paths = dict(paths)
+        for old in ("processed_ortho_root", "ortho_preview_sources"):
+            if old in survey:
+                new = f"phase05_{old}"
+                if new in paths and paths[new] != survey[old]:
+                    raise ValueError(f"conflicting imagery source paths: {new}")
+                paths[new] = survey.pop(old)
+        document["paths"] = paths
+        document["phase05_survey"] = survey
+        return document
+
     @property
     def storage_path(self) -> PurePosixPath:
         """Where this area's work and deliverables live, relative to a storage root.
@@ -538,6 +574,8 @@ class ProjectConfig(BaseModel):
                 paths.pop("raw_archive", None)
                 paths.pop("phase03_field_source", None)
                 paths.pop("phase05_source", None)
+                paths.pop("phase05_processed_ortho_root", None)
+                paths.pop("phase05_ortho_preview_sources", None)
                 paths.pop("phase06_source", None)
                 paths.pop("phase06_capture_source", None)
                 paths.pop("phase06_pxrf_sources", None)
@@ -684,6 +722,18 @@ class ProjectConfig(BaseModel):
     @property
     def phase07_lab_roots(self) -> tuple[Path, ...]:
         return tuple(Path(value).expanduser() for value in self.paths.phase07_lab_sources)
+
+    @property
+    def phase05_processed_ortho_root(self) -> Path | None:
+        path = self.paths.phase05_processed_ortho_root
+        return self._resolve(path.expanduser()) if path is not None else None
+
+    @property
+    def phase05_ortho_preview_sources(self) -> dict[str, Path]:
+        return {
+            name: self._resolve(path.expanduser())
+            for name, path in self.paths.phase05_ortho_preview_sources.items()
+        }
 
     @property
     def phase08_journal_root(self) -> Path | None:

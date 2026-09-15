@@ -33,7 +33,11 @@
     "phase08_pxrf_source": "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/2026-06-08-BK26-227-364.xlsx",
     "phase09_journal_source": "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/1. Mapping & Sampling/all sampling.xlsx",
     "phase09_lab_source": "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/3. Geochemistry",
-    "phase09_geochem_source": "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/3. Geochemistry"
+    "phase09_geochem_source": "C:/MINING_PIPELINE_INPUTS/buduunkhad/raw_incoming/3. Geochemistry",
+    "phase05_ortho_preview_sources": {
+      "L": "//192.168.1.231/products/buduunkhad/derived/buduunkhad_overview.tif",
+      "P1": "//192.168.1.231/products/p1/derived/p1_B30_overview.tif"
+    }
   },
   "input_register": {
     "path": "config/input_register.csv"
@@ -42,7 +46,6 @@
     "path": "config/raw_manifest.csv"
   },
   "phase05_survey": {
-    "processed_ortho_root": "D:/photogrammetry_outputs/buduunkhad",
     "ortho_compression": "JPEG",
     "ortho_quality": 90,
     "terrain_workers": 2,

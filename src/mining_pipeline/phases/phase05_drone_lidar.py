@@ -15,6 +15,7 @@ from mining_pipeline.core import (
     drone_survey,
     lidar_grid,
     lineaments,
+    ortho_previews,
     pdf_map,
     qgis_project,
     raster_writers,
@@ -46,6 +47,7 @@ _BLOCK_COLUMNS = [
     "crs_mismatches",
     "data_gaps",
     "status",
+    "ortho_selection",
 ]
 
 
@@ -131,6 +133,7 @@ class Phase05DroneLidar(Phase):
         self._block_terrain_outputs: tuple[Path, ...] = ()
         self._ortho_vrt: vrt_mosaic.VrtResult | None = None
         self._pdal_audit: dict[str, tuple[str, str, str]] = {}
+        self._preview_products: dict[str, drone_survey.MosaicResult] = {}
 
     def run(self, ctx: RunContext) -> PhaseResult:
         self.__init__()
@@ -176,9 +179,17 @@ class Phase05DroneLidar(Phase):
             ctx.config.results_root,
         )
         configured = ctx.config.phase05_survey
-        if configured.processed_ortho_root is not None:
+        if ctx.config.phase05_ortho_preview_sources:
+            ortho_previews.inspect_sources(
+                ctx.config.phase05_ortho_preview_sources, target_epsg=ctx.config.target_epsg
+            )
+            for preview in ctx.config.phase05_ortho_preview_sources.values():
+                drone_survey.validate_source_separation(
+                    preview, ctx.config.output_root, ctx.config.runs_root, ctx.config.results_root
+                )
+        if ctx.config.phase05_processed_ortho_root is not None:
             drone_survey.validate_source_separation(
-                configured.processed_ortho_root,
+                ctx.config.phase05_processed_ortho_root,
                 ctx.config.output_root,
                 ctx.config.runs_root,
                 ctx.config.results_root,
@@ -189,7 +200,8 @@ class Phase05DroneLidar(Phase):
             block_range=configured.block_range,
             original_exports_prefix=configured.original_exports_prefix,
             colour_ortho_prefix=configured.colour_ortho_prefix,
-            processed_ortho_root=configured.processed_ortho_root,
+            processed_ortho_root=ctx.config.phase05_processed_ortho_root,
+            ortho_preview_sources=tuple(ctx.config.phase05_ortho_preview_sources.values()),
             final_dem_prefix=configured.final_dem_prefix,
         )
         self._survey_spec = spec
@@ -252,10 +264,17 @@ class Phase05DroneLidar(Phase):
                     "project": ctx.config.project.name,
                     "run_id": ctx.run_id,
                     "source_root": str(survey.layout.root),
-                    "processed_ortho_root": str(configured.processed_ortho_root)
-                    if configured.processed_ortho_root is not None
+                    "processed_ortho_root": str(ctx.config.phase05_processed_ortho_root)
+                    if ctx.config.phase05_processed_ortho_root is not None
                     else None,
                     "ortho_compression": configured.ortho_compression,
+                    "ortho_preview_sources": {
+                        name: str(path)
+                        for name, path in ctx.config.phase05_ortho_preview_sources.items()
+                    },
+                    "ortho_source_kind": "photogrammetry_preview"
+                    if ctx.config.phase05_ortho_preview_sources
+                    else "block_orthophoto",
                     "ortho_quality": configured.ortho_quality
                     if configured.ortho_compression == "JPEG"
                     else None,
@@ -375,25 +394,55 @@ class Phase05DroneLidar(Phase):
         self._interpretation_path = self._write_interpretation_package(ctx, root, coverage)
         flight_plan = self._write_coverage_map(ctx, root, coverage)
 
-        ortho = drone_survey.build_mosaic(
-            tuple(
-                block.preferred_ortho
-                for block in survey.blocks
-                if block.preferred_ortho is not None
-            ),
-            _raster("Drone_Orthomosaic"),
-            target_epsg=ctx.config.target_epsg,
-            resolution=configured.ortho_preview_resolution_m,
-            resampling="average",
-            label="orthomosaic",
-            compress=configured.ortho_compression,
-            quality=configured.ortho_quality if configured.ortho_compression == "JPEG" else None,
-        )
+        preview_inventory = None
+        if ctx.config.phase05_ortho_preview_sources:
+            preview_inventory = (
+                root
+                / "01_Source_Inventory"
+                / (f"{ctx.config.register_prefix}_Drone_Preview_Sources.json")
+            )
+            self._preview_products = ortho_previews.write_products(
+                ctx.config.phase05_ortho_preview_sources,
+                {
+                    name: _raster(
+                        "Drone_Orthomosaic" if index == 0 else f"Drone_Orthomosaic_{name}"
+                    )
+                    for index, name in enumerate(ctx.config.phase05_ortho_preview_sources)
+                },
+                preview_inventory,
+                target_epsg=ctx.config.target_epsg,
+                compress=configured.ortho_compression,
+                quality=configured.ortho_quality,
+            )
+            ortho = next(iter(self._preview_products.values()))
+        else:
+            ortho = drone_survey.build_mosaic(
+                tuple(
+                    block.preferred_ortho
+                    for block in survey.blocks
+                    if block.preferred_ortho is not None
+                ),
+                _raster("Drone_Orthomosaic"),
+                target_epsg=ctx.config.target_epsg,
+                resolution=configured.ortho_preview_resolution_m,
+                resampling="average",
+                label="orthomosaic",
+                compress=configured.ortho_compression,
+                quality=configured.ortho_quality
+                if configured.ortho_compression == "JPEG"
+                else None,
+            )
         self._mosaics = {"surface": surface, "orthomosaic": ortho}
-        self._surface_outputs = (surface.raster.path, height, ortho.raster.path)
+        self._surface_outputs = (
+            surface.raster.path,
+            height,
+            ortho.raster.path,
+            *(item.raster.path for item in list(self._preview_products.values())[1:]),
+            *((preview_inventory,) if preview_inventory else ()),
+        )
         result.log(
-            f"merged a {ortho.output_resolution_m:g} m orthomosaic from {ortho.source_count} block "
-            f"ortho(s) at {ortho.source_resolution_m:.4f} m; the per-block exports remain master"
+            f"produced a {ortho.output_resolution_m:g} m orthomosaic from {ortho.source_count} "
+            f"source(s); {len(self._preview_products)} photogrammetry preview layer(s)"
         )
 
         portable_resolution = f"{ortho.output_resolution_m:.2f}".replace(".", "p") + "m"
@@ -617,10 +666,14 @@ class Phase05DroneLidar(Phase):
             and self._ortho_vrt.source_count > 0
             and self._ortho_vrt.path.is_file()
             and self._ortho_vrt.path.stat().st_size > 0
+            and len(self._preview_products) == len(ctx.config.phase05_ortho_preview_sources)
+            and all(
+                raster_writers.is_cog(item.raster.path) for item in self._preview_products.values()
+            )
         )
         report.add(
             "DSM and orthomosaic products",
-            "Full-area DSM and orthomosaic COGs plus a portable VRT over the included mosaic were produced.",
+            "Campaign DSM and selected imagery COGs plus a portable VRT were produced; preview footprints retain their source coverage.",
             decision=Decision.PASS if mosaics_valid else Decision.FAIL,
             note=(
                 f"DSM sources={surface.source_count if surface else 0}; orthomosaic sources="
@@ -1156,7 +1209,7 @@ class Phase05DroneLidar(Phase):
                         raster_style=qgis_project.rgb_style(),
                     )
                 ]
-                if orthomosaic is not None
+                if orthomosaic is not None and not self._preview_products
                 else []
             ),
             *(
@@ -1206,6 +1259,7 @@ class Phase05DroneLidar(Phase):
                     group="Field planning",
                 )
             )
+        layers[0:0] = ortho_previews.qgis_layers(self._preview_products, path.parent, visible=False)
         return qgis_project.write_layered_qgz(
             path,
             epsg=ctx.config.target_epsg,
@@ -1217,76 +1271,26 @@ class Phase05DroneLidar(Phase):
         )
 
     def _write_handoff_report(self, ctx: RunContext, root: Path, *, dry_run: bool) -> Path:
-        from docx import Document
+        from mining_pipeline.products.drone_handoff import write_handoff
 
-        path = (
+        return write_handoff(
             root
             / "07_Final_Deliverables"
-            / (f"{ctx.config.register_prefix}_Drone_Survey_Handoff_Report.docx")
+            / f"{ctx.config.register_prefix}_Drone_Survey_Handoff_Report.docx",
+            subtitle=(
+                f"Project: {ctx.config.project.name} ({ctx.config.project.project_code})",
+                f"Run: {ctx.run_id}",
+                f"Target CRS: {ctx.config.crs.target_authority}",
+            ),
+            survey=None if dry_run else self._survey,
+            counts={
+                "Structure candidates": self._structure_line_count,
+                "Outcrop candidates": self._outcrop_count,
+                "Field observation targets": self._field_point_count,
+                "Sample planning targets": self._sample_point_count,
+            },
+            prospect_count=self._prospect_count,
         )
-        doc = Document()
-        doc.add_heading("Phase 05 Drone / LiDAR Survey Handoff", level=1)
-        doc.add_paragraph(f"Project: {ctx.config.project.name} ({ctx.config.project.project_code})")
-        doc.add_paragraph(f"Run: {ctx.run_id}")
-        doc.add_paragraph(f"Target CRS: {ctx.config.crs.target_authority}")
-        if dry_run:
-            doc.add_paragraph("Dry run: no campaign source was opened.")
-        else:
-            assert self._survey is not None
-            doc.add_heading("Acquired campaign", level=2)
-            values = (
-                ("Processed blocks", len(self._survey.blocks)),
-                (
-                    "Blocks with point clouds",
-                    sum(b.point_cloud is not None for b in self._survey.blocks),
-                ),
-                ("L2 blocks", sum(b.sensor == "L2" for b in self._survey.blocks)),
-                ("L3 blocks", sum(b.sensor == "L3" for b in self._survey.blocks)),
-                ("Control files", len(self._survey.control_files)),
-                ("Daily report files", len(self._survey.daily_report_files)),
-                ("Phase 04 prospect polygons", self._prospect_count),
-                ("Structure candidates", self._structure_line_count),
-                ("Outcrop candidates", self._outcrop_count),
-                ("Field observation targets", self._field_point_count),
-                ("Sample planning targets", self._sample_point_count),
-            )
-            table = doc.add_table(rows=1, cols=2)
-            table.style = "Light Grid Accent 1"
-            table.rows[0].cells[0].text = "Item"
-            table.rows[0].cells[1].text = "Count"
-            for label, value in values:
-                cells = table.add_row().cells
-                cells[0].text = label
-                cells[1].text = str(value)
-            doc.add_heading("Produced in this slice", level=2)
-            for item in (
-                "Block asset and data-gap register",
-                "Spatial block coverage GeoPackage",
-                "Cloud-Optimized campaign DTM, DSM, object height and terrain derivatives",
-                "Portable full-area orthomosaic COG and VRT at the configured 0.10 m resolution",
-                "Structure/outcrop interpretation and field-planning GeoPackage with derived counts",
-                "Acquired coverage / flight-record PDF",
-                "QGIS project with a named DTM-backed 3D terrain view",
-            ):
-                doc.add_paragraph(item, style="List Bullet")
-            gaps = []
-            missing_clouds = sum(block.point_cloud is None for block in self._survey.blocks)
-            if missing_clouds:
-                gaps.append(f"{missing_clouds} acquired block(s) have no point cloud.")
-            for label, count in (
-                ("structure candidates", self._structure_line_count),
-                ("outcrop candidates", self._outcrop_count),
-                ("field observation targets", self._field_point_count),
-                ("sample planning targets", self._sample_point_count),
-            ):
-                if count == 0:
-                    gaps.append(f"No {label} were derived; the Phase 05 gate must remain blocked.")
-            if gaps:
-                doc.add_heading("Data gaps", level=2)
-                for item in gaps:
-                    doc.add_paragraph(item, style="List Bullet")
-        doc.save(str(path))
-        return path
 
 
 PHASE = Phase05DroneLidar

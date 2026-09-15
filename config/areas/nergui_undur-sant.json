@@ -29,9 +29,14 @@
     "phase08_pxrf_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/sant/raw/04_Geochemistry/02_pXRF/NU26_XRF_нэгдсэн_үр_дүн20260804.xlsx",
     "phase09_journal_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/sant/raw/04_Geochemistry/01_Sample_Master/NU26_all_sampling.xlsx",
     "phase09_lab_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/sant/raw/04_Geochemistry/03_Laboratory",
-    "phase09_geochem_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/sant/raw_canonical/3. Geochemistry"
+    "phase09_geochem_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/sant/raw_canonical/3. Geochemistry",
+    "phase05_ortho_preview_sources": {
+      "L": "D:/photogrammetry_outputs/sant/derived/sant_overview.tif"
+    }
   },
   "phase05_survey": {
+    "ortho_compression": "JPEG",
+    "ortho_quality": 90,
     "block_pattern": "^N(\\d+)$",
     "expected_block_count": 9,
     "block_range": [
