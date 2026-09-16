@@ -765,7 +765,7 @@ def magnetics_bodies(
 ) -> None:
     """Extract smooth 3-D bodies from saved inversion models; refresh scene, atlas and QGIS project."""
 
-    from mining_pipeline.core import delivered_vectors
+    from mining_pipeline.core import delivered_vectors, ip_survey
     from mining_pipeline.core.magnetic_processing import resolve_registered_support
     from mining_pipeline.core.magnetics import MagneticCampaignError, bodies, ground
     from mining_pipeline.products import magnetic_atlas, magnetic_followup
@@ -919,6 +919,11 @@ def magnetics_bodies(
                     context_drapes=drapes,
                     surface_name=surface_name,
                     overlays=[
+                        *ip_survey.scene_overlays(
+                            ip_survey.load_ip_support(Path(deliverables), prefix),
+                            *ip_survey.inversion_coverage(Path(deliverables), prefix),
+                            bounds=surface_extent,
+                        ),
                         *ground.scene_overlays(walked_coverage, walked_lines, surface_extent),
                         *delivered_vectors.scene_overlays(delivered, bounds=surface_extent),
                         *historical_workings.scene_overlays(historical, surface_extent),

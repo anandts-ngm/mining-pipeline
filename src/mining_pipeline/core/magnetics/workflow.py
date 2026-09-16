@@ -578,6 +578,11 @@ def process_campaign(
                 ),
                 surface_name=surface_name,
                 overlays=[
+                    *ip_survey.scene_overlays(
+                        ip_support,
+                        *ip_survey.inversion_coverage(output_dir, data_prefix),
+                        bounds=scene_extent,
+                    ),
                     *(
                         ground.scene_overlays(
                             ground_campaign.coverage,
@@ -933,6 +938,19 @@ def _process_ground_only_campaign(
     if base_complete:
         state.advance(CampaignStage.BASE_CORRECTED)
 
+    # The IP lines are read first so the scene can name them beside the walked blocks.
+    ip_support = _ip_line_support(
+        inputs.roots or (inputs.root,),
+        output_dir,
+        data_prefix=data_prefix,
+        target_epsg=target_epsg,
+        boundary=boundary,
+        state=state,
+    )
+    ip_model = _ip_inversion_support(
+        ip_support, output_dir, data_prefix=data_prefix, target_epsg=target_epsg, state=state
+    )
+
     # The walked blocks are inverted on the same terms as flown ones when the mode asks for it:
     # the ground processor has already base-corrected and IGRF-reduced every reading, and the
     # sensor is placed at its carried height over the DEM. Same obligation as the airborne path
@@ -1002,6 +1020,11 @@ def _process_ground_only_campaign(
                     ),
                     surface_name="Residual field, ground walking survey",
                     overlays=[
+                        *ip_survey.scene_overlays(
+                            ip_support,
+                            *ip_survey.inversion_coverage(output_dir, data_prefix),
+                            bounds=scene_extent,
+                        ),
                         *ground.scene_overlays(coverage, lines, scene_extent),
                         *delivered_vectors.scene_overlays(delivered, bounds=scene_extent),
                     ],
@@ -1069,17 +1092,6 @@ def _process_ground_only_campaign(
         ties,
         target_epsg,
         state.status,
-    )
-    ip_support = _ip_line_support(
-        inputs.roots or (inputs.root,),
-        output_dir,
-        data_prefix=data_prefix,
-        target_epsg=target_epsg,
-        boundary=boundary,
-        state=state,
-    )
-    ip_model = _ip_inversion_support(
-        ip_support, output_dir, data_prefix=data_prefix, target_epsg=target_epsg, state=state
     )
     qgis = products.write_qgis(
         output_dir,

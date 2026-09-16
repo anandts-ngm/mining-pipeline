@@ -100,6 +100,131 @@ class IpLineSupport:
         )
 
 
+# --------------------------------------------------------------------------- scene
+
+#: One colour per line in the 3-D scene, cycled; purples, so IP reads apart from the magnetics.
+_LINE_COLOURS = ((0.86, 0.45, 0.95), (0.62, 0.25, 0.85), (0.98, 0.62, 0.86), (0.45, 0.15, 0.65))
+
+
+def inversion_coverage(directory: Path, prefix: str) -> tuple[frozenset[str], frozenset[str]]:
+    """Which lines a campaign folder holds a 2.5-D inversion for, and which the joint 3-D used.
+
+    Read from the products themselves - the per-line metadata files and the 3-D scope's - so
+    the scene says what was done, not what was asked for.
+    """
+
+    directory = Path(directory)
+    two_d: set[str] = set()
+    for path in directory.glob(f"{prefix}_Phase11_IP_Inversion_*_Metadata_v01.json"):
+        try:
+            line_id = json.loads(path.read_text(encoding="utf-8")).get("line_id")
+        except (OSError, ValueError):
+            continue
+        if line_id:
+            two_d.add(str(line_id))
+    three_d: set[str] = set()
+    metadata = directory / "inversion" / "IP_3D" / "IP_3D_Inversion_Metadata_v01.json"
+    if metadata.is_file():
+        try:
+            for item in json.loads(metadata.read_text(encoding="utf-8")).get("lines", ()):
+                three_d.add(str(item.get("line_id", item) if isinstance(item, dict) else item))
+        except (OSError, ValueError):
+            pass
+    return frozenset(two_d), frozenset(three_d)
+
+
+def scene_overlays(
+    support: IpLineSupport | None,
+    inverted_2d=(),
+    inverted_3d=(),
+    *,
+    bounds=None,
+    margin_m: float = 500.0,
+) -> list[dict[str, Any]]:
+    """The IP lines as one outline set for the 3-D scene, a class per line, each labelled on the
+    ground with its id and how it was inverted.
+
+    The scene draws the joint 3-D chargeability bodies, but a body between two lines does not
+    say which lines it came from. The traces do, and the label on each carries the line id and
+    whether it was inverted alone (2.5-D), jointly (3-D) or both.
+    """
+
+    if support is None or support.lines is None or not len(support.lines):
+        return []
+    from shapely.geometry import box
+
+    lines = support.lines
+    if bounds is not None:
+        xmin, ymin, xmax, ymax = (float(v) for v in bounds)
+        window = box(xmin - margin_m, ymin - margin_m, xmax + margin_m, ymax + margin_m)
+        lines = lines[lines.intersects(window)]
+    two_d, three_d = set(inverted_2d), set(inverted_3d)
+    classes: list[dict[str, Any]] = []
+    rings: list[dict[str, Any]] = []
+    for index, record in enumerate(lines.sort_values("line_id").to_dict("records")):
+        line_id = str(record["line_id"])
+        methods = [
+            m for m, held in (("2.5-D", line_id in two_d), ("3-D", line_id in three_d)) if held
+        ]
+        how = "inverted " + " + ".join(methods) if methods else "not inverted by the pipeline"
+        readings = record.get("raw_readings")
+        array = record.get("array")
+        facts = ", ".join(
+            part
+            for part in (
+                f"{int(readings)} readings"
+                if readings is not None and readings == readings
+                else "",
+                str(array) if array else "",
+            )
+            if part
+        )
+        label = f"{line_id} - {how}" + (f" ({facts})" if facts else "")
+        geometry = record["geometry"]
+        count = 0
+        for ring in _line_rings(geometry):
+            if len(ring) < 2:
+                continue
+            rings.append(
+                {
+                    "cls": line_id,
+                    "pts": [[float(x), float(y)] for x, y in ring],
+                    "label": f"{line_id} ({how})",
+                    "title": label,
+                }
+            )
+            count += 1
+        if count:
+            classes.append(
+                {
+                    "key": line_id,
+                    "label": label,
+                    "colour": list(_LINE_COLOURS[index % len(_LINE_COLOURS)]),
+                    "count": count,
+                }
+            )
+    if not rings:
+        return []
+    return [
+        {
+            "name": "Induced-polarisation lines (Elrec Pro)",
+            "title": "IP lines: each inverted on its own in 2.5-D and all together in 3-D",
+            "classes": classes,
+            "rings": rings,
+        }
+    ]
+
+
+def _line_rings(geometry):
+    if geometry is None or geometry.is_empty:
+        return []
+    if geometry.geom_type == "LineString":
+        return [[(x, y) for x, y, *_z in geometry.coords]]
+    if geometry.geom_type == "MultiLineString":
+        return [[(x, y) for x, y, *_z in part.coords] for part in geometry.geoms]
+    return []
+
+
 # --------------------------------------------------------------------------- discovery
 
 
