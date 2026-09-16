@@ -911,6 +911,49 @@ def _geomodel_qgis_layers(project_path: Path, output_dir, prefix: str):
     return tuple(styled)
 
 
+def _line_ids(package: Path, layer_name: str) -> tuple[str, ...]:
+    """The distinct ``line_id`` values of a GeoPackage layer, or none when it has no such field."""
+
+    import fiona
+
+    with fiona.open(package, layer=layer_name) as source:
+        if "line_id" not in (source.schema.get("properties") or {}):
+            return ()
+        return tuple(sorted({str(feature["properties"]["line_id"]) for feature in source}))
+
+
+def _per_line(layer, line_ids: tuple[str, ...], name: str, **overrides):
+    """One copy of ``layer`` per IP line, named and filtered by it.
+
+    A single layer for three lines says which is which only in a map tip; the layer panel is
+    where a reader looks, so each line gets its own entry (``ZN-L5 - ...``) with a subset
+    filter, and the lines sort together.
+    """
+
+    if not line_ids:
+        return [replace(layer, name=name, **overrides)]
+    return [
+        replace(
+            layer,
+            name=f"{line_id} - {name}",
+            subset_string=f"\"line_id\" = '{line_id}'",
+            **overrides,
+        )
+        for line_id in line_ids
+    ]
+
+
+def _line_major(per_kind: list[list]) -> list:
+    """Interleave per-kind lists so one line's layers sit together: L1 line, zones, cells; L5 ..."""
+
+    ordered: list = []
+    for index in range(max((len(kind) for kind in per_kind), default=0)):
+        for kind in per_kind:
+            if index < len(kind):
+                ordered.append(kind[index])
+    return ordered
+
+
 def _ip_inversion_qgis_layers(project_path: Path, output_dir, prefix: str):
     """The pipeline's own IP inversion: line with its fit, chargeable zones, model cells."""
 
@@ -922,53 +965,53 @@ def _ip_inversion_qgis_layers(project_path: Path, output_dir, prefix: str):
     layers, _extent = qgis_project.layers_from_geopackages(
         project_path, ((package, IP_INVERSION_GROUP),)
     )
-    styled = []
+    lines: list = []
+    zones: list = []
+    cells: list = []
+    others: list = []
     for layer in layers:
         layer_name = layer.source.rpartition("layername=")[2]
         if layer_name == ip_inversion.LINE_LAYER:
-            styled.append(
-                replace(
-                    layer,
-                    name="Inverted IP line (fit)",
-                    symbol=qgis_project.line_symbol("60,20,140,255", 1.0),
-                    map_tip=(
-                        '[% "line_id" %] ([% "array" %], [% "readings" %] readings): resistivity nRMS '
-                        '[% round("dc_normalised_rms", 2) %], chargeability nRMS [% round("ip_normalised_rms", 2) %]; '
-                        '[% "chargeable_zones" %] chargeable zone(s) above [% round("chargeable_threshold_mv_v", 1) %] mV/V'
-                    ),
-                    read_only=True,
-                )
+            lines = _per_line(
+                layer,
+                _line_ids(package, layer_name),
+                "inverted IP line (fit)",
+                symbol=qgis_project.line_symbol("60,20,140,255", 1.0),
+                map_tip=(
+                    '[% "line_id" %] ([% "array" %], [% "readings" %] readings): resistivity nRMS '
+                    '[% round("dc_normalised_rms", 2) %], chargeability nRMS [% round("ip_normalised_rms", 2) %]; '
+                    '[% "chargeable_zones" %] chargeable zone(s) above [% round("chargeable_threshold_mv_v", 1) %] mV/V'
+                ),
+                read_only=True,
             )
         elif layer_name == ip_inversion.ZONE_LAYER:
-            styled.append(
-                replace(
-                    layer,
-                    name="Chargeable zone (inverted, inside DOI)",
-                    symbol=qgis_project.polygon_fill("250,200,40,110", "200,140,0,255", 0.5),
-                    map_tip=(
-                        '[% "zone_id" %]: [% round("depth_from_m") %]-[% round("depth_to_m") %] m below ground, '
-                        'up to [% round("chargeability_max_mv_v", 1) %] mV/V, resistivity ~[% round("resistivity_median_ohm_m") %] ohm-m'
-                    ),
-                    read_only=True,
-                )
+            zones = _per_line(
+                layer,
+                _line_ids(package, layer_name),
+                "chargeable zone (inverted, inside DOI)",
+                symbol=qgis_project.polygon_fill("250,200,40,110", "200,140,0,255", 0.5),
+                map_tip=(
+                    '[% "zone_id" %]: [% round("depth_from_m") %]-[% round("depth_to_m") %] m below ground, '
+                    'up to [% round("chargeability_max_mv_v", 1) %] mV/V, resistivity ~[% round("resistivity_median_ohm_m") %] ohm-m'
+                ),
+                read_only=True,
             )
         elif layer_name == ip_inversion.CELL_LAYER:
-            styled.append(
-                replace(
-                    layer,
-                    name="IP model cell (resistivity, chargeability, DOI)",
-                    symbol=qgis_project.point_symbol("60,20,140,160", 1.0),
-                    map_tip=(
-                        '[% "line_id" %] chainage [% round("along_m") %] m, depth [% round("depth_m") %] m: '
-                        '[% round("resistivity_ohm_m") %] ohm-m, [% round("chargeability_mv_v", 1) %] mV/V, DOI [% round("doi_index", 2) %]'
-                    ),
-                    visible=False,
-                    read_only=True,
-                )
+            cells = _per_line(
+                layer,
+                _line_ids(package, layer_name),
+                "IP model cell (resistivity, chargeability, DOI)",
+                symbol=qgis_project.point_symbol("60,20,140,160", 1.0),
+                map_tip=(
+                    '[% "line_id" %] chainage [% round("along_m") %] m, depth [% round("depth_m") %] m: '
+                    '[% round("resistivity_ohm_m") %] ohm-m, [% round("chargeability_mv_v", 1) %] mV/V, DOI [% round("doi_index", 2) %]'
+                ),
+                visible=False,
+                read_only=True,
             )
         else:
-            styled.append(replace(layer, read_only=True))
-    return tuple(styled)
+            others.append(replace(layer, read_only=True))
+    return (*_line_major([lines, zones, cells]), *others)
 
 
 IP_3D_GROUP = "IP inversion 3-D (SimPEG joint octree, pipeline)"
@@ -991,10 +1034,11 @@ def _ip_3d_qgis_layers(project_path: Path, output_dir, prefix: str):
     for layer in layers:
         layer_name = layer.source.rpartition("layername=")[2]
         if layer_name == ip_inversion_3d.LINE_LAYER:
-            styled.append(
-                replace(
+            styled.extend(
+                _per_line(
                     layer,
-                    name="IP line in the 3-D inversion (fit)",
+                    _line_ids(package, layer_name),
+                    "IP line in the 3-D inversion (fit)",
                     symbol=qgis_project.line_symbol("100,40,170,255", 1.4),
                     map_tip=(
                         '[% "line_id" %] ([% "readings" %] readings): resistivity nRMS '
@@ -1244,49 +1288,49 @@ def _ip_qgis_layers(project_path: Path, output_dir, prefix: str):
     if not package.is_file():
         return ()
     layers, _extent = qgis_project.layers_from_geopackages(project_path, ((package, IP_GROUP),))
-    styled = []
+    lines: list = []
+    stations: list = []
+    blocks: list = []
+    others: list = []
     for layer in layers:
         layer_name = layer.source.rpartition("layername=")[2]
         if layer_name == ip_survey.LINE_LAYER:
-            styled.append(
-                replace(
-                    layer,
-                    name="Acquired IP line",
-                    symbol=qgis_project.line_symbol("115,25,140,255", 0.8, dash=True),
-                    map_tip=(
-                        '[% "line_id" %]: [% "raw_readings" %] readings ([% "array" %]), '
-                        '[% "model_block_count" %] delivered model blocks, [% "instrument" %]'
-                    ),
-                    read_only=True,
-                )
+            lines = _per_line(
+                layer,
+                _line_ids(package, layer_name),
+                "acquired IP line",
+                symbol=qgis_project.line_symbol("115,25,140,255", 0.8, dash=True),
+                map_tip=(
+                    '[% "line_id" %]: [% "raw_readings" %] readings ([% "array" %]), '
+                    '[% "model_block_count" %] delivered model blocks, [% "instrument" %]'
+                ),
+                read_only=True,
             )
         elif layer_name == ip_survey.STATION_LAYER:
-            styled.append(
-                replace(
-                    layer,
-                    name="IP station",
-                    symbol=qgis_project.point_symbol("115,25,140,255", 1.6),
-                    map_tip='[% "line_id" %] station [% "station_m" %] m',
-                    read_only=True,
-                )
+            stations = _per_line(
+                layer,
+                _line_ids(package, layer_name),
+                "IP station",
+                symbol=qgis_project.point_symbol("115,25,140,255", 1.6),
+                map_tip='[% "line_id" %] station [% "station_m" %] m',
+                read_only=True,
             )
         elif layer_name == ip_survey.READING_LAYER:
-            styled.append(
-                replace(
-                    layer,
-                    name="IP delivered model block (contractor inversion)",
-                    symbol=qgis_project.point_symbol("170,120,190,200", 1.0),
-                    map_tip=(
-                        '[% "line_id" %] x [% "x_m" %] m, block depth [% "block_depth_m" %] m: '
-                        '[% "resistivity_ohm_m" %] ohm-m, [% "chargeability_mv_v" %] mV/V'
-                    ),
-                    visible=False,
-                    read_only=True,
-                )
+            blocks = _per_line(
+                layer,
+                _line_ids(package, layer_name),
+                "IP delivered model block (contractor inversion)",
+                symbol=qgis_project.point_symbol("170,120,190,200", 1.0),
+                map_tip=(
+                    '[% "line_id" %] x [% "x_m" %] m, block depth [% "block_depth_m" %] m: '
+                    '[% "resistivity_ohm_m" %] ohm-m, [% "chargeability_mv_v" %] mV/V'
+                ),
+                visible=False,
+                read_only=True,
             )
         else:
-            styled.append(replace(layer, read_only=True))
-    return tuple(styled)
+            others.append(replace(layer, read_only=True))
+    return (*_line_major([lines, stations, blocks]), *others)
 
 
 def _followup_qgis_layers(project_path: Path, output_dir, prefix: str):

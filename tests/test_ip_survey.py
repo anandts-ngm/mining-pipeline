@@ -211,10 +211,11 @@ def test_support_products_are_written_read_back_and_carried_by_atlas_and_project
 
     layers = magnetic_products._ip_qgis_layers(out / "project.qgz", out, "XV_Test")
     assert [layer.name for layer in layers] == [
-        "Acquired IP line",
-        "IP station",
-        "IP delivered model block (contractor inversion)",
+        "ZN-T1 - acquired IP line",
+        "ZN-T1 - IP station",
+        "ZN-T1 - IP delivered model block (contractor inversion)",
     ]
+    assert all(layer.subset_string == "\"line_id\" = 'ZN-T1'" for layer in layers)
     assert all(layer.group == magnetic_products.IP_GROUP and layer.read_only for layer in layers)
     assert magnetic_products._ip_qgis_layers(out / "project.qgz", out, "nobody") == ()
 

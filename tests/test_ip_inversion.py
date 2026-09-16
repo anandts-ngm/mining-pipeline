@@ -309,11 +309,13 @@ def test_sheets_project_layers_and_proposal_columns_read_the_inversion(inverted)
     assert qc.ip_inversion_pages(None, "s", 1) == []
 
     layers = magnetic_products._ip_inversion_qgis_layers(out / "p.qgz", out, "XV_Test")
+    # Named per line, so the layer panel says which line a section belongs to.
     assert [layer.name for layer in layers] == [
-        "Inverted IP line (fit)",
-        "Chargeable zone (inverted, inside DOI)",
-        "IP model cell (resistivity, chargeability, DOI)",
+        "T1 - inverted IP line (fit)",
+        "T1 - chargeable zone (inverted, inside DOI)",
+        "T1 - IP model cell (resistivity, chargeability, DOI)",
     ]
+    assert all(layer.subset_string == "\"line_id\" = 'T1'" for layer in layers)
     assert all(layer.group == magnetic_products.IP_INVERSION_GROUP for layer in layers)
     assert magnetic_products._ip_inversion_qgis_layers(out / "p.qgz", out / "none", "x") == ()
 
