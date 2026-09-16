@@ -606,6 +606,9 @@ def scope_of(target_id: str) -> tuple[str, str] | None:
     if len(parts) < 3 or parts[1] not in {"MVI", "SCALAR"}:
         return None
     prefix = parts[0]
+    if prefix == "regional":
+        # A single-block campaign inverts as one ``regional`` scope with no block token.
+        return "regional", parts[1]
     if prefix.startswith("G"):
         return f"block_GROUND_B{prefix[1:]}", parts[1]
     return f"block_MAG_{prefix}", parts[1]

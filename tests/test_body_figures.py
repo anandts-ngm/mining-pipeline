@@ -79,6 +79,7 @@ def test_scopes_are_read_from_the_target_id():
     assert body_figures.scope_of("B02-MVI-01") == ("block_MAG_B02", "MVI")
     assert body_figures.scope_of("G01-SCALAR-03") == ("block_GROUND_B01", "SCALAR")
     assert body_figures.scope_of("IP3D-02") == ("IP_3D", "IP3D")
+    assert body_figures.scope_of("regional-MVI-01") == ("regional", "MVI")
     assert body_figures.scope_of("ZN-L6-IP01") is None
 
 

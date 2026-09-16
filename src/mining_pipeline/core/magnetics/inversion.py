@@ -504,6 +504,10 @@ def ground_inversion_frame(observations, *, dem_path: Path | None, settings: Cam
 
     frame = observations.copy()
     height = float(settings.ground_sensor_height_m)
+    # The recorded altitude stays in the frame under its own name, so the residual file the
+    # inverter writes keeps the measurement beside the elevation the model was actually given.
+    frame["gps_altitude_recorded_m"] = frame["gps_altitude_m"].to_numpy(float)
+    frame = frame.loc[np.isfinite(frame["gps_altitude_recorded_m"].to_numpy(float))].copy()
     frame["terrain_m"] = frame["gps_altitude_m"].to_numpy(float) - height
     basis = f"handheld GPS altitude less the {height:g} m sensor height (no DEM)"
     if dem_path is not None and Path(dem_path).is_file():
@@ -516,6 +520,7 @@ def ground_inversion_frame(observations, *, dem_path: Path | None, settings: Cam
         )
         offset = float(settings.dem_vertical_offset_m or 0.0)
         basis = f"DEM terrain (datum offset {offset:+.1f} m) plus the {height:g} m sensor height"
+    frame = frame.loc[np.isfinite(frame["terrain_m"].to_numpy(float))].copy()
     frame["gps_altitude_m"] = frame["terrain_m"].to_numpy(float) + height
     frame["agl_m"] = height
     if settings.inversion_noise_floor_nt is not None and "uncertainty_nt" in frame:

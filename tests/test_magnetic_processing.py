@@ -1511,8 +1511,13 @@ def test_walked_readings_are_inverted_from_the_terrain_at_the_carried_sensor_hei
         dem_vertical_offset_m=26.0,
     )
 
+    # One reading without an altitude cannot be placed and is dropped, not propagated as NaN.
+    observations.loc[observations.index[3], "gps_altitude_m"] = float("nan")
     without_dem = ground_inversion_frame(observations, dem_path=None, settings=settings)
+    assert len(without_dem) == len(observations) - 1
+    observations = observations.drop(index=observations.index[3])
     assert (without_dem["agl_m"] == 2.0).all()
+    assert np.allclose(without_dem["gps_altitude_recorded_m"], observations["gps_altitude_m"])
     assert np.allclose(without_dem["gps_altitude_m"] - without_dem["terrain_m"], 2.0)
     assert np.allclose(without_dem["terrain_m"], observations["gps_altitude_m"] - 2.0)
     assert (without_dem["uncertainty_nt"] >= 2.0).all()
