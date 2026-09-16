@@ -150,3 +150,16 @@ def test_licence_view_resolves_area_paths_against_that_areas_own_raw_root(tmp_pa
     assert plan.interpretation == (("reports", interpretation / "target_reports"),)
     assert plan.skipped_interpretation == (("stack", interpretation / "evidence_stack"),)
     assert sant.contribution().gaps == ("one gap",)
+
+
+def test_a_walked_block_gets_its_own_target_prefix():
+    from mining_pipeline.core.interpretation.target_table import block_prefix
+
+    assert block_prefix("MAG_B02") == "B02"
+    assert block_prefix("block_MAG_B01") == "B01"
+    assert block_prefix("GROUND_B02") == "G02"
+    assert block_prefix("block_GROUND_B01") == "G01"
+
+    facts = _facts(block_area={"B01": "north", "G01": "south"})
+    assert tr.body_area({"target_id": "G01-MVI-02"}, facts) == "south"
+    assert tr.body_area({"target_id": "B01-MVI-02"}, facts) == "north"

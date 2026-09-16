@@ -488,6 +488,18 @@ def magnetics_process(
     inversion_irls_iterations: int = typer.Option(
         2, "--inversion-irls-iterations", min=0, help="Sparse-norm (IRLS) iterations per stage."
     ),
+    ground_inversion: bool = typer.Option(
+        True,
+        "--ground-inversion/--no-ground-inversion",
+        help="Invert the walking-magnetometer blocks beside the flown ones, each as its own scope.",
+    ),
+    ground_sensor_height: float = typer.Option(
+        2.0,
+        "--ground-sensor-height",
+        min=0.5,
+        max=5.0,
+        help="Height of the walking sensor above ground, m; its elevation is DEM + this.",
+    ),
     induced_magnetization: bool = typer.Option(
         False,
         "--induced-magnetization",
@@ -569,6 +581,8 @@ def magnetics_process(
                 inversion_noise_floor_nt=inversion_noise_floor,
                 inversion_max_iterations=inversion_iterations,
                 inversion_irls_iterations=inversion_irls_iterations,
+                invert_ground_survey=ground_inversion,
+                ground_sensor_height_m=ground_sensor_height,
                 depth_of_investigation=doi,
             ),
             induced_magnetization_supported=induced_magnetization,

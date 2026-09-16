@@ -1338,12 +1338,16 @@ def block_summaries(
     import pandas as pd
 
     metrics = dict(metrics or {})
+    walked = label.casefold().startswith("walk")
     whole = lines.total_bounds
     centre = ((whole[0] + whole[2]) / 2.0, (whole[1] + whole[3]) / 2.0)
     span = max(whole[2] - whole[0], whole[3] - whole[1])
     records: list[dict[str, Any]] = []
     for block_id, frame in lines.groupby("block_id"):
         scope = f"block_{str(block_id).replace('-', '_')}"
+        # A block the run inverted carries its observation count in the metrics; the note
+        # explains a block with no bodies, so an inverted block does not get it.
+        inverted = isinstance(metrics.get(f"{scope}_observations"), int | float)
         bounds = frame.total_bounds
         facts: list[str] = []
         spacing = metrics.get(f"{scope}_representative_line_spacing_m")
@@ -1360,8 +1364,9 @@ def block_summaries(
         flights = frame["source_stem"].nunique() if "source_stem" in frame.columns else 0
         if len(days):
             first, last = days.min().date(), days.max().date()
-            span_text = f"flown {first}" + (f" to {last}" if last != first else "")
-            facts.append(span_text + (f", {flights} flight file(s)" if flights else ""))
+            verb, unit = ("walked", "rover file(s)") if walked else ("flown", "flight file(s)")
+            span_text = f"{verb} {first}" + (f" to {last}" if last != first else "")
+            facts.append(span_text + (f", {flights} {unit}" if flights else ""))
         observations = metrics.get(f"{scope}_observations")
         if isinstance(observations, int | float):
             facts.append(f"{float(observations):,.0f} block-averaged readings inverted")
@@ -1397,7 +1402,7 @@ def block_summaries(
             {
                 "scope": scope,
                 "id": str(block_id),
-                "note": note,
+                "note": "" if inverted else note,
                 "bounds": [float(v) for v in bounds],
                 "title": f"{label} {str(block_id).removeprefix('GROUND-')}, "
                 + _bearing_word(
@@ -1412,10 +1417,12 @@ def block_summaries(
 
 
 #: Why a walking block shows no body surfaces: the ground campaign is levelled, gridded and
-#: picked, but only the airborne blocks are inverted.
+#: picked, and a walked block is inverted like a flown one when it has enough lines - this
+#: note is kept only for a block the metrics show no inversion for.
 WALKING_NOTE = (
-    "Walked, not flown. The ground campaign is levelled, gridded and picked, but it is not "
-    "inverted, so this block has no bodies; its field is the 'ground walking survey only' drape."
+    "Walked, not flown, and not inverted: this block had too few lines for a 3-D inversion or "
+    "the inversion was off, so it has no bodies; its field is the 'ground walking survey only' "
+    "drape."
 )
 
 
@@ -1449,7 +1456,11 @@ def campaign_block_summaries(campaign_dir: Path, prefix: str) -> tuple[dict[str,
     return (
         *(block_summaries(frame, metrics) if frame is not None else ()),
         *(
-            block_summaries(walked, ground_metrics, label="Walking block", note=WALKING_NOTE)
+            # A walked block's inversion fit lives in the run metrics like a flown block's;
+            # the ground metrics say how it was walked and gridded.
+            block_summaries(
+                walked, {**ground_metrics, **metrics}, label="Walking block", note=WALKING_NOTE
+            )
             if walked is not None
             else ()
         ),

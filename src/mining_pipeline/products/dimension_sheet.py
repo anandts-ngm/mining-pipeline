@@ -43,7 +43,9 @@ METHODS: tuple[tuple[str, str, str, str], ...] = (
         "Magnetic depth is the depth of a magnetisation contrast in a smooth model; the body's top "
         "is where the smoothed amplitude crosses the threshold, not a lithological contact. A "
         "surface-reaching top (0 m) means the contrast persists to the top cell, not that rock "
-        "outcrops.",
+        "outcrops. B-prefixed bodies come from the flown (UAV) blocks, G-prefixed from the "
+        "walking-magnetometer blocks, whose sensor 2 m above ground resolves shallower, smaller "
+        "sources over the same lines.",
     ),
     (
         "IP3D",

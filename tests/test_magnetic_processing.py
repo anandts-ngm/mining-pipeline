@@ -1449,3 +1449,127 @@ def test_base_correction_qgis_layers_are_explicit_and_colour_coded():
     assert unavailable.symbol == qgis_project.point_symbol("220,40,40,240", 1.4)
     assert corrected.read_only is True
     assert unavailable.read_only is True
+
+
+def _walked_observations(blocks, *, altitude_noise: bool = True):
+    """Readings of a walking survey: ``blocks`` is ``(block_id, line_count, northing)``."""
+
+    import geopandas as gpd
+
+    rng = np.random.default_rng(7)
+    records = []
+    xs = []
+    ys = []
+    for block_id, line_count, northing in blocks:
+        for line_number in range(line_count):
+            for station in range(5):
+                records.append(
+                    {
+                        "block_id": block_id,
+                        "line_id": f"GROUND-L{block_id[-2:]}{line_number:02d}",
+                        # A handheld GPS wanders by metres from one second to the next.
+                        "gps_altitude_m": 1_000.0
+                        + (rng.normal(0.0, 4.0) if altitude_noise else 0.0),
+                        "uncertainty_nt": 0.5,
+                        "levelled_nt": 0.0,
+                        "igrf_total_nt": 59_200.0,
+                        "igrf_inclination_deg": 69.0,
+                        "igrf_declination_deg": -8.8,
+                    }
+                )
+                xs.append(500_000.0 + station * 25.0)
+                ys.append(northing + line_number * 50.0)
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        records, geometry=gpd.points_from_xy(xs, ys), crs="EPSG:32649"
+    )
+
+
+def test_walked_readings_are_inverted_from_the_terrain_at_the_carried_sensor_height(tmp_path):
+    """The GSM-19W's GPS altitude is not the sensor elevation.
+
+    Its metre-scale noise would put the sensor underground on one reading and 5 m up on the
+    next, so the inverter stands every reading ``ground_sensor_height_m`` over the terrain: the
+    DEM when there is one (shifted by the campaign's datum offset), else the GPS altitude less the
+    sensor height. Either way the metadata says which.
+    """
+
+    import rasterio
+    from rasterio.transform import from_origin
+
+    from mining_pipeline.core.magnetics.inversion import (
+        _ground_inversion_scopes,
+        ground_inversion_frame,
+    )
+
+    observations = _walked_observations(
+        (("GROUND-B01", 6, 5_500_000.0), ("GROUND-B02", 2, 5_502_000.0))
+    )
+    settings = CampaignSettings(
+        target_epsg=32649,
+        inversion_min_lines_per_scope=4,
+        inversion_noise_floor_nt=2.0,
+        dem_vertical_offset_m=26.0,
+    )
+
+    without_dem = ground_inversion_frame(observations, dem_path=None, settings=settings)
+    assert (without_dem["agl_m"] == 2.0).all()
+    assert np.allclose(without_dem["gps_altitude_m"] - without_dem["terrain_m"], 2.0)
+    assert np.allclose(without_dem["terrain_m"], observations["gps_altitude_m"] - 2.0)
+    assert (without_dem["uncertainty_nt"] >= 2.0).all()
+    assert "no DEM" in without_dem.attrs["observation_elevation_basis"]
+
+    dem_path = tmp_path / "dem.tif"
+    with rasterio.open(
+        dem_path,
+        "w",
+        driver="GTiff",
+        width=20,
+        height=100,
+        count=1,
+        dtype="float32",
+        crs="EPSG:32649",
+        transform=from_origin(499_900.0, 5_502_200.0, 25.0, 25.0),
+        nodata=-9999.0,
+    ) as dataset:
+        dataset.write(np.full((1, 100, 20), 950.0, dtype="float32"))
+    with_dem = ground_inversion_frame(observations, dem_path=dem_path, settings=settings)
+    # DEM 950 m + 26 m datum offset = terrain; the sensor rides 2 m over it, noise gone.
+    assert np.allclose(with_dem["terrain_m"], 976.0)
+    assert np.allclose(with_dem["gps_altitude_m"], 978.0)
+    # The caller's frame is not touched: its GPS altitudes stay the measurements they were.
+    assert np.std(observations["gps_altitude_m"]) > 1.0
+    assert "DEM terrain (datum offset +26.0 m)" in with_dem.attrs["observation_elevation_basis"]
+
+    scopes, skipped = _ground_inversion_scopes(with_dem, None, settings)
+    assert [scope[0] for scope in scopes] == ["block_GROUND_B01"]
+    assert scopes[0][1]["block_id"].unique().tolist() == ["GROUND-B01"]
+    assert scopes[0][1].attrs["observation_elevation_basis"].startswith("DEM terrain")
+    assert skipped == ("GROUND-B02",)
+
+
+def test_an_inversion_with_no_qualifying_block_on_either_platform_says_so(tmp_path):
+    from mining_pipeline.core.magnetics import MagneticCampaignError
+    from mining_pipeline.core.magnetics.inversion import run_inversions
+
+    observations = _walked_observations((("GROUND-B01", 3, 5_500_000.0),))
+    with pytest.raises(MagneticCampaignError, match="no survey block has enough production lines"):
+        run_inversions(
+            None,
+            None,
+            tmp_path / "inversion",
+            CampaignSettings(target_epsg=32649, inversion_min_lines_per_scope=4),
+            mode="both",
+            ground_observations=observations,
+        )
+    # Switched off, the walked blocks are not even looked at.
+    with pytest.raises(MagneticCampaignError, match="no survey block has enough production lines"):
+        run_inversions(
+            None,
+            None,
+            tmp_path / "inversion",
+            CampaignSettings(
+                target_epsg=32649, inversion_min_lines_per_scope=1, invert_ground_survey=False
+            ),
+            mode="both",
+            ground_observations=observations,
+        )

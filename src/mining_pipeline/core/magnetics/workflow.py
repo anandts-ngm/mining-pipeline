@@ -489,6 +489,10 @@ def process_campaign(
             coverage=coverage,
             dem_path=dem_path,
             constraint_paths=constraint_models.discover_constraints(roots),
+            # The walked blocks are inverted beside the flown ones, each as its own scope; the
+            # ground sensor is placed at its carried height over the DEM, not at the GPS altitude.
+            ground_observations=None if ground_campaign is None else ground_campaign.observations,
+            ground_coverage=None if ground_campaign is None else ground_campaign.coverage,
             context={
                 "campaign_status": state.status.value,
                 "production_correction_checks": {
@@ -593,7 +597,9 @@ def process_campaign(
                     *(
                         bodies.block_summaries(
                             ground_campaign.lines,
-                            ground_campaign.metrics,
+                            # The inversion's fit and DOI for a walked block live in the run
+                            # metrics; the ground metrics say how it was walked and gridded.
+                            {**ground_campaign.metrics, **state.metrics},
                             label="Walking block",
                             note=bodies.WALKING_NOTE,
                         )
@@ -922,17 +928,100 @@ def _process_ground_only_campaign(
         "tie-line levelling, terrain clearance and production acceptance were not evaluated; "
         "every product is provisional and non-scoring."
     )
-    if settings.inversion_mode != "off":
-        # Same obligation as the airborne path: `inversion_completed` is already False above,
-        # and a reader who never passed --inversion has no way to learn that from the products.
-        state.gaps.append(
-            "No inversion was run: a ground-only campaign is not inverted, whatever the "
-            f"inversion mode ({settings.inversion_mode!r}) asks for."
-        )
     state.advance(CampaignStage.GEOMETRY_VALID)
     state.advance(CampaignStage.QA_VALID)
     if base_complete:
         state.advance(CampaignStage.BASE_CORRECTED)
+
+    # The walked blocks are inverted on the same terms as flown ones when the mode asks for it:
+    # the ground processor has already base-corrected and IGRF-reduced every reading, and the
+    # sensor is placed at its carried height over the DEM. Same obligation as the airborne path
+    # when it is not: `inversion_completed` stays False and a gap says why.
+    inversion_outputs: tuple[Path, ...] = ()
+    if (
+        _inversion_execution_allowed(
+            production=False, terrain_complete=True, mode=settings.inversion_mode
+        )
+        and settings.invert_ground_survey
+    ):
+        from mining_pipeline.core.magnetics.inversion import run_inversions
+
+        try:
+            inversion_outputs, inversion_metrics = run_inversions(
+                None,
+                targets,
+                output_dir / "inversion",
+                settings,
+                mode=settings.inversion_mode,
+                dem_path=dem_path,
+                constraint_paths=constraint_models.discover_constraints(
+                    inputs.roots or (inputs.root,)
+                ),
+                ground_observations=observations,
+                ground_coverage=coverage,
+                context={
+                    "campaign_status": state.status.value,
+                    "inversion_uncertainty_basis": (
+                        "explicit inversion noise floor"
+                        if settings.inversion_noise_floor_nt is not None
+                        else "propagated sensor and base uncertainty"
+                    ),
+                    "data_gaps": list(state.gaps),
+                },
+            )
+        except MagneticCampaignError as exc:
+            state.gaps.append(f"No inversion was run: {exc}.")
+        else:
+            state.metrics.update(inversion_metrics)
+            state.checks["inversion_completed"] = True
+            state.advance(CampaignStage.INVERSION_READY)
+            body_records = bodies.load_bodies(output_dir / "inversion")
+            if body_records:
+                walked_grid = ground_campaign.grids["residual_tmi"]
+                scene_extent = magnetic_atlas.grid_extent(
+                    walked_grid.shape, ground_campaign.transform
+                )
+                scene = bodies.write_scene_html(
+                    output_dir,
+                    data_prefix,
+                    project_name=project_name,
+                    run_id=run_id,
+                    epsg=target_epsg,
+                    bodies=body_records,
+                    surface_rgb=magnetic_atlas.residual_rgba(walked_grid),
+                    surface_extent=scene_extent,
+                    surface_elevation_m=bodies.surface_elevation_for(
+                        body_records, float(observations["gps_altitude_m"].median())
+                    ),
+                    boundary=boundary,
+                    status=state.status.value,
+                    context_drapes=(
+                        magnetic_atlas.context_drapes(atlas_context, scene_extent, epsg=target_epsg)
+                        if atlas_context is not None and not atlas_context.is_empty
+                        else ()
+                    ),
+                    surface_name="Residual field, ground walking survey",
+                    overlays=[
+                        *ground.scene_overlays(coverage, lines, scene_extent),
+                        *delivered_vectors.scene_overlays(delivered, bounds=scene_extent),
+                    ],
+                    blocks=list(
+                        bodies.block_summaries(
+                            lines,
+                            {**ground_campaign.metrics, **state.metrics},
+                            label="Walking block",
+                            note=bodies.WALKING_NOTE,
+                        )
+                    ),
+                )
+                inversion_outputs = (*inversion_outputs, scene)
+                state.metrics["inversion_bodies"] = len(body_records)
+    elif settings.inversion_mode != "off":
+        state.gaps.append(
+            "No inversion was run: this ground-only campaign is provisional and the inversion "
+            f"mode was {settings.inversion_mode!r}, which does not request one. Pass "
+            "--inversion both (or scalar) to invert the walked blocks."
+        )
 
     target_coverage = _target_coverage(targets, coverage, False)
     provenance = _provenance(inputs, (), lines, observations, ground_campaign)
@@ -999,7 +1088,7 @@ def _process_ground_only_campaign(
         target_epsg,
         gpkg,
         rasters,
-        (),
+        inversion_outputs,
         state.status,
         settings,
         # The DEM lives in the raw archive like the rest of the context, so it is linked on the
@@ -1031,6 +1120,7 @@ def _process_ground_only_campaign(
     deliverables = (
         gpkg,
         *rasters,
+        *inversion_outputs,
         *(ip_model.outputs if ip_model is not None else ()),
         workbook,
         report,
@@ -1086,7 +1176,7 @@ def _process_ground_only_campaign(
         production_line_count=len(lines),
         observation_count_10hz=len(observations),
         target_coverage=target_coverage,
-        inversion_outputs=(),
+        inversion_outputs=inversion_outputs,
         metrics=dict(state.metrics),
         gaps=tuple(state.gaps),
         ground_line_count=len(lines),

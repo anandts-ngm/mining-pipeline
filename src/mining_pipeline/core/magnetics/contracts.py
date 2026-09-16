@@ -78,6 +78,12 @@ class CampaignSettings:
     #: Gauss-Newton iteration budget per inversion stage and IRLS (sparse-norm) iterations.
     inversion_max_iterations: int = 8
     inversion_irls_iterations: int = 2
+    #: Invert the walking-magnetometer blocks beside the flown ones, each as its own scope. The
+    #: sensor rides a staff, so its elevation is the terrain plus ``ground_sensor_height_m``
+    #: rather than the handheld GPS altitude, whose metre-scale noise would put the sensor
+    #: below ground on one reading and 5 m up on the next.
+    invert_ground_survey: bool = True
+    ground_sensor_height_m: float = 2.0
     #: Upper bound on held-out lines in the leave-one-line-out gridding cross-validation; each
     #: held-out line costs one equivalent-source fit. 0 means every line.
     lolo_max_lines: int = 12

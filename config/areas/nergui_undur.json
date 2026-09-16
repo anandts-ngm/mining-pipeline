@@ -175,6 +175,8 @@
     "block_area": {
       "B01": "kheseg_uul",
       "B02": "zuun",
+      "G01": "urtiin_gol",
+      "G02": "zuun",
       "IP3D": "zuun"
     },
     "line_area": {

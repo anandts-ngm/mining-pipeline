@@ -28,17 +28,26 @@ def run_inversions(
     dem_path: Path | None = None,
     context: dict | None = None,
     constraint_paths: Sequence[Path] = (),
+    ground_observations=None,
+    ground_coverage=None,
 ):
+    """Invert every survey block: the flown ones from ``observations``, the walked ones from
+    ``ground_observations``. Either may be absent; at least one block has to qualify."""
+
     if mode not in {"auto", "scalar", "both"}:
         raise MagneticCampaignError(f"unsupported inversion mode: {mode}")
     output_dir.mkdir(parents=True, exist_ok=True)
-    scopes, skipped_blocks = _regional_inversion_scopes(observations, coverage, settings)
+    airborne = observations is not None and len(observations) > 0
+    scopes: list = []
+    skipped_blocks: tuple[str, ...] = ()
+    if airborne:
+        scopes, skipped_blocks = _regional_inversion_scopes(observations, coverage, settings)
     regional_geometry = None
-    if coverage is not None and not coverage.empty:
+    if airborne and coverage is not None and not coverage.empty:
         if coverage.crs != observations.crs:
             coverage = coverage.to_crs(observations.crs)
         regional_geometry = coverage.geometry.union_all()
-    if targets is not None and not targets.empty:
+    if airborne and targets is not None and not targets.empty:
         targets = targets.to_crs(observations.crs)
         for target in targets.itertuples():
             if getattr(target, "decision", "GO") not in {"GO", "CONDITIONAL_GO"}:
@@ -55,6 +64,20 @@ def run_inversions(
                 scopes.append(
                     (f"target_{target_slug}", part, settings.target_depth_m, False, target_geometry)
                 )
+    if (
+        settings.invert_ground_survey
+        and ground_observations is not None
+        and len(ground_observations) > 0
+    ):
+        walked = ground_inversion_frame(ground_observations, dem_path=dem_path, settings=settings)
+        ground_scopes, ground_skipped = _ground_inversion_scopes(walked, ground_coverage, settings)
+        scopes.extend(ground_scopes)
+        skipped_blocks = (*skipped_blocks, *ground_skipped)
+    if not scopes:
+        raise MagneticCampaignError(
+            "no survey block has enough production lines for 3D inversion "
+            f"(minimum {settings.inversion_min_lines_per_scope})"
+        )
     outputs: list[Path] = []
     context = dict(context or {})
     metrics: dict[str, float | int | str] = {
@@ -72,6 +95,7 @@ def run_inversions(
             frame, regional=regional
         )
         mesh, active = _mesh(prepared["locations"], prepared["topography"], cell, depth)
+        prepared["locations"] = _off_node_planes(prepared["locations"], mesh, cell)
         count = int(active.sum())
         constraint_model = constraint_models.build_for_scope(
             mesh,
@@ -322,11 +346,22 @@ def run_inversions(
             doi_index=scalar_fields.get("doi_index"),
         )
         outputs.extend(qgis_outputs)
+        walked_scope = scope.startswith(GROUND_SCOPE_PREFIX)
         metadata = scope_dir / f"{scope}_Inversion_Metadata_v01.json"
         metadata.write_text(
             json.dumps(
                 {
                     "scope": scope,
+                    "platform": (
+                        "ground walking magnetometer (GEM GSM-19W)"
+                        if walked_scope
+                        else "UAV (MagArrow)"
+                    ),
+                    "observation_elevation_basis": (
+                        str(frame.attrs.get("observation_elevation_basis", GROUND_ELEVATION_NOTE))
+                        if walked_scope
+                        else "GPS altitude of each reading; terrain from the DEM beneath it"
+                    ),
                     "source_observations": len(frame),
                     "source_production_lines": int(frame["line_id"].nunique()),
                     "observations": len(prepared["observed"]),
@@ -372,8 +407,12 @@ def run_inversions(
                         "representative_parallel_line_spacing_m": representative_spacing,
                         "representative_agl_m": representative_agl,
                         "cell_size_basis": (
-                            "half the coarser of representative parallel-line spacing and AGL "
-                            "for the regional scope; quarter for target scopes, bounded to 5-25 m"
+                            "half the parallel-line spacing (the sensor height never governs "
+                            "a walked block), bounded to 5-25 m"
+                            if walked_scope
+                            else "half the coarser of representative parallel-line spacing and "
+                            "AGL for the regional scope; quarter for target scopes, bounded to "
+                            "5-25 m"
                         ),
                         "depth_core_m": depth,
                         "padding_m": max(depth + cell * 4.0, 200.0),
@@ -445,6 +484,81 @@ def run_inversions(
         )
         outputs.append(metadata)
     return tuple(outputs), metrics
+
+
+#: Scope names of the walked blocks: ``ground.py`` names them ``GROUND-B<n>``.
+GROUND_SCOPE_PREFIX = "block_GROUND_"
+GROUND_ELEVATION_NOTE = "terrain plus the carried sensor height"
+
+
+def ground_inversion_frame(observations, *, dem_path: Path | None, settings: CampaignSettings):
+    """The walking survey as the inverter expects it: terrain under every reading, the sensor a
+    fixed height above it.
+
+    The GSM-19W reads at about 2 m on a staff. Its handheld GPS altitude is noisy by metres and
+    would put the sensor inside the ground on one reading and 5 m up on the next, so the DEM
+    (shifted by the campaign's datum offset, the same as the flown blocks use) is the terrain and
+    the sensor sits ``ground_sensor_height_m`` over it. Without a DEM the GPS altitude less the
+    sensor height stands in for the terrain, and the metadata says which was used.
+    """
+
+    frame = observations.copy()
+    height = float(settings.ground_sensor_height_m)
+    frame["terrain_m"] = frame["gps_altitude_m"].to_numpy(float) - height
+    basis = f"handheld GPS altitude less the {height:g} m sensor height (no DEM)"
+    if dem_path is not None and Path(dem_path).is_file():
+        frame["terrain_m"] = _terrain_values(
+            frame.geometry.x.to_numpy(float),
+            frame.geometry.y.to_numpy(float),
+            frame,
+            dem_path,
+            settings,
+        )
+        offset = float(settings.dem_vertical_offset_m or 0.0)
+        basis = f"DEM terrain (datum offset {offset:+.1f} m) plus the {height:g} m sensor height"
+    frame["gps_altitude_m"] = frame["terrain_m"].to_numpy(float) + height
+    frame["agl_m"] = height
+    if settings.inversion_noise_floor_nt is not None and "uncertainty_nt" in frame:
+        frame["uncertainty_nt"] = np.maximum(
+            frame["uncertainty_nt"].to_numpy(float), float(settings.inversion_noise_floor_nt)
+        )
+    frame.attrs["observation_elevation_basis"] = basis
+    return frame
+
+
+def _ground_inversion_scopes(observations, coverage, settings: CampaignSettings):
+    """One scope per walked block with enough lines.
+
+    A walk is never folded into one regional scope the way a single flown block is: its blocks
+    are separate days on separate ground, and the field between them was never measured.
+    """
+
+    if observations is None or not len(observations) or "block_id" not in observations:
+        return [], ()
+    coverage_frame = coverage
+    if (
+        coverage_frame is not None
+        and not coverage_frame.empty
+        and coverage_frame.crs != observations.crs
+    ):
+        coverage_frame = coverage_frame.to_crs(observations.crs)
+    scopes = []
+    skipped = []
+    for block_id in sorted(observations["block_id"].dropna().astype(str).unique()):
+        part = observations.loc[observations["block_id"].astype(str).eq(block_id)].copy()
+        part.attrs = dict(observations.attrs)
+        if int(part["line_id"].nunique()) < settings.inversion_min_lines_per_scope:
+            skipped.append(block_id)
+            continue
+        geometry = None
+        if coverage_frame is not None and not coverage_frame.empty and "block_id" in coverage_frame:
+            selected = coverage_frame.loc[coverage_frame["block_id"].astype(str).eq(block_id)]
+            if not selected.empty:
+                geometry = selected.geometry.union_all()
+        scopes.append(
+            (f"block_{_safe_token(block_id)}", part, settings.target_depth_m, True, geometry)
+        )
+    return scopes, tuple(skipped)
 
 
 def _regional_inversion_scopes(observations, coverage, settings: CampaignSettings):
@@ -702,6 +816,26 @@ def _mesh(locations, topography, cell: float, depth: float):
     if int(active.sum()) < 8:
         raise MagneticCampaignError("inversion mesh has too few active cells")
     return mesh, active
+
+
+def _off_node_planes(locations, mesh, cell: float):
+    """Receivers nudged off the mesh's node planes, where the prism kernel is undefined.
+
+    The analytic response of a prism has a logarithm of the distance to each corner, and a
+    receiver that sits exactly on a corner makes it log(0): the forward response is NaN and the
+    inversion cannot start. Flown readings never land there, but a walked block on flat ground
+    has every sensor at the same height and the bin centres on a 25 m lattice, so its receivers
+    sit on the mesh nodes by construction. Each coordinate on a node plane moves by a
+    thousandth of a cell (2.5 cm at 25 m), far below any positioning accuracy.
+    """
+
+    nudged = np.array(locations, dtype=float, copy=True)
+    step = max(cell * 1e-3, 1e-3)
+    for axis in range(3):
+        planes = np.unique(np.round(mesh.nodes[:, axis], 6))
+        on_plane = np.isin(np.round(nudged[:, axis], 6), planes)
+        nudged[on_plane, axis] += step
+    return nudged
 
 
 def _survey(prepared):

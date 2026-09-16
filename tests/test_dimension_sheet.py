@@ -30,6 +30,7 @@ def test_method_is_read_from_the_target_id():
     assert dimension_sheet.method_of("B02-MVI-03") == "MVI"
     assert dimension_sheet.method_of("B01-SCALAR-11") == "SCALAR"
     assert dimension_sheet.method_of("IP3D-01") == "IP3D"
+    assert dimension_sheet.method_of("G02-MVI-01") == "MVI"  # a walked block's body
     assert dimension_sheet.method_of("ZN-L6-IP01") is None  # a 2.5-D zone, not a 3-D body
 
 

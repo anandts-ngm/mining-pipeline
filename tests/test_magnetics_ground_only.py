@@ -456,3 +456,114 @@ def test_the_walking_survey_reaches_the_scene_as_coverage_and_a_named_block():
     assert "not inverted" in bodies.WALKING_NOTE
     titles = sorted(block["title"] for block in walking)
     assert titles[0].startswith("Walking block B01") and titles[1].startswith("Walking block B02")
+
+
+def test_an_inverted_walking_block_loses_the_not_inverted_note_and_says_it_was_walked():
+    import geopandas as gpd
+    import pandas as pd
+    from shapely.geometry import LineString
+
+    from mining_pipeline.core.magnetics import bodies
+
+    lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "block_id": ["GROUND-B02", "GROUND-B01"],
+            "start_utc": pd.to_datetime(["2026-08-06T01:01:21Z", "2026-08-07T00:20:07Z"], utc=True),
+            "source_stem": ["Walk_006_0806", "Walk_006_0807"],
+        },
+        geometry=[
+            LineString([(685_700.0, 5_451_700.0), (687_000.0, 5_451_700.0)]),
+            LineString([(679_900.0, 5_456_900.0), (681_500.0, 5_456_900.0)]),
+        ],
+        crs="EPSG:32649",
+    )
+    metrics = {
+        "block_GROUND_B02_observations": 2_960,
+        "block_GROUND_B02_scalar_normalized_rmse": 1.1,
+        "block_GROUND_B02_representative_line_spacing_m": 50.0,
+    }
+    walking = {
+        block["id"]: block
+        for block in bodies.block_summaries(
+            lines, metrics, label="Walking block", note=bodies.WALKING_NOTE
+        )
+    }
+    # B02 was inverted: the "no bodies" note would contradict the shells drawn under it.
+    assert walking["GROUND-B02"]["note"] == ""
+    assert "2,960 block-averaged readings inverted" in walking["GROUND-B02"]["facts"]
+    assert "walked 2026-08-06" in walking["GROUND-B02"]["facts"]
+    assert "flown" not in walking["GROUND-B02"]["facts"]
+    # B01 was not: the note stays, and says so.
+    assert walking["GROUND-B01"]["note"] == bodies.WALKING_NOTE
+    assert "not inverted" in walking["GROUND-B01"]["note"]
+
+
+def test_a_ground_only_campaign_inverts_its_walked_block_when_asked(
+    ground_only_root, boundary, tmp_path
+):
+    """A walk is inverted like a flight when the mode asks for it.
+
+    The ground processor has already base-corrected and IGRF-reduced every reading; the inverter
+    stands the sensor at its carried height over the terrain and writes the same scope products
+    a flown block gets, so the scene, the project and the target table read them unchanged.
+    """
+
+    pytest.importorskip("simpeg")
+    result = process_campaign(
+        source_root=ground_only_root / "01_RAW DATA",
+        output_dir=tmp_path / "deliverables",
+        cache_root=tmp_path / "cache",
+        project_name="Darhan Suujiin Hudag",
+        data_prefix="XV022954_Test",
+        target_epsg=EPSG,
+        boundary=boundary,
+        dem_path=None,
+        run_id="ground-only-inverted",
+        settings=CampaignSettings(
+            target_epsg=EPSG,
+            inversion_mode="scalar",
+            inversion_min_lines_per_scope=3,
+            inversion_observation_selection="block",
+            inversion_noise_floor_nt=2.0,
+            inversion_max_iterations=2,
+            inversion_irls_iterations=0,
+        ),
+    )
+
+    assert result.stage is CampaignStage.INVERSION_READY
+    assert result.metrics["block_GROUND_B01_observations"] > 0
+    assert result.metrics["block_GROUND_B01_production_lines"] == 3
+    assert result.metrics["block_GROUND_B01_representative_agl_m"] == 2.0
+    assert not any("No inversion was run" in gap for gap in result.gaps)
+    scope = result.output_dir / "inversion" / "block_GROUND_B01"
+    metadata = json.loads(
+        (scope / "block_GROUND_B01_Inversion_Metadata_v01.json").read_text(encoding="utf-8")
+    )
+    assert metadata["platform"].startswith("ground walking magnetometer")
+    assert "no DEM" in metadata["observation_elevation_basis"]
+    assert metadata["mesh"]["representative_agl_m"] == 2.0
+    assert (scope / "block_GROUND_B01_Scalar_Susceptibility_Model_v01.vtu").is_file()
+    assert any(path.parent == scope for path in result.inversion_outputs)
+    assert set(result.inversion_outputs) <= set(result.outputs)
+    manifest = json.loads(result.manifest.read_text(encoding="utf-8"))
+    assert manifest["checks"]["inversion_completed"] is True
+    assert any(item.startswith("inversion/block_GROUND_B01/") for item in manifest["outputs"])
+
+
+def test_a_ground_only_campaign_that_is_not_asked_to_invert_says_so(
+    ground_only_root, boundary, tmp_path
+):
+    result = process_campaign(
+        source_root=ground_only_root / "01_RAW DATA",
+        output_dir=tmp_path / "deliverables",
+        cache_root=tmp_path / "cache",
+        project_name="Darhan Suujiin Hudag",
+        data_prefix="XV022954_Test",
+        target_epsg=EPSG,
+        boundary=boundary,
+        dem_path=None,
+        run_id="ground-only-auto",
+        settings=CampaignSettings(target_epsg=EPSG, inversion_mode="auto"),
+    )
+    assert result.inversion_outputs == ()
+    assert any("No inversion was run" in gap and "--inversion both" in gap for gap in result.gaps)

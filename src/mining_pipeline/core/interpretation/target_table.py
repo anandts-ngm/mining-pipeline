@@ -80,6 +80,20 @@ def _mesh(path: Path):
     return centres, widths, arrays
 
 
+def block_prefix(block: str) -> str:
+    """The target-id prefix of an inverted block.
+
+    ``MAG_B02`` (flown) becomes ``B02`` and ``GROUND_B02`` (walked) becomes ``G02``, so a body's
+    id says which platform found it: ``B02-MVI-01`` sits under the UAV, ``G02-MVI-01`` under the
+    walking magnetometer over the same ground.
+    """
+
+    stem = block.removeprefix("block_")
+    if stem.startswith("GROUND_"):
+        return "G" + stem.removeprefix("GROUND_").removeprefix("B")
+    return stem.replace("MAG_", "")
+
+
 def discover_blocks(deliverables: Path) -> tuple[str, ...]:
     """Every inverted block in a campaign folder, from its ``inversion/block_*`` directories."""
 
@@ -258,7 +272,7 @@ def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dic
             quantity=quantity,
             unit=unit,
             source=f"{block} {tag} inversion",
-            prefix=f"{block.replace('MAG_', '')}-{tag}-",
+            prefix=f"{block_prefix(block)}-{tag}-",
             depth_caveat=tg.MAGNETIC_DEPTH_CAVEAT,
         )
         if lattice is None or found_facts is None:
@@ -432,7 +446,7 @@ def write_target_table(
     found_overlaps: list[tg.TargetOverlap] = []
     for key, (origin, cell, shape) in lattices.items():
         scope, tag = key.split(":")
-        prefix = f"{IP3D_TAG}-" if scope == IP3D_SCOPE else f"{scope.replace('MAG_', '')}-{tag}-"
+        prefix = f"{IP3D_TAG}-" if scope == IP3D_SCOPE else f"{block_prefix(scope)}-{tag}-"
         subset = [target for target in volume if target.target_id.startswith(prefix)]
         found_overlaps.extend(
             tg.overlaps_with_sections(
