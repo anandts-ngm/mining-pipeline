@@ -68,3 +68,38 @@ def test_a_method_with_no_bodies_still_gets_its_page_and_says_so(tmp_path):
     assert "No body of this method meets the reporting threshold" in result.path.read_text(
         encoding="latin-1"
     )
+
+
+def test_the_ip_page_says_which_line_each_body_stands_on(tmp_path):
+    """A joint inversion puts model everywhere between its lines.
+
+    So the sheet has to say which line a body actually sits on, and how far the nearest reading
+    is when it sits on none - otherwise a number read off regularisation looks like a measurement.
+    """
+
+    result = dimension_sheet.write_dimension_sheet(
+        tmp_path / "dims.pdf",
+        title="T",
+        subtitle="S",
+        bodies=[_body("IP3D-01", 1.9e8), _body("IP3D-03", 5.0e5)],
+        methods=("IP3D",),
+        body_lines={
+            "IP3D-01": "on ZN-L5 and ZN-L6, where the 2.5-D zones agree",
+            "IP3D-03": "between lines - nearest ZN-L5 at 310 m, so the model there is "
+            "regularisation",
+        },
+        method_context={"IP3D": "one octree over ZN-L1, ZN-L5, ZN-L6"},
+    )
+    text = result.path.read_bytes().decode("latin-1")
+    assert "one octree over ZN-L1, ZN-L5, ZN-L6" in text
+    assert "Which line each body stands on" in text
+    assert "ZN-L6" in text and "nearest ZN-L5 at 310 m" in text
+    # Without the attribution the page is unchanged, so other licences are not forced to carry it.
+    plain = dimension_sheet.write_dimension_sheet(
+        tmp_path / "plain.pdf",
+        title="T",
+        subtitle="S",
+        bodies=[_body("IP3D-01", 1.9e8)],
+        methods=("IP3D",),
+    )
+    assert "Which line each body stands on" not in plain.path.read_bytes().decode("latin-1")

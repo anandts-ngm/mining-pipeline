@@ -1082,6 +1082,49 @@ def load_bodies(inversion_dir: Path) -> list[dict]:
     return bodies
 
 
+def terrain_grid(
+    terrain_of, extent, *, cells: int = 192, name: str = "the registered DEM"
+) -> dict | None:
+    """A coarse elevation grid over ``extent``, so the scene drapes its ground on the terrain.
+
+    One flat sheet at the median elevation is wrong by the relief of the survey - at Nergui
+    Undur the walked ground stands about 100 m above that median - and everything referenced to
+    the sheet then sits at the wrong height: outlines disappear under bodies drawn at their true
+    elevation, and depth below surface cannot be measured by eye, which is the one thing a 3-D
+    view is for. Returns ``None`` when no terrain can be sampled, and the page falls back to the
+    flat sheet and says so.
+    """
+
+    xmin, ymin, xmax, ymax = (float(value) for value in extent)
+    if not (xmax > xmin and ymax > ymin):
+        return None
+    count = int(max(8, cells))
+    eastings = np.linspace(xmin, xmax, count)
+    northings = np.linspace(ymin, ymax, count)
+    grid_e, grid_n = np.meshgrid(eastings, northings)
+    try:
+        elevation = np.asarray(terrain_of(grid_e.ravel(), grid_n.ravel()), dtype=float).reshape(
+            grid_n.shape
+        )
+    except (OSError, ValueError, TypeError):
+        # The ground surface is a convenience; failing to sample it must not void the scene.
+        return None
+    finite = np.isfinite(elevation)
+    if not finite.any():
+        return None
+    if not finite.all():
+        elevation = np.where(finite, elevation, float(np.median(elevation[finite])))
+    return {
+        "extent": [xmin, ymin, xmax, ymax],
+        "nx": count,
+        "ny": count,
+        "source": str(name),
+        "min": float(elevation.min()),
+        "max": float(elevation.max()),
+        "z": base64.b64encode(elevation.astype("<f4").tobytes()).decode("ascii"),
+    }
+
+
 def surface_elevation_for(bodies: Sequence[dict], fallback: float | None = None) -> float:
     """Ground elevation to hang the 2-D image at: the bodies' terrain median, else the fallback."""
 
@@ -1556,6 +1599,8 @@ def write_scene_html(
     drillholes: Sequence[dict] = (),
     geology: Sequence[dict] = (),
     blocks: Sequence[dict] = (),
+    terrain_of=None,
+    terrain_name: str = "the registered DEM",
 ) -> Path:
     """A self-contained WebGL page: bodies at true coordinates beneath the residual-field image.
 
@@ -1664,6 +1709,9 @@ def write_scene_html(
             None,
         ),
         "surfaces": surfaces,
+        # The ground the page draws everything on. Sampled over the union of the draped images
+        # so every drape, outline and grid line sits on the same surface.
+        "terrain": _scene_terrain(terrain_of, surfaces, bounds, terrain_name),
         "boundary": boundary_lines,
         "overlays": list(overlays),
         # Historical holes: collar, toe and caption, drawn as vertical lines with a
@@ -1703,6 +1751,23 @@ def write_scene_html(
     payload = json.dumps(_json_safe(scene), allow_nan=False)
     path.write_text(_SCENE_TEMPLATE.replace("__SCENE_JSON__", payload), encoding="utf-8")
     return path
+
+
+def _scene_terrain(terrain_of, surfaces, bounds, name: str) -> dict | None:
+    """The terrain grid for a scene: over every drape, or over the bodies when there is none."""
+
+    if terrain_of is None:
+        return None
+    boxes = [tuple(float(value) for value in item["extent"]) for item in surfaces]
+    if not boxes:
+        boxes = [(bounds["emin"], bounds["nmin"], bounds["emax"], bounds["nmax"])]
+    extent = (
+        min(box[0] for box in boxes),
+        min(box[1] for box in boxes),
+        max(box[2] for box in boxes),
+        max(box[3] for box in boxes),
+    )
+    return terrain_grid(terrain_of, extent, name=name)
 
 
 def _rings(geometry):
@@ -1822,14 +1887,73 @@ S.bodies.forEach((bd,i)=>{const v=b64f(bd.vertices);const f=b64u(bd.faces);const
  const m={name:bd.name,colour:bd.colour,vb:buf(v),nb:buf(normals(v,f)),ib:buf(ok?idx:f,gl.ELEMENT_ARRAY_BUFFER),count:f.length,type:ok?gl.UNSIGNED_SHORT:gl.UNSIGNED_INT,visible:true,uint:!ok};
  if(!ok){gl.getExtension('OES_element_index_uint');}meshes.push(m);visible[i]=bd.visible_default!==false;});
 const SZ=S.surface_elevation_m;
-const surfaces=(S.surfaces||[]).map(sd=>{const ex=sd.extent;
- const v=new Float32Array([ex[0],ex[1],SZ, ex[2],ex[1],SZ, ex[2],ex[3],SZ, ex[0],ex[3],SZ]);const uv=new Float32Array([0,1, 1,1, 1,0, 0,0]);const n=new Float32Array([0,0,1,0,0,1,0,0,1,0,0,1]);
- const o={name:sd.name,vb:buf(v),nb:buf(n),uvb:buf(uv),ib:buf(new Uint16Array([0,1,2,0,2,3]),gl.ELEMENT_ARRAY_BUFFER),tex:null};
+// The ground. With a terrain grid every drape, outline and grid line follows the real
+// topography, so a body's depth below ground is what the eye measures; without one they fall
+// back to a single flat sheet at the median elevation, and the panel says so.
+const TER=S.terrain||null;const TZ=TER?b64f(TER.z):null;
+function terrainZ(x,y){if(!TER)return SZ;const e=TER.extent;
+ const fx=Math.max(0,Math.min(TER.nx-1,(x-e[0])/(e[2]-e[0])*(TER.nx-1)));
+ const fy=Math.max(0,Math.min(TER.ny-1,(y-e[1])/(e[3]-e[1])*(TER.ny-1)));
+ const x0=Math.floor(fx),y0=Math.floor(fy),x1=Math.min(TER.nx-1,x0+1),y1=Math.min(TER.ny-1,y0+1);
+ const tx=fx-x0,ty=fy-y0;
+ const z=(TZ[y0*TER.nx+x0]*(1-tx)+TZ[y0*TER.nx+x1]*tx)*(1-ty)
+        +(TZ[y1*TER.nx+x0]*(1-tx)+TZ[y1*TER.nx+x1]*tx)*ty;
+ return isFinite(z)?z:SZ;}
+// One terrain cell: the step anything drawn on the ground is densified to.
+const TSTEP=TER?Math.max((TER.extent[2]-TER.extent[0])/(TER.nx-1),(TER.extent[3]-TER.extent[1])/(TER.ny-1)):0;
+const DRAPE_N=TER?160:1;
+// Seventeen drapes over four or five distinct extents: the ground mesh is built once per
+// extent and shared, so the page does not sample the terrain seventeen times over.
+const drapeMeshes={};
+const surfaces=(S.surfaces||[]).map(sd=>{const ex=sd.extent;const n1=DRAPE_N+1;
+ const key=ex.join(',');const shared=drapeMeshes[key];
+ if(shared){const o={name:sd.name,vb:shared.vb,nb:shared.nb,uvb:shared.uvb,ib:shared.ib,count:shared.count,tex:null};
+  const tx=gl.createTexture();const im=new Image();im.onload=function(){gl.bindTexture(gl.TEXTURE_2D,tx);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,0);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,im);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);o.tex=tx;draw();};im.src=sd.image;return o;}
+ const v=new Float32Array(n1*n1*3),uv=new Float32Array(n1*n1*2),nrm=new Float32Array(n1*n1*3);
+ for(let j=0;j<n1;j++)for(let i=0;i<n1;i++){const u=i/DRAPE_N,w=j/DRAPE_N,k=j*n1+i;
+  const x=ex[0]+(ex[2]-ex[0])*u,y=ex[1]+(ex[3]-ex[1])*w;
+  v[k*3]=x;v[k*3+1]=y;v[k*3+2]=terrainZ(x,y);uv[k*2]=u;uv[k*2+1]=1-w;}
+ // Finite-difference normals, so the relief is shaded and the drape reads as ground.
+ const dx=(ex[2]-ex[0])/DRAPE_N,dy=(ex[3]-ex[1])/DRAPE_N;
+ for(let j=0;j<n1;j++)for(let i=0;i<n1;i++){const k=j*n1+i;
+  const zl=v[(j*n1+Math.max(0,i-1))*3+2],zr=v[(j*n1+Math.min(n1-1,i+1))*3+2];
+  const zd=v[(Math.max(0,j-1)*n1+i)*3+2],zu=v[(Math.min(n1-1,j+1)*n1+i)*3+2];
+  const ax=-(zr-zl)/(2*dx),ay=-(zu-zd)/(2*dy),L=Math.hypot(ax,ay,1);
+  nrm[k*3]=ax/L;nrm[k*3+1]=ay/L;nrm[k*3+2]=1/L;}
+ const idx=new Uint16Array(DRAPE_N*DRAPE_N*6);let t=0;
+ for(let j=0;j<DRAPE_N;j++)for(let i=0;i<DRAPE_N;i++){const a=j*n1+i,b=a+1,c=a+n1,d=c+1;
+  idx[t++]=a;idx[t++]=b;idx[t++]=d;idx[t++]=a;idx[t++]=d;idx[t++]=c;}
+ const o={name:sd.name,vb:buf(v),nb:buf(nrm),uvb:buf(uv),ib:buf(idx,gl.ELEMENT_ARRAY_BUFFER),count:idx.length,tex:null};
+ drapeMeshes[key]={vb:o.vb,nb:o.nb,uvb:o.uvb,ib:o.ib,count:o.count};
  const tex=gl.createTexture();const img=new Image();img.onload=function(){gl.bindTexture(gl.TEXTURE_2D,tex);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,0);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,img);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);o.tex=tex;draw();};img.src=sd.image;return o;});
 let surfaceIndex=surfaces.length?0:-1;
-const lines=[];S.boundary.forEach(ring=>{const arr=[];ring.forEach(p=>{arr.push(p[0],p[1],surfaces.length?SZ+2:B.zmax);});lines.push({vb:buf(new Float32Array(arr)),count:ring.length});});
+// Ground elevation for anything drawn on the surface; without terrain or a drape, the model top.
+const GZ=(TER||surfaces.length)?terrainZ:function(){return B.zmax;};
+// A trace on the ground is densified to about one terrain cell, so it follows the relief
+// instead of cutting through the hill between its vertices.
+function densify(pts){const out=[];for(let i=0;i<pts.length;i++){const p=pts[i];
+ if(i>0&&TSTEP>0){const q=pts[i-1],d=Math.hypot(p[0]-q[0],p[1]-q[1]),n=Math.min(300,Math.floor(d/TSTEP));
+  for(let k=1;k<=n;k++){const t=k/(n+1);out.push([q[0]+(p[0]-q[0])*t,q[1]+(p[1]-q[1])*t]);}}
+ out.push([p[0],p[1]]);}return out;}
+function onGround(pts,lift){const d=densify(pts),arr=[];
+ d.forEach(p=>arr.push(p[0],p[1],GZ(p[0],p[1])+lift));
+ return {vb:buf(new Float32Array(arr)),count:d.length};}
+const LIFT=Math.max(4,span/700);
+const lines=[];S.boundary.forEach(ring=>{lines.push(onGround(ring,LIFT*0.5));});
 // Delivered interpretation outlines (a digitised anomaly map, mapped bodies) sit just above the ground image.
-const overlayBufs=[];(S.overlays||[]).forEach(ov=>{const cols={};ov.classes.forEach(c=>{cols[c.key]=c.colour;});ov.rings.forEach(r=>{const arr=[];r.pts.forEach(p=>{arr.push(p[0],p[1],surfaces.length?SZ+3:B.zmax);});overlayBufs.push({vb:buf(new Float32Array(arr)),count:r.pts.length,col:cols[r.cls]||[0.9,0.5,0.1]});});});
+// Outlines are ribbons, not lines: WebGL caps line width at one pixel on most platforms, and a
+// one-pixel trace over a coloured drape - or under a body drawn at its true elevation - is
+// invisible. A ribbon a few tens of metres wide reads at licence scale and at close zoom alike.
+const RIBBON_M=Math.max(6,span/300);
+function ribbon(pts,lift){const d=densify(pts),v=[],half=RIBBON_M/2;
+ for(let i=1;i<d.length;i++){const a=d[i-1],b=d[i];
+  const ux=b[0]-a[0],uy=b[1]-a[1],L=Math.hypot(ux,uy);if(L<1e-6)continue;
+  const nx=-uy/L*half,ny=ux/L*half,az=GZ(a[0],a[1])+lift,bz=GZ(b[0],b[1])+lift;
+  v.push(a[0]-nx,a[1]-ny,az, a[0]+nx,a[1]+ny,az, b[0]+nx,b[1]+ny,bz,
+         a[0]-nx,a[1]-ny,az, b[0]+nx,b[1]+ny,bz, b[0]-nx,b[1]-ny,bz);}
+ return v.length?{vb:buf(new Float32Array(v)),count:v.length/3,tri:true}:null;}
+const overlayBufs=[];(S.overlays||[]).forEach(ov=>{const cols={};ov.classes.forEach(c=>{cols[c.key]=c.colour;});
+ ov.rings.forEach(r=>{const o=ribbon(r.pts,LIFT);if(o){o.col=cols[r.cls]||[0.9,0.5,0.1];overlayBufs.push(o);}});});
 let showOverlays=true;
 // Ground reference: a grid at the median ground elevation, so depth below surface is readable.
 const GEXT=(surfaces.length?surfaces[0]:null)?S.surfaces[0].extent:[B.emin,B.nmin,B.emax,B.nmax];
@@ -1838,21 +1962,24 @@ const STEP=niceStep(Math.max(GEXT[2]-GEXT[0],GEXT[3]-GEXT[1]));
 const gridE=[],gridN=[];
 for(let x=Math.ceil(GEXT[0]/STEP)*STEP;x<=GEXT[2];x+=STEP)gridE.push(x);
 for(let y=Math.ceil(GEXT[1]/STEP)*STEP;y<=GEXT[3];y+=STEP)gridN.push(y);
-const gridVerts=[];
-gridE.forEach(x=>{gridVerts.push(x,GEXT[1],SZ, x,GEXT[3],SZ);});
-gridN.forEach(y=>{gridVerts.push(GEXT[0],y,SZ, GEXT[2],y,SZ);});
-gridVerts.push(GEXT[0],GEXT[1],SZ, GEXT[2],GEXT[1],SZ, GEXT[2],GEXT[1],SZ, GEXT[2],GEXT[3],SZ,
-               GEXT[2],GEXT[3],SZ, GEXT[0],GEXT[3],SZ, GEXT[0],GEXT[3],SZ, GEXT[0],GEXT[1],SZ);
-const groundGrid={vb:buf(new Float32Array(gridVerts)),count:gridVerts.length/3};
+// The grid follows the ground, one segment per terrain cell, so it reads as a surface.
+function gridOn(drop){const arr=[];
+ function seg(x0,y0,x1,y1){const d=Math.hypot(x1-x0,y1-y0);
+  const n=Math.max(1,TSTEP>0?Math.min(400,Math.ceil(d/TSTEP)):1);
+  let px=x0,py=y0,pz=GZ(x0,y0)-drop;
+  for(let k=1;k<=n;k++){const t=k/n,x=x0+(x1-x0)*t,y=y0+(y1-y0)*t,z=GZ(x,y)-drop;
+   arr.push(px,py,pz, x,y,z);px=x;py=y;pz=z;}}
+ gridE.forEach(x=>seg(x,GEXT[1],x,GEXT[3]));
+ gridN.forEach(y=>seg(GEXT[0],y,GEXT[2],y));
+ seg(GEXT[0],GEXT[1],GEXT[2],GEXT[1]);seg(GEXT[2],GEXT[1],GEXT[2],GEXT[3]);
+ seg(GEXT[2],GEXT[3],GEXT[0],GEXT[3]);seg(GEXT[0],GEXT[3],GEXT[0],GEXT[1]);
+ return {vb:buf(new Float32Array(arr)),count:arr.length/3};}
+const groundGrid=gridOn(0);
 // Body contouring stops about this far below the ground: a flat base is that cut, not a
 // geological contact, so the cut itself is drawn.
 const FLOOR_M=(S.core_depth_m!=null&&isFinite(S.core_depth_m))?S.core_depth_m:0;
-const floorZ=SZ-FLOOR_M;const floorVerts=[];
-if(FLOOR_M>0){gridE.forEach(x=>{floorVerts.push(x,GEXT[1],floorZ, x,GEXT[3],floorZ);});
- gridN.forEach(y=>{floorVerts.push(GEXT[0],y,floorZ, GEXT[2],y,floorZ);});
- floorVerts.push(GEXT[0],GEXT[1],floorZ, GEXT[2],GEXT[1],floorZ, GEXT[2],GEXT[1],floorZ, GEXT[2],GEXT[3],floorZ,
-                 GEXT[2],GEXT[3],floorZ, GEXT[0],GEXT[3],floorZ, GEXT[0],GEXT[3],floorZ, GEXT[0],GEXT[1],floorZ);}
-const floorGrid=floorVerts.length?{vb:buf(new Float32Array(floorVerts)),count:floorVerts.length/3}:null;
+// The contouring floor hangs below the ground, so it follows the terrain like the ground does.
+const floorGrid=FLOOR_M>0?gridOn(FLOOR_M):null;
 let showFloor=true;
 // One dropper per measured part: a vertical line from its shallowest point up to the ground.
 const parts=[];
@@ -1920,9 +2047,9 @@ function draw(){const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width
  meshes.forEach((m,i)=>{if(!visible[i])return;gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,m.colour[0],m.colour[1],m.colour[2],1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(gl.TRIANGLES,m.count,m.type,0);});
  geoMeshes.forEach((m,i)=>{if(!geoVisible[i])return;gl.depthMask(false);gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,m.colour[0],m.colour[1],m.colour[2],1);gl.uniform1f(U.alpha,0.45);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(gl.TRIANGLES,m.count,m.type,0);gl.depthMask(true);});
  const surf=surfaceIndex>=0?surfaces[surfaceIndex]:null;
- if(surf&&surf.tex){gl.depthMask(false);gl.uniform1i(U.useTex,1);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,surf.tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,surfaceAlpha);gl.bindBuffer(gl.ARRAY_BUFFER,surf.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,surf.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,surf.uvb);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,surf.ib);gl.drawElements(gl.TRIANGLES,6,gl.UNSIGNED_SHORT,0);gl.depthMask(true);}
+ if(surf&&surf.tex){gl.depthMask(false);gl.uniform1i(U.useTex,1);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,surf.tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,surfaceAlpha);gl.bindBuffer(gl.ARRAY_BUFFER,surf.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,surf.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,surf.uvb);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,surf.ib);gl.drawElements(gl.TRIANGLES,surf.count,gl.UNSIGNED_SHORT,0);gl.depthMask(true);}
  gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,0.95,0.2,0.2,1);gl.uniform1f(U.alpha,1.0);gl.disableVertexAttribArray(A.n);gl.vertexAttrib3f(A.n,0,0,1);lines.forEach(l=>{gl.bindBuffer(gl.ARRAY_BUFFER,l.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINE_STRIP,0,l.count);});
- if(showOverlays){gl.uniform1f(U.alpha,0.95);overlayBufs.forEach(l=>{gl.uniform4f(U.col,l.col[0],l.col[1],l.col[2],1);gl.bindBuffer(gl.ARRAY_BUFFER,l.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINE_STRIP,0,l.count);});}
+ if(showOverlays){gl.uniform1f(U.alpha,0.95);overlayBufs.forEach(l=>{gl.uniform4f(U.col,l.col[0],l.col[1],l.col[2],1);gl.bindBuffer(gl.ARRAY_BUFFER,l.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(l.tri?gl.TRIANGLES:gl.LINE_STRIP,0,l.count);});}
  if(showGround){gl.uniform4f(U.col,0.55,0.72,0.88,1);gl.uniform1f(U.alpha,0.5);gl.bindBuffer(gl.ARRAY_BUFFER,groundGrid.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,groundGrid.count);}
  if(floorGrid&&showFloor){gl.uniform4f(U.col,0.90,0.72,0.55,1);gl.uniform1f(U.alpha,0.35);gl.bindBuffer(gl.ARRAY_BUFFER,floorGrid.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,floorGrid.count);}
  if(arrows&&showArrows){gl.uniform4f(U.col,0.10,0.95,1.0,1);gl.uniform1f(U.alpha,0.95);gl.bindBuffer(gl.ARRAY_BUFFER,arrows.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,arrows.count);}
@@ -1938,11 +2065,14 @@ function drawLabels(){const host=document.getElementById('labels');const out=[];
   const tip=title?` title="${String(title).replace(/"/g,'&quot;')}"`:'';
   out.push(`<div class="${cls}"${tip} style="left:${pos.x.toFixed(1)}px;top:${pos.y.toFixed(1)}px">${text}</div>`);}
  if(showGround){
-  gridE.forEach(x=>put('tick','E '+x.toFixed(0),project(x,GEXT[1],SZ)));
-  gridN.forEach(y=>put('tick','N '+y.toFixed(0),project(GEXT[0],y,SZ)));
-  put('ground',`ground ${SZ.toFixed(0)} m`,project((GEXT[0]+GEXT[2])/2,GEXT[3],SZ));}
- if(floorGrid&&showFloor)put('floor',`contouring stops ${FLOOR_M.toFixed(0)} m below ground`,
-  project((GEXT[0]+GEXT[2])/2,GEXT[3],floorZ),'Bodies are contoured only inside the constrained core of the inversion. A part whose base is flat here was cut by this floor, not by geology.');
+  gridE.forEach(x=>put('tick','E '+x.toFixed(0),project(x,GEXT[1],GZ(x,GEXT[1]))));
+  gridN.forEach(y=>put('tick','N '+y.toFixed(0),project(GEXT[0],y,GZ(GEXT[0],y))));
+  const mx=(GEXT[0]+GEXT[2])/2;
+  put('ground',TER?`ground surface (${TER.min.toFixed(0)}-${TER.max.toFixed(0)} m)`:`ground ${SZ.toFixed(0)} m`,
+   project(mx,GEXT[3],GZ(mx,GEXT[3])));}
+ if(floorGrid&&showFloor){const mx=(GEXT[0]+GEXT[2])/2;
+  put('floor',`contouring stops ${FLOOR_M.toFixed(0)} m below ground`,
+   project(mx,GEXT[3],GZ(mx,GEXT[3])-FLOOR_M),'Bodies are contoured only inside the constrained core of the inversion. A part whose base is flat here was cut by this floor, not by geology.');}
  if(showDepths)parts.forEach((p,i)=>{if(!shown(p,i))return;
   const mid=(p.p.top_elevation_m+p.p.ground_elevation_m)/2;
   put('depth',`${fmt(p.p.depth_to_top_m)} m`,project(p.p.top_easting_m,p.p.top_northing_m,mid));});
@@ -1952,7 +2082,7 @@ function drawLabels(){const host=document.getElementById('labels');const out=[];
       project(q.centroid_easting_m+Math.sin(a)*r,q.centroid_northing_m+Math.cos(a)*r,q.centroid_elevation_m));});
  if(showHoles)holes.forEach(o=>put(o.kind==='proposed'?'hole proposed':'hole',o.h.label,project(o.h.e,o.h.n,o.z+6),o.h.title));
  // An outline that carries a label (an IP line) is named on the ground at its midpoint.
- if(showOverlays)(S.overlays||[]).forEach(ov=>ov.rings.forEach(r=>{if(!r.label)return;const m=r.pts[Math.floor(r.pts.length/2)];put('line',r.label,project(m[0],m[1],surfaces.length?SZ+3:B.zmax),r.title);}));
+ if(showOverlays)(S.overlays||[]).forEach(ov=>ov.rings.forEach(r=>{if(!r.label)return;const m=r.pts[Math.floor(r.pts.length/2)];put('line',r.label,project(m[0],m[1],GZ(m[0],m[1])+LIFT),r.title);}));
  host.innerHTML=out.join('');}
 let drag=null;canvas.addEventListener('mousedown',e=>{drag={x:e.clientX,y:e.clientY,b:e.button};});window.addEventListener('mouseup',()=>drag=null);
 window.addEventListener('mousemove',e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.x=e.clientX;drag.y=e.clientY;if(drag.b===2||e.shiftKey){panX+=dx*span*zoom*0.0015;panY-=dy*span*zoom*0.0015;}else{yaw+=dx*0.01;
@@ -1973,7 +2103,7 @@ const hud=document.getElementById('hud');let html=`<h1>${S.project} - magnetic i
 html+=`<div class="row"><label>Vertical exaggeration <input id="vex" type="range" min="1" max="4" step="0.1" value="1"></label></div>`;
 html+=`<div class="row"><label>Surface image opacity <input id="alp" type="range" min="0" max="1" step="0.05" value="0.6"></label></div>`;
 if(S.surfaces&&S.surfaces.length){html+=`<div class="row"><label>Draped image <select id="drape">${S.surfaces.map((sd,i)=>`<option value="${i}">${sd.name}</option>`).join('')}<option value="-1">None</option></select></label></div>`;
- html+=`<div class="grpnote">The image is one flat sheet at the median ground elevation, ${SZ.toFixed(0)} m, not draped over the terrain: a body that looks like it rests on a flat surface is resting on this sheet.</div>`;}
+ html+=`<div class="grpnote">${TER?`The image is draped over the terrain (${TER.source}, ${TER.min.toFixed(0)}-${TER.max.toFixed(0)} m), sampled every ${(Math.max((TER.extent[2]-TER.extent[0])/(TER.nx-1),(TER.extent[3]-TER.extent[1])/(TER.ny-1))).toFixed(0)} m, so depth below ground is what you see. Each body's own depth-to-top is measured against the inversion's surface, not against this picture of it.`:`The image is one flat sheet at the median ground elevation, ${SZ.toFixed(0)} m, not draped over the terrain: a body that looks like it rests on a flat surface is resting on this sheet.`}</div>`;}
 // Bodies grouped by the flight block they were inverted from. Colour carries the quantity and
 // the threshold and repeats in every block by design, so the block heading is what tells two
 // identical-looking surfaces apart.

@@ -597,6 +597,7 @@ def process_campaign(
                 ],
                 drillholes=historical_workings.scene_drillholes(historical, scene_extent),
                 geology=geological_model.scene_meshes(geomodel),
+                terrain_of=terrain_of,
                 blocks=[
                     *bodies.block_summaries(lines, state.metrics),
                     *(
@@ -1028,6 +1029,12 @@ def _process_ground_only_campaign(
                         *ground.scene_overlays(coverage, lines, scene_extent),
                         *delivered_vectors.scene_overlays(delivered, bounds=scene_extent),
                     ],
+                    terrain_of=bodies.terrain_sampler(
+                        dem_path,
+                        epsg=target_epsg,
+                        fallback_elevation=float(observations["gps_altitude_m"].median()),
+                        vertical_offset_m=float(settings.dem_vertical_offset_m or 0.0),
+                    ),
                     blocks=list(
                         bodies.block_summaries(
                             lines,

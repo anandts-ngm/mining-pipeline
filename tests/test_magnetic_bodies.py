@@ -742,3 +742,112 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
     assert app.count("`") % 2 == 0
     assert app.count("{") == app.count("}") and app.count("(") == app.count(")")
     assert app.count("[") == app.count("]")
+
+
+def _scene_payload(path):
+    import json
+
+    html = path.read_text(encoding="utf-8")
+    start = html.index('<script id="scene" type="application/json">')
+    payload = html[html.index(">", start) + 1 : html.index("</script>", start)]
+    return html, json.loads(payload, parse_constant=_reject_non_finite)
+
+
+def test_terrain_grid_fills_what_it_can_sample_and_declines_what_it_cannot():
+    import base64
+
+    def patchy(eastings, northings):
+        values = np.full(len(np.asarray(eastings)), 900.0)
+        values[::2] = np.nan
+        return values
+
+    grid = bodies.terrain_grid(patchy, (0.0, 0.0, 100.0, 100.0), cells=8, name="test DEM")
+    assert grid is not None and grid["nx"] == grid["ny"] == 8 and grid["source"] == "test DEM"
+    elevation = np.frombuffer(base64.b64decode(grid["z"]), dtype="<f4")
+    # Half the samples were holes; they take the median rather than reaching the page as NaN,
+    # which would blank the ground where the DEM has none.
+    assert np.isfinite(elevation).all() and elevation.min() == elevation.max() == 900.0
+
+    nothing = bodies.terrain_grid(
+        lambda e, n: np.full(len(np.asarray(e)), np.nan), (0.0, 0.0, 100.0, 100.0), cells=8
+    )
+    assert nothing is None
+    assert bodies.terrain_grid(patchy, (0.0, 0.0, 0.0, 100.0), cells=8) is None
+
+
+def test_the_scene_drapes_its_ground_on_the_terrain_so_depth_below_surface_is_what_you_see(
+    tmp_path,
+):
+    """A flat sheet at the median elevation is wrong by the relief of the survey.
+
+    At Nergui Undur the walked ground stands about 100 m above that median, so an outline drawn
+    on the sheet sat under bodies drawn at their true elevation and could not be seen at all,
+    and no depth below ground could be read off the page. With a terrain grid the drape, the
+    outlines and the grids all follow the real surface.
+    """
+
+    import base64
+
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    extent = (683_000.0, 5_452_000.0, 683_600.0, 5_452_600.0)
+
+    def ramp(eastings, northings):
+        # 100 m of relief west to east, the same order as the licence's own.
+        return 1_000.0 + (np.asarray(eastings, dtype=float) - extent[0]) / 6.0
+
+    overlay = {
+        "name": "Induced-polarisation lines (Elrec Pro)",
+        "title": "IP lines",
+        "classes": [{"key": "ZN-L5", "label": "ZN-L5", "colour": [0.9, 0.4, 1.0], "count": 1}],
+        "rings": [
+            {
+                "cls": "ZN-L5",
+                "pts": [[683_050.0, 5_452_100.0], [683_550.0, 5_452_100.0]],
+                "label": "ZN-L5 (inverted 2.5-D + 3-D)",
+                "title": "ZN-L5 - inverted 2.5-D + 3-D",
+            }
+        ],
+    }
+    boundary = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["licence"]}, geometry=[box(*extent)], crs=f"EPSG:{EPSG}"
+    )
+
+    def build(folder: str, terrain_of=None):
+        (tmp_path / folder).mkdir()
+        return bodies.write_scene_html(
+            tmp_path / folder,
+            "XV_T",
+            project_name="Nergui Undur",
+            run_id="terrain-test",
+            epsg=EPSG,
+            bodies=[],
+            surface_rgb=np.full((8, 8, 4), 180, dtype=np.uint8),
+            surface_extent=extent,
+            surface_elevation_m=1_050.0,
+            boundary=boundary,
+            status="PROVISIONAL_NON_SCORING",
+            overlays=[overlay],
+            terrain_of=terrain_of,
+            terrain_name="test DEM",
+        )
+
+    draped = build("draped", terrain_of=ramp)
+    html, data = _scene_payload(draped)
+    terrain = data["terrain"]
+    assert terrain["nx"] == terrain["ny"] and terrain["source"] == "test DEM"
+    elevation = np.frombuffer(base64.b64decode(terrain["z"]), dtype="<f4")
+    assert elevation.min() == pytest.approx(1_000.0) and elevation.max() == pytest.approx(1_100.0)
+    assert terrain["extent"] == [float(value) for value in extent]
+    # The drape is a mesh sampled on that terrain, not one flat quad.
+    assert "function terrainZ" in html and "const DRAPE_N=TER?160:1" in html
+    assert "draped over the terrain" in html
+    # Outlines are ribbons: a one-pixel line over a drape, or under a body, cannot be seen.
+    assert "const RIBBON_M=" in html and "tri:true" in html
+    assert "ZN-L5 (inverted 2.5-D + 3-D)" in html
+
+    flat = build("flat")
+    flat_html, flat_data = _scene_payload(flat)
+    assert flat_data["terrain"] is None
+    assert "one flat sheet at the median ground elevation" in flat_html

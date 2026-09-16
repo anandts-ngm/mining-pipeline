@@ -107,6 +107,8 @@ def _method_pages(
     caveat: str,
     rows: Sequence[Mapping[str, Any]],
     first_page: int,
+    context: str = "",
+    body_lines: Mapping[str, str] | None = None,
 ) -> list[pdf_map.PdfPage]:
     pages: list[pdf_map.PdfPage] = []
     rows_per_page = 18
@@ -114,7 +116,9 @@ def _method_pages(
     for start in range(0, max(len(ordered), 1), rows_per_page):
         chunk = ordered[start : start + rows_per_page]
         content = _header(title, subtitle, first_page + len(pages))
-        content.append(pdf_map.pdf_text(48, 516, heading, 11))
+        content.append(
+            pdf_map.pdf_text(48, 516, heading + (f" - {context}" if context else ""), 11)
+        )
         content.append(
             pdf_map.pdf_text(
                 48,
@@ -160,7 +164,7 @@ def _method_pages(
             y -= 15
         _rule(content, y + 6)
         y = _wrapped(content, 48, y - 10, caveat, width=160, size=7.5)
-        _wrapped(
+        y = _wrapped(
             content,
             48,
             y - 4,
@@ -171,6 +175,9 @@ def _method_pages(
             width=160,
             size=7.5,
         )
+        attribution = _line_attribution(chunk, body_lines)
+        if attribution:
+            _wrapped(content, 48, y - 4, attribution, width=160, size=7.5)
         pages.append(pdf_map.PdfPage(content="\n".join(content)))
     return pages
 
@@ -184,6 +191,28 @@ _GRAPH_IMAGE = (48.0, 50.0, 716.0, 172.0)
 def _image_commands(name: str, box: tuple[float, float, float, float]) -> list[str]:
     x, y, width, height = box
     return ["q", f"{width:.3f} 0 0 {height:.3f} {x:.3f} {y:.3f} cm", f"/{name} Do", "Q"]
+
+
+def _line_attribution(
+    rows: Sequence[Mapping[str, Any]], body_lines: Mapping[str, str] | None
+) -> str:
+    """Which measured line each body on this page stands on, as one sentence.
+
+    A 3-D inversion of three lines puts model everywhere between them, so the line a body sits
+    on - or the distance to the nearest one - is what says whether it rests on readings or on
+    regularisation. The phrases come from the caller, which holds the line geometry.
+    """
+
+    if not body_lines:
+        return ""
+    parts = [
+        f"{row.get('target_id')} {body_lines[str(row.get('target_id') or '')]}"
+        for row in rows
+        if str(row.get("target_id") or "") in body_lines
+    ]
+    if not parts:
+        return ""
+    return "Which line each body stands on: " + "; ".join(parts) + "."
 
 
 def _caption(row: Mapping[str, Any]) -> str:
@@ -206,10 +235,15 @@ def _figure_page(
     body_image: pdf_map.PdfImage,
     graphs: pdf_map.PdfImage | None,
     page_number: int,
+    line_note: str = "",
 ) -> pdf_map.PdfPage:
     target_id = str(row.get("target_id") or "-")
     content = _header(title, subtitle, page_number)
-    content.append(pdf_map.pdf_text(48, 522, f"{target_id} - {heading}", 11))
+    content.append(
+        pdf_map.pdf_text(
+            48, 522, f"{target_id} - {heading}" + (f", {line_note}" if line_note else ""), 11
+        )
+    )
     content.append(
         pdf_map.pdf_text(
             48,
@@ -244,6 +278,8 @@ def write_dimension_sheet(
     methods: Sequence[str] = ("MVI", "IP3D"),
     body_cells: Mapping[str, Any] | None = None,
     sources: Any | None = None,
+    body_lines: Mapping[str, str] | None = None,
+    method_context: Mapping[str, str] | None = None,
 ) -> DimensionSheet:
     """Write one table per method with depth, thickness, length, width and volume.
 
@@ -251,6 +287,10 @@ def write_dimension_sheet(
     also gets a figure page: the body drawn with its dimensions as lines, and, when ``sources``
     (a :class:`products.body_figures.FigureSources`) can find the inversion's residual file, the
     data graphs of the fit it came from.
+
+    ``body_lines`` maps a target id to the phrase naming the survey line it stands on, and
+    ``method_context`` a method tag to what its heading should add - for the 3-D IP inversion,
+    which lines were inverted together.
     """
 
     pages: list[pdf_map.PdfPage] = []
@@ -262,7 +302,18 @@ def write_dimension_sheet(
         rows = [row for row in bodies if method_of(str(row.get("target_id") or "")) == tag]
         counts[tag] = len(rows)
         pages.extend(
-            _method_pages(title, subtitle, tag, heading, quantity, caveat, rows, len(pages) + 1)
+            _method_pages(
+                title,
+                subtitle,
+                tag,
+                heading,
+                quantity,
+                caveat,
+                rows,
+                len(pages) + 1,
+                context=(method_context or {}).get(tag, ""),
+                body_lines=body_lines,
+            )
         )
         figure_rows.extend(
             (heading, row) for row in sorted(rows, key=lambda r: -float(r.get("volume_m3") or 0.0))
@@ -278,7 +329,18 @@ def write_dimension_sheet(
                 continue
             image = body_figures.body_figure(row, cells, method=method_of(target_id) or "")
             graphs = sources.graphs_for(target_id) if sources is not None else None
-            pages.append(_figure_page(title, subtitle, heading, row, image, graphs, len(pages) + 1))
+            pages.append(
+                _figure_page(
+                    title,
+                    subtitle,
+                    heading,
+                    row,
+                    image,
+                    graphs,
+                    len(pages) + 1,
+                    line_note=(body_lines or {}).get(target_id, ""),
+                )
+            )
             figures += 1
     written = pdf_map.write_pdf_document(
         Path(path), pages, page_width=PAGE_WIDTH, page_height=PAGE_HEIGHT

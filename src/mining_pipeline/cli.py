@@ -937,6 +937,7 @@ def magnetics_bodies(
                     geology=geological_model.scene_meshes(
                         geological_model.load_geological_model(Path(deliverables), prefix)
                     ),
+                    terrain_of=terrain,
                     blocks=bodies.campaign_block_summaries(Path(deliverables), prefix),
                 )
             )
@@ -1262,6 +1263,79 @@ def interpret_target_reports(
         typer.echo(str(path))
 
 
+def _ip_method_context(campaign: Path, cfg) -> dict[str, str]:
+    """What the 3-D IP heading adds: the lines that were inverted together on one octree."""
+
+    from mining_pipeline.core import ip_survey
+
+    _two_d, three_d = ip_survey.inversion_coverage(campaign, cfg.data_prefix)
+    if not three_d:
+        return {}
+    return {"IP3D": "one octree over " + ", ".join(sorted(three_d))}
+
+
+def _ip_body_lines(campaign: Path, cfg, table: dict) -> dict[str, str]:
+    """Per 3-D IP body, the line it stands on: where a 2.5-D zone agrees, else how far the
+    nearest measured line is.
+
+    Between lines a joint inversion is regularisation, so a body's distance from the nearest
+    reading is what says how much of it was measured.
+    """
+
+    import geopandas as gpd
+
+    from mining_pipeline.core import ip_survey
+
+    package = campaign / f"{cfg.data_prefix}{ip_survey.IP_SUPPORT_SUFFIX}.gpkg"
+    if not package.is_file():
+        return {}
+    try:
+        lines = gpd.read_file(package, layer=ip_survey.LINE_LAYER)
+    except (OSError, ValueError):
+        return {}
+    # A body a couple of electrode spacings off a line still sits inside that line's own
+    # sensitivity; only further out is the model purely regularisation. The spacing comes from
+    # the survey, so the judgement is the array's, not a round number of ours.
+    reach = 150.0
+    metadata = campaign / "inversion" / "IP_3D" / "IP_3D_Inversion_Metadata_v01.json"
+    if metadata.is_file():
+        try:
+            spacing = json.loads(metadata.read_text(encoding="utf-8")).get("electrode_spacing_m")
+        except (OSError, ValueError):
+            spacing = None
+        if isinstance(spacing, int | float) and spacing > 0:
+            reach = 3.0 * float(spacing)
+    agreeing: dict[str, set[str]] = {}
+    for item in table.get("overlaps", ()):
+        body = str(item.get("volume_target_id") or "")
+        line = str(item.get("line_id") or "")
+        if body and line:
+            agreeing.setdefault(body, set()).add(line)
+    phrases: dict[str, str] = {}
+    for row in table.get("bodies", ()):
+        target_id = str(row.get("target_id") or "")
+        if not target_id.startswith("IP3D-"):
+            continue
+        shared = sorted(agreeing.get(target_id, ()))
+        if shared:
+            phrases[target_id] = "on " + " and ".join(shared) + " (the 2.5-D zones agree there)"
+            continue
+        east, north = row.get("centroid_easting_m"), row.get("centroid_northing_m")
+        if east is None or north is None:
+            continue
+        distances = lines.geometry.distance(gpd.points_from_xy([east], [north])[0])
+        nearest = int(distances.to_numpy().argmin())
+        line_id = lines.iloc[nearest]["line_id"]
+        offset = float(distances.iloc[nearest])
+        phrases[target_id] = (
+            f"beside {line_id}, {offset:,.0f} m off the line, but no 2.5-D zone there agrees"
+            if offset <= reach
+            else f"between lines - nearest {line_id} at {offset:,.0f} m, so the model there is "
+            "regularisation"
+        )
+    return phrases
+
+
 @interpret_app.command("dimensions")
 def interpret_dimensions(
     config: Path = _CONFIG_OPT,
@@ -1321,6 +1395,7 @@ def interpret_dimensions(
             / f"{cfg.data_prefix}_Body_Dimensions_v01.pdf"
         )
         destination.parent.mkdir(parents=True, exist_ok=True)
+        campaign = _campaign_folder(cfg, deliverables)
         result = write_dimension_sheet(
             destination,
             title=f"{cfg.project.project_code} {cfg.project.name} - 3-D body dimensions",
@@ -1332,6 +1407,8 @@ def interpret_dimensions(
             methods=("MVI", "IP3D", "SCALAR") if include_scalar else ("MVI", "IP3D"),
             body_cells=body_cells,
             sources=sources,
+            body_lines=_ip_body_lines(campaign, cfg, table),
+            method_context=_ip_method_context(campaign, cfg),
         )
     except (OSError, ValueError, KeyError) as exc:
         typer.secho(str(exc), fg="red", err=True)
