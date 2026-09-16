@@ -383,6 +383,62 @@ def _section_targets_for(deliverables: Path, data_prefix: str) -> tuple[list, di
     return targets, cells, geometry
 
 
+@dataclass(frozen=True)
+class BodyCells:
+    """The cells of one contoured body: centre coordinates (easting, northing, elevation) and
+    the lattice cell size, so a figure can draw exactly the body a table row measures."""
+
+    target_id: str
+    points: np.ndarray
+    cell: float
+
+
+def write_body_archive(path: Path, targets, *, masks: dict, lattices: dict) -> Path:
+    """Persist every body's cells so the figures draw what the tables measured.
+
+    A mask lives on its model's lattice; the archive stores each body as the lattice indices
+    of its cells with the lattice origin and cell size, which is small and exact. Keyed per
+    target: ``<id>/ijk`` (nz, ny, nx order, as the masks are), ``<id>/origin``, ``<id>/cell``.
+    """
+
+    arrays: dict[str, np.ndarray] = {}
+    for key, (origin, cell, _shape) in lattices.items():
+        scope, tag = key.split(":")
+        prefix = f"{IP3D_TAG}-" if scope == IP3D_SCOPE else f"{block_prefix(scope)}-{tag}-"
+        for target in targets:
+            if not target.target_id.startswith(prefix) or target.target_id not in masks:
+                continue
+            arrays[f"{target.target_id}/ijk"] = np.argwhere(masks[target.target_id]).astype(
+                np.int32
+            )
+            arrays[f"{target.target_id}/origin"] = np.asarray(origin, dtype=float)
+            arrays[f"{target.target_id}/cell"] = np.asarray([float(cell)])
+    np.savez_compressed(path, **arrays)  # ty: ignore[invalid-argument-type]
+    return path
+
+
+def read_body_archive(path: Path) -> dict[str, BodyCells]:
+    """Every body in an archive written by :func:`write_body_archive`, as cell centres."""
+
+    bodies: dict[str, BodyCells] = {}
+    with np.load(path) as archive:
+        ids = sorted({name.split("/")[0] for name in archive.files})
+        for target_id in ids:
+            ijk = archive[f"{target_id}/ijk"]
+            origin = archive[f"{target_id}/origin"]
+            cell = float(archive[f"{target_id}/cell"][0])
+            # ijk is (iz, iy, ix); centres follow _axis_centres: origin + (index + 0.5) * cell.
+            points = np.column_stack(
+                (
+                    origin[0] + (ijk[:, 2] + 0.5) * cell,
+                    origin[1] + (ijk[:, 1] + 0.5) * cell,
+                    origin[2] + (ijk[:, 0] + 0.5) * cell,
+                )
+            )
+            bodies[target_id] = BodyCells(target_id=target_id, points=points, cell=cell)
+    return bodies
+
+
 def target_row(target) -> dict:
     """One target flattened for a table: orientation and bands become columns."""
 
@@ -466,6 +522,9 @@ def write_target_table(
     overlap_table = pd.DataFrame([asdict(item) for item in found_overlaps])
 
     stem = f"{data_prefix}_Target_Geometry"
+    archive = write_body_archive(
+        output_dir / f"{stem}_Bodies.npz", volume, masks=masks, lattices=lattices
+    )
     volume_table.to_csv(output_dir / f"{stem}_3D_Bodies.csv", index=False)
     section_table.to_csv(output_dir / f"{stem}_IP_Sections.csv", index=False)
     if len(overlap_table):
@@ -499,6 +558,7 @@ def write_target_table(
                 "blocks": list(chosen),
                 "ip_3d_included": bool(ip3d),
                 "cell_m": CELL_M,
+                "bodies_archive": archive.name,
                 "interpretable_model_mask": {
                     "sensitivity_percentile": SENSITIVITY_PERCENTILE,
                     "why": (

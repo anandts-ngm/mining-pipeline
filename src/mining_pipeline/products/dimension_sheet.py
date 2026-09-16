@@ -84,6 +84,7 @@ class DimensionSheet:
     path: Path
     pages: int
     bodies_by_method: dict[str, int]
+    figure_pages: int = 0
 
 
 def method_of(target_id: str) -> str | None:
@@ -174,6 +175,66 @@ def _method_pages(
     return pages
 
 
+#: Page placement of the two images on a figure page (points): the body drawing above the
+#: caption, the data graphs below it. Both keep their 10-inch-wide aspect ratio.
+_BODY_IMAGE = (48.0, 236.0, 716.0, 272.0)
+_GRAPH_IMAGE = (48.0, 50.0, 716.0, 172.0)
+
+
+def _image_commands(name: str, box: tuple[float, float, float, float]) -> list[str]:
+    x, y, width, height = box
+    return ["q", f"{width:.3f} 0 0 {height:.3f} {x:.3f} {y:.3f} cm", f"/{name} Do", "Q"]
+
+
+def _caption(row: Mapping[str, Any]) -> str:
+    band = _million_band(row)
+    volume = _million_m3(row.get("volume_m3")) + (f" ({band})" if band else "")
+    return (
+        f"Depth to top {_value_with_band(row, 'depth_to_top_m')} m | depth to bottom "
+        f"{_value_with_band(row, 'depth_to_bottom_m')} m | thickness "
+        f"{_value_with_band(row, 'true_thickness_m')} m | length "
+        f"{_value_with_band(row, 'length_m')} m | width {_value_with_band(row, 'width_m')} m | "
+        f"volume {volume} Mm3. Each value (low-high across the bracketing thresholds)."
+    )
+
+
+def _figure_page(
+    title: str,
+    subtitle: str,
+    heading: str,
+    row: Mapping[str, Any],
+    body_image: pdf_map.PdfImage,
+    graphs: pdf_map.PdfImage | None,
+    page_number: int,
+) -> pdf_map.PdfPage:
+    target_id = str(row.get("target_id") or "-")
+    content = _header(title, subtitle, page_number)
+    content.append(pdf_map.pdf_text(48, 522, f"{target_id} - {heading}", 11))
+    content.append(
+        pdf_map.pdf_text(
+            48,
+            510,
+            "The body as the table measured it, drawn three ways with its dimensions as lines: "
+            "length along the long principal axis, width along the intermediate, thickness "
+            "across the short one, depth from the ground surface to the shallowest cell.",
+            7,
+        )
+    )
+    images: dict[str, pdf_map.PdfImage] = {"Im1": body_image}
+    content.extend(_image_commands("Im1", _BODY_IMAGE))
+    content.append(pdf_map.pdf_text(48, 226, _caption(row), 7))
+    if graphs is not None:
+        images["Im2"] = graphs
+        content.extend(_image_commands("Im2", _GRAPH_IMAGE))
+    else:
+        content.append(
+            pdf_map.pdf_text(
+                48, 130, "Data graphs unavailable: the inversion's residual file was not found.", 8
+            )
+        )
+    return pdf_map.PdfPage(content="\n".join(content), images=images)
+
+
 def write_dimension_sheet(
     path: Path,
     *,
@@ -181,11 +242,20 @@ def write_dimension_sheet(
     subtitle: str,
     bodies: Sequence[Mapping[str, Any]],
     methods: Sequence[str] = ("MVI", "IP3D"),
+    body_cells: Mapping[str, Any] | None = None,
+    sources: Any | None = None,
 ) -> DimensionSheet:
-    """Write one table per method with depth, thickness, length, width and volume."""
+    """Write one table per method with depth, thickness, length, width and volume.
+
+    With ``body_cells`` (the target table's body archive, id -> :class:`BodyCells`) every body
+    also gets a figure page: the body drawn with its dimensions as lines, and, when ``sources``
+    (a :class:`products.body_figures.FigureSources`) can find the inversion's residual file, the
+    data graphs of the fit it came from.
+    """
 
     pages: list[pdf_map.PdfPage] = []
     counts: dict[str, int] = {}
+    figure_rows: list[tuple[str, Mapping[str, Any]]] = []
     for tag, heading, quantity, caveat in METHODS:
         if tag not in methods:
             continue
@@ -194,7 +264,25 @@ def write_dimension_sheet(
         pages.extend(
             _method_pages(title, subtitle, tag, heading, quantity, caveat, rows, len(pages) + 1)
         )
+        figure_rows.extend(
+            (heading, row) for row in sorted(rows, key=lambda r: -float(r.get("volume_m3") or 0.0))
+        )
+    figures = 0
+    if body_cells:
+        from mining_pipeline.products import body_figures
+
+        for heading, row in figure_rows:
+            target_id = str(row.get("target_id") or "")
+            cells = body_cells.get(target_id)
+            if cells is None:
+                continue
+            image = body_figures.body_figure(row, cells, method=method_of(target_id) or "")
+            graphs = sources.graphs_for(target_id) if sources is not None else None
+            pages.append(_figure_page(title, subtitle, heading, row, image, graphs, len(pages) + 1))
+            figures += 1
     written = pdf_map.write_pdf_document(
         Path(path), pages, page_width=PAGE_WIDTH, page_height=PAGE_HEIGHT
     )
-    return DimensionSheet(path=written, pages=len(pages), bodies_by_method=counts)
+    return DimensionSheet(
+        path=written, pages=len(pages), bodies_by_method=counts, figure_pages=figures
+    )

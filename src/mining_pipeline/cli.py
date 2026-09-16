@@ -1275,11 +1275,19 @@ def interpret_dimensions(
     include_scalar: bool = typer.Option(
         False, "--include-scalar", help="Add a page for the scalar susceptibility bodies too."
     ),
+    deliverables: Path | None = _DELIVERABLES_OPT,
+    figures: bool = typer.Option(
+        True,
+        "--figures/--no-figures",
+        help="Add a page per body: the body drawn with its dimensions, and the fit's data graphs.",
+    ),
 ) -> None:
     """One sheet per 3-D inversion: depth to the body, thickness, length, width, volume."""
 
     import json
 
+    from mining_pipeline.core.interpretation.target_table import read_body_archive
+    from mining_pipeline.products.body_figures import FigureSources
     from mining_pipeline.products.dimension_sheet import write_dimension_sheet
 
     try:
@@ -1287,7 +1295,21 @@ def interpret_dimensions(
         document = geometry or (
             cfg.interpretation_root / "target_geometry" / f"{cfg.data_prefix}_Target_Geometry.json"
         )
-        bodies = json.loads(Path(document).read_text(encoding="utf-8")).get("bodies", [])
+        table = json.loads(Path(document).read_text(encoding="utf-8"))
+        bodies = table.get("bodies", [])
+        body_cells = None
+        sources = None
+        if figures:
+            archive = Path(document).with_name(
+                str(table.get("bodies_archive") or f"{Path(document).stem}_Bodies.npz")
+            )
+            if not archive.is_file():
+                raise ValueError(
+                    f"no body archive beside the geometry table ({archive.name}); rerun "
+                    "`interpret target-table` or pass --no-figures"
+                )
+            body_cells = read_body_archive(archive)
+            sources = FigureSources(_campaign_folder(cfg, deliverables), cfg.data_prefix)
         destination = output or (
             cfg.interpretation_root
             / "target_reports"
@@ -1303,12 +1325,14 @@ def interpret_dimensions(
             ),
             bodies=bodies,
             methods=("MVI", "IP3D", "SCALAR") if include_scalar else ("MVI", "IP3D"),
+            body_cells=body_cells,
+            sources=sources,
         )
     except (OSError, ValueError, KeyError) as exc:
         typer.secho(str(exc), fg="red", err=True)
         raise typer.Exit(2) from exc
     typer.secho(
-        f"{result.pages} page(s): "
+        f"{result.pages} page(s), {result.figure_pages} figure page(s): "
         + ", ".join(f"{k} {v}" for k, v in result.bodies_by_method.items()),
         fg="green",
     )

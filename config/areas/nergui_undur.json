@@ -24,7 +24,7 @@
       "C:/MINING_PIPELINE_INPUTS/nergui_undur/urtiin_gol"
     ],
     "phase05_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/drone/01_DJI_TERRA_ORIGINAL_EXPORT_DO_NOT_EDIT",
-    "phase11_magnetic_deliverables": "C:/MINING_PIPELINE_WORK/nergui_undur/trials/phase11_magnetics/licence_20260911/deliverables",
+    "phase11_magnetic_deliverables": "C:/MINING_PIPELINE_WORK/nergui_undur/trials/phase11_magnetics/licence_20260916/deliverables",
     "historical_geochemistry_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/kheseg_uul/Heseg_Uul_geochem_3694_final.gpkg",
     "soil_geochemistry_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/urtiin_gol/raw_canonical/3. Geochemistry/2. Processed_Data/SGS Result/2. Urtiin Gol/UT_FINAL_GEOCHEMISTRY/05_Element_Maps/UT_Final_Geochemistry.gpkg"
   },
@@ -192,7 +192,7 @@
       "MAG-B03": "zuun"
     },
     "own_campaigns": {
-      "sant": "trials/phase11_magnetics/sant_20260911/deliverables"
+      "sant": "trials/phase11_magnetics/sant_20260916/deliverables"
     },
     "pick_tolerance_m": 300.0
   },
