@@ -1243,6 +1243,64 @@ def interpret_target_reports(
         typer.echo(str(path))
 
 
+@interpret_app.command("dimensions")
+def interpret_dimensions(
+    config: Path = _CONFIG_OPT,
+    geometry: Path | None = typer.Option(
+        None,
+        "--geometry",
+        exists=True,
+        dir_okay=False,
+        help="The target-geometry JSON `interpret target-table` wrote; defaults to its location.",
+    ),
+    output: Path | None = typer.Option(
+        None,
+        "--output",
+        help="Defaults to <interpretation root>/target_reports/<prefix>_Body_Dimensions_v01.pdf.",
+    ),
+    include_scalar: bool = typer.Option(
+        False, "--include-scalar", help="Add a page for the scalar susceptibility bodies too."
+    ),
+) -> None:
+    """One sheet per 3-D inversion: depth to the body, thickness, length, width, volume."""
+
+    import json
+
+    from mining_pipeline.products.dimension_sheet import write_dimension_sheet
+
+    try:
+        cfg, _register = load_project(config)
+        document = geometry or (
+            cfg.interpretation_root / "target_geometry" / f"{cfg.data_prefix}_Target_Geometry.json"
+        )
+        bodies = json.loads(Path(document).read_text(encoding="utf-8")).get("bodies", [])
+        destination = output or (
+            cfg.interpretation_root
+            / "target_reports"
+            / f"{cfg.data_prefix}_Body_Dimensions_v01.pdf"
+        )
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        result = write_dimension_sheet(
+            destination,
+            title=f"{cfg.project.project_code} {cfg.project.name} - 3-D body dimensions",
+            subtitle=(
+                "Depth from surface, thickness, length, width and volume of every interpreted "
+                "3-D body, one table per inversion method. Interpreted estimates, not boundaries."
+            ),
+            bodies=bodies,
+            methods=("MVI", "IP3D", "SCALAR") if include_scalar else ("MVI", "IP3D"),
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+    typer.secho(
+        f"{result.pages} page(s): "
+        + ", ".join(f"{k} {v}" for k, v in result.bodies_by_method.items()),
+        fg="green",
+    )
+    typer.echo(str(result.path))
+
+
 @interpret_app.command("merged-field")
 def interpret_merged_field(
     config: Path = _CONFIG_OPT,
