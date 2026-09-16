@@ -208,8 +208,10 @@ def test_scene_html_carries_the_overlays_and_their_toggle(tmp_path):
     )
     html = scene.read_text(encoding="utf-8")
     assert '"overlays": [{"name": "anomaly"' in html
-    assert 'id="ovl"' in html and "Delivered interpretation outlines" in html
-    assert "overlayBufs" in html and "showOverlays" in html
+    # One toggle per outline set, named after the set rather than one switch for all of them.
+    assert 'input type="checkbox" data-ov=' in html and 'id="ovl"' not in html
+    assert "Outlines on the ground" in html and "Delivered interpretation outlines" in html
+    assert "overlayBufs" in html and "overlayVisible" in html
 
 
 def test_atlas_sheets_carry_the_delivered_outlines(tmp_path):

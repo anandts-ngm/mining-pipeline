@@ -846,6 +846,11 @@ def test_the_scene_drapes_its_ground_on_the_terrain_so_depth_below_surface_is_wh
     # Outlines are ribbons: a one-pixel line over a drape, or under a body, cannot be seen.
     assert "const RIBBON_M=" in html and "tri:true" in html
     assert "ZN-L5 (inverted 2.5-D + 3-D)" in html
+    # Each outline set has its own toggle: the IP lines and the walked ground answer different
+    # questions, and a reader wants one of them at a time.
+    assert "overlayVisible[l.ov]" in html and 'id="ovl"' not in html
+    assert 'input type="checkbox" data-ov=' in html
+    assert "Induced-polarisation lines (Elrec Pro)" in html
 
     flat = build("flat")
     flat_html, flat_data = _scene_payload(flat)

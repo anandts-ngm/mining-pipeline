@@ -1268,7 +1268,9 @@ def scene_overlays(
     )
     if not rings:
         return []
-    return [{"title": support.title, "classes": classes, "rings": rings}]
+    return [
+        {"name": "Historical workings", "title": support.title, "classes": classes, "rings": rings}
+    ]
 
 
 def _polygon_rings(geometry):
