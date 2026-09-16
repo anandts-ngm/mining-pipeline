@@ -1,0 +1,255 @@
+"""The joint 3-D DC/IP inversion, on two short parallel lines over one chargeable block.
+
+Kept small enough to run with SciPy's LU solver: eight electrodes a line, two lines 60 m apart,
+a block between them. The point is not resolution but that the machinery is right end to end -
+electrodes placed on the DEM, a survey SimPEG accepts, a model that puts the anomaly between the
+lines rather than under one of them, and products in the shape the scene and project read.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+
+import numpy as np
+import pytest
+
+from mining_pipeline.core import ip_inversion_3d
+from mining_pipeline.core.ip_inversion import REMOTE_M
+
+# One writer for the receiver-file layout, shared with the 2.5-D test rather than copied.
+from tests.test_ip_inversion import _write_bin
+
+EPSG = 32647
+REMOTE = REMOTE_M * 1.1
+
+
+def _two_lines(tmp_path):
+    """Forward-model pole-pole readings on two parallel lines over a chargeable, conductive block."""
+
+    from discretize import TreeMesh
+    from discretize.utils import active_from_xyz
+    from simpeg import maps
+    from simpeg.electromagnetics.static import induced_polarization as ip
+    from simpeg.electromagnetics.static import resistivity as dc
+
+    spacing = 25.0
+    xe = np.arange(0.0, 175.1, spacing)
+    line_y = {"T1": 0.0, "T2": 60.0}
+    z0 = 800.0
+    origin_e, origin_n = 600_000.0, 5_000_000.0
+    electrodes = np.array([(origin_e + x, origin_n + y, z0) for y in line_y.values() for x in xe])
+    gx = np.arange(-400.0, 600.1, 25.0)
+    gy = np.arange(-400.0, 460.1, 25.0)
+    xx, yy = np.meshgrid(gx, gy)
+    topo = np.c_[origin_e + xx.ravel(), origin_n + yy.ravel(), np.full(xx.size, z0)]
+
+    mesh = TreeMesh(
+        [[(12.5, 128)], [(12.5, 128)], [(12.5, 64)]],
+        origin=[origin_e - 700.0, origin_n - 770.0, z0 - 700.0],
+        diagonal_balance=True,
+    )
+    mesh.refine_surface(topo, level=-1, padding_cells_by_level=[2, 2], finalize=False)
+    mesh.refine_points(electrodes, level=-1, padding_cells_by_level=[3, 3], finalize=False)
+    mesh.finalize()
+    active = active_from_xyz(mesh, topo)
+
+    sources = []
+    pairs = []
+    for line_id, y in line_y.items():
+        for i, xa in enumerate(xe):
+            locs = [j for j in range(i + 1, len(xe)) if xe[j] - xa <= 100.0]
+            if not locs:
+                continue
+            m = np.array([(origin_e + xe[j], origin_n + y, z0) for j in locs])
+            rx = dc.receivers.Pole(m, data_type="volt")
+            sources.append(dc.sources.Pole([rx], np.r_[origin_e + xa, origin_n + y, z0]))
+            pairs.extend((line_id, i, j) for j in locs)
+    survey = dc.Survey(sources)
+    survey.drape_electrodes_on_topography(mesh, active, option="top")
+
+    cc = mesh.cell_centers
+    sigma = np.full(mesh.nC, 1.0 / 200.0)
+    block = (
+        (cc[:, 0] > origin_e + 60)
+        & (cc[:, 0] < origin_e + 120)
+        & (cc[:, 1] > origin_n + 10)
+        & (cc[:, 1] < origin_n + 50)
+        & (cc[:, 2] > z0 - 60)
+        & (cc[:, 2] < z0 - 15)
+    )
+    sigma[block] = 1.0 / 40.0
+    sigma[~active] = 1e-8
+    eta = np.zeros(mesh.nC)
+    eta[block] = 0.08
+    volts = dc.Simulation3DNodal(mesh, survey=survey, sigmaMap=maps.IdentityMap(mesh)).dpred(sigma)
+    ip_sources = [
+        ip.sources.Pole(
+            [
+                ip.receivers.Pole(rx.locations, data_type="apparent_chargeability")
+                for rx in src.receiver_list
+            ],
+            src.location,
+        )
+        for src in survey.source_list
+    ]
+    eta_a = ip.Simulation3DNodal(
+        mesh, survey=ip.Survey(ip_sources), sigma=sigma, etaMap=maps.IdentityMap(mesh)
+    ).dpred(eta)
+    rng = np.random.default_rng(7)
+    volts = volts * (1 + 0.02 * rng.standard_normal(volts.size))
+    eta_a = eta_a + 0.0005 * rng.standard_normal(eta_a.size)
+
+    folder = tmp_path / "IP"
+    folder.mkdir()
+    per_line = {line_id: [] for line_id in line_y}
+    for (line_id, i, j), v, m in zip(pairs, volts, eta_a, strict=True):
+        per_line[line_id].append(
+            {
+                "x_a": xe[i],
+                "x_b": REMOTE,
+                "x_m": xe[j],
+                "x_n": REMOTE,
+                "z_a": z0,
+                "z_m": z0,
+                "vp_mv": float(v * 1000.0),
+                "iab_ma": 1000.0,
+                "rho": float(2 * math.pi * (xe[j] - xe[i]) * v),
+                "m": float(m * 1000.0),
+            }
+        )
+    for line_id, readings in per_line.items():
+        _write_bin(folder / f"{line_id}.bin", readings)
+    return folder, xe, line_y, (origin_e, origin_n, z0), block, cc
+
+
+@pytest.fixture(scope="module")
+def inverted(tmp_path_factory):
+    import geopandas as gpd
+    from shapely.geometry import LineString, Point
+
+    tmp_path = tmp_path_factory.mktemp("ip3d")
+    folder, xe, line_y, (oe, on, z0), block, cc = _two_lines(tmp_path)
+    station_frames = []
+    line_rows = []
+    for line_id, y in line_y.items():
+        station_frames.append(
+            gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+                {
+                    "line_id": line_id,
+                    "station_m": xe,
+                    "easting": oe + xe,
+                    "northing": on + y + 0.0 * xe,
+                    "elevation_m": np.full(len(xe), z0),
+                },
+                geometry=[Point(oe + x, on + y) for x in xe],
+                crs=f"EPSG:{EPSG}",
+            )
+        )
+        line_rows.append(
+            {
+                "line_id": line_id,
+                "electrode_spacing_m": 25.0,
+                "source_folder": str(folder),
+                "geometry": LineString([(oe, on + y), (oe + xe[-1], on + y)]),
+            }
+        )
+    import pandas as pd
+
+    support = type(
+        "Support",
+        (),
+        {
+            "lines": gpd.GeoDataFrame(
+                pd.DataFrame(line_rows), geometry="geometry", crs=f"EPSG:{EPSG}"
+            ),  # ty: ignore[no-matching-overload]
+            "stations": pd.concat(station_frames, ignore_index=True),
+        },
+    )()
+    out = tmp_path / "deliverables"
+    out.mkdir()
+    settings = ip_inversion_3d.Settings3D(
+        padding_m=250.0, min_depth_m=80.0, max_iterations=12, doi=False, slice_depths_m=(30.0,)
+    )
+    result = ip_inversion_3d.invert_lines_3d(
+        support,
+        out,
+        data_prefix="XV_Test",
+        target_epsg=EPSG,
+        terrain_of=lambda e, n: np.full(len(np.atleast_1d(e)), z0),
+        settings=settings,
+    )
+    return result, out, (oe, on, z0), block, cc
+
+
+def test_the_joint_model_puts_the_anomaly_between_the_lines(inverted):
+    """Two lines see one block from either side; the 3-D model should place it between them."""
+
+    import pyvista as pv
+
+    result, _out, (oe, on, z0), _block, _cc = inverted
+    assert result is not None
+    assert set(result.lines) == {"T1", "T2"}
+    assert result.readings > 0
+    # Twelve iterations on a mesh that is not the forward mesh: falling, not yet at one.
+    assert result.dc_normalised_rms < 3.0
+    assert result.ip_normalised_rms < 4.0
+
+    grid = pv.read(result.model)
+    eta = np.asarray(grid.cell_data["chargeability_mv_v"], dtype=float)
+    core = np.asarray(grid.cell_data["in_core"], dtype=float) > 0.5
+    centres = np.asarray(grid.cell_centers().points, dtype=float)
+    finite = np.isfinite(eta) & core
+    peak = centres[finite][np.argmax(eta[finite])]
+    # The block spans x 60-120, y 10-50 (between the lines at y 0 and 60), z 740-785.
+    assert 30.0 <= peak[0] - oe <= 150.0, "peak is off the block along the lines"
+    assert 0.0 <= peak[1] - on <= 60.0, "peak is outside the corridor between the two lines"
+    assert peak[2] < z0, "peak is above ground"
+
+
+def test_the_products_take_the_shape_the_scene_and_project_read(inverted):
+    """One manifest format and one colour convention: the scene loads these like magnetic bodies."""
+
+    from mining_pipeline.core.magnetics import bodies
+
+    result, out, _origin, _block, _cc = inverted
+    scope = out / "inversion" / ip_inversion_3d.IP3D_SCOPE
+    assert (scope / "IP_3D_Inversion_Metadata_v01.json").is_file()
+    metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text(encoding="utf-8"))
+    assert metadata["depth_core_m"] > 0
+    assert metadata["line_separations_m"][0]["lines"] == ["T1", "T2"]
+    assert metadata["line_separations_m"][0]["nearest_m"] == pytest.approx(60.0, abs=0.5)
+
+    loaded = bodies.load_bodies(out / "inversion")
+    assert loaded, "no chargeability body surface was written"
+    assert {b["quantity"] for b in loaded} == {"chargeability"}
+    assert all(b["unit"] == "mV/V" for b in loaded)
+    labels = {bodies.body_label(b) for b in loaded}
+    assert all("mV/V" in label and "SI" not in label for label in labels), labels
+    assert any("shell" in bodies.level_tag(b) and "mV/V" in bodies.level_tag(b) for b in loaded)
+    # The tag stamped into the manifest at write time, not just the one recomputed on read:
+    # the first real run shipped "20.4 SI shell" because the writer built it without the unit.
+    stamped = [b["level_tag"] for b in loaded if b.get("level_kind") == "absolute"]
+    assert stamped and all(tag.endswith("mV/V shell") for tag in stamped), stamped
+
+    assert result.geopackage.is_file()
+    assert result.data.is_file()
+    assert any(p.name.endswith("_Depth_030m_v01.tif") for p in result.slices)
+
+
+def test_the_target_table_reads_the_3d_chargeability_scope_with_the_electrical_caveat(inverted):
+    """The joint model's bodies become IP3D-* targets, and never carry the magnetic depth caveat."""
+
+    from mining_pipeline.core import target_geometry as tg
+    from mining_pipeline.core.interpretation import target_table
+
+    _result, out, _origin, _block, _cc = inverted
+    targets, masks, lattices, facts = target_table.ip3d_targets(out)
+
+    assert targets, "no chargeability body reached the target table"
+    assert all(t.target_id.startswith("IP3D-") for t in targets)
+    assert all(t.quantity == "chargeability" and t.unit == "mV/V" for t in targets)
+    assert all(t.depth_caveat == tg.ELECTRICAL_DEPTH_CAVEAT for t in targets)
+    assert set(masks) == {t.target_id for t in targets}
+    assert list(lattices) == ["IP_3D:IP3D"]
+    assert facts["IP_3D:IP3D"]["lines"] == ["T1", "T2"]

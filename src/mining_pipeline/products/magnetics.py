@@ -696,6 +696,7 @@ def write_qgis(
     layers.extend(_sections_qgis_layers(path, output_dir, prefix))
     layers.extend(_historical_qgis_layers(path, output_dir, prefix))
     layers.extend(_ip_inversion_qgis_layers(path, output_dir, prefix))
+    layers.extend(_ip_3d_qgis_layers(path, output_dir, prefix))
     layers.extend(_geomodel_qgis_layers(path, output_dir, prefix))
     inversion_rasters = tuple(item for item in inversion_outputs if item.suffix == ".tif")
     for raster in reversed((*rasters, *inversion_rasters)):
@@ -960,6 +961,59 @@ def _ip_inversion_qgis_layers(project_path: Path, output_dir, prefix: str):
                     map_tip=(
                         '[% "line_id" %] chainage [% round("along_m") %] m, depth [% round("depth_m") %] m: '
                         '[% round("resistivity_ohm_m") %] ohm-m, [% round("chargeability_mv_v", 1) %] mV/V, DOI [% round("doi_index", 2) %]'
+                    ),
+                    visible=False,
+                    read_only=True,
+                )
+            )
+        else:
+            styled.append(replace(layer, read_only=True))
+    return tuple(styled)
+
+
+IP_3D_GROUP = "IP inversion 3-D (SimPEG joint octree, pipeline)"
+
+
+def _ip_3d_qgis_layers(project_path: Path, output_dir, prefix: str):
+    """The joint 3-D DC/IP inversion: the lines it used with their fit, and the core model cells.
+
+    Its body surfaces and depth slices arrive through the inversion tree like the magnetic
+    ones; this adds only what lives in the campaign folder itself.
+    """
+
+    from mining_pipeline.core import ip_inversion_3d
+
+    package = Path(output_dir) / f"{prefix}{ip_inversion_3d.IP3D_SUFFIX}_v01.gpkg"
+    if not package.is_file():
+        return ()
+    layers, _extent = qgis_project.layers_from_geopackages(project_path, ((package, IP_3D_GROUP),))
+    styled = []
+    for layer in layers:
+        layer_name = layer.source.rpartition("layername=")[2]
+        if layer_name == ip_inversion_3d.LINE_LAYER:
+            styled.append(
+                replace(
+                    layer,
+                    name="IP line in the 3-D inversion (fit)",
+                    symbol=qgis_project.line_symbol("100,40,170,255", 1.4),
+                    map_tip=(
+                        '[% "line_id" %] ([% "readings" %] readings): resistivity nRMS '
+                        '[% round("dc_normalised_rms", 2) %], chargeability nRMS '
+                        '[% round("ip_normalised_rms", 2) %]; stations sit '
+                        '[% round("station_vs_dem_elevation_median_m", 1) %] m from the DEM'
+                    ),
+                    read_only=True,
+                )
+            )
+        elif layer_name == ip_inversion_3d.CELL_LAYER:
+            styled.append(
+                replace(
+                    layer,
+                    name="3-D IP model cell (resistivity, chargeability, DOI)",
+                    symbol=qgis_project.point_symbol("100,40,170,140", 1.0),
+                    map_tip=(
+                        'depth [% round("depth_m") %] m: [% round("resistivity_ohm_m") %] ohm-m, '
+                        '[% round("chargeability_mv_v", 1) %] mV/V, DOI [% round("doi_index", 2) %]'
                     ),
                     visible=False,
                     read_only=True,
@@ -1328,7 +1382,13 @@ def _body_qgis_layers(layer, package: Path):
             quantity, 0.0
         )
         tag = iso_bodies.level_tag(
-            {"percentile": percentile, "level": row.get("level"), "level_kind": level_kind}
+            {
+                "percentile": percentile,
+                "level": row.get("level"),
+                "level_kind": level_kind,
+                "quantity": quantity,
+                "unit": row.get("unit"),
+            }
         )
         result.append(
             replace(

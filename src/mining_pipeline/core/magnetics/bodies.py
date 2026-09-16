@@ -35,6 +35,9 @@ BODY_COLOURS = ((0.98, 0.62, 0.15), (0.80, 0.12, 0.10), (0.45, 0.05, 0.35))
 QUANTITY_COLOURS: dict[str, tuple[tuple[float, float, float], tuple[float, float, float]]] = {
     "mvi_amplitude": ((0.99, 0.74, 0.38), (0.88, 0.30, 0.05)),
     "susceptibility": ((0.55, 0.78, 0.92), (0.10, 0.35, 0.70)),
+    # The purple the IP group already uses in the project, so a chargeable body in the scene
+    # is the same colour as its zones on the map.
+    "chargeability": ((0.76, 0.62, 0.90), (0.38, 0.12, 0.62)),
 }
 
 
@@ -42,7 +45,11 @@ QUANTITY_COLOURS: dict[str, tuple[tuple[float, float, float], tuple[float, float
 ABSOLUTE_SHADES: dict[str, tuple[tuple[float, float, float], ...]] = {
     "mvi_amplitude": ((0.99, 0.88, 0.66), (0.97, 0.66, 0.30), (0.78, 0.25, 0.08)),
     "susceptibility": ((0.80, 0.90, 0.98), (0.45, 0.68, 0.92), (0.12, 0.32, 0.68)),
+    "chargeability": ((0.88, 0.80, 0.96), (0.66, 0.48, 0.86), (0.30, 0.08, 0.52)),
 }
+
+#: The unit a quantity's cutoff is stated in; anything unlisted is a magnetic property in SI.
+QUANTITY_UNITS: dict[str, str] = {"chargeability": "mV/V"}
 
 
 def body_colour(
@@ -78,14 +85,23 @@ def level_tag(body: dict) -> str:
     percentile = body.get("percentile")
     if percentile is not None:
         return f"p{int(float(percentile))}"
-    return f"{float(body.get('level') or 0.0):.3g} SI shell"
+    unit = body.get("unit") or QUANTITY_UNITS.get(str(body.get("quantity") or "").casefold(), "SI")
+    return f"{float(body.get('level') or 0.0):.3g} {unit} shell"
 
 
 def body_label(body: dict, field_nt: float | None = None) -> str:
-    """Scene and project label: scope, quantity, level and the cutoff in SI and A/m."""
+    """Scene and project label: scope, quantity, level and the cutoff in the quantity's unit.
+
+    A magnetic cutoff is stated in SI and A/m; a chargeability cutoff is mV/V, and running it
+    through the magnetic conversion would print a chargeability as a susceptibility.
+    """
 
     level = float(body.get("level") or 0.0)
-    return f"{body.get('scope', '')} {body.get('quantity', '')} {level_tag(body)} (>= {units.si_and_a_per_m(level, field_nt)})"
+    quantity = str(body.get("quantity") or "")
+    unit = body.get("unit") or QUANTITY_UNITS.get(quantity.casefold(), "SI")
+    # SI is the magnetic case and keeps its A/m companion; any other unit is stated as is.
+    cutoff = units.si_and_a_per_m(level, field_nt) if unit == "SI" else f"{level:.3g} {unit}"
+    return f"{body.get('scope', '')} {quantity} {level_tag(body)} (>= {cutoff})"
 
 
 #: GeoPackage layer holding each body as a MultiPolygon Z surface.
@@ -119,6 +135,8 @@ class IsoBody:
     level_tag: str = ""
     label: str = ""
     rank: int = 0
+    #: The unit ``level`` is stated in. Older manifests lack it and are magnetic, hence SI.
+    unit: str = "SI"
     #: Fraction of the cells this body encloses that the data constrain, by the depth-of-
     #: investigation index. ``nan`` where the inversion was run without a DOI pair. A body
     #: drawn at 0.09 is nine parts regularisation to one part measurement, and every product
@@ -663,8 +681,12 @@ def write_scope_bodies(
     inducing_field: tuple[float, float, float] | None = None,
     doi_index=None,
     doi_threshold: float = 0.2,
+    level_unit: str = "SI",
 ) -> tuple[Path, ...]:
     """Write isosurfaces, footprints and a manifest for one inversion scope.
+
+    ``level_unit`` names the unit every level is stated in - SI for the magnetic quantities,
+    mV/V for chargeability - and goes into each body's record, its label and its file stem.
 
     ``quantities`` maps a name (``mvi_amplitude``, ``susceptibility``) to per-cell values;
     ``terrain_of(eastings, northings)`` returns ground elevation for depth-to-top. Cells deeper
@@ -761,7 +783,12 @@ def write_scope_bodies(
             if level_kind == "percentile" and percentile is not None:
                 stem = f"{scope}_{quantity}_p{int(percentile):02d}_Body_v01"
             else:
-                stem = f"{scope}_{quantity}_si{level:.3f}".replace(".", "p") + "_Body_v01"
+                token = (
+                    "si"
+                    if level_unit == "SI"
+                    else "".join(ch for ch in level_unit if ch.isalnum()).casefold()
+                )
+                stem = f"{scope}_{quantity}_{token}{level:.3f}".replace(".", "p") + "_Body_v01"
             ply = output_dir / f"{stem}.ply"
             obj = output_dir / f"{stem}.obj"
             surface.save(ply, binary=True)
@@ -793,6 +820,7 @@ def write_scope_bodies(
             body = IsoBody(
                 quantity=quantity,
                 level=level,
+                unit=level_unit,
                 percentile=percentile,
                 vertex_count=int(surface.n_points),
                 face_count=int(surface.n_cells),
@@ -810,13 +838,14 @@ def write_scope_bodies(
                 if watertight
                 else "sum of parts; " + OPEN_VOLUME_BASIS,
                 level_kind=level_kind,
-                level_tag=level_tag({"percentile": percentile, "level": level}),
+                level_tag=level_tag({"percentile": percentile, "level": level, "unit": level_unit}),
                 label=body_label(
                     {
                         "scope": scope,
                         "quantity": quantity,
                         "percentile": percentile,
                         "level": level,
+                        "unit": level_unit,
                     },
                     field_nt,
                 ),
@@ -892,6 +921,7 @@ def write_scope_bodies(
                     "crs_epsg": epsg,
                     "levels_percentile": list(levels),
                     "levels_absolute_si": list(absolute_levels_si),
+                    "level_unit": level_unit,
                     "display_cutoff": {
                         "min_sensitivity_percentile": min_sensitivity_percentile,
                         "cells_blanked": cells_blanked,
@@ -1000,6 +1030,22 @@ def _scope_constraints(scope_dir: Path, footprint=None):
         return max_depth_m, footprint, "survey coverage of the inversion scope"
     footprint = None
     basis = None
+    # A scope that is not a magnetic block - the joint IP inversion - has no survey-coverage
+    # polygon; it records the footprint it contoured within, so a rebuild contours the same.
+    if metadata.is_file():
+        try:
+            recorded = json.loads(metadata.read_text(encoding="utf-8"))
+            wkt = recorded.get("footprint_wkt")
+            if wkt:
+                from shapely import wkt as shapely_wkt
+
+                return (
+                    max_depth_m,
+                    shapely_wkt.loads(wkt),
+                    recorded.get("footprint_basis") or "footprint recorded by the inversion",
+                )
+        except (OSError, ValueError, json.JSONDecodeError):
+            pass
     voxels = scope_dir / f"{scope_dir.name}_Inversion_Voxels_v01.gpkg"
     if voxels.is_file():
         try:
@@ -1140,6 +1186,8 @@ def bodies_from_models(
         for stem, array_name, quantity in (
             ("Scalar_Susceptibility_Model", "susceptibility_si", "susceptibility"),
             ("MVI_Sparse_Spherical_Model", "magnetization_amplitude_si", "mvi_amplitude"),
+            # The joint 3-D IP scope: one model, chargeability in mV/V.
+            ("Chargeability_Model", "chargeability_mv_v", "chargeability"),
         ):
             path = scope_dir / f"{scope_dir.name}_{stem}_v01.vtu"
             if not path.is_file():
@@ -1173,9 +1221,10 @@ def bodies_from_models(
         # Same order as the inversion writes them, so body colours match across both paths.
         quantities = {
             name: quantities[name]
-            for name in ("mvi_amplitude", "susceptibility")
+            for name in ("mvi_amplitude", "susceptibility", "chargeability")
             if name in quantities
         }
+        electrical = "chargeability" in quantities
         finite_widths = widths[np.isfinite(widths[:, 0])]
         cell = float(np.median(finite_widths[:, 0])) if len(finite_widths) else 25.0
         max_depth_m, footprint, basis = _scope_constraints(
@@ -1213,13 +1262,22 @@ def bodies_from_models(
                 footprint_basis=basis,
                 sensitivity=sensitivities or None,
                 min_sensitivity_percentile=float(cutoff) if cutoff is not None else None,
-                absolute_levels_si=tuple(metadata.get("body_absolute_levels_si") or ()),
+                absolute_levels_si=(
+                    tuple(
+                        float(v)
+                        for v in ([metadata.get("chargeable_threshold_mv_v")] if electrical else [])
+                        if v is not None
+                    )
+                    if electrical
+                    else tuple(metadata.get("body_absolute_levels_si") or ())
+                ),
                 vector_components=vector_components,
                 inducing_field=inducing_field,
                 doi_index=doi_index,
                 doi_threshold=float(
                     metadata.get("depth_of_investigation", {}).get("threshold", 0.2)
                 ),
+                level_unit="mV/V" if electrical else "SI",
             )
         )
     return tuple(outputs)

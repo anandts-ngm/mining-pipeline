@@ -929,6 +929,135 @@ def magnetics_bodies(
         typer.echo(str(path))
 
 
+@magnetics_app.command("ip")
+def magnetics_ip(
+    config: Path = _CONFIG_OPT,
+    deliverables: Path = typer.Option(
+        ...,
+        "--deliverables",
+        exists=True,
+        file_okay=False,
+        help="A Phase 11 campaign folder written by `magnetics process`; IP products go beside it.",
+    ),
+    source: list[Path] | None = typer.Option(
+        None,
+        "--source",
+        help="Folder(s) holding the delivered IP lines; defaults to paths.phase11_magnetic_source.",
+    ),
+    sections: bool = typer.Option(
+        True, "--sections/--no-sections", help="Re-invert every line in 2.5-D (per-line sections)."
+    ),
+    three_d: bool = typer.Option(
+        True, "--3d/--no-3d", help="Invert every pole-pole line jointly in 3-D on one octree."
+    ),
+    doi: bool = typer.Option(
+        True,
+        "--doi/--no-doi",
+        help="3-D depth of investigation from two reference models (two extra DC runs).",
+    ),
+    sparse_ip: bool = typer.Option(
+        False, "--sparse-ip", help="Also fit a compact (sparse-norm, IRLS) 3-D chargeability model."
+    ),
+    line: list[str] | None = typer.Option(
+        None, "--line", help="Restrict the 3-D build to these line ids (repeatable)."
+    ),
+    max_iterations: int = typer.Option(15, "--max-iterations", min=1),
+    cell_fraction: float = typer.Option(
+        0.5,
+        "--cell-fraction",
+        min=0.25,
+        max=2.0,
+        help="3-D core cell as a fraction of the electrode spacing; 1.0 quarters the memory of 0.5.",
+    ),
+    padding_m: float = typer.Option(1500.0, "--padding", min=200.0, help="3-D mesh padding, m."),
+) -> None:
+    """Invert the delivered IP lines: 2.5-D per line, and jointly in 3-D, into the campaign folder.
+
+    Afterwards run `magnetics bodies --deliverables <folder>` so the scene, the QGIS project and
+    the atlas carry the new bodies.
+    """
+
+    from mining_pipeline.core import ip_inversion, ip_inversion_3d, ip_survey
+    from mining_pipeline.core.magnetic_processing import resolve_registered_support
+    from mining_pipeline.core.magnetics import MagneticCampaignError, bodies
+
+    try:
+        cfg, register = load_project(config)
+        roots = tuple(source) if source else cfg.phase11_magnetic_roots
+        if not roots:
+            raise ValueError("no IP source: pass --source or set paths.phase11_magnetic_source")
+        boundary, dem_path = resolve_registered_support(cfg, register)
+        support = ip_survey.build_ip_line_support(
+            roots,
+            deliverables,
+            data_prefix=cfg.data_prefix,
+            target_epsg=cfg.target_epsg,
+            boundary=boundary,
+        )
+        if support is None:
+            raise ValueError(f"no delivered IP line found under {', '.join(str(r) for r in roots)}")
+        typer.echo(
+            f"{support.line_count} line(s) with stations: {', '.join(support.lines['line_id'].astype(str))}"
+        )
+        outputs: list[Path] = list(support.outputs)
+        if sections:
+            model = ip_inversion.invert_delivered_lines(
+                support, deliverables, data_prefix=cfg.data_prefix, target_epsg=cfg.target_epsg
+            )
+            if model is not None:
+                outputs.extend(model.outputs)
+                for item in model.lines:
+                    typer.echo(
+                        f"  2.5-D {item.line_id}: {item.metadata['readings']} readings, DC nRMS "
+                        f"{item.metadata['dc']['normalised_rms']:.2f}, IP nRMS "
+                        f"{item.metadata['ip']['normalised_rms']:.2f}, {len(item.zones)} zone(s)"
+                    )
+        if three_d:
+            records = bodies.load_bodies(Path(deliverables) / "inversion")
+            terrain = bodies.terrain_sampler(
+                dem_path,
+                epsg=cfg.target_epsg,
+                fallback_elevation=bodies.surface_elevation_for(records),
+                vertical_offset_m=bodies.campaign_dem_vertical_offset(Path(deliverables)),
+            )
+            settings = ip_inversion_3d.Settings3D(
+                doi=doi,
+                sparse_ip=sparse_ip,
+                max_iterations=max_iterations,
+                cell_fraction=cell_fraction,
+                padding_m=padding_m,
+            )
+            result = ip_inversion_3d.invert_lines_3d(
+                support,
+                deliverables,
+                data_prefix=cfg.data_prefix,
+                target_epsg=cfg.target_epsg,
+                terrain_of=terrain,
+                settings=settings,
+                line_ids=tuple(line) if line else None,
+            )
+            if result is None:
+                typer.secho("3-D: no pole-pole line with a readable receiver file.", fg="yellow")
+            else:
+                outputs.extend(result.outputs)
+                typer.secho(
+                    f"  3-D {', '.join(result.lines)}: {result.readings} readings on {result.active_cells:,} "
+                    f"active cells; DC nRMS {result.dc_normalised_rms:.2f}, IP nRMS "
+                    f"{result.ip_normalised_rms:.2f}; chargeable above {result.chargeable_threshold_mv_v:.1f} mV/V; "
+                    f"{sum(1 for p in result.bodies if p.suffix == '.ply')} body surface(s).",
+                    fg="green",
+                )
+    except (MagneticCampaignError, OSError, ValueError, KeyError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+    typer.secho(
+        "IP inversion written; run `magnetics bodies --deliverables` to refresh the scene and project.",
+        fg="green",
+    )
+    for path in outputs:
+        typer.echo(str(path))
+
+
 @magnetics_app.command("followup")
 def magnetics_followup(
     config: Path = _CONFIG_OPT,

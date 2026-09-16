@@ -174,11 +174,13 @@
     ],
     "block_area": {
       "B01": "kheseg_uul",
-      "B02": "zuun"
+      "B02": "zuun",
+      "IP3D": "zuun"
     },
     "line_area": {
       "ZN-L1": "zuun",
-      "ZN-L6": "zuun"
+      "ZN-L6": "zuun",
+      "ZN-L5": "zuun"
     },
     "coverage_area": {
       "GROUND-B01": "urtiin_gol",

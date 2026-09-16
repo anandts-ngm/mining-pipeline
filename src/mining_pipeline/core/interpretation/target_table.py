@@ -86,9 +86,126 @@ def discover_blocks(deliverables: Path) -> tuple[str, ...]:
     root = deliverables / "inversion"
     if not root.is_dir():
         return ()
+    # Only the magnetic block scopes; the joint IP scope lives beside them and is read by
+    # ``ip3d_targets``, so treating it as a block would look for block_IP_3D and fail.
     return tuple(
-        sorted(path.name.removeprefix("block_") for path in root.iterdir() if path.is_dir())
+        sorted(
+            path.name.removeprefix("block_")
+            for path in root.iterdir()
+            if path.is_dir() and path.name.startswith("block_")
+        )
     )
+
+
+def _targets_for_model(
+    *,
+    centres: np.ndarray,
+    widths: np.ndarray,
+    values: np.ndarray,
+    depth: np.ndarray,
+    sensitivity: np.ndarray | None,
+    doi: np.ndarray | None,
+    doi_threshold: float,
+    core_depth: float,
+    scope: str,
+    tag: str,
+    quantity: str,
+    unit: str,
+    source: str,
+    prefix: str,
+    depth_caveat: str,
+) -> tuple[list, dict, tuple | None, dict | None]:
+    """Mask one voxel model to its interpretable core, grid it, and contour its bodies.
+
+    Returns ``(targets, masks, lattice, facts)``; the lattice is ``None`` when nothing survives
+    the mask, so the caller records the fact instead of contouring padding.
+    """
+
+    finite = np.isfinite(values)
+    floor = (
+        float(np.percentile(sensitivity[finite & np.isfinite(sensitivity)], SENSITIVITY_PERCENTILE))
+        if sensitivity is not None
+        else -np.inf
+    )
+    keep = finite
+    if sensitivity is not None:
+        keep = keep & (sensitivity >= floor)
+    if doi is not None:
+        keep = keep & np.isfinite(doi) & (doi <= doi_threshold)
+    keep = keep & np.isfinite(depth) & (depth >= 0.0) & (depth <= core_depth)
+    if not keep.any():
+        log.info("%s %s: nothing survives the interpretable-model mask", scope, tag)
+        return [], {}, None, None
+
+    grid, origin, cell = build_regular_grid(
+        centres, widths, np.where(keep, values, np.nan), cell=CELL_M
+    )
+    lattice = (origin, grid.shape)
+    depth_cube = build_regular_grid(
+        centres, widths, np.where(keep, depth, np.nan), cell=CELL_M, lattice=lattice
+    )[0]
+    doi_cube = (
+        build_regular_grid(
+            centres, widths, np.where(keep, doi, np.nan), cell=CELL_M, lattice=lattice
+        )[0]
+        if doi is not None
+        else None
+    )
+    population = grid[np.isfinite(grid)]
+    level = float(np.percentile(population, LEVEL_PERCENTILE))
+    bracket = [float(np.percentile(population, q)) for q in BRACKET_PERCENTILES]
+    found = tg.volume_targets(
+        grid,
+        origin=origin,
+        cell=cell,
+        level=level,
+        quantity=quantity,
+        unit=unit,
+        source=source,
+        level_basis=(
+            f"p{LEVEL_PERCENTILE:g} = {level:.5g} {unit} of the interpretable model "
+            f"(sensitivity >= p{SENSITIVITY_PERCENTILE:g}, DOI <= {doi_threshold}, "
+            f"0-{core_depth:g} m depth core), {population.size:,} cells; bracketed at "
+            f"p{BRACKET_PERCENTILES[0]:g}/p{BRACKET_PERCENTILES[1]:g}"
+        ),
+        doi=doi_cube,
+        doi_threshold=doi_threshold,
+        depth_below_surface=depth_cube,
+        bracket=bracket,
+        min_cells=MIN_BODY_CELLS,
+        prefix=prefix,
+        depth_caveat=depth_caveat,
+    )
+    # volume_targets returns one target per connected body, in the same order
+    # connected_bodies produced them, so the masks pair up positionally.
+    bodies = tg.connected_bodies(grid, level, min_cells=MIN_BODY_CELLS)
+    if len(bodies) != len(found):
+        raise ValueError(f"{scope} {tag}: {len(bodies)} bodies but {len(found)} targets")
+    masks = {target.target_id: mask for target, mask in zip(found, bodies, strict=True)}
+    facts = {
+        "octree_cells_finite": int(finite.sum()),
+        "octree_cells_interpretable": int(keep.sum()),
+        "sensitivity_floor": floor if np.isfinite(floor) else None,
+        "doi_threshold": doi_threshold,
+        "depth_core_m": core_depth,
+        "grid_cells": int(population.size),
+        "level": level,
+        "bracket": bracket,
+        "population_percentiles": {
+            f"p{q:g}": float(np.percentile(population, q)) for q in (50, 80, 90, 95, 99)
+        },
+    }
+    log.info(
+        "%s %s: %s of %s octree cells interpretable; %d bodies at >= %.5g %s",
+        scope,
+        tag,
+        f"{keep.sum():,}",
+        f"{finite.sum():,}",
+        len(found),
+        level,
+        unit,
+    )
+    return found, masks, (origin, cell, grid.shape), facts
 
 
 def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dict, dict]:
@@ -127,103 +244,82 @@ def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dic
                     "so depth below ground cannot be established"
                 )
             depth = scalar_arrays["depth_below_surface_m"]
-
-        values = arrays[array_name]
-        sensitivity = arrays.get("sensitivity")
-        doi = arrays.get("doi_index")
-        finite = np.isfinite(values)
-        floor = (
-            float(
-                np.percentile(
-                    sensitivity[finite & np.isfinite(sensitivity)], SENSITIVITY_PERCENTILE
-                )
-            )
-            if sensitivity is not None
-            else -np.inf
-        )
-        keep = finite
-        if sensitivity is not None:
-            keep = keep & (sensitivity >= floor)
-        if doi is not None:
-            keep = keep & np.isfinite(doi) & (doi <= doi_threshold)
-        keep = keep & np.isfinite(depth) & (depth >= 0.0) & (depth <= core_depth)
-        if not keep.any():
-            log.info("%s %s: nothing survives the interpretable-model mask", block, tag)
-            continue
-
-        grid, origin, cell = build_regular_grid(
-            centres, widths, np.where(keep, values, np.nan), cell=CELL_M
-        )
-        lattice = (origin, grid.shape)
-        depth_cube = build_regular_grid(
-            centres, widths, np.where(keep, depth, np.nan), cell=CELL_M, lattice=lattice
-        )[0]
-        doi_cube = (
-            build_regular_grid(
-                centres, widths, np.where(keep, doi, np.nan), cell=CELL_M, lattice=lattice
-            )[0]
-            if doi is not None
-            else None
-        )
-
-        population = grid[np.isfinite(grid)]
-        level = float(np.percentile(population, LEVEL_PERCENTILE))
-        bracket = [float(np.percentile(population, q)) for q in BRACKET_PERCENTILES]
-        short = block.replace("MAG_", "")
-        found = tg.volume_targets(
-            grid,
-            origin=origin,
-            cell=cell,
-            level=level,
+        found, found_masks, lattice, found_facts = _targets_for_model(
+            centres=centres,
+            widths=widths,
+            values=arrays[array_name],
+            depth=depth,
+            sensitivity=arrays.get("sensitivity"),
+            doi=arrays.get("doi_index"),
+            doi_threshold=doi_threshold,
+            core_depth=core_depth,
+            scope=block,
+            tag=tag,
             quantity=quantity,
             unit=unit,
             source=f"{block} {tag} inversion",
-            level_basis=(
-                f"p{LEVEL_PERCENTILE:g} = {level:.5g} {unit} of the interpretable model "
-                f"(sensitivity >= p{SENSITIVITY_PERCENTILE:g}, DOI <= {doi_threshold}, "
-                f"0-{core_depth:g} m depth core), {population.size:,} cells; bracketed at "
-                f"p{BRACKET_PERCENTILES[0]:g}/p{BRACKET_PERCENTILES[1]:g}"
-            ),
-            doi=doi_cube,
-            doi_threshold=doi_threshold,
-            depth_below_surface=depth_cube,
-            bracket=bracket,
-            min_cells=MIN_BODY_CELLS,
-            prefix=f"{short}-{tag}-",
+            prefix=f"{block.replace('MAG_', '')}-{tag}-",
+            depth_caveat=tg.MAGNETIC_DEPTH_CAVEAT,
         )
-        # volume_targets returns one target per connected body, in the same order
-        # connected_bodies produced them, so the masks pair up positionally.
-        bodies = tg.connected_bodies(grid, level, min_cells=MIN_BODY_CELLS)
-        if len(bodies) != len(found):
-            raise ValueError(f"{block} {tag}: {len(bodies)} bodies but {len(found)} targets")
-        for target, mask in zip(found, bodies, strict=True):
-            masks[target.target_id] = mask
-        lattices[f"{block}:{tag}"] = (origin, cell, grid.shape)
-        facts[f"{block}:{tag}"] = {
-            "octree_cells_finite": int(finite.sum()),
-            "octree_cells_interpretable": int(keep.sum()),
-            "sensitivity_floor": floor if np.isfinite(floor) else None,
-            "doi_threshold": doi_threshold,
-            "depth_core_m": core_depth,
-            "grid_cells": int(population.size),
-            "level": level,
-            "bracket": bracket,
-            "population_percentiles": {
-                f"p{q:g}": float(np.percentile(population, q)) for q in (50, 80, 90, 95, 99)
-            },
-        }
+        if lattice is None or found_facts is None:
+            continue
         targets.extend(found)
-        log.info(
-            "%s %s: %s of %s octree cells interpretable; %d bodies at >= %.5g %s",
-            block,
-            tag,
-            f"{keep.sum():,}",
-            f"{finite.sum():,}",
-            len(found),
-            level,
-            unit,
-        )
+        masks.update(found_masks)
+        lattices[f"{block}:{tag}"] = lattice
+        facts[f"{block}:{tag}"] = found_facts
     return targets, masks, lattices, facts
+
+
+#: The joint 3-D DC/IP scope, when the campaign folder holds one. Its chargeability bodies are
+#: targets in their own right - electrical, so they carry the electrical depth caveat and never
+#: the magnetic one - and its overlaps with the 2.5-D zones say where the two inversions agree.
+IP3D_SCOPE = "IP_3D"
+IP3D_TAG = "IP3D"
+
+
+def ip3d_targets(deliverables: Path) -> tuple[list, dict, dict, dict]:
+    """Chargeability bodies from the joint 3-D inversion, or nothing when it was not run."""
+
+    directory = deliverables / "inversion" / IP3D_SCOPE
+    model = directory / f"{IP3D_SCOPE}_Chargeability_Model_v01.vtu"
+    meta_path = directory / f"{IP3D_SCOPE}_Inversion_Metadata_v01.json"
+    if not model.is_file() or not meta_path.is_file():
+        return [], {}, {}, {}
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    doi_threshold = float((meta.get("depth_of_investigation") or {}).get("threshold", 0.4))
+    core_depth = float(
+        meta.get("depth_core_m") or (meta.get("mesh") or {}).get("depth_core_m", 300.0)
+    )
+    centres, widths, arrays = _mesh(model)
+    depth = arrays.get("depth_below_surface_m")
+    if depth is None or "chargeability_mv_v" not in arrays:
+        return [], {}, {}, {}
+    doi = arrays.get("doi_index")
+    if doi is not None and not np.isfinite(doi).any():
+        doi = None  # run without a DOI pair: nothing to mask on
+    found, masks, lattice, facts = _targets_for_model(
+        centres=centres,
+        widths=widths,
+        values=arrays["chargeability_mv_v"],
+        depth=depth,
+        sensitivity=arrays.get("sensitivity"),
+        doi=doi,
+        doi_threshold=doi_threshold,
+        core_depth=core_depth,
+        scope=IP3D_SCOPE,
+        tag=IP3D_TAG,
+        quantity="chargeability",
+        unit="mV/V",
+        source="joint 3-D DC/IP inversion",
+        prefix=f"{IP3D_TAG}-",
+        depth_caveat=tg.ELECTRICAL_DEPTH_CAVEAT,
+    )
+    if lattice is None or facts is None:
+        return [], {}, {}, {}
+    facts["chargeable_threshold_mv_v"] = meta.get("chargeable_threshold_mv_v")
+    facts["lines"] = [line.get("line_id") for line in meta.get("lines", [])]
+    key = f"{IP3D_SCOPE}:{IP3D_TAG}"
+    return found, masks, {key: lattice}, {key: facts}
 
 
 def _section_targets_for(deliverables: Path, data_prefix: str) -> tuple[list, dict, dict]:
@@ -325,12 +421,18 @@ def write_target_table(
         lattices.update(block_lattices)
         facts.update(block_facts)
 
+    ip3d, ip3d_masks, ip3d_lattices, ip3d_facts = ip3d_targets(deliverables)
+    volume.extend(ip3d)
+    masks.update(ip3d_masks)
+    lattices.update(ip3d_lattices)
+    facts.update(ip3d_facts)
+
     sections, section_cells, line_geometry = _section_targets_for(deliverables, data_prefix)
 
     found_overlaps: list[tg.TargetOverlap] = []
     for key, (origin, cell, shape) in lattices.items():
-        block, tag = key.split(":")
-        prefix = f"{block.replace('MAG_', '')}-{tag}-"
+        scope, tag = key.split(":")
+        prefix = f"{IP3D_TAG}-" if scope == IP3D_SCOPE else f"{scope.replace('MAG_', '')}-{tag}-"
         subset = [target for target in volume if target.target_id.startswith(prefix)]
         found_overlaps.extend(
             tg.overlaps_with_sections(
@@ -381,6 +483,7 @@ def write_target_table(
             {
                 "campaign_deliverables": str(deliverables),
                 "blocks": list(chosen),
+                "ip_3d_included": bool(ip3d),
                 "cell_m": CELL_M,
                 "interpretable_model_mask": {
                     "sensitivity_percentile": SENSITIVITY_PERCENTILE,
@@ -416,6 +519,11 @@ def write_target_table(
                 "why": tg.SECTION_BLIND,
                 "magnetic_depth_caveat": tg.MAGNETIC_DEPTH_CAVEAT,
                 "electrical_depth_caveat": tg.ELECTRICAL_DEPTH_CAVEAT,
+                "ip_3d_note": (
+                    "IP3D-* bodies are chargeability from the joint 3-D DC/IP inversion, masked "
+                    "the same way as the magnetic bodies; their overlaps with the 2.5-D zones are "
+                    "where the two inversions of the same readings agree"
+                ),
                 "bodies": [target_row(target) for target in volume],
                 "ip_zones": [target_row(target) for target in sections],
                 "overlaps": [asdict(item) for item in found_overlaps],
