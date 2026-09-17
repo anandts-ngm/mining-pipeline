@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -326,9 +327,9 @@ def build_merged_field(
             float(np.nanmax(distance_m)) if np.isfinite(distance_m).any() else float("nan")
         ),
     }
-    overlap = _overlap_difference(airborne, ground)
-    if overlap is not None:
-        metrics["merged_overlap_median_difference_nt"] = overlap
+    agreement = overlap_agreement(airborne, ground)
+    if agreement is not None:
+        metrics.update(agreement.as_metrics())
     return {
         "field": field,
         "distance_m": distance_m,
@@ -394,8 +395,55 @@ def merged_mask_geometry(coverage=None, ground_coverage=None, gaps=None):
     return closed.buffer(0)
 
 
-def _overlap_difference(airborne, ground) -> float | None:
-    """Median field difference where both systems flew the same ground, as a levelling check."""
+@dataclass(frozen=True)
+class OverlapAgreement:
+    """How an airborne and a ground survey compare where they flew the same ground.
+
+    Two models are fitted to the same pairs, because they say different things about the
+    instruments. A *level* difference is a datum offset - one survey sitting higher than the
+    other by a constant. A *gain* is the ground sensor reading a body more strongly because it
+    is closer to it, which is geometry, not levelling, and which no constant can correct.
+
+    ``prefers_gain`` is true when the gain fit explains the overlap materially better. Where it
+    is, merging on the median alone leaves an amplitude mismatch across the seam that grows with
+    the anomaly - small in the background, worst exactly over the targets.
+    """
+
+    pairs: int
+    median_difference_nt: float
+    gain: float
+    intercept_nt: float
+    correlation: float
+    residual_sigma_gain_nt: float
+    residual_sigma_offset_nt: float
+
+    @property
+    def prefers_gain(self) -> bool:
+        """True when the gain fit beats the constant offset by more than a token margin."""
+
+        if not math.isfinite(self.residual_sigma_gain_nt):
+            return False
+        return self.residual_sigma_gain_nt < 0.95 * self.residual_sigma_offset_nt
+
+    def as_metrics(self) -> dict[str, float | int]:
+        return {
+            "merged_overlap_median_difference_nt": self.median_difference_nt,
+            "merged_overlap_pairs": self.pairs,
+            "merged_overlap_gain": self.gain,
+            "merged_overlap_intercept_nt": self.intercept_nt,
+            "merged_overlap_correlation": self.correlation,
+            "merged_overlap_residual_gain_nt": self.residual_sigma_gain_nt,
+            "merged_overlap_residual_offset_nt": self.residual_sigma_offset_nt,
+            "merged_overlap_prefers_gain": int(self.prefers_gain),
+        }
+
+
+def overlap_agreement(airborne, ground, *, radius_m: float = 25.0, min_pairs: int = 20):
+    """Compare two surveys where they sample the same ground, as offset and as gain.
+
+    Returns ``None`` when the two never meet often enough to say anything - the same bar the
+    median check has always used, so a campaign that reported no overlap still reports none.
+    """
 
     if airborne is None or ground is None or not len(airborne) or not len(ground):
         return None
@@ -406,13 +454,40 @@ def _overlap_difference(airborne, ground) -> float | None:
     air_column = "levelled_nt" if "levelled_nt" in airborne else "tmi_anomaly_nt"
     tree = cKDTree(np.column_stack((airborne["easting_m"], airborne["northing_m"])))
     distance, index = tree.query(np.column_stack((ground["easting_m"], ground["northing_m"])))
-    close = distance <= 25.0
-    if close.sum() < 20:
+    close = distance <= radius_m
+    if close.sum() < min_pairs:
         return None
     air = airborne[air_column].to_numpy(float)[index[close]]
     gnd = ground[column].to_numpy(float)[close]
     both = np.isfinite(air) & np.isfinite(gnd)
-    return float(np.median(gnd[both] - air[both])) if both.any() else None
+    if both.sum() < min_pairs:
+        return None
+    air, gnd = air[both], gnd[both]
+    median = float(np.median(gnd - air))
+    offset_sigma = float(np.std(gnd - air - median))
+    # A gain needs the airborne field to actually vary; over flat ground the slope is noise.
+    if float(np.std(air)) < 1e-9:
+        gain, intercept, correlation, gain_sigma = 1.0, median, float("nan"), offset_sigma
+    else:
+        gain, intercept = (float(value) for value in np.polyfit(air, gnd, 1))
+        correlation = float(np.corrcoef(air, gnd)[0, 1])
+        gain_sigma = float(np.std(gnd - (gain * air + intercept)))
+    return OverlapAgreement(
+        pairs=int(both.sum()),
+        median_difference_nt=median,
+        gain=gain,
+        intercept_nt=intercept,
+        correlation=correlation,
+        residual_sigma_gain_nt=gain_sigma,
+        residual_sigma_offset_nt=offset_sigma,
+    )
+
+
+def _overlap_difference(airborne, ground) -> float | None:
+    """Median field difference where both systems flew the same ground, as a levelling check."""
+
+    agreement = overlap_agreement(airborne, ground)
+    return None if agreement is None else agreement.median_difference_nt
 
 
 def _block_reduce(block, value_column: str, spacing: float):
