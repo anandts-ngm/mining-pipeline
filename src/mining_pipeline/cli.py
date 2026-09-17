@@ -1336,6 +1336,68 @@ def _ip_body_lines(campaign: Path, cfg, table: dict) -> dict[str, str]:
     return phrases
 
 
+@interpret_app.command("fractionation")
+def interpret_fractionation(
+    config: Path = _CONFIG_OPT,
+    source: Path = typer.Option(
+        ...,
+        "--source",
+        exists=True,
+        file_okay=False,
+        help="Folder holding the SGS certificates; every one beneath it is read.",
+    ),
+    samples: Path | None = typer.Option(
+        None,
+        "--samples",
+        help="Located sampling GeoPackage; defaults to the licence's Phase 07 database.",
+    ),
+    lithology: str = typer.Option(
+        "PEGMATITE",
+        "--lithology",
+        help="Restrict the screen to samples whose logged lithology contains this.",
+    ),
+    output: Path | None = typer.Option(
+        None, "--output", help="Defaults to <interpretation root>/fractionation."
+    ),
+) -> None:
+    """Screen a pegmatite field for rare-element fertility: K/Rb, Nb/Ta, Zr/Hf and contents."""
+
+    from mining_pipeline.core.interpretation.fractionation import write_fractionation_screen
+
+    try:
+        cfg, _register = load_project(config)
+        mirror = cfg.results_mirror_root
+        located = samples
+        if located is None and mirror is not None:
+            located = (
+                mirror
+                / cfg.storage_path
+                / "07_rock_chip_sampling"
+                / "data"
+                / f"{cfg.data_prefix}_Sampling_Database_EPSG{cfg.target_epsg}_v01.gpkg"
+            )
+        screen, written = write_fractionation_screen(
+            Path(source),
+            output or cfg.interpretation_root / "fractionation",
+            data_prefix=cfg.data_prefix,
+            samples=located if located is not None and Path(located).is_file() else None,
+            lithology_contains=lithology.upper(),
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+    typer.secho(f"{screen.samples} sample(s): {screen.verdict}", fg="green")
+    for name, entry in screen.summary.items():
+        median = entry["median"]
+        shown = "-" if median is None else f"{float(median):.1f}"
+        typer.echo(
+            f"  {name:6} measured {entry['measured']:3}  bounded {entry['bounded']:3}  "
+            f"median {shown:>7}  fertile {entry['fertile_count']}/{entry['measured']}"
+        )
+    for path in written:
+        typer.echo(str(path))
+
+
 @interpret_app.command("dimensions")
 def interpret_dimensions(
     config: Path = _CONFIG_OPT,
