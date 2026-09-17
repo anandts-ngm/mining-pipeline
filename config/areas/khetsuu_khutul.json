@@ -26,7 +26,7 @@
     "phase11_magnetic_source": [
       "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II"
     ],
-    "phase05_source": "E:/KHKH YEEHHHHH/phase05_staging"
+    "phase05_source": "E:/Khetsuu khutul"
   },
   "input_register": {
     "path": "config/khetsuu_khutul_register.csv",
@@ -128,8 +128,8 @@
     "draft_suffix": "_DRAFT"
   },
   "phase05_survey": {
-    "block_pattern": "^Khetsuu hutul_B(\\d+)$",
-    "expected_block_count": 8,
+    "block_pattern": "^Khetsuu hutul_B(\\d+)",
+    "expected_block_count": 73,
     "ortho_compression": "JPEG",
     "ortho_quality": 90
   }
