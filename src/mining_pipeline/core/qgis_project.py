@@ -355,13 +355,17 @@ def point_symbol(color_rgba: str, size_mm: float):
     )
 
 
+#: The class count :func:`graduated_symbols` uses when it is given no explicit edges.
+_DEFAULT_CLASSES = 14
+
+
 def graduated_symbols(
     ramp: str,
     minimum: float,
     maximum: float,
     *,
     geometry: str,
-    classes: int = 14,
+    classes: int = _DEFAULT_CLASSES,
     edges: Sequence[float] | None = None,
     width_mm: float = 0.5,
     size_mm: float = 1.0,
@@ -385,6 +389,10 @@ def graduated_symbols(
 
     if not (math.isfinite(minimum) and math.isfinite(maximum)) or maximum <= minimum:
         raise ValueError(f"graduated range must be finite and increasing, got {minimum}..{maximum}")
+    if edges is not None and classes != _DEFAULT_CLASSES:
+        # Silently honouring one and dropping the other is how a caller ends up believing it
+        # asked for a class count it did not get.
+        raise ValueError("pass either classes or edges, not both")
     if edges is None:
         if classes < 2:
             raise ValueError("a graduated renderer needs at least two classes")
@@ -521,7 +529,10 @@ def write_geopackage_styles(path: Path, styles: Mapping[str, str]) -> int:
         if not table:
             raise ValueError("a GeoPackage style needs a table name")
     stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-    with sqlite3.connect(path) as connection:
+    # sqlite3's context manager commits but does not close, and an open handle keeps the file
+    # locked on Windows - so a caller that writes styles then moves the deliverable fails.
+    connection = sqlite3.connect(path)
+    try:
         connection.execute(
             "CREATE TABLE IF NOT EXISTS layer_styles ("
             "id INTEGER PRIMARY KEY AUTOINCREMENT, f_table_catalog TEXT(256),"
@@ -550,6 +561,9 @@ def write_geopackage_styles(path: Path, styles: Mapping[str, str]) -> int:
                     stamp,
                 ),
             )
+        connection.commit()
+    finally:
+        connection.close()
     return len(styles)
 
 

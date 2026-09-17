@@ -438,6 +438,33 @@ class OverlapAgreement:
         }
 
 
+def _orthogonal_fit(x: np.ndarray, y: np.ndarray) -> tuple[float, float]:
+    """Slope and intercept of the line minimising perpendicular distance, not vertical.
+
+    Least squares treats ``x`` as error-free and charges the whole residual to ``y``. Two
+    magnetometers over the same ground are both noisy, so that assumption biases the slope
+    toward zero - regression dilution - and the bias grows with the noise. On the Nergui Undur
+    Zuun overlap it reported 1.234 where the orthogonal fit says 1.288, and fitting the same
+    pairs the other way round and inverting gives 1.322: least squares sits at the bottom of
+    that bracket, orthogonal regression inside it.
+
+    Equal error variance is assumed, which is the right default for two instruments measuring
+    one quantity and the reason the fit is symmetric in its arguments.
+    """
+
+    mean_x, mean_y = float(np.mean(x)), float(np.mean(y))
+    var_x = float(np.var(x, ddof=1))
+    var_y = float(np.var(y, ddof=1))
+    covariance = float(np.mean((x - mean_x) * (y - mean_y)) * len(x) / (len(x) - 1))
+    if abs(covariance) < 1e-12:
+        return 1.0, mean_y - mean_x
+    spread = var_y - var_x
+    slope = (spread + math.sqrt(spread * spread + 4.0 * covariance * covariance)) / (
+        2.0 * covariance
+    )
+    return float(slope), float(mean_y - slope * mean_x)
+
+
 def overlap_agreement(airborne, ground, *, radius_m: float = 25.0, min_pairs: int = 20):
     """Compare two surveys where they sample the same ground, as offset and as gain.
 
@@ -466,10 +493,10 @@ def overlap_agreement(airborne, ground, *, radius_m: float = 25.0, min_pairs: in
     median = float(np.median(gnd - air))
     offset_sigma = float(np.std(gnd - air - median))
     # A gain needs the airborne field to actually vary; over flat ground the slope is noise.
-    if float(np.std(air)) < 1e-9:
+    if float(np.std(air)) < 1e-9 or float(np.std(gnd)) < 1e-9:
         gain, intercept, correlation, gain_sigma = 1.0, median, float("nan"), offset_sigma
     else:
-        gain, intercept = (float(value) for value in np.polyfit(air, gnd, 1))
+        gain, intercept = _orthogonal_fit(air, gnd)
         correlation = float(np.corrcoef(air, gnd)[0, 1])
         gain_sigma = float(np.std(gnd - (gain * air + intercept)))
     return OverlapAgreement(

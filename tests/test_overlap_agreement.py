@@ -78,3 +78,56 @@ def test_flat_airborne_field_does_not_invent_a_gain():
     assert agreement is not None
     assert agreement.gain == pytest.approx(1.0)
     assert not agreement.prefers_gain
+
+
+def _noisy_pair(gain: float, noise: float, count: int = 3000):
+    """Both surveys noisy - which is the case least squares gets wrong."""
+
+    rng = np.random.default_rng(19)
+    truth = rng.normal(0.0, 300.0, count)
+    easting = np.linspace(0.0, 30_000.0, count)
+    northing = np.full(count, 100.0)
+    airborne = pd.DataFrame(
+        {
+            "easting_m": easting,
+            "northing_m": northing,
+            "tmi_anomaly_nt": truth + rng.normal(0.0, noise, count),
+        }
+    )
+    ground = pd.DataFrame(
+        {
+            "easting_m": easting,
+            "northing_m": northing,
+            "tmi_anomaly_nt": gain * truth + rng.normal(0.0, noise, count),
+        }
+    )
+    return airborne, ground
+
+
+def test_noise_in_both_surveys_does_not_flatten_the_gain():
+    """Least squares charges all the error to one axis and reports a gain that is too small.
+
+    With equal noise on both, ordinary least squares attenuates 1.234 toward 1.0 as the noise
+    grows - so a real amplitude difference between instruments reads as agreement, and the
+    merged sheet keeps a mismatch nobody was told about.
+    """
+
+    airborne, ground = _noisy_pair(1.234, noise=150.0)
+    agreement = overlap_agreement(airborne, ground)
+    assert agreement is not None
+    ols = float(
+        np.polyfit(airborne["tmi_anomaly_nt"].to_numpy(), ground["tmi_anomaly_nt"].to_numpy(), 1)[0]
+    )
+    assert ols < 1.15, "the premise: least squares should be badly attenuated here"
+    assert agreement.gain == pytest.approx(1.234, abs=0.06)
+    assert agreement.gain > ols
+
+
+def test_the_fit_does_not_depend_on_which_survey_is_called_x():
+    """Two instruments measuring one field have no privileged axis, so neither should the fit."""
+
+    airborne, ground = _noisy_pair(1.25, noise=120.0)
+    forward = overlap_agreement(airborne, ground)
+    reverse = overlap_agreement(ground, airborne)
+    assert forward is not None and reverse is not None
+    assert forward.gain == pytest.approx(1.0 / reverse.gain, rel=0.02)

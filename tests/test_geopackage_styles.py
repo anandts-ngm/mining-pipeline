@@ -185,3 +185,28 @@ def test_edges_that_do_not_increase_are_refused():
         qgis_project.graduated_symbols(
             "spectral", 0.0, 10.0, geometry="line", edges=[0.0, 5.0, 5.0, 10.0]
         )
+
+
+def test_the_file_is_not_left_locked_after_writing_styles(tmp_path):
+    """sqlite3's context manager commits without closing, and Windows then holds the file.
+
+    A deliverable that cannot be moved after it is styled is worse than an unstyled one.
+    """
+
+    path = _gpkg(tmp_path)
+    document = qgis_project.single_symbol_qml(
+        qgis_project.line_symbol("255,0,0,255", 0.4), geometry_type=1
+    )
+    qgis_project.write_geopackage_styles(path, {"contours": document})
+    moved = tmp_path / "moved.gpkg"
+    path.rename(moved)  # raises PermissionError on Windows if the handle leaked
+    assert moved.is_file()
+
+
+def test_asking_for_classes_and_edges_at_once_is_refused():
+    """Honouring one and dropping the other silently is how a caller gets a count it never asked for."""
+
+    with pytest.raises(ValueError):
+        qgis_project.graduated_symbols(
+            "spectral", 0.0, 100.0, geometry="line", classes=7, edges=[0.0, 50.0, 100.0]
+        )
