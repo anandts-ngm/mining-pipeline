@@ -16,7 +16,7 @@ import math
 import re
 import tempfile
 import textwrap
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -501,7 +501,6 @@ def write_anomaly_atlas(
         merged_field = np.asarray(merged["field"], dtype=float)
         metrics = merged.get("metrics", {})
         inferred = merged.get("inferred")
-        overlap = metrics.get("merged_overlap_median_difference_nt")
         # This sheet is about reading the field, so it frames the surveyed ground rather than the
         # whole licence: at Nergui Undur the licence is five times the survey and would shrink the
         # data to a corner. The licence outline still draws, clipped to the frame.
@@ -537,15 +536,7 @@ def write_anomaly_atlas(
                     f"{metrics.get('merged_inferred_area_ha', 0):,.0f} ha lying further than "
                     f"{metrics.get('merged_inferred_beyond_m', 0):,.0f} m from any reading, in "
                     "patches over a hectare; interpolated rather than measured.",
-                    *(
-                        (
-                            f"Where both systems covered the same ground the walking survey reads "
-                            f"{overlap:+,.0f} nT against the UAV, an unlevelled difference the "
-                            "joint model absorbs as an elevation effect.",
-                        )
-                        if isinstance(overlap, int | float)
-                        else ()
-                    ),
+                    *_overlap_caption(metrics),
                     INTERPRETATION_CAVEAT,
                 ],
                 page_number=len(pages) + 1,
@@ -1894,6 +1885,35 @@ def _grid_page(
     content.append(pdf_map.pdf_text(48, 30, "Provisional, non-scoring magnetic interpretation.", 8))
     content.append(pdf_map.pdf_text(760, 30, f"Page {page_number}", 8))
     return pdf_map.PdfPage("\n".join(content), images)
+
+
+def _overlap_caption(metrics: Mapping[str, object]) -> tuple[str, ...]:
+    """What to say about two surveys that covered the same ground.
+
+    The median difference alone is misleading when the instruments differ in amplitude rather
+    than in datum: at Nergui Undur it is +6 nT, which reads as agreement, while the ground
+    survey is in fact reading about 1.3x the airborne over the same ground because its sensor
+    is closer to the source. The median is the smaller fact and it hides the larger one, so
+    where a gain explains the overlap better the caption leads with the gain.
+    """
+
+    median = metrics.get("merged_overlap_median_difference_nt")
+    gain = metrics.get("merged_overlap_gain")
+    prefers_gain = bool(metrics.get("merged_overlap_prefers_gain"))
+    if not isinstance(median, int | float):
+        return ()
+    if prefers_gain and isinstance(gain, int | float) and math.isfinite(gain):
+        return (
+            f"Where both systems covered the same ground the walking survey reads "
+            f"{gain:,.2f}x the UAV's amplitude (median difference {median:+,.0f} nT). That is "
+            "the closer sensor seeing the same bodies more strongly, not a datum offset; the "
+            "joint model absorbs it as an elevation effect.",
+        )
+    return (
+        f"Where both systems covered the same ground the walking survey reads "
+        f"{median:+,.0f} nT against the UAV, an unlevelled difference the joint model absorbs "
+        "as an elevation effect.",
+    )
 
 
 def _merged_field_page(
