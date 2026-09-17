@@ -23,7 +23,10 @@
     "phase08_journal_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/raw/3. Geochemistry/2. Processed_Data/1. Stream_Sediment_Geochemistry/20260105_KH_GEOCHEM/KH_SS_20260105.csv",
     "phase08_geochem_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/raw/3. Geochemistry/1. Raw_Data/1. Laboratory_Assay/1. 2025",
     "phase10_magnetic_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/raw/2. Geophysics/1. Raw_Data/1. Magnetic_Survey",
-    "phase11_magnetic_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/raw/2. Geophysics/1. Raw_Data/1. Magnetic_Survey"
+    "phase11_magnetic_source": [
+      "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II"
+    ],
+    "phase05_source": "E:/KHKH YEEHHHHH/phase05_staging"
   },
   "input_register": {
     "path": "config/khetsuu_khutul_register.csv",
@@ -123,5 +126,11 @@
   "versioning": {
     "default_version": 1,
     "draft_suffix": "_DRAFT"
+  },
+  "phase05_survey": {
+    "block_pattern": "^Khetsuu hutul_B(\\d+)$",
+    "expected_block_count": 8,
+    "ortho_compression": "JPEG",
+    "ortho_quality": 90
   }
 }
