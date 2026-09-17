@@ -19,8 +19,9 @@ import math
 import os
 import uuid
 import zipfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree as ET
 
@@ -352,6 +353,204 @@ def point_symbol(color_rgba: str, size_mm: float):
             "size_unit": "MM",
         },
     )
+
+
+def graduated_symbols(
+    ramp: str,
+    minimum: float,
+    maximum: float,
+    *,
+    geometry: str,
+    classes: int = 14,
+    edges: Sequence[float] | None = None,
+    width_mm: float = 0.5,
+    size_mm: float = 1.0,
+    outline: bool = True,
+):
+    """Symbol specs for a value-graduated vector layer, coloured by value.
+
+    ``minimum`` and ``maximum`` are the *display stretch* - the same one the raster of this
+    quantity is stretched over - and a class takes the ramp colour at its own midpoint within
+    that stretch. Colour is therefore a function of value and nothing else, so a 400 nT contour
+    is the same colour as a 400 nT pixel, which is the point of having one ramp per quantity.
+
+    ``edges`` supplies class boundaries that are not evenly spaced - banded polygons carry wide
+    tail classes, for instance. Passing them here rather than to :func:`graduated_qml` is what
+    keeps the colours and the ranges describing the same numbers; supplying edges to the QML
+    that the symbols never saw silently decouples them, and the map then lies about its legend.
+
+    ``outline=False`` drops the stroke from fills, which is what a banded surface wants: with a
+    stroke it reads as a contour plot, without one it reads as a continuous field.
+    """
+
+    if not (math.isfinite(minimum) and math.isfinite(maximum)) or maximum <= minimum:
+        raise ValueError(f"graduated range must be finite and increasing, got {minimum}..{maximum}")
+    if edges is None:
+        if classes < 2:
+            raise ValueError("a graduated renderer needs at least two classes")
+        edges = [minimum + (maximum - minimum) * index / classes for index in range(classes + 1)]
+    else:
+        # Explicit edges may describe a single class: a banded surface whose field never
+        # leaves one band still has to draw, and refusing it would fail on flat ground.
+        edges = [float(value) for value in edges]
+        if len(edges) < 2:
+            raise ValueError("a graduated renderer needs at least one class")
+        if any(high <= low for low, high in zip(edges, edges[1:], strict=False)):
+            raise ValueError("graduated class edges must increase")
+    specs = []
+    for index in range(len(edges) - 1):
+        midpoint = (edges[index] + edges[index + 1]) / 2.0
+        position = min(1.0, max(0.0, (midpoint - minimum) / (maximum - minimum)))
+        red, green, blue = color_ramps.sample(ramp, position)
+        colour = f"{round(red * 255)},{round(green * 255)},{round(blue * 255)},255"
+        if geometry == "line":
+            specs.append(line_symbol(colour, width_mm))
+        elif geometry == "marker":
+            spec = point_symbol(colour, size_mm)
+            if not outline:
+                spec[1]["outline_style"] = "no"
+            specs.append(spec)
+        elif geometry == "fill":
+            specs.append(
+                polygon_fill(colour, colour, 0.0)
+                if not outline
+                else polygon_fill(colour, "0,0,0,255", width_mm)
+            )
+            if not outline:
+                specs[-1][1]["outline_style"] = "no"
+        else:
+            raise ValueError(f"unsupported graduated geometry: {geometry}")
+    return tuple(edges), tuple(specs)
+
+
+def graduated_qml(
+    attribute: str,
+    edges: Sequence[float],
+    symbols: Sequence[tuple[str, dict[str, str]]],
+    *,
+    geometry_type: int,
+    label_precision: int = 0,
+) -> str:
+    """A standalone ``.qml`` document for a value-graduated vector layer."""
+
+    if len(symbols) + 1 != len(edges):
+        raise ValueError("a graduated renderer needs one more edge than it has symbols")
+    renderer = ET.Element(
+        "renderer-v2",
+        {
+            "type": "graduatedSymbol",
+            "attr": attribute,
+            "graduatedMethod": "GraduatedColor",
+            "forceraster": "0",
+            "symbollevels": "0",
+            "enableorderby": "0",
+        },
+    )
+    ranges = ET.SubElement(renderer, "ranges")
+    for index in range(len(symbols)):
+        low, high = edges[index], edges[index + 1]
+        ET.SubElement(
+            ranges,
+            "range",
+            {
+                "lower": f"{low:.6f}",
+                "upper": f"{high:.6f}",
+                "symbol": str(index),
+                "label": f"{low:,.{label_precision}f} - {high:,.{label_precision}f}",
+                "render": "true",
+            },
+        )
+    symbols_element = ET.SubElement(renderer, "symbols")
+    for index, (sym_type, props) in enumerate(symbols):
+        symbol = ET.SubElement(
+            symbols_element,
+            "symbol",
+            {
+                "type": sym_type,
+                "name": str(index),
+                "alpha": "1",
+                "clip_to_extent": "1",
+                "force_rhr": "0",
+            },
+        )
+        cls = {"fill": "SimpleFill", "line": "SimpleLine", "marker": "SimpleMarker"}[sym_type]
+        layer = ET.SubElement(
+            symbol, "layer", {"class": cls, "enabled": "1", "locked": "0", "pass": "0"}
+        )
+        for key, value in sorted(props.items()):
+            ET.SubElement(layer, "prop", {"k": key, "v": value})
+    return _qml_document(renderer, geometry_type)
+
+
+def single_symbol_qml(symbol: tuple[str, dict[str, str]], *, geometry_type: int) -> str:
+    """A standalone ``.qml`` document carrying one symbol, for a layer that needs no classes."""
+
+    return _qml_document(_renderer_element(symbol), geometry_type)
+
+
+def _qml_document(renderer: ET.Element, geometry_type: int) -> str:
+    root = ET.Element("qgis", {"styleCategories": "Symbology", "version": "3.34.0"})
+    root.append(renderer)
+    ET.SubElement(root, "layerGeometryType").text = str(geometry_type)
+    return "<!DOCTYPE qgis PUBLIC 'http://mrcc.com/qgis.dtd' 'SYSTEM'>\n" + ET.tostring(
+        root, encoding="unicode"
+    )
+
+
+def write_geopackage_styles(path: Path, styles: Mapping[str, str]) -> int:
+    """Embed ``.qml`` documents in a GeoPackage so QGIS styles its layers on load.
+
+    Without this a GeoPackage opens with whatever fill QGIS felt like assigning, which for a
+    value-carrying layer means a map that looks styled and says nothing. The styles live in the
+    file, so they survive being emailed, and the reader needs no project.
+
+    **The key is the table, not the layer.** QGIS applies a default style per table name, so
+    where several project layers read one table and differ only by ``subset_string`` - the
+    per-line IP layers, the magnetic body layers - they all take the same default. Those layers
+    are styled per layer in the project itself and must not rely on this; use it for the
+    standalone GeoPackages we hand over, where one table is one layer.
+    """
+
+    import sqlite3
+
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"no GeoPackage at {path}")
+    for table, document in styles.items():
+        ET.fromstring(document.split("\n", 1)[-1])  # refuse to write a style QGIS cannot parse
+        if not table:
+            raise ValueError("a GeoPackage style needs a table name")
+    stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS layer_styles ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, f_table_catalog TEXT(256),"
+            " f_table_schema TEXT(256), f_table_name TEXT(256), f_geometry_column TEXT(256),"
+            " styleName TEXT(30), styleQML TEXT, styleSLD TEXT, useAsDefault BOOLEAN,"
+            " description TEXT, owner TEXT(30), ui TEXT(30), update_time DATETIME)"
+        )
+        for table, document in sorted(styles.items()):
+            connection.execute("DELETE FROM layer_styles WHERE f_table_name = ?", (table,))
+            connection.execute(
+                "INSERT INTO layer_styles (f_table_catalog, f_table_schema, f_table_name,"
+                " f_geometry_column, styleName, styleQML, styleSLD, useAsDefault, description,"
+                " owner, ui, update_time) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    "",
+                    "",
+                    table,
+                    "geom",
+                    table,
+                    document,
+                    None,
+                    1,
+                    "written by mining_pipeline",
+                    "",
+                    None,
+                    stamp,
+                ),
+            )
+    return len(styles)
 
 
 def layers_from_geopackages(
