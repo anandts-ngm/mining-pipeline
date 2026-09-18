@@ -183,3 +183,62 @@ def test_harvesting_a_folder_keeps_the_certificates_and_reports_the_rest(tmp_pat
     assert [c.source.name for c in harvest.certificates] == [real.name]
     assert [p.name for p, _ in harvest.not_certificates] == [merged.name]
     assert harvest.unreadable == ()
+
+
+#: The re-assay layout: copper twice under one name, screened by ICP in ppm to 10,000 and then
+#: at ore grade by AAS in per cent to 40, which is how a lab reports a sample that saturates the
+#: screening method. Gold is the same arrangement in ppb and ppm.
+_DUPLICATE_ANALYTE_CERTIFICATE = """\
+"UB118035      3              42"
+Received 08-May-25,
+Reported 26-May-25,
+"KH-2025-02","Au","Cu","Au","Cu"
+"METHOD","FAE303","IC40A","FAA303","AAS43B"
+"LDETECTION","1","0.5","0.01","0.01"
+"UDETECTION","10000","10000","1000","40"
+"UNITS","PPB","PPM","PPM","%"
+"13178",<1,37.4,"-","-"
+"13183",117,7450,"-","-"
+"13186",>10000,>10000,12.5,1.01
+"""
+
+
+def test_the_same_element_in_two_columns_keeps_each_column_its_own_units(tmp_path):
+    """Copper by ICP in ppm must not be read through the per-cent units of the AAS re-assay.
+
+    Keying the analytes by name kept only the last column of each name, so every earlier column
+    was converted with the wrong factor: 7,450 ppm became 7.45 per cent, or 74,500,000 ppm, and
+    the ceiling that says a concentration is impossible never fired because nothing checked it.
+    """
+
+    path = tmp_path / "UB118035.CSV"
+    path.write_bytes(_DUPLICATE_ANALYTE_CERTIFICATE.encode("cp1252"))
+    certificate = assay_lab.read_sgs_certificate(path)
+
+    # Both columns survive as separate analytes, distinguished by method rather than name.
+    copper = [a for a in certificate.analytes if a.name == "Cu"]
+    assert {a.method for a in copper} == {"IC40A", "AAS43B"}
+    assert {a.unit for a in copper} == {"PPM", "%"}
+
+    results = certificate.results
+    screened = results[(results["element"] == "Cu") & (results["method"] == "IC40A")]
+    by_sample = screened.set_index("sample_id")["value_ppm"]
+    assert by_sample["13178"] == pytest.approx(37.4)
+    assert by_sample["13183"] == pytest.approx(7_450.0)
+
+    # The ore-grade re-assay is the one that carries per cent, and only it.
+    ore = results[(results["element"] == "Cu") & (results["method"] == "AAS43B")]
+    assert ore.set_index("sample_id")["value_ppm"]["13186"] == pytest.approx(10_100.0)
+
+    # Where the screen saturates it says so, and the re-assay carries on above it.
+    saturated = screened.set_index("sample_id").loc["13186"]
+    assert saturated["over_limit"] and saturated["value_ppm"] == pytest.approx(10_000.0)
+
+    # Gold likewise: ppb on the fire assay, ppm on the AAS, never one factor for both.
+    gold = results[results["element"] == "Au"].set_index(["sample_id", "method"])["value_ppm"]
+    assert gold[("13183", "FAE303")] == pytest.approx(0.117)
+    assert gold[("13186", "FAA303")] == pytest.approx(12.5)
+
+    from mining_pipeline.core.geochem import PHYSICAL_CEILING_PPM
+
+    assert results["value_ppm"].max() <= PHYSICAL_CEILING_PPM

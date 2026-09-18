@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass
 
@@ -138,12 +139,19 @@ def build_interpretation_grids(
     grids = {name: np.full((len(northings), len(eastings)), np.nan, dtype=float) for name in names}
     prediction_height = _prediction_height(observations)
     cv_rows: list[dict[str, float | str | int]] = []
+    skipped_blocks: list[str] = []
+    gridded_blocks = 0
     for block_id, block_lines in lines.groupby("block_id"):
         block = observations[observations["block_id"].eq(block_id)].copy()
         value_column = "levelled_nt" if "levelled_nt" in block else "tmi_anomaly_nt"
         reduced = _block_reduce(block, value_column, spacing)
-        if len(reduced) < 30:
-            raise MagneticCampaignError(f"{block_id} has too few readings for gridding")
+        if len(reduced) < MIN_REDUCED_READINGS_FOR_GRID:
+            # A survey is not one tidy rectangle. Separate areas, an aborted flight, a strip flown
+            # to tie two blocks together - any of these leaves a block too thin to grid, and
+            # failing the campaign over one of them discards every block that was fine. The block
+            # is recorded as ungridded, which is a different statement from "gridded and empty".
+            skipped_blocks.append(str(block_id))
+            continue
         cv_rows.extend(_leave_one_line_out(block, value_column, settings))
         bounds = block_lines.total_bounds
         x_index = np.flatnonzero(
@@ -205,6 +213,13 @@ def build_interpretation_grids(
             target = grids[name][selection]
             target[mask] = array[mask]
             grids[name][selection] = target
+        gridded_blocks += 1
+    if not gridded_blocks:
+        raise MagneticCampaignError(
+            "no survey block carried enough readings to grid (minimum "
+            f"{MIN_REDUCED_READINGS_FOR_GRID} after block reduction); "
+            f"{len(skipped_blocks)} block(s) were too thin"
+        )
     transform = Affine(spacing, 0, xmin, 0, -spacing, ymax)
     metrics = _cv_metrics(cv_rows)
     metrics["prediction_height_m"] = prediction_height
@@ -212,6 +227,15 @@ def build_interpretation_grids(
     metrics["rtp_computed"] = bool(rtp_computed)
     metrics["rtp_inclination_deg"] = inclination_median
     metrics["rtp_assumption_supported"] = bool(induced_magnetization_supported)
+    metrics["blocks_gridded"] = gridded_blocks
+    metrics["blocks_too_thin_to_grid"] = len(skipped_blocks)
+    if skipped_blocks:
+        log.info(
+            "%d block(s) carried fewer than %d reduced readings and were not gridded: %s",
+            len(skipped_blocks),
+            MIN_REDUCED_READINGS_FOR_GRID,
+            ", ".join(skipped_blocks),
+        )
     return grids, transform, cv_rows, metrics
 
 
@@ -515,6 +539,14 @@ def _overlap_difference(airborne, ground) -> float | None:
 
     agreement = overlap_agreement(airborne, ground)
     return None if agreement is None else agreement.median_difference_nt
+
+
+log = logging.getLogger(__name__)
+
+#: Block-reduced readings a block needs before it can be gridded. Below this the equivalent-source
+#: fit is constrained by fewer points than it has freedom, and the surface it predicts between the
+#: lines is invention rather than interpolation.
+MIN_REDUCED_READINGS_FOR_GRID = 30
 
 
 def _block_reduce(block, value_column: str, spacing: float):

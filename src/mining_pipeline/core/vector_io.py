@@ -85,6 +85,8 @@ class BoundaryReadResult:
     selected_member: str | None
     source_epsg: int | None
     crs_evidence: Literal["reader-reported", "configured-assumption"]
+    #: True when the source delivered the boundary as a closed ring and it was made an area.
+    closed_rings_polygonised: bool = False
 
 
 def _enable_kml_drivers() -> None:
@@ -95,6 +97,71 @@ def _enable_kml_drivers() -> None:
     drivers = cast(MutableMapping[str, str], supported_drivers)
     for drv in ("KML", "LIBKML"):
         drivers[drv] = "rw"
+
+
+def _polygonise_closed_rings(gdf):
+    """Make an area out of a boundary that was delivered as its own closed outline.
+
+    A licence exported through Google Earth, or through several KML round trips, often arrives as
+    a closed ``LineString`` rather than a ``Polygon``: the ring is right, the vertices are right,
+    but the geometry describes an outline and not the ground inside it. Every point-in-polygon
+    test against it is then false, which surfaces far downstream as an empty clip - "all readings
+    are outside the licence" - rather than as a problem with the boundary.
+
+    Only a genuinely closed ring is converted, because a closed ring is unambiguously the outline
+    of the area it encloses. An open line is left exactly as it came: it may be a traverse, a
+    fault trace or a truncated export, and guessing which end joins which would invent a licence
+    edge nobody surveyed.
+
+    Returns the frame and whether anything was converted.
+    """
+
+    from shapely.geometry import MultiPolygon, Polygon
+
+    def closed_ring(geometry):
+        return (
+            geometry is not None
+            and geometry.geom_type == "LineString"
+            and geometry.is_closed
+            and len(geometry.coords) >= 4
+        )
+
+    def flat(coords):
+        """Drop any third ordinate: a licence boundary is an area, not a surface.
+
+        KML writes every coordinate as longitude, latitude, altitude, and an exported licence
+        carries a zero altitude it never meant. Keeping it produces a polygon whose rings yield
+        three values per vertex, which breaks every consumer that reads a boundary as ``x, y`` -
+        including the 3-D scene, where it surfaced far downstream as an unpack error rather than
+        as anything to do with the boundary.
+        """
+
+        return [(float(point[0]), float(point[1])) for point in coords]
+
+    def convert(geometry):
+        if geometry is None or geometry.is_empty:
+            return geometry
+        if closed_ring(geometry):
+            return Polygon(flat(geometry.coords))
+        if geometry.geom_type == "MultiLineString" and all(
+            closed_ring(part) for part in geometry.geoms
+        ):
+            rings = [Polygon(flat(part.coords)) for part in geometry.geoms]
+            return rings[0] if len(rings) == 1 else MultiPolygon(rings)
+        return geometry
+
+    converted = gdf.geometry.map(convert)
+    changed = bool((converted.geom_type != gdf.geometry.geom_type).any())
+    if not changed:
+        return gdf, False
+    # A ring that crosses itself makes an invalid polygon; buffer(0) resolves it to the area it
+    # encloses, and an area that is still empty afterwards is reported rather than returned.
+    invalid = ~converted.is_valid
+    if invalid.any():
+        converted = converted.where(~invalid, converted.buffer(0))
+    repaired = gdf.copy()
+    repaired["geometry"] = converted
+    return repaired, True
 
 
 def read_boundary(path: Path, assume_epsg: int = 4326):
@@ -157,6 +224,7 @@ def read_boundary_with_provenance(path: Path, assume_epsg: int = 4326) -> Bounda
     if gdf.crs is None:
         gdf = gdf.set_crs(epsg=assume_epsg)
         crs_evidence = "configured-assumption"
+    gdf, polygonised = _polygonise_closed_rings(gdf)
     source_epsg = gdf.crs.to_epsg() if gdf.crs is not None else None
     return BoundaryReadResult(
         gdf=gdf,
@@ -164,6 +232,7 @@ def read_boundary_with_provenance(path: Path, assume_epsg: int = 4326) -> Bounda
         selected_member=selected_member,
         source_epsg=source_epsg,
         crs_evidence=crs_evidence,
+        closed_rings_polygonised=polygonised,
     )
 
 

@@ -1578,3 +1578,86 @@ def test_an_inversion_with_no_qualifying_block_on_either_platform_says_so(tmp_pa
             mode="both",
             ground_observations=observations,
         )
+
+
+def test_the_corrected_survey_beside_a_base_log_is_not_read_as_a_base_record(tmp_path):
+    """A base-station correction folder holds both the base log and the flight it corrected.
+
+    Both carry "base" in their path, so the path cannot separate them. The base log is a time
+    series at one place; the corrected survey has an easting and a northing on every row. Read as
+    a base record the corrected file fails much later, complaining about a missing timestamp
+    column rather than about being the wrong kind of file entirely.
+    """
+
+    from mining_pipeline.core.magnetics.acquisition import discover_campaign
+
+    root = tmp_path / "campaign"
+    folder = root / "02. Base-Station Correction"
+    folder.mkdir(parents=True)
+    (root / "survey").mkdir()
+    (root / "survey" / "SRVY0-ACQU1.magdata").write_bytes(b"\x00native magarrow")
+
+    (folder / "Base-1102.txt").write_text(
+        "/Gem Systems GSM-19W 2025007 v7.0\n"
+        "/ID 1 file 01survey.b   02 XI 25\n"
+        "/datum  58750.00\n"
+        "/\n"
+        "/time nT sq\n"
+        " 014934.0  58321.40 99\n"
+        " 014938.0  58322.05 99\n",
+        encoding="utf-8",
+    )
+    (folder / "1102-1103_corr_datum400.txt").write_text(
+        "X\tY\televation\tnT\ttime\tlat\tlong\tcor-nT\n"
+        "457022.8948\t5102870.45\t1920.9\t58430.32\t73237\t46.078\t92.444\t58485.73\n"
+        "456623.1657\t5102975.696\t1930.8\t58431.01\t83609\t46.079\t92.439\t58484.55\n",
+        encoding="utf-8",
+    )
+
+    inputs = discover_campaign(root)
+    base_names = {path.name for path in inputs.base}
+    assert "Base-1102.txt" in base_names
+    assert "1102-1103_corr_datum400.txt" not in base_names
+    # It is a derived product beside native data, so it is carried as ignored, not as survey.
+    assert "1102-1103_corr_datum400.txt" in {path.name for path in inputs.ignored}
+
+
+def test_flights_sharing_a_filename_across_dated_folders_stay_separate():
+    """MagArrow writes the same filenames every day; the dated folder is what separates them.
+
+    Keying a flight by its stem collapses every repeat into one - the last read wins and the rest
+    never reach line detection. At Khetsuu Khutul ``SRVY0-ACQU1.magdata`` occurs in fourteen dated
+    folders, so more than half the survey disappeared before it could be inverted, surfacing only
+    as a scatter of days with too few lines per block to invert.
+    """
+
+    from pathlib import Path
+
+    from mining_pipeline.core.magnetics.qaqc import source_labels
+
+    sources = [
+        Path("/campaign/02. Raw MagArrow Data/0930/SRVY0-ACQU1.magdata"),
+        Path("/campaign/02. Raw MagArrow Data/1001/SRVY0-ACQU1.magdata"),
+        Path("/campaign/02. Raw MagArrow Data/1003/SRVY0-ACQU1.magdata"),
+        Path("/campaign/02. Raw MagArrow Data/1003/SRVY0-ACQU2.magdata"),
+    ]
+    labels = source_labels(sources)
+
+    assert len(set(labels.values())) == len(sources)
+    assert labels[sources[0]] == "0930/SRVY0-ACQU1"
+    assert labels[sources[1]] == "1001/SRVY0-ACQU1"
+    assert labels[sources[3]] == "1003/SRVY0-ACQU2"
+
+
+def test_a_campaign_with_distinct_filenames_keeps_the_plain_stem():
+    """The label only grows when it has to, so unaffected campaigns read as before."""
+
+    from pathlib import Path
+
+    from mining_pipeline.core.magnetics.qaqc import source_labels
+
+    sources = [
+        Path("/campaign/raw/Sant_Uul_line1.magdata"),
+        Path("/campaign/raw/Sant_Uul_line2.magdata"),
+    ]
+    assert set(source_labels(sources).values()) == {"Sant_Uul_line1", "Sant_Uul_line2"}

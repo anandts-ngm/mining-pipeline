@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 import re
 from dataclasses import dataclass, replace
@@ -141,20 +142,33 @@ def _scene_rings(geometry):
 
 
 def is_gsm_walking_survey(path: Path) -> bool:
-    """Recognise a GEM GSM-19W/GW rover export from its column header alone.
+    """Recognise a GEM GSM-19W/GW rover export from its column header and its rows.
 
     A file that lost its ``/Gem Systems`` banner still carries the column header, and the header
     sits on line 13 in v9 exports, so the banner is not required and 40 lines are inspected.
+
+    The header alone is not enough to believe. An airborne survey is sometimes re-exported
+    through the same GEM tooling: it copies the ``/X Y elevation nT sq ...`` line verbatim but
+    writes only the columns through the time, dropping the signal quality and satellite count
+    that the walking gate reads. Such a file is the flight wearing the rover's header, and
+    accepting it would either abort the campaign or, if the columns happened to line up, carry
+    the flight height into ground observations that are modelled a couple of metres above
+    terrain. A measurement row therefore has to be found before the header is trusted, located
+    by the same rule the parser uses so there is one definition of a walking row.
     """
 
     if path.suffix.casefold() not in {".txt", ".csv"}:
         return False
     try:
         with path.open("r", encoding="utf-8-sig", errors="replace") as source:
-            header = "".join(source.readline() for _ in range(40))
+            head = [source.readline() for _ in range(40)]
+            if not _GSM_WALKING_HEADER.search("".join(head)):
+                return False
+            # Enough rows that a run of malformed lines after the header cannot decide it.
+            body = itertools.chain(head, itertools.islice(source, 400))
+            return any(_locate_measurement(line.split()) is not None for line in body)
     except OSError:
         return False
-    return bool(_GSM_WALKING_HEADER.search(header))
 
 
 def utm_zone_epsg(zone: str) -> int:

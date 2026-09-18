@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 
@@ -147,10 +148,12 @@ def _native_geometry(exports: tuple[ExportSet, ...], settings: CampaignSettings)
     import pandas as pd
 
     frames = {}
+    labels = source_labels([item.source for item in exports])
     for item in exports:
         frame = _read_converter_csv(item.csv_10hz)
-        frame["source_stem"] = item.source.stem
-        frames[item.source.stem] = frame
+        label = labels[Path(item.source)]
+        frame["source_stem"] = label
+        frames[label] = frame
     gps = {name: frame[frame["LocationSource"].eq("G")].copy() for name, frame in frames.items()}
     legacy = MagneticTrialSettings(
         target_epsg=settings.target_epsg,
@@ -234,6 +237,32 @@ def _detect_source_lines(source, gps, axis_deg: float, settings: MagneticTrialSe
             lines["heading_tolerance_deg"] = tolerance
             return lines
     return _detect_production_lines({source: gps}, axis_deg, settings.target_epsg, settings)
+
+
+def source_labels(sources) -> dict[Path, str]:
+    """A unique, readable name per flight, because the stem alone is not one.
+
+    MagArrow writes the same filenames on every flight of every day - ``SRVY0-ACQU1.magdata`` and
+    its siblings - and the campaign keeps them apart only by the dated folder they sit in. At
+    Khetsuu Khutul one stem repeats across fourteen days. Keying a flight by its stem therefore
+    silently collapses those fourteen into one: the last read wins, the rest never reach line
+    detection, and the survey arrives at the inversion as a scatter of disconnected days that no
+    longer has enough lines in any block to invert.
+
+    The label is the shortest tail of the path that is unique across the campaign, so a
+    campaign with distinct filenames is unaffected and one with repeats gains only the dated
+    folder it needed all along.
+    """
+
+    paths = [Path(source) for source in sources]
+    depth = 1
+    while depth <= 6:
+        labels = {path: "/".join(path.parts[-depth:]) for path in paths}
+        trimmed = {path: label.removesuffix(path.suffix) for path, label in labels.items()}
+        if len(set(trimmed.values())) == len(paths):
+            return trimmed
+        depth += 1
+    return {path: str(path) for path in paths}
 
 
 def _assign_spatial_blocks(lines, *, maximum_distance_m: float):
@@ -436,7 +465,8 @@ def _normalized_tie_crossovers(tie_points, lines, observations):
 def _noise_metrics(lines, observations, exports: tuple[ExportSet, ...]):
     import pandas as pd
 
-    hundred = {item.source.stem: read_export(item.parquet_100hz) for item in exports}
+    labels = source_labels([item.source for item in exports])
+    hundred = {labels[Path(item.source)]: read_export(item.parquet_100hz) for item in exports}
     result = lines.copy()
     noise_10: list[float] = []
     noise_100: list[float] = []

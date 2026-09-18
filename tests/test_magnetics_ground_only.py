@@ -567,3 +567,45 @@ def test_a_ground_only_campaign_that_is_not_asked_to_invert_says_so(
     )
     assert result.inversion_outputs == ()
     assert any("No inversion was run" in gap and "--inversion both" in gap for gap in result.gaps)
+
+
+def test_an_airborne_survey_wearing_the_rover_header_is_not_a_walking_survey(tmp_path):
+    """A drone survey re-exported through GEM's tooling copies the rover header verbatim.
+
+    Khetsuu Khutul was delivered this way: the ``/X Y elevation nT sq ...`` line is present, but
+    the rows carry only the columns through the time, so the signal quality and satellite count
+    the walking gate reads are simply absent. Believing the header would route the flight into
+    the ground campaign, which models its readings a couple of metres above terrain rather than
+    the hundred metres the aircraft actually flew.
+    """
+
+    header = (
+        "/Gem Systems GSM-19W 2025006 v7.0 12 IX 2011 M ew3fl.v7o\n"
+        "/ID 1 file 19survey.wm  23 IX 25\n"
+        "/\n"
+        "/X Y elevation nT sq cor-nT sat time picket-x picket-y\n"
+        "line  000000\n"
+    )
+
+    flown = tmp_path / "0923_utm.txt"
+    # X Y elevation nT time latitude longitude - no sq, no cor-nT, no sat.
+    flown.write_text(
+        header
+        + "".join(
+            f"444969.5444 509431{index}.3296 2102.9 58397.8293 03473{index} 46.0001649 92.2893061\n"
+            for index in range(1, 10)
+        ),
+        encoding="utf-8",
+    )
+    assert not is_gsm_walking_survey(flown)
+
+    walked = tmp_path / "Walk_006_0806.txt"
+    walked.write_text(
+        header
+        + "".join(
+            f" 0686163.3{index}  5452991.98  000912  59466.73 99  000000.00 10 S 01011{index}.0 * *\n"
+            for index in range(1, 10)
+        ),
+        encoding="utf-8",
+    )
+    assert is_gsm_walking_survey(walked)

@@ -92,7 +92,9 @@ def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
             for token in ("compensation", "calibration", "vendor_comp", "heading_comp")
         ):
             compensation.append(path)
-        elif any(token in relative for token in ("base", "diurnal")):
+        elif any(token in relative for token in ("base", "diurnal")) and not (
+            suffix in {".csv", ".txt"} and _is_located_table(path)
+        ):
             base.append(path)
         elif any(token in relative for token in ("navigation", "trajectory", "rtk", "ppk")):
             navigation.append(path)
@@ -175,6 +177,46 @@ def _unique_files(roots: Sequence[Path]):
                 seen[digest] = path
     kept = [(path, root) for path, root in candidates if path not in duplicates]
     return kept, sorted(duplicates), derived
+
+
+#: Column names that say a row carries its own position.
+_LOCATED_X = re.compile(r"(?i)^(x|easting|east|utm_?e|lon|long|longitude)$")
+_LOCATED_Y = re.compile(r"(?i)^(y|northing|north|utm_?n|lat|latitude)$")
+
+
+def _is_located_table(path: Path) -> bool:
+    """Whether a text table carries a position on every row, which a base station never does.
+
+    A base station stands still. Its record is a time series of field strength at one place, and
+    the GEM export says exactly that with a ``/time nT sq`` header and no coordinate column at
+    all. A contractor's base-station *correction* folder, however, holds the corrected survey
+    beside the base log it was corrected against: same folder, same "base" in the path, but the
+    corrected file is the flight, with an easting and a northing on every row.
+
+    The path cannot separate them and the filename does not try, so the columns decide. Without
+    this the corrected survey is read as a base record and the run fails much later, complaining
+    about a missing timestamp column rather than about the file being the wrong kind of thing.
+    """
+
+    if path.suffix.casefold() not in {".csv", ".txt"}:
+        return False
+    try:
+        with path.open("r", encoding="utf-8-sig", errors="replace") as source:
+            lines = [source.readline() for _ in range(40)]
+    except OSError:
+        return False
+    for line in lines:
+        text = line.strip().lstrip("/").strip()
+        if not text:
+            continue
+        fields = [field.strip() for field in re.split(r"[	,;]+|\s+", text) if field.strip()]
+        if len(fields) < 3:
+            continue
+        if any(_LOCATED_X.match(field) for field in fields) and any(
+            _LOCATED_Y.match(field) for field in fields
+        ):
+            return True
+    return False
 
 
 def _is_gsm_base_station(path: Path) -> bool:

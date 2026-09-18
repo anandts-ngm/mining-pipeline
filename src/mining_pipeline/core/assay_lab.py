@@ -214,6 +214,12 @@ def read_sgs_certificate(path: str | Path) -> SgsCertificate:
     units = _labelled(rows, "UNITS", len(names))
 
     analytes: list[Analyte] = []
+    # Keyed by column position, never by analyte name. A certificate routinely carries the same
+    # element twice under one name: copper by ICP in ppm to 10,000 and again by ore-grade AAS in
+    # per cent to 40, gold by fire assay in ppb beside gold by AAS in ppm. Keying by name keeps
+    # only the last such column, and every earlier one is then read through the wrong unit - a
+    # 7,450 ppm copper becomes 7.45 per cent, which is 74,500,000 ppm.
+    by_column: dict[int, Analyte] = {}
     for column in range(1, len(names)):
         name = names[column].strip()
         if not name:
@@ -221,18 +227,17 @@ def read_sgs_certificate(path: str | Path) -> SgsCertificate:
         matched = _ANALYTE.match(name)
         unit = units[column].strip()
         factor = _PPM_PER_UNIT.get(unit.upper()) if matched else None
-        analytes.append(
-            Analyte(
-                name=name,
-                element=matched["element"] if matched else None,
-                variant=(matched["variant"] or "") if matched else "",
-                method=method[column].strip(),
-                unit=unit,
-                lower_detection_ppm=_limit(lower[column], factor),
-                upper_detection_ppm=_limit(upper[column], factor),
-            )
+        analyte = Analyte(
+            name=name,
+            element=matched["element"] if matched else None,
+            variant=(matched["variant"] or "") if matched else "",
+            method=method[column].strip(),
+            unit=unit,
+            lower_detection_ppm=_limit(lower[column], factor),
+            upper_detection_ppm=_limit(upper[column], factor),
         )
-    by_column = {analyte.name: analyte for analyte in analytes}
+        analytes.append(analyte)
+        by_column[column] = analyte
 
     records: list[dict[str, object]] = []
     units_index = _row_starting(rows, "UNITS")
@@ -241,7 +246,7 @@ def read_sgs_certificate(path: str | Path) -> SgsCertificate:
             continue
         sample_id = row[0].strip()
         for column in range(1, min(len(row), len(names))):
-            analyte = by_column.get(names[column].strip())
+            analyte = by_column.get(column)
             if analyte is None:
                 continue
             records.append(_result(sample_id, analyte, row[column].strip()))

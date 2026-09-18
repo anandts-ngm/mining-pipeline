@@ -131,6 +131,7 @@
     "block_pattern": "^Khetsuu hutul_B(\\d+)",
     "expected_block_count": 73,
     "ortho_compression": "JPEG",
-    "ortho_quality": 90
+    "ortho_quality": 90,
+    "terrain_workers": 6
   }
 }
