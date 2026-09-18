@@ -28,6 +28,16 @@ from xml.etree import ElementTree as ET
 from mining_pipeline.core import color_ramps
 
 #: config geometry vocab -> QGIS maplayer ``geometry`` attribute
+#: The only symbol class that draws for each geometry class. QGIS pairs SimpleMarker with points,
+#: SimpleLine with lines and SimpleFill with polygons; any other pairing renders nothing.
+_SYMBOL_FOR_GEOMETRY = {"Point": "marker", "Line": "line", "Polygon": "fill"}
+
+#: Providers whose layers are rasters rather than features. ``gdal`` is a file on disk; ``wms``
+#: is how QGIS reaches a tile service, including an XYZ basemap. They differ in where the pixels
+#: come from and in nothing else that the project file has to say, except that only a local raster
+#: can serve as a 3D terrain source or carry a written colour stretch.
+RASTER_PROVIDERS = frozenset({"gdal", "wms"})
+
 GEOMETRY_ATTR = {
     "Point": "Point",
     "MultiPoint": "Point",
@@ -1178,7 +1188,7 @@ def write_layered_qgz(
         geometry_attr = GEOMETRY_ATTR[lyr.geometry]
         lid = _layer_id(lyr.name)
         layer_source = lyr.source
-        if lyr.subset_string is not None and lyr.provider != "gdal":
+        if lyr.subset_string is not None and lyr.provider not in RASTER_PROVIDERS:
             layer_source = f"{layer_source}|subset={lyr.subset_string}"
         if lyr.name == terrain_layer_name:
             if lyr.provider != "gdal":
@@ -1215,7 +1225,7 @@ def write_layered_qgz(
             },
         )
         attributes = {
-            "type": "raster" if lyr.provider == "gdal" else "vector",
+            "type": "raster" if lyr.provider in RASTER_PROVIDERS else "vector",
             "autoRefreshEnabled": "0",
             "styleCategories": "AllStyleCategories",
         }
@@ -1225,7 +1235,7 @@ def write_layered_qgz(
             # Zero and a very large number are its own "no limit" sentinels.
             attributes["maxScale"] = str(lyr.hide_when_closer_than or 0)
             attributes["minScale"] = str(lyr.hide_when_further_than or 100000000)
-        if lyr.provider != "gdal":
+        if lyr.provider not in RASTER_PROVIDERS:
             attributes["geometry"] = geometry_attr
             attributes["layerType"] = "Vector"
             attributes["readOnly"] = "1" if lyr.read_only else "0"
@@ -1238,7 +1248,7 @@ def write_layered_qgz(
         ET.SubElement(maplayer, "datasource").text = layer_source
         ET.SubElement(maplayer, "layername").text = lyr.name
         if lyr.map_tip is not None:
-            if lyr.provider == "gdal":
+            if lyr.provider in RASTER_PROVIDERS:
                 raise ValueError("a map tip belongs to a vector layer")
             ET.SubElement(maplayer, "mapTip", {"enabled": "1"}).text = lyr.map_tip
         if lyr.subset_string is not None:
@@ -1248,14 +1258,23 @@ def write_layered_qgz(
         srs.append(_srs_element(lyr.epsg or epsg))
         ET.SubElement(maplayer, "provider", {"encoding": "UTF-8"}).text = lyr.provider
         if lyr.point_3d_style is not None:
-            if lyr.provider == "gdal" or geometry_attr != "Point":
+            if lyr.provider in RASTER_PROVIDERS or geometry_attr != "Point":
                 raise ValueError("a QGIS 3D point style belongs to a vector point layer")
             maplayer.append(_point_3d_renderer_element(lid, lyr.point_3d_style))
         if lyr.polygon_3d_style is not None:
-            if lyr.provider == "gdal" or geometry_attr != "Polygon":
+            if lyr.provider in RASTER_PROVIDERS or geometry_attr != "Polygon":
                 raise ValueError("a QGIS 3D polygon style belongs to a vector polygon layer")
             maplayer.append(_polygon_3d_renderer_element(lid, lyr.polygon_3d_style))
         if lyr.symbol is not None and geometry_attr not in {"No geometry", "Raster"}:
+            # A symbol whose class does not match the geometry renders nothing: QGIS loads the
+            # layer, counts its features and draws empty space, which is indistinguishable from
+            # data that failed to load. Refuse it here rather than ship an invisible layer.
+            wanted = _SYMBOL_FOR_GEOMETRY[geometry_attr]
+            if lyr.symbol[0] != wanted:
+                raise ValueError(
+                    f"layer {lyr.name!r} is {geometry_attr} geometry and needs a {wanted!r} "
+                    f"symbol, not {lyr.symbol[0]!r}; a mismatched symbol draws nothing"
+                )
             maplayer.append(_renderer_element(lyr.symbol))
         if lyr.raster_style is not None:
             if lyr.provider != "gdal":

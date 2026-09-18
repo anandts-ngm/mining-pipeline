@@ -1,0 +1,502 @@
+"""The rock-chip targeting argument as a WebGL scene: bodies underground, markers on the ground.
+
+The QGIS project is the working document; this is the one a reader opens without installing
+anything. It answers the question a map cannot: whether a magnetic body actually sits beneath the
+ground a marker stands on, or merely near it in plan. Two things that look coincident from above
+are often hundreds of metres apart once depth is drawn, and that distinction is the whole basis
+for walking to one outcrop rather than another.
+
+**Lightness is a design constraint, not an afterthought.** The scene embeds its imagery as data
+inside the page, so the orthomosaic is built from the block *previews* rather than the 3 cm
+masters: 73 JPEGs totalling a few tens of megabytes, resampled once onto a single coarse drape.
+The masters remain the detail source in QGIS. A page nobody can load is a page nobody reads.
+
+The previews carry no georeferencing of their own, so each is placed by the bounds of the master
+it was made from - safe only because a preview is a straight downsample of that master's grid,
+which is checked by comparing their aspect ratios rather than assumed.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+__all__ = ["TargetScene", "preview_drape", "terrain_sampler", "write_target_scene"]
+
+#: Longest edge of the embedded orthophoto drape, in pixels. The scene carries the image as a
+#: PNG data URI, so this is the page's weight more than anything else; a few megapixels reads as
+#: aerial imagery at licence scale and still loads over a field connection.
+DRAPE_LONG_EDGE = 2400
+
+#: Half-width of the square ring drawn for a point marker, in metres. Points have no outline of
+#: their own, and the scene draws rings on the ground, so a marker is a small square.
+MARKER_HALF_M = 22.0
+
+#: Aspect ratios must agree this closely before a preview is trusted to be its master's grid.
+ASPECT_TOLERANCE = 0.01
+
+
+@dataclass(frozen=True)
+class TargetScene:
+    """The written page and what went into it."""
+
+    path: Path
+    bodies: int
+    overlays: tuple[str, ...]
+    terrain_sources: tuple[str, ...]
+    drape_pixels: tuple[int, int] | None
+    size_mb: float
+
+
+def _master_for(preview: Path, masters: dict[str, Path]) -> Path | None:
+    """The ortho master a preview was made from, matched on the block name in the filename."""
+
+    stem = preview.stem.replace("_preview", "")
+    return masters.get(stem)
+
+
+def preview_drape(preview_dir: Path, master_dir: Path, *, long_edge: int = DRAPE_LONG_EDGE):
+    """One RGB drape over every block, built from the lightweight previews.
+
+    Returns ``(rgb, extent, skipped)`` ready for the scene, or ``None`` when nothing could be
+    placed. A
+    preview whose aspect ratio disagrees with its master is skipped rather than stretched onto
+    ground it does not cover.
+    """
+
+    import numpy as np
+    import rasterio
+    from PIL import Image
+
+    previews = sorted(Path(preview_dir).glob("*_preview.jpg"))
+    masters = {
+        path.stem.replace("_ORTHO_MASTER", ""): path
+        for path in Path(master_dir).rglob("*_ORTHO_MASTER.tif")
+    }
+    if not previews or not masters:
+        return None
+
+    placements: list[tuple[Path, tuple[float, ...]]] = []
+    skipped: list[str] = []
+    for preview in previews:
+        master = _master_for(preview, masters)
+        if master is None:
+            skipped.append(preview.name)
+            continue
+        with rasterio.open(master) as source:
+            bounds = tuple(float(v) for v in source.bounds)
+            master_aspect = source.width / source.height
+        with Image.open(preview) as image:
+            preview_aspect = image.width / image.height
+        if abs(preview_aspect - master_aspect) / master_aspect > ASPECT_TOLERANCE:
+            skipped.append(preview.name)
+            continue
+        placements.append((preview, bounds))
+    if not placements:
+        return None
+
+    xmin = min(b[0] for _p, b in placements)
+    ymin = min(b[1] for _p, b in placements)
+    xmax = max(b[2] for _p, b in placements)
+    ymax = max(b[3] for _p, b in placements)
+    span_x, span_y = xmax - xmin, ymax - ymin
+    scale = long_edge / max(span_x, span_y)
+    width = max(1, int(round(span_x * scale)))
+    height = max(1, int(round(span_y * scale)))
+    canvas = np.zeros((height, width, 3), dtype="uint8")
+
+    for preview, (bx0, by0, bx1, by1) in placements:
+        left = int(round((bx0 - xmin) * scale))
+        right = int(round((bx1 - xmin) * scale))
+        # Rows run north to south, matching the image the scene expects.
+        top = int(round((ymax - by1) * scale))
+        bottom = int(round((ymax - by0) * scale))
+        target_w, target_h = max(1, right - left), max(1, bottom - top)
+        with Image.open(preview) as image:
+            tile = np.asarray(
+                image.convert("RGB").resize((target_w, target_h), Image.Resampling.LANCZOS)
+            )
+        left, top = max(0, left), max(0, top)
+        block = tile[: height - top, : width - left]
+        if block.size == 0:
+            continue
+        window = canvas[top : top + block.shape[0], left : left + block.shape[1]]
+        # Later blocks only fill ground earlier ones left black, so overlaps keep the first read
+        # rather than stamping a seam across it.
+        empty = window.sum(axis=2) == 0
+        window[empty] = block[: window.shape[0], : window.shape[1]][empty]
+
+    return canvas, (xmin, ymin, xmax, ymax), tuple(sorted(skipped))
+
+
+def terrain_sampler(
+    sources, extent, *, target_epsg: int, max_side: int = 2048, fill_distance_m: float = 250.0
+):
+    """Sample elevation from several rasters in precedence order, reading each one once.
+
+    Sources are tried in the order given, so a bare-earth DTM at half a metre answers wherever it
+    has data and a coarser regional surface fills the rest. Each is read **decimated** over the
+    scene's own extent: the drone DTM is 561 megapixels, and reading it whole to sample a grid of
+    a few tens of thousands of points would cost gigabytes for nothing.
+
+    Gaps inside surveyed ground - a dropout, a shadowed return, a block edge - are closed out to
+    ``fill_distance_m`` from the nearest measurement, because the scene fills whatever it cannot
+    sample with one flat sheet at the median elevation, and a flat sheet under real imagery reads
+    as measured ground. Further out nothing was surveyed and the flat sheet is the honest answer.
+
+    Returns ``(sampler, used)`` where ``used`` names the sources that contributed, or
+    ``(None, ())`` when none could be read.
+    """
+
+    import numpy as np
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.warp import reproject
+
+    xmin, ymin, xmax, ymax = (float(v) for v in extent)
+    span = max(xmax - xmin, ymax - ymin)
+    if span <= 0:
+        return None, ()
+    scale = max_side / span
+    width = max(2, int(round((xmax - xmin) * scale)))
+    height = max(2, int(round((ymax - ymin) * scale)))
+    from rasterio.transform import from_origin
+
+    cell = (xmax - xmin) / width
+    transform = from_origin(xmin, ymax, cell, (ymax - ymin) / height)
+
+    grids: list[tuple[str, np.ndarray]] = []
+    for label, path in sources:
+        if path is None or not Path(path).is_file():
+            continue
+        block = np.full((height, width), np.nan, dtype="float32")
+        try:
+            with rasterio.open(path) as raster:
+                reproject(
+                    source=rasterio.band(raster, 1),
+                    destination=block,
+                    src_transform=raster.transform,
+                    src_crs=raster.crs,
+                    dst_transform=transform,
+                    dst_crs=f"EPSG:{target_epsg}",
+                    dst_nodata=np.nan,
+                    resampling=Resampling.bilinear,
+                )
+                if raster.nodata is not None:
+                    block[np.isclose(block, raster.nodata)] = np.nan
+        except Exception:  # noqa: BLE001 - an unreadable source is skipped, not fatal
+            continue
+        # A DEM that reads as a constant, or as an obviously non-terrestrial value, is not terrain.
+        finite = block[np.isfinite(block)]
+        if finite.size == 0 or finite.min() < -500.0:
+            block[block < -500.0] = np.nan
+            finite = block[np.isfinite(block)]
+        if finite.size == 0:
+            continue
+        grids.append((label, block))
+    if not grids:
+        return None, ()
+
+    # Close the small holes inside surveyed ground. A DTM has gaps - water, shadowed returns,
+    # block edges - and the scene fills whatever it cannot sample with one flat sheet at the
+    # median elevation. That is the right answer for ground nobody surveyed, and the wrong one
+    # under a hole in the middle of a block, where it would drape real aerial imagery over
+    # invented flat ground. Interpolation reaches only as far as the gaps between passes; ground
+    # further out stays unsampled and is honestly flat.
+    combined = np.full(grids[0][1].shape, np.nan, dtype="float32")
+    for _label, block in grids:
+        missing = ~np.isfinite(combined)
+        combined[missing] = block[missing]
+    known = np.isfinite(combined)
+    if known.any() and not known.all():
+        from scipy.ndimage import distance_transform_edt
+
+        # Nearest-value fill, not triangulated interpolation: the grid here has millions of cells
+        # and a Delaunay triangulation over the known ones would cost minutes for a surface no
+        # one measures off. A distance transform does it in one pass, and over a gap the size of
+        # a dropout the difference between nearest and linear is smaller than the DTM's own noise.
+        distance, (rows_src, columns_src) = distance_transform_edt(~known, return_indices=True)
+        reach_cells = max(1, int(round(fill_distance_m / max(cell, 1e-6))))
+        fillable = (~known) & (distance <= reach_cells)
+        if fillable.any():
+            combined[fillable] = combined[rows_src[fillable], columns_src[fillable]]
+            grids.append(("interpolated between passes", combined))
+
+    def sample(eastings, northings):
+        x = np.asarray(eastings, dtype=float)
+        y = np.asarray(northings, dtype=float)
+        columns = np.clip(((x - xmin) / cell).astype(int), 0, width - 1)
+        rows = np.clip(((ymax - y) / ((ymax - ymin) / height)).astype(int), 0, height - 1)
+        out = np.full(x.shape, np.nan, dtype=float)
+        for _label, block in grids:
+            missing = ~np.isfinite(out)
+            if not missing.any():
+                break
+            values = block[rows[missing], columns[missing]]
+            target = np.flatnonzero(missing)
+            out[target] = values
+        return out
+
+    return sample, tuple(label for label, _block in grids)
+
+
+def _marker_rings(frame, *, label_column: str | None, title_column: str | None, key: str):
+    """Point features as small square rings, which is how the scene draws on the ground."""
+
+    rings = []
+    for row in frame.itertuples():
+        geometry = getattr(row, "geometry", None)
+        if geometry is None or geometry.is_empty:
+            continue
+        point = geometry.representative_point()
+        x, y = float(point.x), float(point.y)
+        half = MARKER_HALF_M
+        ring = {
+            "cls": key,
+            "pts": [
+                [x - half, y - half],
+                [x + half, y - half],
+                [x + half, y + half],
+                [x - half, y + half],
+                [x - half, y - half],
+            ],
+        }
+        if label_column:
+            value = getattr(row, label_column, None)
+            if value is not None:
+                ring["label"] = str(int(value)) if isinstance(value, (int, float)) else str(value)
+        if title_column:
+            value = getattr(row, title_column, None)
+            if value:
+                ring["title"] = str(value)
+        rings.append(ring)
+    return rings
+
+
+def _polygon_rings(frame, key: str):
+    from mining_pipeline.core.magnetics.bodies import _rings
+
+    rings = []
+    for geometry in frame.geometry:
+        if geometry is None or geometry.is_empty:
+            continue
+        for ring in _rings(geometry):
+            if len(ring) >= 2:
+                rings.append({"cls": key, "pts": [[float(x), float(y)] for x, y in ring]})
+    return rings
+
+
+def write_target_scene(
+    output_dir: Path,
+    prefix: str,
+    *,
+    project_name: str,
+    run_id: str,
+    target_epsg: int,
+    inversion_dir: Path | None = None,
+    targets: Path | None = None,
+    sample_points: Path | None = None,
+    ferric_anomalies: Path | None = None,
+    magnetic_bodies: Path | None = None,
+    dtm: Path | None = None,
+    dsm: Path | None = None,
+    terrain: Path | None = None,
+    terrain_cells: int = 384,
+    preview_dir: Path | None = None,
+    master_dir: Path | None = None,
+    boundary=None,
+    status: str = "INTERPRETED",
+) -> TargetScene:
+    """Write the WebGL page: inverted bodies at depth, the evidence and markers on the terrain."""
+
+    import geopandas as gpd
+    import numpy as np
+
+    from mining_pipeline.core.magnetics import bodies as body_module
+
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    body_records = []
+    if inversion_dir is not None and Path(inversion_dir).is_dir():
+        body_records = list(body_module.load_bodies(Path(inversion_dir)))
+
+    def read(path: Path | None, layer: str):
+        if path is None or not Path(path).is_file():
+            return None
+        try:
+            frame = gpd.read_file(path, layer=layer)
+        except Exception:  # noqa: BLE001 - a missing layer is simply not drawn
+            return None
+        if frame.empty:
+            return None
+        if frame.crs is not None and frame.crs.to_epsg() != target_epsg:
+            frame = frame.to_crs(epsg=target_epsg)
+        return frame
+
+    target_frame = read(targets, "rock_chip_target")
+    samples = read(sample_points, "sample_element_point")
+    ferric = read(ferric_anomalies, "ferric_oxide_anomaly")
+    footprints = read(magnetic_bodies, "magnetic_body")
+
+    overlays: list[dict] = []
+    if target_frame is not None:
+        overlays.append(
+            {
+                "name": "Rock-chip targets",
+                "title": "Where independent evidence lines agree, numbered by rank",
+                "classes": [
+                    {
+                        "key": "target",
+                        "label": f"Ranked target ({len(target_frame)})",
+                        "colour": [0.85, 0.10, 0.10],
+                        "count": int(len(target_frame)),
+                    }
+                ],
+                "rings": _marker_rings(
+                    target_frame,
+                    label_column="rank" if "rank" in target_frame.columns else None,
+                    title_column="rationale" if "rationale" in target_frame.columns else None,
+                    key="target",
+                ),
+            }
+        )
+    if samples is not None:
+        anomalous = (
+            samples[samples["anomalous_count"] > 0]
+            if "anomalous_count" in samples.columns
+            else samples
+        )
+        if len(anomalous):
+            overlays.append(
+                {
+                    "name": "Anomalous assays",
+                    "title": "Located SGS samples above this campaign's own background",
+                    "classes": [
+                        {
+                            "key": "assay",
+                            "label": f"Anomalous sample ({len(anomalous)})",
+                            "colour": [0.95, 0.72, 0.05],
+                            "count": int(len(anomalous)),
+                        }
+                    ],
+                    "rings": _marker_rings(
+                        anomalous,
+                        label_column=None,
+                        title_column=(
+                            "elements_found" if "elements_found" in anomalous.columns else None
+                        ),
+                        key="assay",
+                    ),
+                }
+            )
+    if ferric is not None:
+        overlays.append(
+            {
+                "name": "Ferric-oxide anomalies",
+                "title": "Iron-oxide staining, redder than this already-red landscape",
+                "classes": [
+                    {
+                        "key": "ferric",
+                        "label": f"Ferric anomaly ({len(ferric)})",
+                        "colour": [0.80, 0.32, 0.08],
+                        "count": int(len(ferric)),
+                    }
+                ],
+                "rings": _polygon_rings(ferric, "ferric"),
+            }
+        )
+    if footprints is not None:
+        overlays.append(
+            {
+                "name": "Magnetic body footprints",
+                "title": "Where the inverted bodies reach the surface in plan",
+                "classes": [
+                    {
+                        "key": "body",
+                        "label": f"Body footprint ({len(footprints)})",
+                        "colour": [0.62, 0.25, 0.70],
+                        "count": int(len(footprints)),
+                    }
+                ],
+                "rings": _polygon_rings(footprints, "body"),
+            }
+        )
+
+    drape = None
+    skipped: tuple[str, ...] = ()
+    if preview_dir is not None and master_dir is not None:
+        built = preview_drape(Path(preview_dir), Path(master_dir))
+        if built is not None:
+            rgb, extent, skipped = built
+            drape = (rgb, extent)
+
+    # Precedence, best first: the bare-earth DTM at half a metre where the drone flew, then the
+    # surface model if asked for, then the coarse terrain recovered from the draped flight. The
+    # DTM leads rather than the DSM because a DSM stands on vegetation and structures, and a
+    # ground surface that rides over a bush puts the depth to a body out by the height of the bush.
+    extent_for_terrain = drape[1] if drape else None
+    if extent_for_terrain is None and body_records:
+        eastings = [float(record["centroid_easting_m"]) for record in body_records]
+        northings = [float(record["centroid_northing_m"]) for record in body_records]
+        pad = 1_000.0
+        extent_for_terrain = (
+            min(eastings) - pad,
+            min(northings) - pad,
+            max(eastings) + pad,
+            max(northings) + pad,
+        )
+
+    terrain_of = None
+    terrain_name = "no terrain model"
+    terrain_used: tuple[str, ...] = ()
+    if extent_for_terrain is not None:
+        terrain_of, terrain_used = terrain_sampler(
+            [
+                ("drone DTM, 0.5 m", dtm),
+                ("drone DSM, 0.5 m", dsm),
+                ("terrain recovered from the draped flight, 25 m", terrain),
+            ],
+            extent_for_terrain,
+            target_epsg=target_epsg,
+        )
+    if terrain_used:
+        terrain_name = " then ".join(terrain_used)
+
+    elevation = 0.0
+    if body_records:
+        elevation = float(
+            np.nanmedian(
+                [float(record.get("terrain_median_m") or np.nan) for record in body_records]
+            )
+        )
+    if not np.isfinite(elevation):
+        elevation = 0.0
+
+    path = body_module.write_scene_html(
+        output_dir,
+        prefix,
+        project_name=project_name,
+        run_id=run_id,
+        epsg=target_epsg,
+        bodies=body_records,
+        surface_rgb=drape[0] if drape else None,
+        surface_extent=drape[1] if drape else None,
+        surface_elevation_m=elevation,
+        boundary=boundary,
+        status=status,
+        surface_name="Orthophoto (harmonised block previews)",
+        overlays=overlays,
+        terrain_of=terrain_of,
+        terrain_name=terrain_name,
+        terrain_cells=terrain_cells,
+    )
+    size_mb = Path(path).stat().st_size / 1e6
+    return TargetScene(
+        path=Path(path),
+        bodies=len(body_records),
+        overlays=tuple(overlay["name"] for overlay in overlays),
+        terrain_sources=terrain_used,
+        drape_pixels=(drape[0].shape[1], drape[0].shape[0]) if drape else None,
+        size_mb=size_mb,
+    )

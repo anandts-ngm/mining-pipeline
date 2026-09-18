@@ -1601,6 +1601,7 @@ def write_scene_html(
     blocks: Sequence[dict] = (),
     terrain_of=None,
     terrain_name: str = "the registered DEM",
+    terrain_cells: int = 192,
 ) -> Path:
     """A self-contained WebGL page: bodies at true coordinates beneath the residual-field image.
 
@@ -1711,7 +1712,7 @@ def write_scene_html(
         "surfaces": surfaces,
         # The ground the page draws everything on. Sampled over the union of the draped images
         # so every drape, outline and grid line sits on the same surface.
-        "terrain": _scene_terrain(terrain_of, surfaces, bounds, terrain_name),
+        "terrain": _scene_terrain(terrain_of, surfaces, bounds, terrain_name, cells=terrain_cells),
         "boundary": boundary_lines,
         "overlays": list(overlays),
         # Historical holes: collar, toe and caption, drawn as vertical lines with a
@@ -1753,7 +1754,7 @@ def write_scene_html(
     return path
 
 
-def _scene_terrain(terrain_of, surfaces, bounds, name: str) -> dict | None:
+def _scene_terrain(terrain_of, surfaces, bounds, name: str, cells: int = 192) -> dict | None:
     """The terrain grid for a scene: over every drape, or over the bodies when there is none."""
 
     if terrain_of is None:
@@ -1767,7 +1768,7 @@ def _scene_terrain(terrain_of, surfaces, bounds, name: str) -> dict | None:
         max(box[2] for box in boxes),
         max(box[3] for box in boxes),
     )
-    return terrain_grid(terrain_of, extent, name=name)
+    return terrain_grid(terrain_of, extent, cells=cells, name=name)
 
 
 def _rings(geometry):
