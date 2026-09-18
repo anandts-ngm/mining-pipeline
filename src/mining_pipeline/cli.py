@@ -513,6 +513,51 @@ def magnetics_process(
             "reference model and write a doi_index field plus a DOI depth. Doubles scalar cost."
         ),
     ),
+    production_speed_min_knots: float | None = typer.Option(
+        None,
+        "--production-speed-min",
+        help=(
+            "Slowest ground speed counted as a production line, knots. Below it the aircraft is "
+            "turning or holding, not surveying."
+        ),
+    ),
+    production_speed_max_knots: float | None = typer.Option(
+        None,
+        "--production-speed-max",
+        help=(
+            "Fastest ground speed counted as a production line, knots. Above it the aircraft is "
+            "in transit. Platforms differ: set it from the survey's own speed distribution."
+        ),
+    ),
+    line_min_length_m: float | None = typer.Option(
+        None,
+        "--line-min-length",
+        help="Shortest run of straight flight accepted as a line, metres.",
+    ),
+    line_min_duration_s: float | None = typer.Option(
+        None,
+        "--line-min-duration",
+        help="Shortest run of straight flight accepted as a line, seconds.",
+    ),
+    line_buffer_m: float | None = typer.Option(
+        None,
+        "--line-buffer",
+        help=(
+            "Half-width attributed to a line, metres. Lines within 3.25 times this join into one "
+            "inversion block, so it must exceed the survey's line spacing or every line stands "
+            "alone and no block has enough lines to invert."
+        ),
+    ),
+    dem: Path | None = typer.Option(
+        None,
+        "--dem",
+        exists=True,
+        dir_okay=False,
+        help=(
+            "Terrain raster to use instead of the registered one. For a survey no DEM covers, "
+            "this is how a surface recovered from a draped flight is supplied."
+        ),
+    ),
     dem_vertical_offset: float | None = typer.Option(
         None,
         "--dem-vertical-offset",
@@ -552,6 +597,8 @@ def magnetics_process(
         project_root = cfg.project_root or cfg.output_root
         work = project_root / "trials" / "phase11_magnetics" / run_name
         boundary, dem_path = resolve_registered_support(cfg, register)
+        if dem is not None:
+            dem_path = Path(dem)
         result = process_campaign(
             source_root=source_roots,
             output_dir=output or work / "deliverables",
@@ -584,6 +631,31 @@ def magnetics_process(
                 invert_ground_survey=ground_inversion,
                 ground_sensor_height_m=ground_sensor_height,
                 depth_of_investigation=doi,
+                # Each falls back to the dataclass default, so an unset flag changes nothing and
+                # the defaults stay stated in one place rather than copied into the CLI.
+                production_speed_min_knots=(
+                    production_speed_min_knots
+                    if production_speed_min_knots is not None
+                    else CampaignSettings.production_speed_min_knots
+                ),
+                production_speed_max_knots=(
+                    production_speed_max_knots
+                    if production_speed_max_knots is not None
+                    else CampaignSettings.production_speed_max_knots
+                ),
+                line_min_length_m=(
+                    line_min_length_m
+                    if line_min_length_m is not None
+                    else CampaignSettings.line_min_length_m
+                ),
+                line_min_duration_s=(
+                    line_min_duration_s
+                    if line_min_duration_s is not None
+                    else CampaignSettings.line_min_duration_s
+                ),
+                line_buffer_m=(
+                    line_buffer_m if line_buffer_m is not None else CampaignSettings.line_buffer_m
+                ),
             ),
             induced_magnetization_supported=induced_magnetization,
             atlas_context=magnetic_atlas.resolve_atlas_context_for_config(cfg, register),
@@ -1396,6 +1468,420 @@ def interpret_fractionation(
         )
     for path in written:
         typer.echo(str(path))
+
+
+@interpret_app.command("sample-elements")
+def interpret_sample_elements(
+    config: Path = _CONFIG_OPT,
+    source: Path = typer.Option(
+        ...,
+        "--source",
+        exists=True,
+        file_okay=False,
+        help="Folder holding the SGS certificates; every one beneath it is read.",
+    ),
+    locations: list[Path] = typer.Option(
+        [],
+        "--locations",
+        help=(
+            "Sources that place the samples: a sampling GeoPackage, or a compiled assay "
+            "workbook carrying EASTING/NORTHING. Repeatable; the first to place a sample wins. "
+            "Defaults to the licence's Phase 07 database."
+        ),
+    ),
+    output: Path | None = typer.Option(
+        None, "--output", help="Defaults to <interpretation root>/sample_elements."
+    ),
+) -> None:
+    """Label located samples with the elements that stand above this campaign's own background."""
+
+    from mining_pipeline.core.interpretation.sample_elements import write_element_points
+
+    try:
+        cfg, _register = load_project(config)
+        sources = [Path(item) for item in locations]
+        mirror = cfg.results_mirror_root
+        if not sources and mirror is not None:
+            sources = [
+                mirror
+                / cfg.storage_path
+                / "07_rock_chip_sampling"
+                / "data"
+                / f"{cfg.data_prefix}_Sampling_Database_EPSG{cfg.target_epsg}_v01.gpkg"
+            ]
+        points, written = write_element_points(
+            Path(source),
+            output or cfg.interpretation_root / "sample_elements",
+            data_prefix=cfg.data_prefix,
+            location_sources=sources,
+            target_epsg=cfg.target_epsg,
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+
+    table = points.table
+    anomalous = int((table["anomalous_count"] > 0).sum()) if len(table) else 0
+    screened = int(points.thresholds["usable"].sum())
+    typer.secho(
+        f"{len(table)} located sample(s), {anomalous} carrying an anomaly, "
+        f"{screened} element(s) screened",
+        fg="green",
+    )
+    if points.unlocated:
+        typer.echo(f"  assayed but not located: {len(points.unlocated)}")
+    for row in table.nlargest(min(10, len(table)), "anomaly_strength").itertuples():
+        if not row.elements_found:
+            continue
+        typer.echo(f"  {row.sample_id:>10}  {row.elements_found}")
+    for path in written:
+        typer.echo(str(path))
+
+
+@interpret_app.command("ferric-oxide")
+def interpret_ferric_oxide(
+    config: Path = _CONFIG_OPT,
+    orthos: list[Path] = typer.Option(
+        [],
+        "--ortho",
+        help=(
+            "Radiometrically harmonised orthomosaic(s). Repeatable, and a directory is searched "
+            "for *_ORTHO_MASTER.tif. Harmonised imagery is required: one threshold across blocks "
+            "is only meaningful once their illumination has been equalised."
+        ),
+    ),
+    cell: float = typer.Option(1.0, "--cell", help="Working cell for the index, metres."),
+    output: Path | None = typer.Option(
+        None, "--output", help="Defaults to <interpretation root>/ferric_oxide."
+    ),
+) -> None:
+    """Map ferric-oxide staining from drone imagery and outline it against its own background."""
+
+    from mining_pipeline.core.interpretation.ferric_oxide import write_ferric_layer
+
+    try:
+        cfg, _register = load_project(config)
+        paths: list[Path] = []
+        for item in orthos:
+            item = Path(item)
+            if item.is_dir():
+                paths.extend(sorted(item.rglob("*_ORTHO_MASTER.tif")))
+            elif item.is_file():
+                paths.append(item)
+        if not paths:
+            raise ValueError("no orthomosaic was found to read")
+        layer = write_ferric_layer(
+            paths,
+            output or cfg.interpretation_root / "ferric_oxide",
+            data_prefix=cfg.data_prefix,
+            target_epsg=cfg.target_epsg,
+            cell_m=cell,
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+
+    typer.secho(
+        f"{layer.blocks} block(s), fence {layer.fence:.3f}, {layer.anomaly_count} anomaly polygon(s) "
+        f"covering {layer.anomaly_area_m2 / 10_000:.1f} ha",
+        fg="green",
+    )
+    typer.echo(f"  masked (vegetation, shadow, glare): {100 * layer.masked_fraction:.0f}%")
+    if layer.polygons is not None:
+        typer.echo(str(layer.polygons))
+
+
+@interpret_app.command("sample-targets")
+def interpret_sample_targets(
+    config: Path = _CONFIG_OPT,
+    magnetic: Path | None = typer.Option(
+        None, "--magnetic", help="Magnetic raster to read as the geophysical evidence line."
+    ),
+    magnetic_bodies: Path | None = typer.Option(
+        None,
+        "--magnetic-bodies",
+        help=(
+            "Inverted body footprints, preferred over a raster: a body is the campaign's own "
+            "anomaly, carries its depth, and is buffered for the offset between a source at "
+            "depth and its surface expression."
+        ),
+    ),
+    ferric: Path | None = typer.Option(
+        None, "--ferric", help="Ferric-oxide anomaly GeoPackage from `interpret ferric-oxide`."
+    ),
+    samples: Path | None = typer.Option(
+        None, "--samples", help="Element points from `interpret sample-elements`."
+    ),
+    cell: float = typer.Option(25.0, "--cell", help="Working cell, metres."),
+    output: Path | None = typer.Option(
+        None, "--output", help="Defaults to <interpretation root>/sample_targets."
+    ),
+) -> None:
+    """Rank rock-chip sites by how many independent evidence lines agree on the same ground."""
+
+    from mining_pipeline.core.interpretation.sample_targets import write_sample_targets
+    from mining_pipeline.core.magnetic_processing import resolve_registered_support
+
+    try:
+        cfg, register = load_project(config)
+        boundary = None
+        try:
+            boundary, _dem = resolve_registered_support(cfg, register)
+        except Exception:  # noqa: BLE001 - the fusion is still meaningful without a boundary
+            boundary = None
+        result = write_sample_targets(
+            output or cfg.interpretation_root / "sample_targets",
+            data_prefix=cfg.data_prefix,
+            target_epsg=cfg.target_epsg,
+            magnetic_raster=magnetic,
+            magnetic_bodies=magnetic_bodies,
+            ferric_polygons=ferric,
+            sample_points=samples,
+            boundary=boundary,
+            cell_m=cell,
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+
+    lines = ", ".join(result.lines_available) or "none"
+    typer.secho(f"{len(result.table)} target(s) from evidence lines: {lines}", fg="green")
+    typer.echo(f"  where all three agree: {result.metadata['targets_three_line']}")
+    typer.echo(f"  on ground not yet sampled: {result.metadata['targets_on_unsampled_ground']}")
+    for row in result.table.head(10).itertuples():
+        typer.echo(
+            f"  {int(row.rank):>3}. {row.easting:.0f}, {row.northing:.0f}  "
+            f"{int(row.lines_agreeing)}/{int(row.lines_available)} lines  {row.rationale}"
+        )
+
+
+@interpret_app.command("qgis")
+def interpret_qgis(
+    config: Path = _CONFIG_OPT,
+    targets: Path | None = typer.Option(None, "--targets", help="Ranked rock-chip target layer."),
+    samples: Path | None = typer.Option(None, "--samples", help="SGS element points."),
+    ferric: Path | None = typer.Option(None, "--ferric", help="Ferric-oxide anomaly polygons."),
+    magnetic_bodies: Path | None = typer.Option(None, "--magnetic-bodies", help="Inverted bodies."),
+    magnetic_bodies_3d: Path | None = typer.Option(
+        None, "--magnetic-bodies-3d", help="MultiPolygon Z body surfaces, for the 3D map view."
+    ),
+    magnetic_voxels_3d: Path | None = typer.Option(
+        None, "--magnetic-voxels-3d", help="PointZ inversion voxels, for the 3D map view."
+    ),
+    magnetic_amplitude: Path | None = typer.Option(
+        None, "--magnetic-amplitude", help="MVI amplitude raster."
+    ),
+    residual_tmi: Path | None = typer.Option(None, "--residual-tmi", help="Merged residual TMI."),
+    euler: Path | None = typer.Option(None, "--euler", help="Euler depth solutions."),
+    terrain: Path | None = typer.Option(None, "--terrain", help="Survey terrain raster."),
+    hillshade: Path | None = typer.Option(None, "--hillshade", help="Drone DTM hillshade."),
+    ortho: Path | None = typer.Option(
+        None, "--ortho", help="Orthomosaic for display; prefer a coarse copy with overviews."
+    ),
+    ortho_detail: Path | None = typer.Option(
+        None,
+        "--ortho-detail",
+        help="Full-resolution orthomosaic or VRT, added switched off for zooming in.",
+    ),
+    coverage: Path | None = typer.Option(None, "--coverage", help="Drone block coverage."),
+    boundary: Path | None = typer.Option(None, "--boundary", help="Licence boundary vector."),
+    boundary_layer: str = typer.Option(
+        "license_boundary", "--boundary-layer", help="Layer name inside the boundary file."
+    ),
+    basemap: str | None = typer.Option(
+        None,
+        "--basemap",
+        help=(
+            "XYZ tile URL for a satellite basemap, e.g. Esri World Imagery. Added switched off "
+            "and at the bottom of the tree."
+        ),
+    ),
+    output: Path | None = typer.Option(
+        None, "--output", help="Defaults to <interpretation root>/qgis."
+    ),
+) -> None:
+    """Assemble every evidence line behind the targets into one QGIS project."""
+
+    from mining_pipeline.products.target_project import write_combined_project
+
+    try:
+        cfg, _register = load_project(config)
+        destination = output or (
+            cfg.interpretation_root / "qgis" / f"{cfg.data_prefix}_Targeting_Master.qgz"
+        )
+        if destination.is_dir():
+            destination = destination / f"{cfg.data_prefix}_Targeting_Master.qgz"
+        project = write_combined_project(
+            destination,
+            title=f"{cfg.project.name} - rock-chip targeting",
+            target_epsg=cfg.target_epsg,
+            targets=targets,
+            sample_points=samples,
+            ferric_anomalies=ferric,
+            magnetic_bodies=magnetic_bodies,
+            magnetic_bodies_3d=magnetic_bodies_3d,
+            magnetic_voxels_3d=magnetic_voxels_3d,
+            magnetic_amplitude=magnetic_amplitude,
+            residual_tmi=residual_tmi,
+            euler_solutions=euler,
+            terrain=terrain,
+            drone_hillshade=hillshade,
+            orthomosaic=ortho,
+            orthomosaic_detail=ortho_detail,
+            block_coverage=coverage,
+            boundary=boundary,
+            boundary_layer=boundary_layer,
+            basemap_url=basemap,
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+
+    typer.secho(f"{len(project.layers)} layer(s) written", fg="green")
+    for name in project.layers:
+        typer.echo(f"  + {name}")
+    for name in project.missing:
+        typer.echo(f"  - {name} (not found, omitted)")
+    typer.echo(str(project.path))
+
+
+@interpret_app.command("targeting-report")
+def interpret_targeting_report(
+    config: Path = _CONFIG_OPT,
+    targets: Path | None = typer.Option(None, "--targets", help="Ranked rock-chip target layer."),
+    samples: Path | None = typer.Option(None, "--samples", help="SGS element points."),
+    ferric: Path | None = typer.Option(None, "--ferric", help="Ferric-oxide anomaly polygons."),
+    magnetic_bodies: Path | None = typer.Option(None, "--magnetic-bodies", help="Inverted bodies."),
+    coverage: Path | None = typer.Option(None, "--coverage", help="Drone block coverage."),
+    boundary: Path | None = typer.Option(None, "--boundary", help="Licence boundary vector."),
+    boundary_layer: str | None = typer.Option(
+        None, "--boundary-layer", help="Layer name inside the boundary file."
+    ),
+    output: Path | None = typer.Option(
+        None, "--output", help="Defaults to <interpretation root>/reports."
+    ),
+) -> None:
+    """A PDF putting each evidence line on its own page, then the sites where they agree."""
+
+    from mining_pipeline.products.targeting_report import write_targeting_report
+
+    try:
+        cfg, _register = load_project(config)
+        destination = output or (
+            cfg.interpretation_root / "reports" / f"{cfg.data_prefix}_Rock_Chip_Targeting.pdf"
+        )
+        if destination.is_dir():
+            destination = destination / f"{cfg.data_prefix}_Rock_Chip_Targeting.pdf"
+        report = write_targeting_report(
+            destination,
+            project_name=cfg.project.name,
+            run_id="interpret-targeting",
+            crs_label=f"EPSG:{cfg.target_epsg}",
+            targets=targets,
+            sample_points=samples,
+            ferric_anomalies=ferric,
+            magnetic_bodies=magnetic_bodies,
+            boundary=boundary,
+            boundary_layer=boundary_layer,
+            drone_coverage=coverage,
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+
+    typer.secho(f"{report.pages} page(s), {report.targets} target(s)", fg="green")
+    for note in report.notes:
+        typer.echo(f"  {note}")
+    typer.echo(str(report.path))
+
+
+@interpret_app.command("scene")
+def interpret_scene(
+    config: Path = _CONFIG_OPT,
+    inversion: Path | None = typer.Option(
+        None, "--inversion", help="Campaign inversion folder holding the body surfaces."
+    ),
+    targets: Path | None = typer.Option(None, "--targets", help="Ranked rock-chip target layer."),
+    samples: Path | None = typer.Option(None, "--samples", help="SGS element points."),
+    ferric: Path | None = typer.Option(None, "--ferric", help="Ferric-oxide anomaly polygons."),
+    magnetic_bodies: Path | None = typer.Option(
+        None, "--magnetic-bodies", help="Body footprints, drawn as outlines on the ground."
+    ),
+    dtm: Path | None = typer.Option(
+        None, "--dtm", help="Bare-earth DTM; the preferred elevation source where it has data."
+    ),
+    dsm: Path | None = typer.Option(
+        None,
+        "--dsm",
+        help=(
+            "Surface model, used after the DTM. It stands on vegetation and structures, so it "
+            "raises the ground by whatever sits on it."
+        ),
+    ),
+    terrain: Path | None = typer.Option(
+        None, "--terrain", help="Coarse fallback terrain, used where the DTM has no data."
+    ),
+    terrain_cells: int = typer.Option(
+        384, "--terrain-cells", min=8, help="Terrain grid resolution embedded in the page."
+    ),
+    previews: Path | None = typer.Option(
+        None, "--previews", help="Block preview JPEGs, used for the embedded orthophoto."
+    ),
+    masters: Path | None = typer.Option(
+        None, "--masters", help="Ortho masters, read only for the bounds that place each preview."
+    ),
+    output: Path | None = typer.Option(
+        None, "--output", help="Defaults to <interpretation root>/scene."
+    ),
+) -> None:
+    """A self-contained WebGL page: inverted bodies at depth under the markers on the ground."""
+
+    from mining_pipeline.core.magnetic_processing import resolve_registered_support
+    from mining_pipeline.products.target_scene import write_target_scene
+
+    try:
+        cfg, register = load_project(config)
+        boundary = None
+        try:
+            boundary, _dem = resolve_registered_support(cfg, register)
+        except Exception:  # noqa: BLE001 - the scene is still readable without a boundary
+            boundary = None
+        scene = write_target_scene(
+            output or cfg.interpretation_root / "scene",
+            cfg.data_prefix,
+            project_name=cfg.project.name,
+            run_id="interpret-scene",
+            target_epsg=cfg.target_epsg,
+            inversion_dir=inversion,
+            targets=targets,
+            sample_points=samples,
+            ferric_anomalies=ferric,
+            magnetic_bodies=magnetic_bodies,
+            dtm=dtm,
+            dsm=dsm,
+            terrain=terrain,
+            terrain_cells=terrain_cells,
+            preview_dir=previews,
+            master_dir=masters,
+            boundary=boundary,
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+
+    typer.secho(
+        f"{scene.bodies} body surface(s), {len(scene.overlays)} overlay(s), {scene.size_mb:.1f} MB",
+        fg="green",
+    )
+    if scene.terrain_sources:
+        typer.echo(f"  elevation from: {' then '.join(scene.terrain_sources)}")
+    else:
+        typer.echo("  no terrain source resolved; the page falls back to a flat sheet")
+    if scene.drape_pixels is not None:
+        typer.echo(f"  orthophoto drape: {scene.drape_pixels[0]} x {scene.drape_pixels[1]} px")
+    for name in scene.overlays:
+        typer.echo(f"  + {name}")
+    typer.echo(str(scene.path))
 
 
 @interpret_app.command("dimensions")
