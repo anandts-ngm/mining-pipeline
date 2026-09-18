@@ -273,16 +273,131 @@ def _marker_rings(frame, *, label_column: str | None, title_column: str | None, 
     return rings
 
 
-def _polygon_rings(frame, key: str):
+def _format_ppm(value: float) -> str:
+    """The same reading as the assay table, so a label and a column never disagree."""
+
+    if value >= 1000:
+        return f"{value:,.0f}"
+    if value >= 10:
+        return f"{value:.0f}"
+    if value >= 1:
+        return f"{value:.1f}"
+    return f"{value:.3f}"
+
+
+def _body_label(row) -> tuple[str, str]:
+    """A magnetic body's label and the detail behind it.
+
+    The label leads with the block, because that is what tells a reader where on the licence they
+    are looking, then the quantity and the level it was cut at, then its size. Quantity and level
+    alone are not a label: most bodies here are the same quantity at the same percentile, so
+    without the block and the area seventy-three of them would read identically.
+
+    The detail carries the depth to the top and the fraction lying past the depth of
+    investigation, which is what a reader has to know before believing the shape.
+    """
+
+    import re
+
+    identity = str(getattr(row, "body", "") or "")
+    block = ""
+    matched = re.search(r"block_[A-Z]+_(B\d+)", identity)
+    if matched:
+        block = matched.group(1)
+
+    quantity = str(getattr(row, "quantity", "") or "")
+    kind = {"mvi_amplitude": "MVI", "susceptibility": "SUS"}.get(quantity, quantity or "body")
+    parts = [part for part in (block, kind) if part]
+    percentile = _number(getattr(row, "percentile", None))
+    if percentile is not None:
+        parts.append(f"p{percentile:.0f}")
+    area = _number(getattr(row, "area_m2", None))
+    if area is not None:
+        parts.append(f"{area / 1e4:.2f} ha")
+    label = " ".join(parts)
+
+    detail = [label]
+    depth = _number(getattr(row, "depth_to_top_m", None))
+    detail.append(f"top at {depth:.0f} m depth" if depth is not None else "depth to top unknown")
+    level = _number(getattr(row, "level", None))
+    if level is not None:
+        unit = "A/m" if quantity == "mvi_amplitude" else "SI"
+        detail.append(f"cut at {level:.4g} {unit}")
+    doi = _number(getattr(row, "doi_constrained_fraction", None))
+    if doi is not None:
+        detail.append(f"{100 * doi:.0f}% past the depth of investigation")
+    return label, ", ".join(detail)
+
+
+def _number(value) -> float | None:
+    """The value as a float, or ``None`` where a table carries ``None`` or ``NaN``.
+
+    Returning the number rather than a verdict means a caller never converts twice, and never
+    converts something a verdict has only promised is convertible.
+    """
+
+    import math
+
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _polygon_rings(frame, key: str, *, label_of=None):
+    """Polygon outlines as scene rings, labelling one ring per feature.
+
+    A multipart body yields several rings and only the first carries the text: repeating it on
+    every part would stack the same words over one body until neither could be read.
+    """
+
     from mining_pipeline.core.magnetics.bodies import _rings
 
     rings = []
-    for geometry in frame.geometry:
+    for row in frame.itertuples():
+        geometry = getattr(row, "geometry", None)
         if geometry is None or geometry.is_empty:
             continue
+        labelled = False
         for ring in _rings(geometry):
-            if len(ring) >= 2:
-                rings.append({"cls": key, "pts": [[float(x), float(y)] for x, y in ring]})
+            if len(ring) < 2:
+                continue
+            entry = {"cls": key, "pts": [[float(x), float(y)] for x, y in ring]}
+            if label_of is not None and not labelled:
+                label, title = label_of(row)
+                if label:
+                    entry["label"] = label
+                    entry["title"] = title
+                    labelled = True
+            rings.append(entry)
+    return rings
+
+
+def _assay_rings(frame):
+    """Anomalous samples as labelled markers: the sample, then its strongest element.
+
+    The full element list stays in the detail rather than the label. Written out in full, 156
+    labels of four or five elements each would cover the ground they are meant to point at.
+    """
+
+    rings = _marker_rings(frame, label_column=None, title_column=None, key="assay")
+    for ring, row in zip(rings, frame.itertuples(), strict=False):
+        sample = str(getattr(row, "sample_id", "") or "")
+        element = str(getattr(row, "top_element", "") or "")
+        value = _number(getattr(row, "top_element_ppm", None))
+        label = sample
+        if element and value is not None:
+            label = f"{sample} {element} {_format_ppm(value)}".strip()
+        if label:
+            ring["label"] = label
+        found = str(getattr(row, "elements_found", "") or "")
+        count = _number(getattr(row, "anomalous_count", None))
+        detail = found
+        if count is not None and found:
+            detail = f"{found} ({int(count)} above background)"
+        if detail:
+            ring["title"] = detail
     return rings
 
 
@@ -380,14 +495,7 @@ def write_target_scene(
                             "count": int(len(anomalous)),
                         }
                     ],
-                    "rings": _marker_rings(
-                        anomalous,
-                        label_column=None,
-                        title_column=(
-                            "elements_found" if "elements_found" in anomalous.columns else None
-                        ),
-                        key="assay",
-                    ),
+                    "rings": _assay_rings(anomalous),
                 }
             )
     if ferric is not None:
@@ -419,7 +527,7 @@ def write_target_scene(
                         "count": int(len(footprints)),
                     }
                 ],
-                "rings": _polygon_rings(footprints, "body"),
+                "rings": _polygon_rings(footprints, "body", label_of=_body_label),
             }
         )
 

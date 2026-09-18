@@ -127,3 +127,107 @@ def test_sampling_does_not_read_the_whole_raster(tmp_path):
     assert sample is not None
     got = sample(np.array([LEFT + 500.0]), np.array([TOP - 500.0]))
     assert np.isfinite(got).all()
+
+
+def _assay_frame():
+    import geopandas as gpd
+    from shapely.geometry import Point
+
+    return gpd.GeoDataFrame(
+        {
+            "sample_id": ["13101", "13102", "13103"],
+            "top_element": ["Au", "Cu", "Cu"],
+            "top_element_ppm": [0.483, 4330.0, None],
+            "elements_found": ["Au 0.483, Cu 229", "Cu 4,330, Cd 0.520", ""],
+            "anomalous_count": [2, 2, 1],
+        },
+        geometry=[Point(LEFT + 100 * i, TOP - 100 * i) for i in range(3)],
+        crs=f"EPSG:{EPSG}",
+    )
+
+
+def _body_frame():
+    import geopandas as gpd
+    from shapely.geometry import Polygon
+
+    def square(offset, size):
+        x = LEFT + offset
+        return Polygon([(x, TOP - size), (x + size, TOP - size), (x + size, TOP), (x, TOP)])
+
+    return gpd.GeoDataFrame(
+        {
+            "body": [
+                "block_MAG_B05_mvi_amplitude_p90_Body_v01",
+                "block_MAG_B41_susceptibility_p97_Body_v01",
+            ],
+            "quantity": ["mvi_amplitude", "susceptibility"],
+            "percentile": [90.0, 97.0],
+            "area_m2": [26_250.0, 8_750.0],
+            "depth_to_top_m": [0.0, float("nan")],
+            "level": [0.001961, 0.0102],
+            "doi_constrained_fraction": [0.24, None],
+        },
+        geometry=[square(0, 200), square(400, 150)],
+        crs=f"EPSG:{EPSG}",
+    )
+
+
+def test_each_anomalous_sample_is_labelled_with_its_strongest_element():
+    """The label identifies the sample and says what is in it; the list goes in the detail.
+
+    Written out in full, a hundred and fifty labels of four or five elements each would cover the
+    ground they are meant to point at.
+    """
+
+    rings = ts._assay_rings(_assay_frame())
+    labels = [ring["label"] for ring in rings]
+    assert labels[0] == "13101 Au 0.483"
+    assert labels[1] == "13102 Cu 4,330"
+    # A sample with no usable value still identifies itself.
+    assert labels[2] == "13103"
+    assert len(set(labels)) == len(labels)
+    assert "above background" in rings[0]["title"]
+
+
+def test_a_body_label_names_its_block_so_the_bodies_are_told_apart():
+    """Quantity and level alone are not a label: most bodies share both."""
+
+    rings = ts._polygon_rings(_body_frame(), "body", label_of=ts._body_label)
+    labels = [ring["label"] for ring in rings if ring.get("label")]
+    assert labels == ["B05 MVI p90 2.62 ha", "B41 SUS p97 0.88 ha"]
+
+    titles = [ring["title"] for ring in rings if ring.get("title")]
+    assert "top at 0 m depth" in titles[0]
+    assert "A/m" in titles[0]
+    # A missing depth is stated, not guessed, and susceptibility carries its own unit.
+    assert "depth to top unknown" in titles[1]
+    assert "SI" in titles[1]
+    assert "past the depth of investigation" in titles[0]
+
+
+def test_a_multipart_body_is_labelled_once():
+    """Repeating the text on every part would stack the same words over one body."""
+
+    import geopandas as gpd
+    from shapely.geometry import MultiPolygon, Polygon
+
+    def square(offset):
+        x = LEFT + offset
+        return Polygon([(x, TOP - 100), (x + 100, TOP - 100), (x + 100, TOP), (x, TOP)])
+
+    frame = gpd.GeoDataFrame(
+        {
+            "body": ["block_MAG_B05_mvi_amplitude_p90_Body_v01"],
+            "quantity": ["mvi_amplitude"],
+            "percentile": [90.0],
+            "area_m2": [20_000.0],
+            "depth_to_top_m": [10.0],
+            "level": [0.002],
+            "doi_constrained_fraction": [0.1],
+        },
+        geometry=[MultiPolygon([square(0), square(300)])],
+        crs=f"EPSG:{EPSG}",
+    )
+    rings = ts._polygon_rings(frame, "body", label_of=ts._body_label)
+    assert len(rings) == 2
+    assert sum(1 for ring in rings if ring.get("label")) == 1
