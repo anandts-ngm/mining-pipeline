@@ -231,3 +231,101 @@ def test_a_multipart_body_is_labelled_once():
     rings = ts._polygon_rings(frame, "body", label_of=ts._body_label)
     assert len(rings) == 2
     assert sum(1 for ring in rings if ring.get("label")) == 1
+
+
+def _preview_pair(tmp_path, block, bounds, *, fill, size=64, margin=8):
+    """A master carrying bounds, and a preview of it with a painted-in white margin."""
+
+    import numpy as np
+    import rasterio
+    from PIL import Image
+    from rasterio.transform import from_origin
+
+    master = tmp_path / f"{block}_ORTHO_MASTER.tif"
+    width = height = size
+    cell = (bounds[2] - bounds[0]) / width
+    with rasterio.open(
+        master,
+        "w",
+        driver="GTiff",
+        width=width,
+        height=height,
+        count=3,
+        dtype="uint8",
+        crs=f"EPSG:{EPSG}",
+        transform=from_origin(bounds[0], bounds[3], cell, (bounds[3] - bounds[1]) / height),
+    ) as sink:
+        sink.write(np.full((3, height, width), 128, dtype="uint8"))
+
+    tile = np.full((size, size, 3), 255, dtype="uint8")
+    tile[margin:-margin, margin:-margin] = fill
+    previews = tmp_path / "previews"
+    previews.mkdir(exist_ok=True)
+    Image.fromarray(tile).save(previews / f"{block}_preview.jpg", quality=95)
+    return previews
+
+
+def test_a_preview_background_neither_paints_nor_claims_a_neighbours_ground(tmp_path):
+    """A preview paints its nodata white instead of leaving it transparent.
+
+    Treated as ground it paints over the neighbouring block and, worse, claims the ground so no
+    later block may fill it - which carves the mosaic into strips separated by white bands.
+    """
+
+    # Two blocks side by side whose rectangles overlap across the shared edge.
+    left_bounds = (LEFT, TOP - 400.0, LEFT + 400.0, TOP)
+    right_bounds = (LEFT + 300.0, TOP - 400.0, LEFT + 700.0, TOP)
+    previews = _preview_pair(tmp_path, "blk_B001", left_bounds, fill=(200, 150, 90))
+    _preview_pair(tmp_path, "blk_B002", right_bounds, fill=(90, 150, 200))
+
+    built = ts.preview_drape(previews, tmp_path, long_edge=256)
+    assert built is not None
+    rgb, extent, _skipped = built
+
+    background = ts._is_background(rgb)
+    painted = rgb.sum(axis=2) > 0
+    # No white survives as if it were ground.
+    assert not (background & painted).any(), "preview background was written into the mosaic"
+    # Both blocks contributed their own colour.
+    flat = rgb[painted]
+    assert (flat[:, 0] > flat[:, 2]).any(), "the warm block is missing"
+    assert (flat[:, 2] > flat[:, 0]).any(), "the cool block is missing"
+
+
+def test_bright_ground_is_not_mistaken_for_the_background():
+    """Brightly lit rock carries colour; the painted background does not."""
+
+    import numpy as np
+
+    rock = np.full((4, 4, 3), (252, 244, 228), dtype="uint8")
+    paper = np.full((4, 4, 3), (253, 253, 252), dtype="uint8")
+    assert not ts._is_background(rock).any()
+    assert ts._is_background(paper).all()
+
+
+def test_the_gis_mosaic_writes_background_as_nodata_not_white(tmp_path):
+    """A white rectangle in a GIS hides whatever is beneath it; nodata shows through."""
+
+    import numpy as np
+    import rasterio
+
+    bounds = (LEFT, TOP - 400.0, LEFT + 400.0, TOP)
+    previews = _preview_pair(tmp_path, "blk_B001", bounds, fill=(200, 150, 90))
+
+    destination, (width, height) = ts.write_preview_mosaic(
+        previews, tmp_path, tmp_path / "out" / "mosaic.tif", target_epsg=EPSG, cell_m=4.0
+    )
+    assert destination.is_file()
+    with rasterio.open(destination) as raster:
+        assert raster.crs.to_epsg() == EPSG
+        assert raster.nodata == 0
+        assert raster.overviews(1), "a display layer needs overviews to open quickly"
+        band = raster.read([1, 2, 3])
+        # The block sits where its master says, at the asked cell.
+        assert abs(raster.bounds.left - bounds[0]) < 8.0
+        assert abs(raster.res[0] - 4.0) < 1.0
+
+    rgb = np.transpose(band, (1, 2, 0))
+    painted = rgb.sum(axis=2) > 0
+    assert painted.any(), "nothing was written"
+    assert not ts._is_background(rgb)[painted].any(), "white background reached the raster"
