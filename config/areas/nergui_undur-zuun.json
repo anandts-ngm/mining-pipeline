@@ -6,6 +6,7 @@
     "slug": "zuun"
   },
   "paths": {
+    "phase11_ip_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/zuun/IP",
     "phase11_magnetic_source": [
       "C:/MINING_PIPELINE_INPUTS/nergui_undur/zuun/magarrow_and_gsm_data"
     ]

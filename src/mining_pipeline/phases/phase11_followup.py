@@ -199,6 +199,7 @@ class Phase11Followup(Phase):
         self._readiness = followup_planning.readiness_matrix(targets)
         geophysics_roots = ctx.config.phase11_magnetic_roots
         geophysics_root = geophysics_roots[0] if geophysics_roots else None
+        ip_roots = ctx.config.phase11_ip_roots
         try:
             for candidate in geophysics_roots:
                 if not candidate.is_dir():
@@ -244,9 +245,12 @@ class Phase11Followup(Phase):
                         "DDIP production readiness: raw acquisition geometry, inversion settings, "
                         "fit residuals and uncertainty remain unresolved"
                     )
-            if geophysics_root is not None:
+            for candidate in ip_roots:
+                if not candidate.is_dir():
+                    raise Phase11DataError(f"configured Phase 11 IP source is absent: {candidate}")
+            if ip_roots:
                 self._ip_support = ip_survey.build_ip_line_support(
-                    geophysics_root,
+                    ip_roots,
                     root / "02_Geophysics" / "02_Acquired_IP",
                     data_prefix=ctx.config.data_prefix,
                     target_epsg=ctx.config.target_epsg,
@@ -258,14 +262,11 @@ class Phase11Followup(Phase):
                         {
                             "source_phase": "11-external",
                             "source_file": path.name,
-                            "role": "delivered IP line acquisition; provisional support only",
+                            "role": "delivered IP acquisition and contractor model support",
                         }
                         for path in self._ip_support.source_files
                     )
                     self._notes.extend(self._ip_support.notes)
-                    self._gaps.append(
-                        "IP inversion delivered as images only; no model export or QA to accept"
-                    )
         except (
             magnetics.MagneticCampaignError,
             processed_geophysics.ProcessedGeophysicsError,

@@ -1,0 +1,81 @@
+"""Numerical tables and provenance shared by section and volume inversions."""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+
+import numpy as np
+
+from .depth_of_investigation import volume_fraction
+
+
+def attach_fit(frame, models, ip_indices, geometric_factors):
+    frame["k_geometric"] = geometric_factors
+    frame["rho_a_ohm_m"] = geometric_factors * frame["r_ohm"].to_numpy(float)
+    frame["r_predicted_ohm"] = models.dc.predicted
+    frame["rho_a_predicted_ohm_m"] = geometric_factors * models.dc.predicted
+    frame["r_uncertainty_ohm"] = models.dc_uncertainty
+    frame["dc_normalised_residual"] = (frame["r_ohm"] - models.dc.predicted) / models.dc_uncertainty
+    for column in ("m_predicted_mv_v", "m_uncertainty_mv_v", "ip_normalised_residual"):
+        frame[column] = np.nan
+    frame.loc[ip_indices, "m_predicted_mv_v"] = models.ip.predicted * 1000
+    frame.loc[ip_indices, "m_uncertainty_mv_v"] = models.ip_uncertainty * 1000
+    frame["ip_normalised_residual"] = (frame["m_mv_v"] - frame["m_predicted_mv_v"]) / frame[
+        "m_uncertainty_mv_v"
+    ]
+    if models.sparse_ip is not None:
+        frame["m_sparse_predicted_mv_v"] = np.nan
+        frame.loc[ip_indices, "m_sparse_predicted_mv_v"] = models.sparse_ip.predicted * 1000
+        frame["ip_sparse_normalised_residual"] = (
+            frame["m_mv_v"] - frame["m_sparse_predicted_mv_v"]
+        ) / frame["m_uncertainty_mv_v"]
+
+
+def inversion_metadata(models, settings, background_rho, core, volumes):
+    from importlib.metadata import PackageNotFoundError, version
+
+    versions = {}
+    for package in ("simpeg", "discretize", "numpy", "pymatsolver", "pypardiso", "mkl"):
+        try:
+            versions[package] = version(package)
+        except PackageNotFoundError:
+            continue
+    doi = {
+        **models.doi_metadata,
+        "threshold": settings.doi_threshold,
+        "method": "Separate DC and conditional IP reference-model comparisons",
+        "constrained_fraction_of_core": volume_fraction(
+            models.ip_doi, core, volumes, settings.doi_threshold
+        ),
+        "dc_constrained_fraction_of_core": volume_fraction(
+            models.dc_doi, core, volumes, settings.doi_threshold
+        ),
+    }
+    return {
+        "software_versions": versions,
+        "settings": asdict(settings),
+        "dc": {
+            **models.dc.metadata,
+            "background_resistivity_ohm_m": background_rho,
+            "uncertainty": "sqrt((relative * |V/I|)^2 + floor^2), unless per-reading errors supplied",
+            "noise_floor_ohm": models.dc_floor,
+        },
+        "ip": {
+            **models.ip.metadata,
+            "uncertainty": "relative * |M| + max(verified mV/V q, floor), multiplied by recorded QC factor",
+            "uncertainty_mv_v_median": float(np.median(models.ip_uncertainty) * 1000)
+            if len(models.ip_uncertainty)
+            else None,
+            "reference_mv_v": models.ip.metadata["reference_min"] * 1000,
+            "sparse_model": models.sparse_ip is not None,
+            "sparse_norms": list(settings.sparse_norms) if models.sparse_ip is not None else None,
+        },
+        "ip_sparse": models.sparse_ip.metadata if models.sparse_ip is not None else None,
+        "depth_of_investigation": doi,
+        "interpretation_limits": [
+            "A reference-model DOI index is a regularization-sensitivity diagnostic, not a resolution or uniqueness test.",
+            "IP DOI is conditional on the recovered conductivity. Conductivity uncertainty is not propagated.",
+            "Sparse-model DOI is not estimated; the separate smooth-model DOI must not be attributed to it.",
+            "Inter-line continuity requires geological corroboration and survey-specific resolution experiments.",
+        ],
+    }

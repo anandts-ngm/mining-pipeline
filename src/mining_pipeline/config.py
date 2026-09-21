@@ -256,6 +256,7 @@ class PathsConfig(BaseModel):
     #: Acquired MagArrow inputs and/or delivered processed geophysics consumed by Phase 11;
     #: one folder, or a list when the campaign is delivered in several.
     phase11_magnetic_source: Path | list[Path] | None = None
+    phase11_ip_source: Path | list[Path] | None = None
     #: The campaign folder `magnetics process` wrote (its ``deliverables``), read by the
     #: `interpret` commands. Absent, they need ``--deliverables`` on the command line.
     phase11_magnetic_deliverables: Path | None = None
@@ -725,6 +726,7 @@ class ProjectConfig(BaseModel):
                 paths.pop("phase09_geochem_source", None)
                 paths.pop("phase10_magnetic_source", None)
                 paths.pop("phase11_magnetic_source", None)
+                paths.pop("phase11_ip_source", None)
                 paths.pop("phase11_magnetic_deliverables", None)
                 paths.pop("interpretation_root", None)
                 paths.pop("historical_geochemistry_source", None)
@@ -932,6 +934,14 @@ class ProjectConfig(BaseModel):
             return tuple(Path(item).expanduser() for item in items)
         value = os.environ.get(PHASE11_MAGNETIC_SOURCE_ROOT_ENV)
         return (Path(value).expanduser(),) if value else ()
+
+    @property
+    def phase11_ip_roots(self) -> tuple[Path, ...]:
+        configured = self.paths.phase11_ip_source
+        if configured is None:
+            return self.phase11_magnetic_roots
+        items = configured if isinstance(configured, list) else [configured]
+        return tuple(self._resolve(Path(item).expanduser()) for item in items)
 
     @property
     def phase11_magnetic_deliverables_root(self) -> Path | None:

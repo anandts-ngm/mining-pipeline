@@ -292,6 +292,12 @@ def _parse_gsm19w(path: Path, pd):
             header_date = gsm_header_date(line)
             if header_date is not None:
                 date = header_date
+                reading = False
+                continue
+            if re.match(r"(?i)^/?Gem\s+Systems\s+GSM-", line):
+                # Terminal downloads can repeat the instrument banner after the last reading.
+                reading = False
+                continue
             if re.match(r"(?i)^/time\s+nT\s+sq", line):
                 reading = True
                 continue

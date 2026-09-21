@@ -248,7 +248,7 @@ def test_a_line_delivered_without_the_data_suffix_is_still_discovered(tmp_path):
     deliveries = ip_survey.discover_ip_lines(tmp_path)
 
     assert [d.line_id for d in deliveries] == ["ZN-T6"]
-    assert deliveries[0].readings.name == "ZN-T6.xlsx"
+    assert deliveries[0].readings is not None and deliveries[0].readings.name == "ZN-T6.xlsx"
     assert deliveries[0].stations.name == "ZN-T6_point.xlsx"
     assert deliveries[0].raw_binary is not None
 
@@ -262,4 +262,4 @@ def test_the_data_spelling_wins_where_a_folder_carries_both(tmp_path):
     deliveries = ip_survey.discover_ip_lines(tmp_path)
 
     assert [d.line_id for d in deliveries] == ["ZN-T7"]
-    assert deliveries[0].readings.name == "ZN-T7_data.xlsx"
+    assert deliveries[0].readings is not None and deliveries[0].readings.name == "ZN-T7_data.xlsx"

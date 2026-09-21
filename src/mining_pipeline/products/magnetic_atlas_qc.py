@@ -20,8 +20,8 @@ import numpy as np
 
 from mining_pipeline.core import color_ramps, pdf_map
 from mining_pipeline.core.geological_model import CAVEAT as CAVEAT_GEO
-from mining_pipeline.core.ip_inversion import CAVEAT as CAVEAT_IP
-from mining_pipeline.core.ip_inversion import POLE_POLE_DEPTH_FRACTION
+from mining_pipeline.core.ip import CAVEAT as CAVEAT_IP
+from mining_pipeline.core.ip import POLE_POLE_DEPTH_FRACTION
 from mining_pipeline.core.magnetics import bodies as iso_bodies
 from mining_pipeline.core.magnetics import euler as euler_module
 from mining_pipeline.core.magnetics import sections as section_module
@@ -59,14 +59,14 @@ def _rect(
     return [f"{stroke} RG", "0.6 w", f"{x:.2f} {y:.2f} {width:.2f} {height:.2f} re S"]
 
 
-def _header(title: str, subtitle: str, page_number: int) -> list[str]:
+def _header(title: str, subtitle: str, page_number: int, *, footer: str = FOOTER) -> list[str]:
     return [
         "1 1 1 rg",
         f"0 0 {PAGE_WIDTH:.2f} {PAGE_HEIGHT:.2f} re f",
         "0 0 0 rg",
         pdf_map.pdf_text(48, 560, title, 15),
         pdf_map.pdf_text(48, 544, subtitle, 8),
-        pdf_map.pdf_text(48, 30, FOOTER, 8),
+        pdf_map.pdf_text(48, 30, footer, 8),
         pdf_map.pdf_text(760, 30, f"Page {page_number}", 8),
     ]
 
@@ -1120,6 +1120,7 @@ def _ip_fit_page(line, subtitle: str, page_number: int) -> pdf_map.PdfPage:
         f"IP inversion QC: line {line.line_id} ({line.array}, {len(readings)} readings)",
         subtitle,
         page_number,
+        footer="DC / IP model interpretation; inspect fit and DOI support.",
     )
     images: dict[str, pdf_map.PdfImage] = {}
     x = readings["pseudo_x_m"].to_numpy(float)
@@ -1138,7 +1139,7 @@ def _ip_fit_page(line, subtitle: str, page_number: int) -> pdf_map.PdfPage:
     )
     m_obs = readings["m_mv_v"].to_numpy(float)
     m_pred = readings["m_predicted_mv_v"].to_numpy(float)
-    mlim = (float(np.nanmin(np.r_[m_obs, m_pred])), float(np.nanmax(np.r_[m_obs, m_pred])))
+    mlim = tuple(float(value) for value in np.nanpercentile(np.r_[m_obs, m_pred], [2, 98]))
     rows = (
         (330.0, "Apparent resistivity, observed (log10 ohm-m)", rho_obs, SPECTRUM, lim),
         (330.0, "Apparent resistivity, predicted (log10 ohm-m)", rho_pred, SPECTRUM, lim),
@@ -1183,6 +1184,12 @@ def _ip_fit_page(line, subtitle: str, page_number: int) -> pdf_map.PdfPage:
             atlas._colour_bar(left + panel_w + 18, bottom + 10, panel_h - 30, ramp, vmin, vmax, "")
         )
     dc, ipm, doi = meta.get("dc", {}), meta.get("ip", {}), meta.get("depth_of_investigation", {})
+    fraction = doi.get("constrained_fraction_of_core")
+    doi_text = (
+        f"{fraction:.0%} of core volume inside conditional IP DOI"
+        if fraction is not None
+        else "conditional IP DOI unavailable"
+    )
     facts = [
         f"Array {line.array}; {len(readings)} readings on {meta.get('electrodes', '?')} electrodes at "
         f"{spacing:g} m; largest separation {meta.get('max_separation_m', float('nan')):.0f} m; instrument "
@@ -1194,9 +1201,10 @@ def _ip_fit_page(line, subtitle: str, page_number: int) -> pdf_map.PdfPage:
         f"background {dc.get('background_resistivity_ohm_m', float('nan')):.0f} ohm-m. Chargeability: {ipm.get('iterations', '?')} iterations, phi_d "
         f"{ipm.get('phi_d', float('nan')):.0f} against {ipm.get('target_phi_d', '?')}, normalised RMS {ipm.get('normalised_rms', float('nan')):.2f}, "
         f"uncertainty {ipm.get('uncertainty', '')}, {ipm.get('bounds', '')}.",
-        f"Depth of investigation: {doi.get('constrained_fraction_of_core', float('nan')):.0%} of the core within the threshold "
-        f"{doi.get('threshold', float('nan')):g}. Pseudo-sections plot each reading at the midpoint of its active electrodes and "
-        f"{POLE_POLE_DEPTH_FRACTION:g} x separation; misfit panels are (observed - predicted) / uncertainty.",
+        f"Fit status: DC {dc.get('status', 'not recorded')}; IP {ipm.get('status', 'not recorded')}. "
+        f"Loss: {dc.get('data_loss', 'l2')}; objective nRMS DC {dc.get('objective_normalised_rms', float('nan')):.2f}, IP {ipm.get('objective_normalised_rms', float('nan')):.2f}. "
+        f"DOI: {doi_text}. Pseudodepth is schematic ({POLE_POLE_DEPTH_FRACTION:g} x separation); "
+        "misfit panels are (observed - predicted) / uncertainty. Data colours use pooled P2-P98; outliers remain in the tables.",
     ]
     y = 106.0
     for fact in facts:
@@ -1217,6 +1225,7 @@ def _ip_model_page(
         f"IP inversion models: line {line.line_id} resistivity and chargeability",
         subtitle,
         page_number,
+        footer="DC / IP model interpretation; inspect fit and DOI support.",
     )
     images: dict[str, pdf_map.PdfImage] = {}
     left, right = 60.0, 560.0
@@ -1229,11 +1238,6 @@ def _ip_model_page(
     z_bottom = float(cells["elevation_m"].min() - cells["cell_m"].max() / 2.0)
     slots = ((312.0, 520.0), (62.0, 270.0))
     sy = (slots[0][1] - slots[0][0]) / (z_top - z_bottom)
-    doi_grid, doi_origin, step = _cells_to_grid(cells, "doi_index")
-    doi_mask = np.isfinite(doi_grid) & (
-        doi_grid
-        > float(meta.get("depth_of_investigation", {}).get("threshold", DOI_DISPLAY_THRESHOLD))
-    )
     chain0, section_line = 0.0, None
     chain, ground = np.zeros(0), np.zeros(0)
     if stations is not None and len(stations) > 1:
@@ -1260,6 +1264,20 @@ def _ip_model_page(
         else:
             column, label, units, log = "chargeability_mv_v", "Chargeability", "mV/V", False
         grid, origin, step = _cells_to_grid(cells, column)
+        doi_column = "doi_dc_index" if slot_index == 0 else "doi_ip_index"
+        if doi_column in cells:
+            doi_grid, doi_origin, step = _cells_to_grid(cells, doi_column)
+        else:
+            doi_grid, doi_origin = np.full_like(grid, np.nan), origin
+        doi_mask = np.isfinite(grid) & (
+            ~np.isfinite(doi_grid)
+            | (
+                doi_grid
+                > float(
+                    meta.get("depth_of_investigation", {}).get("threshold", DOI_DISPLAY_THRESHOLD)
+                )
+            )
+        )
         shown = np.log10(np.where(grid > 0, grid, np.nan)) if log else grid
         finite = shown[np.isfinite(shown)]
         if finite.size:
@@ -1358,10 +1376,11 @@ def _ip_model_page(
     zones = line.zones if line.zones is not None else None
     notes = [
         f"Line {line.line_id}: chainage along the line (m) and elevation (m RL); vertical exaggeration "
-        f"{(sy / sx) if sx else 1.0:.1f}x. Resistivity inverted first (smooth, L2), chargeability with the resistivity fixed.",
-        f"Hatched: depth-of-investigation index above {meta.get('depth_of_investigation', {}).get('threshold', DOI_DISPLAY_THRESHOLD):g} "
-        "(two reference models disagree). Yellow dashed: chargeable zones, cells above "
-        f"{meta.get('chargeable_zones', {}).get('threshold_mv_v', float('nan')):.1f} mV/V inside the DOI"
+        f"{(sy / sx) if sx else 1.0:.1f}x. Resistivity inverted first, then chargeability with resistivity fixed. "
+        f"Smooth L2 model regularization; {meta.get('settings', {}).get('data_loss', 'l2').upper()} data loss.",
+        f"Hatched: the panel's DOI is unavailable or above {meta.get('depth_of_investigation', {}).get('threshold', DOI_DISPLAY_THRESHOLD):g}. "
+        "DC and IP DOI are separate. Yellow dashed: chargeable zones, cells above "
+        f"{meta.get('chargeable_zones', {}).get('threshold_mv_v', float('nan')):.1f} mV/V; support is unknown when IP DOI is unavailable"
         + (f" ({len(zones)} zone(s))." if zones is not None and len(zones) else " (none)."),
         "Red: proposed scout holes within 150 m of the line; dark magenta: historical holes; squares: electrodes.",
         CAVEAT_IP,

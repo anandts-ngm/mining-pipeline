@@ -1,0 +1,173 @@
+"""DC conductivity followed by IP chargeability on a supplied mesh and survey."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+
+from .depth_of_investigation import reference_pair
+from .quality import _ip_standard_deviation, dc_standard_deviation
+from .solvers import FitResult, solve
+
+
+@dataclass(frozen=True)
+class ElectricalModels:
+    dc: FitResult
+    ip: FitResult
+    sparse_ip: FitResult | None
+    dc_doi: np.ndarray
+    ip_doi: np.ndarray
+    doi_metadata: dict[str, Any]
+    dc_uncertainty: np.ndarray
+    ip_uncertainty: np.ndarray
+    dc_floor: float
+
+
+def solve_models(
+    mesh,
+    active,
+    survey,
+    ip_survey,
+    frame,
+    ip_frame,
+    settings,
+    background_rho,
+    *,
+    checkpoint_dir=None,
+):
+    from simpeg import data, maps
+    from simpeg.electromagnetics.static import induced_polarization as ip
+    from simpeg.electromagnetics.static import resistivity as dc
+
+    from .checkpoints import cached_fit, fingerprint
+    from .linear_solver import select_solver
+
+    key = (
+        fingerprint(
+            settings,
+            [
+                mesh.cell_centers,
+                mesh.h_gridded,
+                active,
+                *[getattr(survey, f"locations_{end}") for end in "abmn"],
+                np.array([background_rho]),
+            ],
+            (frame, ip_frame),
+        )
+        if checkpoint_dir is not None
+        else ""
+    )
+
+    count = int(active.sum())
+    sigma_map = maps.InjectActiveCells(mesh, active, 1e-8)
+    dc_cls = dc.Simulation2DNodal if mesh.dim == 2 else dc.Simulation3DNodal
+    ip_cls = ip.Simulation2DNodal if mesh.dim == 2 else ip.Simulation3DNodal
+    solver = select_solver(settings.linear_solver)
+    sim = dc_cls(
+        mesh, survey=survey, sigmaMap=sigma_map * maps.ExpMap(nP=count), storeJ=True, solver=solver
+    )
+    dc_std, floor = dc_standard_deviation(frame, settings)
+    dc_data = data.Data(survey, dobs=frame["r_ohm"].to_numpy(float), standard_deviation=dc_std)
+
+    def run_dc(rho, stage, sim=sim, dc_data=dc_data):
+        return cached_fit(
+            checkpoint_dir,
+            key,
+            stage,
+            lambda: solve(
+                sim, dc_data, mesh, active, np.full(count, np.log(1 / rho)), settings, kind="dc"
+            ),
+        )
+
+    dc_result = run_dc(background_rho, "dc")
+    dc_doi, ip_doi = np.full(count, np.nan), np.full(count, np.nan)
+    doi_meta: dict[str, Any] = {
+        "dc": {"usable": False, "method": "not computed"},
+        "ip": {"usable": False, "method": "not computed"},
+    }
+    if settings.doi:
+        factor = settings.doi_reference_factor
+        low_ref, high_ref = np.log(1 / (background_rho * factor)), np.log(factor / background_rho)
+        low = run_dc(background_rho * factor, "dc_reference_low")
+        high = run_dc(background_rho / factor, "dc_reference_high")
+        dc_doi, doi_meta["dc"] = reference_pair(
+            low, high, low_ref, high_ref, quantity="log_conductivity"
+        )
+        del low, high
+    del run_dc, sim, dc_data
+
+    eta_obs = ip_frame["m_mv_v"].to_numpy(float) / 1000.0
+    eta_std = _ip_standard_deviation(ip_frame, eta_obs, settings)
+    if not len(eta_obs):
+        absent = FitResult(
+            np.full(count, np.nan),
+            np.zeros(0),
+            np.full(count, np.nan),
+            {
+                "status": "INPUT_ABSENT",
+                "normalised_rms": float("nan"),
+                "iterations": 0,
+                "phi_d": float("nan"),
+                "target_phi_d": 0,
+                "history": {},
+                "bounds": [0.0, settings.eta_upper],
+                "reference_min": float("nan"),
+            },
+        )
+        return ElectricalModels(
+            dc_result, absent, None, dc_doi, ip_doi, doi_meta, dc_std, eta_std, floor
+        )
+    background = float(np.clip(np.median(eta_obs), 1e-4, settings.eta_upper / 2))
+    simulation = ip_cls(
+        mesh,
+        survey=ip_survey,
+        sigma=sigma_map * np.exp(dc_result.model),
+        etaMap=maps.InjectActiveCells(mesh, active, 0.0),
+        storeJ=True,
+        solver=solver,
+    )
+    ip_data = data.Data(ip_survey, dobs=eta_obs, standard_deviation=eta_std)
+
+    def run_ip(reference, stage, *, sparse=False, initial=None):
+        return cached_fit(
+            checkpoint_dir,
+            key,
+            stage,
+            lambda: solve(
+                simulation,
+                ip_data,
+                mesh,
+                active,
+                np.full(count, reference),
+                settings,
+                kind="ip",
+                sparse=sparse,
+                initial=initial,
+            ),
+        )
+
+    ip_result = run_ip(background, "ip")
+    sparse_result = (
+        run_ip(background, "ip_sparse", sparse=True, initial=ip_result.model)
+        if settings.sparse_ip
+        else None
+    )
+    if settings.doi:
+        low_ref = background / settings.doi_reference_factor
+        high_ref = min(background * settings.doi_reference_factor, settings.eta_upper * 0.9)
+        low, high = run_ip(low_ref, "ip_reference_low"), run_ip(high_ref, "ip_reference_high")
+        ip_doi, doi_meta["ip"] = reference_pair(
+            low, high, low_ref, high_ref, quantity="chargeability"
+        )
+        doi_meta["ip"]["conductivity_fit_status"] = dc_result.metadata["status"]
+        if dc_result.metadata["status"] != "FIT_TARGET_REACHED":
+            ip_doi[:] = np.nan
+            doi_meta["ip"]["usable"] = False
+            doi_meta["ip"]["reason"] = (
+                "Conductivity background did not achieve the configured fit target."
+            )
+    return ElectricalModels(
+        dc_result, ip_result, sparse_result, dc_doi, ip_doi, doi_meta, dc_std, eta_std, floor
+    )

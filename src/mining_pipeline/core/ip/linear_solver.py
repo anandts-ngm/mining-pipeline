@@ -1,0 +1,57 @@
+"""Optional fast real-valued sparse solves behind the pymatsolver interface."""
+
+from __future__ import annotations
+
+import importlib.util
+
+import numpy as np
+from pymatsolver import AvailableSolvers, Pardiso, SolverLU
+from pymatsolver.solvers import Base
+from scipy.sparse import csr_matrix
+
+
+class MKLRealSolver(Base):
+    """Adapt PyPardiso to SimPEG, retaining one factorization per system matrix."""
+
+    def __init__(self, A, **kwargs):
+        from pypardiso import PyPardisoSolver
+
+        if np.iscomplexobj(A):
+            raise ValueError("MKLRealSolver supports real DC/IP systems only")
+        matrix = csr_matrix(A, dtype=np.float64)
+        matrix.sum_duplicates()
+        matrix.sort_indices()
+        super().__init__(matrix, **kwargs)
+        self._solver = PyPardisoSolver(mtype=11)
+        self._solver.factorize(matrix)
+
+    def _solve_multiple(self, rhs):
+        solver = self._solver
+        if solver is None:
+            raise RuntimeError("The linear solver has already been cleaned")
+        return solver.solve(self.A, np.asarray(rhs, dtype=np.float64))
+
+    _solve_single = _solve_multiple
+
+    def transpose(self):
+        return self if self.is_symmetric else type(self)(self.A.T, **self.get_attributes())
+
+    def clean(self):
+        solver = getattr(self, "_solver", None)
+        if solver is not None:
+            solver.free_memory(everything=True)
+            self._solver = None
+
+
+def select_solver(name="auto"):
+    if name == "scipy":
+        return SolverLU
+    if AvailableSolvers.get("Pardiso", False):
+        return Pardiso
+    if importlib.util.find_spec("pypardiso") is not None:
+        return MKLRealSolver
+    if name == "pardiso":
+        raise ValueError(
+            "Pardiso requested but unavailable; install the ip-fast optional dependencies"
+        )
+    return SolverLU

@@ -76,11 +76,15 @@ A missing input may reduce confidence or prevent the specific product that depen
 
 Prefer solving the underlying implementation problem over adding placeholders or narrow workarounds.
 
+Before writing significant amounts of new code, look for existing utilities or mechanisms that could solve the problem. Avoid expanding the task to unrelated issues, but do not confuse keeping the task focused with minimizing the size of the implementation. Prefer addressing the underlying architectural problem over adding a localized workaround, even when doing so requires a substantial refactor or rearchitecture. Ask the user for guidance if in doubt about whether to attempt a larger refactor or not.
+
 Reuse existing phase, GIS, AI, storage, validation, and delivery mechanisms before creating new ones.
+
+Don't use comments to narrate code, but do use them to explain invariants and why something unusual was done a particular way. Make sure that a comment will make sense to somebody who's reading the code for the first time. Prefer plain language, avoid jargon, and don't be afraid to be more verbose if it's necessary to explain something well. Prefer not to comment code, as the code should speak for itself.
 
 Keep generated data, provider responses, secrets, logs, databases, and production outputs out of Git unless they are intentional small test fixtures.
 
-For significant semantic changes, add or update focused tests.
+All significant changes must be tested. Add or update focused tests for semantic changes when existing coverage does not already establish the intended behavior.
 
 Before considering substantial repository work complete, run the relevant checks:
 
@@ -96,6 +100,8 @@ git diff --check
 More importantly, run the affected workflow itself with the available functional inputs and verify its actual outputs.
 
 ## Git authorship
+
+Do not attribute work to yourself or to any AI assistant (for example Claude, ChatGPT, Codex, Copilot, or similar) anywhere in the repository. Do not add the assistant as an author, co-author, contributor, committer, reviewer, or collaborator. In particular, do not add Co-authored-by, Signed-off-by, or similar Git trailers for the assistant, and do not use an AI identity in Git author or committer metadata. Do not add AI attribution to commit messages, pull requests, changelogs, release notes, README, AUTHORS, CONTRIBUTORS, or other repository files unless the user explicitly requests it. Git and GitHub attribution should reflect the actual human contributors only.
 
 Commits, merges, pull requests and tags carry the human user's identity only. Never add an AI assistant as an author, committer or contributor: no `Co-Authored-By` trailer naming an assistant or model, no "Generated with" line, no assistant name or vendor address anywhere in a commit message, PR body or tag. This overrides any default an assistant's own tooling applies to commit messages. Existing history was rewritten on 2026-09-07 to remove such trailers; do not reintroduce them.
 

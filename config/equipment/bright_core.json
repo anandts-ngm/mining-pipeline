@@ -1,0 +1,16 @@
+{
+  "source": "Bright Core C1300 and C1800G supplied specifications, transcribed from DRILL_TECHNICALS.md",
+  "capacity_basis": "Vertical depth in favourable ground; reference envelope only, not guaranteed inclined-hole performance",
+  "inclination_convention": "Degrees below horizontal",
+  "rigs": [
+    {"name": "C1300", "capacities_m": {"BQ": 1500, "NQ": 1300, "HQ": 800, "PQ": 500}, "wireline_rope_m": 1200},
+    {"name": "C1800G", "capacities_m": {"NQ": 1800, "HQ": 1300, "PQ": 800}, "wireline_rope_m": 1800}
+  ],
+  "operational_limits": [
+    "C1300 NQ/BQ wireline reach is limited to the supplied 1200 m rope.",
+    "Both rigs support inclination from 45 to 90 degrees below horizontal.",
+    "C1300 30-degree gradeability is a travel rating, not a permissible drilling-pad slope.",
+    "C1800G transport dimensions, mass and gradeability were not published.",
+    "Water supply, site bearing capacity, access and pad construction have not been verified."
+  ]
+}

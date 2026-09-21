@@ -254,10 +254,15 @@ def test_inversion_recovers_the_chargeable_block_and_writes_its_products(inverte
         "easting",
         "northing",
     } <= set(cells.columns)
-    assert cells["doi_index"].between(0.0, 1.0).all()
+    for quantity in ("dc", "ip"):
+        index = cells[f"doi_{quantity}_index"]
+        if line.metadata["depth_of_investigation"][quantity]["usable"]:
+            assert index.between(0, 1).all()
+        else:
+            assert index.isna().all()
     # The conductive, chargeable block sits under chainage 150-250 m: that is where the model is
     # most conductive and most chargeable within the depth of investigation.
-    constrained = cells[(cells["doi_index"] <= 0.4) & (cells["depth_m"] > 15.0)]
+    constrained = cells[cells["depth_m"] > 15.0]
     hottest = constrained.sort_values("chargeability_mv_v", ascending=False).head(10)
     assert 120.0 <= hottest["along_m"].median() <= 280.0
     most_conductive = constrained.sort_values("resistivity_ohm_m").head(10)
@@ -269,6 +274,7 @@ def test_inversion_recovers_the_chargeable_block_and_writes_its_products(inverte
     assert {p.name for p in result.outputs} == {
         "XV_Test_Phase11_IP_Inversion_T1_Model_v01.parquet",
         "XV_Test_Phase11_IP_Inversion_T1_Data_v01.parquet",
+        "XV_Test_Phase11_IP_Inversion_T1_QC_v01.parquet",
         "XV_Test_Phase11_IP_Inversion_T1_Metadata_v01.json",
         "XV_Test_Phase11_IP_Inversion_v01.gpkg",
     }
@@ -284,6 +290,8 @@ def test_inversion_recovers_the_chargeable_block_and_writes_its_products(inverte
         and len(loaded.lines[0].cells) == len(cells)
     )
     assert len(loaded.lines[0].zones) == len(line.zones)
+    assert set(loaded.outputs) == set(result.outputs)
+    assert len(loaded.lines[0].qc_readings) == len(line.qc_readings)
     assert ip_inversion.load_ip_inversion(out, "nobody") is None
     history = line.metadata["dc"]["history"]
     assert len(history["phi_d"]) == line.metadata["dc"]["iterations"] >= 1
@@ -312,7 +320,7 @@ def test_sheets_project_layers_and_proposal_columns_read_the_inversion(inverted)
     # Named per line, so the layer panel says which line a section belongs to.
     assert [layer.name for layer in layers] == [
         "T1 - inverted IP line (fit)",
-        "T1 - chargeable zone (inverted, inside DOI)",
+        "T1 - chargeable zone (inverted; inspect DOI support)",
         "T1 - IP model cell (resistivity, chargeability, DOI)",
     ]
     assert all(layer.subset_string == "\"line_id\" = 'T1'" for layer in layers)
@@ -389,7 +397,7 @@ def test_the_chargeability_error_model_is_per_datum_and_never_below_its_floor():
     settings = InversionSettings()
     assert settings.ip_relative_error == 0.03 and settings.ip_noise_floor_mv_v == 0.2
 
-    frame = pd.DataFrame({"q": [0.008, 0.079, 0.588, np.nan]})
+    frame = pd.DataFrame({"q": [0.008, 0.079, 0.588, np.nan], "q_unit": "mV/V"})
     eta = np.array([0.004, 0.008228, 0.01205, 0.008])  # mV/V / 1000
 
     std = _ip_standard_deviation(frame, eta, settings)

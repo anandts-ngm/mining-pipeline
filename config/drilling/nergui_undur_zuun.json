@@ -1,0 +1,381 @@
+{
+  "project": "Nergui Undur - Zuun",
+  "epsg": 32649,
+  "equipment": "../equipment/bright_core.json",
+  "boundary": "C:\\MINING_PIPELINE_INPUTS\\nergui_undur\\sant\\raw\\01_Boundary\\01_Nergui_Undur_License\\Nergui_undur.shp",
+  "terrain": "C:\\MINING_PIPELINE_INPUTS\\nergui_undur\\sant\\raw\\02_Topography\\01_ALOS_PALSAR_DEM_12_5m\\Alos_Palsar_DEM_12.5m.tif",
+  "source_roots": [
+    "C:\\MINING_PIPELINE_INPUTS\\nergui_undur\\1. Geological Data Acquisition\\4. Geochemistry",
+    "C:\\MINING_PIPELINE_INPUTS\\nergui_undur\\zuun\\magarrow_and_gsm_data",
+    "C:\\MINING_PIPELINE_INPUTS\\nergui_undur\\zuun\\IP"
+  ],
+  "ip_lines": {
+    "path": "C:\\Users\\anand.ts\\Desktop\\NerguiUndur_Zuun_IP_20260921\\XV023099_Nergui_Undur_Phase11_IP_Line_Support_v01.gpkg",
+    "layer": "ip_line"
+  },
+  "magnetic_lines": [
+    {
+      "path": "C:\\MINING_PIPELINE_WORK\\nergui_undur\\trials\\phase11_magnetics\\zuun_20260921\\deliverables\\XV023099_Nergui_Undur_Phase11_Magnetic_Campaign_Data_v01.gpkg",
+      "layer": "flight_lines"
+    },
+    {
+      "path": "C:\\MINING_PIPELINE_WORK\\nergui_undur\\trials\\phase11_magnetics\\zuun_20260921\\deliverables\\XV023099_Nergui_Undur_Phase11_Magnetic_Campaign_Data_v01.gpkg",
+      "layer": "ground_magnetic_lines"
+    }
+  ],
+  "magnetic_footprints": [
+    {
+      "path": "C:\\MINING_PIPELINE_WORK\\nergui_undur\\trials\\phase11_magnetics\\zuun_20260921\\deliverables\\XV023099_Nergui_Undur_Phase11_Magnetic_Campaign_Data_v01.gpkg",
+      "layer": "survey_coverage"
+    },
+    {
+      "path": "C:\\MINING_PIPELINE_WORK\\nergui_undur\\trials\\phase11_magnetics\\zuun_20260921\\deliverables\\XV023099_Nergui_Undur_Phase11_Magnetic_Campaign_Data_v01.gpkg",
+      "layer": "ground_magnetic_coverage"
+    }
+  ],
+  "volumes": [
+    {
+      "name": "IP_3D",
+      "family": "ip",
+      "path": "C:\\Users\\anand.ts\\Desktop\\NerguiUndur_Zuun_IP_20260921\\inversion\\IP_3D\\IP_3D_Chargeability_Model_v01.vtu",
+      "quantity": "chargeability_mv_v",
+      "doi_columns": [
+        "doi_dc_index",
+        "doi_ip_index"
+      ],
+      "maximum_normalized_rms": 1.5,
+      "metadata_path": "C:\\Users\\anand.ts\\Desktop\\NerguiUndur_Zuun_IP_20260921\\inversion\\IP_3D\\IP_3D_Inversion_Metadata_v01.json",
+      "fit_keys": [
+        "ip",
+        "objective_normalised_rms"
+      ]
+    },
+    {
+      "name": "block_GROUND_B01_MVI",
+      "family": "magnetic",
+      "path": "C:\\MINING_PIPELINE_WORK\\nergui_undur\\trials\\phase11_magnetics\\zuun_20260921\\deliverables\\inversion\\block_GROUND_B01\\block_GROUND_B01_MVI_Sparse_Spherical_Model_v01.vtu",
+      "scope": "GROUND-B01",
+      "quantity": "magnetization_amplitude_si",
+      "doi_columns": [],
+      "elevation_shift_m": -26.0,
+      "core_depth_m": 250,
+      "doi_threshold": 0.2,
+      "maximum_normalized_rms": 1.5,
+      "metadata_path": "C:\\MINING_PIPELINE_WORK\\nergui_undur\\trials\\phase11_magnetics\\zuun_20260921\\deliverables\\inversion\\block_GROUND_B01\\block_GROUND_B01_Inversion_Metadata_v01.json",
+      "fit_keys": [
+        "fit",
+        "mvi_normalized_rmse"
+      ]
+    },
+    {
+      "name": "block_GROUND_B01_Scalar",
+      "family": "magnetic",
+      "path": "C:\\MINING_PIPELINE_WORK\\nergui_undur\\trials\\phase11_magnetics\\zuun_20260921\\deliverables\\inversion\\block_GROUND_B01\\block_GROUND_B01_Scalar_Susceptibility_Model_v01.vtu",
+      "scope": "GROUND-B01",
+      "quantity": "susceptibility_si",
+      "doi_columns": [
+        "doi_index"
+      ],
+      "elevation_shift_m": -26.0,
+      "core_depth_m": 250,
+      "doi_threshold": 0.2,
+      "maximum_normalized_rms": 1.5,
+      "metadata_path": "C:\\MINING_PIPELINE_WORK\\nergui_undur\\trials\\phase11_magnetics\\zuun_20260921\\deliverables\\inversion\\block_GROUND_B01\\block_GROUND_B01_Inversion_Metadata_v01.json",
+      "fit_keys": [
+        "fit",
+        "scalar_normalized_rmse"
+      ]
+    },
+    {
+      "name": "block_MAG_B01_MVI",
+      "family": "magnetic",
+      "path": "C:\\MINING_PIPELINE_WORK\\nergui_undur\\trials\\phase11_magnetics\\zuun_20260921\\deliverables\\inversion\\block_MAG_B01\\block_MAG_B01_MVI_Sparse_Spherical_Model_v01.vtu",
+      "scope": "MAG-B01",
+      "quantity": "magnetization_amplitude_si",
+      "doi_columns": [],
+      "elevation_shift_m": -26.0,
+      "core_depth_m": 250,
+      "doi_threshold": 0.2,
+      "maximum_normalized_rms": 1.5,
+      "metadata_path": "C:\\MINING_PIPELINE_WORK\\nergui_undur\\trials\\phase11_magnetics\\zuun_20260921\\deliverables\\inversion\\block_MAG_B01\\block_MAG_B01_Inversion_Metadata_v01.json",
+      "fit_keys": [
+        "fit",
+        "mvi_normalized_rmse"
+      ]
+    },
+    {
+      "name": "block_MAG_B01_Scalar",
+      "family": "magnetic",
+      "path": "C:\\MINING_PIPELINE_WORK\\nergui_undur\\trials\\phase11_magnetics\\zuun_20260921\\deliverables\\inversion\\block_MAG_B01\\block_MAG_B01_Scalar_Susceptibility_Model_v01.vtu",
+      "scope": "MAG-B01",
+      "quantity": "susceptibility_si",
+      "doi_columns": [
+        "doi_index"
+      ],
+      "elevation_shift_m": -26.0,
+      "core_depth_m": 250,
+      "doi_threshold": 0.2,
+      "maximum_normalized_rms": 1.5,
+      "metadata_path": "C:\\MINING_PIPELINE_WORK\\nergui_undur\\trials\\phase11_magnetics\\zuun_20260921\\deliverables\\inversion\\block_MAG_B01\\block_MAG_B01_Inversion_Metadata_v01.json",
+      "fit_keys": [
+        "fit",
+        "scalar_normalized_rmse"
+      ]
+    },
+    {
+      "name": "block_MAG_B02_MVI",
+      "family": "magnetic",
+      "path": "C:\\MINING_PIPELINE_WORK\\nergui_undur\\trials\\phase11_magnetics\\zuun_20260921\\deliverables\\inversion\\block_MAG_B02\\block_MAG_B02_MVI_Sparse_Spherical_Model_v01.vtu",
+      "scope": "MAG-B02",
+      "quantity": "magnetization_amplitude_si",
+      "doi_columns": [],
+      "elevation_shift_m": -26.0,
+      "core_depth_m": 250,
+      "doi_threshold": 0.2,
+      "maximum_normalized_rms": 1.5,
+      "metadata_path": "C:\\MINING_PIPELINE_WORK\\nergui_undur\\trials\\phase11_magnetics\\zuun_20260921\\deliverables\\inversion\\block_MAG_B02\\block_MAG_B02_Inversion_Metadata_v01.json",
+      "fit_keys": [
+        "fit",
+        "mvi_normalized_rmse"
+      ]
+    },
+    {
+      "name": "block_MAG_B02_Scalar",
+      "family": "magnetic",
+      "path": "C:\\MINING_PIPELINE_WORK\\nergui_undur\\trials\\phase11_magnetics\\zuun_20260921\\deliverables\\inversion\\block_MAG_B02\\block_MAG_B02_Scalar_Susceptibility_Model_v01.vtu",
+      "scope": "MAG-B02",
+      "quantity": "susceptibility_si",
+      "doi_columns": [
+        "doi_index"
+      ],
+      "elevation_shift_m": -26.0,
+      "core_depth_m": 250,
+      "doi_threshold": 0.2,
+      "maximum_normalized_rms": 1.5,
+      "metadata_path": "C:\\MINING_PIPELINE_WORK\\nergui_undur\\trials\\phase11_magnetics\\zuun_20260921\\deliverables\\inversion\\block_MAG_B02\\block_MAG_B02_Inversion_Metadata_v01.json",
+      "fit_keys": [
+        "fit",
+        "scalar_normalized_rmse"
+      ]
+    }
+  ],
+  "geochemistry": [
+    {
+      "name": "Sant Uul",
+      "path": "C:\\MINING_PIPELINE_INPUTS\\nergui_undur\\1. Geological Data Acquisition\\4. Geochemistry\\4.2 Laboratory Geochemistry\\02. Processing, QA-QC & Validation\\SGS\\04. Validation Workspace\\Sant Uul\\SANT_FINAL_GEOCHEMISTRY\\01_Master_Database\\SANT_Final_Geochemistry_EPSG32649.csv",
+      "epsg": 32649,
+      "crs_column": "CRS",
+      "sample_id": "Master_ID",
+      "easting": "Easting",
+      "northing": "Northing",
+      "elements": {
+        "Cu": {
+          "laboratory": "SGS_Cu",
+          "raw": "SGS_Cu_Raw",
+          "pxrf": "pXRF_Cu",
+          "unit": "ppm",
+          "pxrf_unit": "ppm"
+        },
+        "Mo": {
+          "laboratory": "SGS_Mo",
+          "raw": "SGS_Mo_Raw",
+          "pxrf": "pXRF_Mo",
+          "unit": "ppm",
+          "pxrf_unit": "ppm"
+        },
+        "W": {
+          "laboratory": "SGS_W",
+          "raw": "SGS_W_Raw",
+          "pxrf": "pXRF_W",
+          "unit": "ppm",
+          "pxrf_unit": "ppm"
+        },
+        "Pb": {
+          "laboratory": "SGS_Pb",
+          "raw": "SGS_Pb_Raw",
+          "pxrf": "pXRF_Pb",
+          "unit": "ppm",
+          "pxrf_unit": "ppm"
+        },
+        "Zn": {
+          "laboratory": "SGS_Zn",
+          "raw": "SGS_Zn_Raw",
+          "pxrf": "pXRF_Zn",
+          "unit": "ppm",
+          "pxrf_unit": "ppm"
+        },
+        "As": {
+          "laboratory": "SGS_As",
+          "raw": "SGS_As_Raw",
+          "pxrf": "pXRF_As",
+          "unit": "ppm",
+          "pxrf_unit": "ppm"
+        },
+        "Au": {
+          "laboratory": "SGS_Au",
+          "raw": "SGS_Au_Raw",
+          "pxrf": "pXRF_Au",
+          "unit": "ppb",
+          "pxrf_unit": "ppm"
+        },
+        "Ag": {
+          "laboratory": "SGS_Ag",
+          "raw": "SGS_Ag_Raw",
+          "pxrf": "pXRF_Ag",
+          "unit": "ppm",
+          "pxrf_unit": "ppm"
+        },
+        "Sn": {
+          "laboratory": "SGS_Sn",
+          "raw": "SGS_Sn_Raw",
+          "pxrf": "pXRF_Sn",
+          "unit": "ppm",
+          "pxrf_unit": "ppm"
+        },
+        "Bi": {
+          "laboratory": "SGS_Bi",
+          "raw": "SGS_Bi_Raw",
+          "pxrf": "pXRF_Bi",
+          "unit": "ppm",
+          "pxrf_unit": "ppm"
+        },
+        "Sb": {
+          "laboratory": "SGS_Sb",
+          "raw": "SGS_Sb_Raw",
+          "pxrf": "pXRF_Sb",
+          "unit": "ppm",
+          "pxrf_unit": "ppm"
+        }
+      }
+    },
+    {
+      "name": "Urtiin Gol",
+      "path": "C:\\MINING_PIPELINE_INPUTS\\nergui_undur\\1. Geological Data Acquisition\\4. Geochemistry\\4.2 Laboratory Geochemistry\\02. Processing, QA-QC & Validation\\SGS\\04. Validation Workspace\\Urtiin Gol\\UT_FINAL_GEOCHEMISTRY\\01_Master_Database\\01_UT_Master_Analytical_Database.xlsx",
+      "sheet": "Master_Sample_Table",
+      "epsg": 32649,
+      "crs_column": "CRS",
+      "sample_id": "Master_ID",
+      "easting": "Easting",
+      "northing": "Northing",
+      "routine_column": "Routine_or_QAQC",
+      "routine_values": [
+        "Routine"
+      ],
+      "elements": {
+        "Cu": {
+          "laboratory": "SGS_Cu_value",
+          "raw": "SGS_Cu_raw",
+          "pxrf": "pXRF_Cu_ppm",
+          "unit": "ppm",
+          "pxrf_unit": "ppm"
+        },
+        "Mo": {
+          "laboratory": "SGS_Mo_value",
+          "raw": "SGS_Mo_raw",
+          "pxrf": "pXRF_Mo_ppm",
+          "unit": "ppm",
+          "pxrf_unit": "ppm"
+        },
+        "W": {
+          "laboratory": "SGS_W_value",
+          "raw": "SGS_W_raw",
+          "pxrf": "pXRF_W_ppm",
+          "unit": "ppm",
+          "pxrf_unit": "ppm"
+        },
+        "Pb": {
+          "laboratory": "SGS_Pb_value",
+          "raw": "SGS_Pb_raw",
+          "pxrf": "pXRF_Pb_ppm",
+          "unit": "ppm",
+          "pxrf_unit": "ppm"
+        },
+        "Zn": {
+          "laboratory": "SGS_Zn_value",
+          "raw": "SGS_Zn_raw",
+          "pxrf": "pXRF_Zn_ppm",
+          "unit": "ppm",
+          "pxrf_unit": "ppm"
+        },
+        "As": {
+          "laboratory": "SGS_As_value",
+          "raw": "SGS_As_raw",
+          "pxrf": "pXRF_As_ppm",
+          "unit": "ppm",
+          "pxrf_unit": "ppm"
+        },
+        "Au": {
+          "laboratory": "SGS_Au_value",
+          "raw": "SGS_Au_raw",
+          "pxrf": "pXRF_Au_ppm",
+          "unit": "ppb",
+          "pxrf_unit": "ppm"
+        },
+        "Ag": {
+          "laboratory": "SGS_Ag_value",
+          "raw": "SGS_Ag_raw",
+          "pxrf": "pXRF_Ag_ppm",
+          "unit": "ppm",
+          "pxrf_unit": "ppm"
+        },
+        "Sn": {
+          "laboratory": "SGS_Sn_value",
+          "raw": "SGS_Sn_raw",
+          "pxrf": "pXRF_Sn_ppm",
+          "unit": "ppm",
+          "pxrf_unit": "ppm"
+        },
+        "Bi": {
+          "laboratory": "SGS_Bi_value",
+          "raw": "SGS_Bi_raw",
+          "pxrf": "pXRF_Bi_ppm",
+          "unit": "ppm",
+          "pxrf_unit": "ppm"
+        },
+        "Sb": {
+          "laboratory": "SGS_Sb_value",
+          "raw": "SGS_Sb_raw",
+          "pxrf": "pXRF_Sb_ppm",
+          "unit": "ppm",
+          "pxrf_unit": "ppm"
+        }
+      }
+    }
+  ],
+  "settings": {
+    "initial_holes": 3,
+    "reserve_holes": 3,
+    "core_size": "HQ"
+  },
+  "limits": [
+    "Zuun proposals use exploration geophysics. Local geochemical support is evaluated within 200 m, not extrapolated from other licence areas.",
+    "IP selection requires DC and conditional IP DOI <=0.4, upper 75% sensitivity and proximity within 100 m of an acquired line. DOI measures reference-model dependence, not spatial resolution.",
+    "Magnetic MVI has no vector DOI; sensitivity and acquisition-footprint filters constrain its use. Scalar and vector models are alternative views, not independent confirmations.",
+    "Magnetic elevations shifted -26 m to undo the magnetic campaign GPS/DEM alignment and share the new IP DEM reference. This is an empirical reference alignment, not a surveyed vertical datum.",
+    "IP 3D core cells are 50 m. Model-cell discretisation, line gaps, assumed remote electrodes and non-uniqueness limit collar/target precision. Metre-rounded collars are design coordinates only.",
+    "L5 section DC reference fits did not establish section DC DOI; the joint 3D DOI comparisons did converge. The joint volume is used for planning.",
+    "Sparse IP is a separate comparison, not an independent survey; profiles retain its values for review. Sparse-model DOI is not estimated.",
+    "Magnetic diurnal coverage is incomplete and no tie-line levelling was available. Remanence can invalidate induced-only interpretations.",
+    "Model-derived dip and strike are geometric hypotheses, not measured mineralised structures. The search tests straight holes and does not predict deviation.",
+    "Competing explanations include graphite, clay or barren sulphides for IP, and unmineralised magnetite-bearing lithologies for magnetics.",
+    "No grade, ore tonnage, true mineralised width or economic viability is inferred. Use initial core logging, assays and downhole surveys to revise reserve holes.",
+    "The isolated two-line MAG-B03 acquisition is mapped but has too few lines for a 3-D magnetic inversion. No subsurface target is inferred there from unmodelled space.",
+    "The refreshed merged magnetic block uses 95.4 m observation averages with 25 m mesh cells. Mesh cell size is not resolving power or collar accuracy.",
+    "The refreshed magnetic MVI fits well below the assumed 2 nT error floor (normalized RMS 0.146). This can reflect conservative error estimates or overfitting; it is not evidence of a uniquely resolved body. The scalar comparison has normalized RMS 0.536."
+  ],
+  "magnetic_campaign_manifest": "C:/MINING_PIPELINE_WORK/nergui_undur/trials/phase11_magnetics/zuun_20260921/deliverables/XV023099_Nergui_Undur_Phase11_Magnetic_Campaign_Manifest_v01.json",
+  "context_rasters": [
+    {
+      "name": "Magnetic residual TMI (nT)",
+      "path": "C:\\MINING_PIPELINE_WORK\\nergui_undur\\trials\\phase11_magnetics\\zuun_20260921\\deliverables\\XV023099_Nergui_Undur_Phase11_Magnetic_Merged_residual_tmi_v01.tif"
+    },
+    {
+      "name": "IP chargeability at 100 m (mV/V)",
+      "path": "C:\\Users\\anand.ts\\Desktop\\NerguiUndur_Zuun_IP_20260921\\inversion\\IP_3D\\IP_3D_Chargeability_Depth_100m_v01.tif"
+    }
+  ],
+  "ip_campaign_manifest": "C:/Users/anand.ts/Desktop/NerguiUndur_Zuun_IP_20260921/XV023099_Nergui_Undur_Phase11_IP_Line_Support_v01.json",
+  "ip_source_roots": [
+    "C:/MINING_PIPELINE_INPUTS/nergui_undur/zuun/IP"
+  ]
+}

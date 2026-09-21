@@ -277,6 +277,7 @@ class QgzLayer:
     map_tip: str | None = None
     #: Complete QML for a value-graduated vector renderer, also usable outside this project.
     renderer_qml: str | None = None
+    label_field: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1256,6 +1257,28 @@ def write_layered_qgz(
         ET.SubElement(maplayer, "id").text = lid
         ET.SubElement(maplayer, "datasource").text = layer_source
         ET.SubElement(maplayer, "layername").text = lyr.name
+        if lyr.label_field is not None:
+            maplayer.set("labelsEnabled", "1")
+            labeling = ET.SubElement(maplayer, "labeling", {"type": "simple"})
+            label_settings = ET.SubElement(labeling, "settings")
+            text_style = ET.SubElement(
+                label_settings,
+                "text-style",
+                {
+                    "fieldName": lyr.label_field,
+                    "isExpression": "0",
+                    "fontFamily": "Arial",
+                    "fontSize": "10",
+                    "fontWeight": "75",
+                    "textColor": "25,25,25,255",
+                },
+            )
+            ET.SubElement(
+                text_style,
+                "text-buffer",
+                {"bufferDraw": "1", "bufferSize": "1", "bufferColor": "255,255,255,255"},
+            )
+            ET.SubElement(label_settings, "placement", {"placement": "0", "dist": "2"})
         if lyr.map_tip is not None:
             if lyr.provider in RASTER_PROVIDERS:
                 raise ValueError("a map tip belongs to a vector layer")

@@ -1,0 +1,594 @@
+"""Joint 3-D DC/IP inversion on a topography-following octree."""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from .contracts import Ip3DResult, Settings3D
+from .geometry import (
+    build_dc_survey,
+    chainage_mapper,
+    classify_array,
+    geometric_factor,
+    ip_survey_from,
+)
+from .inversion import solve_models
+from .quality import assess_readings, qc_summary
+from .readers import read_elrec_bin, receiver_file
+from .results import attach_fit, inversion_metadata
+
+__all__ = ["IP3D_SCOPE", "Ip3DResult", "Settings3D", "invert_lines_3d"]
+
+log = logging.getLogger(__name__)
+
+IP3D_SCOPE = "IP_3D"
+IP3D_SUFFIX = "_Phase11_IP_Inversion_3D"
+LINE_LAYER = "ip3d_line"
+CELL_LAYER = "ip3d_model_cell"
+REMOTE_M = 9.0e4
+CAVEAT = (
+    "3-D DC conductivity followed by linearized IP chargeability with fixed conductivity. "
+    "Separate DC/IP reference-model comparisons measure regularization sensitivity, not resolution. "
+    "Conditional IP DOI does not propagate conductivity uncertainty or establish inter-line continuity."
+)
+
+
+def _next_power_of_two(value: float) -> int:
+    return int(2 ** math.ceil(math.log2(max(value, 1.0))))
+
+
+def _line_readings(ip_support, terrain_of):
+    """Every line with a readable receiver file, its readings placed in 3-D.
+
+    Electrodes take the DEM's elevation, not the station file's: the mesh surface is the DEM,
+    and an electrode a few metres above or below it would be draped there anyway. The station
+    elevations are kept to report how far the two disagree.
+    """
+
+    import pandas as pd
+
+    frames = []
+    line_facts = []
+    for line in ip_support.lines.to_dict("records"):
+        line_id = str(line["line_id"])
+        raw_file = receiver_file(line)
+        stations = ip_support.stations[ip_support.stations["line_id"] == line_id]
+        if raw_file is None:
+            continue
+        if len(stations) < 2:
+            raise ValueError(
+                f"{line_id}: raw acquisition exists but needs at least two located stations"
+            )
+        instrument, frame = read_elrec_bin(raw_file)
+        mapper = chainage_mapper(stations)
+        for end in "abmn":
+            e, n, z_station = mapper(frame[f"x_{end}"].to_numpy(float))
+            z_terrain = np.asarray(terrain_of(e, n), dtype=float)
+            finite_end = (
+                ~frame[f"remote_{end}"].to_numpy(bool) if end in "bn" else np.ones(len(frame), bool)
+            )
+            if not np.isfinite(z_terrain[finite_end]).all():
+                raise ValueError(f"{line_id}: terrain is missing at finite electrode {end.upper()}")
+            frame[f"e_{end}"], frame[f"n_{end}"] = e, n
+            frame[f"z_{end}_terrain"] = z_terrain
+            frame[f"z_{end}_station"] = z_station
+        frame.insert(0, "line_id", line_id)
+        frames.append(frame)
+        offsets = frame["z_a_terrain"] - frame["z_a_station"]
+        line_facts.append(
+            {
+                "line_id": line_id,
+                "source_file": raw_file.name,
+                "array": classify_array(frame),
+                "instrument": instrument,
+                "readings": int(len(frame)),
+                "electrode_spacing_m": float(line.get("electrode_spacing_m") or 0) or None,
+                "station_vs_dem_elevation_median_m": float(np.nanmedian(offsets)),
+                "station_vs_dem_elevation_max_abs_m": float(np.nanmax(np.abs(offsets))),
+            }
+        )
+    if not frames:
+        return None, ()
+    return pd.concat(frames, ignore_index=True), tuple(line_facts)
+
+
+def _electrodes(frame) -> np.ndarray:
+    """Unique electrode positions ``(e, n, z)`` across every line."""
+
+    positions = []
+    for end in "abmn":
+        mask = ~frame[f"remote_{end}"].to_numpy(bool) if end in "bn" else np.ones(len(frame), bool)
+        positions.append(
+            np.c_[
+                frame.loc[mask, f"e_{end}"],
+                frame.loc[mask, f"n_{end}"],
+                frame.loc[mask, f"z_{end}_terrain"],
+            ]
+        )
+    return np.unique(np.round(np.vstack(positions), 3), axis=0)
+
+
+def _build_mesh(frame, electrodes, terrain_of, settings: Settings3D, spacing: float):
+    """A topography-following octree: fine around electrodes, one level coarser between lines."""
+
+    from discretize import TreeMesh
+    from discretize.utils import active_from_xyz
+
+    cell = max(spacing * settings.cell_fraction, 1.0)
+    positions = {end: frame[[f"e_{end}", f"n_{end}"]].to_numpy(float) for end in "abmn"}
+    b = np.where(frame["remote_b"].to_numpy(bool)[:, None], positions["a"], positions["b"])
+    n = np.where(frame["remote_n"].to_numpy(bool)[:, None], positions["m"], positions["n"])
+    separation = np.linalg.norm((positions["a"] + b - positions["m"] - n) / 2, axis=1)
+    depth = max(settings.min_depth_m, settings.depth_fraction * float(separation.max()))
+    x_min, y_min = electrodes[:, 0].min(), electrodes[:, 1].min()
+    x_max, y_max = electrodes[:, 0].max(), electrodes[:, 1].max()
+    pad = settings.padding_m
+    nx = _next_power_of_two((x_max - x_min + 2 * pad) / cell)
+    ny = _next_power_of_two((y_max - y_min + 2 * pad) / cell)
+    origin_x = x_min - pad - ((nx * cell) - (x_max - x_min + 2 * pad)) / 2.0
+    origin_y = y_min - pad - ((ny * cell) - (y_max - y_min + 2 * pad)) / 2.0
+    # The topography over the whole padded footprint, sampled at two cells.
+    step = 2 * cell
+    gx = np.arange(origin_x, origin_x + nx * cell + step, step)
+    gy = np.arange(origin_y, origin_y + ny * cell + step, step)
+    xx, yy = np.meshgrid(gx, gy)
+    zz = np.asarray(terrain_of(xx.ravel(), yy.ravel()), dtype=float)
+    finite = np.isfinite(zz)
+    if not finite.all():
+        zz[~finite] = float(np.nanmedian(zz)) if finite.any() else float(electrodes[:, 2].mean())
+    topo = np.c_[xx.ravel(), yy.ravel(), zz]
+    z_top = float(max(zz.max(), electrodes[:, 2].max())) + 2 * cell
+    z_bottom = float(electrodes[:, 2].min()) - depth - pad
+    nz = _next_power_of_two((z_top - z_bottom) / cell)
+    origin = [origin_x, origin_y, z_top - nz * cell]
+    mesh = TreeMesh(
+        [[(cell, nx)], [(cell, ny)], [(cell, nz)]], origin=origin, diagonal_balance=True
+    )
+    # Surface: two fine cells then two at twice the size, everywhere the mesh has ground.
+    mesh.refine_surface(topo, level=-3, padding_cells_by_level=[2, 2], finalize=False)
+    core_topo = topo[
+        (topo[:, 0] >= x_min - 2 * spacing)
+        & (topo[:, 0] <= x_max + 2 * spacing)
+        & (topo[:, 1] >= y_min - 2 * spacing)
+        & (topo[:, 1] <= y_max + 2 * spacing)
+    ]
+    if len(core_topo) >= 4:
+        mesh.refine_surface(core_topo, level=-1, padding_cells_by_level=[2, 2], finalize=False)
+    # Electrodes: the finest cells around each, so the potential singularity is resolved.
+    mesh.refine_points(electrodes, level=-1, padding_cells_by_level=[4, 4, 2], finalize=False)
+    # The volume under and between the lines, down to the modelled depth, one level coarser:
+    # the ground the data can speak about must not be padding cells.
+    corridor = np.vstack([electrodes, electrodes - np.r_[0.0, 0.0, depth]])
+    mesh.refine_bounding_box(corridor, level=-2, padding_cells_by_level=[2, 2], finalize=False)
+    mesh.finalize()
+    active = active_from_xyz(mesh, topo)
+    return mesh, active, topo, cell, depth
+
+
+def _survey(frame):
+    locations = {
+        end: np.c_[frame[f"e_{end}"], frame[f"n_{end}"], frame[f"z_{end}_terrain"]].astype(float)
+        for end in "abmn"
+    }
+    return build_dc_survey(frame, locations)
+
+
+def _ip_survey_from(survey):
+    return ip_survey_from(survey)
+
+
+def _history(directive) -> dict[str, list[float]]:
+    out: dict[str, list[float]] = {}
+    for name in ("beta", "phi_d", "phi_m"):
+        values = getattr(directive, name, None)
+        try:
+            out[name] = [float(v) for v in (values or [])]
+        except (TypeError, ValueError):
+            out[name] = []
+    return out
+
+
+def invert_lines_3d(
+    ip_support,
+    deliverables: Path,
+    *,
+    data_prefix: str,
+    target_epsg: int,
+    terrain_of,
+    settings: Settings3D = Settings3D(),
+    line_ids: tuple[str, ...] | None = None,
+) -> Ip3DResult | None:
+    """Invert acquired pole, dipole or mixed arrays jointly in 3-D.
+
+    ``ip_support`` is the :class:`ip_survey.IpLineSupport` for the campaign folder;
+    ``terrain_of(eastings, northings)`` is the DEM the magnetic inversion was built against, so
+    both models share one ground. Returns ``None`` when no line can be read.
+    """
+
+    import geopandas as gpd
+    import pandas as pd
+    from shapely.geometry import LineString, MultiPoint
+
+    from mining_pipeline.core import vector_io
+    from mining_pipeline.core.magnetics import bodies as iso_bodies
+
+    if ip_support is None or not len(ip_support.lines):
+        return None
+    frame, line_facts = _line_readings(ip_support, terrain_of)
+    if frame is None:
+        return None
+    if line_ids:
+        frame = frame[frame["line_id"].isin(line_ids)].reset_index(drop=True)
+        line_facts = tuple(f for f in line_facts if f["line_id"] in line_ids)
+    if frame.empty:
+        return None
+    notes: list[str] = []
+    deliverables = Path(deliverables)
+    scope_dir = deliverables / "inversion" / IP3D_SCOPE
+    scope_dir.mkdir(parents=True, exist_ok=True)
+
+    qc = assess_readings(frame, settings)
+    frame = qc[qc["use_dc"]].copy().reset_index(drop=True)
+    if frame.empty:
+        raise ValueError("No valid DC readings after QC")
+    qc_path = deliverables / f"{data_prefix}{IP3D_SUFFIX}_QC_v01.parquet"
+    qc.to_parquet(qc_path, index=False)
+    electrodes = _electrodes(frame)
+    spacings = [f["electrode_spacing_m"] for f in line_facts if f["electrode_spacing_m"]]
+    spacing = float(np.median(spacings)) if spacings else 50.0
+    mesh, active, topo, cell, depth = _build_mesh(frame, electrodes, terrain_of, settings, spacing)
+    n_active = int(active.sum())
+    log.info(
+        "3-D mesh: %s cells, %s active, %g m core cell, %g m depth core, %d lines, %d readings",
+        f"{mesh.nC:,}",
+        f"{n_active:,}",
+        cell,
+        depth,
+        frame["line_id"].nunique(),
+        len(frame),
+    )
+
+    survey, order = _survey(frame)
+    survey.drape_electrodes_on_topography(mesh, active, option="top")
+    frame = frame.iloc[order].reset_index(drop=True)
+    ip_indices = np.flatnonzero(frame["use_ip"].to_numpy(bool))
+    ip_frame = frame.iloc[ip_indices].reset_index(drop=True)
+    ip_dc_survey, ip_order = _survey(ip_frame)
+    if len(ip_frame):
+        ip_dc_survey.drape_electrodes_on_topography(mesh, active, option="top")
+    ip_frame = ip_frame.iloc[ip_order].reset_index(drop=True)
+    ip_indices = ip_indices[ip_order]
+    dobs = frame["r_ohm"].to_numpy(float)
+    physical_geometry = frame.copy()
+    for end in "abmn":
+        physical_geometry[f"x_{end}"] = frame[f"e_{end}"]
+        physical_geometry[f"y_{end}"] = frame[f"n_{end}"]
+        physical_geometry[f"z_{end}"] = frame[f"z_{end}_terrain"]
+    k = geometric_factor(physical_geometry)
+    rho_a = k * dobs
+    positive = rho_a > 0
+    if not positive.all():
+        notes.append(
+            f"{int((~positive).sum())} reading(s) with a negative apparent resistivity kept as measured"
+        )
+    background_rho = float(np.median(rho_a[positive])) if positive.any() else 100.0
+
+    fitted = solve_models(
+        mesh,
+        active,
+        survey,
+        ip_survey_from(ip_dc_survey),
+        frame,
+        ip_frame,
+        settings,
+        background_rho,
+        checkpoint_dir=deliverables / ".ip_cache" / "IP_3D",
+    )
+    sigma, eta = np.exp(fitted.dc.model), fitted.ip.model
+    eta_sparse = fitted.sparse_ip.model if fitted.sparse_ip is not None else None
+    sensitivity_dc, sensitivity_ip = fitted.dc.sensitivity, fitted.ip.sensitivity
+    doi = fitted.ip_doi
+    attach_fit(frame, fitted, ip_indices, k)
+    dc_rms = fitted.dc.metadata["normalised_rms"]
+    ip_rms = fitted.ip.metadata["normalised_rms"]
+    data_path = deliverables / f"{data_prefix}{IP3D_SUFFIX}_Data_v01.parquet"
+    frame.to_parquet(data_path, index=False)
+
+    # ------------------------------------------------------------------ model on the mesh
+    centres = mesh.cell_centers
+    ground = np.asarray(terrain_of(centres[:, 0], centres[:, 1]), dtype=float)
+    depth_below = ground - centres[:, 2]
+    hull = MultiPoint([tuple(p) for p in electrodes[:, :2]]).convex_hull.buffer(2 * spacing)
+    in_core_active = (depth_below[active] >= 0) & (depth_below[active] <= depth)
+    from shapely import contains_xy
+
+    in_core_active &= contains_xy(hull, centres[active, 0], centres[active, 1])
+
+    def full(values: np.ndarray, fill=np.nan) -> np.ndarray:
+        out = np.full(mesh.nC, fill, dtype=float)
+        out[active] = values
+        return out
+
+    models = {
+        "chargeability_mv_v": full(eta * 1000.0),
+        "resistivity_ohm_m": full(1.0 / sigma),
+        "conductivity_s_m": full(sigma),
+        "sensitivity": full(sensitivity_ip),
+        "sensitivity_dc": full(sensitivity_dc),
+        "doi_index": full(doi),
+        "doi_ip_index": full(fitted.ip_doi),
+        "doi_dc_index": full(fitted.dc_doi),
+        "depth_below_surface_m": np.where(active, depth_below, np.nan),
+        "in_core": full(in_core_active.astype(float), 0.0),
+    }
+    if eta_sparse is not None:
+        models["chargeability_sparse_mv_v"] = full(eta_sparse * 1000.0)
+    model_path = scope_dir / f"{IP3D_SCOPE}_Chargeability_Model_v01.vtu"
+    mesh.to_vtk(models=models).cast_to_unstructured_grid().save(str(model_path))
+
+    # ------------------------------------------------------------------ bodies (scene + QGIS)
+    chargeability_mv_v = eta * 1000.0
+    constrained = (
+        np.isfinite(doi) & (doi <= settings.doi_threshold)
+        if np.isfinite(doi).any()
+        else np.ones(n_active, bool)
+    )
+    good = chargeability_mv_v[constrained & in_core_active]
+    threshold = (
+        float(max(settings.chargeable_min_mv_v, np.percentile(good, 90)))
+        if good.size
+        else settings.chargeable_min_mv_v
+    )
+    widths = mesh.h_gridded[active]
+    body_outputs = iso_bodies.write_scope_bodies(
+        centres=centres[active],
+        widths=widths,
+        quantities={"chargeability": chargeability_mv_v},
+        output_dir=scope_dir,
+        scope=IP3D_SCOPE,
+        cell=cell,
+        epsg=target_epsg,
+        terrain_of=terrain_of,
+        levels=settings.body_levels,
+        max_depth_m=depth,
+        footprint_geometry=hull,
+        footprint_basis="convex hull of the inverted electrodes, buffered two electrode spacings",
+        sensitivity={"chargeability": sensitivity_ip},
+        min_sensitivity_percentile=settings.body_min_sensitivity_percentile,
+        absolute_levels_si=(threshold,),
+        doi_index=doi if np.isfinite(doi).any() else None,
+        doi_threshold=settings.doi_threshold,
+        level_unit="mV/V",
+    )
+
+    # ------------------------------------------------------------------ depth slices
+    slices = _write_depth_slices(
+        mesh,
+        models,
+        hull,
+        ground_of=terrain_of,
+        output_dir=scope_dir,
+        cell=cell,
+        depths=settings.slice_depths_m,
+        epsg=target_epsg,
+    )
+
+    # ------------------------------------------------------------------ GeoPackage
+    line_rows = []
+    for facts in line_facts:
+        subset = frame[frame["line_id"] == facts["line_id"]]
+        stations = ip_support.stations[
+            ip_support.stations["line_id"] == facts["line_id"]
+        ].sort_values("station_m")
+        line_rows.append(
+            {
+                **{k: v for k, v in facts.items() if k != "instrument"},
+                "dc_normalised_rms": float(np.sqrt(np.mean(subset["dc_normalised_residual"] ** 2))),
+                "ip_normalised_rms": float(np.sqrt(np.mean(subset["ip_normalised_residual"] ** 2))),
+                "geometry": LineString(
+                    list(zip(stations["easting"], stations["northing"], strict=True))
+                ),
+            }
+        )
+    package = deliverables / f"{data_prefix}{IP3D_SUFFIX}_v01.gpkg"
+    package.unlink(missing_ok=True)
+    vector_io.write_layer(
+        gpd.GeoDataFrame(pd.DataFrame(line_rows), geometry="geometry", crs=f"EPSG:{target_epsg}"),  # ty: ignore[no-matching-overload]
+        package,
+        LINE_LAYER,
+    )
+    core = active.copy()
+    core[active] = in_core_active
+    cells = pd.DataFrame(
+        {
+            "easting": centres[core, 0],
+            "northing": centres[core, 1],
+            "elevation_m": centres[core, 2],
+            "depth_m": depth_below[core],
+            "cell_m": mesh.h_gridded[core, 0],
+            "resistivity_ohm_m": models["resistivity_ohm_m"][core],
+            "chargeability_mv_v": models["chargeability_mv_v"][core],
+            "sensitivity_ip": models["sensitivity"][core],
+            "doi_index": models["doi_index"][core],
+            "doi_dc_index": models["doi_dc_index"][core],
+            "doi_ip_index": models["doi_ip_index"][core],
+        }
+    )
+    if eta_sparse is not None:
+        cells["chargeability_sparse_mv_v"] = models["chargeability_sparse_mv_v"][core]
+    vector_io.write_layer(
+        gpd.GeoDataFrame(
+            cells,
+            geometry=gpd.points_from_xy(cells["easting"], cells["northing"]),
+            crs=f"EPSG:{target_epsg}",
+        ),  # ty: ignore[no-matching-overload]
+        package,
+        CELL_LAYER,
+    )
+
+    # ------------------------------------------------------------------ metadata
+    pairwise = _line_separations(ip_support.stations, tuple(f["line_id"] for f in line_facts))
+    metadata = {
+        "scope": IP3D_SCOPE,
+        "method": (
+            "joint 3-D DC/IP on one topography-following TreeMesh; log-conductivity from V/I with "
+            "sensitivity weighting and beta cooling to the configured data-misfit target, then "
+            "intrinsic chargeability with conductivity fixed (linearised IP, Li & Oldenburg 2000)"
+        ),
+        "lines": list(line_facts),
+        "line_separations_m": pairwise,
+        "cross_line_statement": "The model interpolates between survey lines. DOI alone cannot establish resolution or measured continuity across gaps.",
+        "array": classify_array(frame),
+        "readings": int(len(frame)),
+        "electrodes": int(len(electrodes)),
+        "electrode_spacing_m": spacing,
+        "mesh": {
+            "type": "TreeMesh 3D",
+            "cells": int(mesh.nC),
+            "active_cells": n_active,
+            "core_cell_m": cell,
+            "depth_core_m": depth,
+            "padding_m": settings.padding_m,
+            "solver": fitted.dc.metadata["linear_solver"],
+        },
+        "depth_core_m": depth,
+        **inversion_metadata(
+            fitted, settings, background_rho, in_core_active, mesh.cell_volumes[active]
+        ),
+        "qc": qc_summary(qc),
+        "body_doi_support": "reported_per_body" if np.isfinite(doi).any() else "unknown",
+        "chargeable_threshold_mv_v": threshold,
+        "body_levels_percentile": list(settings.body_levels),
+        # What `bodies_from_models` needs to rebuild the same bodies from the saved model:
+        # the same sensitivity cutoff and the same footprint, or a rebuild contours the whole
+        # active model and every percentile level moves.
+        "display_cutoff": {"min_sensitivity_percentile": settings.body_min_sensitivity_percentile},
+        "footprint_wkt": hull.wkt,
+        "footprint_basis": "convex hull of the inverted electrodes, buffered two electrode spacings",
+        "caveat": CAVEAT,
+        "notes": notes,
+    }
+    metadata_path = scope_dir / f"{IP3D_SCOPE}_Inversion_Metadata_v01.json"
+    metadata_path.write_text(
+        json.dumps(metadata, indent=2, ensure_ascii=False, default=str) + "\n", encoding="utf-8"
+    )
+
+    return Ip3DResult(
+        scope_dir=scope_dir,
+        model=model_path,
+        metadata=metadata_path,
+        geopackage=package,
+        data=data_path,
+        bodies=tuple(body_outputs),
+        slices=tuple(slices),
+        lines=tuple(f["line_id"] for f in line_facts),
+        readings=int(len(frame)),
+        cells=int(mesh.nC),
+        active_cells=n_active,
+        dc_normalised_rms=dc_rms,
+        ip_normalised_rms=ip_rms,
+        chargeable_threshold_mv_v=threshold,
+        notes=tuple(notes),
+        qc=qc_path,
+    )
+
+
+def _line_separations(stations, line_ids: tuple[str, ...]) -> list[dict[str, Any]]:
+    """Nearest distance between each pair of lines, so a reader knows which pairs share ground."""
+
+    from shapely.geometry import LineString
+
+    geoms = {}
+    for line_id in line_ids:
+        part = stations[stations["line_id"] == line_id].sort_values("station_m")
+        if len(part) >= 2:
+            geoms[line_id] = LineString(list(zip(part["easting"], part["northing"], strict=True)))
+    out = []
+    ids = list(geoms)
+    for i, a in enumerate(ids):
+        for b in ids[i + 1 :]:
+            out.append({"lines": [a, b], "nearest_m": round(float(geoms[a].distance(geoms[b])), 1)})
+    return out
+
+
+def _write_depth_slices(
+    mesh, models, footprint, *, ground_of, output_dir: Path, cell: float, depths, epsg: int
+):
+    """Chargeability and resistivity at fixed depths below ground, as GeoTIFFs over the footprint."""
+
+    import rasterio
+    import rasterio.features
+    from affine import Affine
+    from shapely.geometry import mapping
+
+    xmin, ymin, xmax, ymax = footprint.bounds
+    xmin, ymin = np.floor(xmin / cell) * cell, np.floor(ymin / cell) * cell
+    xmax, ymax = np.ceil(xmax / cell) * cell, np.ceil(ymax / cell) * cell
+    width, height = (
+        max(1, int(round((xmax - xmin) / cell))),
+        max(1, int(round((ymax - ymin) / cell))),
+    )
+    transform = Affine(cell, 0.0, xmin, 0.0, -cell, ymax)
+    xx, yy = np.meshgrid(
+        xmin + (np.arange(width) + 0.5) * cell, ymax - (np.arange(height) + 0.5) * cell
+    )
+    flat_x, flat_y = xx.ravel(), yy.ravel()
+    terrain = np.asarray(ground_of(flat_x, flat_y), dtype=float)
+    mask = rasterio.features.rasterize(
+        [(mapping(footprint), 1)],
+        out_shape=(height, width),
+        transform=transform,
+        fill=0,
+        dtype="uint8",
+    ).astype(bool)
+    node_min, node_max = mesh.nodes.min(axis=0), mesh.nodes.max(axis=0)
+    outputs: list[Path] = []
+    for depth in depths:
+        points = np.column_stack((flat_x, flat_y, terrain - depth))
+        inside = np.isfinite(points).all(axis=1) & np.logical_and(
+            points >= node_min, points <= node_max
+        ).all(axis=1)
+        indices = np.zeros(len(points), dtype=int)
+        if inside.any():
+            indices[inside] = np.asarray(mesh.get_containing_cells(points[inside])).reshape(-1)
+        for label, key in (
+            ("Chargeability", "chargeability_mv_v"),
+            ("Resistivity", "resistivity_ohm_m"),
+            ("DOI_IP", "doi_ip_index"),
+            ("DOI_DC", "doi_dc_index"),
+            ("Chargeability_Sparse", "chargeability_sparse_mv_v"),
+        ):
+            if key not in models:
+                continue
+            values = np.full(len(points), np.nan)
+            values[inside] = models[key][indices[inside]]
+            array = values.reshape((height, width)).astype("float32")
+            array[~mask | ~np.isfinite(array)] = -9999.0
+            if not np.any(array != -9999.0):
+                continue
+            path = output_dir / f"{IP3D_SCOPE}_{label}_Depth_{int(depth):03d}m_v01.tif"
+            with rasterio.open(
+                path,
+                "w",
+                driver="GTiff",
+                height=height,
+                width=width,
+                count=1,
+                dtype="float32",
+                crs=f"EPSG:{epsg}",
+                transform=transform,
+                nodata=-9999.0,
+                compress="deflate",
+                predictor=3,
+                tiled=True,
+            ) as writer:
+                writer.write(array, 1)
+                writer.update_tags(DEPTH_BELOW_GROUND_M=f"{depth:g}", QUANTITY=key, CAVEAT=CAVEAT)
+            outputs.append(path)
+    return tuple(outputs)

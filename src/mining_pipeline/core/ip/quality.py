@@ -1,0 +1,211 @@
+"""Measurement quality and uncertainty for DC and IP observations."""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+
+MONOTONE_FRACTION_FLOOR = 0.5
+
+
+def decay_diagnostics(frame):
+    """Describe decay shape; the legacy ``physical`` column is a heuristic QC flag.
+
+    Rising or negative windows can have instrumental, noise or physical causes. These
+    diagnostics alone neither identify an artefact nor justify deleting a measurement.
+    """
+
+    import numpy as np
+    import pandas as pd
+
+    if frame is None or not len(frame) or "window_m_mv_v" not in frame:
+        return pd.DataFrame(
+            columns=[
+                "reading",
+                "windows",
+                "monotone_fraction",
+                "early_mv_v",
+                "late_mv_v",
+                "decay_ratio",
+                "has_negative_window",
+                "rises",
+                "physical",
+            ]
+        )
+    # Each curve is assessed at its own length. Truncating every reading to the shortest one
+    # in the file would compute a twenty-window decay from two windows, collapsing its ratio
+    # toward 1.0 and turning a clean decay into a borderline call; and one blank window cell
+    # would make the stack ragged and lose the diagnostic for every other reading.
+    curves = [_windows(value) for value in frame["window_m_mv_v"]]
+    if not any(len(curve) >= 2 for curve in curves):
+        raise ValueError("decay windows are absent or too short to assess")
+    rows = []
+    for curve in curves:
+        values = np.asarray(curve, dtype=float)
+        if values.size < 2:
+            # A reading whose windows are missing or unreadable is reported as unassessable
+            # rather than dropped: the count of readings has to keep matching the file.
+            rows.append((values.size, np.nan, np.nan, np.nan, np.nan, False, False, False))
+            continue
+        steps = np.diff(values)
+        span = max(1, min(3, values.size // 2))
+        early = float(values[:span].mean())
+        late = float(values[-span:].mean())
+        monotone = float((steps <= 0).sum() / steps.size)
+        negative = bool((values < 0).any())
+        rises = bool(late > early)
+        rows.append(
+            (
+                int(values.size),
+                monotone,
+                early,
+                late,
+                float(early / late) if late != 0 else np.nan,
+                negative,
+                rises,
+                (not negative) and (not rises) and monotone >= MONOTONE_FRACTION_FLOOR,
+            )
+        )
+    columns = (
+        "windows",
+        "monotone_fraction",
+        "early_mv_v",
+        "late_mv_v",
+        "decay_ratio",
+        "has_negative_window",
+        "rises",
+        "physical",
+    )
+    table = pd.DataFrame(rows, columns=list(columns))
+    table.insert(0, "reading", list(frame.get("reading", pd.RangeIndex(len(frame)))))
+    return table
+
+
+def _windows(value) -> list[float]:
+    """The receiver's per-window chargeabilities, however they were carried.
+
+    ``read_elrec_bin`` serialises them as JSON so the frame stays writable to parquet, so a
+    reader that has been through a round trip holds text where the parser held floats.
+    """
+
+    if isinstance(value, str):
+        try:
+            return [float(v) for v in json.loads(value)]
+        except (TypeError, ValueError):
+            return []
+    try:
+        return [float(v) for v in value]
+    except TypeError:
+        return []
+
+
+def _ip_standard_deviation(frame, eta_obs, settings):
+    """Chargeability error from relative error, a floor and q with verified mV/V units."""
+
+    relative = settings.ip_relative_error * np.abs(eta_obs)
+    floor = settings.ip_noise_floor_mv_v / 1000.0
+    if "q" in frame:
+        q = np.abs(frame["q"].to_numpy(float)) / 1000.0
+        q = np.where(np.isfinite(q), q, floor)
+    else:
+        q = np.full(np.shape(eta_obs), floor)
+    if "q_unit" in frame:
+        q = np.where(frame["q_unit"].to_numpy() == "mV/V", q, floor)
+    else:
+        q = np.full(np.shape(eta_obs), floor)
+    scale = frame["ip_error_factor"].to_numpy(float) if "ip_error_factor" in frame else 1.0
+    return (relative + np.maximum(q, floor)) * scale
+
+
+def dc_standard_deviation(frame, settings):
+    values = frame["r_ohm"].to_numpy(float)
+    floor = max(settings.dc_noise_floor_fraction * float(np.median(np.abs(values))), 1e-12)
+    uncertainty = np.hypot(settings.dc_relative_error * np.abs(values), floor)
+    if "r_std_ohm" in frame:
+        supplied = frame["r_std_ohm"].to_numpy(float)
+        uncertainty = np.where(np.isfinite(supplied) & (supplied > 0), supplied, uncertainty)
+    return uncertainty, floor
+
+
+def assess_readings(readings, settings):
+    """Record QC decisions for every datum; decay-shape warnings increase IP uncertainty."""
+    frame = readings.copy().reset_index(drop=True)
+    valid_dc = np.isfinite(frame["r_ohm"].to_numpy(float))
+    if "iab_ma" in frame:
+        current = frame["iab_ma"].to_numpy(float)
+        valid_dc &= np.isfinite(current) & (np.abs(current) > 0)
+    if "overload" in frame:
+        valid_dc &= ~frame["overload"].fillna(False).to_numpy(bool)
+    for end in "abmn":
+        remote = (
+            frame[f"remote_{end}"].to_numpy(bool) if end in "bn" else np.zeros(len(frame), bool)
+        )
+        for axis in "xyz":
+            if f"{axis}_{end}" in frame:
+                valid_dc &= remote | np.isfinite(frame[f"{axis}_{end}"].to_numpy(float))
+    # Colocated current/potential electrodes have a singular point-electrode response.
+    for current_end in "ab":
+        for receiver_end in "mn":
+            remote = np.zeros(len(frame), bool)
+            for end in (current_end, receiver_end):
+                if end in "bn":
+                    remote |= frame[f"remote_{end}"].to_numpy(bool)
+            distance2 = sum(
+                (
+                    frame[f"{axis}_{current_end}"].to_numpy(float)
+                    - frame[f"{axis}_{receiver_end}"].to_numpy(float)
+                )
+                ** 2
+                for axis in "xyz"
+                if f"{axis}_{current_end}" in frame and f"{axis}_{receiver_end}" in frame
+            )
+            valid_dc &= remote | (distance2 > 1e-12)
+    valid_ip = valid_dc & np.isfinite(frame["m_mv_v"].to_numpy(float))
+    low_voltage = np.zeros(len(frame), bool)
+    if "vp_mv" in frame:
+        voltage = np.abs(frame["vp_mv"].to_numpy(float))
+        low_voltage = ~np.isfinite(voltage) | (voltage <= settings.minimum_primary_voltage_mv)
+        valid_ip &= ~low_voltage
+    frame["use_dc"], frame["use_ip"] = valid_dc, valid_ip
+    frame["qc_reason"] = np.where(
+        ~valid_dc,
+        "invalid_dc_or_geometry",
+        np.where(~valid_ip, "invalid_ip_or_primary_voltage", ""),
+    )
+    frame["decay_assessed"] = False
+    frame["decay_warning"] = False
+    if "window_m_mv_v" in frame:
+        try:
+            decay = decay_diagnostics(frame)
+        except ValueError:
+            decay = None
+        if decay is not None and len(decay):
+            assessed = (decay["windows"].to_numpy() >= 2) & np.isfinite(
+                decay["early_mv_v"].to_numpy()
+            )
+            if "windows_ms" in frame:
+                assessed &= np.asarray(
+                    [sum(v > 0 for v in _windows(w)) >= 2 for w in frame["windows_ms"]]
+                )
+            frame["decay_assessed"] = assessed
+            frame["decay_warning"] = assessed & ~decay["physical"].to_numpy(bool)
+            frame["decay_monotone_fraction"] = decay["monotone_fraction"].to_numpy(float)
+    frame["ip_error_factor"] = np.where(
+        frame["decay_warning"], settings.decay_warning_error_factor, 1.0
+    )
+    frame.loc[frame["decay_warning"] & frame["use_ip"], "qc_reason"] = (
+        "decay_shape_warning_downweighted"
+    )
+    return frame
+
+
+def qc_summary(frame):
+    return {
+        "input_readings": len(frame),
+        "dc_used": int(frame["use_dc"].sum()),
+        "ip_used": int(frame["use_ip"].sum()),
+        "decays_assessed": int(frame["decay_assessed"].sum()),
+        "decay_warnings": int(frame["decay_warning"].sum()),
+        "policy": "Invalid numerical data/geometry and receiver overload excluded; decay warnings retained with increased IP uncertainty; negative values alone are not rejected.",
+    }

@@ -169,7 +169,12 @@ def inverted(tmp_path_factory):
     out = tmp_path / "deliverables"
     out.mkdir()
     settings = ip_inversion_3d.Settings3D(
-        padding_m=250.0, min_depth_m=80.0, max_iterations=12, doi=False, slice_depths_m=(30.0,)
+        padding_m=250.0,
+        min_depth_m=80.0,
+        max_iterations=12,
+        doi=False,
+        sparse_ip=True,
+        slice_depths_m=(30.0,),
     )
     result = ip_inversion_3d.invert_lines_3d(
         support,
@@ -235,6 +240,56 @@ def test_the_products_take_the_shape_the_scene_and_project_read(inverted):
     assert result.geopackage.is_file()
     assert result.data.is_file()
     assert any(p.name.endswith("_Depth_030m_v01.tif") for p in result.slices)
+    import pandas as pd
+
+    fitted_data = pd.read_parquet(result.data)
+    sparse = metadata["ip_sparse"]
+    assert sparse is not None
+    assert sparse["normalised_rms"] == pytest.approx(
+        float(np.sqrt(np.mean(fitted_data.ip_sparse_normalised_residual**2)))
+    )
+    assert any("Chargeability_Sparse" in path.name for path in result.slices)
+
+    import zipfile
+    from xml.etree import ElementTree as ET
+
+    import geopandas as gpd
+
+    from mining_pipeline.core.ip.survey import IpLineSupport
+    from mining_pipeline.products.ip import write_delivery
+
+    support = IpLineSupport(
+        lines=gpd.read_file(result.geopackage, layer="ip3d_line"),
+        stations=gpd.GeoDataFrame(),
+        readings=gpd.GeoDataFrame(),
+    )
+    outputs = write_delivery(
+        out, prefix="XV_Test", project_name="Test IP", epsg=EPSG, support=support, volume=result
+    )
+    assert all(path.is_file() for path in outputs)
+    scene = next(path for path in outputs if path.suffix == ".html")
+    assert scene.name == "XV_Test_IP_3D_Scene.html"
+    assert "Joint DC/IP inversion" in scene.read_text(encoding="utf-8")
+    from mining_pipeline.core.ip.campaign import write_run_inventory
+
+    inventory_path = write_run_inventory(out, "XV_Test", roots=[out.parent / "IP"])
+    inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
+    assert inventory["fit_status"]["3D"]["ip_sparse"] == sparse["status"]
+    assert scene.name in inventory["products"]
+    # A report refresh preserves source provenance and inventories the actual saved volume.
+    write_run_inventory(out, "XV_Test")
+    assert json.loads(inventory_path.read_text(encoding="utf-8")) == inventory
+    assert result.model.relative_to(out).as_posix() in inventory["products"]
+    project = next(path for path in outputs if path.suffix == ".qgz")
+    with zipfile.ZipFile(project) as archive:
+        xml = ET.fromstring(
+            archive.read(next(name for name in archive.namelist() if name.endswith(".qgs")))
+        )
+    for layer in xml.findall(".//projectlayers/maplayer"):
+        source = layer.findtext("datasource")
+        assert source is not None
+        path = (out / source.split("|")[0]).resolve()
+        assert path.is_file()
 
 
 def test_the_target_table_reads_the_3d_chargeability_scope_with_the_electrical_caveat(inverted):

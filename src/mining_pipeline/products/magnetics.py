@@ -998,11 +998,11 @@ def _ip_inversion_qgis_layers(project_path: Path, output_dir, prefix: str):
             zones = _per_line(
                 layer,
                 _line_ids(package, layer_name),
-                "chargeable zone (inverted, inside DOI)",
+                "chargeable zone (inverted; inspect DOI support)",
                 symbol=qgis_project.polygon_fill("250,200,40,110", "200,140,0,255", 0.5),
                 map_tip=(
                     '[% "zone_id" %]: [% round("depth_from_m") %]-[% round("depth_to_m") %] m below ground, '
-                    'up to [% round("chargeability_max_mv_v", 1) %] mV/V, resistivity ~[% round("resistivity_median_ohm_m") %] ohm-m'
+                    'up to [% round("chargeability_max_mv_v", 1) %] mV/V, resistivity ~[% round("resistivity_median_ohm_m") %] ohm-m; DOI support [% "doi_support" %]'
                 ),
                 read_only=True,
             )

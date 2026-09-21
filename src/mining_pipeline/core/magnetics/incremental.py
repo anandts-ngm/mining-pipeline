@@ -1,0 +1,232 @@
+"""Refresh changed inversion scopes while retaining demonstrably identical inputs."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+from dataclasses import asdict, replace
+from pathlib import Path
+
+import geopandas as gpd
+import numpy as np
+
+from mining_pipeline.core.magnetics import inversion
+from mining_pipeline.core.magnetics.contracts import CampaignSettings
+
+
+def prepared_digest(prepared, resolution, depth, geometry):
+    digest = hashlib.sha256()
+    for name in (
+        "locations",
+        "topography",
+        "observed",
+        "uncertainty",
+        "amplitude",
+        "inclination",
+        "declination",
+    ):
+        values = np.ascontiguousarray(prepared[name], dtype="<f8")
+        digest.update(name.encode())
+        digest.update(str(values.shape).encode())
+        digest.update(values.tobytes())
+    digest.update(np.asarray([*resolution, depth], dtype="<f8").tobytes())
+    if geometry is not None:
+        digest.update(geometry.normalize().wkb)
+    return digest.hexdigest()
+
+
+def equivalent_prepared(left, right):
+    """Allow only floating-point cancellation, far below sensor/coordinate precision."""
+    for key in (
+        "locations",
+        "topography",
+        "observed",
+        "uncertainty",
+        "amplitude",
+        "inclination",
+        "declination",
+    ):
+        a, b = np.asarray(left[key]), np.asarray(right[key])
+        if a.shape != b.shape or not np.allclose(a, b, atol=1e-7, rtol=0):
+            return False
+    return True
+
+
+def _copy_scope(source, destination, old_name, new_name):
+    shutil.copytree(source, destination, dirs_exist_ok=True)
+    if old_name != new_name:
+        for item in sorted(destination.rglob("*")):
+            if item.is_file() and item.suffix == ".json":
+                item.write_text(
+                    item.read_text(encoding="utf-8").replace(old_name, new_name), encoding="utf-8"
+                )
+            if item.is_file() and old_name in item.name:
+                item.replace(item.with_name(item.name.replace(old_name, new_name)))
+
+
+def _campaign(root):
+    manifests = list(Path(root).glob("*_Magnetic_Campaign_Manifest_v01.json"))
+    if len(manifests) != 1:
+        raise ValueError(f"expected one magnetic campaign manifest in {root}")
+    document = json.loads(manifests[0].read_text(encoding="utf-8"))
+    package = Path(root) / (
+        manifests[0].name.replace("Campaign_Manifest_v01.json", "Campaign_Data_v01.gpkg")
+    )
+    layers = set(gpd.list_layers(package).name)
+    frames = {
+        name: gpd.read_file(package, layer=name) if name in layers else None
+        for name in (
+            "magnetic_observations_10hz",
+            "survey_coverage",
+            "ground_magnetic_observations",
+            "ground_magnetic_coverage",
+        )
+    }
+    return manifests[0], document, frames
+
+
+def _scopes(frames, settings, dem):
+    scopes = []
+    air = frames["magnetic_observations_10hz"]
+    if air is not None and len(air):
+        scopes.extend(
+            inversion._regional_inversion_scopes(air, frames["survey_coverage"], settings)[0]
+        )
+    ground = frames["ground_magnetic_observations"]
+    if ground is not None and len(ground):
+        ground = inversion.ground_inversion_frame(ground, dem_path=dem, settings=settings)
+        scopes.extend(
+            inversion._ground_inversion_scopes(
+                ground, frames["ground_magnetic_coverage"], settings
+            )[0]
+        )
+    return scopes
+
+
+def refresh(campaign: Path, *, previous: Path | None, dem: Path, maximum_observations=4000):
+    manifest_path, document, frames = _campaign(campaign)
+    settings = replace(
+        CampaignSettings(**document["settings"]),
+        inversion_mode="both",
+        max_inversion_observations=maximum_observations,
+        depth_of_investigation=True,
+        inversion_observation_selection="block",
+    )
+    old_scopes = {}
+    old_settings = None
+    if previous is not None:
+        _, old_document, old_frames = _campaign(previous)
+        old_settings = CampaignSettings(**old_document["settings"])
+        old_scopes = {s[0]: s for s in _scopes(old_frames, old_settings, dem)}
+    decisions = []
+    selected = []
+    numerical_settings = (
+        "target_depth_m",
+        "dem_vertical_offset_m",
+        "inversion_noise_floor_nt",
+        "inversion_max_iterations",
+        "inversion_irls_iterations",
+        "depth_of_investigation",
+        "doi_reference_susceptibility_si",
+        "doi_threshold",
+        "ground_sensor_height_m",
+    )
+    old_prepared = (
+        {name: inversion._prepare(scope[1], old_settings) for name, scope in old_scopes.items()}
+        if old_settings is not None
+        else {}
+    )
+    for name, frame, depth, regional, geometry in _scopes(frames, settings, dem):
+        prepared = inversion._prepare(frame, settings)
+        resolution = inversion._mesh_resolution(frame, regional=regional)
+        current_hash = prepared_digest(prepared, resolution, depth, geometry)
+        old_hash = None
+        # Block numbering can change when new flights connect formerly separate blocks.
+        old = next(
+            (
+                candidate
+                for candidate in old_scopes.values()
+                if candidate[2] == depth
+                and candidate[3] == regional
+                and candidate[4].equals_exact(geometry, tolerance=1e-6, normalize=True)
+                and equivalent_prepared(prepared, old_prepared[candidate[0]])
+            ),
+            None,
+        )
+        if old is not None and old_settings is not None:
+            old_hash = prepared_digest(
+                old_prepared[old[0]],
+                inversion._mesh_resolution(old[1], regional=old[3]),
+                old[2],
+                old[4],
+            )
+        old_dir = (
+            Path(previous) / "inversion" / old[0]
+            if previous is not None and old is not None
+            else None
+        )
+        reusable = (
+            old is not None
+            and np.allclose(
+                resolution, inversion._mesh_resolution(old[1], regional=old[3]), atol=1e-7, rtol=0
+            )
+            and old_settings is not None
+            and all(getattr(settings, k) == getattr(old_settings, k) for k in numerical_settings)
+            and old_dir is not None
+            and any(old_dir.glob("*MVI*Model*.vtu"))
+            and any(old_dir.glob("*Scalar*Model*.vtu"))
+            and any(old_dir.glob("*Inversion_Metadata*.json"))
+        )
+        if reusable:
+            _copy_scope(old_dir, Path(campaign) / "inversion" / name, old[0], name)
+        else:
+            selected.append(name)
+        decisions.append(
+            {
+                "scope": name,
+                "previous_scope": old[0] if old is not None else None,
+                "action": "REUSED" if reusable else "PENDING_INVERSION",
+                "prepared_sha256": current_hash,
+                "previous_prepared_sha256": old_hash,
+                "observations": len(prepared["observed"]),
+            }
+        )
+        print(
+            f"{name}: {'reuse' if reusable else 'invert'} {len(prepared['observed'])} observations",
+            flush=True,
+        )
+    (Path(campaign) / "Inversion_Refresh.json").write_text(
+        json.dumps(decisions, indent=2) + "\n", encoding="utf-8"
+    )
+    if selected:
+        _, metrics = inversion.run_inversions(
+            frames["magnetic_observations_10hz"],
+            None,
+            Path(campaign) / "inversion",
+            settings,
+            mode="both",
+            coverage=frames["survey_coverage"],
+            dem_path=dem,
+            ground_observations=frames["ground_magnetic_observations"],
+            ground_coverage=frames["ground_magnetic_coverage"],
+            scope_names=selected,
+            context={
+                "campaign_status": document["status"],
+                "inversion_uncertainty_basis": "block-averaged observations; explicit error floor",
+                "data_gaps": document.get("data_gaps", []),
+            },
+        )
+        document["metrics"].update(metrics)
+        for decision in decisions:
+            if decision["scope"] in selected:
+                decision["action"] = "REINVERTED"
+    (Path(campaign) / "Inversion_Refresh.json").write_text(
+        json.dumps(decisions, indent=2) + "\n", encoding="utf-8"
+    )
+    document["settings"] = asdict(settings)
+    document["checks"]["inversion_completed"] = True
+    document["stage"] = "INVERSION_READY"
+    document["inversion_refresh"] = decisions
+    manifest_path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    return decisions

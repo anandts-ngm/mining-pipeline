@@ -1,0 +1,361 @@
+"""Scientific contracts independent of a particular delivered survey."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from mining_pipeline.core.ip.contracts import InversionSettings, Settings3D
+from mining_pipeline.core.ip.depth_of_investigation import reference_pair, volume_fraction
+from mining_pipeline.core.ip.geometry import build_dc_survey, geometric_factor, ip_survey_from
+from mining_pipeline.core.ip.misfit import HuberDataMisfit
+from mining_pipeline.core.ip.quality import assess_readings, dc_standard_deviation
+from mining_pipeline.core.ip.solvers import FitResult, fit_metrics
+
+
+def mixed_readings():
+    # One A/B source has both pole and dipole receivers; observation order is intentionally mixed.
+    return pd.DataFrame(
+        {
+            "x_a": [0.0, 0.0, 0.0, 20.0],
+            "x_b": [100.0, 100.0, 100.0, 99999.0],
+            "x_m": [30.0, 40.0, 50.0, 60.0],
+            "x_n": [60.0, 99999.0, 70.0, 99999.0],
+            "remote_b": [False, False, False, True],
+            "remote_n": [False, True, False, True],
+            "r_ohm": [1.0, 2.0, 3.0, 4.0],
+            "m_mv_v": [5.0, 6.0, 7.0, 8.0],
+        }
+    )
+
+
+def test_mixed_array_geometry_matches_analytic_halfspace_and_data_order():
+    from simpeg.electromagnetics.static import resistivity as dc
+
+    frame = mixed_readings()
+    locations = {end: np.c_[frame[f"x_{end}"], np.zeros((len(frame), 2))] for end in "abmn"}
+    survey, order = build_dc_survey(frame, locations)
+    assert order.tolist() == [1, 0, 2, 3]
+    assert len(survey.source_list) == 2
+    assert len(survey.source_list[0].receiver_list) == 2
+    predicted = []
+    rho = 120.0
+    for source in survey.source_list:
+        currents = (
+            [(source.location, 1)]
+            if isinstance(source, dc.sources.Pole)
+            else [(source.location[0], 1), (source.location[1], -1)]
+        )
+        for receiver in source.receiver_list:
+            electrodes = (
+                [(receiver.locations, 1)]
+                if isinstance(receiver, dc.receivers.Pole)
+                else [(receiver.locations[0], 1), (receiver.locations[1], -1)]
+            )
+            value = np.zeros(receiver.nD)
+            for position, polarity in currents:
+                for points, sign in electrodes:
+                    value += (
+                        rho
+                        / (2 * np.pi)
+                        * polarity
+                        * sign
+                        / np.linalg.norm(points - position, axis=1)
+                    )
+            predicted.extend(value)
+    assert np.asarray(predicted) == pytest.approx(
+        rho / geometric_factor(frame.iloc[order]), rel=1e-12
+    )
+    ip_survey = ip_survey_from(survey)
+    assert ip_survey.nD == survey.nD == len(frame)
+    assert [type(src).__name__ for src in ip_survey.source_list] == ["Dipole", "Pole"]
+    assert all(
+        rx.data_type == "apparent_chargeability"
+        for src in ip_survey.source_list
+        for rx in src.receiver_list
+    )
+
+
+def test_dc_uncertainties_and_fit_use_the_identical_quadrature_model():
+    from simpeg import data
+
+    frame = mixed_readings()
+    settings = InversionSettings()
+    std, floor = dc_standard_deviation(frame, settings)
+    locations = {end: np.c_[frame[f"x_{end}"], np.zeros(len(frame))] for end in "abmn"}
+    survey, _ = build_dc_survey(frame, locations)
+    conventional = data.Data(
+        survey,
+        dobs=frame.r_ohm.to_numpy(),
+        relative_error=settings.dc_relative_error,
+        noise_floor=floor,
+    )
+    np.testing.assert_allclose(std, conventional.standard_deviation)
+    metrics = fit_metrics(
+        frame.r_ohm, frame.r_ohm + std, std, iterations=4, limit=10, settings=settings
+    )
+    assert metrics["normalised_rms"] == pytest.approx(1)
+    assert metrics["phi_d"] == pytest.approx(len(frame))
+    assert metrics["status"] == "FIT_TARGET_REACHED"
+
+
+def test_qc_retains_negative_measurements_and_preserves_dc_when_ip_invalid():
+    frame = mixed_readings()
+    frame["m_mv_v"] = [-2.0, np.nan, 7.0, 8.0]
+    frame["overload"] = [False, False, True, False]
+    frame["window_m_mv_v"] = [[1, -0.2, -0.4], [8, 5, 3], [1, 2, 3], [4, 3, 2]]
+    result = assess_readings(frame, InversionSettings())
+    assert result.use_dc.tolist() == [True, True, False, True]
+    assert result.use_ip.tolist() == [True, False, False, True]
+    assert result.loc[0, "ip_error_factor"] == 3
+    assert result.loc[0, "m_mv_v"] == -2
+    assert result.loc[1, "qc_reason"] == "invalid_ip_or_primary_voltage"
+
+
+def test_unknown_q_units_do_not_change_chargeability_errors():
+    from mining_pipeline.core.ip.quality import _ip_standard_deviation
+
+    frame = pd.DataFrame({"q": [30.0, 30.0], "q_unit": ["unknown", "mV/V"]})
+    std = _ip_standard_deviation(frame, np.full(2, 0.005), InversionSettings())
+    assert std[0] == pytest.approx(0.00035)
+    assert std[1] == pytest.approx(0.03015)
+    unspecified = _ip_standard_deviation(
+        frame.drop(columns="q_unit"), np.full(2, 0.005), InversionSettings()
+    )
+    np.testing.assert_allclose(unspecified, 0.00035)
+
+
+def test_reference_comparison_is_unavailable_if_either_fit_fails():
+    good = FitResult(
+        np.array([1.0, 2.0]),
+        np.zeros(2),
+        np.ones(2),
+        {"status": "FIT_TARGET_REACHED", "phi_d": 2.0, "target_phi_d": 2},
+    )
+    bad = replace(good, metadata={**good.metadata, "status": "ITERATION_LIMIT"})
+    values, meta = reference_pair(good, bad, 0, 2, quantity="chargeability")
+    assert np.isnan(values).all() and not meta["usable"]
+    values, meta = reference_pair(
+        good, replace(good, model=np.array([1.2, 3.0])), 0, 2, quantity="chargeability"
+    )
+    np.testing.assert_allclose(values, [0.1, 0.5])
+    assert volume_fraction(values, np.ones(2, bool), [1, 9], 0.4) == pytest.approx(0.1)
+
+
+def test_huber_gradient_and_outlier_influence():
+    from scipy.optimize._numdiff import approx_derivative
+    from simpeg import data, maps, simulation, survey
+
+    operator = np.array([[1.0, 2.0], [2.0, -1.0], [1.0, 1.0]])
+    sim = simulation.LinearSimulation(G=operator, model_map=maps.IdentityMap(nP=2))
+    observations = data.Data(survey.BaseSurvey([]), dobs=np.zeros(0))
+    observations = data.Data(
+        sim.survey, dobs=np.array([0.0, 0.0, 100.0]), standard_deviation=np.ones(3)
+    )
+    misfit = HuberDataMisfit(data=observations, simulation=sim)
+    model = np.array([0.1, 0.2])
+    numerical = approx_derivative(lambda m: np.array([misfit(m)]), model).ravel()
+    np.testing.assert_allclose(misfit.deriv(model), numerical, atol=1e-6)
+    assert np.linalg.norm(misfit.deriv(model)) < 20
+    direction = np.array([0.7, -0.2])
+    assert direction @ misfit.deriv2(model, direction) > 0
+
+
+@pytest.mark.parametrize("settings", [InversionSettings, Settings3D])
+def test_invalid_settings_are_rejected(settings):
+    for kwargs in (
+        {"eta_upper": 2},
+        {"data_loss": "arbitrary"},
+        {"doi_reference_factor": 1},
+        {"conductivity_min": 20},
+    ):
+        with pytest.raises(ValueError):
+            settings(**kwargs)
+
+
+def test_raw_only_line_and_mismatched_receiver_name_are_consumed(tmp_path):
+    from mining_pipeline.core.ip.survey import (
+        build_ip_line_support,
+        discover_ip_lines,
+        load_ip_support,
+    )
+    from tests.test_ip_survey import _write_line
+
+    folder = _write_line(tmp_path / "raw", "ZN-L4")
+    (folder / "ZN-L4_data.xlsx").unlink()
+    (folder / "ZN-L4.bin").rename(folder / "L4.bin")
+    found = discover_ip_lines(folder)
+    assert len(found) == 1 and found[0].readings is None
+    assert found[0].raw_binary is not None and found[0].raw_binary.name == "L4.bin"
+    support = build_ip_line_support(folder, tmp_path / "out", data_prefix="Test", target_epsg=32649)
+    assert support is not None and support.line_count == 1 and support.block_count == 0
+    loaded = load_ip_support(tmp_path / "out", "Test")
+    assert loaded is not None and loaded.line_count == 1
+
+
+def test_different_acquisitions_sharing_line_id_are_not_silently_dropped(tmp_path):
+    from mining_pipeline.core.ip.survey import discover_ip_lines
+    from tests.test_ip_survey import _write_line
+
+    _write_line(tmp_path / "one", "T1")
+    second = _write_line(tmp_path / "two", "T1")
+    with (second / "T1.bin").open("ab") as stream:
+        stream.write(b"different acquisition")
+    with pytest.raises(ValueError, match="Different acquisitions"):
+        discover_ip_lines(tmp_path)
+
+
+def test_reciprocal_error_preserves_polarity_and_missing_pairs():
+    from mining_pipeline.core.ip.reciprocity import reciprocal_diagnostics
+
+    frame = pd.DataFrame(
+        {
+            "x_a": [0.0, 30.0, 30.0, 0.0],
+            "x_b": [100.0, 60.0, 60.0, 100.0],
+            "x_m": [30.0, 0.0, 100.0, 40.0],
+            "x_n": [60.0, 100.0, 0.0, 70.0],
+            "remote_b": False,
+            "remote_n": False,
+            "r_ohm": [2.0, 2.2, -2.2, 3.0],
+        }
+    )
+    rows, summary = reciprocal_diagnostics(frame)
+    assert rows.has_dc_reciprocal.tolist() == [True, True, True, False]
+    np.testing.assert_allclose(rows.dc_reciprocal_relative_error.iloc[:3], 0.2 / 2.1)
+    assert summary["paired_observations"] == 3
+    assert np.isnan(rows.dc_reciprocal_relative_error.iloc[-1])
+
+
+@pytest.mark.parametrize("dimension", [2, 3])
+def test_numerical_forward_response_matches_homogeneous_halfspace(dimension):
+    from discretize import TreeMesh
+    from simpeg import maps
+    from simpeg.electromagnetics.static import resistivity as dc
+
+    frame = mixed_readings()
+    mesh = TreeMesh(
+        [[(5.0, 256)]] * dimension,
+        origin=[-500.0, -1280.0] if dimension == 2 else [-500.0, -600.0, -1280.0],
+        diagonal_balance=True,
+    )
+    locations = {
+        end: np.c_[frame[f"x_{end}"], np.zeros((len(frame), dimension - 1))] for end in "abmn"
+    }
+    survey, order = build_dc_survey(frame, locations)
+    finite_electrodes = np.vstack(
+        [locations["a"], locations["m"], locations["b"][:3], locations["n"][[0, 2]]]
+    )
+    mesh.refine_points(
+        finite_electrodes, level=-1, padding_cells_by_level=[4, 4, 3], finalize=False
+    )
+    mesh.finalize()
+    simulation_class = dc.Simulation2DNodal if dimension == 2 else dc.Simulation3DNodal
+    sim = simulation_class(mesh, survey=survey, sigmaMap=maps.IdentityMap(nP=mesh.nC))
+    predicted = sim.dpred(np.full(mesh.nC, 1 / 120.0))
+    analytical = 120.0 / geometric_factor(frame.iloc[order])
+    np.testing.assert_allclose(predicted, analytical, rtol=0.08)
+    from simpeg.electromagnetics.static import induced_polarization as ip
+
+    ip_class = ip.Simulation2DNodal if dimension == 2 else ip.Simulation3DNodal
+    ip_sim = ip_class(
+        mesh,
+        survey=ip_survey_from(survey),
+        sigma=np.full(mesh.nC, 1 / 120.0),
+        etaMap=maps.IdentityMap(nP=mesh.nC),
+    )
+    np.testing.assert_allclose(ip_sim.dpred(np.full(mesh.nC, 0.015)), 0.015, rtol=0.02)
+
+
+def test_mkl_solver_matches_scipy_for_multiple_rhs_and_transpose():
+    pytest.importorskip("pypardiso")
+    from scipy.sparse import diags
+    from scipy.sparse.linalg import spsolve
+
+    from mining_pipeline.core.ip.linear_solver import MKLRealSolver
+
+    matrix = diags([-np.ones(99), np.full(100, 4.0), np.ones(99)], [-1, 0, 1], format="csr")
+    rhs = np.random.default_rng(42).normal(size=(100, 5))
+    solver = MKLRealSolver(matrix)
+    np.testing.assert_allclose(solver * rhs, spsolve(matrix, rhs), rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(
+        solver.T * rhs[:, 0], spsolve(matrix.T, rhs[:, 0]), rtol=1e-10, atol=1e-12
+    )
+    solver.clean()
+
+
+def test_completed_stages_resume_but_changed_measurements_invalidate(tmp_path):
+    from mining_pipeline.core.ip.checkpoints import cached_fit, fingerprint
+    from mining_pipeline.core.ip.solvers import FitResult
+
+    frame = pd.DataFrame({"r_ohm": [1.0, 2.0]})
+    key = fingerprint(InversionSettings(), [np.arange(3.0)], (frame,))
+    fits = []
+
+    def compute():
+        fits.append(1)
+        return FitResult(
+            np.arange(3.0), np.array([1.1, 1.9]), np.ones(3), {"status": "FIT_TARGET_REACHED"}
+        )
+
+    first = cached_fit(tmp_path, key, "dc", compute)
+    second = cached_fit(tmp_path, key, "dc", compute)
+    assert len(fits) == 1
+    np.testing.assert_array_equal(first.model, second.model)
+    assert first.metadata == second.metadata
+    frame.loc[0, "r_ohm"] = 1.5
+    changed = fingerprint(InversionSettings(), [np.arange(3.0)], (frame,))
+    assert changed != key
+    cached_fit(tmp_path, changed, "dc", compute)
+    assert len(fits) == 2
+
+
+def test_missing_ip_preserves_the_dc_model_and_rendered_delivery(tmp_path):
+    import geopandas as gpd
+    from pypdf import PdfReader
+    from shapely.geometry import LineString
+
+    from mining_pipeline.core.ip.contracts import IpInversionSupport
+    from mining_pipeline.core.ip.inversion_2d import invert_line
+    from mining_pipeline.core.ip.survey import IpLineSupport
+    from mining_pipeline.products.ip import write_delivery
+
+    frame = mixed_readings()
+    frame["reading"] = np.arange(1, len(frame) + 1)
+    frame["m_mv_v"] = np.nan
+    result = invert_line(
+        frame,
+        np.array([[-200.0, 0.0], [300.0, 0.0]]),
+        line_id="DC_ONLY",
+        station_spacing_m=20,
+        settings=InversionSettings(
+            doi=False, padding_m=100, min_depth_m=50, max_iterations=3, linear_solver="scipy"
+        ),
+    )
+    assert np.isfinite(result.cells.resistivity_ohm_m).all()
+    assert result.cells.chargeability_mv_v.isna().all()
+    assert result.metadata["ip"]["status"] == "INPUT_ABSENT"
+    assert result.zones.empty
+    support = IpLineSupport(
+        gpd.GeoDataFrame(
+            {"line_id": ["DC_ONLY"]},
+            geometry=[LineString([(600000, 5000000), (600100, 5000000)])],
+            crs="EPSG:32649",
+        ),  # ty: ignore[no-matching-overload]
+        gpd.GeoDataFrame(),
+        gpd.GeoDataFrame(),
+    )
+    outputs = write_delivery(
+        tmp_path,
+        prefix="Test",
+        project_name="DC-only acquisition",
+        epsg=32649,
+        support=support,
+        sections=IpInversionSupport((result,)),
+    )
+    assert all(path.is_file() for path in outputs)
+    text = " ".join(" ".join(page.extract_text() for page in PdfReader(outputs[0]).pages).split())
+    assert "IP: no usable observations; model unavailable" in text
+    assert "IP inversion models: line DC_ONLY" in text

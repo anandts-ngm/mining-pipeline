@@ -612,6 +612,20 @@ def test_gsm19_base_parses_compact_roman_date(tmp_path):
     assert frame["mag_nt"].tolist() == [59277.85, 59277.83]
 
 
+def test_gsm_base_terminal_banner_and_repeated_file_header_are_not_measurements(tmp_path):
+    path = tmp_path / "base.txt"
+    path.write_text(
+        "file 14 .b 18 IX 26\n/time nT sq\n001404.0 59000.00 99\n"
+        "Gem Systems GSM-19T 1104708 BL45 Canada\n"
+        "001 .b archive entry\nfile 15 .b 19 IX 26\n"
+        "/time nT sq\n001404.0 59001.00 99\nGem Systems GSM-19T Canada\n",
+        encoding="utf-8",
+    )
+    frame = parse_base_files((path,))
+    assert frame["timestamp_utc"].dt.day.tolist() == [18, 19]
+    assert frame["mag_nt"].tolist() == [59000, 59001]
+
+
 @pytest.mark.parametrize("mode", ["scalar", "both"])
 def test_explicit_inversion_mode_runs_with_terrain_when_corrections_are_provisional(mode):
     assert _inversion_execution_allowed(
@@ -1015,7 +1029,10 @@ def test_corrected_normalized_campaign_reaches_interpretation_ready(tmp_path):
     assert result.metrics["crossover_rmse_after_nt"] < result.metrics["crossover_rmse_before_nt"]
 
 
-def test_phase11_orchestration_attaches_campaign_and_keeps_qgis_portable(project, monkeypatch):
+@pytest.mark.parametrize("dedicated_ip_root", [False, True])
+def test_phase11_orchestration_attaches_campaign_and_keeps_qgis_portable(
+    project, monkeypatch, dedicated_ip_root
+):
     import geopandas as gpd
     from shapely.geometry import box
 
@@ -1049,8 +1066,8 @@ def test_phase11_orchestration_attaches_campaign_and_keeps_qgis_portable(project
                 }
             )
     pd.DataFrame(rows).to_csv(source / "survey.csv", index=False)
-    # A delivered IP line beside the magnetics: stations, apparent readings, no model export.
-    ip_folder = source / "IP"
+    # IP may be delivered with the magnetic campaign or in its own configured source tree.
+    ip_folder = (tmp_path if dedicated_ip_root else source) / "IP"
     ip_folder.mkdir()
     pd.DataFrame(
         {
@@ -1079,7 +1096,14 @@ def test_phase11_orchestration_attaches_campaign_and_keeps_qgis_portable(project
         crs=f"EPSG:{config.target_epsg}",
     ).to_file(source / "Old_anomaly_map.gpkg", layer="anomaly — final", driver="GPKG")
     configured = config.model_copy(
-        update={"paths": config.paths.model_copy(update={"phase11_magnetic_source": source})}
+        update={
+            "paths": config.paths.model_copy(
+                update={
+                    "phase11_magnetic_source": source,
+                    "phase11_ip_source": ip_folder if dedicated_ip_root else None,
+                }
+            )
+        }
     )
     ctx = RunContext(config=configured, register=register, run_id="phase11-magnetic-integration")
     phase10 = ctx.phase_dir("10")
@@ -1133,12 +1157,13 @@ def test_phase11_orchestration_attaches_campaign_and_keeps_qgis_portable(project
     assert phase._magnetic_proposal is not None
     assert any(path.name.endswith("_Followup_Proposal_v01.json") for path in result.outputs)
     assert any(note.startswith("magnetics-only proposal:") for note in phase._notes)
-    # The delivered IP line is carried by the campaign folder and by Phase 11's own package.
+    # The standalone IP source reaches Phase 11 without being a magnetic acquisition.
     assert phase._ip_support is not None and phase._ip_support.line_count == 1
     ip_packages = [p for p in result.outputs if p.name.endswith("_IP_Line_Support_v01.gpkg")]
-    assert len(ip_packages) == 2 and any("02_Acquired_IP" in str(p) for p in ip_packages)
+    assert len(ip_packages) == (1 if dedicated_ip_root else 2)
+    assert any("02_Acquired_IP" in str(p) for p in ip_packages)
     assert any(note.startswith("IP line SYN-L1: 4 stations") for note in phase._notes)
-    assert phase._magnetic_campaign.metrics.get("ip_lines") == 1
+    assert phase._magnetic_campaign.metrics.get("ip_lines", 0) == (0 if dedicated_ip_root else 1)
     # The delivered anomaly map rides along as a portable copy the project can list.
     assert phase._magnetic_campaign.metrics.get("delivered_vector_features") == 2
     assert any(p.name.endswith("_Delivered_Interpretation_v01.gpkg") for p in result.outputs)
