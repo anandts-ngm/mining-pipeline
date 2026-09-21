@@ -115,11 +115,38 @@ def _column(columns, key: str) -> str | None:
     return None
 
 
+def susceptibility_values(table, column: str):
+    """Convert declared units to SI without inferring units from measured magnitude."""
+    import pandas as pd
+
+    name = column.strip().casefold()
+    scale = 1e-3 if name == "susceptibility_x1e-3_si" else 1.0 if name.endswith("_si") else None
+    unit_column = next(
+        (
+            c
+            for c in table.columns
+            if str(c).strip().casefold() in {"units", "susceptibility_units"}
+        ),
+        None,
+    )
+    if unit_column is not None:
+        unit_scales = {"si": 1.0, "1e-3si": 1e-3, "x1e-3si": 1e-3, "10^-3si": 1e-3}
+        units = table[unit_column].astype(str).str.lower().str.replace(" ", "", regex=False)
+        factors = units.map(unit_scales)
+        if factors.isna().any() or (scale is not None and (factors != scale).any()):
+            raise ValueError(f"ambiguous or conflicting susceptibility units for {column}")
+    elif scale is None:
+        raise ValueError(f"{column} requires declared susceptibility units (SI or 1e-3 SI)")
+    else:
+        factors = pd.Series(scale, index=table.index)
+    return pd.to_numeric(table[column], errors="coerce") * factors, bool((factors != 1).any())
+
+
 def read_constraint_points(path: Path, *, epsg: int):
     """Susceptibility readings with a position: easting, northing, elevation or depth, value.
 
-    Values above 1 are taken as the field-meter convention of x10^-3 SI and scaled down; the
-    note says so. Rows without a position or a value are dropped.
+    Units come from an explicit column name or a units column. Rows without a position or
+    a value are dropped.
     """
 
     import pandas as pd
@@ -134,11 +161,12 @@ def read_constraint_points(path: Path, *, epsg: int):
             f"{path.name} needs easting, northing and susceptibility columns; has "
             f"{[str(c) for c in table.columns]}"
         )
+    susceptibility, scaled = susceptibility_values(table, value)
     frame = pd.DataFrame(
         {
             "easting": pd.to_numeric(table[east], errors="coerce"),
             "northing": pd.to_numeric(table[north], errors="coerce"),
-            "susceptibility_si": pd.to_numeric(table[value], errors="coerce"),
+            "susceptibility_si": susceptibility,
         }
     )
     elevation = _column(table.columns, "elevation")
@@ -155,10 +183,6 @@ def read_constraint_points(path: Path, *, epsg: int):
     )
     frame = frame[np.isfinite(frame["easting"]) & np.isfinite(frame["northing"])]
     frame = frame[np.isfinite(frame["susceptibility_si"])]
-    scaled = False
-    if len(frame) and float(frame["susceptibility_si"].abs().max()) > 1.0:
-        frame["susceptibility_si"] = frame["susceptibility_si"] / 1000.0
-        scaled = True
     frame.attrs["scaled_from_1e_minus_3"] = scaled
     frame.attrs["source"] = path.name
     return frame.reset_index(drop=True)
@@ -183,9 +207,7 @@ def read_constraint_features(path: Path, *, epsg: int):
         elif frame.crs.to_epsg() != epsg:
             frame = frame.to_crs(epsg=epsg)
         out = frame[[value, "geometry"]].rename(columns={value: "susceptibility_si"})
-        out["susceptibility_si"] = out["susceptibility_si"].astype(float)
-        if float(out["susceptibility_si"].abs().max()) > 1.0:
-            out["susceptibility_si"] = out["susceptibility_si"] / 1000.0
+        out["susceptibility_si"], _ = susceptibility_values(frame, value)
         for column, default in (
             ("depth_from_m", 0.0),
             ("depth_to_m", np.nan),
@@ -252,6 +274,10 @@ def build_for_scope(
             for row in points.to_dict("records"):
                 chi = float(row["susceptibility_si"])
                 tol = float(row.get("tolerance", DEFAULT_TOLERANCE))
+                if not math.isfinite(tol) or tol < 0 or chi < 0:
+                    raise ValueError(
+                        f"{path.name}: susceptibility and tolerance must be nonnegative and finite"
+                    )
                 horizontal = np.hypot(
                     centres[:, 0] - row["easting"], centres[:, 1] - row["northing"]
                 )
@@ -267,7 +293,7 @@ def build_for_scope(
                     hits += int(select.sum())
                     reference[select] = chi
                     lower[select] = max(default_lower, chi * (1.0 - tol))
-                    upper[select] = min(default_upper, chi * (1.0 + tol))
+                    upper[select] = chi * (1.0 + tol)
                     touched |= select
             sources.append(
                 {
@@ -290,6 +316,10 @@ def build_for_scope(
                     continue
                 chi = float(row["susceptibility_si"])
                 tol = float(row.get("tolerance", DEFAULT_TOLERANCE))
+                if not math.isfinite(tol) or tol < 0 or chi < 0:
+                    raise ValueError(
+                        f"{path.name}: susceptibility and tolerance must be nonnegative and finite"
+                    )
                 top = float(row.get("depth_from_m", 0.0) or 0.0)
                 bottom = float(row.get("depth_to_m", np.nan))
                 if not math.isfinite(bottom):
@@ -305,7 +335,7 @@ def build_for_scope(
                     hits += int(select.sum())
                     reference[select] = chi
                     lower[select] = max(default_lower, chi * (1.0 - tol))
-                    upper[select] = min(default_upper, chi * (1.0 + tol))
+                    upper[select] = chi * (1.0 + tol)
                     touched |= select
             sources.append(
                 {
@@ -317,7 +347,6 @@ def build_for_scope(
             )
     if not touched.any():
         return ConstraintModel(reference, lower, upper, 0, tuple(sources), tuple(notes))
-    lower = np.minimum(lower, upper)
     return ConstraintModel(
         reference, lower, upper, int(touched.sum()), tuple(sources), tuple(notes)
     )

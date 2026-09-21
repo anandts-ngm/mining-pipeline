@@ -2,19 +2,54 @@
 
 from __future__ import annotations
 
-import functools
 import json
 import tempfile
 from collections.abc import Sequence
 from importlib.metadata import version as package_version
 from pathlib import Path
-from typing import TypedDict
 
 import numpy as np
 
 from mining_pipeline.core.magnetics import constraints as constraint_models
 from mining_pipeline.core.magnetics import units
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
+from mining_pipeline.core.magnetics.depth_of_investigation import (
+    _doi_reference as _doi_reference,
+)
+from mining_pipeline.core.magnetics.depth_of_investigation import (
+    _doi_smooth_run as _doi_smooth_run,
+)
+from mining_pipeline.core.magnetics.depth_of_investigation import (
+    depth_of_investigation_index as depth_of_investigation_index,
+)
+from mining_pipeline.core.magnetics.depth_of_investigation import (
+    doi_depth_summary as doi_depth_summary,
+)
+from mining_pipeline.core.magnetics.depth_of_investigation import (
+    estimate_scalar_doi,
+)
+from mining_pipeline.core.magnetics.model_quality import fit_quality
+from mining_pipeline.core.magnetics.solvers import (
+    _history as _history,
+)
+from mining_pipeline.core.magnetics.solvers import (
+    _irls_iterations as _irls_iterations,
+)
+from mining_pipeline.core.magnetics.solvers import (
+    _iterations as _iterations,
+)
+from mining_pipeline.core.magnetics.solvers import (
+    _optimizer_diagnostics as _optimizer_diagnostics,
+)
+from mining_pipeline.core.magnetics.solvers import (
+    _scalar_inversion as _scalar_inversion,
+)
+from mining_pipeline.core.magnetics.solvers import (
+    _survey as _survey,
+)
+from mining_pipeline.core.magnetics.solvers import (
+    _vector_inversion as _vector_inversion,
+)
 
 
 def run_inversions(
@@ -96,7 +131,6 @@ def run_inversions(
         )
         mesh, active = _mesh(prepared["locations"], prepared["topography"], cell, depth)
         prepared["locations"] = _off_node_planes(prepared["locations"], mesh, cell)
-        count = int(active.sum())
         constraint_model = constraint_models.build_for_scope(
             mesh,
             active,
@@ -124,99 +158,20 @@ def run_inversions(
             upper=bound_upper,
         )
         scalar_fields = {"susceptibility_si": scalar_model, "sensitivity": scalar_sensitivity}
-        doi_metadata: dict[str, object] = {
-            "status": "NOT_ESTIMATED",
-            "available_proxy": "Jacobian sensitivity",
-            "display_min_sensitivity_percentile": settings.voxel_min_sensitivity_percentile,
-        }
-        if settings.depth_of_investigation:
-            from scipy.interpolate import NearestNDInterpolator
-
-            # The index needs two models that differ only in their reference. Sparse
-            # (focused) models differ everywhere by construction, so the pair is smooth (L2)
-            # and short: the production model is not used for the index, and neither is its
-            # scale - the reference comes from the zero-reference run below.
-            smooth_iterations = max(6, _iterations(settings, 8) // 2)
-            doi_diagnostics: dict[str, object] = {}
-            smooth = functools.partial(
-                _doi_smooth_run,
-                mesh,
-                active,
-                prepared,
-                settings=settings,
-                count=count,
-                iterations=smooth_iterations,
-                lower=bound_lower,
-                upper=bound_upper,
-                diagnostics=doi_diagnostics,
-            )
-            smooth_zero = smooth(0.0)
-            reference = _doi_reference(smooth_zero, settings)
-            centres = mesh.cell_centers[active]
-            topography = np.asarray(prepared["topography"], float)
-            surface = NearestNDInterpolator(topography[:, :2], topography[:, 2])(centres[:, :2])
-            depth_below_surface = surface - centres[:, 2]
-            scalar_fields["depth_below_surface_m"] = depth_below_surface
-            if reference is None:
-                # Saying nothing is the honest answer. An index formed against a reference at
-                # the solver's own noise level reports every cell unconstrained whatever the
-                # data say, and that reading is indistinguishable from a real one.
-                doi_metadata = {
-                    "status": "NOT_ESTIMATED",
-                    "reason": (
-                        "the smooth zero-reference inversion recovered no susceptibility scale "
-                        "to set a second reference from, so any index would divide the "
-                        "difference between two near-identical models by a near-zero number"
-                    ),
-                    "smooth_pair_convergence": doi_diagnostics,
-                    "available_proxy": "Jacobian sensitivity",
-                    "display_min_sensitivity_percentile": (
-                        settings.voxel_min_sensitivity_percentile
-                    ),
-                }
-            else:
-                doi = depth_of_investigation_index(smooth_zero, smooth(reference), 0.0, reference)
-                summary = doi_depth_summary(
-                    doi,
-                    depth_below_surface,
-                    threshold=float(settings.doi_threshold),
-                    bin_m=float(cell),
-                )
-                scalar_fields["doi_index"] = doi
-                metrics[f"{scope}_doi_constrained_fraction"] = summary["constrained_fraction"]
-                metrics[f"{scope}_doi_depth_m"] = (
-                    summary["doi_depth_m"] if summary["doi_depth_m"] is not None else "not reached"
-                )
-                doi_metadata = {
-                    "status": "ESTIMATED",
-                    "method": (
-                        "Oldenburg & Li (1999): two smooth (L2) scalar inversions of the same "
-                        "data differing only in reference model; index = |m1 - m2| / "
-                        "|ref1 - ref2|, clipped to [0, 1]. The sparse production model is used "
-                        "for neither the pair nor its scale: focusing makes cell values "
-                        "reference-dependent by construction and overstates the smooth scale."
-                    ),
-                    "reference_models_si": [0.0, reference],
-                    "reference_basis": (
-                        "p90 of the smooth zero-reference run"
-                        if settings.doi_reference_susceptibility_si is None
-                        else "configured"
-                    ),
-                    "threshold": float(settings.doi_threshold),
-                    "constrained_fraction": summary["constrained_fraction"],
-                    "doi_depth_m": summary["doi_depth_m"],
-                    "depth_bin_m": float(cell),
-                    "reading": (
-                        "cells with doi_index below the threshold are constrained by the data; "
-                        "doi_depth_m is the depth below surface where fewer than half the cells "
-                        "remain constrained, or null if the whole core depth is constrained"
-                    ),
-                    "smooth_pair_convergence": doi_diagnostics,
-                    "available_proxy": "Jacobian sensitivity",
-                    "display_min_sensitivity_percentile": (
-                        settings.voxel_min_sensitivity_percentile
-                    ),
-                }
+        doi_fields, doi_metadata = estimate_scalar_doi(
+            mesh,
+            active,
+            prepared,
+            settings=settings,
+            lower=bound_lower,
+            upper=bound_upper,
+            footprint=scope_geometry,
+            core_depth_m=depth,
+        )
+        scalar_fields.update(doi_fields)
+        if doi_metadata["status"] == "ESTIMATED":
+            metrics[f"{scope}_doi_constrained_fraction"] = doi_metadata["constrained_fraction"]
+            metrics[f"{scope}_doi_depth_m"] = doi_metadata["doi_depth_m"]
         scalar_path = _write_model(
             mesh,
             active,
@@ -230,6 +185,7 @@ def run_inversions(
             prepared["observed"],
             scalar_predicted,
             scope_dir / f"{scope}_Scalar_Data_Residuals_v01.parquet",
+            prepared=prepared,
         )
         outputs.extend((scalar_path, residual_path))
         scalar_rmse = float(np.sqrt(np.mean(np.square(prepared["observed"] - scalar_predicted))))
@@ -259,21 +215,21 @@ def run_inversions(
                 prepared,
                 diagnostics=vector_diagnostics,
                 settings=settings,
-                amplitude_upper=bound_upper if constrained else None,
             )
             amplitude = np.linalg.norm(vector, axis=1)
             mvi_products = units.vector_products(
                 vector, prepared["amplitude"], prepared["inclination"], prepared["declination"]
             )
             strong = amplitude >= np.nanpercentile(amplitude, 90.0)
-            remanent_fraction = (
+            perpendicular_fraction = (
                 float(
-                    mvi_products["remanent_si"][strong].sum() / max(amplitude[strong].sum(), 1e-12)
+                    mvi_products["perpendicular_si"][strong].sum()
+                    / max(amplitude[strong].sum(), 1e-12)
                 )
                 if strong.any()
                 else float("nan")
             )
-            metrics[f"{scope}_mvi_remanent_fraction_p90"] = remanent_fraction
+            metrics[f"{scope}_mvi_perpendicular_fraction_p90"] = perpendicular_fraction
             vector_path = _write_model(
                 mesh,
                 active,
@@ -283,18 +239,13 @@ def run_inversions(
                     "magnetization_z_si": vector[:, 2],
                     "magnetization_amplitude_si": amplitude,
                     "magnetization_amplitude_a_per_m": mvi_products["amplitude_a_per_m"],
-                    "magnetization_induced_si": mvi_products["induced_si"],
-                    "magnetization_remanent_si": mvi_products["remanent_si"],
+                    "magnetization_parallel_si": mvi_products["parallel_si"],
+                    "magnetization_perpendicular_si": mvi_products["perpendicular_si"],
                     "magnetization_angle_to_field_deg": mvi_products["angle_to_field_deg"],
                     "magnetization_inclination_deg": mvi_products["inclination_deg"],
                     "magnetization_declination_deg": mvi_products["declination_deg"],
-                    "apparent_koenigsberger": mvi_products["apparent_koenigsberger"],
+                    "transverse_ratio": mvi_products["transverse_ratio"],
                     "sensitivity": vector_sensitivity,
-                    **(
-                        {"doi_index": scalar_fields["doi_index"]}
-                        if "doi_index" in scalar_fields
-                        else {}
-                    ),
                 },
                 scope_dir / f"{scope}_MVI_Sparse_Spherical_Model_v01.vtu",
                 settings.target_epsg,
@@ -305,6 +256,7 @@ def run_inversions(
                 prepared["observed"],
                 vector_predicted,
                 scope_dir / f"{scope}_MVI_Data_Residuals_v01.parquet",
+                prepared=prepared,
             )
             outputs.extend((vector_path, vector_residual))
             vector_rmse = float(
@@ -326,6 +278,20 @@ def run_inversions(
             float(prepared["inclination"]),
             float(prepared["declination"]),
         )
+        quality = {
+            "scalar": fit_quality(
+                prepared["observed"], scalar_predicted, prepared["uncertainty"], scalar_diagnostics
+            ),
+        }
+        if vector is not None:
+            quality["mvi"] = fit_quality(
+                prepared["observed"],
+                vector_predicted,
+                prepared["uncertainty"],
+                vector_diagnostics["spherical"],
+            )
+        for kind, assessment in quality.items():
+            metrics[f"{scope}_{kind}_fit_status"] = assessment["status"]
         qgis_outputs = _write_qgis_products(
             mesh,
             active,
@@ -386,11 +352,11 @@ def run_inversions(
                     "body_absolute_levels_si": list(settings.body_absolute_levels_si),
                     "mvi_products": (
                         {
-                            "induced_si": "signed projection of the magnetisation on the inducing field",
-                            "remanent_si": "magnitude perpendicular to the inducing field",
-                            "apparent_koenigsberger": "remanent / |induced| per cell, capped at 99",
-                            "remanent_fraction_p90": metrics.get(
-                                f"{scope}_mvi_remanent_fraction_p90"
+                            "parallel_si": "signed projection of the magnetisation on the inducing field",
+                            "perpendicular_si": "magnitude perpendicular to the inducing field",
+                            "transverse_ratio": "perpendicular / |parallel| per cell, capped at 99; not a Koenigsberger ratio",
+                            "perpendicular_fraction_p90": metrics.get(
+                                f"{scope}_mvi_perpendicular_fraction_p90"
                             ),
                         }
                         if mvi_products is not None
@@ -427,6 +393,16 @@ def run_inversions(
                         "scalar": scalar_diagnostics,
                         "mvi": vector_diagnostics or None,
                     },
+                    "model_quality": quality,
+                    "data_reference": {
+                        "method": "Median removed from the selected corrected TMI anomaly",
+                        "removed_median_nt": prepared["removed_median_nt"],
+                    },
+                    "forward_physics": {
+                        "method": "Linear prism TMI projection in the inducing field direction",
+                        "self_demagnetization": "not modelled",
+                        "vector_sensitivity": "Cartesian Jacobian column norm combined over three components; not a resolution estimate",
+                    },
                     "uncertainty": context.get(
                         "inversion_uncertainty_basis",
                         "propagated sensor, base, leveling and position uncertainty",
@@ -437,9 +413,17 @@ def run_inversions(
                     "scalar_assumption": "induced magnetization parallel to IGRF-14",
                     "mvi": "Cartesian smooth start followed by sparse spherical inversion",
                     "depth_of_investigation": doi_metadata,
+                    "mvi_depth_of_investigation": {
+                        "status": "NOT_ESTIMATED",
+                        "reason": "Scalar reference-model DOI does not establish vector-model resolution.",
+                    },
                     "regularization": {
                         "scalar": {
-                            "model_bounds_si": [0.0, 1.0],
+                            "model_bounds_si": [
+                                float(np.min(bound_lower)),
+                                float(np.max(bound_upper)),
+                            ],
+                            "bounds_basis": "measured scalar susceptibility where constrained; defaults elsewhere",
                             "sparse_norms": [1.0, 1.0, 1.0, 1.0],
                             "maximum_iterations": _iterations(settings, 8),
                             "maximum_irls_iterations": _irls_iterations(settings, 2),
@@ -447,13 +431,16 @@ def run_inversions(
                         },
                         "mvi_cartesian": {
                             "component_bounds_si": [-10.0, 10.0],
-                            "maximum_iterations": max(1, _iterations(settings, 7) - 1),
-                            "maximum_irls_iterations": max(1, _irls_iterations(settings, 1) // 2),
+                            "norms": [2.0, 2.0, 2.0, 2.0],
+                            "maximum_iterations": _iterations(settings, 8),
+                            "maximum_irls_iterations": 0,
                             "beta0_ratio": 10.0,
                         },
                         "mvi_spherical": {
                             "amplitude_sparse_norms": [0.0, 1.0, 1.0, 1.0],
                             "amplitude_lower_bound_si": 0.0,
+                            "amplitude_upper_bound_si": 10.0,
+                            "sensitivity_weights": "updated each nonlinear iteration",
                             "maximum_iterations": _iterations(settings, 8),
                             "maximum_irls_iterations": _irls_iterations(settings, 2),
                         },
@@ -625,12 +612,15 @@ def _prepare(frame, settings: CampaignSettings):
     indices = np.unique(np.linspace(0, len(frame) - 1, count, dtype=int))
     selected = frame.iloc[indices]
     observed = selected["levelled_nt"].to_numpy(float).copy()
-    observed -= np.median(observed)
+    removed_median = float(np.median(observed))
+    observed -= removed_median
     uncertainty = selected.get("uncertainty_nt")
     if uncertainty is None:
         uncertainty = np.full(len(selected), max(float(np.std(observed)) * 0.05, 1.0))
     else:
         uncertainty = np.maximum(np.asarray(uncertainty, dtype=float), 0.25)
+    if settings.inversion_noise_floor_nt is not None:
+        uncertainty = np.maximum(uncertainty, float(settings.inversion_noise_floor_nt))
     locations = np.column_stack(
         (
             selected.geometry.x,
@@ -650,6 +640,7 @@ def _prepare(frame, settings: CampaignSettings):
         "locations": locations,
         "topography": topography,
         "observed": observed,
+        "removed_median_nt": removed_median,
         "uncertainty": uncertainty,
         "amplitude": float(selected["igrf_total_nt"].median()),
         "inclination": float(selected["igrf_inclination_deg"].median()),
@@ -661,10 +652,8 @@ def _prepare(frame, settings: CampaignSettings):
 def _prepare_block_averaged(frame, settings: CampaignSettings):
     """Average readings into square bins sized to the inversion mesh core cell.
 
-    Every production line contributes to every bin it crosses, the bin mean suppresses
-    high-frequency sensor noise by roughly the square root of the reading count, and the bin
-    count is grown until it fits ``max_inversion_observations`` so the budget is spent on spatial
-    coverage instead of time order.
+    All contributing readings are retained through their means. Aggregate uncertainties include
+    correlated base, line and position errors, so averaging cannot divide them by sqrt(n).
     """
 
     import pandas as pd
@@ -692,16 +681,16 @@ def _prepare_block_averaged(frame, settings: CampaignSettings):
 
     counts = np.array([len(members) for members in groups.values()], dtype=float)
     observed = bin_means("levelled_nt")
-    observed = observed - np.median(observed)
+    removed_median = float(np.median(observed))
+    observed = observed - removed_median
     altitude = bin_means("gps_altitude_m")
     terrain = bin_means("terrain_m")
     if "uncertainty_nt" not in frame:
         uncertainty = np.full(len(observed), max(float(np.std(observed)) * 0.05, 1.0))
     else:
-        # The bin mean is less noisy than a single reading, but never claim better than the floor.
-        uncertainty = np.maximum(bin_means("uncertainty_nt") / np.sqrt(counts), 0.25)
-        if settings.inversion_noise_floor_nt is not None:
-            uncertainty = np.maximum(uncertainty, float(settings.inversion_noise_floor_nt))
+        uncertainty = np.maximum(bin_means("uncertainty_nt"), 0.25)
+    if settings.inversion_noise_floor_nt is not None:
+        uncertainty = np.maximum(uncertainty, float(settings.inversion_noise_floor_nt))
     bin_x = np.array([float(np.mean(x[members])) for members in groups.values()])
     bin_y = np.array([float(np.mean(y[members])) for members in groups.values()])
     return {
@@ -709,6 +698,7 @@ def _prepare_block_averaged(frame, settings: CampaignSettings):
         "locations": np.column_stack((bin_x, bin_y, altitude)),
         "topography": np.column_stack((bin_x, bin_y, terrain)),
         "observed": observed,
+        "removed_median_nt": removed_median,
         "uncertainty": uncertainty,
         "amplitude": float(frame["igrf_total_nt"].median()),
         "inclination": float(frame["igrf_inclination_deg"].median()),
@@ -717,15 +707,6 @@ def _prepare_block_averaged(frame, settings: CampaignSettings):
         "bin_size_m": float(bin_size),
         "readings_per_bin_median": float(np.median(counts)),
     }
-
-
-def _iterations(settings: CampaignSettings | None, default: int) -> int:
-    return int(getattr(settings, "inversion_max_iterations", default) or default)
-
-
-def _irls_iterations(settings: CampaignSettings | None, default: int) -> int:
-    value = getattr(settings, "inversion_irls_iterations", None)
-    return default if value is None else int(value)
 
 
 def _base_cell(frame, *, regional: bool) -> float:
@@ -843,495 +824,6 @@ def _off_node_planes(locations, mesh, cell: float):
     return nudged
 
 
-def _survey(prepared):
-    from simpeg import data
-    from simpeg.potential_fields import magnetics
-
-    receiver = magnetics.receivers.Point(prepared["locations"], components=["tmi"])
-    source = magnetics.sources.UniformBackgroundField(
-        receiver_list=[receiver],
-        amplitude=prepared["amplitude"],
-        inclination=prepared["inclination"],
-        declination=prepared["declination"],
-    )
-    survey = magnetics.survey.Survey(source)
-    observed = data.Data(
-        survey,
-        dobs=prepared["observed"],
-        standard_deviation=prepared["uncertainty"],
-    )
-    return survey, observed
-
-
-def _doi_smooth_run(
-    mesh,
-    active,
-    prepared,
-    doi_reference: float,
-    *,
-    settings,
-    count: int,
-    iterations: int,
-    lower: np.ndarray | float,
-    upper: np.ndarray | float,
-    diagnostics: dict,
-) -> np.ndarray:
-    """One smooth (L2) scalar inversion at a fixed reference, for the DOI pair.
-
-    Short, unfocused and identical between the two runs apart from the reference, which is the
-    only difference the index is entitled to attribute to the data.
-    """
-
-    run_diagnostics: dict[str, object] = {}
-    model, _predicted, _sensitivity = _scalar_inversion(
-        mesh,
-        active,
-        prepared,
-        diagnostics=run_diagnostics,
-        settings=settings,
-        reference_model=np.full(count, doi_reference),
-        initial_model=np.full(count, max(doi_reference, 1e-4)),
-        norms=(2.0, 2.0, 2.0, 2.0),
-        irls_iterations=0,
-        max_iterations=iterations,
-        lower=lower,
-        upper=upper,
-    )
-    diagnostics[f"reference_{doi_reference:g}"] = run_diagnostics
-    return model
-
-
-def _doi_reference(smooth_zero_model: np.ndarray, settings) -> float | None:
-    """The second DOI reference, on the scale of the smooth run it will be compared against.
-
-    Oldenburg & Li ask for two references that are plausible alternatives for the model under
-    test. Two ways to get that wrong, and this survey found both. A constant chosen without
-    looking at the data sits above everything the model recovered - 0.02 SI against a median of
-    0.00075 - so both runs are dragged further than the model ever goes and the index saturates
-    at 1 whatever the data say. Taking it from the *sparse* production model is subtler but also
-    wrong: focusing concentrates susceptibility, so its p90 overstates the scale of the smooth
-    pair that actually parameterises the index.
-
-    So the reference comes from the first smooth run, at zero reference, which is the same
-    solver on the same data with the same regularisation as the run it will be differenced
-    against. ``None`` means the smooth model recovered nothing to set a scale from, and a DOI
-    computed against a reference near zero would divide solver noise by solver noise and report
-    the whole block unconstrained - the very artefact this is here to avoid.
-    """
-
-    configured = settings.doi_reference_susceptibility_si
-    if configured is not None:
-        return float(configured)
-    finite = np.asarray(smooth_zero_model, float)
-    finite = finite[np.isfinite(finite)]
-    if not finite.size:
-        return None
-    reference = float(np.percentile(finite, 90.0))
-    # Below this the separation is not meaningfully above what the two runs differ by from
-    # convergence alone, and the index would be noise normalised by noise.
-    scale = float(np.max(np.abs(finite))) if finite.size else 0.0
-    if reference <= 0.0 or reference < 0.01 * scale:
-        return None
-    return reference
-
-
-def depth_of_investigation_index(
-    model_a: np.ndarray,
-    model_b: np.ndarray,
-    reference_a: float,
-    reference_b: float,
-) -> np.ndarray:
-    """Oldenburg & Li (1999) DOI index, clipped to [0, 1].
-
-    Two inversions of the same data that differ only in their reference model agree where the
-    data constrain the model and drift toward their references where they do not. The index is
-    the recovered difference normalised by the reference difference: ~0 constrained, ~1 not.
-    """
-
-    denominator = abs(float(reference_a) - float(reference_b))
-    if denominator <= 0.0:
-        raise MagneticCampaignError("DOI needs two distinct reference models")
-    index = np.abs(np.asarray(model_a, float) - np.asarray(model_b, float)) / denominator
-    return np.clip(index, 0.0, 1.0)
-
-
-class DoiSummary(TypedDict):
-    constrained_fraction: float
-    doi_depth_m: float | None
-    bins: int
-
-
-def doi_depth_summary(
-    doi: np.ndarray,
-    depth_below_surface_m: np.ndarray,
-    *,
-    threshold: float,
-    bin_m: float,
-) -> DoiSummary:
-    """Summarise a DOI field: constrained fraction and the depth at which constraint is lost.
-
-    Cells are binned by depth below the local surface; the DOI depth is the top of the first bin
-    in which fewer than half the cells are constrained (index < ``threshold``). ``None`` when every
-    bin stays constrained, meaning the data constrain the whole core depth.
-    """
-
-    doi = np.asarray(doi, float)
-    depth = np.asarray(depth_below_surface_m, float)
-    valid = np.isfinite(doi) & np.isfinite(depth)
-    if not valid.any():
-        return {"constrained_fraction": 0.0, "doi_depth_m": None, "bins": 0}
-    doi, depth = doi[valid], depth[valid]
-    constrained = doi < threshold
-    edges = np.arange(0.0, float(depth.max()) + bin_m, bin_m)
-    doi_depth: float | None = None
-    for lower, upper in zip(edges[:-1], edges[1:], strict=False):
-        in_bin = (depth >= lower) & (depth < upper)
-        if in_bin.sum() == 0:
-            continue
-        if constrained[in_bin].mean() < 0.5:
-            doi_depth = float(lower)
-            break
-    return {
-        "constrained_fraction": float(constrained.mean()),
-        "doi_depth_m": doi_depth,
-        "bins": int(len(edges) - 1),
-    }
-
-
-def _scalar_inversion(
-    mesh,
-    active,
-    prepared,
-    *,
-    diagnostics: dict | None = None,
-    settings=None,
-    reference_model: np.ndarray | None = None,
-    initial_model: np.ndarray | None = None,
-    norms: Sequence[float] = (1.0, 1.0, 1.0, 1.0),
-    irls_iterations: int | None = None,
-    max_iterations: int | None = None,
-    lower=0.0,
-    upper=1.0,
-):
-    """Scalar susceptibility inversion.
-
-    ``norms`` of 1 (default) give the focused production model; ``norms`` of 2 with
-    ``irls_iterations=0`` give a smooth model cooled to the target misfit, which is what the
-    depth-of-investigation pair needs. ``lower`` and ``upper`` may be per-cell arrays from
-    petrophysical constraints.
-    """
-
-    from simpeg import (
-        data_misfit,
-        directives,
-        inverse_problem,
-        inversion,
-        maps,
-        optimization,
-        regularization,
-    )
-    from simpeg.potential_fields import magnetics
-
-    survey, observed = _survey(prepared)
-    count = int(active.sum())
-    mapping = maps.IdentityMap(nP=count)
-    simulation = magnetics.simulation.Simulation3DIntegral(
-        survey=survey,
-        mesh=mesh,
-        chiMap=mapping,
-        active_cells=active,
-        engine="choclo",
-    )
-    misfit = data_misfit.L2DataMisfit(simulation=simulation, data=observed)
-    regularizer = regularization.Sparse(
-        mesh,
-        active_cells=active,
-        mapping=mapping,
-        reference_model=np.zeros(count) if reference_model is None else np.asarray(reference_model),
-        norms=list(norms),
-    )
-    optimizer = optimization.ProjectedGNCG(
-        maxIter=max_iterations or _iterations(settings, 8),
-        lower=lower,
-        upper=upper,
-        maxIterLS=12,
-        cg_maxiter=12,
-        cg_rtol=1e-3,
-    )
-    problem = inverse_problem.BaseInvProblem(misfit, regularizer, optimizer)
-    irls = _irls_iterations(settings, 2) if irls_iterations is None else int(irls_iterations)
-    history = directives.SaveOutputEveryIteration(on_disk=False)
-    if irls > 0:
-        schedule = [directives.UpdateIRLS(max_irls_iterations=irls, f_min_change=1e-3)]
-    else:
-        # Smooth: cool beta until the target misfit is met, then stop.
-        schedule = [
-            directives.BetaSchedule(coolingFactor=2.0, coolingRate=1),
-            directives.TargetMisfit(chifact=1.0),
-        ]
-    runner = inversion.BaseInversion(
-        problem,
-        directiveList=[
-            directives.UpdateSensitivityWeights(),
-            directives.BetaEstimate_ByEig(beta0_ratio=2.0, random_seed=0),
-            *schedule,
-            directives.UpdatePreconditioner(),
-            history,
-        ],
-    )
-    start = np.full(count, 1e-4) if initial_model is None else np.asarray(initial_model, float)
-    model = runner.run(start)
-    predicted = simulation.dpred(model)
-    sensitivity = np.sqrt(np.maximum(simulation.getJtJdiag(model), 0.0))
-    if diagnostics is not None:
-        diagnostics.update(_optimizer_diagnostics(optimizer, problem))
-        diagnostics["norms"] = [float(value) for value in norms]
-        diagnostics["history"] = _history(history)
-    return model, predicted, sensitivity
-
-
-def _history(directive) -> dict[str, list[float]]:
-    """Per-iteration beta, data misfit and model norm, for the convergence sheet."""
-
-    result: dict[str, list[float]] = {}
-    for name in ("beta", "phi_d", "phi_m"):
-        values = getattr(directive, name, None)
-        try:
-            result[name] = [float(v) for v in (values or [])]
-        except (TypeError, ValueError):
-            result[name] = []
-    return result
-
-
-def _vector_inversion(
-    mesh, active, prepared, *, diagnostics: dict | None = None, settings=None, amplitude_upper=None
-):
-    from simpeg import (
-        data_misfit,
-        directives,
-        inverse_problem,
-        inversion,
-        maps,
-        optimization,
-        regularization,
-        utils,
-    )
-    from simpeg.potential_fields import magnetics
-
-    survey, observed = _survey(prepared)
-    count = int(active.sum())
-    identity = maps.IdentityMap(nP=3 * count)
-    simulation = magnetics.simulation.Simulation3DIntegral(
-        survey=survey,
-        mesh=mesh,
-        chiMap=identity,
-        active_cells=active,
-        model_type="vector",
-        engine="choclo",
-    )
-    misfit = data_misfit.L2DataMisfit(simulation=simulation, data=observed)
-    wires = maps.Wires(("x", count), ("y", count), ("z", count))
-    reg_x = regularization.Sparse(
-        mesh,
-        active_cells=active,
-        mapping=wires.x,  # ty: ignore[unresolved-attribute]
-    )
-    reg_y = regularization.Sparse(
-        mesh,
-        active_cells=active,
-        mapping=wires.y,  # ty: ignore[unresolved-attribute]
-    )
-    reg_z = regularization.Sparse(
-        mesh,
-        active_cells=active,
-        mapping=wires.z,  # ty: ignore[unresolved-attribute]
-    )
-    regularizer = reg_x + reg_y + reg_z
-    regularizer.reference_model = np.zeros(3 * count)
-    optimizer = optimization.ProjectedGNCG(
-        maxIter=max(1, _iterations(settings, 7) - 1),
-        lower=-10.0,
-        upper=10.0,
-        maxIterLS=12,
-        cg_maxiter=15,
-        cg_rtol=1e-3,
-    )
-    problem = inverse_problem.BaseInvProblem(misfit, regularizer, optimizer)
-    runner = inversion.BaseInversion(
-        problem,
-        directiveList=[
-            directives.UpdateSensitivityWeights(),
-            directives.UpdateIRLS(
-                max_irls_iterations=max(1, _irls_iterations(settings, 1) // 2), f_min_change=1e-3
-            ),
-            directives.UpdatePreconditioner(),
-            directives.BetaEstimate_ByEig(beta0_ratio=10.0, random_seed=0),
-        ],
-    )
-    cartesian = runner.run(np.full(3 * count, 1e-4))
-    cartesian_diagnostics = _optimizer_diagnostics(optimizer, problem)
-    beta = problem.beta
-    spherical_map = maps.SphericalSystem()
-    start = utils.mat_utils.cartesian2spherical(cartesian.reshape((count, 3), order="F")).reshape(
-        -1, order="F"
-    )
-    simulation.chiMap = spherical_map
-    simulation.model = start
-    wires = maps.Wires(("amp", count), ("theta", count), ("phi", count))
-    amplitude = regularization.Sparse(
-        mesh,
-        gradient_type="total",
-        active_cells=active,
-        mapping=wires.amp,  # ty: ignore[unresolved-attribute]
-        norms=[0.0, 1.0, 1.0, 1.0],
-        reference_model=np.zeros(3 * count),
-    )
-    theta = regularization.Sparse(
-        mesh,
-        gradient_type="total",
-        active_cells=active,
-        mapping=wires.theta,  # ty: ignore[unresolved-attribute]
-        alpha_s=0.0,
-        norms=[0.0, 1.0, 1.0, 1.0],
-    )
-    phi = regularization.Sparse(
-        mesh,
-        gradient_type="total",
-        active_cells=active,
-        mapping=wires.phi,  # ty: ignore[unresolved-attribute]
-        alpha_s=0.0,
-        norms=[0.0, 1.0, 1.0, 1.0],
-    )
-    theta.units = "radian"
-    phi.units = "radian"
-    spherical_regularizer = amplitude + theta + phi
-    spherical_regularizer.reference_model = np.zeros(3 * count)
-    lower = np.kron(
-        np.asarray([0.0, -np.inf, -np.inf], dtype=np.float64),
-        np.ones(count, dtype=np.float64),
-    ).astype(np.float64)
-    upper = np.kron(
-        np.asarray([10.0, np.inf, np.inf], dtype=np.float64),
-        np.ones(count, dtype=np.float64),
-    ).astype(np.float64)
-    if amplitude_upper is not None:
-        # A measured susceptibility caps the magnetisation amplitude of the cells it binds;
-        # the direction stays free, which is the whole point of the vector model.
-        upper[:count] = np.minimum(upper[:count], np.asarray(amplitude_upper, dtype=float))
-    optimizer = optimization.ProjectedGNCG(
-        maxIter=_iterations(settings, 8),
-        lower=lower,
-        upper=upper,
-        maxIterLS=12,
-        cg_maxiter=15,
-        cg_rtol=1e-3,
-        active_set_grad_scale=1e-3,
-    )
-    optimizer.approxHinv = None
-    spherical_problem = inverse_problem.BaseInvProblem(
-        misfit, spherical_regularizer, optimizer, beta=beta
-    )
-    history = directives.SaveOutputEveryIteration(on_disk=False)
-    runner = inversion.BaseInversion(
-        spherical_problem,
-        directiveList=[
-            directives.SphericalUnitsWeights(
-                amplitude=wires.amp,  # ty: ignore[unresolved-attribute]
-                angles=[theta, phi],
-            ),
-            directives.ProjectSphericalBounds(),
-            directives.UpdateIRLS(
-                max_irls_iterations=_irls_iterations(settings, 2), f_min_change=1e-4
-            ),
-            directives.UpdateSensitivityWeights(),
-            directives.UpdatePreconditioner(),
-            history,
-        ],
-    )
-    spherical = runner.run(start)
-    predicted = simulation.dpred(spherical)
-    vector = utils.mat_utils.spherical2cartesian(spherical.reshape((count, 3), order="F")).reshape(
-        (count, 3), order="F"
-    )
-    sensitivity = np.sqrt(
-        np.maximum(simulation.getJtJdiag(spherical).reshape((count, 3), order="F"), 0.0)
-    ).mean(axis=1)
-    if diagnostics is not None:
-        diagnostics.update(
-            {
-                "cartesian": cartesian_diagnostics,
-                "spherical": {
-                    **_optimizer_diagnostics(optimizer, spherical_problem),
-                    "history": _history(history),
-                },
-            }
-        )
-    return vector, predicted, sensitivity
-
-
-def _optimizer_diagnostics(optimizer, problem) -> dict[str, float | int | bool | None]:
-    iterations = int(getattr(optimizer, "iter", 0))
-    maximum = int(getattr(optimizer, "maxIter", 0))
-
-    def finite_value(value):
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            return None
-        return number if np.isfinite(number) else None
-
-    function_change = None
-    function_tolerance = None
-    step_norm = None
-    step_tolerance = None
-    projected_gradient_norm = None
-    try:
-        if iterations:
-            function_change = finite_value(abs(optimizer.f - optimizer.f_last))
-            function_tolerance = finite_value(optimizer.tolF * (1.0 + abs(optimizer.f0)))
-            step_norm = finite_value(np.linalg.norm(optimizer.xc - optimizer.x_last))
-            step_tolerance = finite_value(optimizer.tolX * (1.0 + np.linalg.norm(optimizer.x0)))
-        projected_gradient_norm = finite_value(
-            np.linalg.norm(optimizer.projection(optimizer.xc - optimizer.g) - optimizer.xc)
-        )
-    except (AttributeError, TypeError, ValueError):
-        pass
-    function_tolerance_reached = bool(
-        function_change is not None
-        and function_tolerance is not None
-        and function_change <= function_tolerance
-    )
-    step_tolerance_reached = bool(
-        step_norm is not None and step_tolerance is not None and step_norm <= step_tolerance
-    )
-    gradient_tolerance = finite_value(getattr(optimizer, "tolG", None))
-    gradient_tolerance_reached = bool(
-        projected_gradient_norm is not None
-        and gradient_tolerance is not None
-        and projected_gradient_norm <= gradient_tolerance
-    )
-    return {
-        "iterations": iterations,
-        "maximum_iterations": maximum,
-        "iteration_limit_reached": bool(maximum and iterations >= maximum),
-        "function_change": function_change,
-        "function_tolerance": function_tolerance,
-        "function_tolerance_reached": function_tolerance_reached,
-        "step_norm": step_norm,
-        "step_tolerance": step_tolerance,
-        "step_tolerance_reached": step_tolerance_reached,
-        "projected_gradient_norm": projected_gradient_norm,
-        "gradient_tolerance": gradient_tolerance,
-        "gradient_tolerance_reached": gradient_tolerance_reached,
-        "optimizer_tolerance_reached": bool(
-            function_tolerance_reached or step_tolerance_reached or gradient_tolerance_reached
-        ),
-        "phi_d": finite_value(getattr(problem, "phi_d", None)),
-        "phi_m": finite_value(getattr(problem, "phi_m", None)),
-        "beta": finite_value(getattr(problem, "beta", None)),
-    }
-
-
 def _write_model(mesh, active, models, path: Path, epsg: int):
     full = {}
     for name, values in models.items():
@@ -1344,8 +836,24 @@ def _write_model(mesh, active, models, path: Path, epsg: int):
     return path
 
 
-def _write_residuals(frame, indices, observed, predicted, path: Path):
+def _write_residuals(frame, indices, observed, predicted, path: Path, *, prepared=None):
     selected = frame.iloc[indices].copy()
+    if prepared is not None:
+        import geopandas as gpd
+
+        locations = prepared["locations"]
+        selected["source_easting_m"] = selected.geometry.x
+        selected["source_northing_m"] = selected.geometry.y
+        selected["source_gps_altitude_m"] = selected["gps_altitude_m"]
+        selected.geometry = gpd.points_from_xy(locations[:, 0], locations[:, 1], crs=frame.crs)
+        selected["easting_m"] = locations[:, 0]
+        selected["northing_m"] = locations[:, 1]
+        selected["gps_altitude_m"] = locations[:, 2]
+        selected["terrain_m"] = prepared["topography"][:, 2]
+        selected["agl_m"] = locations[:, 2] - prepared["topography"][:, 2]
+        selected["uncertainty_nt"] = prepared["uncertainty"]
+        selected["observation_selection"] = prepared["selection"]
+        selected["removed_median_nt"] = prepared["removed_median_nt"]
     selected["observed_nt"] = observed
     selected["predicted_nt"] = predicted
     selected["residual_nt"] = observed - predicted
@@ -1386,12 +894,16 @@ def _write_qgis_products(
         model_sets.append(("MVI_Amplitude", mvi_full, "SI"))
     if mvi_products is not None:
         model_sets.append(
-            ("MVI_Induced", _full_model(mesh, active, mvi_products["induced_si"]), "SI along field")
+            (
+                "MVI_Parallel",
+                _full_model(mesh, active, mvi_products["parallel_si"]),
+                "SI along field",
+            )
         )
         model_sets.append(
             (
-                "MVI_Remanent",
-                _full_model(mesh, active, mvi_products["remanent_si"]),
+                "MVI_Perpendicular",
+                _full_model(mesh, active, mvi_products["perpendicular_si"]),
                 "SI across field",
             )
         )
@@ -1465,7 +977,7 @@ def _write_qgis_products(
                 absolute_levels_si=settings.body_absolute_levels_si,
                 vector_components=vector,
                 inducing_field=inducing_field,
-                doi_index=doi_index,
+                doi_index={"susceptibility": doi_index} if doi_index is not None else None,
                 doi_threshold=float(settings.doi_threshold),
             )
         )
@@ -1625,7 +1137,7 @@ def _write_voxel_geopackage(
         pd.Series(scalar_sensitivity[selected]).rank(method="average", pct=True).to_numpy() * 100.0
     )
     if doi_index is not None:
-        values["doi_index"] = np.asarray(doi_index, dtype=float)[selected]
+        values["scalar_doi_index"] = np.asarray(doi_index, dtype=float)[selected]
     if vector is not None and vector_sensitivity is not None:
         amplitude = np.linalg.norm(vector, axis=1)
         values.update(
@@ -1649,13 +1161,13 @@ def _write_voxel_geopackage(
         )
         if mvi_products is not None:
             for name in (
-                "induced_si",
-                "remanent_si",
+                "parallel_si",
+                "perpendicular_si",
                 "angle_to_field_deg",
                 "inclination_deg",
                 "declination_deg",
                 "amplitude_a_per_m",
-                "apparent_koenigsberger",
+                "transverse_ratio",
             ):
                 values[f"magnetization_{name}"] = np.asarray(mvi_products[name], dtype=float)[
                     selected

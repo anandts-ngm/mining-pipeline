@@ -483,10 +483,10 @@ def magnetics_process(
         help="Per-datum noise floor in nT; omit to keep the leave-one-line-out RMSE floor.",
     ),
     inversion_iterations: int = typer.Option(
-        8, "--inversion-iterations", min=1, help="Gauss-Newton iterations per inversion stage."
+        40, "--inversion-iterations", min=1, help="Gauss-Newton iterations per inversion stage."
     ),
     inversion_irls_iterations: int = typer.Option(
-        2, "--inversion-irls-iterations", min=0, help="Sparse-norm (IRLS) iterations per stage."
+        10, "--inversion-irls-iterations", min=0, help="Sparse-norm (IRLS) iterations per stage."
     ),
     ground_inversion: bool = typer.Option(
         True,
@@ -795,6 +795,11 @@ def magnetics_project(
         file_okay=False,
         help="A Phase 11 magnetic campaign deliverables folder written by `magnetics process`.",
     ),
+    link_external_context: bool = typer.Option(
+        True,
+        "--link-external-context/--portable",
+        help="Link registered terrain/imagery, or keep the project self-contained.",
+    ),
 ) -> None:
     """Rebuild the QGIS project for a finished campaign folder, imagery and terrain included.
 
@@ -814,8 +819,10 @@ def magnetics_project(
             deliverables,
             project_name=cfg.project.name,
             epsg=cfg.target_epsg,
-            dem_path=dem_path,
-            context=magnetic_atlas.resolve_atlas_context_for_config(cfg, register),
+            dem_path=dem_path if link_external_context else None,
+            context=magnetic_atlas.resolve_atlas_context_for_config(cfg, register)
+            if link_external_context
+            else None,
         )
     except (MagneticCampaignError, OSError, ValueError) as exc:
         typer.secho(str(exc), fg="red", err=True)

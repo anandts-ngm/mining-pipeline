@@ -315,7 +315,50 @@ def _scope_with_model(inversion_dir, scope: str = "regional"):
     return scope_dir
 
 
+def test_section_prefers_its_source_model_when_ground_and_airborne_grids_overlap():
+    from mining_pipeline.products import magnetic_atlas_qc as qc
+
+    parts = pd.DataFrame(
+        {
+            "scope": ["block_MAG_B03"],
+            "part_id": ["MAG-B03-MVI-p97-1"],
+            "percentile": [97.0],
+            "strike_length_m": [200.0],
+            "across_strike_width_m": [100.0],
+            "vertical_extent_m": [100.0],
+            "centroid_easting_m": [100.0],
+            "centroid_northing_m": [100.0],
+        }
+    )
+    line = sections.plan_sections(parts)[0]
+    assert line.source_scope == "block_MAG_B03"
+    grid = {
+        "susceptibility": {"origin": (0.0, 0.0, 0.0), "cell": 100.0, "grid": np.ones((3, 3, 3))}
+    }
+    assert qc._scope_for(line, {"block_GROUND_B01": grid, "block_MAG_B03": grid}) == "block_MAG_B03"
+
+
+def test_vector_grid_does_not_reuse_a_legacy_scalar_doi(tmp_path):
+    import pyvista as pv
+
+    scope_dir = _scope_with_model(tmp_path)
+    scalar_path = scope_dir / f"{scope_dir.name}_Scalar_Susceptibility_Model_v01.vtu"
+    grid = pv.read(scalar_path)
+    grid.cell_data["magnetization_amplitude_si"] = grid.cell_data["susceptibility_si"]
+    grid.save(scope_dir / f"{scope_dir.name}_MVI_Sparse_Spherical_Model_v01.vtu")
+    scalar_path.unlink()
+    loaded = sections.load_scope_grids(
+        scope_dir,
+        epsg=EPSG,
+        terrain_of=lambda x, y: np.full(len(x), 1000.0),
+        cutoff_percentile=None,
+    )
+    assert "mvi_amplitude" in loaded and "doi_index" not in loaded
+
+
 def test_qc_section_and_euler_sheets_render_from_a_campaign_folder(tmp_path):
+    import re
+
     import geopandas as gpd
     from affine import Affine
     from shapely.geometry import Point
@@ -390,6 +433,9 @@ def test_qc_section_and_euler_sheets_render_from_a_campaign_folder(tmp_path):
     assert "MSC-01" in section.content  # the hole 100 m off the plane is projected onto it
     assert {"Sec0", "Doi0", "Loc"} <= set(section.images)
     assert "No second model for this scope." in section.content
+    text = " ".join(re.findall(r"\(([^()]*)\) Tj", section.content))
+    assert "DOI above 0.4" in text
+    assert "Vector DOI is not estimated" in text
     assert (tmp_path / "XV_Test_Phase11_Magnetic_Model_Sections_v01.json").is_file()
     none_pages, none_path = qc.section_pages(
         tmp_path / "empty",

@@ -523,15 +523,14 @@ def write_anomaly_atlas(
                     *historical_overlay_vectors(historical, merged_extent),
                 ],
                 summary=[
-                    "Every reading of both systems in one equivalent-source model at its own "
-                    "elevation, predicted onto a single surface, so there is no seam to level.",
+                    "All retained observations in one equivalent-source model at their recorded "
+                    "elevations, predicted onto a common surface.",
                     f"{metrics.get('merged_bins_airborne', 0):,} UAV and "
                     f"{metrics.get('merged_bins_ground', 0):,} ground bins over "
                     f"{metrics.get('merged_area_ha', 0):,.0f} ha at "
                     f"{metrics.get('merged_grid_spacing_m', grid_spacing_m):g} m.",
                     f"Prediction surface {metrics.get('merged_prediction_height_m', 0):,.0f} m, "
-                    "above every reading; short wavelengths the ground survey saw are attenuated "
-                    "at that height.",
+                    "above every reading; upward continuation attenuates short wavelengths.",
                     f"Hatched: {metrics.get('merged_inferred_marked_area_ha', 0):,.0f} ha of "
                     f"{metrics.get('merged_inferred_area_ha', 0):,.0f} ha lying further than "
                     f"{metrics.get('merged_inferred_beyond_m', 0):,.0f} m from any reading, in "
@@ -1372,7 +1371,7 @@ def field_drape_name(path: Path) -> str:
 
     name = Path(path).name.casefold()
     if f"_{MERGED_TAG.casefold()}_residual_tmi" in name:
-        return "Merged residual field (UAV + ground)"
+        return "Merged residual field"
     if "_ground_magnetic_residual_tmi" in name:
         return "Residual field, ground walking survey only"
     return "Residual field, UAV survey only"
@@ -1970,19 +1969,34 @@ def _merged_field_page(
         _overlay_commands(frame, boundary, lines.iloc[:0], anomalies, label=True, vectors=vectors)
     )
     content.extend(frame.close_commands())
+    has_airborne = airborne_coverage is not None and len(airborne_coverage) > 0
+    has_ground = ground_coverage is not None and len(ground_coverage) > 0
+    platforms = (
+        "UAV and ground survey"
+        if has_airborne and has_ground
+        else (
+            "UAV survey"
+            if has_airborne
+            else "ground survey"
+            if has_ground
+            else "survey observations"
+        )
+    )
     content.extend(
         (
-            pdf_map.pdf_text(48, 560, "Merged residual magnetic field: UAV and ground survey", 15),
+            pdf_map.pdf_text(48, 560, f"Merged residual magnetic field: {platforms}", 15),
             pdf_map.pdf_text(48, 544, subtitle, 8),
         )
     )
     content.extend(_colour_bar(LEGEND_X, 300, 130, SPECTRUM, vmin, vmax, "nT"))
     y = 268.0
-    for label, swatch in (
-        ("UAV flight coverage", (0.05, 0.05, 0.05)),
-        ("Ground walking coverage", (0.00, 0.35, 0.85)),
-        ("Interpolated between readings", (0.55, 0.55, 0.55)),
-    ):
+    coverage_legend = []
+    if has_airborne:
+        coverage_legend.append(("UAV flight coverage", (0.05, 0.05, 0.05)))
+    if has_ground:
+        coverage_legend.append(("Ground walking coverage", (0.00, 0.35, 0.85)))
+    coverage_legend.append(("Interpolated between readings", (0.55, 0.55, 0.55)))
+    for label, swatch in coverage_legend:
         content.append("{:g} {:g} {:g} RG".format(*swatch))
         content.append("1.4 w")
         content.append(f"{LEGEND_X:.2f} {y + 3:.2f} m {LEGEND_X + 14:.2f} {y + 3:.2f} l S")
@@ -2111,7 +2125,7 @@ def _pad_extent(extent, fraction: float):
 def _lean_slices(
     paths: Sequence[Path], quantities: Sequence[str] = LEAN_SLICE_QUANTITIES
 ) -> list[Path]:
-    """Slices of ``quantities`` nearest the depths in LEAN_SLICE_DEPTHS_M."""
+    """Slices of each scope and quantity nearest the depths in LEAN_SLICE_DEPTHS_M."""
 
     def depth(path: Path) -> float:
         match = re.search(r"_Depth_(\d+)m", path.name)
@@ -2119,13 +2133,16 @@ def _lean_slices(
 
     chosen: list[Path] = []
     for quantity in quantities:
-        candidates = [p for p in paths if quantity in p.name and math.isfinite(depth(p))]
-        for target in LEAN_SLICE_DEPTHS_M:
-            if not candidates:
-                break
-            best = min(candidates, key=lambda p: (abs(depth(p) - target), p.name))
-            if best not in chosen:
-                chosen.append(best)
+        scopes: dict[tuple[Path, str], list[Path]] = {}
+        for path in paths:
+            if quantity in path.name and math.isfinite(depth(path)):
+                key = (path.parent, path.name.split("_Depth_", 1)[0])
+                scopes.setdefault(key, []).append(path)
+        for candidates in scopes.values():
+            for target in LEAN_SLICE_DEPTHS_M:
+                best = min(candidates, key=lambda p: (abs(depth(p) - target), p.name))
+                if best not in chosen:
+                    chosen.append(best)
     return sorted(chosen, key=lambda p: (depth(p), p.name))
 
 
@@ -2378,6 +2395,7 @@ def _oblique_page(
         )
     )
     # Licence boundary on the surface and the map frame edges.
+    content.extend(("q", f"{panel[0]:.2f} {panel[1]:.2f} {panel[2]:.2f} {panel[3]:.2f} re W n"))
     content.extend(("0.75 0.05 0.05 RG", "1.0 w", "[4 3] 0 d"))
     for geometry in boundary.geometry:
         for ring in iso_bodies._rings(geometry):
@@ -2388,7 +2406,7 @@ def _oblique_page(
                 + " ".join(f"{px:.2f} {py:.2f} l" for px, py in zip(x[1:], y[1:], strict=True))
                 + " S"
             )
-    content.extend(("[] 0 d", "0.2 0.2 0.2 RG", "0.6 w"))
+    content.extend(("Q", "[] 0 d", "0.2 0.2 0.2 RG", "0.6 w"))
     corners_world = [(xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax)]
     frame_page = [to_page(e, n, surface_elevation_m) for e, n in corners_world]
     content.append(

@@ -54,9 +54,9 @@ def test_a_block_summary_states_the_constrained_share_beside_its_fit():
 
     (record,) = block_summaries(lines, metrics)
 
-    assert "data constrain 10% of the inverted core" in record["facts"]
+    assert "10% of the scalar core volume below the threshold" in record["facts"]
     assert "180 m" in record["facts"]
-    assert "the rest is regularisation" in record["facts"]
+    assert "vector DOI not estimated" in record["facts"]
 
 
 def test_a_zero_doi_depth_is_reported_as_a_finding_not_as_zero_metres():

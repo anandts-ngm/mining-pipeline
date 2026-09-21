@@ -30,7 +30,7 @@ def test_units_convert_effective_susceptibility_to_a_per_m_and_place_the_field()
     assert east.tolist() == pytest.approx([1.0, 0.0, 0.0])
 
 
-def test_vector_products_split_induced_from_remanent():
+def test_vector_products_resolve_parallel_and_perpendicular_components():
     unit = units.field_unit_vector(*FIELD[1:])
     along = 0.02 * unit
     against = -0.02 * unit
@@ -38,13 +38,13 @@ def test_vector_products_split_induced_from_remanent():
     across /= np.linalg.norm(across) / 0.02
     products = units.vector_products(np.vstack([along, against, across]), *FIELD)
     assert products["amplitude_si"].tolist() == pytest.approx([0.02, 0.02, 0.02])
-    assert products["induced_si"].tolist() == pytest.approx([0.02, -0.02, 0.0], abs=1e-9)
-    assert products["remanent_si"].tolist() == pytest.approx([0.0, 0.0, 0.02], abs=1e-9)
+    assert products["parallel_si"].tolist() == pytest.approx([0.02, -0.02, 0.0], abs=1e-9)
+    assert products["perpendicular_si"].tolist() == pytest.approx([0.0, 0.0, 0.02], abs=1e-9)
     assert products["angle_to_field_deg"].tolist() == pytest.approx([0.0, 180.0, 90.0], abs=1e-6)
     assert products["inclination_deg"][0] == pytest.approx(69.0)
     assert products["declination_deg"][0] == pytest.approx(360.0 - 8.8)
-    assert products["apparent_koenigsberger"][0] == pytest.approx(0.0, abs=1e-9)
-    assert products["apparent_koenigsberger"][2] == 99.0  # nothing along the field: capped
+    assert products["transverse_ratio"][0] == pytest.approx(0.0, abs=1e-9)
+    assert products["transverse_ratio"][2] == 99.0  # nothing along the field: capped
     assert products["amplitude_a_per_m"][0] == pytest.approx(0.02 * 47.10, rel=1e-3)
     direction = units.mean_direction(np.vstack([along, along * 2.0]))
     assert direction is not None and direction[0] == pytest.approx(69.0)
@@ -204,6 +204,7 @@ def test_absolute_shells_sensitivity_cutoff_and_vector_direction_reach_the_bodie
         absolute_levels_si=(0.02, 0.5),  # 0.5 SI is above the model maximum: no shell
         vector_components=vector,
         inducing_field=FIELD,
+        doi_index={"susceptibility": np.full(len(centres), 0.05)},
     )
     names = [p.name for p in outputs]
     assert "block_T_mvi_amplitude_si0p020_Body_v01.ply" in names
@@ -246,10 +247,11 @@ def test_absolute_shells_sensitivity_cutoff_and_vector_direction_reach_the_bodie
         if b["percentile"] == 97.0 and b["quantity"] == "mvi_amplitude"
     )
     part = core["parts"][0]
+    assert core["doi_constrained_fraction"] is None
     # An induced-only model points along the field: inclination 69 down, no remanent component.
     assert part["mean_inclination_deg"] == pytest.approx(69.0, abs=1.0)
     assert part["angle_to_field_deg"] == pytest.approx(0.0, abs=1.0)
-    assert part["apparent_koenigsberger"] == pytest.approx(0.0, abs=0.02)
+    assert part["transverse_ratio"] == pytest.approx(0.0, abs=0.02)
     assert part["amplitude_a_per_m_mean"] > 0.0
     scalar_core = next(
         b
@@ -257,6 +259,7 @@ def test_absolute_shells_sensitivity_cutoff_and_vector_direction_reach_the_bodie
         if b["percentile"] == 97.0 and b["quantity"] == "susceptibility"
     )
     assert scalar_core["parts"][0]["mean_inclination_deg"] is None
+    assert scalar_core["doi_constrained_fraction"] == pytest.approx(1.0)
 
     records = bodies.load_bodies(tmp_path)
     assert {r["level_kind"] for r in records} == {"percentile", "absolute"}
@@ -382,6 +385,6 @@ def test_smooth_pair_history_and_constraints_on_the_synthetic_block(tmp_path):
     # Nine stations resolve direction loosely; the discriminating check is the sense: along the
     # field (< 90 deg), not against it, which is what a flipped field convention would give.
     assert float(np.median(products["angle_to_field_deg"][strong])) < 90.0
-    assert float(np.median(products["induced_si"][strong])) > 0.0
+    assert float(np.median(products["parallel_si"][strong])) > 0.0
     assert (products["amplitude_si"][block] <= 0.05 + 1e-6).all()
-    assert math.isfinite(float(np.nanmedian(products["apparent_koenigsberger"][strong])))
+    assert math.isfinite(float(np.nanmedian(products["transverse_ratio"][strong])))

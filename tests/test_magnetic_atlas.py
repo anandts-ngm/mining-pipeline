@@ -23,6 +23,45 @@ SHAPE = (140, 60)  # rows (northings), columns (eastings)
 BODY = (560_100.0, 4_945_500.0)
 
 
+def test_summary_slices_include_every_inversion_scope():
+    paths = [
+        Path(f"block_{scope}_{quantity}_Depth_{depth:03}m_v01.tif")
+        for scope in ("MAG_B01", "MAG_B02", "GROUND_B01")
+        for quantity in ("Scalar_Susceptibility", "MVI_Amplitude")
+        for depth in (25, 50, 100, 150)
+    ]
+    selected = magnetic_atlas._lean_slices(paths)
+    assert len(selected) == 12
+    for scope in ("MAG_B01", "MAG_B02", "GROUND_B01"):
+        assert sum(f"block_{scope}_" in path.name for path in selected) == 4
+    assert all("_Depth_050m" in path.name or "_Depth_100m" in path.name for path in selected)
+
+
+@pytest.mark.parametrize("airborne,ground", [(True, False), (False, True), (True, True)])
+def test_merged_sheet_labels_only_present_platforms(boundary, lines, airborne, ground):
+    extent = (559_800.0, 4_944_800.0, 560_400.0, 4_946_200.0)
+    page = magnetic_atlas._merged_field_page(
+        pdf_map.map_frame(extent),
+        np.ones((20, 20)),
+        extent,
+        subtitle="Date-specific campaign",
+        boundary=boundary,
+        lines=lines,
+        anomalies=lines.iloc[:0],
+        airborne_coverage=boundary if airborne else None,
+        ground_coverage=boundary if ground else None,
+        inferred_top_first=None,
+        summary=[],
+        page_number=1,
+    )
+    assert ("UAV flight coverage" in page.content) is airborne
+    assert ("Ground walking coverage" in page.content) is ground
+    if not ground:
+        assert "UAV survey" in page.content and "ground survey" not in page.content
+    if not airborne:
+        assert "ground survey" in page.content and "UAV" not in page.content
+
+
 def _synthetic_grids() -> dict[str, np.ndarray]:
     eastings, northings = anomalies.grid_axes(SHAPE, TRANSFORM)
     xx, yy = np.meshgrid(eastings, northings)
@@ -883,7 +922,7 @@ def test_merged_raster_is_skipped_by_the_grid_loader_but_leads_the_scene(tmp_pat
     merged.unlink()
     assert magnetic_atlas.residual_raster(tmp_path, prefix) == airborne
     # Names tell the reader which survey a drape came from.
-    assert magnetic_atlas.field_drape_name(merged) == "Merged residual field (UAV + ground)"
+    assert magnetic_atlas.field_drape_name(merged) == "Merged residual field"
     assert magnetic_atlas.field_drape_name(airborne) == "Residual field, UAV survey only"
     assert magnetic_atlas.field_drape_name(ground) == "Residual field, ground walking survey only"
     # And the family name used everywhere is a single constant.

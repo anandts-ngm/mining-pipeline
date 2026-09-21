@@ -24,6 +24,7 @@ dependencies = [
     "pypdf>=5,<7",
     "numpy>=1.26",
     "scipy>=1.11",
+    "contourpy>=1.2,<2",
     "affine>=2.4",
     "shapely>=2.0",
     "pyproj>=3.6",

@@ -852,6 +852,7 @@ def _scale_bar(x: float, y: float, map_span: float, scale: float) -> list[str]:
         )
     commands.extend(
         (
+            "0 0 0 rg",
             pdf_text(x, y - 10, "0", 6),
             pdf_text(x + width - 10, y - 10, _format_distance(distance), 6),
         )
@@ -861,6 +862,7 @@ def _scale_bar(x: float, y: float, map_span: float, scale: float) -> list[str]:
 
 def _north_arrow(x: float, y: float) -> list[str]:
     return [
+        "0 0 0 rg",
         pdf_text(x - 4, y + 34, "N", 12),
         "0 0 0 rg 0 0 0 RG",
         f"{x:.2f} {y + 28:.2f} m {x - 7:.2f} {y:.2f} l {x:.2f} {y + 7:.2f} l "

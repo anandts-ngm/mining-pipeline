@@ -1334,7 +1334,7 @@ def test_inversion_optimizer_diagnostics_distinguish_tolerance_and_iteration_lim
     assert diagnostics["function_tolerance_reached"] is True
     assert diagnostics["step_tolerance_reached"] is True
     assert diagnostics["gradient_tolerance_reached"] is False
-    assert diagnostics["optimizer_tolerance_reached"] is True
+    assert diagnostics["optimizer_tolerance_reached"] is False
 
 
 def test_inversion_exports_qgis_depth_slices_and_point_z_voxels(tmp_path):

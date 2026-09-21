@@ -411,13 +411,15 @@ def part_metrics(
     its vertices, flagged in ``volume_basis`` as a lower bound. ``vector_grids`` are the three
     magnetisation components painted on the same grid and ``field`` the inducing field
     ``(amplitude_nt, inclination_deg, declination_deg)``; with both, each part reports its mean
-    magnetisation direction, its angle to the field and an apparent Koenigsberger ratio.
+    magnetisation direction, its angle to the field and a transverse-to-parallel ratio.
     """
 
     import numpy as np
+    import pyvista as pv
 
-    if surface is None or surface.n_cells == 0:
+    if surface is None or surface.n_cells == 0 or not surface.faces.size:
         return []
+    surface = pv.PolyData(surface.points, surface.faces).triangulate()
     regions = _threshold_regions(*voxels) if voxels is not None else None
     labelled = surface.connectivity("all")
     ids = np.asarray(labelled.point_data["RegionId"], dtype=int)
@@ -428,6 +430,10 @@ def part_metrics(
             .extract_surface(algorithm="dataset_surface")
             .clean()
         )
+        if not component.faces.size:
+            continue
+        # Cleaning can leave lower-dimensional cells and stale cell arrays on extracted parts.
+        component = pv.PolyData(component.points, component.faces).triangulate()
         if component.n_cells < min_cells:
             continue
         points = np.asarray(component.points, dtype=float)
@@ -543,7 +549,7 @@ _NO_DIRECTION = {
     "mean_inclination_deg": None,
     "mean_declination_deg": None,
     "angle_to_field_deg": None,
-    "apparent_koenigsberger": None,
+    "transverse_ratio": None,
     "amplitude_a_per_m_mean": None,
 }
 
@@ -552,8 +558,8 @@ def _part_direction(points, regions, vector_grids, field) -> dict:
     """Mean magnetisation of the voxels a part bounds, read against the inducing field.
 
     Inclination is positive down, declination clockwise from north. The angle to the field
-    and the across-to-along ratio (an apparent Koenigsberger ratio) are what tell an induced
-    body from a remanent one; a scalar model has no direction and reports None.
+    and the across-to-along ratio describe direction, not an induced/remanent decomposition;
+    a scalar model has no direction and reports None.
     """
 
     if regions is None or vector_grids is None or field is None:
@@ -578,7 +584,7 @@ def _part_direction(points, regions, vector_grids, field) -> dict:
         "mean_inclination_deg": float(inclination),
         "mean_declination_deg": float(declination),
         "angle_to_field_deg": float(np.degrees(np.arccos(np.clip(along / norm, -1.0, 1.0)))),
-        "apparent_koenigsberger": float(min(across / max(abs(along), 1e-9 * norm), 99.0)),
+        "transverse_ratio": float(min(across / max(abs(along), 1e-9 * norm), 99.0)),
         "amplitude_a_per_m_mean": float(units.magnetisation_a_per_m(amplitude, float(field[0]))),
     }
 
@@ -733,13 +739,14 @@ def write_scope_bodies(
         if finite.size < 8:
             continue
         grid, origin, spacing = build_regular_grid(centres, widths, values, cell=cell)
+        quantity_doi = doi_index.get(quantity) if isinstance(doi_index, dict) else doi_index
         doi_grid = (
             None
-            if doi_index is None
+            if quantity_doi is None
             else build_regular_grid(
                 centres,
                 widths,
-                np.asarray(doi_index, dtype=float),
+                np.asarray(quantity_doi, dtype=float),
                 cell=cell,
                 lattice=(origin, grid.shape),
             )[0]
@@ -1225,7 +1232,7 @@ def bodies_from_models(
         sensitivities: dict[str, np.ndarray] = {}
         vector_components = None
         centres = widths = None
-        doi_index = None
+        doi_index = {}
         for stem, array_name, quantity in (
             ("Scalar_Susceptibility_Model", "susceptibility_si", "susceptibility"),
             ("MVI_Sparse_Spherical_Model", "magnetization_amplitude_si", "mvi_amplitude"),
@@ -1241,10 +1248,10 @@ def bodies_from_models(
             values = np.asarray(grid.cell_data[array_name], dtype=float)
             if "sensitivity" in grid.cell_data:
                 sensitivities[quantity] = np.asarray(grid.cell_data["sensitivity"], dtype=float)
-            if "doi_index" in grid.cell_data and doi_index is None:
+            if "doi_index" in grid.cell_data and quantity != "mvi_amplitude":
                 # The scalar model carries the DOI cube when the inversion was run with a
                 # reference pair, so a rebuild reports the same constrained share as the run.
-                doi_index = np.asarray(grid.cell_data["doi_index"], dtype=float)
+                doi_index[quantity] = np.asarray(grid.cell_data["doi_index"], dtype=float)
             if quantity == "mvi_amplitude" and all(
                 f"magnetization_{axis}_si" in grid.cell_data for axis in "xyz"
             ):
@@ -1420,13 +1427,17 @@ def block_summaries(
             if isinstance(mvi, int | float):
                 fit += f", {float(mvi):.2f} x (MVI)"
             facts.append(fit)
+        for kind in ("scalar", "mvi"):
+            status = metrics.get(f"{scope}_{kind}_fit_status")
+            if status is not None:
+                facts.append(f"{kind} fit assessment: {status}")
         # A block's surfaces are grouped under this record in the scene, so the share of the
         # model the data actually constrain belongs here rather than only in a metrics file.
         # A reader who sees bodies and no such number will read the shells as measured.
         constrained = metrics.get(f"{scope}_doi_constrained_fraction")
         if isinstance(constrained, int | float) and math.isfinite(float(constrained)):
             depth = metrics.get(f"{scope}_doi_depth_m")
-            fact = f"data constrain {100 * float(constrained):.0f}% of the inverted core"
+            fact = f"Scalar reference-model DOI: {100 * float(constrained):.0f}% of the scalar core volume below the threshold"
             if isinstance(depth, int | float) and math.isfinite(float(depth)):
                 # The depth is the top of the first bin where under half the cells are
                 # constrained. Zero means that is already true at the surface, and reporting
@@ -1436,7 +1447,7 @@ def block_summaries(
                     if float(depth) <= 0.0
                     else f", to about {float(depth):,.0f} m"
                 )
-            facts.append(fact + "; the rest is regularisation")
+            facts.append(fact + "; vector DOI not estimated")
         facts.append(
             f"E {bounds[0] / 1000:.1f}-{bounds[2] / 1000:.1f} km, "
             f"N {bounds[1] / 1000:.1f}-{bounds[3] / 1000:.1f} km"
@@ -2023,7 +2034,7 @@ const strikes=strikeVerts.length?{vb:buf(new Float32Array(strikeVerts)),count:st
 const ARROW_M=150;
 // Magnetisation direction: one arrow per part of the vector model, from the centroid along the
 // part's mean magnetisation (inclination down-positive), with a small head; induced bodies point
-// along the inducing field, remanent ones do not.
+// along the inducing field; remanence may point along or across it.
 const arrowVerts=[];parts.forEach(p=>{const q=p.p;p.arrowOk=q.mean_inclination_deg!=null&&q.mean_declination_deg!=null&&q.centroid_elevation_m!=null;if(!p.arrowOk)return;
  const inc=q.mean_inclination_deg*Math.PI/180,dec=q.mean_declination_deg*Math.PI/180;const L=ARROW_M;
  const dx=Math.cos(inc)*Math.sin(dec)*L,dy=Math.cos(inc)*Math.cos(dec)*L,dz=-Math.sin(inc)*L;const cx=q.centroid_easting_m,cy=q.centroid_northing_m,cz=q.centroid_elevation_m;
@@ -2121,7 +2132,7 @@ Object.keys(byScope).forEach(scope=>{const info=blockInfo[scope];
   const tested=targetsByBody[bd.stem||''];
   html+=`<label><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${bd.name}${bd.depth_to_top_m!=null&&isFinite(bd.depth_to_top_m)?` - top ${bd.depth_to_top_m.toFixed(0)} m below ground`:''}${bd.doi_constrained_fraction!=null&&isFinite(bd.doi_constrained_fraction)?` - data constrain ${(100*bd.doi_constrained_fraction).toFixed(0)}%`:''}${tested?` - proposed ${tested.join(', ')}`:''}</label>`;});});
 (S.blocks||[]).filter(b=>!byScope[b.scope]).forEach(b=>{html+=`<div class="grp">${b.title}</div><div class="grpnote">${b.facts} ${b.note||'Too few lines to invert on their own, so this block has no bodies.'}</div>`;});
-html+=`<div class="grpnote"><b>Reading the surfaces.</b> susceptibility is the scalar model, which assumes the rock is magnetised along the Earth's field; mvi_amplitude is how strongly the vector model says it is magnetised, with the direction solved, so a remanent body is not mistaken for a weak one. p90 is the wide halo of a contrast and p97 the tight core inside it: the core is the likeliest body, and a core that both quantities agree on is the strongest case. The 0.01/0.02/0.05 SI shells are fixed thresholds, off by default, for comparing one block with another. These surfaces are magnetisation contrasts, not ore: nothing here is a deposit until it is drilled.</div>`;
+html+=`<div class="grpnote"><b>Reading the surfaces.</b> susceptibility is the scalar model, which assumes the rock is magnetised along the Earth's field; mvi_amplitude is how strongly the vector model says it is magnetised, with the direction solved, so magnetisation need not align with the inducing field. p90 is the wide halo of a contrast and p97 the tight core inside it: these are display thresholds, not probabilities or independent confirmations. The 0.01/0.02/0.05 SI shells are fixed thresholds, off by default, for comparing one block with another. These surfaces are magnetisation contrasts, not ore: nothing here is a deposit until it is drilled.</div>`;
 if(targets.length){html+=`<div class="grp">Where this survey says to test (${targets.length})</div>`;
  targets.forEach(o=>{const idx=parts.findIndex(p=>(S.bodies[p.body].stem||'')===o.h.body&&p.p.part===o.h.part);
   const q=idx>=0?parts[idx].p:null;
@@ -2137,7 +2148,7 @@ html+=`<div class="row"><label><input id="dep" type="checkbox" checked> Depth-to
 if(holeBuf){const nh=holes.filter(o=>o.kind!=='proposed').length,np=holes.filter(o=>o.kind==='proposed').length;html+=`<div class="row"><label><input id="hol" type="checkbox" checked> Drill holes as cylinders: ${nh} historical (magenta)${np?`, ${np} proposed (red)`:''}; hover a caption for the record</label></div>`;}
 if(geoMeshes.length){html+=`<div class="row" style="font-size:11px;opacity:0.85">Geological model unit surfaces (GemPy, translucent)</div>`;geoMeshes.forEach((m,i)=>{const c=m.colour.map(v=>Math.round(v*255));html+=`<label><input type="checkbox" data-g="${i}" ${geoVisible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${m.name}</label>`;});}
 html+=`<div class="row"><label><input id="stk" type="checkbox" checked> Strike bars and azimuth</label></div>`;
-if(arrows){html+=`<div class="row"><label><input id="arw" type="checkbox"><span class="sw" style="background:rgb(26,242,255)"></span> Magnetisation direction (MVI): a ${ARROW_M} m cyan arrow from each part centroid along the part's mean magnetisation; a body magnetised by induction alone points along the Earth's field, a remanent one does not</label></div>`;}
+if(arrows){html+=`<div class="row"><label><input id="arw" type="checkbox"><span class="sw" style="background:rgb(26,242,255)"></span> Magnetisation direction (MVI): a ${ARROW_M} m cyan arrow from each part centroid along the part's mean magnetisation; a body magnetised by induction alone points along the Earth's field, remanent magnetisation may point along or across that field</label></div>`;}
 html+=`<div class="row"><label><input id="all" type="checkbox"> Label every part, not the largest ${LABELLED}</label></div>`;
 hud.innerHTML=html;
 document.getElementById('vex').addEventListener('input',e=>{vexag=parseFloat(e.target.value);draw();});document.getElementById('alp').addEventListener('input',e=>{surfaceAlpha=parseFloat(e.target.value);draw();});
@@ -2159,11 +2170,11 @@ if(parts.length){
   return `<tr data-i="${i}"${test?' class="tgt"':''}><td class="l"><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${p.label}</td><td>${test||'-'}</td>`
    +`<td>${vol(q.volume_m3)}${q.closed?'':'*'}</td><td>${fmt(q.strike_length_m)}</td><td>${fmt(q.across_strike_width_m)}</td><td>${fmt(q.vertical_extent_m)}</td>`
    +`<td>${fmt(q.depth_to_top_m)}</td><td>${fmt(q.depth_to_base_m)}${onFloor(q.depth_to_base_m)?' cut':''}</td><td>${q.strike_azimuth_deg==null?'-':fmt(q.strike_azimuth_deg)}</td><td>${fmt(q.elongation,1)}</td>`
-   +`<td>${q.mean_inclination_deg==null?'-':fmt(q.mean_inclination_deg)+'/'+fmt(q.mean_declination_deg)}</td><td>${q.apparent_koenigsberger==null?'-':fmt(q.apparent_koenigsberger,2)}</td>`
+   +`<td>${q.mean_inclination_deg==null?'-':fmt(q.mean_inclination_deg)+'/'+fmt(q.mean_declination_deg)}</td><td>${q.transverse_ratio==null?'-':fmt(q.transverse_ratio,2)}</td>`
    +`<td>${fmt(q.centroid_easting_m)}</td><td>${fmt(q.centroid_northing_m)}</td></tr>`;}).join('');
  panel.innerHTML=`<h2>Measured parts (${parts.length}) by body, largest first - click a row to isolate it</h2>`
-  +`<table><thead><tr><th class="l" title="Body (quantity and threshold) and the part number within it, largest first">Body / part</th><th title="The proposed scout hole that tests this part, where one is proposed">Test hole</th><th title="Space enclosed by the part's surface, in cubic metres; * = counted from model voxels because the surface is open, so it is a lower bound">Volume m3</th><th title="Extent along strike: the part's long axis in plan">Length m</th><th title="Extent across strike: the part's short axis in plan">Width m</th><th title="Vertical extent, top to base">Height m</th><th title="Depth of the shallowest point of the part below the ground surface directly above it">Top m below ground</th><th title="Depth of the deepest point of the part below the ground surface directly above it; 'cut' means it sits on the extraction floor and the body may continue deeper than this survey resolves">Base m below ground</th><th title="Strike azimuth of the long axis, degrees clockwise from north (0-180); - when the part is too round">Az deg</th><th title="Length to width ratio; how well one direction describes the part">L:W</th><th title="Mean magnetisation direction of the part in the vector model: inclination (down-positive) / declination (clockwise from north), degrees">Mag dir</th><th title="Apparent Koenigsberger ratio: across-field to along-field magnetisation; well above 1 suggests remanence">Q</th><th title="Plan centroid, projected metres">Easting</th><th title="Plan centroid, projected metres">Northing</th></tr></thead><tbody>${rows}</tbody></table>`
-  +`<div class="note"><b>Columns.</b> Test hole: the proposed scout hole aimed at this part; those rows are tinted. Volume: the space enclosed by the part's surface in cubic metres (m3); * marks a part whose smoothed surface is open (decimated, or cut at the ${fmt(S.core_depth_m)} m extraction floor or the survey edge), so its volume is counted from the model voxels above the threshold and is a lower bound. Length: extent along strike, the part's long axis in plan. Width: extent across strike. Height: vertical extent from top to base. Top and Base m below ground: how far the shallowest and deepest points of the part lie below the ground surface directly above them, so 14 and 266 means the part starts 14 m down and reaches 266 m down. A base marked 'cut' sits on the ${fmt(S.core_depth_m)} m extraction floor: body contouring stops there because the inversion is only constrained that deep, so the flat base is the cut and the body may continue. Az: strike azimuth of the long axis, degrees clockwise from north (0-180); a part rounder than ${fmt(S.min_strike_elongation,1)}:1 has no meaningful long axis, so it reads - and gets no strike bar. L:W: length divided by width, how well one direction describes the part. Mag dir: the part's mean magnetisation direction in the vector model, inclination (down-positive) / declination (clockwise from north); Q: across-field to along-field magnetisation, an apparent Koenigsberger ratio, well above 1 suggests remanence (scalar bodies show -). Easting and Northing: plan centroid in projected metres. Hover a column heading for the same key.</div>`;
+  +`<table><thead><tr><th class="l" title="Body (quantity and threshold) and the part number within it, largest first">Body / part</th><th title="The proposed scout hole that tests this part, where one is proposed">Test hole</th><th title="Space enclosed by the part's surface, in cubic metres; * = counted from model voxels because the surface is open, so it is a lower bound">Volume m3</th><th title="Extent along strike: the part's long axis in plan">Length m</th><th title="Extent across strike: the part's short axis in plan">Width m</th><th title="Vertical extent, top to base">Height m</th><th title="Depth of the shallowest point of the part below the ground surface directly above it">Top m below ground</th><th title="Depth of the deepest point of the part below the ground surface directly above it; 'cut' means it sits on the extraction floor and the body may continue deeper than this survey resolves">Base m below ground</th><th title="Strike azimuth of the long axis, degrees clockwise from north (0-180); - when the part is too round">Az deg</th><th title="Length to width ratio; how well one direction describes the part">L:W</th><th title="Mean magnetisation direction of the part in the vector model: inclination (down-positive) / declination (clockwise from north), degrees">Mag dir</th><th title="Geometric ratio of perpendicular to absolute parallel magnetisation; not the Koenigsberger ratio">Transverse ratio</th><th title="Plan centroid, projected metres">Easting</th><th title="Plan centroid, projected metres">Northing</th></tr></thead><tbody>${rows}</tbody></table>`
+  +`<div class="note"><b>Columns.</b> Test hole: the proposed scout hole aimed at this part; those rows are tinted. Volume: the space enclosed by the part's surface in cubic metres (m3); * marks a part whose smoothed surface is open (decimated, or cut at the ${fmt(S.core_depth_m)} m extraction floor or the survey edge), so its volume is counted from the model voxels above the threshold and is a lower bound. Length: extent along strike, the part's long axis in plan. Width: extent across strike. Height: vertical extent from top to base. Top and Base m below ground: how far the shallowest and deepest points of the part lie below the ground surface directly above them, so 14 and 266 means the part starts 14 m down and reaches 266 m down. A base marked 'cut' sits on the ${fmt(S.core_depth_m)} m extraction floor: body contouring stops there at the configured display depth, so the flat base is the cut and the body may continue. Az: strike azimuth of the long axis, degrees clockwise from north (0-180); a part rounder than ${fmt(S.min_strike_elongation,1)}:1 has no meaningful long axis, so it reads - and gets no strike bar. L:W: length divided by width, how well one direction describes the part. Mag dir: the part's mean magnetisation direction in the vector model, inclination (down-positive) / declination (clockwise from north); Transverse ratio: perpendicular divided by absolute parallel magnetisation; a geometric proxy, not a measurement of remanence (scalar bodies show -). Easting and Northing: plan centroid in projected metres. Hover a column heading for the same key.</div>`;
  panel.querySelectorAll('tbody tr').forEach(tr=>tr.addEventListener('click',()=>{
   const i=parseInt(tr.dataset.i,10);selected=selected===i?-1:i;
   panel.querySelectorAll('tbody tr').forEach(o=>o.classList.remove('sel'));

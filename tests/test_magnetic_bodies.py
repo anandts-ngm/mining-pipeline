@@ -594,6 +594,20 @@ def test_open_parts_get_a_voxel_counted_volume_from_the_grid():
     assert intact[0]["volume_m3"] == closed_volume
 
 
+def test_body_volume_ignores_auxiliary_vertex_cells():
+    import pyvista as pv
+
+    sphere = pv.Sphere(radius=10.0)
+    expected = sphere.volume
+    faces = sphere.n_cells
+    sphere.verts = np.c_[np.ones(sphere.n_points, dtype=int), np.arange(sphere.n_points)].ravel()
+    parts = bodies.part_metrics(sphere, lambda x, y: np.zeros_like(x))
+    assert len(parts) == 1
+    assert parts[0]["closed"]
+    assert parts[0]["face_count"] == faces
+    assert parts[0]["volume_m3"] == pytest.approx(expected)
+
+
 def test_block_summaries_name_and_place_each_flight_block():
     """A block heading has to say which survey a body surface came from, and how well it fitted."""
 

@@ -275,6 +275,8 @@ class QgzLayer:
     #: HTML shown when the cursor rests on a feature, with ``[% "field" %]`` expressions. A
     #: scored cell can then be read without opening the attribute table.
     map_tip: str | None = None
+    #: Complete QML for a value-graduated vector renderer, also usable outside this project.
+    renderer_qml: str | None = None
 
 
 @dataclass(frozen=True)
@@ -513,6 +515,13 @@ def _qml_document(renderer: ET.Element, geometry_type: int) -> str:
     return "<!DOCTYPE qgis PUBLIC 'http://mrcc.com/qgis.dtd' 'SYSTEM'>\n" + ET.tostring(
         root, encoding="unicode"
     )
+
+
+def raster_qml(style: RasterStyle) -> str:
+    """A sidecar style using exactly the project's raster shader."""
+    root = ET.Element("qgis", {"version": "3.34.0", "styleCategories": "Symbology"})
+    root.append(_raster_pipe_element(style))
+    return ET.tostring(root, encoding="unicode")
 
 
 def write_geopackage_styles(path: Path, styles: Mapping[str, str]) -> int:
@@ -1265,7 +1274,15 @@ def write_layered_qgz(
             if lyr.provider in RASTER_PROVIDERS or geometry_attr != "Polygon":
                 raise ValueError("a QGIS 3D polygon style belongs to a vector polygon layer")
             maplayer.append(_polygon_3d_renderer_element(lid, lyr.polygon_3d_style))
-        if lyr.symbol is not None and geometry_attr not in {"No geometry", "Raster"}:
+        if lyr.renderer_qml is not None:
+            if lyr.symbol is not None or geometry_attr in {"No geometry", "Raster"}:
+                raise ValueError("vector QML requires a vector layer without a single symbol")
+            document = ET.fromstring(lyr.renderer_qml)
+            renderer = document.find("renderer-v2")
+            if renderer is None:
+                raise ValueError("vector QML has no renderer")
+            maplayer.append(renderer)
+        elif lyr.symbol is not None and geometry_attr not in {"No geometry", "Raster"}:
             # A symbol whose class does not match the geometry renders nothing: QGIS loads the
             # layer, counts its features and draws empty space, which is indistinguishable from
             # data that failed to load. Refuse it here rather than ship an invisible layer.

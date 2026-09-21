@@ -518,7 +518,16 @@ def process_campaign(
             },
         )
         state.metrics.update(inversion_metrics)
-        state.checks["inversion_completed"] = True
+        fit_statuses = {
+            key: value for key, value in inversion_metrics.items() if key.endswith("_fit_status")
+        }
+        state.checks["inversion_completed"] = bool(fit_statuses)
+        state.checks["inversion_fit_targets_reached"] = bool(fit_statuses) and all(
+            value == "FIT_TARGET_REACHED" for value in fit_statuses.values()
+        )
+        for key, value in fit_statuses.items():
+            if value != "FIT_TARGET_REACHED":
+                state.gaps.append(f"Inversion {key.removesuffix('_fit_status')}: {value}.")
         state.advance(CampaignStage.INVERSION_READY)
         body_records = bodies.load_bodies(output_dir / "inversion")
         if body_records:
@@ -531,7 +540,7 @@ def process_campaign(
                     merged["field"].shape, merged["transform"]
                 )
                 surface_rgba = magnetic_atlas.residual_rgba(merged["field"])
-                surface_name = "Merged residual field (UAV + ground)"
+                surface_name = "Merged residual field"
                 field_drapes = [("Residual field, UAV survey only", airborne_rgba, airborne_extent)]
                 # The walking survey reads at the surface and covers ground no flight reached, so
                 # it earns a drape of its own: inside the merged model its own contrast is set by
@@ -761,6 +770,7 @@ def process_campaign(
         gpkg,
         *rasters,
         *ground_rasters,
+        *products.magnetic_maps.output_files(output_dir, data_prefix),
         *(geomodel.outputs if geomodel is not None else ()),
         *((euler_path,) if euler_path is not None else ()),
         *(historical.outputs if historical is not None else ()),
@@ -1139,6 +1149,7 @@ def _process_ground_only_campaign(
     deliverables = (
         gpkg,
         *rasters,
+        *products.magnetic_maps.output_files(output_dir, data_prefix),
         *inversion_outputs,
         *(ip_model.outputs if ip_model is not None else ()),
         workbook,

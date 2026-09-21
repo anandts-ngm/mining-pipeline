@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from mining_pipeline.core import pdf_map, qgis_project, raster_writers, vector_io
-from mining_pipeline.products import report_docx
+from mining_pipeline.products import magnetic_maps, report_docx
 
 
 def write_rasters(output_dir, prefix, epsg, grids, transform, state, settings):
@@ -508,7 +508,7 @@ def write_report(output_dir, project_name, prefix, run_id, state, ground=None):
         )
     )
     report = report_docx.Report(
-        title="Phase 11 Airborne and Ground Magnetic Campaign",
+        title="Phase 11 Magnetic Campaign",
         subtitle=(
             f"Project: {project_name}",
             f"Run: {run_id}",
@@ -590,7 +590,7 @@ def write_map(
         )
     return pdf_map.write_map_pdf(
         output_dir / f"{prefix}_Phase11_Magnetic_Coverage_v01.pdf",
-        title="Phase 11 Airborne and Ground Magnetic Campaign",
+        title="Phase 11 Magnetic Campaign",
         subtitle=project_name,
         crs_label=f"EPSG:{epsg}",
         run_id=run_id,
@@ -629,6 +629,7 @@ def write_qgis(
     from mining_pipeline.core.magnetics import bodies as iso_bodies
 
     path = output_dir / f"{prefix}_Phase11_Magnetic_Interpretation.qgz"
+    detailed_layers = magnetic_maps.write_maps(output_dir, prefix, gpkg, rasters)
     inversion_packages = tuple(
         (item, _inversion_package_group(item))
         for item in inversion_outputs
@@ -643,7 +644,12 @@ def write_qgis(
     )
     package_by_stem = {package.stem: package for package, _group in inversion_packages}
     styled_layers = []
+    gap_layers = []
     for layer in layers:
+        if layer.source.endswith("|layername=coverage_gaps"):
+            gap_layers.extend(_coverage_gap_qgis_layers(layer, gpkg))
+            styled_layers.append(replace(layer, visible=False, read_only=True))
+            continue
         if layer.name == "Magnetic Observations 10Hz":
             styled_layers.extend(_base_correction_qgis_layers(layer))
             continue
@@ -705,6 +711,9 @@ def write_qgis(
         lower, upper = np.percentile(values, (2, 98)) if values.size else (0.0, 1.0)
         if upper <= lower:
             upper = lower + 1.0
+        if "reduced_to_pole" in raster.name.casefold():
+            upper = max(abs(float(lower)), abs(float(upper)))
+            lower = -upper
         layers.insert(
             0,
             qgis_project.QgzLayer(
@@ -726,10 +735,11 @@ def write_qgis(
                     if raster in inversion_rasters
                     else f"{status.value.replace('_', ' ').title()} magnetic products"
                 ),
-                visible=_field_layer_visible(raster, rasters),
+                visible=not detailed_layers and _field_layer_visible(raster, rasters),
                 read_only=True,
             ),
         )
+    layers = [*gap_layers, *detailed_layers, *layers]
     layers.extend(_context_qgis_layers(context, path))
     if dem_path is None:
         # Ground-only campaigns resolve no processing DEM, but the register still names an
@@ -1654,9 +1664,9 @@ def rebuild_qgis_from_deliverables(
     percentile = 25.0
     if isinstance(settings, dict):
         percentile = float(settings.get("voxel_min_sensitivity_percentile") or 25.0)
-    return write_qgis(
+    project = write_qgis(
         directory,
-        project_name,
+        str(manifest.get("project") or project_name),
         prefix,
         epsg,
         gpkg,
@@ -1667,6 +1677,42 @@ def rebuild_qgis_from_deliverables(
         dem_path=dem_path,
         dem_vertical_offset_m=iso_bodies.campaign_dem_vertical_offset(directory),
         context=context,
+    )
+    manifest["outputs"] = sorted(
+        set(manifest.get("outputs", ()))
+        | {
+            path.relative_to(directory).as_posix()
+            for path in (project, *magnetic_maps.output_files(directory, prefix))
+        }
+    )
+    write_manifest(manifests[0], manifest)
+    return project
+
+
+def _coverage_gap_qgis_layers(layer, package):
+    """Show genuine gaps above interpolated maps; out-of-licence acquisitions are not gaps."""
+    import fiona
+
+    gap_type = "unsurveyed_between_flight_blocks"
+    with fiona.open(package, layer="coverage_gaps") as features:
+        has_gap = any(feature["properties"].get("gap_type") == gap_type for feature in features)
+    if not has_gap:
+        return ()
+    return (
+        replace(
+            layer,
+            name="No measured survey coverage - gaps (red)",
+            group="Magnetic survey gaps",
+            symbol=qgis_project.polygon_fill("255,0,0,90", "255,0,0,255", 0.25),
+            subset_string=f"\"gap_type\" = '{gap_type}'",
+            visible=True,
+            read_only=True,
+            map_tip=(
+                "No measured coverage inside the survey envelope, outside the campaign's "
+                'buffered survey lines.<br>Area: [% round("area_m2" / 10000, 2) %] ha. '
+                "Interpolated magnetic colours do not constitute measurements."
+            ),
+        ),
     )
 
 

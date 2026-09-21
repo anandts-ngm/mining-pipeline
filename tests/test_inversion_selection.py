@@ -76,8 +76,8 @@ def test_block_selection_averages_every_line_into_cell_sized_bins(survey_frame):
     # Every line is represented: the bin eastings span all three traverses.
     eastings = prepared["locations"][:, 0]
     assert eastings.min() < 683_020.0 and eastings.max() > 683_060.0
-    # The mean of n readings at 2 nT each is quieter than one reading, but never below the floor.
-    assert np.all(prepared["uncertainty"] >= 1.0) and np.all(prepared["uncertainty"] <= 2.0)
+    # The aggregate includes systematic errors; their uncertainty does not shrink with n.
+    assert np.allclose(prepared["uncertainty"], 2.0)
     assert np.isclose(np.median(prepared["observed"]), 0.0)
     assert prepared["topography"][:, 2].min() == pytest.approx(1_200.0)
     assert len(prepared["indices"]) == count and prepared["indices"].max() < len(survey_frame)
@@ -88,9 +88,49 @@ def test_iteration_controls_follow_the_settings():
     tuned = CampaignSettings(
         target_epsg=EPSG, inversion_max_iterations=30, inversion_irls_iterations=10
     )
-    assert inversion._iterations(default, 8) == 8 and inversion._irls_iterations(default, 2) == 2
+    assert inversion._iterations(default, 8) == 40 and inversion._irls_iterations(default, 2) == 10
     assert inversion._iterations(tuned, 8) == 30 and inversion._irls_iterations(tuned, 2) == 10
     assert inversion._iterations(None, 7) == 7 and inversion._irls_iterations(None, 1) == 1
+
+
+@pytest.mark.parametrize("selection", ["index", "block"])
+def test_noise_floor_applies_even_when_uncertainties_are_missing(survey_frame, selection):
+    settings = CampaignSettings(
+        target_epsg=EPSG,
+        max_inversion_observations=100,
+        inversion_observation_selection=selection,
+        inversion_noise_floor_nt=10.0,
+    )
+    prepared = inversion._prepare(survey_frame.drop(columns=["uncertainty_nt"]), settings)
+    assert np.all(prepared["uncertainty"] >= 10.0)
+
+
+def test_exported_residuals_use_the_actual_averaged_receiver_positions(survey_frame, tmp_path):
+    import geopandas as gpd
+
+    prepared = inversion._prepare(
+        survey_frame,
+        CampaignSettings(
+            target_epsg=EPSG,
+            max_inversion_observations=100,
+            inversion_observation_selection="block",
+        ),
+    )
+    path = inversion._write_residuals(
+        survey_frame,
+        prepared["indices"],
+        prepared["observed"],
+        prepared["observed"] - 1.0,
+        tmp_path / "residuals.parquet",
+        prepared=prepared,
+    )
+    residuals = gpd.read_parquet(path)
+    assert np.allclose(residuals.geometry.x, prepared["locations"][:, 0])
+    assert np.allclose(residuals.geometry.y, prepared["locations"][:, 1])
+    assert np.allclose(residuals["gps_altitude_m"], prepared["locations"][:, 2])
+    assert np.allclose(residuals["uncertainty_nt"], prepared["uncertainty"])
+    assert np.allclose(residuals["residual_nt"], 1.0)
+    assert not np.allclose(residuals.geometry.y, residuals["source_northing_m"], rtol=0, atol=0.01)
 
 
 def test_leave_one_line_out_caps_the_number_of_held_out_lines():

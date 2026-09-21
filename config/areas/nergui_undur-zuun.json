@@ -6,12 +6,8 @@
     "slug": "zuun"
   },
   "paths": {
-    "raw_archive": "C:/MINING_PIPELINE_INPUTS/nergui_undur/zuun",
     "phase11_magnetic_source": [
-      "C:/MINING_PIPELINE_INPUTS/nergui_undur/zuun"
+      "C:/MINING_PIPELINE_INPUTS/nergui_undur/zuun/magarrow_and_gsm_data"
     ]
-  },
-  "boundary": {
-    "input_no": 6
   }
 }

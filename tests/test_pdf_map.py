@@ -28,6 +28,15 @@ def test_legend_text_resets_to_black_after_a_coloured_symbol():
     assert "Strong contrast" in commands[-1]
 
 
+def test_map_furniture_labels_remain_visible_after_white_scale_segment():
+    scale = pdf_map._scale_bar(10, 20, 1000, 0.1)
+    assert scale[-3] == "0 0 0 rg"
+    assert "(0)" in scale[-2]
+    north = pdf_map._north_arrow(10, 20)
+    assert north[0] == "0 0 0 rg"
+    assert "(N)" in north[1]
+
+
 def test_heatmap_legend_is_a_gradient_bar_with_thresholds_and_value_marks():
     ramp = pdf_map.MapColorRamp(
         name="Evidence score",

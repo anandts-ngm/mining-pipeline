@@ -76,8 +76,8 @@ class CampaignSettings:
     #: conservative leave-one-line-out gridding RMSE as the floor.
     inversion_noise_floor_nt: float | None = None
     #: Gauss-Newton iteration budget per inversion stage and IRLS (sparse-norm) iterations.
-    inversion_max_iterations: int = 8
-    inversion_irls_iterations: int = 2
+    inversion_max_iterations: int = 40
+    inversion_irls_iterations: int = 10
     #: Invert the walking-magnetometer blocks beside the flown ones, each as its own scope. The
     #: sensor rides a staff, so its elevation is the terrain plus ``ground_sensor_height_m``
     #: rather than the handheld GPS altitude, whose metre-scale noise would put the sensor

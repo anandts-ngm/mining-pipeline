@@ -1356,6 +1356,7 @@ version = "0.8.1"
 source = { editable = "." }
 dependencies = [
     { name = "affine" },
+    { name = "contourpy" },
     { name = "fiona" },
     { name = "gempy" },
     { name = "geopandas" },
@@ -1424,6 +1425,7 @@ pointcloud = [
 requires-dist = [
     { name = "affine", specifier = ">=2.4" },
     { name = "build", marker = "extra == 'dev'", specifier = ">=1.2,<2.0" },
+    { name = "contourpy", specifier = ">=1.2,<2" },
     { name = "discretize", marker = "extra == 'inversion'", specifier = "==0.12.0" },
     { name = "discretize", marker = "extra == 'magnetics'", specifier = "==0.12.0" },
     { name = "fiona", specifier = ">=1.9" },

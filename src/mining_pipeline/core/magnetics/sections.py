@@ -34,6 +34,7 @@ class SectionLine:
     length_m: float
     basis: str
     source_id: str = ""
+    source_scope: str = ""
 
     def coordinates(self, step_m: float = 10.0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Along-line distance and the easting/northing of each sample."""
@@ -123,6 +124,7 @@ def plan_sections(
                             f"{float(record.get('depth_to_top_m') or float('nan')):.0f} m)"
                         ),
                         source_id=str(part_id),
+                        source_scope=str(record.get("scope") or ""),
                     )
                 )
     if ip_lines is not None and len(ip_lines):
@@ -180,7 +182,6 @@ def load_scope_grids(scope_dir: Path, *, epsg: int, terrain_of, cutoff_percentil
     scope_dir = Path(scope_dir)
     scope = scope_dir.name
     result: dict[str, Any] = {}
-    doi_values = None
     for stem, array_name, quantity in (
         ("Scalar_Susceptibility_Model", "susceptibility_si", "susceptibility"),
         ("MVI_Sparse_Spherical_Model", "magnetization_amplitude_si", "mvi_amplitude"),
@@ -206,12 +207,22 @@ def load_scope_grids(scope_dir: Path, *, epsg: int, terrain_of, cutoff_percentil
         grid, origin, spacing = bodies.build_regular_grid(centres, widths, values, cell=cell)
         grid = bodies.mask_above_terrain(grid, origin, spacing, terrain_of)
         result[quantity] = {"grid": grid, "origin": origin, "cell": spacing}
-        if doi_values is None and "doi_index" in model.cell_data:
+        if quantity == "susceptibility" and "doi_index" in model.cell_data:
             doi_values = np.asarray(model.cell_data["doi_index"], dtype=float)
             doi_grid, doi_origin, doi_cell = bodies.build_regular_grid(
                 centres, widths, doi_values, cell=cell
             )
-            result["doi_index"] = {"grid": doi_grid, "origin": doi_origin, "cell": doi_cell}
+            threshold = (
+                bodies.scope_metadata(scope_dir)
+                .get("depth_of_investigation", {})
+                .get("threshold", 0.2)
+            )
+            result["doi_index"] = {
+                "grid": doi_grid,
+                "origin": doi_origin,
+                "cell": doi_cell,
+                "threshold": threshold,
+            }
     return result
 
 

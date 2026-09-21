@@ -35,8 +35,8 @@ DIVERGING = color_ramps.ROLES["signed"]
 FOOTER = "Provisional, non-scoring magnetic interpretation."
 RTP_CAVEAT = (
     "Reduction to the pole assumes the sources are magnetised along the inducing field; where "
-    "remanence is present the pole-reduced anomaly sits displaced from its source, so read it "
-    "beside the MVI remanent fraction."
+    "the total magnetisation differs in direction, the pole-reduced source position may be biased. "
+    "Compare with the MVI angle to the inducing field."
 )
 #: Cells whose DOI index exceeds this are drawn hatched: the data no longer decide their value.
 DOI_DISPLAY_THRESHOLD = 0.4
@@ -224,7 +224,7 @@ def _qc_page(scope, label, frame, metadata, history_path, fit_key, subtitle, pag
     # Normalised residual histogram against the unit normal the chi-factor-one fit expects.
     normalised = residual / sigma
     finite = normalised[np.isfinite(normalised)]
-    hx, hy, hw, hh = 48.0, 80.0, 330.0, 160.0
+    hx, hy, hw, hh = 48.0, 95.0, 330.0, 145.0
     content.append(
         pdf_map.pdf_text(
             hx, hy + hh + 8, "Normalised residual (observed - predicted) / uncertainty", 8.5
@@ -271,7 +271,7 @@ def _qc_page(scope, label, frame, metadata, history_path, fit_key, subtitle, pag
         pdf_map.pdf_text(hx + 6, hy + hh - 22, "blue: data; red: N(0,1) for the same count", 6)
     )
     # Convergence: data misfit per iteration against the chi-factor-one target.
-    cx, cy, cw, ch = 440.0, 80.0, 354.0, 160.0
+    cx, cy, cw, ch = 440.0, 95.0, 354.0, 145.0
     content.append(
         pdf_map.pdf_text(
             cx,
@@ -330,7 +330,7 @@ def _qc_page(scope, label, frame, metadata, history_path, fit_key, subtitle, pag
             content.append(pdf_map.pdf_text(cx - 16, py - 2, f"{decade}", 6))
         for i in range(0, iterations, max(1, iterations // 8)):
             content.append(pdf_map.pdf_text(px_of(i) - 3, cy - 10, f"{i + 1}", 6))
-        content.append(pdf_map.pdf_text(cx + cw - 40, cy - 10, "iteration", 6))
+        content.append(pdf_map.pdf_text(cx + cw - 40, cy + 3, "iteration", 6))
         content.append(
             pdf_map.pdf_text(
                 cx + 6,
@@ -360,18 +360,26 @@ def _qc_page(scope, label, frame, metadata, history_path, fit_key, subtitle, pag
         )
     fit = metadata.get("fit", {})
     doi = metadata.get("depth_of_investigation") or {}
+    if fit_key == "mvi":
+        doi = metadata.get("mvi_depth_of_investigation") or {"status": "NOT_ESTIMATED"}
     constraints = metadata.get("constraints") or {}
     cutoff = metadata.get("display_cutoff") or {}
     field = metadata.get("inducing_field") or {}
+    assessment = metadata.get("model_quality", {}).get(fit_key, {})
+    depth = doi.get("doi_depth_m")
+    if isinstance(depth, int | float) and math.isfinite(depth):
+        depth_label = "threshold exceeded in shallowest bin" if depth <= 0 else f"{depth:g} m"
+    else:
+        depth_label = "no crossing in core"
     facts = [
-        f"Fit: RMSE {fit.get(f'{fit_key}_rmse_nt', float('nan')):.2f} nT, normalised RMSE "
+        f"Fit: {assessment.get('status', 'NOT ASSESSED')}; RMSE {fit.get(f'{fit_key}_rmse_nt', float('nan')):.2f} nT, normalised RMSE "
         f"{fit.get(f'{fit_key}_normalized_rmse', float('nan')):.2f}; uncertainty "
         f"{metadata.get('uncertainty_min_nt', float('nan')):.1f}-{metadata.get('uncertainty_max_nt', float('nan')):.1f} nT "
         f"({metadata.get('uncertainty', 'basis not recorded')}). Mesh: {metadata.get('active_cells', 0):,} active "
         f"octree cells, base cell {metadata.get('base_cell_m', float('nan')):.1f} m, core depth {metadata.get('depth_core_m', float('nan')):.0f} m.",
         f"Depth of investigation: {doi.get('status', 'NOT COMPUTED')}"
         + (
-            f", threshold {doi['threshold']:g}, DOI depth {doi.get('doi_depth_m', float('nan')):.0f} m"
+            f", threshold {doi['threshold']:g}, DOI depth " + (depth_label)
             if doi.get("threshold") is not None
             else ""
         )
@@ -388,7 +396,7 @@ def _qc_page(scope, label, frame, metadata, history_path, fit_key, subtitle, pag
             else ""
         ),
     ]
-    y = 62.0
+    y = 77.0
     for fact in facts:
         for line in textwrap.wrap(fact, 175):
             content.append(pdf_map.pdf_text(48, y, line, 6.2))
@@ -510,6 +518,8 @@ def _historical_collar_records(historical) -> list[dict[str, Any]]:
 
 
 def _scope_for(line: section_module.SectionLine, scopes: dict[str, dict[str, Any]]) -> str:
+    if line.source_scope in scopes:
+        return line.source_scope
     mid_e = (line.start_easting + line.end_easting) / 2.0
     mid_n = (line.start_northing + line.end_northing) / 2.0
     for scope, loaded in scopes.items():
@@ -587,6 +597,7 @@ def _section_page(
     ]
     sy = (slots[0][1] - slots[0][0]) / (z_top - z_bottom)
     doi = loaded.get("doi_index")
+    doi_threshold = float(doi.get("threshold", 0.2)) if doi is not None else 0.2
     holes = []
     if collars is not None and len(collars):
         holes = [
@@ -621,11 +632,11 @@ def _section_page(
             ("q", f"{left:.2f} {bottom:.2f} {right - left:.2f} {top - bottom:.2f} re W n")
         )
         content.extend(_place(image_name, left, img_y, right - left, img_h))
-        if doi is not None:
+        if doi is not None and name == "susceptibility":
             _d, d_elev, d_values = section_module.sample_section(
                 doi["grid"], doi["origin"], doi["cell"], line, step_m=step
             )
-            mask = np.isfinite(d_values) & (d_values > DOI_DISPLAY_THRESHOLD)
+            mask = np.isfinite(d_values) & (d_values > doi_threshold)
             if mask.any():
                 hatch_name = f"Doi{slot_index}"
                 fine = np.repeat(np.repeat(np.flipud(mask), 6, axis=0), 6, axis=1)
@@ -827,7 +838,11 @@ def _section_page(
         f"Colour: log10 effective susceptibility (SI); cells with sensitivity below P{cutoff_percentile:g} are blanked."
         if cutoff_percentile
         else "Colour: log10 effective susceptibility (SI).",
-        f"Hatched: DOI index above {DOI_DISPLAY_THRESHOLD:g}, where the two smooth reference-model runs disagree and the data no longer decide the value.",
+        (
+            f"Scalar hatching: reference-model DOI above {doi_threshold:g}. Vector DOI is not estimated."
+            if doi is not None
+            else "Scalar and vector DOI are not estimated for this section."
+        ),
         "Red: proposed scout holes within 150 m of the plane, projected; black: ground.",
         *(
             (
@@ -1421,8 +1436,10 @@ def _geomodel_map_page(
 
     atlas = _atlas()
     frame = pdf_map.map_frame(extent)
+    has_drill_check = model.drill_check is not None and len(model.drill_check) > 0
     content = _header(
-        "Geological model (GemPy): bedrock under cover, checked against the old holes",
+        "Geological model (GemPy): bedrock under cover"
+        + (", checked against the old holes" if has_drill_check else "; no drill validation"),
         subtitle,
         page_number,
     )
@@ -1523,7 +1540,11 @@ def _geomodel_map_page(
         "unit codes in ASCII (gamma as g, pi as p, subscripts as digits). "
         f"{manifest.get('contact_points', 0)} contact points ({manifest.get('contact_points_from_logs', 0)} from logs), "
         f"{manifest.get('orientations', 0)} derived orientations, {manifest.get('resolution', {}).get('cell_m', 0):g} m cells.",
-        f"Drill check: {dc.get('agree', 0)} of {dc.get('holes', 0)} logged holes agree with the model on the bedrock kind.",
+        (
+            f"Drill check: {dc.get('agree', 0)} of {dc.get('holes', 0)} logged holes agree with the model on the bedrock kind."
+            if has_drill_check
+            else "No logged holes are available for drill validation of this model."
+        ),
         "Unit colours: "
         + "; ".join(sorted({u.colour_source for u in model.units if u.colour_source}))
         + ".",

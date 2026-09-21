@@ -1,0 +1,377 @@
+"""Scalar susceptibility and spherical vector solvers shared by magnetic workflows."""
+
+from __future__ import annotations
+
+import gc
+from collections.abc import Sequence
+
+import numpy as np
+
+from mining_pipeline.core.magnetics.contracts import CampaignSettings
+
+
+def _iterations(settings: CampaignSettings | None, default: int) -> int:
+    return int(getattr(settings, "inversion_max_iterations", default) or default)
+
+
+def _irls_iterations(settings: CampaignSettings | None, default: int) -> int:
+    value = getattr(settings, "inversion_irls_iterations", None)
+    return default if value is None else int(value)
+
+
+def _survey(prepared):
+    from simpeg import data
+    from simpeg.potential_fields import magnetics
+
+    receiver = magnetics.receivers.Point(prepared["locations"], components=["tmi"])
+    source = magnetics.sources.UniformBackgroundField(
+        receiver_list=[receiver],
+        amplitude=prepared["amplitude"],
+        inclination=prepared["inclination"],
+        declination=prepared["declination"],
+    )
+    survey = magnetics.survey.Survey(source)
+    observed = data.Data(
+        survey,
+        dobs=prepared["observed"],
+        standard_deviation=prepared["uncertainty"],
+    )
+    return survey, observed
+
+
+def _scalar_inversion(
+    mesh,
+    active,
+    prepared,
+    *,
+    diagnostics: dict | None = None,
+    settings=None,
+    reference_model: np.ndarray | None = None,
+    initial_model: np.ndarray | None = None,
+    norms: Sequence[float] = (1.0, 1.0, 1.0, 1.0),
+    irls_iterations: int | None = None,
+    max_iterations: int | None = None,
+    lower=0.0,
+    upper=1.0,
+):
+    """Scalar susceptibility inversion.
+
+    ``norms`` of 1 (default) give the focused production model; ``norms`` of 2 with
+    ``irls_iterations=0`` give a smooth model cooled to the target misfit, which is what the
+    depth-of-investigation pair needs. ``lower`` and ``upper`` may be per-cell arrays from
+    petrophysical constraints.
+    """
+
+    from simpeg import (
+        data_misfit,
+        directives,
+        inverse_problem,
+        inversion,
+        maps,
+        optimization,
+        regularization,
+    )
+    from simpeg.potential_fields import magnetics
+
+    # SimPEG's problem/directive cycles can otherwise retain the previous scope's dense kernel.
+    from mining_pipeline.core.magnetics.regularization import TargetMisfitIRLS
+
+    gc.collect()
+    survey, observed = _survey(prepared)
+    count = int(active.sum())
+    mapping = maps.IdentityMap(nP=count)
+    simulation = magnetics.simulation.Simulation3DIntegral(
+        survey=survey,
+        mesh=mesh,
+        chiMap=mapping,
+        active_cells=active,
+        engine="choclo",
+    )
+    misfit = data_misfit.L2DataMisfit(simulation=simulation, data=observed)
+    regularizer = regularization.Sparse(
+        mesh,
+        active_cells=active,
+        mapping=mapping,
+        reference_model=np.zeros(count) if reference_model is None else np.asarray(reference_model),
+        norms=list(norms),
+    )
+    optimizer = optimization.ProjectedGNCG(
+        maxIter=max_iterations or _iterations(settings, 8),
+        lower=lower,
+        upper=upper,
+        maxIterLS=12,
+        cg_maxiter=12,
+        cg_rtol=1e-3,
+    )
+    problem = inverse_problem.BaseInvProblem(misfit, regularizer, optimizer)
+    irls = _irls_iterations(settings, 2) if irls_iterations is None else int(irls_iterations)
+    history = directives.SaveOutputEveryIteration(on_disk=False)
+    if irls > 0:
+        schedule = [TargetMisfitIRLS(max_irls_iterations=irls, f_min_change=1e-3)]
+    else:
+        # Smooth: cool beta until the target misfit is met, then stop.
+        schedule = [
+            directives.BetaSchedule(coolingFactor=2.0, coolingRate=1),
+            directives.TargetMisfit(chifact=1.0),
+        ]
+    runner = inversion.BaseInversion(
+        problem,
+        directiveList=[
+            directives.UpdateSensitivityWeights(),
+            directives.BetaEstimate_ByEig(beta0_ratio=2.0, random_seed=0),
+            *schedule,
+            directives.UpdatePreconditioner(),
+            history,
+        ],
+    )
+    start = np.full(count, 1e-4) if initial_model is None else np.asarray(initial_model, float)
+    model = runner.run(start)
+    predicted = simulation.dpred(model)
+    sensitivity = np.sqrt(np.maximum(simulation.getJtJdiag(model), 0.0))
+    if diagnostics is not None:
+        diagnostics.update(_optimizer_diagnostics(optimizer, problem))
+        diagnostics["norms"] = [float(value) for value in norms]
+        diagnostics["history"] = _history(history)
+    return model, predicted, sensitivity
+
+
+def _history(directive) -> dict[str, list[float]]:
+    """Per-iteration beta, data misfit and model norm, for the convergence sheet."""
+
+    result: dict[str, list[float]] = {}
+    for name in ("beta", "phi_d", "phi_m"):
+        values = getattr(directive, name, None)
+        try:
+            result[name] = [float(v) for v in (values or [])]
+        except (TypeError, ValueError):
+            result[name] = []
+    return result
+
+
+def _vector_inversion(
+    mesh, active, prepared, *, diagnostics: dict | None = None, settings=None, amplitude_upper=None
+):
+    from simpeg import (
+        data_misfit,
+        directives,
+        inverse_problem,
+        inversion,
+        maps,
+        optimization,
+        regularization,
+        utils,
+    )
+    from simpeg.potential_fields import magnetics
+
+    from mining_pipeline.core.magnetics.regularization import TargetMisfitIRLS
+
+    gc.collect()
+    survey, observed = _survey(prepared)
+    count = int(active.sum())
+    identity = maps.IdentityMap(nP=3 * count)
+    simulation = magnetics.simulation.Simulation3DIntegral(
+        survey=survey,
+        mesh=mesh,
+        chiMap=identity,
+        active_cells=active,
+        model_type="vector",
+        engine="choclo",
+    )
+    misfit = data_misfit.L2DataMisfit(simulation=simulation, data=observed)
+    wires = maps.Wires(("x", count), ("y", count), ("z", count))
+    reg_x = regularization.WeightedLeastSquares(
+        mesh,
+        active_cells=active,
+        mapping=wires.x,  # ty: ignore[unresolved-attribute]
+    )
+    reg_y = regularization.WeightedLeastSquares(
+        mesh,
+        active_cells=active,
+        mapping=wires.y,  # ty: ignore[unresolved-attribute]
+    )
+    reg_z = regularization.WeightedLeastSquares(
+        mesh,
+        active_cells=active,
+        mapping=wires.z,  # ty: ignore[unresolved-attribute]
+    )
+    regularizer = reg_x + reg_y + reg_z
+    regularizer.reference_model = np.zeros(3 * count)
+    optimizer = optimization.ProjectedGNCG(
+        maxIter=_iterations(settings, 8),
+        lower=-10.0,
+        upper=10.0,
+        maxIterLS=12,
+        cg_maxiter=15,
+        cg_rtol=1e-3,
+    )
+    problem = inverse_problem.BaseInvProblem(misfit, regularizer, optimizer)
+    runner = inversion.BaseInversion(
+        problem,
+        directiveList=[
+            directives.UpdateSensitivityWeights(),
+            directives.BetaEstimate_ByEig(beta0_ratio=10.0, random_seed=0),
+            directives.BetaSchedule(coolingFactor=2.0, coolingRate=1),
+            directives.TargetMisfit(chifact=1.0),
+            directives.UpdatePreconditioner(),
+        ],
+    )
+    cartesian = runner.run(np.full(3 * count, 1e-4))
+    cartesian_diagnostics = _optimizer_diagnostics(optimizer, problem)
+    # Cartesian derivatives share physical units; spherical amplitude and angle derivatives do not.
+    sensitivity = np.sqrt(
+        np.maximum(simulation.getJtJdiag(cartesian), 0.0).reshape((count, 3), order="F").sum(axis=1)
+    )
+    beta = problem.beta
+    spherical_map = maps.SphericalSystem()
+    start = utils.mat_utils.cartesian2spherical(cartesian.reshape((count, 3), order="F")).reshape(
+        -1, order="F"
+    )
+    simulation.chiMap = spherical_map
+    simulation.model = start
+    wires = maps.Wires(("amp", count), ("theta", count), ("phi", count))
+    amplitude = regularization.Sparse(
+        mesh,
+        gradient_type="total",
+        active_cells=active,
+        mapping=wires.amp,  # ty: ignore[unresolved-attribute]
+        norms=[0.0, 1.0, 1.0, 1.0],
+        reference_model=np.zeros(3 * count),
+    )
+    theta = regularization.Sparse(
+        mesh,
+        gradient_type="total",
+        active_cells=active,
+        mapping=wires.theta,  # ty: ignore[unresolved-attribute]
+        alpha_s=0.0,
+        norms=[0.0, 1.0, 1.0, 1.0],
+    )
+    phi = regularization.Sparse(
+        mesh,
+        gradient_type="total",
+        active_cells=active,
+        mapping=wires.phi,  # ty: ignore[unresolved-attribute]
+        alpha_s=0.0,
+        norms=[0.0, 1.0, 1.0, 1.0],
+    )
+    theta.units = "radian"
+    phi.units = "radian"
+    spherical_regularizer = amplitude + theta + phi
+    spherical_regularizer.reference_model = np.zeros(3 * count)
+    lower = np.kron(
+        np.asarray([0.0, -np.inf, -np.inf], dtype=np.float64),
+        np.ones(count, dtype=np.float64),
+    ).astype(np.float64)
+    upper = np.kron(
+        np.asarray([10.0, np.inf, np.inf], dtype=np.float64),
+        np.ones(count, dtype=np.float64),
+    ).astype(np.float64)
+    if amplitude_upper is not None:
+        # Only an independently supplied total-magnetisation amplitude bound belongs here.
+        upper[:count] = np.minimum(upper[:count], np.asarray(amplitude_upper, dtype=float))
+    optimizer = optimization.ProjectedGNCG(
+        maxIter=_iterations(settings, 8),
+        lower=lower,
+        upper=upper,
+        maxIterLS=12,
+        cg_maxiter=15,
+        cg_rtol=1e-3,
+        active_set_grad_scale=1e-3,
+    )
+    optimizer.approxHinv = None
+    spherical_problem = inverse_problem.BaseInvProblem(
+        misfit, spherical_regularizer, optimizer, beta=beta
+    )
+    history = directives.SaveOutputEveryIteration(on_disk=False)
+    runner = inversion.BaseInversion(
+        spherical_problem,
+        directiveList=[
+            directives.SphericalUnitsWeights(
+                amplitude=wires.amp,  # ty: ignore[unresolved-attribute]
+                angles=[theta, phi],
+            ),
+            directives.ProjectSphericalBounds(),
+            TargetMisfitIRLS(max_irls_iterations=_irls_iterations(settings, 2), f_min_change=1e-4),
+            directives.UpdateSensitivityWeights(every_iteration=True),
+            directives.UpdatePreconditioner(),
+            history,
+        ],
+    )
+    spherical = runner.run(start)
+    predicted = simulation.dpred(spherical)
+    vector = utils.mat_utils.spherical2cartesian(spherical.reshape((count, 3), order="F")).reshape(
+        (count, 3), order="F"
+    )
+    if diagnostics is not None:
+        diagnostics.update(
+            {
+                "cartesian": cartesian_diagnostics,
+                "spherical": {
+                    **_optimizer_diagnostics(optimizer, spherical_problem),
+                    "history": _history(history),
+                },
+            }
+        )
+    return vector, predicted, sensitivity
+
+
+def _optimizer_diagnostics(optimizer, problem) -> dict[str, float | int | bool | None]:
+    iterations = int(getattr(optimizer, "iter", 0))
+    maximum = int(getattr(optimizer, "maxIter", 0))
+
+    def finite_value(value):
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        return number if np.isfinite(number) else None
+
+    function_change = None
+    function_tolerance = None
+    step_norm = None
+    step_tolerance = None
+    projected_gradient_norm = None
+    try:
+        if iterations:
+            function_change = finite_value(abs(optimizer.f - optimizer.f_last))
+            function_tolerance = finite_value(optimizer.tolF * (1.0 + abs(optimizer.f0)))
+            step_norm = finite_value(np.linalg.norm(optimizer.xc - optimizer.x_last))
+            step_tolerance = finite_value(optimizer.tolX * (1.0 + np.linalg.norm(optimizer.x0)))
+        projected_gradient_norm = finite_value(
+            np.linalg.norm(optimizer.projection(optimizer.xc - optimizer.g) - optimizer.xc)
+        )
+    except (AttributeError, TypeError, ValueError):
+        pass
+    function_tolerance_reached = bool(
+        function_change is not None
+        and function_tolerance is not None
+        and function_change <= function_tolerance
+    )
+    step_tolerance_reached = bool(
+        step_norm is not None and step_tolerance is not None and step_norm <= step_tolerance
+    )
+    gradient_tolerance = finite_value(getattr(optimizer, "tolG", None))
+    gradient_tolerance_reached = bool(
+        projected_gradient_norm is not None
+        and gradient_tolerance is not None
+        and projected_gradient_norm <= gradient_tolerance
+    )
+    return {
+        "iterations": iterations,
+        "maximum_iterations": maximum,
+        "iteration_limit_reached": bool(maximum and iterations >= maximum),
+        "function_change": function_change,
+        "function_tolerance": function_tolerance,
+        "function_tolerance_reached": function_tolerance_reached,
+        "step_norm": step_norm,
+        "step_tolerance": step_tolerance,
+        "step_tolerance_reached": step_tolerance_reached,
+        "projected_gradient_norm": projected_gradient_norm,
+        "gradient_tolerance": gradient_tolerance,
+        "gradient_tolerance_reached": gradient_tolerance_reached,
+        "optimizer_tolerance_reached": bool(
+            function_tolerance_reached and step_tolerance_reached and gradient_tolerance_reached
+        ),
+        "phi_d": finite_value(getattr(problem, "phi_d", None)),
+        "phi_m": finite_value(getattr(problem, "phi_m", None)),
+        "beta": finite_value(getattr(problem, "beta", None)),
+    }

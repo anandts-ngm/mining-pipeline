@@ -1,10 +1,8 @@
 """Magnetisation units and the inducing-field geometry shared by inversion, bodies and sheets.
 
 The inversions solve for effective susceptibility (SI): magnetisation divided by the inducing
-field strength H. Industry sheets quote magnetisation in A/m, so every label carries both, and
-the vector model is split the way a reader of a vector inversion expects: the part along the
-inducing field (what an induced-only model would have to explain) and the part across it (what
-only remanence or anisotropy can explain).
+field strength H. Components along and across the inducing field describe geometry; they do
+not separate induced and remanent magnetisation without independent rock measurements.
 """
 
 from __future__ import annotations
@@ -56,21 +54,21 @@ def vector_products(
 ) -> dict[str, np.ndarray]:
     """Per-cell products of a vector magnetisation model in (east, north, up) SI components.
 
-    ``induced_si`` is the signed projection on the inducing field (negative means the cell is
-    magnetised against the field), ``remanent_si`` the magnitude perpendicular to it,
-    ``angle_to_field_deg`` the angle between the two, ``apparent_koenigsberger`` the ratio of
-    across-field to along-field magnetisation (a Q-like proxy, capped so a cell with almost no
-    along-field component does not read as infinite).
+    ``parallel_si`` is the signed projection on the inducing field (negative means the cell is
+    magnetised against the field), ``perpendicular_si`` the magnitude perpendicular to it,
+    ``angle_to_field_deg`` the angle between the two, ``transverse_ratio`` the ratio of
+    across-field to along-field magnetisation, capped at 99. This geometric ratio is not the
+    Koenigsberger ratio: remanence may itself be parallel to the inducing field.
     """
 
     vector = np.asarray(vector, dtype=float).reshape(-1, 3)
     unit = field_unit_vector(inclination_deg, declination_deg)
     amplitude = np.linalg.norm(vector, axis=1)
-    induced = vector @ unit
-    across = vector - np.outer(induced, unit)
-    remanent = np.linalg.norm(across, axis=1)
+    parallel = vector @ unit
+    across = vector - np.outer(parallel, unit)
+    perpendicular = np.linalg.norm(across, axis=1)
     safe = np.where(amplitude > 0, amplitude, np.nan)
-    cosine = np.clip(induced / safe, -1.0, 1.0)
+    cosine = np.clip(parallel / safe, -1.0, 1.0)
     angle = np.degrees(np.arccos(cosine))
     horizontal = np.hypot(vector[:, 0], vector[:, 1])
     inclination = np.degrees(
@@ -78,16 +76,25 @@ def vector_products(
     )
     inclination = np.where(horizontal > 0, inclination, np.where(vector[:, 2] < 0, 90.0, -90.0))
     declination = np.degrees(np.arctan2(vector[:, 0], vector[:, 1])) % 360.0
-    koenigsberger = np.clip(remanent / np.maximum(np.abs(induced), 1e-6 * np.nanmax(safe)), 0, 99.0)
+    inclination = np.where(amplitude > 0, inclination, np.nan)
+    declination = np.where(amplitude > 0, declination, np.nan)
+    denominator = np.maximum(np.abs(parallel), 1e-6 * np.nanmax(amplitude, initial=0.0))
+    ratio = np.clip(
+        np.divide(
+            perpendicular, denominator, out=np.full_like(amplitude, np.nan), where=denominator > 0
+        ),
+        0,
+        99.0,
+    )
     return {
         "amplitude_si": amplitude,
-        "induced_si": induced,
-        "remanent_si": remanent,
+        "parallel_si": parallel,
+        "perpendicular_si": perpendicular,
         "angle_to_field_deg": angle,
         "inclination_deg": inclination,
         "declination_deg": declination,
         "amplitude_a_per_m": magnetisation_a_per_m(amplitude, field_nt),
-        "apparent_koenigsberger": np.where(np.isfinite(angle), koenigsberger, np.nan),
+        "transverse_ratio": np.where(np.isfinite(angle), ratio, np.nan),
     }
 
 
