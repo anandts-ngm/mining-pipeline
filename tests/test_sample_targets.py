@@ -48,7 +48,7 @@ def _cell_polygon(row, column, size=1):
 
 
 def _ferric(path, cells):
-    frame = gpd.GeoDataFrame(
+    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"ferric_index_max": [0.4] * len(cells)},
         geometry=[_cell_polygon(row, column, size=2) for row, column in cells],
         crs=f"EPSG:{EPSG}",
@@ -59,7 +59,7 @@ def _ferric(path, cells):
 
 def _samples(path, cells, strength=2.0):
     points = [(LEFT + (column + 0.5) * CELL, TOP - (row + 0.5) * CELL) for row, column in cells]
-    frame = gpd.GeoDataFrame(
+    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {
             "sample_id": [f"S{i}" for i in range(len(points))],
             "anomaly_strength": [strength] * len(points),

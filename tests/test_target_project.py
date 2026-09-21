@@ -19,7 +19,7 @@ LEFT, TOP = 450_000.0, 5_100_000.0
 
 
 def _points(path, layer, n=4):
-    gpd.GeoDataFrame(
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"sample_id": [f"S{i}" for i in range(n)], "anomalous_count": list(range(n))},
         geometry=[Point(LEFT + 50 * i, TOP - 50 * i) for i in range(n)],
         crs=f"EPSG:{EPSG}",
@@ -28,7 +28,7 @@ def _points(path, layer, n=4):
 
 
 def _polygons(path, layer):
-    gpd.GeoDataFrame(
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"level": [0.01]},
         geometry=[
             Polygon([(LEFT, TOP - 200), (LEFT + 200, TOP - 200), (LEFT + 200, TOP), (LEFT, TOP)])
@@ -154,7 +154,7 @@ def test_point_layers_get_marker_symbols_and_lines_get_line_symbols(tmp_path):
     from shapely.geometry import LineString as _LineString
 
     boundary = tmp_path / "boundary.gpkg"
-    gpd.GeoDataFrame(
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"name": ["XV-022905"]},
         geometry=[_LineString([(LEFT, TOP), (LEFT + 500, TOP), (LEFT + 500, TOP - 500)])],
         crs=f"EPSG:{EPSG}",
@@ -204,7 +204,7 @@ def test_a_symbol_that_does_not_match_its_geometry_is_refused(tmp_path):
 def _boundary_in_degrees(path, layer, *, declared_epsg):
     """A boundary exported through Google Earth: degrees, however the file labels them."""
 
-    frame = gpd.GeoDataFrame(
+    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"name": ["XV-022905"]},
         geometry=[
             LineString(
@@ -213,7 +213,8 @@ def _boundary_in_degrees(path, layer, *, declared_epsg):
         ],
         crs="EPSG:4326",
     )
-    frame.set_crs(epsg=declared_epsg, allow_override=True).to_file(path, layer=layer, driver="GPKG")
+    frame.set_crs(epsg=declared_epsg, allow_override=True, inplace=True)
+    frame.to_file(path, layer=layer, driver="GPKG")
     return path
 
 

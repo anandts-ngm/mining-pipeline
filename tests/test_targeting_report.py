@@ -16,7 +16,7 @@ LEFT, TOP = 450_000.0, 5_100_000.0
 
 
 def _targets(path, n=3):
-    gpd.GeoDataFrame(
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {
             "rank": list(range(1, n + 1)),
             "easting": [LEFT + 100 * i for i in range(n)],
@@ -36,7 +36,7 @@ def _targets(path, n=3):
 
 
 def _samples(path, n=6):
-    gpd.GeoDataFrame(
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"sample_id": [f"S{i}" for i in range(n)], "anomalous_count": [i % 2 for i in range(n)]},
         geometry=[Point(LEFT + 60 * i, TOP - 60 * i) for i in range(n)],
         crs=f"EPSG:{EPSG}",
@@ -45,7 +45,7 @@ def _samples(path, n=6):
 
 
 def _bodies(path):
-    gpd.GeoDataFrame(
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"level": [0.01]},
         geometry=[
             Polygon([(LEFT, TOP - 300), (LEFT + 300, TOP - 300), (LEFT + 300, TOP), (LEFT, TOP)])
@@ -107,7 +107,7 @@ def test_a_boundary_in_degrees_is_reprojected_rather_than_drawn_off_the_map(tmp_
     """
 
     path = tmp_path / "boundary.gpkg"
-    gpd.GeoDataFrame(
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"name": ["XV-022905"]},
         geometry=[LineString([(92.2, 46.0), (92.6, 46.0), (92.6, 46.3), (92.2, 46.0)])],
         crs="EPSG:4326",
@@ -127,7 +127,7 @@ def test_a_layer_mislabelled_as_projected_but_holding_degrees_is_still_reproject
     """
 
     path = tmp_path / "mislabelled.gpkg"
-    frame = gpd.GeoDataFrame(
+    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"name": ["XV-022905"]},
         geometry=[LineString([(92.2, 46.0), (92.6, 46.0), (92.6, 46.3), (92.2, 46.0)])],
         crs=f"EPSG:{EPSG}",

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import cast
+
 import geopandas as gpd
 import numpy as np
 import pandas as pd
@@ -57,16 +59,21 @@ def _campaign(blocks):
         rows, observations = _block(**spec)
         line_rows += rows
         observation_rows += observations
-    lines = gpd.GeoDataFrame(line_rows, geometry="geometry", crs=f"EPSG:{EPSG}")
+    lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        line_rows, geometry="geometry", crs=f"EPSG:{EPSG}"
+    )
     frame = pd.DataFrame(observation_rows)
-    observations = gpd.GeoDataFrame(
+    observations = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         frame,
         geometry=gpd.points_from_xy(frame["easting_m"], frame["northing_m"]),
         crs=f"EPSG:{EPSG}",
     )
-    coverage = gpd.GeoDataFrame(
+    coverage = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         [
-            {"block_id": block_id, "geometry": part.union_all().buffer(80.0)}
+            {
+                "block_id": block_id,
+                "geometry": cast(gpd.GeoDataFrame, part).union_all().buffer(80.0),
+            }
             for block_id, part in lines.groupby("block_id")
         ],
         geometry="geometry",

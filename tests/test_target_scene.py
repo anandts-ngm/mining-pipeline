@@ -133,7 +133,7 @@ def _assay_frame():
     import geopandas as gpd
     from shapely.geometry import Point
 
-    return gpd.GeoDataFrame(
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {
             "sample_id": ["13101", "13102", "13103"],
             "top_element": ["Au", "Cu", "Cu"],
@@ -154,7 +154,7 @@ def _body_frame():
         x = LEFT + offset
         return Polygon([(x, TOP - size), (x + size, TOP - size), (x + size, TOP), (x, TOP)])
 
-    return gpd.GeoDataFrame(
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {
             "body": [
                 "block_MAG_B05_mvi_amplitude_p90_Body_v01",
@@ -215,7 +215,7 @@ def test_a_multipart_body_is_labelled_once():
         x = LEFT + offset
         return Polygon([(x, TOP - 100), (x + 100, TOP - 100), (x + 100, TOP), (x, TOP)])
 
-    frame = gpd.GeoDataFrame(
+    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {
             "body": ["block_MAG_B05_mvi_amplitude_p90_Body_v01"],
             "quantity": ["mvi_amplitude"],

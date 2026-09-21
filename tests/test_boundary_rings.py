@@ -20,9 +20,9 @@ RING = [
 
 def _write(tmp_path, geometry, name="boundary.gpkg"):
     path = tmp_path / name
-    gpd.GeoDataFrame({"Name": ["XV-022905"]}, geometry=[geometry], crs=f"EPSG:{EPSG}").to_file(
-        path, driver="GPKG"
-    )
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"Name": ["XV-022905"]}, geometry=[geometry], crs=f"EPSG:{EPSG}"
+    ).to_file(path, driver="GPKG")
     return path
 
 

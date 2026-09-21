@@ -93,8 +93,10 @@ def test_only_suite_elements_are_named_and_rock_forming_majors_are_not():
     points = se.element_points(_results(rows), _located(ids))
     labelled = points.table.set_index("sample_id")
 
-    assert "Cu" in labelled.loc["S03", "elements_found"]
-    assert "Al" not in labelled.loc["S03", "elements_found"]
+    elements_found = labelled.loc["S03", "elements_found"]
+    assert isinstance(elements_found, str)
+    assert "Cu" in elements_found
+    assert "Al" not in elements_found
     # The aluminium screen is still carried, so nothing is hidden - only the label is selective.
     assert "Al_ppm" in points.table.columns
     assert bool(labelled.loc["S03", "Al_anomalous"])
@@ -115,7 +117,11 @@ def test_breadth_outranks_a_single_element_of_the_same_intensity():
     table = points.table.set_index("sample_id")
     assert table.loc["S01", "anomalous_count"] == 3
     assert table.loc["S02", "anomalous_count"] == 1
-    assert table.loc["S01", "anomaly_strength"] > table.loc["S02", "anomaly_strength"]
+    first_strength = table.loc["S01", "anomaly_strength"]
+    second_strength = table.loc["S02", "anomaly_strength"]
+    assert isinstance(first_strength, float)
+    assert isinstance(second_strength, float)
+    assert first_strength > second_strength
 
 
 def test_a_sample_the_lab_assayed_but_nothing_could_place_is_reported_not_dropped():
