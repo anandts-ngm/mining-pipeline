@@ -21,6 +21,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from mining_pipeline.core.vector_io import to_target_crs
+
 __all__ = [
     "TargetScene",
     "preview_drape",
@@ -541,9 +543,7 @@ def write_target_scene(
             return None
         if frame.empty:
             return None
-        if frame.crs is not None and frame.crs.to_epsg() != target_epsg:
-            frame = frame.to_crs(epsg=target_epsg)
-        return frame
+        return to_target_crs(frame, target_epsg)
 
     target_frame = read(targets, "rock_chip_target")
     samples = read(sample_points, "sample_element_point")

@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import rasterio
 from rasterio.transform import from_origin
-from shapely.geometry import Point, Polygon
+from shapely.geometry import LineString, Point, Polygon
 
 from mining_pipeline.products import target_project as tp
 
@@ -199,3 +199,68 @@ def test_a_symbol_that_does_not_match_its_geometry_is_refused(tmp_path):
                 )
             ],
         )
+
+
+def _boundary_in_degrees(path, layer, *, declared_epsg):
+    """A boundary exported through Google Earth: degrees, however the file labels them."""
+
+    frame = gpd.GeoDataFrame(
+        {"name": ["XV-022905"]},
+        geometry=[
+            LineString(
+                [(92.29, 46.00), (92.51, 46.00), (92.51, 46.13), (92.29, 46.13), (92.29, 46.00)]
+            )
+        ],
+        crs="EPSG:4326",
+    )
+    frame.set_crs(epsg=declared_epsg, allow_override=True).to_file(path, layer=layer, driver="GPKG")
+    return path
+
+
+def _layer_epsg(root, name):
+    for layer in root.iter("maplayer"):
+        if layer.findtext("layername") == name:
+            return layer.findtext(".//srs//authid")
+    raise AssertionError(f"no layer named {name}")
+
+
+def test_a_layer_in_another_projection_declares_its_own_crs(tmp_path):
+    """Otherwise QGIS reads its degrees as metres and draws it a degree from the origin.
+
+    Nothing about that failure looks like a projection problem on screen: the layer loads, the
+    styling applies, and the ground it covers is simply not where the map is.
+    """
+
+    project = _project(
+        tmp_path,
+        boundary=_boundary_in_degrees(
+            tmp_path / "licence.gpkg", "license_boundary", declared_epsg=4326
+        ),
+        boundary_layer="license_boundary",
+    )
+
+    assert _layer_epsg(_read(project.path), "Licence boundary") == "EPSG:4326"
+
+
+def test_degrees_labelled_as_metres_are_still_read_as_degrees(tmp_path):
+    """A source can carry a projected code over geographic numbers; the numbers decide."""
+
+    project = _project(
+        tmp_path,
+        boundary=_boundary_in_degrees(
+            tmp_path / "mislabelled.gpkg", "license_boundary", declared_epsg=EPSG
+        ),
+        boundary_layer="license_boundary",
+    )
+
+    assert _layer_epsg(_read(project.path), "Licence boundary") == "EPSG:4326"
+
+
+def test_a_layer_already_in_the_project_crs_is_left_to_inherit_it(tmp_path):
+    """Restating the project CRS on every layer is noise that hides the ones that differ."""
+
+    root = _read(_project(tmp_path).path)
+
+    for layer in root.iter("maplayer"):
+        if layer.findtext("layername") == "Rock-chip targets (ranked)":
+            assert layer.findtext(".//srs//authid") == f"EPSG:{EPSG}"

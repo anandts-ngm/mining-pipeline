@@ -550,6 +550,35 @@ def list_gpkg_layers(path: Path) -> list[str]:
     return list(fiona.listlayers(str(path)))
 
 
+def source_epsg(frame) -> int | None:
+    """The CRS a frame is really in, which is not always the one it declares.
+
+    A licence boundary routed through Google Earth arrives in degrees; somewhere between the
+    export and the GeoPackage it can pick up a projected label, and every consumer that trusts
+    that label then treats degrees as metres and puts the ground a degree from the origin. On a
+    map that is indistinguishable from a layer that failed to load, so the numbers decide:
+    coordinates that cannot be metres are geographic whatever the file says.
+
+    Returns ``None`` for an empty or unlabelled frame that gives nothing to go on.
+    """
+
+    if frame is None or len(frame) == 0:
+        return None
+    xmin, _ymin, xmax, ymax = (float(v) for v in frame.total_bounds)
+    if abs(xmin) <= 180.0 and abs(xmax) <= 180.0 and abs(ymax) <= 90.0:
+        return 4326
+    return frame.crs.to_epsg() if frame.crs is not None else None
+
+
+def to_target_crs(frame, target_epsg: int):
+    """Reproject into ``target_epsg`` from the CRS the coordinates show, not the declared one."""
+
+    epsg = source_epsg(frame)
+    if epsg is None or epsg == target_epsg:
+        return frame
+    return frame.set_crs(epsg=epsg, allow_override=True).to_crs(epsg=target_epsg)
+
+
 def read_layer(path: Path, layer: str):
     """Read one layer of a GeoPackage into a GeoDataFrame (used to load Phase 1 AOIs)."""
     import geopandas as gpd

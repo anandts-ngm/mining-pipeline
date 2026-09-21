@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from mining_pipeline.core import pdf_map
+from mining_pipeline.core.vector_io import to_target_crs
 
 __all__ = ["TargetingReport", "write_targeting_report"]
 
@@ -175,17 +176,10 @@ def _read(path: Path | None, layer: str | None = None, *, target_epsg: int | Non
         return None
     if target_epsg is None or frame.empty:
         return frame
-    xmin, ymin, xmax, ymax = (float(v) for v in frame.total_bounds)
-    looks_geographic = abs(xmin) <= 180.0 and abs(xmax) <= 180.0 and abs(ymax) <= 90.0
     try:
-        if looks_geographic:
-            # The declared CRS is not trusted here: the numbers are degrees whatever it says.
-            frame = frame.set_crs(epsg=4326, allow_override=True).to_crs(epsg=target_epsg)
-        elif frame.crs is not None and frame.crs.to_epsg() != target_epsg:
-            frame = frame.to_crs(epsg=target_epsg)
+        return to_target_crs(frame, target_epsg)
     except Exception:  # noqa: BLE001 - an unprojectable layer is dropped, not fatal
         return None
-    return frame
 
 
 def write_targeting_report(

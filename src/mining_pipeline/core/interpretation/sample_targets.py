@@ -29,6 +29,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from mining_pipeline.core.vector_io import to_target_crs
+
 __all__ = [
     "DEFAULT_CELL_M",
     "SampleTargets",
@@ -312,7 +314,7 @@ def write_sample_targets(
     xmax = max(b[2] for b in bounds)
     ymax = max(b[3] for b in bounds)
     if boundary is not None and len(boundary):
-        frame = boundary if boundary.crs is None else boundary.to_crs(epsg=target_epsg)
+        frame = to_target_crs(boundary, target_epsg)
         bx = frame.total_bounds
         xmin, ymin = max(xmin, bx[0]), max(ymin, bx[1])
         xmax, ymax = min(xmax, bx[2]), min(ymax, bx[3])

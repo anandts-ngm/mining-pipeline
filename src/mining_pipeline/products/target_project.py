@@ -126,6 +126,33 @@ def _raster_range(path: Path) -> tuple[float, float] | None:
     return low, high
 
 
+def _source_epsg(path: Path, layer: str | None, project_epsg: int) -> int | None:
+    """The CRS a vector source is really in, so QGIS reprojects it instead of misplacing it.
+
+    A layer inherits the project CRS unless told otherwise, and a source in another projection is
+    then drawn as though its numbers were project coordinates. A licence exported through Google
+    Earth is in EPSG:4326, so its degrees land within a degree of the origin - off the map, which
+    on screen is indistinguishable from a layer that failed to load.
+
+    The declared CRS is not trusted on its own: one layer delivered here claims a projected system
+    while holding degrees. Coordinates that cannot be metres are reported as geographic whatever
+    the file says.
+
+    Returns ``None`` when the source already matches the project, so nothing is written.
+    """
+
+    import geopandas as gpd
+
+    from mining_pipeline.core.vector_io import source_epsg
+
+    try:
+        frame = gpd.read_file(path, layer=layer, rows=64) if layer else gpd.read_file(path, rows=64)
+    except Exception:  # noqa: BLE001 - an unreadable source is left to QGIS to complain about
+        return None
+    epsg = source_epsg(frame)
+    return epsg if epsg is not None and epsg != project_epsg else None
+
+
 def _relative(path: Path, project: Path) -> str:
     """A source path relative to the project file, so the folder can be moved as a unit."""
 
@@ -187,6 +214,7 @@ def write_combined_project(
                 symbol=symbol,
                 visible=visible,
                 subset_string=subset,
+                epsg=_source_epsg(Path(path), layer_name, target_epsg),
                 read_only=True,
             )
         )
@@ -262,6 +290,7 @@ def write_combined_project(
                 group=GEOCHEMISTRY,
                 symbol=_marker("150,150,150,200", "1.6", outline="90,90,90,255", width="0.2"),
                 visible=False,
+                epsg=_source_epsg(Path(sample_points), "sample_element_point", target_epsg),
                 read_only=True,
             )
         )
