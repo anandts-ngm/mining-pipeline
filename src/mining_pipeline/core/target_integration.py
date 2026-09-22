@@ -17,6 +17,25 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     import geopandas as gpd
     import pandas as pd
 
+
+def polygon_coverage(frame, geometry) -> float:
+    """Fraction of one target covered by mapped polygonal geology."""
+
+    if (
+        frame is None
+        or not len(frame)
+        or geometry is None
+        or geometry.is_empty
+        or geometry.area <= 0
+    ):
+        return 0.0
+    selected = frame[frame.geometry.intersects(geometry)]
+    if selected.empty:
+        return 0.0
+    covered = selected.geometry.union_all().intersection(geometry).area
+    return float(min(max(covered / geometry.area, 0.0), 1.0))
+
+
 #: The governing Phase 10 schema. Phase 04 remains a geometry/hypothesis input; its desktop
 #: points are never carried arithmetically into this matrix.
 SCORE_SCHEMA_ID = "target-merit-v2.0"

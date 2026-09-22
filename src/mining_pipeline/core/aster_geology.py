@@ -1,0 +1,417 @@
+"""Surface-composition domains and attributed geological reconnaissance from ASTER."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import rasterio
+from rasterio.features import geometry_mask, rasterize, shapes
+from scipy.ndimage import binary_erosion, label, maximum_filter, median_filter
+from shapely import force_2d
+from shapely.geometry import LineString, shape
+
+from mining_pipeline.core.aster import write_index_raster
+from mining_pipeline.core.aster_spectral import resample
+from mining_pipeline.core.geology_inputs import read_observations, stratigraphic_context
+from mining_pipeline.core.geology_legend import ALTERATION, LITHOLOGY, MINERALIZATION
+from mining_pipeline.core.lineaments import _drop_small_blobs, _skeleton_polylines
+from mining_pipeline.core.raster_writers import write_cog
+from mining_pipeline.core.vector_io import to_target_crs
+
+
+def relative_high(values, percentile):
+    finite = values[np.isfinite(values)]
+    if not finite.size:
+        raise ValueError("no screened ASTER pixels for geological classification")
+    threshold = float(np.percentile(finite, percentile))
+    return np.isfinite(values) & (values > threshold), threshold
+
+
+def response_classes(responses, valid):
+    """Exclusive classes: mixed wins over a single response; invalid remains nodata."""
+    stack = np.stack(responses)
+    count = stack.sum(axis=0)
+    result = np.where(count > 1, 4, np.where(count == 1, stack.argmax(axis=0) + 1, 0))
+    return np.where(valid, result, 255).astype("uint8")
+
+
+def generalize_classes(classes, minimum_cells):
+    result = classes.copy()
+    for code in np.unique(classes):
+        if code in (0, 255):
+            continue
+        components, _ = label(classes == code)
+        sizes = np.bincount(components.ravel())
+        result[(classes == code) & (sizes[components] < minimum_cells)] = 0
+    return result
+
+
+def domain_polygons(classes, profile, aoi, legend, prefix):
+    records: list[dict[str, Any]] = []
+    for geometry, code in shapes(
+        classes.astype("int32"), mask=classes != 255, transform=profile["transform"]
+    ):
+        geom = shape(geometry).intersection(aoi)
+        if geom.is_empty or geom.area == 0:
+            continue
+        records.append(
+            {
+                "class_id": int(code),
+                "interpretation": legend[int(code)][0],
+                "colour": legend[int(code)][1],
+                "area_ha": geom.area / 10000,
+                "geometry": geom,
+            }
+        )
+    records.sort(key=lambda r: (-r["area_ha"], r["geometry"].centroid.x))
+    for i, record in enumerate(records, 1):
+        record.update(
+            domain_id=f"{prefix}-{i:05d}",
+            evidence_family="remote_sensing",
+            age="Unknown",
+            confidence="Spectral hypothesis; field correlation required",
+        )
+    return gpd.GeoDataFrame(pd.DataFrame(records), geometry="geometry", crs=profile["crs"])  # ty: ignore[no-matching-overload]
+
+
+def spectral_structures(arrays, profile, valid, *, minimum_length_m=300.0):
+    """Trace multi-band tonal edges; band agreement does not establish a geological fault."""
+    from skimage.feature import canny
+    from skimage.morphology import skeletonize
+
+    safe = binary_erosion(valid, iterations=4)
+    support = np.zeros(valid.shape, dtype="uint8")
+    for array in arrays:
+        low, high = np.percentile(array[valid], [2, 98])
+        if high <= low:
+            continue
+        norm = np.clip(np.nan_to_num((array - low) / (high - low)), 0, 1)
+        edges = canny(norm, sigma=1.5, low_threshold=0.08, high_threshold=0.18, mask=safe)
+        support += maximum_filter(edges, size=3).astype("uint8")
+    skeleton = skeletonize(_drop_small_blobs((support >= 2) & safe, 12))
+    records = []
+    for chain in _skeleton_polylines(skeleton):
+        line = LineString([profile["transform"] * (c + 0.5, r + 0.5) for r, c in chain]).simplify(
+            15
+        )
+        if line.length < minimum_length_m:
+            continue
+        start, end = np.array(line.coords[0]), np.array(line.coords[-1])
+        dx, dy = end - start
+        rows, cols = np.array(chain).T
+        records.append(
+            {
+                "geometry": line,
+                "length_m": line.length,
+                "grid_azimuth_deg": float(np.degrees(np.arctan2(dx, dy)) % 180),
+                "band_support": int(np.median(support[rows, cols])),
+                "source_kind": "ASTER spectral edge",
+                "interpretation": "Possible contact, fracture, drainage or cultural edge; not a confirmed fault",
+                "dip_deg": None,
+            }
+        )
+    for i, record in enumerate(records, 1):
+        record["trace_id"] = f"AST-STR-{i:04d}"
+    return gpd.GeoDataFrame(
+        pd.DataFrame(
+            records,
+            columns=[
+                "trace_id",
+                "source_kind",
+                "interpretation",
+                "length_m",
+                "grid_azimuth_deg",
+                "band_support",
+                "dip_deg",
+                "geometry",
+            ],
+        ),
+        geometry="geometry",
+        crs=profile["crs"],
+    )  # ty: ignore[no-matching-overload]
+
+
+def class_raster(classes, profile, output, name, legend):
+    path = write_index_raster(classes, profile, output / f"{name}_Classes.tif")
+    lut = np.zeros((256, 3), dtype="uint8")
+    for code, (_, colour) in legend.items():
+        lut[code] = [int(colour[i : i + 2], 16) for i in (1, 3, 5)]
+    rgb = lut[classes].transpose(2, 0, 1)
+    temporary = output / f"_{name}.tif"
+    destination = output / f"{name}.tif"
+    with rasterio.open(
+        temporary,
+        "w",
+        driver="GTiff",
+        height=classes.shape[0],
+        width=classes.shape[1],
+        count=3,
+        dtype="uint8",
+        crs=profile["crs"],
+        transform=profile["transform"],
+        nodata=0,
+    ) as ds:
+        ds.write(rgb)
+    write_cog(temporary, destination, compress="DEFLATE")
+    temporary.unlink()
+    return {
+        "name": name.replace("_", " "),
+        "path": str(destination),
+        "class_path": str(path),
+        "group": "ASTER geological mapping",
+        "kind": "rgb",
+        "units": "categorical interpretation",
+        "minimum": 0,
+        "maximum": 255,
+        "pixel_m": abs(profile["transform"].a),
+        "legend": {str(k): {"label": v[0], "colour": v[1]} for k, v in legend.items()},
+        "visible": False,
+    }
+
+
+def attribute_ground_evidence(domains, observations, samples, structures):
+    domains = domains.copy()
+    for frame, count_column, attributes in [
+        (
+            observations,
+            "field_observations",
+            {"rock_type": "observed_rocks", "observation_id": "field_ids"},
+        ),
+        (samples, "metal_anomaly_samples", {"sample_id": "assay_ids"}),
+        (structures, "structure_traces", {}),
+    ]:
+        domains[count_column] = 0
+        for column in attributes.values():
+            domains[column] = ""
+        if frame.empty:
+            continue
+        domain_positions, source_positions = frame.sindex.query(
+            domains.geometry, predicate="intersects"
+        )
+        domains[count_column] = np.bincount(domain_positions, minlength=len(domains))
+        for source, destination in attributes.items():
+            if source not in frame:
+                continue
+            joined = pd.DataFrame(
+                {
+                    "domain": domain_positions,
+                    "value": frame.iloc[source_positions][source].to_numpy(),
+                }
+            ).dropna()
+            grouped = joined.groupby("domain").value.agg(
+                lambda values: "; ".join(sorted(set(values.astype(str))))
+            )
+            domains[destination] = [grouped.get(i, "") for i in range(len(domains))]
+    return domains
+
+
+def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, anomaly_samples=None):
+    """General mapping from calibrated ASTER products and optional geological source records."""
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    paths = {Path(item["path"]).stem: Path(item["path"]) for item in rasters}
+
+    def read(name, target=None):
+        with rasterio.open(paths[name]) as ds:
+            values, profile = ds.read(1, masked=True).astype("float32").filled(np.nan), ds.profile
+        return (resample(values, profile, target), target) if target else (values, profile)
+
+    percentile = float(spec.get("response_percentile", 90))
+    lith_percentile = float(spec.get("lithology_percentile", 75))
+    window = int(spec.get("lithology_filter_cells", 3))
+    minimum_area = float(spec.get("minimum_mapping_area_m2", 20000))
+    if not 50 < percentile < 100 or not 50 < lith_percentile < 100 or window < 1 or window % 2 != 1:
+        raise ValueError("invalid geological mapping percentile or odd median-filter size")
+    if not np.isfinite(minimum_area) or minimum_area <= 0:
+        raise ValueError("minimum geological mapping area must be positive and finite")
+    q, thermal = read("TIR_Quartz_Index")
+    _, optical = read("SWIR_AlOH_Proxy")
+    inside = geometry_mask([aoi], out_shape=q.shape, transform=thermal["transform"], invert=True)
+    tir = [read(name)[0] for name in ("TIR_Quartz_Index", "TIR_Carbonate_Index", "TIR_Mafic_Index")]
+    valid = inside & np.isfinite(np.stack(tir)).all(axis=0)
+    # Do not turn a screened pixel into an interpreted domain through neighbourhood filtering.
+    smoothed = [
+        np.where(
+            valid, median_filter(np.where(np.isfinite(a), a, np.nanmedian(a)), size=window), np.nan
+        )
+        for a in tir
+    ]
+    classified = [relative_high(a, lith_percentile) for a in smoothed]
+    lithology = response_classes([pair[0] for pair in classified], valid)
+    lithology = generalize_classes(
+        lithology, np.ceil(minimum_area / abs(thermal["transform"].a * thermal["transform"].e))
+    )
+    names = [
+        "VNIR_Ferric_Proxy",
+        "SWIR_AlOH_Proxy",
+        "SWIR_Argillic_Proxy",
+        "SWIR_MgOH_Carbonate_Proxy",
+    ]
+    optical_arrays = [read(name, optical)[0] for name in names]
+    optical_valid = np.isfinite(np.stack(optical_arrays)).all(axis=0)
+    optical_valid &= geometry_mask(
+        [aoi], out_shape=optical_valid.shape, transform=optical["transform"], invert=True
+    )
+    thresholds, responses = {}, []
+    for name, a in zip(names, optical_arrays, strict=True):
+        a = median_filter(np.where(np.isfinite(a), a, np.nanmedian(a)), size=3)
+        hit, threshold = relative_high(np.where(optical_valid, a, np.nan), percentile)
+        responses.append(hit)
+        thresholds[name] = threshold
+    optical_groups = [responses[0], responses[1] | responses[2], responses[3]]
+    alteration = response_classes(optical_groups, optical_valid)
+    alteration = generalize_classes(
+        alteration, np.ceil(minimum_area / abs(optical["transform"].a * optical["transform"].e))
+    )
+    bands = [read(f"ASTER_B{b}_TOA_Reflectance", optical)[0] for b in ("1", "3N", "4", "6")]
+    structure_valid = optical_valid & np.isfinite(np.stack(bands)).all(axis=0)
+    structures = spectral_structures(
+        bands,
+        optical,
+        structure_valid,
+        minimum_length_m=spec.get("minimum_lineament_length_m", 300),
+    )
+    observations, observation_meta = read_observations(
+        spec.get("observations", []), resolve=resolve, fingerprint=fingerprint, epsg=epsg, aoi=aoi
+    )
+    supplied = []
+    for item in spec.get("structures", []):
+        path = resolve(item["path"])
+        fingerprint(path, "supplied mapped geological traces")
+        frame = to_target_crs(gpd.read_file(path, layer=item.get("layer")), epsg)
+        if frame.empty:
+            raise ValueError(f"configured geological trace layer is empty: {path}")
+        frame.geometry = frame.geometry.map(force_2d)
+        frame = frame[frame.intersects(aoi)].copy()
+        frame.geometry = frame.geometry.intersection(aoi)
+        frame["source_kind"] = item.get("description", "Supplied geological trace")
+        frame["source_file"] = path.name
+        supplied.append(frame)
+    if supplied:
+        mapped = gpd.GeoDataFrame(pd.concat(supplied, ignore_index=True), crs=epsg)  # ty: ignore[no-matching-overload]
+    else:
+        mapped = gpd.GeoDataFrame(pd.DataFrame({"geometry": []}), geometry="geometry", crs=epsg)  # ty: ignore[no-matching-overload]
+    all_traces = gpd.GeoDataFrame(pd.concat([structures, mapped], ignore_index=True), crs=epsg)  # ty: ignore[no-matching-overload]
+    # Optical anomalies occupy at least 25% of a thermal cell; require complete valid coverage.
+    thermal_valid = valid & (resample(optical_valid.astype("float32"), optical, thermal) >= 0.999)
+    thermal_groups = [
+        resample((a & (alteration != 0) & optical_valid).astype("float32"), optical, thermal)
+        >= 0.25
+        for a in optical_groups
+    ]
+    thermal_alteration = response_classes(thermal_groups, thermal_valid)
+    quartz_high, quartz_threshold = relative_high(np.where(valid, q, np.nan), percentile)
+    coincident = (
+        thermal_groups[0].astype(int) + (thermal_groups[1] | thermal_groups[2]) + quartz_high
+    ) >= 2
+    distance = float(spec.get("structural_proximity_m", 150))
+    if not np.isfinite(distance) or distance <= 0:
+        raise ValueError("structural proximity must be positive and finite")
+    near_trace = (
+        rasterize(
+            [(geom.buffer(distance), 1) for geom in all_traces.geometry],
+            out_shape=q.shape,
+            transform=thermal["transform"],
+            fill=0,
+            dtype="uint8",
+        ).astype(bool)
+        if not all_traces.empty
+        else np.zeros(q.shape, bool)
+    )
+    mineralization = np.where(
+        thermal_valid, np.where(coincident, np.where(near_trace, 2, 1), 0), 255
+    ).astype("uint8")
+    mineralization = generalize_classes(
+        mineralization, np.ceil(minimum_area / abs(thermal["transform"].a * thermal["transform"].e))
+    )
+    lith = domain_polygons(lithology, thermal, aoi, LITHOLOGY, "LITH")
+    alt = domain_polygons(alteration, optical, aoi, ALTERATION, "ALT")
+    mins = domain_polygons(mineralization, thermal, aoi, MINERALIZATION, "MIN")
+    # Every valid surface cell remains in the unified layer, including unresolved composition.
+    combined = (
+        lithology.astype("int32") * 100 + thermal_alteration.astype("int32") * 10 + mineralization
+    )
+    combined[~thermal_valid] = 255
+    combined_legend = {
+        int(code): (
+            f"{LITHOLOGY[int(code) // 100][0]} | {ALTERATION[int(code) // 10 % 10][0]} | {MINERALIZATION[int(code) % 10][0]}",
+            LITHOLOGY[int(code) // 100][1],
+        )
+        for code in np.unique(combined[combined != 255])
+    }
+    unified = domain_polygons(combined, thermal, aoi, combined_legend, "GEO")
+    unified["lithology_id"] = unified.class_id // 100
+    unified["alteration_id"] = unified.class_id // 10 % 10
+    unified["mineralization_id"] = unified.class_id % 10
+    if anomaly_samples is None:
+        anomaly_samples = gpd.GeoDataFrame(
+            pd.DataFrame({"geometry": []}), geometry="geometry", crs=epsg
+        )  # ty: ignore[no-matching-overload]
+    lith = attribute_ground_evidence(lith, observations, anomaly_samples, all_traces)
+    mins = attribute_ground_evidence(mins, observations, anomaly_samples, all_traces)
+    unified = attribute_ground_evidence(unified, observations, anomaly_samples, all_traces)
+    products = [
+        class_raster(a, p, output, name, legend)
+        for a, p, name, legend in [
+            (lithology, thermal, "ASTER_Lithology_Domains", LITHOLOGY),
+            (alteration, optical, "ASTER_Alteration_Groups", ALTERATION),
+            (mineralization, thermal, "ASTER_Mineralization_Indicators", MINERALIZATION),
+        ]
+    ]
+    frames = {
+        "aster_lithology": lith,
+        "aster_alteration": alt[alt.class_id != 0].copy(),
+        "aster_mineralization": mins[mins.class_id != 0].copy(),
+        "aster_structure": structures,
+        "geological_mapping": unified,
+        "mapped_geological_trace": mapped,
+        "field_geology_observation": observations,
+    }
+    metadata = {
+        "method": "Relative spectral domains with separately attributed geological and analytical evidence",
+        "epsg": epsg,
+        "response_percentile": percentile,
+        "lithology_percentile": lith_percentile,
+        "lithology_thresholds": dict(
+            zip(("quartz", "carbonate", "mafic"), [v[1] for v in classified], strict=True)
+        ),
+        "response_thresholds": dict(thresholds, TIR_Quartz_Index=quartz_threshold),
+        "lithology_support_m": abs(thermal["transform"].a) * window,
+        "minimum_mapping_area_m2": minimum_area,
+        "unified_pixel_m": abs(thermal["transform"].a),
+        "structural_proximity_m": distance,
+        "counts": {k: len(v) for k, v in frames.items()},
+        "observations": observation_meta,
+        "stratigraphy": stratigraphic_context(
+            spec.get("stratigraphy", {}), resolve=resolve, fingerprint=fingerprint
+        ),
+        "notes": [
+            f"Optical indices receive a 3 x 3 median filter before classification. Connected mapped classes smaller than {minimum_area:g} square metres revert to unresolved/no mapped response. Original detailed index rasters remain available; mapping thresholds are applied to the filtered indices.",
+            "Lithology colours are surface-composition hypotheses, not mapped formations. Quartz, carbonate and mafic indices are relative at-sensor responses affected by temperature, atmosphere, grain size and mixed pixels.",
+            f"Lithology uses a {window} x {window} median filter at native TIR resolution. Alteration uses 30 m optical support; the unified map uses 90 m thermal support. No high response is not proof of absent alteration or mineralization.",
+            "Mineralization indicators require at least two of ferric, hydroxyl-group and quartz responses. Trace proximity is context, not independent confirmation; ASTER cannot establish ore grade, sulphide content or economic mineralization.",
+            "Spectral traces can be contacts, fractures, drainage, illumination or cultural edges. Band agreement is correlated evidence. Supplied vein traces and field structural measurements retain their separate provenance.",
+            "Ground-observation and bedrock-anomaly counts are exact spatial intersections, with no invented matching radius. Field rock names are local observations, not a supervised classification or validation of whole spectral domains.",
+            "Stratigraphy comes from attributed historical/source geology. No formation ages, thicknesses or stratigraphic contacts are inferred from ASTER. ASTER scene limitations remain applicable.",
+        ],
+        "references": [
+            {
+                "title": "USGS ASTER mineral-group mapping and validation",
+                "url": "https://www.usgs.gov/maps/description-and-validation-automated-methodology-mapping-mineralogy-vegetation-and",
+            },
+            {
+                "title": "Ninomiya et al. 2005: radiance-based lithologic indices",
+                "url": "https://doi.org/10.1016/j.rse.2005.06.009",
+            },
+        ],
+    }
+    (output / "Geological_Mapping.json").write_text(
+        json.dumps(metadata, indent=2, ensure_ascii=False, allow_nan=False), encoding="utf-8"
+    )
+    unified.drop(columns="geometry").to_csv(output / "Geological_Domains.csv", index=False)
+    return products, frames, metadata

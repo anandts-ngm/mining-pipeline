@@ -1629,6 +1629,11 @@ def write_scene_html(
     all_points = []
     for index, body in enumerate(bodies):
         points, faces = read_surface(body["path"])
+        elevation_shift = float(body.get("elevation_shift_m", 0))
+        if not np.isfinite(elevation_shift):
+            raise ValueError("body elevation shift must be finite")
+        points = points.copy()
+        points[:, 2] += elevation_shift
         all_points.append(points)
         level_kind = str(body.get("level_kind") or "percentile")
         colour = body_colour(
@@ -1648,6 +1653,7 @@ def write_scene_html(
                 "vertices": base64.b64encode(points.astype("<f4").tobytes()).decode("ascii"),
                 "faces": base64.b64encode(faces.astype("<u4").tobytes()).decode("ascii"),
                 "scope": str(body.get("scope") or ""),
+                "elevation_shift_m": elevation_shift,
                 "stem": Path(body["path"]).stem,
                 "quantity": body.get("quantity"),
                 "percentile": body.get("percentile"),
@@ -1658,7 +1664,23 @@ def write_scene_html(
                 # included; a p97 core sits where the data are and scores far higher. The
                 # reader picking a body off this list needs that body's number, not the block's.
                 "doi_constrained_fraction": body.get("doi_constrained_fraction"),
-                "parts": body.get("parts") or [],
+                "parts": [
+                    {
+                        key: value + elevation_shift
+                        if key
+                        in {
+                            "elevation_top_m",
+                            "elevation_base_m",
+                            "centroid_elevation_m",
+                            "top_elevation_m",
+                            "ground_elevation_m",
+                        }
+                        and value is not None
+                        else value
+                        for key, value in part.items()
+                    }
+                    for part in body.get("parts") or []
+                ],
             }
         )
     if surface_extent is not None:
@@ -1985,7 +2007,7 @@ function ribbon(pts,lift){const d=densify(pts),v=[],half=RIBBON_M/2;
 // a reader wants one of them at a time.
 const overlayBufs=[];const overlayVisible=[];
 (S.overlays||[]).forEach((ov,oi)=>{const cols={};ov.classes.forEach(c=>{cols[c.key]=c.colour;});
- overlayVisible[oi]=true;
+ overlayVisible[oi]=ov.visible_default!==false;
  ov.rings.forEach(r=>{const o=ribbon(r.pts,LIFT);if(o){o.col=cols[r.cls]||[0.9,0.5,0.1];o.ov=oi;overlayBufs.push(o);}});});
 // Ground reference: a grid at the median ground elevation, so depth below surface is readable.
 const GEXT=(surfaces.length?surfaces[0]:null)?S.surfaces[0].extent:[B.emin,B.nmin,B.emax,B.nmax];

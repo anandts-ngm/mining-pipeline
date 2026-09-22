@@ -197,6 +197,7 @@ class PathsConfig(BaseModel):
     #: project at whichever area was configured last. A project that states its own absolute source
     #: here owns it; a project that says nothing keeps the environment behaviour unchanged.
     raw_archive: Path | None = None
+    phase02_geological_deliverables: Path | None = None
     #: Acquired historical/recon GPX or GIS field material used by Phase 03 for source-material
     #: observations, executed routes, and explicitly labelled mineral occurrences.
     phase03_field_source: Path | None = None
@@ -948,6 +949,11 @@ class ProjectConfig(BaseModel):
         """The campaign folder `magnetics process` wrote, if the project names one."""
 
         path = self.paths.phase11_magnetic_deliverables
+        return self._resolve(path.expanduser()) if path is not None else None
+
+    @property
+    def phase02_geological_deliverables_root(self) -> Path | None:
+        path = self.paths.phase02_geological_deliverables
         return self._resolve(path.expanduser()) if path is not None else None
 
     @property

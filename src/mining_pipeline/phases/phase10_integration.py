@@ -16,6 +16,8 @@ from mining_pipeline.core import (
     vector_io,
 )
 from mining_pipeline.core.ingestion import IngestFailure
+from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+from mining_pipeline.core.magnetics.support import CampaignSupport
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
 from mining_pipeline.products import report_docx
@@ -88,7 +90,10 @@ class Phase10Integration(Phase):
         self._project_path: Path | None = None
         self._boundary_union = None
         self._magnetic_trial: (
-            magnetic_processing.MagneticTrialResult | processed_geophysics.TmiSupportResult | None
+            magnetic_processing.MagneticTrialResult
+            | processed_geophysics.TmiSupportResult
+            | CampaignSupport
+            | None
         ) = None
         self._ddip_support: processed_geophysics.DdipSupportResult | None = None
 
@@ -118,7 +123,9 @@ class Phase10Integration(Phase):
             self._magnetic_trial = magnetic_processing.attach_configured_phase10_trial(
                 ctx, root, boundary, result, self._sources, self._notes, self._gaps
             )
-            if isinstance(self._magnetic_trial, processed_geophysics.TmiSupportResult):
+            if isinstance(
+                self._magnetic_trial, (processed_geophysics.TmiSupportResult, CampaignSupport)
+            ):
                 evidence["tmi_support"] = self._magnetic_trial.display_points
             source_root = ctx.config.phase10_magnetic_root
             if source_root is not None and source_root.is_dir():
@@ -157,6 +164,7 @@ class Phase10Integration(Phase):
                     )
         except (
             magnetic_processing.MagneticProcessingError,
+            MagneticCampaignError,
             processed_geophysics.ProcessedGeophysicsError,
         ) as exc:
             raise Phase10DataError(f"configured geophysics ingestion failed: {exc}") from exc
@@ -1485,21 +1493,7 @@ def _feature_count(frame, geometry) -> int:
 
 
 def _polygon_coverage(frame, geometry) -> float:
-    """Fraction of one target covered by mapped polygonal geology."""
-
-    if (
-        frame is None
-        or not len(frame)
-        or geometry is None
-        or geometry.is_empty
-        or geometry.area <= 0
-    ):
-        return 0.0
-    selected = frame[frame.geometry.intersects(geometry)]
-    if selected.empty:
-        return 0.0
-    covered = selected.geometry.union_all().intersection(geometry).area
-    return float(min(max(covered / geometry.area, 0.0), 1.0))
+    return target_integration.polygon_coverage(frame, geometry)
 
 
 def _deposit_model_fit(frame, model_name: str) -> float:

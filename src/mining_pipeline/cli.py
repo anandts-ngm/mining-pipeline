@@ -451,6 +451,31 @@ def magnetics_trial(
     typer.echo(f"QA/QC:       {result.qaqc_workbook}")
 
 
+@magnetics_app.command("coverage")
+def magnetics_coverage(
+    campaign: Path = typer.Option(
+        ..., "--campaign", help="Existing processed campaign delivery folder."
+    ),
+    source: Path = typer.Option(
+        ..., "--source", help="Acquisition folder to verify against the campaign."
+    ),
+    output: Path = typer.Option(..., "--output"),
+    min_area_m2: float = typer.Option(2500.0, "--min-area-m2", min=0.0),
+    min_width_m: float = typer.Option(20.0, "--min-width-m", min=0.0),
+):
+    """Export verified cumulative flight gaps, red maps and field coordinates."""
+    from mining_pipeline.core.magnetics.coverage import execute
+
+    try:
+        result = execute(campaign, source, output, min_area_m2=min_area_m2, min_width_m=min_width_m)
+    except (OSError, ValueError, KeyError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+    typer.echo(
+        f"{result['field_gap_polygons']} field gaps / {result['airborne_gap_km2']:.2f} km2; {result['source_hashes_verified']} consumed sources hash-verified. Delivery: {output}"
+    )
+
+
 @magnetics_app.command("process")
 def magnetics_process(
     config: Path = _CONFIG_OPT,
@@ -1581,6 +1606,17 @@ def interpret_ferric_oxide(
     typer.echo(f"  masked (vegetation, shadow, glare): {100 * layer.masked_fraction:.0f}%")
     if layer.polygons is not None:
         typer.echo(str(layer.polygons))
+
+
+@interpret_app.command("geological-mapping")
+def interpret_geological_mapping(
+    spec: Path = typer.Option(..., exists=True, dir_okay=False),
+    output: Path = typer.Option(..., file_okay=False),
+):
+    """Process configured ASTER scenes into geology layers, QGIS projects and reports."""
+    from mining_pipeline.core.interpretation.geological_mapping import execute
+
+    execute(spec, output)
 
 
 @interpret_app.command("sample-targets")

@@ -49,6 +49,13 @@ def execute(spec_path: Path, output: Path, *, render=True):
     equipment = json.loads(path(spec["equipment"]).read_text(encoding="utf-8"))
     rigs = [Rig(**item) for item in equipment["rigs"]]
     boundary = to_target_crs(read_boundary(path(spec["boundary"])), epsg)
+    planning_boundary = None
+    search_area = boundary.geometry.union_all()
+    if spec.get("planning_boundary"):
+        planning_boundary = to_target_crs(read_boundary(path(spec["planning_boundary"])), epsg)
+        search_area = search_area.intersection(planning_boundary.geometry.union_all())
+        if search_area.is_empty or search_area.area <= 0:
+            raise ValueError("planning boundary has no area inside the licence")
     terrain = terrain_sampler(path(spec["terrain"]), epsg=epsg, fallback_elevation=float("nan"))
     ip_lines = frame(spec["ip_lines"])
     magnetic_lines = frame(spec["magnetic_lines"])
@@ -59,6 +66,9 @@ def execute(spec_path: Path, output: Path, *, render=True):
         with p.open("rb") as handle:
             digest = hashlib.file_digest(handle, "sha256").hexdigest()
         sources.append({"path": str(p), "role": role, "sha256": digest, "bytes": p.stat().st_size})
+
+    if planning_boundary is not None:
+        fingerprint(path(spec["planning_boundary"]), "drill search boundary")
 
     for root in spec["source_roots"]:
         source_root = path(root)
@@ -129,6 +139,8 @@ def execute(spec_path: Path, output: Path, *, render=True):
     model_specs = []
     for item in spec["volumes"]:
         item = dict(item, path=path(item["path"]))
+        if planning_boundary is not None:
+            item["planning_area"] = search_area
         fingerprint(item["path"], "inverted model")
         if item.get("metadata_path"):
             metadata_path = path(item["metadata_path"])
@@ -167,12 +179,21 @@ def execute(spec_path: Path, output: Path, *, render=True):
         volumes,
         chemistry,
         terrain=terrain,
-        boundary=boundary.geometry.union_all(),
+        boundary=search_area,
         epsg=epsg,
         rigs=rigs,
         settings=settings,
     )
     holes.to_csv(output / "Drill_Collars.csv", index=False)
+    surface_context = []
+    if spec.get("surface_context"):
+        from mining_pipeline.core.drilling.context import summarize
+
+        for item in spec["surface_context"]:
+            fingerprint(path(item["path"]), "mapped surface context")
+        context = summarize(holes, spec["surface_context"], resolve=path, epsg=epsg)
+        context.to_csv(output / "Drill_Surface_Context.csv", index=False)
+        surface_context = context.to_dict("records")
     candidates.to_csv(output / "Drill_Candidates.csv", index=False)
     chemistry.to_csv(output / "Geochemistry_Results.csv", index=False)
     thresholds.to_csv(output / "Geochemistry_Thresholds.csv", index=False)
@@ -191,6 +212,7 @@ def execute(spec_path: Path, output: Path, *, render=True):
         "input_spec": spec,
         "rejected_candidates": rejected,
         "excluded_models": excluded_models,
+        "surface_context": surface_context,
         "model_thresholds": [
             {
                 "name": v.name,
@@ -227,6 +249,7 @@ def execute(spec_path: Path, output: Path, *, render=True):
             terrain=terrain,
             terrain_path=path(spec["terrain"]),
             boundary=boundary,
+            planning_boundary=planning_boundary,
             ip_lines=ip_lines,
             magnetic_lines=magnetic_lines,
             context_rasters=[

@@ -12,6 +12,7 @@ from mining_pipeline.core import (
     aster,
     aster_readiness,
     dem,
+    geological_campaign,
     hydrology,
     kompsat,
     lineaments,
@@ -435,6 +436,12 @@ class Phase02RemoteSensing(Phase):
                         )
                     )
 
+        if root := ctx.config.phase02_geological_deliverables_root:
+            self._aster_extras.extend(
+                geological_campaign.materialize(
+                    root, pdir / "02_ASTER_Workflow_v5" / "08_Campaign", epsg=epsg
+                )
+            )
         with ctx.step("sentinel-safe"):
             self._do_sentinel_safe(ctx, pdir, sentinel_aoi)
         with ctx.step("kompsat-inventory"):
@@ -481,6 +488,8 @@ class Phase02RemoteSensing(Phase):
             + (
                 f"; ASTER frozen support chain: {self._aster_targets} target polygon(s)"
                 if self._aster_processed
+                else "; ASTER: calibrated geological campaign reused"
+                if ctx.config.phase02_geological_deliverables_root
                 else "; ASTER: method-note fallback"
             )
             + f"; Sentinel SAFE: {self._sentinel_safe_note or 'not attempted'}"

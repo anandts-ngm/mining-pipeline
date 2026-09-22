@@ -1,0 +1,127 @@
+"""Optional spectral, magnetic-derivative and consolidated-traverse planning inputs."""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+
+from mining_pipeline.core.aster_spectral import process_scene
+from mining_pipeline.core.ip.consolidation import consolidated_lines
+from mining_pipeline.core.ip.planning import dipole_schedule, electrode_stations, true_flags
+from mining_pipeline.core.magnetics.tilt import tilt_grid
+from mining_pipeline.core.vector_io import read_boundary, to_target_crs
+
+
+def prepare(
+    spec, output, *, resolve, fingerprint, boundary, targets, terrain, settings, samples=None
+):
+    evidence = spec.get("planning_evidence", {})
+    if not evidence:
+        return None
+    epsg = int(spec["epsg"])
+    result = {"rasters": [], "frames": {}, "metadata": {}}
+    if evidence.get("aster"):
+        config = evidence["aster"]
+        scene, buffer_path = resolve(config["scene"]), resolve(config["analysis_boundary"])
+        fingerprint(scene, "ASTER L1B source scene")
+        fingerprint(buffer_path, "spectral analysis boundary")
+        buffer = to_target_crs(read_boundary(buffer_path), epsg)
+        if not buffer.geometry.union_all().buffer(1).covers(boundary.geometry.union_all()):
+            raise ValueError("spectral analysis boundary does not contain the licence")
+        rasters, alterations, metadata = process_scene(
+            scene,
+            output / "evidence" / "aster",
+            buffer.geometry.union_all(),
+            epsg=epsg,
+            percentile=config.get("percentile", 95.0),
+            min_area_m2=config.get("minimum_polygon_area_m2", 20000.0),
+        )
+        alterations["within_licence"] = alterations.intersects(boundary.geometry.union_all())
+        result["rasters"].extend(rasters)
+        result["frames"].update(analysis_boundary=buffer, alteration_hypothesis=alterations)
+        result["metadata"]["aster"] = metadata
+        for index, target in targets.iterrows():
+            intersecting = alterations[alterations.intersects(target.geometry)]
+            targets.loc[index, "aster_hypotheses"] = len(intersecting)
+            targets.loc[index, "aster_overlap_ha"] = (
+                intersecting.geometry.intersection(target.geometry).area.sum() / 10000
+            )
+        targets["aster_role"] = (
+            "Spectral reconnaissance context; not an independently validated alteration score"
+        )
+        if evidence.get("geological_mapping"):
+            from mining_pipeline.core.aster_geology import build_mapping
+
+            products, frames, geology = build_mapping(
+                rasters,
+                output / "evidence" / "geology",
+                aoi=buffer.geometry.union_all(),
+                epsg=epsg,
+                spec=evidence["geological_mapping"],
+                resolve=resolve,
+                fingerprint=fingerprint,
+                anomaly_samples=samples[
+                    true_flags(samples.ip_metal_anomaly) & true_flags(samples.bedrock_sample)
+                ]
+                if samples is not None
+                else None,
+            )
+            result["rasters"].extend(products)
+            result["frames"].update(frames)
+            result["metadata"]["geological_mapping"] = geology
+    elif evidence.get("geological_mapping"):
+        raise ValueError("geological mapping requires configured ASTER source products")
+    if evidence.get("magnetic_grid"):
+        source = resolve(evidence["magnetic_grid"])
+        fingerprint(source, "measured magnetic residual grid for tilt derivative")
+        descriptor = tilt_grid(
+            source,
+            output / "evidence" / "MagArrow_Tilt_Derivative.tif",
+            edge_cells=evidence.get("tilt_edge_cells", 2),
+        )
+        result["rasters"].append(descriptor)
+        result["metadata"]["tilt"] = descriptor
+    if evidence.get("consolidated_lines", True):
+        lines, coverage = consolidated_lines(
+            targets[targets.selected],
+            boundary.geometry.union_all(),
+            settings,
+            maximum_length_m=evidence.get("maximum_consolidated_length_m", 15000.0),
+        )
+        stations = electrode_stations(lines, terrain)
+        schedule = dipole_schedule(lines, settings)
+        for line in lines.itertuples():
+            group = stations[stations.line_id == line.line_id]
+            lines.loc[lines.line_id == line.line_id, "terrain_coverage_fraction"] = np.isfinite(
+                group.elevation_m
+            ).mean()
+        alteration = result["frames"].get("alteration_hypothesis")
+        if alteration is not None:
+            lines["alteration_areas_crossed"] = [
+                int((alteration.geometry.intersection(g).length >= 30).sum())
+                for g in lines.geometry
+            ]
+        for name, frame in [
+            ("IP_Consolidated_Lines", lines),
+            ("IP_Consolidated_Electrodes", stations),
+        ]:
+            frame.drop(columns="geometry").to_csv(
+                output / f"{name}.csv", index=False, float_format="%.6f"
+            )
+        schedule.to_csv(output / "IP_Consolidated_ABMN_Schedule.csv", index=False)
+        coverage.to_csv(output / "IP_Consolidated_Coverage.csv", index=False)
+        result["frames"].update(consolidated_ip_line=lines, consolidated_electrode=stations)
+        result["metadata"]["consolidated"] = {
+            "line_count": len(lines),
+            "line_km": float(lines.length_m.sum() / 1000),
+            "targets_crossed": int(coverage.target_id.nunique()),
+            "components_crossed": int(coverage.component_id.nunique()),
+            "maximum_length_m": evidence.get("maximum_consolidated_length_m", 15000.0),
+            "method": "Greedy actual-area crossing search with pairwise and orthogonal regression candidate directions; not a proven global optimum.",
+            "role": "Alternative reconnaissance traverses. They cross target areas but do not replace the lateral resolution or strike-normal geometry of the full grid. Long lines require roll-along acquisition.",
+        }
+    (output / "IP_Evidence.json").write_text(
+        json.dumps(result["metadata"], indent=2, allow_nan=False), encoding="utf-8"
+    )
+    return result

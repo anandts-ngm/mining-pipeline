@@ -1,0 +1,384 @@
+"""Resolve reusable evidence products and assemble an IP survey design."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import asdict
+from pathlib import Path
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+from shapely import force_2d, get_parts, make_valid
+from shapely.ops import unary_union
+
+from mining_pipeline.core.ip.planning import (
+    PlanSettings,
+    coverage_audit,
+    design_lines,
+    dipole_schedule,
+    electrode_stations,
+    metric_crs,
+    true_flags,
+)
+from mining_pipeline.core.magnetics.bodies import terrain_sampler
+from mining_pipeline.core.magnetics.model_quality import doi_support_mask
+from mining_pipeline.core.vector_io import read_boundary, to_target_crs
+
+
+def assess_targets(targets, samples, magnetic, *, metal_elements, rock_types):
+    samples = samples.copy()
+    flags = [
+        true_flags(samples[c + "_anomalous"]) for c in metal_elements if c + "_anomalous" in samples
+    ]
+    if not flags:
+        raise ValueError("no anomaly flags for the configured metal suite in the sample layer")
+    samples["ip_metal_anomaly"] = pd.concat(flags, axis=1).any(axis=1)
+    samples["bedrock_sample"] = samples.sample_type.isin(rock_types)
+    records = []
+    for target in targets.to_dict("records"):
+        selected = samples[samples.intersects(target["geometry"])]
+        rocks = selected[selected.bedrock_sample & selected.ip_metal_anomaly]
+        streams = selected[~selected.bedrock_sample & selected.ip_metal_anomaly]
+        other = selected[pd.to_numeric(selected.anomalous_count, errors="coerce").fillna(0) > 0]
+        bodies = (
+            magnetic[magnetic.intersects(target["geometry"])] if not magnetic.empty else magnetic
+        )
+        if len(rocks):
+            tier, purpose = (
+                1,
+                "Test whether bedrock metal anomalies continue as a chargeable sulphide system; compare with resistivity.",
+            )
+        elif len(bodies):
+            tier, purpose = (
+                2,
+                "Test an independently mapped magnetic source for chargeability; a magnetic body need not contain sulphides.",
+            )
+        elif len(streams):
+            tier, purpose = (
+                3,
+                "Reconnaissance across a stream-geochemistry hypothesis; sediment locations do not locate the bedrock source.",
+            )
+        elif len(other):
+            tier, purpose = (
+                4,
+                "Resistivity-led reconnaissance of a geochemical target; rare-metal enrichment alone does not predict IP response.",
+            )
+        else:
+            tier, purpose = (
+                5,
+                "No intersecting analytical anomaly or selected magnetic body supports an IP test at this location.",
+            )
+        records.append(
+            dict(
+                target,
+                tier=tier,
+                purpose=purpose,
+                selected=tier < 5,
+                independent_families=int(bool(len(rocks) or len(streams) or len(other)))
+                + int(bool(len(bodies))),
+                bedrock_metal_samples=len(rocks),
+                sediment_metal_samples=len(streams),
+                other_anomalous_samples=len(other),
+                magnetic_bodies=len(bodies),
+                sample_ids=";".join(selected.sample_id.astype(str)),
+                anomalous_sample_ids=";".join(other.sample_id.astype(str)),
+                max_cu_ppm=float(
+                    pd.to_numeric(
+                        selected.get("Cu_ppm", pd.Series(dtype=float)), errors="coerce"
+                    ).max()
+                ),
+                max_au_ppm=float(
+                    pd.to_numeric(
+                        selected.get("Au_ppm", pd.Series(dtype=float)), errors="coerce"
+                    ).max()
+                ),
+            )
+        )
+    result = gpd.GeoDataFrame(pd.DataFrame(records), geometry="geometry", crs=targets.crs)  # ty: ignore[no-matching-overload]
+    result = result.sort_values(
+        ["tier", "independent_families", "bedrock_metal_samples", "target_id"],
+        ascending=[True, False, False, True],
+    ).reset_index(drop=True)
+    result["priority"] = np.arange(1, len(result) + 1)
+    return result, samples
+
+
+def execute(spec_path: Path, output: Path, *, input_root: Path, work_root: Path, render=True):
+    from mining_pipeline.products.ip_plan import write_delivery
+
+    spec_path, output = Path(spec_path).resolve(), Path(output).resolve()
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    epsg = int(spec["epsg"])
+    metric_crs(epsg)
+    settings = PlanSettings(**spec.get("settings", {}))
+    inventory = []
+
+    def resolve(value):
+        p = Path(value.format(input=input_root, work=work_root)).expanduser()
+        return p.resolve() if p.is_absolute() else (spec_path.parent / p).resolve()
+
+    def fingerprint(p, role):
+        with p.open("rb") as handle:
+            digest = hashlib.file_digest(handle, "sha256").hexdigest()
+        inventory.append(
+            {"path": str(p), "role": role, "bytes": p.stat().st_size, "sha256": digest}
+        )
+
+    def read(item, role):
+        p = resolve(item["path"])
+        fingerprint(p, role)
+        frame = gpd.read_file(p, layer=item.get("layer"))
+        if frame.empty:
+            raise ValueError(f"resolved {role} layer is empty: {p}")
+        return to_target_crs(frame, epsg)
+
+    fingerprint(spec_path, "planning specification")
+    boundary_path = resolve(spec["boundary"]["path"])
+    fingerprint(boundary_path, "licence boundary")
+    boundary = to_target_crs(read_boundary(boundary_path), epsg)
+    outline = make_valid(force_2d(boundary.geometry.union_all()))
+    samples = read(spec["samples"], "located laboratory results")
+    records = []
+    for item in spec["targets"]:
+        frame = read(item, "target hypothesis")
+        for i, row in enumerate(frame.to_dict("records"), 1):
+            geometry = make_valid(force_2d(row["geometry"]))
+            if geometry.geom_type in {"Point", "MultiPoint"}:
+                geometry = geometry.buffer(settings.point_radius_m)
+            records.append(
+                {
+                    "target_id": f"{item['id_prefix']}-{i:02d}",
+                    "name": str(
+                        row.get(item.get("name_column", "target_id"), f"{item['id_prefix']} {i}")
+                    ),
+                    "source": item["path"],
+                    "source_layer": item.get("layer", ""),
+                    "source_rank": str(row.get(item.get("rank_column", "rank"), "")),
+                    "trend_deg": row.get(item.get("trend_column", "trend_deg")),
+                    "geometry": geometry,
+                }
+            )
+    magnetic = (
+        read(spec["magnetic"], "magnetic interpretation")
+        if spec.get("magnetic")
+        else gpd.GeoDataFrame({"geometry": []}, geometry="geometry", crs=epsg)  # ty: ignore[no-matching-overload]
+    )
+    magnetic_input_count = len(magnetic)
+    if not magnetic.empty:
+        selection = spec["magnetic"].get("selection", {})
+        for column, value in selection.items():
+            magnetic = magnetic[magnetic[column] == value]
+        if "doi_constrained_fraction" in magnetic:
+            magnetic = magnetic[
+                doi_support_mask(
+                    pd.to_numeric(magnetic.doi_constrained_fraction, errors="coerce"),
+                    minimum_fraction=spec["magnetic"].get("minimum_doi_constrained_fraction", 0.5),
+                )
+            ]
+        magnetic = magnetic.copy()
+        magnetic.geometry = magnetic.geometry.map(force_2d)
+    targets = gpd.GeoDataFrame(pd.DataFrame(records), geometry="geometry", crs=epsg)  # ty: ignore[no-matching-overload]
+    targets, samples = assess_targets(
+        targets,
+        samples,
+        magnetic,
+        metal_elements=spec["metal_elements"],
+        rock_types=spec["rock_sample_types"],
+    )
+    if spec.get("include_uncovered_bedrock_anomalies", True):
+        covered = targets.geometry.union_all()
+        extra = samples[
+            samples.bedrock_sample
+            & samples.ip_metal_anomaly
+            & ~samples.intersects(covered)
+            & samples.intersects(outline)
+        ]
+        clusters = unary_union(tuple(extra.geometry.buffer(settings.point_radius_m)))
+        for i, geometry in enumerate(
+            sorted(get_parts(clusters), key=lambda g: (g.centroid.x, g.centroid.y)), 1
+        ):
+            if geometry.is_empty:
+                continue
+            records.append(
+                {
+                    "target_id": f"ASSAY-{i:02d}",
+                    "name": f"Additional bedrock anomaly cluster {i}",
+                    "source": spec["samples"]["path"],
+                    "source_layer": spec["samples"].get("layer", ""),
+                    "source_rank": "",
+                    "trend_deg": None,
+                    "geometry": geometry,
+                }
+            )
+        targets = gpd.GeoDataFrame(pd.DataFrame(records), geometry="geometry", crs=epsg)  # ty: ignore[no-matching-overload]
+        targets, samples = assess_targets(
+            targets,
+            samples,
+            magnetic,
+            metal_elements=spec["metal_elements"],
+            rock_types=spec["rock_sample_types"],
+        )
+    targets["within_licence"] = targets.intersects(outline)
+    targets["selected"] &= targets.within_licence
+    hypotheses = targets.copy()
+    focus_distance = float(spec.get("focus_to_support_distance_m", 0))
+    if not np.isfinite(focus_distance) or focus_distance < 0:
+        raise ValueError("focus_to_support_distance_m must be finite and nonnegative")
+    targets["hypothesis_area_ha"] = targets.geometry.area / 10000
+    if focus_distance:
+        for index, target in targets[targets.selected].iterrows():
+            local = samples[samples.intersects(target.geometry)]
+            if target.bedrock_metal_samples:
+                local = local[local.bedrock_sample & local.ip_metal_anomaly]
+            else:
+                local = local[pd.to_numeric(local.anomalous_count, errors="coerce").fillna(0) > 0]
+            supports = list(local.geometry.buffer(focus_distance))
+            if not magnetic.empty:
+                supports += list(
+                    magnetic[magnetic.intersects(target.geometry)].geometry.buffer(focus_distance)
+                )
+            focused = unary_union(supports).intersection(target.geometry).intersection(outline)
+            if focused.is_empty:
+                raise ValueError(f"selected target has no located support: {target.target_id}")
+            targets.at[index, "geometry"] = focused
+    targets["planning_area_ha"] = targets.geometry.area / 10000
+    chosen = targets[targets.selected].copy()
+    if chosen.empty:
+        raise ValueError("no target intersects both the licence and the configured evidence")
+    # Smaller local targets already inside a district grid are covered by that grid first.
+    # Add local lines only if that grid does not actually cross their footprints.
+    design_order = chosen.loc[chosen.geometry.area.sort_values(ascending=False).index]
+    designed = []
+    audit_records = []
+    for _, target in design_order.iterrows():
+        if designed:
+            previous = pd.concat(designed, ignore_index=True)
+            nominal_coverage = unary_union(
+                tuple(previous.geometry.buffer(settings.line_spacing_m / 2))
+            )
+            clipped_target = target.geometry.intersection(outline)
+            if nominal_coverage.buffer(0.01).covers(clipped_target) and any(
+                line.intersects(clipped_target) for line in previous.geometry
+            ):
+                audit_records.append(
+                    {
+                        "target_id": target.target_id,
+                        "status": "COVERED_BY_EXISTING_GRID",
+                        "lines": 0,
+                    }
+                )
+                continue
+        for component in get_parts(target.geometry):
+            component_frame = chosen[chosen.target_id == target.target_id].copy()
+            component_frame.geometry = [component]
+            new_lines, audit = design_lines(component_frame, outline, settings)
+            if not new_lines.empty:
+                new_lines["line_id"] = [
+                    f"IP-{sum(len(x) for x in designed) + i + 1:03d}" for i in range(len(new_lines))
+                ]
+                designed.append(new_lines)
+            audit_records.extend(audit.to_dict("records"))
+    if not designed:
+        raise ValueError("licence geometry cannot accommodate any proposed IP line")
+    lines = gpd.GeoDataFrame(pd.concat(designed, ignore_index=True), crs=epsg)  # ty: ignore[no-matching-overload]
+    lines = lines.sort_values(["priority", "target_id", "role", "line_id"]).reset_index(drop=True)
+    lines["line_id"] = [f"IP-{i + 1:03d}" for i in range(len(lines))]
+    coverage = coverage_audit(chosen, lines, settings)
+    if not coverage.all_components_crossed.all():
+        failed = coverage.loc[~coverage.all_components_crossed, "target_id"].tolist()
+        raise ValueError(f"supported targets have no feasible crossing line: {failed}")
+    output.mkdir(parents=True, exist_ok=True)
+    dem_path = resolve(spec["terrain"]) if spec.get("terrain") else None
+    if dem_path:
+        fingerprint(dem_path, "ground DEM; no flight-altitude terrain")
+    terrain = terrain_sampler(dem_path, epsg=epsg, fallback_elevation=float("nan"))
+    stations = electrode_stations(lines, terrain)
+    schedule = dipole_schedule(lines, settings)
+    for line_id, group in stations.groupby("line_id", sort=False):
+        z = group.elevation_m.to_numpy(float)
+        have = np.isfinite(z)
+        index = lines.line_id == line_id
+        lines.loc[index, "terrain_coverage_fraction"] = have.mean()
+        lines.loc[index, "terrain_length_m"] = (
+            float(np.hypot(np.diff(z), settings.electrode_spacing_m).sum())
+            if have.all()
+            else np.nan
+        )
+        lines.loc[index, "maximum_station_slope_deg"] = (
+            float(np.degrees(np.arctan2(np.abs(np.diff(z)), settings.electrode_spacing_m)).max())
+            if have.all()
+            else np.nan
+        )
+        lines.loc[index, "scheduled_readings"] = int((schedule.line_id == line_id).sum())
+    from mining_pipeline.core.ip.plan_evidence import prepare
+
+    evidence = prepare(
+        spec,
+        output,
+        resolve=resolve,
+        fingerprint=fingerprint,
+        boundary=boundary,
+        samples=samples,
+        targets=targets,
+        terrain=terrain,
+        settings=settings,
+    )
+    metadata = {
+        "project": spec["project"],
+        "epsg": epsg,
+        "status": "PLANNED_NOT_ACQUIRED",
+        "settings": asdict(settings),
+        "focus_to_support_distance_m": focus_distance,
+        "targets_assessed": len(targets),
+        "targets_selected": len(chosen),
+        "supported_targets_crossed": int(coverage.crossed.sum()),
+        "target_components_crossed": int(coverage.crossed_components.sum()),
+        "line_count": len(lines),
+        "line_km": float(lines.length_m.sum() / 1000),
+        "electrode_stations": len(stations),
+        "scheduled_readings": len(schedule),
+        "located_lab_samples": len(samples),
+        "selected_magnetic_footprints": len(magnetic),
+        "input_magnetic_footprints": magnetic_input_count,
+        "terrain_station_coverage_fraction": float(np.isfinite(stations.elevation_m).mean()),
+        "sources": inventory,
+        "notes": spec.get("notes", []),
+        "references": spec.get("references", []),
+        "gaps": spec.get("gaps", []),
+        "live_ai_used": False,
+        "external_delivery_used": False,
+        "ranking": "bedrock metal support, magnetic hypothesis, sediment reconnaissance, other geochemistry; independent evidence families then sample counts within tier, not a probability",
+    }
+    if evidence:
+        metadata["additional_evidence"] = evidence["metadata"]
+    for name, frame in [
+        ("IP_Lines", lines),
+        ("IP_Electrodes", stations),
+        ("IP_Target_Assessment", targets),
+    ]:
+        frame.drop(columns="geometry").to_csv(
+            output / f"{name}.csv", index=False, float_format="%.6f"
+        )
+    schedule.to_csv(output / "IP_ABMN_Schedule.csv", index=False)
+    coverage.to_csv(output / "IP_Target_Coverage.csv", index=False)
+    pd.DataFrame(audit_records).to_csv(output / "IP_Design_Audit.csv", index=False)
+    (output / "IP_Plan.json").write_text(
+        json.dumps(metadata, indent=2, allow_nan=False), encoding="utf-8"
+    )
+    if render:
+        write_delivery(
+            output,
+            lines=lines,
+            stations=stations,
+            targets=targets,
+            samples=samples,
+            magnetic=magnetic,
+            boundary=boundary,
+            metadata=metadata,
+            terrain_path=dem_path,
+            hypotheses=hypotheses,
+            evidence=evidence,
+        )
+    return metadata

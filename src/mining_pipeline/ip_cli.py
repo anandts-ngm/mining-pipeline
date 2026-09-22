@@ -12,6 +12,27 @@ import typer
 ip_app = typer.Typer(no_args_is_help=True, help="DC/IP acquisition, inversion and delivery.")
 
 
+@ip_app.command("plan")
+def plan(
+    spec: Path = typer.Option(..., "--spec", exists=True, dir_okay=False),
+    output: Path = typer.Option(..., "--output", file_okay=False),
+    input_root: Path = typer.Option(..., "--input-root", exists=True, file_okay=False),
+    work_root: Path = typer.Option(..., "--work-root", exists=True, file_okay=False),
+) -> None:
+    """Design target-based IP lines, electrode coordinates, a schedule, maps and QGIS."""
+    from mining_pipeline.core.ip.plan_workflow import execute
+
+    try:
+        result = execute(spec, output, input_root=input_root, work_root=work_root)
+    except (OSError, ValueError, KeyError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+    typer.echo(
+        f"{result['line_count']} IP lines / {result['line_km']:.2f} km; "
+        f"{result['supported_targets_crossed']} supported targets crossed. Delivery: {output}"
+    )
+
+
 @ip_app.command("process")
 def process(
     config: Path = typer.Option(..., "--config", exists=True, dir_okay=False),

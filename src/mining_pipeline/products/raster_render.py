@@ -30,9 +30,83 @@ from mining_pipeline.core import color_ramps
 
 __all__ = [
     "RenderedRaster",
+    "image_window",
     "render_rgb",
     "role_for",
 ]
+
+
+def image_window(source, window, *, maximum_size=(1600, 1100)):
+    """Read a source-map crop as RGB, preserving palette colours and byte intensities."""
+    import rasterio
+    from PIL import Image
+    from rasterio.enums import ColorInterp, Resampling
+    from rasterio.windows import Window
+
+    with rasterio.open(source) as dataset:
+        region = Window(*window)
+        if region.width <= 0 or region.height <= 0 or min(maximum_size) <= 0:
+            raise ValueError("image crop and maximum size must be positive")
+        region = region.intersection(Window.from_slices((0, dataset.height), (0, dataset.width)))
+        scale = min(1, maximum_size[0] / region.width, maximum_size[1] / region.height)
+        width, height = max(1, round(region.width * scale)), max(1, round(region.height * scale))
+        colour_bands = [
+            dataset.colorinterp.index(c) + 1
+            for c in (ColorInterp.red, ColorInterp.green, ColorInterp.blue)
+            if c in dataset.colorinterp
+        ]
+        if len(colour_bands) != 3:
+            colour_bands = [1, 2, 3] if dataset.count >= 3 else [1]
+        data = dataset.read(
+            colour_bands,
+            window=region,
+            out_shape=(len(colour_bands), height, width),
+            resampling=Resampling.nearest,
+        )
+        valid = (
+            dataset.dataset_mask(
+                window=region, out_shape=(height, width), resampling=Resampling.nearest
+            )
+            > 0
+        )
+        valid &= np.all(np.isfinite(data), axis=0)
+        if len(colour_bands) == 1 and dataset.colorinterp[0] == ColorInterp.palette:
+            palette = dataset.colormap(1)
+            lookup = np.zeros((max(palette) + 1, 4), dtype="uint8")
+            for code, rgba in palette.items():
+                lookup[code] = rgba
+            indices = np.where(valid, data[0], 0).astype(int)
+            rgba = lookup[indices]
+            rgb, alpha = rgba[:, :, :3], rgba[:, :, 3].astype(float) / 255
+        else:
+            values = np.where(np.isfinite(data), data, 0).astype(float)
+            if data.dtype != np.uint8:
+                finite = values[:, valid]
+                low, high = (
+                    (float(finite.min()), float(finite.max())) if finite.size else (0.0, 1.0)
+                )
+                values = (
+                    (values - low) * 255 / (high - low) if high > low else np.full_like(values, 127)
+                )
+            rgb = np.clip(values, 0, 255).astype("uint8").transpose(1, 2, 0)
+            if len(colour_bands) == 1:
+                rgb = np.repeat(rgb, 3, axis=2)
+            alpha = np.ones((height, width))
+        if ColorInterp.alpha in dataset.colorinterp:
+            band = dataset.colorinterp.index(ColorInterp.alpha) + 1
+            source_alpha = dataset.read(
+                band, window=region, out_shape=(height, width), resampling=Resampling.nearest
+            )
+            limit = (
+                np.iinfo(source_alpha.dtype).max
+                if np.issubdtype(source_alpha.dtype, np.integer)
+                else 1
+            )
+            alpha *= np.clip(source_alpha.astype(float) / limit, 0, 1)
+        alpha *= valid
+        # PDFs use a white page; composite source transparency without turning nodata black.
+        rgb = np.round(rgb * alpha[:, :, None] + 255 * (1 - alpha[:, :, None])).astype("uint8")
+        return Image.fromarray(rgb)
 
 
 def _token(*words: str) -> str:

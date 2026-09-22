@@ -1737,7 +1737,7 @@ def _legend(
             str(value).startswith(anomalies_module.GROUND_PICK_PREFIX)
             for value in anomalies.get("anomaly_id", [])
         )
-        label = "Anomaly pick (AN-nnn UAV, GN-nnn ground)" if ground else "Anomaly pick (AN-nnn)"
+        label = "AN: airborne; GN: ground" if ground else "Anomaly pick (AN-nnn)"
         commands.append(pdf_map.pdf_text(LEGEND_X + 38, y - 3, label, size))
     seen: set[tuple[tuple[float, float, float], float, str]] = set()
     for overlay in vectors:

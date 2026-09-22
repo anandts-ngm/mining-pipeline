@@ -192,7 +192,7 @@ def measured_line_segments(observations, *, max_distance_m=20.0, max_time_s=5.0)
         frame = frame.sort_values("timestamp_utc")
         xy = np.c_[frame.geometry.x, frame.geometry.y]
         values = frame[column].to_numpy(float)
-        times = pd.to_datetime(frame["timestamp_utc"], utc=True)
+        times = pd.to_datetime(frame["timestamp_utc"], utc=True, format="mixed")
         gaps = times.diff().dt.total_seconds().to_numpy()
         distance = np.linalg.norm(np.diff(xy, axis=0), axis=1)
         for i in np.flatnonzero(

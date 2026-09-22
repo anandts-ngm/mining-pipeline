@@ -14,12 +14,15 @@ import warnings
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from mining_pipeline.core import processed_geophysics, vector_io
 from mining_pipeline.products import magnetic_trial
+
+if TYPE_CHECKING:
+    from mining_pipeline.core.magnetics.support import CampaignSupport
 
 
 class MagneticProcessingError(RuntimeError):
@@ -355,7 +358,17 @@ def resolve_registered_support(config, register) -> tuple[Any, Path | None]:
 
 def run_configured_phase10_trial(
     ctx, root: Path, boundary
-) -> MagneticTrialResult | processed_geophysics.TmiSupportResult | None:
+) -> MagneticTrialResult | processed_geophysics.TmiSupportResult | CampaignSupport | None:
+    from mining_pipeline.core.magnetics.support import load_campaign_support
+
+    campaign = ctx.config.phase11_magnetic_deliverables_root
+    if campaign is not None:
+        return load_campaign_support(
+            campaign,
+            Path(root) / "09_Magnetics_Trial",
+            target_epsg=ctx.config.target_epsg,
+            boundary=boundary,
+        )
     source_root = ctx.config.phase10_magnetic_root
     if source_root is None or not source_root.is_dir():
         return None
@@ -398,17 +411,37 @@ def attach_configured_phase10_trial(
     sources: list[dict[str, str]],
     notes: list[str],
     gaps: list[str],
-) -> MagneticTrialResult | processed_geophysics.TmiSupportResult | None:
+) -> MagneticTrialResult | processed_geophysics.TmiSupportResult | CampaignSupport | None:
+    from mining_pipeline.core.magnetics.support import CampaignSupport
+
+    campaign = ctx.config.phase11_magnetic_deliverables_root
     source_root = ctx.config.phase10_magnetic_root
-    if source_root is None:
+    if campaign is None and source_root is None:
         return None
-    if not source_root.is_dir():
+    if campaign is None and source_root is not None and not source_root.is_dir():
         gaps.append(f"configured Phase 10 magnetic source is absent: {source_root}")
         return None
     trial = run_configured_phase10_trial(ctx, root, boundary)
     if trial is None:
         return None
     phase_result.outputs.extend(trial.outputs)
+    if isinstance(trial, CampaignSupport):
+        sources.extend(
+            {
+                "source_phase": "10-external",
+                "source_file": source.name,
+                "role": "completed magnetic campaign with correction and inversion lineage",
+                "support_kind": "geophysics_non_scoring",
+            }
+            for source in trial.source_files
+        )
+        notes.append(
+            f"Completed magnetic campaign reused: {trial.production_line_count} production "
+            f"lines, {trial.observation_count} observations; {trial.stage}, {trial.status}. "
+            "Magnetic support does not add independent geological or assay score points."
+        )
+        gaps.extend(trial.data_gaps)
+        return trial
     processed_only = isinstance(trial, processed_geophysics.TmiSupportResult)
     sources.extend(
         {
@@ -452,13 +485,25 @@ def qgis_raster_layers(project_path: Path, directory: Path) -> list[Any]:
 def add_phase10_qaqc(
     report,
     configured_root: Path | None,
-    trial: MagneticTrialResult | processed_geophysics.TmiSupportResult | None,
+    trial: MagneticTrialResult | processed_geophysics.TmiSupportResult | CampaignSupport | None,
 ) -> None:
-    if configured_root is None:
+    from mining_pipeline.core.magnetics.support import CampaignSupport
+
+    if configured_root is None and trial is None:
         return
     from mining_pipeline.core.qaqc import Decision
 
-    if isinstance(trial, processed_geophysics.TmiSupportResult):
+    if isinstance(trial, CampaignSupport):
+        report.add(
+            "Completed magnetic campaign consumed",
+            "Completed observations reconcile with the manifest and overlap the licence.",
+            decision=Decision.PASS,
+            note=(
+                f"{trial.production_line_count} lines, {trial.observation_count} observations; "
+                f"{trial.stage}, {trial.status}. Campaign limitations remain explicit."
+            ),
+        )
+    elif isinstance(trial, processed_geophysics.TmiSupportResult):
         report.add(
             "Delivered TMI consumed without scoring",
             "Every registered redundant export reconciles and physically valid values produce "
@@ -845,7 +890,10 @@ def _production_observations(
     import pandas as pd
     from pyproj import Transformer
 
+    from mining_pipeline.core.magnetics.navigation import interpolate_navigation_speed
+
     transformer = Transformer.from_crs(4326, target_epsg, always_xy=True)
+    frames = {name: interpolate_navigation_speed(frame) for name, frame in frames.items()}
     selected: list[Any] = []
     for line in lines.itertuples():
         frame = frames[line.source_stem]
@@ -916,6 +964,7 @@ def _production_observations(
         "mag_valid",
         "track_deg",
         "speed_knots",
+        "speed_interpolated",
     ]
     keep.extend(
         column

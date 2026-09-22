@@ -76,6 +76,7 @@ def write_delivery(
     ip_lines,
     magnetic_lines,
     context_rasters=(),
+    planning_boundary=None,
 ):
     import geopandas as gpd
     import rasterio
@@ -123,6 +124,8 @@ def write_delivery(
     collars.to_file(package, layer="planned_collar", driver="GPKG")
     traces.to_file(package, layer="planned_trace", driver="GPKG")
     boundary.to_file(package, layer="licence_boundary", driver="GPKG")
+    if planning_boundary is not None:
+        planning_boundary.to_file(package, layer="drill_search_boundary", driver="GPKG")
     ip_lines.to_file(package, layer="ip_lines", driver="GPKG")
     magnetic_lines.to_file(package, layer="magnetic_lines", driver="GPKG")
     sample_rows = []
@@ -291,6 +294,14 @@ def write_delivery(
         visible=True,
     )
     vector("Licence boundary", "licence_boundary", "Polygon", "25,25,25,255", group="Context")
+    if planning_boundary is not None:
+        vector(
+            "Drill search area",
+            "drill_search_boundary",
+            "Polygon",
+            "190,70,30,255",
+            group="Context",
+        )
 
     records = []
     for volume in volumes:
@@ -566,6 +577,24 @@ def write_delivery(
         f"Model excluded from ranking: {item['model']}: {item['reason']}"
         for item in metadata.get("excluded_models", [])
     ]
+    context_table = (
+        "<h2>Mapped surface context at drill aims</h2><p>These are surface-map annotations, not subsurface observations. "
+        "No additional independent score is assigned. Original details are in Drill_Surface_Context.csv.</p>"
+        + pd.DataFrame(metadata["surface_context"])[
+            [
+                "drill_hole_id",
+                "source",
+                "relation",
+                "nearest_distance_m",
+                "matched_features",
+                "attributes",
+            ]
+        ]
+        .round(1)
+        .to_html(index=False, border=0)
+        if metadata.get("surface_context")
+        else ""
+    )
     sections = "".join(
         f'<section><h2>{html.escape(row.drill_hole_id)} - {row.stage}</h2><p>{html.escape(row.target_rationale)}</p><p>Nearest located analytical sample: {html.escape(row.nearest_sample_id)}, {row.nearest_sample_distance_m:,.0f} m from the aim point. Local laboratory samples: {row.local_lab_samples}. Modelled primary interval: {row.target_intercept_from_m:.0f}-{row.target_intercept_to_m:.0f} m downhole.</p><p>Inclination basis: {html.escape(row.inclination_basis)}. Sensitivity check: {row.perturbation_hits}/{row.perturbation_cases} tested trajectories still intersect the supported target; shortest tested intersection {row.perturbation_min_intersection_m:.0f} m. Tests vary one factor at a time: collar +/-25 m, bearing +/-10 degrees, inclination +/-5 degrees. This fraction is not a probability.</p><img src="{image}" alt="Model profile along proposed hole"></section>'
         for row, image in zip(holes.itertuples(), images, strict=True)
@@ -594,6 +623,9 @@ def write_delivery(
 <div class="note">EPSG:{epsg}. Azimuth is clockwise from grid north; a separate true-bearing column includes meridian convergence. Dip is negative below horizontal. Planned depth is downhole length; vertical drop is shown separately. Collars are proposed metre-rounded locations on the DEM, not surveyed pegs. Modelled intersections are geophysical contrasts, not confirmed mineralisation or true widths.</div>{table}
 <p>The score orders this exploration search only. Magnetic scalar and vector models count as one evidence family; laboratory and pXRF results at the same sample are not independent confirmations. A missing local sample is a data gap, not negative geochemistry. Reserves are alternatives after reviewing initial drilling, not an automatic extra commitment.</p>
 <h2>Evidence used</h2><p>{chemistry.sample_id.nunique()} located analytical samples, including {chemistry.loc[chemistry.method == "laboratory", "sample_id"].nunique()} with laboratory results. {metadata.get("verified_magnetic_sources", 0)} magnetic campaign source files and {metadata.get("verified_ip_sources", 0)} IP campaign source files verified against their processing records. Target thresholds are the configured {metadata["settings"]["target_percentile"]:g}th percentile of supported model cells; they are geophysical thresholds, not assay cutoffs.</p>{model_table}
-{sections}<h2>Model and operational limits</h2><ul>{"".join("<li>" + html.escape(t) + "</li>" for t in limits)}</ul>
+{sections}{context_table}<h2>Model and operational limits</h2><ul>{"".join("<li>" + html.escape(t) + "</li>" for t in limits)}</ul>
 <p>Planning reference: <a href="https://www.seequent.com/drillhole-planning-tips-for-determining-collar-elevation-and-target-depth-of-large-scale-drilling-campaigns/">Seequent collar elevation and target-depth workflow</a>. Reporting conventions: <a href="https://www.jorc.org/docs/JORC_code_2012.pdf">JORC 2012 Table 1</a>; this programme is not a Mineral Resource statement.</p></html>"""
     (output / "Drill_Programme.html").write_text(document, encoding="utf-8")
+    from mining_pipeline.products.drill_report import write_report
+
+    write_report(output, holes=holes, metadata=metadata, images=images)

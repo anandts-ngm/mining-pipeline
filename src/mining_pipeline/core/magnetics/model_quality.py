@@ -5,6 +5,14 @@ from __future__ import annotations
 import numpy as np
 
 
+def doi_support_mask(fractions, *, minimum_fraction: float = 0.5):
+    """Select bodies with enough volume inside the recorded scalar-reference DOI."""
+    if not np.isfinite(minimum_fraction) or not 0 <= minimum_fraction <= 1:
+        raise ValueError("minimum DOI-supported fraction must be between zero and one")
+    values = np.asarray(fractions, dtype=float)
+    return np.isfinite(values) & (values >= minimum_fraction) & (values <= 1)
+
+
 def fit_quality(observed, predicted, uncertainty, diagnostics, *, maximum_nrms: float = 1.2):
     observed, predicted, uncertainty = (
         np.asarray(values, dtype=float) for values in (observed, predicted, uncertainty)

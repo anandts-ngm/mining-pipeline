@@ -46,6 +46,11 @@ def phase_input_candidates(
     elif phase.consumes_raw_archive:
         candidates.extend(_registered_raw_candidates(config, register, phase, raw_index))
 
+    if phase.id == "02" and config.phase02_geological_deliverables_root is not None:
+        from mining_pipeline.core.geological_campaign import source_files
+
+        for path in source_files(config.phase02_geological_deliverables_root):
+            candidates.extend(_exact_candidate("phase02_geological_campaign", path))
     if phase.id == "03":
         candidates.extend(
             _directory_candidates(

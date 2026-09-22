@@ -57,10 +57,9 @@ MIN_CLUSTER_CELLS = 2
 #: demanding that a chip sit exactly over a voxel would reject the very geometry magnetics has.
 MAGNETIC_BODY_REACH_M = 100.0
 
-#: Fraction of a body that may lie past the depth of investigation before it is dropped. Beyond
-#: the DOI the model is regularisation talking, not data, and a target built on it is a target
-#: built on the inversion's assumptions.
-MAX_DOI_CONSTRAINED_FRACTION = 0.5
+#: Minimum body fraction inside the scalar reference-model DOI. This screens spatial support;
+#: it is not an independent estimate of vector-model depth resolution.
+MIN_DOI_CONSTRAINED_FRACTION = 0.5
 
 
 @dataclass(frozen=True)
@@ -291,7 +290,12 @@ def write_sample_targets(
     if magnetic_bodies is not None and Path(magnetic_bodies).is_file():
         bodies_frame = gpd.read_file(magnetic_bodies)
         if "doi_constrained_fraction" in bodies_frame.columns:
-            kept = bodies_frame["doi_constrained_fraction"] <= MAX_DOI_CONSTRAINED_FRACTION
+            from mining_pipeline.core.magnetics.model_quality import doi_support_mask
+
+            kept = doi_support_mask(
+                bodies_frame["doi_constrained_fraction"],
+                minimum_fraction=MIN_DOI_CONSTRAINED_FRACTION,
+            )
             bodies_frame = bodies_frame.loc[kept].copy()
         if len(bodies_frame):
             bodies_frame["geometry"] = bodies_frame.geometry.buffer(MAGNETIC_BODY_REACH_M)
@@ -365,7 +369,7 @@ def write_sample_targets(
 
     # An inverted body is already the campaign's own anomaly; being inside one is the evidence.
     magnetic_fence = (
-        float(np.nanmin(magnetic)) - 1e-9
+        float(np.nextafter(np.float32(np.nanmin(magnetic)), np.float32(-np.inf)))
         if magnetic_from_bodies and np.isfinite(magnetic).any()
         else fence_of(magnetic)
     )
@@ -448,8 +452,8 @@ def write_sample_targets(
         "magnetic_fence": magnetic_fence,
         "magnetic_evidence": "inverted bodies" if magnetic_from_bodies else "gridded raster",
         "magnetic_body_reach_m": MAGNETIC_BODY_REACH_M if magnetic_from_bodies else None,
-        "max_doi_constrained_fraction": (
-            MAX_DOI_CONSTRAINED_FRACTION if magnetic_from_bodies else None
+        "min_doi_constrained_fraction": (
+            MIN_DOI_CONSTRAINED_FRACTION if magnetic_from_bodies else None
         ),
         "sample_influence_m": SAMPLE_INFLUENCE_M,
         "ranking": (

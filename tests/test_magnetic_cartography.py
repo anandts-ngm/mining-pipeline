@@ -73,7 +73,9 @@ def test_measured_lines_do_not_connect_sources_or_time_gaps():
         {
             "line_id": ["A"] * 6,
             "source_file": ["a"] * 5 + ["b"],
-            "timestamp_utc": pd.to_datetime([0, 1, 2, 20, 21, 22], unit="s", utc=True),
+            "timestamp_utc": pd.to_datetime([0, 0.1, 0.2, 20, 21, 22], unit="s", utc=True).map(
+                lambda value: value.isoformat()
+            ),
             "levelled_nt": [0, 10, 20, 30, 40, 50],
         },
         geometry=[Point(x, 0) for x in [0, 2, 4, 6, 50, 52]],

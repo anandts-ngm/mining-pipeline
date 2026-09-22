@@ -141,6 +141,92 @@ def test_targeting_excludes_bad_fit_and_missing_requested_doi(tmp_path):
         read_volume(spec, **arguments)
 
 
+def test_search_area_excludes_stronger_regional_targets_before_candidate_limit():
+    from shapely.geometry import box
+
+    from mining_pipeline.core.drilling.planning import _seeds
+
+    mesh = _mesh()
+    xyz = mesh.cell_centers().points
+    mesh["chargeability_mv_v"] = np.where(xyz[:, 0] > 500200, 40.0, 15.0)
+    volume = Volume(
+        "IP",
+        "ip",
+        mesh,
+        "chargeability_mv_v",
+        np.ones(mesh.n_cells, bool),
+        10,
+        True,
+        Path("synthetic.vtu"),
+    )
+    chemistry = pd.DataFrame(columns=["sample_id", "method", "anomalous"])
+    arguments = (
+        (volume,),
+        lambda e, n: np.full(len(e), 1000),
+        replace(Settings(), candidate_limit=1),
+        chemistry,
+    )
+    assert _seeds(*arguments)[0][3][0] > 500200
+    seeds = _seeds(*arguments, boundary=box(500000, 5400000, 500200, 5400400))
+    assert len(seeds) == 1 and seeds[0][3][0] < 500200
+
+
+def test_model_threshold_uses_only_the_selected_drill_area(tmp_path):
+    from shapely.geometry import box
+
+    mesh = _mesh()
+    centres = mesh.cell_centers().points
+    mesh["chargeability_mv_v"] = np.where(centres[:, 0] > 500200, 100.0, 15.0)
+    path = tmp_path / "regional.vtu"
+    mesh.save(path)
+    volume = read_volume(
+        {
+            "path": path,
+            "name": "IP",
+            "family": "ip",
+            "quantity": "chargeability_mv_v",
+            "doi_columns": ["doi_dc_index", "doi_ip_index"],
+            "planning_area": box(500000, 5400000, 500200, 5400400),
+        },
+        terrain=lambda e, n: np.full(len(e), 1000),
+        settings=Settings(),
+    )
+    assert volume.threshold == 15
+    assert (volume.centres[volume.valid, 0] < 500200).all()
+
+
+def test_surface_context_does_not_extrapolate_distant_polygons(tmp_path):
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    from mining_pipeline.core.drilling.context import summarize
+
+    path = tmp_path / "context.gpkg"
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        pd.DataFrame(
+            {"class": ["alteration"], "geometry": [box(500000, 5400000, 500100, 5400100)]}
+        ),
+        geometry="geometry",
+        crs=32649,
+    ).to_file(path, layer="alteration")
+    holes = pd.DataFrame(
+        {
+            "drill_hole_id": ["local", "remote"],
+            "aim_easting": [500050, 501000],
+            "aim_northing": [5400050, 5400050],
+        }
+    )
+    results = summarize(
+        holes,
+        [{"name": "ASTER", "path": path, "layer": "alteration", "attributes": ["class"]}],
+        resolve=Path,
+        epsg=32649,
+    )
+    assert results.matched_features.tolist() == [1, 0]
+    assert results.attributes.iloc[1] == "[]"
+    assert results.nearest_distance_m.iloc[1] == 900
+
+
 @pytest.mark.parametrize("with_magnetic_tail", [False, True])
 def test_trajectory_search_hits_supported_target_and_is_contained(with_magnetic_tail):
     from pyproj import Geod, Transformer

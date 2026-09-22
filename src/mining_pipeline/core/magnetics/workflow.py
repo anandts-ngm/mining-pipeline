@@ -139,7 +139,7 @@ def process_campaign(
         settings=settings,
     )
     state.metrics.update(geometry_metrics)
-    airborne_sources = {path.stem for path in inputs.survey}
+    airborne_sources = set(qaqc.source_labels(inputs.survey).values())
     retained_sources = set(lines["source_stem"].astype(str))
     missing_production_sources = sorted(airborne_sources - retained_sources)
     state.metrics.update(
@@ -1303,6 +1303,7 @@ def _target_coverage(targets, coverage, production: bool) -> dict[str, bool]:
 
 def _provenance(inputs, exports, lines, observations, ground_campaign):
     export_by_source = {item.source.resolve(): item for item in exports}
+    labels = qaqc.source_labels(inputs.survey)
     rows = []
     roles = (
         (inputs.survey, "airborne survey"),
@@ -1327,8 +1328,11 @@ def _provenance(inputs, exports, lines, observations, ground_campaign):
             )
             row = rows[-1]
             if role == "airborne survey":
-                owned_lines = lines["source_stem"].astype(str).eq(path.stem)
-                owned_observations = observations["source_file"].astype(str).eq(path.name)
+                label = labels[path]
+                owned_lines = lines["source_stem"].astype(str).eq(label)
+                owned_observations = (
+                    observations["source_file"].astype(str).isin((label, label + path.suffix))
+                )
                 line_count = int(owned_lines.sum())
                 row.update(
                     {

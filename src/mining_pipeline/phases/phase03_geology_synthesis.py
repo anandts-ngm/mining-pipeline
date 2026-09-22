@@ -451,7 +451,8 @@ class Phase03GeologySynthesis(Phase):
             self._ingest_mineralized_points(ctx, pdir, evidence_path, result)
             self._ingest_registered_layers(ctx, pdir, evidence_path, result)
             for output in self._ingest_configured_field_source(ctx, evidence_path):
-                result.add_output(output)
+                if output not in result.outputs:
+                    result.add_output(output)
             self._ingest_human_layers(ctx, evidence_path)
             sidecar = self._write_source_attributes(evidence_path)
             if sidecar is not None:
@@ -1180,8 +1181,8 @@ class Phase03GeologySynthesis(Phase):
                 ext="gpkg",
             )
         )
-        support_path.unlink(missing_ok=True)
-        support_written = False
+        # Registered geology and field deliveries share this package within one phase run.
+        support_written = support_path.is_file()
         canonical: dict[str, list] = {}
         mapped_alteration = []
         mapped_geochemistry = []

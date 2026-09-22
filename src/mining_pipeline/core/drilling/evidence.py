@@ -75,6 +75,10 @@ def read_volume(spec, *, terrain, settings, ip_lines=None):
         float(spec.get("core_depth_m", settings.maximum_target_depth_m)),
     )
     valid = np.isfinite(value) & (depth > 0) & (depth <= maximum_depth)
+    if spec.get("planning_area") is not None:
+        from shapely import intersects_xy
+
+        valid &= intersects_xy(spec["planning_area"], centres[:, 0], centres[:, 1])
     if "in_core" in mesh.cell_data:
         valid &= np.asarray(mesh["in_core"], bool)
     else:

@@ -71,6 +71,27 @@ def _samples(path, cells, strength=2.0):
     return path
 
 
+def test_doi_screen_prefers_supported_bodies_over_regularization_dominated_bodies(tmp_path):
+    bodies = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"doi_constrained_fraction": [0.9, 0.1]},
+        geometry=[_cell_polygon(8, 8, 3), _cell_polygon(30, 30, 3)],
+        crs=f"EPSG:{EPSG}",
+    )
+    source = tmp_path / "bodies.gpkg"
+    bodies.to_file(source, layer="magnetic_body")
+    result = st.write_sample_targets(
+        tmp_path / "targets",
+        data_prefix="TEST",
+        target_epsg=EPSG,
+        magnetic_bodies=source,
+        ferric_polygons=_ferric(tmp_path / "ferric.gpkg", [(8, 8), (30, 30)]),
+        cell_m=CELL,
+    )
+    assert len(result.table) > 0
+    assert (result.table.easting < LEFT + 20 * CELL).all()
+    assert result.metadata["min_doi_constrained_fraction"] == 0.5
+
+
 def test_three_agreeing_lines_outrank_one_loud_line(tmp_path):
     """Independent methods failing independently is what makes agreement worth more than volume."""
 

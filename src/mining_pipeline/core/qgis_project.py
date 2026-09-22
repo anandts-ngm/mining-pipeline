@@ -509,6 +509,31 @@ def single_symbol_qml(symbol: tuple[str, dict[str, str]], *, geometry_type: int)
     return _qml_document(_renderer_element(symbol), geometry_type)
 
 
+def categorized_qml(
+    attribute: str,
+    categories: Sequence[tuple[str, str, tuple[str, dict[str, str]]]],
+    *,
+    geometry_type: int,
+) -> str:
+    """Preserve named geological or other discrete classes without interpolating colours."""
+    renderer = ET.Element(
+        "renderer-v2",
+        {"type": "categorizedSymbol", "attr": attribute, "symbollevels": "0", "forceraster": "0"},
+    )
+    items = ET.SubElement(renderer, "categories")
+    symbols = ET.SubElement(renderer, "symbols")
+    for i, (value, label, specification) in enumerate(categories):
+        ET.SubElement(
+            items, "category", {"value": value, "label": label, "symbol": str(i), "render": "true"}
+        )
+        symbol = _renderer_element(specification).find("symbols/symbol")
+        if symbol is None:
+            raise ValueError("category has no drawable symbol")
+        symbol.set("name", str(i))
+        symbols.append(symbol)
+    return _qml_document(renderer, geometry_type)
+
+
 def _qml_document(renderer: ET.Element, geometry_type: int) -> str:
     root = ET.Element("qgis", {"styleCategories": "Symbology", "version": "3.34.0"})
     root.append(renderer)

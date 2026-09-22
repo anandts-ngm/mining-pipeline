@@ -66,7 +66,9 @@ def trajectory_robustness(row, volume, terrain, settings):
     return records
 
 
-def _seeds(volumes, terrain, settings, geochemistry):
+def _seeds(volumes, terrain, settings, geochemistry, boundary=None):
+    from shapely import intersects_xy
+
     seeds = []
     for volume in volumes:
         xyz = volume.centres
@@ -76,6 +78,8 @@ def _seeds(volumes, terrain, settings, geochemistry):
             & (volume.values >= volume.threshold)
             & (depth >= settings.minimum_target_depth_m)
         )
+        if boundary is not None:
+            mask &= intersects_xy(boundary, xyz[:, 0], xyz[:, 1])
         for index in np.flatnonzero(mask):
             seeds.append(
                 (
@@ -146,7 +150,7 @@ def plan_holes(
     sample_xy = samples[["easting", "northing"]].to_numpy(float)
     ll = Transformer.from_crs(epsg, 4326, always_xy=True)
     for seed_number, (_, _, name, aim, _) in enumerate(
-        _seeds(volumes, terrain, settings, geochemistry), 1
+        _seeds(volumes, terrain, settings, geochemistry, boundary), 1
     ):
         if seed_number == 1 or seed_number % 5 == 0:
             print(f"Searching target {seed_number}/{settings.candidate_limit}: {name}", flush=True)
