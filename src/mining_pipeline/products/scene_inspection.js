@@ -1,0 +1,274 @@
+"use strict";
+
+const SceneInspection = (() => {
+    const finite = value => typeof value === "number" && Number.isFinite(value);
+    const number = (value, digits = 1, unit = "") => finite(value) ? `${value.toLocaleString("en-US", {maximumFractionDigits: digits})}${unit ? " " + unit : ""}` : "Unknown";
+    const value = item => item == null || item === "" ? "Unknown" : String(item);
+    const interval = row => finite(row.from_m) && finite(row.to_m) ? `${number(row.from_m)}–${number(row.to_m)} m` : "Unknown";
+    const quantity = name => ({susceptibility:"Susceptibility",mvi_amplitude:"Magnetization",chargeability:"Chargeability",resistivity:"Resistivity"}[name] || value(name).replaceAll("_", " "));
+    let translations = {};
+    function setTranslations(mapping = {}) { translations = mapping; }
+    function translate(text) { const original = value(text); return translations[original] || original; }
+    function element(channel) {
+        const label = channel.label.replace(" | source label", "").replace(" | chemical", " (chemical)");
+        return label.replace(/^([A-Za-z0-9]+) \(([^)]+)\)/, (_, symbol, name) => `${name[0].toUpperCase()}${name.slice(1)} (${symbol})`);
+    }
+
+    function historicalDetails(record) {
+        if (!record) return {rows: [["Assays", "No records"]], sections: []};
+        const samples = record.samples || [], lithology = record.lithology || [], channels = record.assay_channels || [];
+        const sections = [], rows = [["Samples", String(samples.length)]];
+        if (channels.length) sections.push({title:"Recorded peaks", open:true, table:{
+            columns:[["element","Element"],["peak","Peak"],["interval","Depth"]],
+            records:channels.map(c=>({element:element(c),peak:number(c.maximum,8,c.unit),interval:interval(c.peak || {})}))}});
+        else rows.push(["Assays", "No results recorded"]);
+        if (lithology.length) sections.push({title:`Geology log (${lithology.length})`, table:{
+            columns:[["interval","Depth"],["description","Rock and mineralization"]],
+            records:lithology.map(r=>({interval:interval(r),description:r.description || "No description"}))}});
+        if (samples.length) {
+            const fields=[...new Set(channels.map(c=>c.field))];
+            const name = field => {
+                const matched=channels.filter(c=>c.field===field);
+                const symbols=[...new Set(matched.map(c=>c.label.split(" ")[0]))].join("/");
+                return `${symbols}${field.includes("_chem")?" chem.":""} ${matched[0]?.unit || ""}`;
+            };
+            sections.push({title:`Samples (${samples.length})`, table:{
+                columns:[["sample_id","Sample"],["interval","Depth"],...fields.map(f=>[f,name(f)])],
+                records:samples.map(r=>({...r,interval:interval(r)}))}});
+        }
+        return {rows,sections};
+    }
+
+    function drillDetails(hole, epsg) {
+        const proposed=hole.kind==="proposed", history=proposed?null:historicalDetails(hole.historical);
+        const rows=[["Depth",number(hole.depth_m,1,"m")],["Easting",number(hole.e,2)],["Northing",number(hole.n,2)]];
+        if(proposed) rows.push(["Azimuth",number(hole.azimuth_deg,1,"°")],["Dip",number(hole.dip_deg,1,"°")]);
+        if(history) rows.push(...history.rows);
+        if(proposed && hole.rig) rows.push(["Rig",`${hole.rig}${hole.core_size?" / "+hole.core_size:""}`]);
+        if(proposed && finite(hole.target_intercept_from_m) && finite(hole.target_intercept_to_m)) rows.push(["Target interval",`${number(hole.target_intercept_from_m)}–${number(hole.target_intercept_to_m)} m`]);
+        if(proposed && hole.expected_test) rows.push(["Purpose",value(hole.expected_test)]);
+        if(proposed && hole.surface_anomaly_elements) rows.push(["Surface elements",value(hole.surface_anomaly_elements)]);
+        if(proposed && hole.historical_elements) rows.push(["Historical enrichment",value(hole.historical_elements)]);
+        if(proposed && hole.nearby_historical_holes) rows.push(["Nearby old holes",value(hole.nearby_historical_holes)]);
+        if(proposed && hole.inclination_basis) rows.push(["Angle basis",value(hole.inclination_basis)]);
+        const collar=[["CRS",`EPSG:${epsg}`],["Elevation",number(hole.z,2,"m")]];
+        if(!proposed) collar.push(["Azimuth",number(hole.azimuth_deg,1,"°")],["Dip",number(hole.dip_deg,1,"°")]);
+        if(proposed && finite(hole.z) && finite(hole.z1)) collar.push(["Vertical depth",number(hole.z-hole.z1,1,"m")]);
+        const register=hole.historical?.register || {};
+        for(const [key,label] of [["year","Year"],["area","Area"],["occurrence","Occurrence"],["profile","Line"],["picket","Station"]]) if(register[key]!=null&&register[key]!=="") collar.push([label,value(register[key])]);
+        return {title:hole.id || "Drill hole",subtitle:proposed?`${hole.stage || "Proposed"} · Planned drill hole`:"Historical drill hole",rows,
+            sections:[...(history?.sections || []),{title:"Collar details",rows:collar}]};
+    }
+
+    function partRows(part) {
+        const rows=[];
+        for(const [key,label,unit] of [["volume_m3","Volume","m³"],["strike_length_m","Length","m"],["across_strike_width_m","Width","m"],
+            ["vertical_extent_m","Height","m"],["depth_to_top_m","Top depth","m"],["depth_to_base_m","Base depth","m"],
+            ["strike_azimuth_deg","Strike","°"],["dip_deg","Dip","°"],["mean_inclination_deg","Magnetic inclination","°"],["mean_declination_deg","Magnetic declination","°"]]) {
+            if(finite(part[key])) rows.push([label,number(part[key],1,unit)]);
+        }
+        return rows;
+    }
+    function vertexBounds(vertices) {
+        if(!vertices.length)return null;
+        const bounds=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity];
+        for(let i=0;i<vertices.length;i+=3)for(let axis=0;axis<3;axis++){
+            const item=vertices[i+axis];if(!finite(item))return null;
+            bounds[axis]=Math.min(bounds[axis],item);bounds[axis+3]=Math.max(bounds[axis+3],item);
+        }
+        return bounds;
+    }
+    function bodyDetails(body,epsg,part=null,bounds=null) {
+        const rows=[["Type",quantity(body.quantity)],["Threshold",number(body.level,6,body.unit || "")]];
+        if(body.render_method) rows.push(["Surface",body.render_method]);
+        if(body.planning_use) rows.push(["Planning",body.planning_use]);
+        if(part)rows.push(...partRows(part));
+        else {
+            if(finite(body.volume_m3))rows.push(["Volume",number(body.volume_m3,0,"m³")]);
+            if(finite(body.depth_to_top_m))rows.push(["Top depth",number(body.depth_to_top_m,1,"m")]);
+            if(body.parts?.length)rows.push(["Components",String(body.parts.length)]);
+        }
+        const location=[["CRS",`EPSG:${epsg}`],["DOI coverage",finite(body.doi_constrained_fraction)?number(body.doi_constrained_fraction*100,1,"%"):"Unknown"]];
+        if(bounds)for(let a=0;a<3;a++)location.push([["Easting","Northing","Elevation"][a],`${number(bounds[a],1)}–${number(bounds[a+3],1)} m`]);
+        return {title:(body.name || "Model body")+(part?` · Part ${part.part}`:""),subtitle:"Inversion body",rows,
+            sections:[{title:"Location and model",rows:location},...(part?[]:(body.parts || []).map(p=>({title:`Part ${p.part}`,rows:partRows(p)})))]};
+    }
+    function featureDetails(overlay,feature,epsg) {
+        if(feature.historical_hole)return drillDetails(feature.historical_hole,epsg);
+        const rows=[], attributes=feature.attributes || {};
+        if(overlay.source_family==="trenching"){
+            return {title:attributes.trench_id||"Proposed trench",subtitle:"Exploration trench",rows:[
+                ["Length",number(attributes.length_m,1,"m")],["Grid bearing",number(attributes.azimuth_deg,1,"°")],
+                ["Elements",value(attributes.elements)],["Excavation depth",finite(attributes.excavation_depth_m)?number(attributes.excavation_depth_m,1,"m"):"Determine by pilot exposure"],
+                ["Purpose",value(attributes.expected_test)]],sections:[{title:"Set-out and sampling",rows:[
+                    ["Start E / N",`${number(attributes.start_easting,1)} / ${number(attributes.start_northing,1)}`],
+                    ["End E / N",`${number(attributes.end_easting,1)} / ${number(attributes.end_northing,1)}`],
+                    ["CRS",`EPSG:${epsg}`],["Channel interval",number(attributes.sampling_interval_m,1,"m")],
+                    ["Orientation",value(attributes.orientation_basis)],["Linked drill",value(attributes.linked_drill)],
+                    ["Surface slope",number(attributes.maximum_slope_deg,1,"°")],
+                    ["Shallow model range",number(attributes.shallow_model_depth_m,0,"m")],
+                    ["IP contribution",number(attributes.ip_contribution,2)],["Magnetic contribution",number(attributes.magnetic_contribution,2)],
+                    ["Supporting models",value(attributes.geophysical_models)]]}]};
+        }
+        for(const [key,item] of Object.entries(attributes)){
+            if(key.endsWith("_raw") && Object.hasOwn(attributes,key.slice(0,-4)+"_ppm"))continue;
+            if(key.endsWith("_ppm") && /^\s*</.test(String(attributes[key.slice(0,-4)+"_raw"] || ""))){
+                rows.push([key.replaceAll("_"," "),"Below detection"]);
+                continue;
+            }
+            if(item==null||item===""||/qa_|note|source|file|path|ocr|checked|geometry|wkt/i.test(key))continue;
+            rows.push([key.replaceAll("_"," "),typeof item==="object"?JSON.stringify(item):String(item)]);
+        }
+        if(!rows.length)rows.push(["Class",value(feature.cls)]);
+        const location=[["CRS",`EPSG:${epsg}`]];
+        if(feature.pts?.length){
+            const b=feature.pts.reduce((b,p)=>[Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])],[Infinity,Infinity,-Infinity,-Infinity]);
+            location.push(["Easting",`${number(b[0])}–${number(b[2])} m`],["Northing",`${number(b[1])}–${number(b[3])} m`]);
+        }
+        return {title:feature.label || feature.attributes?.hole_id || overlay.name || "Mapped feature",subtitle:overlay.name || "Mapped feature",rows:rows.slice(0,8),
+            sections:[...(rows.length>8?[{title:"More values",rows:rows.slice(8)}]:[]),{title:"Location",rows:location}]};
+    }
+
+    function decodeId(pixel) { return pixel[0] + pixel[1] * 256 + pixel[2] * 65536; }
+
+    function install(options) {
+        const {canvas, gl, scene, meshes, geoMeshes, holes, holeMesh, overlayBufs, state} = options;
+        setTranslations(scene.display_translations);
+        const entries = [null], keys = new Map();
+        const add = (key, mesh, shown, details, priority = false) => {
+            const entry = {id: entries.length, key, mesh, shown, details, priority};
+            entries.push(entry); keys.set(key, entry); return entry;
+        };
+        meshes.forEach((mesh, i) => add(`body:${i}`, mesh, () => state().visible[i], () => bodyDetails(scene.bodies[i], scene.epsg, null, mesh.bounds)));
+        geoMeshes.forEach((mesh, i) => add(`geology:${i}`, mesh, () => state().geoVisible[i], () => ({title: mesh.name, rows: [["Type", "Geological surface"], ["CRS", `EPSG:${scene.epsg}`]]})));
+        holes.forEach((hole, i) => add(`hole:${i}`, holeMesh([hole], [1, 1, 1]), () => state().showHoles, () => drillDetails(hole.h, scene.epsg), true));
+        overlayBufs.forEach(mesh => add(`overlay:${mesh.ov}:${mesh.ri}`, mesh, () => state().overlayVisible[mesh.ov], () => featureDetails(scene.overlays[mesh.ov], mesh.feature, scene.epsg), true));
+        options.parts.forEach((part, i) => keys.set(`part:${i}`, {key: `part:${i}`, shown: () => state().visible[part.body], details: () => bodyDetails(scene.bodies[part.body], scene.epsg, part.p)}));
+
+        function shader(type, source) {
+            const item = gl.createShader(type); gl.shaderSource(item, source); gl.compileShader(item);
+            if (!gl.getShaderParameter(item, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(item));
+            return item;
+        }
+        const program = gl.createProgram();
+        gl.attachShader(program, shader(gl.VERTEX_SHADER, "attribute vec3 p; uniform mat4 mvp; uniform vec3 org; uniform float vex; void main(){gl_Position=mvp*vec4(p.x-org.x,p.y-org.y,(p.z-org.z)*vex,1.0);}"));
+        gl.attachShader(program, shader(gl.FRAGMENT_SHADER, "precision mediump float; uniform vec3 id; void main(){gl_FragColor=vec4(id,1.0);}"));
+        gl.linkProgram(program);
+        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+        const position = gl.getAttribLocation(program, "p"), matrix = gl.getUniformLocation(program, "mvp"), origin = gl.getUniformLocation(program, "org"), exaggeration = gl.getUniformLocation(program, "vex"), identity = gl.getUniformLocation(program, "id");
+        const framebuffer = gl.createFramebuffer(), texture = gl.createTexture(), depth = gl.createRenderbuffer();
+        let size = "", revision = -1;
+
+        function renderIds() {
+            const view = state();
+            if (!view.mvp) return false;
+            const requested = `${canvas.width}:${canvas.height}`;
+            gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+            if (size !== requested) {
+                gl.bindTexture(gl.TEXTURE_2D, texture);
+                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, canvas.width, canvas.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+                gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+                gl.bindRenderbuffer(gl.RENDERBUFFER, depth); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, canvas.width, canvas.height);
+                gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+                size = requested; revision = -1;
+            }
+            if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) { gl.bindFramebuffer(gl.FRAMEBUFFER, null); return false; }
+            if (revision !== view.revision) {
+                gl.viewport(0, 0, canvas.width, canvas.height); gl.useProgram(program);
+                gl.disable(gl.BLEND); gl.disable(gl.DITHER); gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
+                gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+                for (let i = 0; i < gl.getParameter(gl.MAX_VERTEX_ATTRIBS); i++) gl.disableVertexAttribArray(i);
+                gl.uniformMatrix4fv(matrix, false, view.mvp); gl.uniform3fv(origin, scene.origin); gl.uniform1f(exaggeration, view.vexag);
+                // Thin field features remain selectable through translucent model shells and drapes.
+                // Within each group the nearest visible geometry wins; hidden layers never participate.
+                for (const priority of [false, true]) {
+                    if (priority) gl.clear(gl.DEPTH_BUFFER_BIT);
+                    for (const entry of entries.slice(1)) {
+                        if (entry.priority !== priority || !entry.shown()) continue;
+                        const mesh = entry.mesh, id = entry.id;
+                        gl.uniform3f(identity, (id & 255) / 255, ((id >> 8) & 255) / 255, ((id >> 16) & 255) / 255);
+                        gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vb); gl.enableVertexAttribArray(position); gl.vertexAttribPointer(position, 3, gl.FLOAT, false, 0, 0);
+                        if (mesh.ib) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ib); gl.drawElements(gl.TRIANGLES, mesh.count, mesh.type, 0); }
+                        else gl.drawArrays(mesh.tri ? gl.TRIANGLES : gl.LINE_STRIP, 0, mesh.count);
+                    }
+                }
+                revision = view.revision;
+            }
+            return true;
+        }
+
+        function pick(x, y) {
+            const rect = canvas.getBoundingClientRect();
+            if (x < rect.left || y < rect.top || x >= rect.right || y >= rect.bottom) return null;
+            const previous = gl.getParameter(gl.CURRENT_PROGRAM);
+            const pixel = new Uint8Array(4);
+            try {
+                if (!renderIds()) return null;
+                gl.readPixels(Math.floor((x - rect.left) * canvas.width / rect.width), canvas.height - 1 - Math.floor((y - rect.top) * canvas.height / rect.height), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+                return entries[decodeId(pixel)] || null;
+            } finally {
+                gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.useProgram(previous); gl.enable(gl.DITHER);
+            }
+        }
+
+        const sidebar = options.sidebar || document.getElementById("panel"), overview = document.createElement("section");
+        overview.id = "scene-overview"; overview.append(...Array.from(sidebar.childNodes));
+        if(!overview.childNodes.length)overview.textContent="Click a hole, body or mapped feature to see its details.";
+        const panel = document.createElement("section"); panel.id = "feature-inspector"; panel.hidden = true; panel.setAttribute("aria-label", "Feature details"); sidebar.append(overview,panel);
+        let pinned = null, displayed = null, press = null, moved = false;
+        function clear() { pinned = null; displayed = null; panel.hidden = true; overview.hidden = false; sidebar.scrollTop = 0; canvas.style.cursor = ""; }
+        function show(entry) {
+            if (!entry) { clear(); return; }
+            if (displayed === entry.key) return;
+            pinned = entry;
+            displayed = entry.key; panel.dataset.feature = entry.key; panel.dataset.pinned = "true"; panel.replaceChildren(); panel.hidden = false; overview.hidden = true;
+            const content = entry.details(), header = document.createElement("header"), heading = document.createElement("h2"); header.className = "inspection-header"; heading.textContent = translate(content.title); header.append(heading); panel.append(header);
+            if(content.subtitle){const subtitle=document.createElement("div");subtitle.className="note";subtitle.textContent=translate(content.subtitle);header.append(subtitle);}
+            const close = document.createElement("button"); close.type = "button"; close.textContent = "Back"; close.setAttribute("aria-label", "Back to overview"); close.addEventListener("click", clear); header.append(close);
+            function rows(items, parent) {
+                const list = document.createElement("dl");
+                for (const [label, item] of items) { const term = document.createElement("dt"), detail = document.createElement("dd"); term.textContent = translate(label); detail.textContent = translate(item); list.append(term, detail); }
+                parent.append(list);
+            }
+            rows(content.rows, panel);
+            for (const section of content.sections || []) {
+                const box = document.createElement("details"), summary = document.createElement("summary"); summary.textContent = translate(section.title); box.open=!!section.open; box.append(summary);
+                if (section.rows) rows(section.rows, box);
+                if (section.table) {
+                    const scroller = document.createElement("div"), table = document.createElement("table"), head = document.createElement("thead"), header = document.createElement("tr"), body = document.createElement("tbody");
+                    scroller.className = "inspection-table"; scroller.tabIndex = 0;
+                    for (const [, label] of section.table.columns) { const cell = document.createElement("th"); cell.textContent = translate(label); header.append(cell); }
+                    head.append(header); table.append(head, body);
+                    for (const record of section.table.records) {
+                        const row = document.createElement("tr");
+                        for (const [key] of section.table.columns) { const cell = document.createElement("td"); cell.textContent = translate(record[key]); if(key === "description")cell.className="description"; row.append(cell); }
+                        body.append(row);
+                    }
+                    scroller.append(table); box.append(scroller);
+                }
+                panel.append(box);
+            }
+            sidebar.scrollTop = 0;
+            if(options.onOpen)options.onOpen();else sidebar.hidden=false;
+        }
+        function fromLabel(event) { const label = event.target.closest?.("[data-inspect]"); return label ? keys.get(label.dataset.inspect) : null; }
+        document.addEventListener("pointermove", event => {
+            if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 4) moved = true;
+        });
+        document.addEventListener("pointerdown", event => { if (event.button === 0 && (event.target === canvas || fromLabel(event))) { press = {x: event.clientX, y: event.clientY}; moved = false; } });
+        document.addEventListener("pointerup", () => { press = null; });
+        document.addEventListener("pointercancel", () => { press = null; moved = true; });
+        document.addEventListener("click", event => {
+            const label = fromLabel(event); if (event.target !== canvas && !label) return;
+            if (moved) { moved = false; return; }
+            const entry = label || pick(event.clientX, event.clientY);
+            if (entry?.shown()) show(entry); else clear();
+        });
+        window.addEventListener("keydown", event => { if (event.key === "Escape") clear(); });
+        window.addEventListener("blur", () => { press = null; moved = false; });
+        return {inspect: key => { const entry = keys.get(key); if (entry?.shown()) show(entry); }, changed: () => { if (pinned && !pinned.shown()) clear(); }, pick};
+    }
+    return {drillDetails, historicalDetails, bodyDetails, featureDetails, vertexBounds, decodeId, setTranslations, translate, install};
+})();

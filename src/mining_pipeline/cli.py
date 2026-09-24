@@ -106,6 +106,10 @@ app = typer.Typer(
 app.add_typer(readiness_app, name="readiness")
 app.add_typer(ip_app, name="ip")
 app.add_typer(drilling_app, name="drilling")
+
+from mining_pipeline.pxrf_cli import pxrf_app  # noqa: E402
+
+app.add_typer(pxrf_app, name="pxrf")
 evidence_app = typer.Typer(
     add_completion=False,
     help="Verify immutable evidence authority selected by manifest identity.",
@@ -287,7 +291,7 @@ def workflow_catalog(
     check: Path | None = typer.Option(
         None,
         "--check",
-        help="Fail when this checked-in catalog differs from the generated contract.",
+        help="Fail when this saved catalog differs from the current runtime contracts.",
     ),
 ) -> None:
     """Render the complete configured-intake and phase-product catalog."""
@@ -308,7 +312,6 @@ def workflow_catalog(
         rendered = render_catalog(
             cfg,
             register,
-            repository_root=repository_root,
             config_reference=config_reference,
         )
     except (CatalogError, OSError) as exc:
@@ -2635,27 +2638,6 @@ def validate(config: Path = _CONFIG_OPT) -> None:
         f"OK: all raw inputs present or acknowledged-absent under {cfg.raw_root}", fg="green"
     )
     raise typer.Exit(0)
-
-
-@app.command("methodology-status")
-def methodology_status(config: Path = _CONFIG_OPT) -> None:
-    """Print master-first operational readiness and registered missing inputs as JSON."""
-
-    from mining_pipeline.core.methodology_readiness import (
-        build_methodology_readiness_report,
-        render_methodology_readiness_report,
-    )
-
-    cfg, _register = load_project(config)
-    if cfg.manifest_path is None:
-        typer.secho("Project configuration has no raw manifest path.", fg="red", err=True)
-        raise typer.Exit(2)
-    try:
-        report = build_methodology_readiness_report(cfg.manifest_path)
-    except (OSError, ValueError) as exc:
-        typer.secho(str(exc), fg="red", err=True)
-        raise typer.Exit(2) from exc
-    typer.echo(render_methodology_readiness_report(report), nl=False)
 
 
 @app.command("publish")

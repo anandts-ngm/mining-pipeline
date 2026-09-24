@@ -10,8 +10,6 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 from mining_pipeline.repository_policy import (
-    APPROVED_METHODOLOGY_DOCUMENTS,
-    APPROVED_REPOSITORY_DOCUMENTS,
     APPROVED_SYNTHETIC_FIXTURES,
     artifact_violations,
     repository_policy_violations,
@@ -108,66 +106,32 @@ def test_fixture_exceptions_are_exact_not_directory_wide() -> None:
     assert artifact_violations(REPOSITORY_ROOT, (path,)) == (str(path),)
 
 
-def test_reviewed_methodology_documents_are_exact_path_and_hash_exceptions() -> None:
-    # A deliberate tripwire, not a fact about the domain: every entry here is an exception to the
-    # rule that production documents stay out of the repository, so one must never appear without
-    # someone choosing to add it. Raise the count only alongside a new registered source.
-    assert len(APPROVED_METHODOLOGY_DOCUMENTS) == 26
-    assert artifact_violations(REPOSITORY_ROOT, APPROVED_METHODOLOGY_DOCUMENTS) == ()
+def test_fixture_hash_exceptions_reject_changed_bytes_and_symlinks(tmp_path, monkeypatch):
+    import hashlib
 
+    from mining_pipeline import repository_policy
 
-def test_reviewed_methodology_documents_are_secret_free() -> None:
-    for path in APPROVED_METHODOLOGY_DOCUMENTS:
-        candidate = REPOSITORY_ROOT / Path(path.as_posix())
-        assert secret_findings(candidate) == (), str(path)
-
-
-def test_consolidated_repository_documents_are_exact_and_secret_free() -> None:
-    assert len(APPROVED_REPOSITORY_DOCUMENTS) == 8
-    assert artifact_violations(REPOSITORY_ROOT, APPROVED_REPOSITORY_DOCUMENTS) == ()
-    for path in APPROVED_REPOSITORY_DOCUMENTS:
-        candidate = REPOSITORY_ROOT / Path(path.as_posix())
-        assert secret_findings(candidate) == (), str(path)
-
-
-def test_changed_repository_document_loses_its_exception(tmp_path: Path) -> None:
-    path = next(iter(APPROVED_REPOSITORY_DOCUMENTS))
-    candidate = tmp_path / Path(path.as_posix())
+    relative = PurePosixPath("tests/fixtures/example.csv")
+    candidate = tmp_path / relative
     candidate.parent.mkdir(parents=True)
-    candidate.write_bytes(b"not the reviewed workflow bytes")
-    assert artifact_violations(tmp_path, (path,)) == (str(path),)
-
-
-def test_changed_methodology_document_loses_its_exception(tmp_path: Path) -> None:
-    path = next(iter(APPROVED_METHODOLOGY_DOCUMENTS))
-    candidate = tmp_path / Path(path.as_posix())
-    candidate.parent.mkdir(parents=True)
-    candidate.write_bytes(b"not the reviewed methodology bytes")
-    assert artifact_violations(tmp_path, (path,)) == (str(path),)
-
-
-def test_unlisted_methodology_docx_remains_forbidden(tmp_path: Path) -> None:
-    path = PurePosixPath("docs/methodology/buduunkhad/phase_02/unreviewed.docx")
-    candidate = tmp_path / Path(path.as_posix())
-    candidate.parent.mkdir(parents=True)
-    candidate.write_bytes(b"unreviewed")
-    assert artifact_violations(tmp_path, (path,)) == (str(path),)
-
-
-def test_methodology_exception_rejects_a_symlink_substitution(tmp_path: Path) -> None:
-    path, expected = next(iter(APPROVED_METHODOLOGY_DOCUMENTS.items()))
-    source = REPOSITORY_ROOT / Path(path.as_posix())
-    assert source.is_file()
-    outside = tmp_path / "outside.docx"
-    outside.write_bytes(source.read_bytes())
-    candidate = tmp_path / "repository" / Path(path.as_posix())
-    candidate.parent.mkdir(parents=True)
+    original = b"x,y\n1,2\n"
+    candidate.write_bytes(original)
+    monkeypatch.setattr(
+        repository_policy,
+        "APPROVED_SYNTHETIC_FIXTURES",
+        {relative: hashlib.sha256(original).hexdigest()},
+    )
+    assert artifact_violations(tmp_path, (relative,)) == ()
+    candidate.write_bytes(b"changed")
+    assert artifact_violations(tmp_path, (relative,)) == (str(relative),)
+    candidate.unlink()
+    outside = tmp_path / "outside.csv"
+    outside.write_bytes(original)
     try:
         candidate.symlink_to(outside)
     except OSError:
-        pytest.skip("this platform cannot create the required file symlink")
-    assert expected == APPROVED_METHODOLOGY_DOCUMENTS[path]
-    assert artifact_violations(tmp_path / "repository", (path,)) == (str(path),)
+        pytest.skip("this platform cannot create file symlinks")
+    assert artifact_violations(tmp_path, (relative,)) == (str(relative),)
 
 
 @pytest.mark.parametrize(

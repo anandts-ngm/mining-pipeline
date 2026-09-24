@@ -636,6 +636,8 @@ def layers_from_geopackages(
         package = Path(package).resolve(strict=True)
         relative = os.path.relpath(package, project_path.parent.resolve()).replace("\\", "/")
         for layer_name in fiona.listlayers(package):
+            if layer_name == "layer_styles":
+                continue
             with fiona.open(package, layer=layer_name) as source:
                 geometry = _qgis_geometry(source.schema.get("geometry", ""))
                 if len(source) > 0 and geometry != "None":

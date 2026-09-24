@@ -1584,6 +1584,11 @@ def scene_proposed_holes(collars) -> list[dict]:
                 "n1": n1,
                 "z1": z1,
                 "kind": "proposed",
+                "azimuth_deg": azimuth,
+                "dip_deg": dip,
+                "stage": record.get("stage"),
+                "rig": record.get("rig"),
+                "core_size": record.get("core_size"),
                 "body": str(record.get("source_body") or ""),
                 "part": part,
             }
@@ -1656,6 +1661,8 @@ def write_scene_html(
                 "elevation_shift_m": elevation_shift,
                 "stem": Path(body["path"]).stem,
                 "quantity": body.get("quantity"),
+                "unit": body.get("unit")
+                or QUANTITY_UNITS.get(str(body.get("quantity") or "").casefold(), "SI"),
                 "percentile": body.get("percentile"),
                 "level": body.get("level"),
                 "depth_to_top_m": body.get("depth_to_top_m"),
@@ -1664,6 +1671,7 @@ def write_scene_html(
                 # included; a p97 core sits where the data are and scores far higher. The
                 # reader picking a body off this list needs that body's number, not the block's.
                 "doi_constrained_fraction": body.get("doi_constrained_fraction"),
+                "render_method": body.get("render_method"),
                 "parts": [
                     {
                         key: value + elevation_shift
@@ -1763,7 +1771,7 @@ def write_scene_html(
         "boundary": boundary_lines,
         "overlays": list(overlays),
         # Historical holes: collar, toe and caption, drawn as vertical lines with a
-        # hover title carrying depth, register facts and the position basis.
+        # detail text carrying depth, register facts and the position basis.
         "drillholes": list(drillholes),
         # What each inverted block is, so the reader knows which survey a surface came from.
         "blocks": [
@@ -1796,8 +1804,7 @@ def write_scene_html(
     path = Path(output_dir) / (filename or f"{prefix}_Phase11_Magnetic_3D_Scene_v01.html")
     # Strict JSON: a bare NaN (an unclosed body's volume) makes the browser's parse throw and
     # leaves the page blank.
-    payload = json.dumps(_json_safe(scene), allow_nan=False)
-    path.write_text(_SCENE_TEMPLATE.replace("__SCENE_JSON__", payload), encoding="utf-8")
+    path.write_text(render_scene_html(scene), encoding="utf-8")
     return path
 
 
@@ -1859,6 +1866,17 @@ def oblique_projection(yaw_deg: float = 35.0, tilt_deg: float = 32.0):
     return project
 
 
+def render_scene_html(scene: dict) -> str:
+    """Render an existing scene without recalculating its models or display geometry."""
+    payload = json.dumps(_json_safe(scene), allow_nan=False).replace("</", "<\\/")
+    inspection = (Path(__file__).parents[2] / "products" / "scene_inspection.js").read_text(
+        encoding="utf-8"
+    )
+    return _SCENE_TEMPLATE.replace("__INSPECTION_JS__", inspection).replace(
+        "__SCENE_JSON__", payload
+    )
+
+
 _SCENE_TEMPLATE = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Geophysical inversion 3-D scene</title>
 <style>
@@ -1883,7 +1901,18 @@ html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 sy
 #labels .floor{color:#e6b98f;background:rgba(16,20,24,.7);padding:1px 4px;border-radius:3px}
 #labels .ground{color:#cfe6ff}
 #labels .line{color:#e9c4ff;background:rgba(16,20,24,.72);padding:1px 4px;border-radius:3px;cursor:help}
-#panel{position:fixed;right:12px;top:12px;background:rgba(16,20,24,.94);padding:8px 10px;border-radius:6px;max-width:min(560px,52vw);max-height:62vh;overflow:auto;z-index:3}
+#labels [data-inspect]{pointer-events:auto;cursor:pointer}
+#feature-inspector{font:12px/1.4 system-ui,Segoe UI,Arial}
+#feature-inspector .inspection-header{position:sticky;top:-8px;background:#141a20;margin:-8px -10px 8px;padding:8px 10px;z-index:2;border-bottom:1px solid rgba(255,255,255,.15)}
+#feature-inspector .inspection-header h2{margin-right:60px}
+#feature-inspector button{position:absolute;right:10px;top:8px;cursor:pointer;background:transparent;color:#e6e6e6;border:1px solid rgba(255,255,255,.2);border-radius:4px;padding:3px 9px;font:inherit}
+#feature-inspector dl{display:grid;grid-template-columns:110px 1fr;gap:4px 12px;margin:8px 0 12px}
+#feature-inspector dt{color:#9fb4c7}#feature-inspector dd{margin:0;overflow-wrap:anywhere}
+#feature-inspector details{border-top:1px solid rgba(255,255,255,.15);margin-top:8px;padding-top:6px}#feature-inspector summary{cursor:pointer;font-weight:600}
+#feature-inspector .inspection-table{overflow:auto;max-height:340px;margin-top:6px}
+#feature-inspector table{width:100%}#panel #feature-inspector th,#panel #feature-inspector td{text-align:left;vertical-align:top;white-space:normal;overflow-wrap:anywhere}#panel #feature-inspector td:first-child{white-space:nowrap}
+#panel #feature-inspector td.description{font:12px/1.5 system-ui,Segoe UI,Arial}
+#panel{position:fixed;right:12px;top:12px;background:rgba(16,20,24,.94);padding:8px 10px;border-radius:6px;width:min(560px,calc(100vw - 48px));max-height:calc(100vh - 65px);overflow:auto;z-index:3;box-sizing:border-box}
 #hud{z-index:3}
 #panel tbody tr.tgt td{background:rgba(255,140,90,.16)}
 #panel h2{font-size:12px;margin:0 0 6px;font-weight:600}
@@ -1904,10 +1933,13 @@ html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 sy
 <button id="toggle" type="button">Hide panels</button><div id="warn" hidden></div>
 <script id="scene" type="application/json">__SCENE_JSON__</script>
 <script>
+__INSPECTION_JS__
 (function(){
 const S=JSON.parse(document.getElementById('scene').textContent);
+SceneInspection.setTranslations(S.display_translations);
 const ipOnly=S.method==='ip', integrated=S.method==='integrated';document.title=integrated?'Integrated drill programme':(ipOnly?'DC/IP':'Magnetic')+' inversion 3-D scene';
 const canvas=document.getElementById('c');const gl=canvas.getContext('webgl',{antialias:true});
+let inspector=null,sceneRevision=0;
 if(!gl){document.getElementById('warn').hidden=false;document.getElementById('warn').textContent='WebGL is not available in this viewer.';return;}
 function b64f(s){const b=atob(s);const u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return new Float32Array(u.buffer);}
 function b64u(s){const b=atob(s);const u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return new Uint32Array(u.buffer);}
@@ -1934,7 +1966,7 @@ const geoMeshes=[];const geoVisible=[];
  if(!ok){gl.getExtension('OES_element_index_uint');}
  geoMeshes.push({name:gd.name,colour:gd.colour,vb:buf(v),nb:buf(normals(v,f)),ib:buf(ok?idx:f,gl.ELEMENT_ARRAY_BUFFER),count:f.length,type:ok?gl.UNSIGNED_SHORT:gl.UNSIGNED_INT});geoVisible[i]=gd.visible_default!==false;});
 S.bodies.forEach((bd,i)=>{const v=b64f(bd.vertices);const f=b64u(bd.faces);const idx=new Uint16Array(f.length);let ok=v.length/3<65536;for(let k=0;k<f.length;k++)idx[k]=f[k];
- const m={name:bd.name,colour:bd.colour,vb:buf(v),nb:buf(normals(v,f)),ib:buf(ok?idx:f,gl.ELEMENT_ARRAY_BUFFER),count:f.length,type:ok?gl.UNSIGNED_SHORT:gl.UNSIGNED_INT,visible:true,uint:!ok};
+ const m={name:bd.name,colour:bd.colour,bounds:SceneInspection.vertexBounds(v),vb:buf(v),nb:buf(normals(v,f)),ib:buf(ok?idx:f,gl.ELEMENT_ARRAY_BUFFER),count:f.length,type:ok?gl.UNSIGNED_SHORT:gl.UNSIGNED_INT,visible:true,uint:!ok};
  if(!ok){gl.getExtension('OES_element_index_uint');}meshes.push(m);visible[i]=bd.visible_default!==false;});
 const SZ=S.surface_elevation_m;
 // The ground. With a terrain grid every drape, outline and grid line follows the real
@@ -2008,7 +2040,7 @@ function ribbon(pts,lift){const d=densify(pts),v=[],half=RIBBON_M/2;
 const overlayBufs=[];const overlayVisible=[];
 (S.overlays||[]).forEach((ov,oi)=>{const cols={};ov.classes.forEach(c=>{cols[c.key]=c.colour;});
  overlayVisible[oi]=ov.visible_default!==false;
- ov.rings.forEach(r=>{const o=ribbon(r.pts,LIFT);if(o){o.col=cols[r.cls]||[0.9,0.5,0.1];o.ov=oi;overlayBufs.push(o);}});});
+ ov.rings.forEach((r,ri)=>{const o=ribbon(r.pts,LIFT);if(o){o.col=cols[r.cls]||[0.9,0.5,0.1];o.ov=oi;o.ri=ri;o.feature=r;overlayBufs.push(o);}});});
 // Ground reference: a grid at the median ground elevation, so depth below surface is readable.
 const GEXT=(surfaces.length?surfaces[0]:null)?S.surfaces[0].extent:[B.emin,B.nmin,B.emax,B.nmax];
 function niceStep(span){const raw=span/6;const p=Math.pow(10,Math.floor(Math.log10(raw)));const n=raw/p;return (n>=5?5:n>=2?2:1)*p;}
@@ -2090,7 +2122,7 @@ function mul(a,b){const o=mat4();for(let i=0;i<4;i++)for(let j=0;j<4;j++){let s=
 function rotX(t){const m=mat4();m[0]=1;m[5]=Math.cos(t);m[6]=Math.sin(t);m[9]=-Math.sin(t);m[10]=Math.cos(t);m[15]=1;return m;}
 function rotZ(t){const m=mat4();m[0]=Math.cos(t);m[1]=Math.sin(t);m[4]=-Math.sin(t);m[5]=Math.cos(t);m[10]=1;m[15]=1;return m;}
 function trans(x,y,z){const m=mat4();m[0]=m[5]=m[10]=m[15]=1;m[12]=x;m[13]=y;m[14]=z;return m;}
-function draw(){const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}gl.viewport(0,0,w,h);gl.clearColor(0.06,0.08,0.1,1);gl.enable(gl.DEPTH_TEST);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+function draw(){sceneRevision++;if(inspector)inspector.changed();gl.useProgram(prog);gl.bindFramebuffer(gl.FRAMEBUFFER,null);const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}gl.viewport(0,0,w,h);gl.clearColor(0.06,0.08,0.1,1);gl.enable(gl.DEPTH_TEST);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
  // Near and far follow the camera distance, so zooming to a metre or out to orbit both
  // still render instead of clipping the model away.
  const dist=span*zoom;const near=Math.max(span*1e-5,dist*1e-3),far=Math.max(span*40,dist*20);
@@ -2116,9 +2148,9 @@ function draw(){const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width
  document.getElementById('coords').textContent=`EPSG:${S.epsg}  E ${B.emin.toFixed(0)}..${B.emax.toFixed(0)}  N ${B.nmin.toFixed(0)}..${B.nmax.toFixed(0)}  Z ${B.zmin.toFixed(0)}..${B.zmax.toFixed(0)} m  | ground ${SZ.toFixed(0)} m  | vertical x${vexag.toFixed(1)}`;
  drawLabels();}
 function drawLabels(){const host=document.getElementById('labels');const out=[];
- function put(cls,text,pos,title){if(!pos||pos.x<-80||pos.y<-40||pos.x>viewW+80||pos.y>viewH+40)return;
-  const tip=title?` title="${String(title).replace(/"/g,'&quot;')}"`:'';
-  out.push(`<div class="${cls}"${tip} style="left:${pos.x.toFixed(1)}px;top:${pos.y.toFixed(1)}px">${text}</div>`);}
+ function put(cls,text,pos,title,key){if(!pos||pos.x<-80||pos.y<-40||pos.x>viewW+80||pos.y>viewH+40)return;
+  const safe=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  out.push(`<div class="${cls}"${key?` data-inspect="${safe(key)}"`:''} style="left:${pos.x.toFixed(1)}px;top:${pos.y.toFixed(1)}px">${safe(SceneInspection.translate(text)).replace(/&amp;deg;/g,'&deg;')}</div>`);}
  if(showGround){
   gridE.forEach(x=>put('tick','E '+x.toFixed(0),project(x,GEXT[1],GZ(x,GEXT[1]))));
   gridN.forEach(y=>put('tick','N '+y.toFixed(0),project(GEXT[0],y,GZ(GEXT[0],y))));
@@ -2130,16 +2162,16 @@ function drawLabels(){const host=document.getElementById('labels');const out=[];
    project(mx,GEXT[3],GZ(mx,GEXT[3])-FLOOR_M),'Bodies are contoured inside the configured display footprint and depth. A part whose base is flat here was cut by this floor, not by geology.');}
  if(showDepths)parts.forEach((p,i)=>{if(!shown(p,i))return;
   const mid=(p.p.top_elevation_m+p.p.ground_elevation_m)/2;
-  put('depth',`${fmt(p.p.depth_to_top_m)} m`,project(p.p.top_easting_m,p.p.top_northing_m,mid));});
+  put('depth',`${fmt(p.p.depth_to_top_m)} m`,project(p.p.top_easting_m,p.p.top_northing_m,mid),null,`part:${i}`);});
  if(showStrikes)parts.forEach((p,i)=>{if(!p.strikeOk||!shown(p,i))return;const q=p.p;
   const a=q.strike_azimuth_deg*Math.PI/180,r=q.strike_length_m/2;
   put('strike',`${fmt(q.strike_azimuth_deg)}&deg;`,
       project(q.centroid_easting_m+Math.sin(a)*r,q.centroid_northing_m+Math.cos(a)*r,q.centroid_elevation_m));});
- if(showHoles)holes.forEach(o=>put(o.kind==='proposed'?'hole proposed':'hole',o.h.label,project(o.h.e,o.h.n,o.z+6),o.h.title));
+ if(showHoles)holes.forEach((o,i)=>put(o.kind==='proposed'?'hole proposed':'hole',o.h.label,project(o.h.e,o.h.n,o.z+6),o.h.title,`hole:${i}`));
  // An outline that carries a label (an IP line) is named on the ground at its midpoint.
- (S.overlays||[]).forEach((ov,oi)=>{if(!overlayVisible[oi])return;ov.rings.forEach(r=>{if(!r.label)return;const m=r.pts[Math.floor(r.pts.length/2)];put('line',r.label,project(m[0],m[1],GZ(m[0],m[1])+LIFT),r.title);});});
+ (S.overlays||[]).forEach((ov,oi)=>{if(!overlayVisible[oi])return;ov.rings.forEach((r,ri)=>{if(!r.label)return;const m=r.pts[Math.floor(r.pts.length/2)];put('line',r.label,project(m[0],m[1],GZ(m[0],m[1])+LIFT),r.title,`overlay:${oi}:${ri}`);});});
  host.innerHTML=out.join('');}
-let drag=null;canvas.addEventListener('mousedown',e=>{drag={x:e.clientX,y:e.clientY,b:e.button};});window.addEventListener('mouseup',()=>drag=null);
+let drag=null;function startDrag(e){drag={x:e.clientX,y:e.clientY,b:e.button};}canvas.addEventListener('mousedown',startDrag);document.getElementById('labels').addEventListener('mousedown',startDrag);window.addEventListener('mouseup',()=>drag=null);window.addEventListener('blur',()=>drag=null);
 window.addEventListener('mousemove',e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.x=e.clientX;drag.y=e.clientY;if(drag.b===2||e.shiftKey){panX+=dx*span*zoom*0.0015;panY-=dy*span*zoom*0.0015;}else{yaw+=dx*0.01;
   // Straight down to straight up: the model can be looked at from underneath.
   pitch=Math.max(-1.5707,Math.min(1.5707,pitch+dy*0.01));}draw();});
@@ -2155,12 +2187,12 @@ function vol(v){return v==null||!isFinite(v)?'-':Math.round(v).toLocaleString('e
 // A base within one base cell of the extraction floor was cut by it rather than by geology.
 function onFloor(v){return FLOOR_M>0&&v!=null&&isFinite(v)&&v>=FLOOR_M-30;}
 const hud=document.getElementById('hud');let html=`<h1>${S.project} - ${integrated?'drill programme':(ipOnly?'DC/IP':'magnetic')+' inversion bodies'}</h1><div>Run ${S.run_id} | ${S.status}</div><div>Drag: rotate, over the top and under the ground | Shift-drag / right-drag: pan | wheel: zoom, unlimited | R: reset the view | H: panels</div>`;
-if(S.scene_notes){const safe=t=>{const d=document.createElement('div');d.textContent=t;return d.innerHTML;};html+=S.scene_notes.map(t=>`<div class="grpnote">${safe(t)}</div>`).join('');}
+html+='<div class="grpnote">Click a feature for details in the right sidebar. Esc returns to the overview.</div>';
 if(integrated){html+='<div class="grp"><a href="Drill_Programme.html" style="color:#8dd8ff">Open collar table and target sections</a></div>';}
 html+=`<div class="row"><label>Vertical exaggeration <input id="vex" type="range" min="1" max="4" step="0.1" value="1"></label></div>`;
 html+=`<div class="row"><label>Surface image opacity <input id="alp" type="range" min="0" max="1" step="0.05" value="0.6"></label></div>`;
 if(S.surfaces&&S.surfaces.length){html+=`<div class="row"><label>Draped image <select id="drape">${S.surfaces.map((sd,i)=>`<option value="${i}">${sd.name}</option>`).join('')}<option value="-1">None</option></select></label></div>`;
- html+=`<div class="grpnote">${TER?`The image is draped over the terrain (${TER.source}, ${TER.min.toFixed(0)}-${TER.max.toFixed(0)} m), sampled every ${(Math.max((TER.extent[2]-TER.extent[0])/(TER.nx-1),(TER.extent[3]-TER.extent[1])/(TER.ny-1))).toFixed(0)} m, so depth below ground is what you see. Each body's own depth-to-top is measured against the inversion's surface, not against this picture of it.`:`The image is one flat sheet at the median ground elevation, ${SZ.toFixed(0)} m, not draped over the terrain: a body that looks like it rests on a flat surface is resting on this sheet.`}</div>`;}
+ html+=`<div class="grpnote">${TER?`Terrain: ${TER.min.toFixed(0)}–${TER.max.toFixed(0)} m elevation`:`Surface elevation: ${SZ.toFixed(0)} m`}</div>`;}
 // Bodies grouped by the flight block they were inverted from. Colour carries the quantity and
 // the threshold and repeats in every block by design, so the block heading is what tells two
 // identical-looking surfaces apart.
@@ -2173,26 +2205,26 @@ Object.keys(byScope).forEach(scope=>{const info=blockInfo[scope];
   const tested=targetsByBody[bd.stem||''];
   html+=`<label><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${bd.name}${bd.depth_to_top_m!=null&&isFinite(bd.depth_to_top_m)?` - top ${bd.depth_to_top_m.toFixed(0)} m below ground`:''}${bd.doi_constrained_fraction!=null&&isFinite(bd.doi_constrained_fraction)?` - within DOI ${(100*bd.doi_constrained_fraction).toFixed(0)}%`:''}${tested?` - proposed ${tested.join(', ')}`:''}</label>`;});});
 (S.blocks||[]).filter(b=>!byScope[b.scope]).forEach(b=>{html+=`<div class="grp">${b.title}</div><div class="grpnote">${b.facts} ${b.note||'Too few lines to invert on their own, so this block has no bodies.'}</div>`;});
-html+=integrated?`<div class="grpnote"><b>Reading the surfaces.</b> These are high-response cells retained after acquisition, sensitivity, fit and available DOI filters. IP is intrinsic chargeability; magnetic scalar and vector models are alternative interpretations of the same magnetic survey. The surfaces represent geophysical contrasts. Their boundaries are not established ore contacts.</div>`:ipOnly?`<div class="grpnote"><b>Reading the surfaces.</b> These are smooth-model chargeability contours in mV/V, recovered with conductivity fixed after DC inversion. p90 and p97 are display thresholds, not probabilities. The fixed-threshold shell is off by default. The surfaces include cells beyond the DOI threshold; the fraction within DOI is reported for each body. DOI describes dependence on the reference model; it does not establish resolution, ore content, or continuity between lines. Sparse-model results are delivered separately.</div>`:`<div class="grpnote"><b>Reading the surfaces.</b> susceptibility is the scalar model, which assumes the rock is magnetised along the Earth's field; mvi_amplitude is how strongly the vector model says it is magnetised, with the direction solved, so magnetisation need not align with the inducing field. p90 is the wide halo of a contrast and p97 the tight core inside it: these are display thresholds, not probabilities or independent confirmations. The 0.01/0.02/0.05 SI shells are fixed thresholds, off by default, for comparing one block with another. These surfaces are magnetisation contrasts, not ore: nothing here is a deposit until it is drilled.</div>`;
 if(targets.length){html+=`<div class="grp">Where this survey says to test (${targets.length})</div>`;
  targets.forEach(o=>{const idx=parts.findIndex(p=>(S.bodies[p.body].stem||'')===o.h.body&&p.p.part===o.h.part);
   const q=idx>=0?parts[idx].p:null;
   html+=`<div class="grpnote"><b>${o.h.id}</b>${o.h.depth_m?` ${fmt(o.h.depth_m)} m planned`:''}${q?`, into ${parts[idx].label}: top ${fmt(q.depth_to_top_m)} m below ground, ${vol(q.volume_m3)} m3`:''}.</div>`;});}
 html+=`<div class="row"><label><input id="grd" type="checkbox" checked> Ground grid and coordinates</label></div>`;
-if(floorGrid){html+=`<div class="row"><label><input id="flr" type="checkbox" checked> Extraction floor, ${FLOOR_M.toFixed(0)} m below ground: where body contouring stops, so a flat base is this cut and not geology</label></div>`;}
+if(floorGrid){html+=`<div class="row"><label><input id="flr" type="checkbox" checked> Model floor: ${FLOOR_M.toFixed(0)} m below ground</label></div>`;}
 if(S.overlays&&S.overlays.length){html+=`<div class="grp">Outlines on the ground</div>`;
  S.overlays.forEach((ov,oi)=>{
   html+=`<div class="row"><label><input type="checkbox" data-ov="${oi}" ${overlayVisible[oi]?'checked':''}> ${ov.name||ov.title}</label></div>`;
-  if(ov.title&&ov.title!==(ov.name||ov.title))html+=`<div class="grpnote">${ov.title}</div>`;
+
   ov.classes.forEach(c=>{const k=c.colour.map(v=>Math.round(v*255));html+=`<div class="row" style="font-size:11px;padding-left:16px"><span class="sw" style="background:rgb(${k[0]},${k[1]},${k[2]})"></span>${c.label} (${c.count})</div>`;});});}
 html+=`<div class="row"><label><input id="dep" type="checkbox" checked> Depth-to-top droppers</label></div>`;
-if(holeBuf){const nh=holes.filter(o=>o.kind!=='proposed').length,np=holes.filter(o=>o.kind==='proposed').length;html+=`<div class="row"><label><input id="hol" type="checkbox" checked> Drill holes as cylinders: ${nh} historical (magenta)${np?`, ${np} proposed (red)`:''}; hover a caption for the record</label></div>`;}
+if(holeBuf){const nh=holes.filter(o=>o.kind!=='proposed').length,np=holes.filter(o=>o.kind==='proposed').length;html+=`<div class="row"><label><input id="hol" type="checkbox" checked> Drill holes as cylinders: ${nh} historical (magenta)${np?`, ${np} proposed (red)`:''}; click a caption for the record</label></div>`;}
 if(geoMeshes.length){html+=`<div class="row" style="font-size:11px;opacity:0.85">Geological model unit surfaces (GemPy, translucent)</div>`;geoMeshes.forEach((m,i)=>{const c=m.colour.map(v=>Math.round(v*255));html+=`<label><input type="checkbox" data-g="${i}" ${geoVisible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${m.name}</label>`;});}
 html+=`<div class="row"><label><input id="stk" type="checkbox" checked> Strike bars and azimuth</label></div>`;
 if(arrows){html+=`<div class="row"><label><input id="arw" type="checkbox"><span class="sw" style="background:rgb(26,242,255)"></span> Magnetisation direction (MVI): a ${ARROW_M} m cyan arrow from each part centroid along the part's mean magnetisation; a body magnetised by induction alone points along the Earth's field, remanent magnetisation may point along or across that field</label></div>`;}
 html+=`<div class="row"><label><input id="all" type="checkbox"> Label every part, not the largest ${LABELLED}</label></div>`;
 hud.innerHTML=html;
-if(integrated){hud.querySelectorAll('.grpnote').forEach(n=>{if(n.textContent.startsWith('Reading the surfaces.'))n.textContent='Reading the surfaces. These are cell boundaries from the supported high-model selection. Thresholds select contrasts within each model, not ore or equivalent physical quantities across methods. DOI filters describe reference dependence; they do not establish resolution. Missing MVI DOI remains an uncertainty.';});}
+const hudText=document.createTreeWalker(hud,NodeFilter.SHOW_TEXT);
+while(hudText.nextNode()){const node=hudText.currentNode,original=node.textContent.trim();if(original)node.textContent=node.textContent.replace(original,SceneInspection.translate(original));}
 document.getElementById('vex').addEventListener('input',e=>{vexag=parseFloat(e.target.value);draw();});document.getElementById('alp').addEventListener('input',e=>{surfaceAlpha=parseFloat(e.target.value);draw();});
 const drape=document.getElementById('drape');if(drape){drape.addEventListener('change',e=>{surfaceIndex=parseInt(e.target.value,10);draw();});}
 document.getElementById('grd').addEventListener('change',e=>{showGround=e.target.checked;draw();});
@@ -2214,19 +2246,17 @@ if(parts.length){
    +`<td>${fmt(q.depth_to_top_m)}</td><td>${fmt(q.depth_to_base_m)}${onFloor(q.depth_to_base_m)?' cut':''}</td><td>${q.strike_azimuth_deg==null?'-':fmt(q.strike_azimuth_deg)}</td><td>${fmt(q.elongation,1)}</td>`
    +`<td>${q.mean_inclination_deg==null?'-':fmt(q.mean_inclination_deg)+'/'+fmt(q.mean_declination_deg)}</td><td>${q.transverse_ratio==null?'-':fmt(q.transverse_ratio,2)}</td>`
    +`<td>${fmt(q.centroid_easting_m)}</td><td>${fmt(q.centroid_northing_m)}</td></tr>`;}).join('');
- panel.innerHTML=`<h2>${ipOnly?'Model body parts':'Measured parts'} (${parts.length}) by body, largest first - click a row to isolate it</h2>`
-  +`<table><thead><tr><th class="l" title="Body (quantity and threshold) and the part number within it, largest first">Body / part</th><th title="The proposed scout hole that tests this part, where one is proposed">Test hole</th><th title="Space enclosed by the part's surface, in cubic metres; * = counted from model voxels because the surface is open, so it is a lower bound">Volume m3</th><th title="Extent along strike: the part's long axis in plan">Length m</th><th title="Extent across strike: the part's short axis in plan">Width m</th><th title="Vertical extent, top to base">Height m</th><th title="Depth of the shallowest point of the part below the ground surface directly above it">Top m below ground</th><th title="Depth of the deepest point of the part below the ground surface directly above it; 'cut' means it sits on the extraction floor and the body may continue deeper than this survey resolves">Base m below ground</th><th title="Strike azimuth of the long axis, degrees clockwise from north (0-180); - when the part is too round">Az deg</th><th title="Length to width ratio; how well one direction describes the part">L:W</th><th title="Mean magnetisation direction of the part in the vector model: inclination (down-positive) / declination (clockwise from north), degrees">Mag dir</th><th title="Geometric ratio of perpendicular to absolute parallel magnetisation; not the Koenigsberger ratio">Transverse ratio</th><th title="Plan centroid, projected metres">Easting</th><th title="Plan centroid, projected metres">Northing</th></tr></thead><tbody>${rows}</tbody></table>`
-  +`<div class="note"><b>Columns.</b> Test hole: the proposed scout hole aimed at this part; those rows are tinted. Volume: the space enclosed by the part's surface in cubic metres (m3); * marks a part whose smoothed surface is open (decimated, or cut at the ${fmt(S.core_depth_m)} m extraction floor or the survey edge), so its volume is counted from the model voxels above the threshold and is a lower bound. Length: extent along strike, the part's long axis in plan. Width: extent across strike. Height: vertical extent from top to base. Top and Base m below ground: how far the shallowest and deepest points of the part lie below the ground surface directly above them, so 14 and 266 means the part starts 14 m down and reaches 266 m down. A base marked 'cut' sits on the ${fmt(S.core_depth_m)} m extraction floor: body contouring stops there at the configured display depth, so the flat base is the cut and the body may continue. Az: strike azimuth of the long axis, degrees clockwise from north (0-180); a part rounder than ${fmt(S.min_strike_elongation,1)}:1 has no meaningful long axis, so it reads - and gets no strike bar. L:W: length divided by width, how well one direction describes the part. Mag dir: the part's mean magnetisation direction in the vector model, inclination (down-positive) / declination (clockwise from north); Transverse ratio: perpendicular divided by absolute parallel magnetisation; a geometric proxy, not a measurement of remanence (scalar bodies show -). Easting and Northing: plan centroid in projected metres. Hover a column heading for the same key.</div>`;
- if(ipOnly){panel.querySelectorAll('tr').forEach(tr=>{[11,10].forEach(i=>tr.children[i].remove());});
-  const note=panel.querySelector('.note');note.innerHTML=note.innerHTML.replace(/Mag dir:.*?Easting and Northing:/,'Easting and Northing:');}
+ panel.innerHTML=`<h2>Model bodies (${parts.length} parts) — click for details</h2>`
+  +`<table><thead><tr><th class="l">Body / part</th><th>Test hole</th><th>Volume m3</th><th>Length m</th><th>Width m</th><th>Height m</th><th>Top m below ground</th><th>Base m below ground</th><th>Az deg</th><th>L:W</th><th>Mag dir</th><th>Transverse ratio</th><th>Easting</th><th>Northing</th></tr></thead><tbody>${rows}</tbody></table>`;
+ if(ipOnly)panel.querySelectorAll('tr').forEach(tr=>{[11,10].forEach(i=>tr.children[i].remove());});
  panel.querySelectorAll('tbody tr').forEach(tr=>tr.addEventListener('click',()=>{
   const i=parseInt(tr.dataset.i,10);selected=selected===i?-1:i;
   panel.querySelectorAll('tbody tr').forEach(o=>o.classList.remove('sel'));
-  if(selected>=0)tr.classList.add('sel');draw();}));
-}else if(integrated){panel.innerHTML='<h2>Proposed collars - grid bearings, dip below horizontal</h2><table><thead><tr><th>Hole</th><th>Stage</th><th>Easting</th><th>Northing</th><th>Azimuth</th><th>Dip</th><th>Length m</th></tr></thead><tbody>'+holes.map(o=>`<tr><td>${o.h.id}</td><td>${o.h.stage||''}</td><td>${fmt(o.h.e)}</td><td>${fmt(o.h.n)}</td><td>${fmt(o.h.azimuth_deg)}</td><td>${fmt(o.h.dip_deg)}</td><td>${fmt(o.h.depth_m)}</td></tr>`).join('')+'</tbody></table><div class="note">Design coordinates on the DEM. Geophysical target intervals are not confirmed mineralisation. <a href="Drill_Programme.html">Read evidence, model profiles and limitations</a></div>';
+  if(selected>=0)tr.classList.add('sel');draw();if(inspector)inspector.inspect(`part:${i}`);}));
+}else if(integrated){panel.innerHTML='<h2>Proposed drill holes</h2><table><thead><tr><th>Hole</th><th>Stage</th><th>Easting</th><th>Northing</th><th>Azimuth</th><th>Dip</th><th>Length m</th></tr></thead><tbody>'+holes.map((o,i)=>o.kind==='proposed'?`<tr data-inspect="hole:${i}"><td>${o.h.id}</td><td>${o.h.stage||''}</td><td>${fmt(o.h.e)}</td><td>${fmt(o.h.n)}</td><td>${fmt(o.h.azimuth_deg)}</td><td>${fmt(o.h.dip_deg)}</td><td>${fmt(o.h.depth_m)}</td></tr>`:'').join('')+'</tbody></table>';
 }else{panel.hidden=true;}
 // One button clears both panels out of the way, for a screenshot or a closer look at the model.
-const hasPanel=parts.length>0||integrated;let panelsOn=true;const toggle=document.getElementById('toggle');
+const hasPanel=true;let panelsOn=true;const toggle=document.getElementById('toggle');
 function applyPanels(){hud.hidden=!panelsOn;panel.hidden=!(panelsOn&&hasPanel);
  toggle.textContent=panelsOn?'Hide panels':'Show panels';}
 toggle.addEventListener('click',()=>{panelsOn=!panelsOn;applyPanels();});
@@ -2235,6 +2265,7 @@ window.addEventListener('keydown',e=>{if(e.key==='h'||e.key==='H'){panelsOn=!pan
  if(e.key==='r'||e.key==='R'){yaw=0.6;pitch=0.9;zoom=1.6;panX=0;panY=0;draw();}});
 applyPanels();
 hud.querySelectorAll('input[data-i]').forEach(cb=>cb.addEventListener('change',e=>{visible[+e.target.dataset.i]=e.target.checked;draw();}));
+inspector=SceneInspection.install({canvas,gl,scene:S,meshes,geoMeshes,holes,holeMesh,overlayBufs,parts,state:()=>({mvp:currentMvp,vexag,revision:sceneRevision,visible,geoVisible,showHoles,overlayVisible}),sidebar:panel,onOpen:()=>{panelsOn=true;applyPanels();}});
 window.addEventListener('resize',draw);draw();
 })();
 </script></body></html>

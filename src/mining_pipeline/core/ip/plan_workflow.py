@@ -220,6 +220,41 @@ def execute(spec_path: Path, output: Path, *, input_root: Path, work_root: Path,
             metal_elements=spec["metal_elements"],
             rock_types=spec["rock_sample_types"],
         )
+    if spec.get("include_uncovered_magnetic_anomalies", False) and not magnetic.empty:
+        uncovered = magnetic[
+            ~magnetic.intersects(targets.geometry.union_all()) & magnetic.intersects(outline)
+        ]
+        areas = [
+            geometry.buffer(settings.point_radius_m)
+            if geometry.geom_type in {"Point", "MultiPoint"}
+            else geometry
+            for geometry in uncovered.geometry
+        ]
+        clusters = unary_union(areas).intersection(outline)
+        for i, geometry in enumerate(
+            sorted(get_parts(clusters), key=lambda g: (g.centroid.x, g.centroid.y)), 1
+        ):
+            if geometry.is_empty or geometry.area == 0:
+                continue
+            records.append(
+                {
+                    "target_id": f"MAG-{i:02d}",
+                    "name": f"Additional magnetic anomaly cluster {i}",
+                    "source": spec["magnetic"]["path"],
+                    "source_layer": spec["magnetic"].get("layer", ""),
+                    "source_rank": "",
+                    "trend_deg": None,
+                    "geometry": geometry,
+                }
+            )
+        targets = gpd.GeoDataFrame(pd.DataFrame(records), geometry="geometry", crs=epsg)  # ty: ignore[no-matching-overload]
+        targets, samples = assess_targets(
+            targets,
+            samples,
+            magnetic,
+            metal_elements=spec["metal_elements"],
+            rock_types=spec["rock_sample_types"],
+        )
     targets["within_licence"] = targets.intersects(outline)
     targets["selected"] &= targets.within_licence
     hypotheses = targets.copy()

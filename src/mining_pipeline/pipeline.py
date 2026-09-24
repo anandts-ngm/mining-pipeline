@@ -601,7 +601,7 @@ def _project_configuration_identity(config: ProjectConfig, selected_phases: list
 def _methodology_contract_identity(selected_phases: list[str]) -> str:
     """Hash the packaged methodology bytes the selected runtime can load."""
 
-    names = {"authority.json", "automation_readiness.json", "discrepancies.json"}
+    names = {"execution_policy.json"}
     if "02" in selected_phases:
         names.add("phase02_processing.json")
     if "04" in selected_phases:

@@ -1223,7 +1223,7 @@ def test_resume_ignores_project_local_methodology_shadow(project):
     original = run_pipeline(config, register, only=["00"], dry_run=True)
     methodology = config.base_dir / "config" / "methodology"
     methodology.mkdir()
-    (methodology / "authority.json").write_text("version: 1\n", encoding="utf-8")
+    (methodology / "execution_policy.json").write_text("version: 1\n", encoding="utf-8")
 
     resumed = run_pipeline(
         config,
@@ -1246,7 +1246,7 @@ def test_resume_rejects_runtime_methodology_byte_drift(project, monkeypatch):
 
     def changed_resource(filename):
         payload = original_reader(filename)
-        return payload + (b"\n# changed" if filename == "authority.json" else b"")
+        return payload + (b"\n# changed" if filename == "execution_policy.json" else b"")
 
     monkeypatch.setattr(pipeline_module, "methodology_resource_bytes", changed_resource)
     with pytest.raises(ResumeError, match="resume identity differs"):
@@ -1282,11 +1282,11 @@ def test_resume_rejects_execution_environment_drift(project, monkeypatch):
         )
 
 
-def test_resume_ignores_unloaded_methodology_mirror_byte_drift(project):
+def test_resume_ignores_unloaded_operator_notes(project):
     config, register, _tmp = project
-    methodology = config.base_dir / "docs" / "methodology"
+    methodology = config.base_dir / "operator-notes"
     methodology.mkdir(parents=True)
-    mirror = methodology / "master.pdf"
+    mirror = methodology / "notes.txt"
     mirror.write_bytes(b"byte-bound methodology")
     original = run_pipeline(config, register, only=["00"], dry_run=True)
     mirror.write_bytes(b"changed methodology")

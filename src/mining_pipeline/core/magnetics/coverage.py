@@ -17,12 +17,15 @@ from mining_pipeline.core.magnetics.acquisition import discover_campaign, sha256
 
 
 def audit_sources(source_root, manifest):
+    from mining_pipeline.core.magnetics import points
+
     inputs = discover_campaign(source_root)
     registered = {row["sha256"]: row for row in manifest["sources"]}
     roles = {
         p: role
         for role in (
             "survey",
+            "point_survey",
             "base",
             "ground_survey",
             "vendor_compensation",
@@ -35,7 +38,7 @@ def audit_sources(source_root, manifest):
     }
     rows = []
     for path, role in sorted(roles.items()):
-        digest = sha256(path)
+        digest = points.fingerprint(path)[0] if role == "point_survey" else sha256(path)
         previous = registered.get(digest)
         required = role not in ("ignored", "duplicates")
         rows.append(

@@ -114,6 +114,7 @@ class CampaignInputs:
     #: across roots are kept once and listed here.
     roots: tuple[Path, ...] = ()
     duplicates: tuple[Path, ...] = ()
+    point_survey: tuple[Path, ...] = ()
 
     @property
     def consumed(self) -> tuple[Path, ...]:
@@ -124,6 +125,7 @@ class CampaignInputs:
             + self.navigation
             + self.ground_survey
             + self.reports
+            + self.point_survey
         )
 
 

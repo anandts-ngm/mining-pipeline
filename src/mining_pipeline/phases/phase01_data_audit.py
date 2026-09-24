@@ -1125,7 +1125,7 @@ class Phase01DataAudit(Phase):
             RECORDED_ACCEPTANCE,
             decision=Decision.PENDING,
             note=(
-                "METH-READY-005 still requires separately resolved acceptance from a "
+                "Qualified acceptance requires separately resolved records from a "
                 "geospatial data custodian and a qualified geospatial reviewer."
             ),
         )

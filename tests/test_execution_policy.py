@@ -47,15 +47,7 @@ def test_execution_policy_covers_every_registered_phase_and_current_boundaries()
         by_phase[phase].default_real_mode is ExecutionMode.AUTOMATED
         for phase in ("00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "99")
     )
-    # Every phase is implemented: the unbuilt-stays-unreachable rule now guards nothing, and a
-    # future phase acquires a real mode in the same change that implements it, never before.
-    assert {
-        phase_id: tuple(
-            readiness for block in policy.blocked_modes for readiness in block.readiness_ids
-        )
-        for phase_id, policy in by_phase.items()
-        if policy.blocked_modes
-    } == {}
+    assert all(not policy.blocked_modes for policy in by_phase.values())
     assert not registry.operational_exception_controls
     assert not registry.pending_source_gate_rules
     assert set(registry.publication_policy.approved_source_modes) == {

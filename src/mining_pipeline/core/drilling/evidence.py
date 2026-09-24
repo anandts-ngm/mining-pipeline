@@ -174,11 +174,10 @@ def read_geochemistry(specs, *, target_epsg):
                     value = pd.to_numeric(pd.Series([record.get(column)]), errors="coerce").iloc[0]
                     if not np.isfinite(value):
                         continue
-                    raw = (
-                        str(record.get(columns.get("raw", ""), value))
-                        if method == "laboratory"
-                        else str(value)
+                    raw_column = columns.get(
+                        f"{method}_raw", columns.get("raw") if method == "laboratory" else None
                     )
+                    raw = str(record.get(raw_column, value)) if raw_column else str(value)
                     unit = columns.get(method + "_unit", columns["unit"])
                     factor = {"ppm": 1, "ppb": 0.001, "%": 10000}[unit]
                     rows.append(
@@ -211,16 +210,19 @@ def read_geochemistry(specs, *, target_epsg):
     tidy = tidy.drop_duplicates(key).reset_index(drop=True)
     tidy["anomalous"] = False
     thresholds = []
-    # pXRF is displayed, but not promoted to laboratory corroboration or scored twice.
-    for population, subset in tidy[tidy.method == "laboratory"].groupby("population"):
+    # A fence is struck per population and per method. pXRF readings are screened against
+    # their own fence and never against the laboratory's; planning scores laboratory
+    # anomalies only, so a pXRF anomaly is displayed rather than promoted to corroboration.
+    for (population, method), subset in tidy.groupby(["population", "method"]):
         table = geochem.element_thresholds(subset)
         table["population"] = population
+        table["method"] = method
         thresholds.append(table)
         for row in table.itertuples():
             if row.usable:
                 mask = (
                     (tidy.population == population)
-                    & (tidy.method == "laboratory")
+                    & (tidy.method == method)
                     & (tidy.element == row.element)
                 )
                 tidy.loc[mask, "anomalous"] = (~tidy.loc[mask, "censored"]) & (

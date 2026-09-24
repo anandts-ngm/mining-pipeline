@@ -16,12 +16,17 @@ from mining_pipeline.core.drilling.evidence import (
     read_geochemistry,
     read_volume,
 )
+from mining_pipeline.core.drilling.inputs import (
+    SNAPSHOT_VERSION,
+    source_records,
+    validate_cached_inputs,
+)
 from mining_pipeline.core.drilling.planning import plan_holes
 from mining_pipeline.core.magnetics.bodies import terrain_sampler
 from mining_pipeline.core.vector_io import read_boundary, to_target_crs
 
 
-def execute(spec_path: Path, output: Path, *, render=True):
+def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
     from mining_pipeline.products.drill_programme import write_delivery
 
     spec_path, output = Path(spec_path).resolve(), Path(output).resolve()
@@ -45,6 +50,11 @@ def execute(spec_path: Path, output: Path, *, render=True):
             )
         return to_target_crs(gpd.read_file(path(item["path"]), layer=item["layer"]), epsg)
 
+    sources = source_records(spec, resolve=path)
+    previous = None
+    if reuse_search:
+        previous = json.loads((output / "Drill_Programme.json").read_text(encoding="utf8"))
+        validate_cached_inputs(previous, spec, sources)
     output.mkdir(parents=True, exist_ok=True)
     equipment = json.loads(path(spec["equipment"]).read_text(encoding="utf-8"))
     rigs = [Rig(**item) for item in equipment["rigs"]]
@@ -60,31 +70,6 @@ def execute(spec_path: Path, output: Path, *, render=True):
     ip_lines = frame(spec["ip_lines"])
     magnetic_lines = frame(spec["magnetic_lines"])
     footprints = frame(spec["magnetic_footprints"])
-    sources = []
-
-    def fingerprint(p, role):
-        with p.open("rb") as handle:
-            digest = hashlib.file_digest(handle, "sha256").hexdigest()
-        sources.append({"path": str(p), "role": role, "sha256": digest, "bytes": p.stat().st_size})
-
-    if planning_boundary is not None:
-        fingerprint(path(spec["planning_boundary"]), "drill search boundary")
-
-    for root in spec["source_roots"]:
-        source_root = path(root)
-        if not source_root.is_dir():
-            raise FileNotFoundError(source_root)
-        for p in sorted(source_root.rglob("*")):
-            if p.is_file() and p.suffix.lower() in {
-                ".csv",
-                ".xlsx",
-                ".gpkg",
-                ".bin",
-                ".magdata",
-                ".stn",
-                ".dat",
-            }:
-                fingerprint(p, "acquisition/archive")
     verified_magnetic_sources = 0
     verified_ip_sources = 0
     if spec.get("ip_campaign_manifest"):
@@ -141,10 +126,8 @@ def execute(spec_path: Path, output: Path, *, render=True):
         item = dict(item, path=path(item["path"]))
         if planning_boundary is not None:
             item["planning_area"] = search_area
-        fingerprint(item["path"], "inverted model")
         if item.get("metadata_path"):
             metadata_path = path(item["metadata_path"])
-            fingerprint(metadata_path, "inversion fit and quality")
             value = json.loads(metadata_path.read_text(encoding="utf-8"))
             for key in item["fit_keys"]:
                 value = value[key]
@@ -159,6 +142,13 @@ def execute(spec_path: Path, output: Path, *, render=True):
         model_specs.append(item)
     geochem_specs = [dict(item, path=path(item["path"])) for item in spec["geochemistry"]]
     chemistry, thresholds = read_geochemistry(geochem_specs, target_epsg=epsg)
+    integrated = None
+    if spec.get("integrated_evidence"):
+        from mining_pipeline.core.drilling.integrated_evidence import load_integrated
+
+        integrated = load_integrated(spec, chemistry, resolve=path, epsg=epsg)
+        if len(integrated.historical):
+            integrated.historical.to_csv(output / "Historical_Evidence.csv", index=False)
     volumes, excluded_models = [], []
     for item in model_specs:
         try:
@@ -175,22 +165,40 @@ def execute(spec_path: Path, output: Path, *, render=True):
         f"Loaded {len(volumes)} model volumes, {chemistry.sample_id.nunique()} located analytical samples",
         flush=True,
     )
-    holes, candidates, profiles, rejected = plan_holes(
-        volumes,
-        chemistry,
-        terrain=terrain,
-        boundary=search_area,
-        epsg=epsg,
-        rigs=rigs,
-        settings=settings,
-    )
+    if reuse_search:
+        assert previous is not None
+        holes = pd.read_csv(output / "Drill_Collars.csv")
+        candidates = pd.read_csv(output / "Drill_Candidates.csv")
+        profiles = {
+            row.candidate_id: pd.read_csv(output / f"{row.drill_hole_id}_Model_Profile.csv")
+            for row in holes.itertuples()
+        }
+        rejected = previous["rejected_candidates"]
+    else:
+        holes, candidates, profiles, rejected = plan_holes(
+            volumes,
+            chemistry,
+            terrain=terrain,
+            boundary=search_area,
+            epsg=epsg,
+            rigs=rigs,
+            settings=settings,
+            integrated=integrated,
+        )
+    if integrated is not None:
+        from mining_pipeline.core.drilling.prognosis import describe_intersections
+
+        for table in (holes, candidates):
+            for index, row in table.iterrows():
+                for key, value in integrated.describe_hole(row).items():
+                    table.loc[index, key] = value
+        forecast = describe_intersections(holes, volumes, profiles)
+        forecast.to_csv(output / "Model_Prognosis.csv", index=False)
     holes.to_csv(output / "Drill_Collars.csv", index=False)
     surface_context = []
     if spec.get("surface_context"):
         from mining_pipeline.core.drilling.context import summarize
 
-        for item in spec["surface_context"]:
-            fingerprint(path(item["path"]), "mapped surface context")
         context = summarize(holes, spec["surface_context"], resolve=path, epsg=epsg)
         context.to_csv(output / "Drill_Surface_Context.csv", index=False)
         surface_context = context.to_dict("records")
@@ -209,6 +217,7 @@ def execute(spec_path: Path, output: Path, *, render=True):
         "coordinate_convention": "Easting/northing in project CRS; azimuth clockwise from grid north, dip negative below horizontal; length measured downhole",
         "elevation_convention": "common input DEM reference; magnetic meshes shifted explicitly as specified",
         "sources": sources,
+        "input_snapshot_version": SNAPSHOT_VERSION,
         "input_spec": spec,
         "rejected_candidates": rejected,
         "excluded_models": excluded_models,
@@ -234,7 +243,26 @@ def execute(spec_path: Path, output: Path, *, render=True):
         "external_delivery_used": False,
         "verified_magnetic_sources": verified_magnetic_sources,
         "verified_ip_sources": verified_ip_sources,
+        "integrated_evidence": bool(integrated is not None),
     }
+    if integrated is not None:
+        from mining_pipeline.core.drilling.integrated_evidence import ranking_sensitivity
+        from mining_pipeline.core.drilling.surfaces import intersection_sensitivity
+
+        ranking_sensitivity(candidates).to_csv(output / "Ranking_Sensitivity.csv", index=False)
+        pd.DataFrame(
+            intersection_sensitivity(
+                holes,
+                volumes,
+                terrain=terrain,
+                elevation_offsets_m=spec["integrated_evidence"].get(
+                    "elevation_scenarios_m", [-25, 0, 25]
+                ),
+            )
+        ).to_csv(output / "Intersection_Scenarios.csv", index=False)
+        metadata["score"] = (
+            "drill-search-v2; IP 40, magnetics 25, surface chemistry max(laboratory 20, pXRF 10), nearby historical 15 quality/distance weighted, mapped context max configured weight. Relative utility, not discovery probability."
+        )
     (output / "Drill_Programme.json").write_text(
         json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
     )
@@ -255,6 +283,38 @@ def execute(spec_path: Path, output: Path, *, render=True):
             context_rasters=[
                 (item["name"], path(item["path"])) for item in spec.get("context_rasters", [])
             ],
+        )
+    if integrated is not None and spec.get("trenching") is not None:
+        from mining_pipeline.core.trenching.planning import TrenchSettings, plan_trenches
+        from mining_pipeline.products.exploration_programme import write_programme
+
+        trenches, stations, rejected_trenches = plan_trenches(
+            integrated,
+            boundary=search_area,
+            terrain=terrain,
+            epsg=epsg,
+            settings=TrenchSettings(**spec["trenching"]),
+            holes=holes,
+            volumes=volumes,
+        )
+        trenches.drop(columns="geometry").to_csv(output / "Trench_Schedule.csv", index=False)
+        rejected_trenches.to_csv(output / "Trench_Alternatives.csv", index=False)
+        metadata["trench_status"] = "PLANNED" if len(trenches) else "NO_ELIGIBLE_TRENCHES"
+        metadata["trench_screening"] = rejected_trenches.to_dict("records")
+        (output / "Drill_Programme.json").write_text(
+            json.dumps(metadata, indent=2) + "\n", encoding="utf8"
+        )
+        write_programme(
+            output,
+            holes=holes,
+            trenches=trenches,
+            stations=stations,
+            evidence=integrated,
+            volumes=volumes,
+            terrain=terrain,
+            metadata=metadata,
+            boundary=search_area,
+            render=render,
         )
     print(
         holes[

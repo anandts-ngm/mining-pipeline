@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import replace
 from pathlib import Path
@@ -58,9 +59,10 @@ def prepare_survey(
     dem_path,
     settings: CampaignSettings,
 ):
-    if exports:
+    point_records = []
+    if exports or inputs.point_survey:
         observations, lines, source_frames, gps_frames, source_axes = _native_geometry(
-            exports, settings
+            exports, settings, point_paths=inputs.point_survey, point_records=point_records
         )
         axis = _dominant_axis(lines)
         normalized_ties = normalized_crossovers = None
@@ -134,16 +136,31 @@ def prepare_survey(
         ),
         "production_lines": len(lines),
         "observations_10hz": len(observations),
+        "observations_total": len(observations),
+        "point_survey_retained_observations": int(
+            observations.source_file.astype(str).str.contains("#", regex=False).sum()
+        ),
         "outside_licence_removed": int(outside.sum()),
         "median_agl_m": _finite_median(observations["agl_m"]),
         "crossover_count": len(crossovers),
         "qa_tie_count": len(ties),
+        "point_survey_input_rows": sum(r["rows"] for r in point_records),
+        "point_survey_native_duplicates": sum(r["native_duplicates"] for r in point_records),
+        "point_survey_duplicate_rows": sum(r["point_duplicates"] for r in point_records),
+        "point_survey_new_rows": sum(r["new_rows"] for r in point_records),
+        "point_survey_sources": json.dumps(point_records, default=str),
         **navigation_metrics,
     }
     return observations, lines, coverage, gaps, ties, crossovers, metrics
 
 
-def _native_geometry(exports: tuple[ExportSet, ...], settings: CampaignSettings):
+def _native_geometry(
+    exports: tuple[ExportSet, ...],
+    settings: CampaignSettings,
+    *,
+    point_paths=(),
+    point_records=None,
+):
     import geopandas as gpd
     import pandas as pd
 
@@ -154,6 +171,13 @@ def _native_geometry(exports: tuple[ExportSet, ...], settings: CampaignSettings)
         label = labels[Path(item.source)]
         frame["source_stem"] = label
         frames[label] = frame
+    from mining_pipeline.core.magnetics import points
+
+    point_labels = source_labels(point_paths)
+    extra, records = points.load_frames(point_paths, frames, point_labels)
+    if point_records is not None:
+        point_records.extend(records)
+    frames.update(extra)
     gps = {name: frame[frame["LocationSource"].eq("G")].copy() for name, frame in frames.items()}
     legacy = MagneticTrialSettings(
         target_epsg=settings.target_epsg,
@@ -167,7 +191,9 @@ def _native_geometry(exports: tuple[ExportSet, ...], settings: CampaignSettings)
     )
     try:
         source_axes = {
-            source: _survey_axis({source: frame}, settings.target_epsg, legacy)
+            source: points.survey_axis(frame, settings)
+            if source in extra
+            else _survey_axis({source: frame}, settings.target_epsg, legacy)
             for source, frame in gps.items()
         }
         detected = [
@@ -189,6 +215,16 @@ def _native_geometry(exports: tuple[ExportSet, ...], settings: CampaignSettings)
             settings.target_epsg,
             settings=legacy,
         )
+        observations["sampling_rate_hz"] = 10.0
+        lines["sampling_rate_hz"] = 10.0
+        for source, frame in extra.items():
+            owned_lines = lines.source_stem.eq(source)
+            owned = observations.line_id.isin(lines.loc[owned_lines, "line_id"])
+            cadence = frame.timestamp.sort_values().diff().dt.total_seconds()
+            rate = 1 / float(cadence[cadence > 0].median())
+            observations.loc[owned, "source_file"] = source
+            observations.loc[owned, "sampling_rate_hz"] = rate
+            lines.loc[owned_lines, "sampling_rate_hz"] = rate
     except Exception as exc:
         if isinstance(exc, MagneticCampaignError):
             raise

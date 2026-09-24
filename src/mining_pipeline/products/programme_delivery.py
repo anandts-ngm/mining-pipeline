@@ -1,0 +1,278 @@
+"""Publish the same programme and model surfaces into existing GIS and WebGL views."""
+
+from __future__ import annotations
+
+import base64
+import copy
+import hashlib
+import json
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+
+from mining_pipeline.core import qgis_project
+from mining_pipeline.core.delivery_refresh import atomic_bytes
+from mining_pipeline.core.magnetics import bodies
+from mining_pipeline.core.qgis_merge import add_group
+from mining_pipeline.products.scene_update import SceneDocument
+
+
+def read_scene(path):
+    text = path.read_text(encoding="utf8")
+    document = SceneDocument(text)
+    return json.loads(text[document.start : document.end])
+
+
+def canonical_bodies(magnetic_scene, supported_scene, metadata):
+    result = []
+    specs = metadata["input_spec"]["volumes"]
+    excluded = {r["model"]: r["reason"] for r in metadata["excluded_models"]}
+    for record in magnetic_scene["bodies"]:
+        record = copy.deepcopy(record)
+        candidates = [
+            s
+            for s in specs
+            if s.get("scope", "").replace("-", "_") == record["scope"].removeprefix("block_")
+        ]
+        if not candidates:
+            raise ValueError(f"no vertical-reference specification for {record['scope']}")
+        shifts = {float(s.get("elevation_shift_m", 0)) for s in candidates}
+        if len(shifts) != 1:
+            raise ValueError("conflicting magnetic display shifts")
+        shift = shifts.pop()
+        delta = shift - float(record.get("elevation_shift_m", 0))
+        vertices = (
+            np.frombuffer(base64.b64decode(record["vertices"]), dtype="<f4").reshape(-1, 3).copy()
+        )
+        vertices[:, 2] += delta
+        record["vertices"] = base64.b64encode(vertices.tobytes()).decode("ascii")
+        record["elevation_shift_m"] = shift
+        for part in record.get("parts", []):
+            for key in (
+                "centroid_elevation_m",
+                "top_elevation_m",
+                "base_elevation_m",
+                "elevation_top_m",
+                "elevation_base_m",
+                "ground_elevation_m",
+            ):
+                if isinstance(part.get(key), (int, float)):
+                    part[key] += delta
+        source_model = record["scope"] + (
+            "_MVI" if record["quantity"] == "mvi_amplitude" else "_Scalar"
+        )
+        record["planning_use"] = excluded.get(
+            source_model, "Full model context; supported subset is a separate contour"
+        )
+        record["render_method"] = (
+            "Reused magnetic contour; existing one-cell smoothing; unchanged triangles"
+        )
+        record["visible_default"] = (
+            record["quantity"] == "mvi_amplitude"
+            and record.get("percentile") == 90
+            and source_model not in excluded
+        )
+        record["name"] = "Full model | " + record["name"]
+        result.append(record)
+    for record in supported_scene["bodies"]:
+        record = copy.deepcopy(record)
+        record["name"] = "Planning support | " + record["name"]
+        record.setdefault("render_method", "Native mesh contour; no smoothing or decimation")
+        record["planning_use"] = (
+            "Support-filtered model used for candidate selection; intersections use original model cells"
+        )
+        record["visible_default"] = record["quantity"] == "chargeability"
+        result.append(record)
+    return result
+
+
+def update_delivery(base, output, products, options):
+    metadata = json.loads((products / "Drill_Programme.json").read_text(encoding="utf8"))
+    holes = pd.read_csv(products / "Drill_Collars.csv")
+    trenches = gpd.read_file(products / "Exploration_Programme.gpkg", layer="planned_trench")
+    combined = read_scene(base / options["combined_scene"])
+    supported = read_scene(products / "Drill_Programme_3D.html")
+    magnetic = read_scene(base / options["magnetic_scene"])
+    combined["bodies"] = canonical_bodies(magnetic, supported, metadata)
+    for relative in options.get("additional_model_scenes", []):
+        extra = read_scene(base / relative)
+        if extra["epsg"] != combined["epsg"]:
+            raise ValueError("additional model scene uses a different coordinate reference")
+        for record in extra["bodies"]:
+            record = copy.deepcopy(record)
+            record["name"] = "Full model | " + record["name"]
+            record["render_method"] = (
+                "Reused original model contour; unchanged vertices and triangles"
+            )
+            record["planning_use"] = "Full model context; supported subset is a separate contour"
+            record["visible_default"] = False
+            combined["bodies"].append(record)
+    geometry = np.vstack(
+        [
+            np.frombuffer(base64.b64decode(b["vertices"]), dtype="<f4").reshape(-1, 3)
+            for b in combined["bodies"]
+        ]
+    )
+    for axis, low, high in ((0, "emin", "emax"), (1, "nmin", "nmax"), (2, "zmin", "zmax")):
+        combined["bounds"][low] = min(combined["bounds"][low], float(geometry[:, axis].min()))
+        combined["bounds"][high] = max(combined["bounds"][high], float(geometry[:, axis].max()))
+    combined["drillholes"] = [
+        h for h in combined.get("drillholes", []) if h.get("kind") != "proposed"
+    ] + supported["drillholes"]
+    by_hole = holes.set_index("drill_hole_id").to_dict("index")
+    for hole in combined["drillholes"]:
+        if hole.get("kind") == "proposed":
+            data = by_hole[hole["id"]]
+            for key in (
+                "expected_test",
+                "surface_anomaly_elements",
+                "historical_elements",
+                "nearby_historical_holes",
+                "grade_prediction",
+                "inclination_basis",
+                "vertical_drop_m",
+            ):
+                hole[key] = data.get(key)
+    rings = []
+    for row in trenches.to_dict("records"):
+        geometry = row.pop("geometry")
+        rings.append(
+            {
+                "cls": "trench",
+                "pts": [[float(p[0]), float(p[1])] for p in geometry.coords],
+                "label": row["trench_id"],
+                "title": f"{row['trench_id']} | {row['length_m']:.0f} m | {row['elements']}",
+                "attributes": bodies._json_safe(row),
+            }
+        )
+    combined["overlays"] = [
+        o for o in combined.get("overlays", []) if o.get("source_family") != "trenching"
+    ] + [
+        {
+            "name": "Proposed exploration trenches",
+            "title": "Ranked exploration trench lines",
+            "source_family": "trenching",
+            "visible_default": True,
+            "classes": [
+                {
+                    "key": "trench",
+                    "label": "Trench line",
+                    "colour": [0.92, 0.46, 0.10],
+                    "count": len(rings),
+                }
+            ],
+            "rings": rings,
+        }
+    ]
+    combined["project"] = metadata["project"]
+    combined["method"] = "integrated"
+    combined["scene_notes"] = [
+        f"{metadata['initial_metres']:.0f} m initial drilling; {metadata['reserve_metres']:.0f} m reserves. {len(trenches)} trench lines.",
+        "Full magnetic contours and supported planning contours use one shared geometry and DEM reference across these views.",
+        "Historical drill paths are vertical display assumptions; downhole surveys are unavailable. Click a feature for its recorded or proposed details.",
+        "Full model contours retain their original smoothing; supported contours have no smoothing or decimation. Neither predicts ore boundaries.",
+    ]
+    changed = set()
+
+    def write(relative, content):
+        atomic_bytes(output / relative, content)
+        changed.add(str(relative).replace("\\", "/"))
+
+    relative_product = products.relative_to(output).as_posix()
+    views = [
+        options["combined_scene"],
+        relative_product + "/Drill_Programme_3D.html",
+        options["magnetic_scene"],
+        *options.get("additional_model_scenes", []),
+    ]
+    for relative in views:
+        page = bodies.render_scene_html(combined)
+        import os
+
+        link = os.path.relpath(
+            products / "Drill_Programme.html", (output / relative).parent
+        ).replace("\\", "/")
+        page = page.replace('href="Drill_Programme.html"', f'href="{link}"')
+        write(relative, page.encode("utf8"))
+    _canonical_gis(products, combined["bodies"], metadata["epsg"])
+    add_group(
+        products / "Drill_Programme.qgz",
+        products / "Model_Surfaces.qgz",
+        replace_groups=("Detailed 3D model surfaces | common DEM reference",),
+    )
+    add_group(
+        output / options["combined_project"],
+        products / "Drill_Programme.qgz",
+        replace_groups=tuple(options.get("replace_project_groups", [])),
+        replace_source_prefixes=(
+            options["previous_programme"].rsplit("/", 1)[0],
+            options["product_directory"],
+        ),
+    )
+    changed.add(options["combined_project"])
+    start = f'''<!doctype html><html lang="en"><meta charset="utf-8"><title>{metadata["project"]}</title><style>body{{font:18px/1.6 system-ui;max-width:900px;margin:60px auto;color:#213142}}a{{color:#0064aa}}</style><h1>{metadata["project"]}</h1><p>{len(trenches)} trench lines; three initial drill holes and three reserves.</p><p><a href="{options["combined_scene"]}">Open interactive 3D view</a></p><p><a href="{options["combined_project"]}">Open complete QGIS project</a></p><p><a href="{relative_product}/Drill_Programme.html">Current programme, schedules and sections</a></p><p><a href="{relative_product}/Drill_Programme.pdf">Current PDF report</a></p><p>Folders 01-10 retain the processed evidence and earlier designs. The current trench and drill calculations are in {relative_product}.</p></html>'''
+    write("Start_Here.html", start.encode("utf8"))
+    verification = {
+        "shared_bodies": len(combined["bodies"]),
+        "historical_traces_preserved": sum(
+            h.get("kind") != "proposed" for h in combined["drillholes"]
+        ),
+        "proposed_holes": len(holes),
+        "trench_lines": len(trenches),
+        "views": views,
+        "body_geometry_sha256": [
+            hashlib.sha256((b["vertices"] + b["faces"]).encode("ascii")).hexdigest()
+            for b in combined["bodies"]
+        ],
+    }
+    for relative in views:
+        rendered = read_scene(output / relative)
+        hashes = [
+            hashlib.sha256((b["vertices"] + b["faces"]).encode("ascii")).hexdigest()
+            for b in rendered["bodies"]
+        ]
+        if hashes != verification["body_geometry_sha256"]:
+            raise ValueError("model geometry differs between delivered scenes")
+    write("Programme_Verification.json", json.dumps(verification, indent=2).encode("utf8"))
+    return changed
+
+
+def _canonical_gis(products, records, epsg):
+    rows = []
+    for record in records:
+        vertices = np.frombuffer(base64.b64decode(record["vertices"]), dtype="<f4").reshape(-1, 3)
+        faces = np.frombuffer(base64.b64decode(record["faces"]), dtype="<u4").reshape(-1, 3)
+        rows.append(
+            {
+                "name": record["name"],
+                "quantity": record["quantity"],
+                "threshold": record["level"],
+                "render_method": record["render_method"],
+                "planning_use": record["planning_use"],
+                "geometry": bodies.body_surface_geometry(vertices, faces),
+            }
+        )
+    package = products / "Model_Surfaces.gpkg"
+    gpd.GeoDataFrame(rows, crs=epsg).to_file(package, layer="model_surface", driver="GPKG")  # ty: ignore[no-matching-overload]
+    layers = []
+    for record in records:
+        color = ",".join(str(round(float(v) * 255)) for v in record["colour"]) + ",255"
+        layers.append(
+            qgis_project.QgzLayer(
+                name=record["name"],
+                source=package.name + "|layername=model_surface",
+                geometry="MultiPolygon",
+                group="Detailed 3D model surfaces | common DEM reference",
+                visible=False,
+                subset_string='"name" = \'' + record["name"].replace("'", "''") + "'",
+                symbol=("fill", {"color": color, "outline_style": "no"}),
+                polygon_3d_style=qgis_project.Polygon3DStyle(diffuse_color=color, opacity=0.6),
+            )
+        )
+    qgis_project.write_layered_qgz(
+        products / "Model_Surfaces.qgz",
+        epsg=epsg,
+        title="Shared detailed inversion surfaces",
+        layers=layers,
+    )

@@ -145,7 +145,10 @@ def test_coverage_audit_does_not_hide_a_missed_disconnected_component():
     assert not coverage.all_components_crossed.iloc[0]
 
 
-def test_real_delivery_uses_every_resolved_target_and_adds_uncovered_anomalies(tmp_path):
+@pytest.mark.parametrize("add_magnetic", [False, True])
+def test_real_delivery_uses_every_resolved_target_and_adds_uncovered_anomalies(
+    tmp_path, add_magnetic
+):
     package = tmp_path / "evidence.gpkg"
     frame([{"geometry": box(448000, 5098000, 454000, 5104000)}]).to_file(package, layer="boundary")
     frame(
@@ -183,16 +186,32 @@ def test_real_delivery_uses_every_resolved_target_and_adds_uncovered_anomalies(t
         "rock_sample_types": ["RockChip"],
         "focus_to_support_distance_m": 150,
     }
+    if add_magnetic:
+        frame(
+            [
+                {"geometry": Point(449500, 5103000)},
+                {"geometry": Point(449550, 5103000)},
+                {"geometry": Point(450000, 5100000)},
+                {"geometry": Point(455000, 5105000)},
+            ]
+        ).to_file(package, layer="magnetic")
+        spec["magnetic"] = {"path": "{input}/evidence.gpkg", "layer": "magnetic"}
+        spec["include_uncovered_magnetic_anomalies"] = True
     path = tmp_path / "spec.json"
     path.write_text(json.dumps(spec))
     output = tmp_path / "delivery"
     result = execute(path, output, input_root=tmp_path, work_root=tmp_path)
-    assert result["targets_selected"] == 2
-    assert result["supported_targets_crossed"] == 2
+    assert result["targets_selected"] == 2 + add_magnetic
+    assert result["supported_targets_crossed"] == 2 + add_magnetic
     assert result["terrain_station_coverage_fraction"] == 0
     assert result["line_km"] > 0
-    assert len(result["sources"]) == 4
-    assert {"OLD-01", "ASSAY-01"} == set(pd.read_csv(output / "IP_Target_Coverage.csv").target_id)
+    assert len(result["sources"]) == 4 + add_magnetic
+    expected = {"OLD-01", "ASSAY-01"} | ({"MAG-01"} if add_magnetic else set())
+    assert expected == set(pd.read_csv(output / "IP_Target_Coverage.csv").target_id)
+    if add_magnetic:
+        assessed = pd.read_csv(output / "IP_Target_Assessment.csv").set_index("target_id")
+        assert assessed.loc["MAG-01", "tier"] == 2
+        assert assessed.loc["MAG-01", "magnetic_bodies"] == 2
     assert len(PdfReader(output / "IP_Survey_Plan.pdf").pages) >= 5
     assert (output / "IP_Survey_Plan.qgz").is_file()
     assert "ip_metal_anomaly" in (output / "IP_Survey_Plan.html").read_text(encoding="utf-8")

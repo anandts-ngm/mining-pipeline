@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "mining-pipeline"
 version = "0.8.1"
 description = "Config-driven geospatial exploration pipeline. One engine, many licence areas; phases 00-99."
-readme = { text = "Geospatial exploration pipeline engine. AGENTS.md is the repository instruction authority; versioned methodology contracts are under config/methodology and byte-bound source mirrors are under docs/methodology.", content-type = "text/plain" }
+readme = { text = "Geospatial exploration pipeline engine. AGENTS.md is the repository instruction authority; typed numerical and execution contracts are under config/methodology.", content-type = "text/plain" }
 requires-python = ">=3.11"
 license = { text = "Proprietary" }
 authors = [{ name = "Netgroup exploration data team" }]

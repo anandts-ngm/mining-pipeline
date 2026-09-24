@@ -416,7 +416,7 @@ def test_phase04_real_run_grid_and_gate(raw_archive):
         "fixed-grid binary/full-weight method is the default **automated candidate" in method_text
     )
     assert "reviewed ranged-judgment workflow remains optional" in method_text
-    assert "METH-DISC-076" in method_text
+    assert "configured weights and class bands" in method_text
     assert "unresolved geometry" not in method_text
     assert "evidence-based automated rankings, not proof of mineralization" in method_text
     assert "selected, immutable evidence manifests" in method_text

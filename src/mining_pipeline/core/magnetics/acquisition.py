@@ -59,6 +59,9 @@ def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
             raise MagneticCampaignError(f"magnetic campaign root does not exist: {candidate}")
     root = roots[0]
     files, duplicates, derived = _unique_files(roots)
+    from mining_pipeline.core.magnetics import points
+
+    point_survey: list[Path] = []
     survey: list[Path] = []
     base: list[Path] = []
     compensation: list[Path] = []
@@ -69,6 +72,12 @@ def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
     for path, path_root in files:
         suffix = path.suffix.casefold()
         relative = path.relative_to(path_root).as_posix().casefold()
+        if suffix in points.VECTOR_SUFFIXES:
+            if points.survey_layers(path):
+                point_survey.append(path)
+            else:
+                ignored.append(path)
+            continue
         if suffix in _REPORT_SUFFIXES and any(
             token in relative for token in ("qaqc", "qa_qc", "report", "tailan")
         ):
@@ -122,7 +131,7 @@ def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
             survey.append(path)
         else:
             ignored.append(path)
-    if not survey and not ground_survey:
+    if not survey and not ground_survey and not point_survey:
         raise MagneticCampaignError(
             "no native, normalized or ground walking survey data found under "
             + ", ".join(str(r) for r in roots)
@@ -142,6 +151,7 @@ def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
         ignored=tuple(sorted(ignored)),
         roots=roots,
         duplicates=tuple(duplicates),
+        point_survey=tuple(point_survey),
     )
 
 

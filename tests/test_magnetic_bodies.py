@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 
 import numpy as np
 import pytest
@@ -546,7 +548,7 @@ def test_scene_carries_part_measurements_a_ground_grid_and_coordinate_labels(tmp
         assert "top_easting_m" in body["parts"][0] and "ground_elevation_m" in body["parts"][0]
     # The page draws a ground grid with coordinate ticks and a dropper per part.
     assert 'id="labels"' in html and 'id="panel"' in html
-    assert "groundGrid" in html and "droppers" in html and "Measured parts" in html
+    assert "groundGrid" in html and "droppers" in html and "Model bodies" in html
     assert "Ground grid and coordinates" in html and "Depth-to-top droppers" in html
     # Strike is known per part, so the scene draws a bar along it and labels the azimuth.
     assert "strikeVerts" in html and "Strike bars and azimuth" in html
@@ -759,7 +761,7 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
     assert "Top m below ground" in html and "Base m below ground" in html
     assert "Test hole" in html and "Where this survey says to test" in html
     # The contouring floor is drawn and named, so a flat base is not a mystery.
-    assert "floorGrid" in html and "Extraction floor" in html and "contouring stops" in html
+    assert "floorGrid" in html and "Model floor:" in html and "m below ground" in html
     # Magnetisation arrows are no longer the drill-hole colour.
     assert "cyan arrow" in html and "purple arrow" not in html
     # Zoom and pitch are only guarded against zero and infinity.
@@ -770,10 +772,14 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
         r"<script(?![^>]*(?:src=|type=\"application/json\"))[^>]*>(.*?)</script>", html, re.S
     )
     assert len(scripts) == 1
-    app = scripts[0]
-    assert app.count("`") % 2 == 0
-    assert app.count("{") == app.count("}") and app.count("(") == app.count(")")
-    assert app.count("[") == app.count("]")
+    node = shutil.which("node")
+    if node is not None:
+        script = tmp_path / "scene.js"
+        script.write_text(scripts[0], encoding="utf8")
+        result = subprocess.run(
+            [node, "--check", str(script)], capture_output=True, text=True, timeout=20
+        )
+        assert result.returncode == 0, result.stderr
 
 
 def _scene_payload(path):
@@ -874,7 +880,7 @@ def test_the_scene_drapes_its_ground_on_the_terrain_so_depth_below_surface_is_wh
     assert terrain["extent"] == [float(value) for value in extent]
     # The drape is a mesh sampled on that terrain, not one flat quad.
     assert "function terrainZ" in html and "const DRAPE_N=TER?160:1" in html
-    assert "draped over the terrain" in html
+    assert "Terrain:" in html and "m elevation" in html
     # Outlines are ribbons: a one-pixel line over a drape, or under a body, cannot be seen.
     assert "const RIBBON_M=" in html and "tri:true" in html
     assert "ZN-L5 (inverted 2.5-D + 3-D)" in html
@@ -887,4 +893,4 @@ def test_the_scene_drapes_its_ground_on_the_terrain_so_depth_below_surface_is_wh
     flat = build("flat")
     flat_html, flat_data = _scene_payload(flat)
     assert flat_data["terrain"] is None
-    assert "one flat sheet at the median ground elevation" in flat_html
+    assert "Surface elevation:" in flat_html

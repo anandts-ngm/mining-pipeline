@@ -66,7 +66,7 @@ def trajectory_robustness(row, volume, terrain, settings):
     return records
 
 
-def _seeds(volumes, terrain, settings, geochemistry, boundary=None):
+def _seeds(volumes, terrain, settings, geochemistry, boundary=None, integrated=None):
     from shapely import intersects_xy
 
     seeds = []
@@ -104,7 +104,10 @@ def _seeds(volumes, terrain, settings, geochemistry, boundary=None):
     anomalies = geochemistry[
         (geochemistry.method == "laboratory") & geochemistry.anomalous
     ].drop_duplicates("sample_id")
-    if len(anomalies):
+    if integrated is not None:
+        contributions = integrated.contributions(points[:, :2])
+        utility += sum(contributions.values())
+    elif len(anomalies):
         from scipy.spatial import KDTree
 
         counts = KDTree(anomalies[["easting", "northing"]].to_numpy(float)).query_ball_point(
@@ -130,7 +133,15 @@ def _seeds(volumes, terrain, settings, geochemistry, boundary=None):
 
 
 def plan_holes(
-    volumes, geochemistry, *, terrain, boundary, epsg, rigs: list[Rig], settings: Settings
+    volumes,
+    geochemistry,
+    *,
+    terrain,
+    boundary,
+    epsg,
+    rigs: list[Rig],
+    settings: Settings,
+    integrated=None,
 ):
     from pyproj import Proj, Transformer
     from shapely.geometry import LineString
@@ -150,7 +161,7 @@ def plan_holes(
     sample_xy = samples[["easting", "northing"]].to_numpy(float)
     ll = Transformer.from_crs(epsg, 4326, always_xy=True)
     for seed_number, (_, _, name, aim, _) in enumerate(
-        _seeds(volumes, terrain, settings, geochemistry, boundary), 1
+        _seeds(volumes, terrain, settings, geochemistry, boundary, integrated), 1
     ):
         if seed_number == 1 or seed_number % 5 == 0:
             print(f"Searching target {seed_number}/{settings.candidate_limit}: {name}", flush=True)
@@ -259,6 +270,15 @@ def plan_holes(
         ]
         anomaly = local_lab[local_lab.anomalous]
         geochem_support = min(anomaly.sample_id.nunique() / 3, 1)
+        contribution = {"surface": 20 * geochem_support, "historical": 0.0, "geology": 0.0}
+        if integrated is not None:
+            contribution = {k: float(v[0]) for k, v in integrated.contributions(aim[:2]).items()}
+        # Field screening within the radius is reported beside the laboratory count and kept
+        # out of the score: pXRF supports a hole, it does not corroborate one.
+        local_pxrf = geochemistry[
+            (geochemistry.sample_id.isin(local_ids)) & (geochemistry.method == "pxrf")
+        ]
+        pxrf_anomaly = local_pxrf[local_pxrf.anomalous]
         per_volume = {}
         for other in volumes:
             value, support, _ = other.sample(aim[None, :])
@@ -289,7 +309,9 @@ def plan_holes(
             a, b = interval
             # A search utility, not a resource probability or the Phase 10 merit score.
             evidence = (
-                40 * min(ip_strength, 1.5) + 25 * min(mag_strength, 1.5) + 20 * geochem_support
+                40 * min(ip_strength, 1.5)
+                + 25 * min(mag_strength, 1.5)
+                + sum(contribution.values())
             )
             score = (
                 evidence
@@ -354,18 +376,23 @@ def plan_holes(
             "compatible_rigs": "; ".join(r.name for r in suitable),
             "core_size": settings.core_size,
             "search_utility": float(score),
+            **{k + "_contribution": v for k, v in contribution.items()},
             "ip_strength": ip_strength,
             "magnetic_strength": mag_strength,
             "geochemistry_state": "LOCAL_LABORATORY" if len(local_lab) else "NO_LOCAL_LABORATORY",
             "local_lab_samples": int(local_lab.sample_id.nunique()),
             "anomalous_lab_samples": int(anomaly.sample_id.nunique()),
+            "local_pxrf_samples": int(local_pxrf.sample_id.nunique()),
+            "anomalous_pxrf_samples": int(pxrf_anomaly.sample_id.nunique()),
             "nearest_sample_id": str(samples.iloc[nearest].sample_id),
             "nearest_sample_distance_m": float(target_distances[nearest]),
             "approval_status": "automated",
             "status": "PROPOSED_EXPLORATION_HOLE",
             "field_constraints": "Collar survey, pad, access, water and hole deviation not verified",
-            "target_rationale": f"Test {name} above {volume.threshold:.4g}; IP strength {ip_strength:.2f}, magnetic strength {mag_strength:.2f} relative to configured model thresholds; {len(local_lab)} local laboratory element results.",
+            "target_rationale": f"Test {name} above {volume.threshold:.4g}; IP strength {ip_strength:.2f}, magnetic strength {mag_strength:.2f} relative to configured model thresholds; {len(local_lab)} local laboratory element results; {local_pxrf.sample_id.nunique()} local pXRF screening samples, {pxrf_anomaly.sample_id.nunique()} above the pXRF field fence.",
         }
+        if integrated is not None:
+            row.update(integrated.describe_hole(row))
         candidates.append(row)
         trace = xyz[k, depths <= length]
         profile = pd.DataFrame(

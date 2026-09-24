@@ -72,7 +72,9 @@ def write_report(output, *, holes, metadata, images):
         [
             "The ranking is relative exploration utility, not ore probability. Magnetic scalar and vector models count as one evidence family. Modelled intervals are geophysical responses, not assay intersections or true widths.",
             f"{int((holes.local_lab_samples == 0).sum())} of {len(holes)} proposed holes have no local laboratory sample within "
-            f"{metadata['settings']['geochemistry_radius_m']:g} m. Distant geochemistry remains regional context.",
+            f"{metadata['settings']['geochemistry_radius_m']:g} m. Distant geochemistry remains regional context. "
+            f"{int((holes.local_pxrf_samples > 0).sum())} of {len(holes)} have pXRF field-screening samples within that radius; "
+            "pXRF is support evidence and does not enter the score.",
             "Reserves are alternatives to reconsider after the initial holes. Inspect Drill_Programme.qgz or Drill_Programme_3D.html for the spatial evidence and model-support limits.",
         ],
         y - 18,
@@ -92,7 +94,8 @@ def write_report(output, *, holes, metadata, images):
                 f"Primary model interval: {row.target_intercept_from_m:.0f}-{row.target_intercept_to_m:.0f} m downhole. "
                 f"Inclination basis: {row.inclination_basis}.",
                 row.target_rationale,
-                f"Local laboratory samples: {row.local_lab_samples}. Nearest analytical station: {row.nearest_sample_id}, "
+                f"Local laboratory samples: {row.local_lab_samples}. Local pXRF screening samples: {row.local_pxrf_samples} "
+                f"({row.anomalous_pxrf_samples} above the pXRF field fence). Nearest analytical station: {row.nearest_sample_id}, "
                 f"{row.nearest_sample_distance_m:.0f} m from the aim. Perturbation intersections: {row.perturbation_hits}/{row.perturbation_cases}; "
                 f"minimum supported intersection {row.perturbation_min_intersection_m:.0f} m. This is not a probability.",
             ],

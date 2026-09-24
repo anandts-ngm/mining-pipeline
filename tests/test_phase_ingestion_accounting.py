@@ -22,7 +22,7 @@ from mining_pipeline.phases.phase08_orientation_geochem import (
 
 
 class _PXRFContext:
-    config = SimpleNamespace(target_epsg=32647)
+    config = SimpleNamespace(target_epsg=32647, paths=SimpleNamespace(phase06_pxrf_campaign=None))
 
     @staticmethod
     def data_name(description, *, ext, **_kwargs):

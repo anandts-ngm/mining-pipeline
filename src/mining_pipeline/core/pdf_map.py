@@ -412,6 +412,8 @@ def layers_from_geopackages(packages: Iterable[Path]) -> tuple[MapLayer, ...]:
         package = Path(package)
         for layer_name in fiona.listlayers(package):
             frame = vector_io.read_layer(package, layer_name)
+            if not hasattr(frame, "geometry"):
+                continue
             geometries = tuple(
                 geometry for geometry in frame.geometry if _usable_geometry(geometry)
             )

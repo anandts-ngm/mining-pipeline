@@ -111,20 +111,25 @@ class Phase06ReconPXRF(Phase):
             return result
 
         capture_root = ctx.config.phase06_capture_root
+        dataset = None
         if capture_root is None or not Path(capture_root).is_dir():
-            raise Phase06DataError(
-                "Phase 06 needs paths.phase06_capture_source to point at the QField archive set "
-                f"(configured: {capture_root!r})"
+            if not ctx.config.paths.phase06_pxrf_campaign:
+                raise Phase06DataError(
+                    "Phase 06 needs paths.phase06_capture_source to point at the QField archive set "
+                    f"(configured: {capture_root!r})"
+                )
+            self._notes.append(
+                "No QField captures supplied; configured pXRF campaign processed independently."
             )
-        capture_root = Path(capture_root)
-
-        dataset = self._read_campaign(ctx, capture_root)
-        spatial_outputs = self._write_field_packages(ctx, root, dataset)
+            spatial_outputs = []
+        else:
+            dataset = self._read_campaign(ctx, Path(capture_root))
+            spatial_outputs = self._write_field_packages(ctx, root, dataset)
         for path in spatial_outputs:
             result.add_output(path)
 
         exports = _discover_pxrf_workbooks(ctx.config.phase06_pxrf_roots)
-        if exports:
+        if exports or ctx.config.paths.phase06_pxrf_campaign:
             pxrf_outputs = self._write_pxrf_products(ctx, root, exports)
             for path in pxrf_outputs:
                 result.add_output(path)
@@ -135,7 +140,10 @@ class Phase06ReconPXRF(Phase):
                 "No Vanta export found below the capture set; pXRF screening not attempted."
             )
 
-        result.add_output(self._write_source_inventory(ctx, root, capture_root, dataset, exports))
+        if dataset is not None and capture_root is not None:
+            result.add_output(
+                self._write_source_inventory(ctx, root, capture_root, dataset, exports)
+            )
         result.add_output(self._write_field_map(ctx, root, spatial_outputs))
         result.add_output(self._write_qgis_project(ctx, root, spatial_outputs))
         result.add_output(self._write_qaqc_report(ctx, root))
@@ -241,6 +249,11 @@ class Phase06ReconPXRF(Phase):
 
     def _write_pxrf_products(self, ctx: RunContext, root: Path, exports: list[Path]) -> list[Path]:
         import pandas as pd
+
+        if ctx.config.paths.phase06_pxrf_campaign:
+            from mining_pipeline.phases.pxrf_campaign import write_configured_campaign
+
+            return write_configured_campaign(self, ctx, root)
 
         parsed = []
         written: list[Path] = []
@@ -447,7 +460,13 @@ class Phase06ReconPXRF(Phase):
                     "as ground; a mislabelled control among them would raise the background."
                 )
             )
-        if self._controls_identifiable:
+        if ctx.config.paths.phase06_pxrf_campaign and self._readings:
+            controls.append(
+                report_docx.Paragraph(
+                    "CRM recovery, blank concentrations, duplicate RPD and insertion rates have been assessed against the configured controls and certificates. Results, missing certificates and population-specific screening thresholds are in 03_pXRF_VantaM_Primary/pXRF_Report.pdf and pXRF_Field_Screening_Register.xlsx."
+                )
+            )
+        elif self._controls_identifiable:
             controls.append(
                 report_docx.Paragraph(
                     "Control readings are identified, so CRM, blank and duplicate readings are "
@@ -558,8 +577,11 @@ class Phase06ReconPXRF(Phase):
             anomalous = self._screening[self._screening["anomalies"] > 0]
             if anomalous.empty:
                 screening = report_docx.Paragraph(
-                    "No element exceeded its background threshold. On these readings the ground "
-                    "screened is at background for every element the method measures."
+                    "No sample exceeded a usable background threshold. Elements without a "
+                    "usable threshold remain unassessed."
+                    if self._screening["screenable"].any()
+                    else "No usable background threshold could be established. The available "
+                    "readings cannot establish whether the ground is anomalous."
                 )
             else:
                 screening = report_docx.Paragraph(

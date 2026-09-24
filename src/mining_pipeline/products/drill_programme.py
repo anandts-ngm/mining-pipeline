@@ -132,6 +132,7 @@ def write_delivery(
     for sample_id, frame in chemistry.groupby("sample_id"):
         first = frame.iloc[0]
         lab = frame[frame.method == "laboratory"]
+        field = frame[frame.method == "pxrf"]
         sample_rows.append(
             {
                 "sample_id": sample_id,
@@ -140,6 +141,11 @@ def write_delivery(
                 "anomalous_elements": ", ".join(lab.loc[lab.anomalous, "element"]),
                 "laboratory_results": "; ".join(
                     f"{r.element}: {r.raw_value} {r.unit}" for r in lab.itertuples()
+                ),
+                "pxrf_elements": ", ".join(field.element),
+                "pxrf_anomalous_elements": ", ".join(field.loc[field.anomalous, "element"]),
+                "pxrf_results": "; ".join(
+                    f"{r.element}: {r.raw_value} {r.unit}" for r in field.itertuples()
                 ),
                 "geometry": Point(first.easting, first.northing),
             }
@@ -311,6 +317,10 @@ def write_delivery(
             .extract_surface(algorithm="dataset_surface")
             .triangulate()
         )
+        if metadata.get("integrated_evidence"):
+            from mining_pipeline.core.drilling.surfaces import supported_surface
+
+            surface = supported_surface(volume)
         path = output / f"{volume.name}_Supported_Target.ply"
         surface.save(path)
         points = volume.centres[mask]
@@ -338,7 +348,9 @@ def write_delivery(
             {
                 "path": path,
                 "scope": volume.family,
-                "label": f"{volume.name}: supported cells >= {volume.threshold:.4g}",
+                "label": f"{volume.name}: supported model contour {volume.threshold:.4g}"
+                if metadata.get("integrated_evidence")
+                else f"{volume.name}: supported cells >= {volume.threshold:.4g}",
                 "quantity": "chargeability"
                 if volume.family == "ip"
                 else "mvi_amplitude"
@@ -348,6 +360,9 @@ def write_delivery(
                 "level": volume.threshold,
                 "level_kind": "percentile",
                 "parts": [],
+                "render_method": str(surface.field_data["render_method"][0])
+                if metadata.get("integrated_evidence")
+                else "Boundary of supported target cells",
                 "doi_constrained_fraction": 1.0 if volume.doi_available else None,
             }
         )
@@ -450,6 +465,13 @@ def write_delivery(
                 "stage": r.stage,
                 "azimuth_deg": r.azimuth_deg,
                 "dip_deg": r.dip_deg,
+                "rig": r.rig,
+                "core_size": r.core_size,
+                "source_model": r.source_model,
+                "target_intercept_from_m": r.target_intercept_from_m,
+                "target_intercept_to_m": r.target_intercept_to_m,
+                "path_basis": "Straight planned trajectory; downhole deviation not measured",
+                "elevation_basis": "Common input DEM; proposed collar, not surveyed RL",
             }
         )
     overlay = {
@@ -480,6 +502,11 @@ def write_delivery(
     notes.append(
         f"{no_lab} of {len(holes)} proposed holes have no local laboratory sample within the configured radius. These are geophysical exploration tests."
     )
+    with_pxrf = int((holes.local_pxrf_samples > 0).sum())
+    if with_pxrf:
+        notes.append(
+            f"{with_pxrf} of {len(holes)} proposed holes have pXRF field-screening samples within that radius. pXRF is support evidence: counted per hole, screened against its own field fence, and kept out of the score."
+        )
     from mining_pipeline.products.magnetic_atlas import raster_drape
     from mining_pipeline.products.target_scene import _marker_rings
 
@@ -596,7 +623,7 @@ def write_delivery(
         else ""
     )
     sections = "".join(
-        f'<section><h2>{html.escape(row.drill_hole_id)} - {row.stage}</h2><p>{html.escape(row.target_rationale)}</p><p>Nearest located analytical sample: {html.escape(row.nearest_sample_id)}, {row.nearest_sample_distance_m:,.0f} m from the aim point. Local laboratory samples: {row.local_lab_samples}. Modelled primary interval: {row.target_intercept_from_m:.0f}-{row.target_intercept_to_m:.0f} m downhole.</p><p>Inclination basis: {html.escape(row.inclination_basis)}. Sensitivity check: {row.perturbation_hits}/{row.perturbation_cases} tested trajectories still intersect the supported target; shortest tested intersection {row.perturbation_min_intersection_m:.0f} m. Tests vary one factor at a time: collar +/-25 m, bearing +/-10 degrees, inclination +/-5 degrees. This fraction is not a probability.</p><img src="{image}" alt="Model profile along proposed hole"></section>'
+        f'<section><h2>{html.escape(row.drill_hole_id)} - {row.stage}</h2><p>{html.escape(row.target_rationale)}</p><p>Nearest located analytical sample: {html.escape(row.nearest_sample_id)}, {row.nearest_sample_distance_m:,.0f} m from the aim point. Local laboratory samples: {row.local_lab_samples}. Local pXRF screening samples: {row.local_pxrf_samples} ({row.anomalous_pxrf_samples} above the pXRF field fence; support evidence, not scored). Modelled primary interval: {row.target_intercept_from_m:.0f}-{row.target_intercept_to_m:.0f} m downhole.</p><p>Inclination basis: {html.escape(row.inclination_basis)}. Sensitivity check: {row.perturbation_hits}/{row.perturbation_cases} tested trajectories still intersect the supported target; shortest tested intersection {row.perturbation_min_intersection_m:.0f} m. Tests vary one factor at a time: collar +/-25 m, bearing +/-10 degrees, inclination +/-5 degrees. This fraction is not a probability.</p><img src="{image}" alt="Model profile along proposed hole"></section>'
         for row, image in zip(holes.itertuples(), images, strict=True)
     )
     model_table = (
@@ -618,11 +645,11 @@ def write_delivery(
     )
     document = f"""<!doctype html><html lang="en"><meta charset="utf-8"><title>{html.escape(metadata["project"])} drill programme</title>
 <style>body{{font:16px/1.5 system-ui;margin:40px auto;max-width:1250px;color:#213142;padding:0 25px}}h1,h2{{color:#123b57}}table{{border-collapse:collapse;width:100%;font-size:13px}}th,td{{padding:9px;border-bottom:1px solid #ccd7df;text-align:left}}th{{background:#eaf1f6}}img{{max-width:100%}}section{{margin:38px 0}}a{{color:#0064aa}}.note{{padding:18px;background:#f1f5f8}}</style>
-<h1>{html.escape(metadata["project"])}: proposed drill programme</h1><p>{int((holes.stage == "INITIAL").sum())} initial holes ranked after evaluating located geochemistry and supported magnetic / IP models. {metadata["initial_metres"]:.0f} m initial drilling; {metadata["reserve_metres"]:.0f} m in reserves.</p><p><b>{no_lab} of {len(holes)} proposed holes have no local laboratory sample within {metadata["settings"]["geochemistry_radius_m"]:g} m.</b> The supplied geochemistry was ingested; distant samples do not establish local metal content.</p>
+<h1>{html.escape(metadata["project"])}: proposed drill programme</h1><p>{int((holes.stage == "INITIAL").sum())} initial holes ranked after evaluating located geochemistry and supported magnetic / IP models. {metadata["initial_metres"]:.0f} m initial drilling; {metadata["reserve_metres"]:.0f} m in reserves.</p><p><b>{no_lab} of {len(holes)} proposed holes have no local laboratory sample within {metadata["settings"]["geochemistry_radius_m"]:g} m.</b> The supplied geochemistry was ingested; distant samples do not establish local metal content. {with_pxrf} of {len(holes)} have pXRF field-screening samples within that radius; pXRF is reported per hole and does not enter the score.</p>
 <p><a href="Drill_Programme_3D.html">Open interactive 3D view</a> · <a href="Drill_Programme.qgz">QGIS project</a> · <a href="Drill_Collars.csv">Collar table</a> · <a href="Drill_Programme.json">Inputs and search settings</a></p>
 <div class="note">EPSG:{epsg}. Azimuth is clockwise from grid north; a separate true-bearing column includes meridian convergence. Dip is negative below horizontal. Planned depth is downhole length; vertical drop is shown separately. Collars are proposed metre-rounded locations on the DEM, not surveyed pegs. Modelled intersections are geophysical contrasts, not confirmed mineralisation or true widths.</div>{table}
 <p>The score orders this exploration search only. Magnetic scalar and vector models count as one evidence family; laboratory and pXRF results at the same sample are not independent confirmations. A missing local sample is a data gap, not negative geochemistry. Reserves are alternatives after reviewing initial drilling, not an automatic extra commitment.</p>
-<h2>Evidence used</h2><p>{chemistry.sample_id.nunique()} located analytical samples, including {chemistry.loc[chemistry.method == "laboratory", "sample_id"].nunique()} with laboratory results. {metadata.get("verified_magnetic_sources", 0)} magnetic campaign source files and {metadata.get("verified_ip_sources", 0)} IP campaign source files verified against their processing records. Target thresholds are the configured {metadata["settings"]["target_percentile"]:g}th percentile of supported model cells; they are geophysical thresholds, not assay cutoffs.</p>{model_table}
+<h2>Evidence used</h2><p>{chemistry.sample_id.nunique()} located analytical samples, including {chemistry.loc[chemistry.method == "laboratory", "sample_id"].nunique()} with laboratory results and {chemistry.loc[chemistry.method == "pxrf", "sample_id"].nunique()} with pXRF field-screening results. {metadata.get("verified_magnetic_sources", 0)} magnetic campaign source files and {metadata.get("verified_ip_sources", 0)} IP campaign source files verified against their processing records. Target thresholds are the configured {metadata["settings"]["target_percentile"]:g}th percentile of supported model cells; they are geophysical thresholds, not assay cutoffs.</p>{model_table}
 {sections}{context_table}<h2>Model and operational limits</h2><ul>{"".join("<li>" + html.escape(t) + "</li>" for t in limits)}</ul>
 <p>Planning reference: <a href="https://www.seequent.com/drillhole-planning-tips-for-determining-collar-elevation-and-target-depth-of-large-scale-drilling-campaigns/">Seequent collar elevation and target-depth workflow</a>. Reporting conventions: <a href="https://www.jorc.org/docs/JORC_code_2012.pdf">JORC 2012 Table 1</a>; this programme is not a Mineral Resource statement.</p></html>"""
     (output / "Drill_Programme.html").write_text(document, encoding="utf-8")

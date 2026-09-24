@@ -65,6 +65,29 @@ def _copy_scope(source, destination, old_name, new_name):
                 item.replace(item.with_name(item.name.replace(old_name, new_name)))
 
 
+def _carry_reused_metrics(document, old_document, decisions):
+    """Reused scopes keep the fit and support metrics their inversion produced.
+
+    ``run_inversions`` writes those metrics only for the scopes it inverts, so a refresh that
+    reuses every scope would deliver models whose manifest says nothing about their fit. The
+    old values are carried under the scope's current name; anything this run inverted has
+    already written its own values, which stay.
+    """
+
+    metrics, old_metrics = document["metrics"], old_document["metrics"]
+    for decision in decisions:
+        if decision["action"] != "REUSED":
+            continue
+        old_prefix, new_prefix = decision["previous_scope"] + "_", decision["scope"] + "_"
+        for key, value in old_metrics.items():
+            if key.startswith(old_prefix):
+                metrics.setdefault(new_prefix + key[len(old_prefix) :], value)
+    for key in ("inversion_mode", "inversion_skipped_blocks"):
+        if key in old_metrics:
+            metrics.setdefault(key, old_metrics[key])
+    metrics["inversion_scopes"] = len(decisions)
+
+
 def _campaign(root):
     manifests = list(Path(root).glob("*_Magnetic_Campaign_Manifest_v01.json"))
     if len(manifests) != 1:
@@ -113,6 +136,22 @@ def refresh(campaign: Path, *, previous: Path | None, dem: Path, maximum_observa
         depth_of_investigation=True,
         inversion_observation_selection="block",
     )
+    air = frames["magnetic_observations_10hz"]
+    if air is not None and len(air) and document["status"].startswith("PROVISIONAL"):
+        from mining_pipeline.core.magnetics.workflow import _provisional_inversion_uncertainty
+
+        floor, basis = (
+            (settings.inversion_noise_floor_nt, "explicit inversion noise floor")
+            if settings.inversion_noise_floor_nt is not None
+            else _provisional_inversion_uncertainty(air, document["metrics"])
+        )
+        air["uncertainty_nt"] = np.maximum(air.uncertainty_nt.to_numpy(float), floor)
+        document["metrics"]["provisional_inversion_uncertainty_floor_nt"] = floor
+        document["metrics"]["provisional_inversion_uncertainty_basis"] = basis
+        package = manifest_path.with_name(
+            manifest_path.name.replace("Campaign_Manifest_v01.json", "Campaign_Data_v01.gpkg")
+        )
+        air.to_file(package, layer="magnetic_observations_10hz", driver="GPKG")
     old_scopes = {}
     old_settings = None
     if previous is not None:
@@ -214,7 +253,11 @@ def refresh(campaign: Path, *, previous: Path | None, dem: Path, maximum_observa
             context={
                 "campaign_status": document["status"],
                 "inversion_uncertainty_basis": "block-averaged observations; explicit error floor",
-                "data_gaps": document.get("data_gaps", []),
+                "data_gaps": [
+                    gap
+                    for gap in document.get("data_gaps", [])
+                    if not gap.startswith("No inversion was run:")
+                ],
             },
         )
         document["metrics"].update(metrics)
@@ -224,7 +267,12 @@ def refresh(campaign: Path, *, previous: Path | None, dem: Path, maximum_observa
     (Path(campaign) / "Inversion_Refresh.json").write_text(
         json.dumps(decisions, indent=2) + "\n", encoding="utf-8"
     )
+    if old_settings is not None:
+        _carry_reused_metrics(document, old_document, decisions)
     document["settings"] = asdict(settings)
+    document["data_gaps"] = [
+        gap for gap in document.get("data_gaps", []) if not gap.startswith("No inversion was run:")
+    ]
     document["checks"]["inversion_completed"] = True
     document["stage"] = "INVERSION_READY"
     document["inversion_refresh"] = decisions

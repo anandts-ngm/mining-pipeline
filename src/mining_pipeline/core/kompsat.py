@@ -73,7 +73,7 @@ class KompsatBundleInventoryRecord(BaseModel):
     validation_status: str = "Inventory evidence only"
     limitation: str = (
         "KOMPSAT imagery was not opened, processed, transmitted or published; exact licence "
-        "and technical readiness remain unresolved under METH-READY-002"
+        "and technical readiness were not established by this inventory."
     )
 
     @field_validator("source_run_id", "processing_run_id")
@@ -90,7 +90,7 @@ class KompsatBundleInventoryRecord(BaseModel):
         if not self.inventory_complete:
             raise ValueError("a persisted KOMPSAT inventory record must be complete")
         if self.image_content_opened:
-            raise ValueError("METH-READY-002 inventory must not claim image content was opened")
+            raise ValueError("an inventory record must not claim image content was opened")
         return self
 
 
@@ -198,7 +198,7 @@ class KompsatProcessingRecord(BaseModel):
     format_version: Literal["1.0.0"] = "1.0.0"
     source_run_id: str
     processing_run_id: str
-    authority_basis: Literal["METH-DISC-074"] = "METH-DISC-074"
+    authority_basis: Literal["phase02_processing.json", "METH-DISC-074"] = "phase02_processing.json"
     processing_status: Literal["completed-local-support-evidence"] = (
         "completed-local-support-evidence"
     )
@@ -235,7 +235,7 @@ class KompsatProcessingRecord(BaseModel):
         if any(not item.rpc_present for item in self.source_assets):
             raise ValueError("every processed KOMPSAT source must expose RPC metadata")
         if self.external_egress_allowed or self.external_publication_allowed:
-            raise ValueError("METH-DISC-074 does not authorize external KOMPSAT distribution")
+            raise ValueError("The processing contract does not allow external KOMPSAT distribution")
         return self
 
 

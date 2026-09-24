@@ -229,6 +229,8 @@ class PathsConfig(BaseModel):
     #: A list because the instrument's raw exports and the processed QA/QC workbook are filed
     #: apart, and the QA/QC classification only exists in the latter.
     phase06_pxrf_sources: tuple[Path, ...] = ()
+    phase06_pxrf_campaign: Path | None = None
+    phase06_pxrf_input_root: Path | None = None
     #: The sampling journal workbook (one file: the project's "all sampling" register).
     phase07_journal_source: Path | None = None
     #: The geochemistry tree - lab submissions and SGS certificates live under it.
@@ -715,6 +717,8 @@ class ProjectConfig(BaseModel):
                 paths.pop("phase06_source", None)
                 paths.pop("phase06_capture_source", None)
                 paths.pop("phase06_pxrf_sources", None)
+                paths.pop("phase06_pxrf_campaign", None)
+                paths.pop("phase06_pxrf_input_root", None)
                 paths.pop("phase07_journal_source", None)
                 paths.pop("phase07_geochem_source", None)
                 paths.pop("phase07_photo_source", None)

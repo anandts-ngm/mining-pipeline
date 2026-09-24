@@ -1,22 +1,8 @@
-"""ASTER L1B alteration processing (Phase 02 frozen support-evidence algorithm).
+"""ASTER L1B band ratios, anomaly thresholds and weighted target polygons.
 
-The exact master requires HDF import, band extraction, UTM47 projection, indices, separate raw
-scores/classes/binary masks, and support-only QA/QC outputs. This module retains the repository's
-historical numeric implementation for reproducibility: HDF4 band extraction → EPSG:32647 GCP
-warp → common 30 m analysis grid → band-ratio alteration indices → mean + k·σ anomaly binaries
-→ weighted porphyry target score → target polygons. The unlocated standalone ASTER SOP is
-obsolete under METH-DISC-063, so this module does not claim independent reproduction of that
-document or its historical reference outputs.
-
-The HDF4 → GeoTIFF step needs a GDAL build with the **HDF4 driver**, which the pip rasterio
-wheel lacks. We shell out to a QGIS-bundled ``gdalwarp`` (discovered via
-``MINING_PIPELINE_GDAL_BIN`` or the standard QGIS/OSGeo4W install paths) for that one step and do
-everything else in rasterio/numpy. Callers must degrade to the method note when
-:func:`find_hdf4_gdalwarp` returns ``None`` or :class:`AsterError` is raised.
-
-Every output is **support evidence only — not ore proof** (invariant #8). The parameters are
-frozen repository constants from historical decisions METH-DISC-020/021, exposed on
-:class:`AsterParams` so any future tuning requires an explicit versioned methodology decision.
+HDF4 extraction uses an HDF4-capable GDAL installation; subsequent analysis uses
+rasterio/numpy. Parameters and the statistics AOI are explicit so thresholding is
+reproducible. Spectral targets are exploration evidence, not mineral assays.
 """
 
 from __future__ import annotations
@@ -241,7 +227,7 @@ def score_targets(
     """Frozen anomaly binaries plus the weighted porphyry support score.
 
     ``stats_mask`` restricts the mean/σ **statistics** to an AOI. The frozen
-    METH-DISC-021 basis is the licence-area subset (the 5 km buffer); the resulting threshold
+    statistics basis is the licence-area subset (the 5 km buffer); the resulting threshold
     is still applied to the whole scene so the score keeps its district context.
     ``stats_basis`` labels the basis in the stats rows. Returns ``(binaries, score,
     stats_rows)``; score is uint8 with 255 = nodata (outside the imaged swath).

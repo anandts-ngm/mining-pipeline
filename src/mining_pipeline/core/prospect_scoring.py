@@ -448,7 +448,10 @@ def resolve_phase04_activation(
     _verify_file(reference_root, candidate.reference_set)
     _verify_file(reference_root, candidate.calibration_report)
     contract = load_phase04_migration_contract()
-    if candidate.methodology_authority_sha256 != contract.authority_sha256:
+    if candidate.methodology_authority_sha256 not in (
+        contract.authority_sha256,
+        *contract.compatible_authority_sha256s,
+    ):
         raise Phase04AuthoritativeError("activation candidate methodology authority changed")
     reviews = tuple(load_phase04_activation_review(path) for path in review_paths)
     if len(reviews) != 2 or {item.reviewer_role for item in reviews} != {

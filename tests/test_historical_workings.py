@@ -13,6 +13,74 @@ from mining_pipeline.core import historical_workings as hw
 EPSG = 32649
 
 
+def test_scene_assays_preserve_species_methods_blanks_and_exact_hole_identity():
+    samples = pd.DataFrame(
+        [
+            {
+                "hole_id": "A-1",
+                "sample_id": "S1",
+                "from_m": 10,
+                "to_m": 12,
+                "cu_pct": 0.0,
+                "w_pct": 0.28,
+                "cu_chem_pct": 0.07,
+                "column_order": "Cu | WO3",
+                "qa_note": "side annotation; verify",
+                "ocr_raw": "WO3=0.28",
+            },
+            {
+                "hole_id": "A-1",
+                "sample_id": "S2",
+                "from_m": 12,
+                "to_m": 14,
+                "cu_pct": np.nan,
+                "w_pct": 0.1,
+                "column_order": "Cu | W",
+            },
+            {"hole_id": "B-1", "sample_id": "S3", "cu_pct": 99.0},
+        ]
+    )
+    lithology = pd.DataFrame(
+        [
+            {
+                "hole_id": "A-1",
+                "from_m": 0,
+                "to_m": 14,
+                "description": "Logged granodiorite",
+                "qa_note": "boundary approximate",
+            }
+        ]
+    )
+    support = hw.HistoricalWorkings(
+        collars=pd.DataFrame(
+            [
+                {"hole_id": "A-1", "register_note": "check source"},
+                {"hole_id": "B-1"},
+                {"hole_id": "C-1"},
+            ]
+        ),
+        traces=None,
+        samples=samples,
+        lithology=lithology,
+    )
+    details = hw.scene_hole_records(support)
+    json.dumps(details, allow_nan=False)
+    first = details["A-1"]
+    channels = {c["label"]: c for c in first["assay_channels"]}
+    assert channels["Cu (copper)"]["maximum"] == 0.0
+    assert channels["Cu (copper)"]["records"] == 1
+    assert channels["Cu (copper) | chemical"]["maximum"] == 0.07
+    assert channels["WO3 (tungsten trioxide) | source label"]["maximum"] == 0.28
+    assert channels["W (tungsten)"]["maximum"] == 0.1
+    peak = channels["WO3 (tungsten trioxide) | source label"]["peak"]
+    assert peak["sample_id"] == "S1" and peak["from_m"] == 10 and peak["to_m"] == 12
+    assert peak["qa_note"] == "side annotation; verify" and peak["ocr_raw"] == "WO3=0.28"
+    assert "cu_pct" not in first["samples"][1]
+    assert first["lithology"][0]["description"] == "Logged granodiorite"
+    assert details["C-1"]["samples"] == [] and details["C-1"]["assay_channels"] == []
+    assert details["B-1"]["assay_channels"][0]["maximum"] == 99.0
+
+
 def _register(path):
     """A converted register workbook with the converter's layout: title row, blank row, headers."""
 
@@ -392,9 +460,11 @@ def test_sources_are_discovered_joined_on_the_hole_number_and_written(tmp_path):
     holes = hw.scene_drillholes(loaded, bounds)
     assert [h["label"] for h in holes] == ["C01 306 m", "C9 101 m"]
     assert holes[0]["z"] == 1_000.0 and holes[0]["depth_m"] == 305.9
+    assert len(holes[0]["historical"]["samples"]) == 2
+    assert holes[0]["historical"]["assay_channels"][0]["maximum"] == pytest.approx(0.12)
     assert (
         "2 lithology intervals, 2 samples" in holes[0]["title"]
-        and "peak Cu 0.12 %" in holes[0]["title"]
+        and "Cu (copper) 0.12 %" in holes[0]["title"]
     )
     overlays = hw.scene_overlays(loaded, bounds)
     assert len(overlays) == 1 and overlays[0]["title"] == support.title

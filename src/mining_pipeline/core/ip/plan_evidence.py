@@ -20,12 +20,28 @@ def prepare(
     if not evidence:
         return None
     epsg = int(spec["epsg"])
-    result = {"rasters": [], "frames": {}, "metadata": {}}
-    if evidence.get("aster"):
+    from mining_pipeline.core.ip import evidence_cache
+
+    result: evidence_cache.StaticEvidence = {"rasters": [], "frames": {}, "metadata": {}}
+    static_sources = []
+
+    def static_fingerprint(path, role):
+        fingerprint(path, role)
+        static_sources.append(
+            {"path": str(path), "role": role, "sha256": evidence_cache.digest(path)}
+        )
+
+    if evidence.get("reuse_static_evidence"):
+        result = evidence_cache.load(
+            resolve(evidence["reuse_static_evidence"]), output, spec, fingerprint, resolve=resolve
+        )
+    elif evidence.get("aster"):
         config = evidence["aster"]
         scene, buffer_path = resolve(config["scene"]), resolve(config["analysis_boundary"])
-        fingerprint(scene, "ASTER L1B source scene")
-        fingerprint(buffer_path, "spectral analysis boundary")
+        static_fingerprint(scene, "ASTER L1B source scene")
+        static_fingerprint(buffer_path, "spectral analysis boundary")
+        static_fingerprint(resolve(spec["boundary"]["path"]), "licence boundary")
+        static_fingerprint(resolve(spec["samples"]["path"]), "located laboratory results")
         buffer = to_target_crs(read_boundary(buffer_path), epsg)
         if not buffer.geometry.union_all().buffer(1).covers(boundary.geometry.union_all()):
             raise ValueError("spectral analysis boundary does not contain the licence")
@@ -41,15 +57,6 @@ def prepare(
         result["rasters"].extend(rasters)
         result["frames"].update(analysis_boundary=buffer, alteration_hypothesis=alterations)
         result["metadata"]["aster"] = metadata
-        for index, target in targets.iterrows():
-            intersecting = alterations[alterations.intersects(target.geometry)]
-            targets.loc[index, "aster_hypotheses"] = len(intersecting)
-            targets.loc[index, "aster_overlap_ha"] = (
-                intersecting.geometry.intersection(target.geometry).area.sum() / 10000
-            )
-        targets["aster_role"] = (
-            "Spectral reconnaissance context; not an independently validated alteration score"
-        )
         if evidence.get("geological_mapping"):
             from mining_pipeline.core.aster_geology import build_mapping
 
@@ -60,7 +67,7 @@ def prepare(
                 epsg=epsg,
                 spec=evidence["geological_mapping"],
                 resolve=resolve,
-                fingerprint=fingerprint,
+                fingerprint=static_fingerprint,
                 anomaly_samples=samples[
                     true_flags(samples.ip_metal_anomaly) & true_flags(samples.bedrock_sample)
                 ]
@@ -70,8 +77,20 @@ def prepare(
             result["rasters"].extend(products)
             result["frames"].update(frames)
             result["metadata"]["geological_mapping"] = geology
+        evidence_cache.save(output, result, spec, static_sources, resolve=resolve)
     elif evidence.get("geological_mapping"):
         raise ValueError("geological mapping requires configured ASTER source products")
+    if "alteration_hypothesis" in result["frames"]:
+        alterations = result["frames"]["alteration_hypothesis"]
+        for index, target in targets.iterrows():
+            intersecting = alterations[alterations.intersects(target.geometry)]
+            targets.loc[index, "aster_hypotheses"] = len(intersecting)
+            targets.loc[index, "aster_overlap_ha"] = (
+                intersecting.geometry.intersection(target.geometry).area.sum() / 10000
+            )
+        targets["aster_role"] = (
+            "Spectral reconnaissance context; not an independently validated alteration score"
+        )
     if evidence.get("magnetic_grid"):
         source = resolve(evidence["magnetic_grid"])
         fingerprint(source, "measured magnetic residual grid for tilt derivative")

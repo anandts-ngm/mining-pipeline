@@ -46,6 +46,58 @@ def test_snapshot_is_content_bound_and_cache_invalidates(tmp_path):
     assert changed.entries[0].sha256 != first.entries[0].sha256
 
 
+def test_phase06_campaign_snapshots_exact_sources_and_references(project):
+    from mining_pipeline.core.pxrf_campaign.contracts import (
+        CampaignSpec,
+        Population,
+        Source,
+        TableSource,
+    )
+    from mining_pipeline.phases.phase06_recon_pxrf import Phase06ReconPXRF
+
+    config, register, tmp_path = project
+    root = tmp_path / "pxrf_input"
+    root.mkdir()
+    for name in ("primary.xlsx", "qa.xlsx", "reference.csv", "controls.csv", "certificates.csv"):
+        (root / name).write_bytes(b"input identity only; not parsed by discovery")
+    spec = CampaignSpec(
+        name="Test",
+        epsg=config.target_epsg,
+        input_root=root,
+        populations=(
+            Population(
+                id="area",
+                name="Area",
+                sources=(
+                    Source(id="primary", path=root / "primary.xlsx"),
+                    Source(id="qa", path=root / "qa.xlsx", role="qa"),
+                ),
+                reference_samples=TableSource(path=root / "reference.csv"),
+                control_register=TableSource(path=root / "controls.csv"),
+            ),
+        ),
+        certificates=TableSource(path=root / "certificates.csv"),
+    )
+    spec_path = tmp_path / "pxrf.json"
+    spec_path.write_text(spec.model_dump_json(), encoding="utf8")
+    configured = config.model_copy(
+        update={
+            "paths": config.paths.model_copy(
+                update={"phase06_pxrf_campaign": spec_path, "phase06_capture_source": None}
+            )
+        }
+    )
+    candidates = phase_input_candidates(
+        configured, register, Phase06ReconPXRF(), raw_index={}, dry_run=False
+    )
+    selected = {
+        candidate.path
+        for candidate in candidates
+        if candidate.source_key == "phase06_pxrf_campaign"
+    }
+    assert selected == {spec_path, *root.iterdir()}
+
+
 def test_hash_cache_does_not_reuse_unsafe_windows_metadata(tmp_path, monkeypatch):
     import mining_pipeline.engine.input_snapshot as snapshot_module
 

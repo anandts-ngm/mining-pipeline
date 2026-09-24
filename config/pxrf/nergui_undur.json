@@ -1,0 +1,129 @@
+{
+  "schema_version": 1,
+  "name": "Nergui Undur pXRF",
+  "epsg": 32649,
+  "elements": [
+    "Cu",
+    "Mo",
+    "W",
+    "Pb",
+    "Zn",
+    "As",
+    "Au",
+    "Ag",
+    "Sn",
+    "Bi",
+    "Sb",
+    "Mn",
+    "Fe",
+    "S"
+  ],
+  "populations": [
+    {
+      "id": "zuun",
+      "name": "Zuun",
+      "sources": [
+        {
+          "id": "merged",
+          "path": "3. Field Geology & Surface Sampling/01. Raw Data Collection/2026/05. Field pXRF Data/01. Instrument Exports/Whole Area/Vanta/Vanta_Rawdata_NU_ZN_Merged.xlsx",
+          "instrument": "Vanta",
+          "crosswalk_column": "Unnamed: 323",
+          "crosswalk_status_column": "Unnamed: 324"
+        },
+        {
+          "id": "csv_export",
+          "path": "3. Field Geology & Surface Sampling/01. Raw Data Collection/2026/05. Field pXRF Data/01. Instrument Exports/Zuun/Vanta/Vanta_Rawdata_NU_ZN.csv",
+          "role": "subset"
+        },
+        {
+          "id": "new_export",
+          "path": "3. Field Geology & Surface Sampling/01. Raw Data Collection/2026/05. Field pXRF Data/01. Instrument Exports/Zuun/Vanta/Vanta_Rawdata_NU_ZN_New.xlsx",
+          "role": "subset"
+        }
+      ],
+      "control_register": {
+        "path": "4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/04. Validation Workspace/Urtiin Gol/UT_FINAL_GEOCHEMISTRY/02_Laboratory_QAQC/00_CRM_Certificates/Supporting_Traceability/Movement of Standard and Blank Samples.csv",
+        "columns": {
+          "kind": "QA/QC дээжийн төрөл",
+          "code": "QA/QC дээжийн код"
+        }
+      },
+      "control_kind_values": {
+        "Стандарт": "crm",
+        "Бланк": "blank"
+      },
+      "control_code_prefix": "OREAS CRM ",
+      "control_aliases": {
+        "502d1": "502d",
+        "502d$": "502d"
+      }
+    },
+    {
+      "id": "kheseg_uul",
+      "name": "Kheseg Uul",
+      "reference_samples": {
+        "path": "4. Geochemistry/4.2 Laboratory Geochemistry/01. Inputs & Submissions/01. Assay Selection & Submission Planning/2026/Kheseg Uul/Submission Drafts/NU26_HU_SGS_Soil_155_Master_FINAL_20260910.xlsx",
+        "sheet": "Soil_Register_Full",
+        "columns": {"sample_id":"Sample ID", "Cu_ppm":"pXRF Cu ppm", "Pb_ppm":"pXRF Pb ppm", "Zn_ppm":"pXRF Zn ppm", "Ag_ppm":"pXRF Ag ppm", "As_ppm":"pXRF As ppm", "Mo_ppm":"pXRF Mo ppm", "Sn_ppm":"pXRF Sn ppm"}
+      },
+      "sources": [
+        {
+          "id": "located",
+          "sheet": "Нэгдсэн_хүснэгт",
+          "path": "3. Field Geology & Surface Sampling/01. Raw Data Collection/2026/05. Field pXRF Data/01. Instrument Exports/Kheseg Uul/Bruker/NU26_XRF_Kheseg_uul_20260908.xlsx",
+          "native_unit": "%",
+          "unit_basis": "Instrument report declares trace wt.%; conversion to ppm agrees with seven elements in all 333 matched Soil_Register_Full rows of NU26_HU_SGS_Soil_155_Master_FINAL_20260910.xlsx.",
+          "instrument": "Bruker"
+        },
+        {
+          "id": "raw_controls",
+          "sheet": "Бүх_хэмжилт_raw",
+          "role": "qa",
+          "metadata_columns": {
+            "Төрөл": "qa_type",
+            "Огноо": "measured_at",
+            "Нэр": "info",
+            "Method": "method"
+          },
+          "path": "3. Field Geology & Surface Sampling/01. Raw Data Collection/2026/05. Field pXRF Data/01. Instrument Exports/Kheseg Uul/Bruker/NU26_XRF_Kheseg_uul_20260908.xlsx",
+          "native_unit": "%",
+          "unit_basis": "Instrument report declares trace wt.%; conversion to ppm agrees with seven elements in all 333 matched Soil_Register_Full rows of NU26_HU_SGS_Soil_155_Master_FINAL_20260910.xlsx.",
+          "instrument": "Bruker"
+        }
+      ],
+      "duplicate_parent_pattern": "^(.*)-(?:DUB|DU)$",
+      "duplicate_parent_replacement": "\\1-SS",
+      "control_register": {
+        "path": "4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/04. Validation Workspace/Urtiin Gol/UT_FINAL_GEOCHEMISTRY/02_Laboratory_QAQC/00_CRM_Certificates/Supporting_Traceability/Movement of Standard and Blank Samples.csv",
+        "columns": {
+          "kind": "QA/QC дээжийн төрөл",
+          "code": "QA/QC дээжийн код"
+        }
+      },
+      "control_kind_values": {
+        "Стандарт": "crm",
+        "Бланк": "blank"
+      },
+      "control_code_prefix": "OREAS CRM ",
+      "control_aliases": {
+        "502d1": "502d",
+        "502d$": "502d"
+      }
+    }
+  ],
+  "certificates": {
+    "path": "4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/04. Validation Workspace/Urtiin Gol/UT_FINAL_GEOCHEMISTRY/02_Laboratory_QAQC/02A_UB125399_UB125400_Detailed_QAQC_Supporting/01_Core_Reports_and_Tables/Geochemical_QAQC_UB125399_UB125400.xlsx",
+    "sheet": "CRM_Certificates",
+    "columns": {
+      "code": "CRM",
+      "element": "Element",
+      "unit": "Unit",
+      "value": "Certified_Value",
+      "bounded": "Certified_Less_Than",
+      "low": "Acceptance_Low",
+      "high": "Acceptance_High",
+      "certificate": "Source_File"
+    }
+  },
+  "certificate_code_prefix": "OREAS"
+}

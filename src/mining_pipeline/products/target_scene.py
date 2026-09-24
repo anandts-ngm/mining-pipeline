@@ -351,6 +351,12 @@ def _marker_rings(frame, *, label_column: str | None, title_column: str | None, 
         half = MARKER_HALF_M
         ring = {
             "cls": key,
+            "attributes": {
+                column: value
+                for column, value in zip(frame.columns, row[1:], strict=True)
+                if column not in {"Index", "geometry"}
+                and isinstance(value, (str, int, float, bool))
+            },
             "pts": [
                 [x - half, y - half],
                 [x + half, y - half],
@@ -461,7 +467,15 @@ def _polygon_rings(frame, key: str, *, label_of=None):
         for ring in _rings(geometry):
             if len(ring) < 2:
                 continue
-            entry = {"cls": key, "pts": [[float(x), float(y)] for x, y in ring]}
+            entry = {
+                "cls": key,
+                "pts": [[float(x), float(y)] for x, y in ring],
+                "attributes": {
+                    column: value
+                    for column, value in zip(frame.columns, row[1:], strict=True)
+                    if column != "geometry" and isinstance(value, (str, int, float, bool))
+                },
+            }
             if label_of is not None and not labelled:
                 label, title = label_of(row)
                 if label:

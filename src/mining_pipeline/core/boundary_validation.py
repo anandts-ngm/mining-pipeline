@@ -544,7 +544,7 @@ def create_boundary_validation_record(
         limitations=(
             "Deterministic measurements do not constitute scientific or administrative acceptance.",
             "The licence boundary is administrative context and is not mineral evidence.",
-            "METH-READY-005 remains unresolved until trusted acceptance records from both required reviewer roles are resolved.",
+            "Qualified acceptance requires trusted records from both required reviewer roles.",
         ),
     )
 

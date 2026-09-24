@@ -96,12 +96,8 @@ artifacts/
 *.xls
 *.xlsm
 *.ods
-# Word sources are ignored by default. The reviewed methodology snapshot under
-# docs/methodology is an exact path-and-hash exception enforced by repository policy.
+# Source documents and generated office artifacts stay outside Git.
 *.docx
-!docs/methodology/
-!docs/methodology/**/
-!docs/methodology/**/*.docx
 *.doc
 *.docm
 *.odt
@@ -189,12 +185,6 @@ coverage.xml
 .vscode/
 .DS_Store
 Thumbs.db
-
-# Working product catalogue. Tracked Markdown is restricted to AGENTS.md and the
-# byte-pinned methodology mirrors (see tests/test_pr1_scope.py). Ignored wherever it
-# lives: it was moved once already and a path-specific rule silently stopped applying.
-docs/phase05_products.md
-docs/**/phase05_products.md
 
 # Scratch renders and headless QGIS validation scripts written during visual QA.
 tmp/

@@ -426,7 +426,8 @@ def write_report(output_dir, project_name, prefix, run_id, state, ground=None):
             "airborne_sources_with_production_lines",
             "airborne_sources_without_production_lines",
             "production_lines",
-            "observations_10hz",
+            "observations_total",
+            "point_survey_retained_observations",
             "survey_axes_deg",
             "outside_licence_removed",
             "median_agl_m",
@@ -651,7 +652,9 @@ def write_qgis(
             styled_layers.append(replace(layer, visible=False, read_only=True))
             continue
         if layer.name == "Magnetic Observations 10Hz":
-            styled_layers.extend(_base_correction_qgis_layers(layer))
+            styled_layers.extend(
+                _base_correction_qgis_layers(replace(layer, name="Magnetic observations"))
+            )
             continue
         package_stem = Path(layer.source.partition("|")[0]).stem
         package = package_by_stem.get(package_stem)

@@ -46,7 +46,7 @@ def test_help_lists_stable_core_commands() -> None:
         "list",
         "info",
         "validate",
-        "methodology-status",
+        "workflow-catalog",
         "phase00",
         "phase99",
     ):

@@ -22,10 +22,6 @@ currently configured:
     artsat, buduunkhad, darkhan_suujiin_khudag, khetsuu_khutul, nergui_undur,
     nergui_undur-sant, nudengiin_khar
 
-The methodology guides under docs/methodology/ were supplied for the first area and are
-kept as the byte-pinned historical record; the operational methodology that governs every
-area lives in docs_v2/.
-
 Installation
 ------------
 Python 3.11 or 3.12. From the repository root:
@@ -42,7 +38,6 @@ Command-line entry points
     mining-pipeline info --config config/areas/<area>.json
     mining-pipeline validate --config config/areas/<area>.json
     mining-pipeline workflow-catalog
-    mining-pipeline methodology-status
     mining-pipeline run --config config/areas/<area>.json
     mining-pipeline results --run-id RUN_ID
     mining-pipeline publish --run-id RUN_ID
@@ -61,9 +56,9 @@ beside the magnetics are carried as geophysical support.
 Where things live
 -----------------
 - AGENTS.md defines repository execution and safety requirements.
-- docs_v2/ is the governing operational methodology.
-- config/methodology/ contains typed runtime methodology controls.
-- docs/methodology/ preserves historical source detail and provenance.
+- src/mining_pipeline/ contains executable workflows, domain algorithms and renderers.
+- config/methodology/ contains active numerical and execution contracts.
+- tests/ verifies scientific behavior, data handling and deliverable integrity.
 - Raw geological data and production outputs live outside Git.
 - Sealed run products live under work/runs; current is a compatibility view.
 - ``mining-pipeline results`` creates the operator-facing results/latest view from

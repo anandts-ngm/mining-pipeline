@@ -93,8 +93,28 @@ def phase_input_candidates(
                 selection_reason="attachment-only sidecar; Phase 06 reads QField database archives",
             )
         )
-        for index, root in enumerate(config.phase06_pxrf_roots, start=1):
-            candidates.extend(_pxrf_candidates(f"phase06_pxrf:{index}", root))
+        if config.paths.phase06_pxrf_campaign:
+            from mining_pipeline.core.pxrf_campaign import load_spec
+            from mining_pipeline.core.pxrf_campaign.ingest import resolve
+
+            campaign_path = config._resolve(config.paths.phase06_pxrf_campaign)
+            input_root = config.paths.phase06_pxrf_input_root
+            spec = load_spec(
+                campaign_path, input_root=config._resolve(input_root) if input_root else None
+            )
+            selected = {campaign_path}
+            for population in spec.populations:
+                selected.update(resolve(spec, source.path) for source in population.sources)
+                for source in (population.control_register, population.reference_samples):
+                    if source:
+                        selected.add(resolve(spec, source.path))
+            if spec.certificates:
+                selected.add(resolve(spec, spec.certificates.path))
+            for path in sorted(selected):
+                candidates.extend(_exact_candidate("phase06_pxrf_campaign", path))
+        else:
+            for index, root in enumerate(config.phase06_pxrf_roots, start=1):
+                candidates.extend(_pxrf_candidates(f"phase06_pxrf:{index}", root))
     elif phase.id == "07":
         candidates.extend(_exact_candidate("phase07_journal", config.phase07_journal_root))
         candidates.extend(

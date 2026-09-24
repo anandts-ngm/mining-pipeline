@@ -7,8 +7,7 @@ manifest-authorized evidence, builds the CMCS 5/10/20/25 km context, assembles t
 georeference acceptance, source interpretation, the 03A assessment and scientific
 handoff; those workflows do not invent the qualified human decisions required by the methodology.
 
-Follows the adopted requirements in ``config/methodology/phase03.json`` and the approved external
-methodology. Every Phase 03 output is **historical / contextual / preliminary support only — not
+Every Phase 03 output is **historical / contextual / preliminary support only — not
 decision-grade, not ore proof**:
 each feature records ``validation_status = "Historical only"`` and a ``limitation`` note;
 CMCS/MRPAM buffer hits are stamped "Context only — not proof of mineralization inside
@@ -2270,8 +2269,7 @@ class Phase03GeologySynthesis(Phase):
             decision=Decision.PENDING,
             note=(
                 "Source/target CRS, GCPs, transformation, residual/RMSE and derivative hashes are "
-                "recorded when available; missing control evidence remains an accuracy data gap "
-                "under METH-DISC-076."
+                "recorded when available; missing control evidence remains an accuracy data gap."
             ),
         )
         report.add(
@@ -2281,7 +2279,7 @@ class Phase03GeologySynthesis(Phase):
             note=(
                 "Exact bundle/derivative identity, parse, CRS, topology, measurements and buffers "
                 "must pass deterministic validation; a separate reviewer attestation is optional "
-                "for automated execution under METH-DISC-076."
+                "for automated execution."
             ),
         )
         report.add(

@@ -1,9 +1,4 @@
-"""Runtime execution modes and narrowly scoped authorization records.
-
-The methodology readiness registry remains a planning/evidence view.  This module loads the
-separate execution-policy contract that translates the current implementation state and open
-readiness obligations into conservative runtime permissions.
-"""
+"""Runtime execution modes and narrowly scoped authorization records."""
 
 from __future__ import annotations
 
@@ -52,37 +47,20 @@ class AuthorizationAction(StrEnum):
     DATA_GAP_ACKNOWLEDGEMENT = "DataGapAcknowledgement"
 
 
-class BlockedExecutionMode(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    mode: ExecutionMode
-    readiness_ids: tuple[str, ...] = Field(min_length=1)
-
-    @model_validator(mode="after")
-    def _valid_block(self) -> BlockedExecutionMode:
-        if self.mode in {ExecutionMode.SCAFFOLD, ExecutionMode.PUBLICATION}:
-            raise ValueError("scaffold/publication cannot be a blocked real phase mode")
-        if len(set(self.readiness_ids)) != len(self.readiness_ids):
-            raise ValueError("blocked execution mode repeats readiness IDs")
-        return self
-
-
 class PhaseExecutionPolicy(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     phase_id: str = Field(pattern=r"^(?:0[0-9]|1[01]|99)$")
     default_real_mode: ExecutionMode | None
     permitted_real_modes: tuple[ExecutionMode, ...]
-    blocked_modes: tuple[BlockedExecutionMode, ...]
+    # Retain the empty field when reading existing execution-policy records.
+    blocked_modes: tuple[()] = ()
 
     @model_validator(mode="after")
     def _coherent_modes(self) -> PhaseExecutionPolicy:
         permitted = self.permitted_real_modes
-        blocked = tuple(item.mode for item in self.blocked_modes)
-        if len(set(permitted)) != len(permitted) or len(set(blocked)) != len(blocked):
+        if len(set(permitted)) != len(permitted):
             raise ValueError("phase execution policy repeats a mode")
-        if set(permitted) & set(blocked):
-            raise ValueError("phase execution mode cannot be both permitted and blocked")
         if any(mode is ExecutionMode.PUBLICATION for mode in permitted):
             raise ValueError("publication is an operation, not a phase execution mode")
         if self.default_real_mode is None:
@@ -359,19 +337,7 @@ def load_execution_policy() -> ExecutionPolicyRegistry:
             "current execution policy cannot list its own hash as historical"
         )
 
-    # Import locally so the methodology models remain independent of runtime policy code.
-    from mining_pipeline.core.methodology import load_automation_readiness
-
-    readiness = {item.obligation_id: item for item in load_automation_readiness().obligations}
     policies = {item.phase_id: item for item in registry.phase_policies}
-    for phase in registry.phase_policies:
-        for blocked in phase.blocked_modes:
-            for identity in blocked.readiness_ids:
-                obligation = readiness.get(identity)
-                if obligation is None or phase.phase_id not in obligation.affected_phases:
-                    raise ExecutionPolicyError(
-                        "execution policy references an inapplicable readiness obligation"
-                    )
     for control in registry.operational_exception_controls:
         if not set(control.permitted_modes) <= set(policies[control.phase_id].permitted_real_modes):
             raise ExecutionPolicyError(
@@ -415,12 +381,6 @@ def resolve_execution_policy(
             if mode is None:
                 raise ExecutionPolicyError(f"Phase {phase_id} has no real execution mode")
             if mode not in policy.permitted_real_modes:
-                blocked = next((item for item in policy.blocked_modes if item.mode is mode), None)
-                if blocked is not None:
-                    raise ExecutionPolicyError(
-                        f"Phase {phase_id} {mode.value} mode is blocked by open readiness "
-                        f"obligations: {list(blocked.readiness_ids)}"
-                    )
                 raise ExecutionPolicyError(f"Phase {phase_id} does not implement {mode.value} mode")
         bindings.append(PhaseModeBinding(phase_id=phase_id, execution_mode=mode))
 

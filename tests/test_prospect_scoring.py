@@ -252,9 +252,11 @@ def test_positive_score_requires_exact_evidence_identity() -> None:
         )
 
 
+@pytest.mark.parametrize("authority_identity", ["current", "legacy", "unknown"])
 def test_phase04_activation_and_output_path_are_review_bound(
     tmp_path: Path,
     monkeypatch,
+    authority_identity: str,
 ) -> None:
     roots = _roots(tmp_path)
     run_id = "phase04-run"
@@ -276,7 +278,25 @@ def test_phase04_activation_and_output_path_are_review_bound(
         limitations=("Calibration applies only to the bound reference set.",),
     )
     candidate_path = run / "phase04-activation-candidate.json"
+    if authority_identity != "current":
+        from mining_pipeline.core.methodology import load_phase04_migration_contract
+
+        contract = load_phase04_migration_contract()
+        values = candidate.model_dump(mode="python", exclude={"candidate_id"})
+        values["methodology_authority_sha256"] = (
+            contract.compatible_authority_sha256s[0] if authority_identity == "legacy" else "f" * 64
+        )
+        candidate = type(candidate).create(**values)
     write_phase04_record(candidate, candidate_path)
+    if authority_identity == "unknown":
+        with pytest.raises(Phase04AuthoritativeError, match="methodology authority changed"):
+            resolve_phase04_activation(
+                candidate_path,
+                handoff_path=handoff_path,
+                reference_root=reference_root,
+                review_paths=(),
+            )
+        return
     review_paths = []
     for role, reviewer in (
         (Phase04ActivationRole.METHODOLOGY_OWNER, "Methodology Owner"),

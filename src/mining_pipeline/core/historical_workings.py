@@ -1186,6 +1186,7 @@ def scene_drillholes(
     if support is None or not len(support.collars):
         return []
     frame = within(support.collars, bounds, margin_m)
+    records = scene_hole_records(support)
     holes = []
     for record in frame.to_dict("records"):
         elevation = record.get("elevation_m")
@@ -1217,8 +1218,15 @@ def scene_drillholes(
         if intervals:
             samples = _first_number(record.get("samples")) or 0.0
             detail.append(f"{intervals:.0f} lithology intervals, {samples:.0f} samples")
-        if record.get("grade_summary"):
-            detail.append(f"peak {record['grade_summary']}")
+        channels = records[str(record["hole_id"])]["assay_channels"]
+        if channels:
+            detail.append(
+                "recorded maxima: "
+                + ", ".join(
+                    f"{channel['label']} {channel['maximum']:.4g} {channel['unit']}"
+                    for channel in channels
+                )
+            )
         detail.append(_text(record.get("position_basis")))
         holes.append(
             {
@@ -1229,9 +1237,116 @@ def scene_drillholes(
                 "n": float(record["northing"]),
                 "z": float(elevation) if finite_elevation else None,
                 "depth_m": float(depth) if finite_depth else None,
+                "kind": "historical",
+                "position_basis": _text(record.get("position_basis")),
+                "elevation_basis": _text(record.get("elevation_basis")),
+                "path_basis": "Vertical display assumption; no downhole survey in the source register",
+                "historical": records.get(str(record["hole_id"])),
             }
         )
     return holes
+
+
+def scene_hole_records(support: HistoricalWorkings) -> dict[str, dict[str, Any]]:
+    """Link exact hole IDs to source intervals and separate analytical channels for inspection."""
+
+    import pandas as pd
+
+    def clean(record, columns):
+        result = {}
+        for column in columns:
+            value = record.get(column)
+            if value is None or pd.isna(value):
+                continue
+            if isinstance(value, np.generic):
+                value = value.item()
+            if isinstance(value, float) and not math.isfinite(value):
+                continue
+            result[column] = value
+        return result
+
+    def grouped(frame):
+        if frame is None or not len(frame):
+            return {}
+        columns = [c for c in frame.columns if c not in {"geometry", "hole_number", "hole_id"}]
+        return {
+            str(key): [clean(row, columns) for row in group.to_dict("records")]
+            for key, group in frame.groupby("hole_id", sort=False)
+        }
+
+    samples, lithology = grouped(support.samples), grouped(support.lithology)
+    names = {
+        "cu": "Cu (copper)",
+        "mo": "Mo (molybdenum)",
+        "pb": "Pb (lead)",
+        "zn": "Zn (zinc)",
+        "w": "W (tungsten)",
+        "au": "Au (gold)",
+        "ag": "Ag (silver)",
+    }
+    units = {"pct": "%", "gpt": "g/t", "ppm": "ppm"}
+    metadata = (
+        "year",
+        "area",
+        "occurrence",
+        "profile",
+        "picket",
+        "analyses",
+        "register_status",
+        "ocr_status",
+        "register_note",
+        "field_comment",
+        "position_source",
+        "register_source",
+        "source_file",
+        "depth_basis",
+        "depth_note",
+    )
+    result = {}
+    for collar in support.collars.to_dict("records"):
+        key = str(collar["hole_id"])
+        records = samples.get(key, [])
+        channels: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for record in records:
+            for column, value in record.items():
+                base, _, suffix = column.rpartition("_")
+                if suffix not in units or not isinstance(value, int | float):
+                    continue
+                symbol = base.removesuffix("_chem")
+                label = names.get(symbol, symbol.upper())
+                if base.endswith("_chem"):
+                    label += " | chemical"
+                # The converted register stores some WO3 results in w_pct. Keep that
+                # source species separate; never relabel an oxide percentage as elemental W.
+                source_heading = (
+                    str(record.get("column_order", "")) + " " + str(record.get("ocr_raw", ""))
+                )
+                if column == "w_pct" and re.search(r"\bWO[3₃]\b", source_heading, re.I):
+                    label = "WO3 (tungsten trioxide) | source label"
+                channels.setdefault((column, label), []).append(record)
+        summaries = []
+        for (column, label), values in channels.items():
+            peak = max(values, key=lambda row: row[column])
+            summaries.append(
+                {
+                    "field": column,
+                    "label": label,
+                    "unit": units[column.rsplit("_", 1)[1]],
+                    "records": len(values),
+                    "minimum": min(row[column] for row in values),
+                    "maximum": peak[column],
+                    "peak": peak,
+                    "peak_ties": sum(row[column] == peak[column] for row in values),
+                }
+            )
+        result[key] = {
+            "register": clean(collar, metadata),
+            "assay_channels": summaries,
+            "samples": records,
+            "lithology": lithology.get(key, []),
+            "unit_basis": "Units follow the imported register headings; source column order and raw transcription are retained. Chemical channels are separate. No unit conversion or interval compositing was applied.",
+        }
+    return result
 
 
 def scene_overlays(

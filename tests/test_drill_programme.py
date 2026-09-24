@@ -93,6 +93,7 @@ def test_geochemistry_retains_methods_units_censoring_and_excludes_controls(tmp_
             "au": [50, 2000],
             "raw": ["<100", "2000"],
             "xrf": [0.05, 2],
+            "xrf_raw": ["<0.05", "2"],
         }
     ).to_csv(path, index=False)
     spec = {
@@ -110,16 +111,51 @@ def test_geochemistry_retains_methods_units_censoring_and_excludes_controls(tmp_
                 "raw": "raw",
                 "unit": "ppb",
                 "pxrf": "xrf",
+                "pxrf_raw": "xrf_raw",
                 "pxrf_unit": "ppm",
             }
         },
     }
-    values, _ = read_geochemistry([spec], target_epsg=32649)
+    values, thresholds = read_geochemistry([spec], target_epsg=32649)
     assert values.sample_id.unique().tolist() == ["soil-1"]
     assert set(values.method) == {"laboratory", "pxrf"}
     np.testing.assert_allclose(values.value_ppm, [0.05, 0.05])
-    assert values.loc[values.method == "laboratory", "censored"].all()
+    assert values.censored.all()
+    assert values.raw_value.tolist() == ["<100", "<0.05"]
     assert not values.anomalous.any()
+    assert set(thresholds.method) == {"laboratory", "pxrf"} and not thresholds.usable.any()
+
+
+def test_pxrf_anomalies_are_struck_against_their_own_fence_and_stay_unscored(tmp_path):
+    path = tmp_path / "screening.csv"
+    count = 15
+    pd.DataFrame(
+        {
+            "id": [f"s-{i}" for i in range(count)],
+            "e": np.linspace(500000, 500700, count),
+            "n": np.full(count, 5400000),
+            "au": np.full(count, 50),
+            "cu": [20, 22, 25, 21, 24, 26, 23, 22, 25, 24, 21, 23, 26, 22, 500],
+        }
+    ).to_csv(path, index=False)
+    spec = {
+        "name": "grid",
+        "path": path,
+        "epsg": 32649,
+        "sample_id": "id",
+        "easting": "e",
+        "northing": "n",
+        "elements": {
+            "Au": {"laboratory": "au", "unit": "ppb"},
+            "Cu": {"pxrf": "cu", "pxrf_unit": "ppm", "unit": "ppm"},
+        },
+    }
+    values, thresholds = read_geochemistry([spec], target_epsg=32649)
+    flagged = values[values.anomalous]
+    assert flagged.method.tolist() == ["pxrf"] and flagged.sample_id.tolist() == ["s-14"]
+    copper = thresholds[(thresholds.element == "Cu") & (thresholds.method == "pxrf")].iloc[0]
+    assert copper.usable and 26 < copper.fence_ppm < 500
+    assert not thresholds[thresholds.method == "laboratory"].usable.any()
 
 
 def test_targeting_excludes_bad_fit_and_missing_requested_doi(tmp_path):
@@ -245,11 +281,11 @@ def test_trajectory_search_hits_supported_target_and_is_contained(with_magnetic_
     )
     chemistry = pd.DataFrame(
         {
-            "sample_id": ["remote"],
-            "easting": [510000],
-            "northing": [5410000],
-            "method": ["laboratory"],
-            "anomalous": [True],
+            "sample_id": ["remote", "screen"],
+            "easting": [510000, 500210],
+            "northing": [5410000, 5400190],
+            "method": ["laboratory", "pxrf"],
+            "anomalous": [True, True],
         }
     )
     volumes = [volume]
@@ -282,7 +318,11 @@ def test_trajectory_search_hits_supported_target_and_is_contained(with_magnetic_
         settings=settings,
     )
     row = holes.iloc[0]
-    assert row.local_lab_samples == 0 and row.nearest_sample_distance_m > 1000
+    assert row.local_lab_samples == 0 and row.anomalous_lab_samples == 0
+    # The screening station beside the target is counted and shown, never scored.
+    assert row.local_pxrf_samples == 1 and row.anomalous_pxrf_samples == 1
+    assert row.nearest_sample_id == "screen" and row.nearest_sample_distance_m < 200
+    assert row.confidence == "GEOPHYSICAL_TEST; NO_LOCAL_LAB"
     assert row.source_model == "IP"
     if with_magnetic_tail:
         assert row.seed_source_model == "magnetic"

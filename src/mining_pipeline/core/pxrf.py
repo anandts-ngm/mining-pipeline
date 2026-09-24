@@ -142,6 +142,13 @@ _RAW_META: dict[str, str] = {
     "Latitude": "latitude",
     "Longitude": "longitude",
     " Units": "units",
+    "Units": "units",
+    "Sample ID": "sample_code",
+    "Sample Type": "sample_type",
+    "Operator": "operator",
+    "Notes": "notes",
+    "Easting_UTM49N": "easting",
+    "Northing_UTM49N": "northing",
     "info": "info",
     "info_bk26_sample": "sample_code",
     "easting": "easting",
@@ -153,6 +160,10 @@ _RAW_META: dict[str, str] = {
     "Easting": "easting",
     "Northing": "northing",
     "Дээжийн ID": "sample_code",
+    "Багаж дээрх нэр": "info",
+    "Хэмжсэн огноо": "measured_at",
+    "Sampling QA/QC": "qa_type",
+    "RL_elevation": "elevation",
     "Real Time 1": "real_time_1",
     "Real Time 2": "real_time_2",
     "Real Time 3": "real_time_3",
@@ -199,6 +210,7 @@ _CONTROL_PATTERNS: tuple[tuple[str, ControlKind], ...] = (
     ("crm", ControlKind.CRM),
     ("oreas", ControlKind.CRM),
     ("oreos", ControlKind.CRM),
+    ("routine", ControlKind.FIELD),
     ("primary", ControlKind.FIELD),
 )
 
@@ -230,7 +242,7 @@ def classify_reading(*labels: object) -> ControlKind:
         if label is None:
             continue
         text = str(label).strip().casefold()
-        if not text or text in {"nan", "none"}:
+        if not text or text in {"nan", "none", "<na>", "nat"}:
             continue
         for token, kind in _CONTROL_PATTERNS:
             if token in text:
@@ -549,8 +561,9 @@ def _tidy_from_pairs(frame, reading_keys, measured: dict[str, dict[str, str]]):
     for element, columns in sorted(measured.items()):
         value = pd.to_numeric(frame[columns["Concentration"]], errors="coerce")
         error = pd.to_numeric(frame[columns["Error1s"]], errors="coerce")
-        missing = value.isna()
-        censored = ~missing & (value <= 0.0)
+        below_detection = frame[columns["Concentration"]].astype(str).str.strip().str.match(r"^<")
+        missing = value.isna() & ~below_detection
+        censored = below_detection | (~missing & (value <= 0.0))
         tidy.append(
             pd.DataFrame(
                 {
@@ -640,7 +653,7 @@ def _base_readings(frame, path: Path, meta: dict[str, str]):
     with path.open("rb") as source:
         namespace = file_digest(source, "sha256").hexdigest()
     readings.insert(2, "reading_key", [f"{namespace}:{i}" for i in readings["reading_index"]])
-    for column in ("latitude", "longitude", "easting", "northing"):
+    for column in ("latitude", "longitude", "easting", "northing", "elevation"):
         if column in readings.columns:
             readings[column] = pd.to_numeric(readings[column], errors="coerce")
     return readings
@@ -648,6 +661,8 @@ def _base_readings(frame, path: Path, meta: dict[str, str]):
 
 def read_vanta_export(path: str | Path, *, projected_epsg: int | None = None) -> VantaExport:
     """Parse a raw Vanta workbook - the ``<El> Concentration`` / ``<El> Error1s`` dialect."""
+
+    import pandas as pd
 
     path = Path(path)
     frame = _read_frame(path)
@@ -672,10 +687,14 @@ def read_vanta_export(path: str | Path, *, projected_epsg: int | None = None) ->
         )
 
     readings = _base_readings(frame, path, _RAW_META)
+    if {"Date", "Time"} <= set(frame.columns):
+        dates = pd.to_datetime(frame["Date"], errors="coerce").dt.strftime("%Y-%m-%d")
+        readings["measured_at"] = dates + "T" + frame["Time"].astype(str).str.strip()
     readings["control_kind"] = [
-        classify_reading(info, label).value
-        for info, label in zip(
+        classify_reading(info, sample, label).value
+        for info, sample, label in zip(
             readings.get("info", [None] * len(readings)),
+            readings.get("sample_code", [None] * len(readings)),
             readings.get("test_label", [None] * len(readings)),
             strict=False,
         )
@@ -905,21 +924,39 @@ def read_declared_unit_workbook(
 
 
 def read_native_element_table(
-    path: str | Path, *, projected_epsg: int | None = None
+    path: str | Path,
+    *,
+    projected_epsg: int | None = None,
+    native_unit: str | None = None,
+    sheet_name: str | None = None,
+    metadata_columns: dict[str, str] | None = None,
 ) -> VantaExport:
-    """Retain an element table whose native concentration scale is not documented."""
+    """Retain an element table whose workbook does not document its concentration scale.
+
+    Without ``native_unit`` the values are kept as reported and ``concentration_ppm`` stays
+    empty: nothing in the file says what a 0.0014 in the copper column is. A caller that has
+    established the scale elsewhere - by reconciling the table against a register that states
+    its units, say - declares it here, and the declaration travels with every result as
+    ``reported_unit`` so the conversion is never anonymous. Only element symbols are read;
+    oxide columns are compounds and stay out whatever the unit.
+    """
 
     import numpy as np
     import pandas as pd
 
     path = Path(path)
+    factor = None
+    if native_unit is not None:
+        factor = _DECLARED_UNIT_TO_PPM.get(native_unit.strip().casefold())
+        if factor is None:
+            raise PXRFError(f"unsupported pXRF unit {native_unit!r} declared for {path.name}")
     try:
         workbook = pd.ExcelFile(path)
     except Exception as exc:  # noqa: BLE001
         raise PXRFError(f"cannot inspect pXRF workbook {path.name}: {exc}") from exc
     frame = None
     element_columns: list[str] = []
-    for sheet in workbook.sheet_names:
+    for sheet in [sheet_name] if sheet_name is not None else workbook.sheet_names:
         preview = pd.read_excel(workbook, sheet_name=sheet, header=None, nrows=12)
         for header, row in enumerate(preview.itertuples(index=False, name=None)):
             labels = {str(value).strip() for value in row if pd.notna(value)}
@@ -931,7 +968,7 @@ def read_native_element_table(
                 for column in candidate.columns
                 if re.fullmatch(r"[A-Z][a-z]?", str(column))
             ]
-            if len(elements) >= 5:
+            if len(elements) >= (1 if sheet_name is not None else 5):
                 frame, element_columns = candidate, elements
                 break
         if frame is not None:
@@ -940,27 +977,44 @@ def read_native_element_table(
         raise PXRFError(f"pXRF workbook {path.name} carries no supported element table")
 
     frame = frame[pd.to_numeric(frame["File #"], errors="coerce").notna()].reset_index(drop=True)
-    readings = _base_readings(frame, path, {**_RAW_META, "File #": "reading_number"})
-    readings["control_kind"] = ControlKind.UNKNOWN.value
+    readings = _base_readings(
+        frame, path, {**_RAW_META, "File #": "reading_number", **(metadata_columns or {})}
+    )
+    if sheet_name is not None:
+        readings["reading_key"] = readings["reading_key"] + ":sheet:" + sheet_name
+    readings["control_kind"] = [
+        classify_reading(qa, sample, info).value
+        for qa, sample, info in zip(
+            readings["qa_type"], readings["sample_code"], readings["info"], strict=True
+        )
+    ]
     readings = _coordinates(readings, projected_epsg)
     tidy = []
     for element in element_columns:
         raw = frame[element]
         reported = pd.to_numeric(raw, errors="coerce")
         below = raw.astype(str).str.strip().str.match(r"^<")
+        if factor is None:
+            concentration, censored, missing = np.nan, False, True
+            unit = "unverified native scale"
+        else:
+            missing = reported.isna() & ~below
+            censored = below | (~missing & (reported <= 0.0))
+            concentration = (reported * factor).where(~censored & ~missing)
+            unit = native_unit
         tidy.append(
             pd.DataFrame(
                 {
                     "reading_key": readings["reading_key"].to_numpy(),
                     "element": element,
-                    "concentration_ppm": np.nan,
+                    "concentration_ppm": concentration,
                     "error_1s_ppm": np.nan,
                     "detection_limit_ppm": np.nan,
-                    "censored": False,
-                    "missing": True,
+                    "censored": censored,
+                    "missing": missing,
                     "reported_value": reported,
                     "reported_below_detection": below,
-                    "reported_unit": "unverified native scale",
+                    "reported_unit": unit,
                 }
             )
         )
@@ -1057,8 +1111,14 @@ def read_instrument_backup_csv(
     return VantaExport(source=path, readings=readings, results=pd.concat(tidy, ignore_index=True))
 
 
-def read_pxrf(path: str | Path, *, projected_epsg: int | None = None) -> VantaExport:
-    """Read either dialect, whichever the workbook turns out to be."""
+def read_pxrf(
+    path: str | Path, *, projected_epsg: int | None = None, native_unit: str | None = None
+) -> VantaExport:
+    """Read either dialect, whichever the workbook turns out to be.
+
+    ``native_unit`` reaches only the undocumented-scale fallback; a workbook that states its
+    own units is taken at its word regardless.
+    """
 
     if Path(path).suffix.lower() == ".csv":
         try:
@@ -1076,7 +1136,9 @@ def read_pxrf(path: str | Path, *, projected_epsg: int | None = None) -> VantaEx
                 # word where it states the unit of every element it reports.
                 return read_declared_unit_workbook(path, projected_epsg=projected_epsg)
             except PXRFError:
-                return read_native_element_table(path, projected_epsg=projected_epsg)
+                return read_native_element_table(
+                    path, projected_epsg=projected_epsg, native_unit=native_unit
+                )
 
 
 def background_fence(values, *, ceiling_ppm: float = PHYSICAL_CEILING_PPM):

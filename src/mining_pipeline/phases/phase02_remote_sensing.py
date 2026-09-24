@@ -1373,11 +1373,11 @@ class Phase02RemoteSensing(Phase):
     def _do_aster(self, ctx: RunContext, rec, pdir: Path, stats_aoi) -> dict[str, object]:
         """Run the frozen ASTER support chain, degrading to the method note on any obstacle.
 
-        ``stats_aoi`` (the 5 km buffer GeoDataFrame, or None) is the frozen METH-DISC-021
-        anomaly-statistics basis: thresholds from AOI pixels, applied full-scene. Degradation
+        ``stats_aoi`` (the 5 km buffer GeoDataFrame, or None) supplies pixels for estimating
+        anomaly thresholds, which are applied full-scene. Degradation
         (missing working copy, no HDF4-capable gdalwarp, extraction/processing failure) is
         recorded as a Method-note row rather than a batch failure; ASTER remains an explicit
-        provisional data gap under METH-READY-003.
+        data gap.
         """
         row = self._base_row(
             ctx,
@@ -1867,7 +1867,7 @@ class Phase02RemoteSensing(Phase):
         )
         report.add(
             "KOMPSAT-2 RPC orthorectification and pansharpening",
-            "Local support processing follows METH-DISC-074; external egress/publication remain disabled.",
+            "Local processing binds the source imagery, RPC and DEM; external distribution remains disabled.",
             decision=Decision.PASS if self._kompsat_processing_path is not None else Decision.NA,
             note=self._kompsat_processing_note or "Processing was not attempted.",
         )
@@ -1897,16 +1897,13 @@ _SENTINEL_NOTE = (
     "- usable-pixel mask = (VegetationMask==0) AND (WaterShadowMask==0)\n"
     "- Natural RGB = B04/B03/B02; Geology RGB = B12/B08/B03; FalseColor = B08/B04/B03\n"
     "- lithology index stack = ratios B11/B12, B08/B11, B04/B03\n"
-    "- alteration indices (master step 17): iron-oxide B04/B02, ferric B11/B08, clay/SWIR B11/B12,\n"
+    "- alteration indices: iron-oxide B04/B02, ferric B11/B08, clay/SWIR B11/B12,\n"
     "  ferrous B12/B08, brightness (B02+B03+B04)/3\n" + _SUPPORT_FOOTER
 )
 
 _ASTER_NOTE = (
     "# Phase 02 — ASTER L1B alteration processing (frozen support-evidence chain)\n\n"
-    "The exact master requires the ASTER HDF/band/project/index/score/class/mask sequence. The\n"
-    "standalone `ASTER_QGIS_402_SOP_non_geologist_MN` is unlocated and obsolete as authority\n"
-    "under METH-DISC-063. For reproducibility, the repository retains its historical numeric\n"
-    "algorithm from METH-DISC-020/021 without claiming independent reference-output validation:\n"
+    "The implemented processing sequence uses\n"
     "11 swath\n"
     "bands (VNIR/SWIR/TIR) GCP-warped to EPSG:32647 via an HDF4-capable `gdalwarp`\n"
     "(QGIS-bundled; `MINING_PIPELINE_GDAL_BIN` overrides discovery), aligned to the 30 m SWIR grid\n"
@@ -1915,21 +1912,13 @@ _ASTER_NOTE = (
     "  Illite) · Advanced_Argillic=B04/B06 · Chlorite_Epidote_MgOH=B07/B08 (≡ Carbonate/\n"
     "  Mg-OH) · Silica=B13/B12 · Quartz_Rich=B14/B12 · NDVI=(B3N−B02)/(B3N+B02)\n"
     "- **Anomaly binaries:** index > mean + 1.5·σ with the statistics computed on the\n"
-    "  **licence-area subset (5 km buffer AOI)** — the frozen METH-DISC-021 statistics basis —\n"
+    "  **licence-area subset (5 km buffer AOI)**\n"
     "  and the threshold applied full-scene (thresholds + basis logged in the\n"
     "  `ASTER_Anomaly_Threshold_Register`).\n"
     "- **Porphyry target score:** 2·clay + ferric + chlorite + silica (0–5); **target\n"
     "  polygons** = score ≥ 3, area ≥ 0.5 ha; confidence High ≥ 5 / Moderate 3–4.\n\n"
     "Without an HDF4-capable GDAL the chain degrades to this note (install QGIS or set\n"
-    "`MINING_PIPELINE_GDAL_BIN`).\n\n"
-    '**Workflow-v5 weighted score (NOT automated).** The older ILWIS "workflow v5" formula —\n'
-    "0.12282·sericite + 0.08776·aloh + 0.07022·clay + 0.05265·argilic + 0.05765·quartz\n"
-    "+ 0.08020·silicification + 0.06013·silica + 0.08270·iron_oxide + 0.06766·ferric\n"
-    "+ 0.06013·chlorite + 0.04511·mgoh + 0.03008·carbonate + 0.01503·carbonate_swir\n"
-    "+ 0.03760·structure_v1 + 0.10527·lithology — mixes spectral scores with non-spectral\n"
-    "inputs (structure_v1, lithology) whose derivations are not documented in any available\n"
-    "source; retained for reference only (see config/methodology/discrepancies.json, "
-    "METH-DISC-005).\n" + _SUPPORT_FOOTER
+    "`MINING_PIPELINE_GDAL_BIN`).\n\n" + _SUPPORT_FOOTER
 )
 
 _KOMPSAT_NOTE = (
@@ -1942,7 +1931,7 @@ _KOMPSAT_NOTE = (
     "(NIR/Red/Green); NDVI = (NIR − Red)/(NIR + Red); Brovey RGB pan-sharpen → orthobasemap;\n"
     "Canny/Hough lineament candidates → review GeoPackage. Outcrop, access-track and disturbance\n"
     "layers stay empty until an evidence-based interpretation supplies them. The registered EULA\n"
-    "remains absent, so METH-DISC-074 permits local processing only and forbids provider egress or\n"
+    "remains absent; processing stays local and excludes provider egress and\n"
     "external publication. Keep .rpc/.eph/.txt with their parent.\n" + _SUPPORT_FOOTER
 )
 

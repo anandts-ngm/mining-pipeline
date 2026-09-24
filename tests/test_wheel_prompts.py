@@ -42,21 +42,14 @@ def test_installed_wheel_loads_packaged_methodology(tmp_path: Path) -> None:
         "mining_pipeline/core/fingerprints.py",
         "mining_pipeline/core/prospect_scoring.py",
         "mining_pipeline/readiness_cli.py",
-        "mining_pipeline/methodology_data/authority.json",
-        "mining_pipeline/methodology_data/automation_boundaries.json",
-        "mining_pipeline/methodology_data/automation_readiness.json",
         "mining_pipeline/methodology_data/execution_policy.json",
-        "mining_pipeline/methodology_data/discrepancies.json",
-        "mining_pipeline/methodology_data/phase00.json",
-        "mining_pipeline/methodology_data/phase01.json",
-        "mining_pipeline/methodology_data/phase02.json",
         "mining_pipeline/methodology_data/phase02_processing.json",
-        "mining_pipeline/methodology_data/phase03.json",
-        "mining_pipeline/methodology_data/phase04.json",
         "mining_pipeline/methodology_data/phase04_migration.json",
-        "mining_pipeline/methodology_data/phase05.json",
     }
     assert expected_resources <= names
+    assert {name for name in names if name.startswith("mining_pipeline/methodology_data/")} == {
+        name for name in expected_resources if name.startswith("mining_pipeline/methodology_data/")
+    }
     subprocess.run(
         [
             sys.executable,
@@ -100,38 +93,19 @@ from mining_pipeline.core.run_storage import (
     SourcePhaseBinding,
 )
 from mining_pipeline.core.methodology import (
-    load_authority_registry,
-    load_automation_readiness,
-    load_discrepancy_registry,
     load_phase02_processing_contract,
     load_phase04_migration_contract,
-    load_phase_methodology,
     methodology_resource_bytes,
 )
 from mining_pipeline.pipeline import _methodology_contract_identity
 
 assert str(Path(mining_pipeline.__file__).resolve()).startswith(str(Path({target_repr}).resolve()))
-authority = load_authority_registry()
-phase00 = load_phase_methodology("00")
-phase01 = load_phase_methodology("01")
-phase02 = load_phase_methodology("02")
-phase05 = load_phase_methodology("05")
-phase03 = load_phase_methodology("03")
-phase04 = load_phase_methodology("04")
-discrepancies = load_discrepancy_registry()
 phase04_migration = load_phase04_migration_contract()
-readiness = load_automation_readiness()
 execution_policy = load_execution_policy()
 phase02_processing = load_phase02_processing_contract()
-assert len(methodology_resource_bytes("authority.json")) > 100
+assert len(methodology_resource_bytes("execution_policy.json")) > 100
 methodology_identity = _methodology_contract_identity(["00"])
 assert len(methodology_identity) == 64
-assert authority.sources
-assert all(
-    phase.format_version == "1.1.0" and phase.implementation_coverage
-    for phase in (phase00, phase01, phase02)
-)
-assert phase05.phase_id == "05"
 assert mining_pipeline.__version__ == "0.8.1"
 assert BOUNDARY_VALIDATION_FORMAT_VERSION == "1.0.0"
 assert BOUNDARY_REVIEW_FORMAT_VERSION == "1.0.0"
@@ -157,19 +131,8 @@ binding = SourcePhaseBinding(
     source_phase_sha256="b" * 64,
 )
 assert binding.phase_id == "00"
-assert "P03-EVIDENCE-AUTHORITY-001" in {{item.requirement_id for item in phase03.requirements}}
-assert "P04-EVIDENCE-AUTHORITY-001" in {{item.requirement_id for item in phase04.requirements}}
-assert len(discrepancies.discrepancies) == 78
-assert any(
-    item.discrepancy_id == "METH-DISC-033"
-    for item in discrepancies.discrepancies
-)
-assert discrepancies.discrepancies[-1].discrepancy_id == "METH-DISC-078"
-assert len(discrepancies.unresolved()) == 0
-assert len(discrepancies.historical_unresolved()) == 23
-assert len(readiness.obligations) == 7
 assert phase02_processing.scientific_use == "support-evidence-only"
-assert phase04_migration.status == "retained-optional-review-workflow"
+assert sum(item.maximum_points for item in phase04_migration.criteria) == 100
 print(methodology_identity)
 """
     result = subprocess.run(

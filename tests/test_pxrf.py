@@ -74,6 +74,33 @@ def test_reading_metadata_and_georeferencing(tmp_path):
     assert export.georeferenced == 2
 
 
+def test_vanta_named_samples_dates_and_text_nondetects(tmp_path):
+    path = _write_export(
+        tmp_path / "vanta.xlsx",
+        cu=["<LOD", "< LOD", None, 80],
+        cu_error=[2, 3, 4, 5],
+        extra={
+            "Date": [pd.Timestamp("2026-09-08")] * 4,
+            "Time": ["11:02:03"] * 4,
+            "Sample ID": ["502d", "SITE-001", "SITE-002", "SITE-003"],
+            "Units": ["PPM"] * 4,
+            "Easting_UTM49N": [680000, 680100, 680200, 680300],
+            "Northing_UTM49N": [5456000] * 4,
+        },
+    )
+    frame = pd.read_excel(path).drop(columns=" Units")
+    frame.to_excel(path, index=False)
+    export = pxrf.read_pxrf(path, projected_epsg=32649)
+    assert export.readings.units.tolist() == ["PPM"] * 4
+    assert export.readings.measured_at.tolist() == ["2026-09-08T11:02:03"] * 4
+    assert export.readings.sample_code.tolist() == ["502d", "SITE-001", "SITE-002", "SITE-003"]
+    assert export.readings.control_kind.iloc[0] == "crm"
+    assert export.readings.coordinate_source.tolist() == ["easting_northing"] * 4
+    assert export.results.censored.tolist() == [True, True, False, False]
+    assert export.results.missing.tolist() == [False, False, True, False]
+    assert len(export.screenable_readings) == 3
+
+
 def test_readings_without_a_position_are_counted_separately(tmp_path):
     path = _write_export(tmp_path / "vanta.xlsx", cu=[10, 20, 30], cu_error=[1, 1, 1])
     frame = pd.read_excel(path)
@@ -240,6 +267,9 @@ def test_processed_readings_are_found_below_banner_rows(tmp_path):
         ("Standard / CRM", pxrf.ControlKind.CRM),
         ("Ss316 Vanta standart", pxrf.ControlKind.CRM),
         ("Calibration", pxrf.ControlKind.CALIBRATION),
+        ("Routine sample", pxrf.ControlKind.FIELD),
+        ("Blank sample", pxrf.ControlKind.BLANK),
+        ("CRM standard", pxrf.ControlKind.CRM),
         ("Bk26-069-1", pxrf.ControlKind.UNKNOWN),
         (None, pxrf.ControlKind.UNKNOWN),
     ],
@@ -466,6 +496,59 @@ def test_mislabeled_vanta_utm_coordinates_are_not_projected_as_wgs84(tmp_path):
     assert row["coordinate_source"] == "easting_northing"
     assert row["easting"] == pytest.approx(459_118.220)
     assert row["northing"] == pytest.approx(5_114_637.766)
+
+
+def _kheseg_style_table(path):
+    """The Kheseg Uul Bruker export: a Mongolian-headed combined sheet that states no unit."""
+
+    pd.DataFrame(
+        {
+            "№": [1, 2, 3],
+            "Дээжийн ID": ["NU26-HU-001-SS", "NU26-HU-030-DUB", "502d"],
+            "Easting": [682794.25, 685694.22, None],
+            "Northing": [5456500.04, 5456502.96, None],
+            "Багаж дээрх нэр": ["NU26-HU-001-SS", "NU26-HU-030-DUB", "502d"],
+            "File #": [3, 4, 5],
+            "Хэмжсэн огноо": ["2026-08-15 05:17:00", "2026-08-15 05:19:00", "2026-08-15 05:10:00"],
+            "Sampling QA/QC": ["Routine sample", "Field duplicate", "CRM standard"],
+            "SiO2": [61.2, 58.9, 55.1],
+            "Fe": [3.7052, 3.1901, 3.85],
+            "Cu": [0.0014, "< LOD", 0.5924],
+            "Zn": [0.0044, 0.0061, 0.0195],
+            "As": ["< LOD", 0.0009, 0.0038],
+            "Pb": [0.0022, 0.0027, 0.0088],
+        }
+    ).to_excel(path, sheet_name="Нэгдсэн_хүснэгт", index=False)
+
+
+def test_a_declared_native_unit_carries_the_table_to_ppm_with_its_censoring(tmp_path):
+    path = tmp_path / "NU26_XRF.xlsx"
+    _kheseg_style_table(path)
+
+    export = pxrf.read_pxrf(path, projected_epsg=32649, native_unit="%")
+    copper = export.results[export.results["element"] == "Cu"].reset_index(drop=True)
+
+    assert copper.loc[0, "concentration_ppm"] == pytest.approx(14.0)
+    assert bool(copper.loc[1, "censored"]) and not bool(copper.loc[1, "missing"])
+    assert pd.isna(copper.loc[1, "concentration_ppm"])
+    assert copper.loc[2, "concentration_ppm"] == pytest.approx(5924.0)
+    assert set(export.results["reported_unit"]) == {"%"}
+    assert "SiO2" not in export.elements
+    assert export.readings["control_kind"].tolist() == ["field", "field_duplicate", "crm"]
+    assert export.georeferenced == 2
+    assert str(export.readings.loc[0, "measured_at"]).startswith("2026-08-15 05:17")
+    assert len(export.screenable_readings) == 1
+
+
+def test_an_undeclared_native_unit_is_refused_rather_than_guessed(tmp_path):
+    path = tmp_path / "NU26_XRF.xlsx"
+    _kheseg_style_table(path)
+
+    with pytest.raises(pxrf.PXRFError):
+        pxrf.read_pxrf(path, native_unit="ounces")
+    untouched = pxrf.read_pxrf(path)
+    assert untouched.results["concentration_ppm"].isna().all()
+    assert set(untouched.results["reported_unit"]) == {"unverified native scale"}
 
 
 def _declared_unit_workbook(path):
