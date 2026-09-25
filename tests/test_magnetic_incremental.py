@@ -2,11 +2,211 @@ import json
 from dataclasses import asdict
 
 import geopandas as gpd
+import numpy as np
 import pandas as pd
-from shapely.geometry import Point
+import pytest
+from shapely.geometry import Point, box
 
 from mining_pipeline.core.magnetics import incremental
 from mining_pipeline.core.magnetics.contracts import CampaignSettings
+
+
+def _models(source, scope):
+    import pyvista as pv
+
+    source.mkdir(parents=True, exist_ok=True)
+    model = pv.ImageData(dimensions=(3, 3, 3)).cast_to_unstructured_grid()
+    for quantity in (
+        "susceptibility_si",
+        "sensitivity",
+        "magnetization_x_si",
+        "magnetization_y_si",
+        "magnetization_z_si",
+        "magnetization_amplitude_si",
+    ):
+        model.cell_data[quantity] = np.ones(model.n_cells)
+    for suffix in ("MVI_Model.vtu", "Scalar_Model.vtu"):
+        model.save(source / (scope + "_" + suffix))
+    (source / f"{scope}_Inversion_Metadata.json").write_text(
+        json.dumps({"scope": scope, "observations": 1})
+    )
+
+
+def test_constraint_bytes_are_part_of_the_numerical_identity(tmp_path):
+    constraint = tmp_path / "susceptibility.csv"
+    constraint.write_text("susceptibility_si\n0.01\n")
+    first = incremental.cache.solver_identity(None, constraint_paths=[constraint])
+    constraint.write_text("susceptibility_si\n0.02\n")
+    assert incremental.cache.solver_identity(None, constraint_paths=[constraint]) != first
+    assert incremental.cache.solver_identity(None) != first
+
+
+def test_overlapping_constraint_precedence_invalidates_cached_models(tmp_path):
+    from types import SimpleNamespace
+
+    from mining_pipeline.core.magnetics.constraints import build_for_scope
+
+    paths = []
+    for name, susceptibility in (("first", 0.01), ("second", 0.1)):
+        path = tmp_path / f"{name}_susceptibility.csv"
+        pd.DataFrame(
+            {
+                "easting": [500000.0],
+                "northing": [5000000.0],
+                "elevation_m": [100.0],
+                "susceptibility_si": [susceptibility],
+            }
+        ).to_csv(path, index=False)
+        paths.append(path)
+    references = []
+    for order in (paths, paths[::-1]):
+        constraints = build_for_scope(
+            SimpleNamespace(cell_centers=np.array([[500000.0, 5000000.0, 100.0]])),
+            np.array([True]),
+            order,
+            epsg=32646,
+            terrain_of=lambda x, y: np.full(len(x), 110.0),
+            cell=25,
+            core_depth_m=100,
+        )
+        assert constraints is not None
+        references.append(constraints.reference[0])
+    assert references == [0.1, 0.01]
+    original = incremental.cache.solver_identity(None, constraint_paths=paths)
+    reversed_order = incremental.cache.solver_identity(None, constraint_paths=paths[::-1])
+    source = tmp_path / "inversion"
+    _models(source, "block_B01")
+    incremental.cache.seal_scope(source, prepared_sha256="observations", identity=original)
+    assert incremental.cache.verified_scope(
+        source, prepared_sha256="observations", identity=original
+    )
+    assert not incremental.cache.verified_scope(
+        source, prepared_sha256="observations", identity=reversed_order
+    )
+    assert incremental.cache.solver_identity(None, constraint_paths=[*paths, paths[0]]) != original
+
+    relocated = tmp_path / "relocated"
+    relocated.mkdir()
+    moved_paths = []
+    for path in paths:
+        moved = relocated / path.name
+        moved.write_bytes(path.read_bytes())
+        moved_paths.append(moved)
+    assert incremental.cache.solver_identity(None, constraint_paths=moved_paths) == original
+
+
+@pytest.mark.parametrize("damage", [None, "model", "metadata", "solver", "terrain", "legacy"])
+def test_all_reused_refresh_recomputes_current_campaign_summary(tmp_path, monkeypatch, damage):
+    previous, campaign = tmp_path / "old", tmp_path / "current"
+    campaign.mkdir()
+    source = previous / "inversion" / "block_B01"
+    source.mkdir(parents=True)
+    _models(source, "block_B01")
+    settings = asdict(
+        CampaignSettings(
+            target_epsg=32646,
+            inversion_mode="both",
+            depth_of_investigation=True,
+            max_inversion_observations=4000,
+            inversion_observation_selection="block",
+        )
+    )
+    old = {
+        "settings": settings,
+        "metrics": {
+            "block_B01_scalar_rmse_nt": 3.5,
+            "inversion_skipped_blocks": "REMOVED_BLOCK",
+            "inversion_mode": "both",
+        },
+    }
+    current = {
+        "settings": settings,
+        "metrics": {"inversion_mode": "none"},
+        "status": "READY",
+        "checks": {},
+        "data_gaps": [],
+    }
+    old_frame, frame = pd.DataFrame({"value": [1]}), pd.DataFrame({"value": [1]})
+
+    def read(root):
+        return (
+            root / "campaign.json",
+            old if root == previous else current,
+            {
+                "magnetic_observations_10hz": old_frame if root == previous else frame,
+                "survey_coverage": None,
+                "ground_magnetic_observations": None,
+                "ground_magnetic_coverage": None,
+            },
+        )
+
+    def scopes(observations, *args):
+        before = observations is old_frame
+        return [
+            ("block_B01" if before else "block_B02", observations, 250, True, box(0, 0, 100, 100))
+        ], ("REMOVED_BLOCK" if before else "NEW_SHORT_BLOCK",)
+
+    monkeypatch.setattr(incremental, "_campaign", read)
+    monkeypatch.setattr(incremental.inversion, "_regional_inversion_scopes", scopes)
+    monkeypatch.setattr(incremental.inversion, "_mesh_resolution", lambda *a, **k: (25, 50, 30))
+    prepared = {
+        k: np.array([1.0])
+        for k in (
+            "locations",
+            "topography",
+            "observed",
+            "uncertainty",
+            "amplitude",
+            "inclination",
+            "declination",
+        )
+    }
+    monkeypatch.setattr(incremental.inversion, "_prepare", lambda *args: prepared)
+    dem = tmp_path / "dem.tif"
+    dem.write_bytes(b"terrain fixture")
+    identity = incremental.cache.solver_identity(dem)
+    sealed = incremental.cache.seal_scope(
+        source,
+        prepared_sha256=incremental.prepared_digest(
+            prepared, (25, 50, 30), 250, box(0, 0, 100, 100)
+        ),
+        identity=identity,
+    )
+    if damage == "model":
+        (source / "block_B01_MVI_Model.vtu").write_text("{}")
+    elif damage == "metadata":
+        (source / "block_B01_Inversion_Metadata.json").write_text("{}")
+    elif damage == "terrain":
+        dem.write_bytes(b"changed terrain")
+    elif damage == "solver":
+        monkeypatch.setattr(
+            incremental.cache,
+            "solver_identity",
+            lambda *a, **k: {**identity, "code_sha256": "changed"},
+        )
+    elif damage == "legacy":
+        sealed.unlink()
+    recalculated = []
+
+    def recompute(*args, **kwargs):
+        assert damage is not None, "unchanged verified inversion should be reused"
+        recalculated.extend(kwargs["scope_names"])
+        _models(campaign / "inversion" / "block_B02", "block_B02")
+        return (), {"block_B02_scalar_rmse_nt": 2.0}
+
+    monkeypatch.setattr(incremental.inversion, "run_inversions", recompute)
+    from mining_pipeline.products import magnetic_inversion
+
+    rebuilt = []
+    monkeypatch.setattr(magnetic_inversion, "rebuild_scope", lambda *args: rebuilt.append(args[0]))
+    decisions = incremental.refresh(campaign, previous=previous, dem=dem)
+    assert decisions[0]["action"] == ("REUSED" if damage is None else "REINVERTED")
+    assert recalculated == ([] if damage is None else ["block_B02"])
+    assert len(rebuilt) == (1 if damage is None else 0)
+    assert current["metrics"]["block_B02_scalar_rmse_nt"] == (3.5 if damage is None else 2.0)
+    assert current["metrics"]["inversion_mode"] == "both"
+    assert current["metrics"]["inversion_skipped_blocks"] == "NEW_SHORT_BLOCK"
+    assert current["metrics"]["inversion_scopes"] == 1
 
 
 def test_reused_scopes_keep_their_inversion_metrics_under_their_current_name():
@@ -29,8 +229,7 @@ def test_reused_scopes_keep_their_inversion_metrics_under_their_current_name():
     assert metrics["block_B02_scalar_rmse_nt"] == 3.5
     assert metrics["block_B02_observations"] == 7  # this run's own value stays
     assert "block_B09_scalar_rmse_nt" not in metrics and "block_B05_scalar_rmse_nt" not in metrics
-    assert metrics["inversion_mode"] == "both" and metrics["inversion_skipped_blocks"] == "B03"
-    assert metrics["inversion_scopes"] == 2
+    assert "inversion_mode" not in metrics and "inversion_skipped_blocks" not in metrics
 
 
 def test_refresh_uses_the_same_conservative_uncertainty_as_initial_inversion(tmp_path, monkeypatch):
@@ -48,7 +247,7 @@ def test_refresh_uses_the_same_conservative_uncertainty_as_initial_inversion(tmp
     )  # ty: ignore[no-matching-overload]
     frames = {"magnetic_observations_10hz": frame}
     monkeypatch.setattr(incremental, "_campaign", lambda _: (manifest, document, frames))
-    monkeypatch.setattr(incremental, "_scopes", lambda *args: [])
+    monkeypatch.setattr(incremental, "_scopes", lambda *args: ([], ()))
     incremental.refresh(tmp_path, previous=None, dem=tmp_path / "dem.tif")
     delivered = gpd.read_file(tmp_path / "Test_Magnetic_Campaign_Data_v01.gpkg")
     assert delivered.uncertainty_nt.tolist() == [90.0]

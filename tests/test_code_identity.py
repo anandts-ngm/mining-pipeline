@@ -96,3 +96,49 @@ def test_pipeline_dependency_closure_does_not_expand_phase_registry_strings() ->
 
     assert "mining_pipeline.phases.phase00_archive" in modules
     assert "mining_pipeline.phases.phase01_data_audit" not in modules
+
+
+def test_numerical_dependencies_exclude_presentation_but_include_solvers():
+    for seed in (
+        "mining_pipeline.core.magnetics.numerical_inversion",
+        "mining_pipeline.core.ip.inversion",
+    ):
+        modules = {r.module for r in static_dependency_records((seed,))}
+        assert not any(".products." in m or m.endswith(".bodies") for m in modules)
+        assert seed.rsplit(".", 1)[0] + ".solvers" in modules
+
+
+def test_named_lazy_export_is_included_only_when_imported(tmp_path):
+    root = tmp_path / "example_pkg"
+    root.mkdir()
+    (root / "__init__.py").write_text("_LAZY_EXPORTS = {'render': 'example_pkg.rendering'}\n")
+    (root / "rendering.py").write_text("def render(): return 1\n")
+    (root / "numeric.py").write_text("value = 1\n")
+    (root / "client.py").write_text("from example_pkg import render\n")
+    numerical = {
+        r.module
+        for r in static_dependency_records(
+            ("example_pkg.numeric",), package_name="example_pkg", package_root=root
+        )
+    }
+    client = {
+        r.module
+        for r in static_dependency_records(
+            ("example_pkg.client",), package_name="example_pkg", package_root=root
+        )
+    }
+    assert "example_pkg.rendering" not in numerical
+    assert "example_pkg.rendering" in client
+
+    for statement in (
+        "import example_pkg; example_pkg.render()",
+        "import example_pkg as pkg; pkg.render()",
+    ):
+        (root / "client.py").write_text(statement)
+        client = {
+            r.module
+            for r in static_dependency_records(
+                ("example_pkg.client",), package_name="example_pkg", package_root=root
+            )
+        }
+        assert "example_pkg.rendering" in client

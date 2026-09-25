@@ -11,11 +11,11 @@ import hashlib
 import json
 import math
 import re
-import struct
 import subprocess
 import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass
+from multiprocessing import get_context
 from pathlib import Path
 from typing import Any, Literal
 
@@ -101,6 +101,7 @@ class LasMetadata:
     crs_authority: str | None
     open_status: Literal["pass", "fail"]
     error: str = ""
+    crs_wkt: str | None = None
 
 
 @dataclass(frozen=True)
@@ -470,54 +471,35 @@ def _horizontal_epsg(crs: Any | None) -> int | None:
 
 
 def inspect_las(path: Path, root: Path) -> LasMetadata:
-    """Read standard LAS header fields and an optional WKT VLR without loading points."""
+    """Read LAS/LAZ metadata, including WKT and GeoTIFF CRS records."""
+    import laspy
 
     path = Path(path)
     relative = path.relative_to(root).as_posix()
     size = path.stat().st_size
     try:
-        with path.open("rb") as stream:
-            header = stream.read(375)
-            if len(header) < 227 or header[:4] != b"LASF":
-                raise ValueError("not a LAS file or header is truncated")
-            version = f"{header[24]}.{header[25]}"
-            header_size = struct.unpack_from("<H", header, 94)[0]
-            point_offset = struct.unpack_from("<I", header, 96)[0]
-            vlr_count = struct.unpack_from("<I", header, 100)[0]
-            point_format = header[104] & 0x3F
-            legacy_count = struct.unpack_from("<I", header, 107)[0]
-            point_count = legacy_count
-            if version == "1.4" and len(header) >= 255:
-                extended = struct.unpack_from("<Q", header, 247)[0]
-                point_count = extended or legacy_count
-            max_x, min_x, max_y, min_y, max_z, min_z = struct.unpack_from("<6d", header, 179)
-            crs_authority: str | None = None
-            if point_offset <= 16 * 1024 * 1024 and header_size <= point_offset:
-                stream.seek(header_size)
-                for _ in range(vlr_count):
-                    vlr = stream.read(54)
-                    if len(vlr) != 54:
-                        break
-                    record_id = struct.unpack_from("<H", vlr, 18)[0]
-                    payload_size = struct.unpack_from("<H", vlr, 20)[0]
-                    payload = stream.read(payload_size)
-                    if record_id == 2112:
-                        from pyproj import CRS
-
-                        text = payload.rstrip(b"\x00").decode("utf-8", errors="strict")
-                        authority = CRS.from_wkt(text).to_authority()
-                        if authority is not None:
-                            crs_authority = f"{authority[0]}:{authority[1]}"
+        with laspy.open(path) as reader:
+            header = reader.header
+            crs = header.parse_crs()
+            authority = crs.to_authority() if crs is not None else None
             return LasMetadata(
                 path=path,
                 relative_path=relative,
                 size_bytes=size,
-                version=version,
-                point_format=point_format,
-                point_count=point_count,
-                bounds=(min_x, min_y, min_z, max_x, max_y, max_z),
-                crs_authority=crs_authority,
+                version=str(header.version),
+                point_format=header.point_format.id,
+                point_count=header.point_count,
+                bounds=(
+                    float(header.mins[0]),
+                    float(header.mins[1]),
+                    float(header.mins[2]),
+                    float(header.maxs[0]),
+                    float(header.maxs[1]),
+                    float(header.maxs[2]),
+                ),
+                crs_authority=f"{authority[0]}:{authority[1]}" if authority else None,
                 open_status="pass",
+                crs_wkt=crs.to_wkt() if crs is not None else None,
             )
     except Exception as exc:  # noqa: BLE001 - the failure is retained in the survey register
         return LasMetadata(
@@ -778,6 +760,8 @@ def resolved_point_cloud_crs(block: DroneBlock, *, target_epsg: int) -> tuple[st
         return "", "missing point cloud"
     if cloud.crs_authority:
         return cloud.crs_authority, ""
+    if cloud.crs_wkt:
+        return cloud.crs_wkt, ""
     footprint = block.dem or block.dsm or block.dom
     if cloud.bounds is None or footprint is None or footprint.open_status != "pass":
         return "", "point cloud declares no CRS and no footprint could confirm one"
@@ -787,6 +771,44 @@ def resolved_point_cloud_crs(block: DroneBlock, *, target_epsg: int) -> tuple[st
     if not inside or footprint.epsg != target_epsg:
         return "", "point cloud declares no CRS and does not sit inside its own block footprint"
     return f"EPSG:{target_epsg} (inherited)", "point cloud declares no CRS"
+
+
+def point_cloud_grid_jobs(blocks, target, *, resolution, target_epsg):
+    from pyproj import Transformer
+
+    pending, retained, notes = [], [], []
+    for block in blocks:
+        cloud = block.point_cloud
+        if cloud is None or cloud.open_status == "fail" or cloud.bounds is None:
+            notes.append(f"{block.block_id}: no readable point cloud; delivered rasters kept")
+            retained.append(block)
+            continue
+        crs, gap = resolved_point_cloud_crs(block, target_epsg=target_epsg)
+        if not crs:
+            notes.append(f"{block.block_id}: {gap}; delivered rasters kept")
+            retained.append(block)
+            continue
+        if gap:
+            notes.append(f"{block.block_id}: {gap}; using {crs}")
+        crs = crs.removesuffix(" (inherited)")
+        xmin, ymin, _, xmax, ymax, _ = cloud.bounds
+        left, bottom, right, top = Transformer.from_crs(
+            crs, target_epsg, always_xy=True
+        ).transform_bounds(xmin, ymin, xmax, ymax, densify_pts=101, errcheck=True)
+        cells = (math.ceil((right - left) / resolution) + 2) * (
+            math.ceil((top - bottom) / resolution) + 2
+        )
+        estimate = cells * 48 + min(cloud.point_count or 4_000_000, 4_000_000) * 120 + 256 * 1024**2
+        pending.append(
+            (
+                block,
+                target / f"{block.block_id}_DTM_{resolution:g}m.tif",
+                target / f"{block.block_id}_DSM_{resolution:g}m.tif",
+                crs,
+                estimate,
+            )
+        )
+    return pending, retained, notes
 
 
 def coverage_geodataframe(survey: DroneSurvey, *, target_epsg: int):
@@ -1326,6 +1348,10 @@ def write_terrain_stack(
         shared = (halo, xres, yres, tuple(azimuths), lrm_items, tpi_px)
         jobs = [((w.col_off, w.row_off, w.width, w.height), *shared) for w in windows]
         pool_size = min(vrt_mosaic.worker_count(workers), max(1, len(jobs)))
+        from mining_pipeline.core.resource_budget import memory_limited_workers
+
+        largest = max((int(w.width) + 2 * halo) * (int(w.height) + 2 * halo) for w in windows)
+        pool_size = memory_limited_workers(pool_size, largest * 96 + 256 * 1024**2)
 
         plain = {key: Path(temp) / f"{key}.tif" for key in keys}
         handles = {
@@ -1368,8 +1394,12 @@ def _terrain_windows(
 
     pending: set[Any] = set()
     queue = iter(jobs)
+    # Forking after GDAL has opened datasets can inherit locked native mutexes.
     with ProcessPoolExecutor(
-        max_workers=pool_size, initializer=_open_terrain_source, initargs=(str(source_dem),)
+        max_workers=pool_size,
+        mp_context=get_context("spawn"),
+        initializer=_open_terrain_source,
+        initargs=(str(source_dem),),
     ) as pool:
         while True:
             while len(pending) < pool_size * 2:
@@ -1389,7 +1419,7 @@ def _write_terrain_cogs(
 ) -> tuple[Path, ...]:
     """Convert each scratch raster to its delivered COG, all of them at once."""
 
-    from concurrent.futures import ProcessPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor
 
     for key in keys:
         destinations[key].parent.mkdir(parents=True, exist_ok=True)
@@ -1408,7 +1438,9 @@ def _write_terrain_cogs(
         for call in calls:
             _write_terrain_cog(call)
     else:
-        with ProcessPoolExecutor(max_workers=min(pool_size, len(calls))) as pool:
+        # Each call opens distinct files; GDAL releases the GIL. Threads avoid another
+        # process pool and its shutdown queue while keeping dataset handles separate.
+        with ThreadPoolExecutor(max_workers=min(pool_size, len(calls))) as pool:
             for _ in pool.map(_write_terrain_cog, calls):
                 pass
     return tuple(destinations[key] for key in keys)

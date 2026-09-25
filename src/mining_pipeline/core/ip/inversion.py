@@ -23,6 +23,8 @@ class ElectricalModels:
     dc_uncertainty: np.ndarray
     ip_uncertainty: np.ndarray
     dc_floor: float
+    ensemble_fields: dict[str, np.ndarray] | None = None
+    ensemble_metadata: dict | None = None
 
 
 def solve_models(
@@ -69,6 +71,7 @@ def solve_models(
         mesh, survey=survey, sigmaMap=sigma_map * maps.ExpMap(nP=count), storeJ=True, solver=solver
     )
     dc_std, floor = dc_standard_deviation(frame, settings)
+    dc_std = dc_std * settings.uncertainty_scale
     dc_data = data.Data(survey, dobs=frame["r_ohm"].to_numpy(float), standard_deviation=dc_std)
 
     def run_dc(rho, stage, sim=sim, dc_data=dc_data):
@@ -100,6 +103,7 @@ def solve_models(
 
     eta_obs = ip_frame["m_mv_v"].to_numpy(float) / 1000.0
     eta_std = _ip_standard_deviation(ip_frame, eta_obs, settings)
+    eta_std = eta_std * settings.uncertainty_scale
     if not len(eta_obs):
         absent = FitResult(
             np.full(count, np.nan),
@@ -168,6 +172,26 @@ def solve_models(
             doi_meta["ip"]["reason"] = (
                 "Conductivity background did not achieve the configured fit target."
             )
-    return ElectricalModels(
+    result = ElectricalModels(
         dc_result, ip_result, sparse_result, dc_doi, ip_doi, doi_meta, dc_std, eta_std, floor
     )
+    if settings.sensitivity_ensemble:
+        from dataclasses import replace
+
+        from .ensemble import run
+
+        del run_ip, simulation, ip_data
+        fields, metadata = run(
+            mesh,
+            active,
+            survey,
+            ip_survey,
+            frame,
+            ip_frame,
+            settings,
+            background_rho,
+            baseline=result,
+            checkpoint_dir=checkpoint_dir,
+        )
+        result = replace(result, ensemble_fields=fields, ensemble_metadata=metadata)
+    return result

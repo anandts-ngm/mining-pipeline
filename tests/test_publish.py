@@ -1091,22 +1091,31 @@ def test_source_run_manifest_symlink_escape_is_rejected(tmp_path):
         publish(out, tmp_path / "staging", "manifest-link", runs_root=runs)
 
 
-def test_verification_rejects_substituted_output_symlink(tmp_path):
+@pytest.mark.parametrize("inside_package", [False, True])
+def test_verification_rejects_substituted_output_symlink(tmp_path, inside_package):
     out = tmp_path / "out"
     output = out / "01_Phase" / "master.csv"
     output.parent.mkdir(parents=True)
     output.write_bytes(b"master")
+    if inside_package:
+        (output.parent / "peer.csv").write_bytes(b"master")
     runs = tmp_path / "runs"
     _bind_publication_outputs(runs, out)
     result = publish(out, tmp_path / "staging", "package-link", runs_root=runs)
+    verify_publication_package(result.dest)
     published = result.dest / "Phase01" / "master.csv"
-    external = tmp_path / "same-bytes.csv"
-    external.write_bytes(published.read_bytes())
+    external = (
+        result.dest / "Phase01" / "peer.csv" if inside_package else tmp_path / "same-bytes.csv"
+    )
+    if not inside_package:
+        external.write_bytes(published.read_bytes())
     published.unlink()
     _create_symlink_or_skip(published, external)
 
-    with pytest.raises(PublishError, match="symlink"):
+    with pytest.raises(PublishError, match="symlink|escapes its expected root"):
         verify_publication_package(result.dest)
+    assert external.read_bytes() == b"master"
+    assert published.is_symlink()
 
 
 def test_index_change_and_unexpected_file_are_rejected(tmp_path):
@@ -1440,7 +1449,7 @@ def test_package_version_authorities_are_synchronized():
     from mining_pipeline import __version__
 
     project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
-    assert project["project"]["version"] == __version__ == "0.8.1"
+    assert project["project"]["version"] == __version__
 
 
 def test_publish_cli_keeps_existing_options_and_adds_repeatable_source_run_selector():

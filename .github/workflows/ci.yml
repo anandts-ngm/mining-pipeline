@@ -4,183 +4,188 @@ on:
   push:
     branches: [main, master]
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 3 * * 1"
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  MPLBACKEND: Agg
+  PYTHONUTF8: "1"
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    name: Full suite (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12"]
+        include:
+          - os: ubuntu-latest
+            python-version: "3.11"
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.13"
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
+          version: "0.11.21"
           python-version: ${{ matrix.python-version }}
-          cache: pip
-
-      - name: Install package (with dev + geospatial deps)
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check the committed lockfile
+        run: uv lock --check
+      - name: Exercise dependency upgrades on the weekly run
+        if: github.event_name == 'schedule'
+        run: uv lock --upgrade
+      - name: Install all tested capabilities
+        run: uv sync --locked --all-extras
+      - name: Audit the resolved environment for known vulnerabilities
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-
-      - name: Ruff lint
-        run: ruff check .
-
-      - name: Ruff format check
-        run: ruff format --check .
-
-      - name: Ty (type check)
-        # ty resolves third-party imports from the interpreter it is pointed at, so
-        # point it at the job's Python where the package + geospatial deps are installed.
-        run: ty check --python "$(which python)"
-
-      - name: Pytest
-        run: pytest -q -n 8
-
-      - name: Build wheel without isolation
-        id: wheel
-        shell: bash
+          mkdir -p artifacts
+          uv pip freeze | sed '/^#/d; /^-e /d; /^mining-pipeline/d' > artifacts/audit-requirements.txt
+          uvx --from pip-audit==2.10.1 pip-audit --no-deps --disable-pip -r artifacts/audit-requirements.txt \
+            --format json --output artifacts/dependency-audit.json
+      - name: Prepare the optional terrain executable before tests go offline
+        run: uv run --no-sync python -c "from whitebox import WhiteboxTools; tool = WhiteboxTools(); assert 'WhiteboxTools' in tool.version()"
+      - name: Lint, formatting and types
         run: |
-          rm -rf dist
-          python -m build --wheel --no-isolation
-          mapfile -t wheels < <(find dist -maxdepth 1 -type f -name 'mining_pipeline-*.whl' -print)
-          test "${#wheels[@]}" -eq 1
-          wheel="${wheels[0]}"
-          sha256="$(sha256sum "$wheel" | cut -d ' ' -f 1)"
-          echo "path=$wheel" >> "$GITHUB_OUTPUT"
-          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
-
-      - name: Inspect wheel and smoke-test packaged prompts
+          uv run --no-sync ruff check .
+          uv run --no-sync ruff format --check .
+          uv run --no-sync ty check
+      - name: Full suite, including numerical recovery and browser tests
         env:
-          MINING_PIPELINE_TEST_WHEEL: ${{ github.workspace }}/${{ steps.wheel.outputs.path }}
-          MINING_PIPELINE_TEST_WHEEL_SHA256: ${{ steps.wheel.outputs.sha256 }}
+          MINING_PIPELINE_REQUIRE_BROWSER: "1"
         run: |
-          echo "$MINING_PIPELINE_TEST_WHEEL_SHA256  $MINING_PIPELINE_TEST_WHEEL" | sha256sum --check
-          python -m zipfile -l "$MINING_PIPELINE_TEST_WHEEL"
-          pytest -q tests/test_wheel_prompts.py
-
+          uv run --no-sync python -m pytest -q -n 2 -ra --durations=20 \
+            --junitxml=artifacts/tests.xml \
+            --cov=mining_pipeline --cov-branch --cov-report=xml:artifacts/coverage.xml \
+            --cov-report=term:skip-covered
+      - name: Build the wheel once
+        run: |
+          uv run --no-sync python -m build --wheel --no-isolation --outdir artifacts/wheel
+          uv run --no-sync python - <<'PY'
+          import hashlib, os
+          from pathlib import Path
+          wheels = list(Path('artifacts/wheel').glob('*.whl'))
+          assert len(wheels) == 1, wheels
+          wheel = wheels[0].resolve()
+          digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+          wheel.with_suffix('.whl.sha256').write_text(f'{digest}  {wheel.name}\n')
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf8') as stream:
+              stream.write(f'MINING_PIPELINE_TEST_WHEEL={wheel}\n')
+              stream.write(f'MINING_PIPELINE_TEST_WHEEL_SHA256={digest}\n')
+          PY
+      - name: Test the exact installed wheel outside the checkout
+        run: uv run --no-sync python -m pytest -q tests/test_wheel_prompts.py --junitxml=artifacts/wheel-tests.xml
       - name: Git diff check
         run: git diff --check
-
-  windows-smoke:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - name: Archive the tested wheel
+        uses: actions/upload-artifact@v4
         with:
-          python-version: "3.12"
-          cache: pip
+          name: wheel-${{ matrix.os }}-py${{ matrix.python-version }}
+          path: artifacts/wheel/
+          if-no-files-found: error
+      - name: Preserve test evidence and resolved dependencies
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checks-${{ matrix.os }}-py${{ matrix.python-version }}
+          path: |
+            artifacts/*.xml
+            artifacts/dependency-audit.json
+            artifacts/audit-requirements.txt
+            uv.lock
+          retention-days: 30
 
-      - name: Install package and development checks
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-
-      - name: Ruff lint and format
-        run: |
-          ruff check .
-          ruff format --check .
-
-      - name: Ty (type check)
-        run: |
-          $python = (Get-Command python).Source
-          ty check --python $python
-
-      - name: Exercise Windows path, run-storage, and publication contracts
-        run: |
-          pytest -q tests/test_config.py tests/test_phase00.py tests/test_phase01.py tests/test_pipeline.py tests/test_publish.py tests/test_results_view.py tests/test_results_upload.py
-
-  minimum-dependencies:
+  pydantic-floor:
+    name: Base install at Pydantic 2.7
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.11", "3.12"]
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Install project at the declared Pydantic floor
+          version: "0.11.21"
+          python-version: "3.11"
+      - name: Install base runtime with the declared Pydantic floor
         run: |
-          python -m pip install --upgrade pip
-          pip install "pydantic==2.7.4"
-          pip install -e .
-          pip install "pytest>=8,<9" "build>=1.2,<2.0" "hatchling>=1.21"
-          python -c "import pydantic; assert pydantic.__version__.startswith('2.7.'), pydantic.__version__"
-
-      - name: Build the minimum-dependency wheel once
-        id: minimum-wheel
-        shell: bash
+          uv venv
+          uv pip install -e . "pydantic==2.7.4" "pytest>=8" "pytest-xdist>=3.6" \
+            "pip>=24" "build>=1.2,<2" "hatchling>=1.21"
+          uv run --no-sync python -c "import pydantic; assert pydantic.__version__ == '2.7.4'"
+      - name: Build and test base runtime contracts
         run: |
-          rm -rf dist
-          python -m build --wheel --no-isolation
-          mapfile -t wheels < <(find dist -maxdepth 1 -type f -name 'mining_pipeline-*.whl' -print)
-          test "${#wheels[@]}" -eq 1
-          wheel="${wheels[0]}"
-          sha256="$(sha256sum "$wheel" | cut -d ' ' -f 1)"
-          echo "path=$wheel" >> "$GITHUB_OUTPUT"
-          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
-
-      - name: Run focused contracts and exact-wheel smoke test at the floor
-        env:
-          MINING_PIPELINE_TEST_WHEEL: ${{ github.workspace }}/${{ steps.minimum-wheel.outputs.path }}
-          MINING_PIPELINE_TEST_WHEEL_SHA256: ${{ steps.minimum-wheel.outputs.sha256 }}
-        run: |
-          python -c "import pydantic; assert pydantic.__version__.startswith('2.7.'), pydantic.__version__"
-          pytest -q \
-            tests/ai/test_contracts.py \
-            tests/ai/test_artifacts.py \
-            tests/ai/test_review.py \
-            tests/ai/test_providers.py \
-            tests/ai/test_prompts.py \
-            tests/ai/test_schema_identity.py \
-            tests/ai/test_fingerprint.py \
-            tests/ai/test_config.py \
-            tests/test_ai_vertical_slice.py \
-            tests/test_methodology.py \
-            tests/test_cli_compat.py \
-            tests/test_repository_policy.py \
-            tests/test_network_policy.py \
-            tests/test_wheel_prompts.py
+          uv run --no-sync python -m build --wheel --no-isolation --outdir artifacts/wheel
+          export MINING_PIPELINE_TEST_WHEEL="$(find "$PWD/artifacts/wheel" -name '*.whl')"
+          uv run --no-sync python -m pytest -q -ra \
+            tests/test_config.py tests/test_methodology.py tests/test_cli_compat.py \
+            tests/test_repository_policy.py tests/test_network_policy.py \
+            tests/test_wheel_prompts.py --junitxml=artifacts/floor-tests.xml
+      - name: Preserve floor test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pydantic-floor-checks
+          path: artifacts/*.xml
 
   offline-network-isolation:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
+          version: "0.11.21"
           python-version: "3.12"
-          cache: pip
-
+          enable-cache: true
       - name: Install dependencies before network isolation
+        run: uv sync --locked --all-extras
+      - name: Test real publication paths and subprocess network isolation
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-
-      - name: Prove the Linux symlink escape test executes
-        run: |
-          pytest -q \
-            tests/ai/test_prompts.py::test_symlink_escape_fails \
-            tests/test_ai_vertical_slice.py::test_symlink_write_escape_is_rejected_on_supported_platform
-
-      - name: Run offline contracts inside a network namespace
-        run: |
-          PYTHON_BIN="$(command -v python)"
           sudo git config --global --add safe.directory "$GITHUB_WORKSPACE"
           sudo env "PATH=$PATH" MINING_PIPELINE_PROCESS_NETWORK_ISOLATED=1 \
-            unshare --net -- "$PYTHON_BIN" -m pytest -q \
-            tests/ai tests/test_ai_vertical_slice.py \
-            tests/test_network_policy.py tests/test_repository_policy.py
+            unshare --net -- "$PWD/.venv/bin/python" -m pytest -q -ra \
+            tests/test_network_policy.py tests/test_repository_policy.py \
+            tests/test_publish.py tests/test_results_upload.py --junitxml=artifacts/offline-tests.xml
+      - name: Preserve isolation test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-checks
+          path: artifacts/*.xml
+
+  ci:
+    name: CI passed
+    if: always()
+    needs: [test, pydantic-floor, offline-network-isolation]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every validation job
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python - <<'PY'
+          import json, os
+          results = json.loads(os.environ['RESULTS'])
+          assert all(job['result'] == 'success' for job in results.values()), results
+          PY

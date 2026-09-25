@@ -4,6 +4,7 @@ import pytest
 
 from mining_pipeline.core.drilling.inputs import (
     SNAPSHOT_VERSION,
+    planner_identity,
     source_records,
     validate_cached_inputs,
 )
@@ -47,7 +48,12 @@ def test_new_sidecar_and_legacy_incomplete_snapshot_are_rejected(tmp_path):
     (tmp_path / "licence.shp").write_text("geometry", encoding="utf8")
     spec = {"boundary": "licence.shp"}
     records = source_records(spec, resolve=lambda p: tmp_path / p)
-    metadata = {"input_spec": spec, "sources": records, "input_snapshot_version": SNAPSHOT_VERSION}
+    metadata = {
+        "input_spec": spec,
+        "sources": records,
+        "input_snapshot_version": SNAPSHOT_VERSION,
+        "computation_identity": planner_identity(),
+    }
     validate_cached_inputs(metadata, spec, records)
     (tmp_path / "licence.prj").write_text("projection", encoding="utf8")
     with pytest.raises(ValueError, match="planning input changed"):
@@ -55,3 +61,19 @@ def test_new_sidecar_and_legacy_incomplete_snapshot_are_rejected(tmp_path):
     metadata.pop("input_snapshot_version")
     with pytest.raises(ValueError, match="complete input snapshot"):
         validate_cached_inputs(metadata, spec, records)
+
+
+def test_changed_planner_or_runtime_invalidates_identical_inputs(monkeypatch):
+    from mining_pipeline.core.drilling import inputs
+
+    identity = planner_identity()
+    metadata = {
+        "input_snapshot_version": SNAPSHOT_VERSION,
+        "input_spec": {},
+        "sources": [],
+        "computation_identity": identity,
+    }
+    validate_cached_inputs(metadata, {}, [])
+    monkeypatch.setattr(inputs, "planner_identity", lambda: {**identity, "code_sha256": "changed"})
+    with pytest.raises(ValueError, match="computation changed"):
+        validate_cached_inputs(metadata, {}, [])

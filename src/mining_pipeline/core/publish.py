@@ -26,6 +26,7 @@ from typing import cast
 from pydantic import ValidationError
 
 from mining_pipeline import __version__
+from mining_pipeline.core.directory_transaction import install_directory, recover_directory
 from mining_pipeline.core.execution_policy import (
     ExecutionAuthorization,
     ExecutionMode,
@@ -1092,6 +1093,7 @@ def publish(
     final = root / _deliverables_dir_name(project_config_path, label)
     if final.is_symlink() or has_symlink_component(final):
         raise PublishError(f"publication destination must not use a symlink: {final}")
+    recover_directory(final)
     if final.exists() and any(final.iterdir()) and not overwrite:
         if run_id is not None and runs_root is not None:
             existing = verify_publication_package(final)
@@ -1119,11 +1121,8 @@ def publish(
         )
 
     transaction_root = root / f".p-{uuid.uuid4().hex[:8]}"
-    backup = root / f".b-{uuid.uuid4().hex[:8]}"
     transaction_root.mkdir()
     staged_result: PublishResult | None = None
-    installed = False
-    moved_existing = False
     try:
         staged_result = _assemble_publication(
             output_root,
@@ -1137,23 +1136,8 @@ def publish(
             source_runs=source_runs,
             run_id=run_id,
         )
-        verify_publication_package(staged_result.dest)
-        if final.exists():
-            if any(entry.is_symlink() for entry in final.rglob("*")):
-                raise PublishError("existing publication destination contains a symlink")
-            os.replace(final, backup)
-            moved_existing = True
-        try:
-            os.replace(staged_result.dest, final)
-            installed = True
-        except Exception:
-            if moved_existing and backup.exists() and not final.exists():
-                os.replace(backup, final)
-            raise
-        if backup.exists():
-            shutil.rmtree(backup)
+        install_directory(staged_result.dest, final, verify_publication_package)
         remapped = [final / path.relative_to(staged_result.dest) for path in staged_result.files]
-        verify_publication_package(final)
         return PublishResult(
             dest=final,
             files=remapped,
@@ -1162,8 +1146,6 @@ def publish(
     finally:
         if transaction_root.exists():
             shutil.rmtree(transaction_root)
-        if backup.exists() and installed:
-            shutil.rmtree(backup)
 
 
 def load_publication_manifest(package_root: Path) -> PublicationManifest:

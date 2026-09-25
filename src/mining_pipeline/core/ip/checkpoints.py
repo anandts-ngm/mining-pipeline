@@ -5,22 +5,36 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import re
 from contextlib import suppress
 from dataclasses import asdict
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from zipfile import BadZipFile
 
 import numpy as np
+
+from mining_pipeline.core.directory_transaction import destination_lock
+from mining_pipeline.engine.code_identity import scoped_code_digest
 
 from .solvers import FitResult
 
 
 def fingerprint(settings, arrays, frames=()):
     digest = hashlib.sha256(json.dumps(asdict(settings), sort_keys=True).encode())
-    for source in sorted(Path(__file__).parent.glob("*.py")):
-        digest.update(source.name.encode())
-        digest.update(source.read_bytes())
-    for package in ("simpeg", "discretize", "numpy", "pymatsolver", "pydiso", "pypardiso", "mkl"):
+    digest.update(scoped_code_digest(("mining_pipeline.core.ip.inversion",)).encode())
+    for package in (
+        "simpeg",
+        "discretize",
+        "numpy",
+        "scipy",
+        "pymatsolver",
+        "pydiso",
+        "pypardiso",
+        "mkl",
+    ):
         with suppress(PackageNotFoundError):
             digest.update(f"{package}={version(package)}".encode())
     for value in arrays:
@@ -33,30 +47,64 @@ def fingerprint(settings, arrays, frames=()):
 
 
 def cached_fit(directory, key, stage, compute):
+    if directory is None:
+        return compute()
+    if not all(re.fullmatch(r"[A-Za-z0-9_-]+", part) for part in (key, stage)):
+        raise ValueError("checkpoint key and stage must be single safe path components")
     path = Path(directory) / key / f"{stage}.npz" if directory is not None else None
     log = logging.getLogger(__name__)
     if path is not None and path.is_file():
-        with np.load(path, allow_pickle=False) as saved:
-            result = FitResult(
-                saved["model"],
-                saved["predicted"],
-                saved["sensitivity"],
-                json.loads(str(saved["metadata"].item())),
-            )
-        log.info("IP stage %s: loaded completed checkpoint", stage)
-        return result
+        try:
+            with (
+                destination_lock(path, wait_seconds=30),
+                np.load(path, allow_pickle=False) as saved,
+            ):
+                result = FitResult(
+                    saved["model"],
+                    saved["predicted"],
+                    saved["sensitivity"],
+                    json.loads(str(saved["metadata"].item())),
+                )
+                if str(saved["sha256"].item()) != _result_digest(result):
+                    raise ValueError("checkpoint content digest changed")
+            log.info("IP stage %s: loaded completed checkpoint", stage)
+            return result
+        except (OSError, ValueError, KeyError, BadZipFile, EOFError) as exc:
+            log.warning("IP stage %s: invalid checkpoint; recomputing (%s)", stage, exc)
     log.info("IP stage %s: computing", stage)
     result = compute()
     if path is not None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(".npz.tmp")
-        with temporary.open("wb") as stream:
-            np.savez_compressed(
-                stream,
-                model=result.model,
-                predicted=result.predicted,
-                sensitivity=result.sensitivity,
-                metadata=json.dumps(result.metadata),
-            )
-        temporary.replace(path)
+        temporary = None
+        try:
+            with NamedTemporaryFile(dir=path.parent, suffix=".npz.tmp", delete=False) as stream:
+                temporary = Path(stream.name)
+                np.savez_compressed(
+                    stream,
+                    model=result.model,
+                    predicted=result.predicted,
+                    sensitivity=result.sensitivity,
+                    metadata=json.dumps(result.metadata),
+                    sha256=_result_digest(result),
+                )
+                stream.flush()
+                os.fsync(stream.fileno())
+            with destination_lock(path, wait_seconds=30):
+                temporary.replace(path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
     return result
+
+
+def _result_digest(result):
+    digest = hashlib.sha256(json.dumps(result.metadata, sort_keys=True).encode())
+    for value in (result.model, result.predicted, result.sensitivity):
+        array = np.ascontiguousarray(value)
+        if array.ndim != 1 or not len(array) or not np.isfinite(array).all():
+            raise ValueError("checkpoint arrays must be finite, nonempty vectors")
+        digest.update(str((array.shape, array.dtype)).encode())
+        digest.update(array.tobytes())
+    if result.model.shape != result.sensitivity.shape:
+        raise ValueError("checkpoint sensitivity and model lengths differ")
+    return digest.hexdigest()

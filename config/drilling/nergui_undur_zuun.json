@@ -2,12 +2,14 @@
   "project": "Nergui Undur - Zuun",
   "epsg": 32649,
   "equipment": "../equipment/bright_core.json",
-  "boundary": "C:\\MINING_PIPELINE_INPUTS\\nergui_undur\\sant\\raw\\01_Boundary\\01_Nergui_Undur_License\\Nergui_undur.shp",
-  "terrain": "C:\\MINING_PIPELINE_INPUTS\\nergui_undur\\sant\\raw\\02_Topography\\01_ALOS_PALSAR_DEM_12_5m\\Alos_Palsar_DEM_12.5m.tif",
+  "boundary": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/01_Boundary/01_Nergui_Undur_License/Nergui_undur.shp",
+  "terrain": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/02_Topography/01_ALOS_PALSAR_DEM_12_5m/Alos_Palsar_DEM_12.5m.tif",
   "source_roots": [
     "C:\\MINING_PIPELINE_INPUTS\\nergui_undur\\1. Geological Data Acquisition\\4. Geochemistry",
-    "C:\\MINING_PIPELINE_INPUTS\\nergui_undur\\zuun\\magarrow_and_gsm_data",
-    "C:\\MINING_PIPELINE_INPUTS\\nergui_undur\\zuun\\IP"
+    "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.2 IP & Resistivity/01. Raw Data Collection",
+    "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II/01. Raw Data Collection/Heseg_Uul_Skarn",
+    "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II/01. Raw Data Collection/Heseg_Uul_Hoid",
+    "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II/01. Raw Data Collection/Heseg_Uul_Nemelt"
   ],
   "ip_lines": {
     "path": "C:\\Users\\anand.ts\\Desktop\\NerguiUndur_Zuun_IP_20260921\\XV023099_Nergui_Undur_Phase11_IP_Line_Support_v01.gpkg",
@@ -376,6 +378,6 @@
   ],
   "ip_campaign_manifest": "C:/Users/anand.ts/Desktop/NerguiUndur_Zuun_IP_20260921/XV023099_Nergui_Undur_Phase11_IP_Line_Support_v01.json",
   "ip_source_roots": [
-    "C:/MINING_PIPELINE_INPUTS/nergui_undur/zuun/IP"
+    "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.2 IP & Resistivity/01. Raw Data Collection"
   ]
 }

@@ -52,6 +52,7 @@ def inversion_metadata(models, settings, background_rho, core, volumes):
         ),
     }
     return {
+        "sensitivity_ensemble": models.ensemble_metadata,
         "software_versions": versions,
         "settings": asdict(settings),
         "dc": {

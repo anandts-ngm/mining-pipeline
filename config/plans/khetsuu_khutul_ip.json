@@ -10,7 +10,7 @@
   },
   "targets": [
     {
-      "path": "{input}/_Outside_GDA_Schema/02_Processed_Data/3. Geological Interpretation & Modeling/1. Targeting/2. Target_Zones/Target_Zones_XV-022905_Khetsuu_Khutul_MS-GTP_v1.kml",
+      "path": "{input}/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.3 Current Geological Map/01. Working Compilation/Interpretation & Targeting/2. Target_Zones/Target_Zones_XV-022905_Khetsuu_Khutul_MS-GTP_v1.kml",
       "layer": "Target Zones",
       "id_prefix": "ZONE",
       "name_column": "Name"

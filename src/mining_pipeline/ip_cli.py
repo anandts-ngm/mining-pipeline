@@ -44,6 +44,11 @@ def process(
         True, "--doi/--no-doi", help="Separate DC and conditional IP reference-model comparisons."
     ),
     sparse_ip: bool = typer.Option(False, "--sparse-ip"),
+    sensitivity_ensemble: bool = typer.Option(
+        False,
+        "--sensitivity-ensemble",
+        help="Nine sequential error/regularization scenarios; records fit-qualified model ranges.",
+    ),
     data_loss: Literal["l2", "huber"] = typer.Option("l2", "--data-loss"),
     linear_solver: Literal["auto", "scipy", "pardiso"] = typer.Option("auto", "--linear-solver"),
     max_iterations: int = typer.Option(40, "--max-iterations", min=1),
@@ -74,6 +79,7 @@ def process(
         common = {
             "doi": doi,
             "sparse_ip": sparse_ip,
+            "sensitivity_ensemble": sensitivity_ensemble,
             "data_loss": data_loss,
             "linear_solver": linear_solver,
             "max_iterations": max_iterations,

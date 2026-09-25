@@ -19,7 +19,12 @@ def describe_intersections(holes, volumes, profiles):
             if not interval.any():
                 continue
             cell_indices = indices[interval]
-            for quantity in (volume.quantity, "resistivity_ohm_m", "chargeability_sparse_mv_v"):
+            for quantity in (
+                volume.quantity,
+                "resistivity_ohm_m",
+                "chargeability_sparse_mv_v",
+                *[key for key in volume.mesh.cell_data if "_ensemble_" in key],
+            ):
                 if quantity not in volume.mesh.cell_data:
                     continue
                 values = np.asarray(volume.mesh[quantity])[cell_indices]

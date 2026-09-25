@@ -159,47 +159,62 @@ def test_two_reference_models_give_a_doi_field_on_a_synthetic_block():
     assert summary["doi_depth_m"] is None or 0.0 <= summary["doi_depth_m"] <= 100.0
 
 
-def test_a_skipped_inversion_always_says_why_even_when_the_skip_is_deliberate():
-    """A provisional campaign declines `auto` on purpose. It used to decline it in silence.
-
-    The CLI default is `--inversion auto`, and the gate accepts only `scalar` and `both` for a
-    provisional campaign - deliberately, because an hour of inversion on corrections that are
-    not production-accepted is a cost and a product people over-read. But the branch that
-    recorded the skip tested those same two modes, so the default wrote rasters, an atlas and a
-    QGIS project, reported "Magnetic campaign completed" and exited 0 with no inversion and
-    nothing in the manifest saying so.
-    """
-
-    import inspect
-
-    from mining_pipeline.core.magnetics import workflow
+def test_inversion_execution_respects_explicit_off_and_rejects_unknown_modes():
     from mining_pipeline.core.magnetics.workflow import _inversion_execution_allowed as allowed
 
-    # The gate itself is unchanged: only an explicit mode inverts a provisional campaign.
-    for mode in ("scalar", "both"):
-        assert allowed(production=False, terrain_complete=True, mode=mode)
-        assert not allowed(production=False, terrain_complete=False, mode=mode)
-    assert not allowed(production=False, terrain_complete=True, mode="auto")
-    assert not allowed(production=False, terrain_complete=True, mode="off")
-    assert allowed(production=True, terrain_complete=False, mode="auto")
-
-    # What changed: every skip that is not an explicit "off" records a gap naming its reason.
-    source = inspect.getsource(workflow.process_campaign)
-    start = source.index('elif settings.inversion_mode != "off":')
-    branch = source[start : source.index("target_coverage = ", start)]
-    assert "complete terrain surface" in branch
-    assert "--inversion both" in branch
-    assert 'state.checks["inversion_completed"] = False' in branch
-    # The old branch only fired for the two explicit modes, which is how `auto` stayed silent.
-    assert 'in {"scalar", "both"}' not in branch
+    assert not allowed(terrain_complete=True, mode="off")
+    assert not allowed(terrain_complete=False, mode="off")
+    with pytest.raises(MagneticCampaignError, match="Unsupported inversion mode"):
+        allowed(terrain_complete=True, mode="vector")
 
 
-def test_auto_and_both_ask_the_inverter_for_the_same_two_models():
-    """`auto` reaching the inverter means scalar and vector, so the wording must not imply less."""
-
-    import inspect
+@pytest.mark.parametrize("mode", ["auto", "both"])
+def test_auto_and_both_ask_the_inverter_for_the_same_two_models(tmp_path, monkeypatch, mode):
+    import pandas as pd
+    from discretize import TensorMesh
 
     from mining_pipeline.core.magnetics import inversion
+    from mining_pipeline.core.magnetics import numerical_inversion as driver
+    from mining_pipeline.core.magnetics.contracts import CampaignSettings
 
-    source = inspect.getsource(inversion.run_inversions)
-    assert 'mode in {"auto", "both"}' in source
+    mesh = TensorMesh([[10], [10], [10]])
+    active = np.ones(mesh.nC, bool)
+    frame = pd.DataFrame({"line_id": ["L1", "L2"]})
+    prepared = {
+        "observed": np.zeros(2),
+        "uncertainty": np.ones(2),
+        "locations": np.array([[5.0, 5.0, 20.0], [5.0, 6.0, 20.0]]),
+        "topography": np.array([[5.0, 5.0, 10.0]]),
+        "indices": np.arange(2),
+    }
+    calls = []
+
+    class VectorReached(Exception):
+        pass
+
+    def scalar(*args, **kwargs):
+        calls.append("scalar")
+        return np.ones(mesh.nC), np.zeros(2), np.ones(mesh.nC)
+
+    def vector(*args, **kwargs):
+        calls.append("vector")
+        raise VectorReached
+
+    monkeypatch.setattr(
+        driver, "_regional_inversion_scopes", lambda *a: ([("test", frame, 50, False, None)], ())
+    )
+    monkeypatch.setattr(driver, "_prepare", lambda *a: prepared)
+    monkeypatch.setattr(driver, "_mesh_resolution", lambda *a, **k: (10.0, 20.0, 20.0))
+    monkeypatch.setattr(driver, "_mesh", lambda *a: (mesh, active))
+    monkeypatch.setattr(driver.cache, "solver_identity", lambda *a, **k: {})
+    monkeypatch.setattr(driver.cache, "prepared_digest", lambda *a: "digest")
+    monkeypatch.setattr(driver.constraint_models, "build_for_scope", lambda *a, **k: None)
+    monkeypatch.setattr(driver, "estimate_scalar_doi", lambda *a, **k: ({}, {"status": "DISABLED"}))
+    monkeypatch.setattr(driver, "_write_residuals", lambda *a, **k: tmp_path / "residuals.parquet")
+    monkeypatch.setattr(driver, "_scalar_inversion", scalar)
+    monkeypatch.setattr(driver, "_vector_inversion", vector)
+    with pytest.raises(VectorReached):
+        inversion.run_inversions(
+            frame, None, tmp_path, CampaignSettings(target_epsg=32649), mode=mode
+        )
+    assert calls == ["scalar", "vector"]

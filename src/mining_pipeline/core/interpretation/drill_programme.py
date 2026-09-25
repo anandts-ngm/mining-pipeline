@@ -18,8 +18,13 @@ from mining_pipeline.core.drilling.evidence import (
 )
 from mining_pipeline.core.drilling.inputs import (
     SNAPSHOT_VERSION,
+    planner_identity,
+    resolve_input,
+    search_artifacts,
     source_records,
     validate_cached_inputs,
+    validate_cached_search,
+    verify_magnetic_campaigns,
 )
 from mining_pipeline.core.drilling.planning import plan_holes
 from mining_pipeline.core.magnetics.bodies import terrain_sampler
@@ -40,8 +45,9 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
     settings = Settings(**spec.get("settings", {}))
 
     def path(value):
-        p = Path(value).expanduser()
-        return p.resolve() if p.is_absolute() else (spec_path.parent / p).resolve()
+        return resolve_input(
+            value, base=spec_path.parent, replacements=spec.get("input_path_replacements", {})
+        )
 
     def frame(item):
         if isinstance(item, list):
@@ -55,26 +61,35 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
     if reuse_search:
         previous = json.loads((output / "Drill_Programme.json").read_text(encoding="utf8"))
         validate_cached_inputs(previous, spec, sources)
+        validate_cached_search(previous, output)
     output.mkdir(parents=True, exist_ok=True)
     equipment = json.loads(path(spec["equipment"]).read_text(encoding="utf-8"))
     rigs = [Rig(**item) for item in equipment["rigs"]]
     boundary = to_target_crs(read_boundary(path(spec["boundary"])), epsg)
     planning_boundary = None
-    search_area = boundary.geometry.union_all()
     if spec.get("planning_boundary"):
         planning_boundary = to_target_crs(read_boundary(path(spec["planning_boundary"])), epsg)
-        search_area = search_area.intersection(planning_boundary.geometry.union_all())
-        if search_area.is_empty or search_area.area <= 0:
-            raise ValueError("planning boundary has no area inside the licence")
     terrain = terrain_sampler(path(spec["terrain"]), epsg=epsg, fallback_elevation=float("nan"))
     ip_lines = frame(spec["ip_lines"])
     magnetic_lines = frame(spec["magnetic_lines"])
     footprints = frame(spec["magnetic_footprints"])
+    from mining_pipeline.core.drilling.scope import planning_area
+
+    resolved_area = planning_area(
+        boundary,
+        boundary=planning_boundary,
+        footprints=footprints,
+        blocks=spec.get("planning_magnetic_blocks"),
+        column=spec.get("magnetic_scope_column", "block_id"),
+    )
+    search_area = resolved_area.geometry.union_all()
+    if planning_boundary is not None or spec.get("planning_magnetic_blocks") is not None:
+        planning_boundary = resolved_area
     verified_magnetic_sources = 0
     verified_ip_sources = 0
     if spec.get("ip_campaign_manifest"):
         ip_campaign = json.loads(path(spec["ip_campaign_manifest"]).read_text(encoding="utf-8"))
-        represented = {Path(s["path"]).resolve() for s in ip_campaign["sources"]}
+        represented = {path(s["path"]) for s in ip_campaign["sources"]}
         acquired = {
             p.resolve()
             for root in spec.get("ip_source_roots", spec["source_roots"])
@@ -85,53 +100,20 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
                 "IP acquisitions are absent from the selected campaign; refresh it before planning"
             )
         for source in ip_campaign["sources"]:
-            source_path = Path(source["path"])
+            source_path = path(source["path"])
             with source_path.open("rb") as handle:
                 digest = hashlib.file_digest(handle, "sha256").hexdigest()
             if digest != source["sha256"]:
                 raise ValueError(f"IP source changed since inversion: {source_path}")
             verified_ip_sources += 1
-    if spec.get("magnetic_campaign_manifest"):
-        campaign = json.loads(path(spec["magnetic_campaign_manifest"]).read_text(encoding="utf-8"))
-        represented = {Path(s["source_path"]).resolve() for s in campaign["sources"]}
-        acquired = {
-            p.resolve() for root in spec["source_roots"] for p in path(root).rglob("*.magdata")
-        }
-        missing = acquired - represented
-        if missing:
-            raise ValueError(
-                f"{len(missing)} magnetic acquisitions are absent from the selected campaign; refresh it before planning"
-            )
-        for source in campaign["sources"]:
-            source_path = Path(source["source_path"])
-            with source_path.open("rb") as handle:
-                digest = hashlib.file_digest(handle, "sha256").hexdigest()
-            if digest != source["sha256"]:
-                raise ValueError(f"magnetic acquisition changed since inversion: {source_path}")
-            verified_magnetic_sources += 1
-        applied = (
-            campaign["metrics"].get("dem_vertical_offset_m", 0)
-            if campaign["metrics"].get("dem_vertical_offset_applied")
-            else 0
-        )
-        for volume in spec["volumes"]:
-            if volume["family"] == "magnetic" and float(
-                volume.get("elevation_shift_m", 0)
-            ) != -float(applied):
-                raise ValueError(
-                    "magnetic mesh shift does not undo the campaign DEM reference offset"
-                )
+    verified_magnetic_sources = verify_magnetic_campaigns(spec, resolve=path)
     model_specs = []
     for item in spec["volumes"]:
         item = dict(item, path=path(item["path"]))
         if planning_boundary is not None:
             item["planning_area"] = search_area
         if item.get("metadata_path"):
-            metadata_path = path(item["metadata_path"])
-            value = json.loads(metadata_path.read_text(encoding="utf-8"))
-            for key in item["fit_keys"]:
-                value = value[key]
-            item["normalized_rms"] = float(value)
+            item["metadata_path"] = path(item["metadata_path"])
         if item["family"] == "magnetic":
             subset = footprints[
                 footprints[spec.get("magnetic_scope_column", "block_id")] == item["scope"]
@@ -161,6 +143,20 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
             excluded_models.append({"model": item["name"], "reason": str(exc)})
     if not volumes:
         raise ValueError("none of the model volumes meets the requested evidence support")
+    from mining_pipeline.core.drilling.validation import validate_observations
+
+    training_ids = set(chemistry.sample_id.astype(str))
+    if integrated is not None and len(integrated.historical):
+        training_ids.update(integrated.historical.sample_id.astype(str))
+    validation_table, scientific_validation = validate_observations(
+        spec.get("validation_observations", []),
+        volumes,
+        resolve=path,
+        epsg=epsg,
+        training_sample_ids=training_ids,
+    )
+    if len(validation_table):
+        validation_table.to_csv(output / "Independent_Model_Validation.csv", index=False)
     print(
         f"Loaded {len(volumes)} model volumes, {chemistry.sample_id.nunique()} located analytical samples",
         flush=True,
@@ -218,6 +214,9 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
         "elevation_convention": "common input DEM reference; magnetic meshes shifted explicitly as specified",
         "sources": sources,
         "input_snapshot_version": SNAPSHOT_VERSION,
+        "computation_identity": planner_identity(),
+        "search_artifacts": search_artifacts(output),
+        "scientific_validation": scientific_validation,
         "input_spec": spec,
         "rejected_candidates": rejected,
         "excluded_models": excluded_models,
@@ -232,6 +231,7 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
                 "doi_available": v.doi_available,
                 "doi_threshold": v.doi_threshold,
                 "normalized_rms": v.normalized_rms,
+                "fit_assessment": v.fit_assessment,
             }
             for v in volumes
         ],

@@ -32,6 +32,17 @@ def planning_spec(base: Path, options: dict) -> dict:
         return value
 
     spec = rebase(spec)
+    for key in (
+        "planning_boundary",
+        "planning_magnetic_blocks",
+        "input_path_replacements",
+        "magnetic_source_files",
+        "source_roots",
+    ):
+        if key in options:
+            spec[key] = options[key]
+    if options.get("planning_boundary"):
+        spec["planning_boundary"] = str(base / options["planning_boundary"])
     for key in ("project", "integrated_evidence", "trenching"):
         spec[key] = options[key]
     spec["settings"].update(options.get("settings", {}))
@@ -77,13 +88,20 @@ def refresh(
         execute(spec_path, products, reuse_search=reuse_search)
     else:
         metadata = json.loads((products / "Drill_Programme.json").read_text(encoding="utf8"))
-        from mining_pipeline.core.drilling.inputs import source_records, validate_cached_inputs
+        from mining_pipeline.core.drilling.inputs import (
+            resolve_input,
+            source_records,
+            validate_cached_inputs,
+            validate_cached_search,
+        )
 
         def resolve(value):
-            path = Path(value).expanduser()
-            return path.resolve() if path.is_absolute() else (spec_path.parent / path).resolve()
+            return resolve_input(
+                value, base=spec_path.parent, replacements=spec.get("input_path_replacements", {})
+            )
 
         validate_cached_inputs(metadata, spec, source_records(spec, resolve=resolve))
+        validate_cached_search(metadata, products)
     previous = inventory(base) if output.exists() else clone_delivery(base, output)
     by_path = {r["path"]: r["sha256"] for r in previous}
     for record in json.loads((base / "Delivery_Manifest.json").read_text(encoding="utf8"))["files"]:

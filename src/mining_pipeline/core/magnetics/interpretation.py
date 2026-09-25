@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 from dataclasses import dataclass
@@ -139,6 +140,7 @@ def build_interpretation_grids(
     grids = {name: np.full((len(northings), len(eastings)), np.nan, dtype=float) for name in names}
     prediction_height = _prediction_height(observations)
     cv_rows: list[dict[str, float | str | int]] = []
+    parameter_selection = []
     skipped_blocks: list[str] = []
     gridded_blocks = 0
     for block_id, block_lines in lines.groupby("block_id"):
@@ -152,7 +154,11 @@ def build_interpretation_grids(
             # is recorded as ungridded, which is a different statement from "gridded and empty".
             skipped_blocks.append(str(block_id))
             continue
-        cv_rows.extend(_leave_one_line_out(block, value_column, settings))
+        parameters, diagnostics, validation = select_equivalent_source_parameters(
+            block, value_column, settings
+        )
+        parameter_selection.append({"block_id": str(block_id), **diagnostics})
+        cv_rows.extend(validation)
         bounds = block_lines.total_bounds
         x_index = np.flatnonzero(
             (eastings >= bounds[0] - settings.line_buffer_m)
@@ -164,7 +170,7 @@ def build_interpretation_grids(
         )
         block_x, block_y = eastings[x_index], northings[y_index]
         xx, yy = np.meshgrid(block_x, block_y)
-        gridder = _gridder(len(reduced), settings)
+        gridder = _gridder(len(reduced), settings, **parameters)
         gridder.fit(
             (
                 reduced["easting_m"].to_numpy(),
@@ -221,7 +227,10 @@ def build_interpretation_grids(
             f"{len(skipped_blocks)} block(s) were too thin"
         )
     transform = Affine(spacing, 0, xmin, 0, -spacing, ymax)
-    metrics = _cv_metrics(cv_rows)
+    metrics: dict[str, float | int | str] = dict(_cv_metrics(cv_rows))
+    metrics["equivalent_source_parameter_selection"] = json.dumps(
+        parameter_selection, sort_keys=True
+    )
     metrics["prediction_height_m"] = prediction_height
     metrics["grid_spacing_m"] = spacing
     metrics["rtp_computed"] = bool(rtp_computed)
@@ -565,7 +574,9 @@ def _block_reduce(block, value_column: str, spacing: float):
     )
 
 
-def _gridder(count: int, settings: CampaignSettings, *, depth: float | None = None):
+def _gridder(
+    count: int, settings: CampaignSettings, *, depth: float | None = None, damping: float = 1.0
+):
     """An equivalent-source gridder.
 
     ``depth`` is where the source layer sits below the observations. Sources shallower than the
@@ -577,7 +588,7 @@ def _gridder(count: int, settings: CampaignSettings, *, depth: float | None = No
 
     common = {
         "depth": float(depth) if depth else max(settings.grid_spacing_m * 2.0, 20.0),
-        "damping": 1.0,
+        "damping": damping,
         "block_size": settings.grid_spacing_m,
         "parallel": False,
     }
@@ -590,13 +601,16 @@ def _gridder(count: int, settings: CampaignSettings, *, depth: float | None = No
     return hm.EquivalentSources(**common)
 
 
-def _leave_one_line_out(block, value_column: str, settings: CampaignSettings):
+def _leave_one_line_out(
+    block, value_column: str, settings: CampaignSettings, *, line_ids=None, depth=None, damping=1.0
+):
     rows: list[dict[str, float | str | int]] = []
-    line_ids = sorted(block["line_id"].unique())
+    explicit_lines = line_ids is not None
+    line_ids = sorted(block["line_id"].unique()) if line_ids is None else line_ids
     if len(line_ids) < 3:
         return rows
     cap = int(getattr(settings, "lolo_max_lines", 0) or 0)
-    if cap and len(line_ids) > cap:
+    if cap and len(line_ids) > cap and not explicit_lines:
         # One equivalent-source fit per held-out line dominates the cost of gridding a dense
         # survey (145 ground lines ran for hours); an evenly spaced subset gives the same picture.
         chosen = np.unique(np.linspace(0, len(line_ids) - 1, cap).round().astype(int))
@@ -610,7 +624,7 @@ def _leave_one_line_out(block, value_column: str, settings: CampaignSettings):
         )
         if len(train) < 20 or test.empty:
             continue
-        gridder = _gridder(len(train), settings)
+        gridder = _gridder(len(train), settings, depth=depth, damping=damping)
         gridder.fit(
             (
                 train["easting_m"].to_numpy(float),
@@ -636,6 +650,72 @@ def _leave_one_line_out(block, value_column: str, settings: CampaignSettings):
             }
         )
     return rows
+
+
+def select_equivalent_source_parameters(block, value_column, settings):
+    """Select on held-out lines; reserve separate lines for reporting predictive error."""
+    baseline = {"depth": max(settings.grid_spacing_m * 2.0, 20.0), "damping": 1.0}
+    lines = sorted(block.line_id.unique())
+    limit = settings.equivalent_source_tuning_observation_limit
+    status = "FIXED_PARAMETERS"
+    if settings.equivalent_source_parameter_search:
+        status = "INSUFFICIENT_LINES" if len(lines) < 6 else "TUNING_OBSERVATION_LIMIT"
+        reduced_count = len(_block_reduce(block, value_column, settings.grid_spacing_m))
+        if len(lines) >= 6 and reduced_count <= limit:
+            selected = np.unique(
+                np.linspace(0, len(lines) - 1, min(6, len(lines))).round().astype(int)
+            )
+            assessment = [lines[i] for i in selected[::2]]
+            tuning = [lines[i] for i in selected[1::2]]
+            training = block[~block.line_id.isin(assessment)]
+            candidates = {(baseline["depth"], baseline["damping"])} | {
+                (baseline["depth"] * factor, damping)
+                for factor in settings.equivalent_source_depth_factors
+                for damping in settings.equivalent_source_dampings
+            }
+            if any(
+                not np.isfinite([depth, damping]).all() or min(depth, damping) <= 0
+                for depth, damping in candidates
+            ):
+                raise ValueError("equivalent-source depths and damping must be positive and finite")
+            trials = []
+            for depth, damping in sorted(candidates):
+                rows = _leave_one_line_out(
+                    training, value_column, settings, line_ids=tuning, depth=depth, damping=damping
+                )
+                error = _cv_metrics(rows)["lolo_rmse_nt"]
+                trials.append(
+                    {
+                        "depth": depth,
+                        "damping": damping,
+                        "tuning_rmse_nt": float(error) if np.isfinite(error) else None,
+                    }
+                )
+            successful = [trial for trial in trials if trial["tuning_rmse_nt"] is not None]
+            if successful:
+                best = min(successful, key=lambda trial: trial["tuning_rmse_nt"])
+                parameters = {key: best[key] for key in ("depth", "damping")}
+                validation = _leave_one_line_out(
+                    block, value_column, settings, line_ids=assessment, **parameters
+                )
+                return (
+                    parameters,
+                    {
+                        "status": "SELECTED_ON_SEPARATE_TUNING_LINES",
+                        "selected": parameters,
+                        "tuning_lines": [str(v) for v in tuning],
+                        "assessment_lines": [str(v) for v in assessment],
+                        "trials": trials,
+                        "tuning_observations": reduced_count,
+                    },
+                    validation,
+                )
+            status = "INSUFFICIENT_TUNING_OBSERVATIONS"
+    return (
+        baseline,
+        {"status": status, "selected": baseline},
+        _leave_one_line_out(block, value_column, settings),
+    )
 
 
 def _cv_metrics(rows) -> dict[str, float | int]:

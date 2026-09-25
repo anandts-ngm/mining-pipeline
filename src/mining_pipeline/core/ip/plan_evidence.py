@@ -6,6 +6,7 @@ import json
 
 import numpy as np
 
+from mining_pipeline.core.aster_products import resolve_products
 from mining_pipeline.core.aster_spectral import process_scene
 from mining_pipeline.core.ip.consolidation import consolidated_lines
 from mining_pipeline.core.ip.planning import dipole_schedule, electrode_stations, true_flags
@@ -52,6 +53,9 @@ def prepare(
             epsg=epsg,
             percentile=config.get("percentile", 95.0),
             min_area_m2=config.get("minimum_polygon_area_m2", 20000.0),
+            corrected_products=resolve_products(
+                config.get("corrected_products", []), resolve, static_fingerprint
+            ),
         )
         alterations["within_licence"] = alterations.intersects(boundary.geometry.union_all())
         result["rasters"].extend(rasters)

@@ -118,7 +118,8 @@ def test_point_only_campaign_detects_lines_at_the_actual_sampling_rate(tmp_path)
     }
 
 
-def test_a_point_re_export_is_cited_without_new_rows_or_a_false_gap(tmp_path):
+@pytest.mark.parametrize("internal_repeats", [0, 3])
+def test_a_point_re_export_is_cited_without_new_rows_or_a_false_gap(tmp_path, internal_repeats):
     """The same survey saved again as a GeoPackage adds nothing and must not read as a failed flight."""
 
     import json
@@ -126,6 +127,9 @@ def test_a_point_re_export_is_cited_without_new_rows_or_a_false_gap(tmp_path):
     from mining_pipeline.core.magnetics import workflow
 
     path = _point_file(tmp_path)
+    if internal_repeats:
+        frame = gpd.read_file(path)
+        pd.concat([frame, frame.iloc[:internal_repeats]], ignore_index=True).to_file(path)
     copy = tmp_path / "zz_field_points.gpkg"  # sorts after the shapefile, so it is the repeat
     gpd.read_file(path).rename(columns={"SpeedOverG": "SpeedOverGround"}).to_file(
         copy, layer="Geophysics_Measurement_Points", driver="GPKG"
@@ -147,7 +151,7 @@ def test_a_point_re_export_is_cited_without_new_rows_or_a_false_gap(tmp_path):
     records = json.loads(metrics["point_survey_sources"])
     assert len(observations) == 200 and metrics["point_survey_new_rows"] == 200
     assert [r["new_rows"] for r in records] == [200, 0]
-    assert records[1]["native_duplicates"] == 200
+    assert records[1]["native_duplicates"] == 200 + internal_repeats
     assert workflow._point_re_exports(inputs, records) == [copy.stem]
     rows = {
         r["source_file"]: r
@@ -155,9 +159,12 @@ def test_a_point_re_export_is_cited_without_new_rows_or_a_false_gap(tmp_path):
     }
     assert rows[path.name]["processing_disposition"] == "RETAINED_FOR_INTERPRETATION"
     assert rows[path.name]["new_rows"] == 200 and rows[path.name]["production_lines"] == 1
+    assert rows[path.name]["rows_repeating_earlier_inputs"] == 0
+    assert rows[path.name].get("within_file_duplicate_rows", 0) == internal_repeats
     assert rows[copy.name]["processing_disposition"] == "DUPLICATE_RE_EXPORT_NO_NEW_ROWS"
     assert (
-        rows[copy.name]["new_rows"] == 0 and rows[copy.name]["rows_repeating_earlier_inputs"] == 200
+        rows[copy.name]["new_rows"] == 0
+        and rows[copy.name]["rows_repeating_earlier_inputs"] == 200 + internal_repeats
     )
 
 

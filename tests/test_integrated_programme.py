@@ -202,6 +202,55 @@ def test_canonical_body_alignment_preserves_faces_and_updates_part_elevations():
     assert body["parts"][0]["ground_elevation_m"] == 120
 
 
+def test_support_sheets_remain_available_without_appearing_as_default_bodies():
+    from mining_pipeline.products.programme_delivery import canonical_bodies
+
+    sheet = {"name": "IP threshold", "quantity": "chargeability", "vertices": "unchanged"}
+    result = canonical_bodies(
+        {"bodies": [{"scope": "IP_3D"}, {"scope": "ip"}]},
+        {"bodies": [sheet]},
+        {"input_spec": {"volumes": []}, "excluded_models": []},
+    )
+    assert len(result) == 1
+    assert result[0]["scene_role"] == "planning_support"
+    assert result[0]["visible_default"] is False
+    assert result[0]["vertices"] == "unchanged"
+    assert "diagnostic" in result[0]["name"]
+    assert "visible_default" not in sheet
+
+
+def test_block_scope_intersects_licence_and_preserves_coverage_gaps():
+    from mining_pipeline.core.drilling.scope import planning_area
+
+    licence = gpd.GeoDataFrame(geometry=[box(0, 0, 100, 100)], crs=32649)  # ty: ignore[no-matching-overload]
+    footprints = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"block_id": ["B01", "B01", "B02"]},
+        geometry=[box(-10, 10, 30, 90), box(40, 10, 70, 90), box(75, 10, 90, 90)],
+        crs=32649,
+    )
+    scoped = planning_area(licence, footprints=footprints, blocks=["B01"])
+    area = scoped.geometry.union_all()
+    assert area.area == 60 * 80
+    assert not area.covers(Point(35, 50))
+    assert not area.covers(Point(80, 50))
+    assert not area.covers(Point(-5, 50))
+    for blocks in ([], ["TYPO"], "B01"):
+        with pytest.raises(ValueError):
+            planning_area(licence, footprints=footprints, blocks=blocks)
+
+
+def test_block_scope_can_be_further_narrowed_by_an_explicit_boundary():
+    from mining_pipeline.core.drilling.scope import planning_area
+
+    licence = gpd.GeoDataFrame(geometry=[box(0, 0, 100, 100)], crs=32649)  # ty: ignore[no-matching-overload]
+    boundary = gpd.GeoDataFrame(geometry=[box(25, 25, 75, 75)], crs=32649)  # ty: ignore[no-matching-overload]
+    footprints = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"block_id": ["B01"]}, geometry=[box(50, 0, 100, 100)], crs=32649
+    )
+    area = planning_area(licence, boundary=boundary, footprints=footprints, blocks=["B01"])
+    assert area.geometry.iloc[0].equals(box(50, 25, 75, 75))
+
+
 def test_trench_slope_includes_cross_slope():
     trenches, stations, rejected = plan_trenches(
         IntegratedEvidence(chemistry()),

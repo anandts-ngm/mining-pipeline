@@ -25,6 +25,7 @@ def _validate(settings, dimension):
         "regularization_alpha_s",
         "conductivity_min",
         "conductivity_max",
+        "uncertainty_scale",
     ):
         value = getattr(settings, name)
         if not math.isfinite(value) or value <= 0:
@@ -65,6 +66,8 @@ def _validate(settings, dimension):
 
 @dataclass(frozen=True)
 class InversionSettings:
+    uncertainty_scale: float = 1.0
+    sensitivity_ensemble: bool = False
     #: Core cell size as a fraction of the electrode spacing.
     cell_fraction: float = 0.25
     #: Modelled depth below the lowest electrode as a fraction of the largest separation.
@@ -131,6 +134,8 @@ class IpInversionSupport:
 
 @dataclass(frozen=True)
 class Settings3D:
+    uncertainty_scale: float = 1.0
+    sensitivity_ensemble: bool = False
     #: Core cell as a fraction of the electrode spacing; 0.5 puts two cells between electrodes.
     cell_fraction: float = 0.5
     #: Modelled depth below the lowest electrode as a fraction of the largest separation.

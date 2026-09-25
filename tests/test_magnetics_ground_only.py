@@ -498,8 +498,9 @@ def test_an_inverted_walking_block_loses_the_not_inverted_note_and_says_it_was_w
     assert "not inverted" in walking["GROUND-B01"]["note"]
 
 
+@pytest.mark.parametrize("mode", ["scalar", "auto"])
 def test_a_ground_only_campaign_inverts_its_walked_block_when_asked(
-    ground_only_root, boundary, tmp_path
+    ground_only_root, boundary, tmp_path, mode
 ):
     """A walk is inverted like a flight when the mode asks for it.
 
@@ -521,7 +522,7 @@ def test_a_ground_only_campaign_inverts_its_walked_block_when_asked(
         run_id="ground-only-inverted",
         settings=CampaignSettings(
             target_epsg=EPSG,
-            inversion_mode="scalar",
+            inversion_mode=mode,
             inversion_min_lines_per_scope=3,
             inversion_observation_selection="block",
             inversion_noise_floor_nt=2.0,
@@ -543,6 +544,8 @@ def test_a_ground_only_campaign_inverts_its_walked_block_when_asked(
     assert "no DEM" in metadata["observation_elevation_basis"]
     assert metadata["mesh"]["representative_agl_m"] == 2.0
     assert (scope / "block_GROUND_B01_Scalar_Susceptibility_Model_v01.vtu").is_file()
+    if mode == "auto":
+        assert (scope / "block_GROUND_B01_MVI_Sparse_Spherical_Model_v01.vtu").is_file()
     assert any(path.parent == scope for path in result.inversion_outputs)
     assert set(result.inversion_outputs) <= set(result.outputs)
     manifest = json.loads(result.manifest.read_text(encoding="utf-8"))
@@ -550,7 +553,7 @@ def test_a_ground_only_campaign_inverts_its_walked_block_when_asked(
     assert any(item.startswith("inversion/block_GROUND_B01/") for item in manifest["outputs"])
 
 
-def test_a_ground_only_campaign_that_is_not_asked_to_invert_says_so(
+def test_a_ground_only_campaign_with_ground_inversion_disabled_says_so(
     ground_only_root, boundary, tmp_path
 ):
     result = process_campaign(
@@ -563,10 +566,14 @@ def test_a_ground_only_campaign_that_is_not_asked_to_invert_says_so(
         boundary=boundary,
         dem_path=None,
         run_id="ground-only-auto",
-        settings=CampaignSettings(target_epsg=EPSG, inversion_mode="auto"),
+        settings=CampaignSettings(
+            target_epsg=EPSG, inversion_mode="auto", invert_ground_survey=False
+        ),
     )
     assert result.inversion_outputs == ()
-    assert any("No inversion was run" in gap and "--inversion both" in gap for gap in result.gaps)
+    assert any(
+        "No inversion was run" in gap and "explicitly disabled" in gap for gap in result.gaps
+    )
 
 
 def test_an_airborne_survey_wearing_the_rover_header_is_not_a_walking_survey(tmp_path):

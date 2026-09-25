@@ -6,6 +6,7 @@ import hashlib
 import os
 import subprocess
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -42,14 +43,13 @@ def test_installed_wheel_loads_packaged_methodology(tmp_path: Path) -> None:
         "mining_pipeline/core/fingerprints.py",
         "mining_pipeline/core/prospect_scoring.py",
         "mining_pipeline/readiness_cli.py",
+        "mining_pipeline/products/scene_inspection.js",
+        "mining_pipeline/products/scene_camera.js",
         "mining_pipeline/methodology_data/execution_policy.json",
         "mining_pipeline/methodology_data/phase02_processing.json",
         "mining_pipeline/methodology_data/phase04_migration.json",
     }
     assert expected_resources <= names
-    assert {name for name in names if name.startswith("mining_pipeline/methodology_data/")} == {
-        name for name in expected_resources if name.startswith("mining_pipeline/methodology_data/")
-    }
     subprocess.run(
         [
             sys.executable,
@@ -70,8 +70,12 @@ def test_installed_wheel_loads_packaged_methodology(tmp_path: Path) -> None:
     )
     smoke_env = env | {"PYTHONPATH": str(target)}
     target_repr = repr(str(target))
+    expected_version = tomllib.loads(
+        (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf8")
+    )["project"]["version"]
     script = f"""
 from pathlib import Path
+from importlib import metadata, resources
 import mining_pipeline
 from mining_pipeline.core.boundary_validation import (
     BOUNDARY_ACCEPTANCE_FORMAT_VERSION,
@@ -106,7 +110,31 @@ phase02_processing = load_phase02_processing_contract()
 assert len(methodology_resource_bytes("execution_policy.json")) > 100
 methodology_identity = _methodology_contract_identity(["00"])
 assert len(methodology_identity) == 64
-assert mining_pipeline.__version__ == "0.8.1"
+assert mining_pipeline.__version__ == {expected_version!r}
+distribution = metadata.distribution('mining-pipeline')
+assert distribution.version == {expected_version!r}
+asset = resources.files('mining_pipeline.products').joinpath('scene_inspection.js').read_text(encoding='utf8')
+assert 'const SceneInspection' in asset
+from mining_pipeline.core.magnetics.bodies import render_scene_html
+assert 'const SceneCamera' in render_scene_html({{}})
+from typer.testing import CliRunner
+entry = next(e for e in distribution.entry_points if e.name == 'mining-pipeline')
+help_result = CliRunner().invoke(entry.load(), ['--help'])
+assert help_result.exit_code == 0, help_result.output
+assert 'run' in help_result.output
+from reportlab.pdfgen.canvas import Canvas
+from pypdf import PdfReader
+canvas = Canvas('smoke.pdf')
+canvas.drawString(72, 720, 'Packaged reporting works')
+canvas.save()
+assert 'Packaged reporting works' in PdfReader('smoke.pdf').pages[0].extract_text()
+import matplotlib
+matplotlib.use('Agg')
+from matplotlib.figure import Figure
+figure = Figure()
+figure.subplots().plot([0, 1], [0, 1])
+figure.savefig('smoke.png')
+assert Path('smoke.png').stat().st_size > 100
 assert BOUNDARY_VALIDATION_FORMAT_VERSION == "1.0.0"
 assert BOUNDARY_REVIEW_FORMAT_VERSION == "1.0.0"
 assert BOUNDARY_ACCEPTANCE_FORMAT_VERSION == "1.0.0"

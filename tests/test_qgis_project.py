@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -28,6 +29,22 @@ from mining_pipeline.core.qgis_project import (
     rgb_style,
     write_layered_qgz,
 )
+
+
+def test_duplicate_display_names_keep_distinct_layers_and_references(tmp_path):
+    layers = [
+        replace(_layers()[0], name="Source provenance", group=group) for group in ("A", "B", "C")
+    ]
+    output = tmp_path / "duplicate_names.qgz"
+    write_layered_qgz(output, title="Duplicate names", layers=layers, epsg=32649)
+    with zipfile.ZipFile(output) as archive:
+        root = ET.fromstring(
+            archive.read(next(n for n in archive.namelist() if n.endswith(".qgs")))
+        )
+    identifiers = [node.findtext("id") for node in root.findall("./projectlayers/maplayer")]
+    assert len(set(identifiers)) == 3
+    assert {n.get("id") for n in root.findall(".//layer-tree-layer")} == set(identifiers)
+    assert {n.get("id") for n in root.findall("./layerorder/layer")} == set(identifiers)
 
 
 def _layers() -> list[QgzLayer]:

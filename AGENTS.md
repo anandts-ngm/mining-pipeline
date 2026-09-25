@@ -27,6 +27,10 @@ Keep generated data, provider responses, secrets, logs, databases and production
 
 All significant changes must be tested. Add or update focused tests for semantic changes when existing coverage does not already establish the intended behavior.
 
+Test public behavior and physical invariants, not incidental file counts or the implementation's own calculations. For a defect, demonstrate that the regression test fails before the fix. Change expected results only when the scientific or public contract intentionally changes; keep analytical, independent-solver and held-out checks independent of production code.
+
+Update tests, dependency metadata, the lockfile and CI together when capabilities change. CI must install the exercised extras, run numerical tests on Windows and Linux, and smoke-test the exact built wheel outside the checkout. Review skips and coverage gaps; a green suite alone does not establish scientific validity. Dependency upgrades must pass the same checks before adoption.
+
 For substantial changes, run:
 
 ```text

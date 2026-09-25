@@ -16,17 +16,15 @@
     "raw_root": "data/00_Raw_Files_Archive",
     "output_root": "outputs",
     "runs_root": "runs",
-    "raw_archive": "C:/MINING_PIPELINE_INPUTS/nergui_undur/sant/raw",
-    "phase10_magnetic_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/zuun",
+    "raw_archive": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition",
+    "phase10_magnetic_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II",
     "phase11_magnetic_source": [
-      "C:/MINING_PIPELINE_INPUTS/nergui_undur/zuun",
-      "C:/MINING_PIPELINE_INPUTS/nergui_undur/kheseg_uul",
-      "C:/MINING_PIPELINE_INPUTS/nergui_undur/urtiin_gol"
+      "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II/01. Raw Data Collection"
     ],
-    "phase05_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/drone/01_DJI_TERRA_ORIGINAL_EXPORT_DO_NOT_EDIT",
+    "phase05_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.2 UAV Surveys/2.2.3 LiDAR — Zenmuse L3/01. Raw Data Collection/2026/Whole Area/Original DJI Terra exports",
     "phase11_magnetic_deliverables": "C:/MINING_PIPELINE_WORK/nergui_undur/trials/phase11_magnetics/licence_20260916/deliverables",
-    "historical_geochemistry_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/kheseg_uul/Heseg_Uul_geochem_3694_final.gpkg",
-    "soil_geochemistry_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/urtiin_gol/raw_canonical/3. Geochemistry/2. Processed_Data/SGS Result/2. Urtiin Gol/UT_FINAL_GEOCHEMISTRY/05_Element_Maps/UT_Final_Geochemistry.gpkg"
+    "historical_geochemistry_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/3. Field Geology & Surface Sampling/01. Raw Data Collection/2026/01. QField Source Packages/02. Field Returns/Kheseg Uul/2026-08-31/20260831_GH/Heseg_Uul_geochem_3694_final.gpkg",
+    "soil_geochemistry_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/04. Validation Workspace/Urtiin Gol/Legacy integrated geochemistry package/2. Processed_Data/SGS Result/2. Urtiin Gol/UT_FINAL_GEOCHEMISTRY/05_Element_Maps/UT_Final_Geochemistry.gpkg"
   },
   "phase09_soil_grid": {
     "series_pattern": "^[A-Za-z]+\\d*-\\d+(?:-\\d+)?-SS$"

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
+from mining_pipeline.core import directory_transaction
 from mining_pipeline.core import results_upload as results_upload_module
 from mining_pipeline.core.qgis_project import read_qgz_layers
 from mining_pipeline.core.results_upload import (
@@ -59,6 +61,36 @@ def test_upload_results_is_complete_portable_and_idempotent(raw_archive):
             datasource = Path(layer["datasource"].partition("|")[0])
             resolved = (qgz.parent / datasource).resolve(strict=True)
             resolved.relative_to(destination_root)
+
+
+@pytest.mark.parametrize("failed_move", [1, 2, 3])
+def test_locked_upload_preserves_originals_when_backup_move_fails(
+    tmp_path, monkeypatch, failed_move
+):
+    destination, staging = tmp_path / "destination", tmp_path / "staging"
+    destination.mkdir()
+    staging.mkdir()
+    expected = {f"{i}.txt": f"original {i}" for i in range(3)}
+    for name, value in expected.items():
+        (destination / name).write_text(value)
+    original = Path.rename
+    calls = 0
+
+    def fail_move(path, target):
+        nonlocal calls
+        if path.parent == destination:
+            calls += 1
+            if calls == failed_move:
+                raise PermissionError("backup move failed")
+        return original(path, target)
+
+    monkeypatch.setattr(Path, "rename", fail_move)
+    monkeypatch.setattr(results_upload_module, "_verify_uploaded", lambda *args: None)
+    with pytest.raises(PermissionError, match="backup move failed"):
+        results_upload_module._replace_locked_root(
+            staging, destination, Mock(spec=results_upload_module.ResultsViewManifest)
+        )
+    assert {p.name: p.read_text() for p in destination.iterdir()} == expected
 
 
 def test_upload_results_rejects_changed_existing_destination(raw_archive):
@@ -143,14 +175,14 @@ def test_upload_results_restores_previous_directory_when_replacement_fails(
         results_root=config.base_dir / "results-second",
         run_id=second_run.run_id,
     )
-    real_replace = results_upload_module.os.replace
+    real_replace = directory_transaction.os.replace
 
     def fail_install(source, destination):
         if Path(source).name.startswith(".u-") and Path(destination).name == "Buduunkhad":
             raise OSError("synthetic install failure")
         return real_replace(source, destination)
 
-    monkeypatch.setattr(results_upload_module.os, "replace", fail_install)
+    monkeypatch.setattr(directory_transaction.os, "replace", fail_install)
     with pytest.raises(ResultsUploadError, match="synthetic install failure"):
         upload_results_view(second.root, upload_root)
 

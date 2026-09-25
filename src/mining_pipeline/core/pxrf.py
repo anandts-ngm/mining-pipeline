@@ -691,8 +691,9 @@ def read_vanta_export(path: str | Path, *, projected_epsg: int | None = None) ->
         dates = pd.to_datetime(frame["Date"], errors="coerce").dt.strftime("%Y-%m-%d")
         readings["measured_at"] = dates + "T" + frame["Time"].astype(str).str.strip()
     readings["control_kind"] = [
-        classify_reading(info, sample, label).value
-        for info, sample, label in zip(
+        classify_reading(qa, info, sample, label).value
+        for qa, info, sample, label in zip(
+            readings.get("qa_type", [None] * len(readings)),
             readings.get("info", [None] * len(readings)),
             readings.get("sample_code", [None] * len(readings)),
             readings.get("test_label", [None] * len(readings)),
@@ -1183,6 +1184,8 @@ def screen_anomalies(
     import pandas as pd
 
     results = export.results
+    from mining_pipeline.core.geochem import element_thresholds
+
     if exclude_controls:
         keys = set(export.screenable_readings["reading_key"])
         results = results[results["reading_key"].isin(keys)]
@@ -1191,15 +1194,22 @@ def screen_anomalies(
     for element in elements:
         subset = results[results["element"] == element]
         detected = subset[~subset["censored"] & ~subset["missing"]]
+        statistics = element_thresholds(
+            subset[~subset["missing"]].rename(columns={"concentration_ppm": "value_ppm"}),
+            elements=(element,),
+        ).iloc[0]
         if subset.empty:
             fence, reason = None, "element not measured by this method"
         else:
-            fence, reason = background_fence(detected["concentration_ppm"])
+            fence = float(statistics.fence_ppm) if statistics.usable else None
+            reason = statistics.reason
         rows.append(
             {
                 "element": element,
                 "measured": bool(len(subset)),
                 "screened_readings": int(len(subset)),
+                "population_method": statistics.population_method,
+                "unknown_detection_limits": int(statistics.unknown_detection_limits),
                 "detections": int(len(detected)),
                 "screenable": fence is not None,
                 "threshold_ppm": fence,

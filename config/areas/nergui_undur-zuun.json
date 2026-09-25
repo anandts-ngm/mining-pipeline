@@ -6,9 +6,11 @@
     "slug": "zuun"
   },
   "paths": {
-    "phase11_ip_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/zuun/IP",
+    "phase11_ip_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.2 IP & Resistivity/01. Raw Data Collection",
     "phase11_magnetic_source": [
-      "C:/MINING_PIPELINE_INPUTS/nergui_undur/zuun/magarrow_and_gsm_data"
+      "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II/01. Raw Data Collection/Heseg_Uul_Skarn",
+      "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II/01. Raw Data Collection/Heseg_Uul_Hoid",
+      "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II/01. Raw Data Collection/Heseg_Uul_Nemelt"
     ]
   }
 }

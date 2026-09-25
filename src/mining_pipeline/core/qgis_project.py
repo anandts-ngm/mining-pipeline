@@ -1220,10 +1220,16 @@ def write_layered_qgz(
     terrain_layer_id: str | None = None
     terrain_layer_source: str = ""
     scene_layer_ids: list[str] = []
+    identifiers: set[str] = set()
 
     for lyr in layers:
         geometry_attr = GEOMETRY_ATTR[lyr.geometry]
         lid = _layer_id(lyr.name)
+        occurrence = 1
+        while lid in identifiers:
+            occurrence += 1
+            lid = _layer_id(f"{lyr.name}_{occurrence}")
+        identifiers.add(lid)
         layer_source = lyr.source
         if lyr.subset_string is not None and lyr.provider not in RASTER_PROVIDERS:
             layer_source = f"{layer_source}|subset={lyr.subset_string}"

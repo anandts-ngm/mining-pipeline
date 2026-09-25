@@ -15,9 +15,53 @@ import pytest
 from mining_pipeline.core.magnetics.bodies import render_scene_html
 
 
+def test_camera_has_no_poles_and_pans_about_the_new_view_centre(tmp_path):
+    node = shutil.which("node")
+    if node is None:
+        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
+            pytest.fail("CI requires Node for camera tests")
+        pytest.skip("Node is needed to execute camera mathematics")
+    source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_camera.js"
+    checks = r"""
+const assert=require('node:assert/strict');
+const camera=SceneCamera.create(100), initial=camera.view();
+const close=(a,b,tolerance=1e-9)=>a.forEach((value,i)=>assert.ok(Math.abs(value-b[i])<tolerance,`${value} != ${b[i]}`));
+camera.rotate(0,800,800);close(camera.view(),initial);
+camera.rotate(800,0,800);close(camera.view(),initial);
+camera.roll(800,800);close(camera.view(),initial);
+for(let i=0;i<5000;i++)camera.rotate(3,7,800);
+for(let i=0;i<5000;i++)camera.rotate(-3,-7,800);
+close(camera.view(),initial);
+const transform=(m,p)=>[0,1,2].map(i=>m[i]*p[0]+m[4+i]*p[1]+m[8+i]*p[2]+m[12+i]);
+const screen=(m,p)=>{const [x,y,z]=transform(m,p),f=1/Math.tan(camera.fov/2);return [-x*f/z*400+600,y*f/z*400+400];};
+const before=screen(initial,[0,0,0]);
+camera.pan(120,-30,800);
+const after=screen(camera.view(),[0,0,0]);
+close(after,[before[0]+120,before[1]-30]);
+// Invert the rigid view independently: this is the world point at the new screen centre.
+const m=camera.view(), t=[-m[12],-m[13],-camera.distance-m[14]];
+const pivot=[0,1,2].map(i=>m[i*4]*t[0]+m[i*4+1]*t[1]+m[i*4+2]*t[2]);
+camera.rotate(130,300,800);close(transform(camera.view(),pivot),[0,0,-camera.distance]);
+camera.reset();camera.zoom(3,1,800);const lineDistance=camera.distance;
+camera.reset();camera.zoom(48,0,800);close([camera.distance],[lineDistance]);
+camera.reset();camera.zoom(1,2,800);const pageDistance=camera.distance;
+camera.reset();camera.zoom(800,0,800);close([camera.distance],[pageDistance]);
+camera.reset();camera.zoom(-18000);assert.ok(camera.distance<100*1e-4);
+camera.reset();camera.zoom(18000);assert.ok(camera.distance>100*1e4);
+assert.ok(camera.view().every(Number.isFinite));
+camera.reset();close(camera.view(),initial);
+"""
+    script = tmp_path / "camera.cjs"
+    script.write_text(source.read_text(encoding="utf8") + checks, encoding="utf8")
+    result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_inspection_distinguishes_recorded_values_from_display_assumptions(tmp_path):
     node = shutil.which("node")
     if node is None:
+        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
+            pytest.fail("CI requires Node for scene detail tests")
         pytest.skip("Node is needed to execute scene detail formatting")
     source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_inspection.js"
     checks = r"""
@@ -66,6 +110,8 @@ assert.equal(SceneInspection.translate(0),'0');
 def test_feature_details_preserve_nondetects_and_detected_zero(tmp_path):
     node = shutil.which("node")
     if node is None:
+        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
+            pytest.fail("CI requires Node for scene detail tests")
         pytest.skip("Node is needed to execute scene detail formatting")
     source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_inspection.js"
     checks = r"""
@@ -180,8 +226,16 @@ def test_browser_picks_holes_and_bodies_and_respects_hidden_layers_and_drags(tmp
         None,
     )
     if browser is None:
+        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
+            pytest.fail("CI requires Chromium or Edge for WebGL picking tests")
         pytest.skip("A local Chromium browser is needed for WebGL picking")
-    page = render_scene_html(_scene())
+    scene = _scene()
+    attack = '<img src=x onerror="document.body.dataset.injected=1">'
+    scene["project"] = attack
+    scene["run_id"] = attack
+    scene["bodies"][0]["name"] = attack
+    scene["blocks"] = [{"scope": "unused", "title": attack, "facts": attack, "note": attack}]
+    page = render_scene_html(scene)
     checks = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
@@ -191,6 +245,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const frames=[];window.requestAnimationFrame=callback=>frames.push(callback);
  const advanceFrame=()=>frames.splice(0).forEach(callback=>callback(performance.now()));
  try{
+  check(!document.body.dataset.injected && !document.querySelector('#hud img'), 'source labels must be text, never executable HTML');
+  check(document.querySelector('#hud h1').textContent.includes('<img'), 'source labels remain readable');
   const point=project(0,0,50),p=project(65,55,0);
   check(inspector.pick(point.x,point.y)?.key==='hole:0','hole GPU selection');
   check(inspector.pick(p.x,p.y)?.key==='body:0','body GPU selection');
@@ -221,11 +277,31 @@ window.addEventListener('load',()=>setTimeout(()=>{
   visible[0]=false;draw();check(details.hidden,'hidden selection clears');
   check(inspector.pick(p.x,p.y)===null,'hidden body is not pickable');
   showHoles=false;draw();check(inspector.pick(point.x,point.y)===null,'hidden hole is not pickable');
-  visible[0]=true;showHoles=true;vexag=3;zoom=.95;yaw=.9;draw();
+  visible[0]=true;showHoles=true;vexag=3;camera.zoom(-200);camera.rotate(20,0,canvas.clientHeight);draw();
   const changed=project(0,0,10);check(inspector.pick(changed.x,changed.y)?.key==='hole:0','camera and exaggeration refresh picking');
   draw();check(gl.getError()===0,'GL state restored after picking');
   geoVisible[0]=true;draw();inspector.inspect('geology:0');
   check(details.querySelector('h2').textContent==='Granodiorite','English geology details');
+  vexag=1;window.dispatchEvent(new KeyboardEvent('keydown',{key:'r'}));
+  const dragView=(dx,dy,button=0)=>{
+   const event=(name,x,y,kind)=>canvas.dispatchEvent(new window[kind](name,{bubbles:true,button,buttons:button===2?2:1,clientX:x,clientY:y,pointerId:1}));
+   event('pointerdown',500,400,'PointerEvent');event('mousedown',500,400,'MouseEvent');
+   event('pointermove',500+dx,400+dy,'PointerEvent');event('mousemove',500+dx,400+dy,'MouseEvent');
+   event('pointerup',500+dx,400+dy,'PointerEvent');event('mouseup',500+dx,400+dy,'MouseEvent');
+  };
+  dragView(0,200);const firstTilt=project(0,0,100);
+  dragView(0,200);const secondTilt=project(0,0,100);
+  check(Math.hypot(firstTilt.x-secondTilt.x,firstTilt.y-secondTilt.y)>5,'rotation must continue past the old tilt stop');
+  window.dispatchEvent(new KeyboardEvent('keydown',{key:'r'}));
+  const panBefore=project(0,0,0);dragView(120,-30,2);const panAfter=project(0,0,0);
+  check(Math.abs(panAfter.x-panBefore.x-120)<.01&&Math.abs(panAfter.y-panBefore.y+30)<.01,'pan must track the pointer in screen pixels');
+  const stopped=project(0,0,0);fire('pointermove',700,500);const afterRelease=project(0,0,0);
+  check(Math.hypot(stopped.x-afterRelease.x,stopped.y-afterRelease.y)<.001,'releasing a drag must stop navigation');
+  window.dispatchEvent(new KeyboardEvent('keydown',{key:'r'}));
+  const reset=project(0,0,0);check(Math.hypot(reset.x-panBefore.x,reset.y-panBefore.y)<.001,'reset restores the original view');
+  fire('pointerdown',500,400);canvas.dispatchEvent(new PointerEvent('pointercancel',{bubbles:true,pointerId:1}));
+  fire('pointermove',700,500);const cancelled=project(0,0,0);
+  check(Math.hypot(reset.x-cancelled.x,reset.y-cancelled.y)<.001,'cancelled drags must stop navigation');
   result.passed=true;
  }catch(error){result.error=String(error);}
  const output=document.createElement('pre');output.id='inspection-result';output.textContent=JSON.stringify(result);document.body.append(output);

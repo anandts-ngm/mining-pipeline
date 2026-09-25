@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from mining_pipeline.core.vector_io import to_target_crs
 
@@ -419,7 +419,7 @@ def write_sample_targets(
             f"{row.lines_agreeing:.0f} of {row.lines_available:.0f} evidence lines agree here"
             + (
                 f"; nearest existing sample {row.nearest_sample_m:.0f} m"
-                if np.isfinite(row.nearest_sample_m)
+                if np.isfinite(cast(float, row.nearest_sample_m))
                 else "; no sample nearby"
             )
             + (

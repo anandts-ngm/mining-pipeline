@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+from multiprocessing import get_context
 from pathlib import Path
 
 from mining_pipeline.core import (
@@ -693,28 +694,21 @@ class Phase05DroneLidar(Phase):
         target = root / "03_Raster_Products" / "01_Block_Terrain"
         target.mkdir(parents=True, exist_ok=True)
 
-        pending, blocks, regridded = [], [], 0
-        for block in survey.blocks:
-            if block.point_cloud is None or block.point_cloud.open_status == "fail":
-                self._notes.append(
-                    f"{block.block_id}: no readable point cloud; delivered rasters kept"
-                )
-                blocks.append(block)
-                continue
-            pending.append(
-                (
-                    block,
-                    target / f"{block.block_id}_DTM_{resolution:g}m.tif",
-                    target / f"{block.block_id}_DSM_{resolution:g}m.tif",
-                )
-            )
+        pending, blocks, notes = drone_survey.point_cloud_grid_jobs(
+            survey.blocks, target, resolution=resolution, target_epsg=ctx.config.target_epsg
+        )
+        self._notes.extend(notes)
+        regridded = 0
 
         workers = min(
             vrt_mosaic.worker_count(ctx.config.phase05_survey.terrain_workers),
             max(1, len(pending)),
         )
         if pending:
-            with ProcessPoolExecutor(max_workers=workers) as pool:
+            from mining_pipeline.core.resource_budget import memory_limited_workers
+
+            workers = memory_limited_workers(workers, max(item[4] for item in pending))
+            with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
                 futures = {
                     pool.submit(
                         lidar_grid.grid_point_cloud,
@@ -723,8 +717,9 @@ class Phase05DroneLidar(Phase):
                         dsm_path=dsm_path,
                         resolution=resolution,
                         target_epsg=ctx.config.target_epsg,
+                        source_crs=cloud_crs,
                     ): (block, dtm_path, dsm_path)
-                    for block, dtm_path, dsm_path in pending
+                    for block, dtm_path, dsm_path, cloud_crs, _memory in pending
                 }
                 written: list[Path] = []
                 for future, (block, dtm_path, dsm_path) in futures.items():

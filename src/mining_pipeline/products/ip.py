@@ -41,6 +41,37 @@ def _doi_facts(metadata):
     return paragraphs
 
 
+def _ensemble_summary(metadata, scope):
+    ensemble = metadata.get("sensitivity_ensemble")
+    if not ensemble:
+        return [], []
+    facts = [
+        f"{scope}: sensitivity scenarios {ensemble['accepted_members']}/{ensemble['total_members']} accepted. "
+        + (
+            "Cell-wise minimum, median and maximum resistivity and chargeability are stored in the model. "
+            if ensemble["complete"]
+            else "A complete fit-qualified model range is unavailable. "
+        )
+        + "The scenarios vary measurement-error and regularization-length scales, recovering DC before IP each time. These are sensitivity ranges, not posterior uncertainty or probabilities."
+    ]
+    rows = []
+    for member in ensemble["members"]:
+        row = {
+            "scope": scope,
+            "error_scale_factor": member["error_scale_factor"],
+            "regularization_length_factor": member["regularization_length_factor"],
+            "accepted": member["accepted"],
+            "elapsed_seconds": member["elapsed_seconds"],
+        }
+        for kind in ("dc", "ip"):
+            fit = member[f"{kind}_fit"]
+            row[f"{kind}_status"] = fit["status"]
+            row[f"{kind}_normalised_rms"] = fit.get("normalised_rms")
+            row[f"{kind}_objective_normalised_rms"] = fit.get("objective_normalised_rms")
+        rows.append(row)
+    return facts, rows
+
+
 def _summary_pages(title, paragraphs, page_number):
     def header(number):
         return [pdf_map.pdf_text(45, 552, title, 18), pdf_map.pdf_text(765, 552, str(number), 9)]
@@ -61,7 +92,7 @@ def _summary_pages(title, paragraphs, page_number):
                 y = 517
             content.append(pdf_map.pdf_text(45, y, line, 9))
             y -= 13
-        y -= 9
+        y -= 7
     pages.append(pdf_map.PdfPage("\n".join(content), {}))
     return pages
 
@@ -261,6 +292,7 @@ def write_delivery(output, *, prefix, project_name, epsg, support, sections=None
         "The per-reading QC files retain all observations and exclusion reasons. Decay-shape warnings increase IP uncertainty; negative measurements alone are retained. Unknown receiver q units are not treated as mV/V errors.",
         "The inversion fits integrated apparent chargeability. Decay windows support QC; full waveform/spectral IP inversion and electromagnetic-coupling separation are not implemented.",
     ]
+    ensemble_rows = []
     for item in sections.lines if sections else ():
         dc, ip = item.metadata["dc"], item.metadata["ip"]
         facts.append(
@@ -268,6 +300,9 @@ def write_delivery(output, *, prefix, project_name, epsg, support, sections=None
             f"{_fit_fact('IP', ip)} Loss: {dc.get('data_loss', 'l2')}."
         )
         facts.append(" ".join(_doi_facts(item.metadata)))
+        scenario_facts, scenario_rows = _ensemble_summary(item.metadata, item.line_id)
+        facts.extend(scenario_facts)
+        ensemble_rows.extend(scenario_rows)
     facts += [
         "nRMS uses exactly the solver's per-reading uncertainties. For Huber loss, fit status uses the robust objective; ordinary nRMS is still reported. A numerical fit is not geological validation.",
         "Separate DC and IP DOI indices describe reference-model dependence. IP DOI is conditional on conductivity; it is unavailable when conductivity or reference fits are inadequate. Neither index proves resolution, depth accuracy, or continuity between lines.",
@@ -315,6 +350,9 @@ def write_delivery(output, *, prefix, project_name, epsg, support, sections=None
             "Bodies and depth slices represent the recovered model. Bodies include cells beyond the DOI threshold: each body's fraction within conditional smooth-model IP DOI is reported when usable, otherwise marked unknown. DOI does not trim the surfaces. The volume and data tables retain full values for independent inspection.",
         ]
         facts3d.extend(_doi_facts(metadata))
+        scenario_facts, scenario_rows = _ensemble_summary(metadata, "3D")
+        facts3d.extend(scenario_facts)
+        ensemble_rows.extend(scenario_rows)
         sparse = metadata.get("ip_sparse")
         if sparse:
             facts3d.append(
@@ -329,6 +367,10 @@ def write_delivery(output, *, prefix, project_name, epsg, support, sections=None
     )
     if metadata:
         pages.extend(_volume_pages(output, support, project_name, epsg, len(pages) + 1))
+    if ensemble_rows:
+        scenarios = output / f"{prefix}_IP_Sensitivity_Scenarios.csv"
+        pd.DataFrame(ensemble_rows).to_csv(scenarios, index=False)
+        diagnostic_outputs.append(scenarios)
     report = output / f"{prefix}_IP_Report.pdf"
     pdf_map.write_pdf_document(report, pages, page_width=842, page_height=595)
 

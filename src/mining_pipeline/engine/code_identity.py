@@ -11,7 +11,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-CODE_IDENTITY_ALGORITHM = "python-static-import-closure-v1"
+CODE_IDENTITY_ALGORITHM = "python-static-import-closure-v2"
 
 
 class CodeIdentityError(RuntimeError):
@@ -97,8 +97,13 @@ def _internal_imports(
         raise CodeIdentityError(f"cannot parse Python provenance source {source}: {exc}") from exc
 
     modules = _literal_dynamic_imports(tree, package_name)
+    aliases = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
+            for alias in node.names:
+                aliases[alias.asname or alias.name.split(".")[0]] = (
+                    alias.name if alias.asname else alias.name.split(".")[0]
+                )
             modules.update(
                 alias.name
                 for alias in node.names
@@ -111,12 +116,50 @@ def _internal_imports(
         if base == package_name or base.startswith(f"{package_name}."):
             modules.add(base)
             for alias in node.names:
+                source_path = _module_path(
+                    base, package_name=package_name, package_root=package_root
+                )
+                exports = _lazy_exports(source_path) if source_path else {}
                 if alias.name == "*":
+                    modules.update(exports.values())
                     continue
+                if alias.name in exports:
+                    modules.add(exports[alias.name])
                 child = f"{base}.{alias.name}"
                 if _module_path(child, package_name=package_name, package_root=package_root):
                     modules.add(child)
+                    aliases[alias.asname or alias.name] = child
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Attribute):
+            continue
+        parts = []
+        value = node
+        while isinstance(value, ast.Attribute):
+            parts.append(value.attr)
+            value = value.value
+        if isinstance(value, ast.Name) and value.id in aliases:
+            qualified = ".".join((aliases[value.id], *reversed(parts)))
+            base, _, name = qualified.rpartition(".")
+            source_path = _module_path(base, package_name=package_name, package_root=package_root)
+            if source_path and name in (exports := _lazy_exports(source_path)):
+                modules.add(exports[name])
     return modules
+
+
+def _lazy_exports(source: Path) -> dict[str, str]:
+    with tokenize.open(source) as stream:
+        tree = ast.parse(stream.read(), filename=str(source))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "_LAZY_EXPORTS" for target in node.targets
+        ):
+            values = ast.literal_eval(node.value)
+            if not isinstance(values, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in values.items()
+            ):
+                raise CodeIdentityError(f"invalid lazy export map in {source}")
+            return values
+    return {}
 
 
 def _package_ancestors(module: str, package_name: str) -> tuple[str, ...]:

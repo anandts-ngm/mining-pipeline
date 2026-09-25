@@ -230,7 +230,8 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
     if not np.isfinite(minimum_area) or minimum_area <= 0:
         raise ValueError("minimum geological mapping area must be positive and finite")
     q, thermal = read("TIR_Quartz_Index")
-    _, optical = read("SWIR_AlOH_Proxy")
+    swir_available = "SWIR_AlOH_Proxy" in paths
+    _, optical = read("SWIR_AlOH_Proxy" if swir_available else "VNIR_Ferric_Proxy")
     inside = geometry_mask([aoi], out_shape=q.shape, transform=thermal["transform"], invert=True)
     tir = [read(name)[0] for name in ("TIR_Quartz_Index", "TIR_Carbonate_Index", "TIR_Mafic_Index")]
     valid = inside & np.isfinite(np.stack(tir)).all(axis=0)
@@ -252,6 +253,7 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
         "SWIR_Argillic_Proxy",
         "SWIR_MgOH_Carbonate_Proxy",
     ]
+    names = [name for name in names if name in paths]
     optical_arrays = [read(name, optical)[0] for name in names]
     optical_valid = np.isfinite(np.stack(optical_arrays)).all(axis=0)
     optical_valid &= geometry_mask(
@@ -263,12 +265,24 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
         hit, threshold = relative_high(np.where(optical_valid, a, np.nan), percentile)
         responses.append(hit)
         thresholds[name] = threshold
-    optical_groups = [responses[0], responses[1] | responses[2], responses[3]]
+    optical_groups = (
+        [responses[0], responses[1] | responses[2], responses[3]]
+        if swir_available
+        else [responses[0], np.zeros_like(responses[0]), np.zeros_like(responses[0])]
+    )
     alteration = response_classes(optical_groups, optical_valid)
     alteration = generalize_classes(
         alteration, np.ceil(minimum_area / abs(optical["transform"].a * optical["transform"].e))
     )
-    bands = [read(f"ASTER_B{b}_TOA_Reflectance", optical)[0] for b in ("1", "3N", "4", "6")]
+    bands = [
+        read(
+            f"ASTER_B{b}_Surface_Reflectance"
+            if f"ASTER_B{b}_Surface_Reflectance" in paths
+            else f"ASTER_B{b}_TOA_Reflectance",
+            optical,
+        )[0]
+        for b in (("1", "3N", "4", "6") if swir_available else ("1", "3N"))
+    ]
     structure_valid = optical_valid & np.isfinite(np.stack(bands)).all(axis=0)
     structures = spectral_structures(
         bands,
@@ -374,6 +388,12 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
     }
     metadata = {
         "method": "Relative spectral domains with separately attributed geological and analytical evidence",
+        "available_optical_responses": names,
+        "data_gaps": []
+        if swir_available
+        else [
+            "SWIR unavailable: hydroxyl and MgOH/carbonate alteration responses were not evaluated"
+        ],
         "epsg": epsg,
         "response_percentile": percentile,
         "lithology_percentile": lith_percentile,
@@ -393,7 +413,7 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
         "notes": [
             f"Optical indices receive a 3 x 3 median filter before classification. Connected mapped classes smaller than {minimum_area:g} square metres revert to unresolved/no mapped response. Original detailed index rasters remain available; mapping thresholds are applied to the filtered indices.",
             "Lithology colours are surface-composition hypotheses, not mapped formations. Quartz, carbonate and mafic indices are relative at-sensor responses affected by temperature, atmosphere, grain size and mixed pixels.",
-            f"Lithology uses a {window} x {window} median filter at native TIR resolution. Alteration uses 30 m optical support; the unified map uses 90 m thermal support. No high response is not proof of absent alteration or mineralization.",
+            f"Lithology uses a {window} x {window} median filter at native TIR resolution. Alteration uses {abs(optical['transform'].a):g} m optical support; the unified map uses 90 m thermal support. No high response is not proof of absent alteration or mineralization.",
             "Mineralization indicators require at least two of ferric, hydroxyl-group and quartz responses. Trace proximity is context, not independent confirmation; ASTER cannot establish ore grade, sulphide content or economic mineralization.",
             "Spectral traces can be contacts, fractures, drainage, illumination or cultural edges. Band agreement is correlated evidence. Supplied vein traces and field structural measurements retain their separate provenance.",
             "Ground-observation and bedrock-anomaly counts are exact spatial intersections, with no invented matching radius. Field rock names are local observations, not a supervised classification or validation of whole spectral domains.",

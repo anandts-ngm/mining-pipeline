@@ -608,6 +608,16 @@ def magnetics_process(
         "--sensor-qaqc-validated",
         help="Confirm campaign-wide spike, dropout, motion, temperature, and interference QA/QC.",
     ),
+    tune_equivalent_sources: bool = typer.Option(
+        False,
+        "--tune-equivalent-sources",
+        help="Select source depth and damping on held-out lines; assess on separate lines (up to 1500 reduced observations per block).",
+    ),
+    sensitivity_ensemble: bool = typer.Option(
+        False,
+        "--sensitivity-ensemble",
+        help="Run nine sequential error-scale/regularization scenarios for each inverted scope.",
+    ),
 ) -> None:
     """Process Phase 11 magnetics; explicit inversion modes may remain non-scoring."""
 
@@ -650,6 +660,8 @@ def magnetics_process(
             settings=CampaignSettings(
                 target_epsg=cfg.target_epsg,
                 inversion_mode=inversion,
+                equivalent_source_parameter_search=tune_equivalent_sources,
+                inversion_sensitivity_ensemble=sensitivity_ensemble,
                 target_depth_m=inversion_depth,
                 max_inversion_observations=max_inversion_observations,
                 dem_vertical_offset_m=dem_vertical_offset,

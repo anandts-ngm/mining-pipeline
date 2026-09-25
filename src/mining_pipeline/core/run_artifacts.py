@@ -157,7 +157,7 @@ def has_symlink_component(path: Path) -> bool:
     for component in (absolute, *absolute.parents):
         if component == Path(component.anchor):
             break
-        if paths.accessible_path(component).is_symlink():
+        if paths.accessible_path(component, resolve=False).is_symlink():
             return True
     return False
 

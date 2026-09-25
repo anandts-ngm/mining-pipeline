@@ -188,6 +188,8 @@ def invert_line(
     )
     if fitted.sparse_ip is not None:
         cells["chargeability_sparse_mv_v"] = fitted.sparse_ip.model * 1000
+    for quantity, values in (fitted.ensemble_fields or {}).items():
+        cells[quantity] = values
     cells = cells[in_core].reset_index(drop=True)
     zones, threshold = chargeable_zones(cells, settings)
     metadata = {

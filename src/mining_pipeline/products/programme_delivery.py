@@ -29,6 +29,8 @@ def canonical_bodies(magnetic_scene, supported_scene, metadata):
     specs = metadata["input_spec"]["volumes"]
     excluded = {r["model"]: r["reason"] for r in metadata["excluded_models"]}
     for record in magnetic_scene["bodies"]:
+        if not record.get("scope", "").startswith("block_"):
+            continue
         record = copy.deepcopy(record)
         candidates = [
             s
@@ -73,16 +75,20 @@ def canonical_bodies(magnetic_scene, supported_scene, metadata):
             and record.get("percentile") == 90
             and source_model not in excluded
         )
-        record["name"] = "Full model | " + record["name"]
+        record["scene_role"] = "full_model"
+        record["name"] = "Full model | " + record["name"].removeprefix("Full model | ")
         result.append(record)
     for record in supported_scene["bodies"]:
         record = copy.deepcopy(record)
-        record["name"] = "Planning support | " + record["name"]
+        record["scene_role"] = "planning_support"
+        record["name"] = "Support diagnostic | " + record["name"]
         record.setdefault("render_method", "Native mesh contour; no smoothing or decimation")
         record["planning_use"] = (
             "Support-filtered model used for candidate selection; intersections use original model cells"
         )
-        record["visible_default"] = record["quantity"] == "chargeability"
+        # Masked cells can yield disconnected open isosurfaces. They are useful support
+        # diagnostics, but displaying them as the default body creates floating sheets.
+        record["visible_default"] = False
         result.append(record)
     return result
 
@@ -100,13 +106,16 @@ def update_delivery(base, output, products, options):
         if extra["epsg"] != combined["epsg"]:
             raise ValueError("additional model scene uses a different coordinate reference")
         for record in extra["bodies"]:
+            if record.get("quantity") != "chargeability" or record.get("scope") == "ip":
+                continue
             record = copy.deepcopy(record)
-            record["name"] = "Full model | " + record["name"]
+            record["name"] = "Full model | " + record["name"].removeprefix("Full model | ")
+            record["scene_role"] = "full_model"
             record["render_method"] = (
                 "Reused original model contour; unchanged vertices and triangles"
             )
             record["planning_use"] = "Full model context; supported subset is a separate contour"
-            record["visible_default"] = False
+            record["visible_default"] = record.get("percentile") == 90
             combined["bodies"].append(record)
     geometry = np.vstack(
         [
@@ -165,6 +174,49 @@ def update_delivery(base, output, products, options):
             "rings": rings,
         }
     ]
+    if metadata["input_spec"].get("planning_magnetic_blocks") is not None:
+        scope = gpd.read_file(products / "Drill_Programme.gpkg", layer="drill_search_boundary")
+        combined["overlays"] = [
+            o
+            for o in combined["overlays"]
+            if o.get("source_family") != "planning_scope"
+            and "search boundary" not in o.get("name", "").lower()
+        ] + [
+            {
+                "name": "Planning boundary | "
+                + ", ".join(metadata["input_spec"]["planning_magnetic_blocks"]),
+                "source_family": "planning_scope",
+                "visible_default": False,
+                "classes": [
+                    {
+                        "key": "scope",
+                        "label": "Measured planning footprint",
+                        "colour": [0.4, 0.5, 0.6],
+                        "count": len(scope),
+                    }
+                ],
+                "rings": [
+                    {"cls": "scope", "pts": ring}
+                    for geom in scope.geometry
+                    for ring in bodies._rings(geom)
+                ],
+            }
+        ]
+        eastings = [
+            *holes.easting,
+            *holes.end_easting,
+            *trenches.start_easting,
+            *trenches.end_easting,
+        ]
+        northings = [
+            *holes.northing,
+            *holes.end_northing,
+            *trenches.start_northing,
+            *trenches.end_northing,
+        ]
+        emin, emax, nmin, nmax = min(eastings), max(eastings), min(northings), max(northings)
+        combined["origin"][:2] = [float((emin + emax) / 2), float((nmin + nmax) / 2)]
+        combined["view_span_m"] = float(max(emax - emin, nmax - nmin) + 400)
     combined["project"] = metadata["project"]
     combined["method"] = "integrated"
     combined["scene_notes"] = [
@@ -172,6 +224,7 @@ def update_delivery(base, output, products, options):
         "Full magnetic contours and supported planning contours use one shared geometry and DEM reference across these views.",
         "Historical drill paths are vertical display assumptions; downhole surveys are unavailable. Click a feature for its recorded or proposed details.",
         "Full model contours retain their original smoothing; supported contours have no smoothing or decimation. Neither predicts ore boundaries.",
+        "Support diagnostics are off by default: filtering cells can produce open contour sheets. Full model contours provide the body view; original supported cells determine planning scores and intersections.",
     ]
     changed = set()
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import re
 import subprocess
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -37,7 +38,20 @@ def test_yaml_is_reserved_for_github_actions_workflow_syntax() -> None:
         and (REPOSITORY_ROOT / value).is_file()
     }
 
-    assert paths == {PurePosixPath(".github/workflows/ci.yml")}
+    assert paths
+    assert all(path.parent == PurePosixPath(".github/workflows") for path in paths)
+
+
+def test_ci_test_targets_still_exist() -> None:
+    missing = []
+    for workflow in (REPOSITORY_ROOT / ".github/workflows").iterdir():
+        if workflow.suffix not in {".yml", ".yaml"}:
+            continue
+        for target in re.findall(r"(?<![\w/])tests/[\w./:-]+", workflow.read_text(encoding="utf8")):
+            path = target.split("::", 1)[0]
+            if not (REPOSITORY_ROOT / path).exists():
+                missing.append(f"{workflow.name}: {target}")
+    assert not missing, "CI references deleted test targets: " + ", ".join(missing)
 
 
 @pytest.mark.parametrize(

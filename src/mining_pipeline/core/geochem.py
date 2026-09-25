@@ -71,7 +71,7 @@ def substitute_censored(values, detection_limits, *, convention: CensorConventio
 
 
 def background_fence(
-    values, *, ceiling_ppm: float = PHYSICAL_CEILING_PPM
+    values, *, ceiling_ppm: float = PHYSICAL_CEILING_PPM, detection_limits=()
 ) -> tuple[float | None, str]:
     """``(fence, reason)`` - the Tukey upper fence on log values, or ``None`` with why not.
 
@@ -93,8 +93,13 @@ def background_fence(
     finite = array[np.isfinite(array) & (array > 0)]
     if finite.size < MIN_DETECTIONS_FOR_FENCE:
         return None, f"only {finite.size} detection(s); too few to describe a background"
-    logged = np.log10(finite)
-    q1, q3 = np.percentile(logged, [25, 75])
+    if len(detection_limits):
+        quartiles = reverse_km_quantiles(finite, detection_limits, [0.25, 0.75])
+        if not np.isfinite(quartiles).all():
+            return None, "background quartiles are below detection limits and cannot be estimated"
+        q1, q3 = np.log10(quartiles)
+    else:
+        q1, q3 = np.percentile(np.log10(finite), [25, 75])
     spread = float(q3 - q1)
     if spread <= 0:
         return None, "every detection has the same value; no spread to fence"
@@ -108,6 +113,41 @@ def background_fence(
             "no reading could exceed it"
         )
     return fence, ""
+
+
+def reverse_km_quantiles(detected, detection_limits, probabilities):
+    """Estimate left-censored quantiles; unidentified lower-tail quantiles remain NaN.
+
+    Negating concentrations turns upper limits into right censoring. Reflecting the
+    Kaplan–Meier event masses back preserves ties without assigning values to nondetects.
+    """
+    import numpy as np
+    from scipy.stats import CensoredData, ecdf
+
+    detected, limits, probabilities = (
+        np.asarray(v, dtype=float) for v in (detected, detection_limits, probabilities)
+    )
+    if any(v.ndim != 1 for v in (detected, limits, probabilities)):
+        raise ValueError("concentrations, limits and probabilities must be vectors")
+    if not all(np.isfinite(v).all() and (v > 0).all() for v in (detected, limits)):
+        raise ValueError("concentrations and detection limits must be positive and finite")
+    if not np.isfinite(probabilities).all() or ((probabilities <= 0) | (probabilities > 1)).any():
+        raise ValueError("quantile probabilities must be in (0, 1]")
+    result = np.full(probabilities.shape, np.nan)
+    if not len(detected):
+        return result
+    survival = ecdf(CensoredData(uncensored=-detected, right=-limits)).sf
+    masses = np.r_[1.0, survival.probabilities[:-1]] - survival.probabilities
+    events = masses > 0
+    values = -survival.quantiles[events][::-1]
+    unresolved = float(survival.probabilities[-1])
+    cumulative = unresolved + np.cumsum(masses[events][::-1])
+    for i, probability in enumerate(probabilities):
+        if probability > unresolved + 1e-12:
+            result[i] = values[
+                min(np.searchsorted(cumulative + 1e-12, probability), len(values) - 1)
+            ]
+    return result
 
 
 def element_thresholds(tidy, *, elements: tuple[str, ...] | None = None):
@@ -128,10 +168,29 @@ def element_thresholds(tidy, *, elements: tuple[str, ...] | None = None):
     for element in wanted:
         subset = tidy[tidy["element"] == element]
         detected = subset[~subset["censored"]]["value_ppm"].dropna()
+        censored = subset[subset["censored"]]
+        limits = censored.get("detection_limit_ppm", pd.Series(index=censored.index, dtype=float))
+        known_limits = len(censored) > 0 and np.isfinite(limits).all() and (limits > 0).all()
+        method = (
+            "REVERSE_KAPLAN_MEIER"
+            if known_limits
+            else "DETECTED_ONLY_UNKNOWN_LIMITS"
+            if len(censored)
+            else "UNCENSORED"
+        )
         if subset.empty:
             fence, reason = None, "element not measured"
         else:
-            fence, reason = background_fence(detected)
+            fence, reason = background_fence(
+                detected, detection_limits=limits if known_limits else ()
+            )
+        upper_quantiles = (
+            reverse_km_quantiles(detected[detected > 0], limits, [0.9, 0.95])
+            if known_limits
+            else np.percentile(detected, [90, 95])
+            if len(detected)
+            else [np.nan, np.nan]
+        )
         rows.append(
             {
                 "element": element,
@@ -140,8 +199,11 @@ def element_thresholds(tidy, *, elements: tuple[str, ...] | None = None):
                 "usable": fence is not None,
                 "fence_ppm": fence,
                 "reason": reason,
-                "p90_ppm": float(np.percentile(detected, 90)) if len(detected) else None,
-                "p95_ppm": float(np.percentile(detected, 95)) if len(detected) else None,
+                "population_method": method,
+                "censored_readings": len(censored),
+                "unknown_detection_limits": int((~np.isfinite(limits) | (limits <= 0)).sum()),
+                "p90_ppm": float(upper_quantiles[0]) if np.isfinite(upper_quantiles[0]) else None,
+                "p95_ppm": float(upper_quantiles[1]) if np.isfinite(upper_quantiles[1]) else None,
                 "max_ppm": float(detected.max()) if len(detected) else None,
             }
         )

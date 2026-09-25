@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 import mining_pipeline
-from mining_pipeline.core import paths, raw_guard
+from mining_pipeline.core import paths, raw_guard, run_artifacts
 from mining_pipeline.core.raw_guard import RawReadOnlyError
 
 
@@ -51,6 +51,30 @@ def test_compute_sha256_stable(tmp_path):
     assert raw_guard.compute_sha256(f) == digest
 
 
+@pytest.mark.parametrize("kind", ["file", "parent", "broken"])
+def test_artifact_checks_preserve_links_until_they_are_inspected(tmp_path, kind):
+    root = tmp_path / "package"
+    root.mkdir()
+    target = root / "target"
+    target.mkdir()
+    (target / "data.txt").write_bytes(b"source bytes")
+    link = root / "link"
+    destination = target if kind == "parent" else target / "data.txt"
+    if kind == "broken":
+        destination = target / "missing.txt"
+    try:
+        link.symlink_to(destination, target_is_directory=kind == "parent")
+    except OSError as exc:
+        pytest.skip(f"operating system cannot create the required symlink: {exc}")
+    candidate = link / "not-yet-created.txt" if kind == "parent" else link
+
+    assert run_artifacts.has_symlink_component(candidate)
+    with pytest.raises(run_artifacts.ArtifactSealError, match="symlink"):
+        run_artifacts.require_regular_file_under(root, candidate, description="test artifact")
+    assert (target / "data.txt").read_bytes() == b"source bytes"
+    assert not run_artifacts.has_symlink_component(target / "data.txt")
+
+
 def test_build_and_verify_checksums(tmp_path):
     raw_root = tmp_path / "raw"
     (raw_root / "g").mkdir(parents=True)
@@ -87,6 +111,7 @@ def test_checksum_inventory_includes_extended_length_paths(tmp_path):
     source = deep / "source.bin"
     with paths.accessible_path(source).open("wb") as stream:
         stream.write(b"complete archive member")
+    assert paths.accessible_path(source, resolve=False).read_bytes() == b"complete archive member"
 
     records = raw_guard.build_checksum_records(raw_root)
 

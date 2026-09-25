@@ -63,3 +63,10 @@ def test_static_reuse_rejects_altered_product(cache, tmp_path):
     (path.parent.parent / record["package"]).write_bytes(b"corrupt")
     with pytest.raises(ValueError, match="artifact changed"):
         evidence_cache.load(path, tmp_path / "new", spec, lambda *args: None, resolve=Path)
+
+
+def test_static_reuse_rejects_a_changed_algorithm_or_runtime(cache, tmp_path, monkeypatch):
+    path, spec, _, _ = cache
+    monkeypatch.setattr(evidence_cache, "numerical_identity", lambda: {"code_sha256": "changed"})
+    with pytest.raises(ValueError, match="code/runtime changed"):
+        evidence_cache.load(path, tmp_path / "new", spec, lambda *args: None, resolve=Path)

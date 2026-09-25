@@ -325,12 +325,9 @@ def build_ddip_support(
         site = _ddip_site(path)
         frame["survey_area"] = site
         frame["source_file"] = path.name
-        log_error = pd.Series(
-            np.abs(
-                np.log10(frame["resistivity_ohm_m"].to_numpy(dtype=float))
-                - frame["log10_resistivity"].to_numpy(dtype=float)
-            ),
-            index=frame.index,
+        log_error = np.abs(
+            np.log10(frame["resistivity_ohm_m"].to_numpy(dtype=float))
+            - frame["log10_resistivity"].to_numpy(dtype=float)
         )
         valid = (
             frame[

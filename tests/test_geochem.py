@@ -13,6 +13,38 @@ import pytest
 from mining_pipeline.core import geochem
 
 
+def test_reverse_km_retains_censored_mass_and_handles_tied_detection_limits():
+    # Risk sets at 8, 4, <3, 2 give masses 1/4, 1/4, 0, 1/2.
+    np.testing.assert_allclose(
+        geochem.reverse_km_quantiles([2, 4, 8], [3], [0.25, 0.5, 0.75, 1]), [2, 2, 4, 8]
+    )
+    # The two <5 records leave half the population unresolved below the first detection.
+    result = geochem.reverse_km_quantiles([10, 20], [5, 5], [0.25, 0.5, 0.75, 1])
+    assert np.isnan(result[:2]).all()
+    np.testing.assert_allclose(result[2:], [10, 20])
+    np.testing.assert_allclose(geochem.reverse_km_quantiles([2, 3], [3], [0.5, 1]), [2, 3])
+
+
+def test_censor_aware_fence_reports_unidentified_quartiles_without_substitution():
+    detected = np.arange(10.0, 20.0)
+    fence, reason = geochem.background_fence(detected, detection_limits=np.ones(10) * 5)
+    assert fence is None and "below detection" in reason
+    assert np.isnan(geochem.reverse_km_quantiles([], [1, 2], [0.5, 0.9])).all()
+
+
+def test_population_statistics_record_unknown_limits_and_use_known_limits():
+    values = [float(v) for v in (*range(10, 20), 200)]
+    table = _tidy("Cu", values, censored=2)
+    table["detection_limit_ppm"] = np.where(table.censored, 5.0, np.nan)
+    result = geochem.element_thresholds(table).iloc[0]
+    assert result.population_method == "REVERSE_KAPLAN_MEIER"
+    assert result.censored_readings == 2 and result.unknown_detection_limits == 0
+    table.loc[table.censored, "detection_limit_ppm"] = np.nan
+    result = geochem.element_thresholds(table).iloc[0]
+    assert result.population_method == "DETECTED_ONLY_UNKNOWN_LIMITS"
+    assert result.unknown_detection_limits == 2
+
+
 def test_substitution_is_per_reading_and_names_its_convention():
     values = pd.Series([np.nan, 120.0, np.nan])
     limits = pd.Series([9.0, 15.0, 12.0])

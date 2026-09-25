@@ -1,4 +1,4 @@
-"""Copy-on-write local delivery updates with a manifest sealed after verification."""
+"""Independent local delivery updates with a manifest sealed after verification."""
 
 import os
 import shutil
@@ -24,6 +24,8 @@ def atomic_bytes(path: Path, content: bytes) -> None:
     with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         temporary = Path(stream.name)
         stream.write(content)
+        stream.flush()
+        os.fsync(stream.fileno())
     try:
         os.replace(temporary, path)
     finally:
@@ -67,10 +69,9 @@ def clone_delivery(base: Path, output: Path) -> list[dict]:
     for row in records:
         source, target = contained(base, row["path"]), contained(output, row["path"])
         target.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            os.link(source, target)
-        except OSError:
-            shutil.copy2(source, target)
+        shutil.copy2(source, target)
+        if target.stat().st_size != row["bytes"] or sha256_of(target) != row["sha256"]:
+            raise ValueError(f"delivery copy differs from its source: {row['path']}")
     # A failed update must never retain a manifest claiming to describe the finished output.
     (output / "Delivery_Manifest.json").unlink(missing_ok=True)
     return records

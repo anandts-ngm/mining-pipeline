@@ -286,6 +286,29 @@ def test_mkl_solver_matches_scipy_for_multiple_rhs_and_transpose():
     solver.clean()
 
 
+def test_repeated_mkl_systems_do_not_search_the_environment_again(monkeypatch):
+    pytest.importorskip("pypardiso")
+    from pypardiso import pardiso_wrapper
+    from scipy.sparse import eye
+
+    from mining_pipeline.core.ip.linear_solver import MKLRealSolver
+
+    monkeypatch.delenv("PYPARDISO_MKL_RT", raising=False)
+    first = MKLRealSolver(eye(5, format="csr"))
+    first.clean()
+
+    def unexpected_search(*args, **kwargs):
+        raise AssertionError("repeated recursive MKL discovery")
+
+    monkeypatch.setattr(pardiso_wrapper, "find_library", lambda *args: None)
+    monkeypatch.setattr(pardiso_wrapper.glob, "glob", unexpected_search)
+    second = MKLRealSolver(2 * eye(5, format="csr"))
+    try:
+        np.testing.assert_allclose(second * np.ones(5), 0.5)
+    finally:
+        second.clean()
+
+
 def test_completed_stages_resume_but_changed_measurements_invalidate(tmp_path):
     from mining_pipeline.core.ip.checkpoints import cached_fit, fingerprint
     from mining_pipeline.core.ip.solvers import FitResult

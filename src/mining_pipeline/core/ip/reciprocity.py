@@ -9,7 +9,7 @@ def reciprocal_diagnostics(frame):
     """Attach symmetric reciprocal errors, keeping current/potential polarity consistent.
 
     Coordinates use mapped positions when present and line-scoped chainages otherwise.
-    Repeated direct readings are averaged for comparison but remain separate observations.
+    Repeated direct readings use their median for comparison but remain separate observations.
     """
     result = frame.copy()
     grouped = {}
@@ -38,6 +38,8 @@ def reciprocal_diagnostics(frame):
     error = np.full(len(result), np.nan)
     paired = np.zeros(len(result), bool)
     for i, (key, sign) in enumerate(zip(keys, signs, strict=True)):
+        if key[1] == key[2]:
+            continue
         reciprocal = grouped.get((key[0], key[2], key[1]))
         direct = sign * float(result.iloc[i]["r_ohm"])
         if not reciprocal or not np.isfinite(direct) or not result.iloc[i].get("use_dc", True):

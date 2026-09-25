@@ -1,11 +1,39 @@
 """Complete file dependencies for reusable drill searches and publication."""
 
+import json
 from pathlib import Path
 
 from mining_pipeline.core.deliverables import sha256_of
+from mining_pipeline.core.environment_identity import computation_identity
 from mining_pipeline.core.sidecars import find_sidecars
 
-SNAPSHOT_VERSION = 1
+SNAPSHOT_VERSION = 2
+
+
+def resolve_input(value, *, base, replacements):
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = base / path
+    path = path.resolve()
+    for old, new in sorted(
+        replacements.items(), key=lambda pair: len(Path(pair[0]).parts), reverse=True
+    ):
+        old_path = Path(old).expanduser().resolve()
+        if path.is_relative_to(old_path):
+            return (Path(new).expanduser().resolve() / path.relative_to(old_path)).resolve()
+    return path
+
+
+def planner_identity():
+    return computation_identity(
+        (
+            "mining_pipeline.core.drilling.planning",
+            "mining_pipeline.core.drilling.evidence",
+            "mining_pipeline.core.drilling.integrated_evidence",
+            "mining_pipeline.core.drilling.scope",
+            "mining_pipeline.core.terrain_sampling",
+        )
+    )
 
 
 def source_records(spec, *, resolve):
@@ -45,11 +73,40 @@ def source_records(spec, *, resolve):
         "geochemistry",
         "surface_context",
         "context_rasters",
+        "validation_observations",
     ):
         paths(spec.get(key, []), key)
+    from mining_pipeline.core.drilling.model_quality import metadata_path
+
+    for item in spec.get("volumes", []):
+        resolved = dict(item, path=resolve(item["path"]))
+        if item.get("metadata_path"):
+            resolved["metadata_path"] = resolve(item["metadata_path"])
+        sidecar = metadata_path(resolved)
+        if sidecar is not None:
+            add(sidecar, "inversion quality")
     for key in ("collars", "samples"):
         if spec.get("historical", {}).get(key):
             add(spec["historical"][key], "historical " + key)
+    for value in spec.get("magnetic_campaign_manifests", {}).values():
+        add(value, "magnetic_campaign_manifest")
+    for value in spec.get("magnetic_source_files", []):
+        add(value, "selected magnetic acquisition")
+    manifests = [
+        (value, "source_path") for value in spec.get("magnetic_campaign_manifests", {}).values()
+    ]
+    manifests += [
+        (spec[key], source_key)
+        for key, source_key in (
+            ("magnetic_campaign_manifest", "source_path"),
+            ("ip_campaign_manifest", "path"),
+        )
+        if spec.get(key)
+    ]
+    for value, source_key in manifests:
+        campaign = json.loads(resolve(value).read_text(encoding="utf8"))
+        for record in campaign["sources"]:
+            add(record[source_key], "campaign acquisition")
     for value in set(spec.get("source_roots", []) + spec.get("ip_source_roots", [])):
         root = resolve(value)
         if not root.is_dir():
@@ -76,6 +133,63 @@ def source_records(spec, *, resolve):
     ]
 
 
+def verify_magnetic_campaigns(spec, *, resolve):
+    manifests = dict(spec.get("magnetic_campaign_manifests", {}))
+    if spec.get("magnetic_campaign_manifest"):
+        if "default" in manifests:
+            raise ValueError("duplicate default magnetic campaign")
+        manifests["default"] = spec["magnetic_campaign_manifest"]
+    if not manifests:
+        return 0
+    campaigns = {
+        name: json.loads(resolve(value).read_text(encoding="utf8"))
+        for name, value in manifests.items()
+    }
+    represented = {}
+    for campaign in campaigns.values():
+        for source in campaign["sources"]:
+            source_path = resolve(source["source_path"])
+            expected = source["sha256"]
+            if source_path in represented and represented[source_path] != expected:
+                raise ValueError(f"conflicting magnetic acquisition hashes: {source_path}")
+            represented[source_path] = expected
+    acquired = (
+        {resolve(p) for p in spec["magnetic_source_files"]}
+        if "magnetic_source_files" in spec
+        else {
+            p.resolve() for root in spec["source_roots"] for p in resolve(root).rglob("*.magdata")
+        }
+    )
+    if "magnetic_source_files" in spec and not acquired:
+        raise ValueError("explicit magnetic acquisition selection must not be empty")
+    if acquired - represented.keys():
+        raise ValueError(
+            f"{len(acquired - represented.keys())} magnetic acquisitions are absent from "
+            "the selected campaigns; refresh them before planning"
+        )
+    for source_path, expected in represented.items():
+        if sha256_of(source_path) != expected:
+            raise ValueError(f"magnetic acquisition changed since inversion: {source_path}")
+    default = next(iter(campaigns)) if len(campaigns) == 1 else "default"
+    for volume in spec["volumes"]:
+        if volume["family"] != "magnetic":
+            continue
+        name = volume.get("magnetic_campaign", default)
+        if name not in campaigns:
+            raise ValueError(f"unknown magnetic campaign for {volume['name']}: {name}")
+        metrics = campaigns[name]["metrics"]
+        applied = (
+            metrics.get("dem_vertical_offset_m", 0)
+            if metrics.get("dem_vertical_offset_applied")
+            else 0
+        )
+        if float(volume.get("elevation_shift_m", 0)) != -float(applied):
+            raise ValueError(
+                f"magnetic mesh shift does not undo the campaign DEM reference offset: {volume['name']}"
+            )
+    return len(represented)
+
+
 def validate_cached_inputs(metadata, spec, current):
     if metadata.get("input_snapshot_version") != SNAPSHOT_VERSION:
         raise ValueError("cached search lacks a complete input snapshot; run a new search")
@@ -88,3 +202,22 @@ def validate_cached_inputs(metadata, spec, current):
             str(p) for p in before.keys() | after.keys() if before.get(p) != after.get(p)
         )
         raise ValueError("planning input changed; run a new search: " + ", ".join(changed))
+    if metadata.get("computation_identity") != planner_identity():
+        raise ValueError("planning computation changed or was not recorded; run a new search")
+
+
+def search_artifacts(output):
+    paths = [
+        output / "Drill_Collars.csv",
+        output / "Drill_Candidates.csv",
+        *sorted(output.glob("DDH-*_Model_Profile.csv")),
+    ]
+    return [{"path": p.name, "sha256": sha256_of(p)} for p in paths]
+
+
+def validate_cached_search(metadata, output):
+    recorded = metadata.get("search_artifacts")
+    if not recorded or recorded != search_artifacts(output):
+        raise ValueError(
+            "cached drill search files changed or lack integrity records; run a new search"
+        )

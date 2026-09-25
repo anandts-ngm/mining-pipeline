@@ -1163,30 +1163,15 @@ def terrain_sampler(
     the model's own surface and misreport depth-to-top.
     """
 
-    def sample(eastings, northings):
-        eastings = np.asarray(eastings, dtype=float)
-        northings = np.asarray(northings, dtype=float)
-        values = np.full(len(eastings), float(fallback_elevation), dtype=float)
-        if dem_path is None or not Path(dem_path).is_file():
-            return values
-        import rasterio
-        from pyproj import Transformer
+    if dem_path is not None:
+        from mining_pipeline.core.terrain_sampling import RasterTerrain
 
-        with rasterio.open(dem_path) as dataset:
-            x, y = eastings, northings
-            if dataset.crs is not None and dataset.crs.to_epsg() != epsg:
-                transform = Transformer.from_crs(f"EPSG:{epsg}", dataset.crs, always_xy=True)
-                x, y = transform.transform(eastings, northings)
-            sampled = np.asarray(
-                [item[0] for item in dataset.sample(zip(x, y, strict=True))], dtype=float
-            )
-            invalid = ~np.isfinite(sampled)
-            if dataset.nodata is not None:
-                invalid |= np.isclose(sampled, dataset.nodata)
-            values[~invalid] = sampled[~invalid] + float(vertical_offset_m)
-        return values
-
-    return sample
+        return RasterTerrain(
+            dem_path, epsg=epsg, fallback=fallback_elevation, offset=vertical_offset_m
+        )
+    return lambda eastings, northings: np.full(
+        np.broadcast_shapes(np.shape(eastings), np.shape(northings)), float(fallback_elevation)
+    )
 
 
 def campaign_dem_vertical_offset(deliverables: Path) -> float:
@@ -1872,8 +1857,13 @@ def render_scene_html(scene: dict) -> str:
     inspection = (Path(__file__).parents[2] / "products" / "scene_inspection.js").read_text(
         encoding="utf-8"
     )
-    return _SCENE_TEMPLATE.replace("__INSPECTION_JS__", inspection).replace(
-        "__SCENE_JSON__", payload
+    camera = (Path(__file__).parents[2] / "products" / "scene_camera.js").read_text(
+        encoding="utf-8"
+    )
+    return (
+        _SCENE_TEMPLATE.replace("__INSPECTION_JS__", inspection)
+        .replace("__CAMERA_JS__", camera)
+        .replace("__SCENE_JSON__", payload)
     )
 
 
@@ -1934,6 +1924,7 @@ html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 sy
 <script id="scene" type="application/json">__SCENE_JSON__</script>
 <script>
 __INSPECTION_JS__
+__CAMERA_JS__
 (function(){
 const S=JSON.parse(document.getElementById('scene').textContent);
 SceneInspection.setTranslations(S.display_translations);
@@ -1945,7 +1936,8 @@ function b64f(s){const b=atob(s);const u=new Uint8Array(b.length);for(let i=0;i<
 function b64u(s){const b=atob(s);const u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return new Uint32Array(u.buffer);}
 const O=S.origin;const B=S.bounds;
 const span=S.view_span_m||Math.max(B.emax-B.emin,B.nmax-B.nmin,1);
-let vexag=1.0,zoom=1.6,yaw=0.6,pitch=0.9,panX=0,panY=0,surfaceAlpha=0.6;const visible={};
+const camera=SceneCamera.create(span);
+let vexag=1.0,surfaceAlpha=0.6;const visible={};
 let showGround=true,showDepths=true,showStrikes=true,labelAll=false;
 function shown(p,i){if(!visible[p.body])return false;if(selected>=0)return selected===i;
  return labelAll||p.major;}
@@ -2119,14 +2111,11 @@ function fmt(v,d){return v==null||!isFinite(v)?'-':v.toFixed(d===undefined?0:d);
 function mat4(){return new Float32Array(16);}
 function persp(fov,asp,near,far){const f=1/Math.tan(fov/2),m=mat4();m[0]=f/asp;m[5]=f;m[10]=(far+near)/(near-far);m[11]=-1;m[14]=2*far*near/(near-far);return m;}
 function mul(a,b){const o=mat4();for(let i=0;i<4;i++)for(let j=0;j<4;j++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+j]*b[i*4+k];o[i*4+j]=s;}return o;}
-function rotX(t){const m=mat4();m[0]=1;m[5]=Math.cos(t);m[6]=Math.sin(t);m[9]=-Math.sin(t);m[10]=Math.cos(t);m[15]=1;return m;}
-function rotZ(t){const m=mat4();m[0]=Math.cos(t);m[1]=Math.sin(t);m[4]=-Math.sin(t);m[5]=Math.cos(t);m[10]=1;m[15]=1;return m;}
-function trans(x,y,z){const m=mat4();m[0]=m[5]=m[10]=m[15]=1;m[12]=x;m[13]=y;m[14]=z;return m;}
 function draw(){sceneRevision++;if(inspector)inspector.changed();gl.useProgram(prog);gl.bindFramebuffer(gl.FRAMEBUFFER,null);const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}gl.viewport(0,0,w,h);gl.clearColor(0.06,0.08,0.1,1);gl.enable(gl.DEPTH_TEST);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
  // Near and far follow the camera distance, so zooming to a metre or out to orbit both
  // still render instead of clipping the model away.
- const dist=span*zoom;const near=Math.max(span*1e-5,dist*1e-3),far=Math.max(span*40,dist*20);
- const view=mul(trans(panX,panY,-dist),mul(rotX(-pitch),rotZ(yaw)));const mvp=mul(persp(0.7,w/h,near,far),view);
+ const dist=camera.distance;const near=Math.max(span*1e-10,dist*1e-3),far=Math.max(span*40,dist*20);
+ const view=camera.view();const mvp=mul(persp(camera.fov,w/h,near,far),view);
  currentMvp=mvp;viewW=w;viewH=h;
  gl.uniformMatrix4fv(U.mvp,false,mvp);gl.uniformMatrix3fv(U.nm,false,new Float32Array([view[0],view[1],view[2],view[4],view[5],view[6],view[8],view[9],view[10]]));gl.uniform1f(U.vex,vexag);gl.uniform3f(U.org,O[0],O[1],O[2]);
  gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
@@ -2171,13 +2160,7 @@ function drawLabels(){const host=document.getElementById('labels');const out=[];
  // An outline that carries a label (an IP line) is named on the ground at its midpoint.
  (S.overlays||[]).forEach((ov,oi)=>{if(!overlayVisible[oi])return;ov.rings.forEach((r,ri)=>{if(!r.label)return;const m=r.pts[Math.floor(r.pts.length/2)];put('line',r.label,project(m[0],m[1],GZ(m[0],m[1])+LIFT),r.title,`overlay:${oi}:${ri}`);});});
  host.innerHTML=out.join('');}
-let drag=null;function startDrag(e){drag={x:e.clientX,y:e.clientY,b:e.button};}canvas.addEventListener('mousedown',startDrag);document.getElementById('labels').addEventListener('mousedown',startDrag);window.addEventListener('mouseup',()=>drag=null);window.addEventListener('blur',()=>drag=null);
-window.addEventListener('mousemove',e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.x=e.clientX;drag.y=e.clientY;if(drag.b===2||e.shiftKey){panX+=dx*span*zoom*0.0015;panY-=dy*span*zoom*0.0015;}else{yaw+=dx*0.01;
-  // Straight down to straight up: the model can be looked at from underneath.
-  pitch=Math.max(-1.5707,Math.min(1.5707,pitch+dy*0.01));}draw();});
-canvas.addEventListener('wheel',e=>{e.preventDefault();zoom*=Math.exp(e.deltaY*0.001);
- // Only guarded against zero and infinity: inside a body and far out in orbit both work.
- zoom=Math.max(1e-4,Math.min(1e4,zoom));draw();},{passive:false});canvas.addEventListener('contextmenu',e=>e.preventDefault());
+SceneCamera.install(camera,canvas,document.getElementById('labels'),draw);
 // Which proposed hole tests which part, so a surface and a row can say so.
 const targets=holes.filter(o=>o.kind==='proposed'&&o.h.body);
 const targetsByBody={};const targetsByPart={};
@@ -2186,12 +2169,13 @@ targets.forEach(o=>{(targetsByBody[o.h.body]=targetsByBody[o.h.body]||[]).push(o
 function vol(v){return v==null||!isFinite(v)?'-':Math.round(v).toLocaleString('en-US');}
 // A base within one base cell of the extraction floor was cut by it rather than by geology.
 function onFloor(v){return FLOOR_M>0&&v!=null&&isFinite(v)&&v>=FLOOR_M-30;}
-const hud=document.getElementById('hud');let html=`<h1>${S.project} - ${integrated?'drill programme':(ipOnly?'DC/IP':'magnetic')+' inversion bodies'}</h1><div>Run ${S.run_id} | ${S.status}</div><div>Drag: rotate, over the top and under the ground | Shift-drag / right-drag: pan | wheel: zoom, unlimited | R: reset the view | H: panels</div>`;
+function escapeHTML(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+const hud=document.getElementById('hud');let html=`<h1>${escapeHTML(S.project)} - ${integrated?'drill programme':(ipOnly?'DC/IP':'magnetic')+' inversion bodies'}</h1><div>Run ${escapeHTML(S.run_id)} | ${escapeHTML(S.status)}</div><div>Drag: free rotation | Shift-drag / right-drag / middle-drag: pan | Alt-drag: roll | Wheel: zoom | R: reset view | H: panels</div>`;
 html+='<div class="grpnote">Click a feature for details in the right sidebar. Esc returns to the overview.</div>';
 if(integrated){html+='<div class="grp"><a href="Drill_Programme.html" style="color:#8dd8ff">Open collar table and target sections</a></div>';}
 html+=`<div class="row"><label>Vertical exaggeration <input id="vex" type="range" min="1" max="4" step="0.1" value="1"></label></div>`;
 html+=`<div class="row"><label>Surface image opacity <input id="alp" type="range" min="0" max="1" step="0.05" value="0.6"></label></div>`;
-if(S.surfaces&&S.surfaces.length){html+=`<div class="row"><label>Draped image <select id="drape">${S.surfaces.map((sd,i)=>`<option value="${i}">${sd.name}</option>`).join('')}<option value="-1">None</option></select></label></div>`;
+if(S.surfaces&&S.surfaces.length){html+=`<div class="row"><label>Draped image <select id="drape">${S.surfaces.map((sd,i)=>`<option value="${i}">${escapeHTML(sd.name)}</option>`).join('')}<option value="-1">None</option></select></label></div>`;
  html+=`<div class="grpnote">${TER?`Terrain: ${TER.min.toFixed(0)}–${TER.max.toFixed(0)} m elevation`:`Surface elevation: ${SZ.toFixed(0)} m`}</div>`;}
 // Bodies grouped by the flight block they were inverted from. Colour carries the quantity and
 // the threshold and repeats in every block by design, so the block heading is what tells two
@@ -2199,26 +2183,26 @@ if(S.surfaces&&S.surfaces.length){html+=`<div class="row"><label>Draped image <s
 const blockInfo={};(S.blocks||[]).forEach(b=>{blockInfo[b.scope]=b;});
 const byScope={};S.bodies.forEach((bd,i)=>{const k=bd.scope||'';(byScope[k]=byScope[k]||[]).push(i);});
 Object.keys(byScope).forEach(scope=>{const info=blockInfo[scope];
- if(info){html+=`<div class="grp">${info.title}</div><div class="grpnote">${info.facts}</div>`;}
- else if(scope){html+=`<div class="grp">${scope.replace(/_/g,' ')}</div>`;}
+ if(info){html+=`<div class="grp">${escapeHTML(info.title)}</div><div class="grpnote">${escapeHTML(info.facts)}</div>`;}
+ else if(scope){html+=`<div class="grp">${escapeHTML(scope.replace(/_/g,' '))}</div>`;}
  byScope[scope].forEach(i=>{const bd=S.bodies[i];const c=bd.colour.map(v=>Math.round(v*255));
   const tested=targetsByBody[bd.stem||''];
-  html+=`<label><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${bd.name}${bd.depth_to_top_m!=null&&isFinite(bd.depth_to_top_m)?` - top ${bd.depth_to_top_m.toFixed(0)} m below ground`:''}${bd.doi_constrained_fraction!=null&&isFinite(bd.doi_constrained_fraction)?` - within DOI ${(100*bd.doi_constrained_fraction).toFixed(0)}%`:''}${tested?` - proposed ${tested.join(', ')}`:''}</label>`;});});
-(S.blocks||[]).filter(b=>!byScope[b.scope]).forEach(b=>{html+=`<div class="grp">${b.title}</div><div class="grpnote">${b.facts} ${b.note||'Too few lines to invert on their own, so this block has no bodies.'}</div>`;});
+  html+=`<label><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(bd.name)}${bd.depth_to_top_m!=null&&isFinite(bd.depth_to_top_m)?` - top ${bd.depth_to_top_m.toFixed(0)} m below ground`:''}${bd.doi_constrained_fraction!=null&&isFinite(bd.doi_constrained_fraction)?` - within DOI ${(100*bd.doi_constrained_fraction).toFixed(0)}%`:''}${tested?` - proposed ${escapeHTML(tested.join(', '))}`:''}</label>`;});});
+(S.blocks||[]).filter(b=>!byScope[b.scope]).forEach(b=>{html+=`<div class="grp">${escapeHTML(b.title)}</div><div class="grpnote">${escapeHTML(b.facts)} ${escapeHTML(b.note||'Too few lines to invert on their own, so this block has no bodies.')}</div>`;});
 if(targets.length){html+=`<div class="grp">Where this survey says to test (${targets.length})</div>`;
  targets.forEach(o=>{const idx=parts.findIndex(p=>(S.bodies[p.body].stem||'')===o.h.body&&p.p.part===o.h.part);
   const q=idx>=0?parts[idx].p:null;
-  html+=`<div class="grpnote"><b>${o.h.id}</b>${o.h.depth_m?` ${fmt(o.h.depth_m)} m planned`:''}${q?`, into ${parts[idx].label}: top ${fmt(q.depth_to_top_m)} m below ground, ${vol(q.volume_m3)} m3`:''}.</div>`;});}
+  html+=`<div class="grpnote"><b>${escapeHTML(o.h.id)}</b>${o.h.depth_m?` ${fmt(o.h.depth_m)} m planned`:''}${q?`, into ${parts[idx].label}: top ${fmt(q.depth_to_top_m)} m below ground, ${vol(q.volume_m3)} m3`:''}.</div>`;});}
 html+=`<div class="row"><label><input id="grd" type="checkbox" checked> Ground grid and coordinates</label></div>`;
 if(floorGrid){html+=`<div class="row"><label><input id="flr" type="checkbox" checked> Model floor: ${FLOOR_M.toFixed(0)} m below ground</label></div>`;}
 if(S.overlays&&S.overlays.length){html+=`<div class="grp">Outlines on the ground</div>`;
  S.overlays.forEach((ov,oi)=>{
-  html+=`<div class="row"><label><input type="checkbox" data-ov="${oi}" ${overlayVisible[oi]?'checked':''}> ${ov.name||ov.title}</label></div>`;
+  html+=`<div class="row"><label><input type="checkbox" data-ov="${oi}" ${overlayVisible[oi]?'checked':''}> ${escapeHTML(ov.name||ov.title)}</label></div>`;
 
-  ov.classes.forEach(c=>{const k=c.colour.map(v=>Math.round(v*255));html+=`<div class="row" style="font-size:11px;padding-left:16px"><span class="sw" style="background:rgb(${k[0]},${k[1]},${k[2]})"></span>${c.label} (${c.count})</div>`;});});}
+  ov.classes.forEach(c=>{const k=c.colour.map(v=>Math.round(v*255));html+=`<div class="row" style="font-size:11px;padding-left:16px"><span class="sw" style="background:rgb(${k[0]},${k[1]},${k[2]})"></span>${escapeHTML(c.label)} (${escapeHTML(c.count)})</div>`;});});}
 html+=`<div class="row"><label><input id="dep" type="checkbox" checked> Depth-to-top droppers</label></div>`;
 if(holeBuf){const nh=holes.filter(o=>o.kind!=='proposed').length,np=holes.filter(o=>o.kind==='proposed').length;html+=`<div class="row"><label><input id="hol" type="checkbox" checked> Drill holes as cylinders: ${nh} historical (magenta)${np?`, ${np} proposed (red)`:''}; click a caption for the record</label></div>`;}
-if(geoMeshes.length){html+=`<div class="row" style="font-size:11px;opacity:0.85">Geological model unit surfaces (GemPy, translucent)</div>`;geoMeshes.forEach((m,i)=>{const c=m.colour.map(v=>Math.round(v*255));html+=`<label><input type="checkbox" data-g="${i}" ${geoVisible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${m.name}</label>`;});}
+if(geoMeshes.length){html+=`<div class="row" style="font-size:11px;opacity:0.85">Geological model unit surfaces (GemPy, translucent)</div>`;geoMeshes.forEach((m,i)=>{const c=m.colour.map(v=>Math.round(v*255));html+=`<label><input type="checkbox" data-g="${i}" ${geoVisible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(m.name)}</label>`;});}
 html+=`<div class="row"><label><input id="stk" type="checkbox" checked> Strike bars and azimuth</label></div>`;
 if(arrows){html+=`<div class="row"><label><input id="arw" type="checkbox"><span class="sw" style="background:rgb(26,242,255)"></span> Magnetisation direction (MVI): a ${ARROW_M} m cyan arrow from each part centroid along the part's mean magnetisation; a body magnetised by induction alone points along the Earth's field, remanent magnetisation may point along or across that field</label></div>`;}
 html+=`<div class="row"><label><input id="all" type="checkbox"> Label every part, not the largest ${LABELLED}</label></div>`;
@@ -2241,7 +2225,7 @@ const panel=document.getElementById('panel');
 if(parts.length){
  const rows=parts.map((p,i)=>{const c=p.colour.map(v=>Math.round(v*255));const q=p.p;
   const test=targetsByPart[(S.bodies[p.body].stem||'')+'#'+q.part]||'';
-  return `<tr data-i="${i}"${test?' class="tgt"':''}><td class="l"><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${p.label}</td><td>${test||'-'}</td>`
+  return `<tr data-i="${i}"${test?' class="tgt"':''}><td class="l"><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(p.label)}</td><td>${escapeHTML(test||'-')}</td>`
    +`<td>${vol(q.volume_m3)}${q.closed?'':'*'}</td><td>${fmt(q.strike_length_m)}</td><td>${fmt(q.across_strike_width_m)}</td><td>${fmt(q.vertical_extent_m)}</td>`
    +`<td>${fmt(q.depth_to_top_m)}</td><td>${fmt(q.depth_to_base_m)}${onFloor(q.depth_to_base_m)?' cut':''}</td><td>${q.strike_azimuth_deg==null?'-':fmt(q.strike_azimuth_deg)}</td><td>${fmt(q.elongation,1)}</td>`
    +`<td>${q.mean_inclination_deg==null?'-':fmt(q.mean_inclination_deg)+'/'+fmt(q.mean_declination_deg)}</td><td>${q.transverse_ratio==null?'-':fmt(q.transverse_ratio,2)}</td>`
@@ -2253,7 +2237,7 @@ if(parts.length){
   const i=parseInt(tr.dataset.i,10);selected=selected===i?-1:i;
   panel.querySelectorAll('tbody tr').forEach(o=>o.classList.remove('sel'));
   if(selected>=0)tr.classList.add('sel');draw();if(inspector)inspector.inspect(`part:${i}`);}));
-}else if(integrated){panel.innerHTML='<h2>Proposed drill holes</h2><table><thead><tr><th>Hole</th><th>Stage</th><th>Easting</th><th>Northing</th><th>Azimuth</th><th>Dip</th><th>Length m</th></tr></thead><tbody>'+holes.map((o,i)=>o.kind==='proposed'?`<tr data-inspect="hole:${i}"><td>${o.h.id}</td><td>${o.h.stage||''}</td><td>${fmt(o.h.e)}</td><td>${fmt(o.h.n)}</td><td>${fmt(o.h.azimuth_deg)}</td><td>${fmt(o.h.dip_deg)}</td><td>${fmt(o.h.depth_m)}</td></tr>`:'').join('')+'</tbody></table>';
+}else if(integrated){panel.innerHTML='<h2>Proposed drill holes</h2><table><thead><tr><th>Hole</th><th>Stage</th><th>Easting</th><th>Northing</th><th>Azimuth</th><th>Dip</th><th>Length m</th></tr></thead><tbody>'+holes.map((o,i)=>o.kind==='proposed'?`<tr data-inspect="hole:${i}"><td>${escapeHTML(o.h.id)}</td><td>${escapeHTML(o.h.stage||'')}</td><td>${fmt(o.h.e)}</td><td>${fmt(o.h.n)}</td><td>${fmt(o.h.azimuth_deg)}</td><td>${fmt(o.h.dip_deg)}</td><td>${fmt(o.h.depth_m)}</td></tr>`:'').join('')+'</tbody></table>';
 }else{panel.hidden=true;}
 // One button clears both panels out of the way, for a screenshot or a closer look at the model.
 const hasPanel=true;let panelsOn=true;const toggle=document.getElementById('toggle');
@@ -2262,7 +2246,7 @@ function applyPanels(){hud.hidden=!panelsOn;panel.hidden=!(panelsOn&&hasPanel);
 toggle.addEventListener('click',()=>{panelsOn=!panelsOn;applyPanels();});
 window.addEventListener('keydown',e=>{if(e.key==='h'||e.key==='H'){panelsOn=!panelsOn;applyPanels();}
  // Unlimited zoom makes it easy to end up nowhere; R comes back to the opening view.
- if(e.key==='r'||e.key==='R'){yaw=0.6;pitch=0.9;zoom=1.6;panX=0;panY=0;draw();}});
+ if(e.key==='r'||e.key==='R'){camera.reset();draw();}});
 applyPanels();
 hud.querySelectorAll('input[data-i]').forEach(cb=>cb.addEventListener('change',e=>{visible[+e.target.dataset.i]=e.target.checked;draw();}));
 inspector=SceneInspection.install({canvas,gl,scene:S,meshes,geoMeshes,holes,holeMesh,overlayBufs,parts,state:()=>({mvp:currentMvp,vexag,revision:sceneRevision,visible,geoVisible,showHoles,overlayVisible}),sidebar:panel,onOpen:()=>{panelsOn=true;applyPanels();}});

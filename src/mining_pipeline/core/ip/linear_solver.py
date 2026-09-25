@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 
 import numpy as np
 from pymatsolver import AvailableSolvers, Pardiso, SolverLU
@@ -23,6 +24,11 @@ class MKLRealSolver(Base):
         matrix.sort_indices()
         super().__init__(matrix, **kwargs)
         self._solver = PyPardisoSolver(mtype=11)
+        library = self._solver.libmkl
+        if library is None:
+            raise RuntimeError("PyPardiso did not load the MKL library")
+        # Each Fourier system otherwise repeats PyPardiso's recursive library search.
+        os.environ.setdefault("PYPARDISO_MKL_RT", os.fsdecode(library._name))
         self._solver.factorize(matrix)
 
     def _solve_multiple(self, rhs):

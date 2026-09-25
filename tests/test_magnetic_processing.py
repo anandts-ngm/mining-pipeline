@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -626,22 +627,15 @@ def test_gsm_base_terminal_banner_and_repeated_file_header_are_not_measurements(
     assert frame["mag_nt"].tolist() == [59000, 59001]
 
 
-@pytest.mark.parametrize("mode", ["scalar", "both"])
-def test_explicit_inversion_mode_runs_with_terrain_when_corrections_are_provisional(mode):
+@pytest.mark.parametrize("mode", ["auto", "scalar", "both"])
+def test_inversion_runs_with_terrain_when_corrections_are_provisional(mode):
     assert _inversion_execution_allowed(
-        production=False,
         terrain_complete=True,
         mode=mode,
     )
     assert not _inversion_execution_allowed(
-        production=False,
         terrain_complete=False,
         mode=mode,
-    )
-    assert not _inversion_execution_allowed(
-        production=False,
-        terrain_complete=True,
-        mode="auto",
     )
 
 
@@ -781,7 +775,8 @@ def test_ground_gps_estimates_stable_dem_vertical_alignment(tmp_path):
     assert metrics["dem_ground_offset_robust_sigma_m"] == pytest.approx(0.0)
 
 
-def test_normalized_campaign_runs_end_to_end_as_non_scoring_without_base(tmp_path):
+@pytest.mark.parametrize("mode", ["off", "auto"])
+def test_normalized_campaign_runs_end_to_end_as_non_scoring_without_base(tmp_path, mode):
     import geopandas as gpd
     from shapely.geometry import box
 
@@ -828,12 +823,17 @@ def test_normalized_campaign_runs_end_to_end_as_non_scoring_without_base(tmp_pat
         boundary=boundary,
         dem_path=None,
         run_id="synthetic",
-        settings=CampaignSettings(target_epsg=32649, inversion_mode="off"),
+        settings=CampaignSettings(target_epsg=32649, inversion_mode=mode),
     )
 
     assert result.status is CampaignStatus.PROVISIONAL_NON_SCORING
     assert result.production_line_count == 3
     assert result.observation_count_10hz == 303
+    if mode == "auto":
+        assert result.inversion_outputs == ()
+        assert any("complete terrain surface" in gap for gap in result.gaps)
+        manifest = json.loads(result.manifest.read_text(encoding="utf-8"))
+        assert manifest["checks"]["inversion_completed"] is False
     # Eight interpretation grids plus reduction to the pole, which is computed wherever the
     # field is steep enough and carries its caveat rather than being withheld.
     assert len(result.rasters) == 9

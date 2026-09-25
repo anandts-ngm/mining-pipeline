@@ -29,6 +29,7 @@ class Volume:
     source: Path
     doi_threshold: float | None = None
     normalized_rms: float | None = None
+    fit_assessment: dict | None = None
 
     @cached_property
     def centres(self):
@@ -57,13 +58,16 @@ def read_volume(spec, *, terrain, settings, ip_lines=None):
     from shapely import distance, points
 
     path = Path(spec["path"])
-    fit = spec.get("normalized_rms")
-    if fit is not None and (
-        not np.isfinite(fit) or fit > float(spec.get("maximum_normalized_rms", 1.5))
-    ):
+    from mining_pipeline.core.drilling.model_quality import model_fit
+
+    quality = model_fit(spec)
+    fit = quality["normalized_rms"]
+    if quality["status"] == "FIT_REJECTED":
         raise UnsupportedVolumeError(
-            f"{spec['name']}: normalized data misfit {fit} exceeds the configured fit ceiling"
+            f"{spec['name']}: normalized data misfit {quality['fits']} fails the configured fit ceiling"
         )
+    if quality["status"] == "FIT_UNKNOWN" and spec.get("require_measured_fit", False):
+        raise UnsupportedVolumeError(f"{spec['name']}: measured inversion fit is unavailable")
     mesh = pv.read(path)
     mesh.translate((0, 0, float(spec.get("elevation_shift_m", 0))), inplace=True)
     centres = mesh.cell_centers().points
@@ -126,6 +130,7 @@ def read_volume(spec, *, terrain, settings, ip_lines=None):
         path,
         doi_threshold if doi_columns else None,
         fit,
+        quality,
     )
 
 
@@ -172,12 +177,21 @@ def read_geochemistry(specs, *, target_epsg):
                     if column is None:
                         continue
                     value = pd.to_numeric(pd.Series([record.get(column)]), errors="coerce").iloc[0]
-                    if not np.isfinite(value):
-                        continue
                     raw_column = columns.get(
                         f"{method}_raw", columns.get("raw") if method == "laboratory" else None
                     )
-                    raw = str(record.get(raw_column, value)) if raw_column else str(value)
+                    raw = (
+                        str(record.get(raw_column, record.get(column)))
+                        if raw_column
+                        else str(record.get(column))
+                    )
+                    raw = raw.strip()
+                    censored = raw.startswith("<")
+                    bound = pd.to_numeric(raw[1:].strip(), errors="coerce") if censored else np.nan
+                    if not np.isfinite(value):
+                        if not censored:
+                            continue
+                        value = bound
                     unit = columns.get(method + "_unit", columns["unit"])
                     factor = {"ppm": 1, "ppb": 0.001, "%": 10000}[unit]
                     rows.append(
@@ -190,7 +204,8 @@ def read_geochemistry(specs, *, target_epsg):
                             "value": float(value),
                             "unit": unit,
                             "value_ppm": float(value) * factor,
-                            "censored": raw.startswith("<"),
+                            "censored": censored,
+                            "detection_limit_ppm": float(bound) * factor,
                             "over_limit": raw.startswith(">"),
                             "raw_value": raw,
                             "population": spec["name"],
@@ -210,9 +225,7 @@ def read_geochemistry(specs, *, target_epsg):
     tidy = tidy.drop_duplicates(key).reset_index(drop=True)
     tidy["anomalous"] = False
     thresholds = []
-    # A fence is struck per population and per method. pXRF readings are screened against
-    # their own fence and never against the laboratory's; planning scores laboratory
-    # anomalies only, so a pXRF anomaly is displayed rather than promoted to corroboration.
+    # Instrument and laboratory populations have separate background distributions.
     for (population, method), subset in tidy.groupby(["population", "method"]):
         table = geochem.element_thresholds(subset)
         table["population"] = population

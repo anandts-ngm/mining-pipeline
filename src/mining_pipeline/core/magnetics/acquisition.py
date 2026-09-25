@@ -21,6 +21,7 @@ from mining_pipeline.core.magnetics.contracts import (
     ExportSet,
     MagneticCampaignError,
 )
+from mining_pipeline.core.paths import as_roots as as_roots
 
 _DATA_SUFFIXES = frozenset({".magdata", ".bas", ".csv", ".txt", ".parquet"})
 _REPORT_SUFFIXES = frozenset({".docx", ".pdf"})
@@ -29,18 +30,6 @@ _REGENERABLE_NAMES = ("_10hz", "_100hz", "_1000hz", "susceptib", "petrophys", "c
 #: gridded exports beside the raw files): not acquisition, so never a second reading.
 _DERIVED_FOLDER_TOKENS = ("correcd", "corrected", "map data", "skarn map", "processed")
 _REPORT_CONTEXT_TOKENS = ("geophys", "magnet", "soronzon", "/mag")
-
-
-def as_roots(source) -> tuple[Path, ...]:
-    """One or several source folders as a tuple of paths, in the order given."""
-
-    if source is None:
-        return ()
-    if isinstance(source, str | Path):
-        return (Path(source),)
-    if isinstance(source, Sequence):
-        return tuple(Path(item) for item in source)
-    return (Path(source),)
 
 
 def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:

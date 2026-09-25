@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from itertools import combinations
 
 import numpy as np
 
@@ -137,30 +138,39 @@ def assess_readings(readings, settings):
         valid_dc &= np.isfinite(current) & (np.abs(current) > 0)
     if "overload" in frame:
         valid_dc &= ~frame["overload"].fillna(False).to_numpy(bool)
+    mapped = any(f"e_{end}" in frame for end in "abmn")
+    coordinates = ("e_{}", "n_{}", "z_{}_terrain") if mapped else ("x_{}", "y_{}", "z_{}")
+    if mapped and any(
+        template.format(end) not in frame for end in "abmn" for template in coordinates
+    ):
+        raise ValueError("Incomplete mapped electrode coordinates")
     for end in "abmn":
         remote = (
             frame[f"remote_{end}"].to_numpy(bool) if end in "bn" else np.zeros(len(frame), bool)
         )
-        for axis in "xyz":
-            if f"{axis}_{end}" in frame:
-                valid_dc &= remote | np.isfinite(frame[f"{axis}_{end}"].to_numpy(float))
-    # Colocated current/potential electrodes have a singular point-electrode response.
-    for current_end in "ab":
-        for receiver_end in "mn":
-            remote = np.zeros(len(frame), bool)
-            for end in (current_end, receiver_end):
-                if end in "bn":
-                    remote |= frame[f"remote_{end}"].to_numpy(bool)
-            distance2 = sum(
-                (
-                    frame[f"{axis}_{current_end}"].to_numpy(float)
-                    - frame[f"{axis}_{receiver_end}"].to_numpy(float)
-                )
-                ** 2
-                for axis in "xyz"
-                if f"{axis}_{current_end}" in frame and f"{axis}_{receiver_end}" in frame
+        for template in coordinates:
+            column = template.format(end)
+            if column in frame:
+                valid_dc &= remote | np.isfinite(frame[column].to_numpy(float))
+    # Distinct chainages can map to identical surveyed positions. Use the forward
+    # problem's geometry: collocated pairs are singular or define a zero-length dipole.
+    coincident = np.zeros(len(frame), bool)
+    for first, second in combinations("abmn", 2):
+        remote = np.zeros(len(frame), bool)
+        for end in (first, second):
+            if end in "bn":
+                remote |= frame[f"remote_{end}"].to_numpy(bool)
+        distance2 = sum(
+            (
+                frame[template.format(first)].to_numpy(float)
+                - frame[template.format(second)].to_numpy(float)
             )
-            valid_dc &= remote | (distance2 > 1e-12)
+            ** 2
+            for template in coordinates
+            if template.format(first) in frame and template.format(second) in frame
+        )
+        coincident |= ~remote & (distance2 <= 1e-12)
+    valid_dc &= ~coincident
     valid_ip = valid_dc & np.isfinite(frame["m_mv_v"].to_numpy(float))
     low_voltage = np.zeros(len(frame), bool)
     if "vp_mv" in frame:
@@ -173,6 +183,7 @@ def assess_readings(readings, settings):
         "invalid_dc_or_geometry",
         np.where(~valid_ip, "invalid_ip_or_primary_voltage", ""),
     )
+    frame.loc[coincident, "qc_reason"] = "coincident_electrodes"
     frame["decay_assessed"] = False
     frame["decay_warning"] = False
     if "window_m_mv_v" in frame:

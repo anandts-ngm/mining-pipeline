@@ -78,6 +78,8 @@ class CampaignSettings:
     #: Gauss-Newton iteration budget per inversion stage and IRLS (sparse-norm) iterations.
     inversion_max_iterations: int = 40
     inversion_irls_iterations: int = 10
+    inversion_regularization_scale: float = 1.0
+    inversion_sensitivity_ensemble: bool = False
     #: Invert the walking-magnetometer blocks beside the flown ones, each as its own scope. The
     #: sensor rides a staff, so its elevation is the terrain plus ``ground_sensor_height_m``
     #: rather than the handheld GPS altitude, whose metre-scale noise would put the sensor
@@ -87,6 +89,10 @@ class CampaignSettings:
     #: Upper bound on held-out lines in the leave-one-line-out gridding cross-validation; each
     #: held-out line costs one equivalent-source fit. 0 means every line.
     lolo_max_lines: int = 12
+    equivalent_source_parameter_search: bool = False
+    equivalent_source_depth_factors: tuple[float, ...] = (1.0, 2.0, 4.0)
+    equivalent_source_dampings: tuple[float, ...] = (0.1, 1.0, 10.0)
+    equivalent_source_tuning_observation_limit: int = 1500
     #: Absolute isosurface cutoffs (SI effective susceptibility) drawn beside the percentile
     #: shells, so two surveys can be compared on the same thresholds.
     body_absolute_levels_si: tuple[float, ...] = (0.01, 0.02, 0.05)

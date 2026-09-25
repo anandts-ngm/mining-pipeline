@@ -79,15 +79,29 @@ def ratio(a, b):
 def spectral_indices(bands):
     """Independent telescope grids; TIR ratios use radiance, VNIR/SWIR use TOA reflectance."""
     b = bands
-    return {
+    result = {
         "VNIR_Ferric_Proxy": (ratio(b["2"], b["1"]), "R2/R1", "VNIR"),
-        "SWIR_AlOH_Proxy": (ratio(b["5"] + b["7"], 2 * b["6"]), "(R5+R7)/(2*R6)", "SWIR"),
-        "SWIR_Argillic_Proxy": (ratio(b["4"] + b["6"], 2 * b["5"]), "(R4+R6)/(2*R5)", "SWIR"),
-        "SWIR_MgOH_Carbonate_Proxy": (ratio(b["7"] + b["9"], 2 * b["8"]), "(R7+R9)/(2*R8)", "SWIR"),
         "TIR_Quartz_Index": (ratio(b["11"] ** 2, b["10"] * b["12"]), "L11^2/(L10*L12)", "TIR"),
         "TIR_Carbonate_Index": (ratio(b["13"], b["14"]), "L13/L14", "TIR"),
         "TIR_Mafic_Index": (ratio(b["12"] * b["14"] ** 3, b["13"] ** 4), "L12*L14^3/L13^4", "TIR"),
     }
+    if all(band in b for band in ("4", "5", "6", "7", "8", "9")):
+        result.update(
+            {
+                "SWIR_AlOH_Proxy": (ratio(b["5"] + b["7"], 2 * b["6"]), "(R5+R7)/(2*R6)", "SWIR"),
+                "SWIR_Argillic_Proxy": (
+                    ratio(b["4"] + b["6"], 2 * b["5"]),
+                    "(R4+R6)/(2*R5)",
+                    "SWIR",
+                ),
+                "SWIR_MgOH_Carbonate_Proxy": (
+                    ratio(b["7"] + b["9"], 2 * b["8"]),
+                    "(R7+R9)/(2*R8)",
+                    "SWIR",
+                ),
+            }
+        )
+    return result
 
 
 def resample(array, source_profile, target_profile, method=Resampling.average):
@@ -106,7 +120,16 @@ def resample(array, source_profile, target_profile, method=Resampling.average):
     return result
 
 
-def process_scene(hdf: Path, output: Path, aoi, *, epsg: int, percentile=95.0, min_area_m2=20000.0):
+def process_scene(
+    hdf: Path,
+    output: Path,
+    aoi,
+    *,
+    epsg: int,
+    percentile=95.0,
+    min_area_m2=20000.0,
+    corrected_products=(),
+):
     """Read all 14 nadir bands, calibrate, screen and polygonise relative spectral responses."""
     if not 50 < percentile < 100 or min_area_m2 <= 0:
         raise ValueError("invalid spectral anomaly percentile or minimum area")
@@ -124,8 +147,7 @@ def process_scene(hdf: Path, output: Path, aoi, *, epsg: int, percentile=95.0, m
     )
     metadata = json.loads(raw.stdout)["metadata"][""]
     acquisition = date.fromisoformat(metadata["CALENDARDATE"])
-    if acquisition >= date(2008, 4, 1):
-        raise ValueError("Post-March-2008 ASTER SWIR cannot support this VNIR/SWIR/TIR workflow")
+    swir_available = acquisition < date(2008, 4, 1)
     bounds = np.asarray(aoi.bounds)
     bounds[:2] = np.floor(bounds[:2] / 90) * 90
     bounds[2:] = np.ceil(bounds[2:] / 90) * 90
@@ -155,6 +177,8 @@ def process_scene(hdf: Path, output: Path, aoi, *, epsg: int, percentile=95.0, m
 
     for band in BANDS:
         telescope = "VNIR" if band in ("1", "2", "3N") else "SWIR" if band in ESUN else "TIR"
+        if telescope == "SWIR" and not swir_available:
+            continue
         resolution = {"VNIR": 15, "SWIR": 30, "TIR": 90}[telescope]
         src = f'HDF4_EOS:EOS_SWATH:"{hdf}":{telescope}_Swath:ImageData{band}'
         temporary = output / f"_DN_{band}.tif"
@@ -225,11 +249,34 @@ def process_scene(hdf: Path, output: Path, aoi, *, epsg: int, percentile=95.0, m
                 units="TOA reflectance",
             )
         temporary.unlink()
+    from mining_pipeline.core.aster_products import read_products
+
+    corrected, corrected_provenance = read_products(
+        corrected_products, profiles, acquisition_date=metadata["CALENDARDATE"]
+    )
+    for band, values in corrected.items():
+        telescope = "VNIR" if band in ("1", "2", "3N") else "SWIR" if band in ESUN else "TIR"
+        inside = geometry_mask(
+            [aoi], out_shape=values.shape, transform=profiles[telescope]["transform"], invert=True
+        )
+        values = np.where(inside, values, np.nan)
+        kind = "Surface_Reflectance" if band in ESUN else "Surface_Emissivity"
+        write(
+            f"ASTER_B{band}_{kind}",
+            values,
+            profiles[telescope],
+            group="ASTER corrected surface products",
+            units=kind.lower().replace("_", " "),
+        )
+        if band in ESUN:
+            bands[band] = values
     for telescope, channels in [
         ("VNIR", ("3N", "2", "1")),
         ("SWIR", ("4", "6", "8")),
         ("TIR", ("12", "11", "10")),
     ]:
+        if not all(b in bands for b in channels):
+            continue
         arrays = [bands[b] for b in channels]
         valid_rgb = np.all(np.stack([np.isfinite(a) for a in arrays]), axis=0)
         rgb = []
@@ -281,6 +328,8 @@ def process_scene(hdf: Path, output: Path, aoi, *, epsg: int, percentile=95.0, m
     # Require all contributing VNIR pixels to pass the screen; no interpolation over exclusions.
     valid = {"VNIR": qa == 0}
     for telescope in ("SWIR", "TIR"):
+        if telescope not in profiles:
+            continue
         valid[telescope] = resample((qa == 0).astype("float32"), v, profiles[telescope]) >= 0.999
     indices, statistics, polygons, masks = spectral_indices(bands), [], [], {}
     for name, (values, formula, telescope) in indices.items():
@@ -305,29 +354,35 @@ def process_scene(hdf: Path, output: Path, aoi, *, epsg: int, percentile=95.0, m
     t = profiles["TIR"]
     ferric = resample(masks["VNIR_Ferric_Proxy"].astype("float32"), v, t) >= 0.25
     hydroxyl = (
-        resample(
-            np.any(np.stack([masks[k] for k in masks if k.startswith("SWIR")]), axis=0).astype(
-                "float32"
-            ),
-            profiles["SWIR"],
-            t,
+        (
+            resample(
+                np.any(np.stack([masks[k] for k in masks if k.startswith("SWIR")]), axis=0).astype(
+                    "float32"
+                ),
+                profiles["SWIR"],
+                t,
+            )
+            >= 0.25
         )
-        >= 0.25
+        if swir_available
+        else np.zeros(ferric.shape, bool)
     )
     quartz = masks["TIR_Quartz_Index"]
     all_valid = valid["TIR"] & np.all(
         np.stack([np.isfinite(bands[b]) for b in BANDS if b not in ESUN]), axis=0
     )
-    all_valid &= (
-        resample(
-            np.all(
-                np.stack([np.isfinite(bands[b]) for b in ("4", "5", "6", "7", "8", "9")]), axis=0
-            ).astype("float32"),
-            profiles["SWIR"],
-            t,
+    if swir_available:
+        all_valid &= (
+            resample(
+                np.all(
+                    np.stack([np.isfinite(bands[b]) for b in ("4", "5", "6", "7", "8", "9")]),
+                    axis=0,
+                ).astype("float32"),
+                profiles["SWIR"],
+                t,
+            )
+            >= 0.999
         )
-        >= 0.999
-    )
     support = ferric.astype("float32") + hydroxyl + quartz
     support[~all_valid] = np.nan
     write(
@@ -367,6 +422,23 @@ def process_scene(hdf: Path, output: Path, aoi, *, epsg: int, percentile=95.0, m
         "acquisition_date": metadata["CALENDARDATE"],
         "scene_cloud_percent": metadata.get("SCENECLOUDCOVERAGE"),
         "calibration": calibration,
+        "corrected_products": corrected_provenance,
+        "optical_basis": {
+            t: "surface reflectance"
+            if any(p["band"] in channels for p in corrected_provenance)
+            else "TOA reflectance"
+            for t, channels in (
+                ("VNIR", ("1", "2", "3N")),
+                ("SWIR", ("4", "5", "6", "7", "8", "9")),
+            )
+            if t in profiles
+        },
+        "swir_available": swir_available,
+        "data_gaps": []
+        if swir_available
+        else [
+            "Post-March-2008 SWIR excluded; hydroxyl and carbonate optical responses unavailable"
+        ],
         "solar_direction": metadata["SOLARDIRECTION"],
         "esun": ESUN,
         "source_sha256": source_hash,
@@ -381,9 +453,10 @@ def process_scene(hdf: Path, output: Path, aoi, *, epsg: int, percentile=95.0, m
             "16": "bright cloud/snow heuristic",
         },
         "notes": [
-            "VNIR/SWIR are top-of-atmosphere reflectance, not atmospherically or topographically corrected surface reflectance.",
+            "Optical indices use declared surface-reflectance products where supplied, otherwise L1B TOA reflectance. No atmospheric or terrain correction is claimed for TOA bands.",
             "SWIR crosstalk correction is not documented in this scene metadata; no unverified correction is asserted.",
             "TIR indices use at-sensor radiance at 90 m, not surface emissivity or mineral abundance.",
+            "Supplied AST_05 emissivity bands are delivered separately; radiance-based lithologic formulae are not silently applied to emissivity.",
             "Thresholds are relative to screened pixels in the supplied analysis boundary. Spectral groups are correlated, not independent exploration evidence.",
             "Coincidence: at least two of ferric, hydroxyl-group, quartz responses; optical responses occupy >=25% of a thermal pixel; minimum polygon area configured.",
             "Cloud, water, vegetation and shadow screening is heuristic; no validated pixel cloud product was supplied.",

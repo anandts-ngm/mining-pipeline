@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any
 
@@ -104,7 +105,19 @@ def solve(
         eps=1e-12,
     )
     problem = inverse_problem.BaseInvProblem(misfit, reg, opt)
-    history = directives.SaveOutputEveryIteration(save_txt=False)
+
+    class IterationHistory(directives.SaveOutputEveryIteration):
+        def endIter(self):
+            super().endIter()
+            logging.getLogger(__name__).info(
+                "IP %s iteration %d/%d: objective NRMS %.4f",
+                kind,
+                opt.iter,
+                limit,
+                np.sqrt(problem.phi_d / observed.nD),
+            )
+
+    history = IterationHistory(on_disk=False)
     schedule = (
         [TargetMisfitIRLS(max_irls_iterations=10, f_min_change=1e-3, chifact_target=1.0)]
         if sparse

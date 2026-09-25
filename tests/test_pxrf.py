@@ -112,6 +112,21 @@ def test_readings_without_a_position_are_counted_separately(tmp_path):
     assert export.georeferenced == 1
 
 
+def test_vanta_respects_explicit_control_classification(tmp_path):
+    path = _write_export(
+        tmp_path / "classified.xlsx",
+        cu=[5000, 10, 100],
+        cu_error=[1, 1, 1],
+        extra={
+            "Sample ID": ["CHECK-1", "CHECK-2", "FIELD-1"],
+            "Sampling QA/QC": ["CRM standard", "Blank sample", "Routine sample"],
+        },
+    )
+    export = pxrf.read_pxrf(path)
+    assert export.readings.control_kind.tolist() == ["crm", "blank", "field"]
+    assert export.screenable_readings.sample_code.tolist() == ["FIELD-1"]
+
+
 def test_a_summary_sheet_is_rejected_rather_than_read_as_empty(tmp_path):
     path = tmp_path / "summary.xlsx"
     pd.DataFrame({"Target": ["A"], "Comment": ["looks good"]}).to_excel(path, index=False)

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import shutil
 from dataclasses import asdict, replace
@@ -11,29 +10,10 @@ from pathlib import Path
 import geopandas as gpd
 import numpy as np
 
-from mining_pipeline.core.magnetics import inversion
+from mining_pipeline.core.magnetics import cache, inversion
+from mining_pipeline.core.magnetics.cache import prepared_digest as prepared_digest
+from mining_pipeline.core.magnetics.constraints import discover_constraints
 from mining_pipeline.core.magnetics.contracts import CampaignSettings
-
-
-def prepared_digest(prepared, resolution, depth, geometry):
-    digest = hashlib.sha256()
-    for name in (
-        "locations",
-        "topography",
-        "observed",
-        "uncertainty",
-        "amplitude",
-        "inclination",
-        "declination",
-    ):
-        values = np.ascontiguousarray(prepared[name], dtype="<f8")
-        digest.update(name.encode())
-        digest.update(str(values.shape).encode())
-        digest.update(values.tobytes())
-    digest.update(np.asarray([*resolution, depth], dtype="<f8").tobytes())
-    if geometry is not None:
-        digest.update(geometry.normalize().wkb)
-    return digest.hexdigest()
 
 
 def equivalent_prepared(left, right):
@@ -82,10 +62,6 @@ def _carry_reused_metrics(document, old_document, decisions):
         for key, value in old_metrics.items():
             if key.startswith(old_prefix):
                 metrics.setdefault(new_prefix + key[len(old_prefix) :], value)
-    for key in ("inversion_mode", "inversion_skipped_blocks"):
-        if key in old_metrics:
-            metrics.setdefault(key, old_metrics[key])
-    metrics["inversion_scopes"] = len(decisions)
 
 
 def _campaign(root):
@@ -110,21 +86,21 @@ def _campaign(root):
 
 
 def _scopes(frames, settings, dem):
-    scopes = []
+    scopes, skipped = [], ()
     air = frames["magnetic_observations_10hz"]
     if air is not None and len(air):
-        scopes.extend(
-            inversion._regional_inversion_scopes(air, frames["survey_coverage"], settings)[0]
+        scopes, skipped = inversion._regional_inversion_scopes(
+            air, frames["survey_coverage"], settings
         )
     ground = frames["ground_magnetic_observations"]
     if ground is not None and len(ground):
         ground = inversion.ground_inversion_frame(ground, dem_path=dem, settings=settings)
-        scopes.extend(
-            inversion._ground_inversion_scopes(
-                ground, frames["ground_magnetic_coverage"], settings
-            )[0]
+        ground_scopes, ground_skipped = inversion._ground_inversion_scopes(
+            ground, frames["ground_magnetic_coverage"], settings
         )
-    return scopes
+        scopes.extend(ground_scopes)
+        skipped = (*skipped, *ground_skipped)
+    return scopes, skipped
 
 
 def refresh(campaign: Path, *, previous: Path | None, dem: Path, maximum_observations=4000):
@@ -157,7 +133,9 @@ def refresh(campaign: Path, *, previous: Path | None, dem: Path, maximum_observa
     if previous is not None:
         _, old_document, old_frames = _campaign(previous)
         old_settings = CampaignSettings(**old_document["settings"])
-        old_scopes = {s[0]: s for s in _scopes(old_frames, old_settings, dem)}
+        old_scopes = {s[0]: s for s in _scopes(old_frames, old_settings, dem)[0]}
+    constraint_paths = discover_constraints(document.get("source_roots", ()))
+    identity = cache.solver_identity(dem, constraint_paths=constraint_paths)
     decisions = []
     selected = []
     numerical_settings = (
@@ -166,6 +144,8 @@ def refresh(campaign: Path, *, previous: Path | None, dem: Path, maximum_observa
         "inversion_noise_floor_nt",
         "inversion_max_iterations",
         "inversion_irls_iterations",
+        "inversion_regularization_scale",
+        "inversion_sensitivity_ensemble",
         "depth_of_investigation",
         "doi_reference_susceptibility_si",
         "doi_threshold",
@@ -176,7 +156,8 @@ def refresh(campaign: Path, *, previous: Path | None, dem: Path, maximum_observa
         if old_settings is not None
         else {}
     )
-    for name, frame, depth, regional, geometry in _scopes(frames, settings, dem):
+    current_scopes, skipped_blocks = _scopes(frames, settings, dem)
+    for name, frame, depth, regional, geometry in current_scopes:
         prepared = inversion._prepare(frame, settings)
         resolution = inversion._mesh_resolution(frame, regional=regional)
         current_hash = prepared_digest(prepared, resolution, depth, geometry)
@@ -213,12 +194,16 @@ def refresh(campaign: Path, *, previous: Path | None, dem: Path, maximum_observa
             and old_settings is not None
             and all(getattr(settings, k) == getattr(old_settings, k) for k in numerical_settings)
             and old_dir is not None
-            and any(old_dir.glob("*MVI*Model*.vtu"))
-            and any(old_dir.glob("*Scalar*Model*.vtu"))
-            and any(old_dir.glob("*Inversion_Metadata*.json"))
+            and old_hash is not None
+            and cache.verified_scope(old_dir, prepared_sha256=old_hash, identity=identity)
         )
         if reusable:
-            _copy_scope(old_dir, Path(campaign) / "inversion" / name, old[0], name)
+            from mining_pipeline.products.magnetic_inversion import rebuild_scope
+
+            destination = Path(campaign) / "inversion" / name
+            _copy_scope(old_dir, destination, old[0], name)
+            rebuild_scope(destination, frame, geometry, settings, dem)
+            cache.seal_scope(destination, prepared_sha256=current_hash, identity=identity)
         else:
             selected.append(name)
         decisions.append(
@@ -245,6 +230,7 @@ def refresh(campaign: Path, *, previous: Path | None, dem: Path, maximum_observa
             Path(campaign) / "inversion",
             settings,
             mode="both",
+            constraint_paths=constraint_paths,
             coverage=frames["survey_coverage"],
             dem_path=dem,
             ground_observations=frames["ground_magnetic_observations"],
@@ -269,6 +255,11 @@ def refresh(campaign: Path, *, previous: Path | None, dem: Path, maximum_observa
     )
     if old_settings is not None:
         _carry_reused_metrics(document, old_document, decisions)
+    document["metrics"].update(
+        inversion_mode=settings.inversion_mode,
+        inversion_scopes=len(decisions),
+        inversion_skipped_blocks=",".join(skipped_blocks),
+    )
     document["settings"] = asdict(settings)
     document["data_gaps"] = [
         gap for gap in document.get("data_gaps", []) if not gap.startswith("No inversion was run:")

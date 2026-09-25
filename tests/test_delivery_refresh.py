@@ -1,6 +1,8 @@
 """Delivery edits retain source bytes, model geometry and unrelated project state."""
 
 import json
+import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -14,6 +16,22 @@ from mining_pipeline.core.delivery_refresh import (
 from mining_pipeline.core.qgis_merge import add_group
 from mining_pipeline.core.qgis_project import QgzLayer, read_qgz_layers, write_layered_qgz
 from mining_pipeline.products.scene_update import SceneDocument, update_overlays
+
+
+def test_editing_a_cloned_database_preserves_the_previous_delivery(tmp_path):
+    base = tmp_path / "base"
+    base.mkdir()
+    with closing(sqlite3.connect(base / "samples.gpkg")) as connection:
+        connection.execute("CREATE TABLE samples(value REAL)")
+        connection.execute("INSERT INTO samples VALUES (1)")
+        connection.commit()
+    output = tmp_path / "updated"
+    clone_delivery(base, output)
+    with closing(sqlite3.connect(output / "samples.gpkg")) as connection:
+        connection.execute("UPDATE samples SET value=999")
+        connection.commit()
+    with closing(sqlite3.connect(base / "samples.gpkg")) as connection:
+        assert connection.execute("SELECT value FROM samples").fetchone() == (1,)
 
 
 def test_copy_on_write_and_verification_are_in_final_manifest(tmp_path):

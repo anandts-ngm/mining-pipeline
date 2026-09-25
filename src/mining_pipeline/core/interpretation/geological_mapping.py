@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from mining_pipeline.core.aster_geology import build_mapping
+from mining_pipeline.core.aster_products import resolve_products
 from mining_pipeline.core.aster_spectral import process_scene
 from mining_pipeline.core.vector_io import read_boundary, to_target_crs
 
@@ -62,6 +63,9 @@ def execute(spec_path: Path, output: Path, *, render=True):
             epsg=epsg,
             percentile=spec.get("spectral_percentile", 95),
             min_area_m2=spec.get("minimum_polygon_area_m2", 20000),
+            corrected_products=resolve_products(
+                scene.get("corrected_products", []), resolve, fingerprint
+            ),
         )
         products, frames, geology = build_mapping(
             rasters,

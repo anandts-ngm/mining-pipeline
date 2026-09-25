@@ -19,6 +19,13 @@ def _irls_iterations(settings: CampaignSettings | None, default: int) -> int:
     return default if value is None else int(value)
 
 
+def _length_scales(settings):
+    scale = float(getattr(settings, "inversion_regularization_scale", 1.0))
+    if not np.isfinite(scale) or scale <= 0:
+        raise ValueError("magnetic regularization scale must be positive and finite")
+    return {"length_scale_" + axis: scale for axis in "xyz"}
+
+
 def _survey(prepared):
     from simpeg import data
     from simpeg.potential_fields import magnetics
@@ -94,6 +101,7 @@ def _scalar_inversion(
         mapping=mapping,
         reference_model=np.zeros(count) if reference_model is None else np.asarray(reference_model),
         norms=list(norms),
+        **_length_scales(settings),
     )
     optimizer = optimization.ProjectedGNCG(
         maxIter=max_iterations or _iterations(settings, 8),
@@ -183,16 +191,19 @@ def _vector_inversion(
         mesh,
         active_cells=active,
         mapping=wires.x,  # ty: ignore[unresolved-attribute]
+        **_length_scales(settings),
     )
     reg_y = regularization.WeightedLeastSquares(
         mesh,
         active_cells=active,
         mapping=wires.y,  # ty: ignore[unresolved-attribute]
+        **_length_scales(settings),
     )
     reg_z = regularization.WeightedLeastSquares(
         mesh,
         active_cells=active,
         mapping=wires.z,  # ty: ignore[unresolved-attribute]
+        **_length_scales(settings),
     )
     regularizer = reg_x + reg_y + reg_z
     regularizer.reference_model = np.zeros(3 * count)
@@ -236,6 +247,7 @@ def _vector_inversion(
         mapping=wires.amp,  # ty: ignore[unresolved-attribute]
         norms=[0.0, 1.0, 1.0, 1.0],
         reference_model=np.zeros(3 * count),
+        **_length_scales(settings),
     )
     theta = regularization.Sparse(
         mesh,
@@ -244,6 +256,7 @@ def _vector_inversion(
         mapping=wires.theta,  # ty: ignore[unresolved-attribute]
         alpha_s=0.0,
         norms=[0.0, 1.0, 1.0, 1.0],
+        **_length_scales(settings),
     )
     phi = regularization.Sparse(
         mesh,
@@ -252,6 +265,7 @@ def _vector_inversion(
         mapping=wires.phi,  # ty: ignore[unresolved-attribute]
         alpha_s=0.0,
         norms=[0.0, 1.0, 1.0, 1.0],
+        **_length_scales(settings),
     )
     theta.units = "radian"
     phi.units = "radian"

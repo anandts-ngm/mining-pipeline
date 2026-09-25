@@ -25,6 +25,26 @@ def intervals(depths, mask, *, step, end):
     ]
 
 
+def trajectories_below_terrain(collars, vectors, lengths, terrain, *, step):
+    """Check the entire measured-depth path, including collar and toe, against sampled terrain."""
+    collars, vectors = np.atleast_2d(collars), np.atleast_2d(vectors)
+    lengths = np.atleast_1d(lengths)
+    finite = np.isfinite(lengths) & (lengths > 0) & np.isfinite(collars).all(axis=1)
+    result = np.zeros(len(lengths), dtype=bool)
+    if not finite.any():
+        return result
+    spacing = min(step, getattr(terrain, "resolution_m", step) / 2)
+    if not np.isfinite(spacing) or spacing <= 0:
+        raise ValueError("trajectory terrain sampling step must be positive and finite")
+    distances = np.arange(0.0, lengths[finite].max(), spacing)
+    measured_depth = np.minimum(distances[None, :], lengths[finite, None])
+    measured_depth = np.column_stack((measured_depth, lengths[finite]))
+    xyz = collars[finite, None, :] + vectors[finite, None, :] * measured_depth[:, :, None]
+    ground = np.asarray(terrain(xyz[..., 0].ravel(), xyz[..., 1].ravel())).reshape(xyz.shape[:2])
+    result[finite] = (np.isfinite(ground) & (xyz[..., 2] <= ground + 1e-6)).all(axis=1)
+    return result
+
+
 def trajectory_robustness(row, volume, terrain, settings):
     """Deterministic perturbation checks; the hit fraction is not a probability."""
     cases = [
@@ -48,9 +68,18 @@ def trajectory_robustness(row, volume, terrain, settings):
         z = float(terrain(np.array([e]), np.array([n]))[0])
         xyz = np.array([e, n, z]) + depths[:, None] * directions(row["azimuth_deg"] + da, dip)
         values, support, _ = volume.sample(xyz)
+        terrain_valid = bool(
+            trajectories_below_terrain(
+                [e, n, z],
+                directions(row["azimuth_deg"] + da, dip),
+                row["planned_depth_m"],
+                terrain,
+                step=settings.step_m,
+            )[0]
+        )
         spans = intervals(
             depths,
-            support & (values >= volume.threshold),
+            support & (values >= volume.threshold) & terrain_valid,
             step=settings.step_m,
             end=row["planned_depth_m"],
         )
@@ -61,6 +90,7 @@ def trajectory_robustness(row, volume, terrain, settings):
                 "azimuth_offset_deg": da,
                 "inclination_offset_deg": dd,
                 "supported_intersection_m": sum(b - a for a, b in spans),
+                "terrain_valid": terrain_valid,
             }
         )
     return records
@@ -223,6 +253,7 @@ def plan_holes(
             )
         )
         valid &= np.isfinite(slopes) & (slopes <= settings.maximum_terrain_slope_deg)
+        valid &= trajectories_below_terrain(collar, vectors, planned, terrain, step=settings.step_m)
         # PCA orientation is a local model estimate. Require a reasonably thin plane before using it.
         cloud = volume.centres
         local = (
@@ -273,8 +304,7 @@ def plan_holes(
         contribution = {"surface": 20 * geochem_support, "historical": 0.0, "geology": 0.0}
         if integrated is not None:
             contribution = {k: float(v[0]) for k, v in integrated.contributions(aim[:2]).items()}
-        # Field screening within the radius is reported beside the laboratory count and kept
-        # out of the score: pXRF supports a hole, it does not corroborate one.
+        # Keep instrument and laboratory counts separate from the evidence weights above.
         local_pxrf = geochemistry[
             (geochemistry.sample_id.isin(local_ids)) & (geochemistry.method == "pxrf")
         ]
@@ -376,6 +406,8 @@ def plan_holes(
             "compatible_rigs": "; ".join(r.name for r in suitable),
             "core_size": settings.core_size,
             "search_utility": float(score),
+            "ip_contribution": 40 * min(ip_strength, 1.5),
+            "magnetic_contribution": 25 * min(mag_strength, 1.5),
             **{k + "_contribution": v for k, v in contribution.items()},
             "ip_strength": ip_strength,
             "magnetic_strength": mag_strength,

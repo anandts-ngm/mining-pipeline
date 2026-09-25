@@ -138,12 +138,14 @@ def test_aggregation_factor_only_coarsens():
 def test_whitebox_discovery_does_not_rewrite_installation_settings():
     tool = hydrology.find_whitebox()
     settings = Path(tool.exe_path) / "settings.json"
-    if not settings.exists():
-        pytest.skip("Whitebox installation has no settings file")
-    before = (settings.read_bytes(), settings.stat().st_mtime_ns)
+
+    def snapshot():
+        return (settings.read_bytes(), settings.stat().st_mtime_ns) if settings.exists() else None
+
+    before = snapshot()
     discovered = hydrology.find_whitebox()
     assert discovered is not None and not discovered.verbose
-    assert (settings.read_bytes(), settings.stat().st_mtime_ns) == before
+    assert snapshot() == before
 
 
 @pytest.mark.xdist_group("whitebox")

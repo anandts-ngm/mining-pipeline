@@ -152,20 +152,40 @@ def _trench_status(metadata, trenches):
     return "No trench proposed. " + "; ".join(reasons)
 
 
-def _maps(output, holes, trenches, evidence, volumes, terrain, boundary):
+def _overview(output, holes, trenches, evidence, terrain, boundary):
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    from matplotlib.patches import Rectangle
 
-    lowx, lowy, highx, highy = boundary.bounds
-    extent = (lowx - 100, highx + 100, lowy - 100, highy + 100)
+    x = [*holes.easting, *holes.end_easting, *trenches.start_easting, *trenches.end_easting]
+    y = [*holes.northing, *holes.end_northing, *trenches.start_northing, *trenches.end_northing]
+    extent = (min(x) - 250, max(x) + 250, min(y) - 250, max(y) + 250)
     xs, ys = np.linspace(extent[0], extent[1], 450), np.linspace(extent[2], extent[3], 450)
     xx, yy = np.meshgrid(xs, ys)
     z = terrain(xx.ravel(), yy.ravel()).reshape(xx.shape)
-    fig, ax = plt.subplots(figsize=(12, 9), layout="constrained")
+    fig, (ax, locator) = plt.subplots(
+        1, 2, figsize=(12, 9), layout="constrained", gridspec_kw={"width_ratios": [4, 1]}
+    )
     ax.imshow(z, origin="lower", extent=extent, cmap="Greys", alpha=0.45)
-    gpd.GeoSeries([boundary]).boundary.plot(ax=ax, color="#ad733e", linewidth=1)
+    scope = gpd.GeoSeries([boundary]).boundary
+    scope.plot(ax=ax, color="#566875", linewidth=0.7, label="Planning boundary")
+    scope.plot(ax=locator, color="#566875", linewidth=0.6)
+    locator.add_patch(
+        Rectangle(
+            (extent[0], extent[2]),
+            extent[1] - extent[0],
+            extent[3] - extent[2],
+            fill=False,
+            edgecolor="#247baa",
+            linewidth=1.5,
+        )
+    )
+    locator.set_title("Search footprint", fontsize=9)
+    locator.set_xticks([])
+    locator.set_yticks([])
+    locator.set_aspect("equal")
     chemistry = evidence.chemistry.drop_duplicates("sample_id")
     inside = chemistry[
         (chemistry.easting.between(extent[0], extent[1]))
@@ -219,10 +239,17 @@ def _maps(output, holes, trenches, evidence, volumes, terrain, boundary):
     )
     ax.ticklabel_format(style="plain", useOffset=False)
     ax.set_aspect("equal")
-    ax.legend(loc="lower left", fontsize=8)
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.14), ncol=3, fontsize=8)
     ax.grid(alpha=0.15)
     fig.savefig(output / "Programme_Overview.png", dpi=160)
     plt.close(fig)
+    return anomalous
+
+
+def _maps(output, holes, trenches, evidence, volumes, terrain, boundary):
+    anomalous = _overview(output, holes, trenches, evidence, terrain, boundary)
+    import matplotlib.pyplot as plt
+
     images = {"overview": "Programme_Overview.png"}
     images.update(_trench_maps(output, trenches, evidence, anomalous))
     for hole in holes.itertuples():
@@ -530,7 +557,11 @@ def _report(output, holes, trenches, evidence, metadata, images):
         "The historical register has no downhole surveys. Source-transcription checks are retained; historical values receive conservative quality weights. The magnetic vertical reference is aligned using the existing empirical offset. Surface terrain is the existing ALOS DEM, with drone imagery as a drape where available."
     )
     para(
-        "Source processing is reused; only evidence integration, targeting and presentation are recalculated. Ranking_Sensitivity.csv reports leave-one-family-out ranks among searched candidates. Refining a display mesh does not improve the underlying measurement resolution."
+        metadata["input_spec"].get(
+            "processing_summary",
+            "Source processing is reused; only evidence integration, targeting and presentation are recalculated.",
+        )
+        + " Ranking_Sensitivity.csv reports leave-one-family-out ranks among searched candidates. Refining a display mesh does not improve the underlying measurement resolution."
     )
     para(
         "Method references: CIM Mineral Exploration Best Practice Guidelines (2018); Seequent Leapfrog Geo drillhole planning and model evaluations. All source paths and hashes are recorded in Drill_Programme.json."

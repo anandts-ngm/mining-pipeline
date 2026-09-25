@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-import os
 import shutil
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from mining_pipeline.core.directory_transaction import (
+    DirectoryTransactionError,
+    install_directory,
+    recover_directory,
+)
 from mining_pipeline.core.fingerprints import sha256_file
 from mining_pipeline.core.results_view import (
     RESULTS_SUMMARY_NAME,
@@ -63,6 +67,7 @@ def upload_results_view(
     directory = _storage_directory(manifest)
     destination_root = _external_root(destination_candidate)
     destination = destination_root / directory
+    recover_directory(destination)
     if destination.exists():
         try:
             existing = _load_uploaded_manifest(destination)
@@ -85,7 +90,6 @@ def upload_results_view(
     # Keep the temporary component short because Windows still applies MAX_PATH to
     # some copy operations even when the final Drive folder is within the limit.
     staging = destination_root / f".u-{uuid.uuid4().hex[:8]}"
-    backup = destination_root / f".b-{uuid.uuid4().hex[:8]}"
     staging.mkdir()
     try:
         for record in manifest.files:
@@ -105,34 +109,19 @@ def upload_results_view(
             description="curated results summary",
         )
         shutil.copy2(summary_source, staging / RESULTS_SUMMARY_NAME)
-        _verify_uploaded(staging, manifest)
-        if destination.exists():
-            try:
-                os.replace(destination, backup)
-            except PermissionError:
-                _replace_locked_root(staging, destination, manifest)
-                return ResultsUploadResult(
-                    destination=destination,
-                    manifest=manifest,
-                    created=True,
-                )
-        try:
-            os.replace(staging, destination)
-            _verify_uploaded(destination, manifest)
-        except Exception:
-            if destination.exists():
-                shutil.rmtree(destination)
-            if backup.exists():
-                os.replace(backup, destination)
-            raise
-        if backup.exists():
-            shutil.rmtree(backup)
+        install_directory(staging, destination, lambda path: _verify_uploaded(path, manifest))
         return ResultsUploadResult(
             destination=destination,
             manifest=manifest,
             created=True,
         )
-    except (ArtifactSealError, OSError, ResultsViewError, ValueError) as exc:
+    except (
+        ArtifactSealError,
+        DirectoryTransactionError,
+        OSError,
+        ResultsViewError,
+        ValueError,
+    ) as exc:
         raise ResultsUploadError(str(exc)) from exc
     finally:
         if staging.exists():
@@ -144,58 +133,10 @@ def _replace_locked_root(
     destination: Path,
     manifest: ResultsViewManifest,
 ) -> None:
-    """Replace the contents of a destination whose root directory cannot be renamed.
-
-    The previous upload is never deleted before its replacement is verified: existing entries
-    are first *moved aside* into a sibling backup (a same-volume rename, so a locked child
-    aborts before anything is lost), the staged view is copied in and verified, and only then
-    is the backup discarded. Any failure restores the moved entries, so a disk-full, lock or
-    verification error leaves the previously valid view in place instead of a partial one.
-    """
-
-    if destination.is_symlink() or any(path.is_symlink() for path in destination.rglob("*")):
-        raise ResultsUploadError("locked results destination contains a symlink")
-    backup = destination.parent / f"{destination.name}.upload-backup"
-    if backup.exists():
-        raise ResultsUploadError(
-            f"a previous upload backup already exists and must be resolved first: {backup}"
-        )
-    backup.mkdir()
-    moved: list[tuple[Path, Path]] = []
-    try:
-        for entry in tuple(destination.iterdir()):
-            parked = backup / entry.name
-            entry.rename(parked)
-            moved.append((parked, entry))
-        for entry in sorted(staging.iterdir(), key=lambda path: path.name.casefold()):
-            target = destination / entry.name
-            if entry.is_dir():
-                shutil.copytree(entry, target)
-            else:
-                shutil.copy2(entry, target)
-        _verify_uploaded(destination, manifest)
-    except BaseException as exc:
-        try:
-            for entry in tuple(destination.iterdir()):
-                _remove_entry(entry)
-            for parked, original in moved:
-                parked.rename(original)
-            backup.rmdir()
-        except OSError as restore_error:
-            raise ResultsUploadError(
-                "upload replacement failed and the previous view could not be fully "
-                f"restored; the remaining originals are preserved in {backup} "
-                f"(restore error: {restore_error})"
-            ) from exc
-        raise
-    shutil.rmtree(backup)
-
-
-def _remove_entry(path: Path) -> None:
-    if path.is_symlink() or path.is_file():
-        path.unlink()
-    else:
-        shutil.rmtree(path)
+    """Compatibility entry point for synced folders whose roots cannot be renamed."""
+    install_directory(
+        staging, destination, lambda path: _verify_uploaded(path, manifest), contents_only=True
+    )
 
 
 def _load_uploaded_manifest(root: Path) -> ResultsViewManifest:

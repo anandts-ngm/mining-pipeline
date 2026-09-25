@@ -10,6 +10,17 @@ from typing import Any, TypedDict
 
 import geopandas as gpd
 
+from mining_pipeline.core.environment_identity import computation_identity
+
+
+def numerical_identity():
+    return computation_identity(
+        (
+            "mining_pipeline.core.aster_spectral",
+            "mining_pipeline.core.aster_geology",
+        )
+    )
+
 
 class StaticEvidence(TypedDict):
     rasters: list[dict[str, Any]]
@@ -35,6 +46,10 @@ def input_selection(spec, resolve):
     aster, geology = evidence.get("aster", {}), evidence.get("geological_mapping", {})
     items = [spec["boundary"], spec["samples"]]
     items += [{"path": aster[key]} for key in ("scene", "analysis_boundary") if key in aster]
+    for product in aster.get("corrected_products", []):
+        items.extend(product["bands"].values())
+        if product.get("valid_mask"):
+            items.append({"path": product["valid_mask"]})
     items += geology.get("observations", []) + geology.get("structures", [])
     items += geology.get("stratigraphy", {}).get("sources", [])
     paths = set()
@@ -80,6 +95,7 @@ def save(output, result, spec, sources, *, resolve):
         }
     )
     record = {
+        "numerical_identity": numerical_identity(),
         "configuration": configuration(spec),
         "input_selection": input_selection(spec, resolve),
         "sources": sources,
@@ -97,6 +113,8 @@ def save(output, result, spec, sources, *, resolve):
 def load(path, output, spec, fingerprint, *, resolve) -> StaticEvidence:
     path, output = Path(path).resolve(), Path(output).resolve()
     record = json.loads(path.read_text(encoding="utf8"))
+    if record.get("numerical_identity") != numerical_identity():
+        raise ValueError("static evidence code/runtime changed; rebuild the geological products")
     if record["configuration"] != configuration(spec):
         raise ValueError("static evidence settings changed; rebuild the geological products")
     if record["input_selection"] != input_selection(spec, resolve):

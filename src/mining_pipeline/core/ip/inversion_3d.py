@@ -329,6 +329,8 @@ def invert_lines_3d(
     }
     if eta_sparse is not None:
         models["chargeability_sparse_mv_v"] = full(eta_sparse * 1000.0)
+    for quantity, values in (fitted.ensemble_fields or {}).items():
+        models[quantity] = full(values)
     model_path = scope_dir / f"{IP3D_SCOPE}_Chargeability_Model_v01.vtu"
     mesh.to_vtk(models=models).cast_to_unstructured_grid().save(str(model_path))
 

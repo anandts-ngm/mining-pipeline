@@ -1,0 +1,52 @@
+"""Bound process concurrency by available memory as well as CPU count."""
+
+import os
+from pathlib import Path
+
+
+def available_memory_bytes():
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        class Status(ctypes.Structure):
+            _fields_ = [
+                ("length", wintypes.DWORD),
+                ("load", wintypes.DWORD),
+                *[
+                    (name, ctypes.c_ulonglong)
+                    for name in (
+                        "total",
+                        "available",
+                        "page_total",
+                        "page_available",
+                        "virtual_total",
+                        "virtual_available",
+                        "extended",
+                    )
+                ],
+            ]
+
+        status = Status()
+        status.length = ctypes.sizeof(status)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            raise OSError("cannot inspect available physical memory")
+        return int(status.available)
+    values = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
+    available = int(values["MemAvailable"].split()[0]) * 1024
+    limit, used = Path("/sys/fs/cgroup/memory.max"), Path("/sys/fs/cgroup/memory.current")
+    if limit.is_file() and used.is_file() and limit.read_text().strip() != "max":
+        available = min(available, max(0, int(limit.read_text()) - int(used.read_text())))
+    return available
+
+
+def memory_limited_workers(requested, bytes_per_worker, *, available=None):
+    if requested < 1 or bytes_per_worker <= 0:
+        raise ValueError("positive worker count and memory estimate required")
+    available = available_memory_bytes() if available is None else available
+    budget = int(available * 0.6)
+    if bytes_per_worker > budget:
+        raise MemoryError(
+            f"one task needs approximately {bytes_per_worker / 1024**3:.2f} GiB; current worker budget is {budget / 1024**3:.2f} GiB"
+        )
+    return min(requested, max(1, budget // bytes_per_worker))

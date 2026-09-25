@@ -63,6 +63,74 @@ def _snapped_bounds(minimum: float, maximum: float, resolution: float) -> tuple[
     )
 
 
+def _height_reference(source, target):
+    """Normalize height units without changing the source vertical datum."""
+    import math
+
+    from pyproj import CRS
+    from pyproj.crs import CompoundCRS
+
+    axes = source.axis_info
+    tags = {"source_crs_wkt": source.to_wkt()}
+    if len(axes) == 2:
+        if not source.is_projected or any(axis.unit_conversion_factor != 1 for axis in axes):
+            raise ValueError("LAS height units are ambiguous without a declared vertical CRS")
+        # Legacy metre-based LAS exports omit the vertical CRS; retain that assumption explicitly.
+        return (
+            1.0,
+            target,
+            dict(
+                tags,
+                height_unit_basis="assumed metres from projected CRS; vertical axis not declared",
+                vertical_datum="unspecified",
+            ),
+        )
+    if len(axes) != 3 or axes[2].direction != "up":
+        raise ValueError("LAS vertical coordinates must declare an upward height axis")
+    scale = axes[2].unit_conversion_factor
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError("LAS height unit conversion must be positive and finite")
+    vertical = next((part for part in source.sub_crs_list if part.is_vertical), None)
+    if vertical is not None:
+        authority = vertical.to_authority(min_confidence=100)
+        if authority is not None:
+            canonical = CRS.from_authority(*authority)
+            if canonical == vertical:
+                vertical = canonical
+        vertical_datum = vertical.datum
+        if vertical_datum is None:
+            raise ValueError("LAS vertical datum is missing")
+        datum = vertical_datum.name
+        if scale != 1:
+            definition = vertical.to_json_dict()
+            definition.pop("id", None)
+            definition["datum"] = vertical_datum.to_json_dict()
+            definition["datum"].pop("$schema", None)
+            definition["name"] = f"{datum} height (m)"
+            definition["coordinate_system"]["axis"][0]["unit"] = "metre"
+            vertical = CRS(definition)
+        output = CompoundCRS(f"{target.name} + {vertical.name}", [target, vertical])
+    else:
+        if source.geodetic_crs.to_2d() != target.geodetic_crs.to_2d():
+            raise ValueError(
+                "ellipsoidal height requires the same source and target geodetic datum"
+            )
+        datum = f"ellipsoidal height: {source.geodetic_crs.datum.name}"
+        output = target.to_3d()
+    return (
+        scale,
+        output,
+        dict(
+            tags,
+            height_unit_basis="declared vertical axis",
+            source_height_unit=axes[2].unit_name,
+            height_scale_to_m=str(scale),
+            vertical_datum=datum,
+            vertical_operation="unit conversion only; source vertical datum retained",
+        ),
+    )
+
+
 def grid_point_cloud(
     cloud: Path,
     *,
@@ -70,6 +138,7 @@ def grid_point_cloud(
     dsm_path: Path,
     resolution: float,
     target_epsg: int,
+    source_crs: str | None = None,
     nodata: float = -9999.0,
 ) -> GridResult:
     """Write a bare-earth DTM and a surface DSM from one classified cloud, on one grid.
@@ -83,13 +152,37 @@ def grid_point_cloud(
     import laspy
     import numpy as np
     import rasterio
+    from pyproj import CRS, Transformer
     from rasterio.transform import from_origin
 
     cloud = Path(cloud)
+    if not np.isfinite(resolution) or resolution <= 0:
+        raise ValueError("grid resolution must be positive and finite")
+    target = CRS.from_epsg(target_epsg)
+    if (
+        not target.is_projected
+        or len(target.axis_info) != 2
+        or any(axis.unit_conversion_factor != 1 for axis in target.axis_info[:2])
+    ):
+        raise ValueError("target CRS must use two-dimensional projected metre coordinates")
     with laspy.open(cloud) as reader:
         header = reader.header
-        left, right = _snapped_bounds(header.mins[0], header.maxs[0], resolution)
-        bottom, top = _snapped_bounds(header.mins[1], header.maxs[1], resolution)
+        declared = header.parse_crs()
+        supplied = CRS.from_user_input(source_crs) if source_crs is not None else None
+        if declared is not None and supplied is not None and declared != supplied:
+            raise ValueError("supplied source CRS conflicts with the LAS header")
+        source = declared or supplied
+        if source is None:
+            raise ValueError("LAS source CRS is missing; a documented source CRS is required")
+        height_scale, output_crs, height_tags = _height_reference(source, target)
+        transform = Transformer.from_crs(source.to_2d(), target, always_xy=True)
+        bounds = transform.transform_bounds(
+            *header.mins[:2], *header.maxs[:2], densify_pts=101, errcheck=True
+        )
+        if not np.isfinite(bounds).all():
+            raise ValueError("LAS bounds cannot be transformed into the target CRS")
+        left, right = _snapped_bounds(bounds[0], bounds[2], resolution)
+        bottom, top = _snapped_bounds(bounds[1], bounds[3], resolution)
         width = max(1, int(round((right - left) / resolution)))
         height = max(1, int(round((top - bottom) / resolution)))
 
@@ -102,7 +195,10 @@ def grid_point_cloud(
         for chunk in reader.chunk_iterator(_CHUNK):
             x = np.asarray(chunk.x, dtype="float64")
             y = np.asarray(chunk.y, dtype="float64")
-            z = np.asarray(chunk.z, dtype="float64")
+            z = np.asarray(chunk.z, dtype="float64") * height_scale
+            x, y = transform.transform(x, y, errcheck=True)
+            if not (np.isfinite(x).all() and np.isfinite(y).all() and np.isfinite(z).all()):
+                raise ValueError("LAS coordinates contain nonfinite values")
             column = np.clip(((x - left) / resolution).astype("int64"), 0, width - 1)
             # Rows run north to south, matching the raster's own orientation.
             row = np.clip(((top - y) / resolution).astype("int64"), 0, height - 1)
@@ -127,7 +223,7 @@ def grid_point_cloud(
         "height": height,
         "count": 1,
         "dtype": "float32",
-        "crs": f"EPSG:{target_epsg}",
+        "crs": output_crs.to_wkt(),
         "transform": from_origin(left, top, resolution, resolution),
         "nodata": nodata,
         "compress": "DEFLATE",
@@ -135,11 +231,14 @@ def grid_point_cloud(
         "tiled": True,
         "blockxsize": 256,
         "blockysize": 256,
+        "GEOTIFF_VERSION": "1.1",
     }
     for path, array in ((dtm_path, dtm), (dsm_path, dsm)):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         with rasterio.open(path, "w", **profile) as writer:
             writer.write(array, 1)
+            writer.set_band_unit(1, "m")
+            writer.update_tags(**height_tags)
 
     return GridResult(
         point_count=total,

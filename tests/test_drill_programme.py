@@ -15,6 +15,59 @@ from mining_pipeline.core.drilling.evidence import (
 from mining_pipeline.core.drilling.planning import directions, intervals, plan_holes
 
 
+@pytest.mark.parametrize("valley_height", [700.0, np.nan])
+def test_search_rejects_a_trajectory_crossing_air_or_unknown_terrain(monkeypatch, valley_height):
+    from shapely.geometry import box
+
+    from mining_pipeline.core.drilling import planning
+
+    mesh = _mesh()
+    volume = Volume(
+        "IP",
+        "ip",
+        mesh,
+        "chargeability_mv_v",
+        np.ones(mesh.n_cells, bool),
+        10,
+        True,
+        Path("synthetic.vtu"),
+    )
+    chemistry = pd.DataFrame(
+        {
+            "sample_id": ["sample"],
+            "easting": [500210],
+            "northing": [5400200],
+            "method": ["laboratory"],
+            "anomalous": [True],
+        }
+    )
+
+    def terrain(e, n):
+        return np.where((n >= 5400160) & (n <= 5400180), valley_height, 1000.0)
+
+    settings = replace(
+        Settings(),
+        initial_holes=1,
+        reserve_holes=0,
+        candidate_limit=1,
+        inclinations_deg=(60,),
+        azimuth_step_deg=360,
+        maximum_length_m=350,
+    )
+    aim = np.array([500200.0, 5400200.0, 875.0])
+    monkeypatch.setattr(planning, "_seeds", lambda *args: [(True, 2, "IP", aim, 0)])
+    with pytest.raises(ValueError, match="No supported targets"):
+        plan_holes(
+            [volume],
+            chemistry,
+            terrain=terrain,
+            boundary=box(499500, 5399500, 500900, 5400900),
+            epsg=32649,
+            rigs=[Rig("rig", {"HQ": 800}, 1200)],
+            settings=settings,
+        )
+
+
 def test_rig_envelope_uses_rope_and_downhole_length():
     rig = Rig("rig", {"HQ": 800, "NQ": 1300}, 1200)
     assert rig.limit("NQ") == 1200
@@ -121,6 +174,7 @@ def test_geochemistry_retains_methods_units_censoring_and_excludes_controls(tmp_
     assert set(values.method) == {"laboratory", "pxrf"}
     np.testing.assert_allclose(values.value_ppm, [0.05, 0.05])
     assert values.censored.all()
+    np.testing.assert_allclose(values.detection_limit_ppm, [0.1, 0.05])
     assert values.raw_value.tolist() == ["<100", "<0.05"]
     assert not values.anomalous.any()
     assert set(thresholds.method) == {"laboratory", "pxrf"} and not thresholds.usable.any()

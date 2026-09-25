@@ -126,7 +126,6 @@ def test_results_view_curates_declared_outputs_and_is_idempotent(raw_archive):
 def test_results_upload_updates_when_windows_keeps_destination_root_open(
     raw_archive, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from mining_pipeline.core import results_upload
 
     config, register, _raw = raw_archive
     external = tmp_path / "external"
@@ -158,7 +157,7 @@ def test_results_upload_updates_when_windows_keeps_destination_root_open(
             raise PermissionError("destination directory has an open Windows handle")
         original_replace(source, target)
 
-    monkeypatch.setattr(results_upload.os, "replace", replace)
+    monkeypatch.setattr(os, "replace", replace)
     updated = upload_results_view(second.root, external)
 
     assert updated.created

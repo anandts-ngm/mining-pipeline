@@ -78,7 +78,7 @@ class ConstraintModel:
 def discover_constraints(root) -> tuple[Path, ...]:
     """Constraint tables and packages beside the survey (one folder or several), by name token."""
 
-    from mining_pipeline.core.magnetics.acquisition import as_roots
+    from mining_pipeline.core.paths import as_roots
 
     roots = [r for r in as_roots(root) if r.is_dir()]
     if not roots:

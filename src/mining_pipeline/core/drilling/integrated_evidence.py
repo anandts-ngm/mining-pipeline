@@ -205,11 +205,18 @@ def load_integrated(spec, chemistry, *, resolve, epsg):
 def ranking_sensitivity(candidates):
     """Leave-one-family-out ranks among the candidates actually searched."""
     result = candidates[["candidate_id", "search_utility"]].copy()
-    for family in ("surface", "historical", "geology"):
+    for family in ("ip", "magnetic", "surface", "historical", "geology"):
+        column = family + "_contribution"
+        if column not in candidates:
+            continue
         result["rank_without_" + family] = (
-            (candidates.search_utility - candidates[family + "_contribution"])
+            (candidates.search_utility - candidates[column])
             .rank(method="min", ascending=False)
             .astype(int)
         )
     result["base_rank"] = candidates.search_utility.rank(method="min", ascending=False).astype(int)
+    ranks = result.filter(regex=r"^rank_without_")
+    result["worst_rank"] = ranks.max(axis=1) if len(ranks.columns) else result.base_rank
+    result["best_rank"] = ranks.min(axis=1) if len(ranks.columns) else result.base_rank
+    result["rank_range"] = result.worst_rank - result.best_rank
     return result
