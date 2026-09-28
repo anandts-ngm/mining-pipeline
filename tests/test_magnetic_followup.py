@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from affine import Affine
 
-from mining_pipeline.core import vector_io
+from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.products import magnetic_atlas, magnetic_followup
 from mining_pipeline.products import magnetics as magnetic_products
 

@@ -9,7 +9,7 @@ import geopandas as gpd
 import pytest
 from shapely.geometry import LineString
 
-from mining_pipeline.core import color_ramps, qgis_project
+from mining_pipeline.products import color_ramps, qgis_project
 
 
 def _gpkg(tmp_path, layer="contours"):

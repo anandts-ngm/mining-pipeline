@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-from mining_pipeline.core.results_preservation import drone_package_source
-from mining_pipeline.core.run_artifacts import RunOutputArtifact
+from mining_pipeline.core.datasets.run_artifacts import RunOutputArtifact
+from mining_pipeline.engine.storage.results_preservation import drone_package_source
 from mining_pipeline.phases.base import PhaseResult, RunContext
 
 

@@ -8,6 +8,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from mining_pipeline.core.output_profile import OutputProfile
+
 
 class MagneticCampaignError(RuntimeError):
     """A resolved magnetic campaign cannot be processed defensibly."""
@@ -111,7 +113,10 @@ class CampaignSettings:
     #: operator is unstable and the sheet is withheld rather than caveated.
     reduced_to_pole_min_inclination_deg: float = 45.0
 
+    output_profile: str = OutputProfile.ESSENTIALS
+
     def __post_init__(self):
+        OutputProfile(self.output_profile)
         if self.survey_selection not in {"production_lines", "all_valid"}:
             raise MagneticCampaignError(f"Unsupported survey selection: {self.survey_selection!r}")
         if not math.isfinite(self.minimum_terrain_clearance_m) or (

@@ -1,0 +1,190 @@
+"""Raw acquisition parsing, independent of normalized storage and processing."""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime
+from pathlib import Path
+
+from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+
+_ROMAN_MONTHS = {
+    "I": 1,
+    "II": 2,
+    "III": 3,
+    "IV": 4,
+    "V": 5,
+    "VI": 6,
+    "VII": 7,
+    "VIII": 8,
+    "IX": 9,
+    "X": 10,
+    "XI": 11,
+    "XII": 12,
+}
+
+
+def _read_base_file_raw(path: Path, pd):
+    if path.suffix.casefold() == ".parquet":
+        frame = pd.read_parquet(path)
+    elif _is_gsm19w(path):
+        return _parse_gsm19w(path, pd)
+    else:
+        separator = "\t" if path.suffix.casefold() == ".txt" else ","
+        frame = pd.read_csv(path, sep=separator)
+    frame = frame.copy()
+    frame["base_time_basis"] = "explicit timestamp_utc"
+    frame["base_reconciliation"] = "normalized base input"
+    frame["_base_format"] = "normalized"
+    return frame
+
+
+_GSM_HEADER_DATE = re.compile(r"(\d{1,2})\s*([IVX]+)\s*(\d{2}|\d{4})\s*$")
+
+
+def gsm_header_date(line: str) -> datetime | None:
+    """Acquisition date from a GEM ``/ID n file NNsurvey.xx  DD MON YY`` header line.
+
+    A base file whose first bytes were lost in the field keeps ``file 15survey.b   10 XI 25``
+    without the ``/ID`` prefix, so the survey-file token is accepted as the anchor as well.
+    Returns ``None`` for every other line.
+    """
+
+    text = line.strip()
+    # ``/ID 1 file 01survey.wm  02 XI 25`` normally; a file that lost its first bytes keeps only
+    # ``file 15survey.b   10 XI 25`` or ``file 08      .b   02 IX 26`` (the instrument pads the
+    # survey name with spaces), so any line that opens with the file token is also accepted.
+    if not re.match(r"^(?:/ID\b|file\s)", text):
+        return None
+    match = _GSM_HEADER_DATE.search(text)
+    if match is None:
+        return None
+    day, roman_month, year = match.groups()
+    year_number = int(year)
+    if year_number < 100:
+        year_number += 2000 if year_number < 70 else 1900
+    try:
+        return datetime(year_number, _ROMAN_MONTHS[roman_month.upper()], int(day), tzinfo=UTC)
+    except (KeyError, ValueError) as exc:
+        raise MagneticCampaignError(f"invalid GSM-19 acquisition date in header: {text!r}") from exc
+
+
+def _is_gsm19w(path: Path) -> bool:
+    if path.suffix.casefold() == ".bas":
+        return True
+    with path.open("r", encoding="utf-8-sig", errors="replace") as source:
+        header = "".join(source.readline() for _ in range(64))
+    # The ``/time nT sq`` header is distinctive on its own; the ``/Gem Systems`` banner may be lost.
+    return re.search(r"(?im)^/time\s+nT\s+sq", header) is not None
+
+
+_PATH_DATE = re.compile(r"(20\d\d)[._-](\d{2})[._-](\d{2})")
+
+
+_PATH_MONTH_DAY = re.compile(r"(?<!\d)(\d{2})[._-](\d{2})(?!\d)")
+
+
+def gsm_date_from_path(path: Path) -> tuple[datetime, str] | None:
+    """The acquisition date a headerless GEM file carries only in its folder or file name.
+
+    Field crews save the base record straight from the instrument display without the ``/ID``
+    banner; the day then lives in the folder (``2026.09.06``) or the file name
+    (``Proton magnetometer09.06.txt``, year from the nearest dated folder). Returns the date
+    and the basis it rests on, or None when nothing in the path names a day.
+    """
+
+    for part in reversed(path.parts):
+        match = _PATH_DATE.search(part)
+        if match:
+            year, month, day = (int(v) for v in match.groups())
+            try:
+                return datetime(year, month, day, tzinfo=UTC), f"folder or file name {part!r}"
+            except ValueError:
+                continue
+    year_match = next(
+        (re.search(r"20\d\d", part) for part in reversed(path.parts) if re.search(r"20\d\d", part)),
+        None,
+    )
+    month_day = _PATH_MONTH_DAY.search(path.stem)
+    if year_match and month_day:
+        month, day = (int(v) for v in month_day.groups())
+        try:
+            return datetime(
+                int(year_match.group(0)), month, day, tzinfo=UTC
+            ), f"file name {path.name!r} with the year of its folder"
+        except ValueError:
+            return None
+    return None
+
+
+def _parse_gsm19w(path: Path, pd):
+    date = None
+    date_basis = "GSM-19W instrument date/time interpreted as UTC against GPS campaign chronology"
+    reading = False
+    rows = []
+    with path.open("r", encoding="utf-8-sig", errors="replace") as source:
+        for raw_line in source:
+            line = raw_line.strip()
+            header_date = gsm_header_date(line)
+            if header_date is not None:
+                date = header_date
+                reading = False
+                continue
+            if re.match(r"(?i)^/?Gem\s+Systems\s+GSM-", line):
+                # Terminal downloads can repeat the instrument banner after the last reading.
+                reading = False
+                continue
+            if re.match(r"(?i)^/time\s+nT\s+sq", line):
+                reading = True
+                continue
+            if not reading or not line or line.startswith("/"):
+                continue
+            values = re.split(r"\s+", line)
+            if len(values) < 2:
+                continue
+            if date is None:
+                inferred = gsm_date_from_path(path)
+                if inferred is None:
+                    raise MagneticCampaignError(
+                        f"base file {path.name} has GSM-19W rows but no dated /ID header "
+                        "and no date in its folder or file name"
+                    )
+                date, source = inferred
+                date_basis = (
+                    f"no dated /ID header; day taken from the {source}, instrument time "
+                    "interpreted as UTC against GPS campaign chronology"
+                )
+            timestamp = _gsm_timestamp(date, values[0], path)
+            try:
+                magnetic = float(values[1])
+                quality = values[2] if len(values) > 2 else ""
+            except ValueError as exc:
+                raise MagneticCampaignError(
+                    f"base file {path.name} has a malformed GSM-19W field row: {line}"
+                ) from exc
+            rows.append((timestamp, magnetic, quality))
+    if not rows:
+        raise MagneticCampaignError(f"base file {path.name} contains no GSM-19W field rows")
+    frame = pd.DataFrame(rows, columns=["timestamp_utc", "mag_nt", "base_quality_code"])
+    frame["base_time_basis"] = date_basis
+    frame["base_reconciliation"] = "single GSM-19W time series"
+    frame["_base_format"] = "gsm19w"
+    return frame
+
+
+def _gsm_timestamp(date: datetime, token: str, path: Path) -> datetime:
+    whole, _, fraction = token.strip().partition(".")
+    # Some GSM-19T exports retain a redundant leading zero when the hour reaches 10.
+    if len(whole) == 7 and whole.startswith("0"):
+        whole = whole[1:]
+    whole = whole.zfill(6)
+    if len(whole) != 6 or not whole.isdigit() or (fraction and not fraction.isdigit()):
+        raise MagneticCampaignError(f"base file {path.name} has an invalid GSM-19W time: {token}")
+    hour, minute, second = (int(whole[:2]), int(whole[2:4]), int(whole[4:]))
+    microsecond = int(float(f"0.{fraction or '0'}") * 1e6)
+    try:
+        return date.replace(hour=hour, minute=minute, second=second, microsecond=microsecond)
+    except ValueError as exc:
+        raise MagneticCampaignError(
+            f"base file {path.name} has an invalid GSM-19W time: {token}"
+        ) from exc

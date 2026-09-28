@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 from shapely.geometry import Point, Polygon
 
-from mining_pipeline.core import assay_lab, soil_grid
+from mining_pipeline.core.geochemistry import assay_lab, soil_grid
 from mining_pipeline.phases.phase09_soil_grid import _verdict_decision
 
 

@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 from shapely.geometry import Point, Polygon
 
-from mining_pipeline.core import target_integration as ti
+from mining_pipeline.core.interpretation import target_integration as ti
 
 
 def test_weights_sum_to_one_hundred():

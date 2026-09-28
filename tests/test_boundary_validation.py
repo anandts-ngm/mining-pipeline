@@ -9,8 +9,10 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
-from mining_pipeline.core import paths, vector_io
-from mining_pipeline.core.boundary_validation import (
+from mining_pipeline.core.datasets import paths
+from mining_pipeline.core.datasets.fingerprints import sha256_value
+from mining_pipeline.core.spatial import vector_io
+from mining_pipeline.engine.workflows.boundary_validation import (
     BoundaryAcceptanceRecord,
     BoundaryReviewAttestation,
     BoundaryReviewDecision,
@@ -24,7 +26,6 @@ from mining_pipeline.core.boundary_validation import (
     verify_boundary_validation_files,
     write_boundary_authority_record,
 )
-from mining_pipeline.core.fingerprints import sha256_value
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase00_archive import Phase00Archive
 from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit

@@ -30,7 +30,7 @@ def invert_delivered_lines(
     import pandas as pd
     from shapely.geometry import LineString, Polygon
 
-    from mining_pipeline.core import vector_io
+    from mining_pipeline.core.spatial import vector_io
 
     if ip_support is None or not len(ip_support.lines):
         return None

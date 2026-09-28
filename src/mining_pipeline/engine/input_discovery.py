@@ -6,17 +6,11 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from mining_pipeline.config import InputRecord, ProjectConfig
-from mining_pipeline.core import (
-    assay_lab,
-    drone_survey,
-    field_mapping,
-    orientation_geochem,
-    paths,
-    processed_geophysics,
-    pxrf,
-    raw_guard,
-    rock_sampling,
-)
+from mining_pipeline.core.datasets import paths, raw_guard
+from mining_pipeline.core.geochemistry import assay_lab, orientation_geochem, pxrf, rock_sampling
+from mining_pipeline.core.geology import field_mapping
+from mining_pipeline.core.interpretation import processed_geophysics
+from mining_pipeline.core.terrain import drone_survey
 from mining_pipeline.engine.input_snapshot import InputCandidate, InputStatus
 from mining_pipeline.phases.base import Phase
 
@@ -47,7 +41,7 @@ def phase_input_candidates(
         candidates.extend(_registered_raw_candidates(config, register, phase, raw_index))
 
     if phase.id == "02" and config.phase02_geological_deliverables_root is not None:
-        from mining_pipeline.core.geological_campaign import source_files
+        from mining_pipeline.core.geology.geological_campaign import source_files
 
         for path in source_files(config.phase02_geological_deliverables_root):
             candidates.extend(_exact_candidate("phase02_geological_campaign", path))
@@ -94,8 +88,8 @@ def phase_input_candidates(
             )
         )
         if config.paths.phase06_pxrf_campaign:
-            from mining_pipeline.core.pxrf_campaign import load_spec
-            from mining_pipeline.core.pxrf_campaign.ingest import resolve
+            from mining_pipeline.core.geochemistry.pxrf_campaign import load_spec
+            from mining_pipeline.core.geochemistry.pxrf_campaign.ingest import resolve
 
             campaign_path = config._resolve(config.paths.phase06_pxrf_campaign)
             input_root = config.paths.phase06_pxrf_input_root
@@ -232,7 +226,7 @@ def phase_input_candidates(
             )
         )
     if phase.id == "99" and config.phase99_drone_results_root is not None:
-        from mining_pipeline.core.results_view import verify_results_view
+        from mining_pipeline.engine.publication.results_view import verify_results_view
 
         root = config.phase99_drone_results_root
         manifest = verify_results_view(root)

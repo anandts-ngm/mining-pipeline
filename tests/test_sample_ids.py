@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from mining_pipeline.core import sample_ids
+from mining_pipeline.core.geochemistry import sample_ids
 
 
 @pytest.mark.parametrize(

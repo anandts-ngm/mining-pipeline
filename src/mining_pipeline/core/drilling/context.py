@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 from shapely.geometry import Point
 
-from mining_pipeline.core.vector_io import to_target_crs
+from mining_pipeline.core.spatial.vector_io import to_target_crs
 
 
 def summarize(holes, sources, *, resolve, epsg):

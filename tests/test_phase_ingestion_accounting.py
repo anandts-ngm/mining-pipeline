@@ -8,7 +8,7 @@ from typing import Any, cast
 import pandas as pd
 import pytest
 
-from mining_pipeline.core import assay_lab, orientation_geochem, rock_sampling
+from mining_pipeline.core.geochemistry import assay_lab, orientation_geochem, rock_sampling
 from mining_pipeline.core.qaqc import Decision
 from mining_pipeline.phases.phase06_recon_pxrf import Phase06DataError, Phase06ReconPXRF
 from mining_pipeline.phases.phase07_rock_chip_sampling import (
@@ -458,7 +458,7 @@ def test_phase08_retains_incidental_reassays_as_qaqc_instead_of_primary_values(t
 def test_lab_repeats_use_primary_analytes_without_pandas_series_in_numeric_cells(tmp_path):
     from dataclasses import replace
 
-    from mining_pipeline.core import assay_lab, qc_controls, soil_grid
+    from mining_pipeline.core.geochemistry import assay_lab, qc_controls, soil_grid
 
     source = _write_certificate(tmp_path / "UB100001.CSV", ["SOIL-001", "SOIL-002"])
     primary = assay_lab.read_sgs_certificate(source).results

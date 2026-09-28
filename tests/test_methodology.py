@@ -18,7 +18,7 @@ from mining_pipeline.core.methodology import (
 
 
 def test_phase02_numerical_parameters_are_preserved() -> None:
-    from mining_pipeline.core.hydrology import HydrologyParams
+    from mining_pipeline.core.terrain.hydrology import HydrologyParams
     from mining_pipeline.phases import phase02_remote_sensing
 
     contract = load_phase02_processing_contract()

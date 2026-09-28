@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 
 from mining_pipeline import phases as phases_package
-from mining_pipeline.core import vector_io
+from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.phases import handoffs
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.handoffs import HANDOFFS

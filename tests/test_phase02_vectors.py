@@ -14,10 +14,11 @@ import pytest
 import rasterio
 from rasterio.transform import from_origin
 
-from mining_pipeline.core import hydrology, lineaments
+from mining_pipeline.core import lineaments
 from mining_pipeline.core.gates import GateStatus
-from mining_pipeline.core.hydrology import HydrologyParams
 from mining_pipeline.core.lineaments import LineamentError, extract_lineaments
+from mining_pipeline.core.terrain import hydrology
+from mining_pipeline.core.terrain.hydrology import HydrologyParams
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase00_archive import Phase00Archive
 from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit

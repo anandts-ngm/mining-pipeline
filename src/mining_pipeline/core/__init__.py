@@ -1,6 +1,5 @@
-"""Core primitives that enforce the methodology's governing invariants.
+"""Scientific domain algorithms and shared dataset/spatial foundations.
 
-These modules are deliberately small and well-tested so the invariants (raw
-read-only, sidecar bundling, EPSG:32647, versioned naming, QA/QC + gates) are hard
-to violate from phase code.
+Domain packages own acquisition semantics, validation and numerical processing.
+Delivery orchestration lives in engine.workflows and presentation in products.
 """

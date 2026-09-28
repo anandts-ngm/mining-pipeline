@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from mining_pipeline.core.datasets.paths import PHASE_DIRS, phase_dir
 from mining_pipeline.core.gates import GateDecision, GateStatus, evaluate_gate
-from mining_pipeline.core.paths import PHASE_DIRS, phase_dir
 from mining_pipeline.core.qaqc import Decision, new_report
 from mining_pipeline.pipeline import (
     MissingRawDataError,
@@ -66,7 +66,7 @@ def test_predecessor_rejects_forged_execution_environment(raw_archive):
 
 
 def test_predecessor_rejects_forged_phase_input_identity(raw_archive):
-    from mining_pipeline.core.run_storage import resolve_source_phase
+    from mining_pipeline.engine.storage.run_storage import resolve_source_phase
 
     config, register, _raw = raw_archive
     source = run_pipeline(config, register, only=["00"], dry_run=False)
@@ -94,7 +94,7 @@ def test_predecessor_rejects_forged_phase_input_identity(raw_archive):
     ],
 )
 def test_predecessor_rejects_incoherent_v3_phase_state(raw_archive, field, value):
-    from mining_pipeline.core.run_storage import resolve_source_phase
+    from mining_pipeline.engine.storage.run_storage import resolve_source_phase
 
     config, register, _raw = raw_archive
     source = run_pipeline(config, register, only=["00"], dry_run=False)
@@ -151,7 +151,7 @@ def test_later_phase_reads_sealed_predecessor_not_raw_or_compatibility_view(raw_
     assert result.source_phases[0].source_run_id == source.run_id
     assert result.phases[0].phase_id == "01"
     assert result.phases[0].status == "ok"
-    from mining_pipeline.core.boundary_validation import load_boundary_validation_record
+    from mining_pipeline.engine.workflows.boundary_validation import load_boundary_validation_record
 
     validation_path = next(
         config.runs_root / result.run_id / artifact.path
@@ -292,7 +292,7 @@ def test_input_snapshot_startup_failure_closes_logger_and_records_manifest(proje
 
 def test_code_identity_startup_failure_closes_logger_and_records_snapshots(project, monkeypatch):
     import mining_pipeline.pipeline as pipeline_module
-    from mining_pipeline.engine.code_identity import CodeIdentityError
+    from mining_pipeline.core.datasets.code_identity import CodeIdentityError
 
     config, register, _tmp = project
     run_id = "identity-startup-failure"
@@ -654,7 +654,7 @@ def test_v3_completed_phase_remains_a_source_when_later_phase_fails(raw_archive,
         ExecutionAuthorization,
         ExecutionMode,
     )
-    from mining_pipeline.core.run_storage import resolve_source_phase
+    from mining_pipeline.engine.storage.run_storage import resolve_source_phase
     from mining_pipeline.phases.phase03_geology_synthesis import Phase03GeologySynthesis
 
     config, register, _raw = raw_archive
@@ -732,7 +732,7 @@ def test_phase04_rejects_a_blocked_phase03_source_without_pending_items(
 
 
 def test_successful_run_manifest_seals_every_publishable_output_and_runner_qaqc(raw_archive):
-    from mining_pipeline.core.run_artifacts import sha256_file
+    from mining_pipeline.core.datasets.run_artifacts import sha256_file
 
     config, register, _raw = raw_archive
     manifest = run_pipeline(config, register, only=["00"], dry_run=False)
@@ -777,7 +777,7 @@ def test_successful_run_manifest_seals_every_publishable_output_and_runner_qaqc(
 
 
 def test_run_artifact_sealing_rejects_duplicate_portable_paths(tmp_path):
-    from mining_pipeline.core.run_artifacts import ArtifactSealError, seal_output_artifacts
+    from mining_pipeline.core.datasets.run_artifacts import ArtifactSealError, seal_output_artifacts
 
     output = tmp_path / "01_Phase" / "master.csv"
     output.parent.mkdir(parents=True)
@@ -788,7 +788,7 @@ def test_run_artifact_sealing_rejects_duplicate_portable_paths(tmp_path):
 
 
 def test_run_artifact_sealing_classifies_portable_vrt(tmp_path):
-    from mining_pipeline.core.run_artifacts import seal_output_artifacts
+    from mining_pipeline.core.datasets.run_artifacts import seal_output_artifacts
 
     output = tmp_path / "03_Raster_Products" / "portable.vrt"
     output.parent.mkdir(parents=True)
@@ -800,7 +800,7 @@ def test_run_artifact_sealing_classifies_portable_vrt(tmp_path):
 
 
 def test_artifact_reconciliation_keeps_legacy_recovery_narrow():
-    from mining_pipeline.core.run_artifacts import (
+    from mining_pipeline.core.datasets.run_artifacts import (
         ArtifactSealError,
         RunOutputArtifact,
         reconcile_declared_output_artifacts,
@@ -932,7 +932,7 @@ def test_optional_source_binding_is_rechecked_after_phase_run(project, monkeypat
     import mining_pipeline.pipeline as pipeline_module
     from mining_pipeline.core.execution_policy import ExecutionMode
     from mining_pipeline.core.qaqc import Decision, new_report
-    from mining_pipeline.core.run_storage import ResolvedSourcePhase, SourcePhaseBinding
+    from mining_pipeline.engine.storage.run_storage import ResolvedSourcePhase, SourcePhaseBinding
     from mining_pipeline.phases.base import PhaseResult
     from mining_pipeline.phases.phase05_drone_lidar import Phase05DroneLidar
 
@@ -993,7 +993,7 @@ def test_optional_source_binding_is_rechecked_after_phase_run(project, monkeypat
 
 
 def test_default_run_ids_are_uuidv7_and_distinct_in_the_same_second():
-    from mining_pipeline.core.run_storage import generate_run_id
+    from mining_pipeline.engine.storage.run_storage import generate_run_id
 
     instant = datetime(2026, 7, 22, 8, 0, tzinfo=UTC)
     first = generate_run_id(now=instant, entropy="0" * 32)
@@ -1005,7 +1005,7 @@ def test_default_run_ids_are_uuidv7_and_distinct_in_the_same_second():
 
 
 def test_project_execution_lock_rejects_a_second_writer(project):
-    from mining_pipeline.core.run_storage import ExecutionLockError, ProjectExecutionLock
+    from mining_pipeline.engine.storage.run_storage import ExecutionLockError, ProjectExecutionLock
 
     config, register, _tmp = project
     with ProjectExecutionLock(config.runs_root, "first-run"):
@@ -1016,7 +1016,7 @@ def test_project_execution_lock_rejects_a_second_writer(project):
 
 
 def test_pipeline_rejects_overlapping_execution_and_compatibility_roots(project):
-    from mining_pipeline.core.run_storage import RunStorageError
+    from mining_pipeline.engine.storage.run_storage import RunStorageError
 
     config, register, _tmp = project
     unsafe_paths = config.paths.model_copy(update={"runs_root": config.paths.output_root})
@@ -1163,7 +1163,7 @@ def test_resume_discards_partial_stage_and_restarts_only_incomplete_phase(projec
 
 
 def test_phase_ingest_failures_are_preserved_in_manifest_and_resume(project, monkeypatch):
-    from mining_pipeline.core.ingestion import IngestFailure
+    from mining_pipeline.core.datasets.ingestion import IngestFailure
     from mining_pipeline.phases.base import Phase, PhaseResult
 
     class AccountingPhase(Phase):
@@ -1335,7 +1335,7 @@ def test_initial_manifest_exists_before_first_phase_side_effect(project, monkeyp
 
 
 def test_compatibility_promotion_is_idempotent_for_one_sealed_phase(raw_archive):
-    from mining_pipeline.core.run_storage import RunLayout, promote_phase_to_current
+    from mining_pipeline.engine.storage.run_storage import RunLayout, promote_phase_to_current
 
     config, register, _raw = raw_archive
     manifest = run_pipeline(config, register, only=["00"], dry_run=False)
@@ -1359,8 +1359,8 @@ def test_compatibility_promotion_is_idempotent_for_one_sealed_phase(raw_archive)
 
 
 def test_compatibility_promotion_ignores_short_lived_unsealed_files(raw_archive, monkeypatch):
-    from mining_pipeline.core import run_storage
-    from mining_pipeline.core.run_storage import RunLayout, promote_phase_to_current
+    from mining_pipeline.engine.storage import run_storage
+    from mining_pipeline.engine.storage.run_storage import RunLayout, promote_phase_to_current
 
     config, register, _raw = raw_archive
     manifest = run_pipeline(config, register, only=["00"], dry_run=False)
@@ -1411,8 +1411,8 @@ def test_compatibility_promotion_ignores_short_lived_unsealed_files(raw_archive,
 def test_compatibility_promotion_restores_previous_view_on_metadata_failure(
     raw_archive, monkeypatch
 ):
-    from mining_pipeline.core import run_storage
-    from mining_pipeline.core.run_storage import RunLayout, promote_phase_to_current
+    from mining_pipeline.engine.storage import run_storage
+    from mining_pipeline.engine.storage.run_storage import RunLayout, promote_phase_to_current
 
     config, register, _raw = raw_archive
     manifest = run_pipeline(config, register, only=["00"], dry_run=False)

@@ -25,6 +25,11 @@ import numpy as np
 
 from mining_pipeline.core.magnetics import units
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+from mining_pipeline.core.spatial.model_surfaces import (
+    encode_surface,
+    read_surface,
+    surface_geometry,
+)
 
 BODY_LEVELS: tuple[float, ...] = (90.0, 97.0)
 MAX_TRIANGLES = 40_000
@@ -297,18 +302,7 @@ def _json_safe(value):
 
 
 def body_surface_geometry(points: np.ndarray, faces: np.ndarray):
-    """The triangulated surface as a shapely MultiPolygon Z, one polygon per triangle.
-
-    QGIS renders MultiPolygon Z features in its 3-D map with a polygon symbol clamped to the
-    vertex elevations, so this is how the smooth body reaches a QGIS user without plugins.
-    """
-
-    import shapely
-
-    triangles = np.asarray(points, dtype=float)[np.asarray(faces, dtype=np.int64)]
-    if triangles.size == 0:
-        return shapely.MultiPolygon()
-    return shapely.multipolygons(shapely.polygons(triangles))
+    return surface_geometry(points, faces)
 
 
 def smooth_grid(grid: np.ndarray, sigma_cells: float = 1.0) -> np.ndarray:
@@ -711,7 +705,7 @@ def write_scope_bodies(
 
     import pandas as pd
 
-    from mining_pipeline.core import vector_io
+    from mining_pipeline.core.spatial import vector_io
 
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -801,7 +795,7 @@ def write_scope_bodies(
             surface.save(ply, binary=True)
             _write_obj(surface, obj, name=stem)
             outputs.extend((ply, obj))
-            points = np.asarray(surface.points)
+            points, faces = read_surface(ply)
             measured = part_metrics(
                 surface,
                 terrain_of,
@@ -863,7 +857,6 @@ def write_scope_bodies(
             bodies.append(body)
             stems.append(stem)
             body_parts[stem] = measured
-            faces = np.asarray(surface.faces).reshape(-1, 4)[:, 1:]
             body_rows.append(
                 {
                     "body": stem,
@@ -1164,7 +1157,7 @@ def terrain_sampler(
     """
 
     if dem_path is not None:
-        from mining_pipeline.core.terrain_sampling import RasterTerrain
+        from mining_pipeline.core.terrain.terrain_sampling import RasterTerrain
 
         return RasterTerrain(
             dem_path, epsg=epsg, fallback=fallback_elevation, offset=vertical_offset_m
@@ -1328,15 +1321,6 @@ def scope_metadata(scope_dir: Path) -> dict:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-
-
-def read_surface(path: Path):
-    import pyvista as pv
-
-    surface = pv.read(path)
-    points = np.asarray(surface.points, dtype=float)
-    faces = np.asarray(surface.faces).reshape(-1, 4)[:, 1:].astype(np.int64)
-    return points, faces
 
 
 def _bearing_word(dx: float, dy: float, span: float) -> str:
@@ -1640,8 +1624,7 @@ def write_scene_html(
                 "level_tag": body.get("level_tag") or level_tag(body),
                 "visible_default": level_kind != "absolute",
                 "colour": list(colour),
-                "vertices": base64.b64encode(points.astype("<f4").tobytes()).decode("ascii"),
-                "faces": base64.b64encode(faces.astype("<u4").tobytes()).decode("ascii"),
+                **encode_surface(points, faces),
                 "scope": str(body.get("scope") or ""),
                 "elevation_shift_m": elevation_shift,
                 "stem": Path(body["path"]).stem,
@@ -1776,12 +1759,7 @@ def write_scene_html(
                 "name": str(unit["name"]),
                 "colour": [float(v) for v in unit["colour"]],
                 "visible_default": bool(unit.get("visible_default", False)),
-                "vertices": base64.b64encode(
-                    np.asarray(unit["vertices"], dtype=float).astype("<f4").tobytes()
-                ).decode("ascii"),
-                "faces": base64.b64encode(np.asarray(unit["faces"]).astype("<u4").tobytes()).decode(
-                    "ascii"
-                ),
+                **encode_surface(unit["vertices"], unit["faces"]),
             }
             for unit in geology
         ],

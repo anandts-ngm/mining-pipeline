@@ -15,10 +15,13 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from mining_pipeline.core import deliverables, drone_survey, qgis_project, toolchain, vrt_mosaic
+from mining_pipeline.core import toolchain
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
+from mining_pipeline.core.spatial import vrt_mosaic
+from mining_pipeline.core.terrain import drone_survey
+from mining_pipeline.engine.publication import deliverables
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
-from mining_pipeline.products import report_docx
+from mining_pipeline.products import qgis_project, report_docx
 
 
 class Phase99DataError(Exception):
@@ -458,7 +461,7 @@ class Phase99Deliverables(Phase):
             return
         import fiona
 
-        from mining_pipeline.core.qgis_process import (
+        from mining_pipeline.products.qgis_process import (
             QgisProcessError,
             SubprocessQgisProcessAdapter,
         )

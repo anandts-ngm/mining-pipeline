@@ -7,8 +7,8 @@ import rasterio
 import xarray as xr
 from scipy.ndimage import distance_transform_edt
 
-from mining_pipeline.core.aster import write_index_raster
 from mining_pipeline.core.magnetics.interpretation import derivative_products
+from mining_pipeline.core.remote_sensing.aster import write_index_raster
 
 
 def tilt_grid(source, destination, *, edge_cells=2):

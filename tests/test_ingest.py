@@ -5,14 +5,14 @@ from __future__ import annotations
 import pytest
 
 from mining_pipeline.config import InputRecord
-from mining_pipeline.core.ingest import (
+from mining_pipeline.core.datasets.ingest import (
     DEFAULT_SIZE_THRESHOLD_MB,
     ManifestEntry,
     RawSource,
     coverage,
     load_manifest,
 )
-from mining_pipeline.core.raw_guard import RawIntegrityError
+from mining_pipeline.core.datasets.raw_guard import RawIntegrityError
 
 
 def _rec(filename: str, *, is_sidecar: bool = False, no: int = 1) -> InputRecord:

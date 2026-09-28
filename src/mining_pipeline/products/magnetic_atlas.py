@@ -23,7 +23,6 @@ from typing import Any
 
 import numpy as np
 
-from mining_pipeline.core import color_ramps, pdf_map
 from mining_pipeline.core.magnetics import anomalies as anomalies_module
 from mining_pipeline.core.magnetics import bodies as iso_bodies
 from mining_pipeline.core.magnetics.anomalies import (
@@ -34,6 +33,7 @@ from mining_pipeline.core.magnetics.anomalies import (
     pick_with_ground_survey,
 )
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+from mining_pipeline.products import color_ramps, pdf_map
 
 PAGE_WIDTH, PAGE_HEIGHT = 842.0, 595.0
 MAX_IMAGE_PIXELS = 1400
@@ -303,7 +303,7 @@ def write_merged_raster(output_dir: Path, prefix: str, epsg: int, merged: dict) 
 
     import rasterio
 
-    from mining_pipeline.core import raster_writers
+    from mining_pipeline.core.spatial import raster_writers
 
     output_dir = Path(output_dir)
     destination = output_dir / f"{prefix}_Phase11_Magnetic_{MERGED_TAG}_residual_tmi_v01.tif"
@@ -365,7 +365,7 @@ def _composite_title(filename: str, path: Path) -> str:
 def resolve_atlas_context_for_config(config, register) -> AtlasContext:
     """Resolve the atlas context from an area config and its loaded register."""
 
-    from mining_pipeline.core import raw_guard
+    from mining_pipeline.core.datasets import raw_guard
 
     raw_archive = getattr(config.paths, "raw_archive", None)
     if raw_archive is None:
@@ -933,7 +933,7 @@ def build_atlas_from_deliverables(
     import geopandas as gpd
     import rasterio
 
-    from mining_pipeline.core import vector_io
+    from mining_pipeline.core.spatial import vector_io
 
     directory = Path(directory)
     manifests = sorted(directory.glob("*_Phase11_Magnetic_Campaign_Manifest_v01.json"))
@@ -1024,10 +1024,10 @@ def build_atlas_from_deliverables(
     from mining_pipeline.core import ip_survey
 
     ip_support = ip_survey.load_ip_support(directory, prefix)
-    from mining_pipeline.core import delivered_vectors
+    from mining_pipeline.core.interpretation import delivered_vectors
 
     delivered = delivered_vectors.load_delivered_vectors(directory, prefix)
-    from mining_pipeline.core import historical_workings
+    from mining_pipeline.core.drilling import historical_workings
 
     historical = historical_workings.load_historical_workings(directory, prefix)
     from mining_pipeline.core import ip_inversion as ip_inversion_module
@@ -1041,7 +1041,7 @@ def build_atlas_from_deliverables(
         metrics=manifest.get("metrics"),
         blocks=iso_bodies.campaign_block_summaries(directory, prefix),
     )
-    from mining_pipeline.core import geological_model
+    from mining_pipeline.core.geology import geological_model
 
     geomodel = geological_model.load_geological_model(directory, prefix)
     settings = manifest.get("settings", {}) or {}
@@ -3273,7 +3273,7 @@ def _ip_pseudosection_page(
 def geology_frame(context: AtlasContext | None):
     """The registered geology polygons with a unit-code column, for the geological model."""
 
-    from mining_pipeline.core import geological_model
+    from mining_pipeline.core.geology import geological_model
 
     if context is None:
         return None
@@ -3294,7 +3294,7 @@ def geology_frame(context: AtlasContext | None):
 def historical_overlay_vectors(historical, extent) -> list[VectorOverlay]:
     """Historical collars (labelled squares), trenches and pits within the sheet."""
 
-    from mining_pipeline.core import historical_workings
+    from mining_pipeline.core.drilling import historical_workings
 
     if historical is None:
         return []
@@ -3382,7 +3382,7 @@ def delivered_overlay_vectors(delivered, extent) -> list[VectorOverlay]:
 
     from shapely.geometry import box
 
-    from mining_pipeline.core import delivered_vectors
+    from mining_pipeline.core.interpretation import delivered_vectors
 
     if delivered is None or not getattr(delivered, "layers", ()):
         return []

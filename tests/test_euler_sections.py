@@ -363,8 +363,8 @@ def test_qc_section_and_euler_sheets_render_from_a_campaign_folder(tmp_path):
     from affine import Affine
     from shapely.geometry import Point
 
-    from mining_pipeline.core import pdf_map
     from mining_pipeline.products import magnetic_atlas_qc as qc
+    from mining_pipeline.products import pdf_map
 
     inversion_dir = tmp_path / "inversion"
     _scope_with_model(inversion_dir)

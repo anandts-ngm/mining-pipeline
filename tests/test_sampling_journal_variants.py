@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from mining_pipeline.core import orientation_geochem, rock_sampling
+from mining_pipeline.core.geochemistry import orientation_geochem, rock_sampling
 
 
 def test_compact_artsat_journal_sheets_are_ingested(tmp_path):

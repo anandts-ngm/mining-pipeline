@@ -124,7 +124,7 @@ def test_a_point_re_export_is_cited_without_new_rows_or_a_false_gap(tmp_path, in
 
     import json
 
-    from mining_pipeline.core.magnetics import workflow
+    from mining_pipeline.engine.workflows import magnetics as workflow
 
     path = _point_file(tmp_path)
     if internal_repeats:

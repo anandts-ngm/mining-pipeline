@@ -10,22 +10,24 @@ import pytest
 import rasterio
 from rasterio.transform import from_origin
 
-from mining_pipeline.core import qgis_project, results_imagery, vrt_mosaic
-from mining_pipeline.core.fingerprints import sha256_file
-from mining_pipeline.core.results_view import (
+from mining_pipeline.core.datasets.fingerprints import sha256_file
+from mining_pipeline.core.spatial import vrt_mosaic
+from mining_pipeline.engine.publication import results_imagery
+from mining_pipeline.engine.publication.results_view import (
     ResultsFile,
     ResultsPhase,
     ResultsViewManifest,
     verify_results_view,
 )
+from mining_pipeline.products import qgis_project
 
 RUN = "01a084f6-0ae5-77c5-808a-d3464b7b7c4d"
 
 
 def test_preserved_drone_source_rejects_wrong_terrain_and_changed_bytes(tmp_path):
-    from mining_pipeline.core.results_preservation import drone_package_source
-    from mining_pipeline.core.results_view import ResultsViewError
-    from mining_pipeline.core.run_artifacts import RunOutputArtifact
+    from mining_pipeline.core.datasets.run_artifacts import RunOutputArtifact
+    from mining_pipeline.engine.publication.results_view import ResultsViewError
+    from mining_pipeline.engine.storage.results_preservation import drone_package_source
 
     original_root = tmp_path / "original"
     original = _fixture(original_root)
@@ -57,8 +59,8 @@ def test_preserved_drone_source_rejects_wrong_terrain_and_changed_bytes(tmp_path
 def test_recuration_keeps_verified_preview_refresh(tmp_path):
     import shutil
 
-    from mining_pipeline.core.results_view import materialize_results_view
-    from mining_pipeline.core.run_storage import RUN_LAYOUT_VERSION
+    from mining_pipeline.engine.publication.results_view import materialize_results_view
+    from mining_pipeline.engine.storage.run_storage import RUN_LAYOUT_VERSION
 
     fixture = tmp_path / "fixture"
     _fixture(fixture)

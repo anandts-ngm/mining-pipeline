@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from mining_pipeline.core import directory_transaction as transaction
+from mining_pipeline.core.datasets import directory_transaction as transaction
 
 
 def _directories(tmp_path):

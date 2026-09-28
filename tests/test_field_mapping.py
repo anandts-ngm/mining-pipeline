@@ -15,7 +15,7 @@ import pandas as pd
 import pytest
 from shapely.geometry import LineString, Point
 
-from mining_pipeline.core import field_mapping as fm
+from mining_pipeline.core.geology import field_mapping as fm
 
 
 def _archive(tmp_path, name, layers):

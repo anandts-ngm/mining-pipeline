@@ -9,7 +9,14 @@ from pathlib import Path
 
 import numpy as np
 
-from mining_pipeline.core.magnetic_processing import (
+from mining_pipeline.core.magnetics.acquisition import read_export
+from mining_pipeline.core.magnetics.contracts import (
+    CampaignInputs,
+    CampaignSettings,
+    ExportSet,
+    MagneticCampaignError,
+)
+from mining_pipeline.core.magnetics.processing import (
     MagneticTrialSettings,
     _coverage_layers,
     _detect_production_lines,
@@ -18,13 +25,6 @@ from mining_pipeline.core.magnetic_processing import (
     _sample_raster,
     _survey_axis,
     _true_groups,
-)
-from mining_pipeline.core.magnetics.acquisition import read_export
-from mining_pipeline.core.magnetics.contracts import (
-    CampaignInputs,
-    CampaignSettings,
-    ExportSet,
-    MagneticCampaignError,
 )
 
 _CROSSOVER_COLUMNS = [

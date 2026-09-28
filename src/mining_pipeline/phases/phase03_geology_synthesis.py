@@ -19,29 +19,31 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from mining_pipeline.core import field_deliveries, naming, registers, vector_io
-from mining_pipeline.core.deposit_models import (
+from mining_pipeline.core.datasets import naming, registers
+from mining_pipeline.core.datasets.fingerprints import sha256_value
+from mining_pipeline.core.datasets.source_traceability import (
+    Phase03SourceTraceability,
+    create_phase03_source_traceability,
+    phase03_source_trace_component,
+    write_phase03_source_traceability,
+)
+from mining_pipeline.core.execution_policy import ExecutionMode
+from mining_pipeline.core.gates import GateDecision, evaluate_gate
+from mining_pipeline.core.interpretation import field_deliveries
+from mining_pipeline.core.interpretation.deposit_models import (
     DEPOSIT_MODEL_SCORING_CRITERIA,
     DEPOSIT_MODELS,
     CriterionEvidence,
     deposit_model_total,
     score_deposit_models,
 )
-from mining_pipeline.core.evidence_manifest import (
+from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
+from mining_pipeline.core.spatial import vector_io
+from mining_pipeline.engine.storage.evidence_manifest import (
     EvidenceExecutionMode,
     EvidenceRole,
     ResolvedEvidence,
     phase03_target_accepts,
-)
-from mining_pipeline.core.execution_policy import ExecutionMode
-from mining_pipeline.core.fingerprints import sha256_value
-from mining_pipeline.core.gates import GateDecision, evaluate_gate
-from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
-from mining_pipeline.core.source_traceability import (
-    Phase03SourceTraceability,
-    create_phase03_source_traceability,
-    phase03_source_trace_component,
-    write_phase03_source_traceability,
 )
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
 from mining_pipeline.products import geology_synthesis
@@ -1769,7 +1771,7 @@ class Phase03GeologySynthesis(Phase):
 
         import os
 
-        from mining_pipeline.core import qgis_project
+        from mining_pipeline.products import qgis_project
 
         cfg = ctx.config
         qgz_path = (
@@ -1830,8 +1832,8 @@ class Phase03GeologySynthesis(Phase):
         implies subsurface shape.
         """
 
-        from mining_pipeline.core import qgis_project
-        from mining_pipeline.core.drone_survey import display_range
+        from mining_pipeline.core.terrain.drone_survey import display_range
+        from mining_pipeline.products import qgis_project
 
         phase02 = ctx.optional_phase_dir("02")
         if phase02 is None or not phase02.is_dir():
@@ -1888,7 +1890,7 @@ class Phase03GeologySynthesis(Phase):
     def _synthesis_extent(self, evidence_path: Path):
         """Frame the canvas on the outermost context ring, falling back to the licence."""
 
-        from mining_pipeline.core import qgis_project
+        from mining_pipeline.products import qgis_project
 
         for layer in (_CMCS_BUFFER_LAYER, "license_boundary"):
             if self._layer_feature_counts.get(layer, 0) == 0:

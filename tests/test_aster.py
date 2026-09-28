@@ -11,8 +11,8 @@ import pytest
 from affine import Affine
 from rasterio.crs import CRS  # ty: ignore[unresolved-import]
 
-from mining_pipeline.core import aster
-from mining_pipeline.core.aster import (
+from mining_pipeline.core.remote_sensing import aster
+from mining_pipeline.core.remote_sensing.aster import (
     AsterParams,
     anomaly_threshold,
     compute_indices,
@@ -99,7 +99,7 @@ def test_polygonize_targets_area_filter_and_confidence():
 
 
 def test_write_index_raster_float_and_uint8(tmp_path):
-    from mining_pipeline.core import raster_writers
+    from mining_pipeline.core.spatial import raster_writers
 
     prof = _profile(shape=(8, 8))
     arr = np.full((8, 8), 1.5, dtype="float32")
@@ -167,7 +167,7 @@ def test_support_classes_use_the_frozen_score_boundaries():
 
     import numpy as np
 
-    from mining_pipeline.core.aster import (
+    from mining_pipeline.core.remote_sensing.aster import (
         SCORE_COMPONENTS,
         AsterParams,
         classify_support,

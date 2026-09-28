@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from mining_pipeline.core import paths, vector_io
-from mining_pipeline.core.crs import RasterAudit
+from mining_pipeline.core.datasets import paths
 from mining_pipeline.core.gates import GateStatus
 from mining_pipeline.core.qaqc import Decision
+from mining_pipeline.core.spatial import vector_io
+from mining_pipeline.core.spatial.crs import RasterAudit
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase00_archive import Phase00Archive
 from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit
@@ -33,7 +34,7 @@ def test_closed_licence_linework_is_polygonized_before_boundary_validation() -> 
 
 def test_historical_ecw_without_reader_is_a_nonblocking_data_gap() -> None:
     from mining_pipeline.config import InputRecord
-    from mining_pipeline.core.crs import is_nonblocking_reader_gap
+    from mining_pipeline.core.spatial.crs import is_nonblocking_reader_gap
 
     record = InputRecord(
         no=1,
@@ -149,7 +150,7 @@ def test_phase01_real_run(raw_archive):
     assert bgdf.iloc[0]["validation_status"] == "Historical only"
     assert bufgdf.iloc[0]["output_filename"] == buffer_files[0].name
 
-    from mining_pipeline.core.boundary_validation import load_boundary_validation_record
+    from mining_pipeline.engine.workflows.boundary_validation import load_boundary_validation_record
 
     validation_path = pdir / "03_CRS_Check" / f"{prefix}_Licence_Boundary_Validation_Record.json"
     validation = load_boundary_validation_record(validation_path)
@@ -188,7 +189,7 @@ def test_phase01_real_run(raw_archive):
 
     # layered master QGIS project: boundary + buffers on top of the 13 schema layers,
     # with datasources relative to the .qgz that resolve on disk
-    from mining_pipeline.core.qgis_project import read_qgz_layers
+    from mining_pipeline.products.qgis_project import read_qgz_layers
 
     qgz = pdir / "08_Master_QGIS_Project_Setup" / f"{prefix}_Master_QGIS_Project.qgz"
     assert qgz.exists()
@@ -285,7 +286,7 @@ def test_phase01_dry_run_creates_schema(project):
     assert {layer.name for layer in config.master_gpkg_layers}.issubset(layers)
 
     # dry-run project carries the schema layers only (no boundary/buffers yet)
-    from mining_pipeline.core.qgis_project import read_qgz_layers
+    from mining_pipeline.products.qgis_project import read_qgz_layers
 
     qgz = (
         pdir / "08_Master_QGIS_Project_Setup" / f"{config.register_prefix}_Master_QGIS_Project.qgz"

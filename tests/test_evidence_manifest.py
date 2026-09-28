@@ -11,7 +11,8 @@ import pytest
 from pydantic import ValidationError
 from shapely.geometry import Polygon
 
-from mining_pipeline.core.evidence_manifest import (
+from mining_pipeline.core.datasets.run_artifacts import RunOutputArtifact, sha256_file
+from mining_pipeline.engine.storage.evidence_manifest import (
     EvidenceAuthorityResolver,
     EvidenceCatalogEntry,
     EvidenceExecutionMode,
@@ -24,7 +25,6 @@ from mining_pipeline.core.evidence_manifest import (
     EvidenceSourceKind,
     register_pipeline_evidence,
 )
-from mining_pipeline.core.run_artifacts import RunOutputArtifact, sha256_file
 from mining_pipeline.pipeline import run_pipeline
 
 

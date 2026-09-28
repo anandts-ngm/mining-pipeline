@@ -53,7 +53,7 @@ def _row(target_id: str = "B01-MVI-01") -> dict:
 def test_the_body_archive_round_trips_the_cells_the_table_measured(tmp_path):
     """What the figure draws must be the cell set the row was measured on, not a re-contour."""
 
-    from mining_pipeline.core import target_geometry as tg
+    from mining_pipeline.core.interpretation import target_geometry as tg
 
     mask = np.zeros((4, 5, 6), dtype=bool)
     mask[1:3, 1:4, 2:5] = True

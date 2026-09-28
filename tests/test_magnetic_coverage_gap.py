@@ -14,7 +14,7 @@ import pandas as pd
 from pyproj import Transformer
 from shapely.geometry import box
 
-from mining_pipeline.core.magnetic_processing import (
+from mining_pipeline.core.magnetics.processing import (
     MagneticTrialSettings,
     _coverage_layers,
     _detect_production_lines,

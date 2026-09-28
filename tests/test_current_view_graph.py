@@ -9,8 +9,9 @@ from typing import Any, cast
 
 import pytest
 
-from mining_pipeline.core import paths, run_storage
-from mining_pipeline.core.run_storage import (
+from mining_pipeline.core.datasets import paths
+from mining_pipeline.engine.storage import run_storage
+from mining_pipeline.engine.storage.run_storage import (
     CURRENT_VIEW_FILENAME,
     RunLayout,
     SourcePhaseBinding,

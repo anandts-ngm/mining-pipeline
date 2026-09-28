@@ -11,9 +11,8 @@ import numpy as np
 import pytest
 from affine import Affine
 
-from mining_pipeline.core import qgis_project
 from mining_pipeline.core.magnetics import anomalies, bodies
-from mining_pipeline.products import magnetic_atlas
+from mining_pipeline.products import magnetic_atlas, qgis_project
 
 EPSG = 32649
 CELL = 20.0
@@ -55,7 +54,7 @@ def test_scope_footprints_come_from_the_campaign_coverage_like_the_inversion(tmp
     import geopandas as gpd
     from shapely.geometry import box
 
-    from mining_pipeline.core import vector_io
+    from mining_pipeline.core.spatial import vector_io
 
     coverage = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"block_id": ["MAG-B01", "MAG-B02"], "line_count": [148, 2]},

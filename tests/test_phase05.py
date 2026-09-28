@@ -14,9 +14,10 @@ from rasterio.enums import ColorInterp, Compression
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
-from mining_pipeline.core import drone_survey, vector_io
 from mining_pipeline.core.execution_policy import ExecutionMode, resolve_execution_policy
 from mining_pipeline.core.qaqc import Decision
+from mining_pipeline.core.spatial import vector_io
+from mining_pipeline.core.terrain import drone_survey
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase05_drone_lidar import Phase05DroneLidar
 
@@ -134,7 +135,7 @@ def test_processed_masters_are_selected_and_tracked(tmp_path):
 
 
 def test_jpeg_mosaic_preserves_validity_mask(tmp_path):
-    from mining_pipeline.core import raster_writers, vrt_mosaic
+    from mining_pipeline.core.spatial import raster_writers, vrt_mosaic
 
     source = tmp_path / "rgba.tif"
     data = np.full((4, 64, 64), 180, dtype="uint8")
@@ -459,8 +460,8 @@ def test_drone_hillshades_are_four_independent_looks():
 
     from pathlib import Path as _Path
 
-    from mining_pipeline.core.drone_survey import TERRAIN_AZIMUTHS
     from mining_pipeline.core.lineaments import illumination_family
+    from mining_pipeline.core.terrain.drone_survey import TERRAIN_AZIMUTHS
 
     families = {
         illumination_family(_Path(f"x_Hillshade_{int(azimuth):03d}deg.tif"))
@@ -497,7 +498,7 @@ def test_outcrop_draft_needs_all_three_signals(tmp_path):
     intersection is a reasonable first pass at exposed rock.
     """
 
-    from mining_pipeline.core.drone_survey import draft_outcrop_candidates
+    from mining_pipeline.core.terrain.drone_survey import draft_outcrop_candidates
 
     shape = (40, 40)
     slope = np.full(shape, 5.0)
@@ -535,7 +536,7 @@ def test_outcrop_mean_slope_matches_a_whole_grid_mask(tmp_path):
     import rasterio
     from rasterio.features import geometry_mask
 
-    from mining_pipeline.core.drone_survey import draft_outcrop_candidates
+    from mining_pipeline.core.terrain.drone_survey import draft_outcrop_candidates
 
     shape = (60, 60)
     slope = np.full(shape, 5.0)
@@ -575,7 +576,7 @@ def test_outcrop_draft_returns_nothing_rather_than_something(tmp_path):
     every survey whether or not any rock is exposed, which manufactures a result.
     """
 
-    from mining_pipeline.core.drone_survey import draft_outcrop_candidates
+    from mining_pipeline.core.terrain.drone_survey import draft_outcrop_candidates
 
     shape = (30, 30)
     outcrops = draft_outcrop_candidates(
@@ -597,7 +598,7 @@ def test_phase05_declares_every_publishable_file_it_writes(project, monkeypatch)
     fixture to keep in sync with whatever the phase produces next.
     """
 
-    from mining_pipeline.core.run_artifacts import is_publishable_relative
+    from mining_pipeline.core.datasets.run_artifacts import is_publishable_relative
 
     config, register, work = project
     campaign = _campaign(work / "campaign")

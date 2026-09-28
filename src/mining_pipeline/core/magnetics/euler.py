@@ -184,7 +184,7 @@ def write_euler_solutions(output_dir: Path, prefix: str, epsg: int, frame) -> Pa
 
     import geopandas as gpd
 
-    from mining_pipeline.core import vector_io
+    from mining_pipeline.core.spatial import vector_io
 
     if frame is None or len(frame) == 0:
         return None

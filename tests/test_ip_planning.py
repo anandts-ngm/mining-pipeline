@@ -12,7 +12,6 @@ from pypdf import PdfReader
 from shapely import affinity
 from shapely.geometry import Point, box
 
-from mining_pipeline.core.ip.plan_workflow import assess_targets, execute
 from mining_pipeline.core.ip.planning import (
     PlanSettings,
     coverage_audit,
@@ -21,6 +20,7 @@ from mining_pipeline.core.ip.planning import (
     electrode_stations,
     true_flags,
 )
+from mining_pipeline.engine.workflows.ip_plan import assess_targets, execute
 
 
 def frame(rows):

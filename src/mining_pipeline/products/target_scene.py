@@ -21,7 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from mining_pipeline.core.vector_io import to_target_crs
+from mining_pipeline.core.spatial.vector_io import to_target_crs
 
 __all__ = [
     "TargetScene",

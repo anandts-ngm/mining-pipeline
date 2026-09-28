@@ -7,7 +7,7 @@ import rasterio
 from affine import Affine
 from PIL import Image
 
-from mining_pipeline.core import color_ramps
+from mining_pipeline.products import color_ramps
 from mining_pipeline.products.scene_surfaces import raster_surface
 
 

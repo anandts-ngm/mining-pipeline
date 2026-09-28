@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 from pypdf import PdfWriter
 
-from mining_pipeline.core import pdf_map
+from mining_pipeline.products import pdf_map
 
 
 def write_report(data, output: Path, *, points):

@@ -6,7 +6,7 @@ import textwrap
 
 from PIL import Image
 
-from mining_pipeline.core import pdf_map
+from mining_pipeline.products import pdf_map
 
 
 def write_report(output, *, holes, metadata, images):

@@ -6,15 +6,15 @@ from contextlib import closing
 
 import pytest
 
-from mining_pipeline.core.deliverables import sha256_of
-from mining_pipeline.core.delivery_refresh import (
-    atomic_bytes,
+from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.engine.publication.deliverables import sha256_of
+from mining_pipeline.engine.publication.delivery_refresh import (
     clone_delivery,
     contained,
     seal_refresh,
 )
-from mining_pipeline.core.qgis_merge import add_group
-from mining_pipeline.core.qgis_project import QgzLayer, read_qgz_layers, write_layered_qgz
+from mining_pipeline.products.qgis_merge import add_group
+from mining_pipeline.products.qgis_project import QgzLayer, read_qgz_layers, write_layered_qgz
 from mining_pipeline.products.scene_update import SceneDocument, update_overlays
 
 

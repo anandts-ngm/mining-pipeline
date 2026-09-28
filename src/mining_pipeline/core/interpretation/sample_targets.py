@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from mining_pipeline.core.vector_io import to_target_crs
+from mining_pipeline.core.spatial.vector_io import to_target_crs
 
 __all__ = [
     "DEFAULT_CELL_M",
@@ -275,7 +275,7 @@ def write_sample_targets(
     import numpy as np
     import rasterio
 
-    from mining_pipeline.core.geochem import background_fence
+    from mining_pipeline.core.geochemistry.geochem import background_fence
 
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)

@@ -4,23 +4,17 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-from mining_pipeline.core import (
-    drone_survey,
-    magnetic_processing,
-    pdf_map,
-    processed_geophysics,
-    qgis_project,
-    sample_ids,
-    soil_grid,
-    target_integration,
-    vector_io,
-)
-from mining_pipeline.core.ingestion import IngestFailure
+from mining_pipeline.core.datasets.ingestion import IngestFailure
+from mining_pipeline.core.geochemistry import sample_ids, soil_grid
+from mining_pipeline.core.interpretation import processed_geophysics, target_integration
+from mining_pipeline.core.magnetics import processing as magnetic_processing
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 from mining_pipeline.core.magnetics.support import CampaignSupport
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
+from mining_pipeline.core.spatial import vector_io
+from mining_pipeline.core.terrain import drone_survey
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
-from mining_pipeline.products import report_docx
+from mining_pipeline.products import pdf_map, qgis_project, report_docx
 
 if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
     import geopandas as gpd

@@ -4,7 +4,8 @@ import numpy as np
 import pytest
 from pyproj import CRS
 
-from mining_pipeline.core import drone_survey, toolchain
+from mining_pipeline.core import toolchain
+from mining_pipeline.core.terrain import drone_survey
 
 
 def test_gdal_override_accepts_a_directory_and_can_be_disabled(tmp_path, monkeypatch):

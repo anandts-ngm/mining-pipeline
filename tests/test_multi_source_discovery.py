@@ -7,7 +7,8 @@ import shutil
 import numpy as np
 import pytest
 
-from mining_pipeline.core import delivered_vectors, historical_workings
+from mining_pipeline.core.drilling import historical_workings
+from mining_pipeline.core.interpretation import delivered_vectors
 from mining_pipeline.core.magnetics import acquisition
 
 

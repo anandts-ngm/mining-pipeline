@@ -14,7 +14,7 @@ def process(
     input_root: Path | None = typer.Option(None, exists=True, file_okay=False),
 ) -> None:
     """Write samples, controls, screening, styled GeoPackage, QGIS and PDF from a campaign."""
-    from mining_pipeline.core.pxrf_campaign import load_spec, process_campaign
+    from mining_pipeline.core.geochemistry.pxrf_campaign import load_spec, process_campaign
     from mining_pipeline.products.pxrf import write_delivery
 
     try:
@@ -34,12 +34,16 @@ def refresh(
     input_root: Path | None = typer.Option(None, exists=True, file_okay=False),
 ) -> None:
     """Add pXRF products and layers to a new copy of a completed delivery; retain its models."""
-    from mining_pipeline.core.delivery_refresh import clone_delivery, contained, seal_refresh
-    from mining_pipeline.core.pxrf_campaign import load_spec, process_campaign
-    from mining_pipeline.core.pxrf_campaign.contracts import RefreshSpec
-    from mining_pipeline.core.qgis_merge import add_group
-    from mining_pipeline.core.qgis_project import read_qgz_layers
+    from mining_pipeline.core.geochemistry.pxrf_campaign import load_spec, process_campaign
+    from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import RefreshSpec
+    from mining_pipeline.engine.publication.delivery_refresh import (
+        clone_delivery,
+        contained,
+        seal_refresh,
+    )
     from mining_pipeline.products.pxrf import scene_overlays, write_delivery
+    from mining_pipeline.products.qgis_merge import add_group
+    from mining_pipeline.products.qgis_project import read_qgz_layers
     from mining_pipeline.products.scene_update import update_overlays
     from mining_pipeline.strict_json import load_json
 

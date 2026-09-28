@@ -5,7 +5,7 @@ from pathlib import Path
 import geopandas as gpd
 from shapely.geometry import Point, Polygon, box
 
-from mining_pipeline.core import field_deliveries
+from mining_pipeline.core.interpretation import field_deliveries
 
 
 def _write(path, geometries, **columns):

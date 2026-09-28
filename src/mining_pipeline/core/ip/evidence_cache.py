@@ -10,14 +10,14 @@ from typing import Any, TypedDict
 
 import geopandas as gpd
 
-from mining_pipeline.core.environment_identity import computation_identity
+from mining_pipeline.core.datasets.environment_identity import computation_identity
 
 
 def numerical_identity():
     return computation_identity(
         (
-            "mining_pipeline.core.aster_spectral",
-            "mining_pipeline.core.aster_geology",
+            "mining_pipeline.core.remote_sensing.aster_spectral",
+            "mining_pipeline.core.remote_sensing.aster_geology",
         )
     )
 

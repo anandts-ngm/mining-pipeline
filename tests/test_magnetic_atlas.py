@@ -11,9 +11,8 @@ import pytest
 import rasterio
 from affine import Affine
 
-from mining_pipeline.core import pdf_map
 from mining_pipeline.core.magnetics import anomalies
-from mining_pipeline.products import magnetic_atlas
+from mining_pipeline.products import magnetic_atlas, pdf_map
 
 EPSG = 32647
 SPACING = 10.0
@@ -177,7 +176,7 @@ def context_layers(tmp_path):
     # The real package also carries a plain attribute table (no geometry); it must be skipped.
     import pandas as pd
 
-    from mining_pipeline.core import vector_io
+    from mining_pipeline.core.spatial import vector_io
 
     vector_io.write_attribute_table(
         pd.DataFrame({"utga_code": ["P1gd"], "note": ["legend row"]}), geology_path, "legend"
@@ -413,7 +412,7 @@ def test_atlas_with_registered_context_adds_imagery_ratio_and_geology_pages(
 def test_build_atlas_from_an_existing_deliverables_folder(tmp_path, boundary, lines):
     import geopandas as gpd
 
-    from mining_pipeline.core import vector_io
+    from mining_pipeline.core.spatial import vector_io
 
     prefix = "XV022954_Test"
     grids = _synthetic_grids()
@@ -634,10 +633,10 @@ def test_deliverable_projects_never_link_the_raw_archive(tmp_path):
     import geopandas as gpd
     from shapely.geometry import box
 
-    from mining_pipeline.core import vector_io
     from mining_pipeline.core.magnetics.contracts import CampaignStatus
-    from mining_pipeline.core.qgis_project import read_qgz_layers
+    from mining_pipeline.core.spatial import vector_io
     from mining_pipeline.products import magnetics as magnetic_products
+    from mining_pipeline.products.qgis_project import read_qgz_layers
 
     archive = tmp_path / "raw_archive"
     archive.mkdir()
@@ -996,7 +995,7 @@ def test_composite_layers_get_a_finite_per_band_stretch_despite_undeclared_nan(t
         assert np.isfinite(low) and np.isfinite(high) and high > low
         assert 0.0 < low < high <= 0.36 * scale + 1e-6
     # And the style built from those limits is what the project writer accepts.
-    from mining_pipeline.core.qgis_project import rgb_style
+    from mining_pipeline.products.qgis_project import rgb_style
 
     assert rgb_style(band_limits=tuple(limits)).band_limits == tuple(limits)
 
@@ -1208,7 +1207,7 @@ def test_the_regional_plane_is_fitted_inside_each_block_not_across_the_gap_betwe
 def test_only_magnetic_interpretation_is_drawn_over_a_magnetic_field():
     """A licence-wide delivery brings twenty layers; nineteen of them bury the field."""
 
-    from mining_pipeline.core import delivered_vectors
+    from mining_pipeline.core.interpretation import delivered_vectors
 
     def layer(name, source_file):
         return delivered_vectors.DeliveredLayer(

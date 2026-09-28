@@ -1,0 +1,189 @@
+"""Raw acquisition parsing, independent of normalized storage and processing."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from mining_pipeline.core.geochemistry import sample_ids
+from mining_pipeline.core.geochemistry.pxrf_readers import classify_reading
+
+if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
+    pass
+
+
+class RockSamplingError(Exception):
+    """The workbook is not a readable sampling record."""
+
+
+_JOURNAL_COLUMNS: dict[str, str] = {
+    "Master Sample ID": "sample_id_raw",
+    "QA_QC": "qa_qc",
+    "Date": "date",
+    "Sampler": "sampler",
+    "Easting": "easting",
+    "Northing": "northing",
+    "RL": "elevation",
+    "Sample weight kg": "weight_kg",
+    "Sample mode (chip/channel)": "mode",
+    "Outcrop/trench ID": "outcrop_id",
+    "Channel width cm": "channel_width_cm",
+    "From m": "from_m",
+    "To m": "to_m",
+    "Length m": "length_m",
+    "Lithology": "lithology",
+    "Alteration": "alteration",
+    "Mineralization": "mineralization",
+    "Structural orientation": "structure",
+    "Continuity note": "continuity",
+    "Photo IDs": "photo_ids",
+    "Dispatch batch": "batch",
+    "Lab": "lab",
+    "Requested analysis": "requested_analysis",
+    "Checked by": "checked_by",
+    "Validation status": "validation_status",
+    "Remarks": "remarks",
+}
+
+
+_JOURNAL_SHEETS: tuple[tuple[str, str], ...] = (
+    ("06_Цэглэн", "Rock chip"),
+    ("07_Ховилон", "Channel"),
+)
+
+
+_JOURNAL_SHEET_ALIASES: tuple[tuple[str, str], ...] = (
+    ("01_rock_chip", "Rock chip"),
+    ("01_rock_channel", "Channel"),
+)
+
+
+_NUMERIC = (
+    "easting",
+    "northing",
+    "elevation",
+    "weight_kg",
+    "channel_width_cm",
+    "from_m",
+    "to_m",
+    "length_m",
+)
+
+
+_CSV_JOURNAL_COLUMNS: dict[str, str] = {
+    "sample_id": "sample_id_raw",
+    "easting": "easting",
+    "northing": "northing",
+    "utm_x": "easting",
+    "utm_y": "northing",
+    "height": "elevation",
+    "rl": "elevation",
+    "sample_type": "mode",
+    "rock_type": "lithology",
+    "lithology": "lithology",
+    "alteration": "alteration",
+    "mineralization": "mineralization",
+    "length_m": "length_m",
+    "description": "remarks",
+    "program_id": "batch",
+}
+
+
+def _header_row(frame, marker: str) -> int:
+    for index in range(min(8, len(frame))):
+        if any(str(value).strip() == marker for value in frame.iloc[index]):
+            return index
+    raise RockSamplingError(f"no header row carries {marker!r} in the first eight rows")
+
+
+def _read_sampling_journal(path: str | Path):
+    """Both journal sheets as one tidy register, one row per sample.
+
+    Adds ``sample_id`` (normalised), ``control_kind`` from the shared classifier - the journal
+    types its inline controls as ``Dub`` and by OREAS code - and ``source_sheet`` so a row can
+    be traced to the page it was written on.
+    """
+
+    import pandas as pd
+
+    path = Path(path)
+    if path.suffix.casefold() == ".csv":
+        try:
+            raw = pd.read_csv(path, low_memory=False)
+        except (OSError, UnicodeError, pd.errors.ParserError) as exc:
+            raise RockSamplingError(f"{path.name} is not a readable CSV journal") from exc
+        available = {str(column).strip().casefold(): column for column in raw.columns}
+        selected_columns = {
+            available[source]: target
+            for source, target in _CSV_JOURNAL_COLUMNS.items()
+            if source in available
+        }
+        required = {"sample_id_raw", "easting", "northing"}
+        missing = required - set(selected_columns.values())
+        if missing:
+            raise RockSamplingError(f"{path.name} lacks CSV journal columns {sorted(missing)}")
+        journal = raw[list(selected_columns)].rename(columns=selected_columns)
+        journal = journal.dropna(subset=["sample_id_raw"]).copy()
+        for column in _JOURNAL_COLUMNS.values():
+            if column not in journal.columns:
+                journal[column] = None
+        structure_columns = [
+            available[name] for name in ("strike", "dip_direction", "dip") if name in available
+        ]
+        if structure_columns:
+            journal["structure"] = raw.loc[journal.index, structure_columns].apply(
+                lambda row: "; ".join(
+                    f"{column}={value}"
+                    for column, value in row.items()
+                    if pd.notna(value) and str(value).strip()
+                ),
+                axis=1,
+            )
+        journal["source_sheet"] = "csv"
+        for column in _NUMERIC:
+            journal[column] = pd.to_numeric(journal[column], errors="coerce")
+        journal["sample_id"] = journal["sample_id_raw"].map(
+            lambda value: sample_ids.normalise(str(value))
+        )
+        journal["control_kind"] = journal["qa_qc"].map(lambda value: classify_reading(value).value)
+        return journal.reset_index(drop=True)
+    try:
+        with pd.ExcelFile(path) as workbook:
+            available = set(workbook.sheet_names)
+    except (OSError, ValueError) as exc:
+        raise RockSamplingError(f"{path.name} is not a readable workbook") from exc
+    selected = [item for item in _JOURNAL_SHEETS if item[0] in available]
+    if not selected:
+        selected = [item for item in _JOURNAL_SHEET_ALIASES if item[0] in available]
+    if not selected:
+        expected = ", ".join(
+            repr(sheet) for sheet, _ in (*_JOURNAL_SHEETS, *_JOURNAL_SHEET_ALIASES)
+        )
+        raise RockSamplingError(f"{path.name} has none of the sampling sheets {expected}")
+
+    frames = []
+    for sheet, default_mode in selected:
+        raw = pd.read_excel(path, sheet_name=sheet, header=None)
+        header = _header_row(raw, "Master Sample ID")
+        frame = pd.read_excel(path, sheet_name=sheet, header=header)
+        frame = frame[[c for c in frame.columns if str(c) in _JOURNAL_COLUMNS]]
+        frame = frame.rename(columns={c: _JOURNAL_COLUMNS[str(c)] for c in frame.columns})
+        frame = frame.dropna(subset=["sample_id_raw"])
+        for column in _JOURNAL_COLUMNS.values():
+            if column not in frame.columns:
+                frame[column] = None
+        frame["mode"] = frame["mode"].fillna(default_mode)
+        frame["source_sheet"] = sheet
+        frames.append(frame)
+    journal = pd.concat(frames, ignore_index=True)
+    for column in _NUMERIC:
+        journal[column] = pd.to_numeric(journal[column], errors="coerce")
+    # Excel hands back a column of Timestamps under `object` dtype when any cell is blank or
+    # text, and GDAL cannot type that - it fails writing the layer with "Cannot cast
+    # DatetimeArray to dtype timedelta64". The reader owns the dtype, so it settles it here
+    # rather than leaving every downstream writer to guess.
+    if "date" in journal.columns:
+        journal["date"] = pd.to_datetime(journal["date"], errors="coerce")
+    journal["sample_id"] = journal["sample_id_raw"].map(lambda v: sample_ids.normalise(str(v)))
+    journal["control_kind"] = journal["qa_qc"].map(lambda v: classify_reading(v).value)
+    return journal

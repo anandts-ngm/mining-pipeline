@@ -1,0 +1,243 @@
+{
+  "title": "Khetsuu Khutul - essential evidence and IP proposals",
+  "layers": [
+    {
+      "source": "./05_IP_Planning/IP_Survey_Plan.gpkg|layername=consolidated_ip_line",
+      "source_name": "Local IP profiles - 32 lines, 0.2-2 km",
+      "name": "Proposed IP profiles",
+      "group": "01 Proposals",
+      "visible": true
+    },
+    {
+      "source": "./05_IP_Planning/IP_Survey_Plan.gpkg|layername=target_assessment|subset=\"selected\" = 1",
+      "source_name": "Target hypotheses - support in attributes",
+      "name": "Supported targets",
+      "group": "01 Proposals",
+      "visible": true
+    },
+    {
+      "source": "./05_IP_Planning/IP_Survey_Plan.gpkg|layername=licence_boundary",
+      "source_name": "Licence boundary",
+      "name": "Licence boundary",
+      "group": "02 Boundaries",
+      "visible": true
+    },
+    {
+      "source": "./05_IP_Planning/IP_Survey_Plan.gpkg|layername=laboratory_sample",
+      "source_name": "All laboratory samples",
+      "name": "Laboratory samples",
+      "group": "03 Samples",
+      "visible": false
+    },
+    {
+      "source": "./05_IP_Planning/IP_Survey_Plan.gpkg|layername=laboratory_sample|subset=\"ip_metal_anomaly\" = 1 AND \"bedrock_sample\" = 1",
+      "source_name": "Bedrock metal-anomaly samples",
+      "name": "Bedrock metal anomalies",
+      "group": "03 Samples",
+      "visible": false
+    },
+    {
+      "source": "./04_Magnetics/Unified_Magnetics/XV022905_Khetsuu_Khutul_Phase11_Magnetic_Campaign_Data_v01.gpkg|layername=flight_lines",
+      "source_name": "Magnetic flight paths - 198 measured segments",
+      "name": "Magnetic survey paths",
+      "group": "04 Survey coverage",
+      "visible": false
+    },
+    {
+      "source": "./04_Magnetics/Unified_Magnetics/XV022905_Khetsuu_Khutul_Phase11_Magnetic_Campaign_Data_v01.gpkg|layername=coverage_gaps|subset=\"gap_type\" = 'unsurveyed_between_flight_blocks'",
+      "source_name": "No measured survey coverage - gaps (red)",
+      "name": "Magnetic coverage gaps",
+      "group": "04 Survey coverage",
+      "visible": false
+    },
+    {
+      "source": "./04_Magnetics/Unified_Magnetics/Unified_Raw_TMI_Measured_Cells.tif",
+      "source_name": "Unified raw TMI - all measured cells",
+      "name": "Raw TMI - measured cells (nT)",
+      "group": "05 Magnetics",
+      "visible": false
+    },
+    {
+      "source": "./04_Magnetics/Unified_Magnetics/XV022905_Khetsuu_Khutul_Phase11_Magnetic_Merged_residual_tmi_v01.tif",
+      "source_name": "Unified XV022905 Khetsuu Khutul Phase11 Magnetic Merged residual tmi v01",
+      "name": "Unified TMI anomaly (nT)",
+      "group": "05 Magnetics",
+      "visible": false
+    },
+    {
+      "source": "./04_Magnetics/Unified_Magnetics/XV022905_Khetsuu_Khutul_Phase11_Magnetic_reduced_to_pole_v01.tif",
+      "source_name": "Unified XV022905 Khetsuu Khutul Phase11 Magnetic reduced to pole v01",
+      "name": "Unified RTP (nT)",
+      "group": "05 Magnetics",
+      "visible": true
+    },
+    {
+      "source": "./05_IP_Planning/evidence/MagArrow_Tilt_Derivative.tif",
+      "source_name": "MagArrow tilt derivative (upward-positive, degrees)",
+      "name": "Tilt derivative (degrees)",
+      "group": "05 Magnetics",
+      "visible": false
+    },
+    {
+      "source": "./04_Magnetics/Unified_Magnetics/XV022905_Khetsuu_Khutul_Magnetic_Detailed_Maps/airborne_observed_tmi_interpolated.tif",
+      "source_name": "Unified Airborne Observed TMI anomaly (acquisition height) - interpolated grid (unsmoothed)",
+      "name": "Observed TMI anomaly - interpolated (nT)",
+      "group": "05 Magnetics",
+      "visible": false
+    },
+    {
+      "source": "./01_Geology/Regional_Geology/KH_Regional_Geology_Compilation_EPSG32646.gpkg|layername=faults_200k",
+      "source_name": "Faults - 1:200k map, Report 966 (1957), digitised",
+      "name": "Mapped faults - 1:200k",
+      "group": "06 Geology",
+      "visible": false
+    },
+    {
+      "source": "./01_Geology/Regional_Geology/KH_Regional_Geology_Compilation_EPSG32646.gpkg|layername=units_500k",
+      "source_name": "Geological units - 1:500k map (formation, rocks)",
+      "name": "Mapped geological units - 1:500k",
+      "group": "06 Geology",
+      "visible": false
+    },
+    {
+      "source": "./05_IP_Planning/IP_Survey_Plan.gpkg|layername=aster_structure",
+      "source_name": "Structure - ASTER lineament hypotheses",
+      "name": "ASTER lineaments",
+      "group": "07 ASTER remote sensing",
+      "visible": false
+    },
+    {
+      "source": "./05_IP_Planning/IP_Survey_Plan.gpkg|layername=aster_mineralization",
+      "source_name": "Mineralization - spectral indicators",
+      "name": "ASTER mineralization indicators",
+      "group": "07 ASTER remote sensing",
+      "visible": false
+    },
+    {
+      "source": "./05_IP_Planning/IP_Survey_Plan.gpkg|layername=geological_mapping",
+      "source_name": "Integrated domains - lithology base and evidence attributes",
+      "name": "Integrated ASTER interpretation",
+      "group": "07 ASTER remote sensing",
+      "visible": false
+    },
+    {
+      "source": "./05_IP_Planning/IP_Survey_Plan.gpkg|layername=field_geology_observation",
+      "source_name": "Field geological observations",
+      "name": "Field geological observations",
+      "group": "06 Geology",
+      "visible": false
+    },
+    {
+      "source": "./05_IP_Planning/IP_Survey_Plan.gpkg|layername=aster_alteration",
+      "source_name": "Alteration - spectral groups",
+      "name": "ASTER alteration",
+      "group": "07 ASTER remote sensing",
+      "visible": false
+    },
+    {
+      "source": "./04_Magnetics/inversion/block_MAG_B10/block_MAG_B10_Inversion_Bodies_v01.gpkg|layername=inversion_bodies|subset=\"body\" = 'block_MAG_B10_mvi_amplitude_p90_Body_v01'",
+      "source_name": "block_MAG_B10: mvi_amplitude p90 body (3D)",
+      "name": "MAG_B10 MVI bodies - p90 (earlier inversion)",
+      "group": "07 3D models",
+      "visible": false
+    },
+    {
+      "source": "./04_Magnetics/inversion/block_MAG_B12/block_MAG_B12_Inversion_Bodies_v01.gpkg|layername=inversion_bodies|subset=\"body\" = 'block_MAG_B12_mvi_amplitude_p90_Body_v01'",
+      "source_name": "block_MAG_B12: mvi_amplitude p90 body (3D)",
+      "name": "MAG_B12 MVI bodies - p90 (earlier inversion)",
+      "group": "07 3D models",
+      "visible": false
+    },
+    {
+      "source": "./04_Magnetics/inversion/block_MAG_B13/block_MAG_B13_Inversion_Bodies_v01.gpkg|layername=inversion_bodies|subset=\"body\" = 'block_MAG_B13_mvi_amplitude_p90_Body_v01'",
+      "source_name": "block_MAG_B13: mvi_amplitude p90 body (3D)",
+      "name": "MAG_B13 MVI bodies - p90 (earlier inversion)",
+      "group": "07 3D models",
+      "visible": false
+    },
+    {
+      "source": "./04_Magnetics/inversion/block_MAG_B15/block_MAG_B15_Inversion_Bodies_v01.gpkg|layername=inversion_bodies|subset=\"body\" = 'block_MAG_B15_mvi_amplitude_p90_Body_v01'",
+      "source_name": "block_MAG_B15: mvi_amplitude p90 body (3D)",
+      "name": "MAG_B15 MVI bodies - p90 (earlier inversion)",
+      "group": "07 3D models",
+      "visible": false
+    },
+    {
+      "source": "./04_Magnetics/inversion/block_MAG_B16/block_MAG_B16_Inversion_Bodies_v01.gpkg|layername=inversion_bodies|subset=\"body\" = 'block_MAG_B16_mvi_amplitude_p90_Body_v01'",
+      "source_name": "block_MAG_B16: mvi_amplitude p90 body (3D)",
+      "name": "MAG_B16 MVI bodies - p90 (earlier inversion)",
+      "group": "07 3D models",
+      "visible": false
+    },
+    {
+      "source": "./04_Magnetics/inversion/block_MAG_B17/block_MAG_B17_Inversion_Bodies_v01.gpkg|layername=inversion_bodies|subset=\"body\" = 'block_MAG_B17_mvi_amplitude_p90_Body_v01'",
+      "source_name": "block_MAG_B17: mvi_amplitude p90 body (3D)",
+      "name": "MAG_B17 MVI bodies - p90 (earlier inversion)",
+      "group": "07 3D models",
+      "visible": false
+    },
+    {
+      "source": "./03_Drone_Terrain/XV022905_Khetsuu_Khutul_Ortho_Previews_Display_1m.tif",
+      "source_name": "Ortho Previews Display 1m",
+      "name": "Drone orthophoto preview",
+      "group": "08 Terrain and imagery",
+      "visible": false
+    },
+    {
+      "source": "./04_Magnetics/Unified_Magnetics/Terrain_Context.tif",
+      "source_name": "Unified Terrain DEM",
+      "name": "Terrain elevation",
+      "group": "08 Terrain and imagery",
+      "visible": false
+    }
+  ],
+  "themes": {
+    "Planning": [
+      "Proposed IP profiles",
+      "Supported targets",
+      "Licence boundary",
+      "Unified RTP (nT)"
+    ],
+    "Magnetics - TMI": [
+      "Proposed IP profiles",
+      "Supported targets",
+      "Licence boundary",
+      "Unified TMI anomaly (nT)"
+    ],
+    "Magnetics - RTP": [
+      "Proposed IP profiles",
+      "Supported targets",
+      "Licence boundary",
+      "Unified RTP (nT)"
+    ],
+    "Geology": [
+      "Proposed IP profiles",
+      "Supported targets",
+      "Licence boundary",
+      "Mapped geological units - 1:500k",
+      "Mapped faults - 1:200k"
+    ],
+    "Survey coverage": [
+      "Licence boundary",
+      "Magnetic survey paths",
+      "Magnetic coverage gaps",
+      "Drone orthophoto preview"
+    ],
+    "ASTER - integrated geology": [
+      "Licence boundary",
+      "Integrated ASTER interpretation"
+    ],
+    "ASTER - alteration": [
+      "Licence boundary",
+      "ASTER alteration"
+    ],
+    "ASTER - mineralization indicators": [
+      "Licence boundary",
+      "ASTER mineralization indicators"
+    ],
+    "ASTER - lineaments": [
+      "Licence boundary",
+      "ASTER lineaments"
+    ]
+  }
+}

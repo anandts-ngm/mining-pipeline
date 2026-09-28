@@ -9,7 +9,7 @@ import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
-from mining_pipeline.core import geochem_grid
+from mining_pipeline.core.geochemistry import geochem_grid
 
 EPSG = 32646
 

@@ -18,8 +18,7 @@ from typing import Any
 
 import numpy as np
 
-from mining_pipeline.core import color_ramps, pdf_map
-from mining_pipeline.core.geological_model import CAVEAT as CAVEAT_GEO
+from mining_pipeline.core.geology.geological_model import CAVEAT as CAVEAT_GEO
 from mining_pipeline.core.ip import CAVEAT as CAVEAT_IP
 from mining_pipeline.core.ip import POLE_POLE_DEPTH_FRACTION
 from mining_pipeline.core.magnetics import bodies as iso_bodies
@@ -27,6 +26,7 @@ from mining_pipeline.core.magnetics import euler as euler_module
 from mining_pipeline.core.magnetics import sections as section_module
 from mining_pipeline.core.magnetics import units
 from mining_pipeline.core.magnetics.anomalies import grid_axes
+from mining_pipeline.products import color_ramps, pdf_map
 
 PAGE_WIDTH, PAGE_HEIGHT = 842.0, 595.0
 LEGEND_X = 664.0
@@ -1587,7 +1587,7 @@ def rasterio_rowcol(transform, xs, ys):
 def _geomodel_section_page(
     model, subtitle, page_number, *, extent, terrain_of, collars, historical_records
 ):
-    from mining_pipeline.core import geological_model
+    from mining_pipeline.core.geology import geological_model
 
     content = _header(
         "Geological model (GemPy): cross-sections through the block", subtitle, page_number

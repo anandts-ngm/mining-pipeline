@@ -12,8 +12,8 @@ from pathlib import Path
 
 import numpy as np
 
-from mining_pipeline.core import pdf_map, qgis_project, raster_writers, vector_io
-from mining_pipeline.products import magnetic_maps, report_docx
+from mining_pipeline.core.spatial import raster_writers, vector_io
+from mining_pipeline.products import magnetic_maps, pdf_map, qgis_project, report_docx
 
 
 def write_rasters(output_dir, prefix, epsg, grids, transform, state, settings):
@@ -684,9 +684,26 @@ def write_qgis(
     import rasterio
 
     from mining_pipeline.core.magnetics import bodies as iso_bodies
+    from mining_pipeline.core.output_profile import OutputProfile
 
+    profile = OutputProfile(getattr(settings, "output_profile", OutputProfile.ESSENTIALS))
+    technical = profile == OutputProfile.TECHNICAL
     path = output_dir / f"{prefix}_Phase11_Magnetic_Interpretation.qgz"
-    detailed_layers = magnetic_maps.write_maps(output_dir, prefix, gpkg, rasters)
+    detailed_layers = (
+        magnetic_maps.write_maps(output_dir, prefix, gpkg, rasters)
+        if technical
+        else magnetic_maps.write_essential_maps(output_dir, prefix, gpkg, rasters)
+    )
+    if not technical:
+        rasters = tuple(
+            item
+            for item in rasters
+            if any(
+                item.name.endswith(f"_{kind}_v01.tif")
+                for kind in ("residual_tmi", "reduced_to_pole", "tilt_derivative")
+            )
+        )
+        inversion_outputs = tuple(item for item in inversion_outputs if _is_bodies_package(item))
     inversion_packages = tuple(
         (item, _inversion_package_group(item))
         for item in inversion_outputs
@@ -703,9 +720,22 @@ def write_qgis(
     styled_layers = []
     gap_layers = []
     for layer in layers:
+        if (
+            not technical
+            and layer.group == "Magnetic campaign"
+            and layer.source.partition("|layername=")[2]
+            not in {
+                "licence_boundary",
+                "flight_lines",
+                "ground_magnetic_lines",
+                "coverage_gaps",
+            }
+        ):
+            continue
         if layer.source.endswith("|layername=coverage_gaps"):
             gap_layers.extend(_coverage_gap_qgis_layers(layer, gpkg))
-            styled_layers.append(replace(layer, visible=False, read_only=True))
+            if technical:
+                styled_layers.append(replace(layer, visible=False, read_only=True))
             continue
         if layer.name == "Magnetic Observations 10Hz":
             styled_layers.extend(
@@ -719,8 +749,8 @@ def write_qgis(
             # no geometry and the footprints are an ordinary 2D polygon layer.
             is_surface_layer = layer.source.endswith(f"|layername={iso_bodies.BODIES_LAYER}")
             if package is not None and _is_bodies_package(package) and is_surface_layer:
-                styled_layers.extend(_body_qgis_layers(layer, package))
-            else:
+                styled_layers.extend(_body_qgis_layers(layer, package, output_profile=profile))
+            elif technical:
                 styled_layers.append(replace(layer, read_only=True))
             continue
         if layer.group != "3D inversion voxels" or layer.geometry != "Point":
@@ -755,14 +785,15 @@ def write_qgis(
             )
     layers = styled_layers
     layers.extend(_followup_qgis_layers(path, output_dir, prefix))
-    layers.extend(_ip_qgis_layers(path, output_dir, prefix))
+    layers.extend(_ip_qgis_layers(path, output_dir, prefix, output_profile=profile))
     layers.extend(_delivered_qgis_layers(path, output_dir, prefix))
-    layers.extend(_euler_qgis_layers(path, output_dir, prefix))
-    layers.extend(_sections_qgis_layers(path, output_dir, prefix))
     layers.extend(_historical_qgis_layers(path, output_dir, prefix))
-    layers.extend(_ip_inversion_qgis_layers(path, output_dir, prefix))
-    layers.extend(_ip_3d_qgis_layers(path, output_dir, prefix))
     layers.extend(_geomodel_qgis_layers(path, output_dir, prefix))
+    if technical:
+        layers.extend(_euler_qgis_layers(path, output_dir, prefix))
+        layers.extend(_sections_qgis_layers(path, output_dir, prefix))
+        layers.extend(_ip_inversion_qgis_layers(path, output_dir, prefix))
+        layers.extend(_ip_3d_qgis_layers(path, output_dir, prefix))
     inversion_rasters = tuple(item for item in inversion_outputs if item.suffix == ".tif")
     for raster in reversed((*rasters, *inversion_rasters)):
         with rasterio.open(raster) as dataset:
@@ -794,12 +825,18 @@ def write_qgis(
                     if raster in inversion_rasters
                     else f"{status.value.replace('_', ' ').title()} magnetic products"
                 ),
-                visible=not detailed_layers and _field_layer_visible(raster, rasters),
+                visible=(not technical or not detailed_layers)
+                and _field_layer_visible(raster, rasters),
                 read_only=True,
             ),
         )
-    layers = [*gap_layers, *detailed_layers, *layers]
-    layers.extend(_context_qgis_layers(context, path))
+    if not technical:
+        overlays = [layer for layer in layers if layer.provider != "gdal"]
+        fields = [layer for layer in layers if layer.provider == "gdal"]
+        layers = [*gap_layers, *overlays, *detailed_layers, *fields]
+    else:
+        layers = [*gap_layers, *detailed_layers, *layers]
+    layers.extend(_context_qgis_layers(context, path, output_profile=profile))
     if dem_path is None:
         # Ground-only campaigns resolve no processing DEM, but the register still names an
         # elevation model; it is the same surface the atlas hillshades.
@@ -886,7 +923,7 @@ def _hex_colour(colour) -> str:
 def _geomodel_qgis_layers(project_path: Path, output_dir, prefix: str):
     """The implicit geological model: bedrock raster, unit surfaces in 3-D, its inputs and the drill check."""
 
-    from mining_pipeline.core import geological_model
+    from mining_pipeline.core.geology import geological_model
 
     model = geological_model.load_geological_model(Path(output_dir), prefix)
     if model is None or model.geopackage is None:
@@ -1144,7 +1181,7 @@ def _historical_qgis_layers(project_path: Path, output_dir, prefix: str):
     exploration at once; the maps open unticked because they cover the field images.
     """
 
-    from mining_pipeline.core import historical_workings
+    from mining_pipeline.core.drilling import historical_workings
 
     support = historical_workings.load_historical_workings(Path(output_dir), prefix)
     if support is None or support.geopackage is None:
@@ -1298,7 +1335,7 @@ def _delivered_qgis_layers(project_path: Path, output_dir, prefix: str):
     zero) where the layer carries line-style codes, a palette otherwise.
     """
 
-    from mining_pipeline.core import delivered_vectors
+    from mining_pipeline.core.interpretation import delivered_vectors
 
     support = delivered_vectors.load_delivered_vectors(Path(output_dir), prefix)
     if support is None or support.geopackage is None:
@@ -1348,7 +1385,7 @@ def _delivered_qgis_layers(project_path: Path, output_dir, prefix: str):
     return tuple(styled)
 
 
-def _ip_qgis_layers(project_path: Path, output_dir, prefix: str):
+def _ip_qgis_layers(project_path: Path, output_dir, prefix: str, *, output_profile="technical"):
     """Acquired IP lines, stations and the delivered model blocks, when the folder holds them."""
 
     from mining_pipeline.core import ip_survey
@@ -1357,6 +1394,19 @@ def _ip_qgis_layers(project_path: Path, output_dir, prefix: str):
     if not package.is_file():
         return ()
     layers, _extent = qgis_project.layers_from_geopackages(project_path, ((package, IP_GROUP),))
+    from mining_pipeline.core.output_profile import OutputProfile
+
+    if OutputProfile(output_profile) == OutputProfile.ESSENTIALS:
+        return tuple(
+            replace(
+                layer,
+                name="Acquired IP lines",
+                read_only=True,
+                symbol=qgis_project.line_symbol("115,25,140,255", 0.5, dash=True),
+            )
+            for layer in layers
+            if layer.source.rpartition("layername=")[2] == ip_survey.LINE_LAYER
+        )
     lines: list = []
     stations: list = []
     blocks: list = []
@@ -1456,7 +1506,7 @@ def _followup_qgis_layers(project_path: Path, output_dir, prefix: str):
     return tuple(styled)
 
 
-def _body_qgis_layers(layer, package: Path):
+def _body_qgis_layers(layer, package: Path, *, output_profile="technical"):
     """One QGIS layer per smooth body, drawn as a solid surface in the 3D map.
 
     Colours follow the scene and the atlas (body order within the scope). The tightest level of
@@ -1469,6 +1519,24 @@ def _body_qgis_layers(layer, package: Path):
 
     with fiona.open(package, layer=iso_bodies.BODIES_LAYER) as source:
         rows = [dict(feature["properties"]) for feature in source]
+    from mining_pipeline.core.output_profile import OutputProfile
+
+    if OutputProfile(output_profile) == OutputProfile.ESSENTIALS:
+        quantities = {str(row.get("quantity")) for row in rows}
+        preferred = (
+            "mvi_amplitude"
+            if "mvi_amplitude" in quantities
+            else "chargeability"
+            if "chargeability" in quantities
+            else "susceptibility"
+        )
+        rows = [
+            row
+            for row in rows
+            if row.get("quantity") == preferred
+            and str(row.get("level_kind") or "percentile") == "percentile"
+            and float(row.get("percentile") or 0) == 90
+        ]
     tightest: dict[str, float] = {}
     for row in rows:
         if str(row.get("level_kind") or "percentile") != "percentile":
@@ -1551,7 +1619,7 @@ def _relative_source(target, project_path: Path) -> str:
         return str(Path(target)).replace("\\", "/")
 
 
-def _context_qgis_layers(context, project_path: Path) -> list:
+def _context_qgis_layers(context, project_path: Path, *, output_profile="technical") -> list:
     """Registered satellite, alteration and geology layers, bottom of the tree and mostly unticked.
 
     The satellite composite is ticked so the project opens over imagery; the eight ASTER ratios and
@@ -1562,13 +1630,16 @@ def _context_qgis_layers(context, project_path: Path) -> list:
         return []
     import rasterio
 
+    from mining_pipeline.core.output_profile import OutputProfile
+
+    technical = OutputProfile(output_profile) == OutputProfile.TECHNICAL
     layers = []
     basemap = getattr(context, "basemap", None)
     composites = [
         (str(getattr(context, "basemap_title", "Satellite composite")), basemap, True),
         *((str(title), path, False) for title, path in getattr(context, "composites", ())),
     ]
-    for title, source, primary in composites:
+    for title, source, primary in composites if technical else composites[:1]:
         if source is None or not Path(source).is_file():
             continue
         try:
@@ -1599,7 +1670,7 @@ def _context_qgis_layers(context, project_path: Path) -> list:
                 read_only=True,
             )
         )
-    for title, raster in getattr(context, "rasters", ()):
+    for title, raster in getattr(context, "rasters", ()) if technical else ():
         if not Path(raster).is_file():
             continue
         try:
@@ -1685,7 +1756,7 @@ def _raster_order_key(path: Path) -> tuple[int, int, str]:
 
 
 def rebuild_qgis_from_deliverables(
-    directory, *, project_name: str, epsg: int, dem_path=None, context=None
+    directory, *, project_name: str, epsg: int, dem_path=None, context=None, output_profile=None
 ) -> Path:
     """Regenerate a finished campaign folder's QGIS project from the files it holds.
 
@@ -1719,7 +1790,8 @@ def rebuild_qgis_from_deliverables(
         status = CampaignStatus(str(manifest.get("status")))
     except ValueError:
         status = CampaignStatus.PROVISIONAL_NON_SCORING
-    settings = manifest.get("settings")
+    settings = manifest.get("settings") or {}
+    profile = output_profile or settings.get("output_profile", "essentials")
     percentile = 25.0
     if isinstance(settings, dict):
         percentile = float(settings.get("voxel_min_sensitivity_percentile") or 25.0)
@@ -1732,7 +1804,10 @@ def rebuild_qgis_from_deliverables(
         rasters,
         inversion_outputs,
         status,
-        SimpleNamespace(voxel_min_sensitivity_percentile=percentile),
+        SimpleNamespace(
+            voxel_min_sensitivity_percentile=percentile,
+            output_profile=profile,
+        ),
         dem_path=dem_path,
         dem_vertical_offset_m=iso_bodies.campaign_dem_vertical_offset(directory),
         context=context,
@@ -1744,6 +1819,7 @@ def rebuild_qgis_from_deliverables(
             for path in (project, *magnetic_maps.output_files(directory, prefix))
         }
     )
+    manifest["presentation_profile"] = profile
     write_manifest(manifests[0], manifest)
     return project
 

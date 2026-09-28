@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.core import geochem
+from mining_pipeline.core.geochemistry import geochem
 
 
 def test_reverse_km_retains_censored_mass_and_handles_tied_detection_limits():

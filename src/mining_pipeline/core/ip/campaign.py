@@ -43,8 +43,8 @@ def process(
 ):
     import json
 
-    from mining_pipeline.core.magnetic_processing import resolve_registered_support
     from mining_pipeline.core.magnetics.bodies import terrain_sampler
+    from mining_pipeline.core.magnetics.processing import resolve_registered_support
 
     if section_settings is None and volume_settings is None:
         raise ValueError("Select sections, 3-D, or both")

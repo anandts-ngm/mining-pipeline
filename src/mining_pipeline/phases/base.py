@@ -12,19 +12,19 @@ from pathlib import Path
 from typing import Literal
 
 from mining_pipeline.config import InputRecord, ProjectConfig
-from mining_pipeline.core import naming, paths
-from mining_pipeline.core.evidence_manifest import (
+from mining_pipeline.core.datasets import naming, paths
+from mining_pipeline.core.datasets.ingestion import IngestFailure
+from mining_pipeline.core.datasets.run_artifacts import RunOutputArtifact
+from mining_pipeline.core.execution_policy import ExecutionMode
+from mining_pipeline.core.gates import GateDecision, evaluate_gate
+from mining_pipeline.core.qaqc import Decision, QAQCReport
+from mining_pipeline.engine.storage.evidence_manifest import (
     EvidenceExecutionMode,
     EvidenceRole,
     PhaseEvidenceProduct,
     ResolvedEvidence,
 )
-from mining_pipeline.core.execution_policy import ExecutionMode
-from mining_pipeline.core.gates import GateDecision, evaluate_gate
-from mining_pipeline.core.ingestion import IngestFailure
-from mining_pipeline.core.qaqc import Decision, QAQCReport
-from mining_pipeline.core.run_artifacts import RunOutputArtifact
-from mining_pipeline.core.run_storage import RunStorageError
+from mining_pipeline.engine.storage.run_storage import RunStorageError
 
 Mode = Literal["build", "orchestrate"]
 
@@ -417,7 +417,7 @@ class Phase(ABC):
                     valid = raster.width > 0 and raster.height > 0 and raster.count > 0
                     return valid, f"{raster.width}x{raster.height}, {raster.count} band(s)"
             if suffix == ".qgz":
-                from mining_pipeline.core import qgis_project
+                from mining_pipeline.products import qgis_project
 
                 layers = qgis_project.read_qgz_layers(path)
                 missing = []

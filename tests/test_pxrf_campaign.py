@@ -15,8 +15,8 @@ import pytest
 from pypdf import PdfReader
 from typer.testing import CliRunner
 
-from mining_pipeline.core.pxrf_campaign import load_spec, process_campaign
-from mining_pipeline.core.pxrf_campaign.contracts import (
+from mining_pipeline.core.geochemistry.pxrf_campaign import load_spec, process_campaign
+from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import (
     CampaignSpec,
     Population,
     Source,

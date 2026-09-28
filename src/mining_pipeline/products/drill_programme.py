@@ -8,8 +8,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.core import qgis_project
 from mining_pipeline.core.magnetics import bodies
+from mining_pipeline.products import qgis_project
 
 
 def _sections(output, holes, profiles, volumes):
@@ -84,7 +84,7 @@ def write_delivery(
     from rasterio.windows import transform as window_transform
     from shapely.geometry import LineString, Point
 
-    from mining_pipeline.core.drillholes import downhole_position
+    from mining_pipeline.core.drilling.drillholes import downhole_position
     from mining_pipeline.core.drilling.planning import intervals
 
     epsg = metadata["epsg"]

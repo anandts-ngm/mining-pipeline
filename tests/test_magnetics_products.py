@@ -299,7 +299,7 @@ def test_smooth_pair_history_and_constraints_on_the_synthetic_block(tmp_path):
     from simpeg import maps
     from simpeg.potential_fields import magnetics
 
-    from mining_pipeline.core.magnetics.inversion import (
+    from mining_pipeline.engine.workflows.magnetic_inversion import (
         _scalar_inversion,
         _survey,
         _vector_inversion,

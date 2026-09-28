@@ -17,11 +17,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from mining_pipeline.core import field_mapping, pdf_map, pxrf, qgis_project, vector_io
-from mining_pipeline.core.ingestion import IngestFailure
+from mining_pipeline.core.datasets.ingestion import IngestFailure
+from mining_pipeline.core.geochemistry import pxrf
+from mining_pipeline.core.geology import field_mapping
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
+from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
-from mining_pipeline.products import report_docx
+from mining_pipeline.products import pdf_map, qgis_project, report_docx
 
 
 class Phase06DataError(Exception):

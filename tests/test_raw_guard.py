@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 
 import mining_pipeline
-from mining_pipeline.core import paths, raw_guard, run_artifacts
-from mining_pipeline.core.raw_guard import RawReadOnlyError
+from mining_pipeline.core.datasets import paths, raw_guard, run_artifacts
+from mining_pipeline.core.datasets.raw_guard import RawReadOnlyError
 
 
 def test_open_raw_refuses_write_modes(tmp_path):

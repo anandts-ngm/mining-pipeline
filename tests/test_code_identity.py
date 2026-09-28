@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from mining_pipeline.engine.code_identity import (
+from mining_pipeline.core.datasets.code_identity import (
     CODE_IDENTITY_ALGORITHM,
     scoped_code_digest,
     static_dependency_records,

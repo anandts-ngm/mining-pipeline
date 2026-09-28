@@ -7,15 +7,17 @@ from pathlib import Path, PurePosixPath
 import geopandas as gpd
 from shapely.geometry import Point
 
-from mining_pipeline.core import deliverables, qgis_project, vector_io
-from mining_pipeline.core.run_artifacts import RunOutputArtifact
+from mining_pipeline.core.datasets.run_artifacts import RunOutputArtifact
+from mining_pipeline.core.spatial import vector_io
+from mining_pipeline.engine.publication import deliverables
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase99_deliverables import Phase99Deliverables
+from mining_pipeline.products import qgis_project
 
 
 def test_phase99_packages_refreshed_previews_with_original_terrain(project, monkeypatch):
-    from mining_pipeline.core import results_imagery
-    from mining_pipeline.core.fingerprints import sha256_file
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
+    from mining_pipeline.engine.publication import results_imagery
     from tests.test_results_imagery import RUN, _fixture, _image
 
     config, register, work = project

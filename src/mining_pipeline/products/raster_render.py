@@ -26,7 +26,7 @@ from pathlib import Path
 
 import numpy as np
 
-from mining_pipeline.core import color_ramps
+from mining_pipeline.products import color_ramps
 
 __all__ = [
     "RenderedRaster",

@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from mining_pipeline.core import kompsat
+from mining_pipeline.core.remote_sensing import kompsat
 
 
 def _bundle(root: Path) -> dict[str, Path]:

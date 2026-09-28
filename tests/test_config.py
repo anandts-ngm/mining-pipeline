@@ -26,7 +26,7 @@ from mining_pipeline.config import (
     load_config,
     migrate_config_file,
 )
-from mining_pipeline.core.paths import PHASE_DIRS
+from mining_pipeline.core.datasets.paths import PHASE_DIRS
 
 
 def test_config_loads(project):
@@ -202,7 +202,7 @@ def test_register_accepts_portable_exact_relative_path(tmp_path):
 
 
 def test_manifest_rejects_duplicate_filename(tmp_path):
-    from mining_pipeline.core.ingest import load_manifest
+    from mining_pipeline.core.datasets.ingest import load_manifest
 
     m = tmp_path / "m.csv"
     m.write_text(

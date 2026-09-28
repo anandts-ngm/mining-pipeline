@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from mining_pipeline.core import vector_io
+from mining_pipeline.core.spatial import vector_io
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import geopandas as gpd

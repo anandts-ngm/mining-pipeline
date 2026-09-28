@@ -8,8 +8,9 @@ from pathlib import Path
 
 import numpy as np
 
-from mining_pipeline.core import qgis_project, vector_io
 from mining_pipeline.core.magnetics import cartography
+from mining_pipeline.core.spatial import vector_io
+from mining_pipeline.products import qgis_project
 
 
 def map_directory(output_dir, prefix):
@@ -70,6 +71,52 @@ def _observation_grids(directory, campaign_package, rasters, available):
             )
         outputs.append(destination)
     return outputs
+
+
+def write_essential_maps(output_dir, prefix, campaign_package, rasters):
+    """One measured-cell anomaly per acquisition scope; no additional gap filling or smoothing."""
+    import fiona
+    import rasterio
+
+    selected = [p for p in rasters if "_Merged_" not in p.name and "residual_tmi" in p.name]
+    if not selected:
+        return ()
+    directory = map_directory(output_dir, prefix)
+    directory.mkdir(parents=True, exist_ok=True)
+    measured = _observation_grids(
+        directory, campaign_package, selected, set(fiona.listlayers(campaign_package))
+    )
+    layers = []
+    for source in measured:
+        with rasterio.open(source) as dataset:
+            values = dataset.read(1, masked=True).filled(np.nan)
+        lo, hi = cartography.colour_limits(values)
+        layers.append(
+            qgis_project.QgzLayer(
+                name=f"{source.name.split('_')[0].title()} observed TMI anomaly - measured cells",
+                source=os.path.relpath(source, output_dir).replace("\\", "/"),
+                geometry="Raster",
+                provider="gdal",
+                group="Measured magnetics",
+                visible=False,
+                read_only=True,
+                raster_style=qgis_project.pseudocolor_style(lo, hi, ramp="spectral"),
+            )
+        )
+    (directory / "Map_Methods.json").write_text(
+        json.dumps(
+            {
+                "output_profile": "essentials",
+                "interpolation": "none; corrected measured-cell medians",
+                "fields": [p.name for p in measured],
+                "scientific_grids": "Original common-height grids retained separately",
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf8",
+    )
+    return tuple(layers)
 
 
 def write_maps(output_dir, prefix, campaign_package, rasters, *, max_gap_m=120.0, smoothing_m=25.0):

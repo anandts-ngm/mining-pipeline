@@ -19,8 +19,8 @@ from pydantic import (
     model_validator,
 )
 
-from mining_pipeline.core.fingerprints import sha256_bytes, sha256_value
-from mining_pipeline.core.run_artifacts import has_symlink_component
+from mining_pipeline.core.datasets.fingerprints import sha256_bytes, sha256_value
+from mining_pipeline.core.datasets.run_artifacts import has_symlink_component
 from mining_pipeline.strict_json import StrictJSONError, parse_json
 
 _PHASE_IDS = tuple(f"{value:02d}" for value in range(12)) + ("99",)

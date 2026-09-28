@@ -6,8 +6,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.core.magnetics import inversion
 from mining_pipeline.core.magnetics.contracts import CampaignSettings
+from mining_pipeline.engine.workflows import magnetic_inversion as inversion
 
 EPSG = 32649
 

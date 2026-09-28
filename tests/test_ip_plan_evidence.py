@@ -8,10 +8,14 @@ import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import MultiPolygon, Point, box
 
-from mining_pipeline.core.aster_spectral import calibrate, spectral_indices, toa_reflectance
 from mining_pipeline.core.ip.consolidation import consolidated_lines
 from mining_pipeline.core.ip.planning import PlanSettings, electrode_stations
 from mining_pipeline.core.magnetics.tilt import tilt_grid
+from mining_pipeline.core.remote_sensing.aster_spectral import (
+    calibrate,
+    spectral_indices,
+    toa_reflectance,
+)
 
 
 @pytest.mark.parametrize("with_alpha", [False, True])

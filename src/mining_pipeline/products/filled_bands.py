@@ -143,7 +143,7 @@ def write_filled_bands(
 ) -> Path:
     """Write the bands to ``gpkg`` and embed the style that makes them read as a surface."""
 
-    from mining_pipeline.core import qgis_project
+    from mining_pipeline.products import qgis_project
 
     gpkg = Path(gpkg)
     frame = bands.frame

@@ -6,7 +6,7 @@ import geopandas
 import pytest
 from shapely.geometry import Point, box
 
-from mining_pipeline.core import magnetic_processing
+from mining_pipeline.core.magnetics import processing as magnetic_processing
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 from mining_pipeline.core.magnetics.support import CampaignSupport, load_campaign_support
 

@@ -11,6 +11,7 @@ import numpy as np
 
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
 from mining_pipeline.core.magnetics.numerical_inversion import _full_model, _terrain_values
+from mining_pipeline.core.output_profile import OutputProfile
 
 
 def rebuild_scope(directory, frame, geometry, settings, dem):
@@ -86,59 +87,61 @@ def _write_qgis_products(
 ) -> tuple[Path, ...]:
     if scope_geometry is None or scope_geometry.is_empty:
         scope_geometry = frame.geometry.union_all().convex_hull
-    scalar_full = _full_model(mesh, active, scalar_model)
     mvi_amplitude = None if vector is None else np.linalg.norm(vector, axis=1)
-    mvi_full = None if mvi_amplitude is None else _full_model(mesh, active, mvi_amplitude)
-    model_sets = [("Scalar_Susceptibility", scalar_full, "SI")]
-    if mvi_full is not None:
-        model_sets.append(("MVI_Amplitude", mvi_full, "SI"))
-    if mvi_products is not None:
-        model_sets.append(
-            (
-                "MVI_Parallel",
-                _full_model(mesh, active, mvi_products["parallel_si"]),
-                "SI along field",
+    outputs = []
+    if OutputProfile(settings.output_profile) == OutputProfile.TECHNICAL:
+        scalar_full = _full_model(mesh, active, scalar_model)
+        mvi_full = None if mvi_amplitude is None else _full_model(mesh, active, mvi_amplitude)
+        model_sets = [("Scalar_Susceptibility", scalar_full, "SI")]
+        if mvi_full is not None:
+            model_sets.append(("MVI_Amplitude", mvi_full, "SI"))
+        if mvi_products is not None:
+            model_sets.append(
+                (
+                    "MVI_Parallel",
+                    _full_model(mesh, active, mvi_products["parallel_si"]),
+                    "SI along field",
+                )
+            )
+            model_sets.append(
+                (
+                    "MVI_Perpendicular",
+                    _full_model(mesh, active, mvi_products["perpendicular_si"]),
+                    "SI across field",
+                )
+            )
+        outputs.extend(
+            _write_depth_slices(
+                mesh,
+                model_sets,
+                frame,
+                scope_geometry,
+                output_dir,
+                scope,
+                settings,
+                dem_path,
+                context,
             )
         )
-        model_sets.append(
-            (
-                "MVI_Perpendicular",
-                _full_model(mesh, active, mvi_products["perpendicular_si"]),
-                "SI across field",
+        outputs.append(
+            _write_voxel_geopackage(
+                mesh,
+                active,
+                scalar_model,
+                scalar_sensitivity,
+                vector,
+                vector_sensitivity,
+                frame,
+                scope_geometry,
+                output_dir / f"{scope}_Inversion_Voxels_v01.gpkg",
+                depth_core_m,
+                settings,
+                dem_path,
+                context,
+                mvi_products=mvi_products,
+                doi_index=doi_index,
             )
         )
-    outputs = list(
-        _write_depth_slices(
-            mesh,
-            model_sets,
-            frame,
-            scope_geometry,
-            output_dir,
-            scope,
-            settings,
-            dem_path,
-            context,
-        )
-    )
-    outputs.append(
-        _write_voxel_geopackage(
-            mesh,
-            active,
-            scalar_model,
-            scalar_sensitivity,
-            vector,
-            vector_sensitivity,
-            frame,
-            scope_geometry,
-            output_dir / f"{scope}_Inversion_Voxels_v01.gpkg",
-            depth_core_m,
-            settings,
-            dem_path,
-            context,
-            mvi_products=mvi_products,
-            doi_index=doi_index,
-        )
-    )
     try:
         from mining_pipeline.core.magnetics import bodies
 
@@ -206,7 +209,7 @@ def _write_depth_slices(
     from affine import Affine
     from shapely.geometry import mapping
 
-    from mining_pipeline.core import raster_writers
+    from mining_pipeline.core.spatial import raster_writers
 
     cell = max(float(np.min(mesh.h_gridded)), settings.grid_spacing_m)
     xmin, ymin, xmax, ymax = scope_geometry.bounds
@@ -304,7 +307,7 @@ def _write_voxel_geopackage(
     import pandas as pd
     from shapely import contains_xy
 
-    from mining_pipeline.core import vector_io
+    from mining_pipeline.core.spatial import vector_io
 
     active_indices = np.flatnonzero(active)
     centres = mesh.cell_centers[active]

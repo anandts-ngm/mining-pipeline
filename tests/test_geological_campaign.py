@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 from shapely.geometry import box
 
-from mining_pipeline.core.geological_campaign import materialize, source_files
+from mining_pipeline.core.geology.geological_campaign import materialize, source_files
 
 
 def test_temporal_scenes_form_one_evidence_footprint_and_verify_delivered_inputs(tmp_path):

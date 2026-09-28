@@ -5,9 +5,10 @@ from pathlib import Path
 import geopandas as gpd
 import pandas as pd
 
-from mining_pipeline.core import qgis_project, vector_io
-from mining_pipeline.core.deliverables import sha256_of
-from mining_pipeline.core.pxrf_campaign.workflow import CampaignData
+from mining_pipeline.core.datasets.fingerprints import sha256_file as sha256_of
+from mining_pipeline.core.geochemistry.pxrf_campaign.workflow import CampaignData
+from mining_pipeline.core.spatial import vector_io
+from mining_pipeline.products import qgis_project
 from mining_pipeline.strict_json import dump_json
 
 

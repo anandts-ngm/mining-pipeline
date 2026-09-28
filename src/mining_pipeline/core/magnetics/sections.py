@@ -231,7 +231,7 @@ def write_sections(output_dir: Path, prefix: str, epsg: int, sections) -> Path |
 
     import geopandas as gpd
 
-    from mining_pipeline.core import vector_io
+    from mining_pipeline.core.spatial import vector_io
 
     if not sections:
         return None

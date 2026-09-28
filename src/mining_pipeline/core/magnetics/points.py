@@ -80,16 +80,9 @@ def survey_layers(path):
 
 
 def dataset_files(path):
-    path = Path(path)
-    return (
-        [
-            p
-            for p in sorted(path.parent.glob(path.stem + ".*"))
-            if p.suffix.casefold() in {".shp", ".shx", ".dbf", ".prj", ".cpg"}
-        ]
-        if path.suffix.casefold() == ".shp"
-        else [path]
-    )
+    from mining_pipeline.core.spatial.vector_io import dataset_files as components
+
+    return components(path)
 
 
 def fingerprint(path):
@@ -261,7 +254,7 @@ def load_frames(paths, native_frames, labels):
 
 
 def survey_axis(frame, settings):
-    from mining_pipeline.core.magnetic_processing import MagneticProcessingError, _survey_axis
+    from mining_pipeline.core.magnetics.processing import MagneticProcessingError, _survey_axis
 
     try:
         return _survey_axis({"points": frame}, settings.target_epsg, settings)

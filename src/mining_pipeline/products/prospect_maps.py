@@ -18,7 +18,8 @@ from pathlib import Path
 
 from shapely.geometry.base import BaseGeometry
 
-from mining_pipeline.core import color_ramps, pdf_map, qgis_project, raster_writers
+from mining_pipeline.core.spatial import raster_writers
+from mining_pipeline.products import color_ramps, pdf_map, qgis_project
 
 SCORE_RAMP = color_ramps.ROLES["magnitude"]
 SCORE_RANGE = (0.0, 100.0)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from mining_pipeline.core import dem
+from mining_pipeline.core.terrain import dem
 
 
 def test_fill_nan_with_mean_handles_empty_and_partial_blocks():

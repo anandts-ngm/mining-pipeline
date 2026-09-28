@@ -14,7 +14,7 @@ from mining_pipeline.core.drilling.inputs import (
     "changed", ["dem.tif", "licence.shp", "licence.prj", "rig.json", "lines.gpkg", "footprint.gpkg"]
 )
 def test_changed_control_inputs_invalidate_reuse_before_loading_models(tmp_path, changed):
-    from mining_pipeline.core.interpretation.drill_programme import execute
+    from mining_pipeline.engine.workflows.drill_programme import execute
 
     for name in (
         "dem.tif",

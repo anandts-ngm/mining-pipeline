@@ -5,12 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from mining_pipeline.core.boundary_validation import (
-    BoundaryAcceptanceRecord,
-    BoundFileIdentity,
-    write_boundary_authority_record,
-)
-from mining_pipeline.core.deposit_models import (
+from mining_pipeline.core.datasets.fingerprints import sha256_file
+from mining_pipeline.core.execution_policy import ExecutionMode
+from mining_pipeline.core.interpretation.deposit_models import (
     DEPOSIT_MODEL_SCORING_CRITERIA,
     CritiqueConclusion,
     CritiqueOrigin,
@@ -28,7 +25,12 @@ from mining_pipeline.core.deposit_models import (
     write_deposit_model_assessment_workbook,
     write_phase03_science_record,
 )
-from mining_pipeline.core.evidence_manifest import (
+from mining_pipeline.core.spatial.georeference import (
+    GeoreferenceAcceptanceRecord,
+    GeoreferenceFileIdentity,
+    write_georeference_record,
+)
+from mining_pipeline.engine.storage.evidence_manifest import (
     EvidenceExecutionMode,
     EvidenceLifecycleState,
     EvidenceOrigin,
@@ -37,14 +39,12 @@ from mining_pipeline.core.evidence_manifest import (
     EvidenceSourceKind,
     ResolvedEvidence,
 )
-from mining_pipeline.core.execution_policy import ExecutionMode
-from mining_pipeline.core.fingerprints import sha256_file
-from mining_pipeline.core.georeference import (
-    GeoreferenceAcceptanceRecord,
-    GeoreferenceFileIdentity,
-    write_georeference_record,
+from mining_pipeline.engine.storage.run_storage import ResolvedSourcePhase, SourcePhaseBinding
+from mining_pipeline.engine.workflows.boundary_validation import (
+    BoundaryAcceptanceRecord,
+    BoundFileIdentity,
+    write_boundary_authority_record,
 )
-from mining_pipeline.core.run_storage import ResolvedSourcePhase, SourcePhaseBinding
 
 
 class _Resolver:
@@ -326,11 +326,11 @@ def test_phase03_handoff_resolves_exact_reviews_and_required_roles(
         execution_mode=ExecutionMode.SUPPORT_EVIDENCE,
     )
     monkeypatch.setattr(
-        "mining_pipeline.core.deposit_models.resolve_source_phase",
+        "mining_pipeline.core.interpretation.deposit_models.resolve_source_phase",
         lambda *args, **kwargs: source,
     )
     monkeypatch.setattr(
-        "mining_pipeline.core.deposit_models.EvidenceAuthorityResolver.resolve_selected",
+        "mining_pipeline.core.interpretation.deposit_models.EvidenceAuthorityResolver.resolve_selected",
         lambda self, manifest_ids: resolved,
     )
     runs_root = tmp_path / "runs"

@@ -7,7 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from mining_pipeline.core.evidence_manifest import (
+from mining_pipeline.core.datasets.run_artifacts import sha256_file
+from mining_pipeline.core.execution_policy import ExecutionMode
+from mining_pipeline.engine.publication.results_view import (
+    ResultsFile,
+    ResultsPhase,
+    ResultsViewManifest,
+)
+from mining_pipeline.engine.storage.evidence_manifest import (
     EvidenceExecutionMode,
     EvidenceLifecycleState,
     EvidenceManifest,
@@ -16,11 +23,8 @@ from mining_pipeline.core.evidence_manifest import (
     EvidenceRole,
     EvidenceSourceKind,
 )
-from mining_pipeline.core.execution_policy import ExecutionMode
-from mining_pipeline.core.results_view import ResultsFile, ResultsPhase, ResultsViewManifest
-from mining_pipeline.core.run_artifacts import sha256_file
-from mining_pipeline.core.run_storage import CURRENT_VIEW_FILENAME, ProjectExecutionLock
-from mining_pipeline.core.storage_maintenance import (
+from mining_pipeline.engine.storage.run_storage import CURRENT_VIEW_FILENAME, ProjectExecutionLock
+from mining_pipeline.engine.storage.storage_maintenance import (
     StorageMaintenanceError,
     apply_storage_gc,
     audit_storage,

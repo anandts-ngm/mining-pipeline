@@ -20,8 +20,8 @@ import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 
-from mining_pipeline.core import pdf_map
-from mining_pipeline.core.vector_io import to_target_crs
+from mining_pipeline.core.spatial.vector_io import to_target_crs
+from mining_pipeline.products import pdf_map
 
 __all__ = ["TargetingReport", "write_targeting_report"]
 

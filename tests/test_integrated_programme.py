@@ -334,8 +334,8 @@ def test_drill_products_complete_when_no_trench_is_supported(tmp_path):
 
     from pypdf import PdfReader
 
-    from mining_pipeline.core.qgis_project import write_layered_qgz
     from mining_pipeline.products.exploration_programme import write_programme
+    from mining_pipeline.products.qgis_project import write_layered_qgz
 
     evidence = IntegratedEvidence(chemistry().iloc[:1])
     boundary = box(499900, 5399900, 500200, 5400100)

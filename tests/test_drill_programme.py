@@ -401,7 +401,10 @@ def test_trajectory_search_hits_supported_target_and_is_contained(with_magnetic_
 
 
 def test_incremental_inversion_signature_changes_for_data_and_error_bars():
-    from mining_pipeline.core.magnetics.incremental import equivalent_prepared, prepared_digest
+    from mining_pipeline.engine.workflows.magnetic_refresh import (
+        equivalent_prepared,
+        prepared_digest,
+    )
 
     prepared = {
         name: np.ones((3, 3)) if name in {"locations", "topography"} else np.ones(3)
@@ -432,7 +435,7 @@ def test_incremental_inversion_signature_changes_for_data_and_error_bars():
 def test_reused_inversion_survives_block_renumbering(tmp_path):
     import json
 
-    from mining_pipeline.core.magnetics.incremental import _copy_scope
+    from mining_pipeline.engine.workflows.magnetic_refresh import _copy_scope
 
     old, new = tmp_path / "old", tmp_path / "new"
     old.mkdir()

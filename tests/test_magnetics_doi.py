@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
-from mining_pipeline.core.magnetics.inversion import (
+from mining_pipeline.engine.workflows.magnetic_inversion import (
     depth_of_investigation_index,
     doi_depth_summary,
 )
@@ -78,7 +78,7 @@ def test_the_doi_reference_tracks_the_model_it_is_testing():
 
     import numpy as np
 
-    from mining_pipeline.core.magnetics.inversion import _doi_reference
+    from mining_pipeline.engine.workflows.magnetic_inversion import _doi_reference
 
     model = np.concatenate([np.full(900, 0.00075), np.linspace(0.001, 0.055, 100)])
     settings = CampaignSettings(target_epsg=32647)
@@ -108,7 +108,7 @@ def test_two_reference_models_give_a_doi_field_on_a_synthetic_block():
     from simpeg import maps
     from simpeg.potential_fields import magnetics
 
-    from mining_pipeline.core.magnetics.inversion import _scalar_inversion, _survey
+    from mining_pipeline.engine.workflows.magnetic_inversion import _scalar_inversion, _survey
 
     mesh = TensorMesh([[(20.0, 6)], [(20.0, 6)], [(20.0, 5)]], x0=(-60, -60, -100))
     active = mesh.cell_centers[:, 2] < 0
@@ -160,7 +160,7 @@ def test_two_reference_models_give_a_doi_field_on_a_synthetic_block():
 
 
 def test_inversion_execution_respects_explicit_off_and_rejects_unknown_modes():
-    from mining_pipeline.core.magnetics.workflow import _inversion_execution_allowed as allowed
+    from mining_pipeline.engine.workflows.magnetics import _inversion_execution_allowed as allowed
 
     assert not allowed(terrain_complete=True, mode="off")
     assert not allowed(terrain_complete=False, mode="off")
@@ -173,9 +173,9 @@ def test_auto_and_both_ask_the_inverter_for_the_same_two_models(tmp_path, monkey
     import pandas as pd
     from discretize import TensorMesh
 
-    from mining_pipeline.core.magnetics import inversion
     from mining_pipeline.core.magnetics import numerical_inversion as driver
     from mining_pipeline.core.magnetics.contracts import CampaignSettings
+    from mining_pipeline.engine.workflows import magnetic_inversion as inversion
 
     mesh = TensorMesh([[10], [10], [10]])
     active = np.ones(mesh.nC, bool)

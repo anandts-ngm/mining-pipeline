@@ -140,6 +140,7 @@ jobs:
           uv run --no-sync python -m pytest -q -ra \
             tests/test_config.py tests/test_methodology.py tests/test_cli_compat.py \
             tests/test_repository_policy.py tests/test_network_policy.py \
+            tests/test_domain_normalization.py tests/test_architecture.py \
             tests/test_wheel_prompts.py --junitxml=artifacts/floor-tests.xml
       - name: Preserve floor test results
         if: always()

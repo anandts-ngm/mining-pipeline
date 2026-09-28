@@ -10,7 +10,7 @@ from xml.etree import ElementTree as ET
 
 from shapely.geometry import box
 
-from mining_pipeline.core import pdf_map, qgis_project
+from mining_pipeline.products import pdf_map, qgis_project
 
 
 def write_kmz(destination, gaps, points):

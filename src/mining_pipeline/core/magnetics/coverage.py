@@ -12,8 +12,8 @@ from pyproj import CRS, Transformer
 from shapely import force_2d, get_parts, make_valid, maximum_inscribed_circle
 from shapely.geometry import Point
 
-from mining_pipeline.core.magnetic_processing import _read_converter_csv
 from mining_pipeline.core.magnetics.acquisition import discover_campaign, sha256
+from mining_pipeline.core.magnetics.processing import _read_converter_csv
 
 
 def audit_sources(source_root, manifest):

@@ -9,8 +9,13 @@ from pathlib import Path
 
 import numpy as np
 
-from mining_pipeline.core import pdf_map, qgis_project
-from mining_pipeline.products import magnetic_atlas, magnetic_atlas_qc, magnetics
+from mining_pipeline.products import (
+    magnetic_atlas,
+    magnetic_atlas_qc,
+    magnetics,
+    pdf_map,
+    qgis_project,
+)
 
 
 def _fit_fact(name, result):
@@ -230,14 +235,43 @@ def _scene(output, prefix, project_name, epsg, support, sections, metadata):
     )
 
 
-def write_delivery(output, *, prefix, project_name, epsg, support, sections=None, volume=None):
+def _essential_depth_slices(paths, preferred_depth_m=100.0):
+    import math
+    import re
+
+    if not math.isfinite(preferred_depth_m) or preferred_depth_m < 0:
+        raise ValueError("map depth must be finite and non-negative")
+    choices = {}
+    for path in paths:
+        match = re.fullmatch(r"(.+)_Depth_(\d+)m_v01", path.stem)
+        if match:
+            kind, depth = match[1], int(match[2])
+            choices.setdefault(kind, []).append((abs(depth - preferred_depth_m), depth, path))
+    return {min(options)[2] for options in choices.values()}
+
+
+def write_delivery(
+    output,
+    *,
+    prefix,
+    project_name,
+    epsg,
+    support,
+    sections=None,
+    volume=None,
+    output_profile="essentials",
+    map_depth_m=100.0,
+):
     """Render saved numerical results; never rerun an inversion to refresh a report."""
     import pandas as pd
     import rasterio
 
     from mining_pipeline.core.ip.reciprocity import reciprocal_diagnostics
     from mining_pipeline.core.ip.workflow import load_ip_inversion
+    from mining_pipeline.core.output_profile import OutputProfile
 
+    profile = OutputProfile(output_profile)
+    _essential_depth_slices((), map_depth_m)
     output = Path(output)
     if sections is None:
         sections = load_ip_inversion(output, prefix)
@@ -376,7 +410,7 @@ def write_delivery(output, *, prefix, project_name, epsg, support, sections=None
 
     project = output / f"{prefix}_IP_Interpretation.qgz"
     layers = [
-        *magnetics._ip_qgis_layers(project, output, prefix),
+        *magnetics._ip_qgis_layers(project, output, prefix, output_profile=profile),
         *magnetics._ip_inversion_qgis_layers(project, output, prefix),
         *magnetics._ip_3d_qgis_layers(project, output, prefix),
     ]
@@ -388,11 +422,17 @@ def write_delivery(output, *, prefix, project_name, epsg, support, sections=None
             if "Polygon" in layer.geometry:
                 layers.extend(
                     replace(body_layer, visible=False)
-                    for body_layer in magnetics._body_qgis_layers(layer, package)
+                    for body_layer in magnetics._body_qgis_layers(
+                        layer, package, output_profile=profile
+                    )
                 )
             else:
                 layers.append(replace(layer, visible=False, read_only=True))
-    for path in sorted((output / "inversion").rglob("*.tif")):
+    slice_paths = sorted((output / "inversion").rglob("*.tif"))
+    selected_slices = _essential_depth_slices(slice_paths, map_depth_m)
+    for path in slice_paths:
+        if profile == OutputProfile.ESSENTIALS and path not in selected_slices:
+            continue
         with rasterio.open(path) as ds:
             values = ds.read(1, masked=True).compressed()
         if not len(values):
@@ -408,12 +448,25 @@ def write_delivery(output, *, prefix, project_name, epsg, support, sections=None
                 geometry="Raster",
                 provider="gdal",
                 group="IP depth slices",
-                visible=path.name == "IP_3D_Chargeability_Depth_050m_v01.tif",
+                visible=(
+                    path.name == "IP_3D_Chargeability_Depth_050m_v01.tif"
+                    if profile == OutputProfile.TECHNICAL
+                    else path.name.startswith("IP_3D_Chargeability_Depth_")
+                ),
                 raster_style=qgis_project.pseudocolor_style(
                     float(lo), float(max(hi, lo + 1e-6)), ramp="spectral", continuous_legend=True
                 ),
             )
         )
+    if profile == OutputProfile.ESSENTIALS:
+        from mining_pipeline.core.ip.inversion_2d import CELL_LAYER
+        from mining_pipeline.core.ip.inversion_3d import CELL_LAYER as VOLUME_CELL_LAYER
+
+        layers = [
+            layer
+            for layer in layers
+            if layer.source.rpartition("layername=")[2] not in {CELL_LAYER, VOLUME_CELL_LAYER}
+        ]
     # Cell tables are inspection layers; displaying every depth as a surface map obscures slices.
     layers = [
         replace(layer, visible=False) if "model cell" in layer.name else layer for layer in layers

@@ -1,7 +1,7 @@
 import pytest
 from shapely.geometry import LineString, box
 
-from mining_pipeline.core import pdf_map
+from mining_pipeline.products import pdf_map
 
 
 def test_map_geometry_is_clipped_to_the_licence_polygon():

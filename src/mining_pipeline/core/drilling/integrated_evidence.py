@@ -10,7 +10,7 @@ import pandas as pd
 from scipy.spatial import KDTree
 from shapely.geometry import Point
 
-from mining_pipeline.core.vector_io import to_target_crs
+from mining_pipeline.core.spatial.vector_io import to_target_crs
 
 
 @dataclass
@@ -122,14 +122,26 @@ class IntegratedEvidence:
 
 
 def load_history(spec, *, resolve, epsg):
-    collars = to_target_crs(
-        gpd.read_file(resolve(spec["collars"]), layer=spec["collar_layer"]), epsg
-    )
+    from mining_pipeline.core.datasets.tabular_normalization import normalize_table, table_frame
+
     key = spec.get("hole_id", "hole_id")
+    collar_data = normalize_table(
+        resolve(spec["collars"]),
+        family="drilling_collars",
+        declaration={"layer": spec["collar_layer"], "hole_id": key},
+        required_columns={key},
+    )
+    collars = to_target_crs(table_frame(collar_data), epsg)
     collars = collars.rename(columns={key: "hole_id"})
     if collars.hole_id.duplicated().any():
         raise ValueError("historical collar identifiers must be unique")
-    samples = pd.read_csv(resolve(spec["samples"]))
+    sample_data = normalize_table(
+        resolve(spec["samples"]),
+        family="drilling_intervals",
+        declaration={"hole_id": key, "elements": spec["elements"], "depth_unit": "m"},
+        required_columns={key, "sample_id", "from_m", "to_m"},
+    )
+    samples = table_frame(sample_data)
     samples = samples.rename(columns={key: "hole_id"})
     valid = (
         np.isfinite(samples.from_m)

@@ -12,8 +12,12 @@ from __future__ import annotations
 import openpyxl
 import pytest
 
-from mining_pipeline.core import paths, vector_io
-from mining_pipeline.core.evidence_manifest import (
+from mining_pipeline.core.datasets import paths
+from mining_pipeline.core.datasets.run_artifacts import sha256_file
+from mining_pipeline.core.gates import GateStatus
+from mining_pipeline.core.qaqc import Decision
+from mining_pipeline.core.spatial import vector_io
+from mining_pipeline.engine.storage.evidence_manifest import (
     EvidenceExecutionMode,
     EvidenceLifecycleState,
     EvidenceOrigin,
@@ -22,9 +26,6 @@ from mining_pipeline.core.evidence_manifest import (
     EvidenceSourceKind,
     ResolvedEvidence,
 )
-from mining_pipeline.core.gates import GateStatus
-from mining_pipeline.core.qaqc import Decision
-from mining_pipeline.core.run_artifacts import sha256_file
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase00_archive import Phase00Archive
 from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit
@@ -738,7 +739,7 @@ def test_phase04_ships_the_evidence_overlay_project_with_class_layers(raw_archiv
     as a GeoPackage makes a reviewer rebuild the overlay before they can disagree with a number.
     """
 
-    from mining_pipeline.core import qgis_project
+    from mining_pipeline.products import qgis_project
 
     config, register, _raw = raw_archive
     ctx = _ctx(config, register)
@@ -813,7 +814,7 @@ def test_phase04_ships_the_evidence_overlay_project_with_class_layers(raw_archiv
 def test_phase04_project_only_references_phase_outputs(raw_archive):
     """A datasource with no curated copy fails the whole results view, not just its layer."""
 
-    from mining_pipeline.core import qgis_project
+    from mining_pipeline.products import qgis_project
 
     config, register, _raw = raw_archive
     ctx = _ctx(config, register)
@@ -861,7 +862,7 @@ def test_phase04_writes_queryable_score_and_evidence_breadth_heatmaps(raw_archiv
     import numpy as np
     import rasterio
 
-    from mining_pipeline.core import raster_writers
+    from mining_pipeline.core.spatial import raster_writers
 
     config, register, _raw = raw_archive
     _ctx_value, _phase, pdir = _run_to_04(config, register)

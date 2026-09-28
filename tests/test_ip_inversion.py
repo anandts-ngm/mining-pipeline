@@ -301,9 +301,8 @@ def test_sheets_project_layers_and_proposal_columns_read_the_inversion(inverted)
     import geopandas as gpd
     from shapely.geometry import Point
 
-    from mining_pipeline.core import pdf_map
     from mining_pipeline.products import magnetic_atlas_qc as qc
-    from mining_pipeline.products import magnetic_followup
+    from mining_pipeline.products import magnetic_followup, pdf_map
     from mining_pipeline.products import magnetics as magnetic_products
 
     result, out, stations = inverted

@@ -110,6 +110,26 @@ def test_source_cache_checks_content_and_invalidates_changed_input(tmp_path, mon
     assert updated.observations.mag_nt.iloc[0] == pytest.approx(58007)
 
 
+def test_airborne_dataset_uses_shared_portable_storage(tmp_path):
+    from mining_pipeline.core.datasets.normalized_data import load_dataset
+    from mining_pipeline.core.magnetics.normalization import normalize_source
+
+    source = tmp_path / "survey.csv"
+    original = survey()
+    original.to_csv(source, index=False)
+    normalized = normalize_source(source, cache_root=tmp_path / "cache")
+    assert normalized.artifact is not None
+    dataset = load_dataset(normalized.artifact.parent, family="magnetic_observations")
+    pd.testing.assert_frame_equal(dataset.frame("observations"), normalized.observations)
+    assert dataset.metadata["units"]["mag_nt"] == "nT"
+    source.unlink()
+    portable = tmp_path / "portable.parquet"
+    portable.write_bytes(normalized.artifact.read_bytes())
+    loaded = normalize_source(portable, cache_root=tmp_path / "portable_cache")
+    np.testing.assert_array_equal(loaded.observations.mag_nt, normalized.observations.mag_nt)
+    assert loaded.metadata["source_id"] == normalized.metadata["source_id"]
+
+
 def test_residual_field_cannot_masquerade_as_measured_tmi(tmp_path):
     from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
     from mining_pipeline.core.magnetics.normalization import normalize_source
@@ -461,7 +481,7 @@ def test_normalized_reader_accepts_verified_legacy_cache_and_rejects_changed_fla
     import pyarrow as arrow
     import pyarrow.parquet as parquet
 
-    from mining_pipeline.core.fingerprints import sha256_file
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
     from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
     from mining_pipeline.core.magnetics.normalization import normalize_source
 

@@ -11,12 +11,14 @@ from types import SimpleNamespace
 
 import rasterio
 
-from mining_pipeline.core import kompsat, paths, raster_writers
-from mining_pipeline.core.aster_readiness import (
+from mining_pipeline.core.datasets import paths
+from mining_pipeline.core.gates import GateStatus
+from mining_pipeline.core.remote_sensing import kompsat
+from mining_pipeline.core.remote_sensing.aster_readiness import (
     AsterReadinessStatus,
     load_aster_readiness_record,
 )
-from mining_pipeline.core.gates import GateStatus
+from mining_pipeline.core.spatial import raster_writers
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase00_archive import Phase00Archive
 from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit

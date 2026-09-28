@@ -182,7 +182,7 @@ def test_point_layers_get_marker_symbols_and_lines_get_line_symbols(tmp_path):
 def test_a_symbol_that_does_not_match_its_geometry_is_refused(tmp_path):
     """The writer refuses the mismatch rather than producing a layer that renders nothing."""
 
-    from mining_pipeline.core.qgis_project import QgzLayer, write_layered_qgz
+    from mining_pipeline.products.qgis_project import QgzLayer, write_layered_qgz
 
     targets = _points(tmp_path / "pts.gpkg", "rock_chip_target", n=2)
     with pytest.raises(ValueError, match="draws nothing"):

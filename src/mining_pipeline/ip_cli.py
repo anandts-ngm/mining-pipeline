@@ -20,7 +20,7 @@ def plan(
     work_root: Path = typer.Option(..., "--work-root", exists=True, file_okay=False),
 ) -> None:
     """Design target-based IP lines, electrode coordinates, a schedule, maps and QGIS."""
-    from mining_pipeline.core.ip.plan_workflow import execute
+    from mining_pipeline.engine.workflows.ip_plan import execute
 
     try:
         result = execute(spec, output, input_root=input_root, work_root=work_root)

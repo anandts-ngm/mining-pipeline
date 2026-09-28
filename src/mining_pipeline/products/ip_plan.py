@@ -7,7 +7,7 @@ import math
 import textwrap
 from pathlib import Path
 
-from mining_pipeline.core import pdf_map, qgis_project
+from mining_pipeline.products import pdf_map, qgis_project
 
 
 def _text(x, y, value, size=10):
@@ -336,6 +336,11 @@ def write_delivery(
     hypotheses=None,
     evidence=None,
 ):
+    from mining_pipeline.core.output_profile import OutputProfile
+
+    technical = (
+        OutputProfile(metadata.get("output_profile", "essentials")) == OutputProfile.TECHNICAL
+    )
     output = Path(output)
     package = output / "IP_Survey_Plan.gpkg"
     # Only this writer's package is replaced; upstream interpretation products are read-only.
@@ -359,6 +364,20 @@ def write_delivery(
     layers = []
 
     def vector(name, layer, geometry, color, visible=True, labels=None, subset=None):
+        if not technical:
+            if layer in {
+                "planned_electrode",
+                "consolidated_electrode",
+                "original_target_hypothesis",
+                "analysis_boundary",
+            }:
+                return
+            if (
+                layer == "alteration_hypothesis"
+                and evidence
+                and "aster_alteration" in evidence["frames"]
+            ):
+                return
         kind = {"LineString": "line", "Point": "marker", "Polygon": "fill"}[geometry]
         props = (
             {"line_color": color, "line_width": "0.55"}
@@ -502,6 +521,8 @@ def write_delivery(
 
         layers.extend(qgis_layers(package, evidence["frames"], metadata["epsg"]))
         for item in evidence["rasters"]:
+            if not technical and item.get("units") != "degrees":
+                continue
             layers.append(
                 qgis_project.QgzLayer(
                     name=item["name"],

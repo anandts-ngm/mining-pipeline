@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from shapely.geometry import box
 
 from mining_pipeline.config import TargetReportsConfig
-from mining_pipeline.core.interpretation import target_reports as tr
+from mining_pipeline.engine.workflows import target_reports as tr
 
 
 def _facts(**overrides) -> tr.AreaFacts:
@@ -105,7 +105,7 @@ def test_the_summary_names_the_missing_second_method():
 def test_licence_view_resolves_area_paths_against_that_areas_own_raw_root(tmp_path):
     """The section says where a package sits inside the archive, not where the archive is."""
 
-    from mining_pipeline.core.interpretation import licence
+    from mining_pipeline.engine.workflows import licence
 
     raw = tmp_path / "raw"
     (raw / "05_Geophysics" / "02_IP").mkdir(parents=True)

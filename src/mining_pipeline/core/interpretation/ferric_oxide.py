@@ -190,7 +190,7 @@ def write_ferric_layer(
     from scipy import ndimage
     from shapely.geometry import shape
 
-    from mining_pipeline.core.geochem import background_fence
+    from mining_pipeline.core.geochemistry.geochem import background_fence
 
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)

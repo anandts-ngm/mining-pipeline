@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.core import geological_model as gm
+from mining_pipeline.core.geology import geological_model as gm
 
 EPSG = 32649
 BLOCK = (600_000.0, 5_000_000.0, 601_200.0, 5_001_200.0)
@@ -201,9 +201,8 @@ def test_products_read_the_model(built):
     import geopandas as gpd
     from shapely.geometry import Point
 
-    from mining_pipeline.core import pdf_map
     from mining_pipeline.products import magnetic_atlas_qc as qc
-    from mining_pipeline.products import magnetic_followup
+    from mining_pipeline.products import magnetic_followup, pdf_map
     from mining_pipeline.products import magnetics as magnetic_products
 
     model, out = built
@@ -273,3 +272,35 @@ def test_products_read_the_model(built):
     assert notes and notes[0].startswith(
         "scout hole MSC-01: the geological model puts the collar in γπJ"
     )
+
+
+def test_geological_gis_and_scene_share_full_surface_geometry(tmp_path, monkeypatch):
+    import geopandas as gpd
+    import pyvista as pv
+
+    original = pv.PolyData.smooth
+    monkeypatch.setattr(pv.PolyData, "smooth", lambda self, **kw: original(self, **kw).subdivide(2))
+    model = gm.build_geological_model(
+        _geology(),
+        tmp_path,
+        data_prefix="Shared",
+        target_epsg=EPSG,
+        extent_xy=BLOCK,
+        terrain_of=_terrain,
+        historical=_Historical(),
+        settings=gm.ModelSettings(
+            cell_m=50, margin_m=200, depth_m=300, contact_spacing_m=80, orientation_spacing_m=320
+        ),
+    )
+    assert model is not None
+    rows = gpd.read_file(model.geopackage, layer=gm.SURFACE_LAYER).set_index("unit_key")
+    dense = False
+    for key, path in model.surfaces:
+        mesh = pv.read(path)
+        faces = np.asarray(mesh.faces).reshape(-1, 4)[:, 1:]
+        dense |= len(faces) > 4000
+        polygons = rows.loc[key].geometry.geoms
+        assert len(polygons) == len(faces)
+        actual = np.asarray([np.asarray(p.exterior.coords)[:3] for p in polygons])
+        np.testing.assert_array_equal(actual, mesh.points[faces])
+    assert dense, "The fixture must exercise the former QGIS-only simplification"

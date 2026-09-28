@@ -23,9 +23,9 @@ import numpy as np
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 
-from mining_pipeline.core import pdf_map
-from mining_pipeline.core import target_geometry as tg
+from mining_pipeline.core.interpretation import target_geometry as tg
 from mining_pipeline.core.interpretation.target_table import BodyCells
+from mining_pipeline.products import pdf_map
 
 __all__ = [
     "FigureSources",

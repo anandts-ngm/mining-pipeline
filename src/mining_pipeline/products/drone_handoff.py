@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from mining_pipeline.core.drone_survey import DroneSurvey
+from mining_pipeline.core.terrain.drone_survey import DroneSurvey
 from mining_pipeline.products import report_docx as docx
 
 

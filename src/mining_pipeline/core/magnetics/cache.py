@@ -6,15 +6,15 @@ from pathlib import Path
 
 import numpy as np
 
-from mining_pipeline.core.delivery_refresh import atomic_bytes
-from mining_pipeline.core.environment_identity import computation_identity
-from mining_pipeline.core.fingerprints import sha256_file
-from mining_pipeline.core.run_artifacts import (
+from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.environment_identity import computation_identity
+from mining_pipeline.core.datasets.fingerprints import sha256_file
+from mining_pipeline.core.datasets.run_artifacts import (
     ArtifactSealError,
     RunOutputArtifact,
     require_regular_file_under,
 )
-from mining_pipeline.core.sidecars import find_sidecars
+from mining_pipeline.core.spatial.sidecars import find_sidecars
 
 _MANIFEST = "Numerical_Reuse.json"
 

@@ -11,7 +11,7 @@ import rasterio
 from PIL import Image
 from rasterio.enums import ColorInterp, Resampling
 
-from mining_pipeline.core import color_ramps, pdf_map
+from mining_pipeline.products import color_ramps, pdf_map
 
 
 def raster_preview(item, *, maximum_size=1600):

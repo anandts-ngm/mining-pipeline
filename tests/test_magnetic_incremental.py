@@ -7,8 +7,8 @@ import pandas as pd
 import pytest
 from shapely.geometry import Point, box
 
-from mining_pipeline.core.magnetics import incremental
 from mining_pipeline.core.magnetics.contracts import CampaignSettings
+from mining_pipeline.engine.workflows import magnetic_refresh as incremental
 
 
 def _models(source, scope):

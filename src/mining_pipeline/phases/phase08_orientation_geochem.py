@@ -5,23 +5,21 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from mining_pipeline.core import (
+from mining_pipeline.core.datasets import raw_guard
+from mining_pipeline.core.datasets.ingestion import IngestFailure
+from mining_pipeline.core.geochemistry import (
     assay_lab,
     geochem,
     orientation_geochem,
-    pdf_map,
     pxrf,
     qc_controls,
-    qgis_project,
-    raw_guard,
     sample_ids,
     soil_grid,
-    vector_io,
 )
-from mining_pipeline.core.ingestion import IngestFailure
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
+from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
-from mining_pipeline.products import report_docx
+from mining_pipeline.products import pdf_map, qgis_project, report_docx
 
 if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
     import pandas as pd

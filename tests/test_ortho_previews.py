@@ -13,7 +13,8 @@ from rasterio.enums import ColorInterp
 from rasterio.transform import from_origin
 
 from mining_pipeline.config import PathsConfig
-from mining_pipeline.core import drone_survey, ortho_previews
+from mining_pipeline.core.remote_sensing import ortho_previews
+from mining_pipeline.core.terrain import drone_survey
 from mining_pipeline.engine.input_discovery import phase_input_candidates
 from mining_pipeline.phases.phase05_drone_lidar import Phase05DroneLidar
 

@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.core import target_geometry as tg
+from mining_pipeline.core.interpretation import target_geometry as tg
 
 CELL = 10.0
 ORIGIN = (1000.0, 2000.0, 0.0)

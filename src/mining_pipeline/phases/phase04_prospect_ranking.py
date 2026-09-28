@@ -8,11 +8,13 @@ from pathlib import Path
 
 from shapely.geometry.base import BaseGeometry
 
-from mining_pipeline.core import geochem_grid, naming, registers, vector_io
-from mining_pipeline.core.deposit_models import DEPOSIT_MODELS
-from mining_pipeline.core.evidence_manifest import EvidenceExecutionMode, EvidenceRole
+from mining_pipeline.core.datasets import naming, registers
+from mining_pipeline.core.datasets.run_artifacts import sha256_file
+from mining_pipeline.core.geochemistry import geochem_grid
+from mining_pipeline.core.interpretation.deposit_models import DEPOSIT_MODELS
 from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
-from mining_pipeline.core.run_artifacts import sha256_file
+from mining_pipeline.core.spatial import vector_io
+from mining_pipeline.engine.storage.evidence_manifest import EvidenceExecutionMode, EvidenceRole
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
 from mining_pipeline.products import prospect_maps
 
@@ -752,7 +754,7 @@ class Phase04ProspectRanking(Phase):
         import geopandas as gpd
         import rasterio
 
-        from mining_pipeline.core import raster_writers
+        from mining_pipeline.core.spatial import raster_writers
 
         if not self._boundary_geometries:
             return None
@@ -1544,7 +1546,7 @@ class Phase04ProspectRanking(Phase):
 
         import os
 
-        from mining_pipeline.core import qgis_project
+        from mining_pipeline.products import qgis_project
 
         cfg = ctx.config
         qgz_path = (
@@ -1653,8 +1655,8 @@ class Phase04ProspectRanking(Phase):
 
         import rasterio
 
-        from mining_pipeline.core import qgis_project
-        from mining_pipeline.core.drone_survey import display_range
+        from mining_pipeline.core.terrain.drone_survey import display_range
+        from mining_pipeline.products import qgis_project
 
         source_dir = pdir / "01_Evidence_Overlay" / "Registered_Geochemistry_Rasters"
         if not source_dir.is_dir():
@@ -1694,8 +1696,8 @@ class Phase04ProspectRanking(Phase):
         enough for a drone to see anything. Fitted planes and strike/dip belong to Phase 05.
         """
 
-        from mining_pipeline.core import qgis_project
-        from mining_pipeline.core.drone_survey import display_range
+        from mining_pipeline.core.terrain.drone_survey import display_range
+        from mining_pipeline.products import qgis_project
 
         phase02 = ctx.optional_phase_dir("02")
         if phase02 is None or not phase02.is_dir():
@@ -1772,7 +1774,7 @@ class Phase04ProspectRanking(Phase):
 
     @staticmethod
     def _overlay_symbol(geometry: str, layer: str):
-        from mining_pipeline.core import qgis_project
+        from mining_pipeline.products import qgis_project
 
         if geometry.endswith("LineString"):
             if "drainage" in layer:
@@ -1913,7 +1915,7 @@ class Phase04ProspectRanking(Phase):
         return self._REGIONAL_SCALE_FLOOR
 
     def _ranking_extent(self):
-        from mining_pipeline.core import qgis_project
+        from mining_pipeline.products import qgis_project
 
         if not self._boundary_geometries:
             return None

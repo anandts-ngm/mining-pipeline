@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.core import pxrf
+from mining_pipeline.core.geochemistry import pxrf
 
 
 def _write_export(path, *, cu, cu_error, extra=None):

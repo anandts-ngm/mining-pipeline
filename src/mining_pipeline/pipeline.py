@@ -19,16 +19,15 @@ from typing import Any, cast
 
 from mining_pipeline import __version__
 from mining_pipeline.config import InputRecord, ProjectConfig, load_config, load_register
-from mining_pipeline.core import paths, raw_guard, registers, winpath
-from mining_pipeline.core.environment_identity import execution_environment
-from mining_pipeline.core.evidence_manifest import (
-    EvidenceAuthorityResolver,
-    EvidenceManifestBinding,
-    EvidenceManifestError,
-    EvidenceOrigin,
-    PhaseEvidenceProduct,
-    evidence_bindings,
-    register_pipeline_evidence,
+from mining_pipeline.core.datasets import paths, raw_guard, registers, winpath
+from mining_pipeline.core.datasets.code_identity import CODE_IDENTITY_ALGORITHM, scoped_code_digest
+from mining_pipeline.core.datasets.environment_identity import execution_environment
+from mining_pipeline.core.datasets.raw_guard import RawIntegrityError
+from mining_pipeline.core.datasets.run_artifacts import (
+    ArtifactSealError,
+    RunOutputArtifact,
+    has_symlink_component,
+    reconcile_declared_output_artifacts,
 )
 from mining_pipeline.core.execution_policy import (
     AuthorizationAction,
@@ -47,14 +46,33 @@ from mining_pipeline.core.execution_policy import (
 from mining_pipeline.core.gates import GateDecision, GateStatus
 from mining_pipeline.core.methodology import methodology_resource_bytes
 from mining_pipeline.core.qaqc import Decision, QAQCReport
-from mining_pipeline.core.raw_guard import RawIntegrityError
-from mining_pipeline.core.run_artifacts import (
-    ArtifactSealError,
-    RunOutputArtifact,
-    has_symlink_component,
-    reconcile_declared_output_artifacts,
+from mining_pipeline.engine.input_discovery import phase_input_candidates
+from mining_pipeline.engine.input_snapshot import (
+    InputHashCache,
+    InputSnapshot,
+    InputSnapshotError,
+    InputStatus,
+    build_input_snapshot,
 )
-from mining_pipeline.core.run_storage import (
+from mining_pipeline.engine.phase_registry import (
+    PHASE_CLASSES as _PHASE_CLASSES,
+)
+from mining_pipeline.engine.phase_registry import (
+    PHASE_ORDER,
+    PHASE_SPECS,
+    build_registry,
+    phase_spec,
+)
+from mining_pipeline.engine.storage.evidence_manifest import (
+    EvidenceAuthorityResolver,
+    EvidenceManifestBinding,
+    EvidenceManifestError,
+    EvidenceOrigin,
+    PhaseEvidenceProduct,
+    evidence_bindings,
+    register_pipeline_evidence,
+)
+from mining_pipeline.engine.storage.run_storage import (
     POLICY_BOUND_RUN_MANIFEST_FORMAT_VERSIONS,
     RUN_LAYOUT_VERSION,
     RUN_MANIFEST_FORMAT_VERSION,
@@ -73,24 +91,6 @@ from mining_pipeline.core.run_storage import (
     validate_run_id,
     validate_v3_phase_outcome_record,
     verify_sealed_artifacts,
-)
-from mining_pipeline.engine.code_identity import CODE_IDENTITY_ALGORITHM, scoped_code_digest
-from mining_pipeline.engine.input_discovery import phase_input_candidates
-from mining_pipeline.engine.input_snapshot import (
-    InputHashCache,
-    InputSnapshot,
-    InputSnapshotError,
-    InputStatus,
-    build_input_snapshot,
-)
-from mining_pipeline.engine.phase_registry import (
-    PHASE_CLASSES as _PHASE_CLASSES,
-)
-from mining_pipeline.engine.phase_registry import (
-    PHASE_ORDER,
-    PHASE_SPECS,
-    build_registry,
-    phase_spec,
 )
 from mining_pipeline.phases.base import Phase, RunContext
 
@@ -314,7 +314,7 @@ def _acknowledged_absent(config: ProjectConfig) -> set[str]:
     mpath = config.manifest_path
     if not (mpath and mpath.exists()):
         return set()
-    from mining_pipeline.core.ingest import acknowledged_absent, load_manifest
+    from mining_pipeline.core.datasets.ingest import acknowledged_absent, load_manifest
 
     return acknowledged_absent(load_manifest(mpath))
 
@@ -324,7 +324,7 @@ def _manifest_present_names(config: ProjectConfig) -> set[str]:
     mpath = config.manifest_path
     if not (mpath and mpath.exists()):
         return set()
-    from mining_pipeline.core.ingest import load_manifest
+    from mining_pipeline.core.datasets.ingest import load_manifest
 
     return {fn for fn, e in load_manifest(mpath).items() if e.present_in_archive}
 

@@ -11,17 +11,17 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-from mining_pipeline.core.magnetic_processing import (
-    _run_converter,
-    _validate_export,
-    discover_magarrow_converter,
-)
+from mining_pipeline.core.datasets.paths import as_roots as as_roots
 from mining_pipeline.core.magnetics.contracts import (
     CampaignInputs,
     ExportSet,
     MagneticCampaignError,
 )
-from mining_pipeline.core.paths import as_roots as as_roots
+from mining_pipeline.core.magnetics.processing import (
+    _run_converter,
+    _validate_export,
+    discover_magarrow_converter,
+)
 
 _DATA_SUFFIXES = frozenset({".magdata", ".bas", ".csv", ".txt", ".parquet"})
 _REPORT_SUFFIXES = frozenset({".docx", ".pdf"})
@@ -97,7 +97,7 @@ def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
         elif any(token in relative for token in ("navigation", "trajectory", "rtk", "ppk")):
             navigation.append(path)
         elif suffix in {".csv", ".txt"}:
-            from mining_pipeline.core import processed_geophysics
+            from mining_pipeline.core.interpretation import processed_geophysics
             from mining_pipeline.core.magnetics.ground import is_gsm_walking_survey
 
             if is_gsm_walking_survey(path):

@@ -4,8 +4,8 @@ import pytest
 import rasterio
 from pyproj import CRS, Transformer
 
-from mining_pipeline.core.drone_survey import inspect_las
-from mining_pipeline.core.lidar_grid import grid_point_cloud
+from mining_pipeline.core.terrain.drone_survey import inspect_las
+from mining_pipeline.core.terrain.lidar_grid import grid_point_cloud
 
 
 def _cloud(path, crs):

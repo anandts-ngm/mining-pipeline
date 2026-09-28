@@ -8,7 +8,7 @@ import io
 import pandas as pd
 import pytest
 
-from mining_pipeline.core import assay_lab
+from mining_pipeline.core.geochemistry import assay_lab
 
 #: The delivered shape: job line, dates, analyte header, METHOD/LDETECTION/UDETECTION/UNITS,
 #: then samples. Values censored with their limit, over-range with their ceiling, "-" not run.
@@ -239,6 +239,6 @@ def test_the_same_element_in_two_columns_keeps_each_column_its_own_units(tmp_pat
     assert gold[("13183", "FAE303")] == pytest.approx(0.117)
     assert gold[("13186", "FAA303")] == pytest.approx(12.5)
 
-    from mining_pipeline.core.geochem import PHYSICAL_CEILING_PPM
+    from mining_pipeline.core.geochemistry.geochem import PHYSICAL_CEILING_PPM
 
     assert results["value_ppm"].max() <= PHYSICAL_CEILING_PPM

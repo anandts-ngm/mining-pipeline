@@ -4,7 +4,7 @@ import json
 from html.parser import HTMLParser
 from pathlib import Path
 
-from mining_pipeline.core.delivery_refresh import atomic_bytes
+from mining_pipeline.core.datasets.atomic import atomic_bytes
 
 
 class SceneDocument(HTMLParser):

@@ -9,7 +9,7 @@ from scipy.sparse.csgraph import connected_components
 from scipy.spatial import KDTree
 from shapely.geometry import LineString, Point
 
-from mining_pipeline.core.followup_planning import _longest_line_inside, line_at
+from mining_pipeline.core.interpretation.followup_planning import _longest_line_inside, line_at
 from mining_pipeline.core.trenching.evidence import ShallowModelEvidence
 
 

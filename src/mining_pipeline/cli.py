@@ -23,7 +23,16 @@ from typing import Literal, Never, cast
 import typer
 
 from mining_pipeline.config import ProjectConfig, migrate_config_file
-from mining_pipeline.core.evidence_manifest import (
+from mining_pipeline.core.datasets.code_identity import CodeIdentityError
+from mining_pipeline.core.datasets.raw_guard import RawIntegrityError
+from mining_pipeline.core.execution_policy import (
+    ExecutionMode,
+    ExecutionPolicyError,
+)
+from mining_pipeline.drilling_cli import drilling_app
+from mining_pipeline.engine.input_snapshot import InputSnapshotError
+from mining_pipeline.engine.phase_registry import PHASE_SPECS
+from mining_pipeline.engine.storage.evidence_manifest import (
     EvidenceAuthorityResolver,
     EvidenceExecutionMode,
     EvidenceManifestError,
@@ -31,14 +40,8 @@ from mining_pipeline.core.evidence_manifest import (
     EvidenceRole,
     register_pipeline_evidence,
 )
-from mining_pipeline.core.execution_policy import (
-    ExecutionMode,
-    ExecutionPolicyError,
-)
-from mining_pipeline.core.local_evidence_intake import register_local_evidence
-from mining_pipeline.core.raw_guard import RawIntegrityError
-from mining_pipeline.core.run_storage import RunStorageError
-from mining_pipeline.core.storage_maintenance import (
+from mining_pipeline.engine.storage.run_storage import RunStorageError
+from mining_pipeline.engine.storage.storage_maintenance import (
     StorageAudit,
     StorageMaintenanceError,
     TreeUsage,
@@ -46,11 +49,9 @@ from mining_pipeline.core.storage_maintenance import (
     audit_storage,
     plan_storage_gc,
 )
-from mining_pipeline.drilling_cli import drilling_app
-from mining_pipeline.engine.code_identity import CodeIdentityError
-from mining_pipeline.engine.input_snapshot import InputSnapshotError
-from mining_pipeline.engine.phase_registry import PHASE_SPECS
+from mining_pipeline.engine.workflows.local_evidence_intake import register_local_evidence
 from mining_pipeline.ip_cli import ip_app
+from mining_pipeline.normalization_cli import normalize_data
 from mining_pipeline.pipeline import (
     MissingRawDataError,
     PathTooLongError,
@@ -106,6 +107,7 @@ app = typer.Typer(
 app.add_typer(readiness_app, name="readiness")
 app.add_typer(ip_app, name="ip")
 app.add_typer(drilling_app, name="drilling")
+app.command("normalize")(normalize_data)
 
 from mining_pipeline.pxrf_cli import pxrf_app  # noqa: E402
 
@@ -180,12 +182,15 @@ def _curate_and_upload_results(
     upload: bool,
     prefer_complete_chain: bool = True,
 ):
-    from mining_pipeline.core.results_upload import (
+    from mining_pipeline.engine.publication.results_upload import (
         ResultsUploadError,
         ResultsUploadResult,
         upload_results_view,
     )
-    from mining_pipeline.core.results_view import materialize_results_view, select_results_run
+    from mining_pipeline.engine.publication.results_view import (
+        materialize_results_view,
+        select_results_run,
+    )
 
     selected_run_id = (
         select_results_run(cfg.runs_root, preferred_run_id=run_id).run_id
@@ -363,7 +368,8 @@ def drone_previews(
     config: Path = _CONFIG_OPT,
 ) -> None:
     """Build Phase 05 imagery from configured previews without rerunning LiDAR processing."""
-    from mining_pipeline.core import drone_survey, ortho_previews
+    from mining_pipeline.core.remote_sensing import ortho_previews
+    from mining_pipeline.core.terrain import drone_survey
 
     cfg, _ = load_project(config)
     try:
@@ -410,11 +416,11 @@ def magnetics_trial(
 ) -> None:
     """Build a provisional, non-scoring Phase 10 UAV magnetic trial package."""
 
-    from mining_pipeline.core.magnetic_processing import (
+    from mining_pipeline.core.magnetics.processing import (
         MagneticProcessingError,
         resolve_registered_support,
-        run_magnetic_trial,
     )
+    from mining_pipeline.engine.workflows.magnetic_trial import run_magnetic_trial
 
     try:
         cfg, register = load_project(config)
@@ -590,6 +596,9 @@ def magnetics_process(
             "turning or holding, not surveying."
         ),
     ),
+    output_profile: Literal["essentials", "technical"] = typer.Option(
+        "essentials", help="Essential maps and bodies, or all diagnostic display exports."
+    ),
     survey_selection: Literal["production_lines", "all_valid"] = typer.Option(
         "production_lines",
         "--survey-selection",
@@ -678,12 +687,12 @@ def magnetics_process(
 ) -> None:
     """Process Phase 11 magnetics; explicit inversion modes may remain non-scoring."""
 
-    from mining_pipeline.core.magnetic_processing import resolve_registered_support
     from mining_pipeline.core.magnetics import (
         CampaignSettings,
         MagneticCampaignError,
         process_campaign,
     )
+    from mining_pipeline.core.magnetics.processing import resolve_registered_support
     from mining_pipeline.products import magnetic_atlas
 
     try:
@@ -718,6 +727,7 @@ def magnetics_process(
                 target_epsg=cfg.target_epsg,
                 inversion_mode=inversion,
                 survey_selection=survey_selection,
+                output_profile=output_profile,
                 equivalent_source_parameter_search=tune_equivalent_sources,
                 inversion_sensitivity_ensemble=sensitivity_ensemble,
                 target_depth_m=inversion_depth,
@@ -824,7 +834,7 @@ def magnetics_refresh_inversions(
     max_observations: int = typer.Option(4000, min=40),
 ) -> None:
     """Invert a processed campaign, reusing scopes whose numerical inputs and settings match."""
-    from mining_pipeline.core.magnetics.incremental import refresh
+    from mining_pipeline.engine.workflows.magnetic_refresh import refresh
 
     refresh(campaign, previous=previous, dem=dem, maximum_observations=max_observations)
 
@@ -842,8 +852,8 @@ def magnetics_atlas(
 ) -> None:
     """Pick anomalies and write the PDF anomaly atlas for an existing campaign folder."""
 
-    from mining_pipeline.core.magnetic_processing import resolve_registered_support
     from mining_pipeline.core.magnetics import MagneticCampaignError
+    from mining_pipeline.core.magnetics.processing import resolve_registered_support
     from mining_pipeline.products import magnetic_atlas
 
     try:
@@ -887,8 +897,8 @@ def magnetics_translate(
     the provenance chain and every file name they carry are unchanged.
     """
 
-    from mining_pipeline.core import translations
     from mining_pipeline.core.magnetics import MagneticCampaignError
+    from mining_pipeline.products import translations
 
     try:
         manifest = sorted(Path(deliverables).glob("*_Phase11_Magnetic_Campaign_Manifest_v01.json"))
@@ -914,6 +924,7 @@ def magnetics_translate(
 @magnetics_app.command("project")
 def magnetics_project(
     config: Path = _CONFIG_OPT,
+    output_profile: Literal["essentials", "technical"] = typer.Option("essentials"),
     deliverables: Path = typer.Option(
         ...,
         "--deliverables",
@@ -933,8 +944,8 @@ def magnetics_project(
     campaign has no inversion and still wants its registered context and 3D terrain.
     """
 
-    from mining_pipeline.core.magnetic_processing import resolve_registered_support
     from mining_pipeline.core.magnetics import MagneticCampaignError
+    from mining_pipeline.core.magnetics.processing import resolve_registered_support
     from mining_pipeline.products import magnetic_atlas
     from mining_pipeline.products import magnetics as magnetic_products
 
@@ -945,6 +956,7 @@ def magnetics_project(
             deliverables,
             project_name=cfg.project.name,
             epsg=cfg.target_epsg,
+            output_profile=output_profile,
             dem_path=dem_path if link_external_context else None,
             context=magnetic_atlas.resolve_atlas_context_for_config(cfg, register)
             if link_external_context
@@ -970,9 +982,10 @@ def magnetics_bodies(
 ) -> None:
     """Extract smooth 3-D bodies from saved inversion models; refresh scene, atlas and QGIS project."""
 
-    from mining_pipeline.core import delivered_vectors, ip_survey
-    from mining_pipeline.core.magnetic_processing import resolve_registered_support
+    from mining_pipeline.core import ip_survey
+    from mining_pipeline.core.interpretation import delivered_vectors
     from mining_pipeline.core.magnetics import MagneticCampaignError, bodies, ground
+    from mining_pipeline.core.magnetics.processing import resolve_registered_support
     from mining_pipeline.products import magnetic_atlas, magnetic_followup
     from mining_pipeline.products import magnetics as magnetic_products
 
@@ -1035,7 +1048,8 @@ def magnetics_bodies(
             )
             if delivered is not None:
                 outputs.extend(delivered.outputs)
-            from mining_pipeline.core import geological_model, historical_workings
+            from mining_pipeline.core.drilling import historical_workings
+            from mining_pipeline.core.geology import geological_model
 
             historical_roots = [
                 r for r in (*cfg.phase11_magnetic_roots, _previous_exploration_root(cfg)) if r
@@ -1195,6 +1209,7 @@ def magnetics_ip(
         help="3-D core cell as a fraction of the electrode spacing; 1.0 quarters the memory of 0.5.",
     ),
     padding_m: float = typer.Option(1500.0, "--padding", min=200.0, help="3-D mesh padding, m."),
+    output_profile: Literal["essentials", "technical"] = typer.Option("essentials"),
 ) -> None:
     """Invert the delivered IP lines: 2.5-D per line, and jointly in 3-D, into the campaign folder.
 
@@ -1238,6 +1253,7 @@ def magnetics_ip(
             support=result.support,
             sections=result.sections,
             volume=result.volume,
+            output_profile=output_profile,
         )
     except (OSError, ValueError, KeyError) as exc:
         typer.secho(str(exc), fg="red", err=True)
@@ -1271,8 +1287,8 @@ def magnetics_followup(
     it, only the residual field and the inversion. It is a review proposal, not a plan.
     """
 
-    from mining_pipeline.core.magnetic_processing import resolve_registered_support
     from mining_pipeline.core.magnetics import MagneticCampaignError
+    from mining_pipeline.core.magnetics.processing import resolve_registered_support
     from mining_pipeline.products import magnetic_atlas, magnetic_followup
 
     try:
@@ -1385,7 +1401,7 @@ def interpret_target_reports(
 ) -> None:
     """Render the licence drill-target report and one per area from the target table."""
 
-    from mining_pipeline.core.interpretation import AreaFacts, write_target_reports
+    from mining_pipeline.engine.workflows.target_reports import AreaFacts, write_target_reports
 
     try:
         cfg, _register = load_project(config)
@@ -1692,11 +1708,12 @@ def interpret_ferric_oxide(
 def interpret_geological_mapping(
     spec: Path = typer.Option(..., exists=True, dir_okay=False),
     output: Path = typer.Option(..., file_okay=False),
+    output_profile: Literal["essentials", "technical"] | None = typer.Option(None),
 ):
     """Process configured ASTER scenes into geology layers, QGIS projects and reports."""
-    from mining_pipeline.core.interpretation.geological_mapping import execute
+    from mining_pipeline.engine.workflows.geological_mapping import execute
 
-    execute(spec, output)
+    execute(spec, output, output_profile=output_profile)
 
 
 @interpret_app.command("sample-targets")
@@ -1728,7 +1745,7 @@ def interpret_sample_targets(
     """Rank rock-chip sites by how many independent evidence lines agree on the same ground."""
 
     from mining_pipeline.core.interpretation.sample_targets import write_sample_targets
-    from mining_pipeline.core.magnetic_processing import resolve_registered_support
+    from mining_pipeline.core.magnetics.processing import resolve_registered_support
 
     try:
         cfg, register = load_project(config)
@@ -1761,6 +1778,25 @@ def interpret_sample_targets(
             f"  {int(row.rank):>3}. {row.easting:.0f}, {row.northing:.0f}  "
             f"{int(row.lines_agreeing)}/{int(row.lines_available)} lines  {row.rationale}"
         )
+
+
+@interpret_app.command("qgis-profile")
+def interpret_qgis_profile(
+    project: Path = typer.Option(..., "--project", exists=True, dir_okay=False),
+    specification: Path = typer.Option(..., "--spec", exists=True, dir_okay=False),
+    output: Path = typer.Option(..., "--output"),
+):
+    """Create a focused QGIS project from an explicit selection of completed layers."""
+    from mining_pipeline.products.qgis_profile import ProjectProfile, write_project_profile
+
+    profile = ProjectProfile.model_validate_json(specification.read_text(encoding="utf8"))
+    result = write_project_profile(project, output, profile)
+    from mining_pipeline.core.datasets.atomic import atomic_bytes
+
+    atomic_bytes(output.with_suffix(".json"), json.dumps(result, indent=2).encode("utf8"))
+    typer.echo(
+        f"{result['profile_layers']} essential layers from {result['source_layers']}: {output}"
+    )
 
 
 @interpret_app.command("qgis")
@@ -1944,7 +1980,7 @@ def interpret_scene(
 ) -> None:
     """A self-contained WebGL page: inverted bodies at depth under the markers on the ground."""
 
-    from mining_pipeline.core.magnetic_processing import resolve_registered_support
+    from mining_pipeline.core.magnetics.processing import resolve_registered_support
     from mining_pipeline.products.target_scene import write_target_scene
 
     try:
@@ -2087,7 +2123,7 @@ def interpret_merged_field(
 ) -> None:
     """Derive the standard suite from the merged UAV + ground field, continuous across the join."""
 
-    from mining_pipeline.core.interpretation.merged_field import write_merged_field_derivatives
+    from mining_pipeline.engine.workflows.merged_field import write_merged_field_derivatives
 
     try:
         cfg, _register = load_project(config)
@@ -2128,7 +2164,7 @@ def interpret_render(
 ) -> None:
     """Render every data raster under a tree to a colour GeoTIFF, one ramp per kind of quantity."""
 
-    from mining_pipeline.core.interpretation.render import render_tree
+    from mining_pipeline.engine.workflows.render import render_tree
 
     try:
         cfg, _register = load_project(config)
@@ -2168,10 +2204,7 @@ def interpret_evidence_stack(
 ) -> None:
     """Stack magnetics, geology, IP and soil per block, counting only what could have spoken."""
 
-    from mining_pipeline.core.interpretation.evidence_stack import (
-        SoilSource,
-        write_evidence_stack,
-    )
+    from mining_pipeline.engine.workflows.evidence_stack import SoilSource, write_evidence_stack
 
     try:
         cfg, _register = load_project(config)
@@ -2225,7 +2258,7 @@ def interpret_drilling_3d(
 ) -> None:
     """Historical drill holes in 3-D with grades at depth and downhole intercepts."""
 
-    from mining_pipeline.core.interpretation.drilling_3d import write_drilling_3d
+    from mining_pipeline.engine.workflows.drilling_3d import write_drilling_3d
 
     try:
         cfg, _register = load_project(config)
@@ -2264,10 +2297,7 @@ def interpret_licence_view(
 
     from datetime import UTC, datetime
 
-    from mining_pipeline.core.interpretation.licence import (
-        assemble_licence_view,
-        plan_licence_view,
-    )
+    from mining_pipeline.engine.workflows.licence import assemble_licence_view, plan_licence_view
 
     try:
         cfg, _register = load_project(config)
@@ -2619,7 +2649,7 @@ def intake(
     something no checksum can.
     """
 
-    from mining_pipeline.core.intake import Disposition, survey, write_proposal
+    from mining_pipeline.core.datasets.intake import Disposition, survey, write_proposal
 
     cfg, _register = load_project(config)
     source = Path(source)
@@ -2673,7 +2703,7 @@ def validate(config: Path = _CONFIG_OPT) -> None:
 
     # Manifest coverage (provenance + size cross-check) when a manifest is configured.
     if cfg.manifest_path and cfg.manifest_path.exists():
-        from mining_pipeline.core.ingest import coverage, load_manifest
+        from mining_pipeline.core.datasets.ingest import coverage, load_manifest
 
         manifest = load_manifest(cfg.manifest_path)
         cov = coverage(register, manifest, cfg.raw_root)
@@ -2693,7 +2723,7 @@ def validate(config: Path = _CONFIG_OPT) -> None:
     # ones, mirroring run_pipeline: acknowledged -> yellow + exit 0; unexpected -> red + exit 1.
     acknowledged: set[str] = set()
     if cfg.manifest_path and cfg.manifest_path.exists():
-        from mining_pipeline.core.ingest import acknowledged_absent, load_manifest
+        from mining_pipeline.core.datasets.ingest import acknowledged_absent, load_manifest
 
         acknowledged = acknowledged_absent(load_manifest(cfg.manifest_path))
     ack = [m for m in missing if m in acknowledged]
@@ -2746,7 +2776,7 @@ def publish_deliverables(
     per-phase selectors for backward compatibility. Raw working copies are always excluded.
     """
     cfg, _register = load_project(config)
-    from mining_pipeline.core.storage_roots import PathSafetyError, StorageRoots
+    from mining_pipeline.engine.storage.storage_roots import PathSafetyError, StorageRoots
 
     try:
         publish_root = StorageRoots.from_environment(
@@ -2759,8 +2789,8 @@ def publish_deliverables(
             fg="red",
         )
         raise typer.Exit(2) from exc
-    from mining_pipeline.core.publish import PublishError
-    from mining_pipeline.core.publish import publish as do_publish
+    from mining_pipeline.engine.publication.publish import PublishError
+    from mining_pipeline.engine.publication.publish import publish as do_publish
 
     label = label or datetime.now().strftime("%Y%m%dT%H%M%S")
     source_runs: dict[str, str] = {}
@@ -2808,8 +2838,8 @@ def curate_results(
 ) -> None:
     """Build the operator-facing results view from a declared sealed run chain."""
 
-    from mining_pipeline.core.results_upload import ResultsUploadError
-    from mining_pipeline.core.results_view import ResultsViewError
+    from mining_pipeline.engine.publication.results_upload import ResultsUploadError
+    from mining_pipeline.engine.publication.results_view import ResultsViewError
 
     cfg, _register = load_project(config)
     try:
@@ -2856,9 +2886,9 @@ def backup_raw(
     teammates have an immutable, verifiable copy separate from the working source. Raw stays
     read-only. Run Phase 00 first — it produces the checksum register.
     """
-    from mining_pipeline.core import paths
-    from mining_pipeline.core.publish import PublishError, backup_raw_archive
-    from mining_pipeline.core.storage_roots import PathSafetyError, StorageRoots
+    from mining_pipeline.core.datasets import paths
+    from mining_pipeline.engine.publication.publish import PublishError, backup_raw_archive
+    from mining_pipeline.engine.storage.storage_roots import PathSafetyError, StorageRoots
     from mining_pipeline.pipeline import baseline_checksum_path
 
     cfg, _register = load_project(config)
@@ -3000,8 +3030,8 @@ def run(
     if not manifest.dry_run and (
         cfg.results_mirror_root is not None or cfg.results_upload_root is not None
     ):
-        from mining_pipeline.core.results_upload import ResultsUploadError
-        from mining_pipeline.core.results_view import ResultsViewError
+        from mining_pipeline.engine.publication.results_upload import ResultsUploadError
+        from mining_pipeline.engine.publication.results_view import ResultsViewError
 
         try:
             results, mirrored, uploaded = _curate_and_upload_results(

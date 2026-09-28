@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.core import geochem
+from mining_pipeline.core.geochemistry import geochem
 
 
 class UnsupportedVolumeError(ValueError):
@@ -159,17 +159,18 @@ def read_volume(spec, *, terrain, settings, ip_lines=None):
 
 def read_geochemistry(specs, *, target_epsg):
     """Configured columns retain laboratory/pXRF identity, censoring and source units."""
-    import geopandas as gpd
+    from mining_pipeline.core.datasets.tabular_normalization import normalize_table, table_frame
 
     rows = []
     for spec in specs:
         path = Path(spec["path"])
-        if path.suffix.lower() == ".csv":
-            frame = pd.read_csv(path)
-        elif path.suffix.lower() == ".gpkg":
-            frame = gpd.read_file(path, layer=spec["layer"]).to_crs(target_epsg)
-        else:
-            frame = pd.read_excel(path, sheet_name=spec["sheet"])
+        data = normalize_table(
+            path,
+            family="geochemistry_declared_table",
+            declaration={key: value for key, value in spec.items() if key != "path"},
+            required_columns={spec["sample_id"], spec["easting"], spec["northing"]},
+        )
+        frame = table_frame(data)
         if int(spec["epsg"]) != target_epsg:
             from pyproj import Transformer
 

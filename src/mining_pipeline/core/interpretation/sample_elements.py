@@ -237,7 +237,7 @@ def element_points(
     import numpy as np
     import pandas as pd
 
-    from mining_pipeline.core import geochem
+    from mining_pipeline.core.geochemistry import geochem
 
     chosen = resolve_methods(results)
     thresholds = geochem.element_thresholds(chosen)
@@ -333,7 +333,7 @@ def write_element_points(
     import geopandas as gpd
     import pandas as pd
 
-    from mining_pipeline.core import assay_lab
+    from mining_pipeline.core.geochemistry import assay_lab
 
     harvest = assay_lab.read_certificates_under(lab_root)
     if not harvest.certificates:

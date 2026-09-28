@@ -3,8 +3,8 @@ import pytest
 import rasterio
 from rasterio.transform import from_origin
 
-from mining_pipeline.core.aster_products import read_products
-from mining_pipeline.core.aster_spectral import spectral_indices
+from mining_pipeline.core.remote_sensing.aster_products import read_products
+from mining_pipeline.core.remote_sensing.aster_spectral import spectral_indices
 
 
 def fixture(tmp_path):

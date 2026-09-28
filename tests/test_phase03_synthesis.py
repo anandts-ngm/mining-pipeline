@@ -11,10 +11,11 @@ from __future__ import annotations
 import openpyxl
 import pytest
 
-from mining_pipeline.core import paths, vector_io
+from mining_pipeline.core.datasets import paths
+from mining_pipeline.core.datasets.source_traceability import load_phase03_source_traceability
 from mining_pipeline.core.gates import GateStatus
 from mining_pipeline.core.qaqc import Decision
-from mining_pipeline.core.source_traceability import load_phase03_source_traceability
+from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase00_archive import Phase00Archive
 from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit
@@ -28,7 +29,7 @@ _MANDATORY = set(EVIDENCE_FIELDS)  # 13 provenance fields + feature_id = 14 colu
 
 
 def test_phase02_support_ramps_render_with_current_palette():
-    from mining_pipeline.core import qgis_project
+    from mining_pipeline.products import qgis_project
     from mining_pipeline.products.geology_synthesis import PHASE02_SUPPORT
 
     for _marker, _display, ramp in PHASE02_SUPPORT:
@@ -473,7 +474,7 @@ def test_phase03_occurrence_register_populated_from_68(raw_archive):
 def test_phase03_method_note_published_location(raw_archive):
     """The Phase 3 method note is written into the handover folder (not the publish-excluded
     01_Input_Working_Copy) so it ships in the deliverable package."""
-    from mining_pipeline.core.publish import collect_deliverables
+    from mining_pipeline.engine.publication.publish import collect_deliverables
 
     config, register, _raw = raw_archive
     _ctx_, _phase, _result = _run_real(config, register)
@@ -495,7 +496,8 @@ def test_phase03_ingests_only_manifest_selected_human_layer(raw_archive):
     import geopandas as gpd
     from shapely.geometry import LineString
 
-    from mining_pipeline.core.evidence_manifest import (
+    from mining_pipeline.core.datasets.run_artifacts import sha256_file
+    from mining_pipeline.engine.storage.evidence_manifest import (
         EvidenceExecutionMode,
         EvidenceLifecycleState,
         EvidenceOrigin,
@@ -504,7 +506,6 @@ def test_phase03_ingests_only_manifest_selected_human_layer(raw_archive):
         EvidenceSourceKind,
         ResolvedEvidence,
     )
-    from mining_pipeline.core.run_artifacts import sha256_file
 
     config, register, _raw = raw_archive
     ctx = _ctx(config, register)
@@ -574,7 +575,8 @@ def test_phase03_merges_multiple_exact_sources_into_one_canonical_layer(raw_arch
     import geopandas as gpd
     from shapely.geometry import Point
 
-    from mining_pipeline.core.evidence_manifest import (
+    from mining_pipeline.core.datasets.run_artifacts import sha256_file
+    from mining_pipeline.engine.storage.evidence_manifest import (
         EvidenceExecutionMode,
         EvidenceLifecycleState,
         EvidenceOrigin,
@@ -583,7 +585,6 @@ def test_phase03_merges_multiple_exact_sources_into_one_canonical_layer(raw_arch
         EvidenceSourceKind,
         ResolvedEvidence,
     )
-    from mining_pipeline.core.run_artifacts import sha256_file
 
     config, register, _raw = raw_archive
     ctx = _ctx(config, register)
@@ -673,7 +674,8 @@ def test_phase03_never_discovers_nearby_unregistered_evidence(raw_archive):
 
 
 def test_phase03_records_standalone_alteration_and_geochemical_evidence(raw_archive):
-    from mining_pipeline.core.evidence_manifest import (
+    from mining_pipeline.core.datasets.run_artifacts import sha256_file
+    from mining_pipeline.engine.storage.evidence_manifest import (
         EvidenceExecutionMode,
         EvidenceLifecycleState,
         EvidenceOrigin,
@@ -682,7 +684,6 @@ def test_phase03_records_standalone_alteration_and_geochemical_evidence(raw_arch
         EvidenceSourceKind,
         ResolvedEvidence,
     )
-    from mining_pipeline.core.run_artifacts import sha256_file
 
     config, register, _raw = raw_archive
     ctx = _ctx(config, register)
@@ -750,7 +751,8 @@ def test_phase03_detects_evidence_mutation_during_layer_read(raw_archive, monkey
     import geopandas as gpd
     from shapely.geometry import LineString
 
-    from mining_pipeline.core.evidence_manifest import (
+    from mining_pipeline.core.datasets.run_artifacts import sha256_file
+    from mining_pipeline.engine.storage.evidence_manifest import (
         EvidenceExecutionMode,
         EvidenceLifecycleState,
         EvidenceManifestError,
@@ -760,7 +762,6 @@ def test_phase03_detects_evidence_mutation_during_layer_read(raw_archive, monkey
         EvidenceSourceKind,
         ResolvedEvidence,
     )
-    from mining_pipeline.core.run_artifacts import sha256_file
 
     config, register, _raw = raw_archive
     ctx = _ctx(config, register)
@@ -873,7 +874,8 @@ def test_phase03_human_layer_reprojected_from_4326(raw_archive):
     import geopandas as gpd
     from shapely.geometry import LineString
 
-    from mining_pipeline.core.evidence_manifest import (
+    from mining_pipeline.core.datasets.run_artifacts import sha256_file
+    from mining_pipeline.engine.storage.evidence_manifest import (
         EvidenceExecutionMode,
         EvidenceLifecycleState,
         EvidenceOrigin,
@@ -882,7 +884,6 @@ def test_phase03_human_layer_reprojected_from_4326(raw_archive):
         EvidenceSourceKind,
         ResolvedEvidence,
     )
-    from mining_pipeline.core.run_artifacts import sha256_file
 
     config, register, _raw = raw_archive
     ctx = _ctx(config, register)
@@ -1072,7 +1073,7 @@ def test_source_attributes_survive_the_fixed_evidence_schema(tmp_path):
     import geopandas as gpd
     from shapely.geometry import box
 
-    from mining_pipeline.core import vector_io
+    from mining_pipeline.core.spatial import vector_io
     from mining_pipeline.phases.phase03_geology_synthesis import (
         SOURCE_ATTRIBUTE_LAYER,
         Phase03GeologySynthesis,
@@ -1134,7 +1135,7 @@ def test_phase03_ships_a_grouped_synthesis_project_over_terrain(raw_archive):
     in that order - so the master project groups them by scale and role rather than by filename.
     """
 
-    from mining_pipeline.core import qgis_project
+    from mining_pipeline.products import qgis_project
 
     config, register, _raw = raw_archive
     _ctx_, _phase, _result = _run_real(config, register)
@@ -1172,7 +1173,7 @@ def test_phase03_project_declares_its_empty_layers_on_the_map(raw_archive):
     spreadsheet. Naming the slot on the layer tree puts the gap where the geologist is looking.
     """
 
-    from mining_pipeline.core import qgis_project
+    from mining_pipeline.products import qgis_project
 
     config, register, _raw = raw_archive
     _ctx_, phase, _result = _run_real(config, register)
@@ -1232,7 +1233,7 @@ def test_phase03_project_only_references_phase_outputs(raw_archive):
     reference to a snapshot or intake directory would be curateable nowhere.
     """
 
-    from mining_pipeline.core import qgis_project
+    from mining_pipeline.products import qgis_project
 
     config, register, _raw = raw_archive
     _ctx_, _phase, _result = _run_real(config, register)

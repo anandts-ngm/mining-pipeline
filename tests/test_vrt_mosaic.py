@@ -5,7 +5,7 @@ import pytest
 import rasterio
 from rasterio.transform import from_origin
 
-from mining_pipeline.core.vrt_mosaic import build_vrt_mosaic
+from mining_pipeline.core.spatial.vrt_mosaic import build_vrt_mosaic
 
 
 @pytest.mark.parametrize("nodata", [None, 0, 255])

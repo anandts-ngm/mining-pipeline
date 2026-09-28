@@ -5,7 +5,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from mining_pipeline.core import qc_controls
+from mining_pipeline.core.geochemistry import qc_controls
 
 
 def _register(tmp_path, rows):

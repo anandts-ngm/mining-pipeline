@@ -10,8 +10,9 @@ from pathlib import Path
 
 import numpy as np
 
-from mining_pipeline.core import drone_survey, pdf_map, qgis_project, raster_writers, vector_io
-from mining_pipeline.products import report_docx
+from mining_pipeline.core.spatial import raster_writers, vector_io
+from mining_pipeline.core.terrain import drone_survey
+from mining_pipeline.products import pdf_map, qgis_project, report_docx
 
 
 def write_rasters(output_dir, data_prefix, target_epsg, grids, transform, settings, wmm):

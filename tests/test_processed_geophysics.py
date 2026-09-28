@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 from shapely.geometry import box
 
-from mining_pipeline.core import processed_geophysics
+from mining_pipeline.core.interpretation import processed_geophysics
 
 
 def _boundary() -> gpd.GeoDataFrame:

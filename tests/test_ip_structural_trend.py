@@ -12,7 +12,6 @@ import pytest
 from shapely.geometry import LineString, Point, box
 
 from mining_pipeline.core.ip.consolidation import consolidated_lines
-from mining_pipeline.core.ip.plan_workflow import execute
 from mining_pipeline.core.ip.planning import (
     PlanSettings,
     axial_difference,
@@ -20,6 +19,7 @@ from mining_pipeline.core.ip.planning import (
     line_bearing,
     structural_trend,
 )
+from mining_pipeline.engine.workflows.ip_plan import execute
 
 CENTRE = (450000.0, 5100000.0)
 

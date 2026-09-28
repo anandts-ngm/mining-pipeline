@@ -12,20 +12,14 @@ import os
 from multiprocessing import get_context
 from pathlib import Path
 
-from mining_pipeline.core import (
-    drone_survey,
-    lidar_grid,
-    lineaments,
-    ortho_previews,
-    pdf_map,
-    qgis_project,
-    raster_writers,
-    registers,
-    vector_io,
-    vrt_mosaic,
-)
+from mining_pipeline.core import lineaments
+from mining_pipeline.core.datasets import registers
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
+from mining_pipeline.core.remote_sensing import ortho_previews
+from mining_pipeline.core.spatial import raster_writers, vector_io, vrt_mosaic
+from mining_pipeline.core.terrain import drone_survey, lidar_grid
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
+from mining_pipeline.products import pdf_map, qgis_project
 
 _BLOCK_COLUMNS = [
     "block_id",
@@ -1012,7 +1006,7 @@ class Phase05DroneLidar(Phase):
         return drafted
 
     def _phase04_prospects(self, ctx: RunContext) -> Path | None:
-        from mining_pipeline.core.run_storage import RunStorageError
+        from mining_pipeline.engine.storage.run_storage import RunStorageError
 
         try:
             phase04 = ctx.phase_dir("04")
@@ -1040,7 +1034,7 @@ class Phase05DroneLidar(Phase):
 
         import tempfile
 
-        from mining_pipeline.core import hydrology
+        from mining_pipeline.core.terrain import hydrology
 
         wbt = hydrology.find_whitebox()
         if wbt is None:

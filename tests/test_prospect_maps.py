@@ -9,8 +9,8 @@ import pytest
 import rasterio
 from shapely.geometry import box
 
-from mining_pipeline.core import color_ramps, pdf_map, qgis_project, raster_writers
-from mining_pipeline.products import prospect_maps
+from mining_pipeline.core.spatial import raster_writers
+from mining_pipeline.products import color_ramps, pdf_map, prospect_maps, qgis_project
 
 CRITERIA = (("geology", 20), ("occurrence", 15), ("structure", 10))
 

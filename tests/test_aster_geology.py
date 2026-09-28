@@ -12,7 +12,8 @@ import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import Point, box
 
-from mining_pipeline.core.aster_geology import (
+from mining_pipeline.core.geology.geology_inputs import read_observations, stratigraphic_context
+from mining_pipeline.core.remote_sensing.aster_geology import (
     LITHOLOGY,
     attribute_ground_evidence,
     build_mapping,
@@ -21,9 +22,8 @@ from mining_pipeline.core.aster_geology import (
     response_classes,
     spectral_structures,
 )
-from mining_pipeline.core.geology_inputs import read_observations, stratigraphic_context
-from mining_pipeline.core.qgis_project import categorized_qml
 from mining_pipeline.products.geological_mapping import interactive_layers, stratigraphy_pages
+from mining_pipeline.products.qgis_project import categorized_qml
 
 
 def frame(records):

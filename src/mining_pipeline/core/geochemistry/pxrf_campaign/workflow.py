@@ -1,0 +1,338 @@
+"""Sample-level screening and control assessment without mixing populations."""
+
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+
+from mining_pipeline.core.geochemistry import pxrf, qc_controls
+from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import CampaignSpec
+from mining_pipeline.core.geochemistry.pxrf_campaign.ingest import (
+    PopulationReadings,
+    certificates,
+    read_population,
+    resolve,
+    source_record,
+    table,
+)
+
+
+@dataclass
+class CampaignData:
+    spec: CampaignSpec
+    populations: list[PopulationReadings]
+    samples: pd.DataFrame
+    readings: pd.DataFrame
+    results: pd.DataFrame
+    thresholds: pd.DataFrame
+    controls: pd.DataFrame
+    crm: pd.DataFrame
+    blanks: pd.DataFrame
+    duplicates: pd.DataFrame
+    insertion: pd.DataFrame
+    provenance: dict
+
+
+def aggregate_samples(pop: PopulationReadings, elements: tuple[str, ...]):
+    readings = pop.primary.screenable_readings
+    readings = readings[readings.coordinate_source != "none"]
+    rows = []
+    for sample_id, group in readings.groupby("canonical_sample_id", sort=True):
+        coordinates = group[["easting", "northing"]].to_numpy(dtype=float)
+        if not np.isfinite(coordinates).all():
+            raise ValueError(f"non-finite sample position: {sample_id}")
+        if (
+            np.linalg.norm(coordinates - coordinates[0], axis=1).max()
+            > pop.spec.maximum_repeat_position_distance_m
+        ):
+            raise ValueError(f"conflicting repeat positions for {pop.spec.id}/{sample_id}")
+        subset = pop.primary.results[pop.primary.results.reading_key.isin(group.reading_key)]
+        row = {
+            "population": pop.spec.id,
+            "area": pop.spec.name,
+            "sample_id": str(sample_id),
+            "easting": float(coordinates[0, 0]),
+            "northing": float(coordinates[0, 1]),
+            "readings": len(group),
+            "sample_id_recorded": bool(group.sample_id_recorded.all()),
+            "instrument": "; ".join(sorted(group.instrument.astype(str).unique())),
+            "reading_keys": ";".join(group.reading_key),
+            "measured_at": "; ".join(sorted(group.measured_at.dropna().astype(str).unique())),
+        }
+        for element in elements:
+            cell = subset[subset.element == element]
+            detected = cell[~cell.censored & ~cell.missing & cell.concentration_ppm.notna()]
+            value = float(detected.concentration_ppm.mean()) if len(detected) else None
+            censored = bool(len(cell) and cell.censored.any() and detected.empty)
+            limits = cell.detection_limit_ppm.dropna()
+            row.update(
+                {
+                    f"{element}_ppm": value,
+                    f"{element}_raw": "<LOD"
+                    if censored
+                    else None
+                    if value is None
+                    else f"{value:.8g}",
+                    f"{element}_detection_limit_ppm": float(limits.mean()) if len(limits) else None,
+                    f"{element}_detections": len(detected),
+                    f"{element}_censored_readings": int(cell.censored.sum()),
+                }
+            )
+        rows.append(row)
+    return pd.DataFrame(
+        rows,
+        columns=list(rows[0])
+        if rows
+        else ["population", "area", "sample_id", "easting", "northing", "readings"],
+    )
+
+
+def screen_samples(samples, elements, population):
+    rows = []
+    for element in elements:
+        values = pd.to_numeric(
+            samples.get(f"{element}_ppm", pd.Series(dtype=float)), errors="coerce"
+        )
+        detected = values.dropna()
+        fence, reason = pxrf.background_fence(detected)
+        samples[f"{element}_anomalous"] = pd.array(
+            (values > fence).where(values.notna()) if fence is not None else [pd.NA] * len(samples),
+            dtype="boolean",
+        )
+        rows.append(
+            {
+                "population": population,
+                "element": element,
+                "samples": len(samples),
+                "detections": len(detected),
+                "screenable": fence is not None,
+                "threshold_ppm": fence,
+                "max_ppm": float(detected.max()) if len(detected) else None,
+                "reason": reason,
+                "anomalies": int((values > fence).sum()) if fence is not None else 0,
+            }
+        )
+    samples["anomalous_elements"] = (
+        pd.Series(dtype=str)
+        if samples.empty
+        else samples.apply(
+            lambda row: ";".join(
+                e
+                for e in elements
+                if pd.notna(row[f"{e}_anomalous"]) and bool(row[f"{e}_anomalous"])
+            ),
+            axis=1,
+        )
+    )
+    return pd.DataFrame(rows)
+
+
+def _quality(pop: PopulationReadings, spec: CampaignSpec, certified):
+    readings, results = pop.qa.readings, pop.qa.results
+    tidy = results.merge(
+        readings[["reading_key", "code", "control_kind", "canonical_sample_id", "duplicate_of"]],
+        on="reading_key",
+    )
+    tidy = tidy[tidy.element.isin(spec.elements)]
+    controls = pop.qa.control_summary()
+    measured = tidy[~tidy.censored & ~tidy.missing & tidy.concentration_ppm.notna()]
+    crms = measured[measured.control_kind == "crm"].rename(
+        columns={"concentration_ppm": "value_ppm"}
+    )
+    crm = (
+        qc_controls.crm_assessment(crms, certified)
+        if len(crms)
+        else pd.DataFrame(columns=["code", "element", "verdict"])
+    )
+    blanks = []
+    certificates_by_key = {(r.code, r.element): r for r in certified}
+    for (code, element), group in tidy[tidy.control_kind == "blank"].groupby(["code", "element"]):
+        record = certificates_by_key.get((code, element))
+        ceiling = (
+            (record.upper_limit_ppm if record.upper_limit_ppm is not None else record.high_2sd_ppm)
+            if record
+            else None
+        )
+        values = group.concentration_ppm.dropna()
+        average = float(values.mean()) if len(values) else None
+        verdict = (
+            "NON_DETECT"
+            if not len(values) and group.censored.any()
+            else "NO_MEASUREMENT"
+            if not len(values)
+            else "NO_CERTIFICATE"
+            if ceiling is None
+            else "ABOVE_CERTIFIED"
+            if average > ceiling
+            else "WITHIN"
+        )
+        blanks.append(
+            {
+                "code": code,
+                "element": element,
+                "readings": len(group),
+                "detections": len(values),
+                "mean_detected_ppm": average,
+                "certified_ceiling_ppm": ceiling,
+                "verdict": verdict,
+            }
+        )
+    pairs = []
+    for row in readings[readings.control_kind == "field_duplicate"].itertuples():
+        parent = readings[
+            (readings.canonical_sample_id == row.duplicate_of)
+            & ~readings.control_kind.isin(pxrf.CONTROL_KINDS)
+        ]
+        for element in spec.elements:
+            a = measured[
+                (measured.reading_key == row.reading_key) & (measured.element == element)
+            ].concentration_ppm
+            b = measured[
+                measured.reading_key.isin(parent.reading_key) & (measured.element == element)
+            ].concentration_ppm
+            pairs.append(
+                {
+                    "original_id": row.duplicate_of,
+                    "duplicate_id": row.canonical_sample_id,
+                    "element": element,
+                    "original_ppm": b.mean(),
+                    "duplicate_ppm": a.mean(),
+                }
+            )
+    duplicate_frame = pd.DataFrame(
+        pairs, columns=["original_id", "duplicate_id", "element", "original_ppm", "duplicate_ppm"]
+    )
+    duplicates = qc_controls.duplicate_rpd(
+        duplicate_frame,
+        good_pct=spec.duplicate_good_pct,
+        investigate_pct=spec.duplicate_investigate_pct,
+    )
+    counts = {
+        str(kind): int(count)
+        for kind, count in readings[readings.control_kind.isin(pxrf.CONTROL_KINDS)]
+        .control_kind.value_counts()
+        .items()
+    }
+    for kind in ["crm", "blank", "field_duplicate"]:
+        counts.setdefault(kind, 0)
+    primaries = pop.qa.screenable_readings.canonical_sample_id.nunique()
+    insertion = qc_controls.insertion_rate(primaries, counts, one_in=spec.controls_one_in)
+    return (
+        controls,
+        crm,
+        pd.DataFrame(
+            blanks,
+            columns=[
+                "code",
+                "element",
+                "readings",
+                "detections",
+                "mean_detected_ppm",
+                "certified_ceiling_ppm",
+                "verdict",
+            ],
+        ),
+        duplicates,
+        insertion,
+    )
+
+
+def process_campaign(spec: CampaignSpec) -> CampaignData:
+    populations = [read_population(spec, pop) for pop in spec.populations]
+    certified = certificates(spec)
+    tables = {
+        k: []
+        for k in [
+            "samples",
+            "readings",
+            "results",
+            "thresholds",
+            "controls",
+            "crm",
+            "blanks",
+            "duplicates",
+            "insertion",
+        ]
+    }
+    provenance = {
+        "name": spec.name,
+        "epsg": spec.epsg,
+        "sources": [],
+        "populations": {},
+        "screening_basis": "one sample mean per population; detected repeat values only",
+        "live_ai_provider_used": False,
+    }
+    for pop in populations:
+        samples = aggregate_samples(pop, spec.elements)
+        thresholds = screen_samples(samples, spec.elements, pop.spec.id)
+        tables["samples"].append(samples)
+        tables["thresholds"].append(thresholds)
+        tables["readings"].append(pop.primary.readings)
+        tables["results"].append(pop.primary.results.assign(population=pop.spec.id))
+        for name, frame in zip(
+            ["controls", "crm", "blanks", "duplicates", "insertion"],
+            _quality(pop, spec, certified),
+            strict=True,
+        ):
+            frame.insert(0, "population", pop.spec.id)
+            tables[name].append(frame)
+        provenance["sources"].extend(pop.sources)
+        if pop.spec.reference_samples:
+            reference = table(spec, pop.spec.reference_samples)
+            fields = [c for c in pop.spec.reference_samples.columns if c.endswith("_ppm")]
+            if not fields:
+                raise ValueError("reference samples need at least one element_ppm column")
+            joined = samples.merge(
+                reference[["sample_id", *fields]],
+                on="sample_id",
+                suffixes=("", "_reference"),
+                validate="one_to_one",
+            )
+            if joined.empty:
+                raise ValueError(f"no reference samples matched {pop.spec.id}")
+            for field in fields:
+                if not np.allclose(
+                    pd.to_numeric(joined[field]),
+                    pd.to_numeric(joined[field + "_reference"], errors="raise"),
+                    equal_nan=True,
+                    rtol=1e-6,
+                    atol=1e-6,
+                ):
+                    raise ValueError(f"reference concentrations disagree: {pop.spec.id}/{field}")
+            provenance["sources"].append(
+                source_record(
+                    resolve(spec, pop.spec.reference_samples.path),
+                    role="unit_reference",
+                    matched_samples=len(joined),
+                    fields=fields,
+                )
+            )
+        field = pop.primary.screenable_readings
+        provenance["populations"][pop.spec.id] = {
+            "name": pop.spec.name,
+            "readings": len(pop.primary.readings),
+            "located_readings": pop.primary.georeferenced,
+            "samples": len(samples),
+            "unlocated_field_readings": int((field.coordinate_source == "none").sum()),
+            "qa_readings": len(pop.qa.readings),
+            "unclassified_readings": pop.primary.unclassified_readings,
+            "missing_certificates": sorted(
+                set(
+                    pop.qa.readings.loc[pop.qa.readings.control_kind.isin(["crm", "blank"]), "code"]
+                )
+                - {r.code for r in certified}
+            ),
+            "anomalous_samples": int(samples.anomalous_elements.ne("").sum()),
+            "unknown_scale_results": int(
+                pop.primary.results.get("reported_unit", pd.Series(dtype=str))
+                .astype(str)
+                .str.contains("unverified|undeclared", regex=True)
+                .sum()
+            ),
+        }
+    if spec.certificates:
+        provenance["sources"].append(
+            source_record(resolve(spec, spec.certificates.path), role="certificates")
+        )
+    combined = {name: pd.concat(frames, ignore_index=True) for name, frames in tables.items()}
+    return CampaignData(spec=spec, populations=populations, provenance=provenance, **combined)

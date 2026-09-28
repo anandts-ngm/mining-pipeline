@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from mining_pipeline.core import processed_geophysics
+from mining_pipeline.core.interpretation import processed_geophysics
 from mining_pipeline.core.magnetics import corrections
 from mining_pipeline.core.magnetics.acquisition import _is_gsm_base_station, discover_campaign
 from mining_pipeline.core.magnetics.contracts import (
@@ -31,7 +31,7 @@ from mining_pipeline.core.magnetics.ground import (
     is_gsm_walking_survey,
     utm_zone_epsg,
 )
-from mining_pipeline.core.magnetics.workflow import process_campaign
+from mining_pipeline.engine.workflows.magnetics import process_campaign
 
 EPSG = 32647
 BASE_FIELD = 58_400.0
@@ -329,6 +329,32 @@ def test_ground_only_campaign_runs_end_to_end_as_non_scoring(ground_only_root, b
         "ground walking magnetic survey",
         "ground walking magnetic survey",
     ]
+
+
+def test_identical_rover_export_does_not_reweight_the_field(ground_only_root, boundary, tmp_path):
+    import shutil
+
+    import pandas as pd
+
+    from mining_pipeline.core.magnetics.ground import process_ground_campaign
+
+    inputs = discover_campaign(ground_only_root / "01_RAW DATA")
+    base = corrections.parse_base_files(inputs.base)
+    settings = CampaignSettings(target_epsg=EPSG, inversion_mode="off")
+    original = process_ground_campaign(
+        inputs.ground_survey, base=base, boundary=boundary, settings=settings
+    )
+    duplicate = tmp_path / "duplicate.txt"
+    shutil.copyfile(inputs.ground_survey[0], duplicate)
+    repeated = process_ground_campaign(
+        (*inputs.ground_survey, duplicate), base=base, boundary=boundary, settings=settings
+    )
+    pd.testing.assert_frame_equal(original.observations, repeated.observations)
+    assert repeated.metrics["duplicate_export_rows"] == len(_parse_gsm_walking_file(duplicate))
+    assert (
+        json.loads(str(repeated.metrics["normalized_sources"]))[-1]["disposition"]
+        == "DUPLICATE_EXPORT"
+    )
 
 
 def test_declared_utm_zone_must_match_the_project_crs(tmp_path, boundary):

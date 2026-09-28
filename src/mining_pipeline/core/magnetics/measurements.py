@@ -166,7 +166,7 @@ def select_measurements(frames, settings, *, dem_path=None, deduplicate=True):
 
 
 def observations_from_paths(frames, paths, target_epsg):
-    from mining_pipeline.core.magnetic_processing import _observation_frame
+    from mining_pipeline.core.magnetics.processing import _observation_frame
 
     parts = []
     for path in paths.itertuples():
@@ -190,7 +190,7 @@ def _terrain_clearance(frame, altitude, located, projector, dem_path, settings):
         return clearance
     import geopandas as gpd
 
-    from mining_pipeline.core.magnetic_processing import _sample_raster
+    from mining_pipeline.core.magnetics.processing import _sample_raster
 
     x, y = projector.transform(
         frame.Longitude.to_numpy(float)[located], frame.Latitude.to_numpy(float)[located]

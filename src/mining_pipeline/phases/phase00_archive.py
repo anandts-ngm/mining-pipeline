@@ -13,10 +13,12 @@ import shutil
 from dataclasses import asdict
 from pathlib import Path
 
-from mining_pipeline.core import paths, raw_guard, registers, sidecars, toolchain
-from mining_pipeline.core.ingest import RawSource, load_manifest
+from mining_pipeline.core import toolchain
+from mining_pipeline.core.datasets import paths, raw_guard, registers
+from mining_pipeline.core.datasets.ingest import RawSource, load_manifest
+from mining_pipeline.core.datasets.raw_guard import assert_not_raw_write
 from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
-from mining_pipeline.core.raw_guard import assert_not_raw_write
+from mining_pipeline.core.spatial import sidecars
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
 
 

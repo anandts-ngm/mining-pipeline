@@ -27,7 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
-from mining_pipeline.core import target_geometry as tg
+from mining_pipeline.core.interpretation import target_geometry as tg
 from mining_pipeline.core.magnetics.bodies import build_regular_grid
 
 __all__ = ["TargetTableResult", "write_target_table"]

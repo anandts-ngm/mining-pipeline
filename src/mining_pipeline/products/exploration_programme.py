@@ -9,8 +9,8 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.core import qgis_project
 from mining_pipeline.core.magnetics import bodies
+from mining_pipeline.products import qgis_project
 
 
 def write_programme(
@@ -83,7 +83,7 @@ def write_programme(
         layers=layers,
         initial_extent=qgis_project.QgzExtent(*boundary.bounds),
     )
-    from mining_pipeline.core.qgis_merge import add_group
+    from mining_pipeline.products.qgis_merge import add_group
 
     add_group(output / "Drill_Programme.qgz", output / "Trench_Programme.qgz")
     if render:

@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from mining_pipeline.core import naming, paths
+from mining_pipeline.core.datasets import naming, paths
 
 
 @dataclass(frozen=True)

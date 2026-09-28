@@ -5,8 +5,8 @@ from __future__ import annotations
 import numpy as np
 import rasterio
 
-from mining_pipeline.core import color_ramps
 from mining_pipeline.core.magnetics.bodies import _png_data_uri
+from mining_pipeline.products import color_ramps
 from mining_pipeline.products.ip_evidence import raster_preview
 
 

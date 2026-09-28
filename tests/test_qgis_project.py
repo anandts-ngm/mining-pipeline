@@ -9,8 +9,8 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from mining_pipeline.core import remote_sensing_project
-from mining_pipeline.core.qgis_project import (
+from mining_pipeline.products import remote_sensing_project
+from mining_pipeline.products.qgis_project import (
     Point3DColorRule,
     Point3DStyle,
     Polygon3DStyle,

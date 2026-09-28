@@ -10,7 +10,9 @@ import rasterio
 from pydantic import ValidationError
 from rasterio.transform import from_origin
 
-from mining_pipeline.core.aster_readiness import (
+from mining_pipeline.core.datasets.fingerprints import sha256_value
+from mining_pipeline.core.datasets.run_artifacts import sha256_file
+from mining_pipeline.core.remote_sensing.aster_readiness import (
     AsterFileIdentity,
     AsterRasterValidation,
     AsterReadinessError,
@@ -22,8 +24,6 @@ from mining_pipeline.core.aster_readiness import (
     verify_aster_readiness_files,
     write_aster_readiness_record,
 )
-from mining_pipeline.core.fingerprints import sha256_value
-from mining_pipeline.core.run_artifacts import sha256_file
 
 
 def _identity(root, path) -> AsterFileIdentity:

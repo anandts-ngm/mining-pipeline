@@ -227,7 +227,7 @@ def write_fractionation_screen(
     import geopandas as gpd
     import pandas as pd
 
-    from mining_pipeline.core import assay_lab
+    from mining_pipeline.core.geochemistry import assay_lab
 
     harvest = assay_lab.read_certificates_under(lab_root)
     if not harvest.certificates:

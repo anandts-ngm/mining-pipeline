@@ -1,0 +1,341 @@
+{
+  "title": "Nergui Undur - essential evidence and proposals",
+  "layers": [
+    {
+      "source": "15_Updated_Trench_Drill/Drill_Programme.gpkg|layername=planned_collar|subset=\"stage\" = 'INITIAL'",
+      "source_name": "Initial collars (grid azimuth, dip, depth in attributes)",
+      "name": "Initial drill collars",
+      "group": "01 Proposals",
+      "visible": true
+    },
+    {
+      "source": "15_Updated_Trench_Drill/Drill_Programme.gpkg|layername=planned_trace|subset=\"stage\" = 'INITIAL'",
+      "source_name": "Initial hole paths",
+      "name": "Initial drill paths",
+      "group": "01 Proposals",
+      "visible": true
+    },
+    {
+      "source": "15_Updated_Trench_Drill/Drill_Programme.gpkg|layername=planned_collar|subset=\"stage\" = 'RESERVE'",
+      "source_name": "Reserve collars (grid azimuth, dip, depth in attributes)",
+      "name": "Reserve drill collars",
+      "group": "01 Proposals",
+      "visible": false
+    },
+    {
+      "source": "15_Updated_Trench_Drill/Drill_Programme.gpkg|layername=planned_trace|subset=\"stage\" = 'RESERVE'",
+      "source_name": "Reserve hole paths",
+      "name": "Reserve drill paths",
+      "group": "01 Proposals",
+      "visible": false
+    },
+    {
+      "source": "15_Updated_Trench_Drill/Exploration_Programme.gpkg|layername=planned_trench",
+      "source_name": "Proposed exploration trenches",
+      "name": "Proposed trenches",
+      "group": "01 Proposals",
+      "visible": true
+    },
+    {
+      "source": "15_Updated_Trench_Drill/Drill_Programme.gpkg|layername=licence_boundary",
+      "source_name": "Licence boundary",
+      "name": "Licence boundary",
+      "group": "02 Boundaries",
+      "visible": true
+    },
+    {
+      "source": "./10_Historical_Drilling/Historical_Drilling.gpkg|layername=drill_collar",
+      "source_name": "Historical collars | 26 register matches + 7 map-only",
+      "name": "Historical drill collars",
+      "group": "03 Samples and history",
+      "visible": false
+    },
+    {
+      "source": "./10_Historical_Drilling/Historical_Drilling.gpkg|layername=historical_trace_common_dem",
+      "source_name": "Historical paths | known depths, assumed vertical, common DEM",
+      "name": "Historical drill paths",
+      "group": "03 Samples and history",
+      "visible": false
+    },
+    {
+      "source": "15_Updated_Trench_Drill/Drill_Programme.gpkg|layername=geochemistry_sample",
+      "source_name": "Geochemistry - located laboratory / pXRF samples",
+      "name": "Laboratory and pXRF samples",
+      "group": "03 Samples and history",
+      "visible": false
+    },
+    {
+      "source": "02_Geochemistry/pXRF_Campaign/pXRF_Field_Screening.gpkg|layername=zuun_anomaly",
+      "source_name": "Zuun pXRF anomaly",
+      "name": "Zuun pXRF anomalies",
+      "group": "03 Samples and history",
+      "visible": false
+    },
+    {
+      "source": "15_Updated_Trench_Drill/Drill_Programme.gpkg|layername=ip_lines",
+      "source_name": "IP acquired lines",
+      "name": "Acquired IP lines",
+      "group": "04 Survey coverage",
+      "visible": false
+    },
+    {
+      "source": "15_Updated_Trench_Drill/Drill_Programme.gpkg|layername=magnetic_lines",
+      "source_name": "Magnetic acquired lines",
+      "name": "Magnetic survey paths",
+      "group": "04 Survey coverage",
+      "visible": false
+    },
+    {
+      "source": "04_Magnetics/XV023099_Nergui_Undur_Phase11_Magnetic_Campaign_Data_v01.gpkg|layername=coverage_gaps|subset=\"gap_type\" = 'unsurveyed_between_flight_blocks'",
+      "source_name": "No measured survey coverage - gaps (red)",
+      "name": "Magnetic coverage gaps",
+      "group": "04 Survey coverage",
+      "visible": false
+    },
+    {
+      "source": "04_Magnetics/XV023099_Nergui_Undur_Phase11_Magnetic_Merged_residual_tmi_v01.tif",
+      "source_name": "XV023099 Nergui Undur Phase11 Magnetic Merged residual tmi v01",
+      "name": "Merged TMI anomaly (nT)",
+      "group": "05 Magnetics",
+      "visible": false
+    },
+    {
+      "source": "04_Magnetics/XV023099_Nergui_Undur_Phase11_Magnetic_reduced_to_pole_v01.tif",
+      "source_name": "XV023099 Nergui Undur Phase11 Magnetic reduced to pole v01",
+      "name": "Airborne RTP (nT)",
+      "group": "05 Magnetics",
+      "visible": true
+    },
+    {
+      "source": "04_Magnetics/XV023099_Nergui_Undur_Phase11_Ground_Magnetic_reduced_to_pole_v01.tif",
+      "source_name": "XV023099 Nergui Undur Phase11 Ground Magnetic reduced to pole v01",
+      "name": "Ground RTP (nT)",
+      "group": "05 Magnetics",
+      "visible": false
+    },
+    {
+      "source": "04_Magnetics/XV023099_Nergui_Undur_Phase11_Magnetic_tilt_derivative_v01.tif",
+      "source_name": "XV023099 Nergui Undur Phase11 Magnetic tilt derivative v01",
+      "name": "Magnetic tilt derivative",
+      "group": "05 Magnetics",
+      "visible": false
+    },
+    {
+      "source": "04_Magnetics/XV023099_Nergui_Undur_Magnetic_Detailed_Maps/airborne_observed_tmi_interpolated.tif",
+      "source_name": "Airborne Observed TMI anomaly (acquisition height) - interpolated grid (unsmoothed)",
+      "name": "Observed airborne TMI anomaly - interpolated (nT)",
+      "group": "05 Magnetics",
+      "visible": false
+    },
+    {
+      "source": "05_IP/inversion/IP_3D/IP_3D_Chargeability_Depth_100m_v01.tif",
+      "source_name": "IP 3D Chargeability Depth 100m",
+      "name": "Chargeability - 100 m depth (mV/V)",
+      "group": "06 IP models",
+      "visible": false
+    },
+    {
+      "source": "05_IP/inversion/IP_3D/IP_3D_Resistivity_Depth_100m_v01.tif",
+      "source_name": "IP 3D Resistivity Depth 100m",
+      "name": "Resistivity - 100 m depth (ohm m)",
+      "group": "06 IP models",
+      "visible": false
+    },
+    {
+      "source": "05_IP/inversion/IP_3D/IP_3D_DOI_IP_Depth_100m_v01.tif",
+      "source_name": "IP 3D DOI IP Depth 100m",
+      "name": "IP model support - 100 m depth (DOI)",
+      "group": "06 IP models",
+      "visible": false
+    },
+    {
+      "source": "./01_Geology/Historical_and_Field/Nergui_undur_2026.gpkg|layername=Nergui_undur_geology",
+      "source_name": "Historical geological units | source age and rock attributes",
+      "name": "Mapped geological units",
+      "group": "07 Geology",
+      "visible": false
+    },
+    {
+      "source": "./01_Geology/Historical_and_Field/Nergui_undur_2026.gpkg|layername=Nergui_undur_line",
+      "source_name": "Historical mapped faults | F-3694",
+      "name": "Mapped faults",
+      "group": "07 Geology",
+      "visible": false
+    },
+    {
+      "source": "./01_Geology/00408052005033840/Geological_Mapping.gpkg|layername=aster_structure",
+      "source_name": "Structure - ASTER lineament hypotheses",
+      "name": "ASTER lineaments - 2005-08-05",
+      "group": "07 ASTER remote sensing",
+      "visible": false
+    },
+    {
+      "source": "./01_Geology/00410052004033830/Geological_Mapping.gpkg|layername=aster_structure",
+      "source_name": "Structure - ASTER lineament hypotheses",
+      "name": "ASTER lineaments - 2004-10-05",
+      "group": "07 ASTER remote sensing",
+      "visible": false
+    },
+    {
+      "source": "./01_Geology/00408102001034705/Geological_Mapping.gpkg|layername=aster_structure",
+      "source_name": "Structure - ASTER lineament hypotheses",
+      "name": "ASTER lineaments - 2001-08-10",
+      "group": "07 ASTER remote sensing",
+      "visible": false
+    },
+    {
+      "source": "./01_Geology/00408102001034705/Geological_Mapping.gpkg|layername=aster_mineralization",
+      "source_name": "Mineralization - spectral indicators",
+      "name": "ASTER mineralization indicators - 2001-08-10",
+      "group": "07 ASTER remote sensing",
+      "visible": false
+    },
+    {
+      "source": "./01_Geology/00408052005033840/Geological_Mapping.gpkg|layername=aster_mineralization",
+      "source_name": "Mineralization - spectral indicators",
+      "name": "ASTER mineralization indicators - 2005-08-05",
+      "group": "07 ASTER remote sensing",
+      "visible": false
+    },
+    {
+      "source": "./01_Geology/00410052004033830/Geological_Mapping.gpkg|layername=aster_mineralization",
+      "source_name": "Mineralization - spectral indicators",
+      "name": "ASTER mineralization indicators - 2004-10-05",
+      "group": "07 ASTER remote sensing",
+      "visible": false
+    },
+    {
+      "source": "./01_Geology/00408102001034705/Geological_Mapping.gpkg|layername=aster_alteration",
+      "source_name": "Alteration - spectral groups",
+      "name": "ASTER alteration - 2001-08-10",
+      "group": "07 ASTER remote sensing",
+      "visible": false
+    },
+    {
+      "source": "./01_Geology/00408052005033840/Geological_Mapping.gpkg|layername=aster_alteration",
+      "source_name": "Alteration - spectral groups",
+      "name": "ASTER alteration - 2005-08-05",
+      "group": "07 ASTER remote sensing",
+      "visible": false
+    },
+    {
+      "source": "./01_Geology/00410052004033830/Geological_Mapping.gpkg|layername=aster_alteration",
+      "source_name": "Alteration - spectral groups",
+      "name": "ASTER alteration - 2004-10-05",
+      "group": "07 ASTER remote sensing",
+      "visible": false
+    },
+    {
+      "source": "./01_Geology/00408052005033840/Geological_Mapping.gpkg|layername=geological_mapping",
+      "source_name": "Integrated domains - lithology base and evidence attributes",
+      "name": "ASTER interpretation - 00408052005033840",
+      "group": "07 ASTER remote sensing",
+      "visible": false
+    },
+    {
+      "source": "./01_Geology/00408102001034705/Geological_Mapping.gpkg|layername=geological_mapping",
+      "source_name": "Integrated domains - lithology base and evidence attributes",
+      "name": "ASTER interpretation - 00408102001034705",
+      "group": "07 ASTER remote sensing",
+      "visible": false
+    },
+    {
+      "source": "./01_Geology/00410052004033830/Geological_Mapping.gpkg|layername=geological_mapping",
+      "source_name": "Integrated domains - lithology base and evidence attributes",
+      "name": "ASTER interpretation - 00410052004033830",
+      "group": "07 ASTER remote sensing",
+      "visible": false
+    },
+    {
+      "source": "15_Updated_Trench_Drill/Model_Surfaces.gpkg|layername=model_surface|subset=\"name\" = 'Full model | block_MAG_B01 mvi_amplitude p90 (>= 0.003791 SI (0.179 A/m))'",
+      "source_name": "Full model | block_MAG_B01 mvi_amplitude p90 (>= 0.003791 SI (0.179 A/m))",
+      "name": "MVI bodies - p90",
+      "group": "08 3D models",
+      "visible": false,
+      "subset": "\"quantity\" = 'mvi_amplitude' AND \"name\" LIKE 'Full model%' AND \"name\" LIKE '% p90%'"
+    },
+    {
+      "source": "15_Updated_Trench_Drill/Model_Surfaces.gpkg|layername=model_surface|subset=\"name\" = 'Full model | IP_3D chargeability p90 (>= 16.7 mV/V)'",
+      "source_name": "Full model | IP_3D chargeability p90 (>= 16.7 mV/V)",
+      "name": "IP bodies - p90",
+      "group": "08 3D models",
+      "visible": false,
+      "subset": "\"quantity\" = 'chargeability' AND \"name\" LIKE 'Full model%' AND \"name\" LIKE '% p90%'"
+    },
+    {
+      "source": "./03_Drone_Terrain/nu_b32-61_overview.tif",
+      "source_name": "Zuun drone orthophoto preview | blocks 32-61",
+      "name": "Drone orthophoto preview",
+      "group": "09 Terrain and imagery",
+      "visible": false
+    },
+    {
+      "source": "15_Updated_Trench_Drill/Terrain.tif",
+      "source_name": "Terrain",
+      "name": "Terrain elevation",
+      "group": "09 Terrain and imagery",
+      "visible": false
+    }
+  ],
+  "themes": {
+    "Planning": [
+      "Initial drill collars",
+      "Initial drill paths",
+      "Proposed trenches",
+      "Licence boundary",
+      "Airborne RTP (nT)"
+    ],
+    "Magnetics - TMI": [
+      "Initial drill collars",
+      "Initial drill paths",
+      "Proposed trenches",
+      "Licence boundary",
+      "Merged TMI anomaly (nT)"
+    ],
+    "Magnetics - RTP": [
+      "Initial drill collars",
+      "Initial drill paths",
+      "Proposed trenches",
+      "Licence boundary",
+      "Airborne RTP (nT)"
+    ],
+    "Geology": [
+      "Initial drill collars",
+      "Initial drill paths",
+      "Proposed trenches",
+      "Licence boundary",
+      "Mapped geological units",
+      "Mapped faults"
+    ],
+    "Survey coverage": [
+      "Licence boundary",
+      "Magnetic survey paths",
+      "Magnetic coverage gaps",
+      "Drone orthophoto preview"
+    ],
+    "ASTER - integrated geology": [
+      "Licence boundary",
+      "ASTER interpretation - 00408052005033840",
+      "ASTER interpretation - 00408102001034705",
+      "ASTER interpretation - 00410052004033830"
+    ],
+    "ASTER - alteration": [
+      "Licence boundary",
+      "ASTER alteration - 2001-08-10",
+      "ASTER alteration - 2005-08-05",
+      "ASTER alteration - 2004-10-05"
+    ],
+    "ASTER - mineralization indicators": [
+      "Licence boundary",
+      "ASTER mineralization indicators - 2001-08-10",
+      "ASTER mineralization indicators - 2005-08-05",
+      "ASTER mineralization indicators - 2004-10-05"
+    ],
+    "ASTER - lineaments": [
+      "Licence boundary",
+      "ASTER lineaments - 2005-08-05",
+      "ASTER lineaments - 2004-10-05",
+      "ASTER lineaments - 2001-08-10"
+    ]
+  }
+}

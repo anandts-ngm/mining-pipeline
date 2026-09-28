@@ -19,8 +19,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from mining_pipeline.core.color_ramps import stops
-from mining_pipeline.core.qgis_project import (
+from mining_pipeline.products.color_ramps import stops
+from mining_pipeline.products.qgis_project import (
     Point3DStyle,
     Polygon3DStyle,
     QgzExtent,
@@ -143,7 +143,7 @@ def _source_epsg(path: Path, layer: str | None, project_epsg: int) -> int | None
 
     import geopandas as gpd
 
-    from mining_pipeline.core.vector_io import source_epsg
+    from mining_pipeline.core.spatial.vector_io import source_epsg
 
     try:
         frame = gpd.read_file(path, layer=layer, rows=64) if layer else gpd.read_file(path, rows=64)

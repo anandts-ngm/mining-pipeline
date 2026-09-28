@@ -1,14 +1,15 @@
 import geopandas as gpd
 from shapely.geometry import Point
 
-from mining_pipeline.core import qgis_project, vector_io
 from mining_pipeline.core.qaqc import Decision, new_report
+from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.phases.base import (
     Phase,
     PhaseResult,
     RequiredProduct,
     RunContext,
 )
+from mining_pipeline.products import qgis_project
 
 
 class _ContractPhase(Phase):

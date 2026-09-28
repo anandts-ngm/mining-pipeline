@@ -1,0 +1,314 @@
+"""SGS laboratory certificates, read as the lab writes them.
+
+A certificate CSV is not a table: it opens with a job line, two date lines and a five-row column
+description (analyte, METHOD, LDETECTION, UDETECTION, UNITS), and only then the samples. Values
+are censored with the limit they were censored at (``<0.01``), over-range with the ceiling they
+hit (``>10000``), and ``-`` where an analyte was not run for that sample - three different
+statements that a naive parse flattens into missing data.
+
+Analytes are not elements. ``Au``, ``Au(R)`` and ``Au(S)`` are three columns of the same element
+- the assay and the lab's own replicates - and collapsing them loses exactly the repeats a
+laboratory QA/QC check exists to compare. The tidy output keeps the analyte and carries the
+element beside it.
+
+Everything is normalised to ppm where the unit is a concentration; a preparation column such as
+``-75um`` (percent passing a screen) keeps its native value and no ppm, because 982,100 ppm of
+sieve is not a number anyone should meet downstream. The raw file is never modified - the
+methodology requires the lab's bytes preserved as delivered, and this reader gives the pipeline
+its working view.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from mining_pipeline.core.geochemistry.assay_readers import (
+    _ANALYTE as _ANALYTE,
+)
+from mining_pipeline.core.geochemistry.assay_readers import (
+    _NUMBER as _NUMBER,
+)
+from mining_pipeline.core.geochemistry.assay_readers import (
+    _PPM_PER_UNIT as _PPM_PER_UNIT,
+)
+from mining_pipeline.core.geochemistry.assay_readers import (
+    Analyte as Analyte,
+)
+from mining_pipeline.core.geochemistry.assay_readers import (
+    AssayLabError as AssayLabError,
+)
+from mining_pipeline.core.geochemistry.assay_readers import (
+    NotAnSgsCertificate as NotAnSgsCertificate,
+)
+from mining_pipeline.core.geochemistry.assay_readers import (
+    SgsCertificate as SgsCertificate,
+)
+from mining_pipeline.core.geochemistry.assay_readers import (
+    _dated as _dated,
+)
+from mining_pipeline.core.geochemistry.assay_readers import (
+    _labelled as _labelled,
+)
+from mining_pipeline.core.geochemistry.assay_readers import (
+    _limit as _limit,
+)
+from mining_pipeline.core.geochemistry.assay_readers import (
+    _read_sgs_certificate as _read_sgs_certificate,
+)
+from mining_pipeline.core.geochemistry.assay_readers import (
+    _result as _result,
+)
+from mining_pipeline.core.geochemistry.assay_readers import (
+    _row_starting as _row_starting,
+)
+
+if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
+    pass
+
+__all__ = [
+    "Analyte",
+    "AssayLabError",
+    "NotAnSgsCertificate",
+    "SgsCertificate",
+    "is_sgs_certificate_path",
+    "read_sgs_certificate",
+]
+
+
+#: Concentration units the lab reports, as multiples of one ppm.
+
+#: ``Au`` -> (Au, ""); ``Au(R)`` -> (Au, R). Anything else is not an element column.
+
+_SGS_JOB_IN_NAME = re.compile(r"(?<![A-Z0-9])UB\d{6}(?!\d)", re.IGNORECASE)
+
+
+def is_sgs_certificate_path(path: str | Path) -> bool:
+    """Whether a path has the received SGS certificate naming form.
+
+    SGS supplies both ``UB123456.csv`` and project-prefixed names such as
+    ``NGM_XV-022904_SGS_Assay_UB123456.csv``. The job token, not its position, identifies the
+    certificate candidate.
+    """
+
+    candidate = Path(path)
+    suffix = candidate.suffix.casefold()
+    supported = suffix == ".csv" or (
+        suffix == ".xlsx" and candidate.name.casefold().endswith(".csv.xlsx")
+    )
+    return supported and _SGS_JOB_IN_NAME.search(candidate.name) is not None
+
+
+@dataclass(frozen=True)
+class CertificateHarvest:
+    """Every certificate under one root, with the two ways a candidate can fail to be one.
+
+    ``candidates`` are the files whose names carry a job token. ``not_certificates`` were
+    never certificates - a merge of several jobs, a submission list - and are reported, not
+    repaired. ``unreadable`` are the ones that look like certificates and could not be read,
+    which is the failure a caller should refuse to proceed past.
+    """
+
+    candidates: tuple[Path, ...]
+    certificates: tuple[SgsCertificate, ...]
+    not_certificates: tuple[tuple[Path, NotAnSgsCertificate], ...]
+    unreadable: tuple[tuple[Path, Exception], ...]
+
+
+def read_certificates_under(root: str | Path) -> CertificateHarvest:
+    """Read every SGS certificate beneath ``root``, sorting out what was never one."""
+
+    candidates = tuple(
+        sorted(
+            path
+            for path in Path(root).rglob("*")
+            if path.is_file() and is_sgs_certificate_path(path)
+        )
+    )
+    certificates: list[SgsCertificate] = []
+    not_certificates: list[tuple[Path, NotAnSgsCertificate]] = []
+    unreadable: list[tuple[Path, Exception]] = []
+    for path in candidates:
+        try:
+            certificates.append(read_sgs_certificate(path))
+        except NotAnSgsCertificate as exc:
+            not_certificates.append((path, exc))
+        except Exception as exc:  # noqa: BLE001 - account for the bad file, keep the good ones
+            unreadable.append((path, exc))
+    return CertificateHarvest(
+        candidates=candidates,
+        certificates=tuple(certificates),
+        not_certificates=tuple(not_certificates),
+        unreadable=tuple(unreadable),
+    )
+
+
+def read_sgs_certificate(path: str | Path, *, cache_root: Path | None = None) -> SgsCertificate:
+    from mining_pipeline.core.geochemistry.normalization import normalize_assays
+
+    data = normalize_assays(Path(path), cache_root=cache_root)
+    metadata = data.metadata
+    results = data.frame("results")
+    results.attrs["normalized_dataset"] = str(data.directory)
+    return SgsCertificate(
+        Path(path),
+        metadata["job"],
+        metadata["batch"],
+        metadata["received"],
+        metadata["reported"],
+        tuple(Analyte(**a) for a in metadata["analytes"]),
+        results,
+    )
+
+
+def combine_certificates(certificates) -> SgsCertificate:
+    """Merge laboratory jobs that together cover one survey, refusing contradictions.
+
+    Every job must state the same analytical contract per analyte, and where two jobs report the
+    same (sample, analyte, method) they must agree - a silent "first job wins" would let a
+    re-assay disappear under the original. Identifiers are normalised so the same sample under
+    two spellings is one sample.
+    """
+
+    import pandas as pd
+
+    from mining_pipeline.core.geochemistry import sample_ids
+
+    certificates = list(certificates)
+    if not certificates:
+        raise AssayLabError("no laboratory certificate was provided to combine")
+    analytes: dict[str, Analyte] = {}
+    frames = []
+    for certificate in certificates:
+        for analyte in certificate.analytes:
+            previous = analytes.setdefault(analyte.name, analyte)
+            if previous != analyte:
+                raise AssayLabError(
+                    f"laboratory jobs disagree on the {analyte.name} analytical contract"
+                )
+        frame = certificate.results.copy()
+        frame["sample_id"] = frame["sample_id"].map(lambda value: sample_ids.normalise(str(value)))
+        frame["source_job"] = certificate.job
+        frames.append(frame)
+    results = pd.concat(frames, ignore_index=True, sort=False)
+    keys = ["sample_id", "analyte", "method"]
+    values = ["element", "value_ppm", "censored", "over_limit", "not_analysed"]
+    duplicated = results[results.duplicated(keys, keep=False)]
+    for identity, group in duplicated.groupby(keys, dropna=False, sort=True):
+        if len(group[values].drop_duplicates()) > 1:
+            jobs = ", ".join(sorted(set(group["source_job"].astype(str))))
+            raise AssayLabError(f"laboratory jobs {jobs} report conflicting results for {identity}")
+    results = results.drop_duplicates([*keys, *values], keep="first").reset_index(drop=True)
+    jobs = tuple(dict.fromkeys(certificate.job for certificate in certificates))
+    batches = tuple(dict.fromkeys(certificate.batch for certificate in certificates))
+    received = tuple(
+        dict.fromkeys(certificate.received for certificate in certificates if certificate.received)
+    )
+    reported = tuple(
+        dict.fromkeys(certificate.reported for certificate in certificates if certificate.reported)
+    )
+    return SgsCertificate(
+        source=certificates[0].source.parent / "combined-certificates",
+        job=" + ".join(jobs),
+        batch=" + ".join(batches),
+        received=" + ".join(received) or None,
+        reported=" + ".join(reported) or None,
+        analytes=tuple(analytes[name] for name in sorted(analytes)),
+        results=results,
+    )
+
+
+def reconcile_certificate_copies(
+    paths: list[Path],
+) -> tuple[list[Path], list[str]]:
+    """Resolve repeated certificate files found under several roots.
+
+    The SGS job token is the identity, including when archive software appends ``(1)`` or a
+    project prefix. Byte-identical copies collapse to their first path. Of byte-different copies,
+    a readable certificate wins over a stripped export, and a later laboratory report wins over
+    an earlier report. Copies with the same report date must be semantically identical; otherwise
+    the ambiguity is rejected instead of allowing filesystem order to select assay values.
+    """
+
+    import hashlib
+
+    import pandas as pd
+
+    def parsed(path: Path):
+        try:
+            certificate = read_sgs_certificate(path)
+            return certificate, pd.to_datetime(certificate.reported or "", errors="coerce")
+        except Exception:  # noqa: BLE001 - an unparseable copy simply cannot win
+            return None, pd.NaT
+
+    def semantic_digest(certificate: SgsCertificate) -> str:
+        frame = certificate.results.sort_values(
+            ["sample_id", "analyte", "method"], kind="stable"
+        ).reset_index(drop=True)
+        payload = "\n".join(
+            (
+                certificate.batch,
+                certificate.received or "",
+                certificate.reported or "",
+                repr(certificate.analytes),
+                frame.to_json(orient="records", double_precision=15),
+            )
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    by_job: dict[str, list[Path]] = {}
+    for path in paths:
+        matched = _SGS_JOB_IN_NAME.search(path.name)
+        identity = matched.group(0).upper() if matched else path.name.casefold()
+        by_job.setdefault(identity, []).append(path)
+    candidates: list[Path] = []
+    superseded: list[str] = []
+    for job, versions in sorted(by_job.items()):
+        digests: dict[str, Path] = {}
+        for path in versions:
+            digests.setdefault(hashlib.sha256(path.read_bytes()).hexdigest(), path)
+        if len(digests) == 1:
+            candidates.append(versions[0])
+            continue
+        distinct = list(digests.values())
+        inspected = [(path, *parsed(path)) for path in distinct]
+        readable = [item for item in inspected if item[1] is not None]
+        if readable:
+            dated = [item for item in readable if not pd.isna(item[2])]
+            if dated:
+                latest = max(item[2] for item in dated)
+                eligible = [item for item in dated if item[2] == latest]
+            else:
+                eligible = readable
+            semantics = {
+                semantic_digest(certificate)
+                for _, certificate, _ in eligible
+                if certificate is not None
+            }
+            if len(semantics) > 1:
+                conflicting = ", ".join(str(path) for path, _, _ in eligible)
+                raise AssayLabError(
+                    f"certificate copies for {job} share a report date but contain conflicting "
+                    f"analytical results: {conflicting}"
+                )
+            chosen = max(
+                eligible,
+                key=lambda item: (
+                    len(item[1].analytes) if item[1] is not None else -1,
+                    len(item[1].results) if item[1] is not None else -1,
+                    str(item[0]),
+                ),
+            )[0]
+        else:
+            # Preserve one candidate so the consuming phase records the parse failure. The other
+            # resolved copies remain explicit supersession findings rather than disappearing.
+            chosen = min(distinct, key=str)
+        candidates.append(chosen)
+        superseded.extend(
+            f"{job}: kept reconciled copy ({chosen}); superseded {path}"
+            for path in distinct
+            if path != chosen
+        )
+    return candidates, superseded

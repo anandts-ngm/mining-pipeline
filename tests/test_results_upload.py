@@ -7,16 +7,16 @@ from unittest.mock import Mock
 
 import pytest
 
-from mining_pipeline.core import directory_transaction
-from mining_pipeline.core import results_upload as results_upload_module
-from mining_pipeline.core.qgis_project import read_qgz_layers
-from mining_pipeline.core.results_upload import (
+from mining_pipeline.core.datasets import directory_transaction
+from mining_pipeline.engine.publication import results_upload as results_upload_module
+from mining_pipeline.engine.publication.results_upload import (
     RESULTS_UPLOAD_DIRECTORY_NAME,
     ResultsUploadError,
     upload_results_view,
 )
-from mining_pipeline.core.results_view import materialize_results_view
+from mining_pipeline.engine.publication.results_view import materialize_results_view
 from mining_pipeline.pipeline import run_pipeline
+from mining_pipeline.products.qgis_project import read_qgz_layers
 
 
 def _create_directory_symlink_or_skip(link: Path, target: Path) -> None:
@@ -340,7 +340,7 @@ def test_reader_written_sidecars_do_not_fail_verification(raw_archive):
 def test_a_declared_output_is_never_excused_as_a_sidecar(tmp_path):
     """The exemption applies only to files the manifest never declared."""
 
-    from mining_pipeline.core.results_upload import _is_reader_artifact
+    from mining_pipeline.engine.publication.results_upload import _is_reader_artifact
 
     assert _is_reader_artifact(Path("x/Drone_DTM.tif.aux.xml"))
     assert _is_reader_artifact(Path("x/desktop.ini"))

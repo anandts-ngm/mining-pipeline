@@ -7,8 +7,8 @@ import geopandas as gpd
 import numpy as np
 from shapely.geometry import LineString, Point
 
-from mining_pipeline.core import qgis_project
 from mining_pipeline.core.magnetics import bodies
+from mining_pipeline.products import qgis_project
 
 
 def write_comparison(
@@ -83,7 +83,7 @@ def write_comparison(
             xmin - margin, ymin - margin, xmax + margin, ymax + margin
         ),
     )
-    from mining_pipeline.core.qgis_merge import add_group
+    from mining_pipeline.products.qgis_merge import add_group
 
     if (output / "Drill_Programme.qgz").is_file():
         add_group(output / "Drill_Programme.qgz", output / "Drill_Design_Comparison.qgz")

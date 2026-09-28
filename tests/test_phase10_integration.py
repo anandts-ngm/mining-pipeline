@@ -4,7 +4,7 @@ import geopandas as gpd
 import pandas as pd
 from shapely.geometry import Point, Polygon
 
-from mining_pipeline.core import target_integration
+from mining_pipeline.core.interpretation import target_integration
 from mining_pipeline.phases.phase10_integration import Phase10Integration
 
 

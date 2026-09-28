@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.core import historical_workings as hw
+from mining_pipeline.core.drilling import historical_workings as hw
 
 EPSG = 32649
 
@@ -289,7 +289,7 @@ def _sources(tmp_path):
     from rasterio.transform import from_origin
     from shapely.geometry import LineString, Point, Polygon
 
-    from mining_pipeline.core import vector_io
+    from mining_pipeline.core.spatial import vector_io
 
     source = tmp_path / "geophysics"
     previous = tmp_path / "raw" / "07_Previous_Exploration" / "02_Historical_Drilling"
@@ -485,7 +485,7 @@ def test_sources_are_discovered_joined_on_the_hole_number_and_written(tmp_path):
         and hw.hole_number("x") is None
     )
 
-    from mining_pipeline.core import delivered_vectors
+    from mining_pipeline.core.interpretation import delivered_vectors
 
     # The wells package belongs to this module, not to the anonymous delivered outlines.
     assert delivered_vectors.discover_delivered_vectors(source) == ()
@@ -493,8 +493,7 @@ def test_sources_are_discovered_joined_on_the_hole_number_and_written(tmp_path):
 
 
 def test_products_draw_the_workings(tmp_path):
-    from mining_pipeline.core import pdf_map
-    from mining_pipeline.products import magnetic_atlas
+    from mining_pipeline.products import magnetic_atlas, pdf_map
     from mining_pipeline.products import magnetics as magnetic_products
 
     source, previous = _sources(tmp_path)

@@ -7,7 +7,7 @@ import math
 import pandas as pd
 import pytest
 
-from mining_pipeline.core import drillholes
+from mining_pipeline.core.drilling import drillholes
 
 EPSG = 32649
 

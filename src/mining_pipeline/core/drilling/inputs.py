@@ -3,9 +3,9 @@
 import json
 from pathlib import Path
 
-from mining_pipeline.core.deliverables import sha256_of
-from mining_pipeline.core.environment_identity import computation_identity
-from mining_pipeline.core.sidecars import find_sidecars
+from mining_pipeline.core.datasets.environment_identity import computation_identity
+from mining_pipeline.core.datasets.fingerprints import sha256_file as sha256_of
+from mining_pipeline.core.spatial.sidecars import find_sidecars
 
 SNAPSHOT_VERSION = 2
 
@@ -32,7 +32,7 @@ def planner_identity():
             "mining_pipeline.core.drilling.integrated_evidence",
             "mining_pipeline.core.drilling.scope",
             "mining_pipeline.core.drilling.design_comparison",
-            "mining_pipeline.core.terrain_sampling",
+            "mining_pipeline.core.terrain.terrain_sampling",
         )
     )
 

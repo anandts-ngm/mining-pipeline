@@ -295,7 +295,7 @@ def test_the_products_take_the_shape_the_scene_and_project_read(inverted):
 def test_the_target_table_reads_the_3d_chargeability_scope_with_the_electrical_caveat(inverted):
     """The joint model's bodies become IP3D-* targets, and never carry the magnetic depth caveat."""
 
-    from mining_pipeline.core import target_geometry as tg
+    from mining_pipeline.core.interpretation import target_geometry as tg
     from mining_pipeline.core.interpretation import target_table
 
     _result, out, _origin, _block, _cc = inverted

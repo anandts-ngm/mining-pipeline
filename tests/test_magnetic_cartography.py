@@ -14,9 +14,8 @@ import rasterio
 from affine import Affine
 from shapely.geometry import Point, box
 
-from mining_pipeline.core import qgis_project
 from mining_pipeline.core.magnetics import cartography
-from mining_pipeline.products import magnetic_maps
+from mining_pipeline.products import magnetic_maps, qgis_project
 from mining_pipeline.products import magnetics as magnetic_products
 
 

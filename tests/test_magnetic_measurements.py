@@ -10,7 +10,6 @@ import pytest
 from pyproj import Transformer
 from shapely.geometry import LineString, Point, box
 
-from mining_pipeline.core.magnetic_processing import _buffer_survey_paths
 from mining_pipeline.core.magnetics import CampaignSettings, process_campaign, qaqc
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 from mining_pipeline.core.magnetics.measurements import (
@@ -18,6 +17,7 @@ from mining_pipeline.core.magnetics.measurements import (
     observations_from_paths,
     select_measurements,
 )
+from mining_pipeline.core.magnetics.processing import _buffer_survey_paths
 
 
 def _frame():

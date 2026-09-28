@@ -5,20 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 
 from mining_pipeline.config import InputRecord
-from mining_pipeline.core import (
-    boundary_validation,
-    coverage,
-    naming,
-    pdf_map,
-    qgis_project,
-    raw_guard,
-    registers,
-    vector_io,
-)
-from mining_pipeline.core import crs as crs_mod
-from mining_pipeline.core.ingest import load_manifest
+from mining_pipeline.core.datasets import naming, raw_guard, registers
+from mining_pipeline.core.datasets.ingest import load_manifest
 from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
+from mining_pipeline.core.spatial import coverage, vector_io
+from mining_pipeline.core.spatial import crs as crs_mod
+from mining_pipeline.engine.workflows import boundary_validation
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
+from mining_pipeline.products import pdf_map, qgis_project
 
 
 def _polygonal_boundary(gdf):

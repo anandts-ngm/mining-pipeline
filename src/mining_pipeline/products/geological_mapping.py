@@ -9,8 +9,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.core import pdf_map, qgis_project
-from mining_pipeline.core.geology_legend import ALTERATION, LITHOLOGY, MINERALIZATION
+from mining_pipeline.core.geology.geology_legend import ALTERATION, LITHOLOGY, MINERALIZATION
+from mining_pipeline.core.output_profile import OutputProfile
+from mining_pipeline.products import pdf_map, qgis_project
 from mining_pipeline.products.raster_render import image_window
 
 UNIFIED_GROUP = "Unified geological map - all four themes"
@@ -35,7 +36,10 @@ LAYER_STYLES = {
 UNIFIED_LAYERS = tuple(key for key in LAYER_STYLES if key != "aster_lithology")
 
 
-def write_delivery(output, evidence, *, boundary, project, epsg):
+def write_delivery(
+    output, evidence, *, boundary, project, epsg, output_profile=OutputProfile.ESSENTIALS
+):
+    output_profile = OutputProfile(output_profile)
     output = Path(output)
     package = output / "Geological_Mapping.gpkg"
     for name, frame in evidence["frames"].items():
@@ -54,7 +58,7 @@ def write_delivery(output, evidence, *, boundary, project, epsg):
             ),
         )
     )
-    for item in evidence["rasters"]:
+    for item in evidence["rasters"] if output_profile == OutputProfile.TECHNICAL else ():
         layers.append(
             qgis_project.QgzLayer(
                 name=item["name"],

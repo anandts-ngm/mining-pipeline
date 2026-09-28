@@ -6,12 +6,12 @@ import json
 
 import numpy as np
 
-from mining_pipeline.core.aster_products import resolve_products
-from mining_pipeline.core.aster_spectral import process_scene
 from mining_pipeline.core.ip.consolidation import consolidated_lines
 from mining_pipeline.core.ip.planning import dipole_schedule, electrode_stations, true_flags
 from mining_pipeline.core.magnetics.tilt import tilt_grid
-from mining_pipeline.core.vector_io import read_boundary, to_target_crs
+from mining_pipeline.core.remote_sensing.aster_products import resolve_products
+from mining_pipeline.core.remote_sensing.aster_spectral import process_scene
+from mining_pipeline.core.spatial.vector_io import read_boundary, to_target_crs
 
 
 def prepare(
@@ -62,7 +62,7 @@ def prepare(
         result["frames"].update(analysis_boundary=buffer, alteration_hypothesis=alterations)
         result["metadata"]["aster"] = metadata
         if evidence.get("geological_mapping"):
-            from mining_pipeline.core.aster_geology import build_mapping
+            from mining_pipeline.core.remote_sensing.aster_geology import build_mapping
 
             products, frames, geology = build_mapping(
                 rasters,

@@ -7,7 +7,7 @@ import zipfile
 
 import pytest
 
-from mining_pipeline.core import translations
+from mining_pipeline.products import translations
 
 GLOSSARY = [
     ("magnetic susceptibility", "соронзон мэдрэмж"),

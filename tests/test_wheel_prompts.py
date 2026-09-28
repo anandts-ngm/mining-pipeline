@@ -35,14 +35,17 @@ def test_installed_wheel_loads_packaged_methodology(tmp_path: Path) -> None:
     with zipfile.ZipFile(wheel) as archive:
         names = set(archive.namelist())
     expected_resources = {
-        "mining_pipeline/core/aster_readiness.py",
-        "mining_pipeline/core/boundary_validation.py",
-        "mining_pipeline/core/evidence_manifest.py",
-        "mining_pipeline/core/georeference.py",
+        "mining_pipeline/core/remote_sensing/aster_readiness.py",
+        "mining_pipeline/engine/workflows/boundary_validation.py",
+        "mining_pipeline/engine/storage/evidence_manifest.py",
+        "mining_pipeline/core/spatial/georeference.py",
         "mining_pipeline/core/magnetics/normalization.py",
-        "mining_pipeline/core/deposit_models.py",
-        "mining_pipeline/core/fingerprints.py",
-        "mining_pipeline/core/prospect_scoring.py",
+        "mining_pipeline/core/spatial/model_surfaces.py",
+        "mining_pipeline/core/output_profile.py",
+        "mining_pipeline/products/qgis_profile.py",
+        "mining_pipeline/core/interpretation/deposit_models.py",
+        "mining_pipeline/core/datasets/fingerprints.py",
+        "mining_pipeline/core/interpretation/prospect_scoring.py",
         "mining_pipeline/readiness_cli.py",
         "mining_pipeline/products/scene_inspection.js",
         "mining_pipeline/products/scene_camera.js",
@@ -78,21 +81,21 @@ def test_installed_wheel_loads_packaged_methodology(tmp_path: Path) -> None:
 from pathlib import Path
 from importlib import metadata, resources
 import mining_pipeline
-from mining_pipeline.core.boundary_validation import (
+from mining_pipeline.engine.workflows.boundary_validation import (
     BOUNDARY_ACCEPTANCE_FORMAT_VERSION,
     BOUNDARY_REVIEW_FORMAT_VERSION,
     BOUNDARY_VALIDATION_FORMAT_VERSION,
 )
-from mining_pipeline.core.evidence_manifest import (
+from mining_pipeline.engine.storage.evidence_manifest import (
     EVIDENCE_CATALOG_FORMAT_VERSION,
     EVIDENCE_MANIFEST_FORMAT_VERSION,
 )
 from mining_pipeline.core.execution_policy import ExecutionMode, load_execution_policy
-from mining_pipeline.core.georeference import GEOREFERENCE_ACCEPTANCE_FORMAT_VERSION
-from mining_pipeline.core.deposit_models import PHASE03_HANDOFF_FORMAT_VERSION
-from mining_pipeline.core.prospect_scoring import PHASE04_RESULT_FORMAT_VERSION
-from mining_pipeline.core.publication_manifest import PUBLICATION_MANIFEST_FORMAT_VERSION
-from mining_pipeline.core.run_storage import (
+from mining_pipeline.core.spatial.georeference import GEOREFERENCE_ACCEPTANCE_FORMAT_VERSION
+from mining_pipeline.core.interpretation.deposit_models import PHASE03_HANDOFF_FORMAT_VERSION
+from mining_pipeline.core.interpretation.prospect_scoring import PHASE04_RESULT_FORMAT_VERSION
+from mining_pipeline.core.datasets.publication_manifest import PUBLICATION_MANIFEST_FORMAT_VERSION
+from mining_pipeline.engine.storage.run_storage import (
     RUN_MANIFEST_FORMAT_VERSION,
     SUPPORTED_RUN_MANIFEST_FORMAT_VERSIONS,
     SourcePhaseBinding,
@@ -126,6 +129,18 @@ assert 'run' in help_result.output
 normalization_help = CliRunner().invoke(entry.load(), ['magnetics', 'normalize', '--help'])
 assert normalization_help.exit_code == 0, normalization_help.output
 assert '--source' in normalization_help.output
+domain_help = CliRunner().invoke(entry.load(), ['normalize', '--help'])
+assert domain_help.exit_code == 0, domain_help.output
+assert 'ground-magnetics' in domain_help.output
+from mining_pipeline.core.geochemistry.normalization import normalize_sampling
+sample_source = Path('sampling.csv')
+sample_source.write_text('sample_id,easting,northing\\nA-1,500000,5100000\\n', encoding='utf8')
+normalized = normalize_sampling(sample_source, cache_root=Path('normalized'))
+assert normalized.tables['samples'].iloc[0].sample_id == 'A-1'
+assert normalize_sampling(sample_source, cache_root=Path('normalized')).cache_reused
+profile_help = CliRunner().invoke(entry.load(), ['interpret', 'qgis-profile', '--help'])
+assert profile_help.exit_code == 0, profile_help.output
+assert '--spec' in profile_help.output
 from reportlab.pdfgen.canvas import Canvas
 from pypdf import PdfReader
 canvas = Canvas('smoke.pdf')

@@ -6,7 +6,7 @@ import geopandas as gpd
 import pytest
 from shapely.geometry import LineString, MultiLineString, Polygon
 
-from mining_pipeline.core import vector_io
+from mining_pipeline.core.spatial import vector_io
 
 EPSG = 32646
 RING = [

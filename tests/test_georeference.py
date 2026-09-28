@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from mining_pipeline.core.georeference import (
+from mining_pipeline.core.spatial.georeference import (
     GcpMeasurement,
     GeoreferenceError,
     GeoreferenceMeasurementStatus,

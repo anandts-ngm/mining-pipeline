@@ -18,7 +18,7 @@ def plan(
     ),
 ):
     """Join configured geochemistry and 3-D models; publish collars, QGIS and WebGL."""
-    from mining_pipeline.core.interpretation.drill_programme import execute
+    from mining_pipeline.engine.workflows.drill_programme import execute
 
     execute(spec, output, reuse_search=reuse_search)
 

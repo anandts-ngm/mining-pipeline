@@ -11,10 +11,15 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.core import qgis_project
-from mining_pipeline.core.delivery_refresh import atomic_bytes
+from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.magnetics import bodies
-from mining_pipeline.core.qgis_merge import add_group
+from mining_pipeline.core.spatial.model_surfaces import (
+    decode_surface,
+    encode_surface,
+    surface_geometry,
+)
+from mining_pipeline.products import qgis_project
+from mining_pipeline.products.qgis_merge import add_group
 from mining_pipeline.products.scene_update import SceneDocument
 
 
@@ -44,11 +49,10 @@ def canonical_bodies(magnetic_scene, supported_scene, metadata):
             raise ValueError("conflicting magnetic display shifts")
         shift = shifts.pop()
         delta = shift - float(record.get("elevation_shift_m", 0))
-        vertices = (
-            np.frombuffer(base64.b64decode(record["vertices"]), dtype="<f4").reshape(-1, 3).copy()
-        )
+        vertices, faces = decode_surface(record)
+        vertices = vertices.copy()
         vertices[:, 2] += delta
-        record["vertices"] = base64.b64encode(vertices.tobytes()).decode("ascii")
+        record.update(encode_surface(vertices, faces))
         record["elevation_shift_m"] = shift
         for part in record.get("parts", []):
             for key in (
@@ -309,8 +313,7 @@ def update_delivery(base, output, products, options):
 def _canonical_gis(products, records, epsg):
     rows = []
     for record in records:
-        vertices = np.frombuffer(base64.b64decode(record["vertices"]), dtype="<f4").reshape(-1, 3)
-        faces = np.frombuffer(base64.b64decode(record["faces"]), dtype="<u4").reshape(-1, 3)
+        vertices, faces = decode_surface(record)
         rows.append(
             {
                 "name": record["name"],
@@ -318,7 +321,7 @@ def _canonical_gis(products, records, epsg):
                 "threshold": record["level"],
                 "render_method": record["render_method"],
                 "planning_use": record["planning_use"],
-                "geometry": bodies.body_surface_geometry(vertices, faces),
+                "geometry": surface_geometry(vertices, faces),
             }
         )
     package = products / "Model_Surfaces.gpkg"

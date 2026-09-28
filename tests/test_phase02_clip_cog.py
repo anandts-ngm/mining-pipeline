@@ -9,8 +9,9 @@ import pytest
 import rasterio
 from rasterio.transform import from_origin
 
-from mining_pipeline.core import crs as crs_mod
-from mining_pipeline.core import dem, raster_writers
+from mining_pipeline.core.spatial import crs as crs_mod
+from mining_pipeline.core.spatial import raster_writers
+from mining_pipeline.core.terrain import dem
 
 
 def _raster(
@@ -225,7 +226,7 @@ def test_cog_writes_are_bigtiff_so_campaign_products_do_not_fail_at_4gb(tmp_path
 
     import rasterio.shutil as rio_shutil  # ty: ignore[unresolved-import]
 
-    from mining_pipeline.core import raster_writers
+    from mining_pipeline.core.spatial import raster_writers
 
     captured: dict[str, str] = {}
 

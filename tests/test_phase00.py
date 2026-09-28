@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from mining_pipeline.config import InputRecord
-from mining_pipeline.core import paths
+from mining_pipeline.core.datasets import paths
+from mining_pipeline.core.datasets.registers import read_checksum_register_csv
 from mining_pipeline.core.gates import GateStatus
-from mining_pipeline.core.registers import read_checksum_register_csv
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase00_archive import Phase00Archive
 
@@ -52,7 +52,7 @@ def test_phase00_real_run(raw_archive):
 
 def test_phase00_raw_is_untouched(raw_archive):
     config, register, raw_root = raw_archive
-    from mining_pipeline.core import raw_guard
+    from mining_pipeline.core.datasets import raw_guard
 
     before = {r.relative_path: r.sha256 for r in raw_guard.build_checksum_records(raw_root)}
     ctx = _ctx(config, register)

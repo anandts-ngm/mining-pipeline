@@ -43,7 +43,7 @@ def boundary_attest(
 ) -> None:
     """Record one named review of an exact Phase 01 boundary validation."""
 
-    from mining_pipeline.core.boundary_validation import (
+    from mining_pipeline.engine.workflows.boundary_validation import (
         BoundaryReviewDecision,
         BoundaryReviewerRole,
         create_boundary_review,
@@ -86,7 +86,7 @@ def boundary_resolve(
 ) -> None:
     """Resolve the two exact boundary reviews after revalidating all measured bytes."""
 
-    from mining_pipeline.core.boundary_validation import (
+    from mining_pipeline.engine.workflows.boundary_validation import (
         resolve_boundary_acceptance,
         write_boundary_authority_record,
     )
@@ -125,7 +125,7 @@ def georef_record(
 ) -> None:
     """Bind GCP/residual measurements to exact source and derivative bytes."""
 
-    from mining_pipeline.core.georeference import (
+    from mining_pipeline.core.spatial.georeference import (
         GcpMeasurement,
         create_georeference_record,
         write_georeference_record,
@@ -178,7 +178,7 @@ def georef_attest(
 ) -> None:
     """Record one named review of an exact georeference measurement record."""
 
-    from mining_pipeline.core.georeference import (
+    from mining_pipeline.core.spatial.georeference import (
         GeoreferenceReviewDecision,
         GeoreferenceReviewerRole,
         create_georeference_review,
@@ -220,7 +220,7 @@ def georef_resolve(
 ) -> None:
     """Resolve exact accepted reviews without granting any broader scientific authority."""
 
-    from mining_pipeline.core.georeference import (
+    from mining_pipeline.core.spatial.georeference import (
         resolve_georeference_acceptance,
         write_georeference_record,
     )
@@ -269,14 +269,14 @@ def deposit_model_assessment(
     """Create a structured 03A proposal from exact accepted evidence manifests."""
 
     from mining_pipeline.config import load_config
-    from mining_pipeline.core.deposit_models import (
+    from mining_pipeline.core.interpretation.deposit_models import (
         DepositModelCriterionScore,
         DepositModelEvidenceGroup,
         create_deposit_model_assessment,
         write_deposit_model_assessment_workbook,
         write_phase03_science_record,
     )
-    from mining_pipeline.core.evidence_manifest import EvidenceAuthorityResolver
+    from mining_pipeline.engine.storage.evidence_manifest import EvidenceAuthorityResolver
 
     try:
         project = load_config(config)
@@ -336,7 +336,7 @@ def deposit_model_critique(
 ) -> None:
     """Create an independent critique bound to one exact 03A assessment."""
 
-    from mining_pipeline.core.deposit_models import (
+    from mining_pipeline.core.interpretation.deposit_models import (
         CritiqueConclusion,
         CritiqueOrigin,
         create_deposit_model_critique,
@@ -377,7 +377,7 @@ def deposit_model_review(
 ) -> None:
     """Record the project geologist's decision on one exact assessment and critique."""
 
-    from mining_pipeline.core.deposit_models import (
+    from mining_pipeline.core.interpretation.deposit_models import (
         ScientificReviewDecision,
         create_deposit_model_review,
         write_phase03_science_record,
@@ -424,7 +424,7 @@ def phase03_handoff(
     """Resolve a Phase 03 scientific handoff from exact sealed evidence and human reviews."""
 
     from mining_pipeline.config import load_config
-    from mining_pipeline.core.deposit_models import (
+    from mining_pipeline.core.interpretation.deposit_models import (
         resolve_phase03_scientific_handoff,
         write_phase03_science_record,
     )
@@ -465,7 +465,7 @@ def phase04_activation_candidate(
 ) -> None:
     """Bind one Phase 03 handoff to an exact reference set and calibration report."""
 
-    from mining_pipeline.core.prospect_scoring import (
+    from mining_pipeline.core.interpretation.prospect_scoring import (
         create_phase04_activation_candidate,
         write_phase04_record,
     )
@@ -500,7 +500,7 @@ def phase04_activation_attest(
 ) -> None:
     """Review one exact Phase 04 calibration/activation candidate."""
 
-    from mining_pipeline.core.prospect_scoring import (
+    from mining_pipeline.core.interpretation.prospect_scoring import (
         Phase04ActivationDecision,
         Phase04ActivationRole,
         create_phase04_activation_review,
@@ -541,7 +541,7 @@ def phase04_activation_resolve(
 ) -> None:
     """Resolve Phase 04 activation after revalidating calibration and both reviews."""
 
-    from mining_pipeline.core.prospect_scoring import (
+    from mining_pipeline.core.interpretation.prospect_scoring import (
         resolve_phase04_activation,
         write_phase04_record,
     )
@@ -573,7 +573,7 @@ def phase04_scorecard(
 ) -> None:
     """Bind human-reviewed geometry and ranged score judgments to exact prospect bytes."""
 
-    from mining_pipeline.core.prospect_scoring import (
+    from mining_pipeline.core.interpretation.prospect_scoring import (
         ProspectScore,
         create_phase04_scorecard,
         write_phase04_record,
@@ -623,8 +623,8 @@ def phase04_run(
     """Produce measured and ranked human-reviewed prospect-polygon outputs."""
 
     from mining_pipeline.config import load_config
-    from mining_pipeline.core.prospect_scoring import run_phase04_authoritative
-    from mining_pipeline.core.storage_roots import StorageRoots
+    from mining_pipeline.core.interpretation.prospect_scoring import run_phase04_authoritative
+    from mining_pipeline.engine.storage.storage_roots import StorageRoots
 
     try:
         project = load_config(config)

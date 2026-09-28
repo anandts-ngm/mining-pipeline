@@ -6,25 +6,21 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from mining_pipeline.core import (
-    drone_survey,
-    followup_planning,
-    ip_survey,
-    magnetic_processing,
-    magnetics,
-    pdf_map,
-    processed_geophysics,
-    qgis_project,
-    vector_io,
-)
-from mining_pipeline.core.ingestion import IngestFailure
+from mining_pipeline.core import ip_survey, magnetics
+from mining_pipeline.core.datasets.ingestion import IngestFailure
+from mining_pipeline.core.interpretation import followup_planning, processed_geophysics
+from mining_pipeline.core.magnetics import processing as magnetic_processing
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
+from mining_pipeline.core.spatial import vector_io
+from mining_pipeline.core.terrain import drone_survey
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
 from mining_pipeline.products import (
     followup_report,
     followup_tables,
     magnetic_atlas,
     magnetic_followup,
+    pdf_map,
+    qgis_project,
     report_docx,
 )
 

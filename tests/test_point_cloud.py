@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 import rasterio
 
-from mining_pipeline.core import raster_writers
-from mining_pipeline.core.point_cloud import (
+from mining_pipeline.core.spatial import raster_writers
+from mining_pipeline.core.terrain.point_cloud import (
     GROUND_CLASSIFICATION,
     PointCloudError,
     PointCloudGrid,

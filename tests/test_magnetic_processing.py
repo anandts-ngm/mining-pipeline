@@ -10,15 +10,6 @@ import pandas as pd
 import pytest
 from pyproj import Transformer
 
-from mining_pipeline.core.magnetic_processing import (
-    MagneticProcessingError,
-    MagneticTrialSettings,
-    _detect_production_lines,
-    _fourth_difference_noise,
-    _production_observations,
-    _run_converter,
-    _survey_axis,
-)
 from mining_pipeline.core.magnetics import (
     CampaignResult,
     CampaignStage,
@@ -39,16 +30,25 @@ from mining_pipeline.core.magnetics.ground import (
     estimate_dem_vertical_alignment,
 )
 from mining_pipeline.core.magnetics.interpretation import _cv_metrics
+from mining_pipeline.core.magnetics.processing import (
+    MagneticProcessingError,
+    MagneticTrialSettings,
+    _detect_production_lines,
+    _fourth_difference_noise,
+    _production_observations,
+    _run_converter,
+    _survey_axis,
+)
 from mining_pipeline.core.magnetics.qaqc import (
     _apply_precision_navigation,
     _detect_source_lines,
 )
-from mining_pipeline.core.magnetics.workflow import (
+from mining_pipeline.engine.input_discovery import phase_input_candidates
+from mining_pipeline.engine.input_snapshot import InputStatus
+from mining_pipeline.engine.workflows.magnetics import (
     _inversion_execution_allowed,
     apply_readiness_coverage,
 )
-from mining_pipeline.engine.input_discovery import phase_input_candidates
-from mining_pipeline.engine.input_snapshot import InputStatus
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase10_integration import Phase10Integration
 from mining_pipeline.phases.phase11_followup import Phase11Followup
@@ -184,7 +184,7 @@ def test_fourth_difference_noise_recovers_white_noise_scale():
 def test_production_observation_fields_are_geopackage_safe(tmp_path):
     import geopandas as gpd
 
-    from mining_pipeline.core.vector_io import write_layer
+    from mining_pipeline.core.spatial.vector_io import write_layer
 
     timestamps = pd.date_range("2026-08-24T01:00:00Z", periods=2, freq="1s")
     frames = {
@@ -296,7 +296,7 @@ def test_phase10_discovers_every_native_magnetic_file(project):
 
 def test_converter_refresh_replaces_cache_only_after_validation(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        "mining_pipeline.core.magnetic_processing.subprocess.CREATE_NO_WINDOW",
+        "mining_pipeline.core.magnetics.processing.subprocess.CREATE_NO_WINDOW",
         0x08000000,
         raising=False,
     )
@@ -315,7 +315,7 @@ def test_converter_refresh_replaces_cache_only_after_validation(tmp_path, monkey
         staged.write_text("Counter,Latitude,Mag\n1,49.0,59000\n", encoding="utf-8")
         return SimpleNamespace(returncode=0, stderr="", stdout="")
 
-    monkeypatch.setattr("mining_pipeline.core.magnetic_processing.subprocess.run", converted)
+    monkeypatch.setattr("mining_pipeline.core.magnetics.processing.subprocess.run", converted)
 
     _run_converter(converter, source, output, 10)
 
@@ -330,7 +330,7 @@ def test_converter_refresh_preserves_cache_on_failure(tmp_path, monkeypatch):
     output = tmp_path / "ACQU01_10Hz.csv"
     output.write_text("previous valid export\n", encoding="utf-8")
     monkeypatch.setattr(
-        "mining_pipeline.core.magnetic_processing.subprocess.run",
+        "mining_pipeline.core.magnetics.processing.subprocess.run",
         lambda *_args, **_kwargs: SimpleNamespace(returncode=1, stderr="failed", stdout=""),
     )
 
@@ -1072,7 +1072,7 @@ def test_phase11_orchestration_attaches_campaign_and_keeps_qgis_portable(
     import geopandas as gpd
     from shapely.geometry import box
 
-    from mining_pipeline.core.qgis_project import read_qgz_layers
+    from mining_pipeline.products.qgis_project import read_qgz_layers
 
     config, register, tmp_path = project
     source = tmp_path / "phase11_campaign"
@@ -1171,7 +1171,7 @@ def test_phase11_orchestration_attaches_campaign_and_keeps_qgis_portable(
         driver="GPKG",
     )
     monkeypatch.setattr(
-        "mining_pipeline.core.magnetic_processing.resolve_registered_support",
+        "mining_pipeline.core.magnetics.processing.resolve_registered_support",
         lambda _config, _register: (boundary, None),
     )
     phase = Phase11Followup()
@@ -1219,7 +1219,7 @@ def test_simpeg_scalar_and_remanence_aware_inversions_run_on_synthetic_block(tmp
     from simpeg import maps
     from simpeg.potential_fields import magnetics
 
-    from mining_pipeline.core.magnetics.inversion import (
+    from mining_pipeline.engine.workflows.magnetic_inversion import (
         _scalar_inversion,
         _survey,
         _vector_inversion,
@@ -1279,7 +1279,7 @@ def test_simpeg_scalar_and_remanence_aware_inversions_run_on_synthetic_block(tmp
 def test_inversion_preparation_centres_read_only_dataframe_values():
     import geopandas as gpd
 
-    from mining_pipeline.core.magnetics.inversion import _prepare
+    from mining_pipeline.engine.workflows.magnetic_inversion import _prepare
 
     frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {
@@ -1304,7 +1304,7 @@ def test_inversion_preparation_centres_read_only_dataframe_values():
 def test_inversion_mesh_resolution_uses_parallel_line_spacing_and_agl():
     import geopandas as gpd
 
-    from mining_pipeline.core.magnetics.inversion import _mesh_resolution
+    from mining_pipeline.engine.workflows.magnetic_inversion import _mesh_resolution
 
     records = []
     geometry = []
@@ -1333,7 +1333,7 @@ def test_inversion_mesh_resolution_uses_parallel_line_spacing_and_agl():
 def test_inversion_scopes_disconnected_blocks_and_skips_underconstrained_ones():
     import geopandas as gpd
 
-    from mining_pipeline.core.magnetics.inversion import _regional_inversion_scopes
+    from mining_pipeline.engine.workflows.magnetic_inversion import _regional_inversion_scopes
 
     records = []
     geometry = []
@@ -1370,7 +1370,7 @@ def test_inversion_scopes_disconnected_blocks_and_skips_underconstrained_ones():
 
 
 def test_inversion_optimizer_diagnostics_distinguish_tolerance_and_iteration_limit():
-    from mining_pipeline.core.magnetics.inversion import _optimizer_diagnostics
+    from mining_pipeline.engine.workflows.magnetic_inversion import _optimizer_diagnostics
 
     optimizer = SimpleNamespace(
         iter=8,
@@ -1404,8 +1404,8 @@ def test_inversion_exports_qgis_depth_slices_and_point_z_voxels(tmp_path):
     from discretize import TreeMesh
     from shapely.geometry import box
 
-    from mining_pipeline.core.magnetics.inversion import _write_qgis_products
-    from mining_pipeline.core.raster_writers import is_cog
+    from mining_pipeline.core.spatial.raster_writers import is_cog
+    from mining_pipeline.engine.workflows.magnetic_inversion import _write_qgis_products
     from mining_pipeline.products.magnetics import _voxel_qgis_display
 
     mesh = TreeMesh(
@@ -1444,6 +1444,7 @@ def test_inversion_exports_qgis_depth_slices_and_point_z_voxels(tmp_path):
         CampaignSettings(
             target_epsg=32649,
             inversion_slice_depths_m=(25.0, 75.0),
+            output_profile="technical",
         ),
         None,
         {"campaign_status": "PROVISIONAL_NON_SCORING"},
@@ -1487,9 +1488,9 @@ def test_inversion_exports_qgis_depth_slices_and_point_z_voxels(tmp_path):
 
 
 def test_base_correction_qgis_layers_are_explicit_and_colour_coded():
-    from mining_pipeline.core import qgis_project
-    from mining_pipeline.core.qgis_project import QgzLayer
+    from mining_pipeline.products import qgis_project
     from mining_pipeline.products.magnetics import _base_correction_qgis_layers
+    from mining_pipeline.products.qgis_project import QgzLayer
 
     source = QgzLayer(
         name="Magnetic Observations 10Hz",
@@ -1557,7 +1558,7 @@ def test_walked_readings_are_inverted_from_the_terrain_at_the_carried_sensor_hei
     import rasterio
     from rasterio.transform import from_origin
 
-    from mining_pipeline.core.magnetics.inversion import (
+    from mining_pipeline.engine.workflows.magnetic_inversion import (
         _ground_inversion_scopes,
         ground_inversion_frame,
     )
@@ -1615,7 +1616,7 @@ def test_walked_readings_are_inverted_from_the_terrain_at_the_carried_sensor_hei
 
 def test_an_inversion_with_no_qualifying_block_on_either_platform_says_so(tmp_path):
     from mining_pipeline.core.magnetics import MagneticCampaignError
-    from mining_pipeline.core.magnetics.inversion import run_inversions
+    from mining_pipeline.engine.workflows.magnetic_inversion import run_inversions
 
     observations = _walked_observations((("GROUND-B01", 3, 5_500_000.0),))
     with pytest.raises(MagneticCampaignError, match="no survey block has enough production lines"):

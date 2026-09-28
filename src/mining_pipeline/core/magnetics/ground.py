@@ -6,21 +6,32 @@ import itertools
 import math
 import re
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from mining_pipeline.core.magnetic_processing import (
+from mining_pipeline.core.magnetics import corrections, interpretation
+from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
+from mining_pipeline.core.magnetics.ground_readers import (
+    _UTM_ZONE_LINE as _UTM_ZONE_LINE,
+)
+from mining_pipeline.core.magnetics.ground_readers import (
+    _locate_measurement as _locate_measurement,
+)
+from mining_pipeline.core.magnetics.ground_readers import (
+    _read_gsm_walking_file as _read_gsm_walking_file,
+)
+from mining_pipeline.core.magnetics.ground_readers import (
+    _timestamp as _timestamp,
+)
+from mining_pipeline.core.magnetics.processing import (
     MagneticTrialSettings,
     _coverage_layers,
     _detect_production_lines,
     _fourth_difference_noise,
     _survey_axis,
 )
-from mining_pipeline.core.magnetics import corrections, interpretation
-from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
 
 _ROMAN_MONTHS = {
     "I": 1,
@@ -56,7 +67,6 @@ class GroundCampaign:
 #: writes ``/Easting Northing elevation nT sq … position-type …`` on line 13.
 _GSM_WALKING_HEADER = re.compile(r"(?im)^/(?:X\s+Y|Easting\s+Northing)\s+elevation\s+nT\s+sq\b")
 #: ``/47T`` - the UTM zone and latitude band the v9 firmware records its coordinates in.
-_UTM_ZONE_LINE = re.compile(r"^/(\d{1,2}[C-HJ-NP-X])\s*$", re.IGNORECASE)
 
 
 def scene_overlays(coverage, lines=None, bounds=None) -> list[dict[str, Any]]:
@@ -270,6 +280,7 @@ def process_ground_campaign(
     base,
     boundary,
     settings: CampaignSettings,
+    cache_root: Path | None = None,
 ) -> GroundCampaign:
     import geopandas as gpd
     import pandas as pd
@@ -278,7 +289,30 @@ def process_ground_campaign(
 
     if not paths:
         raise MagneticCampaignError("no ground magnetic survey was supplied")
-    parsed = [_parse_gsm_walking_file(path) for path in paths]
+    import json
+
+    parsed = []
+    source_records = []
+    seen = set()
+    duplicate_rows = 0
+    for path in paths:
+        frame = _parse_gsm_walking_file(path, cache_root=cache_root)
+        identity = frame.attrs["normalized_source_id"]
+        duplicate = identity in seen
+        source_records.append(
+            {
+                "source": str(path),
+                "source_id": identity,
+                "dataset": frame.attrs["normalized_dataset"],
+                "rows": len(frame),
+                "disposition": "DUPLICATE_EXPORT" if duplicate else "RETAINED",
+            }
+        )
+        if duplicate:
+            duplicate_rows += len(frame)
+        else:
+            seen.add(identity)
+            parsed.append(frame)
     malformed_rows = int(sum(frame.attrs.get("malformed_rows", 0) for frame in parsed))
     raw = pd.concat(parsed, ignore_index=True)
     declared_zones = sorted({zone for zone in raw["declared_utm_zone"].astype(str) if zone})
@@ -494,6 +528,8 @@ def process_ground_campaign(
         correction_rmse = float(np.sqrt(np.mean((difference - correction_offset) ** 2)))
     metrics: dict[str, float | int | str | bool] = {
         "source_records": int(len(raw)),
+        "duplicate_export_rows": duplicate_rows,
+        "normalized_sources": json.dumps(source_records),
         "malformed_rows_skipped": malformed_rows,
         "signal_quality_99_records": int(raw["signal_quality_valid"].sum()),
         "satellite_quality_records": int(
@@ -530,111 +566,15 @@ def process_ground_campaign(
     )
 
 
-def _parse_gsm_walking_file(path: Path):
-    import pandas as pd
+def _parse_gsm_walking_file(path: Path, *, cache_root: Path | None = None):
+    from .ground_normalization import normalize_ground
 
-    acquisition_date: datetime | None = None
-    declared_zone: str | None = None
-    previous_timestamp: datetime | None = None
-    malformed = 0
-    rows: list[dict[str, Any]] = []
-    with path.open("r", encoding="utf-8-sig", errors="replace") as source:
-        for line_number, raw_line in enumerate(source, start=1):
-            line = raw_line.strip()
-            header_date = corrections.gsm_header_date(line)
-            if header_date is not None:
-                acquisition_date = header_date
-            zone_match = _UTM_ZONE_LINE.match(line)
-            if zone_match:
-                declared_zone = zone_match.group(1).upper()
-            tokens = line.split()
-            located = _locate_measurement(tokens)
-            if located is None:
-                continue
-            if acquisition_date is None:
-                raise MagneticCampaignError(
-                    f"ground file {path.name} has observations but no dated /ID header"
-                )
-            index, easting, northing, elevation, magnetic, quality = located
-            try:
-                satellite_count = int(tokens[index + 6])
-                timestamp = _timestamp(acquisition_date, tokens[index + 8], path)
-            except (IndexError, ValueError, MagneticCampaignError):
-                # A truncated final line or a corrupted serial transfer (control bytes, two
-                # records fused on one line) occurs a handful of times per campaign. The row is
-                # unusable, but the campaign is not; skip it and report the count.
-                malformed += 1
-                continue
-            if previous_timestamp is not None and timestamp < previous_timestamp:
-                timestamp += timedelta(days=1)
-            previous_timestamp = timestamp
-            instrument_corrected = float("nan")
-            interpolation_code = ""
-            if index >= 2 and tokens[1].casefold().startswith("i"):
-                try:
-                    instrument_corrected = float(tokens[0])
-                    interpolation_code = tokens[1]
-                except ValueError:
-                    pass
-            rows.append(
-                {
-                    "source_file": path.name,
-                    "source_line": line_number,
-                    "timestamp_utc": timestamp,
-                    "easting_m": easting,
-                    "northing_m": northing,
-                    "gps_altitude_m": elevation,
-                    "mag_nt": magnetic,
-                    "signal_quality_code": quality,
-                    "satellite_count": satellite_count,
-                    "instrument_corrected_nt": instrument_corrected,
-                    "instrument_interpolation_code": interpolation_code,
-                    "declared_utm_zone": declared_zone or "",
-                }
-            )
-    if not rows:
-        raise MagneticCampaignError(f"ground file {path.name} contains no GSM-19W observations")
-    frame = pd.DataFrame(rows)
-    frame.attrs["malformed_rows"] = malformed
+    data = normalize_ground(path, cache_root=cache_root)
+    frame = data.frame("observations")
+    frame["source_file"] = data.manifest["source_name"] if path.is_dir() else path.name
+    frame.attrs["normalized_dataset"] = str(data.directory)
+    frame.attrs["normalized_source_id"] = data.manifest["dependency"]["source_id"]
     return frame
-
-
-def _locate_measurement(tokens: list[str]):
-    for index in range(max(0, len(tokens) - 4)):
-        try:
-            easting = float(tokens[index])
-            northing = float(tokens[index + 1])
-            elevation = float(tokens[index + 2])
-            magnetic = float(tokens[index + 3])
-            quality = int(tokens[index + 4])
-        except (IndexError, ValueError):
-            continue
-        if (
-            100_000.0 <= easting <= 900_000.0
-            and 0.0 <= northing <= 10_000_000.0
-            and -500.0 <= elevation <= 9_000.0
-            and 0 <= quality <= 99
-        ):
-            return index, easting, northing, elevation, magnetic, quality
-    return None
-
-
-def _timestamp(date: datetime, token: str, path: Path) -> datetime:
-    whole, _, fraction = token.strip().partition(".")
-    whole = whole.zfill(6)
-    if len(whole) != 6 or not whole.isdigit() or (fraction and not fraction.isdigit()):
-        raise MagneticCampaignError(f"ground file {path.name} has an invalid time: {token}")
-    try:
-        return date.replace(
-            hour=int(whole[:2]),
-            minute=int(whole[2:4]),
-            second=int(whole[4:]),
-            microsecond=int(float(f"0.{fraction or '0'}") * 1e6),
-        )
-    except ValueError as exc:
-        raise MagneticCampaignError(
-            f"ground file {path.name} has an invalid time: {token}"
-        ) from exc
 
 
 def _add_motion(frame):

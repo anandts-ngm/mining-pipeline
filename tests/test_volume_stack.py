@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from mining_pipeline.core.volume_stack import (
+from mining_pipeline.core.interpretation.volume_stack import (
     EvidenceVolume,
     VoxelGrid,
     coincidence_summary,

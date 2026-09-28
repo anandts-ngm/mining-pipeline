@@ -3,7 +3,7 @@ import pytest
 import rasterio
 from rasterio.transform import from_origin
 
-from mining_pipeline.core.terrain_sampling import RasterTerrain
+from mining_pipeline.core.terrain.terrain_sampling import RasterTerrain
 
 
 @pytest.mark.parametrize("cache_bytes", [1, 1024 * 1024])

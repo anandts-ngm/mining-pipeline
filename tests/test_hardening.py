@@ -7,14 +7,14 @@ from datetime import UTC, datetime
 
 import pytest
 
-from mining_pipeline.core import raw_guard, registers, winpath
+from mining_pipeline.core.datasets import raw_guard, registers, winpath
+from mining_pipeline.core.datasets.raw_guard import RawIntegrityError
 from mining_pipeline.core.execution_policy import (
     AuthorizationAction,
     ExecutionAuthorization,
     ExecutionMode,
     ExecutionPolicyError,
 )
-from mining_pipeline.core.raw_guard import RawIntegrityError
 from mining_pipeline.pipeline import (
     PathTooLongError,
     _sha256_json,

@@ -1,6 +1,6 @@
 """Phase 06 integration of the shared campaign processor and products."""
 
-from mining_pipeline.core.pxrf_campaign import load_spec, process_campaign
+from mining_pipeline.core.geochemistry.pxrf_campaign import load_spec, process_campaign
 from mining_pipeline.products.pxrf import write_delivery
 
 

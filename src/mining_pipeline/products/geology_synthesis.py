@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections.abc import Collection
 from pathlib import Path
 
-from mining_pipeline.core import naming, pdf_map, vector_io
+from mining_pipeline.core.datasets import naming
+from mining_pipeline.core.spatial import vector_io
+from mining_pipeline.products import pdf_map
 
 SYNTHESIS_GROUPS: dict[str, str] = {
     "license_boundary": "00_PROJECT_CONTROL",

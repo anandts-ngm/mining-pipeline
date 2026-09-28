@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from mining_pipeline.core import delivered_vectors
+from mining_pipeline.core.interpretation import delivered_vectors
 
 EPSG = 32649
 

@@ -5,12 +5,7 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
-from mining_pipeline.core.intake import (
-    Disposition,
-    index_existing,
-    survey,
-    write_proposal,
-)
+from mining_pipeline.core.datasets.intake import Disposition, index_existing, survey, write_proposal
 
 
 def _file(path: Path, content: bytes) -> Path:

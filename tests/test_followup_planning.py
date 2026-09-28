@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 from shapely.geometry import Point, Polygon
 
-from mining_pipeline.core import followup_planning as fp
+from mining_pipeline.core.interpretation import followup_planning as fp
 from mining_pipeline.phases.phase11_followup import Phase11Followup
 
 

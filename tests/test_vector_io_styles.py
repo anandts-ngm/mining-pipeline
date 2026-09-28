@@ -10,7 +10,8 @@ import numpy as np
 import pytest
 from shapely.geometry import LineString, Point, Polygon
 
-from mining_pipeline.core import color_ramps, vector_io
+from mining_pipeline.core.spatial import vector_io
+from mining_pipeline.products import color_ramps
 
 
 def _attr(element, name: str) -> str:

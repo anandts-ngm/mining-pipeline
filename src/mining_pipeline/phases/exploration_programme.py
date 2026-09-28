@@ -6,13 +6,13 @@ import json
 import shutil
 from pathlib import Path
 
-from mining_pipeline.core.delivery_refresh import (
-    atomic_bytes,
+from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.engine.publication.delivery_refresh import (
     clone_delivery,
     inventory,
     seal_refresh,
 )
-from mining_pipeline.core.interpretation.drill_programme import execute
+from mining_pipeline.engine.workflows.drill_programme import execute
 
 
 def planning_spec(base: Path, options: dict) -> dict:

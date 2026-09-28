@@ -9,7 +9,7 @@ import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import LineString, Polygon, box
 
-from mining_pipeline.core import anomaly_stack
+from mining_pipeline.core.interpretation import anomaly_stack
 
 EPSG = 32647
 ORIGIN_X, ORIGIN_Y = 300_000.0, 5_100_000.0

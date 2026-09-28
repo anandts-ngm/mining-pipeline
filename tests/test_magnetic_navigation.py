@@ -3,11 +3,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.core.magnetic_processing import MagneticTrialSettings, _production_observations
 from mining_pipeline.core.magnetics.contracts import CampaignInputs
 from mining_pipeline.core.magnetics.model_quality import doi_support_mask
 from mining_pipeline.core.magnetics.navigation import interpolate_navigation_speed
-from mining_pipeline.core.magnetics.workflow import _provenance
+from mining_pipeline.core.magnetics.processing import (
+    MagneticTrialSettings,
+    _production_observations,
+)
+from mining_pipeline.engine.workflows.magnetics import _provenance
 
 
 def test_doi_support_requires_a_finite_fraction_at_or_above_the_minimum():

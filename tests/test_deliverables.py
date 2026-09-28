@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from mining_pipeline.core import deliverables
-from mining_pipeline.core.run_artifacts import RunOutputArtifact
+from mining_pipeline.core.datasets.run_artifacts import RunOutputArtifact
+from mining_pipeline.engine.publication import deliverables
 
 
 def _phase_dir(tmp_path: Path, phase: str, files: dict[str, bytes]) -> Path:
@@ -227,7 +227,7 @@ def test_master_geopackage_preserves_spatial_layers_and_attribute_tables(tmp_pat
     import pyogrio
     from shapely.geometry import Point
 
-    from mining_pipeline.core import vector_io
+    from mining_pipeline.core.spatial import vector_io
 
     phase = tmp_path / "phase_03"
     source = phase / "evidence.gpkg"

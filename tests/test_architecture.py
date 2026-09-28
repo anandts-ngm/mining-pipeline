@@ -15,6 +15,7 @@ one new offender quietly repeals it.
 from __future__ import annotations
 
 import ast
+from importlib.util import resolve_name
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "mining_pipeline"
@@ -26,8 +27,15 @@ def _imports(path: Path) -> set[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-            names.add(node.module)
+        elif isinstance(node, ast.ImportFrom):
+            package = "mining_pipeline." + ".".join(path.relative_to(SRC).parts[:-1])
+            module = (
+                resolve_name("." * node.level + (node.module or ""), package)
+                if node.level
+                else node.module or ""
+            )
+            names.add(module)
+            names.update(module + "." + alias.name for alias in node.names)
     return names
 
 
@@ -39,12 +47,14 @@ def test_products_render_data_and_know_nothing_about_runs() -> None:
     exists.
     """
 
-    for path in sorted((SRC / "products").glob("*.py")):
+    for path in sorted((SRC / "products").rglob("*.py")):
         imported = _imports(path)
         offenders = {
             name
             for name in imported
-            if name.startswith(("mining_pipeline.phases", "mining_pipeline.pipeline"))
+            if name.startswith(
+                ("mining_pipeline.phases", "mining_pipeline.pipeline", "mining_pipeline.engine")
+            )
         }
         assert not offenders, f"{path.name} imports the orchestration layer: {sorted(offenders)}"
         # Names in code, not words in prose: the docstring explaining the rule may say
@@ -54,6 +64,36 @@ def test_products_render_data_and_know_nothing_about_runs() -> None:
             node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
         }
         assert "RunContext" not in used, f"{path.name} uses RunContext"
+
+
+def test_raw_acquisition_readers_do_not_import_normalization_or_workflows():
+    paths = [
+        *SRC.glob("core/geochemistry/*_readers.py"),
+        *SRC.glob("core/drilling/*_readers.py"),
+        *SRC.glob("core/magnetics/*_readers.py"),
+        SRC / "core/ip/iris_binary.py",
+    ]
+    for path in paths:
+        forbidden = {
+            name
+            for name in _imports(path)
+            if name.startswith(("mining_pipeline.engine", "mining_pipeline.products"))
+            or ".normalization" in name
+            or ".normalized_data" in name
+        }
+        assert not forbidden, f"{path}: raw parsing imports processing/storage: {forbidden}"
+
+
+def test_shared_datasets_do_not_depend_on_runs_or_rendering():
+    for path in (SRC / "core/datasets").rglob("*.py"):
+        forbidden = {
+            name
+            for name in _imports(path)
+            if name.startswith(
+                ("mining_pipeline.engine", "mining_pipeline.products", "mining_pipeline.phases")
+            )
+        }
+        assert not forbidden, f"{path}: dataset foundation imports orchestration: {forbidden}"
 
 
 def test_direct_docx_rendering_in_phases_only_ever_shrinks() -> None:

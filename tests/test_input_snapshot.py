@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 
-from mining_pipeline.core import raw_guard
+from mining_pipeline.core.datasets import raw_guard
 from mining_pipeline.engine.input_discovery import phase_input_candidates
 from mining_pipeline.engine.input_snapshot import (
     InputCandidate,
@@ -47,7 +47,7 @@ def test_snapshot_is_content_bound_and_cache_invalidates(tmp_path):
 
 
 def test_phase06_campaign_snapshots_exact_sources_and_references(project):
-    from mining_pipeline.core.pxrf_campaign.contracts import (
+    from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import (
         CampaignSpec,
         Population,
         Source,

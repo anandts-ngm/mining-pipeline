@@ -16,8 +16,8 @@ from zipfile import BadZipFile
 
 import numpy as np
 
-from mining_pipeline.core.directory_transaction import destination_lock
-from mining_pipeline.engine.code_identity import scoped_code_digest
+from mining_pipeline.core.datasets.code_identity import scoped_code_digest
+from mining_pipeline.core.datasets.directory_transaction import destination_lock
 
 from .solvers import FitResult
 

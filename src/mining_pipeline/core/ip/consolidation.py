@@ -12,7 +12,7 @@ from shapely import force_2d, get_parts, make_valid
 from shapely.geometry import Point
 from shapely.ops import substring, unary_union
 
-from mining_pipeline.core.followup_planning import crossing_azimuth, line_at
+from mining_pipeline.core.interpretation.followup_planning import crossing_azimuth, line_at
 from mining_pipeline.core.ip.planning import (
     _line_parts,
     axial_difference,

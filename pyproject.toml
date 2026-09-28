@@ -19,6 +19,7 @@ dependencies = [
     "pydantic>=2.7",
     "typer>=0.12",
     "pandas>=2.1",
+    "pyarrow==25.0.1",
     "openpyxl>=3.1",
     "python-docx>=1.1",
     "pypdf>=5,<7",
@@ -54,12 +55,11 @@ magnetics = [
     "simpeg==0.25.2",
     "discretize==0.12.0",
     "geomaglib==1.2.4",
-    "pyarrow==25.0.1",
     "pyvista==0.48.4",
     "vtk==9.6.2",
 ]
 inversion = ["simpeg==0.25.2", "discretize==0.12.0"]
-ip = ["simpeg==0.25.2", "discretize==0.12.0", "pymatsolver>=0.4,<0.5", "pyarrow==25.0.1", "pyvista==0.48.4", "vtk==9.6.2"]
+ip = ["simpeg==0.25.2", "discretize==0.12.0", "pymatsolver>=0.4,<0.5", "pyvista==0.48.4", "vtk==9.6.2"]
 ip-fast = [
     "pypardiso==0.4.7; (platform_machine == 'AMD64' or platform_machine == 'x86_64') and platform_system != 'Darwin'",
     "mkl==2026.1.0; (platform_machine == 'AMD64' or platform_machine == 'x86_64') and platform_system != 'Darwin'",

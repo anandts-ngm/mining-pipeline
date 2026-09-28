@@ -9,10 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from mining_pipeline.core.fingerprints import sha256_file
-from mining_pipeline.core.qgis_project import read_qgz_layers
-from mining_pipeline.core.results_upload import upload_results_view
-from mining_pipeline.core.results_view import (
+from mining_pipeline.core.datasets.fingerprints import sha256_file
+from mining_pipeline.core.datasets.run_artifacts import RunOutputArtifact
+from mining_pipeline.core.spatial.vrt_mosaic import build_vrt_mosaic
+from mining_pipeline.engine.publication.results_upload import upload_results_view
+from mining_pipeline.engine.publication.results_view import (
     RESULTS_SUMMARY_NAME,
     ResultsViewError,
     ResultsViewManifest,
@@ -21,10 +22,9 @@ from mining_pipeline.core.results_view import (
     select_results_run,
     verify_results_view,
 )
-from mining_pipeline.core.run_artifacts import RunOutputArtifact
-from mining_pipeline.core.run_storage import RUN_LAYOUT_VERSION
-from mining_pipeline.core.vrt_mosaic import build_vrt_mosaic
+from mining_pipeline.engine.storage.run_storage import RUN_LAYOUT_VERSION
 from mining_pipeline.pipeline import run_pipeline
+from mining_pipeline.products.qgis_project import read_qgz_layers
 
 
 def test_phase99_operator_results_exclude_bulk_payload_and_archive() -> None:
@@ -451,7 +451,7 @@ def test_delivery_location_is_not_part_of_the_sealed_view_identity():
 
     from datetime import UTC, datetime
 
-    from mining_pipeline.core.results_view import ResultsViewManifest
+    from mining_pipeline.engine.publication.results_view import ResultsViewManifest
 
     source_run_id = "019feeba-06af-702d-96e9-c83522a1d9f7"
     common = {
@@ -526,8 +526,8 @@ def test_compatibility_root_paths_alias_onto_the_curated_copy(tmp_path):
     view rather than one layer. A real 00-04 run failed at exactly this point.
     """
 
-    from mining_pipeline.core import paths
-    from mining_pipeline.core.results_view import (
+    from mining_pipeline.core.datasets import paths
+    from mining_pipeline.engine.publication.results_view import (
         _compatibility_root_aliases,
         _PlannedResult,
     )
@@ -572,9 +572,9 @@ def test_compatibility_root_paths_alias_onto_the_curated_copy(tmp_path):
 
 
 def test_results_phase_resolution_includes_transitive_predecessors(tmp_path, monkeypatch):
-    from mining_pipeline.core import results_view
     from mining_pipeline.core.execution_policy import ExecutionMode
-    from mining_pipeline.core.run_storage import ResolvedSourcePhase, SourcePhaseBinding
+    from mining_pipeline.engine.publication import results_view
+    from mining_pipeline.engine.storage.run_storage import ResolvedSourcePhase, SourcePhaseBinding
 
     def binding(phase_id: str, source_run_id: str, digit: str) -> SourcePhaseBinding:
         return SourcePhaseBinding(
@@ -638,8 +638,8 @@ def test_results_phase_resolution_includes_transitive_predecessors(tmp_path, mon
 
 
 def test_terminal_binding_outranks_incidental_phase_from_another_predecessor(tmp_path, monkeypatch):
-    from mining_pipeline.core import results_view
-    from mining_pipeline.core.run_storage import SourcePhaseBinding
+    from mining_pipeline.engine.publication import results_view
+    from mining_pipeline.engine.storage.run_storage import SourcePhaseBinding
 
     def binding(phase_id: str, source_run_id: str, digit: str) -> SourcePhaseBinding:
         return SourcePhaseBinding(
@@ -687,7 +687,7 @@ def test_terminal_binding_outranks_incidental_phase_from_another_predecessor(tmp
 
 
 def test_results_run_selection_keeps_finalized_chain_over_newer_partial_run(tmp_path, monkeypatch):
-    from mining_pipeline.core import results_view
+    from mining_pipeline.engine.publication import results_view
 
     runs_root = tmp_path / "runs"
     finalized_id = "finalized-run"
@@ -726,7 +726,7 @@ def test_results_run_selection_keeps_finalized_chain_over_newer_partial_run(tmp_
 def test_results_run_selection_uses_strongest_partial_chain_when_no_final_exists(
     tmp_path, monkeypatch
 ):
-    from mining_pipeline.core import results_view
+    from mining_pipeline.engine.publication import results_view
 
     runs_root = tmp_path / "runs"
     shallow_id = "newer-shallow-run"
@@ -765,8 +765,8 @@ def test_results_run_selection_uses_strongest_partial_chain_when_no_final_exists
 def test_aliases_never_displace_a_directly_curated_source(tmp_path):
     """The sealed run copy stays authoritative; an alias only adds a second key for it."""
 
-    from mining_pipeline.core import paths
-    from mining_pipeline.core.results_view import (
+    from mining_pipeline.core.datasets import paths
+    from mining_pipeline.engine.publication.results_view import (
         _compatibility_root_aliases,
         _PlannedResult,
     )

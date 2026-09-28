@@ -6,7 +6,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 
 import pytest
 
-from mining_pipeline.core.fingerprints import (
+from mining_pipeline.core.datasets.fingerprints import (
     CanonicalizationError,
     NaiveDatetimeError,
     canonical_json_bytes,

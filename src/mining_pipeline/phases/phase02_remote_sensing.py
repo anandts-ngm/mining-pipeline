@@ -8,30 +8,22 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from mining_pipeline.core import (
-    aster,
-    aster_readiness,
-    dem,
-    geological_campaign,
-    hydrology,
-    kompsat,
-    lineaments,
-    naming,
-    raster_writers,
-    registers,
-    remote_sensing_project,
-    sentinel,
-    vector_io,
-)
-from mining_pipeline.core import crs as crs_mod
-from mining_pipeline.core.evidence_manifest import (
+from mining_pipeline.core import lineaments
+from mining_pipeline.core.datasets import naming, registers
+from mining_pipeline.core.geology import geological_campaign
+from mining_pipeline.core.methodology import load_phase02_processing_contract
+from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
+from mining_pipeline.core.remote_sensing import aster, aster_readiness, kompsat, sentinel
+from mining_pipeline.core.spatial import crs as crs_mod
+from mining_pipeline.core.spatial import raster_writers, vector_io
+from mining_pipeline.core.terrain import dem, hydrology
+from mining_pipeline.engine.storage.evidence_manifest import (
     EvidenceExecutionMode,
     EvidenceRole,
     PhaseEvidenceProduct,
 )
-from mining_pipeline.core.methodology import load_phase02_processing_contract
-from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
+from mining_pipeline.products import remote_sensing_project
 
 # Support-evidence stamp required on every Phase 02 output (guides §13/§16).
 SUPPORT_VALIDATION = "Support evidence only"
@@ -512,7 +504,7 @@ class Phase02RemoteSensing(Phase):
         against each other is Phase 04's job and Phase 04 is accountable for it.
         """
 
-        from mining_pipeline.core import anomaly_stack
+        from mining_pipeline.core.interpretation import anomaly_stack
 
         source = self._find_output("ASTER_High_Alteration_Support_Polygons", suffix=".gpkg")
         support_class = None
@@ -663,7 +655,7 @@ class Phase02RemoteSensing(Phase):
 
         import rasterio
 
-        from mining_pipeline.core import qgis_project
+        from mining_pipeline.products import qgis_project
 
         qgz_path = (
             pdir

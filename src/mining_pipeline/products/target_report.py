@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from mining_pipeline.core import pdf_map
+from mining_pipeline.products import pdf_map
 
 __all__ = [
     "TargetReport",

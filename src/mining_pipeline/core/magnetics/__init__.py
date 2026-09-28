@@ -11,9 +11,9 @@ from mining_pipeline.core.magnetics.contracts import (
 )
 
 _LAZY_EXPORTS = {
-    "apply_readiness_coverage": "mining_pipeline.core.magnetics.workflow",
-    "attach_configured_phase11_campaign": "mining_pipeline.core.magnetics.workflow",
-    "process_campaign": "mining_pipeline.core.magnetics.workflow",
+    "apply_readiness_coverage": "mining_pipeline.engine.workflows.magnetics",
+    "attach_configured_phase11_campaign": "mining_pipeline.engine.workflows.magnetics",
+    "process_campaign": "mining_pipeline.engine.workflows.magnetics",
 }
 
 

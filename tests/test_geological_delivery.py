@@ -15,13 +15,13 @@ from rasterio.enums import ColorInterp
 from rasterio.transform import from_origin
 from shapely.geometry import LineString, Point, box
 
-from mining_pipeline.core.qgis_project import QgzExtent, write_layered_qgz
 from mining_pipeline.products.geological_mapping import (
     UNIFIED_GROUP,
     UNIFIED_LAYERS,
     qgis_layers,
     stratigraphy_pages,
 )
+from mining_pipeline.products.qgis_project import QgzExtent, write_layered_qgz
 from mining_pipeline.products.raster_render import image_window
 
 
@@ -208,7 +208,7 @@ class NoSatelliteProcessing(importlib.abc.MetaPathFinder):
         if fullname == 'skimage' or fullname.startswith('skimage.'):
             raise ModuleNotFoundError('Optional satellite processing dependency imported: ' + fullname)
 sys.meta_path.insert(0, NoSatelliteProcessing())
-from mining_pipeline.core.ip.plan_workflow import execute
+from mining_pipeline.engine.workflows.ip_plan import execute
 root=Path(sys.argv[1])
 execute(root/'spec.json',root/'delivery',input_root=root,work_root=root)
 """

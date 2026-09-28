@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from mining_pipeline.core import pdf_map
+from mining_pipeline.products import pdf_map
 from mining_pipeline.products.target_report import (
     PAGE_HEIGHT,
     PAGE_WIDTH,

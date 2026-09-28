@@ -13,8 +13,7 @@ from typing import cast
 
 import pytest
 
-from mining_pipeline.core.execution_policy import ExecutionMode
-from mining_pipeline.core.publication_manifest import (
+from mining_pipeline.core.datasets.publication_manifest import (
     AGGREGATION_NOTICE,
     PUBLICATION_MANIFEST_FORMAT_VERSION,
     CompatibilityRunManifest,
@@ -25,7 +24,8 @@ from mining_pipeline.core.publication_manifest import (
     publication_id_for,
     publication_status_for,
 )
-from mining_pipeline.core.publish import (
+from mining_pipeline.core.execution_policy import ExecutionMode
+from mining_pipeline.engine.publication.publish import (
     PublishError,
     _package_file_claims,
     backup_raw_archive,
@@ -482,7 +482,7 @@ def test_publish_copies_versioned_with_index(tmp_path):
 
 def test_publish_flattens_qgz_datasources(tmp_path):
     """The published .qgz must resolve its layers in the flat PhaseNN/ layout."""
-    from mining_pipeline.core.qgis_project import QgzLayer, read_qgz_layers, write_layered_qgz
+    from mining_pipeline.products.qgis_project import QgzLayer, read_qgz_layers, write_layered_qgz
 
     out = tmp_path / "out"
     (out / "01_Phase_1_Data_Audit_and_Master_GIS_Setup" / "08_Master_QGIS_Project_Setup").mkdir(
@@ -608,7 +608,9 @@ def test_single_phase_publication_has_bound_provenance(tmp_path, monkeypatch):
     deliverable.write_text("candidate,score\nA,75\n", encoding="utf-8")
     runs = tmp_path / "runs"
     _bind_publication_outputs(runs, out)
-    monkeypatch.setattr("mining_pipeline.core.publish._git_commit_sha", lambda _root: "a" * 40)
+    monkeypatch.setattr(
+        "mining_pipeline.engine.publication.publish._git_commit_sha", lambda _root: "a" * 40
+    )
 
     result = publish(
         out,
@@ -710,7 +712,9 @@ def test_git_metadata_unavailable_is_recorded_truthfully(tmp_path, monkeypatch):
     output.write_text("id\n1\n", encoding="utf-8")
     runs = tmp_path / "runs"
     _bind_publication_outputs(runs, out)
-    monkeypatch.setattr("mining_pipeline.core.publish._git_commit_sha", lambda _root: None)
+    monkeypatch.setattr(
+        "mining_pipeline.engine.publication.publish._git_commit_sha", lambda _root: None
+    )
 
     result = publish(out, tmp_path / "staging", "unknown-git", runs_root=runs)
 
@@ -724,7 +728,9 @@ def test_publication_id_is_stable_for_identical_identity_inputs(tmp_path, monkey
     output.write_text("feature_id\nA\n", encoding="utf-8")
     runs = tmp_path / "runs"
     _bind_publication_outputs(runs, out)
-    monkeypatch.setattr("mining_pipeline.core.publish._git_commit_sha", lambda _root: "b" * 40)
+    monkeypatch.setattr(
+        "mining_pipeline.engine.publication.publish._git_commit_sha", lambda _root: "b" * 40
+    )
 
     first = publish(
         out,
@@ -859,7 +865,7 @@ def test_source_output_changed_during_copy_is_rejected(tmp_path, monkeypatch):
             output.write_bytes(b"changed-during-copy")
         return copied
 
-    monkeypatch.setattr("mining_pipeline.core.publish.shutil.copy2", copy_then_mutate)
+    monkeypatch.setattr("mining_pipeline.engine.publication.publish.shutil.copy2", copy_then_mutate)
 
     with pytest.raises(PublishError, match="source output changed while publishing"):
         publish(out, tmp_path / "staging", "copy-race", runs_root=runs)
@@ -1197,7 +1203,9 @@ def test_publication_identity_changes_for_every_recorded_identity_group(tmp_path
     output.write_bytes(b"master")
     runs = tmp_path / "runs"
     _bind_publication_outputs(runs, out)
-    monkeypatch.setattr("mining_pipeline.core.publish._git_commit_sha", lambda _root: "a" * 40)
+    monkeypatch.setattr(
+        "mining_pipeline.engine.publication.publish._git_commit_sha", lambda _root: "a" * 40
+    )
     result = publish(out, tmp_path / "staging", "identity", runs_root=runs)
     manifest = load_publication_manifest(result.dest)
     phase = manifest.phases[0]
@@ -1377,7 +1385,7 @@ def test_run_isolated_publication_requires_one_exact_run(raw_archive):
 
 
 def test_exact_run_publication_ignores_mutable_current_view_and_is_idempotent(raw_archive):
-    from mining_pipeline.core.paths import phase_dir
+    from mining_pipeline.core.datasets.paths import phase_dir
     from mining_pipeline.pipeline import run_pipeline
 
     config, register, _raw = raw_archive
@@ -1476,7 +1484,7 @@ def test_publication_folder_is_named_for_the_publishing_area():
     register prefix is what every deliverable filename in the package already carries.
     """
 
-    from mining_pipeline.core.publish import _deliverables_dir_name
+    from mining_pipeline.engine.publication.publish import _deliverables_dir_name
 
     buduunkhad = _deliverables_dir_name(Path("config/areas/buduunkhad.json"), "r1")
     sant = _deliverables_dir_name(Path("config/areas/nergui_undur-sant.json"), "r1")
@@ -1495,7 +1503,7 @@ def test_staging_and_install_agree_on_the_publication_folder(tmp_path, monkeypat
     that reached one and missed the other would leave publish unable to find its own staging.
     """
 
-    from mining_pipeline.core import publish as publish_module
+    from mining_pipeline.engine.publication import publish as publish_module
 
     seen: list[str] = []
     original = publish_module._deliverables_dir_name

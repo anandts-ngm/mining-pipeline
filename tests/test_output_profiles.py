@@ -1,0 +1,224 @@
+"""Essential products retain scientific values without duplicate presentation work."""
+
+import zipfile
+from types import SimpleNamespace
+from xml.etree import ElementTree as ET
+
+import geopandas as gpd
+import numpy as np
+import pytest
+import rasterio
+from rasterio.transform import from_origin
+from shapely.geometry import LineString, box
+
+from mining_pipeline.core.magnetics.contracts import CampaignSettings, CampaignStatus
+from mining_pipeline.products import magnetic_inversion, magnetic_maps, magnetics
+
+
+def project_sources(path):
+    with zipfile.ZipFile(path) as archive:
+        root = ET.fromstring(
+            archive.read(next(n for n in archive.namelist() if n.endswith(".qgs")))
+        )
+    return [item.findtext("datasource") for item in root.findall("projectlayers/maplayer")]
+
+
+def test_essential_models_skip_display_exports_and_preserve_support(tmp_path, monkeypatch):
+    from mining_pipeline.core.magnetics import bodies
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("optional depth/voxel export ran in Essentials")
+
+    monkeypatch.setattr(magnetic_inversion, "_write_depth_slices", forbidden)
+    monkeypatch.setattr(magnetic_inversion, "_write_voxel_geopackage", forbidden)
+    captured = {}
+
+    def extract(**kwargs):
+        captured.update(kwargs)
+        return (tmp_path / "body.ply",)
+
+    monkeypatch.setattr(bodies, "write_scope_bodies", extract)
+    centres = np.array([[0.0, 0.0, -10.0], [20.0, 0.0, -10.0]])
+    mesh = SimpleNamespace(cell_centers=centres, h_gridded=np.full((2, 3), 20.0))
+    scalar = np.array([0.01, 0.02])
+    sensitivity = np.array([0.5, 1.0])
+    doi = np.array([0.1, 0.8])
+    vector = np.column_stack((scalar, scalar * 0, scalar * 0))
+    result = magnetic_inversion._write_qgis_products(
+        mesh,
+        np.ones(2, bool),
+        scalar,
+        sensitivity,
+        vector,
+        sensitivity,
+        None,
+        box(-10, -10, 30, 10),
+        tmp_path,
+        "synthetic",
+        100.0,
+        CampaignSettings(target_epsg=32649),
+        None,
+        {},
+        doi_index=doi,
+    )
+    assert result == (tmp_path / "body.ply",)
+    np.testing.assert_array_equal(captured["centres"], centres)
+    np.testing.assert_array_equal(captured["quantities"]["susceptibility"], scalar)
+    np.testing.assert_array_equal(captured["quantities"]["mvi_amplitude"], scalar)
+    assert captured["sensitivity"]["susceptibility"] is sensitivity
+    assert captured["doi_index"]["susceptibility"] is doi
+    assert captured["vector_components"] is vector
+    assert captured["doi_threshold"] == 0.2
+
+
+def test_essential_magnetic_project_uses_original_fields_and_measured_paths(tmp_path, monkeypatch):
+    import pandas as pd
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("detailed cartographic variants ran in Essentials")
+
+    monkeypatch.setattr(magnetic_maps, "write_maps", forbidden)
+    package = tmp_path / "campaign.gpkg"
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"line_id": ["A"]}, geometry=[LineString([(500005, 5100005), (500005, 5100015)])], crs=32649
+    ).to_file(package, layer="flight_lines")
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"block_id": ["A"]}, geometry=[box(500000, 5100000, 500020, 5100020)], crs=32649
+    ).to_file(package, layer="survey_coverage")
+    observations = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "levelled_nt": [-10.0, 10.0],
+            "line_id": ["A", "A"],
+            "timestamp_utc": pd.date_range("2026-09-17", periods=2, freq="s"),
+        },
+        geometry=gpd.points_from_xy([500005, 500005], [5100005, 5100015]),
+        crs=32649,
+    )
+    observations.to_file(package, layer="magnetic_observations_10hz")
+    rasters = []
+    for kind in ("residual_tmi", "reduced_to_pole", "tilt_derivative", "upward_100m"):
+        path = tmp_path / f"SYN_Magnetic_{kind}_v01.tif"
+        with rasterio.open(
+            path,
+            "w",
+            driver="GTiff",
+            width=2,
+            height=2,
+            count=1,
+            dtype="float32",
+            crs=32649,
+            transform=from_origin(500000, 5100020, 10, 10),
+            nodata=-9999.0,
+        ) as ds:
+            ds.write(np.array([[-10.0, 0.0], [10.0, -9999.0]], dtype="float32"), 1)
+        rasters.append(path)
+    original = {p: p.read_bytes() for p in rasters}
+    project = magnetics.write_qgis(
+        tmp_path,
+        "Synthetic",
+        "SYN",
+        32649,
+        package,
+        tuple(rasters),
+        (),
+        CampaignStatus.PROVISIONAL_NON_SCORING,
+    )
+    sources = project_sources(project)
+    paths_index = next(
+        i for i, source in enumerate(sources) if source.endswith("layername=flight_lines")
+    )
+    field_index = next(
+        i
+        for i, source in enumerate(sources)
+        if source.endswith("SYN_Magnetic_residual_tmi_v01.tif")
+    )
+    assert paths_index < field_index, "opaque field rasters must not hide measured survey paths"
+    for kind in ("residual_tmi", "reduced_to_pole", "tilt_derivative"):
+        assert any(s.endswith(f"SYN_Magnetic_{kind}_v01.tif") for s in sources)
+    assert not any("upward_100m" in s for s in sources)
+    observed = next(s for s in sources if "airborne_observed" in s)
+    with rasterio.open(tmp_path / observed) as ds:
+        assert sorted(ds.read(1, masked=True).compressed()) == [-10.0, 10.0]
+    assert all(p.read_bytes() == data for p, data in original.items())
+    assert not list(tmp_path.rglob("*_smooth.tif"))
+    assert not list(tmp_path.rglob("Detailed_Magnetic_Maps.gpkg"))
+
+
+@pytest.mark.parametrize("profile", ["essentials", "technical"])
+def test_aster_essentials_keep_themes_and_hide_intermediate_bands(tmp_path, monkeypatch, profile):
+    from mining_pipeline.products import geological_mapping
+
+    area = box(500000, 5100000, 500100, 5100100)
+    polygon = gpd.GeoDataFrame({"class_id": [1], "lithology_id": [1]}, geometry=[area], crs=32646)  # ty: ignore[no-matching-overload]
+    trace = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"trace_id": ["S1"]},
+        geometry=[LineString([(500000, 5100000), (500100, 5100100)])],
+        crs=32646,
+    )
+    frames = dict.fromkeys(
+        (
+            "aster_alteration",
+            "aster_mineralization",
+            "aster_lithology",
+            "geological_mapping",
+            "licence_boundary",
+        ),
+        polygon,
+    )
+    frames["aster_structure"] = trace
+    band = tmp_path / "spectral" / "band01.tif"
+    evidence = {
+        "frames": frames,
+        "rasters": [
+            {
+                "name": "VNIR band 1",
+                "path": str(band),
+                "group": "Raw bands",
+                "minimum": 0,
+                "maximum": 1,
+            }
+        ],
+    }
+    monkeypatch.setattr(geological_mapping, "report_pages", lambda *args: [])
+    monkeypatch.setattr(
+        geological_mapping.pdf_map, "write_pdf_document", lambda *args, **kwargs: None
+    )
+    geological_mapping.write_delivery(
+        tmp_path,
+        evidence,
+        boundary=polygon,
+        project="Synthetic",
+        epsg=32646,
+        output_profile=profile,
+    )
+    sources = project_sources(tmp_path / "Geological_Mapping.qgz")
+    for key in (
+        "geological_mapping",
+        "aster_lithology",
+        "aster_alteration",
+        "aster_mineralization",
+        "aster_structure",
+    ):
+        assert any(s.endswith("layername=" + key) for s in sources)
+    assert any("band01.tif" in s for s in sources) == (profile == "technical")
+
+
+def test_invalid_output_profile_is_rejected():
+    with pytest.raises(ValueError):
+        CampaignSettings(target_epsg=32649, output_profile="essentails")
+
+
+def test_essential_ip_slices_use_nearest_available_depth_and_keep_doi():
+    from pathlib import Path
+
+    from mining_pipeline.products.ip import _essential_depth_slices
+
+    paths = [
+        Path(f"IP_3D_{kind}_Depth_{depth:03d}m_v01.tif")
+        for kind in ("Chargeability", "Resistivity", "IP_DOI", "DC_DOI")
+        for depth in (50, 150, 250)
+    ]
+    selected = _essential_depth_slices(paths, 120)
+    assert selected == {p for p in paths if "150m" in p.name}
+    with pytest.raises(ValueError):
+        _essential_depth_slices(paths, float("nan"))

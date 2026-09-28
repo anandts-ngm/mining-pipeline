@@ -25,8 +25,10 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from mining_pipeline.core import followup_planning, pdf_map, vector_io
+from mining_pipeline.core.interpretation import followup_planning
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+from mining_pipeline.core.spatial import vector_io
+from mining_pipeline.products import pdf_map
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import geopandas as gpd
@@ -865,7 +867,7 @@ def drill_traces(collars) -> gpd.GeoDataFrame:
 def _with_nearest_historical(frame, historical):
     """Name the nearest historical hole within 300 m of each proposed trench or collar."""
 
-    from mining_pipeline.core import historical_workings
+    from mining_pipeline.core.drilling import historical_workings
 
     if frame is None:
         return frame
@@ -965,7 +967,7 @@ def _with_nearest_ip_zone(frame, ip_model, radius_m: float = 300.0):
 def _with_modelled_units(collars, geomodel):
     """The modelled unit at each proposed collar and at its aim depth (GemPy model)."""
 
-    from mining_pipeline.core import geological_model
+    from mining_pipeline.core.geology import geological_model
 
     if collars is None:
         return collars
@@ -1103,7 +1105,7 @@ def build_proposal(
         picks=picks,
     )
     notes = [*trench_notes, *collar_notes]
-    from mining_pipeline.core import historical_workings
+    from mining_pipeline.core.drilling import historical_workings
 
     historical = historical_workings.load_historical_workings(directory, prefix)
     collars = _with_nearest_historical(collars, historical)
@@ -1115,7 +1117,7 @@ def build_proposal(
     collars = _with_nearest_ip_zone(collars, ip_model)
     trenches = _with_nearest_ip_zone(trenches, ip_model)
     notes.extend(_ip_zone_notes(collars, trenches))
-    from mining_pipeline.core import geological_model
+    from mining_pipeline.core.geology import geological_model
 
     geomodel = geological_model.load_geological_model(directory, prefix)
     collars = _with_modelled_units(collars, geomodel)
@@ -1247,7 +1249,7 @@ def run_followup(
             )
             if ip_model is not None:
                 outputs.extend(ip_model.outputs)
-        from mining_pipeline.core import delivered_vectors
+        from mining_pipeline.core.interpretation import delivered_vectors
 
         delivered = delivered_vectors.build_delivered_vector_support(
             source_roots, campaign_dir, data_prefix=prefix, target_epsg=epsg
@@ -1272,7 +1274,7 @@ def run_followup(
     )
     historical_roots = [r for r in (*source_roots, previous_exploration_root) if r is not None]
     if historical_roots:
-        from mining_pipeline.core import historical_workings
+        from mining_pipeline.core.drilling import historical_workings
 
         historical = historical_workings.build_historical_workings(
             [Path(r) for r in historical_roots],
@@ -1284,11 +1286,11 @@ def run_followup(
         )
         if historical is not None:
             outputs.extend(historical.outputs)
-    from mining_pipeline.core import geological_model
+    from mining_pipeline.core.geology import geological_model
 
     geology = magnetic_atlas.geology_frame(context)
     if geology is not None:
-        from mining_pipeline.core import historical_workings
+        from mining_pipeline.core.drilling import historical_workings
 
         residual = magnetic_atlas.residual_raster(campaign_dir, prefix)
         if residual is not None:

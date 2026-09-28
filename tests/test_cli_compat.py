@@ -16,8 +16,8 @@ from mining_pipeline.config import (
     RESULTS_MIRROR_ROOT_ENV,
     RESULTS_UPLOAD_ROOT_ENV,
 )
+from mining_pipeline.core.datasets.code_identity import CodeIdentityError
 from mining_pipeline.core.qaqc import Decision, new_report
-from mining_pipeline.engine.code_identity import CodeIdentityError
 from mining_pipeline.engine.input_snapshot import InputSnapshotError
 from mining_pipeline.phases.phase00_archive import Phase00Archive
 from mining_pipeline.pipeline import RunManifest
@@ -226,8 +226,8 @@ def test_drive_failure_preserves_the_verified_local_mirror(
     raw_archive,
     monkeypatch,
 ) -> None:
-    from mining_pipeline.core import results_upload as results_upload_module
-    from mining_pipeline.core.results_upload import ResultsUploadError
+    from mining_pipeline.engine.publication import results_upload as results_upload_module
+    from mining_pipeline.engine.publication.results_upload import ResultsUploadError
 
     _config, _register, raw_root = raw_archive
     config_path = raw_root.parent.parent / "config" / "areas" / "buduunkhad.json"

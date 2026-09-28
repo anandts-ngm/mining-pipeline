@@ -193,6 +193,7 @@ def _isolate_external_storage_roots(monkeypatch: pytest.MonkeyPatch) -> None:
         "MINING_PIPELINE_DRIVE_ROOT",
     ):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("MINING_PIPELINE_NORMALIZED_CACHE", str(_SESSION_BASE / "normalized"))
 
 
 _SESSION_BASE = _TEST_BASE_ROOT / f"s{os.getpid():x}"

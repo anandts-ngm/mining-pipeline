@@ -7,8 +7,8 @@ import math
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.core import target_geometry
 from mining_pipeline.core.drilling.contracts import Rig, Settings
+from mining_pipeline.core.interpretation import target_geometry
 
 
 def directions(azimuth, inclination):
