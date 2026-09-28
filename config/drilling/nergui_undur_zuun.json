@@ -12,7 +12,7 @@
     "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II/01. Raw Data Collection/Heseg_Uul_Nemelt"
   ],
   "ip_lines": {
-    "path": "C:\\Users\\anand.ts\\Desktop\\NerguiUndur_Zuun_IP_20260921\\XV023099_Nergui_Undur_Phase11_IP_Line_Support_v01.gpkg",
+    "path": "C:\\MINING_PIPELINE_WORK\\nergui_undur\\references\\ip_20260921\\XV023099_Nergui_Undur_Phase11_IP_Line_Support_v01.gpkg",
     "layer": "ip_line"
   },
   "magnetic_lines": [
@@ -39,14 +39,14 @@
     {
       "name": "IP_3D",
       "family": "ip",
-      "path": "C:\\Users\\anand.ts\\Desktop\\NerguiUndur_Zuun_IP_20260921\\inversion\\IP_3D\\IP_3D_Chargeability_Model_v01.vtu",
+      "path": "C:\\MINING_PIPELINE_WORK\\nergui_undur\\references\\ip_20260921\\inversion\\IP_3D\\IP_3D_Chargeability_Model_v01.vtu",
       "quantity": "chargeability_mv_v",
       "doi_columns": [
         "doi_dc_index",
         "doi_ip_index"
       ],
       "maximum_normalized_rms": 1.5,
-      "metadata_path": "C:\\Users\\anand.ts\\Desktop\\NerguiUndur_Zuun_IP_20260921\\inversion\\IP_3D\\IP_3D_Inversion_Metadata_v01.json",
+      "metadata_path": "C:\\MINING_PIPELINE_WORK\\nergui_undur\\references\\ip_20260921\\inversion\\IP_3D\\IP_3D_Inversion_Metadata_v01.json",
       "fit_keys": [
         "ip",
         "objective_normalised_rms"
@@ -373,10 +373,10 @@
     },
     {
       "name": "IP chargeability at 100 m (mV/V)",
-      "path": "C:\\Users\\anand.ts\\Desktop\\NerguiUndur_Zuun_IP_20260921\\inversion\\IP_3D\\IP_3D_Chargeability_Depth_100m_v01.tif"
+      "path": "C:\\MINING_PIPELINE_WORK\\nergui_undur\\references\\ip_20260921\\inversion\\IP_3D\\IP_3D_Chargeability_Depth_100m_v01.tif"
     }
   ],
-  "ip_campaign_manifest": "C:/Users/anand.ts/Desktop/NerguiUndur_Zuun_IP_20260921/XV023099_Nergui_Undur_Phase11_IP_Line_Support_v01.json",
+  "ip_campaign_manifest": "C:\\MINING_PIPELINE_WORK\\nergui_undur\\references\\ip_20260921\\XV023099_Nergui_Undur_Phase11_IP_Line_Support_v01.json",
   "ip_source_roots": [
     "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.2 IP & Resistivity/01. Raw Data Collection"
   ]

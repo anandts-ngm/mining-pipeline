@@ -248,6 +248,21 @@ def update_delivery(base, output, products, options):
         ).replace("\\", "/")
         page = page.replace('href="Drill_Programme.html"', f'href="{link}"')
         write(relative, page.encode("utf8"))
+    comparison_path = products / "Drill_Design_Comparison.csv"
+    comparison_links = ""
+    if comparison_path.is_file():
+        from mining_pipeline.products.drill_comparison import render_comparison_scene
+
+        write(
+            relative_product + "/Drill_Design_Comparison_3D.html",
+            render_comparison_scene(combined, pd.read_csv(comparison_path), metadata).encode(
+                "utf8"
+            ),
+        )
+        comparison_links = (
+            f'<p><a href="{relative_product}/Drill_Design_Comparison.pdf">Alternative drill designs: comparison report</a></p>'
+            f'<p><a href="{relative_product}/Drill_Design_Comparison_3D.html">Compare drill designs in 3D</a></p>'
+        )
     _canonical_gis(products, combined["bodies"], metadata["epsg"])
     add_group(
         products / "Drill_Programme.qgz",
@@ -264,7 +279,7 @@ def update_delivery(base, output, products, options):
         ),
     )
     changed.add(options["combined_project"])
-    start = f'''<!doctype html><html lang="en"><meta charset="utf-8"><title>{metadata["project"]}</title><style>body{{font:18px/1.6 system-ui;max-width:900px;margin:60px auto;color:#213142}}a{{color:#0064aa}}</style><h1>{metadata["project"]}</h1><p>{len(trenches)} trench lines; three initial drill holes and three reserves.</p><p><a href="{options["combined_scene"]}">Open interactive 3D view</a></p><p><a href="{options["combined_project"]}">Open complete QGIS project</a></p><p><a href="{relative_product}/Drill_Programme.html">Current programme, schedules and sections</a></p><p><a href="{relative_product}/Drill_Programme.pdf">Current PDF report</a></p><p>Folders 01-10 retain the processed evidence and earlier designs. The current trench and drill calculations are in {relative_product}.</p></html>'''
+    start = f'''<!doctype html><html lang="en"><meta charset="utf-8"><title>{metadata["project"]}</title><style>body{{font:18px/1.6 system-ui;max-width:900px;margin:60px auto;color:#213142}}a{{color:#0064aa}}</style><h1>{metadata["project"]}</h1><p>{len(trenches)} trench lines; three initial drill holes and three reserves.</p><p><a href="{options["combined_scene"]}">Open interactive 3D view</a></p><p><a href="{options["combined_project"]}">Open complete QGIS project</a></p><p><a href="{relative_product}/Drill_Programme.html">Current programme, schedules and sections</a></p><p><a href="{relative_product}/Drill_Programme.pdf">Current PDF report</a></p>{comparison_links}<p>Folders 01-10 retain the processed evidence and earlier designs. The current trench and drill calculations are in {relative_product}.</p></html>'''
     write("Start_Here.html", start.encode("utf8"))
     verification = {
         "shared_bodies": len(combined["bodies"]),

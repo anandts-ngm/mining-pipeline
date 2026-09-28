@@ -39,6 +39,7 @@ def test_installed_wheel_loads_packaged_methodology(tmp_path: Path) -> None:
         "mining_pipeline/core/boundary_validation.py",
         "mining_pipeline/core/evidence_manifest.py",
         "mining_pipeline/core/georeference.py",
+        "mining_pipeline/core/magnetics/normalization.py",
         "mining_pipeline/core/deposit_models.py",
         "mining_pipeline/core/fingerprints.py",
         "mining_pipeline/core/prospect_scoring.py",
@@ -122,6 +123,9 @@ entry = next(e for e in distribution.entry_points if e.name == 'mining-pipeline'
 help_result = CliRunner().invoke(entry.load(), ['--help'])
 assert help_result.exit_code == 0, help_result.output
 assert 'run' in help_result.output
+normalization_help = CliRunner().invoke(entry.load(), ['magnetics', 'normalize', '--help'])
+assert normalization_help.exit_code == 0, normalization_help.output
+assert '--source' in normalization_help.output
 from reportlab.pdfgen.canvas import Canvas
 from pypdf import PdfReader
 canvas = Canvas('smoke.pdf')

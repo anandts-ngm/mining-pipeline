@@ -450,10 +450,11 @@ def _number(value) -> float | None:
 
 
 def _polygon_rings(frame, key: str, *, label_of=None):
-    """Polygon outlines as scene rings, labelling one ring per feature.
+    """Plan-view outlines as scene rings, labelling one ring per feature.
 
     A multipart body yields several rings and only the first carries the text: repeating it on
     every part would stack the same words over one body until neither could be read.
+    Source Z values are omitted because the viewer drapes overlays on its terrain surface.
     """
 
     from mining_pipeline.core.magnetics.bodies import _rings
@@ -469,7 +470,7 @@ def _polygon_rings(frame, key: str, *, label_of=None):
                 continue
             entry = {
                 "cls": key,
-                "pts": [[float(x), float(y)] for x, y in ring],
+                "pts": [[float(point[0]), float(point[1])] for point in ring],
                 "attributes": {
                     column: value
                     for column, value in zip(frame.columns, row[1:], strict=True)

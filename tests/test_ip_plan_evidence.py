@@ -132,6 +132,49 @@ def test_consolidation_does_not_join_across_excluded_ground_or_ignore_parts():
     assert lines.within(licence).all()
 
 
+@pytest.mark.parametrize("angle", [0, 45, 90])
+def test_consolidation_length_cap_retains_every_target_and_valid_stations(angle):
+    direction = np.array([np.sin(np.radians(angle)), np.cos(np.radians(angle))])
+    centres = [np.array([500000.0, 5100000.0]) + i * direction * 1400 for i in range(4)]
+    targets = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "target_id": list("ABCD"),
+            "priority": [1, 2, 3, 4],
+            "geometry": [Point(p).buffer(100) for p in centres],
+        },
+        geometry="geometry",
+        crs=32646,
+    )
+    licence = box(498000, 5098000, 506500, 5106500)
+    lines, coverage = consolidated_lines(targets, licence, PlanSettings(), maximum_length_m=2000)
+    assert len(lines) >= 2
+    assert lines.length.between(1000 - 1e-6, 2000 + 1e-6).all()
+    assert set(coverage.target_id) == set("ABCD")
+    assert lines.within(licence).all()
+    for target in targets.itertuples():
+        assert max(line.intersection(target.geometry).length for line in lines.geometry) >= 30
+    stations = electrode_stations(lines)
+    for line in lines.itertuples():
+        points = stations[stations.line_id == line.line_id].geometry
+        assert len(points) <= 41
+        assert points.iloc[0].distance(Point(line.geometry.coords[0])) < 1e-6
+        assert points.iloc[-1].distance(Point(line.geometry.coords[-1])) < 1e-6
+
+
+def test_consolidation_distinguishes_length_cap_from_licence_clipping():
+    targets = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"target_id": ["A"], "priority": [1], "geometry": [box(500000, 5100000, 503000, 5103000)]},
+        geometry="geometry",
+        crs=32646,
+    )
+    lines, _ = consolidated_lines(
+        targets, box(498000, 5098000, 505000, 5105000), PlanSettings(), maximum_length_m=2000
+    )
+    assert not lines.boundary_limited.any()
+    assert lines.length_limited.all()
+    assert not lines.deep_aperture_at_target.any()
+
+
 def test_tilt_retains_holes_and_uses_upward_positive_sign(tmp_path):
     n = 128
     x = np.arange(n) * 10.0

@@ -1819,6 +1819,8 @@ def _rings(geometry):
         return [list(part.exterior.coords) for part in geometry.geoms]
     if geometry.geom_type in {"LineString", "LinearRing"}:
         return [list(geometry.coords)]
+    if geometry.geom_type in {"MultiLineString", "GeometryCollection"}:
+        return [ring for part in geometry.geoms for ring in _rings(part)]
     return []
 
 
@@ -2017,8 +2019,8 @@ const lines=[];S.boundary.forEach(ring=>{lines.push(onGround(ring,LIFT*0.5));});
 // Delivered interpretation outlines (a digitised anomaly map, mapped bodies) sit just above the ground image.
 // Outlines are ribbons, not lines: WebGL caps line width at one pixel on most platforms, and a
 // one-pixel trace over a coloured drape - or under a body drawn at its true elevation - is
-// invisible. A ribbon a few tens of metres wide reads at licence scale and at close zoom alike.
-const RIBBON_M=Math.max(6,span/300);
+// hard to see. Narrow ribbons preserve the colour without obscuring nearby measurements.
+const RIBBON_M=Math.max(1.5,span/1200);
 function ribbon(pts,lift){const d=densify(pts),v=[],half=RIBBON_M/2;
  for(let i=1;i<d.length;i++){const a=d[i-1],b=d[i];
   const ux=b[0]-a[0],uy=b[1]-a[1],L=Math.hypot(ux,uy);if(L<1e-6)continue;
@@ -2078,7 +2080,7 @@ const droppers=dropVerts.length?{vb:buf(new Float32Array(dropVerts)),count:dropV
 // Drill holes as thin cylinders from the collar to the toe: historical holes vertical (a 20 m
 // stub when the depth is unknown, at the ground where no collar elevation is recorded),
 // proposed holes along their planned azimuth and dip. Radius scales with the scene.
-const HOLE_R=Math.max(6,span*0.003);
+const HOLE_R=Math.max(1.5,span*0.00075);
 function tube(x0,y0,z0,x1,y1,z1,r,n){const dx=x1-x0,dy=y1-y0,dz=z1-z0;const len=Math.hypot(dx,dy,dz)||1;const ax=dx/len,ay=dy/len,az=dz/len;let ux,uy,uz;if(Math.abs(az)<0.9){ux=-ay;uy=ax;uz=0;}else{ux=1;uy=0;uz=0;}const ul=Math.hypot(ux,uy,uz)||1;ux/=ul;uy/=ul;uz/=ul;const vx=ay*uz-az*uy,vy=az*ux-ax*uz,vz=ax*uy-ay*ux;const pos=[],nrm=[],idx=[];for(let i=0;i<n;i++){const t=i/n*2*Math.PI,c=Math.cos(t),s=Math.sin(t);const nx=ux*c+vx*s,ny=uy*c+vy*s,nz=uz*c+vz*s;pos.push(x0+nx*r,y0+ny*r,z0+nz*r,x1+nx*r,y1+ny*r,z1+nz*r);nrm.push(nx,ny,nz,nx,ny,nz);}for(let i=0;i<n;i++){const a=2*i,b=2*i+1,c=2*((i+1)%n),d=2*((i+1)%n)+1;idx.push(a,b,c,b,d,c);}return {pos:pos,nrm:nrm,idx:idx};}
 const holes=(S.drillholes||[]).map(h=>{const z=(h.z!=null&&isFinite(h.z))?h.z:SZ;const d=(h.depth_m!=null&&isFinite(h.depth_m))?h.depth_m:20;const e1=(h.e1!=null&&isFinite(h.e1))?h.e1:h.e,n1=(h.n1!=null&&isFinite(h.n1))?h.n1:h.n,z1=(h.z1!=null&&isFinite(h.z1))?h.z1:z-d;return {h:h,z:z,d:d,e1:e1,n1:n1,z1:z1,kind:h.kind||'historical'};});
 function holeMesh(list,colour){if(!list.length)return null;const P=[],N=[],I=[];list.forEach(o=>{const t=tube(o.h.e,o.h.n,o.z,o.e1,o.n1,o.z1,HOLE_R,12);const base=P.length/3;for(let k=0;k<t.pos.length;k++)P.push(t.pos[k]);for(let k=0;k<t.nrm.length;k++)N.push(t.nrm[k]);for(let k=0;k<t.idx.length;k++)I.push(base+t.idx[k]);});const wide=P.length/3>65535;if(wide)gl.getExtension('OES_element_index_uint');return {vb:buf(new Float32Array(P)),nb:buf(new Float32Array(N)),ib:buf(wide?new Uint32Array(I):new Uint16Array(I),gl.ELEMENT_ARRAY_BUFFER),count:I.length,type:wide?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT,colour:colour};}
@@ -2170,13 +2172,13 @@ function vol(v){return v==null||!isFinite(v)?'-':Math.round(v).toLocaleString('e
 // A base within one base cell of the extraction floor was cut by it rather than by geology.
 function onFloor(v){return FLOOR_M>0&&v!=null&&isFinite(v)&&v>=FLOOR_M-30;}
 function escapeHTML(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-const hud=document.getElementById('hud');let html=`<h1>${escapeHTML(S.project)} - ${integrated?'drill programme':(ipOnly?'DC/IP':'magnetic')+' inversion bodies'}</h1><div>Run ${escapeHTML(S.run_id)} | ${escapeHTML(S.status)}</div><div>Drag: free rotation | Shift-drag / right-drag / middle-drag: pan | Alt-drag: roll | Wheel: zoom | R: reset view | H: panels</div>`;
+const hud=document.getElementById('hud');let html=`<h1>${escapeHTML(S.project)} - ${integrated?'drill programme':(ipOnly?'DC/IP':'magnetic')+' inversion bodies'}</h1><div>Run ${escapeHTML(S.run_id)} | ${escapeHTML(S.status)}</div><div>Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels</div>`;
 html+='<div class="grpnote">Click a feature for details in the right sidebar. Esc returns to the overview.</div>';
 if(integrated){html+='<div class="grp"><a href="Drill_Programme.html" style="color:#8dd8ff">Open collar table and target sections</a></div>';}
 html+=`<div class="row"><label>Vertical exaggeration <input id="vex" type="range" min="1" max="4" step="0.1" value="1"></label></div>`;
 html+=`<div class="row"><label>Surface image opacity <input id="alp" type="range" min="0" max="1" step="0.05" value="0.6"></label></div>`;
 if(S.surfaces&&S.surfaces.length){html+=`<div class="row"><label>Draped image <select id="drape">${S.surfaces.map((sd,i)=>`<option value="${i}">${escapeHTML(sd.name)}</option>`).join('')}<option value="-1">None</option></select></label></div>`;
- html+=`<div class="grpnote">${TER?`Terrain: ${TER.min.toFixed(0)}–${TER.max.toFixed(0)} m elevation`:`Surface elevation: ${SZ.toFixed(0)} m`}</div>`;}
+ html+=`<div id="surface-legend" class="grpnote"></div><div class="grpnote">${TER?`Terrain: ${TER.min.toFixed(0)}–${TER.max.toFixed(0)} m elevation`:`Surface elevation: ${SZ.toFixed(0)} m`}</div>`;}
 // Bodies grouped by the flight block they were inverted from. Colour carries the quantity and
 // the threshold and repeats in every block by design, so the block heading is what tells two
 // identical-looking surfaces apart.
@@ -2210,7 +2212,15 @@ hud.innerHTML=html;
 const hudText=document.createTreeWalker(hud,NodeFilter.SHOW_TEXT);
 while(hudText.nextNode()){const node=hudText.currentNode,original=node.textContent.trim();if(original)node.textContent=node.textContent.replace(original,SceneInspection.translate(original));}
 document.getElementById('vex').addEventListener('input',e=>{vexag=parseFloat(e.target.value);draw();});document.getElementById('alp').addEventListener('input',e=>{surfaceAlpha=parseFloat(e.target.value);draw();});
-const drape=document.getElementById('drape');if(drape){drape.addEventListener('change',e=>{surfaceIndex=parseInt(e.target.value,10);draw();});}
+function updateSurfaceLegend(){
+ const panel=document.getElementById('surface-legend');if(!panel)return;panel.replaceChildren();
+ const legend=S.surfaces?.[surfaceIndex]?.legend;if(!legend)return;
+ const colours=(legend.colours||[]).filter(c=>/^#[0-9a-f]{6}$/i.test(c));
+ if(colours.length>1){const bar=document.createElement('div');bar.style.cssText='height:12px;margin:6px 0 2px;background:linear-gradient(to right,'+colours.join(',')+')';panel.append(bar);}
+ const values=document.createElement('div');values.textContent=`${Number(legend.minimum).toLocaleString('en',{maximumFractionDigits:2})} to ${Number(legend.maximum).toLocaleString('en',{maximumFractionDigits:2})} ${legend.units||''}`;panel.append(values);
+ if(legend.note){const note=document.createElement('div');note.textContent=legend.note;panel.append(note);}
+}
+const drape=document.getElementById('drape');if(drape){drape.addEventListener('change',e=>{surfaceIndex=parseInt(e.target.value,10);updateSurfaceLegend();draw();});updateSurfaceLegend();}
 document.getElementById('grd').addEventListener('change',e=>{showGround=e.target.checked;draw();});
 const flr=document.getElementById('flr');if(flr){flr.addEventListener('change',e=>{showFloor=e.target.checked;draw();});}
 document.querySelectorAll('input[data-ov]').forEach(cb=>cb.addEventListener('change',e=>{overlayVisible[+e.target.dataset.ov]=e.target.checked;draw();}));

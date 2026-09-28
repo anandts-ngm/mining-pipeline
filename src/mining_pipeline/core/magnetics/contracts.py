@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -41,6 +42,11 @@ class CampaignSettings:
     line_min_duration_s: float = 240.0
     line_min_length_m: float = 900.0
     line_buffer_m: float = 35.0
+    survey_selection: str = "production_lines"
+    #: An optional acquisition-quality exclusion, not a classifier of ground activity.
+    minimum_terrain_clearance_m: float = 0.0
+    terrain_clearance_basis: str = ""
+    map_support_distance_m: float | None = None
     base_gap_floor_s: float = 10.0
     base_gap_ceiling_s: float = 60.0
     navigation_tolerance_s: float = 1.0
@@ -104,6 +110,28 @@ class CampaignSettings:
     #: Reduction to the pole is drawn whenever the field is steeper than this; below it the
     #: operator is unstable and the sheet is withheld rather than caveated.
     reduced_to_pole_min_inclination_deg: float = 45.0
+
+    def __post_init__(self):
+        if self.survey_selection not in {"production_lines", "all_valid"}:
+            raise MagneticCampaignError(f"Unsupported survey selection: {self.survey_selection!r}")
+        if not math.isfinite(self.minimum_terrain_clearance_m) or (
+            self.minimum_terrain_clearance_m < 0
+        ):
+            raise MagneticCampaignError(
+                "minimum terrain clearance must be a finite, non-negative height"
+            )
+        if (
+            self.minimum_terrain_clearance_m > 0
+            and not self.vertical_reference_validated
+            and not self.terrain_clearance_basis.strip()
+        ):
+            raise MagneticCampaignError(
+                "positive terrain clearance requires a validated vertical reference or an explicit clearance basis"
+            )
+        if self.map_support_distance_m is not None and (
+            not math.isfinite(self.map_support_distance_m) or self.map_support_distance_m <= 0
+        ):
+            raise MagneticCampaignError("map support distance must be positive and finite")
 
 
 @dataclass(frozen=True)

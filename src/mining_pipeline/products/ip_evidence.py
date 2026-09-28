@@ -47,7 +47,7 @@ def raster_preview(item, *, maximum_size=1600):
         norm = np.nan_to_num(
             (a.filled(np.nan) - item["minimum"]) / (item["maximum"] - item["minimum"])
         )
-        ramp = "diverging" if item["units"] == "degrees" else "spectral"
+        ramp = item.get("ramp", "diverging" if item["units"] == "degrees" else "spectral")
         pixels = color_ramps.lut(ramp)[np.clip(norm * 255, 0, 255).astype("uint8")]
         rgba = np.dstack((pixels, valid.astype("uint8") * 255))
         return Image.fromarray(rgba), tuple(ds.bounds)

@@ -479,6 +479,40 @@ def magnetics_coverage(
     )
 
 
+@magnetics_app.command("normalize")
+def magnetics_normalize(
+    source: list[Path] = typer.Option(
+        ..., "--source", help="Acquisition folders; repeat for several."
+    ),
+    output: Path = typer.Option(
+        ..., "--output", help="Normalized dataset manifest and cache folder."
+    ),
+    cache: Path | None = typer.Option(None, "--cache", help="Existing magnetic conversion cache."),
+    converter: Path | None = typer.Option(None, "--converter"),
+):
+    """Normalize airborne magnetic observations without gridding or inversion."""
+    from mining_pipeline.core.magnetics import acquisition
+    from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+    from mining_pipeline.core.magnetics.normalization import normalize_campaign
+
+    try:
+        inputs = acquisition.discover_campaign(source)
+        if not inputs.survey and not inputs.point_survey:
+            raise MagneticCampaignError(
+                "No airborne observations; ground surveys use the ground campaign workflow."
+            )
+        cache_root = cache or output / "cache"
+        exports = acquisition.build_export_cache(inputs, cache_root, converter_path=converter)
+        normalized = normalize_campaign(inputs, exports, cache_root=cache_root / "normalized")
+        manifest = normalized.write_manifest(output / "Normalized_Magnetics.json")
+    except (OSError, ValueError, MagneticCampaignError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+    typer.echo(
+        f"{sum(r['new_rows'] for r in normalized.records):,} unique rows from {len(normalized.records)} sources. Manifest: {manifest}"
+    )
+
+
 @magnetics_app.command("process")
 def magnetics_process(
     config: Path = _CONFIG_OPT,
@@ -555,6 +589,29 @@ def magnetics_process(
             "Slowest ground speed counted as a production line, knots. Below it the aircraft is "
             "turning or holding, not surveying."
         ),
+    ),
+    survey_selection: Literal["production_lines", "all_valid"] = typer.Option(
+        "production_lines",
+        "--survey-selection",
+        help="Use production traverses, or all valid georeferenced measurements including short, slow and curved acquisition paths.",
+    ),
+    minimum_terrain_clearance_m: float | None = typer.Option(
+        None,
+        "--minimum-clearance",
+        help=(
+            "With --survey-selection all_valid, drop readings closer to the terrain than this, "
+            "metres. This is a quality cutoff, not proof of ground activity. Default 0 disables it."
+        ),
+    ),
+    terrain_clearance_basis: str = typer.Option(
+        "",
+        "--clearance-basis",
+        help="Evidence or explicit assumption supporting a clearance cutoff when height references are unvalidated.",
+    ),
+    map_support_distance_m: float | None = typer.Option(
+        None,
+        "--map-support-distance",
+        help="Maximum distance in metres to a measurement bin before a merged-map cell is marked inferred.",
     ),
     production_speed_max_knots: float | None = typer.Option(
         None,
@@ -660,6 +717,7 @@ def magnetics_process(
             settings=CampaignSettings(
                 target_epsg=cfg.target_epsg,
                 inversion_mode=inversion,
+                survey_selection=survey_selection,
                 equivalent_source_parameter_search=tune_equivalent_sources,
                 inversion_sensitivity_ensemble=sensitivity_ensemble,
                 target_depth_m=inversion_depth,
@@ -704,6 +762,13 @@ def magnetics_process(
                 line_buffer_m=(
                     line_buffer_m if line_buffer_m is not None else CampaignSettings.line_buffer_m
                 ),
+                minimum_terrain_clearance_m=(
+                    minimum_terrain_clearance_m
+                    if minimum_terrain_clearance_m is not None
+                    else CampaignSettings.minimum_terrain_clearance_m
+                ),
+                terrain_clearance_basis=terrain_clearance_basis,
+                map_support_distance_m=map_support_distance_m,
             ),
             induced_magnetization_supported=induced_magnetization,
             atlas_context=magnetic_atlas.resolve_atlas_context_for_config(cfg, register),

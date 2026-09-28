@@ -5,10 +5,12 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from numbers import Integral
+from typing import NamedTuple
 
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import shapely
 from pyproj import CRS, Geod, Transformer
 from shapely import force_2d, get_coordinates, get_parts, make_valid
 from shapely.geometry import LineString, Point
@@ -73,24 +75,149 @@ def true_flags(series):
     return series.astype("string").str.strip().str.lower().isin(("true", "1", "1.0"))
 
 
-def target_orientation(geometry, explicit_trend=None, default_azimuth=0.0):
+def target_orientation(geometry, explicit_trend=None, default_azimuth=0.0, trend_basis=None):
+    """Traverse bearing and the reason for it.
+
+    ``trend_basis`` explains a mapped trend when one is used, and otherwise why the mapped
+    traces were not trusted, so the fallback no longer claims strike was unmeasured.
+    """
+    note = trend_basis if isinstance(trend_basis, str) and trend_basis else None
     if explicit_trend is not None and pd.notna(explicit_trend):
         if not math.isfinite(float(explicit_trend)):
             raise ValueError("target trend must be finite")
-        return crossing_azimuth(float(explicit_trend)), "supplied geological trend"
+        return crossing_azimuth(float(explicit_trend)), note or "supplied geological trend"
     rectangle = geometry.minimum_rotated_rectangle
     if rectangle.geom_type != "Polygon":
-        return default_azimuth % 180, "orientation unknown; configured grid plus cross-line"
+        basis = "orientation unknown; configured grid plus cross-line"
+        return default_azimuth % 180, f"{basis}; {note}" if note else basis
     xy = np.asarray(rectangle.exterior.coords)
     edges = np.diff(xy, axis=0)
     lengths = np.linalg.norm(edges, axis=1)
     if lengths.max() / max(lengths.min(), 1e-9) < 1.4:
-        return default_azimuth % 180, "near-equidimensional target; configured grid plus cross-line"
+        basis = "near-equidimensional target; configured grid plus cross-line"
+        return default_azimuth % 180, f"{basis}; {note}" if note else basis
     dx, dy = edges[int(lengths.argmax())]
     trend = math.degrees(math.atan2(dx, dy)) % 180
+    if note:
+        return crossing_azimuth(trend), f"perpendicular to target long axis; {note}"
     return crossing_azimuth(
         trend
     ), "perpendicular to target long axis; geological strike unmeasured"
+
+
+def axial_difference(first_deg: float, second_deg: float) -> float:
+    """Angle between two undirected bearings, 0 to 90 degrees: 10 and 170 are 20 apart."""
+    return abs((first_deg - second_deg + 90.0) % 180.0 - 90.0)
+
+
+def line_bearing(line) -> float:
+    """Undirected grid bearing of a straight line, 0 to 180 degrees clockwise from north."""
+    (x0, y0), (x1, y1) = line.coords[0][:2], line.coords[-1][:2]
+    return math.degrees(math.atan2(x1 - x0, y1 - y0)) % 180.0
+
+
+class StructuralTrend(NamedTuple):
+    trend_deg: float | None
+    basis: str
+    traces: int
+    segments: int
+    support_m: float
+    consistency: float
+
+
+def structural_trend(
+    geometry,
+    traces,
+    *,
+    search_radius_m,
+    minimum_consistency,
+    minimum_support_length_m=1000.0,
+    minimum_traces=1,
+) -> StructuralTrend:
+    """Length-weighted mean strike of mapped traces within ``search_radius_m`` of a target.
+
+    Strike is an axis, not a direction: traces at 10 and 170 degrees agree to within 20
+    degrees, and a plain mean would call them 90. Doubling the angles before averaging makes
+    them add constructively, and the resultant length (0 = no preferred strike, 1 = all
+    parallel) measures agreement. Each segment is weighted by its length inside the search
+    area times its source weight, so vertex density does not change the answer.
+
+    Support is that weighted length, not a count: a regional fault digitised as one straight
+    kilometre is as much evidence as fifty short vein segments, and counting segments would
+    reject the fault. ``minimum_traces`` is only a floor on distinct traces.
+    """
+    area = force_2d(geometry).buffer(search_radius_m)
+    nearby = traces[traces.intersects(area)]
+    weights, angles, trace_count = [], [], 0
+    source_weight = (
+        pd.to_numeric(nearby["weight"], errors="coerce").fillna(1.0)
+        if "weight" in nearby
+        else pd.Series(1.0, index=nearby.index)
+    )
+    for trace, weight in zip(nearby.geometry, source_weight, strict=True):
+        counted = False
+        for part in _line_parts(force_2d(trace)):
+            coords = np.asarray(part.coords)[:, :2]
+            if len(coords) < 2:
+                continue
+            segments = shapely.linestrings(np.stack([coords[:-1], coords[1:]], axis=1))
+            inside = shapely.length(shapely.intersection(segments, area))
+            keep = inside > 0
+            if not keep.any():
+                continue
+            counted = True
+            delta = coords[1:] - coords[:-1]
+            azimuth = np.degrees(np.arctan2(delta[:, 0], delta[:, 1])) % 180.0
+            weights.extend((inside[keep] * float(weight)).tolist())
+            angles.extend(azimuth[keep].tolist())
+        trace_count += counted
+    w = np.asarray(weights, dtype=float)
+    support = float(w.sum())
+    radius = f"{search_radius_m:g} m"
+    supported = f"{support / 1000:.1f} km of traces within {radius}"
+    if trace_count < minimum_traces:
+        return StructuralTrend(
+            None,
+            f"mapped strike not used: {trace_count} traces within {radius}, "
+            f"fewer than the {minimum_traces} required",
+            trace_count,
+            len(angles),
+            support,
+            float("nan"),
+        )
+    if support < minimum_support_length_m:
+        return StructuralTrend(
+            None,
+            f"mapped strike not used: {supported}, below the "
+            f"{minimum_support_length_m / 1000:.1f} km required",
+            trace_count,
+            len(angles),
+            support,
+            float("nan"),
+        )
+    doubled = np.radians(2.0 * np.asarray(angles))
+    cosine, sine = float((w * np.cos(doubled)).sum()), float((w * np.sin(doubled)).sum())
+    consistency = math.hypot(cosine, sine) / support if support > 0 else 0.0
+    if consistency < minimum_consistency:
+        return StructuralTrend(
+            None,
+            f"mapped strike not used: {supported} disagree "
+            f"(consistency {consistency:.2f} below {minimum_consistency:.2f})",
+            trace_count,
+            len(angles),
+            support,
+            consistency,
+        )
+    trend = (math.degrees(math.atan2(sine, cosine)) / 2.0) % 180.0
+    return StructuralTrend(
+        trend,
+        f"perpendicular to mapped geological strike {trend:.0f} deg "
+        f"({supported}, consistency {consistency:.2f})",
+        trace_count,
+        len(angles),
+        support,
+        consistency,
+    )
 
 
 def _line_parts(geometry):
@@ -137,7 +264,10 @@ def design_lines(targets, boundary, settings=PlanSettings()):
             audits.append(dict(audit, status="OUTSIDE_LICENCE", lines=0))
             continue
         azimuth, basis = target_orientation(
-            geometry, getattr(target, "trend_deg", None), settings.default_line_azimuth_deg
+            geometry,
+            getattr(target, "trend_deg", None),
+            settings.default_line_azimuth_deg,
+            getattr(target, "trend_basis", None),
         )
         coords = get_coordinates(geometry)
         anchor = np.asarray(geometry.centroid.coords[0])

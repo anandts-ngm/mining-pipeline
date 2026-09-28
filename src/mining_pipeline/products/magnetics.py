@@ -202,54 +202,104 @@ def write_geopackage(
 
 
 def write_compact_100hz(output_dir, prefix, exports, lines, boundary, epsg):
+    import io
+
     import geopandas as gpd
     import pandas as pd
+    import pyarrow as pa
+    import pyarrow.parquet as parquet
 
-    selected = []
-    for export in exports:
-        frame = pd.read_parquet(export.parquet_100hz)
-        frame.columns = frame.columns.str.strip()
-        frame["timestamp_utc"] = pd.to_datetime(
-            frame["Date"].astype(str).str.strip() + " " + frame["Time"].astype(str).str.strip(),
-            format="%Y/%m/%d %H:%M:%S.%f",
-            utc=True,
-            errors="coerce",
+    from mining_pipeline.core.magnetics.qaqc import source_labels
+
+    labels = source_labels([export.source for export in exports])
+    sources = [
+        (export, lines.loc[lines.source_stem.eq(labels[Path(export.source)])]) for export in exports
+    ]
+    sources = [(export, owned) for export, owned in sources if not owned.empty]
+    if not sources:
+        return None
+    schemas = [parquet.read_schema(export.parquet_100hz) for export, _ in sources]
+    raw_schema = pa.unify_schemas(schemas, promote_options="permissive")
+    fields = [
+        pa.field(
+            field.name.strip(),
+            pa.float64() if field.name.strip() in {"Latitude", "Longitude"} else field.type,
         )
-        owned = lines[lines["source_stem"].eq(export.source.stem)]
-        mask = np.zeros(len(frame), dtype=bool)
-        for line in owned.itertuples():
-            mask |= (
-                frame["timestamp_utc"]
-                .between(pd.Timestamp(line.start_utc), pd.Timestamp(line.end_utc))
-                .to_numpy()
-            )
-        valid_column = next((name for name in frame if str(name).strip() == "MagValid"), None)
-        if valid_column is not None:
-            mask &= pd.to_numeric(frame[valid_column], errors="coerce").eq(1).to_numpy()
-        if mask.any():
-            part = frame.loc[mask].copy()
-            part["source_file"] = export.source.name
-            selected.append(part)
-    if not selected:
-        return None
-    combined = pd.concat(selected, ignore_index=True)
-    latitude = next(name for name in combined if str(name).strip() == "Latitude")
-    longitude = next(name for name in combined if str(name).strip() == "Longitude")
-    combined[latitude] = pd.to_numeric(combined[latitude], errors="coerce")
-    combined[longitude] = pd.to_numeric(combined[longitude], errors="coerce")
-    combined = combined.dropna(subset=[latitude, longitude])
-    result = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        combined,
-        geometry=gpd.points_from_xy(combined[longitude], combined[latitude]),
-        crs="EPSG:4326",
-    ).to_crs(epsg=epsg)
+        for field in raw_schema
+        if field.name.strip() not in {"timestamp_utc", "source_file", "geometry"}
+    ]
+    schema = pa.schema(
+        [
+            *fields,
+            pa.field("timestamp_utc", pa.timestamp("ns", tz="UTC")),
+            pa.field("source_file", pa.string()),
+            pa.field("geometry", pa.binary()),
+        ]
+    )
     boundary_union = boundary.to_crs(epsg=epsg).geometry.union_all()
-    result = result.loc[result.geometry.covered_by(boundary_union)].copy()
-    if result.empty:
-        return None
-    path = output_dir / f"{prefix}_Phase11_Magnetic_Observations_100Hz_v01.parquet"
-    path.unlink(missing_ok=True)
-    result.to_parquet(path, index=False, compression="zstd")
+    path = Path(output_dir) / f"{prefix}_Phase11_Magnetic_Observations_100Hz_v01.parquet"
+    with tempfile.TemporaryDirectory(dir=output_dir) as temporary:
+        staged = Path(temporary) / path.name
+        writer = None
+        try:
+            for export, owned in sources:
+                for batch in parquet.ParquetFile(export.parquet_100hz).iter_batches(
+                    batch_size=20_000
+                ):
+                    frame = batch.to_pandas()
+                    frame.columns = frame.columns.str.strip()
+                    frame["timestamp_utc"] = pd.to_datetime(
+                        frame["Date"].astype(str).str.strip()
+                        + " "
+                        + frame["Time"].astype(str).str.strip(),
+                        format="%Y/%m/%d %H:%M:%S.%f",
+                        utc=True,
+                        errors="coerce",
+                    )
+                    mask = np.zeros(len(frame), dtype=bool)
+                    for line in owned.itertuples():
+                        mask |= frame.timestamp_utc.between(
+                            pd.Timestamp(line.start_utc), pd.Timestamp(line.end_utc)
+                        ).to_numpy()
+                    if "MagValid" in frame:
+                        mask &= pd.to_numeric(frame.MagValid, errors="coerce").eq(1).to_numpy()
+                    part = frame.loc[mask].copy()
+                    part["source_file"] = labels[Path(export.source)] + export.source.suffix
+                    for column in ("Latitude", "Longitude"):
+                        part[column] = pd.to_numeric(part[column], errors="coerce")
+                    part = part.dropna(subset=["Latitude", "Longitude"])
+                    if part.empty:
+                        continue
+                    result = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+                        part, geometry=gpd.points_from_xy(part.Longitude, part.Latitude), crs=4326
+                    ).to_crs(epsg=epsg)
+                    result = result.loc[result.geometry.covered_by(boundary_union)]
+                    if result.empty:
+                        continue
+                    buffer = io.BytesIO()
+                    result.to_parquet(buffer, index=False, compression=None)
+                    table = parquet.read_table(buffer)
+                    if writer is None:
+                        metadata = table.schema.metadata or {}
+                        geo = json.loads(metadata[b"geo"])
+                        # A batch extent must not be published as the extent of the entire file.
+                        geo["columns"]["geometry"].pop("bbox", None)
+                        schema = schema.with_metadata(
+                            {**metadata, b"geo": json.dumps(geo).encode()}
+                        )
+                        writer = parquet.ParquetWriter(staged, schema, compression="zstd")
+                    for field in schema:
+                        if field.name not in table.column_names:
+                            table = table.append_column(
+                                field.name, pa.nulls(len(table), type=field.type)
+                            )
+                    writer.write_table(table.select(schema.names).cast(schema))
+        finally:
+            if writer is not None:
+                writer.close()
+        if writer is None:
+            return None
+        os.replace(staged, path)
     return path
 
 
@@ -426,10 +476,16 @@ def write_report(output_dir, project_name, prefix, run_id, state, ground=None):
             "airborne_sources_with_production_lines",
             "airborne_sources_without_production_lines",
             "production_lines",
+            "acquisition_paths",
+            "survey_selection",
             "observations_total",
             "point_survey_retained_observations",
             "survey_axes_deg",
             "outside_licence_removed",
+            "below_minimum_terrain_clearance_removed",
+            "terrain_clearance_basis",
+            "merged_inferred_beyond_m",
+            "merged_support_distance_basis",
             "median_agl_m",
             "base_coverage_fraction",
             "base_corrected_observations",

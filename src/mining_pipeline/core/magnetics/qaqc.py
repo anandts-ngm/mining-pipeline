@@ -15,7 +15,6 @@ from mining_pipeline.core.magnetic_processing import (
     _detect_production_lines,
     _fourth_difference_noise,
     _production_observations,
-    _read_converter_csv,
     _sample_raster,
     _survey_axis,
     _true_groups,
@@ -58,20 +57,67 @@ def prepare_survey(
     boundary,
     dem_path,
     settings: CampaignSettings,
+    normalized=None,
 ):
     point_records = []
-    if exports or inputs.point_survey:
+    selection_metrics = {}
+    if normalized is None:
+        from mining_pipeline.core.magnetics.normalization import normalize_campaign
+
+        normalized = normalize_campaign(inputs, exports)
+    has_acquisition = (
+        bool(normalized.acquisition_sources)
+        if normalized is not None
+        else bool(exports or inputs.point_survey)
+    )
+    if has_acquisition:
         observations, lines, source_frames, gps_frames, source_axes = _native_geometry(
-            exports, settings, point_paths=inputs.point_survey, point_records=point_records
+            exports,
+            settings,
+            point_paths=inputs.point_survey,
+            point_records=point_records,
+            normalized=normalized,
+            selection_metrics=selection_metrics,
+            dem_path=dem_path if dem_path is not None and dem_path.is_file() else None,
         )
         axis = _dominant_axis(lines)
         normalized_ties = normalized_crossovers = None
     else:
         observations, lines, normalized_ties, normalized_crossovers = _normalized_geometry(
-            inputs, settings
+            inputs,
+            settings,
+            normalized=normalized,
+            dem_path=dem_path,
+            selection_metrics=selection_metrics,
         )
         source_frames, gps_frames = {}, {}
         axis = float(lines["azimuth_deg"].median() % 180.0)
+    if has_acquisition and normalized is not None and normalized.assigned_sources:
+        import pandas as pd
+
+        assigned, assigned_lines, normalized_ties, normalized_crossovers = _normalized_geometry(
+            inputs,
+            settings,
+            normalized=normalized,
+            reserved_lines=set(lines.line_id),
+            reserved_blocks=set(lines.block_id),
+            dem_path=dem_path,
+            selection_metrics=selection_metrics,
+        )
+        observations = pd.concat([observations, assigned], ignore_index=True)
+        lines = pd.concat([lines, assigned_lines], ignore_index=True)
+        axis = _dominant_axis(lines)
+    if normalized is not None:
+        point_records[:] = [
+            r for r in normalized.records if Path(r["source"]) in inputs.point_survey
+        ]
+        selection_metrics.update(
+            normalized_schema_version=1,
+            normalized_input_rows=sum(r["rows"] for r in normalized.records),
+            normalized_unique_rows=sum(r["new_rows"] for r in normalized.records),
+            normalized_cache_hits=sum(r["cache_reused"] for r in normalized.records),
+            normalized_sources=json.dumps(normalized.records),
+        )
     if observations.empty or lines.empty:
         raise MagneticCampaignError("no valid production readings survived flight-geometry QA")
     navigation_metrics = {}
@@ -83,12 +129,19 @@ def prepare_survey(
             settings,
         )
     boundary_union = boundary.geometry.union_all()
+    if settings.survey_selection == "all_valid":
+        observations["acquisition_sequence"] = observations.groupby("line_id").cumcount()
     outside = ~observations.geometry.covered_by(boundary_union)
     observations = observations.loc[~outside].copy()
     if observations.empty:
         raise MagneticCampaignError("all retained magnetic readings are outside the licence")
-    lines = lines.copy()
-    lines["geometry"] = lines.geometry.intersection(boundary_union)
+    if settings.survey_selection == "all_valid":
+        from mining_pipeline.core.magnetics.measurements import rebuild_acquisition_paths
+
+        lines = rebuild_acquisition_paths(observations, lines, boundary_union, settings)
+    else:
+        lines = lines.copy()
+        lines["geometry"] = lines.geometry.intersection(boundary_union)
     lines = lines[~lines.geometry.is_empty].copy()
     if dem_path is not None and dem_path.is_file():
         observations["terrain_raw_m"] = _sample_raster(dem_path, observations)
@@ -102,14 +155,16 @@ def prepare_survey(
         observations["terrain_vertical_offset_m"] = float(settings.dem_vertical_offset_m or 0.0)
         observations["terrain_m"] = np.nan
         observations["agl_m"] = np.nan
-    lines = _noise_metrics(lines, observations, exports)
+    lines = _noise_metrics(
+        lines, observations, exports, source_labels((*inputs.survey, *inputs.point_survey))
+    )
     observations["sensor_noise_nt"] = observations["line_id"].map(
         lines.set_index("line_id")["noise_100hz_nt"]
     )
     if normalized_ties is None or normalized_crossovers is None:
         ties, crossovers = _tie_crossovers(
             source_frames,
-            gps_frames,
+            {} if settings.survey_selection == "all_valid" else gps_frames,
             lines,
             observations,
             source_axes,
@@ -117,6 +172,19 @@ def prepare_survey(
         )
     else:
         ties, crossovers = normalized_ties, normalized_crossovers
+        if has_acquisition and source_frames:
+            import pandas as pd
+
+            native_ties, native_crossovers = _tie_crossovers(
+                source_frames,
+                {} if settings.survey_selection == "all_valid" else gps_frames,
+                lines,
+                observations,
+                source_axes,
+                settings,
+            )
+            ties = pd.concat([native_ties, ties], ignore_index=True)
+            crossovers = pd.concat([native_crossovers, crossovers], ignore_index=True)
     legacy = MagneticTrialSettings(
         target_epsg=settings.target_epsg,
         grid_spacing_m=settings.grid_spacing_m,
@@ -130,11 +198,16 @@ def prepare_survey(
     coverage, gaps = _coverage_layers(lines, boundary_union, legacy)
     coverage["coverage_status"] = "OBSERVED"
     metrics = {
-        "survey_axis_deg": axis,
+        "survey_selection": settings.survey_selection,
+        "production_geometry_filter_applied": settings.survey_selection == "production_lines",
+        "acquisition_paths": len(lines) if settings.survey_selection == "all_valid" else 0,
+        "survey_axis_deg": axis if settings.survey_selection == "production_lines" else None,
         "survey_axes_deg": ",".join(
             f"{value:.2f}" for value in _cluster_axial_angles(lines["azimuth_deg"].to_numpy(float))
-        ),
-        "production_lines": len(lines),
+        )
+        if settings.survey_selection == "production_lines"
+        else "",
+        "production_lines": len(lines) if settings.survey_selection == "production_lines" else 0,
         "observations_10hz": len(observations),
         "observations_total": len(observations),
         "point_survey_retained_observations": int(
@@ -142,6 +215,7 @@ def prepare_survey(
         ),
         "outside_licence_removed": int(outside.sum()),
         "median_agl_m": _finite_median(observations["agl_m"]),
+        "terrain_clearance_basis": settings.terrain_clearance_basis,
         "crossover_count": len(crossovers),
         "qa_tie_count": len(ties),
         "point_survey_input_rows": sum(r["rows"] for r in point_records),
@@ -150,6 +224,7 @@ def prepare_survey(
         "point_survey_new_rows": sum(r["new_rows"] for r in point_records),
         "point_survey_sources": json.dumps(point_records, default=str),
         **navigation_metrics,
+        **selection_metrics,
     }
     return observations, lines, coverage, gaps, ties, crossovers, metrics
 
@@ -160,23 +235,51 @@ def _native_geometry(
     *,
     point_paths=(),
     point_records=None,
+    normalized=None,
+    selection_metrics=None,
+    dem_path=None,
 ):
     import geopandas as gpd
     import pandas as pd
 
-    frames = {}
-    labels = source_labels([item.source for item in exports])
-    for item in exports:
-        frame = _read_converter_csv(item.csv_10hz)
-        label = labels[Path(item.source)]
-        frame["source_stem"] = label
-        frames[label] = frame
     from mining_pipeline.core.magnetics import points
+    from mining_pipeline.core.magnetics.normalization import normalize_campaign
 
-    point_labels = source_labels(point_paths)
-    extra, records = points.load_frames(point_paths, frames, point_labels)
+    if normalized is None:
+        normalized = normalize_campaign(
+            CampaignInputs(
+                root=Path("."),
+                survey=tuple(item.source for item in exports),
+                point_survey=tuple(point_paths),
+            ),
+            exports,
+        )
+    labels = source_labels([s.source for s in normalized.sources])
+    frames, extra = {}, {}
+    native_paths = {item.source for item in exports}
+    for source in normalized.acquisition_sources:
+        frame = source.navigation_frame()
+        label = labels[source.source]
+        if source.source in native_paths:
+            frame["source_stem"] = label
+            frames[label] = frame
+        else:
+            if frame.timestamp.isna().any():
+                raise MagneticCampaignError(
+                    f"{int(frame.timestamp.isna().sum())} point timestamps cannot be resolved from {source.source}"
+                )
+            if source.source.suffix.casefold() in {".gpkg", ".shp", ".geojson"}:
+                frame["LocationSource"] = "G"
+            frame["LocationSource"] = frame.LocationSource.fillna("G")
+            for day, part in frame.sort_values("timestamp").groupby(
+                frame.timestamp.dt.strftime("%Y%m%d")
+            ):
+                name = label + "#" + str(day)
+                part = part.copy()
+                part["source_stem"] = name
+                extra[name] = part
     if point_records is not None:
-        point_records.extend(records)
+        point_records.extend(r for r in normalized.records if Path(r["source"]) in point_paths)
     frames.update(extra)
     gps = {name: frame[frame["LocationSource"].eq("G")].copy() for name, frame in frames.items()}
     legacy = MagneticTrialSettings(
@@ -190,31 +293,49 @@ def _native_geometry(
         line_buffer_m=settings.line_buffer_m,
     )
     try:
-        source_axes = {
-            source: points.survey_axis(frame, settings)
-            if source in extra
-            else _survey_axis({source: frame}, settings.target_epsg, legacy)
-            for source, frame in gps.items()
-        }
-        detected = [
-            _detect_source_lines(source, gps[source], source_axes[source], legacy) for source in gps
-        ]
-        detected = [frame for frame in detected if not frame.empty]
-        if not detected:
-            raise MagneticCampaignError("no valid production lines survived flight-geometry QA")
-        lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            pd.concat(detected, ignore_index=True),
-            geometry="geometry",
-            crs=f"EPSG:{settings.target_epsg}",
-        )
-        lines = _assign_spatial_blocks(lines, maximum_distance_m=settings.line_buffer_m * 3.25)
-        observations = _production_observations(
-            frames,
-            gps,
-            lines,
-            settings.target_epsg,
-            settings=legacy,
-        )
+        if settings.survey_selection == "all_valid":
+            from mining_pipeline.core.magnetics.measurements import (
+                observations_from_paths,
+                select_measurements,
+            )
+
+            frames, detected, records = select_measurements(
+                frames, settings, dem_path=dem_path, deduplicate=False
+            )
+            lines = _assign_spatial_blocks(
+                detected, maximum_distance_m=settings.line_buffer_m * 3.25
+            )
+            observations = observations_from_paths(frames, lines, settings.target_epsg)
+            lines = lines.drop(columns=["selection_start_row", "selection_end_row"])
+            source_axes = {}
+            _record_selection(selection_metrics, records)
+        else:
+            source_axes = {
+                source: points.survey_axis(frame, settings)
+                if source in extra
+                else _survey_axis({source: frame}, settings.target_epsg, legacy)
+                for source, frame in gps.items()
+            }
+            detected = [
+                _detect_source_lines(source, gps[source], source_axes[source], legacy)
+                for source in gps
+            ]
+            detected = [frame for frame in detected if not frame.empty]
+            if not detected:
+                raise MagneticCampaignError("no valid production lines survived flight-geometry QA")
+            lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+                pd.concat(detected, ignore_index=True),
+                geometry="geometry",
+                crs=f"EPSG:{settings.target_epsg}",
+            )
+            lines = _assign_spatial_blocks(lines, maximum_distance_m=settings.line_buffer_m * 3.25)
+            observations = _production_observations(
+                frames,
+                gps,
+                lines,
+                settings.target_epsg,
+                settings=legacy,
+            )
         observations["sampling_rate_hz"] = 10.0
         lines["sampling_rate_hz"] = 10.0
         for source, frame in extra.items():
@@ -302,6 +423,8 @@ def source_labels(sources) -> dict[Path, str]:
 
 
 def _assign_spatial_blocks(lines, *, maximum_distance_m: float):
+    from shapely import STRtree
+
     result = lines.copy().reset_index(drop=True)
     parents = list(range(len(result)))
 
@@ -316,13 +439,12 @@ def _assign_spatial_blocks(lines, *, maximum_distance_m: float):
         if a != b:
             parents[b] = a
 
-    for left in range(len(result)):
-        for right in range(left + 1, len(result)):
-            if (
-                result.geometry.iloc[left].distance(result.geometry.iloc[right])
-                <= maximum_distance_m
-            ):
-                join(left, right)
+    geometries = result.geometry.to_numpy()
+    index = STRtree(geometries)
+    for left, geometry in enumerate(geometries):
+        for right in index.query(geometry, predicate="dwithin", distance=maximum_distance_m):
+            if right > left:
+                join(left, int(right))
     components: dict[int, list[int]] = {}
     for index in range(len(result)):
         components.setdefault(root(index), []).append(index)
@@ -372,13 +494,82 @@ def _cluster_axial_angles(values: np.ndarray) -> tuple[float, ...]:
     return tuple(float(np.mean(cluster) % 180.0) for cluster in clusters)
 
 
-def _normalized_geometry(inputs: CampaignInputs, settings: CampaignSettings):
+def _record_selection(metrics, records):
+    if metrics is not None:
+        combined = json.loads(metrics.get("measurement_selection_sources", "[]")) + records
+        metrics["measurement_selection_sources"] = json.dumps(combined)
+        metrics["below_minimum_terrain_clearance_removed"] = sum(
+            record["below_minimum_terrain_clearance"] for record in combined
+        )
+
+
+def _normalized_geometry(
+    inputs: CampaignInputs,
+    settings: CampaignSettings,
+    *,
+    normalized=None,
+    reserved_lines=(),
+    reserved_blocks=(),
+    dem_path=None,
+    selection_metrics=None,
+):
     import geopandas as gpd
     import pandas as pd
-    from shapely.geometry import LineString
+    from shapely.geometry import LineString, Point
 
-    frames = [read_export(path) for path in inputs.survey]
+    from mining_pipeline.core.magnetics.normalization import normalize_campaign
+
+    normalized = normalized or normalize_campaign(inputs, ())
+    labels = source_labels([s.source for s in normalized.sources])
+    frames = []
+    if settings.survey_selection == "all_valid":
+        from mining_pipeline.core.magnetics.measurements import filter_measurements
+
+        navigation = {}
+        for source in normalized.assigned_sources:
+            frame = source.navigation_frame()
+            frame["LocationSource"] = frame.LocationSource.fillna("G")
+            navigation[labels[source.source]] = frame
+        selected, records = filter_measurements(
+            navigation,
+            settings,
+            dem_path=dem_path if dem_path is not None and dem_path.is_file() else None,
+            deduplicate=False,
+        )
+        _record_selection(selection_metrics, records)
+        for source in normalized.assigned_sources:
+            label = labels[source.source]
+            selected_frame = selected.get(label, navigation[label].iloc[:0])
+            frames.append(
+                source.observations.loc[selected_frame.index].assign(
+                    source_file=label,
+                    gps_altitude_m=selected_frame.Altitude,
+                    speed_knots=selected_frame.SpeedOverGround,
+                )
+            )
+    else:
+        frames = [
+            s.observations.assign(source_file=labels[s.source]) for s in normalized.assigned_sources
+        ]
+    if not frames:
+        raise MagneticCampaignError("no observations with supplied line IDs")
     frame = pd.concat(frames, ignore_index=True)
+    collision = frame.groupby("line_id").source_id.nunique().gt(1)
+    owned = frame.line_id.isin(collision[collision].index)
+    frame.loc[owned, "line_id"] = (
+        "SOURCE_" + frame.loc[owned, "source_id"].str[:12] + "_" + frame.loc[owned, "line_id"]
+    )
+    frame.loc[frame.line_id.isin(reserved_lines), "line_id"] = (
+        "SUPPLIED_" + frame.loc[frame.line_id.isin(reserved_lines), "line_id"]
+    )
+    frame["block_id"] = frame.block_id.fillna("MAG-B01")
+    frame.loc[frame.block_id.isin(reserved_blocks), "block_id"] = (
+        "SUPPLIED_" + frame.loc[frame.block_id.isin(reserved_blocks), "block_id"]
+    )
+    frame = frame.loc[
+        frame.normalization_valid & (frame.mag_valid.eq(1) | ~frame.mag_valid_recorded)
+    ].copy()
+    frame["line_kind"] = frame.line_kind.fillna("production")
     required = {"line_id", "latitude", "longitude", "timestamp_utc", "mag_nt"}
     missing = required - set(frame.columns)
     if missing:
@@ -399,13 +590,10 @@ def _normalized_geometry(inputs: CampaignInputs, settings: CampaignSettings):
     observations["block_id"] = observations.get("block_id", "MAG-B01")
     rows = []
     for line_id, part in observations.sort_values("timestamp_utc").groupby("line_id"):
-        if len(part) < 2:
-            continue
-        geometry = LineString((point.x, point.y) for point in part.geometry)
-        if geometry.is_empty:
-            continue
-        dx = geometry.coords[-1][0] - geometry.coords[0][0]
-        dy = geometry.coords[-1][1] - geometry.coords[0][1]
+        coordinates = [(point.x, point.y) for point in part.geometry]
+        geometry = Point(coordinates[0]) if len(set(coordinates)) == 1 else LineString(coordinates)
+        dx = coordinates[-1][0] - coordinates[0][0]
+        dy = coordinates[-1][1] - coordinates[0][1]
         rows.append(
             {
                 "line_id": line_id,
@@ -421,8 +609,25 @@ def _normalized_geometry(inputs: CampaignInputs, settings: CampaignSettings):
             }
         )
     lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        rows, geometry="geometry", crs=observations.crs
+        rows,
+        columns=[
+            "line_id",
+            "block_id",
+            "source_stem",
+            "start_utc",
+            "end_utc",
+            "length_m",
+            "azimuth_deg",
+            "direction",
+            "spacing_from_previous_m",
+            "geometry",
+        ],
+        geometry="geometry",
+        crs=observations.crs,
     )
+    if settings.survey_selection == "all_valid":
+        lines["line_acceptance"] = "ALL_VALID_MEASUREMENTS"
+        lines["geometry_role"] = "SUPPLIED_PATH"
     ties, crossovers = _normalized_tie_crossovers(tie_points, lines, observations)
     return observations, lines, ties, crossovers
 
@@ -498,34 +703,35 @@ def _normalized_tie_crossovers(tie_points, lines, observations):
     return ties, crossovers
 
 
-def _noise_metrics(lines, observations, exports: tuple[ExportSet, ...]):
+def _noise_metrics(lines, observations, exports: tuple[ExportSet, ...], labels=None):
     import pandas as pd
 
-    labels = source_labels([item.source for item in exports])
-    hundred = {labels[Path(item.source)]: read_export(item.parquet_100hz) for item in exports}
+    labels = labels if labels is not None else source_labels([item.source for item in exports])
+    hundred = {labels[Path(item.source)]: item.parquet_100hz for item in exports}
     result = lines.copy()
-    noise_10: list[float] = []
-    noise_100: list[float] = []
-    count_100: list[int] = []
-    for line in result.itertuples():
-        ten = observations.loc[observations["line_id"].eq(line.line_id), "mag_nt"].to_numpy(float)
-        frame = hundred.get(line.source_stem)
-        if frame is None:
-            values = np.array([], dtype=float)
-        else:
-            start, end = pd.Timestamp(line.start_utc), pd.Timestamp(line.end_utc)
-            values = frame.loc[
-                frame["timestamp_utc"].between(start, end)
-                & frame["mag_valid"].eq(1)
-                & frame["mag_nt"].notna(),
-                "mag_nt",
-            ].to_numpy(float)
-        noise_10.append(_fourth_difference_noise(ten))
-        noise_100.append(_fourth_difference_noise(values))
-        count_100.append(len(values))
-    result["noise_10hz_nt"] = noise_10
-    result["noise_100hz_nt"] = noise_100
-    result["observations_100hz"] = count_100
+    result["noise_10hz_nt"] = np.nan
+    result["noise_100hz_nt"] = np.nan
+    result["observations_100hz"] = 0
+    for source, source_lines in result.groupby("source_stem", sort=False):
+        path = hundred.get(source)
+        frame = read_export(path) if path is not None else None
+        for line in source_lines.itertuples():
+            ten = observations.loc[observations["line_id"].eq(line.line_id), "mag_nt"].to_numpy(
+                float
+            )
+            if frame is None:
+                values = np.array([], dtype=float)
+            else:
+                start, end = pd.Timestamp(line.start_utc), pd.Timestamp(line.end_utc)
+                values = frame.loc[
+                    frame["timestamp_utc"].between(start, end)
+                    & frame["mag_valid"].eq(1)
+                    & frame["mag_nt"].notna(),
+                    "mag_nt",
+                ].to_numpy(float)
+            result.loc[line.Index, "noise_10hz_nt"] = _fourth_difference_noise(ten)
+            result.loc[line.Index, "noise_100hz_nt"] = _fourth_difference_noise(values)
+            result.loc[line.Index, "observations_100hz"] = len(values)
     return result
 
 

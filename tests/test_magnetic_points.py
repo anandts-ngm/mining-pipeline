@@ -152,7 +152,7 @@ def test_a_point_re_export_is_cited_without_new_rows_or_a_false_gap(tmp_path, in
     assert len(observations) == 200 and metrics["point_survey_new_rows"] == 200
     assert [r["new_rows"] for r in records] == [200, 0]
     assert records[1]["native_duplicates"] == 200 + internal_repeats
-    assert workflow._point_re_exports(inputs, records) == [copy.stem]
+    assert workflow._re_exports(inputs, records) == [copy.stem]
     rows = {
         r["source_file"]: r
         for r in workflow._provenance(inputs, (), lines, observations, None, point_records=records)

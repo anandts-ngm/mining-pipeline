@@ -12,18 +12,37 @@ from shapely import force_2d, get_parts, make_valid
 from shapely.geometry import Point
 from shapely.ops import substring, unary_union
 
-from mining_pipeline.core.followup_planning import line_at
-from mining_pipeline.core.ip.planning import _line_parts, metric_crs, target_orientation
+from mining_pipeline.core.followup_planning import crossing_azimuth, line_at
+from mining_pipeline.core.ip.planning import (
+    _line_parts,
+    axial_difference,
+    line_bearing,
+    metric_crs,
+    target_orientation,
+)
+
+STRIKE_BASIS = "perpendicular to mapped geological strike"
 
 
 def consolidated_lines(
-    targets, boundary, settings, *, maximum_length_m=15000.0, minimum_crossing_m=30.0
+    targets,
+    boundary,
+    settings,
+    *,
+    maximum_length_m=15000.0,
+    minimum_crossing_m=30.0,
+    strike_tolerance_deg=30.0,
 ):
     """Greedy coverage over pairwise and total-least-squares candidate directions.
 
     Count disconnected ground footprints once, even when target hypotheses overlap. Full
     coverage means crossing every component, not just touching one piece of a district zone.
     This finite candidate search is a heuristic, not a proven global minimum survey design.
+
+    Targets carrying a mapped ``trend_deg`` add strike-normal candidates, and among options
+    that cover the same ground a line within ``strike_tolerance_deg`` of those components'
+    strike-normal is preferred. Without trends every candidate is equally compatible, so the
+    selection is unchanged.
     """
     crs = metric_crs(targets.crs)
     if targets.empty or targets.target_id.duplicated().any():
@@ -34,7 +53,17 @@ def consolidated_lines(
         or minimum_crossing_m <= 0
     ):
         raise ValueError("invalid consolidated line length or crossing threshold")
+    if not 0 < strike_tolerance_deg <= 90:
+        raise ValueError("strike_tolerance_deg must be in (0, 90]")
     inside = make_valid(force_2d(boundary)).buffer(-0.01)
+    trends = {}
+    if "trend_deg" in targets:
+        values = pd.to_numeric(targets.trend_deg, errors="coerce").astype(float)
+        trends = {
+            target_id: float(value)
+            for target_id, value in zip(targets.target_id, values, strict=True)
+            if np.isfinite(value)
+        }
     components = []
     for target in targets.sort_values("target_id").itertuples():
         for i, geom in enumerate(get_parts(target.geometry.intersection(inside)), 1):
@@ -45,12 +74,22 @@ def consolidated_lines(
                     "component_id": f"{target.target_id}:{i}",
                     "target_id": target.target_id,
                     "priority": int(target.priority),
+                    "trend_deg": trends.get(target.target_id),
                     "geometry": geom,
                 }
             )
     if not components:
         raise ValueError("no supported target components lie in licence")
     footprints = list(get_parts(targets.geometry.union_all().intersection(inside)))
+    footprint_trends = []
+    for footprint in footprints:
+        overlaps = [
+            (footprint.intersection(target.geometry).area, trends[target.target_id])
+            for target in targets.itertuples()
+            if target.target_id in trends
+        ]
+        overlaps = [item for item in overlaps if item[0] > 0]
+        footprint_trends.append(max(overlaps)[1] if overlaps else None)
     points = np.array([list(g.representative_point().coords)[0] for g in footprints])
     mean = points.mean(axis=0)
     if len(points) > 1:
@@ -126,9 +165,15 @@ def consolidated_lines(
                     if line.intersection(g).length >= minimum_crossing_m
                 }
                 if hits:
-                    candidates.append((line, set(hits), ground, basis))
+                    candidates.append(
+                        (line, set(hits), ground, basis, piece, window.length < piece.length - 0.01)
+                    )
 
     for i, p in enumerate(points):
+        # First, so a coincident geometric candidate cannot claim the key with a weaker basis.
+        mapped_trend = footprint_trends[i]
+        if mapped_trend is not None:
+            candidate(p, crossing_azimuth(mapped_trend), STRIKE_BASIS)
         candidate(p, tls_bearing, "orthogonal regression / total least squares candidate")
         bearing, _ = target_orientation(footprints[i], None, settings.default_line_azimuth_deg)
         for angle in (bearing, bearing + 90):
@@ -140,6 +185,18 @@ def consolidated_lines(
                 math.degrees(math.atan2(*delta)) % 180,
                 "pairwise target alignment candidate",
             )
+
+    def compatibility(line, indices):
+        mapped = [components[i]["trend_deg"] for i in indices]
+        mapped = [trend for trend in mapped if trend is not None]
+        if not mapped:
+            return 1.0
+        bearing = line_bearing(line)
+        return sum(
+            axial_difference(bearing, crossing_azimuth(trend)) <= strike_tolerance_deg + 1e-9
+            for trend in mapped
+        ) / len(mapped)
+
     uncovered = set(range(len(components)))
     picked = []
     while uncovered:
@@ -156,14 +213,14 @@ def consolidated_lines(
             union = unary_union([components[i]["geometry"] for i in new])
             count = len(list(get_parts(union)))
             priority = sum(1 / math.sqrt(components[i]["priority"]) for i in new)
-            return (count, priority, -c[0].length)
+            return (count, compatibility(c[0], new), priority, -c[0].length)
 
         best = max(viable, key=score)
         picked.append(best)
         uncovered -= best[1]
     transformer, geod = Transformer.from_crs(crs, 4326, always_xy=True), Geod(ellps="WGS84")
     rows, coverage = [], []
-    for i, (line, hits, ground, basis) in enumerate(picked, 1):
+    for i, (line, hits, ground, basis, available, capped) in enumerate(picked, 1):
         x0, y0 = line.coords[0]
         x1, y1 = line.coords[-1]
         lon0, lat0 = transformer.transform(x0, y0)
@@ -177,6 +234,12 @@ def consolidated_lines(
             for xy in part.coords
         ]
         margin = min(min(projected), line.length - max(projected))
+        start_chainage = available.project(Point(line.coords[0]))
+        end_chainage = available.project(Point(line.coords[-1]))
+        boundary_margin = min(
+            start_chainage + min(projected),
+            available.length - end_chainage + line.length - max(projected),
+        )
         row = {
             "line_id": f"IP-C{i:03d}",
             "target_id": ";".join(ids),
@@ -200,18 +263,34 @@ def consolidated_lines(
             "electrode_spacing_m": settings.electrode_spacing_m,
             "stations": round(line.length / settings.electrode_spacing_m) + 1,
             "minimum_target_shoulder_m": max(0.0, margin),
-            "boundary_limited": margin < settings.shoulder_m - 0.01,
+            "boundary_limited": boundary_margin < settings.shoulder_m - 0.01,
+            "length_limited": margin < settings.shoulder_m - 0.01 and capped,
             "deep_aperture_at_target": margin
             >= (settings.maximum_n + 2)
             * max(settings.dipole_multiples)
             * settings.electrode_spacing_m
             / 2,
             "orientation_basis": basis
-            + "; optimise area crossings, not measured geological strike",
+            + (
+                "; chosen for area crossings and strike compatibility"
+                if basis == STRIKE_BASIS
+                else "; optimise area crossings, not measured geological strike"
+            ),
             "status": "PLANNED_NOT_ACQUIRED",
             "approval_state": "automated",
             "geometry": line,
         }
+        if trends:
+            mapped = [h for h in hits if components[h]["trend_deg"] is not None]
+            row["mapped_strike_components"] = len(mapped)
+            row["strike_compatible_fraction"] = (
+                compatibility(line, mapped) if mapped else float("nan")
+            )
+            if basis != STRIKE_BASIS and mapped:
+                row["orientation_basis"] = basis + (
+                    f"; optimise area crossings; crosses mapped strike within tolerance on "
+                    f"{row['strike_compatible_fraction']:.0%} of mapped components"
+                )
         rows.append(row)
         for h in sorted(hits):
             c = components[h]

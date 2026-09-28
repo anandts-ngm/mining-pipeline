@@ -841,6 +841,23 @@ def test_merged_field_works_from_one_survey_and_refuses_too_little_data():
         interpretation.merged_mask_geometry()
 
 
+def test_acquisition_paths_do_not_define_inter_line_support_distance():
+    from mining_pipeline.core.magnetics import interpretation
+    from mining_pipeline.core.magnetics.contracts import CampaignSettings
+
+    airborne, _, coverage, _ = _merged_inputs()
+    merged = interpretation.build_merged_field(
+        airborne,
+        None,
+        interpretation.merged_mask_geometry(coverage),
+        CampaignSettings(
+            target_epsg=EPSG, grid_spacing_m=20, line_buffer_m=60, survey_selection="all_valid"
+        ),
+        nominal_spacing_m=500,
+    )
+    assert merged["metrics"]["merged_inferred_beyond_m"] == 60
+
+
 def test_merged_mask_closes_holes_and_swallows_the_gap_between_blocks():
     import geopandas as gpd
     from shapely.geometry import box

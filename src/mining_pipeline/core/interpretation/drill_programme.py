@@ -330,4 +330,79 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
         ].to_string(index=False),
         flush=True,
     )
+    if spec.get("comparison_designs"):
+        from mining_pipeline.core.drilling.design_comparison import evaluate_designs
+        from mining_pipeline.products.drill_comparison import write_comparison
+
+        designs = list(spec["comparison_designs"])
+        designs.extend(
+            {
+                "design_id": "UPDATED-" + row["drill_hole_id"],
+                "easting": row["easting"],
+                "northing": row["northing"],
+                "azimuth_deg": row["azimuth_deg"],
+                "dip_deg": row["dip_deg"],
+                "length_m": row["planned_depth_m"],
+                "hypothesis": row["target_rationale"],
+                "source": "Current model and integrated-evidence search",
+                "group": "Updated initial programme",
+            }
+            for row in holes.loc[holes.stage == "INITIAL"].to_dict("records")
+        )
+        comparison_volumes = volumes
+        comparison_metadata = metadata
+        if "comparison_maximum_target_depth_m" in spec:
+            from dataclasses import replace
+
+            comparison_settings = replace(
+                settings, maximum_target_depth_m=float(spec["comparison_maximum_target_depth_m"])
+            )
+            comparison_volumes, comparison_excluded = [], []
+            for item in model_specs:
+                try:
+                    comparison_volumes.append(
+                        read_volume(
+                            item,
+                            terrain=terrain,
+                            settings=comparison_settings,
+                            ip_lines=ip_lines.geometry.union_all(),
+                        )
+                    )
+                except UnsupportedVolumeError as exc:
+                    comparison_excluded.append({"model": item["name"], "reason": str(exc)})
+            if not comparison_volumes:
+                raise ValueError("none of the model volumes supports the design comparison")
+            comparison_metadata = dict(
+                metadata,
+                comparison_maximum_target_depth_m=comparison_settings.maximum_target_depth_m,
+                comparison_excluded_models=comparison_excluded,
+                model_thresholds=[
+                    {
+                        "model": v.name,
+                        "quantity": v.quantity,
+                        "threshold": v.threshold,
+                        "doi_available": v.doi_available,
+                    }
+                    for v in comparison_volumes
+                ],
+            )
+        design_rows, model_rows, design_profiles = evaluate_designs(
+            designs,
+            comparison_volumes,
+            terrain=terrain,
+            boundary=search_area,
+            rigs=rigs,
+            settings=settings,
+            integrated=integrated,
+        )
+        write_comparison(
+            output,
+            design_rows,
+            model_rows,
+            design_profiles,
+            metadata=comparison_metadata,
+            budgets_m=spec.get("comparison_budgets_m", []),
+            notes=spec.get("comparison_notes", []),
+            render=render,
+        )
     return holes

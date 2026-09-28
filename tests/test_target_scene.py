@@ -13,6 +13,46 @@ LEFT, TOP = 450_000.0, 5_100_000.0
 EXTENT = (LEFT, TOP - 1000.0, LEFT + 1000.0, TOP)
 
 
+def test_ground_overlay_accepts_xyz_flight_geometry():
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    coordinates = [(LEFT, TOP, 1900.0), (LEFT + 500, TOP - 50, 1920.0)]
+    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"line_id": ["MAG-L001"]}, geometry=[LineString(coordinates)], crs=EPSG
+    )
+    rings = ts._polygon_rings(frame, "flight")
+    assert len(rings) == 1
+    assert rings[0]["pts"] == [[LEFT, TOP], [LEFT + 500, TOP - 50]]
+    assert rings[0]["attributes"]["line_id"] == "MAG-L001"
+    assert list(frame.geometry.iloc[0].coords) == coordinates
+
+
+def test_ground_overlay_keeps_every_part_of_a_multipart_flight_path():
+    import geopandas as gpd
+    from shapely.geometry import GeometryCollection, LineString, MultiLineString
+
+    # Clipping a path to the licence splits it, and a GeoPackage layer holding any split
+    # path stores every path as a MultiLineString.
+    west = [(LEFT, TOP, 1900.0), (LEFT + 200, TOP, 1905.0)]
+    east = [(LEFT + 400, TOP, 1910.0), (LEFT + 600, TOP, 1915.0)]
+    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"line_id": ["MAG-L001", "MAG-L002"]},
+        geometry=[
+            MultiLineString([west, east]),
+            GeometryCollection([LineString(east)]),
+        ],
+        crs=EPSG,
+    )
+    rings = ts._polygon_rings(frame, "flight")
+    assert [ring["pts"] for ring in rings] == [
+        [[LEFT, TOP], [LEFT + 200, TOP]],
+        [[LEFT + 400, TOP], [LEFT + 600, TOP]],
+        [[LEFT + 400, TOP], [LEFT + 600, TOP]],
+    ]
+    assert [ring["attributes"]["line_id"] for ring in rings] == ["MAG-L001"] * 2 + ["MAG-L002"]
+
+
 def _dem(path, *, cell, value_of, width, height, nodata=-9999.0, hole=None):
     columns, rows = np.meshgrid(np.arange(width), np.arange(height))
     x = LEFT + (columns + 0.5) * cell

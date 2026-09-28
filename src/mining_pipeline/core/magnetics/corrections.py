@@ -338,6 +338,9 @@ def _parse_gsm19w(path: Path, pd):
 
 def _gsm_timestamp(date: datetime, token: str, path: Path) -> datetime:
     whole, _, fraction = token.strip().partition(".")
+    # Some GSM-19T exports retain a redundant leading zero when the hour reaches 10.
+    if len(whole) == 7 and whole.startswith("0"):
+        whole = whole[1:]
     whole = whole.zfill(6)
     if len(whole) != 6 or not whole.isdigit() or (fraction and not fraction.isdigit()):
         raise MagneticCampaignError(f"base file {path.name} has an invalid GSM-19W time: {token}")

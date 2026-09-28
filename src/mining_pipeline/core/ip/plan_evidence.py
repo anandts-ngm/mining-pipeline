@@ -111,6 +111,9 @@ def prepare(
             boundary.geometry.union_all(),
             settings,
             maximum_length_m=evidence.get("maximum_consolidated_length_m", 15000.0),
+            strike_tolerance_deg=float(
+                (spec.get("structural_trend") or {}).get("strike_tolerance_deg", 30.0)
+            ),
         )
         stations = electrode_stations(lines, terrain)
         schedule = dipole_schedule(lines, settings)
@@ -141,10 +144,50 @@ def prepare(
             "targets_crossed": int(coverage.target_id.nunique()),
             "components_crossed": int(coverage.component_id.nunique()),
             "maximum_length_m": evidence.get("maximum_consolidated_length_m", 15000.0),
+            "actual_minimum_length_m": float(lines.length_m.min()),
+            "actual_maximum_length_m": float(lines.length_m.max()),
+            "length_limited_lines": int(lines.length_limited.sum()),
+            "boundary_limited_lines": int(lines.boundary_limited.sum()),
             "method": "Greedy actual-area crossing search with pairwise and orthogonal regression candidate directions; not a proven global optimum.",
-            "role": "Alternative reconnaissance traverses. They cross target areas but do not replace the lateral resolution or strike-normal geometry of the full grid. Long lines require roll-along acquisition.",
+            "role": (
+                "Alternative reconnaissance profiles, capped at "
+                f"{evidence.get('maximum_consolidated_length_m', 15000.0):g} m. "
+                "They cross target areas but do not replace the lateral resolution or "
+                "strike-normal geometry of the full grid. Endpoint support is recorded per line."
+            ),
         }
+        if "strike_compatible_fraction" in lines:
+            result["metadata"]["consolidated"].update(
+                method=result["metadata"]["consolidated"]["method"]
+                + " Mapped-strike-normal candidates are added, and among equal-coverage options"
+                " the strike-compatible line is preferred.",
+                strike_compatible_lines=int((lines.strike_compatible_fraction == 1).sum()),
+                lines_crossing_mapped_strike=int((lines.mapped_strike_components > 0).sum()),
+            )
     (output / "IP_Evidence.json").write_text(
         json.dumps(result["metadata"], indent=2, allow_nan=False), encoding="utf-8"
     )
     return result
+
+
+def validate_magnetic_campaign(spec, resolve, fingerprint):
+    """Keep target picks and the tilt source tied to the same declared campaign."""
+    magnetic = spec.get("magnetic", {})
+    if not magnetic.get("campaign_manifest"):
+        return None
+    manifest_path = resolve(magnetic["campaign_manifest"])
+    fingerprint(manifest_path, "magnetic planning campaign")
+    manifest = json.loads(manifest_path.read_text(encoding="utf8"))
+    outputs = {(manifest_path.parent / p).resolve() for p in manifest["outputs"]}
+    products = {"magnetic target evidence": resolve(magnetic["path"])}
+    grid = spec.get("planning_evidence", {}).get("magnetic_grid")
+    if grid:
+        products["magnetic tilt source"] = resolve(grid)
+    for role, path in products.items():
+        if path not in outputs or not path.is_relative_to(manifest_path.parent):
+            raise ValueError(f"{role} does not belong to the declared magnetic campaign: {path}")
+    return {
+        "manifest": str(manifest_path),
+        "run_id": manifest.get("run_id"),
+        "products": {role: str(path) for role, path in products.items()},
+    }

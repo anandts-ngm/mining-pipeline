@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import asdict
+from numbers import Integral
 from pathlib import Path
 
 import geopandas as gpd
@@ -20,6 +22,7 @@ from mining_pipeline.core.ip.planning import (
     dipole_schedule,
     electrode_stations,
     metric_crs,
+    structural_trend,
     true_flags,
 )
 from mining_pipeline.core.magnetics.bodies import terrain_sampler
@@ -105,6 +108,86 @@ def assess_targets(targets, samples, magnetic, *, metal_elements, rock_types):
     return result, samples
 
 
+def structural_trend_parameters(config):
+    parameters = {
+        "search_radius_m": float(config.get("search_radius_m", 750.0)),
+        "minimum_traces": config.get("minimum_traces", 1),
+        "minimum_consistency": float(config.get("minimum_consistency", 0.4)),
+        "minimum_support_length_m": float(config.get("minimum_support_length_m", 1000.0)),
+    }
+    tolerance = float(config.get("strike_tolerance_deg", 30.0))
+    if not config.get("sources"):
+        raise ValueError("structural_trend needs at least one trace source")
+    if not math.isfinite(parameters["search_radius_m"]) or parameters["search_radius_m"] <= 0:
+        raise ValueError("structural_trend search_radius_m must be positive and finite")
+    if (
+        not isinstance(parameters["minimum_traces"], Integral)
+        or isinstance(parameters["minimum_traces"], bool)
+        or parameters["minimum_traces"] < 1
+    ):
+        raise ValueError("structural_trend minimum_traces must be a positive integer")
+    if not 0 <= parameters["minimum_consistency"] <= 1:
+        raise ValueError("structural_trend minimum_consistency must be between zero and one")
+    support = parameters["minimum_support_length_m"]
+    if not math.isfinite(support) or support < 0:
+        raise ValueError("structural_trend minimum_support_length_m must be finite and nonnegative")
+    if not 0 < tolerance <= 90:
+        raise ValueError("structural_trend strike_tolerance_deg must be in (0, 90]")
+    return parameters, tolerance
+
+
+def assign_structural_trends(targets, traces, parameters):
+    """Mapped strike for selected targets that have no supplied trend.
+
+    A trend supplied by a target source stays authoritative. Trends are computed on the final
+    planning footprint, so a district zone is judged by the ground its lines will cross.
+    """
+    supplied = targets.trend_deg.notna()
+    numeric = pd.to_numeric(targets.trend_deg.where(supplied), errors="coerce")
+    if (supplied & ~np.isfinite(numeric.astype(float))).any():
+        bad = targets.loc[supplied & ~np.isfinite(numeric.astype(float)), "target_id"].tolist()
+        raise ValueError(f"supplied target trends must be finite numbers: {bad}")
+    targets["trend_deg"] = numeric.astype(float)
+    targets["trend_basis"] = np.where(supplied, "supplied geological trend", "")
+    targets["trend_traces"] = 0
+    targets["trend_segments"] = 0
+    targets["trend_support_m"] = 0.0
+    targets["trend_consistency"] = np.nan
+    for index, target in targets[targets.selected & ~supplied].iterrows():
+        result = structural_trend(target.geometry, traces, **parameters)
+        targets.at[index, "trend_deg"] = np.nan if result.trend_deg is None else result.trend_deg
+        targets.at[index, "trend_basis"] = result.basis
+        targets.at[index, "trend_traces"] = result.traces
+        targets.at[index, "trend_segments"] = result.segments
+        targets.at[index, "trend_support_m"] = result.support_m
+        targets.at[index, "trend_consistency"] = result.consistency
+    mapped = targets.selected & ~supplied & targets.trend_deg.notna()
+    return int(mapped.sum()), int((targets.selected & supplied).sum())
+
+
+def assign_geological_units(targets, units, columns):
+    """Attributes of the mapped unit covering most of each planning footprint.
+
+    Every unit the footprint touches is listed too, because a line placed on a contact tests
+    both rocks. A footprint outside the map keeps empty values rather than a guessed unit.
+    """
+    for column in columns:
+        targets[f"geology_{column}"] = ""
+    targets["geology_cover_fraction"] = np.nan
+    targets["geology_units_touched"] = ""
+    for index, target in targets.iterrows():
+        overlap = units.geometry.intersection(target.geometry).area
+        if not len(overlap) or overlap.max() <= 0:
+            continue
+        best = overlap.idxmax()
+        for column in columns:
+            targets.at[index, f"geology_{column}"] = str(units.at[best, column])
+        targets.at[index, "geology_cover_fraction"] = float(overlap[best] / target.geometry.area)
+        touched = units.loc[overlap[overlap > 0].sort_values(ascending=False).index, columns[0]]
+        targets.at[index, "geology_units_touched"] = ";".join(dict.fromkeys(touched.astype(str)))
+    return int((targets.geology_cover_fraction.notna() & targets.selected).sum())
+
+
 def execute(spec_path: Path, output: Path, *, input_root: Path, work_root: Path, render=True):
     from mining_pipeline.products.ip_plan import write_delivery
 
@@ -135,6 +218,9 @@ def execute(spec_path: Path, output: Path, *, input_root: Path, work_root: Path,
         return to_target_crs(frame, epsg)
 
     fingerprint(spec_path, "planning specification")
+    from mining_pipeline.core.ip.plan_evidence import validate_magnetic_campaign
+
+    magnetic_campaign = validate_magnetic_campaign(spec, resolve, fingerprint)
     boundary_path = resolve(spec["boundary"]["path"])
     fingerprint(boundary_path, "licence boundary")
     boundary = to_target_crs(read_boundary(boundary_path), epsg)
@@ -279,6 +365,61 @@ def execute(spec_path: Path, output: Path, *, input_root: Path, work_root: Path,
                 raise ValueError(f"selected target has no located support: {target.target_id}")
             targets.at[index, "geometry"] = focused
     targets["planning_area_ha"] = targets.geometry.area / 10000
+    structural_metadata = None
+    if spec.get("structural_trend"):
+        config = spec["structural_trend"]
+        parameters, tolerance = structural_trend_parameters(config)
+        frames, source_records = [], []
+        for item in config["sources"]:
+            weight = float(item.get("weight", 1.0))
+            if not math.isfinite(weight) or weight <= 0:
+                raise ValueError("structural trace weight must be positive and finite")
+            frame = read(item, "structural trace")[["geometry"]].copy()
+            frame["weight"] = weight
+            frames.append(frame)
+            source_records.append(
+                {
+                    "path": str(resolve(item["path"])),
+                    "layer": item.get("layer", ""),
+                    "description": item.get("description", ""),
+                    "weight": weight,
+                    "features": len(frame),
+                }
+            )
+        traces = gpd.GeoDataFrame(pd.concat(frames, ignore_index=True), crs=epsg)  # ty: ignore[no-matching-overload]
+        mapped, supplied = assign_structural_trends(targets, traces, parameters)
+        structural_metadata = {
+            "sources": source_records,
+            "parameters": dict(parameters, strike_tolerance_deg=tolerance),
+            "trace_features": len(traces),
+            "targets_selected": int(targets.selected.sum()),
+            "targets_with_mapped_trend": mapped,
+            "targets_with_supplied_trend": supplied,
+            "method": (
+                "Length-weighted axial (doubled-angle) mean of mapped trace segments within the "
+                "search radius of each planning footprint; traverses cross that strike at right "
+                "angles. Footprints with too little trace length or disagreeing traces keep the "
+                "long-axis rule."
+            ),
+        }
+    geology_metadata = None
+    if spec.get("geological_units"):
+        config = spec["geological_units"]
+        columns = list(config.get("columns", []))
+        units = read(config, "geological unit map")
+        if not columns or any(column not in units for column in columns):
+            raise ValueError(f"geological_units columns must name unit-map fields: {columns}")
+        matched = assign_geological_units(targets, units, columns)
+        geology_metadata = {
+            "path": str(resolve(config["path"])),
+            "layer": config.get("layer", ""),
+            "description": config.get("description", ""),
+            "columns": columns,
+            "units": len(units),
+            "targets_selected": int(targets.selected.sum()),
+            "targets_with_unit": matched,
+            "method": "Unit covering the largest share of each planning footprint; every touched unit listed.",
+        }
     chosen = targets[targets.selected].copy()
     if chosen.empty:
         raise ValueError("no target intersects both the licence and the configured evidence")
@@ -386,6 +527,12 @@ def execute(spec_path: Path, output: Path, *, input_root: Path, work_root: Path,
         "external_delivery_used": False,
         "ranking": "bedrock metal support, magnetic hypothesis, sediment reconnaissance, other geochemistry; independent evidence families then sample counts within tier, not a probability",
     }
+    if structural_metadata:
+        metadata["structural_trend"] = structural_metadata
+    if magnetic_campaign:
+        metadata["magnetic_campaign"] = magnetic_campaign
+    if geology_metadata:
+        metadata["geological_units"] = geology_metadata
     if evidence:
         metadata["additional_evidence"] = evidence["metadata"]
     for name, frame in [

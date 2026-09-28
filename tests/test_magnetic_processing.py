@@ -95,6 +95,36 @@ def test_flight_geometry_drives_line_and_block_detection():
     )
 
 
+@pytest.mark.parametrize("cadence_s", [0.1, 1.0])
+def test_survey_axis_accepts_fast_flight_at_either_gps_cadence(cadence_s):
+    from mining_pipeline.core.magnetics.points import survey_axis
+
+    seconds = np.arange(0, 121, cadence_s)
+    x = 500000 + 12 * seconds
+    y = np.full_like(x, 5500000)
+    longitude, latitude = Transformer.from_crs(32649, 4326, always_xy=True).transform(x, y)
+    frame = pd.DataFrame(
+        {
+            "timestamp": pd.Timestamp("2026-08-24T00:00:00Z") + pd.to_timedelta(seconds, unit="s"),
+            "Latitude": latitude,
+            "Longitude": longitude,
+            "Track": 90.0,
+            "SpeedOverGround": 12 / 0.514444,
+        }
+    )
+    settings = MagneticTrialSettings(
+        target_epsg=32649,
+        production_speed_max_knots=34,
+        line_min_length_m=500,
+        line_min_duration_s=45,
+    )
+    axis = _survey_axis({"flight": frame}, 32649, settings)
+    assert axis == pytest.approx(90, abs=1e-6)
+    assert survey_axis(frame, settings) == pytest.approx(axis, abs=1e-6)
+    lines = _detect_production_lines({"flight": frame}, axis, 32649, settings)
+    assert len(lines) == 1 and lines.length.iloc[0] > 1400
+
+
 @pytest.mark.parametrize(
     ("line_duration_s", "line_length_m", "acceptance"),
     [
@@ -265,6 +295,11 @@ def test_phase10_discovers_every_native_magnetic_file(project):
 
 
 def test_converter_refresh_replaces_cache_only_after_validation(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "mining_pipeline.core.magnetic_processing.subprocess.CREATE_NO_WINDOW",
+        0x08000000,
+        raising=False,
+    )
     converter = tmp_path / "MagArrowConverter.exe"
     converter.write_bytes(b"executable")
     source = tmp_path / "ACQU01.magdata"
@@ -273,6 +308,7 @@ def test_converter_refresh_replaces_cache_only_after_validation(tmp_path, monkey
     output.write_text("previous valid export\n", encoding="utf-8")
 
     def converted(command, **_kwargs):
+        assert _kwargs.get("creationflags", 0) == 0x08000000
         staged = Path(
             next(value.split("=", 1)[1] for value in command if value.startswith("output="))
         )
@@ -1686,3 +1722,36 @@ def test_a_campaign_with_distinct_filenames_keeps_the_plain_stem():
         Path("/campaign/raw/Sant_Uul_line2.magdata"),
     ]
     assert set(source_labels(sources).values()) == {"Sant_Uul_line1", "Sant_Uul_line2"}
+
+
+def test_gsm_base_accepts_redundant_zero_prefix_at_ten_hour_boundary(tmp_path):
+    path = tmp_path / "base.txt"
+    path.write_text(
+        "/Gem Systems GSM-19T 1104708 v7.0\n"
+        "/ID 1 file 22 .b 24 IX 26\n/time nT sq\n"
+        "095956.0 59076.70 99\n0100000.0 59076.68 99\n0100004.5 59076.67 99\n",
+        encoding="utf8",
+    )
+    frame = parse_base_files((path,))
+    assert frame.timestamp_utc.dt.strftime("%Y-%m-%d %H:%M:%S.%f").tolist() == [
+        "2026-09-24 09:59:56.000000",
+        "2026-09-24 10:00:00.000000",
+        "2026-09-24 10:00:04.500000",
+    ]
+    np.testing.assert_allclose(frame.mag_nt, [59076.70, 59076.68, 59076.67])
+
+
+@pytest.mark.parametrize(
+    "token", ["1100000.0", "0240000.0", "0106000.0", "0100060.0", "00100000.0"]
+)
+def test_gsm_base_still_rejects_invalid_or_ambiguous_times(tmp_path, token):
+    from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+
+    path = tmp_path / "base.txt"
+    path.write_text(
+        "/Gem Systems GSM-19T 1104708 v7.0\n"
+        "/ID 1 file 22 .b 24 IX 26\n/time nT sq\n" + token + " 59076.68 99\n",
+        encoding="utf8",
+    )
+    with pytest.raises(MagneticCampaignError, match="invalid GSM-19W time"):
+        parse_base_files((path,))

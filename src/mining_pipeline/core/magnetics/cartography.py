@@ -15,12 +15,12 @@ class MapSurface:
     support: np.ndarray
 
 
-def bin_observations(observations, shape, transform):
-    """Median corrected readings per cell at acquisition height, with explicit reading counts."""
+def bin_observations(observations, shape, transform, *, value_column=None):
+    """Median selected readings per cell, without interpolation; defaults to corrected anomaly."""
     import pandas as pd
     from rasterio.transform import rowcol
 
-    column = "levelled_nt" if "levelled_nt" in observations else "tmi_anomaly_nt"
+    column = value_column or ("levelled_nt" if "levelled_nt" in observations else "tmi_anomaly_nt")
     rows, cols = rowcol(transform, observations.geometry.x, observations.geometry.y)
     rows, cols = np.asarray(rows), np.asarray(cols)
     values = observations[column].to_numpy(float)

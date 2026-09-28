@@ -99,6 +99,19 @@ def test_observation_grid_uses_medians_and_counts_without_filling_empty_cells():
     np.testing.assert_array_equal(counts, [[3, 0], [0, 1]])
 
 
+def test_observation_grid_can_show_absolute_tmi_without_substituting_anomaly():
+    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"mag_nt": [58100, 58200, 58300], "levelled_nt": [-200, -100, 0]},
+        geometry=[Point(2, 18), Point(3, 18), Point(4, 18)],
+        crs=32649,
+    )
+    grid, counts = cartography.bin_observations(
+        frame, (2, 2), Affine(10, 0, 0, 0, -10, 20), value_column="mag_nt"
+    )
+    assert grid[0, 0] == 58200 and counts.sum() == 3
+    assert np.isfinite(grid).sum() == 1
+
+
 def test_detailed_maps_are_portable_and_embed_matching_vector_styles(tmp_path):
     values, transform, coverage = _survey()
     campaign = tmp_path / "campaign.gpkg"

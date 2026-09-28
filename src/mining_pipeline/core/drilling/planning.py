@@ -16,6 +16,14 @@ def directions(azimuth, inclination):
     return np.stack((np.sin(a) * np.cos(d), np.cos(a) * np.cos(d), -np.sin(d)), axis=-1)
 
 
+def collar_slopes(terrain, easting, northing):
+    """DEM slope in degrees using the same 25 m baseline for every drill design."""
+    easting, northing = np.asarray(easting), np.asarray(northing)
+    dx = (terrain(easting + 12.5, northing) - terrain(easting - 12.5, northing)) / 25
+    dy = (terrain(easting, northing + 12.5) - terrain(easting, northing - 12.5)) / 25
+    return np.degrees(np.arctan(np.hypot(dx, dy)))
+
+
 def intervals(depths, mask, *, step, end):
     """Keep separated intersections separate; lengths are downhole, never true widths."""
     edges = np.diff(np.r_[False, mask, False].astype(int))
@@ -236,22 +244,7 @@ def plan_holes(
                     math.ceil(max(settings.minimum_length_m, match[1] + settings.tail_m) / 10) * 10
                 )
         valid = np.isfinite(planned) & (planned <= maximum) & (aim_md > 0)
-        slopes = np.degrees(
-            np.arctan(
-                np.hypot(
-                    (
-                        terrain(collar[:, 0] + 12.5, collar[:, 1])
-                        - terrain(collar[:, 0] - 12.5, collar[:, 1])
-                    )
-                    / 25,
-                    (
-                        terrain(collar[:, 0], collar[:, 1] + 12.5)
-                        - terrain(collar[:, 0], collar[:, 1] - 12.5)
-                    )
-                    / 25,
-                )
-            )
-        )
+        slopes = collar_slopes(terrain, collar[:, 0], collar[:, 1])
         valid &= np.isfinite(slopes) & (slopes <= settings.maximum_terrain_slope_deg)
         valid &= trajectories_below_terrain(collar, vectors, planned, terrain, step=settings.step_m)
         # PCA orientation is a local model estimate. Require a reasonably thin plane before using it.

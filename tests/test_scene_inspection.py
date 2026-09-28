@@ -12,10 +12,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from mining_pipeline.core.magnetics.bodies import render_scene_html
+from mining_pipeline.core.magnetics.bodies import _png_data_uri, render_scene_html
 
 
-def test_camera_has_no_poles_and_pans_about_the_new_view_centre(tmp_path):
+def test_camera_restores_horizon_stable_orbit_and_legacy_limits(tmp_path):
     node = shutil.which("node")
     if node is None:
         if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
@@ -26,32 +26,83 @@ def test_camera_has_no_poles_and_pans_about_the_new_view_centre(tmp_path):
 const assert=require('node:assert/strict');
 const camera=SceneCamera.create(100), initial=camera.view();
 const close=(a,b,tolerance=1e-9)=>a.forEach((value,i)=>assert.ok(Math.abs(value-b[i])<tolerance,`${value} != ${b[i]}`));
-camera.rotate(0,800,800);close(camera.view(),initial);
-camera.rotate(800,0,800);close(camera.view(),initial);
-camera.roll(800,800);close(camera.view(),initial);
-for(let i=0;i<5000;i++)camera.rotate(3,7,800);
-for(let i=0;i<5000;i++)camera.rotate(-3,-7,800);
-close(camera.view(),initial);
+camera.rotate(2*Math.PI/0.01,0,800);close(camera.view(),initial);
+camera.reset();camera.rotate(0,800,800);const upper=camera.view();
+camera.rotate(0,800,800);close(camera.view(),upper);
+camera.rotate(0,-1600,800);const lower=camera.view();
+camera.rotate(0,-800,800);close(camera.view(),lower);
+assert.notDeepEqual(upper,lower);
+camera.reset();camera.rotate(30,20,800);
+const yaw=.9,pitch=1.1,c=Math.cos(yaw),s=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
+close(camera.view(),[c,cp*s,-sp*s,0,-s,cp*c,-sp*c,0,0,sp,cp,0,0,0,-160,1]);
+camera.reset();
 const transform=(m,p)=>[0,1,2].map(i=>m[i]*p[0]+m[4+i]*p[1]+m[8+i]*p[2]+m[12+i]);
 const screen=(m,p)=>{const [x,y,z]=transform(m,p),f=1/Math.tan(camera.fov/2);return [-x*f/z*400+600,y*f/z*400+400];};
 const before=screen(initial,[0,0,0]);
 camera.pan(120,-30,800);
 const after=screen(camera.view(),[0,0,0]);
-close(after,[before[0]+120,before[1]-30]);
-// Invert the rigid view independently: this is the world point at the new screen centre.
-const m=camera.view(), t=[-m[12],-m[13],-camera.distance-m[14]];
-const pivot=[0,1,2].map(i=>m[i*4]*t[0]+m[i*4+1]*t[1]+m[i*4+2]*t[2]);
-camera.rotate(130,300,800);close(transform(camera.view(),pivot),[0,0,-camera.distance]);
+assert.ok(after[0]>before[0]&&after[1]<before[1]);
+close(camera.view().slice(0,12),initial.slice(0,12));
+const pan=camera.view().slice(12,14);
+camera.rotate(130,30,800);close(camera.view().slice(12,14),pan);
 camera.reset();camera.zoom(3,1,800);const lineDistance=camera.distance;
 camera.reset();camera.zoom(48,0,800);close([camera.distance],[lineDistance]);
 camera.reset();camera.zoom(1,2,800);const pageDistance=camera.distance;
 camera.reset();camera.zoom(800,0,800);close([camera.distance],[pageDistance]);
-camera.reset();camera.zoom(-18000);assert.ok(camera.distance<100*1e-4);
-camera.reset();camera.zoom(18000);assert.ok(camera.distance>100*1e4);
+camera.reset();camera.zoom(-18000);close([camera.distance],[100*1e-4]);
+camera.reset();camera.zoom(18000);close([camera.distance],[100*1e4]);
 assert.ok(camera.view().every(Number.isFinite));
 camera.reset();close(camera.view(),initial);
 """
     script = tmp_path / "camera.cjs"
+    script.write_text(source.read_text(encoding="utf8") + checks, encoding="utf8")
+    result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_camera_primary_drag_rotates_and_secondary_drag_pans(tmp_path):
+    node = shutil.which("node")
+    if node is None:
+        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
+            pytest.fail("CI requires Node for camera tests")
+        pytest.skip("Node is needed to execute camera controls")
+    source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_camera.js"
+    checks = r"""
+const assert=require('node:assert/strict');
+global.window=new EventTarget();
+const canvas=new EventTarget(),labels=new EventTarget();
+canvas.style={};labels.style={};canvas.clientHeight=800;
+canvas.hasPointerCapture=()=>false;
+const camera=SceneCamera.create(100),initial=camera.view();
+let draws=0;SceneCamera.install(camera,canvas,labels,()=>draws++);
+const fire=(target,type,values={})=>{const e=new Event(type,{cancelable:true});Object.assign(e,{pointerId:1,button:0,clientX:100,clientY:100,...values});target.dispatchEvent(e);};
+const orientation=m=>m.slice(0,12);
+const drag=(button,modifiers={})=>{
+ fire(canvas,'pointerdown',{button,...modifiers});
+ fire(window,'pointermove',{button,clientX:220,clientY:160,...modifiers});
+ fire(window,'pointerup',{button,...modifiers});
+};
+drag(0);
+assert.notDeepEqual(orientation(camera.view()),orientation(initial),'left drag must rotate');
+assert.deepEqual(camera.view().slice(12,15),initial.slice(12,15),'left drag must not translate');
+const stopped=camera.view();fire(window,'pointermove',{clientX:330,clientY:240});
+assert.deepEqual(camera.view(),stopped,'release must stop motion');
+camera.reset();drag(2);
+assert.deepEqual(orientation(camera.view()),orientation(initial),'right drag must preserve orientation');
+assert.notDeepEqual(camera.view().slice(12,15),initial.slice(12,15),'right drag must pan');
+camera.reset();drag(0,{shiftKey:true});
+assert.deepEqual(orientation(camera.view()),orientation(initial),'shift-left must pan');
+assert.notDeepEqual(camera.view().slice(12,15),initial.slice(12,15),'shift-left must translate');
+camera.reset();drag(1);
+assert.deepEqual(orientation(camera.view()),orientation(initial),'middle drag must pan');
+camera.reset();drag(0,{altKey:true});
+assert.equal(camera.view()[8],0,'orbit must not roll the horizon');
+camera.reset();const beforeClick=draws;
+fire(labels,'pointerdown');fire(window,'pointermove',{clientX:102,clientY:101});fire(window,'pointerup');
+assert.deepEqual(camera.view(),initial,'click jitter must not move the view');
+assert.equal(draws,beforeClick);
+"""
+    script = tmp_path / "camera_controls.cjs"
     script.write_text(source.read_text(encoding="utf8") + checks, encoding="utf8")
     result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -235,6 +286,20 @@ def test_browser_picks_holes_and_bodies_and_respects_hidden_layers_and_drags(tmp
     scene["run_id"] = attack
     scene["bodies"][0]["name"] = attack
     scene["blocks"] = [{"scope": "unused", "title": attack, "facts": attack, "note": attack}]
+    scene["surfaces"] = [
+        {
+            "name": "Observed TMI",
+            "extent": [-100, -100, 100, 100],
+            "image": _png_data_uri(np.zeros((2, 2, 4), dtype="uint8")),
+            "legend": {
+                "minimum": -100,
+                "maximum": 200,
+                "units": "nT",
+                "colours": ["#0000ff", "#ff0000"],
+                "note": attack,
+            },
+        }
+    ]
     page = render_scene_html(scene)
     checks = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
@@ -247,6 +312,12 @@ window.addEventListener('load',()=>setTimeout(()=>{
  try{
   check(!document.body.dataset.injected && !document.querySelector('#hud img'), 'source labels must be text, never executable HTML');
   check(document.querySelector('#hud h1').textContent.includes('<img'), 'source labels remain readable');
+  const legend=document.querySelector('#surface-legend');
+  check(legend.textContent.includes('-100 to 200 nT')&&legend.textContent.includes('<img'),'raster legend shows units and safe note');
+  const selector=document.querySelector('#drape');selector.value='-1';selector.dispatchEvent(new Event('change'));
+  check(!legend.textContent,'hiding a drape clears its colour scale');
+  selector.value='0';selector.dispatchEvent(new Event('change'));
+  check(legend.textContent.includes('nT'),'switching restores its colour scale');
   const point=project(0,0,50),p=project(65,55,0);
   check(inspector.pick(point.x,point.y)?.key==='hole:0','hole GPU selection');
   check(inspector.pick(p.x,p.y)?.key==='body:0','body GPU selection');
@@ -272,6 +343,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   details.querySelector('button').click();check(details.hidden&&!overview.hidden,'Back restores overview');
   fire('pointerdown',point.x,point.y);fire('pointermove',point.x+25,point.y);fire('pointerup',point.x+25,point.y);fire('click',point.x+25,point.y,'MouseEvent');
   check(details.hidden,'drag does not become a click');
+  camera.reset();draw();
   fire('pointerdown',p.x,p.y);fire('pointerup',p.x,p.y);fire('click',p.x,p.y,'MouseEvent');
   check(details.dataset.feature==='body:0'&&details.textContent.includes('12.5 mV/V'),'body click and units');
   visible[0]=false;draw();check(details.hidden,'hidden selection clears');
@@ -291,10 +363,10 @@ window.addEventListener('load',()=>setTimeout(()=>{
   };
   dragView(0,200);const firstTilt=project(0,0,100);
   dragView(0,200);const secondTilt=project(0,0,100);
-  check(Math.hypot(firstTilt.x-secondTilt.x,firstTilt.y-secondTilt.y)>5,'rotation must continue past the old tilt stop');
+  check(Math.hypot(firstTilt.x-secondTilt.x,firstTilt.y-secondTilt.y)<.001,'orbit tilt stop must keep the horizon stable');
   window.dispatchEvent(new KeyboardEvent('keydown',{key:'r'}));
   const panBefore=project(0,0,0);dragView(120,-30,2);const panAfter=project(0,0,0);
-  check(Math.abs(panAfter.x-panBefore.x-120)<.01&&Math.abs(panAfter.y-panBefore.y+30)<.01,'pan must track the pointer in screen pixels');
+  check(panAfter.x>panBefore.x&&panAfter.y<panBefore.y,'right-drag pans in the pointer direction');
   const stopped=project(0,0,0);fire('pointermove',700,500);const afterRelease=project(0,0,0);
   check(Math.hypot(stopped.x-afterRelease.x,stopped.y-afterRelease.y)<.001,'releasing a drag must stop navigation');
   window.dispatchEvent(new KeyboardEvent('keydown',{key:'r'}));

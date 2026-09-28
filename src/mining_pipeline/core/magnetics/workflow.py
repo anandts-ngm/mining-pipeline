@@ -124,6 +124,12 @@ def process_campaign(
         converter_path=converter_path,
         refresh=refresh_exports,
     )
+    from mining_pipeline.core.magnetics.normalization import normalize_campaign
+
+    normalized = normalize_campaign(inputs, exports, cache_root=Path(cache_root) / "normalized")
+    normalization_manifest = normalized.write_manifest(
+        output_dir / f"{data_prefix}_Magnetic_Normalization.json"
+    )
     state = ProcessingState()
     delivered = _delivered_support(
         roots, output_dir, data_prefix=data_prefix, target_epsg=target_epsg, state=state
@@ -138,13 +144,13 @@ def process_campaign(
         boundary=boundary,
         dem_path=dem_path,
         settings=settings,
+        normalized=normalized,
     )
     state.metrics.update(geometry_metrics)
-    airborne_sources = set(qaqc.source_labels(inputs.survey).values())
-    airborne_sources.update(qaqc.source_labels(inputs.point_survey).values())
+    airborne_sources = set(qaqc.source_labels((*inputs.survey, *inputs.point_survey)).values())
     retained_sources = set(lines["source_stem"].astype(str).str.split("#").str[0])
-    point_records = json.loads(geometry_metrics.get("point_survey_sources", "[]"))
-    re_exports = _point_re_exports(inputs, point_records)
+    normalization_records = json.loads(geometry_metrics.get("normalized_sources", "[]"))
+    re_exports = _re_exports(inputs, normalization_records)
     missing_production_sources = sorted(airborne_sources - retained_sources - set(re_exports))
     state.metrics.update(
         {
@@ -173,21 +179,49 @@ def process_campaign(
     )
     if missing_production_sources:
         state.gaps.append(
-            "Airborne acquisitions retained for provenance/QA but carrying no flight segment "
-            "that satisfies the speed, heading, duration, length and licence filters: "
+            (
+                "Acquisitions with no usable georeferenced measurements within the licence: "
+                if settings.survey_selection == "all_valid"
+                else "Airborne acquisitions retained for provenance/QA but carrying no flight segment "
+                "that satisfies the speed, heading, duration, length and licence filters: "
+            )
             + ", ".join(missing_production_sources)
             + "."
         )
     if re_exports:
         state.gaps.append(
-            "Point files consumed for provenance only because every row repeats an earlier "
+            "Survey files consumed for provenance only because every row repeats an earlier "
             "input (native flights or a point file read before them): "
             + ", ".join(re_exports)
             + ". They add no observations."
         )
-    production_geometry_valid = not bool(state.metrics["provisional_short_lines"])
+    production_geometry_valid = settings.survey_selection == "production_lines" and not bool(
+        state.metrics["provisional_short_lines"]
+    )
     state.checks["geometry_valid"] = production_geometry_valid
-    if not production_geometry_valid:
+    if settings.survey_selection == "all_valid":
+        grounded = state.metrics.get("below_minimum_terrain_clearance_removed")
+        if settings.minimum_terrain_clearance_m == 0:
+            clearance_note = " No terrain-clearance cutoff was requested."
+        elif dem_path is None or not Path(dem_path).is_file():
+            clearance_note = (
+                " On-ground, take-off and landing readings were not separated from the survey "
+                "because no terrain model was supplied."
+            )
+        elif grounded is not None:
+            clearance_note = (
+                f" {grounded:,} readings below {settings.minimum_terrain_clearance_m:g} m "
+                "terrain clearance were excluded by the configured quality threshold. "
+                "Clearance alone does not identify ground activity. "
+                + (settings.terrain_clearance_basis or "The vertical reference is validated.")
+            )
+        else:
+            clearance_note = ""
+        state.gaps.append(
+            "Full measurement mapping includes short, slow and curved acquisition paths; "
+            "production flight-geometry filters are not applied." + clearance_note
+        )
+    elif not production_geometry_valid:
         state.gaps.append(
             "One or more retained traverses use provisional short-line geometry and are barred "
             "from production acceptance."
@@ -649,7 +683,13 @@ def process_campaign(
         lines,
         observations,
         ground_campaign,
-        point_records=json.loads(str(state.metrics.get("point_survey_sources", "[]"))),
+        point_records=json.loads(
+            str(
+                state.metrics.get(
+                    "normalized_sources", state.metrics.get("point_survey_sources", "[]")
+                )
+            )
+        ),
     )
     rasters = products.write_rasters(
         output_dir, data_prefix, target_epsg, grids, transform, state, settings
@@ -773,6 +813,7 @@ def process_campaign(
     )
     picks_csv = magnetic_atlas.write_anomaly_csv(output_dir, data_prefix, picks)
     deliverables = (
+        normalization_manifest,
         gpkg,
         *rasters,
         *ground_rasters,
@@ -847,7 +888,7 @@ def process_campaign(
         qgis_project=qgis,
         manifest=manifest,
         cache_artifacts=exports,
-        production_line_count=len(lines),
+        production_line_count=len(lines) if settings.survey_selection == "production_lines" else 0,
         observation_count_10hz=len(observations),
         target_coverage=target_coverage,
         inversion_outputs=inversion_outputs,
@@ -1307,15 +1348,15 @@ def _target_coverage(targets, coverage, production: bool) -> dict[str, bool]:
     }
 
 
-def _point_re_exports(inputs, point_records) -> list[str]:
-    """Labels of point files that were read but contributed no row of their own.
+def _re_exports(inputs, point_records) -> list[str]:
+    """Labels of survey files that were read but contributed no row of their own.
 
     Such a file is a re-export of readings the campaign already holds - the same survey saved
     again as a GeoPackage beside its shapefile, say. It was consumed and it is cited, but it is
     not an acquisition that failed the flight filters, and listing it as one misstates the gap.
     """
 
-    labels = qaqc.source_labels(inputs.point_survey)
+    labels = qaqc.source_labels((*inputs.survey, *inputs.point_survey))
     return sorted(
         labels[Path(record["source"])]
         for record in point_records
@@ -1326,8 +1367,7 @@ def _point_re_exports(inputs, point_records) -> list[str]:
 def _provenance(inputs, exports, lines, observations, ground_campaign, *, point_records=()):
     export_by_source = {item.source.resolve(): item for item in exports}
     point_record_by_source = {Path(record["source"]): record for record in point_records}
-    labels = qaqc.source_labels(inputs.survey)
-    labels.update(qaqc.source_labels(inputs.point_survey))
+    labels = qaqc.source_labels((*inputs.survey, *inputs.point_survey))
     rows = []
     roles = (
         (inputs.survey, "airborne survey"),
@@ -1363,6 +1403,11 @@ def _provenance(inputs, exports, lines, observations, ground_campaign, *, point_
                     .isin((label, label + path.suffix))
                 )
                 line_count = int(owned_lines.sum())
+                full_measurement_paths = (
+                    int((owned_lines & lines["line_acceptance"].eq("ALL_VALID_MEASUREMENTS")).sum())
+                    if "line_acceptance" in lines
+                    else 0
+                )
                 row.update(
                     {
                         "processing_disposition": (
@@ -1370,7 +1415,8 @@ def _provenance(inputs, exports, lines, observations, ground_campaign, *, point_
                             if line_count
                             else "QA_ONLY_NO_PRODUCTION_LINE"
                         ),
-                        "production_lines": line_count,
+                        "production_lines": line_count - full_measurement_paths,
+                        "acquisition_paths": full_measurement_paths,
                         "retained_observations": int(owned_observations.sum()),
                         "sampling_rate_hz": float(
                             lines.loc[owned_lines, "sampling_rate_hz"].median()
@@ -1395,16 +1441,20 @@ def _provenance(inputs, exports, lines, observations, ground_campaign, *, point_
                         bytes=sum(c["bytes"] for c in components),
                         source_components=json.dumps(components),
                     )
-                    record = point_record_by_source.get(path)
-                    if record is not None:
-                        row.update(
-                            point_rows=int(record["rows"]),
-                            rows_repeating_earlier_inputs=int(record["native_duplicates"]),
-                            within_file_duplicate_rows=int(record["point_duplicates"]),
-                            new_rows=int(record["new_rows"]),
-                        )
-                        if record["rows"] and not record["new_rows"]:
-                            row["processing_disposition"] = "DUPLICATE_RE_EXPORT_NO_NEW_ROWS"
+                record = point_record_by_source.get(path)
+                if record is not None:
+                    row.update(
+                        input_rows=int(record["rows"]),
+                        rows_repeating_earlier_inputs=int(record["native_duplicates"]),
+                        within_file_duplicate_rows=int(record["point_duplicates"]),
+                        new_rows=int(record["new_rows"]),
+                    )
+                    if role == "airborne point survey":
+                        row["point_rows"] = int(record["rows"])
+                    if "source_id" in record:
+                        row["normalized_source_id"] = record["source_id"]
+                    if record["rows"] and not record["new_rows"]:
+                        row["processing_disposition"] = "DUPLICATE_RE_EXPORT_NO_NEW_ROWS"
             elif role == "ground walking magnetic survey" and ground_campaign is not None:
                 owned = ground_campaign.observations["source_file"].astype(str).eq(path.name)
                 row.update(

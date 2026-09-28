@@ -38,9 +38,23 @@ def planning_spec(base: Path, options: dict) -> dict:
         "input_path_replacements",
         "magnetic_source_files",
         "source_roots",
+        "volumes",
+        "magnetic_lines",
+        "magnetic_footprints",
+        "magnetic_campaign_manifests",
+        "ip_lines",
+        "ip_campaign_manifest",
+        "ip_source_roots",
+        "processing_summary",
+        "limits",
+        "comparison_designs",
+        "comparison_sources",
+        "comparison_budgets_m",
+        "comparison_notes",
+        "comparison_maximum_target_depth_m",
     ):
         if key in options:
-            spec[key] = options[key]
+            spec[key] = rebase(options[key])
     if options.get("planning_boundary"):
         spec["planning_boundary"] = str(base / options["planning_boundary"])
     for key in ("project", "integrated_evidence", "trenching"):

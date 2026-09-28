@@ -120,15 +120,15 @@ def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
             survey.append(path)
         else:
             ignored.append(path)
+    native = [path for path in survey if path.suffix.casefold() == ".magdata"]
+    additional = [path for path in survey if path not in native and _is_magnetic_table(path)]
+    ignored.extend(path for path in survey if path not in native and path not in additional)
+    survey = [*native, *additional]
     if not survey and not ground_survey and not point_survey:
         raise MagneticCampaignError(
             "no native, normalized or ground walking survey data found under "
             + ", ".join(str(r) for r in roots)
         )
-    native = [path for path in survey if path.suffix.casefold() == ".magdata"]
-    if native:
-        ignored.extend(path for path in survey if path.suffix.casefold() != ".magdata")
-        survey = native
     return CampaignInputs(
         root=root,
         survey=tuple(survey),
@@ -142,6 +142,24 @@ def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
         duplicates=tuple(duplicates),
         point_survey=tuple(point_survey),
     )
+
+
+def _is_magnetic_table(path: Path) -> bool:
+    import pandas as pd
+
+    if path.suffix.casefold() == ".parquet":
+        import pyarrow.parquet as parquet
+
+        columns = parquet.read_schema(path).names
+    else:
+        try:
+            columns = pd.read_csv(
+                path, sep="\t" if path.suffix.casefold() == ".txt" else ",", nrows=0
+            ).columns
+        except pd.errors.EmptyDataError:
+            return False
+    names = {str(c).strip().casefold().replace("_", "") for c in columns}
+    return bool(names & {"mag", "magnt", "totalfieldnt", "fieldnt"})
 
 
 def _unique_files(roots: Sequence[Path]):
@@ -412,6 +430,47 @@ def read_export(path: Path):
             low_memory=False,
         )
     return normalize_survey_frame(frame, source_name=path.stem)
+
+
+def measured_field_columns(frame):
+    """Validate measured-field aliases and declared units before any adapter renames them."""
+    import numpy as np
+    import pandas as pd
+
+    raw = frame
+    aliases = {str(c).strip().casefold().replace("_", ""): c for c in raw}
+    if not any(k in aliases for k in ("mag", "magnt", "totalfieldnt", "fieldnt")):
+        raise MagneticCampaignError(
+            "magnetic observations require a measured total field column in nT"
+        )
+    field_columns = [
+        aliases[k] for k in ("mag", "magnt", "totalfieldnt", "fieldnt") if k in aliases
+    ]
+    if len(field_columns) > 1:
+        first = pd.to_numeric(raw[field_columns[0]], errors="coerce").to_numpy(float)
+        for name in field_columns[1:]:
+            if not np.allclose(
+                first,
+                pd.to_numeric(raw[name], errors="coerce").to_numpy(float),
+                rtol=0,
+                atol=1e-8,
+                equal_nan=True,
+            ):
+                raise MagneticCampaignError("conflicting measured total field columns")
+    unit_column = aliases.get("magunit")
+    if (
+        unit_column is not None
+        and any(str(c).strip().casefold().replace("_", "").endswith("nt") for c in field_columns)
+        and not raw[unit_column]
+        .astype("string")
+        .str.strip()
+        .str.casefold()
+        .eq("nt")
+        .fillna(False)
+        .all()
+    ):
+        raise MagneticCampaignError("magnetic unit declaration conflicts with a field named in nT")
+    return field_columns
 
 
 def normalize_survey_frame(frame, *, source_name: str):

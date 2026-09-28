@@ -627,6 +627,7 @@ def _run_converter(converter: Path, source: Path, output: Path, rate_hz: int) ->
             text=True,
             timeout=600,
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if completed.returncode != 0 or not staged.is_file():
             detail = (completed.stderr or completed.stdout or "no converter message").strip()
@@ -700,17 +701,22 @@ def _survey_axis(
     angles: list[np.ndarray] = []
     weights: list[np.ndarray] = []
     for frame in gps_frames.values():
-        usable = frame.dropna(subset=["Latitude", "Longitude", "SpeedOverGround"])
+        usable = frame.dropna(subset=["timestamp", "Latitude", "Longitude", "SpeedOverGround"])
         if len(usable) < 2:
             continue
         x, y = transformer.transform(usable["Longitude"], usable["Latitude"])
         dx = np.diff(x)
         dy = np.diff(y)
         distance = np.hypot(dx, dy)
+        elapsed = usable["timestamp"].diff().dt.total_seconds().to_numpy()[1:]
         speed = usable["SpeedOverGround"].iloc[1:].to_numpy(dtype=float)
+        # Navigation may be 1 Hz even when magnetic readings are 10 Hz. A fixed
+        # step-length cutoff biases the axis toward slow turns on faster flights.
         keep = (
-            (distance >= 0.5)
-            & (distance <= 6.0)
+            (elapsed > 0)
+            & (elapsed <= 14.0)
+            & (distance >= 0.5)
+            & (distance <= np.maximum(elapsed, 0.0) * 25.0)
             & _between(
                 speed,
                 settings.production_speed_min_knots,
@@ -888,11 +894,9 @@ def _production_observations(
 ):
     import geopandas as gpd
     import pandas as pd
-    from pyproj import Transformer
 
     from mining_pipeline.core.magnetics.navigation import interpolate_navigation_speed
 
-    transformer = Transformer.from_crs(4326, target_epsg, always_xy=True)
     frames = {name: interpolate_navigation_speed(frame) for name, frame in frames.items()}
     selected: list[Any] = []
     for line in lines.itertuples():
@@ -935,7 +939,15 @@ def _production_observations(
         return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
             columns=["geometry"], geometry="geometry", crs=f"EPSG:{target_epsg}"
         )
-    frame = pd.concat(selected, ignore_index=True)
+    return _observation_frame(pd.concat(selected, ignore_index=True), target_epsg)
+
+
+def _observation_frame(frame, target_epsg):
+    import geopandas as gpd
+    from pyproj import Transformer
+
+    frame = frame.copy()
+    transformer = Transformer.from_crs(4326, target_epsg, always_xy=True)
     x, y = transformer.transform(
         frame["Longitude"].to_numpy(dtype=float),
         frame["Latitude"].to_numpy(dtype=float),
@@ -969,6 +981,14 @@ def _production_observations(
     keep.extend(
         column
         for column in (
+            "source_id",
+            "source_record",
+            "normalization_valid",
+            "mag_valid_recorded",
+            "vertical_reference",
+            "field_kind",
+            "correction_history",
+            "instrument_id",
             "CompassX",
             "CompassY",
             "CompassZ",
@@ -1166,13 +1186,32 @@ def _crossover_qa(frames, gps_frames, lines, observations, target_epsg, settings
     )
 
 
+def _buffer_survey_paths(geometries, distance_m):
+    from shapely import get_parts, union_all
+    from shapely.geometry import LineString
+
+    buffers = []
+    for part in get_parts(np.array(geometries, dtype=object, copy=True)):
+        if part.geom_type == "LineString" and len(part.coords) > 512:
+            coordinates = np.asarray(part.coords)
+            # Buffering the union of overlapping subpaths preserves the survey footprint
+            # without constructing one enormous self-intersection graph for a winding flight.
+            buffers.extend(
+                LineString(coordinates[start : start + 512]).buffer(distance_m)
+                for start in range(0, len(coordinates) - 1, 511)
+            )
+        else:
+            buffers.append(part.buffer(distance_m))
+    return union_all(buffers)
+
+
 def _coverage_layers(lines, boundary_union, settings):
     import geopandas as gpd
 
     rows: list[dict[str, Any]] = []
     gap_rows: list[dict[str, Any]] = []
     for block_id, block_lines in lines.groupby("block_id"):
-        buffered = _union_all(block_lines.geometry.buffer(settings.line_buffer_m))
+        buffered = _buffer_survey_paths(block_lines.geometry, settings.line_buffer_m)
         geometry = buffered.intersection(boundary_union)
         if geometry.is_empty:
             # A block flown wholly outside the licence contributes no in-licence coverage.
@@ -1205,7 +1244,7 @@ def _coverage_layers(lines, boundary_union, settings):
         geometry="geometry",
         crs=lines.crs,
     )
-    envelope = _union_all(lines.geometry).convex_hull.intersection(boundary_union)
+    envelope = _union_all(lines.geometry.convex_hull).convex_hull.intersection(boundary_union)
     uncovered = envelope.difference(_union_all(coverage.geometry)) if len(coverage) else envelope
     if not uncovered.is_empty:
         gap_rows.append(

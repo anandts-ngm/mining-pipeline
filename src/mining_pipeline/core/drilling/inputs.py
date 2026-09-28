@@ -31,6 +31,7 @@ def planner_identity():
             "mining_pipeline.core.drilling.evidence",
             "mining_pipeline.core.drilling.integrated_evidence",
             "mining_pipeline.core.drilling.scope",
+            "mining_pipeline.core.drilling.design_comparison",
             "mining_pipeline.core.terrain_sampling",
         )
     )
@@ -92,6 +93,8 @@ def source_records(spec, *, resolve):
         add(value, "magnetic_campaign_manifest")
     for value in spec.get("magnetic_source_files", []):
         add(value, "selected magnetic acquisition")
+    for value in spec.get("comparison_sources", []):
+        add(value, "drill design comparison source")
     manifests = [
         (value, "source_path") for value in spec.get("magnetic_campaign_manifests", {}).values()
     ]

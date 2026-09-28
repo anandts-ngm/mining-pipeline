@@ -764,7 +764,8 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
     assert "floorGrid" in html and "Model floor:" in html and "m below ground" in html
     # Magnetisation arrows are no longer the drill-hole colour.
     assert "cyan arrow" in html and "purple arrow" not in html
-    assert "Drag: free rotation" in html and "R: reset view" in html
+    assert "Left-drag: rotate" in html and "R: reset view" in html
+    assert "Right-drag / Shift-drag / middle-drag: pan" in html
     # An unterminated template literal once killed the whole page, so the script is checked.
     scripts = re.findall(
         r"<script(?![^>]*(?:src=|type=\"application/json\"))[^>]*>(.*?)</script>", html, re.S

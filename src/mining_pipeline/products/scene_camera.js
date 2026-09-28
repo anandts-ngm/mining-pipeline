@@ -1,58 +1,35 @@
 /* Camera coordinates are relative to the scene origin, in displayed metres. */
 const SceneCamera = (() => {
     const FOV = 0.7;
-    function multiply(a, b) {
-        return [
-            a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],
-            a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0],
-            a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3],
-            a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]
-        ];
-    }
     function create(span) {
         if (!Number.isFinite(span) || span <= 0) throw Error('Camera span must be positive');
-        let rotation, target, distance;
+        let yaw, pitch, panX, panY, distance;
         function reset() {
-            rotation = multiply([Math.sin(-0.45),0,0,Math.cos(-0.45)], [0,0,Math.sin(0.3),Math.cos(0.3)]);
-            target = [0,0,0]; distance = span*1.6;
+            yaw=0.6;pitch=0.9;panX=0;panY=0;distance=span*1.6;
         }
-        function turn(x, y, z, angle) {
-            const length = Math.hypot(x,y,z);
-            if (!length || !Number.isFinite(angle)) return;
-            const s = Math.sin(angle/2)/length;
-            const next = multiply([x*s,y*s,z*s,Math.cos(angle/2)], rotation);
-            const norm = Math.hypot(...next);
-            rotation = next.map(value => value/norm);
+        function rotate(dx, dy) {
+            if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+            yaw+=dx*0.01;
+            pitch=Math.max(-1.5707,Math.min(1.5707,pitch+dy*0.01));
         }
-        function rotate(dx, dy, height) {
-            turn(dy,dx,0,Math.hypot(dx,dy)*2*Math.PI/Math.max(height,1));
-        }
-        function roll(dx, height) { turn(0,0,1,dx*2*Math.PI/Math.max(height,1)); }
         function view() {
-            const [x,y,z,w] = rotation;
-            const m = [
-                1-2*(y*y+z*z),2*(x*y+z*w),2*(x*z-y*w),0,
-                2*(x*y-z*w),1-2*(x*x+z*z),2*(y*z+x*w),0,
-                2*(x*z+y*w),2*(y*z-x*w),1-2*(x*x+y*y),0,
-                0,0,0,1
+            const c=Math.cos(yaw),s=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
+            return [
+                c,cp*s,-sp*s,0,-s,cp*c,-sp*c,0,0,sp,cp,0,
+                panX,panY,-distance,1
             ];
-            for (let i=0;i<3;i++) m[12+i] = -m[i]*target[0]-m[4+i]*target[1]-m[8+i]*target[2];
-            m[14] -= distance;
-            return m;
         }
-        function pan(dx, dy, height) {
-            const units = 2*distance*Math.tan(FOV/2)/Math.max(height,1), m = view();
-            // Move the orbit centre too: the point under the centre stays there on the next rotation.
-            target = target.map((value,i) => value-dx*units*m[i*4]+dy*units*m[i*4+1]);
+        function pan(dx, dy) {
+            if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+            panX+=dx*distance*0.0015;panY-=dy*distance*0.0015;
         }
         function zoom(delta, mode=0, height=1) {
             const pixels = delta*(mode===1?16:mode===2?height:1);
             if (!Number.isFinite(pixels)) return;
-            // These guards protect floating-point arithmetic, not a viewing region or tilt range.
-            distance = Math.max(span*1e-8,Math.min(span*1e8,distance*Math.exp(Math.max(-20,Math.min(20,pixels*0.001)))));
+            distance = Math.max(span*1e-4,Math.min(span*1e4,distance*Math.exp(Math.max(-20,Math.min(20,pixels*0.001)))));
         }
         reset();
-        return {view, rotate, roll, pan, zoom, reset, get distance() { return distance; }, fov: FOV};
+        return {view, rotate, pan, zoom, reset, get distance() { return distance; }, fov: FOV};
     }
     function install(camera, canvas, labels, draw) {
         let drag = null;
@@ -81,9 +58,8 @@ const SceneCamera = (() => {
             if (!drag.moved && Math.hypot(event.clientX-drag.startX,event.clientY-drag.startY)<=4) return;
             const dx=event.clientX-drag.x,dy=event.clientY-drag.y;
             drag.x=event.clientX;drag.y=event.clientY;drag.moved=true;
-            if (drag.button===1 || drag.button===2 || event.shiftKey) camera.pan(dx,dy,canvas.clientHeight);
-            else if (event.altKey) camera.roll(dx,canvas.clientHeight);
-            else camera.rotate(dx,dy,canvas.clientHeight);
+            if (drag.button===1 || drag.button===2 || event.shiftKey) camera.pan(dx,dy);
+            else camera.rotate(dx,dy);
             draw();
         });
         window.addEventListener('pointerup',stop);

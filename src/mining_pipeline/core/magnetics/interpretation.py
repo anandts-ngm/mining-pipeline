@@ -337,9 +337,7 @@ def build_merged_field(
     if mask.any():
         distance, _index = tree.query(np.column_stack((xx[mask], yy[mask])))
         distance_m[mask] = distance
-    # Interpolating within the survey's own line spacing is what a survey is for, so only ground
-    # several line spacings from any reading counts as inferred.
-    reach = max(float(nominal_spacing_m or 0.0) * 4.0, spacing * 10.0)
+    reach, support_basis = merged_support_distance(settings, nominal_spacing_m)
     beyond = np.isfinite(distance_m) & (distance_m > reach)
     inferred = _drop_slivers(beyond, spacing)
 
@@ -354,6 +352,7 @@ def build_merged_field(
         "merged_cells_filled": int(np.isfinite(field).sum()),
         "merged_gap_cells": int(mask.sum() - np.isfinite(field).sum()),
         "merged_inferred_beyond_m": reach,
+        "merged_support_distance_basis": support_basis,
         "merged_inferred_area_ha": float(beyond.sum() * spacing * spacing / 1e4),
         "merged_inferred_marked_area_ha": float(inferred.sum() * spacing * spacing / 1e4),
         "merged_max_distance_to_reading_m": (
@@ -372,6 +371,18 @@ def build_merged_field(
         "reduced": reduced,
         "metrics": metrics,
     }
+
+
+def merged_support_distance(settings: CampaignSettings, nominal_spacing_m=None):
+    if settings.map_support_distance_m is not None:
+        return settings.map_support_distance_m, "configured maximum distance to a measurement bin"
+    if settings.survey_selection == "all_valid":
+        return max(settings.line_buffer_m, settings.grid_spacing_m), (
+            "acquisition coverage buffer; whole-path centroids are not flight-line spacing"
+        )
+    return max(float(nominal_spacing_m or 0) * 4, settings.grid_spacing_m * 10), (
+        "four production-line spacings, with a ten-grid-cell minimum"
+    )
 
 
 def _drop_slivers(

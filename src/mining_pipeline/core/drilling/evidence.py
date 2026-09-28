@@ -30,6 +30,7 @@ class Volume:
     doi_threshold: float | None = None
     normalized_rms: float | None = None
     fit_assessment: dict | None = None
+    support_masks: dict[str, np.ndarray] | None = None
 
     @cached_property
     def centres(self):
@@ -78,19 +79,35 @@ def read_volume(spec, *, terrain, settings, ip_lines=None):
         settings.maximum_target_depth_m,
         float(spec.get("core_depth_m", settings.maximum_target_depth_m)),
     )
-    valid = np.isfinite(value) & (depth > 0) & (depth <= maximum_depth)
+    support_masks = {
+        "finite_value": np.isfinite(value),
+        "below_surface": np.isfinite(depth) & (depth > 0),
+        "within_depth_limit": np.isfinite(depth) & (depth <= maximum_depth),
+    }
+    valid = (
+        support_masks["finite_value"]
+        & support_masks["below_surface"]
+        & support_masks["within_depth_limit"]
+    )
     if spec.get("planning_area") is not None:
         from shapely import intersects_xy
 
-        valid &= intersects_xy(spec["planning_area"], centres[:, 0], centres[:, 1])
+        support_masks["within_planning_area"] = intersects_xy(
+            spec["planning_area"], centres[:, 0], centres[:, 1]
+        )
+        valid &= support_masks["within_planning_area"]
     if "in_core" in mesh.cell_data:
-        valid &= np.asarray(mesh["in_core"], bool)
+        support_masks["within_model_core"] = np.asarray(mesh["in_core"], bool)
+        valid &= support_masks["within_model_core"]
     else:
         # Bound padding by the model's configured depth and horizontal acquisition footprint.
         if spec.get("footprint") is not None:
             from shapely import intersects_xy
 
-            valid &= intersects_xy(spec["footprint"], centres[:, 0], centres[:, 1])
+            support_masks["within_footprint"] = intersects_xy(
+                spec["footprint"], centres[:, 0], centres[:, 1]
+            )
+            valid &= support_masks["within_footprint"]
     requested_doi = spec.get("doi_columns", [])
     missing_doi = set(requested_doi) - set(mesh.cell_data)
     if missing_doi:
@@ -101,7 +118,8 @@ def read_volume(spec, *, terrain, settings, ip_lines=None):
     doi_threshold = float(spec.get("doi_threshold", settings.doi_threshold))
     for column in doi_columns:
         doi = np.asarray(mesh[column], float)
-        valid &= np.isfinite(doi) & (doi <= doi_threshold)
+        support_masks[column + "_passes"] = np.isfinite(doi) & (doi <= doi_threshold)
+        valid &= support_masks[column + "_passes"]
     if spec["family"] == "ip" and len(doi_columns) != 2:
         raise UnsupportedVolumeError("joint IP targeting requires both DC and conditional IP DOI")
     if "sensitivity" in mesh.cell_data:
@@ -109,11 +127,15 @@ def read_volume(spec, *, terrain, settings, ip_lines=None):
         finite = sensitivity[valid & np.isfinite(sensitivity) & (sensitivity > 0)]
         if not len(finite):
             raise UnsupportedVolumeError(f"no finite sensitivity in {path}")
-        valid &= np.isfinite(sensitivity) & (sensitivity >= np.percentile(finite, 25))
+        support_masks["sensitivity_passes"] = np.isfinite(sensitivity) & (
+            sensitivity >= np.percentile(finite, 25)
+        )
+        valid &= support_masks["sensitivity_passes"]
     if ip_lines is not None and spec["family"] == "ip":
-        valid &= (
+        support_masks["near_ip_line"] = (
             distance(points(centres[:, 0], centres[:, 1]), ip_lines) <= settings.ip_line_distance_m
         )
+        valid &= support_masks["near_ip_line"]
     if not valid.any():
         raise UnsupportedVolumeError(f"no supported model cells in {path}")
     threshold = float(np.percentile(value[valid], settings.target_percentile))
@@ -131,6 +153,7 @@ def read_volume(spec, *, terrain, settings, ip_lines=None):
         doi_threshold if doi_columns else None,
         fit,
         quality,
+        support_masks,
     )
 
 

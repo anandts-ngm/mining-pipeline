@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 from pathlib import Path
 
 import numpy as np
@@ -40,7 +39,33 @@ _ALIASES = {
     "ggasentence": "GgaSentence",
     "rmcsentenc": "RmcSentence",
     "rmcsentence": "RmcSentence",
+    "line_id": "line_id",
+    "block_id": "block_id",
+    "line_kind": "line_kind",
+    "instrument_id": "instrument_id",
+    "field_kind": "field_kind",
+    "mag_unit": "mag_unit",
+    "uncertainty_nt": "uncertainty_nt",
+    "vertical_reference": "vertical_reference",
+    "correction_history": "correction_history",
 }
+
+for _channel in (
+    "CompassX",
+    "CompassY",
+    "CompassZ",
+    "GyroscopeX",
+    "GyroscopeY",
+    "GyroscopeZ",
+    "AccelerometerX",
+    "AccelerometerY",
+    "AccelerometerZ",
+    "ImuTemperature",
+    "Hdop",
+    "FixQuality",
+    "SatellitesUsed",
+):
+    _ALIASES[_channel.casefold()] = _channel
 
 
 def survey_layers(path):
@@ -80,13 +105,20 @@ def fingerprint(path):
 
 
 def read_points(path):
+    from mining_pipeline.core.magnetics.acquisition import measured_field_columns
+
     frames = []
     for layer in survey_layers(path):
         fields = pyogrio.read_info(path, layer=layer)["fields"]
         columns = [f for f in fields if str(f).casefold() in _ALIASES]
-        frame = pyogrio.read_dataframe(path, layer=layer, columns=columns)
+        frame = pyogrio.read_dataframe(path, layer=layer, columns=columns, fid_as_index=True)
+        frame["point_record"] = frame.index.astype(str)
         if frame.crs is None:
             raise MagneticCampaignError(f"magnetic points have no CRS: {path}:{layer}")
+        frame["source_crs"] = str(frame.crs)
+        field_columns = measured_field_columns(frame)
+        frame = frame.drop(columns=field_columns[1:])
+        columns = [c for c in columns if c not in field_columns[1:]]
         frame = frame.rename(columns={c: _ALIASES[str(c).casefold()] for c in columns})
         locations = frame.to_crs(4326)
         frame["Latitude"], frame["Longitude"] = locations.geometry.y, locations.geometry.x
@@ -229,33 +261,9 @@ def load_frames(paths, native_frames, labels):
 
 
 def survey_axis(frame, settings):
-    from pyproj import Transformer
+    from mining_pipeline.core.magnetic_processing import MagneticProcessingError, _survey_axis
 
-    usable = frame.dropna(subset=["timestamp", "Latitude", "Longitude", "SpeedOverGround"])
-    x, y = Transformer.from_crs(4326, settings.target_epsg, always_xy=True).transform(
-        usable.Longitude, usable.Latitude
-    )
-    dx, dy = np.diff(x), np.diff(y)
-    distance = np.hypot(dx, dy)
-    dt = usable.timestamp.diff().dt.total_seconds().to_numpy()[1:]
-    speed = usable.SpeedOverGround.to_numpy()[1:]
-    keep = (
-        (dt > 0)
-        & (dt <= 14)
-        & (distance >= 0.5)
-        & (distance <= np.maximum(dt, 0) * 25)
-        & (speed >= settings.production_speed_min_knots)
-        & (speed <= settings.production_speed_max_knots)
-    )
-    if not keep.any():
-        raise MagneticCampaignError("magnetic points have no moving survey observations")
-    angles = 2 * np.arctan2(dx[keep], dy[keep])
-    return (
-        math.degrees(
-            math.atan2(
-                np.sum(distance[keep] * np.sin(angles)), np.sum(distance[keep] * np.cos(angles))
-            )
-            / 2
-        )
-        % 180
-    )
+    try:
+        return _survey_axis({"points": frame}, settings.target_epsg, settings)
+    except MagneticProcessingError as exc:
+        raise MagneticCampaignError("magnetic points have no moving survey observations") from exc
