@@ -49,6 +49,8 @@ dependencies = [
 # Phase 02 degrades gracefully (notes instead of outputs) when these are absent.
 dem = ["whitebox>=2.3", "scikit-image>=0.22"]
 documents = ["pypdfium2>=4.30,<6", "Pillow>=10,<13"]
+core-photos = ["Pillow>=10,<13"]
+core-vision = ["Pillow>=10,<13", "torch==2.14.0", "transformers==5.17.0"]
 # LAS/LAZ header and CRS inspection is core; decoding compressed points needs lazrs.
 pointcloud = ["lazrs>=0.8,<0.9"]
 magnetics = [
@@ -91,6 +93,14 @@ dev = [
 
 [project.scripts]
 mining-pipeline = "mining_pipeline.cli:app"
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mining_pipeline"]

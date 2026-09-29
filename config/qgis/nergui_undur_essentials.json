@@ -2,42 +2,56 @@
   "title": "Nergui Undur - essential evidence and proposals",
   "layers": [
     {
-      "source": "15_Updated_Trench_Drill/Drill_Programme.gpkg|layername=planned_collar|subset=\"stage\" = 'INITIAL'",
+      "source": "17_Updated_Trench_Drill/Drill_Programme.gpkg|layername=committed_collar",
+      "source_name": "Committed drill collars | recorded design",
+      "name": "DDH-01 collar | retained design",
+      "group": "01 Committed drilling",
+      "visible": true
+    },
+    {
+      "source": "17_Updated_Trench_Drill/Drill_Programme.gpkg|layername=committed_trace",
+      "source_name": "Committed drill paths | recorded design",
+      "name": "DDH-01 path | retained design",
+      "group": "01 Committed drilling",
+      "visible": true
+    },
+    {
+      "source": "17_Updated_Trench_Drill/Drill_Programme.gpkg|layername=planned_collar|subset=\"stage\" = 'INITIAL'",
       "source_name": "Initial collars (grid azimuth, dip, depth in attributes)",
       "name": "Initial drill collars",
       "group": "01 Proposals",
       "visible": true
     },
     {
-      "source": "15_Updated_Trench_Drill/Drill_Programme.gpkg|layername=planned_trace|subset=\"stage\" = 'INITIAL'",
+      "source": "17_Updated_Trench_Drill/Drill_Programme.gpkg|layername=planned_trace|subset=\"stage\" = 'INITIAL'",
       "source_name": "Initial hole paths",
       "name": "Initial drill paths",
       "group": "01 Proposals",
       "visible": true
     },
     {
-      "source": "15_Updated_Trench_Drill/Drill_Programme.gpkg|layername=planned_collar|subset=\"stage\" = 'RESERVE'",
+      "source": "17_Updated_Trench_Drill/Drill_Programme.gpkg|layername=planned_collar|subset=\"stage\" = 'RESERVE'",
       "source_name": "Reserve collars (grid azimuth, dip, depth in attributes)",
       "name": "Reserve drill collars",
       "group": "01 Proposals",
       "visible": false
     },
     {
-      "source": "15_Updated_Trench_Drill/Drill_Programme.gpkg|layername=planned_trace|subset=\"stage\" = 'RESERVE'",
+      "source": "17_Updated_Trench_Drill/Drill_Programme.gpkg|layername=planned_trace|subset=\"stage\" = 'RESERVE'",
       "source_name": "Reserve hole paths",
       "name": "Reserve drill paths",
       "group": "01 Proposals",
       "visible": false
     },
     {
-      "source": "15_Updated_Trench_Drill/Exploration_Programme.gpkg|layername=planned_trench",
+      "source": "17_Updated_Trench_Drill/Exploration_Programme.gpkg|layername=planned_trench",
       "source_name": "Proposed exploration trenches",
       "name": "Proposed trenches",
       "group": "01 Proposals",
       "visible": true
     },
     {
-      "source": "15_Updated_Trench_Drill/Drill_Programme.gpkg|layername=licence_boundary",
+      "source": "17_Updated_Trench_Drill/Drill_Programme.gpkg|layername=licence_boundary",
       "source_name": "Licence boundary",
       "name": "Licence boundary",
       "group": "02 Boundaries",
@@ -58,7 +72,7 @@
       "visible": false
     },
     {
-      "source": "15_Updated_Trench_Drill/Drill_Programme.gpkg|layername=geochemistry_sample",
+      "source": "17_Updated_Trench_Drill/Drill_Programme.gpkg|layername=geochemistry_sample",
       "source_name": "Geochemistry - located laboratory / pXRF samples",
       "name": "Laboratory and pXRF samples",
       "group": "03 Samples and history",
@@ -72,14 +86,14 @@
       "visible": false
     },
     {
-      "source": "15_Updated_Trench_Drill/Drill_Programme.gpkg|layername=ip_lines",
+      "source": "17_Updated_Trench_Drill/Drill_Programme.gpkg|layername=ip_lines",
       "source_name": "IP acquired lines",
       "name": "Acquired IP lines",
       "group": "04 Survey coverage",
       "visible": false
     },
     {
-      "source": "15_Updated_Trench_Drill/Drill_Programme.gpkg|layername=magnetic_lines",
+      "source": "17_Updated_Trench_Drill/Drill_Programme.gpkg|layername=magnetic_lines",
       "source_name": "Magnetic acquired lines",
       "name": "Magnetic survey paths",
       "group": "04 Survey coverage",
@@ -247,16 +261,16 @@
       "visible": false
     },
     {
-      "source": "15_Updated_Trench_Drill/Model_Surfaces.gpkg|layername=model_surface|subset=\"name\" = 'Full model | block_MAG_B01 mvi_amplitude p90 (>= 0.003791 SI (0.179 A/m))'",
-      "source_name": "Full model | block_MAG_B01 mvi_amplitude p90 (>= 0.003791 SI (0.179 A/m))",
+      "source": "17_Updated_Trench_Drill/Model_Surfaces.gpkg|layername=model_surface|subset=\"name\" = 'Full model | block_GROUND_B01 mvi_amplitude p90 (>= 0.01918 SI (0.904 A/m))'",
+      "source_name": "Full model | block_GROUND_B01 mvi_amplitude p90 (>= 0.01918 SI (0.904 A/m))",
       "name": "MVI bodies - p90",
       "group": "08 3D models",
       "visible": false,
       "subset": "\"quantity\" = 'mvi_amplitude' AND \"name\" LIKE 'Full model%' AND \"name\" LIKE '% p90%'"
     },
     {
-      "source": "15_Updated_Trench_Drill/Model_Surfaces.gpkg|layername=model_surface|subset=\"name\" = 'Full model | IP_3D chargeability p90 (>= 16.7 mV/V)'",
-      "source_name": "Full model | IP_3D chargeability p90 (>= 16.7 mV/V)",
+      "source": "17_Updated_Trench_Drill/Model_Surfaces.gpkg|layername=model_surface|subset=\"name\" = 'Full model | IP_3D chargeability p90 (>= 14.7 mV/V)'",
+      "source_name": "Full model | IP_3D chargeability p90 (>= 14.7 mV/V)",
       "name": "IP bodies - p90",
       "group": "08 3D models",
       "visible": false,
@@ -270,7 +284,7 @@
       "visible": false
     },
     {
-      "source": "15_Updated_Trench_Drill/Terrain.tif",
+      "source": "17_Updated_Trench_Drill/Terrain.tif",
       "source_name": "Terrain",
       "name": "Terrain elevation",
       "group": "09 Terrain and imagery",
@@ -279,6 +293,8 @@
   ],
   "themes": {
     "Planning": [
+      "DDH-01 collar | retained design",
+      "DDH-01 path | retained design",
       "Initial drill collars",
       "Initial drill paths",
       "Proposed trenches",
@@ -286,6 +302,8 @@
       "Airborne RTP (nT)"
     ],
     "Magnetics - TMI": [
+      "DDH-01 collar | retained design",
+      "DDH-01 path | retained design",
       "Initial drill collars",
       "Initial drill paths",
       "Proposed trenches",
@@ -293,6 +311,8 @@
       "Merged TMI anomaly (nT)"
     ],
     "Magnetics - RTP": [
+      "DDH-01 collar | retained design",
+      "DDH-01 path | retained design",
       "Initial drill collars",
       "Initial drill paths",
       "Proposed trenches",
@@ -300,6 +320,8 @@
       "Airborne RTP (nT)"
     ],
     "Geology": [
+      "DDH-01 collar | retained design",
+      "DDH-01 path | retained design",
       "Initial drill collars",
       "Initial drill paths",
       "Proposed trenches",

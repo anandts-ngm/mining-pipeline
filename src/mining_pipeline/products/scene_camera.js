@@ -3,9 +3,9 @@ const SceneCamera = (() => {
     const FOV = 0.7;
     function create(span) {
         if (!Number.isFinite(span) || span <= 0) throw Error('Camera span must be positive');
-        let yaw, pitch, panX, panY, distance;
+        let yaw, pitch, target, distance;
         function reset() {
-            yaw=0.6;pitch=0.9;panX=0;panY=0;distance=span*1.6;
+            yaw=0.6;pitch=0.9;target=[0,0,0];distance=span*1.6;
         }
         function rotate(dx, dy) {
             if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
@@ -16,12 +16,17 @@ const SceneCamera = (() => {
             const c=Math.cos(yaw),s=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
             return [
                 c,cp*s,-sp*s,0,-s,cp*c,-sp*c,0,0,sp,cp,0,
-                panX,panY,-distance,1
+                -(c*target[0]-s*target[1])||0,
+                -(cp*s*target[0]+cp*c*target[1]+sp*target[2])||0,
+                sp*s*target[0]+sp*c*target[1]-cp*target[2]-distance,1
             ];
         }
         function pan(dx, dy) {
             if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
-            panX+=dx*distance*0.0015;panY-=dy*distance*0.0015;
+            const m=view(), x=dx*distance*0.0015, y=-dy*distance*0.0015;
+            // Panning moves the world-space orbit pivot, so close-up rotation keeps
+            // the inspected location centred instead of swinging about the licence origin.
+            target=target.map((value,i)=>value-m[i*4]*x-m[i*4+1]*y);
         }
         function zoom(delta, mode=0, height=1) {
             const pixels = delta*(mode===1?16:mode===2?height:1);

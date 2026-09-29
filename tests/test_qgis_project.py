@@ -11,6 +11,7 @@ import pytest
 
 from mining_pipeline.products import remote_sensing_project
 from mining_pipeline.products.qgis_project import (
+    Line3DStyle,
     Point3DColorRule,
     Point3DStyle,
     Polygon3DStyle,
@@ -29,6 +30,66 @@ from mining_pipeline.products.qgis_project import (
     rgb_style,
     write_layered_qgz,
 )
+
+
+@pytest.mark.parametrize("geometry", ["LineString", "MultiLineString"])
+def test_drill_trace_3d_renderer_uses_vertex_elevations_and_simple_lines(tmp_path, geometry):
+    project = write_layered_qgz(
+        tmp_path / "drills.qgz",
+        epsg=32649,
+        title="Drill traces",
+        layers=[
+            QgzLayer(
+                name="Drill",
+                source="drills.gpkg|layername=trace",
+                geometry=geometry,
+                line_3d_style=Line3DStyle(width_px=1.5),
+            )
+        ],
+    )
+    layer = _project_xml(project).find("./projectlayers/maplayer")
+    assert layer is not None and layer.get("wkbType") == geometry + "Z"
+    data = layer.find("renderer-3d/symbol/data")
+    assert data is not None and data.get("simple-lines") == "1"
+    assert data.get("alt-clamping") == "absolute" and data.get("alt-binding") == "vertex"
+    assert data.get("extrusion-height") == "0" and data.get("width") == "1.5"
+    for value in (0, -1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="width"):
+            Line3DStyle(width_px=value)
+    with pytest.raises(ValueError, match="vector line"):
+        write_layered_qgz(
+            tmp_path / "invalid.qgz",
+            epsg=32649,
+            title="Invalid",
+            layers=[
+                QgzLayer(
+                    name="Point", source="p.gpkg", geometry="Point", line_3d_style=Line3DStyle()
+                )
+            ],
+        )
+
+
+@pytest.mark.parametrize("resampling", ["bilinear", "nearest"])
+def test_continuous_raster_resampling_is_explicit_and_can_preserve_cells(tmp_path, resampling):
+    project = write_layered_qgz(
+        tmp_path / "field.qgz",
+        epsg=32649,
+        title="Continuous field",
+        layers=[
+            QgzLayer(
+                name="RTP",
+                source="rtp.tif",
+                geometry="Raster",
+                provider="gdal",
+                raster_style=pseudocolor_style(-100, 100, ramp="spectral", resampling=resampling),
+            )
+        ],
+    )
+    sampler = _project_xml(project).find("./projectlayers/maplayer/pipe/rasterresampler")
+    assert sampler is not None
+    expected = "bilinear" if resampling == "bilinear" else None
+    assert sampler.get("zoomedInResampler") == sampler.get("zoomedOutResampler") == expected
+    assert pseudocolor_style(0, 1, ramp="spectral").resampling == "bilinear"
 
 
 def test_duplicate_display_names_keep_distinct_layers_and_references(tmp_path):

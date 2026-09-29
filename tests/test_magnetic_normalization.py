@@ -49,6 +49,32 @@ def test_independent_tabular_survey_is_not_discarded_beside_native(tmp_path):
     assert additional not in inputs.ignored
 
 
+def test_binary_flight_log_does_not_abort_magnetic_discovery(tmp_path):
+    log = tmp_path / "DJIFlightRecord_2026-09-27.txt"
+    log.write_bytes(b"\x00\x01\x02\xb4\x00\x00flight record")
+    readings = tmp_path / "survey.csv"
+    survey().to_csv(readings, index=False)
+    inputs = acquisition.discover_campaign(tmp_path)
+    assert inputs.survey == (readings,)
+    assert log in inputs.ignored
+
+
+def test_supplied_converter_export_preserves_rows_with_unquoted_nmea(tmp_path):
+    from mining_pipeline.core.magnetics.normalization import normalize_source
+
+    path = tmp_path / "supplied.csv"
+    path.write_text(
+        "Counter,Date,Time,Latitude,Longitude,Mag,MagValid,LocationSource,GgaSentence,RmcSentence\n"
+        "1,2026/09/27,08:00:00.100,49.2,113.5,58001,1,I,,\n"
+        "2,2026/09/27,08:00:00.200,49.2,113.5,58002,1,G,'$GNGGA,080000,4912.0,N','$GNRMC,080000,A'\n",
+        encoding="utf8",
+    )
+    result = normalize_source(path)
+    assert result.observations.mag_nt.tolist() == [58001, 58002]
+    assert result.observations.location_source.tolist() == ["I", "G"]
+    assert result.observations.counter.tolist() == [1, 2]
+
+
 @pytest.mark.parametrize("extension", ["csv", "parquet", "gpkg"])
 def test_adapters_preserve_observations_and_quality_flags(tmp_path, extension):
     from mining_pipeline.core.magnetics.normalization import normalize_source

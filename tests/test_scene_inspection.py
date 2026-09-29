@@ -1,6 +1,7 @@
 """Scene details preserve missing measurements and select the rendered geometry."""
 
 import base64
+import copy
 import html
 import json
 import os
@@ -43,8 +44,14 @@ camera.pan(120,-30,800);
 const after=screen(camera.view(),[0,0,0]);
 assert.ok(after[0]>before[0]&&after[1]<before[1]);
 close(camera.view().slice(0,12),initial.slice(0,12));
-const pan=camera.view().slice(12,14);
-camera.rotate(130,30,800);close(camera.view().slice(12,14),pan);
+// The world point at the viewport centre remains the orbit pivot after panning,
+// including at a distance tiny relative to the original scene extent.
+const panned=camera.view(), translation=[panned[12],panned[13],panned[14]+camera.distance];
+const pivot=[0,1,2].map(i=>-[0,1,2].reduce((sum,j)=>sum+panned[i*4+j]*translation[j],0));
+close(transform(panned,pivot),[0,0,-camera.distance]);
+camera.zoom(-7000);
+camera.rotate(130,30,800);
+close(transform(camera.view(),pivot),[0,0,-camera.distance]);
 camera.reset();camera.zoom(3,1,800);const lineDistance=camera.distance;
 camera.reset();camera.zoom(48,0,800);close([camera.distance],[lineDistance]);
 camera.reset();camera.zoom(1,2,800);const pageDistance=camera.distance;
@@ -129,6 +136,13 @@ const rows=Object.fromEntries(planned.rows);
 assert.equal(rows.Azimuth,'0 °');
 assert.equal(rows.Dip,'-60 °');
 assert.equal(Object.fromEntries(planned.sections[0].rows)['Vertical depth'],'181.9 m');
+const committed=SceneInspection.drillDetails({id:'DDH-01',kind:'proposed',stage:'COMMITTED',depth_m:200,reported_depth_m:40,target_intercept_from_m:100,target_intercept_to_m:160,model_intervals:[{model:'IP_3D',quantity:'chargeability',from_m:80,to_m:120}]},32649);
+assert.equal(Object.fromEntries(committed.rows)['Reported drilled length'],'40 m');
+assert.ok(!Object.fromEntries(committed.rows)['Target interval'],'old design interval must not be presented as the updated forecast');
+assert.equal(committed.sections.find(s=>s.title==='Updated model intervals').table.records[0].interval,'80–120 m');
+assert.ok(committed.subtitle.includes('Committed design'));
+const empty=SceneInspection.drillDetails({kind:'proposed',model_intervals:[],target_intercept_from_m:100,target_intercept_to_m:160},32649);
+assert.ok(!Object.fromEntries(empty.rows)['Target interval'],'an empty updated model must not fall back to the old interval');
 const body=SceneInspection.bodyDetails({name:'IP',quantity:'chargeability',level:12.125,unit:'mV/V',doi_constrained_fraction:0,parts:[{part:1,volume_m3:NaN,closed:false}]},32649);
 assert.equal(Object.fromEntries(body.rows)['Threshold'],'12.125 mV/V');
 assert.equal(Object.fromEntries(body.sections[0].rows)['DOI coverage'],'0 %');
@@ -263,6 +277,101 @@ def test_reuse_existing_scene_escapes_payload_and_embeds_inspector():
     assert "SceneInspection.install" in page
 
 
+@pytest.mark.parametrize("opaque_fallback", [False, True])
+def test_transparent_shells_are_order_independent_and_preserve_opaque_depth(
+    tmp_path, opaque_fallback
+):
+    browser = next(
+        (
+            p
+            for p in [
+                shutil.which("chromium"),
+                shutil.which("google-chrome"),
+                "C:/Program Files/Google/Chrome/Application/chrome.exe",
+                "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+            ]
+            if p and Path(p).is_file()
+        ),
+        None,
+    )
+    if browser is None:
+        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
+            pytest.fail("CI requires Chromium for surface compositing tests")
+        pytest.skip("Chromium is required for rendered pixel checks")
+    scene = _scene()
+    scene["drillholes"] = []
+    scene["geology"] = []
+    first = scene["bodies"][0]
+    first["colour"] = [1, 0, 0]
+    second = copy.deepcopy(first)
+    second["colour"] = [0, 0, 1]
+    vertices = np.frombuffer(base64.b64decode(first["vertices"]), dtype="<f4").reshape(-1, 3).copy()
+    vertices[:, 2] += 5
+    second["vertices"] = base64.b64encode(vertices.tobytes()).decode()
+    scene["bodies"].append(second)
+    page = render_scene_html(scene)
+    if opaque_fallback:
+        page = page.replace(
+            "const transparency=SceneTransparency.create(gl)",
+            "gl.getExtension=(name)=>name==='OES_texture_half_float'?null:WebGLRenderingContext.prototype.getExtension.call(gl,name);const transparency=SceneTransparency.create(gl)",
+        )
+    checks = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={};
+ try {
+  showGround=showFloor=showDepths=showStrikes=false;
+  const pixels=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);return data;};
+  const first=pixels();meshes.reverse();const reversed=pixels();
+  let difference=0,painted=0;
+  for(let i=0;i<first.length;i+=4){if(first[i]>40||first[i+2]>60)painted++;for(let k=0;k<3;k++)difference=Math.max(difference,Math.abs(first[i+k]-reversed[i+k]));}
+  if(painted<100)throw Error('Blank render');
+  if(difference>2)throw Error('Shell order changes pixel colour by '+difference);
+  if(typeof transparency!=='undefined'&&transparency.supported!==EXPECTED_SUPPORTED)throw Error('Unexpected transparency capability');
+  if(typeof bodyAlpha!=='undefined'){
+   bodyAlpha=1;const a=pixels();meshes.reverse();const b=pixels();
+   if(a.some((v,i)=>Math.abs(v-b[i])>2))throw Error('Opaque depth changes with draw order');
+   if(!a.some((v,i)=>Math.abs(v-first[i])>20)&&transparency.supported)throw Error('Opacity control did not change the result');
+   bodyAlpha=.4;canvas.style.width='640px';canvas.style.height='480px';pixels();
+  }
+  if(gl.getError()!==0)throw Error('WebGL error');
+  result.passed=true;
+ }catch(e){result.error=String(e);}
+ const out=document.createElement('pre');out.id='compositing-result';out.textContent=JSON.stringify(result);document.body.append(out);
+},100));
+"""
+    page = page.replace(
+        "window.addEventListener('resize',draw);draw();",
+        checks.replace("EXPECTED_SUPPORTED", str(not opaque_fallback).lower())
+        + "window.addEventListener('resize',draw);draw();",
+    )
+    path = tmp_path / "compositing.html"
+    path.write_text(page, encoding="utf8")
+    result = subprocess.run(
+        [
+            browser,
+            "--headless",
+            "--no-sandbox",
+            "--no-first-run",
+            "--enable-unsafe-swiftshader",
+            "--use-angle=swiftshader",
+            f"--user-data-dir={tmp_path / 'browser'}",
+            "--window-size=900,700",
+            "--virtual-time-budget=3000",
+            "--dump-dom",
+            path.as_uri(),
+        ],
+        capture_output=True,
+        timeout=50,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+    )
+    match = re.search(
+        r'<pre id="compositing-result">(.*?)</pre>', result.stdout.decode("utf8", errors="replace")
+    )
+    assert match, result.stderr.decode("utf8", errors="replace")[-2000:]
+    report = json.loads(html.unescape(match.group(1)))
+    assert report == {"passed": True}, report
+
+
 def test_browser_picks_holes_and_bodies_and_respects_hidden_layers_and_drags(tmp_path):
     browser = next(
         (
@@ -282,6 +391,30 @@ def test_browser_picks_holes_and_bodies_and_respects_hidden_layers_and_drags(tmp
         pytest.skip("A local Chromium browser is needed for WebGL picking")
     scene = _scene()
     attack = '<img src=x onerror="document.body.dataset.injected=1">'
+    scene["drillholes"].append(
+        {
+            "id": "H2",
+            "label": "H2",
+            "e": -60,
+            "n": 0,
+            "z": 100,
+            "depth_m": 200,
+            "kind": "historical",
+            "path_basis": "Vertical display assumption",
+            "logs": [
+                {
+                    "key": "cu",
+                    "label": "Copper",
+                    "unit": "%",
+                    "type": "numeric",
+                    "intervals": [
+                        {"from_m": 10, "to_m": 50, "value": 1, "sample_id": "A"},
+                        {"from_m": 50, "to_m": 90, "value": 2, "sample_id": "B"},
+                    ],
+                }
+            ],
+        }
+    )
     scene["project"] = attack
     scene["run_id"] = attack
     scene["bodies"][0]["name"] = attack
@@ -310,6 +443,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const frames=[];window.requestAnimationFrame=callback=>frames.push(callback);
  const advanceFrame=()=>frames.splice(0).forEach(callback=>callback(performance.now()));
  try{
+  check(propMesh.mode===gl.LINES && propMesh.count===2,'drill renders its centreline without a solid radius');
+  check(drillLogs.meshes.every(m=>m.mode===gl.LINES),'coloured depth intervals use the same line renderer');
   check(!document.body.dataset.injected && !document.querySelector('#hud img'), 'source labels must be text, never executable HTML');
   check(document.querySelector('#hud h1').textContent.includes('<img'), 'source labels remain readable');
   const legend=document.querySelector('#surface-legend');
@@ -374,6 +509,18 @@ window.addEventListener('load',()=>setTimeout(()=>{
   fire('pointerdown',500,400);canvas.dispatchEvent(new PointerEvent('pointercancel',{bubbles:true,pointerId:1}));
   fire('pointermove',700,500);const cancelled=project(0,0,0);
   check(Math.hypot(reset.x-cancelled.x,reset.y-cancelled.y)<.001,'cancelled drags must stop navigation');
+  const logControl=document.querySelector('#drill-log-channel'),logLegend=document.querySelector('#drill-log-legend');
+  check(logControl.value==='cu'&&logLegend.textContent.includes('1 to 2 %'),'numeric interval scale and units');
+  const intervalPoint=project(-60,0,25),gapPoint=project(-60,0,-30);
+  check(inspector.pick(intervalPoint.x,intervalPoint.y)?.key==='interval:1','pick actual lower assay interval: '+inspector.pick(intervalPoint.x,intervalPoint.y)?.key+' point '+JSON.stringify(intervalPoint));
+  inspector.inspect('interval:1');check(details.textContent.includes('50–90 m')&&details.textContent.includes('2 %'),'interval result in sidebar');
+  check(inspector.pick(gapPoint.x,gapPoint.y)?.key==='hole:1','unsampled gap remains base hole');
+  logControl.value='';logControl.dispatchEvent(new Event('change'));
+  check(details.hidden&&inspector.pick(intervalPoint.x,intervalPoint.y)?.key==='hole:1','changing channel clears stale interval selection');
+  logControl.value='cu';logControl.dispatchEvent(new Event('change'));
+  check(inspector.pick(intervalPoint.x,intervalPoint.y)?.key==='interval:1','reselect restores picking');
+  showHoles=false;draw();check(!inspector.pick(intervalPoint.x,intervalPoint.y)?.key.startsWith('interval:'),'hidden intervals cannot be selected');
+  showHoles=true;draw();check(gl.getError()===0,'interval rendering preserves GL state');
   result.passed=true;
  }catch(error){result.error=String(error);}
  const output=document.createElement('pre');output.id='inspection-result';output.textContent=JSON.stringify(result);document.body.append(output);

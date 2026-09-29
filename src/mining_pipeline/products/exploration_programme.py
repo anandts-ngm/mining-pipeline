@@ -111,11 +111,19 @@ def write_programme(
         "elements",
         "depth_basis",
     ]
+    committed = ""
+    if metadata.get("committed_hole_ids"):
+        committed = (
+            "<p>Committed drilling: "
+            + html.escape(", ".join(metadata["committed_hole_ids"]))
+            + '. Its recorded design is preserved in <a href="Committed_Drill_Collars.csv">the committed schedule</a>. '
+            + "The rankings and metre totals below cover remaining proposals.</p>"
+        )
     document = f"""<!doctype html><html lang="en"><meta charset="utf-8"><title>{html.escape(metadata["project"])}</title>
 <style>body{{font:16px/1.5 system-ui;color:#213142;max-width:1300px;margin:35px auto;padding:0 20px}}h1,h2{{color:#123b57}}table{{border-collapse:collapse;font-size:13px;width:100%}}th,td{{padding:8px;border-bottom:1px solid #ccd7df;text-align:left}}th{{background:#eaf1f6}}img{{max-width:100%}}a{{color:#0064aa}}</style>
 <h1>{html.escape(metadata["project"])}</h1><p>{metadata["initial_metres"]:.0f} m initial drilling; {metadata["reserve_metres"]:.0f} m reserves. {len(trenches)} trench lines, {trenches.length_m.sum():.0f} m in total.</p>
 <p><a href="Drill_Programme_3D.html">Interactive 3D</a> | <a href="Drill_Programme.qgz">QGIS</a> | <a href="Drill_Programme.pdf">PDF report</a> | <a href="Drill_Collars.csv">Drill schedule</a> | <a href="Trench_Schedule.csv">Trench schedule</a></p>
-<img src="Programme_Overview.png" alt="Trench and drill locations"><h2>Ranked drill holes</h2>{holes[columns].round(1).to_html(index=False, border=0)}
+{committed}<img src="Programme_Overview.png" alt="Trench and drill locations"><h2>Ranked drill holes</h2>{holes[columns].round(1).to_html(index=False, border=0)}
 <h2>Exploration trenches</h2><p>{html.escape(_trench_status(metadata, trenches))}</p>{trenches[trench_columns].round(1).to_html(index=False, border=0)}
 <p>Coordinates: EPSG:{metadata["epsg"]}. Grid azimuth clockwise from north; negative drill dip below horizontal. Hole length is downhole. Excavation depth remains unknown where cover has not been measured.</p>
 <h2>Evidence and sensitivity</h2><p>{html.escape(metadata["score"])}</p><p>Historical measurements and pXRF screening inform target ranking. Modelled intersections do not predict grades. Detailed comparisons: Historical_Evidence.csv, Ranking_Sensitivity.csv and Intersection_Scenarios.csv.</p></html>"""
@@ -424,6 +432,12 @@ def _report(output, holes, trenches, evidence, metadata, images):
     story.append(Image(str(output / images["overview"]), width=550, height=412))
     story.append(PageBreak())
     para("Drill schedule", "Heading1")
+    if metadata.get("committed_hole_ids"):
+        para(
+            f"Committed drilling: {', '.join(metadata['committed_hole_ids'])}. "
+            "The recorded design is preserved in Committed_Drill_Collars.csv. "
+            "The rankings and metre totals here cover remaining proposals."
+        )
     table(
         [["Hole", "Stage", "Easting", "Northing", "Grid az.", "Dip", "Length m", "Vertical m"]]
         + [

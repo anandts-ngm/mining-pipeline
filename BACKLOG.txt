@@ -1,0 +1,46 @@
+Deferred review findings
+========================
+Recorded 2026-09-29. All four findings were reproduced and deferred at the user's
+request. The fixes and regression tests below remain pending.
+
+P1: Missing assay values can abort scene generation
+-------------------------------------------------
+Location: src/mining_pipeline/core/magnetics/bodies.py, scene log serialization.
+An assay containing NaN enters the log diagnostics unchanged. Strict JSON encoding
+then raises ValueError and prevents the whole viewer from being generated.
+Fix: normalize missing values and make diagnostics JSON-safe while preserving the
+missing-value and QA information.
+Regression: a scene with valid intervals plus missing/nonfinite assays must render
+and retain explicit missing-value diagnostics.
+
+P2: Selected photo regions with no usable tiles disappear from the results
+------------------------------------------------------------------------
+Location: src/mining_pipeline/engine/workflows/core_prediction.py, tile collection.
+Narrow or low-coverage regions can yield no tiles. When another region succeeds,
+the run reports completion without accounting for those omitted selections. A
+three-region fixture retained two regions with no exclusion diagnostic for the third.
+Fix: record selected, retained and rejected tiles per region, with rejection reasons;
+explicitly account for unsupported reference regions and depth intervals.
+Regression: a rejected region beside a usable region must remain in the processing
+accounting without receiving a fabricated prediction.
+
+P2: Section interval colours cut across curved drill trajectories
+---------------------------------------------------------------
+Location: src/mining_pipeline/products/drill_depth.py, interval and photo plotting.
+Only interval endpoints are plotted, producing a straight chord. For a quarter-circle
+trajectory of radius 100 m, the coloured chord midpoint was (50, 50) while the actual
+trajectory midpoint was approximately (70.71, 70.71).
+Fix: include interior trajectory samples between the interpolated interval bounds.
+Regression: coloured intervals on an analytical curved trajectory must follow the
+trajectory, including intervals whose boundaries fall between survey samples.
+
+P2: Moving a scene can break its existing photo links
+---------------------------------------------------
+Location: src/mining_pipeline/engine/workflows/drill_logs.py, scene export.
+Exporting to a different parent directory retains relative asset references without
+copying or rebasing the existing assets. A source photo.jpg resolved before export
+and was absent from the destination.
+Fix: preserve portable references by copying verified dependencies, or require an
+explicit asset relocation strategy before writing a moved scene.
+Regression: export a scene with existing photo/document links to another directory
+and verify that every referenced asset resolves independently of the original folder.

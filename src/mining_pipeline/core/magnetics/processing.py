@@ -218,6 +218,15 @@ def discover_magarrow_converter(explicit: Path | None = None) -> Path:
     located = shutil.which("MagArrowConverter.exe") or shutil.which("MagArrowConverter")
     if located:
         candidates.append(Path(located))
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        candidates.extend(
+            sorted(
+                (Path(local_app_data) / "mining-pipeline" / "tools" / "geometrics").glob(
+                    "MagArrowConverter-*/MagArrowConverter.exe"
+                )
+            )
+        )
     work_root = os.environ.get("MINING_PIPELINE_WORK_ROOT")
     if work_root:
         candidates.extend(

@@ -102,6 +102,41 @@ def test_dc_uncertainties_and_fit_use_the_identical_quadrature_model():
     assert metrics["status"] == "FIT_TARGET_REACHED"
 
 
+def test_fixed_receiver_projections_are_reused_without_changing_the_operator(monkeypatch):
+    from discretize import TreeMesh
+    from simpeg.electromagnetics.static import resistivity as dc
+
+    mesh = TreeMesh([[(10, 32)]] * 3, origin=[-100, -100, -160], diagonal_balance=True)
+    mesh.refine(3)
+    frame = mixed_readings()
+    locations = {end: np.c_[frame[f"x_{end}"], np.zeros((len(frame), 2))] for end in "abmn"}
+    survey, _ = build_dc_survey(frame, locations)
+    original = TreeMesh.get_interpolation_matrix
+    calls = []
+
+    def counted(self, *args, **kwargs):
+        calls.append(1)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(TreeMesh, "get_interpolation_matrix", counted)
+    for selected in (survey, ip_survey_from(survey)):
+        for source in selected.source_list:
+            for receiver in source.receiver_list:
+                first = receiver.getP(mesh, "N")
+                count = len(calls)
+                second = receiver.getP(mesh, "N")
+                assert len(calls) == count
+                positions = (
+                    receiver.locations
+                    if isinstance(receiver, dc.receivers.Dipole)
+                    else (receiver.locations,)
+                )
+                uncached = type(receiver)(*positions, data_type=receiver.data_type)
+                independent = uncached.getP(mesh, "N")
+                np.testing.assert_array_equal(first.toarray(), independent.toarray())
+                np.testing.assert_array_equal(second.toarray(), independent.toarray())
+
+
 def test_qc_retains_negative_measurements_and_preserves_dc_when_ip_invalid():
     frame = mixed_readings()
     frame["m_mv_v"] = [-2.0, np.nan, 7.0, 8.0]
@@ -257,6 +292,14 @@ def test_numerical_forward_response_matches_homogeneous_halfspace(dimension):
     predicted = sim.dpred(np.full(mesh.nC, 1 / 120.0))
     analytical = 120.0 / geometric_factor(frame.iloc[order])
     np.testing.assert_allclose(predicted, analytical, rtol=0.08)
+    model = np.full(mesh.nC, 1 / 120.0)
+    direction = np.random.default_rng(18).normal(0, 0.001, mesh.nC)
+    jacobian_vector = sim.Jvec(model, direction)
+    epsilon = 1e-3
+    finite_difference = (
+        sim.dpred(model + epsilon * direction) - sim.dpred(model - epsilon * direction)
+    ) / (2 * epsilon)
+    np.testing.assert_allclose(jacobian_vector, finite_difference, rtol=2e-5, atol=1e-9)
     from simpeg.electromagnetics.static import induced_polarization as ip
 
     ip_class = ip.Simulation2DNodal if dimension == 2 else ip.Simulation3DNodal

@@ -52,6 +52,7 @@ def planning_spec(base: Path, options: dict) -> dict:
         "comparison_budgets_m",
         "comparison_notes",
         "comparison_maximum_target_depth_m",
+        "committed_programme",
     ):
         if key in options:
             spec[key] = rebase(options[key])

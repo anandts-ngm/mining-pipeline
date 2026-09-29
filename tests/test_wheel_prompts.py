@@ -40,6 +40,9 @@ def test_installed_wheel_loads_packaged_methodology(tmp_path: Path) -> None:
         "mining_pipeline/engine/storage/evidence_manifest.py",
         "mining_pipeline/core/spatial/georeference.py",
         "mining_pipeline/core/magnetics/normalization.py",
+        "mining_pipeline/core/drilling/core_images/inventory.py",
+        "mining_pipeline/products/core_photo_review.html",
+        "mining_pipeline/products/core_photo_review.js",
         "mining_pipeline/core/spatial/model_surfaces.py",
         "mining_pipeline/core/output_profile.py",
         "mining_pipeline/products/qgis_profile.py",
@@ -48,7 +51,10 @@ def test_installed_wheel_loads_packaged_methodology(tmp_path: Path) -> None:
         "mining_pipeline/core/interpretation/prospect_scoring.py",
         "mining_pipeline/readiness_cli.py",
         "mining_pipeline/products/scene_inspection.js",
+        "mining_pipeline/products/scene_drill_logs.js",
+        "mining_pipeline/core/drilling/trajectories.py",
         "mining_pipeline/products/scene_camera.js",
+        "mining_pipeline/products/scene_transparency.js",
         "mining_pipeline/methodology_data/execution_policy.json",
         "mining_pipeline/methodology_data/phase02_processing.json",
         "mining_pipeline/methodology_data/phase04_migration.json",
@@ -121,6 +127,7 @@ asset = resources.files('mining_pipeline.products').joinpath('scene_inspection.j
 assert 'const SceneInspection' in asset
 from mining_pipeline.core.magnetics.bodies import render_scene_html
 assert 'const SceneCamera' in render_scene_html({{}})
+assert 'const SceneDrillLogs' in render_scene_html({{}})
 from typer.testing import CliRunner
 entry = next(e for e in distribution.entry_points if e.name == 'mining-pipeline')
 help_result = CliRunner().invoke(entry.load(), ['--help'])
@@ -128,6 +135,10 @@ assert help_result.exit_code == 0, help_result.output
 assert 'run' in help_result.output
 normalization_help = CliRunner().invoke(entry.load(), ['magnetics', 'normalize', '--help'])
 assert normalization_help.exit_code == 0, normalization_help.output
+core_photo_help = CliRunner().invoke(entry.load(), ['drilling', 'core-photos', '--help'])
+assert core_photo_help.exit_code == 0, core_photo_help.output
+core_template = resources.files('mining_pipeline.products').joinpath('core_photo_review.html').read_text(encoding='utf8')
+assert '__CORE_DATA__' in core_template
 assert '--source' in normalization_help.output
 domain_help = CliRunner().invoke(entry.load(), ['normalize', '--help'])
 assert domain_help.exit_code == 0, domain_help.output

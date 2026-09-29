@@ -128,6 +128,30 @@ def write_delivery(
         planning_boundary.to_file(package, layer="drill_search_boundary", driver="GPKG")
     ip_lines.to_file(package, layer="ip_lines", driver="GPKG")
     magnetic_lines.to_file(package, layer="magnetic_lines", driver="GPKG")
+    committed_path = output / "Committed_Drill_Collars.csv"
+    if metadata.get("committed_hole_ids"):
+        committed = pd.read_csv(committed_path)
+        for table, geometries in (
+            (
+                "committed_collar",
+                [Point(r.easting, r.northing, r.rl_m) for r in committed.itertuples()],
+            ),
+            (
+                "committed_trace",
+                [
+                    LineString(
+                        [
+                            (r.easting, r.northing, r.rl_m),
+                            (r.end_easting, r.end_northing, r.end_elevation_m),
+                        ]
+                    )
+                    for r in committed.itertuples()
+                ],
+            ),
+        ):
+            gpd.GeoDataFrame(committed, geometry=geometries, crs=crs).to_file(  # ty: ignore[no-matching-overload]
+                package, layer=table, driver="GPKG"
+            )
     sample_rows = []
     for sample_id, frame in chemistry.groupby("sample_id"):
         first = frame.iloc[0]
@@ -193,6 +217,9 @@ def write_delivery(
                 )
                 if three_d
                 else None,
+                line_3d_style=qgis_project.Line3DStyle(color=color)
+                if layer in {"planned_trace", "modelled_intersections", "committed_trace"}
+                else None,
                 label_field=labels,
             )
         )
@@ -213,6 +240,22 @@ def write_delivery(
             "LineString",
             color,
             subset=f"\"stage\" = '{stage}'",
+        )
+    if metadata.get("committed_hole_ids"):
+        vector(
+            "Committed drill collars | recorded design",
+            "committed_collar",
+            "Point",
+            "180,45,170,255",
+            labels="drill_hole_id",
+            group="Committed drilling",
+        )
+        vector(
+            "Committed drill paths | recorded design",
+            "committed_trace",
+            "LineString",
+            "180,45,170,255",
+            group="Committed drilling",
         )
     profile_frames = []
     model_intervals = []
@@ -277,8 +320,7 @@ def write_delivery(
         "trajectory_samples_3d",
         "Point",
         "230,40,45,255",
-        three_d=True,
-        visible=True,
+        visible=False,
     )
     vector(
         "IP acquired lines", "ip_lines", "LineString", "35,110,200,255", group="Measured coverage"
@@ -312,15 +354,9 @@ def write_delivery(
     records = []
     for volume in volumes:
         mask = volume.valid & (volume.values >= volume.threshold)
-        surface = (
-            volume.mesh.extract_cells(mask)
-            .extract_surface(algorithm="dataset_surface")
-            .triangulate()
-        )
-        if metadata.get("integrated_evidence"):
-            from mining_pipeline.core.drilling.surfaces import supported_surface
+        from mining_pipeline.core.drilling.surfaces import supported_surface
 
-            surface = supported_surface(volume)
+        surface = supported_surface(volume)
         path = output / f"{volume.name}_Supported_Target.ply"
         surface.save(path)
         points = volume.centres[mask]
@@ -348,9 +384,7 @@ def write_delivery(
             {
                 "path": path,
                 "scope": volume.family,
-                "label": f"{volume.name}: supported model contour {volume.threshold:.4g}"
-                if metadata.get("integrated_evidence")
-                else f"{volume.name}: supported cells >= {volume.threshold:.4g}",
+                "label": f"{volume.name}: supported model contour {volume.threshold:.4g}",
                 "quantity": "chargeability"
                 if volume.family == "ip"
                 else "mvi_amplitude"
@@ -360,9 +394,7 @@ def write_delivery(
                 "level": volume.threshold,
                 "level_kind": "percentile",
                 "parts": [],
-                "render_method": str(surface.field_data["render_method"][0])
-                if metadata.get("integrated_evidence")
-                else "Boundary of supported target cells",
+                "render_method": str(surface.field_data["render_method"][0]),
                 "doi_constrained_fraction": 1.0 if volume.doi_available else None,
             }
         )

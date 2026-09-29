@@ -12,6 +12,35 @@ from mining_pipeline.core.drilling.surfaces import supported_surface
 from mining_pipeline.core.trenching.planning import TrenchSettings, plan_trenches
 
 
+def test_multidirectory_scene_views_keep_core_photo_and_document_links(tmp_path):
+    from urllib.parse import unquote, urlsplit
+
+    from mining_pipeline.products.scene_update import rebase_scene_links
+
+    photo = tmp_path / "Core Logging" / "photo.jpg"
+    photo.parent.mkdir()
+    photo.write_bytes(b"photo")
+    url = "Core%20Logging/photo.jpg?view=1#core"
+    scene = {
+        "core_collections": [{"url": url}],
+        "drill_documents": [{"url": "https://example.com/core.pdf"}],
+        "drillholes": [{"core_photos": url, "logs": [{"intervals": [{"photo": url}]}]}],
+    }
+    parent = tmp_path / "04_Magnetics"
+    moved = rebase_scene_links(scene, tmp_path, parent)
+    links = [
+        moved["core_collections"][0]["url"],
+        moved["drillholes"][0]["core_photos"],
+        moved["drillholes"][0]["logs"][0]["intervals"][0]["photo"],
+    ]
+    for link in links:
+        parsed = urlsplit(link)
+        assert (parent / unquote(parsed.path)).resolve() == photo
+        assert parsed.query == "view=1" and parsed.fragment == "core"
+    assert scene["core_collections"][0]["url"] == url
+    assert moved["drill_documents"] == scene["drill_documents"]
+
+
 def chemistry():
     return pd.DataFrame(
         [
@@ -157,7 +186,32 @@ def test_invalid_trench_dimensions_fail():
         TrenchSettings(excavation_depth_m=-2)
 
 
-def test_canonical_body_alignment_preserves_faces_and_updates_part_elevations():
+def test_committed_drill_scene_preserves_geometry_and_core_links():
+    from mining_pipeline.products.programme_delivery import merge_drillholes
+
+    fixed = {
+        "id": "DDH-01",
+        "kind": "proposed",
+        "e": 500000,
+        "n": 5400000,
+        "depth_m": 200,
+        "dip_deg": -60,
+        "logs": [{"photo": "Core/photos/01.jpg"}],
+    }
+    previous = [fixed, {"id": "DDH-02", "kind": "proposed", "e": 500100}]
+    replacement = {"id": "DDH-02", "kind": "proposed", "e": 500300}
+    result = merge_drillholes(previous, [replacement], ["DDH-01"])
+    assert result == [fixed, replacement]
+    result[0]["logs"][0]["photo"] = "changed"
+    assert fixed["logs"][0]["photo"] == "Core/photos/01.jpg"
+    with pytest.raises(ValueError, match="reuses"):
+        merge_drillholes(previous, [fixed], ["DDH-01"])
+    with pytest.raises(ValueError, match="absent"):
+        merge_drillholes([], [replacement], ["DDH-01"])
+
+
+@pytest.mark.parametrize("excluded", [False, True])
+def test_canonical_body_alignment_preserves_faces_and_updates_part_elevations(excluded):
     import base64
 
     from mining_pipeline.products.programme_delivery import canonical_bodies
@@ -188,7 +242,9 @@ def test_canonical_body_alignment_preserves_faces_and_updates_part_elevations():
             "input_spec": {
                 "volumes": [{"name": "block_B01_MVI", "scope": "B01", "elevation_shift_m": -26}]
             },
-            "excluded_models": [],
+            "excluded_models": [{"model": "block_B01_MVI", "reason": "Fit criterion not met"}]
+            if excluded
+            else [],
         },
     )
     aligned = np.frombuffer(base64.b64decode(result[0]["vertices"]), dtype="<f4").reshape(-1, 3)
@@ -200,6 +256,9 @@ def test_canonical_body_alignment_preserves_faces_and_updates_part_elevations():
     assert result[0]["parts"][0]["elevation_base_m"] == 69
     assert result[0]["parts"][0]["depth_to_top_m"] == 20
     assert body["parts"][0]["ground_elevation_m"] == 120
+    assert result[0]["planning_excluded"] is excluded
+    assert result[0]["visible_default"] is not excluded
+    assert result[0]["exclusion_reason"] == ("Fit criterion not met" if excluded else None)
 
 
 def test_support_sheets_remain_available_without_appearing_as_default_bodies():
@@ -217,6 +276,12 @@ def test_support_sheets_remain_available_without_appearing_as_default_bodies():
     assert result[0]["vertices"] == "unchanged"
     assert "diagnostic" in result[0]["name"]
     assert "visible_default" not in sheet
+    refreshed = canonical_bodies(
+        {"bodies": []},
+        {"bodies": result},
+        {"input_spec": {"volumes": []}, "excluded_models": []},
+    )
+    assert refreshed == result
 
 
 def test_block_scope_intersects_licence_and_preserves_coverage_gaps():
@@ -329,7 +394,8 @@ def test_uniform_supported_volume_uses_exact_cell_boundary():
     assert "Boundary of supported target cells" in str(surface.field_data["render_method"][0])
 
 
-def test_drill_products_complete_when_no_trench_is_supported(tmp_path):
+@pytest.mark.parametrize("committed_ids", [[], ["ACTIVE-01"]])
+def test_drill_products_complete_when_no_trench_is_supported(tmp_path, committed_ids):
     import json
 
     from pypdf import PdfReader
@@ -385,6 +451,7 @@ def test_drill_products_complete_when_no_trench_is_supported(tmp_path):
         "input_spec": {"trenching": {}},
         "trench_status": "NO_ELIGIBLE_TRENCHES",
         "trench_screening": rejected.to_dict("records"),
+        "committed_hole_ids": committed_ids,
     }
     write_layered_qgz(tmp_path / "Drill_Programme.qgz", epsg=32649, title="Drilling", layers=[])
     write_programme(
@@ -403,5 +470,8 @@ def test_drill_products_complete_when_no_trench_is_supported(tmp_path):
     assert "DDH-01" in (tmp_path / "Drill_Programme.html").read_text()
     text = "\n".join(p.extract_text() for p in PdfReader(tmp_path / "Drill_Programme.pdf").pages)
     assert "No trench proposed" in text and "DDH-01" in text
+    if committed_ids:
+        assert "ACTIVE-01" in text and "remaining proposals" in text
+        assert "Committed_Drill_Collars.csv" in (tmp_path / "Drill_Programme.html").read_text()
     info = json.loads((tmp_path / "Exploration_Programme.json").read_text())
     assert info["trenches"] == 0 and info["initial_metres"] == 100

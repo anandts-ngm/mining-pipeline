@@ -120,10 +120,14 @@ def build_dc_survey(frame, locations):
             if not len(indices):
                 continue
             m = locations["m"][indices]
+            # Electrode draping precedes the first solve; geometry stays fixed while
+            # model iterations reuse the same receiver interpolation operators.
             receiver = (
-                dc.receivers.Pole(m, data_type="volt")
+                dc.receivers.Pole(m, data_type="volt", storeProjections=True)
                 if pole
-                else dc.receivers.Dipole(m, locations["n"][indices], data_type="volt")
+                else dc.receivers.Dipole(
+                    m, locations["n"][indices], data_type="volt", storeProjections=True
+                )
             )
             receivers.append(receiver)
             order.extend(indices.tolist())
@@ -148,11 +152,15 @@ def ip_survey_from(survey):
         for rx in src.receiver_list:
             if isinstance(rx, dc.receivers.Dipole):
                 receivers.append(
-                    ip.receivers.Dipole(*rx.locations, data_type="apparent_chargeability")
+                    ip.receivers.Dipole(
+                        *rx.locations, data_type="apparent_chargeability", storeProjections=True
+                    )
                 )
             else:
                 receivers.append(
-                    ip.receivers.Pole(rx.locations, data_type="apparent_chargeability")
+                    ip.receivers.Pole(
+                        rx.locations, data_type="apparent_chargeability", storeProjections=True
+                    )
                 )
         if isinstance(src, dc.sources.Dipole):
             sources.append(ip.sources.Dipole(receivers, *src.location))

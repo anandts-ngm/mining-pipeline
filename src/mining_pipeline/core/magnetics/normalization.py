@@ -164,6 +164,12 @@ def _read_source(path, export):
                 ) from exc
         return frame
     if path.suffix.casefold() in {".csv", ".txt"}:
+        if path.suffix.casefold() == ".csv":
+            columns = pd.read_csv(path, nrows=0, skipinitialspace=True).columns.str.strip()
+            if {"Counter", "Mag", "GgaSentence", "RmcSentence"}.issubset(columns):
+                from mining_pipeline.core.magnetics.processing import _read_converter_csv
+
+                return _read_converter_csv(path)
         return pd.read_csv(
             path,
             sep="\t" if path.suffix.casefold() == ".txt" else ",",

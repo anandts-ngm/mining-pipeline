@@ -119,6 +119,24 @@ def test_terrain_sampler_applies_the_campaign_dem_datum_offset(tmp_path):
     assert np.isnan(values[2])  # outside the DEM: fallback
 
 
+@pytest.mark.parametrize("with_airborne", [False, True])
+def test_ground_contours_use_the_ground_survey_footprint(tmp_path, with_airborne):
+    import geopandas as gpd
+    from shapely import equals
+    from shapely.geometry import box
+
+    package = tmp_path / "X_Phase11_Magnetic_Campaign_Data_v01.gpkg"
+    ground_polygon = box(100, 200, 400, 500)
+    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"block_id": ["GROUND-B01"]}, geometry=[ground_polygon], crs=EPSG
+    )
+    frame.to_file(package, layer="ground_magnetic_coverage", driver="GPKG")
+    if with_airborne:
+        frame.assign(block_id="MAG-B01").to_file(package, layer="survey_coverage", driver="GPKG")
+    footprints = bodies.scope_footprints(tmp_path)
+    assert equals(footprints["block_GROUND_B01"], ground_polygon)
+
+
 def test_regular_grid_marching_cubes_and_footprint_recover_the_body(tmp_path):
     centres, widths, amplitude = _voxel_model()
     grid, origin, cell = bodies.build_regular_grid(centres, widths, amplitude, cell=CELL)
@@ -140,6 +158,48 @@ def test_regular_grid_marching_cubes_and_footprint_recover_the_body(tmp_path):
     assert footprint.iloc[0].geometry.contains(Point(BODY_CENTRE[0], BODY_CENTRE[1]))
     depth = footprint.iloc[0]["depth_to_top_m"]
     assert 20.0 <= depth <= 120.0  # top of the body is above its centre at 120 m depth
+
+
+def test_body_and_footprint_preserve_analytical_sphere_centre():
+    axis = np.arange(10.0, 620.0, CELL)
+    xyz = np.meshgrid(axis, axis, axis, indexing="ij")
+    centres = np.column_stack([a.ravel() for a in xyz])
+    centre = np.full(3, 310.0)
+    values = np.exp(-np.sum((centres - centre) ** 2, axis=1) / 80.0**2)
+    grid, origin, cell = bodies.build_regular_grid(
+        centres, np.full_like(centres, CELL), values, cell=CELL
+    )
+    surface = bodies.extract_isosurface(grid, origin, cell, 0.5)
+    assert surface is not None
+    points = np.asarray(surface.points)
+    # Symmetry fixes the centre independently of interpolation and surface triangulation.
+    np.testing.assert_allclose((points.min(0) + points.max(0)) / 2, centre, atol=0.25)
+    footprint = bodies.footprints(grid, origin, cell, 0.5, _terrain, epsg=EPSG)
+    bounds = footprint.total_bounds
+    np.testing.assert_allclose((bounds[:2] + bounds[2:]) / 2, centre[:2], atol=1e-8)
+
+
+def test_resampling_uses_cell_containment_not_input_order():
+    # An octree origin need not be an integer multiple of the requested display spacing.
+    axis = np.arange(10.0, 130.0, CELL) + 3.0
+    xyz = np.meshgrid(axis, axis, axis, indexing="ij")
+    centres = np.column_stack([a.ravel() for a in xyz])
+    widths = np.full_like(centres, CELL)
+    values = centres @ np.array([1.0, 2.0, 3.0])
+    grid, origin, spacing = bodies.build_regular_grid(centres, widths, values, cell=CELL)
+    z, y, x = np.indices(grid.shape)
+    sample = np.stack([x, y, z], axis=-1) * spacing + np.asarray(origin) + spacing / 2
+    inside = ((sample >= 3.0) & (sample < 123.0)).all(axis=-1)
+    containing_centres = 13.0 + np.floor((sample - 3.0) / CELL) * CELL
+    expected = containing_centres @ np.array([1.0, 2.0, 3.0])
+    np.testing.assert_allclose(grid[inside], expected[inside])
+    assert np.isnan(grid[~inside]).all()
+    permutation = np.random.default_rng(39).permutation(len(values))
+    permuted, other_origin, _ = bodies.build_regular_grid(
+        centres[permutation], widths[permutation], values[permutation], cell=CELL
+    )
+    assert other_origin == origin
+    np.testing.assert_equal(permuted, grid)
 
 
 def test_scope_bodies_scene_and_atlas_pages(tmp_path):
@@ -756,7 +816,7 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
     proposed = [hole for hole in data["drillholes"] if hole["kind"] == "proposed"]
     assert proposed and proposed[0]["body"] == stem and proposed[0]["part"] == part_number
     # Volumes read in cubic metres, and the depth columns say what they measure from.
-    assert "Volume m3" in html and "Mm3" not in html
+    assert "<th>Volume m3</th>" in html and "<th>Mm3</th>" not in html
     assert "Top m below ground" in html and "Base m below ground" in html
     assert "Test hole" in html and "Where this survey says to test" in html
     # The contouring floor is drawn and named, so a flat base is not a mystery.

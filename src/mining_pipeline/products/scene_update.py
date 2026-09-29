@@ -1,10 +1,38 @@
 """Update embedded scene data while retaining the existing page and inspection UI."""
 
+import copy
 import json
+import os
 from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+
+
+def rebase_scene_links(scene: dict, source_parent: Path, output_parent: Path) -> dict:
+    """Retain local drill/photo references when rendering beside the same asset tree."""
+    result = copy.deepcopy(scene)
+
+    def rebase(record, key):
+        value = record.get(key)
+        if not value:
+            return
+        link = urlsplit(value)
+        if link.scheme or link.netloc or not link.path:
+            return
+        target = (source_parent / unquote(link.path)).resolve()
+        relative = Path(os.path.relpath(target, output_parent)).as_posix()
+        record[key] = urlunsplit(("", "", quote(relative, safe="/"), link.query, link.fragment))
+
+    for item in (*result.get("core_collections", []), *result.get("drill_documents", [])):
+        rebase(item, "url")
+    for hole in result.get("drillholes", []):
+        rebase(hole, "core_photos")
+        for channel in hole.get("logs", []):
+            for interval in channel.get("intervals", []):
+                rebase(interval, "photo")
+    return result
 
 
 class SceneDocument(HTMLParser):

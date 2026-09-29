@@ -75,6 +75,7 @@ def source_records(spec, *, resolve):
         "surface_context",
         "context_rasters",
         "validation_observations",
+        "committed_programme",
     ):
         paths(spec.get(key, []), key)
     from mining_pipeline.core.drilling.model_quality import metadata_path

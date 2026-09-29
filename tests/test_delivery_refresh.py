@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 
@@ -16,6 +17,58 @@ from mining_pipeline.engine.publication.delivery_refresh import (
 from mining_pipeline.products.qgis_merge import add_group
 from mining_pipeline.products.qgis_project import QgzLayer, read_qgz_layers, write_layered_qgz
 from mining_pipeline.products.scene_update import SceneDocument, update_overlays
+
+
+@pytest.mark.parametrize("read_error", [PermissionError, FileNotFoundError])
+def test_atomic_publication_retries_when_a_competing_writer_prevents_reading(
+    tmp_path, monkeypatch, read_error
+):
+    from mining_pipeline.core.datasets import atomic
+
+    target = tmp_path / "dataset.json"
+    target.write_bytes(b"previous complete contents")
+    replace = atomic.os.replace
+    read = Path.read_bytes
+    blocked = True
+
+    def competing_replace(source, destination):
+        nonlocal blocked
+        if blocked:
+            blocked = False
+            raise PermissionError("destination held by another publisher")
+        return replace(source, destination)
+
+    def competing_read(path):
+        if path == target:
+            raise read_error("destination changes during the fallback read")
+        return read(path)
+
+    monkeypatch.setattr(atomic.os, "replace", competing_replace)
+    monkeypatch.setattr(Path, "read_bytes", competing_read)
+    atomic_bytes(target, b"new complete contents")
+    assert read(target) == b"new complete contents"
+    assert set(tmp_path.iterdir()) == {target}
+
+
+def test_atomic_publication_preserves_previous_bytes_if_destination_stays_locked(
+    tmp_path, monkeypatch
+):
+    from mining_pipeline.core.datasets import atomic
+
+    target = tmp_path / "dataset.json"
+    target.write_bytes(b"previous complete contents")
+    read = Path.read_bytes
+
+    def locked(*args):
+        raise PermissionError("destination remains locked")
+
+    monkeypatch.setattr(atomic.os, "replace", locked)
+    monkeypatch.setattr(Path, "read_bytes", locked)
+    monkeypatch.setattr(atomic.time, "sleep", lambda _: None)
+    with pytest.raises(PermissionError, match="destination remains locked"):
+        atomic_bytes(target, b"new complete contents")
+    assert read(target) == b"previous complete contents"
+    assert set(tmp_path.iterdir()) == {target}
 
 
 def test_editing_a_cloned_database_preserves_the_previous_delivery(tmp_path):

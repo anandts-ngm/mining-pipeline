@@ -22,8 +22,11 @@ def atomic_bytes(path: Path, data: bytes) -> None:
             except PermissionError:
                 # Windows disallows replacing a manifest while another worker has it
                 # open. Identical publication is already complete; otherwise retry.
-                if path.is_file() and path.read_bytes() == data:
-                    break
+                try:
+                    if path.read_bytes() == data:
+                        break
+                except (PermissionError, FileNotFoundError):
+                    pass
                 if attempt == 5:
                     raise
                 time.sleep(0.01 * 2**attempt)

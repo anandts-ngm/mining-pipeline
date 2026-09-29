@@ -147,9 +147,13 @@ def render_comparison_scene(scene, rows, metadata):
                 "core_size": metadata["settings"]["core_size"],
             }
         )
-    scene["drillholes"] = [
-        h for h in scene.get("drillholes", []) if h.get("kind") != "proposed"
-    ] + records
+    from mining_pipeline.products.programme_delivery import merge_drillholes
+
+    existing = scene.get("drillholes", [])
+    committed_ids = set(metadata.get("committed_hole_ids", []))
+    scene["drillholes"] = merge_drillholes(
+        existing, records, committed_ids.intersection(h["id"] for h in existing)
+    )
     scene["project"] = metadata["project"] + " | alternative design comparison"
     for low, high, first, last in (
         ("zmin", "zmax", "rl_m", "end_elevation_m"),

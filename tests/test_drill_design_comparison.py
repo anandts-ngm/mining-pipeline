@@ -181,23 +181,46 @@ def test_comparison_delivery_preserves_3d_trajectory_and_unknown_response(tmp_pa
     assert "Low IP core hypothesis" in text and "Unknown" in text
 
 
-def test_comparison_scene_preserves_model_and_history_and_covers_deep_toe(monkeypatch):
+@pytest.mark.parametrize("committed_ids", [[], ["old"], ["outside_this_scene"]])
+def test_comparison_scene_preserves_model_and_history_and_covers_deep_toe(
+    monkeypatch, committed_ids
+):
     from mining_pipeline.products import drill_comparison
 
     rows, _, _ = evaluate(Design("east", 50, 50, 90, -60, 200, "Cross strike", "map"))
     original = {
         "bounds": {"emin": 0, "emax": 100, "nmin": 0, "nmax": 100, "zmin": -100, "zmax": 20},
         "bodies": [{"name": "native contour", "vertices": "original"}],
-        "drillholes": [{"id": "historic", "kind": "historical"}, {"id": "old", "kind": "proposed"}],
+        "drillholes": [
+            {"id": "historic", "kind": "historical"},
+            {
+                "id": "old",
+                "kind": "proposed",
+                "e": 75,
+                "depth_m": 150,
+                "logs": [{"photo": "Core/photos/01.jpg"}],
+            },
+        ],
     }
     monkeypatch.setattr(drill_comparison.bodies, "render_scene_html", lambda scene: scene)
     result = drill_comparison.render_comparison_scene(
-        original, rows, {"project": "Test", "settings": {"core_size": "HQ"}}
+        original,
+        rows,
+        {
+            "project": "Test",
+            "settings": {"core_size": "HQ"},
+            "committed_hole_ids": committed_ids,
+        },
     )
     assert result["bounds"]["emax"] == pytest.approx(150)
     assert result["bounds"]["zmin"] == pytest.approx(-100 * np.sqrt(3))
     assert result["bodies"] == original["bodies"]
-    assert [h["id"] for h in result["drillholes"]] == ["historic", "east"]
+    retained_ids = ["old"] if "old" in committed_ids else []
+    assert [h["id"] for h in result["drillholes"]] == ["historic", *retained_ids, "east"]
+    if retained_ids:
+        assert result["drillholes"][1] == original["drillholes"][1]
+        result["drillholes"][1]["logs"][0]["photo"] = "changed"
+        assert original["drillholes"][1]["logs"][0]["photo"] == "Core/photos/01.jpg"
     assert original["bounds"]["emax"] == 100
     assert original["drillholes"][-1]["id"] == "old"
 

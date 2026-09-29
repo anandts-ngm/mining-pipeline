@@ -45,7 +45,9 @@ const SceneInspection = (() => {
         if(proposed) rows.push(["Azimuth",number(hole.azimuth_deg,1,"°")],["Dip",number(hole.dip_deg,1,"°")]);
         if(history) rows.push(...history.rows);
         if(proposed && hole.rig) rows.push(["Rig",`${hole.rig}${hole.core_size?" / "+hole.core_size:""}`]);
-        if(proposed && finite(hole.target_intercept_from_m) && finite(hole.target_intercept_to_m)) rows.push(["Target interval",`${number(hole.target_intercept_from_m)}–${number(hole.target_intercept_to_m)} m`]);
+        if(finite(hole.reported_depth_m)) rows.push(["Reported drilled length",number(hole.reported_depth_m,1,"m")]);
+        const updated=Array.isArray(hole.model_intervals);
+        if(proposed && !updated && finite(hole.target_intercept_from_m) && finite(hole.target_intercept_to_m)) rows.push(["Target interval",`${number(hole.target_intercept_from_m)}–${number(hole.target_intercept_to_m)} m`]);
         if(proposed && hole.expected_test) rows.push(["Purpose",value(hole.expected_test)]);
         if(proposed && hole.surface_anomaly_elements) rows.push(["Surface elements",value(hole.surface_anomaly_elements)]);
         if(proposed && hole.historical_elements) rows.push(["Historical enrichment",value(hole.historical_elements)]);
@@ -56,8 +58,10 @@ const SceneInspection = (() => {
         if(proposed && finite(hole.z) && finite(hole.z1)) collar.push(["Vertical depth",number(hole.z-hole.z1,1,"m")]);
         const register=hole.historical?.register || {};
         for(const [key,label] of [["year","Year"],["area","Area"],["occurrence","Occurrence"],["profile","Line"],["picket","Station"]]) if(register[key]!=null&&register[key]!=="") collar.push([label,value(register[key])]);
-        return {title:hole.id || "Drill hole",subtitle:proposed?`${hole.stage || "Proposed"} · Planned drill hole`:"Historical drill hole",rows,
-            sections:[...(history?.sections || []),{title:"Collar details",rows:collar}]};
+        const models=updated?[hole.model_intervals.length?{title:"Updated model intervals",open:true,table:{columns:[["model","Model"],["interval","Downhole depth"]],records:hole.model_intervals.map(r=>({model:value(r.model).replaceAll("_"," "),interval:interval(r)}))}}:{title:"Updated model intervals",rows:[["Above selected threshold","None"]]}]:[];
+        return {title:hole.id || "Drill hole",subtitle:proposed?(hole.stage==='COMMITTED'?'Committed design · Retained drill path':`${hole.stage || "Proposed"} · Planned drill hole`):hole.kind==='current'?'Current drill hole':"Historical drill hole",rows,
+            links:hole.core_photos?[{label:'Core photographs and logging',url:hole.core_photos}]:[],
+            sections:[...models,...(history?.sections || []),{title:"Collar details",rows:collar}]};
     }
 
     function partRows(part) {
@@ -81,6 +85,10 @@ const SceneInspection = (() => {
     function bodyDetails(body,epsg,part=null,bounds=null) {
         const rows=[["Type",quantity(body.quantity)],["Threshold",number(body.level,6,body.unit || "")]];
         if(body.render_method) rows.push(["Surface",body.render_method]);
+        if(body.display_cell_m) rows.push(["Display cell",`${number(body.display_cell_m,1)} m`]);
+        if(body.boundary_closure) rows.push(["Surface limits",body.boundary_closure]);
+        if(body.planning_excluded) rows.push(["Status","Excluded from planning — diagnostic model"]);
+        if(body.exclusion_reason) rows.push(["Exclusion reason",body.exclusion_reason]);
         if(body.planning_use) rows.push(["Planning",body.planning_use]);
         if(part)rows.push(...partRows(part));
         else {
@@ -144,6 +152,13 @@ const SceneInspection = (() => {
         holes.forEach((hole, i) => add(`hole:${i}`, holeMesh([hole], [1, 1, 1]), () => state().showHoles, () => drillDetails(hole.h, scene.epsg), true));
         overlayBufs.forEach(mesh => add(`overlay:${mesh.ov}:${mesh.ri}`, mesh, () => state().overlayVisible[mesh.ov], () => featureDetails(scene.overlays[mesh.ov], mesh.feature, scene.epsg), true));
         options.parts.forEach((part, i) => keys.set(`part:${i}`, {key: `part:${i}`, shown: () => state().visible[part.body], details: () => bodyDetails(scene.bodies[part.body], scene.epsg, part.p)}));
+        const intervalStart=entries.length;
+        function setIntervals(items){
+            for(const entry of entries.slice(intervalStart))keys.delete(entry.key);
+            entries.splice(intervalStart);
+            for(const item of items)add(item.key,item.mesh,()=>state().showHoles,item.details,true);
+            revision=-1;if(pinned?.key.startsWith('interval:'))clear();
+        }
 
         function shader(type, source) {
             const item = gl.createShader(type); gl.shaderSource(item, source); gl.compileShader(item);
@@ -187,13 +202,15 @@ const SceneInspection = (() => {
                     if (priority) gl.clear(gl.DEPTH_BUFFER_BIT);
                     for (const entry of entries.slice(1)) {
                         if (entry.priority !== priority || !entry.shown()) continue;
+                        gl.depthFunc(entry.key.startsWith('interval:')?gl.LEQUAL:gl.LESS);
                         const mesh = entry.mesh, id = entry.id;
                         gl.uniform3f(identity, (id & 255) / 255, ((id >> 8) & 255) / 255, ((id >> 16) & 255) / 255);
                         gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vb); gl.enableVertexAttribArray(position); gl.vertexAttribPointer(position, 3, gl.FLOAT, false, 0, 0);
-                        if (mesh.ib) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ib); gl.drawElements(gl.TRIANGLES, mesh.count, mesh.type, 0); }
+                        if (mesh.ib) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ib); gl.drawElements(mesh.mode ?? gl.TRIANGLES, mesh.count, mesh.type, 0); }
                         else gl.drawArrays(mesh.tri ? gl.TRIANGLES : gl.LINE_STRIP, 0, mesh.count);
                     }
                 }
+                gl.depthFunc(gl.LESS);
                 revision = view.revision;
             }
             return true;
@@ -203,11 +220,22 @@ const SceneInspection = (() => {
             const rect = canvas.getBoundingClientRect();
             if (x < rect.left || y < rect.top || x >= rect.right || y >= rect.bottom) return null;
             const previous = gl.getParameter(gl.CURRENT_PROGRAM);
-            const pixel = new Uint8Array(4);
             try {
                 if (!renderIds()) return null;
-                gl.readPixels(Math.floor((x - rect.left) * canvas.width / rect.width), canvas.height - 1 - Math.floor((y - rect.top) * canvas.height / rect.height), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
-                return entries[decodeId(pixel)] || null;
+                const px=Math.floor((x-rect.left)*canvas.width/rect.width),py=canvas.height-1-Math.floor((y-rect.top)*canvas.height/rect.height);
+                const radius=Math.ceil(4*canvas.width/rect.width),left=Math.max(0,px-radius),bottom=Math.max(0,py-radius);
+                const width=Math.min(canvas.width-1,px+radius)-left+1,height=Math.min(canvas.height-1,py+radius)-bottom+1;
+                const pixels=new Uint8Array(width*height*4);
+                gl.readPixels(left,bottom,width,height,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+                let best=null,distance=Infinity;
+                for(let row=0;row<height;row++)for(let col=0;col<width;col++){
+                    const d=(left+col-px)**2+(bottom+row-py)**2;
+                    if(d>radius**2)continue;
+                    const index=4*(row*width+col),entry=entries[decodeId(pixels.subarray(index,index+4))];
+                    if(!entry)continue;
+                    if(!best || (entry.priority&&!best.priority) || (entry.priority===best.priority&&d<distance)){best=entry;distance=d;}
+                }
+                return best;
             } finally {
                 gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.useProgram(previous); gl.enable(gl.DITHER);
             }
@@ -233,6 +261,10 @@ const SceneInspection = (() => {
                 parent.append(list);
             }
             rows(content.rows, panel);
+            for(const link of content.links || []){
+                const url=safeLink(link.url);if(!url)continue;
+                const anchor=document.createElement('a');anchor.href=url;anchor.textContent=link.label;anchor.target='_blank';anchor.rel='noopener';anchor.style.cssText='color:#78c7ed;display:block;margin:8px 0';panel.append(anchor);
+            }
             for (const section of content.sections || []) {
                 const box = document.createElement("details"), summary = document.createElement("summary"); summary.textContent = translate(section.title); box.open=!!section.open; box.append(summary);
                 if (section.rows) rows(section.rows, box);
@@ -268,7 +300,14 @@ const SceneInspection = (() => {
         });
         window.addEventListener("keydown", event => { if (event.key === "Escape") clear(); });
         window.addEventListener("blur", () => { press = null; moved = false; });
-        return {inspect: key => { const entry = keys.get(key); if (entry?.shown()) show(entry); }, changed: () => { if (pinned && !pinned.shown()) clear(); }, pick};
+        setIntervals(options.intervals || []);
+        return {inspect: key => { const entry = keys.get(key); if (entry?.shown()) show(entry); }, changed: () => { if (pinned && !pinned.shown()) clear(); }, pick, setIntervals};
     }
-    return {drillDetails, historicalDetails, bodyDetails, featureDetails, vertexBounds, decodeId, setTranslations, translate, install};
+    function safeLink(value){
+        if(typeof value!=='string'||!value.trim()||/[\x00-\x20\\]/.test(value))return null;
+        if(/^[a-z][a-z0-9+.-]*:/i.test(value)&&!/^https?:\/\//i.test(value))return null;
+        if(value.startsWith('//'))return null;
+        return value;
+    }
+    return {drillDetails, historicalDetails, bodyDetails, featureDetails, vertexBounds, decodeId, setTranslations, translate, safeLink, install};
 })();

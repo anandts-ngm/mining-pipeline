@@ -27,10 +27,24 @@ Installation
 Python 3.11 or 3.12. From the repository root:
 
     pip install -e .
-    pip install -e .[dev]
 
 Install the relevant optional extras for specialist processing: dem, documents,
-pointcloud, magnetics, or inversion.
+pointcloud, magnetics, inversion, ip, ip-fast, core-photos, or core-vision.
+
+For development and repository-wide checks, install the locked dependencies for all
+extras into the workspace .venv, as CI does:
+
+    uv sync --locked --all-extras
+    uv run --no-sync ruff check .
+    uv run --no-sync ruff format --check .
+    uv run --no-sync ty check
+    uv run --no-sync pytest -q -n 8
+
+Select .venv/Scripts/python.exe on Windows or .venv/bin/python on Linux in the editor.
+The dev extra alone does not install optional processing libraries such as Torch and
+Transformers. Use the same .venv for command-line and editor checks. When maintaining
+an existing local environment with additional tools, add --inexact to uv sync to
+preserve packages outside the lockfile.
 
 Command-line entry points
 -------------------------

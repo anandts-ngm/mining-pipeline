@@ -57,6 +57,16 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
         return to_target_crs(gpd.read_file(path(item["path"]), layer=item["layer"]), epsg)
 
     sources = source_records(spec, resolve=path)
+    committed = []
+    if spec.get("committed_programme"):
+        item = spec["committed_programme"]
+        existing = pd.read_csv(path(item["path"]))
+        ids = item["hole_ids"]
+        if not ids or len(set(ids)) != len(ids) or existing.drill_hole_id.duplicated().any():
+            raise ValueError("committed programme must select unique hole IDs")
+        if set(ids) - set(existing.drill_hole_id):
+            raise ValueError("committed hole is absent from the recorded programme")
+        committed = existing[existing.drill_hole_id.isin(ids)].to_dict("records")
     previous = None
     if reuse_search:
         previous = json.loads((output / "Drill_Programme.json").read_text(encoding="utf8"))
@@ -180,6 +190,7 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
             rigs=rigs,
             settings=settings,
             integrated=integrated,
+            committed_holes=committed,
         )
     if integrated is not None:
         from mining_pipeline.core.drilling.prognosis import describe_intersections
@@ -191,6 +202,8 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
         forecast = describe_intersections(holes, volumes, profiles)
         forecast.to_csv(output / "Model_Prognosis.csv", index=False)
     holes.to_csv(output / "Drill_Collars.csv", index=False)
+    if committed:
+        pd.DataFrame(committed).to_csv(output / "Committed_Drill_Collars.csv", index=False)
     surface_context = []
     if spec.get("surface_context"):
         from mining_pipeline.core.drilling.context import summarize
@@ -209,6 +222,10 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
         "project": spec["project"],
         "epsg": epsg,
         "settings": asdict(settings),
+        "committed_hole_ids": [r["drill_hole_id"] for r in committed],
+        "programme_scope": "Remaining proposals; committed holes retain their recorded design"
+        if committed
+        else "New drill programme",
         "equipment": equipment,
         "coordinate_convention": "Easting/northing in project CRS; azimuth clockwise from grid north, dip negative below horizontal; length measured downhole",
         "elevation_convention": "common input DEM reference; magnetic meshes shifted explicitly as specified",

@@ -20,7 +20,7 @@ from mining_pipeline.core.spatial.model_surfaces import (
 )
 from mining_pipeline.products import qgis_project
 from mining_pipeline.products.qgis_merge import add_group
-from mining_pipeline.products.scene_update import SceneDocument
+from mining_pipeline.products.scene_update import SceneDocument, rebase_scene_links
 
 
 def read_scene(path):
@@ -71,7 +71,9 @@ def canonical_bodies(magnetic_scene, supported_scene, metadata):
         record["planning_use"] = excluded.get(
             source_model, "Full model context; supported subset is a separate contour"
         )
-        record["render_method"] = (
+        record["planning_excluded"] = source_model in excluded
+        record["exclusion_reason"] = excluded.get(source_model)
+        record["render_method"] = record.get("render_method") or (
             "Reused magnetic contour; existing one-cell smoothing; unchanged triangles"
         )
         record["visible_default"] = (
@@ -85,7 +87,9 @@ def canonical_bodies(magnetic_scene, supported_scene, metadata):
     for record in supported_scene["bodies"]:
         record = copy.deepcopy(record)
         record["scene_role"] = "planning_support"
-        record["name"] = "Support diagnostic | " + record["name"]
+        record["name"] = "Support diagnostic | " + record["name"].removeprefix(
+            "Support diagnostic | "
+        )
         record.setdefault("render_method", "Native mesh contour; no smoothing or decimation")
         record["planning_use"] = (
             "Support-filtered model used for candidate selection; intersections use original model cells"
@@ -95,6 +99,17 @@ def canonical_bodies(magnetic_scene, supported_scene, metadata):
         record["visible_default"] = False
         result.append(record)
     return result
+
+
+def merge_drillholes(previous, proposed, committed_ids):
+    committed_ids = set(committed_ids)
+    if committed_ids - {h.get("id") for h in previous}:
+        raise ValueError("committed drillhole is absent from the existing scene")
+    retained = [h for h in previous if h.get("kind") != "proposed" or h.get("id") in committed_ids]
+    ids = [h["id"] for h in (*retained, *proposed)]
+    if len(ids) != len(set(ids)):
+        raise ValueError("new proposal reuses an existing drillhole ID")
+    return copy.deepcopy([*retained, *proposed])
 
 
 def update_delivery(base, output, products, options):
@@ -130,12 +145,13 @@ def update_delivery(base, output, products, options):
     for axis, low, high in ((0, "emin", "emax"), (1, "nmin", "nmax"), (2, "zmin", "zmax")):
         combined["bounds"][low] = min(combined["bounds"][low], float(geometry[:, axis].min()))
         combined["bounds"][high] = max(combined["bounds"][high], float(geometry[:, axis].max()))
-    combined["drillholes"] = [
-        h for h in combined.get("drillholes", []) if h.get("kind") != "proposed"
-    ] + supported["drillholes"]
+    committed_ids = set(metadata.get("committed_hole_ids", []))
+    combined["drillholes"] = merge_drillholes(
+        combined.get("drillholes", []), supported["drillholes"], committed_ids
+    )
     by_hole = holes.set_index("drill_hole_id").to_dict("index")
     for hole in combined["drillholes"]:
-        if hole.get("kind") == "proposed":
+        if hole.get("kind") == "proposed" and hole["id"] not in committed_ids:
             data = by_hole[hole["id"]]
             for key in (
                 "expected_test",
@@ -223,8 +239,12 @@ def update_delivery(base, output, products, options):
         combined["view_span_m"] = float(max(emax - emin, nmax - nmin) + 400)
     combined["project"] = metadata["project"]
     combined["method"] = "integrated"
+    committed_note = (
+        f"Committed drilling: {', '.join(sorted(committed_ids))}. " if committed_ids else ""
+    )
     combined["scene_notes"] = [
-        f"{metadata['initial_metres']:.0f} m initial drilling; {metadata['reserve_metres']:.0f} m reserves. {len(trenches)} trench lines.",
+        committed_note
+        + f"{metadata['initial_metres']:.0f} m remaining initial drilling; {metadata['reserve_metres']:.0f} m reserves. {len(trenches)} trench lines.",
         "Full magnetic contours and supported planning contours use one shared geometry and DEM reference across these views.",
         "Historical drill paths are vertical display assumptions; downhole surveys are unavailable. Click a feature for its recorded or proposed details.",
         "Full model contours retain their original smoothing; supported contours have no smoothing or decimation. Neither predicts ore boundaries.",
@@ -244,7 +264,10 @@ def update_delivery(base, output, products, options):
         *options.get("additional_model_scenes", []),
     ]
     for relative in views:
-        page = bodies.render_scene_html(combined)
+        view_scene = rebase_scene_links(
+            combined, (output / options["combined_scene"]).parent, (output / relative).parent
+        )
+        page = bodies.render_scene_html(view_scene)
         import os
 
         link = os.path.relpath(
@@ -259,9 +282,11 @@ def update_delivery(base, output, products, options):
 
         write(
             relative_product + "/Drill_Design_Comparison_3D.html",
-            render_comparison_scene(combined, pd.read_csv(comparison_path), metadata).encode(
-                "utf8"
-            ),
+            render_comparison_scene(
+                rebase_scene_links(combined, (output / options["combined_scene"]).parent, products),
+                pd.read_csv(comparison_path),
+                metadata,
+            ).encode("utf8"),
         )
         comparison_links = (
             f'<p><a href="{relative_product}/Drill_Design_Comparison.pdf">Alternative drill designs: comparison report</a></p>'
@@ -283,7 +308,9 @@ def update_delivery(base, output, products, options):
         ),
     )
     changed.add(options["combined_project"])
-    start = f'''<!doctype html><html lang="en"><meta charset="utf-8"><title>{metadata["project"]}</title><style>body{{font:18px/1.6 system-ui;max-width:900px;margin:60px auto;color:#213142}}a{{color:#0064aa}}</style><h1>{metadata["project"]}</h1><p>{len(trenches)} trench lines; three initial drill holes and three reserves.</p><p><a href="{options["combined_scene"]}">Open interactive 3D view</a></p><p><a href="{options["combined_project"]}">Open complete QGIS project</a></p><p><a href="{relative_product}/Drill_Programme.html">Current programme, schedules and sections</a></p><p><a href="{relative_product}/Drill_Programme.pdf">Current PDF report</a></p>{comparison_links}<p>Folders 01-10 retain the processed evidence and earlier designs. The current trench and drill calculations are in {relative_product}.</p></html>'''
+    initial_count = int(holes.stage.eq("INITIAL").sum())
+    reserve_count = int(holes.stage.eq("RESERVE").sum())
+    start = f'''<!doctype html><html lang="en"><meta charset="utf-8"><title>{metadata["project"]}</title><style>body{{font:18px/1.6 system-ui;max-width:900px;margin:60px auto;color:#213142}}a{{color:#0064aa}}</style><h1>{metadata["project"]}</h1><p>{len(trenches)} trench lines; {initial_count} initial proposals and {reserve_count} reserves. {committed_note}</p><p><a href="{options["combined_scene"]}">Open interactive 3D view</a></p><p><a href="{options["combined_project"]}">Open complete QGIS project</a></p><p><a href="{relative_product}/Drill_Programme.html">Current programme, schedules and sections</a></p><p><a href="{relative_product}/Drill_Programme.pdf">Current PDF report</a></p>{comparison_links}<p>Folders 01-10 retain the processed evidence and earlier designs. The current trench and drill calculations are in {relative_product}.</p></html>'''
     write("Start_Here.html", start.encode("utf8"))
     verification = {
         "shared_bodies": len(combined["bodies"]),
@@ -321,6 +348,8 @@ def _canonical_gis(products, records, epsg):
                 "threshold": record["level"],
                 "render_method": record["render_method"],
                 "planning_use": record["planning_use"],
+                "planning_excluded": bool(record.get("planning_excluded")),
+                "exclusion_reason": record.get("exclusion_reason"),
                 "geometry": surface_geometry(vertices, faces),
             }
         )

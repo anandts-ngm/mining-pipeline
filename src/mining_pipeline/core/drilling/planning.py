@@ -180,10 +180,20 @@ def plan_holes(
     rigs: list[Rig],
     settings: Settings,
     integrated=None,
+    committed_holes=(),
 ):
     from pyproj import Proj, Transformer
     from shapely.geometry import LineString
 
+    committed_holes = tuple(committed_holes)
+    reserved_ids = {r["drill_hole_id"] for r in committed_holes}
+    if len(reserved_ids) != len(committed_holes) or any(
+        not isinstance(r["drill_hole_id"], str)
+        or not r["drill_hole_id"].strip()
+        or not np.isfinite([r["aim_easting"], r["aim_northing"]]).all()
+        for r in committed_holes
+    ):
+        raise ValueError("committed holes require unique IDs and finite target coordinates")
     candidates, profiles, rejected = [], {}, []
     maximum = min(settings.maximum_length_m, max(r.limit(settings.core_size) for r in rigs))
     if maximum < settings.minimum_length_m:
@@ -451,13 +461,18 @@ def plan_holes(
                 row["aim_easting"] - r["aim_easting"], row["aim_northing"] - r["aim_northing"]
             )
             < settings.hole_spacing_m
-            for r in selected
+            for r in (*committed_holes, *selected)
         ):
             continue
         rank = len(selected) + 1
+        number = rank
+        while f"DDH-{number:02d}" in reserved_ids:
+            number += 1
+        hole_id = f"DDH-{number:02d}"
+        reserved_ids.add(hole_id)
         row.update(
             rank=rank,
-            drill_hole_id=f"DDH-{rank:02d}",
+            drill_hole_id=hole_id,
             stage="INITIAL" if rank <= settings.initial_holes else "RESERVE",
         )
         bracket = trajectory_robustness(row, by_name[row["source_model"]], terrain, settings)
@@ -472,4 +487,6 @@ def plan_holes(
         selected.append(row)
         if rank >= settings.initial_holes + settings.reserve_holes:
             break
+    if not selected:
+        raise ValueError("No additional supported targets remain beyond committed hole spacing")
     return pd.DataFrame(selected), ranked, profiles, rejected

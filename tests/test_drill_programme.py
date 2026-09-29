@@ -318,7 +318,10 @@ def test_surface_context_does_not_extrapolate_distant_polygons(tmp_path):
 
 
 @pytest.mark.parametrize("with_magnetic_tail", [False, True])
-def test_trajectory_search_hits_supported_target_and_is_contained(with_magnetic_tail):
+@pytest.mark.parametrize("has_commitment", [False, True])
+def test_trajectory_search_hits_supported_target_and_is_contained(
+    with_magnetic_tail, has_commitment
+):
     from pyproj import Geod, Transformer
     from shapely.geometry import LineString, box
 
@@ -370,8 +373,26 @@ def test_trajectory_search_hits_supported_target_and_is_contained(with_magnetic_
         epsg=32649,
         rigs=[Rig("rig", {"HQ": 800}, 1200)],
         settings=settings,
+        committed_holes=[
+            {"drill_hole_id": "DDH-01", "aim_easting": 501000, "aim_northing": 5401000}
+        ]
+        if has_commitment
+        else (),
     )
     row = holes.iloc[0]
+    assert row.drill_hole_id == ("DDH-02" if has_commitment else "DDH-01")
+    if has_commitment:
+        with pytest.raises(ValueError, match="No additional supported targets"):
+            plan_holes(
+                volumes,
+                chemistry,
+                terrain=lambda e, n: np.full(len(e), 1000.0),
+                boundary=boundary,
+                epsg=32649,
+                rigs=[Rig("rig", {"HQ": 800}, 1200)],
+                settings=replace(settings, hole_spacing_m=10000),
+                committed_holes=[row.to_dict()],
+            )
     assert row.local_lab_samples == 0 and row.anomalous_lab_samples == 0
     # The screening station beside the target is counted and shown, never scored.
     assert row.local_pxrf_samples == 1 and row.anomalous_pxrf_samples == 1

@@ -38,6 +38,7 @@ from mining_pipeline.core.magnetics.processing import (
     _production_observations,
     _run_converter,
     _survey_axis,
+    discover_magarrow_converter,
 )
 from mining_pipeline.core.magnetics.qaqc import (
     _apply_precision_navigation,
@@ -52,6 +53,32 @@ from mining_pipeline.engine.workflows.magnetics import (
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase10_integration import Phase10Integration
 from mining_pipeline.phases.phase11_followup import Phase11Followup
+
+
+@pytest.mark.parametrize("selection", ["user_tools", "environment", "explicit"])
+def test_discover_converter_from_user_tools_preserves_overrides(tmp_path, monkeypatch, selection):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
+    monkeypatch.delenv("MINING_PIPELINE_WORK_ROOT", raising=False)
+    monkeypatch.delenv("MINING_PIPELINE_MAGARROW_CONVERTER", raising=False)
+    monkeypatch.setattr("mining_pipeline.core.magnetics.processing.shutil.which", lambda _: None)
+    installed = (
+        tmp_path
+        / "appdata/mining-pipeline/tools/geometrics/MagArrowConverter-2/MagArrowConverter.exe"
+    )
+    installed.parent.mkdir(parents=True)
+    installed.touch()
+    expected = installed
+    explicit = None
+    if selection != "user_tools":
+        configured = tmp_path / "configured.exe"
+        configured.touch()
+        monkeypatch.setenv("MINING_PIPELINE_MAGARROW_CONVERTER", str(configured))
+        expected = configured
+    if selection == "explicit":
+        explicit = tmp_path / "explicit.exe"
+        explicit.touch()
+        expected = explicit
+    assert discover_magarrow_converter(explicit) == expected.resolve()
 
 
 def _synthetic_gps() -> dict[str, pd.DataFrame]:

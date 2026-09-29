@@ -224,15 +224,17 @@ def build_regular_grid(centres, widths, values, *, cell: float, lattice=None):
     painted = values[finite]
     grid = np.full((nz, ny, nx), np.nan, dtype=float)
     order = np.argsort(-widths[finite].max(axis=1))  # large cells first, refinements overwrite
-    starts = np.floor((low - origin) / cell + 1e-6).astype(int)
-    stops = np.ceil((high - origin) / cell - 1e-6).astype(int)
+    # Sample cell centres inside each half-open native cell. Painting every touched
+    # display cell lets adjacent native cells overwrite one another on offset grids.
+    starts = np.ceil((low - origin) / cell - 0.5 - 1e-6).astype(int)
+    stops = np.ceil((high - origin) / cell - 0.5 - 1e-6).astype(int)
     for index in order:
         sx, sy, sz = starts[index]
         ex, ey, ez = stops[index]
         grid[
-            max(sz, 0) : max(ez, sz + 1),
-            max(sy, 0) : max(ey, sy + 1),
-            max(sx, 0) : max(ex, sx + 1),
+            max(sz, 0) : max(ez, 0),
+            max(sy, 0) : max(ey, 0),
+            max(sx, 0) : max(ex, 0),
         ] = painted[index]
     return grid, tuple(float(value) for value in origin), float(cell)
 
@@ -341,12 +343,12 @@ def extract_isosurface(grid: np.ndarray, origin, cell: float, level: float):
         return None
     if not len(faces):
         return None
-    # marching_cubes returns (z, y, x) index coordinates; shift for the padding cell.
+    # Samples lie at cell centres; remove the padding and retain the half-cell offset.
     world = np.column_stack(
         (
-            origin[0] + vertices[:, 2] - cell,
-            origin[1] + vertices[:, 1] - cell,
-            origin[2] + vertices[:, 0] - cell,
+            origin[0] + vertices[:, 2] - cell / 2,
+            origin[1] + vertices[:, 1] - cell / 2,
+            origin[2] + vertices[:, 0] - cell / 2,
         )
     )
     return _tidy_surface(world, faces)
@@ -615,9 +617,8 @@ def footprints(grid: np.ndarray, origin, cell: float, level: float, terrain_of, 
     for contour in measure.find_contours(padded, 0.5):
         if len(contour) < 4:
             continue
-        # contour rows/cols index the padded mask; convert to world coordinates of cell edges.
-        xs = origin[0] + (contour[:, 1] - 1.0) * cell
-        ys = origin[1] + (contour[:, 0] - 1.0) * cell
+        xs = origin[0] + (contour[:, 1] - 0.5) * cell
+        ys = origin[1] + (contour[:, 0] - 0.5) * cell
         polygon = Polygon(zip(xs, ys, strict=True))
         if not polygon.is_valid:
             polygon = polygon.buffer(0)
@@ -771,7 +772,9 @@ def write_scope_bodies(
         if quantity == "mvi_amplitude" and vector_components is not None and inducing_field:
             components = np.asarray(vector_components, dtype=float).reshape(-1, 3)
             vector_grids = tuple(
-                build_regular_grid(centres, widths, components[:, axis], cell=cell)[0]
+                build_regular_grid(
+                    centres, widths, components[:, axis], cell=cell, lattice=(origin, grid.shape)
+                )[0]
                 for axis in range(3)
             )
         absolute_rank = 0
@@ -916,7 +919,10 @@ def write_scope_bodies(
         json.dumps(
             _json_safe(
                 {
-                    "format_version": "1.1.0",
+                    "format_version": "1.2.0",
+                    "surface_method": "Cell-centre containment, Gaussian smoothing, marching cubes",
+                    "sample_coordinates": "origin + (index + 0.5) * cell_m",
+                    "boundary_closure": "Surfaces close at terrain, survey, depth and sensitivity limits; these caps are display boundaries",
                     "scope": scope,
                     "crs_epsg": epsg,
                     "levels_percentile": list(levels),
@@ -997,18 +1003,24 @@ def scope_footprints(deliverables: Path) -> dict[str, object]:
             import fiona
             import geopandas as gpd
 
-            if "survey_coverage" not in fiona.listlayers(gpkg):
-                continue
-            coverage = gpd.read_file(gpkg, layer="survey_coverage")
+            available = set(fiona.listlayers(gpkg))
+            for layer in ("survey_coverage", "ground_magnetic_coverage"):
+                if layer not in available:
+                    continue
+                coverage = gpd.read_file(gpkg, layer=layer)
+                if coverage.empty:
+                    continue
+                if layer == "survey_coverage":
+                    footprints["regional"] = coverage.geometry.union_all()
+                if "block_id" in coverage:
+                    for block_id, part in coverage.groupby(coverage["block_id"].astype(str)):
+                        footprints[f"block_{_safe_token(str(block_id))}"] = (
+                            part.geometry.union_all()
+                        )
         except Exception:  # noqa: BLE001 - footprints refine the bodies; they are not required
             continue
-        if coverage.empty:
-            continue
-        footprints["regional"] = coverage.geometry.union_all()
-        if "block_id" in coverage:
-            for block_id, part in coverage.groupby(coverage["block_id"].astype(str)):
-                footprints[f"block_{_safe_token(str(block_id))}"] = part.geometry.union_all()
-        break
+        if footprints:
+            break
     return footprints
 
 
@@ -1074,6 +1086,11 @@ def load_bodies(inversion_dir: Path) -> list[dict]:
             body["core_depth_m"] = manifest.get("core_depth_m")
             body["path"] = manifest_path.parent / body["ply"]
             body["field_nt"] = (manifest.get("inducing_field") or {}).get("amplitude_nt")
+            body["render_method"] = manifest.get("surface_method")
+            body["boundary_closure"] = manifest.get("boundary_closure")
+            body["display_cell_m"] = (manifest.get("grids", {}).get(body["quantity"], {})).get(
+                "cell_m"
+            )
             body.setdefault("level_kind", "percentile")
             body.setdefault("level_tag", level_tag(body))
             body.setdefault("label", body_label(body, body["field_nt"]))
@@ -1640,6 +1657,8 @@ def write_scene_html(
                 # reader picking a body off this list needs that body's number, not the block's.
                 "doi_constrained_fraction": body.get("doi_constrained_fraction"),
                 "render_method": body.get("render_method"),
+                "boundary_closure": body.get("boundary_closure"),
+                "display_cell_m": body.get("display_cell_m"),
                 "parts": [
                     {
                         key: value + elevation_shift
@@ -1833,6 +1852,8 @@ def oblique_projection(yaw_deg: float = 35.0, tilt_deg: float = 32.0):
 
 def render_scene_html(scene: dict) -> str:
     """Render an existing scene without recalculating its models or display geometry."""
+    from mining_pipeline.core.drilling.interval_logs import build_scene_logs
+
     payload = json.dumps(_json_safe(scene), allow_nan=False).replace("</", "<\\/")
     inspection = (Path(__file__).parents[2] / "products" / "scene_inspection.js").read_text(
         encoding="utf-8"
@@ -1840,9 +1861,19 @@ def render_scene_html(scene: dict) -> str:
     camera = (Path(__file__).parents[2] / "products" / "scene_camera.js").read_text(
         encoding="utf-8"
     )
+    transparency = (Path(__file__).parents[2] / "products" / "scene_transparency.js").read_text(
+        encoding="utf-8"
+    )
+    logs = (Path(__file__).parents[2] / "products" / "scene_drill_logs.js").read_text(
+        encoding="utf-8"
+    )
+    log_data = json.dumps(build_scene_logs(scene), allow_nan=False).replace("<", "\\u003c")
     return (
         _SCENE_TEMPLATE.replace("__INSPECTION_JS__", inspection)
         .replace("__CAMERA_JS__", camera)
+        .replace("__TRANSPARENCY_JS__", transparency)
+        .replace("__DRILL_LOG_JS__", logs)
+        .replace("__DRILL_LOG_DATA__", log_data)
         .replace("__SCENE_JSON__", payload)
     )
 
@@ -1902,11 +1933,15 @@ html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 sy
 <div id="hud"></div><div id="panel"></div><div id="labels"></div><div id="coords"></div>
 <button id="toggle" type="button">Hide panels</button><div id="warn" hidden></div>
 <script id="scene" type="application/json">__SCENE_JSON__</script>
+<script id="drill-log-data" type="application/json">__DRILL_LOG_DATA__</script>
 <script>
 __INSPECTION_JS__
 __CAMERA_JS__
+__TRANSPARENCY_JS__
+__DRILL_LOG_JS__
 (function(){
 const S=JSON.parse(document.getElementById('scene').textContent);
+const drillLogData=JSON.parse(document.getElementById('drill-log-data').textContent);
 SceneInspection.setTranslations(S.display_translations);
 const ipOnly=S.method==='ip', integrated=S.method==='integrated';document.title=integrated?'Integrated drill programme':(ipOnly?'DC/IP':'Magnetic')+' inversion 3-D scene';
 const canvas=document.getElementById('c');const gl=canvas.getContext('webgl',{antialias:true});
@@ -1917,16 +1952,17 @@ function b64u(s){const b=atob(s);const u=new Uint8Array(b.length);for(let i=0;i<
 const O=S.origin;const B=S.bounds;
 const span=S.view_span_m||Math.max(B.emax-B.emin,B.nmax-B.nmin,1);
 const camera=SceneCamera.create(span);
-let vexag=1.0,surfaceAlpha=0.6;const visible={};
+let vexag=1.0,surfaceAlpha=0.6,bodyAlpha=integrated?0.4:1.0;const visible={};
 let showGround=true,showDepths=true,showStrikes=true,labelAll=false;
 function shown(p,i){if(!visible[p.body])return false;if(selected>=0)return selected===i;
  return labelAll||p.major;}
 const vsrc=`attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat3 nm;uniform float vex;uniform vec3 org;varying vec3 vn;varying vec2 vuv;varying float vz;
 void main(){vec3 q=vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex);gl_Position=mvp*vec4(q,1.0);vn=nm*nrm;vuv=uv;vz=p.z;}`;
-const fsrc=`precision mediump float;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform float alpha;varying vec3 vn;varying vec2 vuv;
-void main(){vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){c=texture2D(tex,vuv);}gl_FragColor=vec4(c.rgb*(0.45+0.55*d),alpha*c.a);}`;
+const fsrc=`precision mediump float;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int transparencyPass;uniform float alpha;varying vec3 vn;varying vec2 vuv;
+void main(){vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){c=texture2D(tex,vuv);}float a=clamp(alpha*c.a,0.,1.);if(a<=0.)discard;vec3 rgb=c.rgb*(0.45+0.55*d);if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
 function shader(t,s){const sh=gl.createShader(t);gl.shaderSource(sh,s);gl.compileShader(sh);return sh;}
 const prog=gl.createProgram();gl.attachShader(prog,shader(gl.VERTEX_SHADER,vsrc));gl.attachShader(prog,shader(gl.FRAGMENT_SHADER,fsrc));gl.linkProgram(prog);gl.useProgram(prog);
+const transparency=SceneTransparency.create(gl),transparencyPass=gl.getUniformLocation(prog,'transparencyPass');
 const A={p:gl.getAttribLocation(prog,'p'),n:gl.getAttribLocation(prog,'nrm'),uv:gl.getAttribLocation(prog,'uv')};
 const U={mvp:gl.getUniformLocation(prog,'mvp'),nm:gl.getUniformLocation(prog,'nm'),vex:gl.getUniformLocation(prog,'vex'),org:gl.getUniformLocation(prog,'org'),col:gl.getUniformLocation(prog,'col'),tex:gl.getUniformLocation(prog,'tex'),useTex:gl.getUniformLocation(prog,'useTex'),alpha:gl.getUniformLocation(prog,'alpha')};
 function buf(arr,target){const b=gl.createBuffer();gl.bindBuffer(target||gl.ARRAY_BUFFER,b);gl.bufferData(target||gl.ARRAY_BUFFER,arr,gl.STATIC_DRAW);return b;}
@@ -1939,7 +1975,7 @@ const geoMeshes=[];const geoVisible=[];
  geoMeshes.push({name:gd.name,colour:gd.colour,vb:buf(v),nb:buf(normals(v,f)),ib:buf(ok?idx:f,gl.ELEMENT_ARRAY_BUFFER),count:f.length,type:ok?gl.UNSIGNED_SHORT:gl.UNSIGNED_INT});geoVisible[i]=gd.visible_default!==false;});
 S.bodies.forEach((bd,i)=>{const v=b64f(bd.vertices);const f=b64u(bd.faces);const idx=new Uint16Array(f.length);let ok=v.length/3<65536;for(let k=0;k<f.length;k++)idx[k]=f[k];
  const m={name:bd.name,colour:bd.colour,bounds:SceneInspection.vertexBounds(v),vb:buf(v),nb:buf(normals(v,f)),ib:buf(ok?idx:f,gl.ELEMENT_ARRAY_BUFFER),count:f.length,type:ok?gl.UNSIGNED_SHORT:gl.UNSIGNED_INT,visible:true,uint:!ok};
- if(!ok){gl.getExtension('OES_element_index_uint');}meshes.push(m);visible[i]=bd.visible_default!==false;});
+ if(!ok){gl.getExtension('OES_element_index_uint');}meshes.push(m);visible[i]=bd.visible_default!==false&&!bd.planning_excluded;});
 const SZ=S.surface_elevation_m;
 // The ground. With a terrain grid every drape, outline and grid line follows the real
 // topography, so a body's depth below ground is what the eye measures; without one they fall
@@ -2055,14 +2091,20 @@ const dropVerts=[];
 parts.forEach(p=>{dropVerts.push(p.p.top_easting_m,p.p.top_northing_m,p.p.top_elevation_m,
                                  p.p.top_easting_m,p.p.top_northing_m,p.p.ground_elevation_m);});
 const droppers=dropVerts.length?{vb:buf(new Float32Array(dropVerts)),count:dropVerts.length/3}:null;
-// Drill holes as thin cylinders from the collar to the toe: historical holes vertical (a 20 m
-// stub when the depth is unknown, at the ground where no collar elevation is recorded),
-// proposed holes along their planned azimuth and dip. Radius scales with the scene.
-const HOLE_R=Math.max(1.5,span*0.00075);
-function tube(x0,y0,z0,x1,y1,z1,r,n){const dx=x1-x0,dy=y1-y0,dz=z1-z0;const len=Math.hypot(dx,dy,dz)||1;const ax=dx/len,ay=dy/len,az=dz/len;let ux,uy,uz;if(Math.abs(az)<0.9){ux=-ay;uy=ax;uz=0;}else{ux=1;uy=0;uz=0;}const ul=Math.hypot(ux,uy,uz)||1;ux/=ul;uy/=ul;uz/=ul;const vx=ay*uz-az*uy,vy=az*ux-ax*uz,vz=ax*uy-ay*ux;const pos=[],nrm=[],idx=[];for(let i=0;i<n;i++){const t=i/n*2*Math.PI,c=Math.cos(t),s=Math.sin(t);const nx=ux*c+vx*s,ny=uy*c+vy*s,nz=uz*c+vz*s;pos.push(x0+nx*r,y0+ny*r,z0+nz*r,x1+nx*r,y1+ny*r,z1+nz*r);nrm.push(nx,ny,nz,nx,ny,nz);}for(let i=0;i<n;i++){const a=2*i,b=2*i+1,c=2*((i+1)%n),d=2*((i+1)%n)+1;idx.push(a,b,c,b,d,c);}return {pos:pos,nrm:nrm,idx:idx};}
 const holes=(S.drillholes||[]).map(h=>{const z=(h.z!=null&&isFinite(h.z))?h.z:SZ;const d=(h.depth_m!=null&&isFinite(h.depth_m))?h.depth_m:20;const e1=(h.e1!=null&&isFinite(h.e1))?h.e1:h.e,n1=(h.n1!=null&&isFinite(h.n1))?h.n1:h.n,z1=(h.z1!=null&&isFinite(h.z1))?h.z1:z-d;return {h:h,z:z,d:d,e1:e1,n1:n1,z1:z1,kind:h.kind||'historical'};});
-function holeMesh(list,colour){if(!list.length)return null;const P=[],N=[],I=[];list.forEach(o=>{const t=tube(o.h.e,o.h.n,o.z,o.e1,o.n1,o.z1,HOLE_R,12);const base=P.length/3;for(let k=0;k<t.pos.length;k++)P.push(t.pos[k]);for(let k=0;k<t.nrm.length;k++)N.push(t.nrm[k]);for(let k=0;k<t.idx.length;k++)I.push(base+t.idx[k]);});const wide=P.length/3>65535;if(wide)gl.getExtension('OES_element_index_uint');return {vb:buf(new Float32Array(P)),nb:buf(new Float32Array(N)),ib:buf(wide?new Uint32Array(I):new Uint16Array(I),gl.ELEMENT_ARRAY_BUFFER),count:I.length,type:wide?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT,colour:colour};}
+holes.forEach((o,i)=>{o.path=drillLogData.paths[String(i)]||null;});
+function holeMesh(list,colour){
+ if(!list.length)return null;
+ const P=[],N=[],I=[];
+ list.forEach(o=>{
+  const points=o.path||[[o.h.e,o.h.n,o.z],[o.e1,o.n1,o.z1]];
+  points.slice(1).forEach((p,i)=>{const base=P.length/3;P.push(...points[i],...p);N.push(0,0,1,0,0,1);I.push(base,base+1);});
+ });
+ const wide=P.length/3>65535;if(wide)gl.getExtension('OES_element_index_uint');
+ return {vb:buf(new Float32Array(P)),nb:buf(new Float32Array(N)),ib:buf(wide?new Uint32Array(I):new Uint16Array(I),gl.ELEMENT_ARRAY_BUFFER),count:I.length,type:wide?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT,mode:gl.LINES,colour:colour};
+}
 const histMesh=holeMesh(holes.filter(o=>o.kind!=='proposed'),[0.96,0.55,0.95]);const propMesh=holeMesh(holes.filter(o=>o.kind==='proposed'),[0.95,0.25,0.2]);const holeBuf=(histMesh||propMesh)?true:null;let showHoles=true;
+const drillLogs=SceneDrillLogs.create(drillLogData,S,holeMesh,gl);
 // Strike bar: a horizontal line through each part's centre along its own long axis, as long as the
 // part is. Azimuth is a strike, not a bearing, so the line runs both ways and carries no arrow.
 const strikeVerts=[];
@@ -2091,19 +2133,24 @@ function fmt(v,d){return v==null||!isFinite(v)?'-':v.toFixed(d===undefined?0:d);
 function mat4(){return new Float32Array(16);}
 function persp(fov,asp,near,far){const f=1/Math.tan(fov/2),m=mat4();m[0]=f/asp;m[5]=f;m[10]=(far+near)/(near-far);m[11]=-1;m[14]=2*far*near/(near-far);return m;}
 function mul(a,b){const o=mat4();for(let i=0;i<4;i++)for(let j=0;j<4;j++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+j]*b[i*4+k];o[i*4+j]=s;}return o;}
-function draw(){sceneRevision++;if(inspector)inspector.changed();gl.useProgram(prog);gl.bindFramebuffer(gl.FRAMEBUFFER,null);const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}gl.viewport(0,0,w,h);gl.clearColor(0.06,0.08,0.1,1);gl.enable(gl.DEPTH_TEST);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+function draw(){sceneRevision++;if(inspector)inspector.changed();gl.useProgram(prog);gl.bindFramebuffer(gl.FRAMEBUFFER,null);const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}transparency.begin(w,h);
  // Near and far follow the camera distance, so zooming to a metre or out to orbit both
  // still render instead of clipping the model away.
  const dist=camera.distance;const near=Math.max(span*1e-10,dist*1e-3),far=Math.max(span*40,dist*20);
  const view=camera.view();const mvp=mul(persp(camera.fov,w/h,near,far),view);
  currentMvp=mvp;viewW=w;viewH=h;
  gl.uniformMatrix4fv(U.mvp,false,mvp);gl.uniformMatrix3fv(U.nm,false,new Float32Array([view[0],view[1],view[2],view[4],view[5],view[6],view[8],view[9],view[10]]));gl.uniform1f(U.vex,vexag);gl.uniform3f(U.org,O[0],O[1],O[2]);
- gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
- meshes.forEach((m,i)=>{if(!visible[i])return;gl.depthMask(!integrated);gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,m.colour[0],m.colour[1],m.colour[2],1);gl.uniform1f(U.alpha,integrated?0.4:1.0);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(gl.TRIANGLES,m.count,m.type,0);});
- gl.depthMask(true);
- geoMeshes.forEach((m,i)=>{if(!geoVisible[i])return;gl.depthMask(false);gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,m.colour[0],m.colour[1],m.colour[2],1);gl.uniform1f(U.alpha,0.45);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(gl.TRIANGLES,m.count,m.type,0);gl.depthMask(true);});
- const surf=surfaceIndex>=0?surfaces[surfaceIndex]:null;
- if(surf&&surf.tex){gl.depthMask(false);gl.uniform1i(U.useTex,1);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,surf.tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,surfaceAlpha);gl.bindBuffer(gl.ARRAY_BUFFER,surf.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,surf.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,surf.uvb);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,surf.ib);gl.drawElements(gl.TRIANGLES,surf.count,gl.UNSIGNED_SHORT,0);gl.depthMask(true);}
+ function drawMesh(m,alpha){gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,m.colour[0],m.colour[1],m.colour[2],1);gl.uniform1f(U.alpha,alpha);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(gl.TRIANGLES,m.count,m.type,0);}
+ gl.uniform1i(transparencyPass,0);gl.disable(gl.BLEND);gl.depthMask(true);
+ if(bodyAlpha===1)meshes.forEach((m,i)=>{if(visible[i])drawMesh(m,1);});
+ transparency.blend(pass=>{
+  gl.uniform1i(transparencyPass,pass);
+  if(bodyAlpha<1)meshes.forEach((m,i)=>{if(visible[i])drawMesh(m,bodyAlpha);});
+  geoMeshes.forEach((m,i)=>{if(geoVisible[i])drawMesh(m,0.45);});
+  const surf=surfaceIndex>=0?surfaces[surfaceIndex]:null;
+  if(surf&&surf.tex&&surfaceAlpha>0){gl.uniform1i(U.useTex,1);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,surf.tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,surfaceAlpha);gl.bindBuffer(gl.ARRAY_BUFFER,surf.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,surf.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,surf.uvb);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,surf.ib);gl.drawElements(gl.TRIANGLES,surf.count,gl.UNSIGNED_SHORT,0);}
+ });
+ gl.uniform1i(transparencyPass,0);gl.depthMask(true);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
  gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,0.95,0.2,0.2,1);gl.uniform1f(U.alpha,1.0);gl.disableVertexAttribArray(A.n);gl.vertexAttrib3f(A.n,0,0,1);lines.forEach(l=>{gl.bindBuffer(gl.ARRAY_BUFFER,l.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINE_STRIP,0,l.count);});
  {gl.uniform1f(U.alpha,0.95);overlayBufs.forEach(l=>{if(!overlayVisible[l.ov])return;gl.uniform4f(U.col,l.col[0],l.col[1],l.col[2],1);gl.bindBuffer(gl.ARRAY_BUFFER,l.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(l.tri?gl.TRIANGLES:gl.LINE_STRIP,0,l.count);});}
  if(showGround){gl.uniform4f(U.col,0.55,0.72,0.88,1);gl.uniform1f(U.alpha,0.5);gl.bindBuffer(gl.ARRAY_BUFFER,groundGrid.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,groundGrid.count);}
@@ -2113,9 +2160,10 @@ function draw(){sceneRevision++;if(inspector)inspector.changed();gl.useProgram(p
   parts.forEach((p,i)=>{if(shown(p,i))gl.drawArrays(gl.LINES,i*2,2);});}
  if(strikes&&showStrikes){gl.uniform4f(U.col,0.35,0.94,0.55,1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,strikes.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);
   parts.forEach((p,i)=>{if(p.strikeOk&&shown(p,i))gl.drawArrays(gl.LINES,i*2,2);});}
- if(showHoles)[histMesh,propMesh].forEach(m=>{if(!m)return;gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,m.colour[0],m.colour[1],m.colour[2],1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(gl.TRIANGLES,m.count,m.type,0);gl.disableVertexAttribArray(A.n);gl.vertexAttrib3f(A.n,0,0,1);});
+ if(showHoles)[histMesh,propMesh,...drillLogs.meshes].forEach(m=>{if(!m)return;gl.depthFunc(m===histMesh||m===propMesh?gl.LESS:gl.LEQUAL);gl.uniform1i(U.useTex,0);const hc=m===histMesh&&drillLogs.active?[0.48,0.51,0.55]:m.colour;gl.uniform4f(U.col,hc[0],hc[1],hc[2],1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(m.mode,m.count,m.type,0);gl.disableVertexAttribArray(A.n);gl.vertexAttrib3f(A.n,0,0,1);});
+ gl.depthFunc(gl.LESS);
  document.getElementById('coords').textContent=`EPSG:${S.epsg}  E ${B.emin.toFixed(0)}..${B.emax.toFixed(0)}  N ${B.nmin.toFixed(0)}..${B.nmax.toFixed(0)}  Z ${B.zmin.toFixed(0)}..${B.zmax.toFixed(0)} m  | ground ${SZ.toFixed(0)} m  | vertical x${vexag.toFixed(1)}`;
- drawLabels();}
+ transparency.present();document.getElementById('transparency-status').textContent=transparency.supported?'':'Opaque surfaces: this device does not support blended transparency.';drawLabels();}
 function drawLabels(){const host=document.getElementById('labels');const out=[];
  function put(cls,text,pos,title,key){if(!pos||pos.x<-80||pos.y<-40||pos.x>viewW+80||pos.y>viewH+40)return;
   const safe=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -2155,6 +2203,8 @@ html+='<div class="grpnote">Click a feature for details in the right sidebar. Es
 if(integrated){html+='<div class="grp"><a href="Drill_Programme.html" style="color:#8dd8ff">Open collar table and target sections</a></div>';}
 html+=`<div class="row"><label>Vertical exaggeration <input id="vex" type="range" min="1" max="4" step="0.1" value="1"></label></div>`;
 html+=`<div class="row"><label>Surface image opacity <input id="alp" type="range" min="0" max="1" step="0.05" value="0.6"></label></div>`;
+html+=`<div class="row"><label>Body opacity <input id="body-alpha" type="range" min="0.05" max="1" step="0.05" value="${bodyAlpha}"></label></div>`;
+html+='<div class="grpnote">Shells show alternative thresholds of each model. Flat caps can mark the terrain or model limits.</div><div id="transparency-status" class="grpnote"></div>';
 if(S.surfaces&&S.surfaces.length){html+=`<div class="row"><label>Draped image <select id="drape">${S.surfaces.map((sd,i)=>`<option value="${i}">${escapeHTML(sd.name)}</option>`).join('')}<option value="-1">None</option></select></label></div>`;
  html+=`<div id="surface-legend" class="grpnote"></div><div class="grpnote">${TER?`Terrain: ${TER.min.toFixed(0)}–${TER.max.toFixed(0)} m elevation`:`Surface elevation: ${SZ.toFixed(0)} m`}</div>`;}
 // Bodies grouped by the flight block they were inverted from. Colour carries the quantity and
@@ -2167,7 +2217,7 @@ Object.keys(byScope).forEach(scope=>{const info=blockInfo[scope];
  else if(scope){html+=`<div class="grp">${escapeHTML(scope.replace(/_/g,' '))}</div>`;}
  byScope[scope].forEach(i=>{const bd=S.bodies[i];const c=bd.colour.map(v=>Math.round(v*255));
   const tested=targetsByBody[bd.stem||''];
-  html+=`<label><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(bd.name)}${bd.depth_to_top_m!=null&&isFinite(bd.depth_to_top_m)?` - top ${bd.depth_to_top_m.toFixed(0)} m below ground`:''}${bd.doi_constrained_fraction!=null&&isFinite(bd.doi_constrained_fraction)?` - within DOI ${(100*bd.doi_constrained_fraction).toFixed(0)}%`:''}${tested?` - proposed ${escapeHTML(tested.join(', '))}`:''}</label>`;});});
+  html+=`<label><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(bd.name)}${bd.depth_to_top_m!=null&&isFinite(bd.depth_to_top_m)?` - top ${bd.depth_to_top_m.toFixed(0)} m below ground`:''}${bd.doi_constrained_fraction!=null&&isFinite(bd.doi_constrained_fraction)?` - within DOI ${(100*bd.doi_constrained_fraction).toFixed(0)}%`:''}${tested?` - proposed ${escapeHTML(tested.join(', '))}`:''}${bd.planning_excluded?'<strong style="display:block;color:#efba78">Excluded from planning — diagnostic model</strong>':''}</label>`;});});
 (S.blocks||[]).filter(b=>!byScope[b.scope]).forEach(b=>{html+=`<div class="grp">${escapeHTML(b.title)}</div><div class="grpnote">${escapeHTML(b.facts)} ${escapeHTML(b.note||'Too few lines to invert on their own, so this block has no bodies.')}</div>`;});
 if(targets.length){html+=`<div class="grp">Where this survey says to test (${targets.length})</div>`;
  targets.forEach(o=>{const idx=parts.findIndex(p=>(S.bodies[p.body].stem||'')===o.h.body&&p.p.part===o.h.part);
@@ -2181,15 +2231,17 @@ if(S.overlays&&S.overlays.length){html+=`<div class="grp">Outlines on the ground
 
   ov.classes.forEach(c=>{const k=c.colour.map(v=>Math.round(v*255));html+=`<div class="row" style="font-size:11px;padding-left:16px"><span class="sw" style="background:rgb(${k[0]},${k[1]},${k[2]})"></span>${escapeHTML(c.label)} (${escapeHTML(c.count)})</div>`;});});}
 html+=`<div class="row"><label><input id="dep" type="checkbox" checked> Depth-to-top droppers</label></div>`;
-if(holeBuf){const nh=holes.filter(o=>o.kind!=='proposed').length,np=holes.filter(o=>o.kind==='proposed').length;html+=`<div class="row"><label><input id="hol" type="checkbox" checked> Drill holes as cylinders: ${nh} historical (magenta)${np?`, ${np} proposed (red)`:''}; click a caption for the record</label></div>`;}
+if(holeBuf){const nh=holes.filter(o=>o.kind!=='proposed').length,np=holes.filter(o=>o.kind==='proposed').length;html+=`<div class="row"><label><input id="hol" type="checkbox" checked> Drill holes: ${nh} historical / current${np?`, ${np} proposed`:''}; click for records</label></div>`;}
 if(geoMeshes.length){html+=`<div class="row" style="font-size:11px;opacity:0.85">Geological model unit surfaces (GemPy, translucent)</div>`;geoMeshes.forEach((m,i)=>{const c=m.colour.map(v=>Math.round(v*255));html+=`<label><input type="checkbox" data-g="${i}" ${geoVisible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(m.name)}</label>`;});}
 html+=`<div class="row"><label><input id="stk" type="checkbox" checked> Strike bars and azimuth</label></div>`;
 if(arrows){html+=`<div class="row"><label><input id="arw" type="checkbox"><span class="sw" style="background:rgb(26,242,255)"></span> Magnetisation direction (MVI): a ${ARROW_M} m cyan arrow from each part centroid along the part's mean magnetisation; a body magnetised by induction alone points along the Earth's field, remanent magnetisation may point along or across that field</label></div>`;}
 html+=`<div class="row"><label><input id="all" type="checkbox"> Label every part, not the largest ${LABELLED}</label></div>`;
 hud.innerHTML=html;
+const drillControl=document.createElement('div');hud.querySelector('h1').insertAdjacentElement('afterend',drillControl);drillLogs.controls(drillControl,()=>{if(inspector)inspector.setIntervals(drillLogs.picks);draw();});
 const hudText=document.createTreeWalker(hud,NodeFilter.SHOW_TEXT);
 while(hudText.nextNode()){const node=hudText.currentNode,original=node.textContent.trim();if(original)node.textContent=node.textContent.replace(original,SceneInspection.translate(original));}
 document.getElementById('vex').addEventListener('input',e=>{vexag=parseFloat(e.target.value);draw();});document.getElementById('alp').addEventListener('input',e=>{surfaceAlpha=parseFloat(e.target.value);draw();});
+document.getElementById('body-alpha').addEventListener('input',e=>{bodyAlpha=parseFloat(e.target.value);draw();});
 function updateSurfaceLegend(){
  const panel=document.getElementById('surface-legend');if(!panel)return;panel.replaceChildren();
  const legend=S.surfaces?.[surfaceIndex]?.legend;if(!legend)return;
@@ -2237,7 +2289,7 @@ window.addEventListener('keydown',e=>{if(e.key==='h'||e.key==='H'){panelsOn=!pan
  if(e.key==='r'||e.key==='R'){camera.reset();draw();}});
 applyPanels();
 hud.querySelectorAll('input[data-i]').forEach(cb=>cb.addEventListener('change',e=>{visible[+e.target.dataset.i]=e.target.checked;draw();}));
-inspector=SceneInspection.install({canvas,gl,scene:S,meshes,geoMeshes,holes,holeMesh,overlayBufs,parts,state:()=>({mvp:currentMvp,vexag,revision:sceneRevision,visible,geoVisible,showHoles,overlayVisible}),sidebar:panel,onOpen:()=>{panelsOn=true;applyPanels();}});
+inspector=SceneInspection.install({canvas,gl,scene:S,meshes,geoMeshes,holes,holeMesh,overlayBufs,parts,intervals:drillLogs.picks,state:()=>({mvp:currentMvp,vexag,revision:sceneRevision,visible,geoVisible,showHoles,overlayVisible}),sidebar:panel,onOpen:()=>{panelsOn=true;applyPanels();}});
 window.addEventListener('resize',draw);draw();
 })();
 </script></body></html>

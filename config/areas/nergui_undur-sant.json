@@ -31,7 +31,7 @@
     "phase09_lab_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/04_Geochemistry/03_Laboratory",
     "phase09_geochem_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/04. Validation Workspace/Sant Uul/Legacy integrated geochemistry package",
     "phase05_ortho_preview_sources": {
-      "L": "D:/photogrammetry_outputs/sant/derived/sant_overview.tif"
+      "L": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.2 UAV Surveys/2.2.3 LiDAR — Zenmuse L3/02. Processing & QA-QC/2026/Sant Uul/N1-N9/07. Orthomosaic Previews/sant_overview.tif"
     }
   },
   "phase05_survey": {

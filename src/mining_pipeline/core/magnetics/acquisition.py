@@ -156,7 +156,7 @@ def _is_magnetic_table(path: Path) -> bool:
             columns = pd.read_csv(
                 path, sep="\t" if path.suffix.casefold() == ".txt" else ",", nrows=0
             ).columns
-        except pd.errors.EmptyDataError:
+        except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError):
             return False
     names = {str(c).strip().casefold().replace("_", "") for c in columns}
     return bool(names & {"mag", "magnt", "totalfieldnt", "fieldnt"})
