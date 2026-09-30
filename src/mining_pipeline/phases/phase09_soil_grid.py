@@ -1,22 +1,18 @@
 """Phase 09 - Systematic Soil Grid and Laboratory QA/QC (BUILD).
 
-Phase 8 asked which method works; this phase reports where the laboratory-confirmed anomaly is.
-Its dataset is the campaign's single-S soil series: 226 routine stations walked on grid lines,
-259 analyses across three SGS jobs, with blind OREAS standards and field duplicates inserted
-every twenty samples. Gold is absent from the assay suite by the campaign's own laboratory
-strategy - a decision this phase reports as a decision, and the Tier-1 gold follow-up dispatch
-as work whose results are not yet held.
-The grid geometry is a reconstruction: no planned-point design was archived, so extent, lines
-and spacing derive from the executed stations and every product says so. The raw handheld-XRF
-export for this series lives only in the team's Google Drive; its values survive on disk inside
-the team's comparison workbook, which is used here with that provenance stated.
+Register the configured systematic soil series, preserve laboratory and QC evidence,
+reconstruct executed grid geometry, and derive the configured percentile classes. Reports
+describe the current import; they do not infer archive-wide acquisition absence or a
+laboratory strategy from missing selected records.
 """
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from mining_pipeline.core.datasets import raw_guard
 from mining_pipeline.core.datasets.ingestion import IngestFailure
 from mining_pipeline.core.geochemistry import (
     assay_lab,
@@ -29,7 +25,7 @@ from mining_pipeline.core.geochemistry import (
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
 from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
-from mining_pipeline.products import pdf_map, qgis_project, report_docx
+from mining_pipeline.products import pdf_map, qgis_project, report_docx, soil_reporting
 
 if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
     import geopandas as gpd
@@ -42,13 +38,10 @@ class Phase09DataError(Exception):
     """Phase 09 cannot proceed on the configured sources."""
 
 
-#: Elements the methodology's single-element anomaly maps call for, minus nothing: elements the
-#: laboratory never assayed (Au) simply produce no threshold and the absence is reported.
+#: The complete configured single-element map suite, including Au where assay support exists.
 _ELEMENTS: tuple[str, ...] = ("Cu", "Au", "Ag", "Pb", "Zn", "Mo", "As", "Sb", "Bi", "W")
 
-#: Deposit-model pathfinder suites, restricted to the assayed ICP suite. Au belongs in the
-#: porphyry and epithermal associations but was not assayed; every index computed without it is
-#: labelled accordingly rather than silently narrowed.
+#: Fixed pathfinder groupings. Their declared members do not establish a deposit diagnosis.
 _DEPOSIT_SUITES: dict[str, tuple[str, ...]] = {
     "porphyry_cu_index": ("Cu", "Mo", "Ag"),
     "epithermal_index": ("Ag", "As", "Sb"),
@@ -127,6 +120,7 @@ class Phase09SoilGrid(Phase):
         self._certificate_candidates = 0
         self._certificates_parsed = 0
         self._lab_state = "absent"
+        self._gold_assays: dict[str, int] | None = None
 
     def ingest_failures(self) -> tuple[IngestFailure, ...]:
         return tuple(self._ingest_failures)
@@ -442,7 +436,35 @@ class Phase09SoilGrid(Phase):
         wide, tidy = soil_grid.validate_assays(lab, primaries)
         if lab is not None:
             self._assayed_primaries = int(tidy.loc[tidy["routine"], "sample_id"].nunique())
+            gold = tidy[
+                tidy["sample_id"].isin(primaries)
+                & tidy["element"].eq("Au")
+                & tidy["analyte"].eq("Au")
+            ]
+            selected = gold[gold["routine"]]
+            finite = selected["value_validated_ppm"].map(math.isfinite)
+            self._gold_assays = {
+                "records": len(gold),
+                "uncensored": int((finite & ~selected["censored"]).sum()),
+                "censored": int((finite & selected["censored"]).sum()),
+                "over_limit": int(selected["over_limit"].sum()),
+                "unusable": int((~finite & ~selected["over_limit"]).sum()),
+                "not_analysed": int(gold["not_analysed"].sum()),
+                "unresolved": int((~gold["routine"] & ~gold["not_analysed"]).sum()),
+            }
+        else:
+            self._gold_assays = None
         return wide, tidy
+
+    def _gold_note(self) -> str:
+        return soil_reporting.gold_support_note(self._gold_assays, self._thresholds)
+
+    def _blank_support(self):
+        return soil_reporting.blank_support_record(
+            qc_assessed=self._insertion is not None,
+            primary_count=self._primaries,
+            blank_count=self._controls.get("blank", 0),
+        )
 
     def _crm_assessment(self, ctx: RunContext, qc_key: pd.DataFrame, lab):
         source = ctx.config.phase09_journal_root
@@ -534,13 +556,12 @@ class Phase09SoilGrid(Phase):
                     ),
                 ),
                 report_docx.Paragraph(
-                    "This plan is a reconstruction from the executed stations: no planned-point "
-                    "design was archived, so planned-versus-actual offsets cannot be computed. "
+                    "This plan is a reconstruction from registered executed stations. "
+                    "Planned-versus-actual offsets are not assessed by this product. "
                     "The methodology's staged designs are recon 200 x 50 m, target 100 x 25 m, "
                     "infill 50 x 25 m and vein detail 25 x 10 m; the executed grid classifies "
-                    "as the nearest of these in log-space. Lines run broadly perpendicular to "
-                    "the structural grain established in Phases 3-5, per the Phase 8 method "
-                    "recommendation."
+                    "as the nearest of these in log-space. Alignment with geological "
+                    "structure is not assessed by this reconstruction."
                 ),
             )
         report = report_docx.Report(
@@ -587,7 +608,10 @@ class Phase09SoilGrid(Phase):
 
         path = self._geochem_file(ctx, "soil_sample_lab_submit")
         if path is None:
-            self._notes.append("No soil submission workbook is held; dispatch unreconciled.")
+            self._notes.append(
+                "No soil submission workbook was resolved from the configured sources; "
+                "dispatch remains unreconciled in this run."
+            )
             return None
         try:
             frame = pd.read_excel(path)
@@ -614,8 +638,8 @@ class Phase09SoilGrid(Phase):
         self._notes.append(
             f"submission register {path.name} consumed: {len(submitted)} dispatched id(s), "
             f"{int(submitted['in_register'].sum())} in the field register, "
-            f"{int(submitted['assayed'].sum())} with laboratory results. Its handover lines "
-            "remain unsigned in the held copy; the custody gap stands."
+            f"{int(submitted['assayed'].sum())} with laboratory results. Signed handover "
+            "authority is not assessed by this sample-ID reconciliation."
         )
         return submitted
 
@@ -653,12 +677,14 @@ class Phase09SoilGrid(Phase):
         screening = pd.DataFrame()
         verdicts = pd.DataFrame()
         tiers = pd.DataFrame()
+        comparison_status = "not ingested; no comparison workbook resolved from configured sources"
         comparison = self._geochem_file(ctx, "vanta_xrf_vs_sgs_comparison_workbook")
         if comparison is not None:
             try:
                 differences = pd.read_excel(comparison, sheet_name="All Differences", header=2)
                 verdicts = pd.read_excel(comparison, sheet_name="Element Comparison", header=2)
             except Exception as exc:  # noqa: BLE001 - configured workbook must account
+                comparison_status = "resolved but parse failed; see the ingest-failure register"
                 failure = IngestFailure.from_exception(
                     comparison, input_kind="comparison_workbook", stage="parse", error=exc
                 )
@@ -672,16 +698,25 @@ class Phase09SoilGrid(Phase):
                     .rename(columns={"Sample ID": "sample_id"})
                 )
                 self._screening_rows = len(screening)
+                comparison_status = (
+                    f"imported {len(screening)} sample row(s) from this comparison workbook"
+                )
         else:
             self._notes.append(
-                "The raw VANTA XRF export for the grid series is not held on disk (Google "
-                "Drive only); no comparison workbook substitutes for it."
+                "No comparison workbook resolved from the configured geochemistry sources. "
+                "Raw handheld-XRF availability outside this import is not assessed."
             )
         dispatch = self._geochem_file(ctx, "au_pathfinder_dispatch")
+        dispatch_status = "not ingested; no dispatch workbook resolved from configured sources"
         if dispatch is not None:
             try:
                 tiers = pd.read_excel(dispatch, sheet_name=-1)
+                dispatch_status = (
+                    f"imported {len(tiers)} dispatch row(s); linked laboratory "
+                    "result coverage is not assessed by this workbook"
+                )
             except Exception as exc:  # noqa: BLE001
+                dispatch_status = "resolved but parse failed; see the ingest-failure register"
                 failure = IngestFailure.from_exception(
                     dispatch, input_kind="au_dispatch_workbook", stage="parse", error=exc
                 )
@@ -690,14 +725,25 @@ class Phase09SoilGrid(Phase):
         provenance = pd.DataFrame(
             [
                 {
-                    "item": "raw VANTA export (BK26_001_226_VANTA_XRF.xlsx)",
-                    "status": "NOT HELD - Google Drive only; values below are recovered from "
-                    "the team comparison workbook",
+                    "item": "raw handheld-XRF export",
+                    "status": "not ingested by this phase; archive and remote availability "
+                    "are not assessed",
+                    "source_file": None,
+                    "sha256": None,
                 },
                 {
-                    "item": "Tier-1 gold follow-up dispatch",
-                    "status": "proposed in the dispatch workbook; no laboratory job for it is "
-                    "held on disk",
+                    "item": "team comparison workbook",
+                    "status": comparison_status,
+                    "source_file": str(comparison) if comparison is not None else None,
+                    "sha256": raw_guard.compute_sha256(comparison)
+                    if comparison is not None
+                    else None,
+                },
+                {
+                    "item": "gold follow-up dispatch workbook",
+                    "status": dispatch_status,
+                    "source_file": str(dispatch) if dispatch is not None else None,
+                    "sha256": raw_guard.compute_sha256(dispatch) if dispatch is not None else None,
                 },
             ]
         )
@@ -798,15 +844,7 @@ class Phase09SoilGrid(Phase):
         if self._crm is not None and len(self._crm):
             failed = self._crm[self._crm["verdict"].isin(("FAIL", "WARNING"))]
         untyped = pd.DataFrame({"sample_id": list(self._untyped_inserts)})
-        blanks = pd.DataFrame(
-            [
-                {
-                    "finding": "no blank was inserted anywhere in the 259-sample series",
-                    "requirement": "the methodology asks for roughly one blank per twenty "
-                    "samples; contamination through preparation is untested for this batch",
-                }
-            ]
-        )
+        blanks = pd.DataFrame([self._blank_support()])
         with pd.ExcelWriter(path) as workbook:
             (self._crm if self._crm is not None else pd.DataFrame()).to_excel(
                 workbook, sheet_name="crm_register", index=False
@@ -827,66 +865,16 @@ class Phase09SoilGrid(Phase):
         return path
 
     def _write_qaqc_report(self, ctx: RunContext, root: Path) -> Path:
-        crm_blocks: tuple[report_docx.Block, ...]
-        if self._crm is None or not len(self._crm):
-            crm_blocks = (report_docx.Paragraph("No CRM verdict could be computed."),)
-        else:
-            counts = self._crm["verdict"].value_counts()
-            crm_blocks = (
-                report_docx.Table(
-                    header=("Verdict", "Standard/element pairs"),
-                    rows=tuple((str(k), str(v)) for k, v in counts.items()),
-                ),
-                report_docx.Paragraph(
-                    "Verdicts follow the certificate: inside 2SD passes, inside 3SD warns, "
-                    "beyond fails. Every assessed row is in the CRM register."
-                ),
-            )
-        duplicate_blocks: tuple[report_docx.Block, ...]
-        if self._duplicates is None or not len(self._duplicates):
-            duplicate_blocks = (report_docx.Paragraph("No duplicate pair could be computed."),)
-        else:
-            verdicts = self._duplicates["verdict"].value_counts()
-            duplicate_blocks = (
-                report_docx.Table(
-                    header=("RPD verdict", "Element pairs"),
-                    rows=tuple((str(k), str(v)) for k, v in verdicts.items()),
-                ),
-            )
-        if self._lab_repeats is not None and len(self._lab_repeats):
-            repeat_verdicts = self._lab_repeats["verdict"].value_counts()
-            duplicate_blocks = (
-                *duplicate_blocks,
-                report_docx.Paragraph(
-                    "Inter-batch laboratory repeats - grid soils the laboratory re-ran inside "
-                    "the rock-chip jobs - precision bands apply only to matching methods; "
-                    "inter-method RPD is descriptive: "
-                    + ", ".join(f"{k} {v}" for k, v in repeat_verdicts.items())
-                    + "."
-                ),
-            )
-        gaps = report_docx.Bullets(
-            (
-                "No blank was inserted in this series: preparation contamination is untested.",
-                "Gold was not assayed, by the campaign's laboratory strategy; the Tier-1 gold "
-                "follow-up dispatch has no results on disk.",
-                "Chain-of-custody forms are not held; the submission register carries "
-                "unsigned handover lines.",
-                f"Untyped laboratory inserts: {', '.join(self._untyped_inserts) or 'none'}.",
-            )
-        )
-        report = report_docx.Report(
-            title="Phase 9 Soil QA/QC Report",
-            subtitle=(_subtitle(ctx),),
-            sections=(
-                report_docx.Section("CRM performance", crm_blocks),
-                report_docx.Section("Field duplicate precision", duplicate_blocks),
-                report_docx.Section("Scheme gaps", (gaps,)),
-                report_docx.Section("Notes", (report_docx.Bullets(tuple(self._notes)),)),
-            ),
-        )
-        return report_docx.write_report(
-            report, root / "05_QAQC" / (f"{ctx.config.data_prefix}_Soil_QAQC_Report_v01.docx")
+        return soil_reporting.write_qaqc_report(
+            root / "05_QAQC" / f"{ctx.config.data_prefix}_Soil_QAQC_Report_v01.docx",
+            subtitle=_subtitle(ctx),
+            crm=self._crm,
+            duplicates=self._duplicates,
+            lab_repeats=self._lab_repeats,
+            blank_note=str(self._blank_support()["finding"]),
+            gold_note=self._gold_note(),
+            untyped_inserts=self._untyped_inserts,
+            notes=self._notes,
         )
 
     def _write_anomaly_db(
@@ -1039,7 +1027,9 @@ class Phase09SoilGrid(Phase):
                 f"{grid.grid_type if grid else 'unknown'}.",
                 f"{len(corridors) if corridors is not None else 0} anomaly corridor(s) at "
                 "moderate class or better.",
-                "Gold: not assayed by laboratory strategy; anomaly statements exclude it.",
+                self._gold_note(),
+                "The fixed multi-element indices use their declared member suites. Gold is "
+                "represented in individual Au classes only where their support criterion is met.",
             )
         )
         decisions = report_docx.Paragraph(
@@ -1140,12 +1130,15 @@ class Phase09SoilGrid(Phase):
             decision=repeat_decision,
             note=repeat_note,
         )
+        blank_support = self._blank_support()
         report.add(
             "Blank coverage",
-            "The methodology asks for one blank per twenty samples.",
-            decision=Decision.PENDING,
-            note="DATA GAP: no blank exists anywhere in the series; preparation "
-            "contamination is untested.",
+            "The count criterion asks for at least one declared blank per twenty primary "
+            "samples; it does not assess analytical contamination or temporal spacing.",
+            decision=Decision.PASS
+            if blank_support["support_status"] == "met"
+            else Decision.PENDING,
+            note=str(blank_support["finding"]),
         )
         report.add(
             "Anomaly classes computed",
@@ -1188,11 +1181,19 @@ class Phase09SoilGrid(Phase):
             ),
         )
         report.add(
-            "Gold absence stated",
-            "The assay suite excludes Au by laboratory strategy; follow-up is dispatched, "
-            "not resulted.",
-            decision=Decision.PENDING,
-            note="Tier-1 Au dispatch has no laboratory job on disk; anomaly products exclude Au.",
+            "Gold analytical support",
+            "Report imported Au measurements, censored bounds and unresolved records without "
+            "inferring a laboratory strategy or follow-up coverage.",
+            decision=(
+                Decision.PASS
+                if self._gold_assays
+                and self._gold_assays["uncensored"]
+                + self._gold_assays["censored"]
+                + self._gold_assays["over_limit"]
+                > 0
+                else Decision.PENDING
+            ),
+            note=self._gold_note(),
         )
         return report
 

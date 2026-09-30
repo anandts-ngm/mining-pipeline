@@ -94,8 +94,8 @@ def test_each_evidence_line_gets_its_own_page_before_the_markers(tmp_path):
     titles = [re.search(r"\((.*?)\) Tj", page) for page in streams]
     headings = [match.group(1) for match in titles if match]
     assert "laboratory geochemistry" in headings[0]
-    assert "magnetic vector inversion" in headings[1]
-    assert "ferric-oxide staining" in headings[2]
+    assert "magnetic model footprints" in headings[1]
+    assert "RGB redness candidates" in headings[2]
     assert "where to sample" in headings[3]
     assert "target schedule" in headings[4]
 
@@ -189,3 +189,74 @@ def test_missing_layers_are_reported_and_the_rest_still_draws(tmp_path):
     report = _report(tmp_path, ferric_anomalies=None)
     assert any("ferric" in note for note in report.notes)
     assert report.pages == 5
+
+
+@pytest.mark.parametrize("has_ferric", [False, True])
+def test_generic_targeting_report_does_not_invent_campaign_science(tmp_path, has_ferric):
+    from pypdf import PdfReader
+
+    ferric = None
+    if has_ferric:
+        ferric = tmp_path / "ferric.gpkg"
+        gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {"feature_id": ["RGB-1"]},
+            geometry=[Point(LEFT + 100, TOP - 100).buffer(10)],
+            crs=f"EPSG:{EPSG}",
+        ).to_file(ferric, layer="ferric_oxide_anomaly", driver="GPKG")
+    report = _report(tmp_path, ferric_anomalies=ferric)
+    text = " ".join(" ".join(page.extract_text().split()) for page in PdfReader(report.path).pages)
+    assert "+0.46" not in text
+    assert "uniformly oxidised" not in text
+    assert "fail independently" not in text
+    assert "A body says magnetite" not in text
+    assert "SGS" not in text and "MagArrow" not in text
+    assert "colour proxy" in text
+
+
+def test_supplied_classes_do_not_imply_a_screening_method_or_background_for_all_samples(tmp_path):
+    from pypdf import PdfReader
+
+    report = _report(tmp_path)
+    text = " ".join(" ".join(page.extract_text().split()) for page in PdfReader(report.path).pages)
+    assert "Tukey" not in text
+    assert "hammered" not in text
+    assert "Sampled and found at background" not in text
+    assert "magnetic vector inversion" not in text
+    assert "supplied" in text.lower()
+
+
+def test_supplied_model_footprints_and_ranks_do_not_invent_model_or_ranking_support(tmp_path):
+    from pypdf import PdfReader
+
+    report = _report(tmp_path)
+    text = " ".join(" ".join(page.extract_text().split()) for page in PdfReader(report.path).pages)
+    assert "enough lines to invert" not in text
+    assert "A body sits at depth" not in text
+    assert "independent evidence lines" not in text
+    assert "No weighted score is produced" not in text
+    assert "method" in text.lower() and "supplied" in text.lower()
+
+
+def test_missing_targets_are_not_reported_as_a_completed_empty_selection(tmp_path):
+    from pypdf import PdfReader
+
+    report = _report(tmp_path, targets=None)
+    text = PdfReader(report.path).pages[-1].extract_text()
+    assert "No target met" not in text
+    assert "No readable target layer" in text
+
+
+def test_samples_without_screening_metadata_are_drawn_without_invented_anomalies(tmp_path):
+    from pypdf import PdfReader
+
+    source = tmp_path / "unscreened.gpkg"
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"sample_id": ["S1", "S2"]},
+        geometry=[Point(LEFT, TOP), Point(LEFT + 100, TOP - 100)],
+        crs=f"EPSG:{EPSG}",
+    ).to_file(source, layer="sample_element_point", driver="GPKG")
+    report = _report(tmp_path, sample_points=source)
+    text = " ".join(PdfReader(report.path).pages[0].extract_text().split())
+    assert "Anomalous samples (0)" in text
+    assert "All located samples (2)" in text
+    assert "not supplied" in text.lower()

@@ -33,6 +33,17 @@ class CampaignStatus(StrEnum):
     DATA_GAP = "DATA_GAP"
 
 
+TARGET_COVERAGE_FIELDS = (
+    "target_area_m2",
+    "overlap_area_m2",
+    "coverage_fraction",
+    "processing_production",
+    "interpreted_coverage",
+    "area_crs",
+    "support_basis",
+)
+
+
 @dataclass(frozen=True)
 class CampaignSettings:
     target_epsg: int
@@ -218,6 +229,7 @@ class CampaignResult:
     gaps: tuple[str, ...] = ()
     ground_line_count: int = 0
     ground_observation_count: int = 0
+    target_coverage_evidence: dict[str, dict[str, float | str | bool]] = field(default_factory=dict)
 
     @property
     def scoring_allowed(self) -> bool:

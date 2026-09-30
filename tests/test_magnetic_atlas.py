@@ -61,6 +61,55 @@ def test_merged_sheet_labels_only_present_platforms(boundary, lines, airborne, g
         assert "ground survey" in page.content and "UAV" not in page.content
 
 
+def test_merged_overlap_caption_survives_a_long_legend(tmp_path, boundary, lines, monkeypatch):
+    from pypdf import PdfReader
+
+    overlays = [
+        magnetic_atlas.VectorOverlay(name=f"Historical reference {i}", frame=lines.iloc[:0])
+        for i in range(6)
+    ]
+    monkeypatch.setattr(magnetic_atlas, "delivered_overlay_vectors", lambda *args: overlays)
+    field = _synthetic_grids()["residual_tmi"]
+    paths = magnetic_atlas.write_anomaly_atlas(
+        tmp_path,
+        "Long_Legend",
+        project_name="Measured overlap",
+        run_id="fixture",
+        epsg=EPSG,
+        grids={"residual_tmi": field},
+        transform=TRANSFORM,
+        boundary=boundary,
+        lines=lines,
+        anomalies=lines.iloc[:0],
+        status="PROVISIONAL_NON_SCORING",
+        stage="INTERPRETATION_READY",
+        grid_spacing_m=SPACING,
+        airborne_coverage=boundary,
+        ground_coverage=boundary,
+        merged={
+            "field": field,
+            "transform": TRANSFORM,
+            "metrics": {
+                "merged_overlap_median_difference_nt": 6.0,
+                "merged_overlap_gain": 1.41,
+                "merged_overlap_prefers_gain": True,
+            },
+        },
+    )
+    page = PdfReader(paths[0]).pages[0]
+    chunks = []
+    text = page.extract_text(
+        visitor_text=lambda text, cm, tm, font, size: chunks.append((text, tm))
+    )
+    text = " ".join(text.split()).lower()
+    assert "1.41x the uav" in text and "+6 nt" in text
+    assert "cause" in text and "inversion fit" in text
+    caption_chunks = [(text, matrix) for text, matrix in chunks if "cause" in text.lower()]
+    assert caption_chunks
+    assert all(40 <= matrix[5] <= 275 for _, matrix in caption_chunks)
+    assert all(0 <= matrix[4] < float(page.mediabox.width) for _, matrix in caption_chunks)
+
+
 def _synthetic_grids() -> dict[str, np.ndarray]:
     eastings, northings = anomalies.grid_axes(SHAPE, TRANSFORM)
     xx, yy = np.meshgrid(eastings, northings)
@@ -448,13 +497,14 @@ def test_build_atlas_from_an_existing_deliverables_folder(tmp_path, boundary, li
         f"{prefix}_Phase11_Magnetic_Anomaly_Atlas_Manifest_v01.json",
     ]
     assert all(path.is_file() and path.stat().st_size for path in outputs)
-    assert b"/Count 4" in outputs[0].read_bytes()  # three grids + the anomaly table
+    assert b"Terrain reference: assumed flat" in outputs[0].read_bytes()
     picks = gpd.read_file(gpkg, layer="magnetic_anomaly_picks")
     assert len(picks) >= 1 and picks.iloc[0]["block_id"] == "B01"
     sidecar = json.loads(outputs[2].read_text(encoding="utf-8"))
     assert sidecar["anomaly_picks"] == len(picks)
     assert sidecar["grids"] == ["analytic_signal", "residual_tmi", "tilt_derivative"]
-    assert sidecar["context_sources"] == []
+    assert any("assumed flat" in note for note in sidecar["context_sources"])
+    assert sidecar["terrain_reference"]["basis"] == "assumed_flat"
     assert "not evidence of grade" in sidecar["caveat"]
 
 

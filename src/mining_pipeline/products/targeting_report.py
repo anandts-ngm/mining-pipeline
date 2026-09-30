@@ -2,7 +2,7 @@
 
 A fused target map is persuasive and easy to misread. Showing only the final markers invites the
 reader to take the coincidence on trust, so this report puts each evidence line on a page of its
-own first - the assays, the magnetic bodies, the iron-oxide staining - and only then the sites
+own first - the assays, the magnetic model bodies, the RGB redness candidates - and then the sites
 where they agree. A reader who disagrees with a marker can see exactly which line put it there.
 
 The pages deliberately show **coverage as well as content**. A line that did not reach a place is
@@ -245,7 +245,12 @@ def write_targeting_report(
     anomalous = (
         samples[samples["anomalous_count"] > 0]
         if samples is not None and "anomalous_count" in samples.columns
-        else samples
+        else None
+    )
+    screening_note = (
+        "Flagged by the supplied sample classifications; screening method is not assessed here."
+        if samples is not None and "anomalous_count" in samples.columns
+        else "Sample anomaly classifications were not supplied; screening remains unassessed."
     )
     total_pages = 5
     pages: list[pdf_map.PdfPage] = []
@@ -259,7 +264,7 @@ def write_targeting_report(
     pages.append(
         _map_page(
             title=f"{project_name} - laboratory geochemistry",
-            subtitle=f"SGS certificates, located and screened against this campaign's own background - {crs_label}",
+            subtitle=f"Located laboratory results and supplied screening classes - {crs_label}",
             page=1,
             total=total_pages,
             frame=frame,
@@ -268,17 +273,17 @@ def write_targeting_report(
                 (
                     f"Anomalous samples ({len(anomalous) if anomalous is not None else 0})",
                     SAMPLE_AMBER,
-                    "Above a Tukey fence on log values, computed per element from this campaign.",
+                    screening_note,
                 ),
                 (
                     f"All located samples ({len(samples) if samples is not None else 0})",
                     SAMPLE_GREY,
-                    "Sampled and found at background - evidence, not absence of evidence.",
+                    "Located observations, including samples flagged as anomalous.",
                 ),
                 ("Licence boundary", OUTLINE, ""),
             ],
             notes=(
-                "Assays speak only where somebody hammered. Ground between the points is "
+                "Assays describe the supplied samples. Ground between the points is "
                 "unmeasured, not barren.",
             ),
         )
@@ -290,8 +295,8 @@ def write_targeting_report(
         body += _draw(bodies.geometry, frame, BODY_PURPLE, fill=True, width=0.5)
     pages.append(
         _map_page(
-            title=f"{project_name} - magnetic vector inversion",
-            subtitle=f"Inverted body footprints from the MagArrow survey - {crs_label}",
+            title=f"{project_name} - magnetic model footprints",
+            subtitle=f"Supplied magnetic model footprints - {crs_label}",
             page=2,
             total=total_pages,
             frame=frame,
@@ -300,15 +305,15 @@ def write_targeting_report(
                 (
                     f"Magnetic bodies ({len(bodies) if bodies is not None else 0})",
                     BODY_PURPLE,
-                    "Modelled magnetisation, not rock. A body says magnetite, not which metal.",
+                    "Thresholded model support. Magnetisation does not identify a mineral or metal.",
                 ),
                 ("Licence boundary", OUTLINE, ""),
             ],
             notes=(
-                "The inversion covers the blocks that carried enough lines to invert, not the "
-                "whole survey.",
-                "A body sits at depth; its surface expression is offset by source dip and field "
-                "inclination.",
+                "Supplied footprints show model support, not survey completeness. Selection "
+                "criteria and resolution are not assessed here.",
+                "Depth and structural interpretation require the source model and its "
+                "uncertainty; a footprint alone does not establish them.",
             ),
         )
     )
@@ -320,26 +325,26 @@ def write_targeting_report(
         body += _dots(ferric.geometry, frame, FERRIC_ORANGE, 2.2, fill=False)
     pages.append(
         _map_page(
-            title=f"{project_name} - ferric-oxide staining",
-            subtitle=f"(R-B)/(R+B) on harmonised drone imagery, thresholded against its own background - {crs_label}",
+            title=f"{project_name} - RGB redness candidates",
+            subtitle=f"Supplied imagery candidate polygons; acquisition and calibration not verified here - {crs_label}",
             page=3,
             total=total_pages,
             frame=frame,
             body=body,
             legend=[
                 (
-                    f"Ferric anomalies ({len(ferric) if ferric is not None else 0})",
+                    f"RGB candidates ({len(ferric) if ferric is not None else 0})",
                     FERRIC_ORANGE,
                     "Circled for visibility: the polygons are small at this scale.",
                 ),
-                ("Drone block coverage", (0.30, 0.55, 0.75), "Where imagery exists at all."),
+                ("Drone block coverage", (0.30, 0.55, 0.75), "Supplied acquisition footprints."),
                 ("Licence boundary", OUTLINE, ""),
             ],
             notes=(
-                "This terrain is uniformly oxidised: the median index is about +0.46, so the whole "
-                "landscape reads as rust-coloured.",
-                "The anomalies are therefore 'redder than an already-red landscape', and this line "
-                "discriminates weakly here.",
+                "RGB redness is a colour proxy. Lighting, cover and image processing can affect "
+                "it; it does not identify ferric minerals by itself.",
+                "A candidate polygon layer does not establish a campaign median, radiometric "
+                "calibration or discrimination against independently mapped mineralisation.",
             ),
         )
     )
@@ -365,7 +370,7 @@ def write_targeting_report(
     pages.append(
         _map_page(
             title=f"{project_name} - where to sample",
-            subtitle=f"Ranked rock-chip sites where independent evidence lines agree - {crs_label}",
+            subtitle=f"Supplied rock-chip ranks and evidence overlays - {crs_label}",
             page=4,
             total=total_pages,
             frame=frame,
@@ -374,16 +379,17 @@ def write_targeting_report(
                 (
                     f"Rock-chip targets ({len(target_frame) if target_frame is not None else 0})",
                     TARGET_RED,
-                    "Numbered by rank: agreement between lines first, strength second.",
+                    "Numbered by the supplied rank; ranking method is not evaluated here.",
                 ),
                 ("Anomalous assays", SAMPLE_AMBER, ""),
                 ("Magnetic bodies", BODY_PURPLE, ""),
-                ("Ferric anomalies", FERRIC_ORANGE, ""),
+                ("RGB candidates", FERRIC_ORANGE, ""),
             ],
             notes=(
-                "Ranking counts agreeing lines before strength, because the three methods fail "
-                "independently.",
-                "No weighted score is produced: it would hide which line carried each site.",
+                "Evidence agreement is heuristic; shared geology and acquisition conditions "
+                "can correlate the lines.",
+                "Ranks and evidence counts are read from the supplied target layer. Their "
+                "method and geological significance are not validated by this report.",
             ),
         )
     )
@@ -417,7 +423,12 @@ def _table_page(target_frame, project_name: str, run_id: str, crs_label: str, to
         total,
     )
     if target_frame is None or not len(target_frame):
-        content.append(_text(44, 500, "No target met the agreement threshold.", 10))
+        statement = (
+            "No readable target layer was supplied; target selection was not run by this report."
+            if target_frame is None
+            else "The supplied target layer contains no records; selection was not run by this report."
+        )
+        content.append(_text(44, 500, statement, 10))
         content += _footer()
         return pdf_map.PdfPage(content="\n".join(content))
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from mining_pipeline.products.magnetic_atlas import _overlap_caption
 
 
@@ -51,3 +53,24 @@ def test_a_non_finite_gain_falls_back_to_the_median():
     assert len(caption) == 1
     assert "+40 nT" in caption[0]
     assert "nanx" not in caption[0]
+
+
+@pytest.mark.parametrize("gain", [False, True])
+def test_overlap_metrics_do_not_identify_an_elevation_cause(gain):
+    text = " ".join(
+        _overlap_caption(
+            {
+                "merged_overlap_median_difference_nt": 120.0,
+                "merged_overlap_gain": 1.3,
+                "merged_overlap_prefers_gain": gain,
+            }
+        )
+    ).lower()
+    assert "absorbs" not in text
+    assert "not a datum offset" not in text
+    assert "closer sensor" not in text
+    assert "cause" in text and "not" in text
+
+
+def test_nonfinite_overlap_is_not_reported_as_a_measurement():
+    assert _overlap_caption({"merged_overlap_median_difference_nt": float("nan")}) == ()

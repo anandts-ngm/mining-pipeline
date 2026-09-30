@@ -572,16 +572,13 @@ def _section_page(
     step = min(q["cell"] for q in loaded.values() if "grid" in q)
     distance, east, north = line.coordinates(step_m=step)
     ground = np.asarray(terrain_of(east, north), dtype=float)
-    if not np.isfinite(ground).any():
-        ground = np.full_like(
-            distance,
-            float(
-                np.nanmax(
-                    [q["origin"][2] + q["grid"].shape[0] * q["cell"] for q in loaded.values()]
-                )
-            ),
-        )
-    z_top = float(np.nanmax(ground)) + 20.0
+    # The model's upper edge can frame a section with unknown terrain, but it is
+    # not a substitute observation of the ground surface.
+    z_top = (
+        float(np.nanmax(ground))
+        if np.isfinite(ground).any()
+        else float(max(q["origin"][2] + q["grid"].shape[0] * q["cell"] for q in loaded.values()))
+    ) + 20.0
     z_bottom = min(q["origin"][2] for name, q in loaded.items() if name != "doi_index")
     # Show the inverted core plus a margin, not the padding cells below it.
     window = (core_depth_m + 150.0) if core_depth_m > 0 else 900.0
@@ -650,6 +647,8 @@ def _section_page(
         started = False
         for d, g in zip(distance, ground, strict=True):
             if not math.isfinite(g):
+                if started:
+                    content.append("S")
                 started = False
                 continue
             content.append(
@@ -844,6 +843,13 @@ def _section_page(
             else "Scalar and vector DOI are not estimated for this section."
         ),
         "Red: proposed scout holes within 150 m of the plane, projected; black: ground.",
+        *(
+            (
+                f"Terrain unavailable at {int((~np.isfinite(ground)).sum())} section samples; gaps in the ground profile are unknown.",
+            )
+            if not np.isfinite(ground).all()
+            else ()
+        ),
         *(
             (
                 "Dark magenta: historical holes within 150 m of the plane, drawn vertical to their "
@@ -1683,6 +1689,7 @@ def _geomodel_section_page(
         _d, elevations, values = section_module.sample_section(
             grid.astype(float), origin, cell, line, step_m=step
         )
+        values[:, ~np.isfinite(ground)] = np.nan
         # Blank only cells wholly above ground; the ground clip below trims the partial ones.
         for k, g in enumerate(ground):
             if math.isfinite(g):
@@ -1748,12 +1755,11 @@ def _geomodel_section_page(
                 ]
                 content.extend((*top_edge, *base_edge, "h f"))
         content.extend(("0 0 0 RG", "0.9 w"))
-        pts = [
-            f"{left + d * sx:.2f} {bottom + (g - z_bottom) * sy:.2f} {'l' if i else 'm'}"
-            for i, (d, g) in enumerate(zip(distance, ground, strict=True))
-            if math.isfinite(g)
-        ]
-        if pts:
+        for run in np.ma.clump_unmasked(np.ma.masked_invalid(ground)):
+            pts = [
+                f"{left + distance[i] * sx:.2f} {bottom + (ground[i] - z_bottom) * sy:.2f} {'m' if i == run.start else 'l'}"
+                for i in range(run.start, run.stop)
+            ]
             content.extend((*pts, "S"))
         holes = []
         if collars is not None and len(collars):
@@ -1816,7 +1822,7 @@ def _geomodel_section_page(
         y,
         (
             "Distance along the section (m) and elevation (m RL); black: ground; red: proposed scout holes within 200 m; dark magenta: historical holes within 200 m.",
-            "Units below the ground only; the model is not evaluated in the air. The cover is drawn as a band from the ground to its modelled thickness (a few metres, thinner than a voxel).",
+            "Units below the ground only; columns without terrain support are blank. The cover is drawn as a band from the ground to its modelled thickness (a few metres, thinner than a voxel).",
             "Unit codes in ASCII: gamma written g, pi written p, subscript digits written plain.",
             CAVEAT_GEO,
         ),

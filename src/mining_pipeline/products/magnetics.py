@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
+from mining_pipeline.core.magnetics.contracts import TARGET_COVERAGE_FIELDS
 from mining_pipeline.core.spatial import raster_writers, vector_io
 from mining_pipeline.products import magnetic_maps, pdf_map, qgis_project, report_docx
 
@@ -140,6 +141,7 @@ def write_geopackage(
     target_coverage,
     ground=None,
     anomalies=None,
+    target_coverage_evidence=None,
 ):
     import pandas as pd
 
@@ -173,10 +175,14 @@ def write_geopackage(
         vector_io.write_attribute_table(
             pd.DataFrame(
                 [
-                    {"target_id": target_id, "interpreted_coverage": covered}
+                    {
+                        "target_id": target_id,
+                        **(target_coverage_evidence or {}).get(target_id, {}),
+                        "interpreted_coverage": covered,
+                    }
                     for target_id, covered in target_coverage.items()
                 ],
-                columns=["target_id", "interpreted_coverage"],
+                columns=["target_id", *TARGET_COVERAGE_FIELDS],
             ),
             path,
             "target_coverage",

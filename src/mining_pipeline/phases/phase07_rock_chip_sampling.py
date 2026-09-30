@@ -57,9 +57,9 @@ class Phase07RockChipSampling(Phase):
     gate_condition = (
         "The sampling journal is registered with unique identifiers and coordinates, QA/QC "
         "insertion is accounted against the one-in-twenty rule, the laboratory submission "
-        "reconciles with the register, and every delivered certificate is imported. Absent "
-        "acquisitions - channel sampling, custody records, an undelivered certificate - are "
-        "reported as gaps, never as empty results."
+        "reconciles with the register, and selected certificates are imported or accounted "
+        "as failures. Unresolved support is reported within the configured source scope; "
+        "unassessed acquisition and custody authority remain unverified."
     )
     required_products = (
         RequiredProduct("Sampling QGIS project", "00_QGIS_QField_Master/*.qgz"),
@@ -88,6 +88,7 @@ class Phase07RockChipSampling(Phase):
         self._certificates: list[str] = []
         self._foreign_certificates: list[str] = []
         self._channel_executed = False
+        self._mode_counts: dict[str, int] = {}
         self._submission_failures: list[IngestFailure] = []
         self._submission_candidates = 0
         self._submissions_parsed = 0
@@ -162,18 +163,20 @@ class Phase07RockChipSampling(Phase):
             )
         journal = rock_sampling.read_sampling_journal(source)
         channel_mask = journal["mode"].astype(str).str.contains("channel", case=False, na=False)
-        rock = journal[~channel_mask]
-        channel = journal[channel_mask]
         self._journal_rows = len(journal)
-        self._channel_executed = bool(len(channel))
+        self._channel_executed = bool(channel_mask.any())
+        self._mode_counts = {
+            str(mode): int(count)
+            for mode, count in journal["mode"].fillna("unspecified").value_counts().items()
+        }
         if not self._channel_executed:
             self._notes.append(
-                "Channel journal is an unfilled template (numbered rows, no sample ids): "
-                "channel sampling has not been executed. No channel database is emitted, "
-                "because an empty one would read as a surveyed result."
+                "No identified channel row was imported from the configured journal. "
+                "The empty interval worksheet preserves the schema; it does not establish "
+                "whether channel sampling occurred elsewhere."
             )
         self._georeferenced = int((journal["easting"].notna() & journal["northing"].notna()).sum())
-        self._journal_controls = qc_controls.control_counts(rock["control_kind"])
+        self._journal_controls = qc_controls.control_counts(journal["control_kind"])
         self._duplicate_conflicts = _duplicate_ids_at_distinct_places(journal)
         for conflict in self._duplicate_conflicts:
             self._notes.append(
@@ -373,9 +376,10 @@ class Phase07RockChipSampling(Phase):
         with pd.ExcelWriter(path) as workbook:
             register.to_excel(workbook, sheet_name="sample_register", index=False)
             photos.to_excel(workbook, sheet_name="photo_index", index=False)
-            # The channel schema ships empty deliberately: the columns are the contract for the
-            # campaign that will fill them, and zero rows is the honest count today.
-            register.head(0).to_excel(workbook, sheet_name="channel_intervals", index=False)
+            channel_mask = (
+                register["mode"].astype(str).str.contains("channel", case=False, na=False)
+            )
+            register[channel_mask].to_excel(workbook, sheet_name="channel_intervals", index=False)
         return path
 
     def _write_sampling_gpkg(self, ctx: RunContext, root: Path, journal, per_sample) -> Path | None:
@@ -428,21 +432,21 @@ class Phase07RockChipSampling(Phase):
             title="Phase 7 Sample Locations",
             subtitle=(
                 f"{len(points)} georeferenced sample(s) of {self._journal_rows} registered; "
-                "rock chip campaign"
+                "configured sampling journal"
             ),
             crs_label=ctx.config.crs.target_authority,
             run_id=ctx.run_id,
             layers=(
                 pdf_map.MapLayer(
-                    name="Rock chip samples",
+                    name="Registered journal samples",
                     geometries=points,
                     stroke=(0.75, 0.15, 0.1),
                     line_width=1.2,
                 ),
             ),
             notes=(
-                "Machine plot of the registered sampling journal. Channel sampling has not "
-                "been executed.",
+                "Machine plot of the registered sampling journal. The plot does not establish "
+                "the completeness of channel intervals or other field acquisitions.",
             ),
             footer=f"{ctx.config.project.project_code} {ctx.config.project.name}",
         )
@@ -537,8 +541,8 @@ class Phase07RockChipSampling(Phase):
                 )
         pd.DataFrame(rows, columns=columns).to_excel(path, sheet_name="custody", index=False)
         self._notes.append(
-            "No chain-of-custody record exists in the archive; the register carries the batches "
-            "awaiting custody fields, which are a paper record only a person can supply."
+            "The generated custody register lists imported submission batches with unverified "
+            "handover fields. Signed source custody records are not assessed by this phase."
         )
         return path
 
@@ -599,12 +603,22 @@ class Phase07RockChipSampling(Phase):
         )
         gaps = report_docx.Bullets(
             (
-                "Channel sampling: journal is an unfilled template; not executed.",
-                "Float and verification sampling: no acquisition exists in the archive.",
-                "Chain of custody: no record exists; the register awaits the paper trail.",
-                "Certificate UB123381 (the principal rock-chip batch, named by the processed "
-                "merge workbook) is not in the archive; its values are not republished here "
-                "because their raw authority cannot be verified.",
+                "Sampling modes in the imported journal: "
+                + (
+                    ", ".join(
+                        f"{mode}: {count}" for mode, count in sorted(self._mode_counts.items())
+                    )
+                    or "not assessed in this run"
+                )
+                + ". The source register retains the mode of every record.",
+                "Channel interval rows are retained where recorded. An empty interval worksheet "
+                "is a schema, not evidence of archive-wide acquisition absence.",
+                "Signed chain-of-custody records are not assessed by this phase. The generated "
+                "custody register has unverified handover fields; it does not establish "
+                "whether authoritative records exist elsewhere.",
+                "Certificate coverage reflects successfully imported files and matched sample "
+                "identifiers above. Unmatched or failed configured inputs remain in the notes "
+                "and ingest-failure register; no unprovided certificate is presumed missing.",
             )
         )
         controls = report_docx.Paragraph(
@@ -644,7 +658,7 @@ class Phase07RockChipSampling(Phase):
                 report_docx.Section("Traceability", (traceability,)),
                 report_docx.Section("QA/QC controls", (controls,)),
                 report_docx.Section("Laboratory certificates", (certificates,)),
-                report_docx.Section("Acquisition gaps", (gaps,)),
+                report_docx.Section("Acquisition scope and limitations", (gaps,)),
                 report_docx.Section("Notes", (report_docx.Bullets(tuple(self._notes)),)),
             ),
         )
@@ -662,8 +676,12 @@ class Phase07RockChipSampling(Phase):
             "Sampling journal registered",
             "The journal parses into a register with sample identifiers.",
             decision=Decision.PASS if self._journal_rows else Decision.FAIL,
-            note=f"{self._journal_rows} sample(s); channel journal "
-            + ("executed." if self._channel_executed else "is an unfilled template."),
+            note=f"{self._journal_rows} identified sample record(s) registered; "
+            + (
+                "identified channel records were imported."
+                if self._channel_executed
+                else "no identified channel row was imported from the configured journal."
+            ),
         )
         report.add(
             "Sample identifiers unique",
@@ -698,8 +716,8 @@ class Phase07RockChipSampling(Phase):
             "Each sample carries photographic evidence (guide 12.2).",
             decision=Decision.PENDING,
             note=f"{self._photos_matched} of {self._photos_total} photograph(s) matched to "
-            f"{self._samples_with_photos} sample(s); coverage is partial and the remainder "
-            "is field acquisition, not computation.",
+            f"{self._samples_with_photos} registered sample(s). Indexed-file counts do not "
+            "assess photograph content or the authority of unmatched records.",
         )
         meets = (
             bool(self._insertion is not None and bool(self._insertion["meets_rate"].all()))
@@ -723,13 +741,8 @@ class Phase07RockChipSampling(Phase):
             "What was declared to the laboratory is what the journal registered (guide 12.4).",
             decision=(
                 Decision.PENDING
-                # No submission document at all, or a submission that declares no rock or
-                # channel sample and no laboratory certificate covering one either: the
-                # campaign has not run this stream, which is an acquisition gap. Where a
-                # certificate did come back for these samples, a submission that reconciles
-                # to nothing contradicts it, and that is the failure this check exists for.
-                # Sant submitted 218 soil samples and no rock; its certificates are foreign
-                # to this phase, so blocking on them would discard the registers it produced.
+                # Missing selected support remains pending. A selected submission that
+                # contradicts delivered matching certificates fails reconciliation.
                 if not self._submission_candidates
                 or not (submitted or extra_in_submission or self._certificates)
                 else (
@@ -751,12 +764,12 @@ class Phase07RockChipSampling(Phase):
         )
         report.add(
             "Delivered certificates imported",
-            "Every certificate in the archive that belongs to this campaign is in the import.",
+            "At least one successfully imported certificate contains matched campaign samples.",
             decision=Decision.PASS if self._certificates else Decision.PENDING,
             note=(
                 ", ".join(self._certificates)
                 if self._certificates
-                else "no certificate for this campaign is in the archive."
+                else "no matching certificate was successfully imported from the configured sources."
             ),
         )
         report.add(
@@ -770,7 +783,7 @@ class Phase07RockChipSampling(Phase):
                 else (
                     f"{self._submissions_parsed} of {self._submission_candidates} parsed."
                     if self._submission_candidates
-                    else "no submission workbook exists; this remains an acquisition gap."
+                    else "no submission workbook was selected from the configured sources."
                 )
             ),
         )
@@ -786,7 +799,7 @@ class Phase07RockChipSampling(Phase):
                 else (
                     f"{self._certificates_parsed} of {self._certificate_candidates} parsed."
                     if self._certificate_candidates
-                    else "no SGS certificate candidate exists; this remains an acquisition gap."
+                    else "no SGS certificate candidate was selected from the configured sources."
                 )
             ),
         )

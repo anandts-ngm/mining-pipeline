@@ -687,11 +687,10 @@ class Phase08OrientationGeochem(Phase):
             )
             if len(stream)
             else report_docx.Paragraph(
-                "No stream-sediment sampling has been executed: the journal is an unfilled "
-                "template. The historical drainage geochemistry - the 1987 stream-sediment and "
-                "polyelement result maps - exists only as raster scans and yields no geometry "
-                "until digitised. Follow-up points therefore cannot be derived from evidence "
-                "yet; deriving them from nothing would manufacture targets."
+                "No identified stream-sediment samples were registered from the configured "
+                "journal. This phase does not assess acquisitions or historical records "
+                "outside those sources. No evidence-based follow-up points were generated "
+                "from this empty register."
             )
         )
         plan = report_docx.Paragraph(
@@ -780,22 +779,23 @@ class Phase08OrientationGeochem(Phase):
             {
                 "parameter": "horizon",
                 "status": "UNTESTED",
-                "evidence": f"{horizon_evidence}; no replicated alternative-horizon profile "
-                "was sampled, so no controlled comparison exists.",
+                "evidence": f"{horizon_evidence}; controlled alternative-horizon responses "
+                "are not evaluated by this workflow.",
                 "decision": "requires orientation profiles",
             },
             {
                 "parameter": "depth",
                 "status": "COVERAGE_ONLY",
-                "evidence": f"{self._depth_bands} depth band(s) occur across the survey, but "
-                "never within one station: response is confounded with geology.",
+                "evidence": f"{self._depth_bands} recorded depth band(s). Distribution and "
+                "cross-location associations do not establish a controlled depth response; "
+                "paired station profiles are not evaluated by this workflow.",
                 "decision": "requires per-station depth profiles",
             },
             {
                 "parameter": "mesh",
                 "status": "UNTESTED",
-                "evidence": "the sieve column carries material descriptions, not fractions; "
-                "no mesh comparison was run.",
+                "evidence": "Recorded sieve values are retained in the source register. "
+                "Comparable split-sample responses are not evaluated by this workflow.",
                 "decision": "requires -80/-120/-180 split samples",
             },
             {
@@ -851,9 +851,12 @@ class Phase08OrientationGeochem(Phase):
             )
         untested = report_docx.Bullets(
             (
-                "Horizon: B throughout; alternatives unsampled.",
-                "Depth: varies between places, never within a station - coverage, not a test.",
-                "Mesh: no fraction splits exist.",
+                "Horizon: recorded counts are in the horizon workbook. Controlled "
+                "alternative-horizon responses are not evaluated by this workflow.",
+                "Depth: recorded bands and signal associations describe coverage. Controlled "
+                "paired-station responses are not evaluated by this workflow.",
+                "Mesh: source sieve records are retained. Comparable split-sample responses "
+                "are not evaluated by this workflow.",
                 (
                     f"Stream sediment: {self._stream_rows} executed location(s), "
                     f"{self._stream_assayed} of {self._stream_routine} routine samples with "
@@ -970,7 +973,8 @@ class Phase08OrientationGeochem(Phase):
             "The decision matrix carries evidence or 'untested' for every parameter.",
             decision=Decision.PASS,
             note=(
-                "horizon UNTESTED, depth COVERAGE_ONLY, mesh UNTESTED, pXRF "
+                "Controlled horizon/depth/mesh responses are not evaluated by this workflow; "
+                "depth products describe recorded coverage. pXRF "
                 f"{'TESTED' if self._comparison_computed() else 'UNTESTED'}, spacing "
                 f"{'EXECUTED_DESIGN' if self._line_count else 'UNTESTED'}."
             ),

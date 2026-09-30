@@ -862,13 +862,14 @@ def magnetics_atlas(
 
     try:
         cfg, register = load_project(config)
-        boundary, _dem_path = resolve_registered_support(cfg, register)
+        boundary, dem_path = resolve_registered_support(cfg, register)
         outputs = magnetic_atlas.build_atlas_from_deliverables(
             deliverables,
             boundary=boundary,
             epsg=cfg.target_epsg,
             project_name=cfg.project.name,
             context=magnetic_atlas.resolve_atlas_context_for_config(cfg, register),
+            dem_path=dem_path,
         )
     except (MagneticCampaignError, OSError, ValueError) as exc:
         typer.secho(str(exc), fg="red", err=True)
@@ -1113,6 +1114,7 @@ def magnetics_bodies(
                         epsg=cfg.target_epsg,
                         project_name=cfg.project.name,
                         context=context,
+                        dem_path=dem_path,
                     )
                 )
                 # The project must list the body surfaces so QGIS's 3D map shows them by default.

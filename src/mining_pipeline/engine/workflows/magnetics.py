@@ -26,6 +26,7 @@ from mining_pipeline.core.magnetics import constraints as constraint_models
 from mining_pipeline.core.magnetics import euler as euler_depths
 from mining_pipeline.core.magnetics import sections as model_sections
 from mining_pipeline.core.magnetics.contracts import (
+    TARGET_COVERAGE_FIELDS,
     CampaignResult,
     CampaignSettings,
     CampaignStage,
@@ -661,7 +662,11 @@ def process_campaign(
             "referenced to a complete terrain surface."
         )
 
-    target_coverage = _target_coverage(targets, coverage, production)
+    target_coverage_evidence = _target_coverage_evidence(targets, coverage, production)
+    target_coverage = {
+        target_id: bool(evidence["interpreted_coverage"])
+        for target_id, evidence in target_coverage_evidence.items()
+    }
     provenance = _provenance(
         inputs,
         exports,
@@ -700,6 +705,7 @@ def process_campaign(
         target_coverage,
         ground_campaign,
         anomalies=picks,
+        target_coverage_evidence=target_coverage_evidence,
     )
     compact = (
         products.write_compact_100hz(output_dir, data_prefix, exports, lines, boundary, target_epsg)
@@ -838,6 +844,7 @@ def process_campaign(
             "sources": provenance,
             "source_roots": [str(r) for r in (inputs.roots or (inputs.root,))],
             "target_coverage": target_coverage,
+            "target_coverage_evidence": target_coverage_evidence,
             "ground_campaign": (
                 {
                     "status": "PROVISIONAL_NON_SCORING",
@@ -876,6 +883,7 @@ def process_campaign(
         production_line_count=len(lines) if settings.survey_selection == "production_lines" else 0,
         observation_count_10hz=len(observations),
         target_coverage=target_coverage,
+        target_coverage_evidence=target_coverage_evidence,
         inversion_outputs=inversion_outputs,
         metrics=dict(state.metrics),
         gaps=tuple(state.gaps),
@@ -1094,7 +1102,11 @@ def _process_ground_only_campaign(
             "by invert_ground_survey=False."
         )
 
-    target_coverage = _target_coverage(targets, coverage, False)
+    target_coverage_evidence = _target_coverage_evidence(targets, coverage, False)
+    target_coverage = {
+        target_id: bool(evidence["interpreted_coverage"])
+        for target_id, evidence in target_coverage_evidence.items()
+    }
     provenance = _provenance(
         inputs,
         (),
@@ -1129,6 +1141,7 @@ def _process_ground_only_campaign(
         provenance,
         target_coverage,
         anomalies=picks,
+        target_coverage_evidence=target_coverage_evidence,
     )
     workbook = products.write_workbook(
         output_dir, data_prefix, state, lines, crossovers, [], provenance, ground_campaign
@@ -1217,6 +1230,7 @@ def _process_ground_only_campaign(
             "sources": provenance,
             "source_roots": [str(r) for r in (inputs.roots or (inputs.root,))],
             "target_coverage": target_coverage,
+            "target_coverage_evidence": target_coverage_evidence,
             "ground_campaign": {
                 "status": "PROVISIONAL_NON_SCORING",
                 "stage": state.stage.value,
@@ -1244,6 +1258,7 @@ def _process_ground_only_campaign(
         production_line_count=len(lines),
         observation_count_10hz=len(observations),
         target_coverage=target_coverage,
+        target_coverage_evidence=target_coverage_evidence,
         inversion_outputs=inversion_outputs,
         metrics=dict(state.metrics),
         gaps=tuple(state.gaps),
@@ -1318,26 +1333,85 @@ def attach_configured_phase11_campaign(
 
 
 def apply_readiness_coverage(readiness, campaign: CampaignResult | None):
+    """Attach magnetic footprint evidence without asserting general work completion."""
     if campaign is None or readiness is None or readiness.empty:
         return readiness
     result = readiness.copy()
-    acquired = result["target_id"].map(
-        lambda target_id: campaign.target_coverage.get(str(target_id), False)
+    for field in TARGET_COVERAGE_FIELDS:
+        result[f"magnetic_{field}"] = result["target_id"].map(
+            lambda target_id, field=field: campaign.target_coverage_evidence.get(
+                str(target_id), {}
+            ).get(field)
+        )
+    result["magnetic_interpreted_coverage"] = result["target_id"].map(
+        lambda target_id: campaign.target_coverage.get(str(target_id))
     )
-    result.loc[acquired, "geophysics_complete"] = "PASS"
     return result
 
 
 def _target_coverage(targets, coverage, production: bool) -> dict[str, bool]:
+    """Legacy flag: positive-area magnetic footprint overlap with production processing."""
+    return {
+        target_id: bool(evidence["interpreted_coverage"])
+        for target_id, evidence in _target_coverage_evidence(targets, coverage, production).items()
+    }
+
+
+def _target_coverage_evidence(
+    targets, coverage, production: bool
+) -> dict[str, dict[str, float | str | bool]]:
     if targets is None or targets.empty:
         return {}
+    crs = coverage.crs
+    if (
+        crs is None
+        or not crs.is_projected
+        or len(crs.axis_info) < 2
+        or any(axis.unit_conversion_factor != 1 for axis in crs.axis_info[:2])
+    ):
+        raise MagneticCampaignError("Magnetic coverage requires a declared projected CRS in metres")
+    if targets.crs is None:
+        raise MagneticCampaignError("Magnetic coverage targets require a declared CRS")
+    if (
+        "target_id" not in targets
+        or targets["target_id"].isna().any()
+        or targets["target_id"].astype(str).str.strip().eq("").any()
+        or targets["target_id"].astype(str).duplicated().any()
+    ):
+        raise MagneticCampaignError(
+            "Magnetic coverage targets require unique nonempty target_id values"
+        )
     if targets.crs != coverage.crs:
         targets = targets.to_crs(coverage.crs)
+    for label, geometries in (("targets", targets.geometry), ("coverage", coverage.geometry)):
+        if any(
+            geometry is None
+            or geometry.geom_type not in {"Polygon", "MultiPolygon"}
+            or geometry.is_empty
+            or not geometry.is_valid
+            or not np.isfinite(geometry.area)
+            or geometry.area <= 0
+            for geometry in geometries
+        ):
+            raise MagneticCampaignError(
+                f"Magnetic {label} must contain valid nonempty polygons with finite positive area"
+            )
     observed = coverage.geometry.union_all()
-    return {
-        str(row.target_id): bool(production and row.geometry.intersects(observed))
-        for row in targets.itertuples()
-    }
+    evidence = {}
+    for row in targets.itertuples():
+        target_area = float(row.geometry.area)
+        overlap_area = min(target_area, float(row.geometry.intersection(observed).area))
+        evidence[str(row.target_id)] = {
+            "target_area_m2": target_area,
+            "overlap_area_m2": overlap_area,
+            "coverage_fraction": overlap_area / target_area,
+            "processing_production": bool(production),
+            "interpreted_coverage": bool(production and overlap_area > 0),
+            "area_crs": crs.to_string(),
+            "support_basis": "geometric overlap with the union of survey_coverage magnetic "
+            "acquisition footprints; not survey resolution, model support or general geophysics completion",
+        }
+    return evidence
 
 
 def _re_exports(inputs, point_records) -> list[str]:

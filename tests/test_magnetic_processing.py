@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -530,12 +531,15 @@ def test_magnetic_coverage_does_not_downgrade_other_acquired_geophysics():
     )
     campaign = cast(
         CampaignResult,
-        SimpleNamespace(target_coverage={"A": False, "B": True, "C": False}),
+        SimpleNamespace(
+            target_coverage={"A": False, "B": True, "C": False}, target_coverage_evidence={}
+        ),
     )
 
     result = apply_readiness_coverage(readiness, campaign)
 
-    assert result["geophysics_complete"].tolist() == ["PASS", "PASS", "PENDING"]
+    assert result["geophysics_complete"].tolist() == ["PASS", "PENDING", "PENDING"]
+    assert result["magnetic_interpreted_coverage"].tolist() == [False, True, False]
 
 
 def test_igrf14_matches_2026_nergui_undur_reference():
@@ -886,9 +890,15 @@ def test_normalized_campaign_runs_end_to_end_as_non_scoring_without_base(tmp_pat
         boundary=boundary,
         dem_path=None,
         run_id="synthetic",
+        targets=gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {"target_id": ["T1"]},
+            geometry=[box(500_035, 5_500_100, 500_045, 5_500_200)],
+            crs=boundary.crs,
+        ),
         settings=CampaignSettings(target_epsg=32649, inversion_mode=mode),
     )
 
+    _assert_target_coverage_delivery(result, production=False)
     assert result.status is CampaignStatus.PROVISIONAL_NON_SCORING
     assert result.production_line_count == 3
     assert result.observation_count_10hz == 303
@@ -1078,6 +1088,11 @@ def test_corrected_normalized_campaign_reaches_interpretation_ready(tmp_path):
         boundary=boundary,
         dem_path=dem,
         run_id="synthetic-corrected",
+        targets=gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {"target_id": ["T1"]},
+            geometry=[box(500_035, 5_500_100, 500_045, 5_500_200)],
+            crs=boundary.crs,
+        ),
         settings=CampaignSettings(
             target_epsg=32649,
             inversion_mode="off",
@@ -1090,6 +1105,27 @@ def test_corrected_normalized_campaign_reaches_interpretation_ready(tmp_path):
     assert result.stage is CampaignStage.INTERPRETATION_READY
     assert result.metrics["base_coverage_fraction"] == 1.0
     assert result.metrics["crossover_rmse_after_nt"] < result.metrics["crossover_rmse_before_nt"]
+    _assert_target_coverage_delivery(result, production=True)
+
+
+def _assert_target_coverage_delivery(result, *, production):
+    evidence = result.target_coverage_evidence["T1"]
+    assert evidence["target_area_m2"] == pytest.approx(1000)
+    assert evidence["overlap_area_m2"] == pytest.approx(1000)
+    assert evidence["coverage_fraction"] == pytest.approx(1.0)
+    assert evidence["processing_production"] is production
+    assert result.target_coverage == {"T1": production}
+    manifest = json.loads(result.manifest.read_text(encoding="utf-8"))
+    assert manifest["target_coverage_evidence"] == result.target_coverage_evidence
+    with sqlite3.connect(result.geopackage) as connection:
+        records = pd.read_sql_query("SELECT * FROM target_coverage", connection)
+    stored = records.set_index("target_id").loc["T1"]
+    for field, value in evidence.items():
+        assert stored[field] == value
+    readiness = pd.DataFrame({"target_id": ["T1"], "geophysics_complete": ["PENDING"]})
+    enriched = apply_readiness_coverage(readiness, result)
+    assert enriched.loc[0, "geophysics_complete"] == "PENDING"
+    assert enriched.loc[0, "magnetic_coverage_fraction"] == 1.0
 
 
 @pytest.mark.parametrize("dedicated_ip_root", [False, True])
@@ -1217,6 +1253,18 @@ def test_phase11_orchestration_attaches_campaign_and_keeps_qgis_portable(
     assert any("Magnetic_Campaign_Manifest" in path.name for path in result.outputs)
     assert phase._readiness is not None
     assert phase._readiness["geophysics_complete"].tolist() == ["PENDING"]
+    assert phase._readiness["magnetic_coverage_fraction"].tolist() == [
+        phase._magnetic_campaign.target_coverage_evidence["SYN-TGT-0001"]["coverage_fraction"]
+    ]
+    readiness_path = next(
+        path for path in result.outputs if path.name.endswith("_Scout_Drill_Readiness.xlsx")
+    )
+    delivered_readiness = pd.read_excel(readiness_path, sheet_name="readiness_matrix")
+    assert delivered_readiness["geophysics_complete"].tolist() == ["PENDING"]
+    np.testing.assert_allclose(
+        delivered_readiness["magnetic_coverage_fraction"],
+        phase._readiness["magnetic_coverage_fraction"],
+    )
     # The chain ends with the magnetics' own proposal, even when it proposes nothing.
     assert phase._magnetic_proposal is not None
     assert any(path.name.endswith("_Followup_Proposal_v01.json") for path in result.outputs)

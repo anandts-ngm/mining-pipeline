@@ -1260,6 +1260,7 @@ def run_followup(
                 epsg=epsg,
                 project_name=project_name,
                 context=context,
+                dem_path=dem_path,
             )
         )
     terrain = bodies.terrain_sampler(
@@ -1319,7 +1320,12 @@ def run_followup(
     outputs.extend(_write_proposal_files(campaign_dir, prefix, proposal))
     outputs.extend(
         magnetic_atlas.build_atlas_from_deliverables(
-            campaign_dir, boundary=boundary, epsg=epsg, project_name=project_name, context=context
+            campaign_dir,
+            boundary=boundary,
+            epsg=epsg,
+            project_name=project_name,
+            context=context,
+            dem_path=dem_path,
         )
     )
     outputs.append(

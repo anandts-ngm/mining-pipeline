@@ -523,6 +523,7 @@ def write_anomaly_atlas(
                     *historical_overlay_vectors(historical, merged_extent),
                 ],
                 summary=[
+                    *_overlap_caption(metrics),
                     "All retained observations in one equivalent-source model at their recorded "
                     "elevations, predicted onto a common surface.",
                     f"{metrics.get('merged_bins_airborne', 0):,} UAV and "
@@ -535,7 +536,6 @@ def write_anomaly_atlas(
                     f"{metrics.get('merged_inferred_area_ha', 0):,.0f} ha lying further than "
                     f"{metrics.get('merged_inferred_beyond_m', 0):,.0f} m from any reading, in "
                     "patches over a hectare; interpolated rather than measured.",
-                    *_overlap_caption(metrics),
                     INTERPRETATION_CAVEAT,
                 ],
                 page_number=len(pages) + 1,
@@ -895,6 +895,93 @@ def _flat_terrain(bodies: Sequence[dict], fallback: float | None):
     return sample
 
 
+def _rebuild_terrain(directory, manifest, context, dem_path, *, epsg, fallback):
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
+
+    offset = iso_bodies.campaign_dem_vertical_offset(directory)
+    offset_basis = "unrecorded_zero_assumption"
+    for name in ("settings", "metrics"):
+        value = (manifest.get(name) or {}).get("dem_vertical_offset_m")
+        if isinstance(value, int | float) and math.isfinite(value):
+            offset_basis = f"recorded_{name}"
+            break
+    path = dem_path if dem_path is not None else getattr(context, "dem", None)
+    reference = {"vertical_offset_m": offset, "vertical_offset_basis": offset_basis}
+    if path is None:
+        reference.update(
+            basis="assumed_flat",
+            elevation_m=fallback,
+            historical_identity="unrecorded",
+            ground_depth_support="unknown",
+        )
+        display = iso_bodies.terrain_sampler(None, epsg=epsg, fallback_elevation=fallback)
+        observed = iso_bodies.terrain_sampler(None, epsg=epsg, fallback_elevation=float("nan"))
+        note = (
+            f"Terrain reference: assumed flat elevation {fallback:g} m for section display; "
+            "no DEM is available. Euler depth below ground is unknown."
+        )
+    else:
+        path = Path(path).resolve()
+        observed = iso_bodies.terrain_sampler(
+            path,
+            epsg=epsg,
+            fallback_elevation=float("nan"),
+            vertical_offset_m=offset,
+        )
+        display = observed
+        digest = sha256_file(path)
+        expected = set()
+        for seal in sorted((Path(directory) / "inversion").glob("*/Numerical_Reuse.json")):
+            document = json.loads(seal.read_text(encoding="utf8"))
+            value = (document.get("identity") or {}).get("terrain_sha256")
+            if value:
+                expected.add(value)
+        identity = (
+            "unrecorded"
+            if not expected
+            else "matches_recorded_inversion_terrain"
+            if expected == {digest}
+            else "differs_from_recorded_inversion_terrain"
+        )
+        reference.update(
+            basis="dem",
+            path=str(path),
+            sha256=digest,
+            source_contract=json.loads(observed.source_contract),
+            historical_identity=identity,
+            recorded_inversion_terrain_sha256=sorted(expected),
+            ground_depth_support="finite_dem_samples_only",
+        )
+        note = (
+            f"Terrain reference: {path.name} plus vertical offset {offset:+g} m "
+            f"({offset_basis}); missing DEM cells remain unknown. "
+            f"Historical terrain identity: {identity.replace('_', ' ')}. "
+            "The offset does not establish an absolute vertical datum."
+        )
+    return display, observed, reference, note
+
+
+def _reference_saved_euler(frame, terrain_of):
+    """Refresh ground-dependent values without changing the saved Euler source solution."""
+    result = frame.copy()
+    if "source_elevation_m" not in result:
+        if {"plane_elevation_m", "depth_below_plane_m"} <= set(result):
+            result["source_elevation_m"] = (
+                result["plane_elevation_m"] - result["depth_below_plane_m"]
+            )
+        else:
+            result["source_elevation_m"] = np.nan
+    ground = terrain_of(result["easting"].to_numpy(float), result["northing"].to_numpy(float))
+    result["ground_elevation_m"] = ground
+    result["depth_below_ground_m"] = ground - result["source_elevation_m"].to_numpy(float)
+    result["terrain_depth_supported"] = np.isfinite(result["depth_below_ground_m"])
+    result["terrain_reference_basis"] = np.where(
+        np.isfinite(ground), "current_dem_at_retained_source_position", "unknown_ground"
+    )
+    result["solution_selection_basis"] = "retained_previous_screening"
+    return result
+
+
 def _field_shade(top_first: np.ndarray, vmin: float, vmax: float, *, relief: float = 24.0):
     """Hillshade of the field surface itself: a 0-1 multiplier for the rendered colours."""
 
@@ -921,6 +1008,7 @@ def build_atlas_from_deliverables(
     epsg: int,
     project_name: str,
     context: AtlasContext | None = None,
+    dem_path: Path | None = None,
 ) -> tuple[Path, ...]:
     """Pick anomalies and write the atlas for an already-processed campaign folder.
 
@@ -1051,30 +1139,61 @@ def build_atlas_from_deliverables(
     terrain_elevation = iso_bodies.surface_elevation_for(
         body_records, metrics.get("terrain_median_m")
     )
-    flat_terrain = iso_bodies.terrain_sampler(None, epsg=epsg, fallback_elevation=terrain_elevation)
+    terrain, observed_terrain, terrain_reference, terrain_note = _rebuild_terrain(
+        directory,
+        manifest,
+        context,
+        dem_path,
+        epsg=epsg,
+        fallback=terrain_elevation,
+    )
     euler_window_cells = int(settings.get("euler_window_cells") or 11)
     euler_frame = euler_module.load_euler_solutions(directory, prefix)
+    euler_reference = {"status": "unavailable", "selection": "not_computed"}
     if euler_frame is None:
-        # A run finished before Euler existed gains the solution cloud here, on the plane
-        # the grids were predicted at (or, unrecorded, a nominal 40 m above the ground).
         plane = metrics.get("prediction_height_m")
-        eastings, northings = grid_axes(next(iter(grids.values())).shape, transform)
-        computed = euler_module.solutions_for_grids(
-            grids,
-            eastings,
-            northings,
-            plane_elevation_m=(
-                float(plane) if isinstance(plane, int | float) else terrain_elevation + 40.0
-            ),
-            terrain_of=flat_terrain,
-            structural_indices=tuple(
-                float(v) for v in (settings.get("euler_structural_indices") or (1.0, 2.0, 3.0))
-            ),
-            window_cells=euler_window_cells,
+        if isinstance(plane, int | float) and math.isfinite(plane):
+            eastings, northings = grid_axes(next(iter(grids.values())).shape, transform)
+            computed = euler_module.solutions_for_grids(
+                grids,
+                eastings,
+                northings,
+                plane_elevation_m=float(plane),
+                terrain_of=observed_terrain,
+                structural_indices=tuple(
+                    float(v) for v in (settings.get("euler_structural_indices") or (1.0, 2.0, 3.0))
+                ),
+                window_cells=euler_window_cells,
+            )
+            euler_reference = {
+                "status": "computed",
+                "selection": (
+                    "current_terrain_screening_where_supported"
+                    if terrain_reference["basis"] == "dem"
+                    else "ground_screening_unavailable"
+                ),
+            }
+            if len(computed):
+                euler_module.write_euler_solutions(directory, prefix, epsg, computed)
+                euler_frame = euler_module.load_euler_solutions(directory, prefix)
+        else:
+            euler_reference["status"] = "missing_prediction_elevation"
+            terrain_note += " Euler was not regenerated: the prediction elevation is unrecorded."
+    else:
+        euler_frame = _reference_saved_euler(euler_frame, observed_terrain)
+        euler_module.write_euler_solutions(directory, prefix, epsg, euler_frame)
+        euler_reference = {
+            "status": "ground_reference_updated",
+            "selection": "retained_previous_screening",
+        }
+        terrain_note += (
+            " Euler source positions are retained; ground-dependent depths use this terrain. "
+            "Historical solution screening has not been revalidated."
         )
-        if len(computed):
-            euler_module.write_euler_solutions(directory, prefix, epsg, computed)
-            euler_frame = euler_module.load_euler_solutions(directory, prefix)
+    context = context or AtlasContext()
+    if geomodel is not None:
+        terrain_note += " Geological sections retain their saved model terrain where available."
+    context = replace(context, sources=(*context.sources, terrain_note))
     merged, merged_ground_coverage = _merged_from_geopackage(
         gpkg, epsg=epsg, spacing=float(settings.get("grid_spacing_m", transform.a))
     )
@@ -1103,7 +1222,7 @@ def build_atlas_from_deliverables(
         followup=followup,
         ip_support=ip_support,
         delivered=delivered,
-        terrain_of=flat_terrain,
+        terrain_of=terrain,
         euler=euler_frame,
         cutoff_percentile=float(settings.get("voxel_min_sensitivity_percentile") or 25.0),
         section_count=int(settings.get("section_count") or 4),
@@ -1151,6 +1270,8 @@ def build_atlas_from_deliverables(
                 "ip_inverted_lines": len(ip_model.lines) if ip_model is not None else 0,
                 "geological_model_units": len(geomodel.units) if geomodel is not None else 0,
                 "context_sources": list((context or AtlasContext()).sources),
+                "terrain_reference": terrain_reference,
+                "euler_reference": euler_reference,
                 **(merged or {}).get("metrics", {}),
                 **pick_summary(picks, grids),
                 "outputs": [atlas.name, csv_path.name, *(p.name for p in side_reports)],
@@ -1887,31 +2008,22 @@ def _grid_page(
 
 
 def _overlap_caption(metrics: Mapping[str, object]) -> tuple[str, ...]:
-    """What to say about two surveys that covered the same ground.
-
-    The median difference alone is misleading when the instruments differ in amplitude rather
-    than in datum: at Nergui Undur it is +6 nT, which reads as agreement, while the ground
-    survey is in fact reading about 1.3x the airborne over the same ground because its sensor
-    is closer to the source. The median is the smaller fact and it hides the larger one, so
-    where a gain explains the overlap better the caption leads with the gain.
-    """
+    """Observed cross-platform discrepancy, without attributing its physical cause."""
 
     median = metrics.get("merged_overlap_median_difference_nt")
     gain = metrics.get("merged_overlap_gain")
     prefers_gain = bool(metrics.get("merged_overlap_prefers_gain"))
-    if not isinstance(median, int | float):
+    if not isinstance(median, int | float) or not math.isfinite(median):
         return ()
+    limitation = " Cause undetermined; inversion fit does not identify it."
     if prefers_gain and isinstance(gain, int | float) and math.isfinite(gain):
         return (
-            f"Where both systems covered the same ground the walking survey reads "
-            f"{gain:,.2f}x the UAV's amplitude (median difference {median:+,.0f} nT). That is "
-            "the closer sensor seeing the same bodies more strongly, not a datum offset; the "
-            "joint model absorbs it as an elevation effect.",
+            "In their overlap, the walking survey reads "
+            f"{gain:,.2f}x the UAV's amplitude (median difference {median:+,.0f} nT)." + limitation,
         )
     return (
-        f"Where both systems covered the same ground the walking survey reads "
-        f"{median:+,.0f} nT against the UAV, an unlevelled difference the joint model absorbs "
-        "as an elevation effect.",
+        "In their overlap, the walking survey reads "
+        f"{median:+,.0f} nT against the UAV." + limitation,
     )
 
 
@@ -2832,8 +2944,8 @@ def _sources_page(
         pdf_map.pdf_text(
             48,
             y,
-            "Every context layer is a registered input of this exploration area; the register "
-            "number identifies it.",
+            "Context inputs and interpretation references are listed below; register "
+            "identifiers are shown where available.",
             8,
         )
     )
