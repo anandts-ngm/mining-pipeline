@@ -259,12 +259,15 @@ def chargeable_zones(cells, settings: InversionSettings = InversionSettings()):
     hot = good[good["chargeability_mv_v"] >= threshold]
     if not len(hot):
         return pd.DataFrame(), threshold
-    step = float(cells["cell_m"].min())
-    columns = np.round(hot["along_m"].to_numpy(float) / step).astype(int)
-    order = np.argsort(columns)
-    columns = columns[order]
+    starts = (hot["along_m"] - hot["cell_m"] / 2.0).to_numpy(float)
+    ends = (hot["along_m"] + hot["cell_m"] / 2.0).to_numpy(float)
+    order = np.argsort(starts, kind="stable")
+    starts, ends = starts[order], ends[order]
     hot = hot.iloc[order]
-    breaks = np.flatnonzero(np.diff(columns) > 2) + 1
+    # A projected column zone may contain disconnected depths. Only an actual
+    # chainage gap separates runs; unrelated fine cells cannot change adjacency.
+    tolerance = np.finfo(float).eps * max(1.0, float(np.abs(np.r_[starts, ends]).max())) * 8
+    breaks = np.flatnonzero(starts[1:] > np.maximum.accumulate(ends)[:-1] + tolerance) + 1
     rows = []
     for index, group_index in enumerate(np.split(np.arange(len(hot)), breaks)):
         group = hot.iloc[group_index]
@@ -272,10 +275,10 @@ def chargeable_zones(cells, settings: InversionSettings = InversionSettings()):
             {
                 "zone_id": f"{cells['line_id'].iloc[0]}-IP{index + 1:02d}",
                 "line_id": cells["line_id"].iloc[0],
-                "along_from_m": float(group["along_m"].min() - group["cell_m"].max() / 2.0),
-                "along_to_m": float(group["along_m"].max() + group["cell_m"].max() / 2.0),
-                "depth_from_m": float(group["depth_m"].min() - group["cell_m"].max() / 2.0),
-                "depth_to_m": float(group["depth_m"].max() + group["cell_m"].max() / 2.0),
+                "along_from_m": float((group["along_m"] - group["cell_m"] / 2.0).min()),
+                "along_to_m": float((group["along_m"] + group["cell_m"] / 2.0).max()),
+                "depth_from_m": float((group["depth_m"] - group["cell_m"] / 2.0).min()),
+                "depth_to_m": float((group["depth_m"] + group["cell_m"] / 2.0).max()),
                 "chargeability_max_mv_v": float(group["chargeability_mv_v"].max()),
                 "chargeability_mean_mv_v": float(group["chargeability_mv_v"].mean()),
                 "resistivity_median_ohm_m": float(group["resistivity_ohm_m"].median()),

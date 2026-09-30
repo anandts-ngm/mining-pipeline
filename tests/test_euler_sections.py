@@ -188,12 +188,12 @@ def test_section_sampling_reads_the_grid_in_the_vertical_plane_and_projects_hole
     )
     distance, elevations, values = sections.sample_section(grid, origin, cell, line, step_m=10.0)
     assert values.shape == (6, 21) and elevations.tolist() == [
-        700.0,
-        710.0,
-        720.0,
-        730.0,
-        740.0,
-        750.0,
+        705.0,
+        715.0,
+        725.0,
+        735.0,
+        745.0,
+        755.0,
     ]
     assert np.isnan(values[0, 0]) and values[0, 10] == 0.02 and values[2, 10] == 0.05
     assert np.isnan(values[0, 20])  # x = 1250 is outside the box

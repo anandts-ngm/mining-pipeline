@@ -1600,8 +1600,6 @@ def _geomodel_section_page(
         )
         return pdf_map.PdfPage("\n".join(content), images)
     grid, origin, cell = lookup_grid
-    # ``sample_section`` wants the first cell centre; the voxel origin is the corner.
-    centre_origin = tuple(float(v) + cell / 2.0 for v in origin)
     rasters = geological_model.bedrock_rasters(model)
     palette = _unit_rgb(model)
     cover_colour = next((u.colour for u in model.units if u.kind == "cover"), None)
@@ -1683,7 +1681,7 @@ def _geomodel_section_page(
         sx = (right - left) / line.length_m
         sy = (top - bottom) / (z_top - z_bottom)
         _d, elevations, values = section_module.sample_section(
-            grid.astype(float), centre_origin, cell, line, step_m=step
+            grid.astype(float), origin, cell, line, step_m=step
         )
         # Blank only cells wholly above ground; the ground clip below trims the partial ones.
         for k, g in enumerate(ground):

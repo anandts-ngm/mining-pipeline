@@ -113,7 +113,7 @@ def test_embedded_pytest_main_does_not_leak_network_monkeypatch(monkeypatch) -> 
 
 @pytest.mark.skipif(
     os.environ.get("MINING_PIPELINE_PROCESS_NETWORK_ISOLATED") != "1",
-    reason="exercised only inside the Linux CI network namespace",
+    reason="requires independently provided OS process network isolation; Windows CI does not provide it",
 )
 def test_linux_process_isolation_blocks_subprocess_dns_and_connection() -> None:
     script = """

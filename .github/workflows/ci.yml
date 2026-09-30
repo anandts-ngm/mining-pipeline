@@ -22,26 +22,19 @@ env:
   MPLBACKEND: Agg
   PYTHONUTF8: "1"
 
+defaults:
+  run:
+    shell: pwsh
+
 jobs:
   test:
-    name: Full suite (${{ matrix.os }}, Python ${{ matrix.python-version }})
-    runs-on: ${{ matrix.os }}
+    name: Full suite (Windows, Python ${{ matrix.python-version }})
+    runs-on: windows-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            python-version: "3.11"
-          - os: ubuntu-latest
-            python-version: "3.12"
-          - os: windows-latest
-            python-version: "3.12"
-          - os: windows-latest
-            python-version: "3.13"
-    defaults:
-      run:
-        shell: bash
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
@@ -63,41 +56,45 @@ jobs:
         run: uv run --no-sync python -c "import torch, transformers; assert torch.version.cuda is None; print(torch.__version__, transformers.__version__)"
       - name: Audit the resolved environment for known vulnerabilities
         run: |
-          mkdir -p artifacts
-          uv pip freeze | sed '/^#/d; /^-e /d; /^mining-pipeline/d' > artifacts/audit-requirements.txt
-          uvx --from pip-audit==2.10.1 pip-audit --no-deps --disable-pip -r artifacts/audit-requirements.txt \
-            --format json --output artifacts/dependency-audit.json
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          $requirements = uv pip freeze
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $requirements | Where-Object { $_ -notmatch '^(#|-e |mining-pipeline)' } | Set-Content -Encoding utf8 artifacts/audit-requirements.txt
+          uvx --from pip-audit==2.10.1 pip-audit --no-deps --disable-pip -r artifacts/audit-requirements.txt --format json --output artifacts/dependency-audit.json
       - name: Prepare the optional terrain executable before tests go offline
         run: |
-          uv run --no-sync python - <<'PY'
+          @'
           from importlib.resources import files
           from pathlib import Path
           from whitebox import WhiteboxTools
 
-          # The installer otherwise downloads unused example DEMs after installing the binary.
+          # Avoid downloading unused example DEMs after the executable installation.
           Path(str(files('whitebox')), 'testdata').mkdir(exist_ok=True)
           tool = WhiteboxTools()
           version = tool.version()
           assert 'WhiteboxTools' in version, version
           print(version)
-          PY
+          '@ | uv run --no-sync python -
       - name: Lint, formatting and types
         run: |
           uv run --no-sync ruff check .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv run --no-sync ruff format --check .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv run --no-sync ty check
       - name: Full suite, including numerical recovery and browser tests
         env:
           MINING_PIPELINE_REQUIRE_BROWSER: "1"
         run: |
-          uv run --no-sync python -m pytest -q -n 2 -ra --durations=20 \
-            --junitxml=artifacts/tests.xml \
-            --cov=mining_pipeline --cov-branch --cov-report=xml:artifacts/coverage.xml \
+          uv run --no-sync python -m pytest -q -n 2 -ra --durations=20 `
+            --junitxml=artifacts/tests.xml `
+            --cov=mining_pipeline --cov-branch --cov-report=xml:artifacts/coverage.xml `
             --cov-report=term:skip-covered
       - name: Build the wheel once
         run: |
           uv run --no-sync python -m build --wheel --no-isolation --outdir artifacts/wheel
-          uv run --no-sync python - <<'PY'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @'
           import hashlib, os
           from pathlib import Path
           wheels = list(Path('artifacts/wheel').glob('*.whl'))
@@ -108,7 +105,7 @@ jobs:
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf8') as stream:
               stream.write(f'MINING_PIPELINE_TEST_WHEEL={wheel}\n')
               stream.write(f'MINING_PIPELINE_TEST_WHEEL_SHA256={digest}\n')
-          PY
+          '@ | uv run --no-sync python -
       - name: Test the exact installed wheel outside the checkout
         run: uv run --no-sync python -m pytest -q tests/test_wheel_prompts.py --junitxml=artifacts/wheel-tests.xml
       - name: Git diff check
@@ -116,14 +113,14 @@ jobs:
       - name: Archive the tested wheel
         uses: actions/upload-artifact@v4
         with:
-          name: wheel-${{ matrix.os }}-py${{ matrix.python-version }}
+          name: wheel-windows-py${{ matrix.python-version }}
           path: artifacts/wheel/
           if-no-files-found: error
       - name: Preserve test evidence and resolved dependencies
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: checks-${{ matrix.os }}-py${{ matrix.python-version }}
+          name: checks-windows-py${{ matrix.python-version }}
           path: |
             artifacts/*.xml
             artifacts/dependency-audit.json
@@ -132,8 +129,8 @@ jobs:
           retention-days: 30
 
   pydantic-floor:
-    name: Base install at Pydantic 2.7
-    runs-on: ubuntu-latest
+    name: Base install at Pydantic 2.7 (Windows, Python 3.11)
+    runs-on: windows-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -144,64 +141,55 @@ jobs:
       - name: Install base runtime with the declared Pydantic floor
         run: |
           uv venv
-          uv pip install -e . "pydantic==2.7.4" "pytest>=8" "pytest-xdist>=3.6" \
-            "pip>=24" "build>=1.2,<2" "hatchling>=1.21"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv pip install -e . "pydantic==2.7.4" "pytest>=8" "pytest-xdist>=3.6" "pip>=24" "build>=1.2,<2" "hatchling>=1.21"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv run --no-sync python -c "import pydantic; assert pydantic.__version__ == '2.7.4'"
-      - name: Build and test base runtime contracts
+      - name: Build the floor wheel once
         run: |
           uv run --no-sync python -m build --wheel --no-isolation --outdir artifacts/wheel
-          export MINING_PIPELINE_TEST_WHEEL="$(find "$PWD/artifacts/wheel" -name '*.whl')"
-          uv run --no-sync python -m pytest -q -ra \
-            tests/test_config.py tests/test_methodology.py tests/test_cli_compat.py \
-            tests/test_repository_policy.py tests/test_network_policy.py \
-            tests/test_domain_normalization.py tests/test_architecture.py \
-            tests/test_core_photos.py tests/test_drill_interval_logs.py \
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @'
+          import hashlib, os
+          from pathlib import Path
+          wheels = list(Path('artifacts/wheel').glob('*.whl'))
+          assert len(wheels) == 1, wheels
+          wheel = wheels[0].resolve()
+          digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+          wheel.with_suffix('.whl.sha256').write_text(f'{digest}  {wheel.name}\n')
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf8') as stream:
+              stream.write(f'MINING_PIPELINE_TEST_WHEEL={wheel}\n')
+              stream.write(f'MINING_PIPELINE_TEST_WHEEL_SHA256={digest}\n')
+          '@ | uv run --no-sync python -
+      - name: Test base runtime contracts and the exact installed floor wheel
+        run: |
+          uv run --no-sync python -m pytest -q -ra `
+            tests/test_config.py tests/test_methodology.py tests/test_cli_compat.py `
+            tests/test_repository_policy.py tests/test_network_policy.py `
+            tests/test_domain_normalization.py tests/test_architecture.py `
+            tests/test_core_photos.py tests/test_drill_interval_logs.py `
             tests/test_wheel_prompts.py --junitxml=artifacts/floor-tests.xml
-      - name: Preserve floor test results
+      - name: Preserve floor test results and the tested wheel
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: pydantic-floor-checks
-          path: artifacts/*.xml
-
-  offline-network-isolation:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
-        with:
-          version: "0.11.21"
-          python-version: "3.12"
-          enable-cache: true
-      - name: Install dependencies before network isolation
-        run: uv sync --locked --all-extras
-      - name: Test real publication paths and subprocess network isolation
-        run: |
-          sudo git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          sudo env "PATH=$PATH" MINING_PIPELINE_PROCESS_NETWORK_ISOLATED=1 \
-            unshare --net -- "$PWD/.venv/bin/python" -m pytest -q -ra \
-            tests/test_network_policy.py tests/test_repository_policy.py \
-            tests/test_publish.py tests/test_results_upload.py --junitxml=artifacts/offline-tests.xml
-      - name: Preserve isolation test results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: offline-checks
-          path: artifacts/*.xml
+          path: |
+            artifacts/*.xml
+            artifacts/wheel/
 
   ci:
     name: CI passed
     if: always()
-    needs: [test, pydantic-floor, offline-network-isolation]
-    runs-on: ubuntu-latest
+    needs: [test, pydantic-floor]
+    runs-on: windows-latest
     steps:
       - name: Require every validation job
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
-          python - <<'PY'
+          @'
           import json, os
           results = json.loads(os.environ['RESULTS'])
           assert all(job['result'] == 'success' for job in results.values()), results
-          PY
+          '@ | python -

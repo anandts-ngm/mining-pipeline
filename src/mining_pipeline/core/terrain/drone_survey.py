@@ -1247,12 +1247,10 @@ def _terrain_window_arrays(
 ) -> dict[str, Any]:
     """Every terrain product for one window, masked and cast as it will be stored.
 
-    The casting happens here rather than at the write so a worker returns the bytes that go to
-    disk and nothing larger: a 512-cell window is 11 MB across the fourteen products, and a
-    float64 intermediate crossing the process boundary would double that for no purpose.
+    Values retain their stored dtype across the process boundary. Separate masks preserve
+    support, including observed zero illumination, without returning float64 intermediates.
     """
 
-    import numpy as np
     from rasterio.windows import Window
 
     col_off, row_off, width, height = bounds
@@ -1262,11 +1260,8 @@ def _terrain_window_arrays(
         width + 2 * halo,
         height + 2 * halo,
     )
-    elevation = raster_writers.read_elevation(source, window=padded, boundless=True)
-    invalid = np.ma.getmaskarray(elevation)
-    values = dem.fill_nan_with_mean(elevation.astype("float64").filled(np.nan))
+    values = raster_writers.read_elevation(source, window=padded, boundless=True)
     inner = (slice(halo, -halo), slice(halo, -halo))
-    invalid_inner = invalid[inner]
 
     computed: dict[str, Any] = {}
     for azimuth in azimuths:
@@ -1284,14 +1279,7 @@ def _terrain_window_arrays(
     computed["tri"] = dem.terrain_ruggedness_index(values)[inner]
     computed["roughness"] = dem.roughness(values)[inner]
 
-    return {
-        key: (
-            np.where(invalid_inner, 0, array).astype("uint8")
-            if key.startswith("hillshade_")
-            else np.where(invalid_inner, -9999.0, array).astype("float32")
-        )
-        for key, array in computed.items()
-    }
+    return computed
 
 
 def _terrain_window_job(job: tuple[Any, ...]) -> tuple[tuple[int, int, int, int], dict[str, Any]]:
@@ -1379,9 +1367,16 @@ def write_terrain_stack(
             )
             for key, path in plain.items()
         }
+        valid_counts = dict.fromkeys(keys, 0)
+        support_radii = {f"lrm_{int(radius):02d}m": pixels for radius, pixels in lrm_px.items()}
+        support_radii["tpi"] = tpi_px
         try:
             for key, handle in handles.items():
-                handle.update_tags(source_raster_contract=raster_writers.source_contract(source))
+                handle.update_tags(
+                    source_raster_contract=raster_writers.source_contract(source),
+                    terrain_support="complete_neighborhood",
+                    support_radius_pixels=support_radii.get(key, 1),
+                )
                 unit = (
                     "degree"
                     if key in ("slope", "aspect")
@@ -1396,7 +1391,10 @@ def write_terrain_stack(
             for bounds, arrays in _terrain_windows(source, source_dem, jobs, pool_size):
                 window = Window(*bounds)  # ty: ignore[too-many-positional-arguments]
                 for key, array in arrays.items():
-                    handles[key].write(array, 1, window=window)
+                    raster_writers.write_masked(handles[key], array, window=window)
+                    valid_counts[key] += int(array.count())
+            for key, handle in handles.items():
+                handle.update_tags(valid_output_cells=valid_counts[key])
         finally:
             for handle in handles.values():
                 handle.close()
@@ -1497,7 +1495,6 @@ def write_terrain_products(
 ) -> tuple[Path, Path, Path]:
     """Create a COG DTM plus bounded-memory hillshade and slope COGs."""
 
-    import numpy as np
     import rasterio
     from rasterio.windows import Window
 
@@ -1530,7 +1527,12 @@ def write_terrain_products(
         ):
             slope_target.set_band_unit(1, "degree")
             for target in (hillshade_target, slope_target):
-                target.update_tags(source_raster_contract=raster_writers.source_contract(source))
+                target.update_tags(
+                    source_raster_contract=raster_writers.source_contract(source),
+                    terrain_support="complete_neighborhood",
+                    support_radius_pixels=1,
+                )
+            valid_count = 0
             for _index, window in source.block_windows(1):
                 padded = Window(
                     window.col_off - 1,  # ty: ignore[too-many-positional-arguments]
@@ -1538,18 +1540,14 @@ def write_terrain_products(
                     window.width + 2,
                     window.height + 2,
                 )
-                elevation = raster_writers.read_elevation(source, window=padded, boundless=True)
-                invalid = np.ma.getmaskarray(elevation)
-                values = dem.fill_nan_with_mean(elevation.astype("float64").filled(np.nan))
+                values = raster_writers.read_elevation(source, window=padded, boundless=True)
                 hs = dem.hillshade(values, source.res[0], source.res[1])[1:-1, 1:-1]
                 sl = dem.slope_degrees(values, source.res[0], source.res[1])[1:-1, 1:-1]
-                invalid_inner = invalid[1:-1, 1:-1]
-                hillshade_target.write(
-                    np.where(invalid_inner, 0, hs).astype("uint8"), 1, window=window
-                )
-                slope_target.write(
-                    np.where(invalid_inner, -9999.0, sl).astype("float32"), 1, window=window
-                )
+                raster_writers.write_masked(hillshade_target, hs, window=window)
+                raster_writers.write_masked(slope_target, sl, window=window)
+                valid_count += int(sl.count())
+            for target in (hillshade_target, slope_target):
+                target.update_tags(valid_output_cells=valid_count)
         raster_writers.write_cog(
             plain_hillshade,
             hillshade_output,

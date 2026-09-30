@@ -338,7 +338,9 @@ def write_preview_mosaic(
     return destination, (width, height)
 
 
-def _marker_rings(frame, *, label_column: str | None, title_column: str | None, key: str):
+def _marker_rings(
+    frame, *, label_column: str | None, title_column: str | None, key: str, label_of=None
+):
     """Point features as small square rings, which is how the scene draws on the ground."""
 
     rings = []
@@ -373,6 +375,12 @@ def _marker_rings(frame, *, label_column: str | None, title_column: str | None, 
             value = getattr(row, title_column, None)
             if value:
                 ring["title"] = str(value)
+        if label_of is not None:
+            label, title = label_of(row)
+            if label:
+                ring["label"] = label
+            if title:
+                ring["title"] = title
         rings.append(ring)
     return rings
 
@@ -397,8 +405,8 @@ def _body_label(row) -> tuple[str, str]:
     alone are not a label: most bodies here are the same quantity at the same percentile, so
     without the block and the area seventy-three of them would read identically.
 
-    The detail carries the depth to the top and the fraction lying past the depth of
-    investigation, which is what a reader has to know before believing the shape.
+    The detail carries the depth to the top and the fraction of model cells passing the
+    depth-of-investigation criterion. This criterion does not establish geological uniqueness.
     """
 
     import re
@@ -429,7 +437,7 @@ def _body_label(row) -> tuple[str, str]:
         detail.append(f"cut at {level:.4g} {unit}")
     doi = _number(getattr(row, "doi_constrained_fraction", None))
     if doi is not None:
-        detail.append(f"{100 * doi:.0f}% past the depth of investigation")
+        detail.append(f"{100 * doi:.0f}% of model cells within the DOI criterion")
     return label, ", ".join(detail)
 
 
@@ -494,24 +502,22 @@ def _assay_rings(frame):
     labels of four or five elements each would cover the ground they are meant to point at.
     """
 
-    rings = _marker_rings(frame, label_column=None, title_column=None, key="assay")
-    for ring, row in zip(rings, frame.itertuples(), strict=False):
-        sample = str(getattr(row, "sample_id", "") or "")
-        element = str(getattr(row, "top_element", "") or "")
-        value = _number(getattr(row, "top_element_ppm", None))
-        label = sample
-        if element and value is not None:
-            label = f"{sample} {element} {_format_ppm(value)}".strip()
-        if label:
-            ring["label"] = label
-        found = str(getattr(row, "elements_found", "") or "")
-        count = _number(getattr(row, "anomalous_count", None))
-        detail = found
-        if count is not None and found:
-            detail = f"{found} ({int(count)} above background)"
-        if detail:
-            ring["title"] = detail
-    return rings
+    return _marker_rings(
+        frame, label_column=None, title_column=None, key="assay", label_of=_assay_label
+    )
+
+
+def _assay_label(row):
+    sample = str(getattr(row, "sample_id", "") or "")
+    element = str(getattr(row, "top_element", "") or "")
+    value = _number(getattr(row, "top_element_ppm", None))
+    label = sample
+    if element and value is not None:
+        label = f"{sample} {element} {_format_ppm(value)}".strip()
+    found = str(getattr(row, "elements_found", "") or "")
+    count = _number(getattr(row, "anomalous_count", None))
+    detail = f"{found} ({int(count)} above background)" if count is not None and found else found
+    return label, detail
 
 
 def write_target_scene(
@@ -594,19 +600,26 @@ def write_target_scene(
             else samples
         )
         if len(anomalous):
+            rings = _assay_rings(anomalous)
+            unlocated = len(anomalous) - len(rings)
+            title = "Located SGS samples above this campaign's own background"
+            if unlocated:
+                title += f"; {unlocated} unlocated anomalous records remain in the source table"
             overlays.append(
                 {
                     "name": "Anomalous assays",
-                    "title": "Located SGS samples above this campaign's own background",
+                    "title": title,
+                    "source_count": int(len(anomalous)),
+                    "unlocated_count": int(unlocated),
                     "classes": [
                         {
                             "key": "assay",
-                            "label": f"Anomalous sample ({len(anomalous)})",
+                            "label": f"Anomalous sample ({len(rings)})",
                             "colour": [0.95, 0.72, 0.05],
-                            "count": int(len(anomalous)),
+                            "count": len(rings),
                         }
                     ],
-                    "rings": _assay_rings(anomalous),
+                    "rings": rings,
                 }
             )
     if ferric is not None:

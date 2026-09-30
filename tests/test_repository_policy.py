@@ -54,6 +54,61 @@ def test_ci_test_targets_still_exist() -> None:
     assert not missing, "CI references deleted test targets: " + ", ".join(missing)
 
 
+def test_ci_targets_windows_and_covers_the_declared_python_minimum() -> None:
+    workflow = (REPOSITORY_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf8")
+    runners = re.findall(r"^\s+runs-on: (.+)$", workflow, re.MULTILINE)
+    assert runners and set(runners) == {"windows-latest"}
+    matrix = re.search(r"python-version: \[([^\]]+)\]", workflow)
+    assert matrix is not None
+    versions = set(re.findall(r'"([0-9.]+)"', matrix.group(1)))
+    assert versions == {"3.11", "3.12", "3.13"}
+    assert "shell: pwsh" in workflow
+    assert "unshare --net" not in workflow
+    assert "MINING_PIPELINE_PROCESS_NETWORK_ISOLATED" not in workflow
+
+
+def test_windows_ci_preserves_capabilities_and_exact_wheel_validation() -> None:
+    workflow = (REPOSITORY_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf8")
+    for required in (
+        "uv lock --check",
+        "uv sync --locked --all-extras",
+        "pip-audit --no-deps --disable-pip",
+        "from whitebox import WhiteboxTools",
+        'MINING_PIPELINE_REQUIRE_BROWSER: "1"',
+        "python -m pytest -q -n 2",
+        "python -m build --wheel --no-isolation",
+        "tests/test_wheel_prompts.py",
+        "tests/test_network_policy.py",
+        "MINING_PIPELINE_TEST_WHEEL_SHA256",
+        "needs: [test, pydantic-floor]",
+    ):
+        assert required in workflow, required
+    for job_name in ("test", "pydantic-floor"):
+        job = re.search(
+            rf"^  {job_name}:\n(.*?)(?=^  [\w-]+:\n|\Z)",
+            workflow,
+            re.MULTILINE | re.DOTALL,
+        )
+        assert job is not None
+        for required in (
+            "assert len(wheels) == 1, wheels",
+            "wheel = wheels[0].resolve()",
+            "hashlib.sha256(wheel.read_bytes()).hexdigest()",
+            "stream.write(f'MINING_PIPELINE_TEST_WHEEL={wheel}",
+            "stream.write(f'MINING_PIPELINE_TEST_WHEEL_SHA256={digest}",
+            "tests/test_wheel_prompts.py",
+        ):
+            assert required in job.group(1), (job_name, required)
+    assert "export MINING_PIPELINE_TEST_WHEEL" not in workflow
+
+
+def test_authority_contract_matches_the_windows_validation_scope() -> None:
+    authority = (REPOSITORY_ROOT / "AGENTS.md").read_text(encoding="utf8")
+    assert "run numerical tests on Windows" in authority
+    assert "Windows and Linux" not in authority
+    assert "OS-level subprocess network isolation" in authority
+
+
 @pytest.mark.parametrize(
     "path",
     [

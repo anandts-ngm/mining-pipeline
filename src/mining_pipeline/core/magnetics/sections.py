@@ -157,7 +157,7 @@ def plan_sections(
 def sample_section(
     grid: np.ndarray, origin, cell: float, line: SectionLine, *, step_m: float = 10.0
 ):
-    """The grid's values in the vertical plane of the line.
+    """Containing-cell values in the vertical plane; ``origin`` is the grid's lower corner.
 
     Returns along-line distances, the grid's elevation levels, and a ``(levels, samples)`` array
     of values (NaN outside the grid or where the grid is blank).
@@ -165,12 +165,11 @@ def sample_section(
 
     distance, east, north = line.coordinates(step_m)
     nz, ny, nx = grid.shape
-    ix = np.rint((east - origin[0]) / cell).astype(int)
-    iy = np.rint((north - origin[1]) / cell).astype(int)
-    inside = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny)
+    indices, inside = bodies._grid_indices(np.column_stack((east, north)), origin, cell, (nx, ny))
+    ix, iy = indices[inside].T
     values = np.full((nz, len(distance)), np.nan)
-    values[:, inside] = grid[:, iy[inside], ix[inside]]
-    elevations = origin[2] + np.arange(nz) * cell
+    values[:, inside] = grid[:, iy, ix]
+    elevations = origin[2] + (np.arange(nz) + 0.5) * cell
     return distance, elevations, values
 
 

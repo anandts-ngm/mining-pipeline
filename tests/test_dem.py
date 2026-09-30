@@ -7,12 +7,6 @@ import numpy as np
 from mining_pipeline.core.terrain import dem
 
 
-def test_fill_nan_with_mean_handles_empty_and_partial_blocks():
-    assert np.array_equal(dem.fill_nan_with_mean(np.full((2, 2), np.nan)), np.zeros((2, 2)))
-    values = np.array([[1.0, np.nan], [3.0, np.nan]])
-    assert np.array_equal(dem.fill_nan_with_mean(values), np.array([[1.0, 2.0], [3.0, 2.0]]))
-
-
 def test_slope_flat_is_zero():
     z = np.full((8, 8), 100.0)
     slope = dem.slope_degrees(z, 1.0, 1.0)

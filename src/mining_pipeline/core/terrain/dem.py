@@ -5,6 +5,9 @@ real terrain layers with no heavy optional dependency. Flow accumulation is a
 straightforward D8 (steepest-descent, processed in descending-elevation order, no
 depression filling) - good for the foundation; use WhiteboxTools (the ``[dem]``
 extra) for large production DEMs.
+
+Operators return masked arrays. Local products require a complete observed
+neighborhood; D8 counts are conditional on finite cells in the observed domain.
 """
 
 from __future__ import annotations
@@ -22,36 +25,52 @@ _SQRT2 = math.sqrt(2.0)
 _NBR_DIST = [_SQRT2, 1.0, _SQRT2, 1.0, 1.0, _SQRT2, 1.0, _SQRT2]
 
 
-def fill_nan_with_mean(values: np.ndarray) -> np.ndarray:
-    """Replace NaNs with the finite mean, or zero when a block has no data."""
+def _elevation(values: np.ndarray) -> np.ndarray:
+    return np.ma.masked_invalid(np.ma.asarray(values, dtype="float64")).filled(np.nan)
 
-    invalid = np.isnan(values)
-    if not invalid.any():
-        return values
-    valid = values[~invalid]
-    mean = float(valid.mean()) if valid.size else 0.0
-    fill = mean if np.isfinite(mean) else 0.0
-    return np.where(invalid, fill, values)
+
+def _box_sum(values: np.ndarray, radius: int) -> np.ndarray:
+    padded = np.pad(values, radius, mode="constant")
+    integral = np.pad(padded.cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+    rows, cols = values.shape
+    size = 2 * radius + 1
+    return (
+        integral[size : size + rows, size : size + cols]
+        - integral[:rows, size : size + cols]
+        - integral[size : size + rows, :cols]
+        + integral[:rows, :cols]
+    )
+
+
+def neighborhood_support(valid: np.ndarray, radius: int) -> np.ndarray:
+    """Complete square support, with outside-raster cells treated as unobserved."""
+    if radius < 0:
+        raise ValueError("neighborhood radius must be non-negative")
+    return _box_sum(np.asarray(valid, dtype=bool), radius) == (2 * radius + 1) ** 2
 
 
 def _horn_gradients(z: np.ndarray, xres: float, yres: float) -> tuple[np.ndarray, np.ndarray]:
-    """Horn's 3x3 finite-difference gradients (edges replicated)."""
-    zp = np.pad(z.astype("float64"), 1, mode="edge")
+    """Horn's 3x3 gradients where the complete neighborhood is observed."""
+    z = _elevation(z)
+    supported = neighborhood_support(np.isfinite(z), 1)
+    zp = np.pad(z, 1, mode="constant", constant_values=np.nan)
     a, b, c = zp[:-2, :-2], zp[:-2, 1:-1], zp[:-2, 2:]
     d, f = zp[1:-1, :-2], zp[1:-1, 2:]
     g, h, i = zp[2:, :-2], zp[2:, 1:-1], zp[2:, 2:]
     dzdx = ((c + 2 * f + i) - (a + 2 * d + g)) / (8.0 * abs(xres))
     dzdy = ((g + 2 * h + i) - (a + 2 * b + c)) / (8.0 * abs(yres))
-    return dzdx, dzdy
+    return np.where(supported, dzdx, np.nan), np.where(supported, dzdy, np.nan)
 
 
-def slope_degrees(z: np.ndarray, xres: float, yres: float, z_factor: float = 1.0) -> np.ndarray:
+def slope_degrees(
+    z: np.ndarray, xres: float, yres: float, z_factor: float = 1.0
+) -> np.ma.MaskedArray:
     dzdx, dzdy = _horn_gradients(z, xres, yres)
     rise_run = np.hypot(dzdx, dzdy) * z_factor
-    return np.degrees(np.arctan(rise_run)).astype("float32")
+    return np.ma.masked_invalid(np.degrees(np.arctan(rise_run)).astype("float32"))
 
 
-def aspect_degrees(z: np.ndarray, xres: float, yres: float) -> np.ndarray:
+def aspect_degrees(z: np.ndarray, xres: float, yres: float) -> np.ma.MaskedArray:
     """Compass aspect in degrees (0=N, 90=E ...); flat cells -> -1."""
     dzdx, dzdy = _horn_gradients(z, xres, yres)
     aspect = np.degrees(np.arctan2(dzdy, -dzdx))
@@ -60,7 +79,7 @@ def aspect_degrees(z: np.ndarray, xres: float, yres: float) -> np.ndarray:
     )
     flat = (dzdx == 0) & (dzdy == 0)
     aspect = np.where(flat, -1.0, aspect)
-    return aspect.astype("float32")
+    return np.ma.masked_invalid(aspect.astype("float32"))
 
 
 def hillshade(
@@ -71,8 +90,8 @@ def hillshade(
     azimuth: float = 315.0,
     altitude: float = 45.0,
     z_factor: float = 1.0,
-) -> np.ndarray:
-    """Shaded relief (0-255 uint8)."""
+) -> np.ma.MaskedArray:
+    """Shaded relief (masked 0-255 uint8); dark zero is a valid illumination value."""
     dzdx, dzdy = _horn_gradients(z, xres, yres)
     slope_rad = np.arctan(z_factor * np.hypot(dzdx, dzdy))
     aspect_rad = np.arctan2(dzdy, -dzdx)
@@ -81,15 +100,24 @@ def hillshade(
     shaded = np.cos(zenith_rad) * np.cos(slope_rad) + np.sin(zenith_rad) * np.sin(
         slope_rad
     ) * np.cos(azimuth_rad - aspect_rad)
-    return np.clip(shaded * 255.0, 0, 255).astype("uint8")
+    return np.ma.array(
+        np.clip(np.nan_to_num(shaded, nan=0.0) * 255.0, 0, 255).astype("uint8"),
+        mask=~np.isfinite(shaded),
+    )
 
 
-def flow_accumulation_d8(z: np.ndarray) -> np.ndarray:
-    """D8 flow accumulation (cell counts), steepest-descent, no depression filling."""
+def flow_accumulation_d8(z: np.ndarray) -> np.ma.MaskedArray:
+    """Conditional observed-domain D8 counts, with no routing through missing cells.
+
+    Missing or external terrain contributes nothing to this graph. This does not
+    establish real catchment connectivity or completeness, and does not fill sinks.
+    """
     rows, cols = z.shape
-    zf = z.astype("float64")
-    acc = np.ones((rows, cols), dtype="float64")
-    order = np.argsort(zf, axis=None)[::-1]  # highest elevation first
+    zf = _elevation(z)
+    valid = np.isfinite(zf)
+    acc = valid.astype("float64")
+    observed = np.flatnonzero(valid)
+    order = observed[np.argsort(zf.flat[observed])[::-1]]
     for flat in order:
         r, c = divmod(int(flat), cols)
         here = zf[r, c]
@@ -97,51 +125,44 @@ def flow_accumulation_d8(z: np.ndarray) -> np.ndarray:
         best: tuple[int, int] | None = None
         for k, (dr, dc) in enumerate(_NBRS):
             rr, cc = r + dr, c + dc
-            if 0 <= rr < rows and 0 <= cc < cols and zf[rr, cc] < here:
+            if 0 <= rr < rows and 0 <= cc < cols and valid[rr, cc] and zf[rr, cc] < here:
                 s = (here - zf[rr, cc]) / _NBR_DIST[k]
                 if s > best_slope:
                     best_slope = s
                     best = (rr, cc)
         if best is not None:
             acc[best] += acc[r, c]
-    return acc.astype("float32")
+    return np.ma.array(acc.astype("float32"), mask=~valid)
 
 
-def terrain_ruggedness_index(z: np.ndarray) -> np.ndarray:
+def terrain_ruggedness_index(z: np.ndarray) -> np.ma.MaskedArray:
     """Riley (1999) Terrain Ruggedness Index: sqrt(sum of squared 8-neighbour diffs)."""
-    zp = np.pad(z.astype("float64"), 1, mode="edge")
+    zp = np.pad(_elevation(z), 1, mode="constant", constant_values=np.nan)
     rows, cols = z.shape
     center = zp[1:-1, 1:-1]
     ss = np.zeros_like(center)
     for dr, dc in _NBRS:
         nb = zp[1 + dr : 1 + dr + rows, 1 + dc : 1 + dc + cols]
         ss += (nb - center) ** 2
-    return np.sqrt(ss).astype("float32")
+    return np.ma.masked_invalid(np.sqrt(ss).astype("float32"))
 
 
-def _box_mean(z: np.ndarray, radius: int) -> np.ndarray:
+def _box_mean(z: np.ndarray, radius: int) -> np.ma.MaskedArray:
     """Mean over a square window of side ``2 * radius + 1``.
 
     Uses a summed-area table so cost is independent of the window size: the structural windows the
     methodology asks for reach 100 px at 0.5 m, where a naive per-cell loop is unusable.
     """
 
-    if radius < 1:
-        return z.astype("float32")
-    padded = np.pad(z.astype("float64"), radius, mode="edge")
-    integral = np.pad(padded.cumsum(0).cumsum(1), ((1, 0), (1, 0)))
-    rows, cols = z.shape
-    size = 2 * radius + 1
-    total = (
-        integral[size : size + rows, size : size + cols]
-        - integral[0:rows, size : size + cols]
-        - integral[size : size + rows, 0:cols]
-        + integral[0:rows, 0:cols]
-    )
-    return (total / float(size * size)).astype("float32")
+    values = _elevation(z)
+    valid = np.isfinite(values)
+    supported = neighborhood_support(valid, radius)
+    # Zero is only an arithmetic placeholder; incomplete windows remain masked.
+    total = _box_sum(np.where(valid, values, 0.0), radius)
+    return np.ma.array(total / float((2 * radius + 1) ** 2), mask=~supported)
 
 
-def local_relief(z: np.ndarray, radius: int) -> np.ndarray:
+def local_relief(z: np.ndarray, radius: int) -> np.ma.MaskedArray:
     """Elevation minus its neighbourhood mean.
 
     At a small radius this is the topographic position index; at a larger one the same measure is
@@ -149,13 +170,13 @@ def local_relief(z: np.ndarray, radius: int) -> np.ndarray:
     scarp crest, resistant outcrop), negative locally low (gully, valley, recessive unit).
     """
 
-    return (z.astype("float32") - _box_mean(z, radius)).astype("float32")
+    return (_elevation(z) - _box_mean(z, radius)).astype("float32")
 
 
-def roughness(z: np.ndarray) -> np.ndarray:
+def roughness(z: np.ndarray) -> np.ma.MaskedArray:
     """Wilson (2007) roughness: the elevation range across the 3x3 neighbourhood."""
 
-    padded = np.pad(z.astype("float64"), 1, mode="edge")
+    padded = np.pad(_elevation(z), 1, mode="constant", constant_values=np.nan)
     rows, cols = z.shape
     stack = np.stack(
         [
@@ -164,13 +185,17 @@ def roughness(z: np.ndarray) -> np.ndarray:
             for dc in (-1, 0, 1)
         ]
     )
-    return (stack.max(axis=0) - stack.min(axis=0)).astype("float32")
+    return np.ma.masked_invalid((stack.max(axis=0) - stack.min(axis=0)).astype("float32"))
 
 
-def curvature(z: np.ndarray, xres: float, yres: float) -> tuple[np.ndarray, np.ndarray]:
+def curvature(
+    z: np.ndarray, xres: float, yres: float
+) -> tuple[np.ma.MaskedArray, np.ma.MaskedArray]:
     """Zevenbergen-Thorne (1987) profile and plan curvature (float32, flat cells -> 0)."""
     cell = (abs(xres) + abs(yres)) / 2.0
-    zp = np.pad(z.astype("float64"), 1, mode="edge")
+    z = _elevation(z)
+    supported = neighborhood_support(np.isfinite(z), 1)
+    zp = np.pad(z, 1, mode="constant", constant_values=np.nan)
     z1, z2, z3 = zp[:-2, :-2], zp[:-2, 1:-1], zp[:-2, 2:]
     z4, z5, z6 = zp[1:-1, :-2], zp[1:-1, 1:-1], zp[1:-1, 2:]
     z7, z8, z9 = zp[2:, :-2], zp[2:, 1:-1], zp[2:, 2:]
@@ -183,7 +208,10 @@ def curvature(z: np.ndarray, xres: float, yres: float) -> tuple[np.ndarray, np.n
     with np.errstate(divide="ignore", invalid="ignore"):
         prof = np.where(denom > 0, -2.0 * (d * g**2 + e * h**2 + f * g * h) / denom, 0.0)
         plan = np.where(denom > 0, 2.0 * (d * h**2 + e * g**2 - f * g * h) / denom, 0.0)
-    return prof.astype("float32"), plan.astype("float32")
+    return (
+        np.ma.array(prof.astype("float32"), mask=~supported),
+        np.ma.array(plan.astype("float32"), mask=~supported),
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -215,6 +243,7 @@ def _write_cog(
     overview_resampling: str,
     invalid_mask: np.ndarray | None = None,
     unit: str | None = None,
+    tags: dict | None = None,
 ) -> Path:
     """Write ``array`` as a COG. The profile is built **fresh** (crs/transform/size only)
     so a source DEM's compression/predictor can never leak onto a derivative."""
@@ -232,9 +261,12 @@ def _write_cog(
     prof.update(count=1, dtype=dtype, driver="GTiff", nodata=nodata)
     with tempfile.TemporaryDirectory() as tmp:
         tmpf = Path(tmp) / "deriv.tif"
-        out_arr = array if invalid_mask is None else np.where(invalid_mask, nodata, array)
+        out_arr = np.ma.masked_invalid(array)
+        if invalid_mask is not None:
+            out_arr = np.ma.array(out_arr, mask=np.ma.getmaskarray(out_arr) | invalid_mask)
         with rasterio.open(tmpf, "w", **prof) as ds:
-            ds.write(out_arr.astype(dtype), 1)
+            raster_writers.write_masked(ds, out_arr)
+            ds.update_tags(valid_output_cells=int(out_arr.count()), **(tags or {}))
             if unit:
                 ds.set_band_unit(1, unit)
             if "source_raster_contract" in base_profile:
@@ -255,15 +287,12 @@ def derive_terrain(dem_path: Path, outputs: dict[str, Path]) -> tuple[list[Path]
     ``outputs`` maps derivative keys to destination paths. Supported keys:
     ``hillshade`` (az 315), ``hillshade_az<NNN>`` (e.g. ``hillshade_az045``), ``slope``,
     ``aspect``, ``tri``, ``profile_curvature``, ``plan_curvature``, ``flow``.
-    NaNs (from masked nodata) are filled with the mean so gradients stay finite.
+    Local derivatives require complete observed neighborhoods. Flow is conditional
+    on the observed domain and never routes through missing elevations.
     Returns ``(written_paths, skipped_notes)`` - ``flow`` is skipped (and noted, never
     silently) for DEMs above :data:`MAX_CELLS_FOR_FLOW`.
     """
     z, xres, yres, profile = _read_elevation(dem_path)
-    invalid = np.isnan(z)
-    if invalid.any():
-        z = fill_nan_with_mean(z)
-
     written: list[Path] = []
     skipped: list[str] = []
     _curv: tuple[np.ndarray, np.ndarray] | None = None
@@ -278,7 +307,17 @@ def derive_terrain(dem_path: Path, outputs: dict[str, Path]) -> tuple[list[Path]
                 nodata=-9999.0,
                 predictor="3",
                 overview_resampling="AVERAGE",
-                invalid_mask=invalid,
+                tags=(
+                    {
+                        "flow_domain": "finite_observed_cells",
+                        "catchment_completeness": "unknown",
+                        "missing_elevation_policy": "no contribution or routing; connectivity unknown",
+                        "flow_method": "steepest descent D8; no depression filling",
+                        "observed_input_cells": int(np.isfinite(z).sum()),
+                    }
+                    if key == "flow"
+                    else {"terrain_support": "complete_neighborhood", "support_radius_pixels": 1}
+                ),
                 unit=(
                     "degree"
                     if key in ("slope", "aspect")
@@ -305,7 +344,7 @@ def derive_terrain(dem_path: Path, outputs: dict[str, Path]) -> tuple[list[Path]
                     nodata=0,
                     predictor=None,
                     overview_resampling="NEAREST",
-                    invalid_mask=invalid,
+                    tags={"terrain_support": "complete_neighborhood", "support_radius_pixels": 1},
                 )
             )
         elif key == "slope":

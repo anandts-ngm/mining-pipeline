@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 import rasterio
 from rasterio.transform import from_origin
 
@@ -242,7 +243,78 @@ def test_a_body_label_names_its_block_so_the_bodies_are_told_apart():
     # A missing depth is stated, not guessed, and susceptibility carries its own unit.
     assert "depth to top unknown" in titles[1]
     assert "SI" in titles[1]
-    assert "past the depth of investigation" in titles[0]
+    assert "24% of model cells within the DOI criterion" in titles[0]
+
+
+@pytest.mark.parametrize("fraction", [0.0, 0.24, 1.0])
+def test_body_doi_label_preserves_the_supported_fraction(fraction):
+    frame = _body_frame().iloc[:1].copy()
+    frame["doi_constrained_fraction"] = fraction
+    rings = ts._polygon_rings(frame, "body", label_of=ts._body_label)
+    assert f"{100 * fraction:.0f}% of model cells within the DOI criterion" in rings[0]["title"]
+    assert "past the depth of investigation" not in rings[0]["title"]
+
+
+@pytest.mark.parametrize("missing", [0, 1, 2])
+@pytest.mark.parametrize("empty_geometry", [False, True])
+def test_assay_marker_keeps_the_identity_of_its_located_source_row(missing, empty_geometry):
+    from shapely.geometry import Point
+
+    frame = _assay_frame()
+    frame.index = [101, 204, 507]
+    frame.loc[frame.index[missing], "geometry"] = Point() if empty_geometry else None
+    expected = [
+        row for row in frame.itertuples() if row.geometry is not None and not row.geometry.is_empty
+    ]
+    rings = ts._assay_rings(frame)
+    assert len(rings) == len(expected)
+    for ring, row in zip(rings, expected, strict=True):
+        assert ring["attributes"]["sample_id"] == row.sample_id
+        assert ring["label"].split()[0] == row.sample_id
+        assert ring.get("title", "").startswith(row.elements_found)
+        assert ring["pts"][0] == [
+            row.geometry.x - ts.MARKER_HALF_M,
+            row.geometry.y - ts.MARKER_HALF_M,
+        ]
+
+
+def test_assay_markers_do_not_invent_locations_for_an_unlocated_table():
+    frame = _assay_frame()
+    frame["geometry"] = None
+    assert ts._assay_rings(frame) == []
+
+
+def test_written_scene_distinguishes_located_markers_from_unlocated_assay_records(
+    tmp_path, monkeypatch
+):
+    from mining_pipeline.core.magnetics import bodies
+
+    frame = _assay_frame()
+    frame.loc[1, "geometry"] = None
+    source = tmp_path / "samples.gpkg"
+    frame.to_file(source, layer="sample_element_point", driver="GPKG")
+    written = {}
+
+    def capture_scene(output_dir, prefix, **kwargs):
+        written.update(kwargs)
+        path = output_dir / f"{prefix}.html"
+        path.write_text("<html></html>", encoding="utf8")
+        return path
+
+    monkeypatch.setattr(bodies, "write_scene_html", capture_scene)
+    ts.write_target_scene(
+        tmp_path / "scene",
+        "Assay",
+        project_name="Test",
+        run_id="test",
+        target_epsg=EPSG,
+        sample_points=source,
+    )
+    overlay = written["overlays"][0]
+    assert overlay["classes"][0]["count"] == len(overlay["rings"]) == 2
+    assert overlay["source_count"] == 3
+    assert overlay["unlocated_count"] == 1
+    assert "1 unlocated" in overlay["title"]
 
 
 def test_a_multipart_body_is_labelled_once():
@@ -271,6 +343,22 @@ def test_a_multipart_body_is_labelled_once():
     rings = ts._polygon_rings(frame, "body", label_of=ts._body_label)
     assert len(rings) == 2
     assert sum(1 for ring in rings if ring.get("label")) == 1
+
+
+def test_body_outline_preserves_the_boundary_of_an_unoccupied_interior():
+    from shapely.geometry import Polygon
+
+    frame = _body_frame().iloc[:1].copy()
+    outer = [(0, 0), (100, 0), (100, 100), (0, 100)]
+    hole = [(25, 25), (25, 75), (75, 75), (75, 25)]
+    frame["geometry"] = [Polygon(outer, [hole])]
+    rings = ts._polygon_rings(frame, "body", label_of=ts._body_label)
+    assert {tuple(map(tuple, ring["pts"])) for ring in rings} == {
+        tuple(outer + [outer[0]]),
+        tuple(hole + [hole[0]]),
+    }
+    assert sum("label" in ring for ring in rings) == 1
+    assert all(ring["attributes"]["body"] == frame.iloc[0].body for ring in rings)
 
 
 def _preview_pair(tmp_path, block, bounds, *, fill, size=64, margin=8):

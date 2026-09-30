@@ -525,15 +525,38 @@ def _part_volume(component, closed: bool, points, regions) -> tuple[float, str]:
     return float((labels == region).sum()) * cell**3, OPEN_VOLUME_BASIS
 
 
+def _grid_indices(points, origin, cell: float, shape):
+    """Bounded half-open cell indices in coordinate order (x, y, optionally z)."""
+
+    if not math.isfinite(cell) or cell <= 0:
+        raise ValueError("grid cell size must be positive and finite")
+    points = np.asarray(points, dtype=float)
+    # Compare the represented cell faces directly. Subtracting a large map origin
+    # then dividing can move an exact face just below its integer index.
+    indices = np.column_stack(
+        [
+            np.searchsorted(
+                origin[axis] + np.arange(size + 1) * cell, points[:, axis], side="right"
+            )
+            - 1
+            for axis, size in enumerate(shape)
+        ]
+    )
+    inside = (
+        np.isfinite(points).all(axis=1)
+        & (indices >= 0).all(axis=1)
+        & (indices < np.asarray(shape)).all(axis=1)
+    )
+    return indices, inside
+
+
 def _region_of(points, regions) -> int | None:
     """The labelled voxel region most of a part's vertices sit on, or None."""
 
     labels, origin, cell = regions
     nz, ny, nx = labels.shape
-    # Grid values sit at origin + index * cell (see extract_isosurface), so round, not floor.
-    ix = np.clip(np.rint((points[:, 0] - origin[0]) / cell).astype(int), 0, nx - 1)
-    iy = np.clip(np.rint((points[:, 1] - origin[1]) / cell).astype(int), 0, ny - 1)
-    iz = np.clip(np.rint((points[:, 2] - origin[2]) / cell).astype(int), 0, nz - 1)
+    indices, inside = _grid_indices(points, origin, cell, (nx, ny, nz))
+    ix, iy, iz = indices[inside].T
     hits = labels[iz, iy, ix]
     hits = hits[hits > 0]
     if not hits.size:
@@ -593,11 +616,13 @@ def _summed_volume(parts) -> float:
 
 
 def footprints(grid: np.ndarray, origin, cell: float, level: float, terrain_of, *, epsg: int):
-    """Polygons where the body exceeds ``level`` in any depth, with depth to top."""
+    """Exact cell-edge footprint of above-threshold columns, preserving holes and islands."""
 
     import geopandas as gpd
-    from shapely.geometry import Polygon
-    from skimage import measure
+    from affine import Affine
+    from rasterio.features import shapes
+    from scipy import ndimage
+    from shapely.geometry import shape
 
     finite = np.isfinite(grid)
     above = finite & (grid >= level)
@@ -612,25 +637,7 @@ def footprints(grid: np.ndarray, origin, cell: float, level: float, terrain_of, 
     z_index = np.arange(nz)[:, None, None]
     top_index = np.where(above, z_index, -1).max(axis=0)
     elevation_top = origin[2] + (top_index + 1) * cell
-    padded = np.pad(column_hit.astype(float), 1)
-    polygons = []
-    for contour in measure.find_contours(padded, 0.5):
-        if len(contour) < 4:
-            continue
-        xs = origin[0] + (contour[:, 1] - 0.5) * cell
-        ys = origin[1] + (contour[:, 0] - 0.5) * cell
-        polygon = Polygon(zip(xs, ys, strict=True))
-        if not polygon.is_valid:
-            polygon = polygon.buffer(0)
-        if polygon.is_empty or polygon.area < cell * cell:
-            continue
-        polygons.append(polygon)
-    if not polygons:
-        return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            {"level": [], "area_m2": [], "depth_to_top_m": [], "elevation_top_m": []},
-            geometry=[],
-            crs=f"EPSG:{epsg}",
-        )
+    labels, count = ndimage.label(column_hit)
     rows = []
     ys, xs = np.nonzero(column_hit)
     eastings = origin[0] + (xs + 0.5) * cell
@@ -641,19 +648,23 @@ def footprints(grid: np.ndarray, origin, cell: float, level: float, terrain_of, 
     # above the surface; the body itself cannot be above ground.
     tops = np.where(np.isfinite(terrain), np.minimum(tops, terrain), tops)
     depths = terrain - tops
-    from shapely import contains_xy
-
-    for polygon in polygons:
-        inside = contains_xy(polygon, eastings, northings)
-        if not inside.any():
-            continue
-        finite_depth = depths[inside][np.isfinite(depths[inside])]
+    minimum_depth = np.full(count + 1, np.inf)
+    maximum_top = np.full(count + 1, -np.inf)
+    regions = labels[ys, xs]
+    np.minimum.at(minimum_depth, regions, np.where(np.isfinite(depths), depths, np.inf))
+    np.maximum.at(maximum_top, regions, tops)
+    transform = Affine(cell, 0, origin[0], 0, cell, origin[1])
+    for geometry, region in shapes(labels, mask=column_hit, connectivity=4, transform=transform):
+        polygon = shape(geometry)
+        index = int(region)
         rows.append(
             {
                 "level": float(level),
                 "area_m2": float(polygon.area),
-                "depth_to_top_m": float(finite_depth.min()) if finite_depth.size else float("nan"),
-                "elevation_top_m": float(tops[inside].max()),
+                "depth_to_top_m": float(minimum_depth[index])
+                if np.isfinite(minimum_depth[index])
+                else float("nan"),
+                "elevation_top_m": float(maximum_top[index]),
                 "geometry": polygon,
             }
         )
@@ -1811,9 +1822,9 @@ def _rings(geometry):
     if geometry is None or geometry.is_empty:
         return []
     if geometry.geom_type == "Polygon":
-        return [list(geometry.exterior.coords)]
+        return [list(geometry.exterior.coords), *(list(ring.coords) for ring in geometry.interiors)]
     if geometry.geom_type == "MultiPolygon":
-        return [list(part.exterior.coords) for part in geometry.geoms]
+        return [ring for part in geometry.geoms for ring in _rings(part)]
     if geometry.geom_type in {"LineString", "LinearRing"}:
         return [list(geometry.coords)]
     if geometry.geom_type in {"MultiLineString", "GeometryCollection"}:

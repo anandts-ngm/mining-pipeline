@@ -104,10 +104,18 @@ def _consensus_support(
     import rasterio
     from affine import Affine
 
+    from mining_pipeline.core.terrain.dem import neighborhood_support
+
     if len(hillshade_paths) < 2:
         raise LineamentError(f"need >= 2 azimuth hillshades, got {len(hillshade_paths)}")
     if edge_tolerance_px < 0:
         raise LineamentError("edge_tolerance_px must be non-negative")
+    if not np.isfinite(canny_sigma) or canny_sigma < 0:
+        raise LineamentError("canny_sigma must be finite and non-negative")
+
+    # Canny uses a Gaussian truncated at four sigma, a 3x3 Sobel gradient,
+    # then adjacent-pixel non-maximum suppression. All need observed support.
+    support_radius = int(4.0 * canny_sigma + 0.5) + 2
 
     family_edges: dict[str, np.ndarray] = {}
     transform: Affine | None = None
@@ -115,18 +123,34 @@ def _consensus_support(
     shape: tuple[int, int] | None = None
     for path in sorted(hillshade_paths):
         with rasterio.open(path) as ds:
-            arr = ds.read(1).astype("float32")
-            nodata = ds.nodata
+            band = np.ma.masked_invalid(ds.read(1, masked=True).astype("float32"))
+            arr = band.filled(0)
             if transform is None:
                 transform, crs, shape = ds.transform, ds.crs, arr.shape
             elif arr.shape != shape:
                 raise LineamentError(f"hillshade grids differ: {path.name} is {arr.shape}")
-        invalid = np.isnan(arr) if nodata is None else (arr == nodata) | np.isnan(arr)
-        arr[invalid] = float(np.nanmedian(arr[~invalid])) if (~invalid).any() else 0.0
-        lo, hi = np.percentile(arr, (2, 98))
+        valid = ~np.ma.getmaskarray(band)
+        eligible = neighborhood_support(valid, support_radius)
+        lo, hi = np.percentile(arr[valid], (2, 98)) if valid.any() else (0.0, 0.0)
         norm = np.clip((arr - lo) / max(hi - lo, 1e-6), 0.0, 1.0)
-        edges = canny(norm, sigma=canny_sigma)
-        edges[invalid] = False
+        # Equal thresholds expose Canny's weak/strong candidates through its public
+        # API. Restrict support before hysteresis, so an unsupported strong edge
+        # cannot activate a distant weak chain. Filtering still uses observed data.
+        edges = (
+            canny(norm, sigma=canny_sigma, mask=valid, low_threshold=0.1, high_threshold=0.1)
+            & eligible
+        )
+        if edges.any():
+            from scipy.ndimage import label
+
+            strong = (
+                canny(norm, sigma=canny_sigma, mask=valid, low_threshold=0.2, high_threshold=0.2)
+                & edges
+            )
+            labels, count = label(edges, structure=np.ones((3, 3), dtype=bool))
+            supported = np.zeros(count + 1, dtype=bool)
+            supported[np.unique(labels[strong])] = True
+            edges = supported[labels]
         if edge_tolerance_px:
             from scipy.ndimage import maximum_filter
 
@@ -136,7 +160,7 @@ def _consensus_support(
                 mode="constant",
                 cval=False,
             )
-            edges[invalid] = False
+            edges[~eligible] = False
         family = illumination_family(path)
         previous = family_edges.get(family)
         family_edges[family] = edges if previous is None else (previous | edges)

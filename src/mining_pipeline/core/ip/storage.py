@@ -46,11 +46,11 @@ def read_collection(output: Path, prefix: str, method: str):
     managed.parent.mkdir(parents=True, exist_ok=True)
     recover_directory(managed)
     with destination_lock(managed, wait_seconds=5):
-        token = _READS.set(_READS.get() | {key})
+        read_context = _READS.set(_READS.get() | {key})
         try:
             yield collection_scope(output, prefix, method)
         finally:
-            _READS.reset(token)
+            _READS.reset(read_context)
 
 
 def verify_collection(scope: Path) -> dict:
