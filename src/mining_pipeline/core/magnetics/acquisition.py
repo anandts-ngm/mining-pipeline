@@ -36,8 +36,9 @@ def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
     """Classify every file under one or several campaign folders.
 
     A campaign may be delivered in more than one folder (a survey block per folder, a
-    contractor's copy beside the operator's). Files whose bytes repeat across the folders
-    are read once; copies under a contractor's derived-data folders are ignored.
+    contractor's copy beside the operator's). Complete datasets are deduplicated within
+    their acquisition role. Base exports retain every path until their dates and readings
+    are reconciled by the base reader.
     """
 
     roots = as_roots(root)
@@ -47,7 +48,8 @@ def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
         if not candidate.is_dir():
             raise MagneticCampaignError(f"magnetic campaign root does not exist: {candidate}")
     root = roots[0]
-    files, duplicates, derived = _unique_files(roots)
+    files, derived = _campaign_files(roots)
+    duplicates: list[Path] = []
     from mining_pipeline.core.magnetics import points
 
     point_survey: list[Path] = []
@@ -124,6 +126,9 @@ def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
     additional = [path for path in survey if path not in native and _is_magnetic_table(path)]
     ignored.extend(path for path in survey if path not in native and path not in additional)
     survey = [*native, *additional]
+    for role in (survey, ground_survey, point_survey, compensation, navigation, reports):
+        role[:], discarded = _unique_datasets(role)
+        duplicates.extend(discarded)
     if not survey and not ground_survey and not point_survey:
         raise MagneticCampaignError(
             "no native, normalized or ground walking survey data found under "
@@ -162,38 +167,57 @@ def _is_magnetic_table(path: Path) -> bool:
     return bool(names & {"mag", "magnt", "totalfieldnt", "fieldnt"})
 
 
-def _unique_files(roots: Sequence[Path]):
-    """``(kept (path, root) pairs, duplicate paths, derived-folder paths)`` across the roots.
-
-    Duplicates are found by size first and SHA-256 second, so only files that share a size
-    are hashed; the first root's copy is the one kept.
-    """
-
+def _campaign_files(roots: Sequence[Path]):
     candidates: list[tuple[Path, Path]] = []
     derived: list[Path] = []
+    seen: set[Path] = set()
     for root in roots:
         for path in sorted(item for item in root.rglob("*") if item.is_file()):
+            if path.resolve() in seen:
+                continue
+            seen.add(path.resolve())
             folder = path.parent.relative_to(root).as_posix().casefold()
             if any(token in folder for token in _DERIVED_FOLDER_TOKENS):
                 derived.append(path)
                 continue
             candidates.append((path, root))
-    by_size: dict[int, list[Path]] = {}
-    for path, _root in candidates:
-        by_size.setdefault(path.stat().st_size, []).append(path)
+    return candidates, derived
+
+
+def _unique_datasets(candidates: Sequence[Path]):
+    from mining_pipeline.core.datasets.files import dataset_files
+    from mining_pipeline.core.datasets.fingerprints import sha256_value
+    from mining_pipeline.core.magnetics.ground_normalization import base_date_parameters
+
+    components = {path: dataset_files(path) for path in candidates}
+    by_size: dict[tuple, list[Path]] = {}
+    for path, members in components.items():
+        signature = tuple((item.suffix.casefold(), item.stat().st_size) for item in members)
+        by_size.setdefault(signature, []).append(path)
     duplicates: set[Path] = set()
     for paths in by_size.values():
         if len(paths) < 2:
             continue
         seen: dict[str, Path] = {}
         for path in paths:
-            digest = sha256(path)
+            digest = sha256_value(
+                {
+                    "components": [
+                        {"suffix": item.suffix.casefold(), "sha256": sha256(item)}
+                        for item in components[path]
+                    ],
+                    "date_interpretation": (
+                        base_date_parameters(path)
+                        if path.suffix.casefold() in _DATA_SUFFIXES - {".magdata"}
+                        else None
+                    ),
+                }
+            )
             if digest in seen:
                 duplicates.add(path)
             else:
                 seen[digest] = path
-    kept = [(path, root) for path, root in candidates if path not in duplicates]
-    return kept, sorted(duplicates), derived
+    return [path for path in candidates if path not in duplicates], sorted(duplicates)
 
 
 #: Column names that say a row carries its own position.

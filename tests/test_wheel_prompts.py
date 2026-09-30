@@ -13,7 +13,8 @@ from pathlib import Path
 import pytest
 
 
-def test_installed_wheel_loads_packaged_methodology(tmp_path: Path) -> None:
+@pytest.mark.parametrize("color", [False, True], ids=["plain", "ansi"])
+def test_installed_wheel_loads_packaged_methodology(tmp_path: Path, color: bool) -> None:
     wheel_value = os.environ.get("MINING_PIPELINE_TEST_WHEEL")
     if wheel_value is None:
         pytest.skip("exact wheel smoke test is activated by the post-build CI step")
@@ -129,29 +130,35 @@ from mining_pipeline.core.magnetics.bodies import render_scene_html
 assert 'const SceneCamera' in render_scene_html({{}})
 assert 'const SceneDrillLogs' in render_scene_html({{}})
 from typer.testing import CliRunner
+from click import unstyle
+import typer.rich_utils
+typer.rich_utils.FORCE_TERMINAL = {color!r}
+typer.rich_utils.COLOR_SYSTEM = {"standard" if color else None!r}
 entry = next(e for e in distribution.entry_points if e.name == 'mining-pipeline')
-help_result = CliRunner().invoke(entry.load(), ['--help'])
+help_result = CliRunner().invoke(entry.load(), ['--help'], color={color!r})
 assert help_result.exit_code == 0, help_result.output
-assert 'run' in help_result.output
-normalization_help = CliRunner().invoke(entry.load(), ['magnetics', 'normalize', '--help'])
+assert 'run' in unstyle(help_result.output), help_result.output
+normalization_help = CliRunner().invoke(entry.load(), ['magnetics', 'normalize', '--help'], color={color!r})
 assert normalization_help.exit_code == 0, normalization_help.output
-core_photo_help = CliRunner().invoke(entry.load(), ['drilling', 'core-photos', '--help'])
+if {color!r}:
+    assert '\\x1b[' in normalization_help.output, normalization_help.output
+core_photo_help = CliRunner().invoke(entry.load(), ['drilling', 'core-photos', '--help'], color={color!r})
 assert core_photo_help.exit_code == 0, core_photo_help.output
 core_template = resources.files('mining_pipeline.products').joinpath('core_photo_review.html').read_text(encoding='utf8')
 assert '__CORE_DATA__' in core_template
-assert '--source' in normalization_help.output
-domain_help = CliRunner().invoke(entry.load(), ['normalize', '--help'])
+assert '--source' in unstyle(normalization_help.output), normalization_help.output
+domain_help = CliRunner().invoke(entry.load(), ['normalize', '--help'], color={color!r})
 assert domain_help.exit_code == 0, domain_help.output
-assert 'ground-magnetics' in domain_help.output
+assert 'ground-magnetics' in unstyle(domain_help.output), domain_help.output
 from mining_pipeline.core.geochemistry.normalization import normalize_sampling
 sample_source = Path('sampling.csv')
 sample_source.write_text('sample_id,easting,northing\\nA-1,500000,5100000\\n', encoding='utf8')
 normalized = normalize_sampling(sample_source, cache_root=Path('normalized'))
 assert normalized.tables['samples'].iloc[0].sample_id == 'A-1'
 assert normalize_sampling(sample_source, cache_root=Path('normalized')).cache_reused
-profile_help = CliRunner().invoke(entry.load(), ['interpret', 'qgis-profile', '--help'])
+profile_help = CliRunner().invoke(entry.load(), ['interpret', 'qgis-profile', '--help'], color={color!r})
 assert profile_help.exit_code == 0, profile_help.output
-assert '--spec' in profile_help.output
+assert '--spec' in unstyle(profile_help.output), profile_help.output
 from reportlab.pdfgen.canvas import Canvas
 from pypdf import PdfReader
 canvas = Canvas('smoke.pdf')

@@ -45,38 +45,44 @@ class OrientationGeochemError(Exception):
     """The workbook is not a readable orientation record."""
 
 
-def merge_stream_assays(stream, lab_results=None, assay=None):
+def merge_stream_assays(stream, lab_results=None, assay=None, *, method_by_element=None):
     """Join available laboratory or compiled analytical results to stream samples."""
 
     import pandas as pd
 
-    from mining_pipeline.core.geochemistry import geochem
+    from mining_pipeline.core.geochemistry import assay_lab, geochem
 
     merged = stream.copy()
     tidy = pd.DataFrame()
     if lab_results is not None:
-        lab_tidy = lab_results.copy()
-        lab_tidy["sample_id"] = lab_tidy["sample_id"].map(
-            lambda value: sample_ids.normalise(str(value))
-        )
-        primary = lab_tidy[
-            lab_tidy["element"].notna()
-            & (lab_tidy["analyte"] == lab_tidy["element"])
-            & ~lab_tidy["not_analysed"]
+        lab_tidy = assay_lab.assay_selection(lab_results, method_by_element=method_by_element)
+        issues = lab_tidy[
+            lab_tidy.selection_status.isin(
+                ("ambiguous_method", "ambiguous_result", "requested_method_missing")
+            )
         ].copy()
-        primary["screening_value_ppm"] = primary["value_ppm"].where(~primary["censored"])
+        issues["issue"] = issues.element + ":" + issues.selection_status
+        by_sample = issues.groupby("sample_id").issue.agg(
+            lambda values: "; ".join(sorted(set(values)))
+        )
+        merged["assay_selection_issues"] = merged.sample_id.map(by_sample).fillna("")
+        primary = lab_tidy[lab_tidy.selection_status.eq("selected")].copy()
+        primary["screening_value_ppm"] = primary["value_ppm"].where(
+            ~primary["censored"] & ~primary["over_limit"]
+        )
         analytical = (
-            primary.pivot_table(
+            primary.pivot(
                 index="sample_id",
                 columns="element",
                 values="screening_value_ppm",
-                aggfunc="first",
             )
             .add_suffix("_ppm")
             .reset_index()
         )
         merged = merged.merge(analytical, on="sample_id", how="left")
-        tidy = primary[["sample_id", "element", "value_ppm", "censored"]].copy()
+        tidy = primary.loc[
+            ~primary.over_limit, ["sample_id", "element", "value_ppm", "censored"]
+        ].copy()
     elif assay is not None and len(assay):
         assay_columns = [column for column in assay.columns if str(column).endswith("_ppm")]
         merged = merged.merge(assay[["sample_id", *assay_columns]], on="sample_id", how="left")
@@ -460,6 +466,7 @@ def pxrf_lab_comparison(
     suitable_rho: float = 0.8,
     conditional_rho: float = 0.5,
     minimum_pairs: int = 20,
+    method_by_element=None,
 ):
     """Per element: does the handheld track the laboratory on the samples both measured.
 
@@ -476,8 +483,24 @@ def pxrf_lab_comparison(
     import numpy as np
     import pandas as pd
 
-    lab = lab_tidy[~lab_tidy["censored"] & ~lab_tidy["not_analysed"]].copy()
-    lab["sample_id"] = lab["sample_id"].map(lambda v: sample_ids.normalise(str(v)))
+    from mining_pipeline.core.geochemistry import assay_lab
+
+    if not elements:
+        return pd.DataFrame(
+            {
+                "element": pd.Series(dtype="object"),
+                "pairs": pd.Series(dtype="int64"),
+                "spearman_rho": pd.Series(dtype="float64"),
+                "median_bias_pct": pd.Series(dtype="float64"),
+                "verdict": pd.Series(dtype="object"),
+                "criterion": pd.Series(dtype="object"),
+                "ambiguous_samples": pd.Series(dtype="int64"),
+            }
+        )
+    selection = assay_lab.assay_selection(lab_tidy, method_by_element=method_by_element)
+    lab = selection[
+        selection.selection_status.eq("selected") & ~selection.censored & ~selection.over_limit
+    ]
     rows = []
     for element in elements:
         lab_values = (
@@ -515,7 +538,18 @@ def pxrf_lab_comparison(
             verdict = "laboratory-only"
             reason = f"Spearman rho {rho:.2f} below {conditional_rho:g}"
         rows.append(_comparison_row(element, len(paired), rho, bias, reason, verdict))
-    return pd.DataFrame(rows)
+    comparison = pd.DataFrame(rows)
+    ambiguous = (
+        selection[
+            selection.selection_status.isin(
+                ("ambiguous_method", "ambiguous_result", "requested_method_missing")
+            )
+        ]
+        .groupby("element")
+        .sample_id.nunique()
+    )
+    comparison["ambiguous_samples"] = comparison.element.map(ambiguous).fillna(0).astype(int)
+    return comparison
 
 
 def _comparison_row(element, pairs, rho, bias, reason, verdict="not-assessable"):

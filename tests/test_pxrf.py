@@ -322,7 +322,7 @@ def test_native_scale_element_table_is_retained_without_inventing_ppm(tmp_path):
     assert copper["reported_unit"].unique().tolist() == ["unverified native scale"]
 
 
-def test_classified_aggregate_overlays_raw_readings_without_double_counting(tmp_path):
+def test_classified_aggregate_without_acquisition_identity_cannot_overwrite_raw_readings(tmp_path):
     raw = _write_export(
         tmp_path / "raw.xlsx",
         cu=[100.0, 0.0],
@@ -354,12 +354,12 @@ def test_classified_aggregate_overlays_raw_readings_without_double_counting(tmp_
 
     combined = pxrf.combine_exports([pxrf.read_pxrf(raw), pxrf.read_pxrf(classified)])
 
-    assert len(combined.readings) == 2
-    assert combined.readings["control_kind"].tolist() == ["field", "blank"]
-    assert combined.readings["classification_source"].tolist() == [
-        "classified.xlsx",
-        "classified.xlsx",
-    ]
+    assert len(combined.readings) == 4
+    classified_rows = combined.readings[combined.readings.source.eq("classified.xlsx")]
+    assert classified_rows["control_kind"].tolist() == ["field", "blank"]
+    assert (
+        combined.readings[combined.readings.source.eq("raw.xlsx")].control_kind.eq("unknown").all()
+    )
     assert combined.results["error_1s_ppm"].notna().any()
 
 
@@ -462,7 +462,7 @@ def test_reading_identity_survives_copy_and_rename_without_double_counting(tmp_p
     assert combined.results.query("element == 'Cu'").concentration_ppm.tolist() == [10, 20]
 
 
-def test_same_named_workbooks_preserve_distinct_readings_and_overlay_shared_rows(tmp_path):
+def test_same_named_workbooks_without_full_acquisition_keys_preserve_equal_spectra(tmp_path):
     folders = [tmp_path / name for name in ("daily", "archive")]
     for folder in folders:
         folder.mkdir()
@@ -477,10 +477,10 @@ def test_same_named_workbooks_preserve_distinct_readings_and_overlay_shared_rows
     first, second = (pxrf.read_pxrf(path) for path in paths)
     assert set(first.readings.reading_key).isdisjoint(second.readings.reading_key)
     combined = pxrf.combine_exports([first, second])
-    assert len(combined.readings) == 3
+    assert len(combined.readings) == 4
     assert combined.readings.reading_key.is_unique
     assert set(combined.readings.source_path) == {str(path.resolve()) for path in paths}
-    assert sorted(combined.results.query("element == 'Cu'").concentration_ppm) == [10, 20, 30]
+    assert sorted(combined.results.query("element == 'Cu'").concentration_ppm) == [10, 10, 20, 30]
 
 
 def test_projected_coordinates_are_preferred_over_the_instrument_fix(tmp_path):

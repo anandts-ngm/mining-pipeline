@@ -68,7 +68,19 @@ jobs:
           uvx --from pip-audit==2.10.1 pip-audit --no-deps --disable-pip -r artifacts/audit-requirements.txt \
             --format json --output artifacts/dependency-audit.json
       - name: Prepare the optional terrain executable before tests go offline
-        run: uv run --no-sync python -c "from whitebox import WhiteboxTools; tool = WhiteboxTools(); assert 'WhiteboxTools' in tool.version()"
+        run: |
+          uv run --no-sync python - <<'PY'
+          from importlib.resources import files
+          from pathlib import Path
+          from whitebox import WhiteboxTools
+
+          # The installer otherwise downloads unused example DEMs after installing the binary.
+          Path(str(files('whitebox')), 'testdata').mkdir(exist_ok=True)
+          tool = WhiteboxTools()
+          version = tool.version()
+          assert 'WhiteboxTools' in version, version
+          print(version)
+          PY
       - name: Lint, formatting and types
         run: |
           uv run --no-sync ruff check .

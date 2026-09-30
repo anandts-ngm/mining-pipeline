@@ -9,14 +9,47 @@ from importlib.metadata import PackageNotFoundError, version
 from mining_pipeline import __version__
 
 _DISTRIBUTIONS = (
+    "affine",
+    "choclo",
+    "contourpy",
+    "discretize",
     "fiona",
+    "gempy",
+    "gempy-engine",
+    "geomaglib",
     "geopandas",
+    "h5py",
+    "harmonica",
+    "laspy",
+    "lazrs",
+    "matplotlib",
+    "mkl",
+    "numba",
     "numpy",
+    "pandas",
+    "Pillow",
+    "pyarrow",
     "pydantic",
+    "pydiso",
+    "pymatsolver",
+    "pyogrio",
+    "pypardiso",
     "pyproj",
+    "pyvista",
     "rasterio",
+    "scikit-image",
+    "scikit-learn",
+    "scipy",
     "shapely",
+    "simpeg",
+    "torch",
+    "transformers",
+    "verde",
+    "vtk",
     "whitebox",
+    "wmm-calculator",
+    "xarray",
+    "xrft",
 )
 
 
@@ -50,28 +83,7 @@ def computation_identity(seed_modules: tuple[str, ...]) -> dict:
     """Bind numerical reuse to the transitive source and installed numerical libraries."""
     from mining_pipeline.core.datasets.code_identity import scoped_code_digest
 
-    environment = execution_environment()
-    for distribution in (
-        "scipy",
-        "pandas",
-        "scikit-image",
-        "scikit-learn",
-        "h5py",
-        "simpeg",
-        "discretize",
-        "choclo",
-        "harmonica",
-        "verde",
-        "numba",
-        "pymatsolver",
-        "pydiso",
-        "pypardiso",
-        "mkl",
-        "vtk",
-        "pyvista",
-    ):
-        environment[f"package:{distribution}"] = _distribution_version(distribution)
-    return {"code_sha256": scoped_code_digest(seed_modules), "environment": environment}
+    return {"code_sha256": scoped_code_digest(seed_modules), "environment": execution_environment()}
 
 
 def _module_attribute(module_name: str, attribute: str) -> str:

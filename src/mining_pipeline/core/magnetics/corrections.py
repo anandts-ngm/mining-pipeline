@@ -129,13 +129,16 @@ def parse_base_files(paths: tuple[Path, ...]):
     from .ground_normalization import base_date_parameters
 
     frames = []
+    sources = {}
     content_groups: dict[str, list[Path]] = {}
+    source_hashes: dict[str, str] = {}
     for path in sorted(paths):
         with path.open("rb") as source:
             digest = hashlib.file_digest(source, "sha256").hexdigest()
         identity = sha256_value({"source": digest, **base_date_parameters(path)})
         content_groups.setdefault(identity, []).append(path)
-    for copies in content_groups.values():
+        source_hashes[identity] = digest
+    for identity, copies in content_groups.items():
         path = copies[0]
         frame = _read_base_file(path, pd)
         if not {"timestamp_utc", "mag_nt"}.issubset(frame.columns):
@@ -148,11 +151,17 @@ def parse_base_files(paths: tuple[Path, ...]):
         )
         frame["mag_nt"] = pd.to_numeric(frame["mag_nt"], errors="coerce")
         frame["base_source"] = ";".join(sorted(item.name for item in copies))
-        frame["_base_parent"] = str(path.parent.resolve())
-        frames.append(frame.dropna(subset=["timestamp_utc", "mag_nt"]))
+        frame["base_source_ids"] = identity
+        frame["base_source_records"] = [f"{identity}:{index + 1}" for index in range(len(frame))]
+        sources[identity] = {
+            "paths": [str(item.resolve()) for item in copies],
+            "source_sha256": source_hashes[identity],
+            "date_interpretation": base_date_parameters(path),
+            "normalized_dataset": frame.attrs.get("normalized_dataset"),
+        }
+        frames.append(frame.loc[frame.timestamp_utc.notna() & np.isfinite(frame.mag_nt)])
     if not frames:
         raise MagneticCampaignError("no base magnetometer records were supplied")
-    frames = _reconcile_gsm_copies(frames)
     combined = pd.concat(frames, ignore_index=True).sort_values("timestamp_utc")
     if combined.empty:
         raise MagneticCampaignError("base magnetometer files contain no valid UTC field values")
@@ -176,10 +185,13 @@ def parse_base_files(paths: tuple[Path, ...]):
     result = combined.groupby("timestamp_utc", as_index=False).agg(
         mag_nt=("mag_nt", "median"),
         base_source=("base_source", _join_source_names),
+        base_source_ids=("base_source_ids", _join_source_names),
+        base_source_records=("base_source_records", _join_source_names),
         base_time_basis=("base_time_basis", _join_unique_text),
         base_reconciliation=("base_reconciliation", _join_unique_text),
     )
     result, spike_rejected, spike_threshold = _despike_base_series(result)
+    result.attrs["base_sources"] = sources
     result.attrs["base_qc"] = {
         "base_quality_rejected": quality_rejected,
         "base_spike_rejected": spike_rejected,
@@ -214,64 +226,6 @@ def _read_base_file(path: Path, pd):
     frame = data.frame("observations")
     frame.attrs["normalized_dataset"] = str(data.directory)
     return frame
-
-
-def _reconcile_gsm_copies(frames):
-    retained = [frame for frame in frames if frame["_base_format"].iloc[0] != "gsm19w"]
-    groups: dict[str, list] = {}
-    for frame in frames:
-        if frame["_base_format"].iloc[0] == "gsm19w":
-            groups.setdefault(frame["_base_parent"].iloc[0], []).append(frame)
-    for group in groups.values():
-        pending = list(group)
-        while pending:
-            seed = pending.pop(0)
-            equivalent = [seed]
-            for candidate in tuple(pending):
-                if _same_magnetic_series(seed["mag_nt"], candidate["mag_nt"]):
-                    equivalent.append(candidate)
-                    pending.remove(candidate)
-            selected = min(equivalent, key=lambda frame: frame["timestamp_utc"].min()).copy()
-            sources = _join_source_names(
-                value for frame in equivalent for value in frame["base_source"]
-            )
-            shifts = [
-                abs(
-                    (frame["timestamp_utc"].min() - selected["timestamp_utc"].min()).total_seconds()
-                )
-                / 3600.0
-                for frame in equivalent
-            ]
-            selected["base_source"] = sources
-            if len(equivalent) > 1:
-                selected["base_time_basis"] = (
-                    "GSM-19W equivalent copies reconciled; earliest series aligned to GPS UTC"
-                )
-                selected["base_reconciliation"] = (
-                    f"{len(equivalent)} equivalent copies; maximum time shift "
-                    f"{max(shifts):.3f} h; earliest series retained"
-                )
-            retained.append(selected)
-    return retained
-
-
-def _same_magnetic_series(first, second) -> bool:
-    a = np.round(np.asarray(first, dtype=float), 2)
-    b = np.round(np.asarray(second, dtype=float), 2)
-    short, long = (a, b) if len(a) <= len(b) else (b, a)
-    if not len(short):
-        return not len(long)
-    window = min(12, len(short))
-    candidates = np.flatnonzero(np.isclose(long[: len(long) - window + 1], short[0]))
-    sample = np.unique(np.linspace(0, len(short) - 1, min(200, len(short)), dtype=int))
-    for offset in candidates:
-        if offset + len(short) > len(long):
-            continue
-        if np.allclose(
-            long[offset + np.arange(window)], short[:window], atol=0.001
-        ) and np.allclose(long[offset + sample], short[sample], atol=0.001):
-            return True
-    return False
 
 
 def _join_source_names(values) -> str:

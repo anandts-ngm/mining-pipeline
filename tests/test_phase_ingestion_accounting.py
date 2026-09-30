@@ -452,7 +452,8 @@ def test_phase08_retains_incidental_reassays_as_qaqc_instead_of_primary_values(t
     assert certificate.results.value_ppm.eq(1.25).all()
     assert phase._lab_repeats is not None and len(phase._lab_repeats) == 1
     assert phase._lab_repeats.iloc[0].duplicate_ppm == 2.50
-    assert phase._lab_repeats.iloc[0].verdict == "INVESTIGATE"
+    assert phase._lab_repeats.iloc[0].verdict == "NOT_COMPARABLE"
+    assert phase._lab_repeats.iloc[0].comparison_kind == "inter_method_comparison"
 
 
 def test_lab_repeats_use_primary_analytes_without_pandas_series_in_numeric_cells(tmp_path):
@@ -518,7 +519,8 @@ def test_phase08_stream_keeps_job_level_results_when_method_names_change(tmp_pat
 
     assert len(resolved) == 2
     assert assay is not None
-    assert phase._stream_lab is None
+    assert phase._stream_lab is not None
+    assert {a.method for a in phase._stream_lab.analytes} == {"FAA505", "FAA506"}
     assert phase._stream_lab_results is not None
     assert set(phase._stream_lab_results["source_job"]) == {"UB100001", "UB100002"}
 

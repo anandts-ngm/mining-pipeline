@@ -335,6 +335,51 @@ def test_backup_raw_archive_detects_mismatch(tmp_path):
     _write_register(reg, [("a.bin", "a.bin", b"WRONG")])  # register hash won't match the file
     with pytest.raises(PublishError):
         backup_raw_archive(raw, reg, tmp_path / "drive", "v01")
+    assert not (tmp_path / "drive" / "Raw_Archive_Backup_v01" / "README.md").exists()
+
+
+@pytest.mark.parametrize(
+    "fault", ["empty", "omitted", "duplicate", "bad-header", "bad-size", "truncated-row"]
+)
+def test_backup_requires_an_exact_complete_checksum_inventory(tmp_path, fault):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "a.bin").write_bytes(b"A")
+    (raw / "b.bin").write_bytes(b"B")
+    rows = [("a.bin", "a.bin", b"A"), ("b.bin", "b.bin", b"B")]
+    if fault == "empty":
+        rows = []
+    elif fault == "omitted":
+        rows = rows[:1]
+    elif fault == "duplicate":
+        rows.append(rows[0])
+    register = tmp_path / "checksums.csv"
+    _write_register(register, rows)
+    if fault == "bad-header":
+        register.write_text("incorrect,header\n", encoding="utf8")
+    if fault == "bad-size":
+        register.write_text(
+            register.read_text(encoding="utf8").replace(",1\n", ",100\n"), encoding="utf8"
+        )
+    if fault == "truncated-row":
+        register.write_text(
+            "filename,relative_path,sha256,size_bytes\na.bin,a.bin\n", encoding="utf8"
+        )
+    with pytest.raises(PublishError, match="checksum|inventory|verification"):
+        backup_raw_archive(raw, register, tmp_path / "backups", "bad")
+
+
+def test_failed_backup_replacement_preserves_the_verified_snapshot(tmp_path):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "a.bin").write_bytes(b"original")
+    register = tmp_path / "checksums.csv"
+    _write_register(register, [("a.bin", "a.bin", b"original")])
+    first = backup_raw_archive(raw, register, tmp_path / "backups", "snapshot")
+    (raw / "a.bin").write_bytes(b"damaged source")
+    with pytest.raises(PublishError):
+        backup_raw_archive(raw, register, tmp_path / "backups", "snapshot", overwrite=True)
+    assert (first.dest / "0_Raw_Data" / "a.bin").read_bytes() == b"original"
 
 
 def test_backup_raw_archive_refuses_existing_label(tmp_path):
@@ -349,6 +394,32 @@ def test_backup_raw_archive_refuses_existing_label(tmp_path):
     # overwrite=True is allowed
     res = backup_raw_archive(raw, reg, tmp_path / "drive", "v01", overwrite=True)
     assert res.verified == 1
+
+
+def test_backup_rejects_overlap_without_writing_into_raw_archive(tmp_path):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "sample.csv").write_bytes(b"observation")
+    register = tmp_path / "checksums.csv"
+    _write_register(register, [("sample.csv", "sample.csv", b"observation")])
+    with pytest.raises(PublishError, match="overlap"):
+        backup_raw_archive(raw, register, raw / "nested" / "backups", "snapshot")
+    assert {item.name for item in raw.iterdir()} == {"sample.csv"}
+
+
+def test_backup_accepts_explicit_desktop_metadata_exclusion(tmp_path):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "a.bin").write_bytes(b"original")
+    (raw / "desktop.ini").write_bytes(b"metadata")
+    register = tmp_path / "checksums.csv"
+    _write_register(
+        register, [("a.bin", "a.bin", b"original"), ("desktop.ini", "desktop.ini", b"metadata")]
+    )
+    result = backup_raw_archive(raw, register, tmp_path / "backups", "snapshot")
+    assert result.verified == 1
+    assert (result.dest / "0_Raw_Data" / "a.bin").read_bytes() == b"original"
+    assert not (result.dest / "0_Raw_Data" / "desktop.ini").exists()
 
 
 def _make_output(root: Path) -> None:

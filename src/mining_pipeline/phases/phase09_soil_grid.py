@@ -859,7 +859,8 @@ class Phase09SoilGrid(Phase):
                 *duplicate_blocks,
                 report_docx.Paragraph(
                     "Inter-batch laboratory repeats - grid soils the laboratory re-ran inside "
-                    "the rock-chip jobs - judged on the same RPD bands: "
+                    "the rock-chip jobs - precision bands apply only to matching methods; "
+                    "inter-method RPD is descriptive: "
                     + ", ".join(f"{k} {v}" for k, v in repeat_verdicts.items())
                     + "."
                 ),

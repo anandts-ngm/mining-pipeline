@@ -162,6 +162,36 @@ def test_pipeline_evidence_resolves_exact_run_artifact_and_layer(tmp_path: Path)
     assert catalog_entry["registration_reason"]
 
 
+def test_automatic_registration_records_its_component_without_human_approval(tmp_path):
+    import logging
+    from types import SimpleNamespace
+
+    from mining_pipeline.engine.storage.evidence_manifest import PhaseEvidenceProduct
+    from mining_pipeline.pipeline import _register_phase_evidence
+
+    runs_root, _authority, _artifact = _sealed_pipeline_source(tmp_path)
+    evidence_root = tmp_path / "automatic-evidence"
+    config = SimpleNamespace(runs_root=runs_root, evidence_root=evidence_root, target_epsg=32647)
+    product = PhaseEvidenceProduct(
+        relative_path="support.gpkg",
+        layer_name="support_polygon",
+        evidence_role=EvidenceRole.GEOLOGY,
+        eligible_phases=("03",),
+        eligible_modes=(EvidenceExecutionMode.SUPPORT_EVIDENCE,),
+        target_layer_name="geology_units_50k_polygon",
+    )
+    _register_phase_evidence(
+        config=config,
+        run_id="source-run",
+        phase_id="03",
+        products=(product,),
+        logger=logging.getLogger("test"),
+    )
+    entry = json.loads((evidence_root / "evidence_catalog.jsonl").read_text(encoding="utf8"))
+    assert entry["registered_by"] == "mining_pipeline.pipeline"
+    assert "approval" not in entry["registration_reason"].lower()
+
+
 def test_pipeline_evidence_keeps_run_manifest_v2_0_compatibility(tmp_path: Path) -> None:
     runs_root, authority, artifact = _sealed_pipeline_source(tmp_path)
     data = json.loads(authority.read_text(encoding="utf-8"))

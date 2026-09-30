@@ -171,10 +171,8 @@ def _read(spec: CampaignSpec, pop: Population, source: Source, codes: dict[str, 
         readings.loc[geographic, "easting"] = e
         readings.loc[geographic, "northing"] = n
     readings["identity"] = readings.apply(
-        lambda r: (
-            f"{r.instrument_serial}|{r.reading_number}|{r.measured_at}"
-            if all(pd.notna(r[k]) for k in ["instrument_serial", "reading_number", "measured_at"])
-            else str(r.reading_key).removeprefix(f"{pop.id}:{source.id}:")
+        lambda row: pxrf.acquisition_identity(
+            row, fallback=str(row.reading_key).removeprefix(f"{pop.id}:{source.id}:")
         ),
         axis=1,
     )

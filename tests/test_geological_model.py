@@ -257,7 +257,15 @@ def test_products_read_the_model(built):
     assert magnetic_products._geomodel_qgis_layers(out / "p.qgz", out / "none", "x") == ()
 
     collars = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"drill_hole_id": ["MSC-01"], "rl_m": [900.0], "aim_depth_m": [100.0], "priority": [1]},
+        {
+            "drill_hole_id": ["MSC-01"],
+            "rl_m": [900.0],
+            "aim_depth_m": [100.0],
+            "priority": [1],
+            "aim_easting": [600_600.0],
+            "aim_northing": [5_000_600.0],
+            "aim_elevation_m": [800.0],
+        },
         geometry=[Point(600_600.0, 5_000_600.0)],
         crs=f"EPSG:{EPSG}",
     )

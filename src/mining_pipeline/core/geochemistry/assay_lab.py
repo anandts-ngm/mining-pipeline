@@ -66,7 +66,7 @@ from mining_pipeline.core.geochemistry.assay_readers import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
-    pass
+    import pandas as pd
 
 __all__ = [
     "Analyte",
@@ -166,7 +166,7 @@ def read_sgs_certificate(path: str | Path, *, cache_root: Path | None = None) ->
 def combine_certificates(certificates) -> SgsCertificate:
     """Merge laboratory jobs that together cover one survey, refusing contradictions.
 
-    Every job must state the same analytical contract per analyte, and where two jobs report the
+    Every job must state the same analytical contract per (analyte, method), and where two jobs report the
     same (sample, analyte, method) they must agree - a silent "first job wins" would let a
     re-assay disappear under the original. Identifiers are normalised so the same sample under
     two spellings is one sample.
@@ -179,18 +179,21 @@ def combine_certificates(certificates) -> SgsCertificate:
     certificates = list(certificates)
     if not certificates:
         raise AssayLabError("no laboratory certificate was provided to combine")
-    analytes: dict[str, Analyte] = {}
+    analytes: dict[tuple[str, str], Analyte] = {}
     frames = []
     for certificate in certificates:
         for analyte in certificate.analytes:
-            previous = analytes.setdefault(analyte.name, analyte)
+            previous = analytes.setdefault((analyte.name, analyte.method), analyte)
             if previous != analyte:
                 raise AssayLabError(
-                    f"laboratory jobs disagree on the {analyte.name} analytical contract"
+                    f"laboratory jobs disagree on the {analyte.name}/{analyte.method} analytical contract"
                 )
         frame = certificate.results.copy()
         frame["sample_id"] = frame["sample_id"].map(lambda value: sample_ids.normalise(str(value)))
-        frame["source_job"] = certificate.job
+        if "source_job" not in frame:
+            frame["source_job"] = certificate.job
+        if "source_path" not in frame:
+            frame["source_path"] = str(certificate.source)
         frames.append(frame)
     results = pd.concat(frames, ignore_index=True, sort=False)
     keys = ["sample_id", "analyte", "method"]
@@ -200,7 +203,8 @@ def combine_certificates(certificates) -> SgsCertificate:
         if len(group[values].drop_duplicates()) > 1:
             jobs = ", ".join(sorted(set(group["source_job"].astype(str))))
             raise AssayLabError(f"laboratory jobs {jobs} report conflicting results for {identity}")
-    results = results.drop_duplicates([*keys, *values], keep="first").reset_index(drop=True)
+    # Separate jobs remain separate observations even when their reported values agree.
+    results = results.drop_duplicates().reset_index(drop=True)
     jobs = tuple(dict.fromkeys(certificate.job for certificate in certificates))
     batches = tuple(dict.fromkeys(certificate.batch for certificate in certificates))
     received = tuple(
@@ -218,6 +222,48 @@ def combine_certificates(certificates) -> SgsCertificate:
         analytes=tuple(analytes[name] for name in sorted(analytes)),
         results=results,
     )
+
+
+def assay_selection(results: pd.DataFrame, *, method_by_element=None) -> pd.DataFrame:
+    """Preserve assay rows and mark which support one scalar value per sample/element.
+
+    An explicit method preference is applied before checking uniqueness. Without a preference,
+    multiple methods are unresolved, including an exact value beside a censored result: their
+    different digestion/measurement contracts do not establish interchangeable concentrations.
+    Replicate analytes remain available for QA/QC but never become primary measurements.
+    """
+    import logging
+
+    from mining_pipeline.core.geochemistry import sample_ids
+
+    frame = results.copy().reset_index(drop=True)
+    frame["sample_id"] = frame["sample_id"].map(lambda value: sample_ids.normalise(str(value)))
+    frame["selection_status"] = "not_primary"
+    eligible = frame.element.notna() & frame.analyte.eq(frame.element) & ~frame.not_analysed
+    preferred = frame.element.map(method_by_element or {})
+    candidates = eligible & (preferred.isna() | frame.method.eq(preferred))
+    frame.loc[eligible & ~candidates, "selection_status"] = "method_not_selected"
+    keys = ["sample_id", "element"]
+    for _, group in frame[eligible].groupby(keys, sort=False):
+        selected = group[candidates.loc[group.index]]
+        if len(selected) == 1:
+            frame.loc[selected.index, "selection_status"] = "selected"
+        elif len(selected) == 0:
+            frame.loc[group.index, "selection_status"] = "requested_method_missing"
+        else:
+            status = "ambiguous_method" if selected.method.nunique() > 1 else "ambiguous_result"
+            frame.loc[selected.index, "selection_status"] = status
+    unresolved = frame.selection_status.isin(
+        ("ambiguous_method", "ambiguous_result", "requested_method_missing")
+    )
+    if unresolved.any():
+        count = len(frame.loc[unresolved, keys].drop_duplicates())
+        logging.getLogger(__name__).warning(
+            "%d sample/element assay selections unresolved; retained in analytical tables, "
+            "withheld from scalar screening",
+            count,
+        )
+    return frame
 
 
 def reconcile_certificate_copies(

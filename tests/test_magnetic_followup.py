@@ -234,10 +234,11 @@ def test_collars_aim_between_top_and_centroid_and_merge_the_twin_core():
     # The collar stands off so the -60 deg hole passes through the aim point.
     assert math.isclose(hole["easting"] + dx * reach, 1050.0, abs_tol=0.2)
     assert math.isclose(hole["northing"] + dy * reach, 1030.0, abs_tol=0.2)
-    assert hole["planned_depth_m"] == round(105.0 / math.sin(math.radians(60.0)) + 100.0)
+    assert hole["planned_depth_m"] == pytest.approx(105.0 / math.sin(math.radians(60.0)) + 100.0)
     assert hole["rl_m"] == GROUND and "no DEM" in hole["rl_basis"]
-    assert hole["intercept_basis"].startswith("modelled top depth projected")
-    assert hole["target_intercept_from_m"] == round(60.0 / math.sin(math.radians(60.0)))
+    assert hole["intercept_status"] == "UNAVAILABLE"
+    assert hole["target_intercept_from_m"] is None
+    assert hole["target_intervals_m"] == "[]"
     assert hole["drill_readiness"] == "HOLD"
     assert hole["decision"] == magnetic_followup.MAGNETICS_ONLY
     assert hole["permit_status"] == "PENDING_APPROVAL"
@@ -275,7 +276,7 @@ def test_collar_elevation_comes_from_the_dem_when_one_is_given():
     assert hole["rl_m"] == GROUND - 50.0 and hole["rl_basis"] == "DEM at collar"
     # Lower ground means a shorter hole to the same aim point.
     aim_downhole = (GROUND - 50.0 - (GROUND - 105.0)) / math.sin(math.radians(60.0))
-    assert hole["planned_depth_m"] == round(max(150.0, aim_downhole + 100.0))
+    assert hole["planned_depth_m"] == pytest.approx(max(150.0, aim_downhole + 100.0))
     assert hole["nearest_anomaly"] == "AN-007"
     assert hole["nearest_anomaly_distance_m"] == round(math.hypot(1050.0 - 1040.0, 1030.0 - 1040.0))
 
@@ -288,12 +289,17 @@ def test_hole_intercepts_are_read_off_the_mesh(tmp_path):
     cube.triangulate().save(ply)
 
     hit = magnetic_followup.hole_intercepts(ply, (0.0, 0.0, 0.0), (0.0, 0.0, -300.0))
-    assert hit == pytest.approx((50.0, 150.0))
-    assert magnetic_followup.hole_intercepts(ply, (500.0, 0.0, 0.0), (500.0, 0.0, -300.0)) is None
+    assert hit.status == "HIT"
+    assert hit.intervals[0] == pytest.approx((50.0, 150.0))
     assert (
-        magnetic_followup.hole_intercepts(tmp_path / "missing.ply", (0, 0, 0), (0, 0, -1)) is None
+        magnetic_followup.hole_intercepts(ply, (500.0, 0.0, 0.0), (500.0, 0.0, -300.0)).status
+        == "MISS"
     )
-    assert magnetic_followup.hole_intercepts(None, (0, 0, 0), (0, 0, -1)) is None
+    assert (
+        magnetic_followup.hole_intercepts(tmp_path / "missing.ply", (0, 0, 0), (0, 0, -1)).status
+        == "UNAVAILABLE"
+    )
+    assert magnetic_followup.hole_intercepts(None, (0, 0, 0), (0, 0, -1)).status == "UNAVAILABLE"
 
 
 def _synthetic_grids() -> tuple[dict[str, np.ndarray], Affine]:

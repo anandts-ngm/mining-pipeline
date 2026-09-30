@@ -632,7 +632,7 @@ def test_level_network_requires_every_production_line_in_one_component():
     assert _level_network_complete(connected, {"L1", "L2"})
 
 
-def test_gsm19w_base_copies_are_parsed_and_utc_reconciled(tmp_path):
+def test_gsm19w_base_copies_do_not_invent_a_clock_alignment(tmp_path):
     local = tmp_path / "Base_0928.txt"
     utc = tmp_path / "Base.txt"
     header = (
@@ -651,10 +651,10 @@ def test_gsm19w_base_copies_are_parsed_and_utc_reconciled(tmp_path):
 
     frame = parse_base_files((local, utc))
 
-    assert frame["timestamp_utc"].dt.hour.tolist() == [0, 0, 0]
-    assert frame["mag_nt"].tolist() == [58361.39, 58361.83, 58361.97]
-    assert set(frame["base_source"].iloc[0].split(";")) == {"Base.txt", "Base_0928.txt"}
-    assert "earliest series" in frame["base_reconciliation"].iloc[0]
+    assert frame["timestamp_utc"].dt.hour.tolist() == [0, 0, 0, 7, 7, 7]
+    assert frame["mag_nt"].tolist() == [58361.39, 58361.83, 58361.97] * 2
+    assert set(frame["base_source"]) == {"Base.txt", "Base_0928.txt"}
+    assert frame["base_time_basis"].str.contains("unverified").all()
 
 
 def test_gsm19_base_parses_compact_roman_date(tmp_path):

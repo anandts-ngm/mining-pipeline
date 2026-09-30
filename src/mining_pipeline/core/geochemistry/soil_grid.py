@@ -215,7 +215,8 @@ def percentile_thresholds(
     import numpy as np
     import pandas as pd
 
-    frame = tidy[~tidy["censored"]].copy()
+    bounded = tidy.get("over_limit", pd.Series(False, index=tidy.index))
+    frame = tidy[~tidy["censored"] & ~bounded].copy()
     frame["value_ppm"] = pd.to_numeric(frame["value_ppm"], errors="coerce")
     frame = frame.dropna(subset=["value_ppm"])
     wanted = elements if elements is not None else tuple(sorted(frame["element"].unique()))
@@ -552,9 +553,9 @@ def split_primary_and_repeat_jobs(certificates_with_overlap):
 def repeat_pairs(primary_tidy: pd.DataFrame, repeat_certificates, survey_ids) -> pd.DataFrame:
     """Pair every repeated survey sample's primary value against its re-analysis.
 
-    Only uncensored, analysed values on both sides pair; the columns feed the same RPD verdict
-    bands as field duplicates, with the batch jobs named so a systematic offset between jobs is
-    attributable.
+    Matching methods pair first. A unique primary measured by another method can support a
+    descriptive inter-method comparison, not a precision verdict. Unresolved primary choices
+    retain the repeat with a null original value so missing comparisons remain inspectable.
     """
 
     import pandas as pd
@@ -567,9 +568,8 @@ def repeat_pairs(primary_tidy: pd.DataFrame, repeat_certificates, survey_ids) ->
         & ~primary_tidy["over_limit"]
         & primary_tidy["analyte"].eq(primary_tidy["element"])
     ]
-    values = primary.set_index(["sample_id", "element"])["value_ppm"]
-    if not values.index.is_unique:
-        raise ValueError("inter-batch pairing requires unique primary sample/element assays")
+    primary = primary.copy()
+    primary["sample_id"] = primary["sample_id"].map(lambda v: sample_id_rules.normalise(str(v)))
     rows = []
     for certificate in repeat_certificates:
         results = certificate.results
@@ -583,24 +583,55 @@ def repeat_pairs(primary_tidy: pd.DataFrame, repeat_certificates, survey_ids) ->
             sample_id = sample_id_rules.normalise(str(record.sample_id))
             if sample_id not in survey_ids or record.element is None:
                 continue
-            original = values.get((sample_id, record.element))
-            if original is None or record.value_ppm is None:
+            candidates = primary[
+                primary.sample_id.eq(sample_id) & primary.element.eq(record.element)
+            ]
+            matching = candidates[candidates.method.eq(record.method)]
+            if len(matching):
+                candidates = matching
+            if candidates.empty or record.value_ppm is None:
                 continue
+            original = candidates.iloc[0] if len(candidates) == 1 else None
+            primary_method = (
+                original.method
+                if original is not None
+                else " | ".join(sorted(set(candidates.method.astype(str))))
+            )
+            comparison_kind = (
+                "unresolved_primary"
+                if original is None
+                else "same_method_repeat"
+                if original.method == record.method
+                else "inter_method_comparison"
+            )
             rows.append(
                 {
                     "sample_id": sample_id,
                     "element": record.element,
-                    "original_ppm": original,
+                    "original_ppm": original.value_ppm if original is not None else float("nan"),
                     "duplicate_ppm": record.value_ppm,
                     "repeat_job": certificate.job,
+                    "primary_method": primary_method,
+                    "repeat_method": record.method,
+                    "comparison_kind": comparison_kind,
                 }
             )
     return pd.DataFrame(
-        rows, columns=["sample_id", "element", "original_ppm", "duplicate_ppm", "repeat_job"]
+        rows,
+        columns=[
+            "sample_id",
+            "element",
+            "original_ppm",
+            "duplicate_ppm",
+            "repeat_job",
+            "primary_method",
+            "repeat_method",
+            "comparison_kind",
+        ],
     )
 
 
-def validate_assays(lab, primaries):
+def validate_assays(lab, primaries, *, method_by_element=None):
     """Standardised wide + tidy assay tables from one combined certificate.
 
     Censored values substitute at half the detection limit and carry their flag; the raw bound
@@ -610,7 +641,7 @@ def validate_assays(lab, primaries):
 
     import pandas as pd
 
-    from mining_pipeline.core.geochemistry import geochem
+    from mining_pipeline.core.geochemistry import assay_lab, geochem
 
     if lab is None:
         # Typed, not just named. An empty frame built from column names alone gives every
@@ -630,35 +661,25 @@ def validate_assays(lab, primaries):
             }
         )
         return wide, tidy
-    tidy = lab.results[lab.results["element"].notna() & ~lab.results["not_analysed"]].copy()
-    limits = {analyte.name: analyte.lower_detection_ppm for analyte in lab.analytes}
-    tidy["detection_ppm"] = tidy["analyte"].map(limits)
+    tidy = assay_lab.assay_selection(lab.results, method_by_element=method_by_element)
+    limits = {(a.name, a.method): a.lower_detection_ppm for a in lab.analytes}
+    tidy["detection_ppm"] = [limits.get((r.analyte, r.method)) for r in tidy.itertuples()]
+    # The limit printed beside an individual result takes precedence over a nominal method DL.
+    tidy.loc[tidy["censored"], "detection_ppm"] = tidy.loc[tidy["censored"], "value_ppm"]
     tidy["value_validated_ppm"] = geochem.substitute_censored(
         tidy["value_ppm"].where(~tidy["censored"]),
         tidy["detection_ppm"],
         convention=geochem.CensorConvention.HALF_DETECTION_LIMIT,
     )
-    tidy["routine"] = tidy["sample_id"].isin(set(primaries)) & tidy["analyte"].eq(tidy["element"])
+    tidy.loc[tidy["over_limit"] | tidy["not_analysed"], "value_validated_ppm"] = float("nan")
+    tidy["routine"] = tidy["sample_id"].isin(set(primaries)) & tidy.selection_status.eq("selected")
     wide = (
         tidy[tidy["routine"]]
-        .pivot_table(index="sample_id", columns="element", values="value_validated_ppm")
+        .pivot(index="sample_id", columns="element", values="value_validated_ppm")
         .add_suffix("_ppm")
         .reset_index()
     )
-    columns = [
-        "sample_id",
-        "element",
-        "analyte",
-        "method",
-        "value_ppm",
-        "value_validated_ppm",
-        "detection_ppm",
-        "censored",
-        "over_limit",
-        "routine",
-        "source_job",
-    ]
-    return wide, tidy[columns]
+    return wide, tidy
 
 
 def duplicate_pairs(qc_key: pd.DataFrame, lab_results: pd.DataFrame) -> pd.DataFrame:
@@ -677,17 +698,22 @@ def duplicate_pairs(qc_key: pd.DataFrame, lab_results: pd.DataFrame) -> pd.DataF
         & ~lab_results["not_analysed"]
         & ~lab_results["over_limit"]
         & lab_results["analyte"].eq(lab_results["element"])
-    ]
-    values = tidy.set_index(["sample_id", "element"])["value_ppm"]
+    ].copy()
+    if "method" not in tidy:
+        tidy["method"] = ""
+    values = tidy.set_index(["sample_id", "element", "method"])["value_ppm"].sort_index()
     rows = []
     for duplicate_id in qc_key.loc[qc_key["kind"] == "field_duplicate", "sample_id"]:
         match = re.fullmatch(r"(.*)-\d+(S+)", str(duplicate_id))
         if match is None:
             continue
         parent_id = f"{match.group(1)}{match.group(2)}"
-        for element in tidy.loc[tidy["sample_id"] == duplicate_id, "element"].dropna():
-            original = values.get((parent_id, element))
-            pair = values.get((duplicate_id, element))
+        measured = tidy.loc[
+            tidy["sample_id"] == duplicate_id, ["element", "method"]
+        ].drop_duplicates()
+        for element, method in measured.itertuples(index=False, name=None):
+            original = values.get((parent_id, element, method))
+            pair = values.get((duplicate_id, element, method))
             if original is None or pair is None:
                 continue
             if any(isinstance(value, pd.Series) and len(value) != 1 for value in (original, pair)):
@@ -704,8 +730,17 @@ def duplicate_pairs(qc_key: pd.DataFrame, lab_results: pd.DataFrame) -> pd.DataF
                     "element": element,
                     "original_ppm": original,
                     "duplicate_ppm": pair,
+                    "method": method,
                 }
             )
     return pd.DataFrame(
-        rows, columns=["original_id", "duplicate_id", "element", "original_ppm", "duplicate_ppm"]
+        rows,
+        columns=[
+            "original_id",
+            "duplicate_id",
+            "element",
+            "original_ppm",
+            "duplicate_ppm",
+            "method",
+        ],
     )

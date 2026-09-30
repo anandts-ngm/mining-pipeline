@@ -243,6 +243,9 @@ def duplicate_rpd(pairs, *, good_pct: float = 30.0, investigate_pct: float = 50.
     the pair's own sum makes both cases arithmetic nonsense, not evidence of repeatability
     either way. Verdict bands follow the methodology's duplicate guidance: to ``good_pct`` GOOD,
     to ``investigate_pct`` WARNING, beyond INVESTIGATE.
+
+    Inter-method comparisons retain descriptive RPD but are NOT_COMPARABLE for precision:
+    different digestions or measurement procedures need not measure the same measurand.
     """
 
     import pandas as pd
@@ -261,6 +264,8 @@ def duplicate_rpd(pairs, *, good_pct: float = 30.0, investigate_pct: float = 50.
     )
     frame["verdict"] = frame["verdict"].mask(rpd.notna() & (rpd > investigate_pct), "INVESTIGATE")
     frame["verdict"] = frame["verdict"].fillna("UNASSESSABLE")
+    if "comparison_kind" in frame:
+        frame.loc[frame.comparison_kind.eq("inter_method_comparison"), "verdict"] = "NOT_COMPARABLE"
     return frame
 
 

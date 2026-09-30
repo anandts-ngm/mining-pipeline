@@ -409,7 +409,7 @@ def test_recoverable_staging_requires_explicit_plan_option(tmp_path: Path) -> No
     assert (failed / "staging" / "work.bin").is_file()
 
 
-def test_unreferenced_invalid_run_is_an_explicit_cleanup_target(tmp_path: Path) -> None:
+def test_unowned_directory_is_not_a_cleanup_target(tmp_path: Path) -> None:
     runs, current, results = _storage(tmp_path)
     invalid = runs / "invalid-run"
     (invalid / "logs").mkdir(parents=True)
@@ -420,10 +420,21 @@ def test_unreferenced_invalid_run_is_an_explicit_cleanup_target(tmp_path: Path) 
 
     assert audit.protection_complete
     assert any("no recognized owned manifest" in warning for warning in audit.warnings)
-    assert {target.target_id for target in plan.targets} == {"run:invalid-run"}
-    result = apply_storage_gc(plan, target_ids={"run:invalid-run"}, apply=True)
-    assert result.deleted_target_ids == ("run:invalid-run",)
-    assert not invalid.exists()
+    assert plan.targets == ()
+    with pytest.raises(StorageMaintenanceError, match="exact subset"):
+        apply_storage_gc(plan, target_ids={"run:invalid-run"}, apply=True)
+    assert invalid.exists()
+
+
+def test_malformed_owned_manifest_blocks_cleanup_of_possible_dependencies(tmp_path):
+    runs, current, results = _storage(tmp_path)
+    _manifest(runs, "source")
+    consumer = _manifest(runs, "consumer", source=("source", "00"))
+    (consumer / "run_manifest.json").write_text("{broken", encoding="utf8")
+    audit = audit_storage(runs, current, results)
+    assert not audit.protection_complete
+    with pytest.raises(StorageMaintenanceError, match="references are incomplete"):
+        plan_storage_gc(audit)
 
 
 def test_malformed_protection_record_blocks_cleanup_planning(tmp_path: Path) -> None:

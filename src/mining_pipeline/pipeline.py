@@ -1294,7 +1294,7 @@ def _register_phase_evidence(
                 eligible_modes=product.eligible_modes,
                 target_layer_name=product.target_layer_name,
                 limitations=product.limitations,
-                registered_by="owner-approved",
+                registered_by="mining_pipeline.pipeline",
                 registration_reason=product.registration_reason,
             )
         except Exception as exc:  # noqa: BLE001 - a catalogue failure must not lose a sealed run

@@ -25,6 +25,11 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from mining_pipeline.core.drilling.followup_geometry import (
+    MeshIntersection,
+    mesh_intervals,
+    solve_collar,
+)
 from mining_pipeline.core.interpretation import followup_planning
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 from mining_pipeline.core.spatial import vector_io
@@ -89,6 +94,26 @@ class ProposalSettings:
     #: Cores with fewer triangles than this are mesh crumbs, not bodies.
     min_core_faces: int = 100
 
+    def __post_init__(self):
+        for name, value in asdict(self).items():
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int | float)
+                or not math.isfinite(value)
+            ):
+                raise ValueError(f"{name} must be a finite number")
+            if name == "dip_deg":
+                if not -90 <= value < 0:
+                    raise ValueError("dip_deg must be downward, from -90 up to but excluding 0")
+            elif value < 0 or (
+                name in {"trench_min_m", "trench_max_m", "hole_min_m", "hole_max_m"} and value == 0
+            ):
+                raise ValueError(f"{name} must be nonnegative, and length limits must be positive")
+        if self.trench_min_m > self.trench_max_m or self.hole_min_m > self.hole_max_m:
+            raise ValueError("minimum lengths must not exceed maximum lengths")
+        if int(self.max_holes) != self.max_holes or int(self.min_core_faces) != self.min_core_faces:
+            raise ValueError("hole and face counts must be integers")
+
 
 @dataclass(frozen=True)
 class FollowupProposal:
@@ -98,7 +123,7 @@ class FollowupProposal:
     collars: Any
     traces: Any
     notes: tuple[str, ...] = ()
-    settings: ProposalSettings = field(default_factory=ProposalSettings)
+    settings: ProposalSettings | None = field(default_factory=ProposalSettings)
 
     @property
     def is_empty(self) -> bool:
@@ -113,7 +138,7 @@ class FollowupProposal:
             "scout_holes": int(len(self.collars)),
             "drill_metres": round(drill_m, 0),
             "notes": list(self.notes),
-            "settings": asdict(self.settings),
+            "settings": asdict(self.settings) if self.settings is not None else None,
             "decision": MAGNETICS_ONLY,
             "caveat": CAVEAT,
         }
@@ -536,11 +561,18 @@ _COLLAR_COLUMNS = (
     "aim_easting",
     "aim_northing",
     "aim_depth_m",
+    "aim_elevation_m",
+    "aim_elevation_basis",
+    "aim_depth_reference",
+    "aim_downhole_m",
+    "aim_residual_m",
     "core_depth_to_top_m",
     "core_strike_azimuth_deg",
     "target_doi_constrained_fraction",
     "target_intercept_from_m",
     "target_intercept_to_m",
+    "target_intervals_m",
+    "intercept_status",
     "intercept_basis",
     "nearest_anomaly",
     "nearest_anomaly_distance_m",
@@ -670,27 +702,15 @@ def propose_collars(
         if dx * (centroid[0] - top[0]) + dy * (centroid[1] - top[1]) < 0.0:
             dx, dy = -dx, -dy
         azimuth = _azimuth(dx, dy)
-        rl = ground_top
-        collar = aim
-        sampled = None
-        for _ in range(2):  # the collar's own ground elevation refines the stand-off once
-            reach = max(rl - aim_z, 0.0) / math.tan(math.radians(dip))
-            collar = (aim[0] - dx * reach, aim[1] - dy * reach)
-            sampled = _sample_terrain(terrain_of, collar)
-            rl = sampled if sampled is not None else ground_top
-        rl_basis = (
-            "DEM at collar"
-            if sampled is not None
-            else "ground elevation above the modelled top (no DEM)"
-        )
-        aim_downhole = (rl - aim_z) / math.sin(math.radians(dip))
-        planned = min(
-            settings.hole_max_m, max(settings.hole_min_m, aim_downhole + settings.hole_through_m)
-        )
-        horizontal = planned * math.cos(math.radians(dip))
-        end = (collar[0] + dx * horizontal, collar[1] + dy * horizontal)
-        end_z = rl - planned * math.sin(math.radians(dip))
-        collar = (round(collar[0], 1), round(collar[1], 1))  # the geometry equals the attributes
+        try:
+            design = solve_collar((*aim, aim_z), azimuth, settings, terrain_of, ground_top)
+        except (ValueError, TypeError, IndexError) as exc:
+            notes.append(f"{part_id}: collar not proposed: {exc}.")
+            continue
+        collar = design.collar[:2]
+        rl = design.collar[2]
+        planned = design.planned_depth_m
+        end, end_z = design.end[:2], design.end[2]
         collar_point = Point(collar)
         if boundary is not None and not boundary.covers(collar_point):
             notes.append(f"{part_id}: collar would sit outside the licence; not proposed.")
@@ -699,13 +719,12 @@ def propose_collars(
         intercepts = hole_intercepts(
             core.get("ply_path"), (collar[0], collar[1], rl), (end[0], end[1], end_z)
         )
-        if intercepts is not None:
-            intercept_from, intercept_to = intercepts
-            intercept_basis = f"ray trace of the planned hole through {core['body']}"
-        else:
-            intercept_from = depth_top / math.sin(math.radians(dip))
-            intercept_to = min(planned, aim_downhole + settings.hole_through_m / 2.0)
-            intercept_basis = "modelled top depth projected along the hole (no mesh on disk)"
+        # Scalar fields represent one continuous interval only. The JSON field preserves
+        # every interval, so disconnected bodies never become one apparently solid span.
+        intercept_from, intercept_to = (
+            intercepts.intervals[0] if len(intercepts.intervals) == 1 else (None, None)
+        )
+        intercept_basis = f"{intercepts.status}: {intercepts.detail}; {core['body']}"
         nearest_id, nearest_distance = _nearest_pick(picks, aim)
         strike_text = f" at {strike:.0f} deg" if strike is not None else ""
         rows.append(
@@ -715,26 +734,33 @@ def propose_collars(
                 "source_body": str(core["body"]),
                 "source_part": part_id,
                 "companion_parts": _companions(core_records, core, settings),
-                "easting": round(collar[0], 1),
-                "northing": round(collar[1], 1),
-                "rl_m": round(rl, 1),
-                "rl_basis": rl_basis,
-                "azimuth_deg": round(azimuth, 1),
+                "easting": collar[0],
+                "northing": collar[1],
+                "rl_m": rl,
+                "rl_basis": design.terrain_basis,
+                "azimuth_deg": azimuth,
                 "dip_deg": -dip,
-                "planned_depth_m": round(planned, 0),
-                "end_easting": round(end[0], 1),
-                "end_northing": round(end[1], 1),
-                "end_elevation_m": round(end_z, 1),
-                "aim_easting": round(aim[0], 1),
-                "aim_northing": round(aim[1], 1),
-                "aim_depth_m": round(aim_depth, 0),
+                "planned_depth_m": planned,
+                "end_easting": end[0],
+                "end_northing": end[1],
+                "end_elevation_m": end_z,
+                "aim_easting": aim[0],
+                "aim_northing": aim[1],
+                "aim_depth_m": aim_depth,
+                "aim_elevation_m": aim_z,
+                "aim_elevation_basis": "inversion model elevation; vertical datum inherited, not independently verified",
+                "aim_depth_reference": "ground elevation above the modelled top",
+                "aim_downhole_m": design.aim_downhole_m,
+                "aim_residual_m": design.aim_residual_m,
                 "core_depth_to_top_m": round(depth_top, 1),
                 # How much of the body this hole is aimed at the survey actually resolved.
                 # A collar listed without it invites the reader to assume all of it.
                 "target_doi_constrained_fraction": _doi_of(core),
                 "core_strike_azimuth_deg": round(strike, 1) if strike is not None else None,
-                "target_intercept_from_m": round(intercept_from, 0),
-                "target_intercept_to_m": round(intercept_to, 0),
+                "target_intercept_from_m": intercept_from,
+                "target_intercept_to_m": intercept_to,
+                "target_intervals_m": json.dumps(intercepts.intervals),
+                "intercept_status": intercepts.status,
                 "intercept_basis": intercept_basis,
                 "nearest_anomaly": nearest_id,
                 "nearest_anomaly_distance_m": (
@@ -743,7 +769,7 @@ def propose_collars(
                 "target_rationale": (
                     f"test the {core['quantity']} core {part_id}: modelled top "
                     f"{depth_top:.0f} m down, {float(core['strike_length_m']):.0f} m along "
-                    f"strike{strike_text}; the hole aims {aim_depth:.0f} m below ground between "
+                    f"strike{strike_text}; the hole aims at model elevation {aim_z:.0f} m between "
                     "the top and the centroid and drills across strike from the shallow side"
                 ),
                 "expected_mineralization": (
@@ -786,16 +812,6 @@ def _companions(core_records: list[Record], core: Record, settings: ProposalSett
     return "; ".join(names)
 
 
-def _sample_terrain(terrain_of, point: tuple[float, float]) -> float | None:
-    if terrain_of is None:
-        return None
-    try:
-        value = float(np.asarray(terrain_of([point[0]], [point[1]]), dtype=float)[0])
-    except (TypeError, ValueError, IndexError):
-        return None
-    return value if math.isfinite(value) else None
-
-
 def _nearest_pick(picks, point: tuple[float, float]) -> tuple[str, float | None]:
     if picks is None or not len(picks):
         return "", None
@@ -809,32 +825,9 @@ def _nearest_pick(picks, point: tuple[float, float]) -> tuple[str, float | None]
 
 def hole_intercepts(
     ply_path, collar: tuple[float, float, float], end: tuple[float, float, float]
-) -> tuple[float, float] | None:
-    """Downhole depths where the planned trace enters and leaves the body's isosurface.
-
-    Ray-traces the straight hole through the PLY mesh; ``None`` when the mesh is not on disk,
-    the hole misses it, or pyvista is unavailable, so the caller falls back to projection.
-    """
-
-    if not ply_path or not Path(str(ply_path)).is_file():
-        return None
-    try:
-        import pyvista as pv
-    except ImportError:  # pragma: no cover - optional at runtime
-        return None
-    try:
-        mesh = pv.read(str(ply_path))
-        points, _cells = mesh.ray_trace(list(collar), list(end))
-    except Exception:  # noqa: BLE001 - a mesh that will not trace must not sink the proposal
-        return None
-    if points is None or len(points) == 0:
-        return None
-    origin = np.asarray(collar, dtype=float)
-    distances = np.sort(np.linalg.norm(np.asarray(points, dtype=float) - origin, axis=1))
-    first = float(distances[0])
-    if len(distances) > 1:
-        return first, float(distances[-1])
-    return first, float(np.linalg.norm(np.asarray(end, dtype=float) - origin))
+) -> MeshIntersection:
+    """Explicit mesh hit/miss/unavailable/error, with all continuous downhole intervals."""
+    return mesh_intervals(ply_path, collar, end)
 
 
 def drill_traces(collars) -> gpd.GeoDataFrame:
@@ -988,9 +981,10 @@ def _with_modelled_units(collars, geomodel):
         rl = _num(record, "rl_m")
         if geometry is None or rl is None:
             continue
-        aim = _num(record, "aim_depth_m") or 0.0
-        at_collar, at_target = lookup(
-            [geometry.x, geometry.x], [geometry.y, geometry.y], [rl - 5.0, rl - aim]
+        at_collar = lookup([geometry.x], [geometry.y], [rl - 5.0])[0]
+        aim = [_num(record, name) for name in ("aim_easting", "aim_northing", "aim_elevation_m")]
+        at_target = (
+            lookup([aim[0]], [aim[1]], [aim[2]])[0] if all(v is not None for v in aim) else None
         )
         collars.iloc[position, collars.columns.get_loc("modelled_unit_collar")] = (
             at_collar.code if at_collar else ""
@@ -1183,7 +1177,7 @@ def _write_proposal_files(
     summary_path = directory / f"{prefix}{PROPOSAL_SUFFIX}.json"
     summary_path.write_text(
         json.dumps(
-            {"format_version": "1.0.0", "geopackage": package.name if wrote else None}
+            {"format_version": "2.0.0", "geopackage": package.name if wrote else None}
             | proposal.summary(),
             indent=2,
             ensure_ascii=False,
@@ -1314,7 +1308,11 @@ def run_followup(
         cell = base_cell_m(campaign_dir)
         settings = ProposalSettings(surface_tolerance_m=cell) if cell else ProposalSettings()
     prefix, proposal = build_proposal(
-        campaign_dir, boundary=boundary, epsg=epsg, terrain_of=terrain, settings=settings
+        campaign_dir,
+        boundary=boundary,
+        epsg=epsg,
+        terrain_of=terrain if dem_path is not None else None,
+        settings=settings,
     )
     outputs.extend(_write_proposal_files(campaign_dir, prefix, proposal))
     outputs.extend(
@@ -1505,10 +1503,50 @@ def load_proposal(directory: Path, prefix: str) -> FollowupProposal | None:
     collars = frames.get(COLLAR_LAYER, _empty_frame(_COLLAR_COLUMNS, crs))
     traces = frames.get(TRACE_LAYER, drill_traces(collars))
     notes: tuple[str, ...] = ()
+    settings = None
     summary = Path(directory) / f"{prefix}{PROPOSAL_SUFFIX}.json"
     if summary.is_file():
         try:
-            notes = tuple(json.loads(summary.read_text(encoding="utf-8")).get("notes", ()))
-        except (OSError, ValueError):
-            notes = ()
-    return FollowupProposal(trenches=trenches, collars=collars, traces=traces, notes=notes)
+            document = json.loads(summary.read_text(encoding="utf-8"))
+            notes = tuple(document.get("notes", ()))
+            recorded = document.get("settings")
+            if (
+                isinstance(recorded, dict)
+                and document.get("format_version") in {"1.0.0", "2.0.0"}
+                and set(recorded) == set(ProposalSettings.__dataclass_fields__)
+            ):
+                settings = ProposalSettings(**recorded)
+        except (OSError, ValueError, TypeError, AttributeError):
+            settings = None
+    if settings is None:
+        notes += (
+            "Proposal settings unavailable: metadata missing, incomplete or invalid; defaults not inferred.",
+        )
+    if len(collars) and "intercept_status" not in collars:
+        for name in ("target_intercept_from_m", "target_intercept_to_m"):
+            if name in collars:
+                collars[f"legacy_{name}"] = collars[name]
+            collars[name] = None
+        collars["intercept_status"] = "LEGACY_UNVERIFIED"
+        collars["target_intervals_m"] = "[]"
+        collars["intercept_basis"] = (
+            "Legacy interval unsupported: mesh hit/miss status was not recorded"
+        )
+    return FollowupProposal(
+        trenches=trenches, collars=collars, traces=traces, notes=notes, settings=settings
+    )
+
+
+def interval_label(record) -> str:
+    """Compact atlas text without inventing a span for absent or disconnected support."""
+    status = getattr(record, "intercept_status", "LEGACY_UNVERIFIED")
+    if status != "HIT":
+        return {"MISS": "MISS", "ERROR": "ERROR", "UNAVAILABLE": "unavailable"}.get(
+            status, "unverified"
+        )
+    try:
+        intervals = json.loads(record.target_intervals_m)
+        label = "; ".join(f"{a:.0f}-{b:.0f}" for a, b in intervals)
+        return (f"{len(intervals)} spans (CSV)" if len(label) > 18 else label) or "unverified"
+    except (TypeError, ValueError, AttributeError):
+        return "unverified"

@@ -228,9 +228,69 @@ def read_support_workbook(path: Path) -> dict[str, pd.DataFrame] | None:
     return None
 
 
-def combine_exports(exports: list[VantaExport]) -> VantaExport:
-    """Combine exports and overlay classified aggregate rows onto matching raw readings."""
+def acquisition_identity(row, *, fallback: str | None = None) -> str:
+    """Use the instrument acquisition key, otherwise the content-addressed source row.
 
+    Sample names and concentrations are never acquisition identifiers: the same material can
+    be measured twice, and unrelated samples can have identical rounded results.
+    """
+    import json
+    import re
+
+    import pandas as pd
+
+    values = [row.get(key) for key in ("instrument_serial", "reading_number", "measured_at")]
+    if all(pd.notna(value) and str(value).strip() for value in values):
+        recorded = str(values[2]).strip()
+        if re.match(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", recorded):
+            try:
+                timestamp = pd.Timestamp(recorded)
+            except (ValueError, TypeError):
+                pass
+            else:
+                if timestamp.tzinfo is not None:
+                    timestamp = timestamp.tz_convert("UTC")
+                # A naive instrument clock stays naive; no local timezone is inferred.
+                return "acquisition:" + json.dumps(
+                    [str(value).strip() for value in values[:2]] + [timestamp.isoformat()]
+                )
+    return "source:" + (fallback if fallback is not None else str(row["reading_key"]))
+
+
+def _merge_acquisition_results(frames, key):
+    import numpy as np
+    import pandas as pd
+
+    frame = pd.concat(frames, ignore_index=True)
+    measurements = ["concentration_ppm", "error_1s_ppm", "detection_limit_ppm", "censored"]
+    rows = []
+    for element, group in frame.groupby("element", sort=False):
+        reported = group[~group["missing"]]
+        available = reported if len(reported) else group
+        checked = list(measurements)
+        if available.concentration_ppm.isna().all() and "reported_value" in available:
+            checked.append("reported_value")
+            if available.get("reported_unit", pd.Series(dtype=str)).dropna().nunique() > 1:
+                raise PXRFError(f"conflicting pXRF re-export native units for {element}")
+        for column in checked:
+            values = available[column].dropna().to_numpy(dtype=float)
+            if len(values) > 1 and not np.isclose(values, values[0], rtol=1e-12, atol=1e-12).all():
+                raise PXRFError(f"conflicting pXRF re-export values for {element}")
+        row = available.iloc[0].copy()
+        for column in frame.columns:
+            values = available[column].dropna()
+            if pd.isna(row[column]) and len(values):
+                row[column] = values.iloc[0]
+        row["reading_key"] = key
+        rows.append(row)
+    return pd.DataFrame(rows, columns=frame.columns)
+
+
+def combine_exports(exports: list[VantaExport]) -> VantaExport:
+    """Combine proven re-exports, preserving distinct acquisitions and source references."""
+    import json
+
+    import numpy as np
     import pandas as pd
 
     if not exports:
@@ -240,127 +300,63 @@ def combine_exports(exports: list[VantaExport]) -> VantaExport:
         ignore_index=True,
         sort=False,
     )
-    # Identical source bytes mounted twice describe the same readings.
-    readings = readings.drop_duplicates("reading_key", keep="first").reset_index(drop=True)
     results = pd.concat([item.results for item in exports], ignore_index=True, sort=False)
-    results = results.drop_duplicates(["reading_key", "element"], keep="first").reset_index(
-        drop=True
-    )
-    has_error = results.groupby("reading_key")["error_1s_ppm"].apply(
-        lambda values: bool(values.notna().any())
-    )
-
-    def fingerprints():
-        found: dict[tuple[tuple[str, str], ...], list[str]] = {}
-        for key in results["reading_key"].unique():
-            group = results[
-                (results["reading_key"] == key) & results["element"].isin(SCREENING_ELEMENTS)
-            ].set_index("element")
-            reported = group[~group["missing"]]
-            if len(reported) < 5:
+    results_by_key = dict(tuple(results.groupby("reading_key", sort=False)))
+    readings["acquisition_identity"] = readings.apply(acquisition_identity, axis=1)
+    kept, analytical = [], []
+    for _, group in readings.groupby("acquisition_identity", sort=False):
+        row = group.iloc[0].copy()
+        for column in ("sample_code", "control_kind", "method"):
+            if column not in group:
                 continue
-            tokens = []
-            for element in SCREENING_ELEMENTS:
-                if element not in group.index:
-                    value = "missing"
-                else:
-                    row = group.loc[element]
-                    if isinstance(row, pd.DataFrame):
-                        row = row.iloc[-1]
-                    if bool(row["missing"]):
-                        value = "missing"
-                    elif bool(row["censored"]):
-                        value = "censored"
-                    else:
-                        value = f"{float(row['concentration_ppm']):.8g}"
-                tokens.append((element, value))
-            found.setdefault(tuple(tokens), []).append(str(key))
-        return found
-
-    matching = fingerprints()
-    reading_index = readings.set_index("reading_key", drop=False)
-    if not reading_index.index.is_unique:
-        raise PXRFError("combined pXRF reading keys are not unique")
-    drop_keys: set[str] = set()
-    overlay_columns = {
-        "sample_code",
-        "qa_type",
-        "source_qa_qc",
-        "sampler",
-        "easting",
-        "northing",
-        "elevation",
-        "coordinate_system",
-        "coordinate_match_status",
-        "coordinate_note",
-        "grid_line",
-        "sample_weight_kg",
-    }
-
-    def indexed_row(key: str):
-        row = reading_index.loc[key]
-        if isinstance(row, pd.DataFrame):  # guarded by the unique-index assertion above
-            raise PXRFError(f"combined pXRF reading key is duplicated: {key}")
-        return row
-
-    def quality(key: str) -> int:
-        row = indexed_row(key)
-        score = 8 if has_error.get(key, False) else 0
-        if row.get("coordinate_source") != "none":
-            score += 4
-        if pd.notna(row.get("sample_code")):
-            score += 2
-        if row.get("control_kind") not in {None, ControlKind.UNKNOWN.value}:
-            score += 1
-        return score
-
-    def ordered(keys: list[str]) -> list[str]:
-        return sorted(keys, key=lambda key: int(indexed_row(key)["reading_index"]))
-
-    for matched_keys in matching.values():
-        by_source: dict[str, list[str]] = {}
-        for key in matched_keys:
-            row = indexed_row(key)
-            by_source.setdefault(str(row.get("source_path", row.get("source"))), []).append(key)
-        if len(by_source) < 2:
-            continue
-        canonical_source, canonical_keys = max(
-            by_source.items(),
-            key=lambda item: (len(item[1]), max(quality(key) for key in item[1])),
-        )
-        canonical_keys = ordered(canonical_keys)
-        for source, source_keys in by_source.items():
-            if source == canonical_source:
-                continue
-            for source_key, target_key in zip(ordered(source_keys), canonical_keys, strict=False):
-                source_row = indexed_row(source_key)
-                target_row = indexed_row(target_key)
-                for column in overlay_columns & set(readings.columns):
-                    value = source_row.get(column)
-                    current = target_row.get(column)
-                    if pd.notna(value) and (pd.isna(current) or str(current).strip() == ""):
-                        reading_index.at[target_key, column] = value
-                classified_kind = source_row.get("control_kind")
-                if classified_kind not in {None, ControlKind.UNKNOWN.value} and pd.notna(
-                    classified_kind
-                ):
-                    reading_index.at[target_key, "control_kind"] = classified_kind
-                if pd.notna(source_row.get("sample_code")) or classified_kind not in {
-                    None,
-                    ControlKind.UNKNOWN.value,
-                }:
-                    reading_index.at[target_key, "classification_source"] = source_row.get("source")
+            values = group[column].dropna().astype(str)
+            values = values[~values.isin(("", ControlKind.UNKNOWN.value))].unique()
+            if len(values) > 1:
+                raise PXRFError(f"conflicting pXRF re-export {column}")
+            if len(values):
+                row[column] = values[0]
+        for column, tolerance in (
+            ("easting", 0.01),
+            ("northing", 0.01),
+            ("latitude", 1e-7),
+            ("longitude", 1e-7),
+        ):
+            if column in group:
+                values = pd.to_numeric(group[column], errors="coerce").dropna()
                 if (
-                    {"easting", "northing"} <= set(reading_index.columns)
-                    and pd.notna(reading_index.at[target_key, "easting"])
-                    and pd.notna(reading_index.at[target_key, "northing"])
+                    len(values) > 1
+                    and not np.isclose(values, values.iloc[0], rtol=0, atol=tolerance).all()
                 ):
-                    reading_index.at[target_key, "coordinate_source"] = "easting_northing"
-                drop_keys.add(source_key)
-
-    readings = reading_index.loc[~reading_index.index.isin(drop_keys)].reset_index(drop=True)
-    results = results[~results["reading_key"].isin(drop_keys)].reset_index(drop=True)
-    return VantaExport(source=exports[0].source, readings=readings, results=results)
+                    raise PXRFError(f"conflicting pXRF re-export {column}")
+        for column in group.columns:
+            values = group[column].dropna()
+            if pd.isna(row[column]) and len(values):
+                row[column] = values.iloc[0]
+        located = group[group.coordinate_source.ne("none")]
+        if len(located):
+            row["coordinate_source"] = located.iloc[0].coordinate_source
+        sources = []
+        for record in group.to_dict(orient="records"):
+            if pd.notna(record.get("source_records")):
+                sources.extend(json.loads(record["source_records"]))
+            else:
+                sources.append(
+                    {name: str(record.get(name, "")) for name in ("source_path", "reading_key")}
+                )
+        row["source_records"] = json.dumps(
+            list({json.dumps(source, sort_keys=True): source for source in sources}.values())
+        )
+        kept.append(row)
+        frames = [results_by_key[key] for key in group.reading_key.unique()]
+        if len(frames) == 1 and frames[0].element.is_unique:
+            analytical.append(frames[0])
+        else:
+            analytical.append(_merge_acquisition_results(frames, row.reading_key))
+    return VantaExport(
+        source=exports[0].source,
+        readings=pd.DataFrame(kept).reset_index(drop=True),
+        results=pd.concat(analytical, ignore_index=True),
+    )
 
 
 #: Headers of a per-element unit table, in the dialects seen so far.

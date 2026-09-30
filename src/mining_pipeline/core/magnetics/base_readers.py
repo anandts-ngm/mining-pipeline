@@ -33,8 +33,31 @@ def _read_base_file_raw(path: Path, pd):
         separator = "\t" if path.suffix.casefold() == ".txt" else ","
         frame = pd.read_csv(path, sep=separator)
     frame = frame.copy()
-    frame["base_time_basis"] = "explicit timestamp_utc"
-    frame["base_reconciliation"] = "normalized base input"
+
+    def clock_basis(value):
+        try:
+            timestamp = pd.Timestamp(value)
+        except (TypeError, ValueError):
+            return "invalid source timestamp"
+        return (
+            "explicit UTC offset in timestamp_utc"
+            if timestamp.tzinfo is not None
+            else "naive timestamp_utc interpreted as UTC (unverified assumption)"
+        )
+
+    inferred_basis = (
+        frame["timestamp_utc"].map(clock_basis)
+        if "timestamp_utc" in frame
+        else "missing timestamp_utc"
+    )
+    if "base_time_basis" in frame:
+        frame["base_time_basis"] = frame["base_time_basis"].where(
+            frame["base_time_basis"].fillna("").astype(str).str.strip().ne(""), inferred_basis
+        )
+    else:
+        frame["base_time_basis"] = inferred_basis
+    if "base_reconciliation" not in frame:
+        frame["base_reconciliation"] = "normalized base input"
     frame["_base_format"] = "normalized"
     return frame
 
@@ -119,7 +142,7 @@ def gsm_date_from_path(path: Path) -> tuple[datetime, str] | None:
 
 def _parse_gsm19w(path: Path, pd):
     date = None
-    date_basis = "GSM-19W instrument date/time interpreted as UTC against GPS campaign chronology"
+    date_basis = "GSM-19W instrument date/time interpreted as UTC (unverified clock assumption)"
     reading = False
     rows = []
     with path.open("r", encoding="utf-8-sig", errors="replace") as source:
@@ -152,7 +175,7 @@ def _parse_gsm19w(path: Path, pd):
                 date, source = inferred
                 date_basis = (
                     f"no dated /ID header; day taken from the {source}, instrument time "
-                    "interpreted as UTC against GPS campaign chronology"
+                    "interpreted as UTC (unverified clock assumption)"
                 )
             timestamp = _gsm_timestamp(date, values[0], path)
             try:

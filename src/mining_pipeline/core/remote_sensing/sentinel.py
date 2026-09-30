@@ -378,7 +378,7 @@ def _build_products(arrays: Mapping[str, Any], inside):
         result[valid] = mask[valid].astype("float32")
         return result
 
-    products: dict[str, tuple[object, tuple[str, ...], bool]] = {
+    products: dict[str, tuple[np.ndarray, tuple[str, ...], bool]] = {
         "NaturalRGB": (np.stack((b04, b03, b02)), ("Red B04", "Green B03", "Blue B02"), False),
         "Geology_RGB_B12_B08_B03": (
             np.stack((b12, b08, b03)),

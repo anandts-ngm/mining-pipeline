@@ -21,11 +21,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from typing import cast
 
 from pydantic import ValidationError
 
 from mining_pipeline import __version__
+from mining_pipeline.core.datasets import paths
 from mining_pipeline.core.datasets.directory_transaction import install_directory, recover_directory
 from mining_pipeline.core.datasets.publication_manifest import (
     AGGREGATION_NOTICE,
@@ -46,6 +48,7 @@ from mining_pipeline.core.datasets.run_artifacts import (
     WORKING_COPY_DIRS,
     ArtifactSealError,
     RunOutputArtifact,
+    canonical_relative_path,
     has_symlink_component,
     is_publishable_relative,
     is_working_copy,
@@ -1565,69 +1568,105 @@ def backup_raw_archive(
 
     Creates ``publish_root/Raw_Archive_Backup_<label>/`` with the full raw tree under
     ``0_Raw_Data/``, the Phase-00 checksum register + any ``integrity_files`` at the root, and a
-    README. Every row of the checksum register is re-hashed against the copied file; a missing or
-    mismatched file raises :class:`PublishError` (the README is still written for diagnosis).
+    README. An exact inventory and every copied byte are checked before replacing a prior backup.
+    Windows desktop.ini folder metadata is explicitly excluded from both inventories.
 
     Raw is read-only — this only *reads* ``raw_root``. Unlike :func:`publish` (which excludes raw
     working copies), this deliberately backs up the raw data so teammates have an immutable,
     verifiable copy separate from the working source. Intended one-time / on-change, not per run.
     """
-    raw_root = Path(raw_root)
-    publish_root = Path(publish_root)
-    checksum_register = Path(checksum_register)
-    if not raw_root.exists():
-        raise PublishError(f"raw_root does not exist: {raw_root}")
-    if not checksum_register.exists():
-        raise PublishError(f"checksum register not found: {checksum_register} (run Phase 00 first)")
+    _require_safe_component(label, "backup label")
+    raw_root = _require_root(Path(raw_root), "raw archive")
+    publish_root = _require_link_free_path(Path(publish_root), "backup root")
+    _reject_overlapping_roots(("raw archive", raw_root), ("backup root", publish_root))
+    checksum_register = _require_link_free_path(Path(checksum_register), "checksum register")
+    inventory = _backup_inventory(checksum_register)
+    sources = _backup_files(raw_root)
+    if set(sources) != set(inventory):
+        raise PublishError("checksum inventory does not exactly cover the raw archive")
+    publish_root = _require_root(publish_root, "backup root", create=True)
     dest = publish_root / f"Raw_Archive_Backup_{label}"
+    _require_link_free_path(dest, "backup destination")
     if dest.exists() and any(dest.iterdir()) and not overwrite:
         raise PublishError(
             f"{dest} already exists and is non-empty; pass overwrite=True or use a new label"
         )
-    data_dir = dest / "0_Raw_Data"
-    data_dir.mkdir(parents=True, exist_ok=True)
 
-    # copy the complete raw tree (skip Windows desktop.ini folder-config junk Drive re-creates)
-    files = 0
-    for f in sorted(raw_root.rglob("*")):
-        if not f.is_file() or f.name.lower() == "desktop.ini":
-            continue
-        target = data_dir / f.relative_to(raw_root)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(f, target)
-        files += 1
+    def verify(package: Path) -> None:
+        if package != dest and dest.exists() and any(dest.iterdir()) and not overwrite:
+            raise PublishError("backup destination already exists")
+        copied = _backup_files(package / "0_Raw_Data")
+        if set(copied) != set(inventory):
+            raise PublishError("backup verification failed: copied inventory differs from baseline")
+        if _backup_inventory(package / checksum_register.name) != inventory:
+            raise PublishError("backup verification failed: checksum register changed")
+        for relative, (digest, size) in inventory.items():
+            path = paths.accessible_path(copied[relative])
+            if path.stat().st_size != size or _sha256(path) != digest:
+                raise PublishError(f"backup verification failed: mismatched {relative}")
 
-    # copy the integrity evidence (register + inventory/log/readme) to the backup root
-    shutil.copy2(checksum_register, dest / checksum_register.name)
-    for extra in integrity_files:
-        extra = Path(extra)
-        if extra.exists():
-            shutil.copy2(extra, dest / extra.name)
-
-    # verify every register row against the copied file
-    verified = 0
-    missing: list[str] = []
-    mismatched: list[str] = []
-    with open(checksum_register, newline="", encoding="utf-8") as fh:
-        for row in csv.DictReader(fh):
-            rel = row["relative_path"].replace("/", os.sep)
-            p = data_dir / rel
-            if not p.exists():
-                missing.append(row["relative_path"])
-            elif _sha256(p) == row["sha256"]:
-                verified += 1
-            else:
-                mismatched.append(row["relative_path"])
-
-    _write_raw_backup_readme(dest, label, files, verified, checksum_register.name)
-    if missing or mismatched:
-        raise PublishError(
-            f"raw backup verification failed: {len(missing)} missing, "
-            f"{len(mismatched)} mismatched vs the checksum register (dest={dest})"
+    with TemporaryDirectory(prefix=".backup-", dir=publish_root) as temporary:
+        staged = Path(temporary) / "package"
+        data_dir = staged / "0_Raw_Data"
+        data_dir.mkdir(parents=True)
+        for relative, source in sources.items():
+            target = data_dir / relative
+            paths.make_long_dirs(target.parent)
+            shutil.copy2(paths.accessible_path(source), paths.accessible_path(target))
+        shutil.copy2(checksum_register, staged / checksum_register.name)
+        reserved = {checksum_register.name.casefold(), "readme.md", "0_raw_data"}
+        for extra in integrity_files:
+            extra = Path(extra)
+            if not extra.exists():
+                continue
+            if extra.name.casefold() in reserved:
+                raise PublishError(f"backup integrity filename collision: {extra.name}")
+            reserved.add(extra.name.casefold())
+            shutil.copy2(extra, staged / extra.name)
+        verify(staged)
+        _write_raw_backup_readme(
+            staged, label, len(sources), len(inventory), checksum_register.name
         )
-    return RawBackupResult(
-        dest=dest, files=files, verified=verified, missing=missing, mismatched=mismatched
-    )
+        install_directory(staged, dest, verify)
+    return RawBackupResult(dest=dest, files=len(sources), verified=len(inventory))
+
+
+def _backup_inventory(register: Path) -> dict[str, tuple[str, int]]:
+    inventory: dict[str, tuple[str, int]] = {}
+    try:
+        with register.open(encoding="utf8", newline="") as stream:
+            reader = csv.DictReader(stream)
+            header = reader.fieldnames or []
+            required = {"filename", "relative_path", "sha256", "size_bytes"}
+            if not required.issubset(header) or len(header) != len(set(header)):
+                raise ValueError("missing or duplicate checksum header fields")
+            for row in reader:
+                if any(not isinstance(row[key], str) for key in required):
+                    raise ValueError("incomplete checksum row")
+                relative = canonical_relative_path(row["relative_path"])
+                digest, size = row["sha256"].lower(), int(row["size_bytes"])
+                if relative in inventory or size < 0 or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                    raise ValueError("duplicate path, invalid size or invalid checksum digest")
+                if PurePosixPath(relative).name != row["filename"]:
+                    raise ValueError("checksum filename differs from relative path")
+                inventory[relative] = (digest, size)
+    except (OSError, TypeError, ValueError, KeyError) as exc:
+        raise PublishError(f"invalid checksum register: {exc}") from exc
+    return {
+        key: value
+        for key, value in inventory.items()
+        if PurePosixPath(key).name.casefold() != "desktop.ini"
+    }
+
+
+def _backup_files(root: Path) -> dict[str, Path]:
+    return {
+        item.relative_to(root).as_posix(): _require_package_file(
+            root, item.relative_to(root).as_posix(), "backup input"
+        )
+        for item in paths.iter_file_paths(root)
+        if item.name.casefold() != "desktop.ini"
+    }
 
 
 def _write_raw_backup_readme(
@@ -1646,8 +1685,9 @@ def _write_raw_backup_readme(
         "- Phase-00 inventory / integrity log / source readme (where provided).",
         "",
         "## Verification",
-        f"All {verified} checksum-register rows were re-hashed against the copied files and "
-        "matched byte-for-byte at backup time. To re-verify a file, compare its SHA-256 against "
+        f"All {verified} archived files were re-hashed against their checksum-register entries and "
+        "matched byte-for-byte at backup time. Windows desktop.ini folder metadata is excluded. "
+        "To re-verify a file, compare its SHA-256 against "
         f"the `sha256` column in `{register_name}` (`Get-FileHash -Algorithm SHA256` / `sha256sum`).",
         "",
         "## Notes",

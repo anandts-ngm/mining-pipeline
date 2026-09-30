@@ -300,8 +300,10 @@ def audit_storage(
             )
             if manifest_issue is not None:
                 warnings.append(manifest_issue)
-                # An unowned or malformed run cannot establish durable references. Keep the
-                # diagnostic, then let current/results/evidence bindings protect it or fail closed.
+                # A damaged owned manifest may conceal references to other runs. An unrelated
+                # directory has no pipeline authority and is excluded from cleanup instead.
+                if run_kind == "pipeline":
+                    protection_complete = False
             if manifest is not None:
                 manifests[run_id] = manifest
             usage_snapshot = _snapshot_tree(child)
@@ -518,7 +520,7 @@ def plan_storage_gc(
     active = set(audit.active_run_ids)
     targets: list[StorageGcTarget] = []
     for entry in audit.runs:
-        if entry.run_id in active:
+        if entry.run_id in active or entry.run_kind != "pipeline" or not entry.manifest_valid:
             continue
         orphan = entry.run_id not in protected
         if orphan and include_orphan_runs and entry.usage.safe:

@@ -2953,7 +2953,11 @@ def _followup_pages(
         f"{summary['scout_holes']} scout hole(s), {summary['drill_metres']:.0f} m.",
         "Trenches cross the halo strike at 90 deg where the modelled magnetisation reaches the "
         "surface; each hole aims between its core's modelled top and centroid and drills across "
-        f"strike at {abs(float(proposal.settings.dip_deg)):.0f} deg.",
+        + (
+            f"strike at {abs(float(proposal.settings.dip_deg)):.0f} deg."
+            if proposal.settings is not None
+            else "strike; original sizing settings unavailable."
+        ),
         magnetic_followup.MAGNETICS_ONLY + ".",
     ]
     # The licence is many times the survey; the sheet frames the work so a reviewer can read
@@ -3074,7 +3078,7 @@ def _followup_table_page(proposal, subtitle: str, epsg: int, page_number: int) -
             f"{row.azimuth_deg:.0f}",
             f"{row.dip_deg:.0f}",
             f"{row.planned_depth_m:.0f}",
-            f"{row.target_intercept_from_m:.0f}-{row.target_intercept_to_m:.0f}",
+            magnetic_followup.interval_label(row),
             str(row.nearest_anomaly),
             textwrap.shorten(str(row.target_rationale), 100, placeholder="..."),
         )
