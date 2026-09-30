@@ -95,7 +95,9 @@ def test_overlapping_constraint_precedence_invalidates_cached_models(tmp_path):
     assert incremental.cache.solver_identity(None, constraint_paths=moved_paths) == original
 
 
-@pytest.mark.parametrize("damage", [None, "model", "metadata", "solver", "terrain", "legacy"])
+@pytest.mark.parametrize(
+    "damage", [None, "model", "metadata", "solver", "terrain", "legacy", "rebuild"]
+)
 def test_all_reused_refresh_recomputes_current_campaign_summary(tmp_path, monkeypatch, damage):
     previous, campaign = tmp_path / "old", tmp_path / "current"
     campaign.mkdir()
@@ -123,9 +125,11 @@ def test_all_reused_refresh_recomputes_current_campaign_summary(tmp_path, monkey
         "settings": settings,
         "metrics": {"inversion_mode": "none"},
         "status": "READY",
-        "checks": {},
+        "checks": {"inversion_completed": True},
+        "stage": "INVERSION_READY",
         "data_gaps": [],
     }
+    (campaign / "campaign.json").write_text(json.dumps(current))
     old_frame, frame = pd.DataFrame({"value": [1]}), pd.DataFrame({"value": [1]})
 
     def read(root):
@@ -191,14 +195,35 @@ def test_all_reused_refresh_recomputes_current_campaign_summary(tmp_path, monkey
     def recompute(*args, **kwargs):
         assert damage is not None, "unchanged verified inversion should be reused"
         recalculated.extend(kwargs["scope_names"])
-        _models(campaign / "inversion" / "block_B02", "block_B02")
-        return (), {"block_B02_scalar_rmse_nt": 2.0}
+        destination = campaign / "inversion" / "block_B02"
+        _models(destination, "block_B02")
+        seal = incremental.cache.seal_scope(
+            destination,
+            prepared_sha256=incremental.prepared_digest(
+                prepared, (25, 50, 30), 250, box(0, 0, 100, 100)
+            ),
+            identity=incremental.cache.solver_identity(dem),
+        )
+        return (seal,), {"block_B02_scalar_rmse_nt": 2.0}
 
     monkeypatch.setattr(incremental.inversion, "run_inversions", recompute)
     from mining_pipeline.products import magnetic_inversion
 
     rebuilt = []
-    monkeypatch.setattr(magnetic_inversion, "rebuild_scope", lambda *args: rebuilt.append(args[0]))
+
+    def rebuild(*args):
+        if damage == "rebuild":
+            raise RuntimeError("rebuild interrupted")
+        rebuilt.append(args[0])
+
+    monkeypatch.setattr(magnetic_inversion, "rebuild_scope", rebuild)
+    if damage == "rebuild":
+        with pytest.raises(RuntimeError, match="rebuild interrupted"):
+            incremental.refresh(campaign, previous=previous, dem=dem)
+        written = json.loads((campaign / "campaign.json").read_text())
+        assert written["checks"]["inversion_completed"] is False
+        assert written["stage"] == "INTERPRETATION_READY"
+        return
     decisions = incremental.refresh(campaign, previous=previous, dem=dem)
     assert decisions[0]["action"] == ("REUSED" if damage is None else "REINVERTED")
     assert recalculated == ([] if damage is None else ["block_B02"])
@@ -255,4 +280,136 @@ def test_refresh_uses_the_same_conservative_uncertainty_as_initial_inversion(tmp
         json.loads(manifest.read_text())["metrics"]["provisional_inversion_uncertainty_floor_nt"]
         == 90
     )
-    assert document["data_gaps"] == ["No base coverage"]
+    assert "No base coverage" in document["data_gaps"]
+    assert "No inversion was run: mode none" in document["data_gaps"]
+
+
+def test_refresh_does_not_select_disabled_ground_inversion(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("disabled ground inversion must not prepare or select ground scopes")
+
+    monkeypatch.setattr(incremental.inversion, "ground_inversion_frame", unexpected)
+    scopes, skipped = incremental._scopes(
+        {
+            "magnetic_observations_10hz": None,
+            "ground_magnetic_observations": pd.DataFrame({"value": [1]}),
+        },
+        CampaignSettings(target_epsg=32649, invert_ground_survey=False),
+        None,
+    )
+    assert scopes == []
+    assert skipped == ()
+
+
+def test_refresh_with_no_qualified_scopes_preserves_the_data_gap(tmp_path, monkeypatch):
+    document = {
+        "settings": asdict(CampaignSettings(target_epsg=32649, inversion_min_lines_per_scope=4)),
+        "metrics": {},
+        "status": "PROVISIONAL_NON_SCORING",
+        "stage": "INVERSION_READY",
+        "checks": {"inversion_completed": True},
+        "data_gaps": ["No inversion was run: insufficient lines"],
+    }
+    ground = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"line_id": ["L1", "L2"], "block_id": ["GROUND-B1"] * 2, "gps_altitude_m": [100.0, 100.0]},
+        geometry=[Point(500_000, 5_500_000), Point(500_010, 5_500_000)],
+        crs=32649,
+    )
+    frames = {
+        "magnetic_observations_10hz": None,
+        "survey_coverage": None,
+        "ground_magnetic_observations": ground,
+        "ground_magnetic_coverage": None,
+    }
+    manifest = tmp_path / "campaign.json"
+    monkeypatch.setattr(incremental, "_campaign", lambda _: (manifest, document, frames))
+
+    decisions = incremental.refresh(tmp_path, previous=None, dem=tmp_path / "missing.tif")
+
+    assert decisions == []
+    written = json.loads(manifest.read_text())
+    assert written["checks"]["inversion_completed"] is False
+    assert written["stage"] != "INVERSION_READY"
+    assert written["metrics"]["inversion_scopes"] == 0
+    assert written["metrics"]["inversion_skipped_blocks"] == "GROUND-B1"
+    assert "No inversion was run: insufficient lines" in written["data_gaps"]
+
+
+@pytest.mark.parametrize("products", ["absent", "unsealed", "verified", "stale", "raises"])
+def test_refresh_requires_returned_verified_products_to_claim_completion(
+    tmp_path, monkeypatch, products
+):
+    document = {
+        "settings": asdict(CampaignSettings(target_epsg=32649)),
+        "metrics": {},
+        "status": "PRODUCTION",
+        "stage": "INVERSION_READY",
+        "checks": {"inversion_completed": True},
+        "data_gaps": ["No inversion was run: mode none"],
+    }
+    frames = dict.fromkeys(
+        (
+            "magnetic_observations_10hz",
+            "survey_coverage",
+            "ground_magnetic_observations",
+            "ground_magnetic_coverage",
+        )
+    )
+    manifest = tmp_path / "campaign.json"
+    monkeypatch.setattr(incremental, "_campaign", lambda _: (manifest, document, frames))
+    geometry = box(0, 0, 100, 100)
+    monkeypatch.setattr(
+        incremental,
+        "_scopes",
+        lambda *args: ([("regional", pd.DataFrame({"value": [1]}), 250, True, geometry)], ()),
+    )
+    prepared = {
+        key: np.array([1.0])
+        for key in (
+            "locations",
+            "topography",
+            "observed",
+            "uncertainty",
+            "amplitude",
+            "inclination",
+            "declination",
+        )
+    }
+    monkeypatch.setattr(incremental.inversion, "_prepare", lambda *args: prepared)
+    monkeypatch.setattr(
+        incremental.inversion, "_mesh_resolution", lambda *args, **kwargs: (25, 50, 30)
+    )
+    dem = tmp_path / "missing.tif"
+    scope = tmp_path / "inversion" / "regional"
+
+    def run(*args, **kwargs):
+        if products == "raises":
+            raise RuntimeError("inversion interrupted")
+        if products != "absent":
+            _models(scope, "regional")
+        if products in {"verified", "stale"}:
+            incremental.cache.seal_scope(
+                scope,
+                prepared_sha256=incremental.prepared_digest(prepared, (25, 50, 30), 250, geometry),
+                identity=incremental.cache.solver_identity(dem),
+            )
+        outputs = tuple(scope.glob("*")) if products in {"verified", "unsealed"} else ()
+        return outputs, {}
+
+    monkeypatch.setattr(incremental.inversion, "run_inversions", run)
+    if products == "raises":
+        with pytest.raises(RuntimeError, match="inversion interrupted"):
+            incremental.refresh(tmp_path, previous=None, dem=dem)
+        written = json.loads(manifest.read_text())
+        assert written["checks"]["inversion_completed"] is False
+        assert written["stage"] == "INTERPRETATION_READY"
+        assert written["inversion_refresh"][0]["action"] == "PENDING_INVERSION"
+        return
+    decisions = incremental.refresh(tmp_path, previous=None, dem=dem)
+    completed = products == "verified"
+    written = json.loads(manifest.read_text())
+    assert written["checks"]["inversion_completed"] is completed
+    assert (written["stage"] == "INVERSION_READY") is completed
+    assert written["metrics"]["inversion_scopes"] == int(completed)
+    assert (decisions[0]["action"] == "REINVERTED") is completed
+    assert ("No inversion was run: mode none" not in written["data_gaps"]) is completed

@@ -305,18 +305,35 @@ def _coordinates(readings, projected_epsg: int | None):
     return readings
 
 
-def _tidy_from_pairs(frame, reading_keys, measured: dict[str, dict[str, str]]):
+def _reported_concentrations(values):
+    import pandas as pd
+
+    text = values.astype("string").str.strip()
+    below_detection = text.str.startswith("<", na=False).astype(bool)
+    numeric = pd.to_numeric(text.str.removeprefix("<").str.strip(), errors="coerce").astype(float)
+    missing = numeric.isna() & ~below_detection
+    censored = below_detection | (~missing & (numeric <= 0.0))
+    return numeric, numeric.where(below_detection), censored, missing
+
+
+def _tidy_from_pairs(frame, reading_keys, measured: dict[str, dict[str, str]], units):
     """Raw dialect: a concentration column and a counting-error column per element."""
 
     import pandas as pd
 
+    declared = units.astype("string").str.strip().str.casefold().replace("", "ppm").fillna("ppm")
+    factors = declared.map(_DECLARED_UNIT_TO_PPM)
+    if factors.isna().any():
+        unsupported = sorted(declared[factors.isna()].unique())
+        raise PXRFError(f"unsupported pXRF concentration unit(s): {', '.join(unsupported)}")
     tidy = []
     for element, columns in sorted(measured.items()):
-        value = pd.to_numeric(frame[columns["Concentration"]], errors="coerce")
-        error = pd.to_numeric(frame[columns["Error1s"]], errors="coerce")
-        below_detection = frame[columns["Concentration"]].astype(str).str.strip().str.match(r"^<")
-        missing = value.isna() & ~below_detection
-        censored = below_detection | (~missing & (value <= 0.0))
+        value, declared_limit, censored, missing = _reported_concentrations(
+            frame[columns["Concentration"]]
+        )
+        value = value * factors
+        error = pd.to_numeric(frame[columns["Error1s"]], errors="coerce") * factors
+        limit = (declared_limit * factors).fillna(error * DETECTION_LIMIT_SIGMA)
         tidy.append(
             pd.DataFrame(
                 {
@@ -327,7 +344,7 @@ def _tidy_from_pairs(frame, reading_keys, measured: dict[str, dict[str, str]]):
                         lambda v: str(v) if pd.notna(v) else None
                     ),
                     "error_1s_ppm": error,
-                    "detection_limit_ppm": error * DETECTION_LIMIT_SIGMA,
+                    "detection_limit_ppm": limit,
                     "censored": censored,
                     "missing": missing,
                 }
@@ -343,9 +360,7 @@ def _tidy_from_ppm(frame, reading_keys, columns: dict[str, str]):
 
     tidy = []
     for element, column in sorted(columns.items()):
-        value = pd.to_numeric(frame[column], errors="coerce")
-        missing = value.isna()
-        censored = ~missing & (value <= 0.0)
+        value, declared_limit, censored, missing = _reported_concentrations(frame[column])
         tidy.append(
             pd.DataFrame(
                 {
@@ -353,13 +368,9 @@ def _tidy_from_ppm(frame, reading_keys, columns: dict[str, str]):
                     "element": element,
                     "concentration_ppm": value.where(~censored & ~missing),
                     "raw_value": frame[column].map(lambda v: str(v) if pd.notna(v) else None),
-                    # The processed workbook drops the per-channel error, so no detection limit
-                    # can be reconstructed from it. Absent, not zero.
-                    # The processed workbook drops the per-channel error, so no detection limit
-                    # can be reconstructed. Typed NaN rather than pd.NA: an all-NA object column
-                    # makes concatenation with the raw dialect's float columns ill-defined.
+                    # A literal limit survives even when counting errors were not exported.
                     "error_1s_ppm": float("nan"),
-                    "detection_limit_ppm": float("nan"),
+                    "detection_limit_ppm": declared_limit,
                     "censored": censored,
                     "missing": missing,
                 }
@@ -458,7 +469,9 @@ def read_vanta_export(path: str | Path, *, projected_epsg: int | None = None) ->
         )
     ]
     readings = _coordinates(readings, projected_epsg)
-    results = _tidy_from_pairs(frame, readings["reading_key"].to_numpy(), measured)
+    results = _tidy_from_pairs(
+        frame, readings["reading_key"].to_numpy(), measured, readings["units"]
+    )
     return VantaExport(source=path, readings=readings, results=results)
 
 
@@ -535,10 +548,12 @@ _UNIT_TABLE_UNIT = {"нэгж", "unit", "units"}
 
 _DECLARED_UNIT_TO_PPM: dict[str, float] = {
     "ppm": 1.0,
+    "ppb": 0.001,
     "mg/kg": 1.0,
     "wt.%": 10_000.0,
     "wt%": 10_000.0,
     "%": 10_000.0,
+    "pct": 10_000.0,
 }
 
 

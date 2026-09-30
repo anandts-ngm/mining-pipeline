@@ -966,7 +966,9 @@ def _assemble_publication(
             target.parent.mkdir(parents=True, exist_ok=True)
             transformation_id = None
             if source.suffix.lower() == ".qgz":
-                _publish_qgz_flat(source, target)
+                _publish_qgz_flat(
+                    source, target, {path: dest / relative for path, relative in targets.items()}
+                )
                 transformation_id = QGZ_FLAT_DATASOURCE_REWRITE
             else:
                 shutil.copy2(source, target)
@@ -1414,30 +1416,35 @@ def verify_publication_package(package_root: Path) -> PublicationManifest:
     return manifest
 
 
-def _publish_qgz_flat(src: Path, target: Path) -> None:
-    """Copy a QGIS project, rewriting layer datasources for the flat publish layout.
-
-    Phase outputs reference their GPKGs relative to the .qgz inside the phase's
-    subfolder tree (e.g. ``../05_KMZ_KML_to_GPKG/x.gpkg|layername=y``); publishing
-    flattens every deliverable of a phase into one ``PhaseNN/`` folder, so each
-    datasource is rewritten to ``./<basename>`` — the published project then opens
-    with its layers resolving beside it.
-    """
+def _publish_qgz_flat(src: Path, target: Path, published_paths: Mapping[Path, Path]) -> None:
+    """Rewrite each layer using its selected artifact's actual publication destination."""
     import zipfile
     from xml.etree import ElementTree as ET
 
     def flatten(source: str) -> str:
         path_part, sep, layer_part = source.partition("|")
-        return f"./{Path(path_part).name}{sep}{layer_part}"
+        source_path = (src.parent / path_part.replace("\\", "/")).resolve()
+        published = published_paths.get(source_path)
+        if published is None:
+            raise PublishError(f"QGIS datasource is not a selected published artifact: {source}")
+        relative = Path(os.path.relpath(published, target.parent)).as_posix()
+        if not relative.startswith("."):
+            relative = f"./{relative}"
+        return f"{relative}{sep}{layer_part}"
 
     with zipfile.ZipFile(src) as zf:
         qgs_name = next(n for n in zf.namelist() if n.endswith(".qgs"))
         root = ET.fromstring(zf.read(qgs_name))
+    remote_sources = {
+        layer.findtext("datasource")
+        for layer in root.iter("maplayer")
+        if layer.findtext("provider") == "wms"
+    }
     for node in root.iter("layer-tree-layer"):
-        if node.get("source"):
+        if node.get("source") and node.get("providerKey") != "wms":
             node.set("source", flatten(node.get("source", "")))
     for ds in root.iter("datasource"):
-        if ds.text:
+        if ds.text and ds.text not in remote_sources:
             ds.text = flatten(ds.text)
     ET.indent(root)
     payload = ET.tostring(root, encoding="utf-8", xml_declaration=True)

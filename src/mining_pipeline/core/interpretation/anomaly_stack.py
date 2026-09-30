@@ -66,13 +66,22 @@ def spectral_contrast_candidates(
     percentile: float = 95.0,
     minimum_indices: int = 2,
     min_area_m2: float = MIN_ANOMALY_AREA_M2,
+    usable_mask: Path | None = None,
+    require_usable_support: bool = False,
 ):
     """Polygonise coherent high-tail contrast in a received spectral-index stack.
 
     This is deliberately a candidate generator, not an alteration classifier. Each requested
     index is thresholded independently over the valid clipped scene, and a pixel is retained only
-    where at least ``minimum_indices`` exceed their percentile thresholds. The result records the
-    exact mechanical basis and remains machine-draft support until geological review.
+    where at least ``minimum_indices`` exceed their percentile thresholds. If the percentile
+    falls on a tied maximum, that upper plateau is retained only when a lower background exists.
+    Constant bands supply no contrast vote. The exact basis remains machine-draft support until
+    geological review.
+
+    A companion ``usable_mask`` must share the index grid and encode usable pixels as 1.
+    A self-screened source may instead declare ``quality_mask_applied=true`` in its raster
+    tags and carry exclusions in its own masks/NoData. Mere NoData from an AOI clip does not
+    establish cloud, vegetation or water screening when ``require_usable_support`` is set.
     """
 
     import geopandas as gpd
@@ -100,6 +109,18 @@ def spectral_contrast_candidates(
         data = reader.read(indexes, masked=True)
         valid = ~np.any(np.ma.getmaskarray(data), axis=0)
         valid &= np.all(np.isfinite(data.filled(np.nan)), axis=0)
+        if usable_mask is not None:
+            with rasterio.open(usable_mask) as support:
+                if (support.crs, support.transform, support.shape) != (
+                    reader.crs,
+                    reader.transform,
+                    reader.shape,
+                ):
+                    raise ValueError("spectral indices and usable mask must use the same grid")
+                usable = support.read(1, masked=True)
+                valid &= ~np.ma.getmaskarray(usable) & (np.asarray(usable) == 1)
+        elif require_usable_support and reader.tags().get("quality_mask_applied") != "true":
+            raise ValueError("Sentinel quality support is unavailable; retain indices as context")
         if not valid.any():
             raise ValueError(f"spectral-index raster has no jointly valid pixels: {path}")
         thresholds = tuple(
@@ -108,7 +129,12 @@ def spectral_contrast_candidates(
         )
         votes = np.zeros(valid.shape, dtype="uint8")
         for index, threshold in enumerate(thresholds):
-            votes += ((np.asarray(data[index]) >= threshold) & valid).astype("uint8")
+            values = np.asarray(data[index])
+            if np.ptp(values[valid]) > 0:
+                tail = values > threshold
+                if threshold == np.max(values[valid]):
+                    tail = values == threshold
+                votes += (tail & valid).astype("uint8")
         candidate = valid & (votes >= minimum_indices)
         geometries = [
             shape(geometry)
@@ -228,6 +254,7 @@ def stack_remote_sensing_anomalies(
     """
 
     import geopandas as gpd
+    import pandas as pd
 
     frame = anomalies.copy()
     if frame.crs is None:
@@ -267,11 +294,14 @@ def stack_remote_sensing_anomalies(
 
     if support_class_raster is not None:
         classes = _max_within(support_class_raster, geometries)
-        out["aster_indices_agreeing"] = [value if value is not None else 0 for value in classes]
+        out["aster_support_class_code"] = pd.array(classes, dtype="Int64")
         out["aster_support_class"] = [_class_label(value) for value in classes]
     else:
-        out["aster_indices_agreeing"] = [0] * len(geometries)
+        out["aster_support_class_code"] = pd.array([None] * len(geometries), dtype="Int64")
         out["aster_support_class"] = ["Unknown"] * len(geometries)
+    # Retain the old field for readers of earlier packages, but do not invent an index count
+    # from an ordinal class. The class raster cannot recover how many indices agreed.
+    out["aster_indices_agreeing"] = pd.array([None] * len(geometries), dtype="Int64")
 
     for raster in evidence_rasters:
         means = _mean_within(raster.path, geometries, band=raster.band)
@@ -307,6 +337,7 @@ _COLUMNS = (
     "anomaly_id",
     "area_m2",
     "aster_indices_agreeing",
+    "aster_support_class_code",
     "aster_support_class",
     "lineaments_crossing",
     "exposure_fraction",
@@ -318,16 +349,12 @@ _COLUMNS = (
 _TRAILING = ("validation_status", "limitation", "reviewer", "review_date")
 
 
-def _class_label(indices_agreeing: int | None) -> str:
-    """Read the class off the same index count the Phase 02 class raster encodes."""
+def _class_label(code: int | None) -> str:
+    """Decode the ordinal class raster using its producer's contract."""
 
-    if indices_agreeing is None or indices_agreeing <= 0:
-        return "None"
-    if indices_agreeing >= 4:
-        return "High"
-    if indices_agreeing >= 3:
-        return "Moderate"
-    return "Low"
+    from mining_pipeline.core.remote_sensing.aster import SUPPORT_CLASS_LABELS
+
+    return SUPPORT_CLASS_LABELS.get(code, "Unknown") if code is not None else "Unknown"
 
 
 def _count_crossing(lines, geometries: list, target_epsg: int) -> list[int]:

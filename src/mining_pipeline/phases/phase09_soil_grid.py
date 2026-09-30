@@ -147,7 +147,9 @@ class Phase09SoilGrid(Phase):
         qc_key = self._qc_key(ctx, grid, lab)
         grid = self._apply_qc_key(grid, qc_key)
         points = _points(grid, ctx.config.target_epsg)
-        self._grid = soil_grid.executed_grid(points[points["control_kind"] == "unknown"])
+        self._grid = soil_grid.executed_grid(
+            points[qc_controls.routine_mask(points["control_kind"])]
+        )
 
         validated_wide, tidy = self._validate(grid, lab)
         if lab is not None and not self._assayed_primaries:
@@ -167,7 +169,7 @@ class Phase09SoilGrid(Phase):
         self._duplicates = self._duplicate_assessment(qc_key, lab)
         self._lab_repeats = self._repeat_assessment(grid, lab)
         buffer = (self._grid.median_line_separation_m or 200.0) / 2.0
-        routine_points = assay_points[assay_points["control_kind"] == "unknown"]
+        routine_points = assay_points[qc_controls.routine_mask(assay_points["control_kind"])]
         corridors = soil_grid.anomaly_corridors(routine_points, class_columns, buffer_m=buffer)
         self._corridors = soil_grid.open_directions(corridors, self._grid.extent, edge_m=buffer)
 
@@ -342,11 +344,11 @@ class Phase09SoilGrid(Phase):
                 "code": str(row.qa_qc),
                 "typing_source": "journal",
             }
-            for row in grid[grid["control_kind"] != "unknown"].itertuples()
+            for row in grid[~qc_controls.routine_mask(grid["control_kind"])].itertuples()
         ]
         typed = {row["sample_id"] for row in rows}
         lab_ids = set(lab.results["sample_id"].unique()) if lab is not None else set()
-        primaries = set(grid.loc[grid["control_kind"] == "unknown", "sample_id"])
+        primaries = set(grid.loc[qc_controls.routine_mask(grid["control_kind"]), "sample_id"])
         workbook = self._team_qaqc_workbook(ctx)
         if workbook is not None:
             # Every id the journal did not type is a candidate - including ones the register
@@ -390,12 +392,7 @@ class Phase09SoilGrid(Phase):
         typed = qc_key.set_index("sample_id")["kind"]
         mask = grid["sample_id"].isin(typed.index)
         grid.loc[mask, "control_kind"] = grid.loc[mask, "sample_id"].map(typed)
-        self._controls = {
-            str(kind): int(count)
-            for kind, count in grid[grid["control_kind"] != "unknown"]["control_kind"]
-            .value_counts()
-            .items()
-        }
+        self._controls = qc_controls.control_counts(grid["control_kind"])
         self._primaries = self._grid_rows - sum(self._controls.values())
         self._insertion = qc_controls.insertion_rate(self._primaries, self._controls)
         return grid
@@ -441,7 +438,7 @@ class Phase09SoilGrid(Phase):
     def _validate(self, grid: pd.DataFrame, lab):
         """Validated assay table: ppm-standardised, censoring substituted under a stated rule."""
 
-        primaries = set(grid.loc[grid["control_kind"] == "unknown", "sample_id"])
+        primaries = set(grid.loc[qc_controls.routine_mask(grid["control_kind"]), "sample_id"])
         wide, tidy = soil_grid.validate_assays(lab, primaries)
         if lab is not None:
             self._assayed_primaries = int(tidy.loc[tidy["routine"], "sample_id"].nunique())
@@ -458,7 +455,7 @@ class Phase09SoilGrid(Phase):
         crm_rows = qc_key[qc_key["kind"] == "crm"]
         if crm_rows.empty:
             return None
-        tidy = lab.results[~lab.results["censored"] & ~lab.results["not_analysed"]]
+        tidy = lab.results[lab.results["element"].notna()].copy()
         merged = crm_rows.merge(tidy, on="sample_id")
         if merged.empty:
             return None
@@ -476,10 +473,10 @@ class Phase09SoilGrid(Phase):
             ]
             return suffix_matches[0] if len(suffix_matches) == 1 else code
 
-        measured = merged[["code", "element", "value_ppm"]].copy()
+        measured = merged.copy()
         measured["code"] = measured["code"].map(_canonical)
         assessment = qc_controls.crm_assessment(measured, certified)
-        return assessment[assessment["verdict"] != "NOT_CERTIFIED"]
+        return assessment
 
     def _duplicate_assessment(self, qc_key: pd.DataFrame, lab):
         if lab is None:
@@ -633,7 +630,7 @@ class Phase09SoilGrid(Phase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.unlink(missing_ok=True)
         located = points[points.geometry.notna()]
-        controls = located["control_kind"] != "unknown"
+        controls = ~qc_controls.routine_mask(located["control_kind"])
         vector_io.write_layer(located[~controls], path, layer="soil_sample_point", mode="w")
         if bool(controls.any()):
             vector_io.write_layer(located[controls], path, layer="qaqc_sample_point", mode="a")
@@ -776,7 +773,7 @@ class Phase09SoilGrid(Phase):
         self, ctx: RunContext, root: Path, assay_points: gpd.GeoDataFrame
     ) -> Path | None:
         located = assay_points[
-            assay_points.geometry.notna() & (assay_points["control_kind"] == "unknown")
+            assay_points.geometry.notna() & (qc_controls.routine_mask(assay_points["control_kind"]))
         ]
         if located.empty:
             self._notes.append("No georeferenced assayed sample; no spatial assay database.")
@@ -1101,8 +1098,13 @@ class Phase09SoilGrid(Phase):
         # verdicts themselves, and adverse rows demand a person - PASS would treat laboratory
         # QA/QC failures as passable, which the automation boundary prohibits.
         crm_decision, crm_note = _verdict_decision(
-            self._crm, "verdict", adverse=("WARNING", "FAIL"), absent="no verdict computed."
+            self._crm,
+            "verdict",
+            adverse=("WARNING", "FAIL", "UNASSESSABLE", "NOT_CERTIFIED"),
+            absent="no verdict computed.",
         )
+        if self._crm is not None and len(self._crm) and self._crm["verdict"].eq("FAIL").any():
+            crm_decision = Decision.FAIL
         report.add(
             "CRM performance assessed",
             "Blind standards judged against certificates on the 2SD/3SD ladder; adverse "

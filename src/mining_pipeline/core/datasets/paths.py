@@ -126,7 +126,11 @@ def windows_long_path(path: Path, *, resolve: bool = True) -> str:
     if os.name != "nt":
         return str(resolved)
     text = str(resolved)
-    return text if text.startswith(_EXTENDED_PREFIX) else _EXTENDED_PREFIX + text
+    if text.startswith(_EXTENDED_PREFIX):
+        return text
+    if text.startswith("\\\\"):
+        return _EXTENDED_PREFIX + "UNC\\" + text[2:]
+    return _EXTENDED_PREFIX + text
 
 
 def accessible_path(path: Path, *, resolve: bool = True) -> Path:

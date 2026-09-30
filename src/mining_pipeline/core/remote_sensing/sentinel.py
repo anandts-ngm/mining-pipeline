@@ -36,6 +36,13 @@ PRODUCT_KEYS = (
     "FerrousIndex_B12B08",
     "BrightnessIndex",
 )
+GEOLOGICAL_INDEX_PRODUCTS = (
+    "LithologyIndex_B11B12_B08B11_B04B03",
+    "IronOxideIndex_B04B02",
+    "FerricIndex_B11B08",
+    "ClaySWIRIndex_B11B12",
+    "FerrousIndex_B12B08",
+)
 
 # Sentinel-2 metadata uses zero-based physical-band identifiers rather than band names.
 _BAND_METADATA_IDS = {
@@ -406,11 +413,25 @@ def _build_products(arrays: Mapping[str, Any], inside):
     }
     if tuple(products) != PRODUCT_KEYS:
         raise AssertionError("Sentinel product declaration drifted from PRODUCT_KEYS")
+    for name in GEOLOGICAL_INDEX_PRODUCTS:
+        values, descriptions, binary_output = products[name]
+        products[name] = (
+            np.where(usable, values, np.nan).astype("float32"),
+            descriptions,
+            binary_output,
+        )
     return products, int(valid.sum())
 
 
 def _write_product(
-    path: Path, array, descriptions: Sequence[str], *, binary: bool, transform, epsg: int
+    path: Path,
+    array,
+    descriptions: Sequence[str],
+    *,
+    binary: bool,
+    transform,
+    epsg: int,
+    quality_mask_applied: bool = False,
 ):
     import numpy as np
     import rasterio
@@ -452,6 +473,11 @@ def _write_product(
                 validation_status="Support evidence only",
                 limitation="Not ore proof; requires field/lab validation",
             )
+            if quality_mask_applied:
+                dataset.update_tags(
+                    quality_mask_applied="true",
+                    quality_mask_basis="SCL, NDVI and NDWI usable-pixel screen",
+                )
         raster_writers.write_cog(
             plain,
             path,
@@ -503,6 +529,7 @@ def process_safe_archive(
             binary=binary,
             transform=transform,
             epsg=target_epsg,
+            quality_mask_applied=product in GEOLOGICAL_INDEX_PRODUCTS,
         )
         written.append(path)
         with rasterio.open(path) as dataset:

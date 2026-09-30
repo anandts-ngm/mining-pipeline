@@ -524,7 +524,9 @@ class Phase02RemoteSensing(Phase):
             source = self._received_alteration_vectors[0]
             spine_line = "received-alteration-mapping"
         else:
-            source = self._find_output("lith", suffix=".tif")
+            source = self._find_output("Sentinel2_LithologyIndex", suffix=".tif") or (
+                self._find_output("lith", suffix=".tif")
+            )
             if source is None:
                 self._anomaly_note = "skipped (no ASTER or Sentinel spectral candidate source)"
                 return
@@ -533,6 +535,8 @@ class Phase02RemoteSensing(Phase):
                     source,
                     target_epsg=ctx.config.target_epsg,
                     band_names=("B11/B12", "B08/B11", "B04/B03"),
+                    usable_mask=self._find_output("Sentinel2_UsablePixelMask", suffix=".tif"),
+                    require_usable_support=True,
                 )
             except Exception as exc:  # noqa: BLE001 - finding is retained for the phase gate
                 self._anomaly_note = f"skipped ({type(exc).__name__}: {str(exc)[:120]})"

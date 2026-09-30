@@ -45,6 +45,81 @@ def test_config_loads(project):
     assert current_dump["schema_version"] == CURRENT_CONFIG_SCHEMA_VERSION
 
 
+@pytest.mark.parametrize("field", ["evidence_group", "filename", "parent_file"])
+@pytest.mark.parametrize(
+    "unsafe",
+    [
+        "../outside",
+        r"..\outside",
+        "/outside",
+        "C:outside",
+        "..",
+        "NUL",
+        "trailing.",
+        "CON .txt",
+        "CONIN$",
+        "CONOUT$",
+    ],
+)
+def test_input_archive_names_are_portable_components(project, field, unsafe):
+    from mining_pipeline.config import InputRecord
+
+    _config, register, _work = project
+    values = register[0].model_dump()
+    values[field] = unsafe
+    with pytest.raises(ValueError, match="component"):
+        InputRecord.model_validate(values)
+
+
+def test_evidence_group_cannot_create_directories_outside_archive():
+    from mining_pipeline.config import EvidenceGroup
+
+    with pytest.raises(ValueError, match="component"):
+        EvidenceGroup(group_no=1, name="../outside", count=1)
+
+
+@pytest.mark.parametrize(
+    "contents", ["", "wrong,columns\n", "no,evidence_group,filename,file_type\n"]
+)
+def test_register_requires_valid_header_even_without_rows(tmp_path, contents):
+    from mining_pipeline.config import load_register
+
+    path = tmp_path / "register.csv"
+    path.write_text(contents, encoding="utf8")
+    with pytest.raises(ValueError, match="header"):
+        load_register(path)
+
+
+def test_valid_header_only_register_remains_a_declared_empty_inventory(tmp_path):
+    from mining_pipeline.config import load_register
+
+    path = tmp_path / "register.csv"
+    path.write_text("no,evidence_group,filename,file_type,primary_phase\n", encoding="utf8")
+    assert load_register(path) == []
+
+
+def test_deep_project_copy_does_not_share_nested_configuration(project):
+    config, _register, _work = project
+    copied = config.model_copy(deep=True)
+    copied.project.name = "Independent project"
+    copied.boundary.buffers_m.append(123456)
+    assert config.project.name != copied.project.name
+    assert 123456 not in config.boundary.buffers_m
+
+
+@pytest.mark.parametrize("area", ["kheseg_uul", "urtiin_gol"])
+def test_nergui_sampling_areas_use_the_full_licence_boundary(area):
+    from mining_pipeline.config import load_register
+
+    licence = load_config(Path("config/areas/nergui_undur.json"))
+    scoped = load_config(Path(f"config/areas/nergui_undur-{area}.json"))
+    assert scoped.boundary == licence.boundary
+    record = next(
+        r for r in load_register(scoped.register_path) if r.no == scoped.boundary.input_no
+    )
+    assert record.no == 1
+
+
 def test_buduunkhad_georeferenced_maps_are_project_inputs() -> None:
     config = load_config(Path("config/areas/buduunkhad.json"))
 

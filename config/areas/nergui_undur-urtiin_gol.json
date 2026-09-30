@@ -24,9 +24,6 @@
     "phase08_journal_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/3. Field Geology & Surface Sampling/01. Raw Data Collection/2026/03. Master Sample Register & Chain of Custody/Archive/NU26_all_sampling(08 28).xlsx",
     "phase09_journal_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/3. Field Geology & Surface Sampling/01. Raw Data Collection/2026/03. Master Sample Register & Chain of Custody/Archive/NU26_all_sampling(08 28).xlsx"
   },
-  "boundary": {
-    "input_no": 6
-  },
   "phase09_soil_grid": {
     "series_pattern": "^NU26-UT-\\d+-SS$"
   }

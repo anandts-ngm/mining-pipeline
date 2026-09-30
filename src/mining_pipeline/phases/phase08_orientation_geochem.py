@@ -228,12 +228,7 @@ class Phase08OrientationGeochem(Phase):
         self._heavy_rows = len(heavy)
         self._georeferenced = int((soil["easting"].notna() & soil["northing"].notna()).sum())
         self._regolith_classified = int(soil["regolith"].notna().sum())
-        self._controls = {
-            str(kind): int(count)
-            for kind, count in soil[soil["control_kind"] != "unknown"]["control_kind"]
-            .value_counts()
-            .items()
-        }
+        self._controls = qc_controls.control_counts(soil["control_kind"])
         primaries = self._soil_rows - sum(self._controls.values())
         self._insertion = qc_controls.insertion_rate(primaries, self._controls)
         return soil, stream, heavy
@@ -307,7 +302,7 @@ class Phase08OrientationGeochem(Phase):
                 f"{self._stream_assayed} of {len(stream)} registered sample(s)."
             )
         self._stream_rows = len(stream)
-        self._stream_routine = int(stream["control_kind"].isin(("field", "unknown")).sum())
+        self._stream_routine = int(qc_controls.routine_mask(stream["control_kind"]).sum())
         stream_ids = set(stream["sample_id"])
         related_certificates = [
             certificate
@@ -331,10 +326,10 @@ class Phase08OrientationGeochem(Phase):
                 ]
             }
             routine_ids = set(
-                stream.loc[stream["control_kind"].isin(("field", "unknown")), "sample_id"]
+                stream.loc[qc_controls.routine_mask(stream["control_kind"]), "sample_id"]
             )
             control_ids = set(
-                stream.loc[~stream["control_kind"].isin(("field", "unknown")), "sample_id"]
+                stream.loc[~qc_controls.routine_mask(stream["control_kind"]), "sample_id"]
             )
             self._stream_assayed = len(routine_ids & result_ids)
             self._stream_controls_measured = len(control_ids & result_ids)
@@ -393,7 +388,7 @@ class Phase08OrientationGeochem(Phase):
         wide["sample_id"] = wide["sample_code"].map(lambda v: sample_ids.normalise(str(v)))
         # Controls out: a CRM measured by both instruments correlates perfectly and says
         # nothing about the ground.
-        return wide[wide["control_kind"].isin(("field", "unknown"))]
+        return wide[qc_controls.routine_mask(wide["control_kind"])]
 
     def _read_lab(self, ctx: RunContext, soil):
         root = ctx.config.phase08_geochem_root
@@ -476,14 +471,14 @@ class Phase08OrientationGeochem(Phase):
         controls = soil[soil["control_kind"] == "crm"][["sample_id", "qa_qc"]]
         if controls.empty:
             return None
-        tidy = lab.results[~lab.results["censored"] & ~lab.results["not_analysed"]].copy()
+        tidy = lab.results[lab.results["element"].notna()].copy()
         tidy["sample_id"] = tidy["sample_id"].map(lambda v: sample_ids.normalise(str(v)))
         merged = controls.merge(tidy, on="sample_id")
         if merged.empty:
             return None
-        measured = merged.rename(columns={"qa_qc": "code"})[["code", "element", "value_ppm"]]
+        measured = merged.rename(columns={"qa_qc": "code"})
         assessment = qc_controls.crm_assessment(measured, certified)
-        return assessment[assessment["verdict"] != "NOT_CERTIFIED"]
+        return assessment
 
     # -- products -------------------------------------------------------------------------
 
@@ -501,7 +496,7 @@ class Phase08OrientationGeochem(Phase):
             spacing.to_excel(workbook, sheet_name="line_spacing", index=False)
             if self._insertion is not None:
                 self._insertion.to_excel(workbook, sheet_name="insertion_rates", index=False)
-            soil[soil["control_kind"] != "unknown"].to_excel(
+            soil[~qc_controls.routine_mask(soil["control_kind"])].to_excel(
                 workbook, sheet_name="qaqc_samples", index=False
             )
         return path
@@ -540,7 +535,7 @@ class Phase08OrientationGeochem(Phase):
             )
         )
         path.unlink(missing_ok=True)
-        controls = frame["control_kind"] != "unknown"
+        controls = ~qc_controls.routine_mask(frame["control_kind"])
         vector_io.write_layer(frame[~controls], path, layer="soil_sample_point", mode="w")
         if bool(controls.any()):
             vector_io.write_layer(frame[controls], path, layer="qaqc_sample_point", mode="a")
@@ -918,8 +913,14 @@ class Phase08OrientationGeochem(Phase):
             "Laboratory CRM recovery assessed",
             "Certified standards measured by the laboratory are judged against certificates.",
             decision=(
-                Decision.PASS
-                if self._crm_lab is not None and len(self._crm_lab)
+                Decision.FAIL
+                if self._crm_lab is not None
+                and len(self._crm_lab)
+                and self._crm_lab["verdict"].eq("FAIL").any()
+                else Decision.PASS
+                if self._crm_lab is not None
+                and len(self._crm_lab)
+                and self._crm_lab["verdict"].eq("PASS").all()
                 else Decision.PENDING
             ),
             note=(

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from mining_pipeline.config import InputRecord
 from mining_pipeline.core.datasets import paths
 from mining_pipeline.core.datasets.registers import read_checksum_register_csv
@@ -14,6 +16,18 @@ def _ctx(config, register, *, dry_run=False, override=False):
     return RunContext(
         config=config, register=register, run_id="test00", dry_run=dry_run, override=override
     )
+
+
+def test_archive_rejects_escaping_destination_before_copying(raw_archive):
+    config, register, _raw_root = raw_archive
+    altered = register[0].model_copy(update={"evidence_group": "../outside-archive"})
+    ctx = _ctx(config, [altered, *register[1:]])
+    victim = ctx.phase_dir("00").parent / "outside-archive" / altered.filename
+    victim.parent.mkdir(parents=True)
+    victim.write_bytes(b"unrelated original")
+    with pytest.raises(ValueError, match="archive|component"):
+        Phase00Archive().run(ctx)
+    assert victim.read_bytes() == b"unrelated original"
 
 
 def test_phase00_real_run(raw_archive):

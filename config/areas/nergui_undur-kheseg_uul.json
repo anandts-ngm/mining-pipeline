@@ -26,8 +26,5 @@
   },
   "phase09_soil_grid": {
     "series_pattern": "^NU26-HU-\\d+-SS$"
-  },
-  "boundary": {
-    "input_no": 6
   }
 }

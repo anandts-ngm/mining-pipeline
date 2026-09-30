@@ -173,6 +173,9 @@ def _echo_manifest(manifest, runs_root: Path) -> None:
         typer.echo(f"\nStopped at phase {manifest.stopped_at}.")
     typer.echo(f"\nManifest: {runs_root / manifest.run_id / 'run_manifest.json'}")
     typer.echo(f"Log:      {runs_root / manifest.run_id / 'logs' / 'run.log'}")
+    if manifest.error:
+        typer.secho(f"Run failed: {manifest.error}", fg="red", err=True)
+        raise typer.Exit(2)
 
 
 def _curate_and_upload_results(
@@ -2795,13 +2798,18 @@ def publish_deliverables(
     label = label or datetime.now().strftime("%Y%m%dT%H%M%S")
     source_runs: dict[str, str] = {}
     for selector in source_run or []:
-        phase_id, separator, run_id = selector.partition("=")
-        if separator != "=" or phase_id not in _PHASE_IDS or not run_id or phase_id in source_runs:
+        phase_id, separator, source_run_id = selector.partition("=")
+        if (
+            separator != "="
+            or phase_id not in _PHASE_IDS
+            or not source_run_id
+            or phase_id in source_runs
+        ):
             typer.secho(
                 "Each --source-run must be a unique registered PHASE=RUN_ID selector.", fg="red"
             )
             raise typer.Exit(2)
-        source_runs[phase_id] = run_id
+        source_runs[phase_id] = source_run_id
     try:
         result = do_publish(
             cfg.output_root,
@@ -3024,9 +3032,6 @@ def run(
         typer.secho(str(exc), fg="red")
         raise typer.Exit(2) from exc
     _echo_manifest(manifest, cfg.runs_root)
-    if manifest.error:
-        typer.secho(f"Run failed: {manifest.error}", fg="red", err=True)
-        raise typer.Exit(2)
     if not manifest.dry_run and (
         cfg.results_mirror_root is not None or cfg.results_upload_root is not None
     ):

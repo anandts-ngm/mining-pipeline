@@ -197,10 +197,12 @@ def _uniquely_named(layer: DeliveredLayer, source: Path, taken: set[str]) -> Del
     if layer.name not in taken:
         return layer
     tag = sanitize_layer_name(source.stem, source.stem)[:24].strip("_")
-    candidate = f"{layer.name}_{tag}"[:60].rstrip("_")
+    ending = f"_{tag}"
+    candidate = f"{layer.name[: 60 - len(ending)]}{ending}"
     suffix = 2
     while candidate in taken:
-        candidate = f"{layer.name}_{tag}_{suffix}"[:60].rstrip("_")
+        ending = f"_{tag}_{suffix}"
+        candidate = f"{layer.name[: 60 - len(ending)]}{ending}"
         suffix += 1
     return dataclasses.replace(layer, name=candidate)
 

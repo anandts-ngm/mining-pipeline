@@ -15,8 +15,8 @@ from mining_pipeline.core.execution_policy import ExecutionMode, legacy_executio
 
 PUBLICATION_MANIFEST_FORMAT_VERSION: Final[Literal["1.2.0"]] = "1.2.0"
 SUPPORTED_PUBLICATION_MANIFEST_FORMAT_VERSIONS: Final = frozenset({"1.1.0", "1.2.0"})
-QGZ_FLAT_DATASOURCE_REWRITE: Final[Literal["qgz-flat-datasource-rewrite-v1"]] = (
-    "qgz-flat-datasource-rewrite-v1"
+QGZ_FLAT_DATASOURCE_REWRITE: Final[Literal["qgz-flat-datasource-rewrite-v2"]] = (
+    "qgz-flat-datasource-rewrite-v2"
 )
 AGGREGATION_NOTICE: Final[
     Literal[
@@ -30,7 +30,9 @@ AGGREGATION_NOTICE: Final[
 
 PublicationStatus = Literal["PROVISIONAL", "HUMAN_REVIEW_PENDING", "APPROVED"]
 SourceBindingMode = Literal["SHA256_BOUND", "LEGACY_PATH_ONLY"]
-TransformationIdentifier = Literal["qgz-flat-datasource-rewrite-v1"]
+TransformationIdentifier = Literal[
+    "qgz-flat-datasource-rewrite-v1", "qgz-flat-datasource-rewrite-v2"
+]
 
 
 def phase_package_tag(relative: PurePath) -> str:

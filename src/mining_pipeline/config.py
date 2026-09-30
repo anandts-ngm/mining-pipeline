@@ -6,6 +6,7 @@ import csv
 import os
 import re
 from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
@@ -48,6 +49,22 @@ PHASE11_MAGNETIC_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE11_MAGNETIC_SOURCE_ROOT
 #: would force each of them to be spelled one way on disk and another way everywhere else.
 _PROJECT_SLUG = re.compile(r"^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$")
 
+
+def _portable_component(value: str) -> str:
+    reserved = re.fullmatch(
+        r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³]",
+        value.split(".")[0].rstrip(" ").upper(),
+    )
+    if (
+        not value
+        or value.rstrip(" .") != value
+        or reserved
+        or any(ord(char) < 32 or char in '<>:"/\\|?*' for char in value)
+    ):
+        raise ValueError("must be one safe portable path component")
+    return value
+
+
 # --------------------------------------------------------------------------- #
 # Register model
 # --------------------------------------------------------------------------- #
@@ -77,6 +94,16 @@ class InputRecord(BaseModel):
     #: another licence's routing and per-band tuning by coincidence. Stating the role here is the
     #: register saying what a file is for; blank leaves the legacy numbering in charge.
     processing_role: str = ""
+
+    @field_validator("evidence_group", "filename")
+    @classmethod
+    def _archive_component(cls, value: str) -> str:
+        return _portable_component(value)
+
+    @field_validator("parent_file")
+    @classmethod
+    def _parent_component(cls, value: str) -> str:
+        return _portable_component(value) if value else value
 
     @field_validator("primary_phase", mode="before")
     @classmethod
@@ -436,6 +463,11 @@ class EvidenceGroup(BaseModel):
     name: str
     count: int
 
+    @field_validator("name")
+    @classmethod
+    def _archive_component(cls, value: str) -> str:
+        return _portable_component(value)
+
 
 class GpkgLayer(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -662,8 +694,9 @@ class ProjectConfig(BaseModel):
         update: Mapping[str, object] | None = None,
         deep: bool = False,
     ) -> Self:
-        del deep
         values = {name: object.__getattribute__(self, name) for name in type(self).model_fields}
+        if deep:
+            values = deepcopy(values)
         if update:
             for key, value in update.items():
                 if key not in type(self).model_fields:
@@ -1079,6 +1112,10 @@ def load_register(path: Path) -> list[InputRecord]:
     records: list[InputRecord] = []
     with path.open(encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f)
+        required = {"no", "evidence_group", "filename", "file_type", "primary_phase"}
+        header = reader.fieldnames or []
+        if not required.issubset(header) or len(header) != len(set(header)):
+            raise ValueError(f"Input register has an invalid or missing header: {path}")
         for row in reader:
             records.append(
                 InputRecord(

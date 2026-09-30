@@ -6,6 +6,7 @@ import json
 import shutil
 from dataclasses import asdict, replace
 from pathlib import Path
+from typing import cast
 
 import geopandas as gpd
 import numpy as np
@@ -94,7 +95,7 @@ def _scopes(frames, settings, dem):
             air, frames["survey_coverage"], settings
         )
     ground = frames["ground_magnetic_observations"]
-    if ground is not None and len(ground):
+    if settings.invert_ground_survey and ground is not None and len(ground):
         ground = inversion.ground_inversion_frame(ground, dem_path=dem, settings=settings)
         ground_scopes, ground_skipped = inversion._ground_inversion_scopes(
             ground, frames["ground_magnetic_coverage"], settings
@@ -113,6 +114,18 @@ def refresh(campaign: Path, *, previous: Path | None, dem: Path, maximum_observa
         depth_of_investigation=True,
         inversion_observation_selection="block",
     )
+    # Preparation or product rebuilding can fail before the numerical solver starts.
+    document["checks"]["inversion_completed"] = False
+    if document.get("stage") in {"INVERSION_READY", "INTEGRATED"}:
+        document["stage"] = "INTERPRETATION_READY"
+    document["metrics"]["inversion_scopes"] = 0
+    document["inversion_refresh"] = []
+    document["data_gaps"] = [
+        gap
+        for gap in document.get("data_gaps", [])
+        if not gap.startswith("Inversion refresh incomplete:")
+    ] + ["Inversion refresh incomplete: refresh in progress."]
+    manifest_path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     air = frames["magnetic_observations_10hz"]
     if air is not None and len(air) and document["status"].startswith("PROVISIONAL"):
         from mining_pipeline.engine.workflows.magnetics import _provisional_inversion_uncertainty
@@ -224,8 +237,10 @@ def refresh(campaign: Path, *, previous: Path | None, dem: Path, maximum_observa
     (Path(campaign) / "Inversion_Refresh.json").write_text(
         json.dumps(decisions, indent=2) + "\n", encoding="utf-8"
     )
+    document["inversion_refresh"] = decisions
+    manifest_path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     if selected:
-        _, metrics = inversion.run_inversions(
+        outputs, metrics = inversion.run_inversions(
             frames["magnetic_observations_10hz"],
             None,
             Path(campaign) / "inversion",
@@ -248,25 +263,46 @@ def refresh(campaign: Path, *, previous: Path | None, dem: Path, maximum_observa
             },
         )
         document["metrics"].update(metrics)
+        output_directories = {Path(output).parent.resolve() for output in outputs}
         for decision in decisions:
             if decision["scope"] in selected:
-                decision["action"] = "REINVERTED"
+                scope_dir = Path(campaign) / "inversion" / cast(str, decision["scope"])
+                completed = scope_dir.resolve() in output_directories and cache.verified_scope(
+                    scope_dir,
+                    prepared_sha256=cast(str, decision["prepared_sha256"]),
+                    identity=identity,
+                )
+                decision["action"] = "REINVERTED" if completed else "NOT_COMPLETED"
     (Path(campaign) / "Inversion_Refresh.json").write_text(
         json.dumps(decisions, indent=2) + "\n", encoding="utf-8"
     )
     if old_settings is not None:
         _carry_reused_metrics(document, old_document, decisions)
+    completed_count = sum(d["action"] in {"REUSED", "REINVERTED"} for d in decisions)
+    completed = bool(decisions) and completed_count == len(decisions)
     document["metrics"].update(
         inversion_mode=settings.inversion_mode,
-        inversion_scopes=len(decisions),
+        inversion_scopes=completed_count,
         inversion_skipped_blocks=",".join(skipped_blocks),
     )
     document["settings"] = asdict(settings)
     document["data_gaps"] = [
-        gap for gap in document.get("data_gaps", []) if not gap.startswith("No inversion was run:")
+        gap
+        for gap in document.get("data_gaps", [])
+        if not gap.startswith("Inversion refresh incomplete:")
+        and not (completed_count and gap.startswith("No inversion was run:"))
     ]
-    document["checks"]["inversion_completed"] = True
-    document["stage"] = "INVERSION_READY"
+    if not completed:
+        reason = (
+            "no eligible scopes"
+            if not decisions
+            else "no verified completion for "
+            + ", ".join(cast(str, d["scope"]) for d in decisions if d["action"] == "NOT_COMPLETED")
+        )
+        document["data_gaps"].append(f"Inversion refresh incomplete: {reason}.")
+    document["checks"]["inversion_completed"] = completed
+    if completed:
+        document["stage"] = "INVERSION_READY"
     document["inversion_refresh"] = decisions
     manifest_path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     return decisions

@@ -84,27 +84,42 @@ def _pivot(results: pd.DataFrame) -> pd.DataFrame:
     to be compared, not averaged into the thing it checks.
     """
 
+    import numpy as np
     import pandas as pd
 
     frame = results[results["element"].notna()].copy()
-    frame["rank"] = frame["not_analysed"].astype(int) * 2 + frame["censored"].astype(int)
-    frame = frame.sort_values(["sample_id", "element", "rank"])
-    first = frame.groupby(["sample_id", "element"], as_index=False).first()
+    frame["value_ppm"] = pd.to_numeric(frame["value_ppm"], errors="coerce")
+    if "over_limit" not in frame:
+        frame["over_limit"] = False
+    frame["not_analysed"] = frame["not_analysed"] | ~np.isfinite(frame["value_ppm"])
+    frame["rank"] = frame["not_analysed"].astype(int) * 2 + (
+        frame["censored"] | frame["over_limit"]
+    ).astype(int)
+    frame = frame.sort_values(["sample_id", "element", "rank"], kind="stable")
+    # Keep one complete analytical row: groupby.first can combine one row's value with
+    # another row's qualifier when any of its fields is missing.
+    first = frame.drop_duplicates(["sample_id", "element"])
     values = first.pivot(index="sample_id", columns="element", values="value_ppm")
     censored = first.pivot(index="sample_id", columns="element", values="censored")
+    over_limit = first.pivot(index="sample_id", columns="element", values="over_limit")
     missing = first.pivot(index="sample_id", columns="element", values="not_analysed")
-    censored = censored.fillna(False).astype(bool) | missing.fillna(True).astype(bool)
     return pd.concat(
-        {"value": values, "censored": censored.rename(columns=lambda c: c)}, axis=1
+        {
+            "value": values,
+            "censored": censored.fillna(False).astype(bool),
+            "over_limit": over_limit.fillna(False).astype(bool),
+            "missing": missing.fillna(True).astype(bool),
+        },
+        axis=1,
     ).sort_index()
 
 
 def fractionation_table(results: pd.DataFrame) -> pd.DataFrame:
     """Per sample: each ratio, whether it is measured or a bound, and the indicator contents.
 
-    ``<ratio>`` is the number, ``<ratio>_measured`` says both terms were measured, and
-    ``<ratio>_bound`` is ``"lower"`` when a censored denominator means the true ratio is larger
-    (and ``"upper"`` for a censored numerator), so a reader never mistakes a limit for a value.
+    ``<ratio>_measured`` requires two exact values. ``<ratio>_bound`` records a safe upper or
+    lower bound, including overrange measurements. Two limits in the same direction leave
+    the ratio indeterminate; no finite ratio is reported for that pair.
     """
 
     import numpy as np
@@ -112,29 +127,31 @@ def fractionation_table(results: pd.DataFrame) -> pd.DataFrame:
 
     wide = _pivot(results)
     value, censored = wide["value"], wide["censored"]
+    over_limit, missing = wide["over_limit"], wide["missing"]
     table = pd.DataFrame(index=value.index)
     for spec in RATIOS:
         if spec.numerator not in value.columns or spec.denominator not in value.columns:
             continue
         top, bottom = value[spec.numerator], value[spec.denominator]
-        ratio = top / bottom.replace(0.0, np.nan)
-        top_bounded = censored.get(spec.numerator, pd.Series(False, index=value.index))
-        bottom_bounded = censored.get(spec.denominator, pd.Series(False, index=value.index))
-        measured = ratio.notna() & ~top_bounded & ~bottom_bounded
+        valid = ~missing[spec.numerator] & ~missing[spec.denominator] & top.ge(0) & bottom.gt(0)
+        ratio = (top / bottom.replace(0.0, np.nan)).where(valid)
+        top_left, bottom_left = censored[spec.numerator], censored[spec.denominator]
+        top_right, bottom_right = over_limit[spec.numerator], over_limit[spec.denominator]
+        measured = valid & ~top_left & ~bottom_left & ~top_right & ~bottom_right
         bound = pd.Series(pd.NA, index=value.index, dtype="object")
-        # A censored denominator holds the limit, so the true denominator is smaller and the
-        # true ratio larger: the computed number is a lower bound on it.
-        bound[bottom_bounded & ratio.notna()] = "lower"
-        bound[top_bounded & ratio.notna()] = "upper"
+        bound[valid & (top_right | bottom_left)] = "lower"
+        bound[valid & (top_left | bottom_right)] = "upper"
+        indeterminate = valid & ((top_left & bottom_left) | (top_right & bottom_right))
+        bound[indeterminate] = "indeterminate"
+        ratio = ratio.mask(indeterminate)
         table[spec.name] = ratio
         table[f"{spec.name}_measured"] = measured
         table[f"{spec.name}_bound"] = bound
     for element in INDICATORS:
         if element in value.columns:
-            table[f"{element}_ppm"] = value[element]
-            table[f"{element}_censored"] = censored.get(
-                element, pd.Series(False, index=value.index)
-            )
+            table[f"{element}_ppm"] = value[element].where(~missing[element])
+            table[f"{element}_censored"] = censored[element]
+            table[f"{element}_over_limit"] = over_limit[element]
     return table
 
 
@@ -159,11 +176,12 @@ def screen_pegmatites(results: pd.DataFrame) -> FractionationScreen:
             .replace([np.inf, -np.inf], np.nan)
             .dropna()
         )
-        bounded = int(table[spec.name].notna().sum() - len(measured))
+        bounded = int(table[f"{spec.name}_bound"].isin(("lower", "upper")).sum())
         passing = int((measured < spec.fertile_below).sum())
         summary[spec.name] = {
             "measured": len(measured),
             "bounded": bounded,
+            "indeterminate": int(table[f"{spec.name}_bound"].eq("indeterminate").sum()),
             "median": float(measured.median()) if len(measured) else None,
             "minimum": float(measured.min()) if len(measured) else None,
             "fertile_below": spec.fertile_below,
@@ -177,7 +195,9 @@ def screen_pegmatites(results: pd.DataFrame) -> FractionationScreen:
     for element in INDICATORS:
         column = f"{element}_ppm"
         if column in table:
-            measured_only = table.loc[~table[f"{element}_censored"], column].dropna()
+            measured_only = table.loc[
+                ~table[f"{element}_censored"] & ~table[f"{element}_over_limit"], column
+            ].dropna()
             indicator_max[element] = float(measured_only.max()) if len(measured_only) else None
 
     lithium = indicator_max.get("Li") or 0.0
@@ -284,8 +304,9 @@ def write_fractionation_screen(
                 "ratios": screen.summary,
                 "indicator_max_ppm": screen.indicator_max_ppm,
                 "censoring_note": (
-                    "a ratio whose denominator was reported below detection is a lower bound on "
-                    "the true ratio, never a measurement, and is excluded from the fertile counts"
+                    "only ratios of two exact results enter measured fertile counts; lower and "
+                    "upper limits propagate to ratio bounds, and two limits in the same direction "
+                    "leave the ratio indeterminate"
                 ),
             },
             indent=2,

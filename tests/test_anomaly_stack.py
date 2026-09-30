@@ -56,7 +56,7 @@ def test_anomaly_stack_reports_agreement_without_inventing_a_score(tmp_path):
     """
 
     anomaly = box(ORIGIN_X, ORIGIN_Y - 200, ORIGIN_X + 200, ORIGIN_Y)
-    classes = np.full((40, 40), 4, dtype="int16")
+    classes = np.full((40, 40), 3, dtype="int16")
     lineaments = _frame(
         [LineString([(ORIGIN_X - 50, ORIGIN_Y - 100), (ORIGIN_X + 250, ORIGIN_Y - 100)])]
     )
@@ -72,7 +72,8 @@ def test_anomaly_stack_reports_agreement_without_inventing_a_score(tmp_path):
     assert len(out) == 1
     row = out.iloc[0]
     assert row["anomaly_id"] == "RS-ANOM-00001"
-    assert row["aster_indices_agreeing"] == 4
+    assert row["aster_support_class_code"] == 3
+    assert out["aster_indices_agreeing"].isna().all()
     assert row["aster_support_class"] == "High"
     assert row["lineaments_crossing"] == 1
     assert row["exposure_fraction"] == pytest.approx(0.5, abs=0.01)

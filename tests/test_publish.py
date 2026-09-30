@@ -494,6 +494,9 @@ def test_publish_flattens_qgz_datasources(tmp_path):
         / "08_Master_QGIS_Project_Setup"
         / "XV-023222_Buduunkhad_Master_QGIS_Project.qgz"
     )
+    boundary = qgz.parent.parent / "05_KMZ_KML_to_GPKG" / "boundary.gpkg"
+    boundary.parent.mkdir(parents=True)
+    boundary.write_bytes(b"boundary dataset")
     write_layered_qgz(
         qgz,
         epsg=32647,
@@ -512,11 +515,92 @@ def test_publish_flattens_qgz_datasources(tmp_path):
     published = next(p for p in result.files if p.suffix == ".qgz")
     entries = read_qgz_layers(published)
     assert entries[0]["datasource"] == "./boundary.gpkg|layername=license_boundary"
-    recorded = load_publication_manifest(result.dest).phases[0].outputs[0]
+    recorded = next(
+        output
+        for output in load_publication_manifest(result.dest).phases[0].outputs
+        if output.path.endswith(".qgz")
+    )
     assert recorded.source_sha256 == hashlib.sha256(qgz.read_bytes()).hexdigest()
     assert recorded.sha256 == hashlib.sha256(published.read_bytes()).hexdigest()
     assert recorded.source_sha256 != recorded.sha256
-    assert recorded.transformation_id == "qgz-flat-datasource-rewrite-v1"
+    assert recorded.transformation_id == "qgz-flat-datasource-rewrite-v2"
+
+
+@pytest.mark.parametrize("cross_phase", [False, True])
+def test_published_qgis_layers_resolve_to_selected_artifacts(tmp_path, cross_phase):
+    from mining_pipeline.core.datasets.paths import PHASE_DIRS
+    from mining_pipeline.products.qgis_project import QgzLayer, read_qgz_layers, write_layered_qgz
+
+    out = tmp_path / "out"
+    qgz = out / PHASE_DIRS["03"] / "project" / "interpretation.qgz"
+    source_phase = "02" if cross_phase else "03"
+    data = out / PHASE_DIRS[source_phase] / "support" / "evidence.gpkg"
+    data.parent.mkdir(parents=True)
+    data.write_bytes(b"selected evidence")
+    qgz.parent.mkdir(parents=True)
+    write_layered_qgz(
+        qgz,
+        epsg=32647,
+        title="Cross-phase evidence",
+        layers=[
+            QgzLayer(
+                name="evidence", source=f"{data.as_posix()}|layername=evidence", geometry="Polygon"
+            )
+        ],
+    )
+    runs = tmp_path / "runs"
+    _bind_publication_outputs(runs, out)
+    result = publish(out, tmp_path / "drive", "mapped", runs_root=runs)
+    published = next(p for p in result.files if p.suffix == ".qgz")
+    datasource = read_qgz_layers(published)[0]["datasource"]
+    path_part, suffix = datasource.split("|", 1)
+    assert suffix == "layername=evidence"
+    assert (
+        published.parent / path_part
+    ).resolve() == result.dest / f"Phase{source_phase}" / data.name
+    assert (published.parent / path_part).read_bytes() == data.read_bytes()
+
+
+def test_publish_rejects_qgis_layer_missing_from_package(tmp_path):
+    from mining_pipeline.core.datasets.paths import PHASE_DIRS
+    from mining_pipeline.products.qgis_project import QgzLayer, write_layered_qgz
+
+    out = tmp_path / "out"
+    qgz = out / PHASE_DIRS["03"] / "project.qgz"
+    qgz.parent.mkdir(parents=True)
+    write_layered_qgz(
+        qgz,
+        epsg=32647,
+        title="Missing layer",
+        layers=[
+            QgzLayer(name="missing", source="./missing.gpkg|layername=boundary", geometry="Polygon")
+        ],
+    )
+    runs = tmp_path / "runs"
+    _bind_publication_outputs(runs, out)
+    with pytest.raises(PublishError, match="datasource.*published|published.*datasource"):
+        publish(out, tmp_path / "drive", "missing", runs_root=runs)
+
+
+def test_publish_preserves_explicit_remote_qgis_basemap(tmp_path):
+    from mining_pipeline.core.datasets.paths import PHASE_DIRS
+    from mining_pipeline.products.qgis_project import QgzLayer, read_qgz_layers, write_layered_qgz
+
+    out = tmp_path / "out"
+    qgz = out / PHASE_DIRS["10"] / "project.qgz"
+    qgz.parent.mkdir(parents=True)
+    uri = "type=xyz&zmin=0&zmax=19&url=https://example.invalid/{z}/{x}/{y}.png"
+    write_layered_qgz(
+        qgz,
+        epsg=32649,
+        title="Configured remote basemap",
+        layers=[QgzLayer(name="basemap", source=uri, provider="wms", geometry="Raster")],
+    )
+    runs = tmp_path / "runs"
+    _bind_publication_outputs(runs, out)
+    result = publish(out, tmp_path / "drive", "remote", runs_root=runs)
+    published = next(p for p in result.files if p.suffix == ".qgz")
+    assert read_qgz_layers(published)[0]["datasource"] == uri
 
 
 def test_publish_refuses_existing_nonempty_label(tmp_path):

@@ -25,6 +25,52 @@ from mining_pipeline.pipeline import RunManifest
 runner = CliRunner()
 
 
+@pytest.mark.parametrize("command", [["run", "--only", "00"], ["phase00"]])
+def test_failed_run_manifest_is_a_cli_failure(project, monkeypatch, command):
+    _config, _register, work = project
+    manifest = RunManifest(
+        run_id="failed-computation",
+        started_at="2026-09-30T00:00:00+00:00",
+        dry_run=False,
+        override=False,
+        selected_phases=["00"],
+        error="Synthetic processing failure",
+    )
+    monkeypatch.setattr("mining_pipeline.cli.run_pipeline", lambda *args, **kwargs: manifest)
+    result = runner.invoke(app, [*command, "--config", str(work / "config/areas/buduunkhad.json")])
+    assert result.exit_code == 2
+    assert manifest.error in result.output
+
+
+def test_publish_phase_selectors_do_not_supply_a_whole_run(project, monkeypatch):
+    from mining_pipeline.engine.storage.storage_roots import PUBLISH_ROOT_ENV
+
+    _config, _register, work = project
+    monkeypatch.setenv(PUBLISH_ROOT_ENV, str(work / "publication"))
+    received = {}
+
+    def publish_stub(*args, **kwargs):
+        received.update(kwargs)
+        return SimpleNamespace(files=(), dest=work / "publication", skipped_working_copies=0)
+
+    monkeypatch.setattr("mining_pipeline.engine.publication.publish.publish", publish_stub)
+    result = runner.invoke(
+        app,
+        [
+            "publish",
+            "--config",
+            str(work / "config/areas/buduunkhad.json"),
+            "--source-run",
+            "00=first",
+            "--source-run",
+            "01=second",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert received["source_runs"] == {"00": "first", "01": "second"}
+    assert received["run_id"] is None
+
+
 def _assert_mirrored_under_the_storage_slug(mirror_root: Path) -> None:
     """The mirror directory is the lowercase storage slug, checked case-exactly.
 

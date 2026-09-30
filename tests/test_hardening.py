@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
@@ -51,6 +52,15 @@ def test_extended_length_path():
     else:
         # no-op off Windows
         assert "?" not in winpath.extended_length_path("/tmp/x")
+
+
+@pytest.mark.skipif(not winpath.is_windows(), reason="Windows UNC path spelling")
+def test_windows_long_path_preserves_unc_share():
+    from mining_pipeline.core.datasets.paths import windows_long_path
+
+    assert windows_long_path(Path(r"\\server\share\folder\file.tif"), resolve=False) == (
+        r"\\?\UNC\server\share\folder\file.tif"
+    )
 
 
 # --------------------------------------------------------------------------- #

@@ -173,12 +173,7 @@ class Phase07RockChipSampling(Phase):
                 "because an empty one would read as a surveyed result."
             )
         self._georeferenced = int((journal["easting"].notna() & journal["northing"].notna()).sum())
-        self._journal_controls = {
-            str(kind): int(count)
-            for kind, count in rock[rock["control_kind"] != "unknown"]["control_kind"]
-            .value_counts()
-            .items()
-        }
+        self._journal_controls = qc_controls.control_counts(rock["control_kind"])
         self._duplicate_conflicts = _duplicate_ids_at_distinct_places(journal)
         for conflict in self._duplicate_conflicts:
             self._notes.append(
@@ -252,7 +247,7 @@ class Phase07RockChipSampling(Phase):
             possible_alias = submission["sample_id"].map(
                 lambda value: value.endswith("RC") and value[:-2] in journal_ids
             )
-            declared_control = ~submission["control_kind"].isin(("unknown", "field"))
+            declared_control = ~qc_controls.routine_mask(submission["control_kind"])
             excluded = int((~(exact | possible_alias | declared_control)).sum())
             submission = submission[exact | possible_alias | declared_control].drop_duplicates(
                 "sample_id", keep="first"
@@ -274,13 +269,8 @@ class Phase07RockChipSampling(Phase):
                     f"submission identifier(s) {rendered} differ from the journal only by an "
                     "attached RC suffix; retained as unmatched rather than silently rewritten."
                 )
-        self._submission_controls = {
-            str(kind): int(count)
-            for kind, count in submission[submission["control_kind"] != "unknown"]["control_kind"]
-            .value_counts()
-            .items()
-        }
-        primaries = int((submission["control_kind"].isin(("unknown", "field"))).sum())
+        self._submission_controls = qc_controls.control_counts(submission["control_kind"])
+        primaries = int((qc_controls.routine_mask(submission["control_kind"])).sum())
         self._insertion = qc_controls.insertion_rate(primaries, self._submission_controls)
         return submission
 
@@ -417,7 +407,7 @@ class Phase07RockChipSampling(Phase):
             )
         )
         path.unlink(missing_ok=True)
-        controls = frame["control_kind"] != "unknown"
+        controls = ~qc_controls.routine_mask(frame["control_kind"])
         vector_io.write_layer(frame[~controls], path, layer="rockchip_sample_point", mode="w")
         if bool(controls.any()):
             vector_io.write_layer(frame[controls], path, layer="qaqc_sample_point", mode="a")
@@ -466,9 +456,9 @@ class Phase07RockChipSampling(Phase):
         with pd.ExcelWriter(path) as workbook:
             if self._insertion is not None:
                 self._insertion.to_excel(workbook, sheet_name="insertion_rates", index=False)
-            controls = submission[submission["control_kind"] != "unknown"]
+            controls = submission[~qc_controls.routine_mask(submission["control_kind"])]
             controls.to_excel(workbook, sheet_name="submission_controls", index=False)
-            journal[journal["control_kind"] != "unknown"].to_excel(
+            journal[~qc_controls.routine_mask(journal["control_kind"])].to_excel(
                 workbook, sheet_name="journal_controls", index=False
             )
             pd.DataFrame([record.__dict__ for record in certified]).to_excel(
@@ -505,7 +495,10 @@ class Phase07RockChipSampling(Phase):
                     submission.groupby(submission["batch"].fillna("unbatched"))
                     .agg(
                         samples=("sample_id", "size"),
-                        controls=("control_kind", lambda s: int((s != "unknown").sum())),
+                        controls=(
+                            "control_kind",
+                            lambda s: int((~qc_controls.routine_mask(s)).sum()),
+                        ),
                     )
                     .reset_index(names="batch")
                 )

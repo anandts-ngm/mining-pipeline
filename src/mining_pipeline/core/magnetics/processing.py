@@ -693,19 +693,16 @@ def _observation_frame(frame, target_epsg):
 
 
 def _sample_raster(path: Path, points) -> np.ndarray:
-    import rasterio
-    from pyproj import Transformer
+    from mining_pipeline.core.terrain.terrain_sampling import RasterTerrain
 
-    with rasterio.open(path) as source:
-        coordinates = np.column_stack((points.geometry.x, points.geometry.y))
-        if source.crs != points.crs:
-            transformer = Transformer.from_crs(points.crs, source.crs, always_xy=True)
-            x, y = transformer.transform(coordinates[:, 0], coordinates[:, 1])
-            coordinates = np.column_stack((x, y))
-        values = np.array([item[0] for item in source.sample(coordinates)], dtype=float)
-        if source.nodata is not None:
-            values[np.isclose(values, source.nodata)] = np.nan
-    return values
+    if points.crs is None:
+        raise ValueError("magnetic observation CRS is missing")
+    epsg = points.crs.to_epsg()
+    if epsg is None:
+        points = points.to_crs(4326)
+        epsg = 4326
+    terrain = RasterTerrain(path, epsg=epsg, fallback=np.nan)
+    return terrain(points.geometry.x.to_numpy(float), points.geometry.y.to_numpy(float))
 
 
 def _wmm_field(observations) -> _WmmField:

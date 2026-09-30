@@ -803,7 +803,8 @@ def overlaps_with_sections(
     intersection the two dimensionalities share.
     """
 
-    xs, ys, zs = _axis_centres(origin, cell, shape)
+    lower = np.asarray(origin, dtype=float)
+    upper = lower + cell * np.asarray(shape[::-1])
     found: list[TargetOverlap] = []
     for body in volume:
         mask = masks.get(body.target_id)
@@ -817,10 +818,18 @@ def overlaps_with_sections(
             north = np.asarray(cells["northing"], dtype=float)
             elevation = np.asarray(cells["elevation_m"], dtype=float)
             along = np.asarray(cells["along_m"], dtype=float)
-            ix = np.clip(np.searchsorted(xs, east) - 0, 0, len(xs) - 1)
-            iy = np.clip(np.searchsorted(ys, north) - 0, 0, len(ys) - 1)
-            iz = np.clip(np.searchsorted(zs, elevation) - 0, 0, len(zs) - 1)
-            inside = mask[iz, iy, ix]
+            points = np.column_stack((east, north, elevation))
+            bounded = (
+                np.all(np.isfinite(points), axis=1)
+                & np.isfinite(along)
+                & np.all(points >= lower, axis=1)
+                & np.all(points < upper, axis=1)
+            )
+            inside = np.zeros(east.shape, dtype=bool)
+            # The origin is a cell edge; centres are not lookup boundaries. The upper
+            # exterior face is excluded so an out-of-volume point cannot vote for an edge cell.
+            ix, iy, iz = np.floor((points[bounded] - lower) / cell).astype(np.intp).T
+            inside[bounded] = mask[iz, iy, ix]
             if not inside.any():
                 continue
             distance = float("nan")

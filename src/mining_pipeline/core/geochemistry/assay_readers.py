@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,7 +34,7 @@ _PPM_PER_UNIT: dict[str, float] = {"PPM": 1.0, "PPB": 0.001, "%": 10_000.0, "PCT
 _ANALYTE = re.compile(r"^(?P<element>[A-Z][a-z]?)(?:\((?P<variant>\w+)\))?$")
 
 
-_NUMBER = re.compile(r"^[<>]?\s*-?\d+(?:\.\d+)?$")
+_NUMBER = re.compile(r"^[<>]?\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
 
 
 @dataclass(frozen=True)
@@ -204,17 +205,21 @@ def _result(sample_id: str, analyte: Analyte, cell: str) -> dict[str, object]:
         # text is not silently discarded as a zero.
         record["not_analysed"] = True
         return record
+    number = float(cell.lstrip("<>"))
+    if not math.isfinite(number) or (factor is not None and not math.isfinite(number * factor)):
+        record["not_analysed"] = True
+        return record
     if cell.startswith("<"):
         record["censored"] = True
         # The value is held at the censoring limit so a substitution convention can be applied
         # downstream with the limit in hand; ``censored`` says it is a bound, not a measurement.
-        record["value_ppm"] = float(cell[1:]) * factor if factor else None
+        record["value_ppm"] = number * factor if factor else None
         return record
     if cell.startswith(">"):
         record["over_limit"] = True
-        record["value_ppm"] = float(cell[1:]) * factor if factor else None
+        record["value_ppm"] = number * factor if factor else None
         return record
-    record["value_ppm"] = float(cell) * factor if factor else None
+    record["value_ppm"] = number * factor if factor else None
     return record
 
 

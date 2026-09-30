@@ -141,7 +141,7 @@ def write_merged_field_derivatives(
     for name, product in products.items():
         grid = np.asarray(getattr(product, "values", product), dtype="float32")
         grid = np.flipud(grid)
-        grid[~finite] = np.nan
+        grid[~np.flipud(finite)] = np.nan
         path = output_dir / f"{prefix}_{name}_v01.tif"
         tags = {
             "MERGED_FROM": "MagArrow UAV + GEM GSM-19W ground",

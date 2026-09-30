@@ -13,6 +13,7 @@ import shutil
 from dataclasses import asdict
 from pathlib import Path
 
+from mining_pipeline.config import InputRecord
 from mining_pipeline.core import toolchain
 from mining_pipeline.core.datasets import paths, raw_guard, registers
 from mining_pipeline.core.datasets.ingest import RawSource, load_manifest
@@ -20,6 +21,11 @@ from mining_pipeline.core.datasets.raw_guard import assert_not_raw_write
 from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
 from mining_pipeline.core.spatial import sidecars
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
+
+
+def _require_archive_path(archive_dir: Path, target: Path) -> None:
+    if not target.resolve().is_relative_to(archive_dir.resolve()):
+        raise ValueError(f"Working-copy destination escapes the archive: {target}")
 
 
 class Phase00Archive(Phase):
@@ -62,6 +68,12 @@ class Phase00Archive(Phase):
 
     def run(self, ctx: RunContext) -> PhaseResult:
         archive_dir = ctx.phase_dir(self.id)
+        for record in ctx.register:
+            # Revalidate here because model_copy can bypass InputRecord's field validators.
+            InputRecord.model_validate(record.model_dump())
+            _require_archive_path(
+                archive_dir, archive_dir / record.evidence_group / record.filename
+            )
         archive_dir.mkdir(parents=True, exist_ok=True)
         result = PhaseResult(self.id, status="dry-run" if ctx.dry_run else "ok")
 
@@ -124,6 +136,15 @@ class Phase00Archive(Phase):
             else:
                 assert_not_raw_write(working_copy, raw_root)  # never write into raw
                 if not rec.is_sidecar:
+                    members = (
+                        paths.iter_tree_paths(src)
+                        if src.is_dir()
+                        else iter([src, *sidecars.find_sidecars(src)])
+                    )
+                    for member in members:
+                        _require_archive_path(
+                            archive_dir, group_dir / member.relative_to(src.parent)
+                        )
                     bundle = sidecars.copy_bundle(src, group_dir, overwrite=True)
                     copied_targets.extend(bundle.all_files)
                     self._copied_parents += 1
@@ -156,6 +177,7 @@ class Phase00Archive(Phase):
             if relative.as_posix() in registered_paths:
                 continue  # a register-listed input (parent or sidecar) — copied above
             target = supp_dir / relative  # preserve the raw sub-path
+            _require_archive_path(archive_dir, target)
             assert_not_raw_write(target, raw_root)
             # Mirroring a deep raw sub-path under the archive root can exceed Windows' 260-char
             # limit; one area's tree reaches 265. Both the mkdir and the copy need the opt-out.

@@ -145,9 +145,13 @@ def _magnetics_layer(
 
 def _dilate(mask: np.ndarray) -> np.ndarray:
     grown = mask.copy()
-    for axis in range(3):
-        grown |= np.roll(mask, 1, axis=axis)
-        grown |= np.roll(mask, -1, axis=axis)
+    for axis in range(mask.ndim):
+        lower = [slice(None)] * mask.ndim
+        upper = [slice(None)] * mask.ndim
+        lower[axis] = slice(None, -1)
+        upper[axis] = slice(1, None)
+        grown[tuple(lower)] |= mask[tuple(upper)]
+        grown[tuple(upper)] |= mask[tuple(lower)]
     return grown
 
 

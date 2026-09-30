@@ -23,12 +23,16 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from mining_pipeline.core.geochemistry.pxrf_readers import ControlKind
+
 __all__ = [
     "CertifiedValue",
+    "control_counts",
     "crm_assessment",
     "duplicate_rpd",
     "insertion_rate",
     "read_certified_values",
+    "routine_mask",
 ]
 
 #: Concentration units the certificates use, as multiples of one ppm.
@@ -44,6 +48,20 @@ _CERTIFIED_TERM = re.compile(
 _TOLERANCE_TERM = re.compile(
     r"(?P<element>[A-Z][a-z]?)\s+(?:(?P<low>\d+(?:\.\d+)?)\s*-\s*(?P<high>\d+(?:\.\d+)?)|IND)"
 )
+
+
+def routine_mask(kinds):
+    """Screen declared field records and the existing presumptive-ground unknown category."""
+
+    return kinds.isin((ControlKind.FIELD, ControlKind.UNKNOWN))
+
+
+def control_counts(kinds) -> dict[str, int]:
+    """Count control categories separately from routine field observations."""
+
+    return {
+        str(kind): int(count) for kind, count in kinds[~routine_mask(kinds)].value_counts().items()
+    }
 
 
 @dataclass(frozen=True)
@@ -134,7 +152,7 @@ def _parse_tolerances(text: str) -> dict[str, tuple[float | None, float | None]]
 def crm_assessment(
     measured, certified: tuple[CertifiedValue, ...], *, bias_limit_pct: float = 30.0
 ):
-    """Per (standard, element): recovery against the certificate, with the rule that judged it.
+    """Per control insertion: recovery against the certificate, with the rule that judged it.
 
     ``measured`` is one row per control reading with ``code``, ``element`` and ``value_ppm``.
     Verdicts follow the certificate where it speaks: inside the 2SD window is PASS, inside 3SD
@@ -145,47 +163,70 @@ def crm_assessment(
     for the wrong analyte is itself a finding.
     """
 
+    import math
+
     import pandas as pd
 
     by_key = {(item.code.casefold(), item.element): item for item in certified}
     rows = []
-    for (code, element), group in measured.groupby(["code", "element"]):
-        values = pd.to_numeric(group["value_ppm"], errors="coerce").dropna()
-        if values.empty:
-            continue
-        mean = float(values.mean())
+    for source in measured.to_dict("records"):
+        code, element = source["code"], source["element"]
+        value = pd.to_numeric(source["value_ppm"], errors="coerce")
+        valid = pd.notna(value) and math.isfinite(value)
+        mean = float(value) if valid else None
         record = by_key.get((str(code).casefold(), str(element)))
         row = {
+            **source,
             "code": code,
             "element": element,
-            "readings": int(len(values)),
+            "readings": 1,
             "mean_ppm": mean,
             "certified_ppm": record.value_ppm if record else None,
             "bias_pct": None,
             "verdict": "NOT_CERTIFIED",
             "criterion": "no certified value for this element on this standard",
         }
+        bounded = any(
+            pd.notna(source.get(flag)) and bool(source.get(flag))
+            for flag in ("censored", "over_limit", "not_analysed", "missing")
+        )
+        if not valid or bounded:
+            row["verdict"] = "UNASSESSABLE"
+            row["criterion"] = "a finite measured control concentration is required"
+            rows.append(row)
+            continue
         if record is None:
             rows.append(row)
             continue
         if record.value_ppm is not None:
-            row["bias_pct"] = (mean - record.value_ppm) / record.value_ppm * 100.0
+            assert mean is not None
+            row["bias_pct"] = (
+                (mean - record.value_ppm) / record.value_ppm * 100.0
+                if record.value_ppm != 0
+                else None
+            )
             sd1 = record.sd1_ppm
             if sd1:
-                offset = abs(mean - record.value_ppm)
-                if offset <= 2 * sd1:
+                assert record.low_2sd_ppm is not None and record.high_2sd_ppm is not None
+                if record.low_2sd_ppm <= mean <= record.high_2sd_ppm:
                     row["verdict"] = "PASS"
-                elif offset <= 3 * sd1:
+                elif record.low_2sd_ppm - sd1 <= mean <= record.high_2sd_ppm + sd1:
                     row["verdict"] = "WARNING"
                 else:
                     row["verdict"] = "FAIL"
                 row["criterion"] = "certificate 2SD window; 2-3SD warning, beyond 3SD failure"
             else:
-                row["verdict"] = "PASS" if abs(row["bias_pct"]) <= bias_limit_pct else "FAIL"
+                within = (
+                    abs(row["bias_pct"]) <= bias_limit_pct
+                    if row["bias_pct"] is not None
+                    else mean == record.value_ppm
+                )
+                row["verdict"] = "PASS" if within else "FAIL"
                 row["criterion"] = (
                     f"±{bias_limit_pct:g}% bias (campaign convention; certificate states no 2SD)"
                 )
         elif record.upper_limit_ppm is not None:
+            assert mean is not None
             row["verdict"] = "PASS" if mean <= record.upper_limit_ppm else "FAIL"
             row["criterion"] = (
                 f"certified upper bound {record.upper_limit_ppm:g} ppm (blank contamination)"

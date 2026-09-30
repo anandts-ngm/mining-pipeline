@@ -606,6 +606,8 @@ def _regional_inversion_scopes(observations, coverage, settings: CampaignSetting
         else []
     )
     if len(block_ids) <= 1:
+        if int(observations["line_id"].nunique()) < settings.inversion_min_lines_per_scope:
+            return [], tuple(block_ids) or ("regional",)
         geometry = None
         if coverage is not None and not coverage.empty:
             frame = (
@@ -642,11 +644,6 @@ def _regional_inversion_scopes(observations, coverage, settings: CampaignSetting
                 True,
                 geometry,
             )
-        )
-    if not scopes:
-        raise MagneticCampaignError(
-            "no contiguous survey block has enough production lines for 3D inversion "
-            f"(minimum {settings.inversion_min_lines_per_scope})"
         )
     return scopes, tuple(skipped)
 
