@@ -56,6 +56,7 @@ def process_campaign(
     atlas_context=None,
     link_external_context: bool = True,
     previous_exploration_root: Path | None = None,
+    ip_station_options: dict | None = None,
 ) -> CampaignResult:
     """Process a magnetic campaign into ``output_dir``.
 
@@ -102,6 +103,7 @@ def process_campaign(
     if not inputs.survey and not inputs.point_survey:
         return _process_ground_only_campaign(
             inputs,
+            ip_station_options=ip_station_options,
             output_dir=output_dir,
             project_name=project_name,
             data_prefix=data_prefix,
@@ -277,23 +279,16 @@ def process_campaign(
     base = None
     if inputs.base:
         base = corrections.parse_base_files(inputs.base)
-        observations, base_metrics = corrections.apply_base_correction(observations, base, settings)
-        state.metrics.update(base_metrics)
-        base_complete = bool(base_metrics["base_coverage_fraction"] == 1.0)
-        state.checks["base_diurnal_coverage_complete"] = base_complete
-        observations["diurnal_correction_applied"] = observations["diurnal_corrected_nt"].notna()
-        observations["interpretation_field_nt"] = observations["diurnal_corrected_nt"].fillna(
-            observations["platform_corrected_nt"]
-        )
-        observations["tmi_anomaly_nt"] = (
-            observations["interpretation_field_nt"] - observations["igrf_total_nt"]
-        )
-        state.metrics["base_corrected_observations"] = int(
-            observations["diurnal_correction_applied"].sum()
-        )
-        state.metrics["base_uncorrected_observations"] = int(
-            (~observations["diurnal_correction_applied"]).sum()
-        )
+    observations, base_metrics = corrections.apply_optional_base_correction(
+        observations, base, settings
+    )
+    state.metrics.update(base_metrics)
+    base_complete = bool(base_metrics["base_coverage_fraction"] == 1.0)
+    state.checks["base_diurnal_coverage_complete"] = base_complete
+    observations["tmi_anomaly_nt"] = (
+        observations["interpretation_field_nt"] - observations["igrf_total_nt"]
+    )
+    if base is not None:
         if base_complete and compensated:
             state.advance(CampaignStage.BASE_CORRECTED)
         elif not base_complete:
@@ -302,15 +297,6 @@ def process_campaign(
                 "allowed interpolation gap."
             )
     else:
-        observations["base_mag_nt"] = np.nan
-        observations["diurnal_variation_nt"] = np.nan
-        observations["diurnal_corrected_nt"] = np.nan
-        observations["diurnal_correction_applied"] = False
-        observations["interpretation_field_nt"] = observations["platform_corrected_nt"]
-        observations["tmi_anomaly_nt"] = (
-            observations["interpretation_field_nt"] - observations["igrf_total_nt"]
-        )
-        state.checks["base_diurnal_coverage_complete"] = False
         state.gaps.append(
             "No same-time base magnetometer record was supplied; diurnal correction is unavailable."
         )
@@ -424,6 +410,7 @@ def process_campaign(
         target_epsg=target_epsg,
         boundary=boundary,
         state=state,
+        station_options=ip_station_options,
     )
     ip_model = _ip_inversion_support(
         ip_support, output_dir, data_prefix=data_prefix, target_epsg=target_epsg, state=state
@@ -911,6 +898,7 @@ def _process_ground_only_campaign(
     targets,
     settings: CampaignSettings,
     vertical_alignment_metrics: dict[str, float | int | str | bool],
+    ip_station_options: dict | None = None,
     atlas_context=None,
     dem_path: Path | None = None,
     link_external_context: bool = True,
@@ -1006,6 +994,7 @@ def _process_ground_only_campaign(
         target_epsg=target_epsg,
         boundary=boundary,
         state=state,
+        station_options=ip_station_options,
     )
     ip_model = _ip_inversion_support(
         ip_support, output_dir, data_prefix=data_prefix, target_epsg=target_epsg, state=state
@@ -1304,6 +1293,7 @@ def attach_configured_phase11_campaign(
         atlas_context=magnetic_atlas.resolve_atlas_context_for_config(ctx.config, ctx.register),
         # This project is a published deliverable; it must reference only files that travel with it.
         link_external_context=False,
+        ip_station_options=ctx.config.ip_survey.station_options(),
     )
     phase_result.outputs.extend(campaign.outputs)
     airborne = bool(campaign.metrics.get("airborne_source_files", 0))
@@ -1624,7 +1614,9 @@ def _ip_inversion_support(ip_support, output_dir, *, data_prefix, target_epsg, s
     return support
 
 
-def _ip_line_support(source_root, output_dir, *, data_prefix, target_epsg, boundary, state):
+def _ip_line_support(
+    source_root, output_dir, *, data_prefix, target_epsg, boundary, state, station_options=None
+):
     """Delivered IP lines found beside the magnetics become portable support in the same folder.
 
     The atlas and the QGIS project read them back from there, and the manifest counts them; the
@@ -1637,6 +1629,7 @@ def _ip_line_support(source_root, output_dir, *, data_prefix, target_epsg, bound
         data_prefix=data_prefix,
         target_epsg=target_epsg,
         boundary=boundary,
+        **(station_options or {}),
     )
     if support is not None:
         state.metrics["ip_lines"] = support.line_count

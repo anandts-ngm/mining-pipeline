@@ -215,6 +215,15 @@ def _geology_layer(
 def _ip_layers(
     deliverables: Path, voxels: VoxelGrid, *, data_prefix: str
 ) -> tuple[list[EvidenceVolume], list[dict]]:
+    from mining_pipeline.core.ip.storage import read_collection
+
+    with read_collection(deliverables, data_prefix, "2D") as scope:
+        return _ip_layers_in_collection(scope, voxels, data_prefix=data_prefix)
+
+
+def _ip_layers_in_collection(
+    deliverables: Path, voxels: VoxelGrid, *, data_prefix: str
+) -> tuple[list[EvidenceVolume], list[dict]]:
     import geopandas as gpd
     import pandas as pd
 

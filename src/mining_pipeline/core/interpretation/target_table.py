@@ -337,6 +337,13 @@ def ip3d_targets(deliverables: Path) -> tuple[list, dict, dict, dict]:
 
 
 def _section_targets_for(deliverables: Path, data_prefix: str) -> tuple[list, dict, dict]:
+    from mining_pipeline.core.ip.storage import read_collection
+
+    with read_collection(deliverables, data_prefix, "2D") as scope:
+        return _section_targets_in_collection(scope, data_prefix)
+
+
+def _section_targets_in_collection(deliverables: Path, data_prefix: str) -> tuple[list, dict, dict]:
     import geopandas as gpd
     import pandas as pd
 

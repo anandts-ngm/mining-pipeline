@@ -157,14 +157,7 @@ def _map_page(
 
 
 def _read(path: Path | None, layer: str | None = None, *, target_epsg: int | None = None):
-    """Read a layer and put it on the report's CRS, refusing to plot degrees on a metre grid.
-
-    A licence exported through Google Earth often arrives in EPSG:4326, and one delivered here
-    additionally *claims* a projected CRS while holding degrees. Either way the geometry lands
-    within a degree of the origin instead of on the survey, which on a clipped map looks exactly
-    like a layer that was simply not drawn. Coordinates that cannot be metres are therefore
-    detected and reprojected from geographic, whatever the file says about itself.
-    """
+    """Read a layer using its declared CRS; unavailable or unprojectable layers return None."""
 
     import geopandas as gpd
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import zlib
 
@@ -120,13 +121,8 @@ def test_a_boundary_in_degrees_is_reprojected_rather_than_drawn_off_the_map(tmp_
     assert ymin > 1_000_000
 
 
-def test_a_layer_mislabelled_as_projected_but_holding_degrees_is_still_reprojected(tmp_path):
-    """One delivered layer claims EPSG:32646 while its coordinates are degrees.
-
-    Trusting the label would place the licence at the map origin, so the coordinates decide.
-    """
-
-    path = tmp_path / "mislabelled.gpkg"
+def test_a_declared_projected_crs_is_honored_even_near_its_origin(tmp_path):
+    path = tmp_path / "projected.gpkg"
     frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"name": ["XV-022905"]},
         geometry=[LineString([(92.2, 46.0), (92.6, 46.0), (92.6, 46.3), (92.2, 46.0)])],
@@ -136,7 +132,36 @@ def test_a_layer_mislabelled_as_projected_but_holding_degrees_is_still_reproject
 
     read = tr._read(path, "licence", target_epsg=EPSG)
     assert read is not None
-    assert read.total_bounds[0] > 100_000
+    assert read.crs.to_epsg() == EPSG
+    assert list(read.geometry.iloc[0].coords) == [
+        (92.2, 46.0),
+        (92.6, 46.0),
+        (92.6, 46.3),
+        (92.2, 46.0),
+    ]
+
+
+def test_near_origin_projected_coordinates_use_the_declared_transform(tmp_path):
+    path = tmp_path / "mercator.gpkg"
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["position"]}, geometry=[Point(100, 10)], crs=3857
+    ).to_file(path, layer="position", driver="GPKG")
+
+    read = tr._read(path, "position", target_epsg=4326)
+    assert read is not None
+    point = read.geometry.iloc[0]
+    assert point.x == pytest.approx(math.degrees(100 / 6_378_137), abs=1e-12)
+    assert point.y == pytest.approx(math.degrees(math.atan(math.sinh(10 / 6_378_137))), abs=1e-12)
+
+
+def test_a_layer_without_source_crs_is_unavailable_for_a_projected_report(tmp_path):
+    path = tmp_path / "unknown.shp"
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["unlocated"]}, geometry=[Point(92.2, 46.0)]
+    ).to_file(path)
+
+    assert gpd.read_file(path).crs is None
+    assert tr._read(path, target_epsg=EPSG) is None
 
 
 def test_the_schedule_carries_the_elements_found_near_each_marker(tmp_path):

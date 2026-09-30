@@ -265,21 +265,13 @@ def export_magarrow_files(
     *,
     reuse: bool,
 ) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
-    exports: dict[int, list[Path]] = {10: [], 100: []}
-    for native in native_files:
-        for rate in exports:
-            output = export_dir / f"{native.stem}_{rate}Hz.csv"
-            current = (
-                reuse
-                and output.is_file()
-                and output.stat().st_size > 100
-                and output.stat().st_mtime_ns >= native.stat().st_mtime_ns
-            )
-            if not current:
-                _run_converter(converter, native, output, rate)
-            _validate_export(output)
-            exports[rate].append(output)
-    return tuple(exports[10]), tuple(exports[100])
+    """Return the shared 10 Hz CSV and 100 Hz Parquet exports, in source order."""
+    from mining_pipeline.core.magnetics.acquisition import build_export_cache
+    from mining_pipeline.core.magnetics.contracts import CampaignInputs
+
+    inputs = CampaignInputs(root=Path(export_dir), survey=native_files)
+    exports = build_export_cache(inputs, export_dir, converter_path=converter, refresh=not reuse)
+    return tuple(item.csv_10hz for item in exports), tuple(item.parquet_100hz for item in exports)
 
 
 def _run_converter(converter: Path, source: Path, output: Path, rate_hz: int) -> None:
@@ -728,12 +720,12 @@ def _wmm_field(observations) -> _WmmField:
     )
 
 
-def _line_noise_metrics(lines, observations, exports_100hz):
+def _line_noise_metrics(lines, observations, exports_by_source):
     import pandas as pd
 
-    hundred_hz = {
-        path.stem.removesuffix("_100Hz"): _read_converter_csv(path) for path in exports_100hz
-    }
+    from mining_pipeline.core.magnetics.acquisition import read_export
+
+    hundred_hz = {source: read_export(path) for source, path in exports_by_source.items()}
     lines = lines.copy()
     noise_10: list[float] = []
     noise_100: list[float] = []
@@ -744,8 +736,10 @@ def _line_noise_metrics(lines, observations, exports_100hz):
         start = pd.Timestamp(line.start_utc)
         end = pd.Timestamp(line.end_utc)
         values = frame.loc[
-            frame["timestamp"].between(start, end) & frame["MagValid"].eq(1) & frame["Mag"].notna(),
-            "Mag",
+            frame["timestamp_utc"].between(start, end)
+            & frame["mag_valid"].eq(1)
+            & frame["mag_nt"].notna(),
+            "mag_nt",
         ].to_numpy(float)
         noise_10.append(_fourth_difference_noise(ten))
         noise_100.append(_fourth_difference_noise(values))
@@ -1075,21 +1069,28 @@ def _grid_products(observations, lines, coverage, wmm, settings):
 
 
 def _source_rows(native_files, exports_10hz, exports_100hz, converter):
+    from mining_pipeline.core.magnetics.qaqc import source_labels
+
     rows: list[dict[str, Any]] = []
     converter_sha = _sha256(converter)
+    labels = source_labels(native_files)
     for native, ten, hundred in zip(native_files, exports_10hz, exports_100hz, strict=True):
         metadata = _native_header_metadata(native)
         rows.append(
             {
                 "source_file": native.name,
+                "source_path": str(native.resolve()),
+                "source_label": labels[native],
                 "source_sha256": _sha256(native),
                 "source_bytes": native.stat().st_size,
                 "instrument": metadata["instrument"],
                 "serial_number": metadata["serial_number"],
                 "firmware": metadata["firmware"],
                 "export_10hz": ten.name,
+                "export_10hz_path": str(ten.resolve()),
                 "export_10hz_sha256": _sha256(ten),
                 "export_100hz": hundred.name,
+                "export_100hz_path": str(hundred.resolve()),
                 "export_100hz_sha256": _sha256(hundred),
                 "converter": converter.name,
                 "converter_sha256": converter_sha,

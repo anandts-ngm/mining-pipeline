@@ -180,6 +180,7 @@ def install_directory(
     verify: Callable[[Path], object],
     *,
     contents_only: bool = False,
+    validate_destination: Callable[[Path], object] | None = None,
 ) -> None:
     """Verify, install, verify again, then retire the previous version.
 
@@ -199,6 +200,8 @@ def install_directory(
         journal = _journal_path(destination)
         if journal.exists():
             _recover(destination, journal)
+        if validate_destination is not None:
+            validate_destination(destination)
         for root in (staging, destination):
             if root.exists() and any(p.is_symlink() for p in root.rglob("*")):
                 raise DirectoryTransactionError(f"transaction directory contains a symlink: {root}")

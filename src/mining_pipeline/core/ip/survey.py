@@ -59,8 +59,10 @@ class IpLineDelivery:
 
     @property
     def source_files(self) -> tuple[Path, ...]:
+        from mining_pipeline.core.datasets.files import dataset_files
+
         return tuple(
-            path
+            member
             for path in (
                 self.readings,
                 self.stations,
@@ -69,6 +71,7 @@ class IpLineDelivery:
                 *self.section_images,
             )
             if path is not None
+            for member in dataset_files(path)
         )
 
 
@@ -114,22 +117,17 @@ def inversion_coverage(directory: Path, prefix: str) -> tuple[frozenset[str], fr
     """
 
     directory = Path(directory)
-    two_d: set[str] = set()
-    for path in directory.glob(f"{prefix}_Phase11_IP_Inversion_*_Metadata_v01.json"):
-        try:
-            line_id = json.loads(path.read_text(encoding="utf-8")).get("line_id")
-        except (OSError, ValueError):
-            continue
-        if line_id:
-            two_d.add(str(line_id))
+    from .storage import read_collection
+    from .workflow import load_ip_inversion
+
+    current = load_ip_inversion(directory, prefix)
+    two_d = {item.line_id for item in current.lines} if current else set()
     three_d: set[str] = set()
-    metadata = directory / "inversion" / "IP_3D" / "IP_3D_Inversion_Metadata_v01.json"
-    if metadata.is_file():
-        try:
+    with read_collection(directory, prefix, "3D") as scope:
+        metadata = scope / "IP_3D_Inversion_Metadata_v01.json"
+        if metadata.is_file():
             for item in json.loads(metadata.read_text(encoding="utf-8")).get("lines", ()):
                 three_d.add(str(item.get("line_id", item) if isinstance(item, dict) else item))
-        except (OSError, ValueError):
-            pass
     return frozenset(two_d), frozenset(three_d)
 
 
@@ -358,18 +356,38 @@ def _table_header(path: Path) -> tuple[str, ...]:
 # --------------------------------------------------------------------------- readers
 
 
-def read_stations(delivery: IpLineDelivery, *, epsg: int) -> gpd.GeoDataFrame:
+def read_stations(
+    delivery: IpLineDelivery,
+    *,
+    epsg: int,
+    source_crs=None,
+    elevation_unit: str = "m",
+    vertical_datum: str = "unknown",
+) -> gpd.GeoDataFrame:
     """Stations as points: ``station_m`` along the line, ``elevation_m``, in the target CRS."""
 
     import geopandas as gpd
     import pandas as pd
+    from pyproj import CRS
     from shapely.geometry import Point
 
+    from mining_pipeline.core.spatial.vector_io import to_target_crs
+
+    target = CRS.from_epsg(epsg)
+    if not target.is_projected or any(
+        abs(axis.unit_conversion_factor - 1) > 1e-9 for axis in target.axis_info[:2]
+    ):
+        raise ValueError("IP target CRS must be projected in metres")
+    if elevation_unit not in {"m", "ft"}:
+        raise ValueError("IP elevation_unit must be m or ft")
+
     path = delivery.stations
+    file_declared = False
     if path.suffix.casefold() == ".shp":
         frame = gpd.read_file(path)
-        if frame.crs is not None and frame.crs.to_epsg() != epsg:
-            frame = frame.to_crs(epsg=epsg)
+        file_declared = frame.crs is not None
+        declared_crs = frame.crs or source_crs
+        frame = to_target_crs(frame, epsg, source_crs=source_crs)
         columns = {str(c).casefold(): c for c in frame.columns}
         station = pd.to_numeric(frame[columns["station"]], errors="coerce")
         elevation = pd.to_numeric(frame[columns["z"]], errors="coerce") if "z" in columns else None
@@ -387,18 +405,35 @@ def read_stations(delivery: IpLineDelivery, *, epsg: int) -> gpd.GeoDataFrame:
         northings = pd.to_numeric(table[columns["y"]], errors="coerce").to_numpy(dtype=float)
         elevation = pd.to_numeric(table[columns["z"]], errors="coerce")
         points = [Point(x, y) for x, y in zip(eastings, northings, strict=True)]
+        if source_crs is None:
+            raise ValueError(f"{path}: station coordinates have no declared source CRS")
+        declared_crs = CRS.from_user_input(source_crs)
+        located = to_target_crs(gpd.GeoDataFrame(geometry=points, crs=declared_crs), epsg)  # ty: ignore[no-matching-overload]
+        points = located.geometry
+        eastings, northings = points.x.to_numpy(), points.y.to_numpy()
     stations = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {
             "line_id": delivery.line_id,
             "station_m": station.to_numpy(dtype=float),
             "easting": eastings,
             "northing": northings,
-            "elevation_m": (elevation.to_numpy(dtype=float) if elevation is not None else np.nan),
+            "elevation_m": (
+                elevation.to_numpy(dtype=float) * (0.3048 if elevation_unit == "ft" else 1.0)
+                if elevation is not None
+                else np.nan
+            ),
+            "source_crs": CRS.from_user_input(declared_crs).to_wkt(),
+            "crs_evidence": "file declaration" if file_declared else "configured declaration",
+            "source_elevation_unit": elevation_unit,
+            "vertical_datum": vertical_datum,
         },
         geometry=list(points),
         crs=f"EPSG:{epsg}",
     )
-    stations = stations[np.isfinite(stations["station_m"]) & np.isfinite(stations["easting"])]
+    if not np.isfinite(stations[["station_m", "easting", "northing"]].to_numpy(float)).all():
+        raise ValueError(f"{path}: nonfinite station or horizontal coordinate")
+    if stations["station_m"].duplicated().any():
+        raise ValueError(f"{path}: duplicate station chainage requires reconciliation")
     return stations.sort_values("station_m").reset_index(drop=True)
 
 
@@ -565,6 +600,9 @@ def build_ip_line_support(
     data_prefix: str,
     target_epsg: int,
     boundary=None,
+    station_source_crs=None,
+    station_elevation_unit: str = "m",
+    station_vertical_datum: str = "unknown",
 ) -> IpLineSupport | None:
     """Write ``<prefix>_Phase11_IP_Line_Support_v01.{gpkg,json}`` and the delivered section images.
 
@@ -592,7 +630,13 @@ def build_ip_line_support(
     notes: list[str] = []
     sources: list[dict[str, Any]] = []
     for delivery in deliveries:
-        stations = read_stations(delivery, epsg=target_epsg)
+        stations = read_stations(
+            delivery,
+            epsg=target_epsg,
+            source_crs=station_source_crs,
+            elevation_unit=station_elevation_unit,
+            vertical_datum=station_vertical_datum,
+        )
         readings = georeference_readings(read_readings(delivery), stations)
         line_rows.append(line_record(delivery, stations, readings, boundary=boundary_geom))
         station_frames.append(stations)
@@ -652,6 +696,13 @@ def build_ip_line_support(
                 "images": [path.name for path in images],
                 "sources": sources,
                 "quality": _quality(readings_all),
+                "station_coordinates": {
+                    "source_crs": sorted(set(stations_all["source_crs"])),
+                    "crs_evidence": sorted(set(stations_all["crs_evidence"])),
+                    "source_elevation_unit": station_elevation_unit,
+                    "vertical_datum": station_vertical_datum,
+                    "vertical_transformation": "none; datum not inferred from horizontal CRS",
+                },
                 "notes": notes,
                 "caveat": CAVEAT,
             },

@@ -642,3 +642,55 @@ def test_an_airborne_survey_wearing_the_rover_header_is_not_a_walking_survey(tmp
         encoding="utf-8",
     )
     assert is_gsm_walking_survey(walked)
+
+
+@pytest.mark.parametrize("coverage", ["absent", "unrelated", "partial", "complete"])
+def test_ground_interpretation_retains_truthful_base_coverage(
+    ground_only_root, boundary, tmp_path, coverage
+):
+    import pandas as pd
+
+    from mining_pipeline.core.magnetics.ground import process_ground_campaign
+
+    inputs = discover_campaign(ground_only_root / "01_RAW DATA")
+    base = corrections.parse_base_files(inputs.base)
+    if coverage == "absent":
+        base = None
+    elif coverage == "unrelated":
+        base["timestamp_utc"] -= pd.Timedelta(days=1)
+    elif coverage == "partial":
+        base = base.iloc[: len(base) // 2].copy()
+    result = process_ground_campaign(
+        inputs.ground_survey,
+        base=base,
+        boundary=boundary,
+        settings=CampaignSettings(target_epsg=EPSG, inversion_mode="off"),
+        cache_root=tmp_path / "normalized",
+    )
+    points = result.observations
+    times = pd.to_datetime(points.timestamp_utc, utc=True)
+    covered = (
+        np.zeros(len(points), dtype=bool)
+        if base is None
+        else times.between(base.timestamp_utc.min(), base.timestamp_utc.max()).to_numpy()
+    )
+    np.testing.assert_array_equal(points.diurnal_correction_applied, covered)
+    np.testing.assert_array_equal(points.diurnal_corrected_nt.notna(), covered)
+    np.testing.assert_allclose(
+        points.loc[~covered, "interpretation_field_nt"], points.loc[~covered, "mag_nt"]
+    )
+    np.testing.assert_allclose(
+        points.loc[covered, "interpretation_field_nt"], points.loc[covered, "diurnal_corrected_nt"]
+    )
+    np.testing.assert_allclose(
+        points.tmi_anomaly_nt + points.igrf_total_nt, points.interpretation_field_nt
+    )
+    assert np.isfinite(points.tmi_anomaly_nt).all()
+    assert np.isfinite(points.uncertainty_nt).all()
+    assert np.isfinite(result.grids["residual_tmi"]).any()
+    assert result.metrics["base_corrected_observations"] == int(covered.sum())
+    assert result.metrics["base_uncorrected_observations"] == int((~covered).sum())
+    assert result.metrics["stage"] == ("BASE_CORRECTED" if coverage == "complete" else "QA_VALID")
+    if coverage != "complete":
+        assert not result.coverage.coverage_status.eq("GROUND_BASE_CORRECTED_PROVISIONAL").all()
+        assert any("unquantified" in gap for gap in result.gaps)

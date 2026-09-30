@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from mining_pipeline.core.magnetics.support import CampaignSupport
 
 
-from mining_pipeline.core.magnetics import processing
+from mining_pipeline.core.magnetics import processing, qaqc
 
 
 def run_magnetic_trial(
@@ -67,9 +67,10 @@ def run_magnetic_trial(
         reuse=reuse_exports,
     )
 
+    labels = qaqc.source_labels(native_files)
     frames_10hz = {
-        path.stem.removesuffix("_10Hz"): processing._read_converter_csv(path)
-        for path in exports_10hz
+        labels[source]: processing._read_converter_csv(path).assign(source_stem=labels[source])
+        for source, path in zip(native_files, exports_10hz, strict=True)
     }
     gps_frames = {
         name: frame[frame["LocationSource"].eq("G")].copy() for name, frame in frames_10hz.items()
@@ -109,7 +110,11 @@ def run_magnetic_trial(
     observations["levelled"] = False
     observations["processing_status"] = "PROVISIONAL_NON_SCORING"
 
-    lines = processing._line_noise_metrics(lines, observations, exports_100hz)
+    lines = processing._line_noise_metrics(
+        lines,
+        observations,
+        {labels[source]: path for source, path in zip(native_files, exports_100hz, strict=True)},
+    )
     tie_line, crossovers = processing._crossover_qa(
         frames_10hz, gps_frames, lines, observations, target_epsg, settings
     )

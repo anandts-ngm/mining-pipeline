@@ -16,6 +16,66 @@ import pytest
 from mining_pipeline.core.magnetics.bodies import _png_data_uri, render_scene_html
 
 
+def _browser_executable():
+    configured = os.environ.get("CHROME_BIN")
+    if configured:
+        if Path(configured).is_file():
+            return configured
+        resolved = shutil.which(configured)
+        if resolved and Path(resolved).is_file():
+            return resolved
+        pytest.fail(f"CHROME_BIN does not name an available browser executable: {configured}")
+    return next(
+        (
+            path
+            for path in (
+                shutil.which("google-chrome"),
+                shutil.which("google-chrome-stable"),
+                shutil.which("chromium"),
+                shutil.which("chromium-browser"),
+                "C:/Program Files/Google/Chrome/Application/chrome.exe",
+                "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+                "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+                "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+            )
+            if path and Path(path).is_file()
+        ),
+        None,
+    )
+
+
+def test_browser_selection_prefers_stable_chrome(tmp_path, monkeypatch):
+    chrome = tmp_path / "google-chrome"
+    chrome.touch()
+    chromium = tmp_path / "chromium"
+    chromium.touch()
+    monkeypatch.delenv("CHROME_BIN", raising=False)
+    available = {"google-chrome": str(chrome), "chromium": str(chromium)}
+    monkeypatch.setattr(shutil, "which", available.get)
+    assert _browser_executable() == str(chrome)
+
+
+def test_browser_selection_resolves_configured_command(tmp_path, monkeypatch):
+    configured = tmp_path / "selected-chrome"
+    configured.touch()
+    monkeypatch.setenv("CHROME_BIN", "selected-chrome")
+    monkeypatch.setattr(
+        shutil, "which", lambda command: str(configured) if command == "selected-chrome" else None
+    )
+    assert _browser_executable() == str(configured)
+
+
+def test_missing_configured_browser_does_not_fall_back(tmp_path, monkeypatch):
+    fallback = tmp_path / "google-chrome"
+    fallback.touch()
+    monkeypatch.setenv("CHROME_BIN", str(tmp_path / "missing-chrome"))
+    monkeypatch.setattr(
+        shutil, "which", lambda command: str(fallback) if command == "google-chrome" else None
+    )
+    with pytest.raises(pytest.fail.Exception, match="CHROME_BIN"):
+        _browser_executable()
+
+
 def test_camera_restores_horizon_stable_orbit_and_legacy_limits(tmp_path):
     node = shutil.which("node")
     if node is None:
@@ -281,19 +341,7 @@ def test_reuse_existing_scene_escapes_payload_and_embeds_inspector():
 def test_transparent_shells_are_order_independent_and_preserve_opaque_depth(
     tmp_path, opaque_fallback
 ):
-    browser = next(
-        (
-            p
-            for p in [
-                shutil.which("chromium"),
-                shutil.which("google-chrome"),
-                "C:/Program Files/Google/Chrome/Application/chrome.exe",
-                "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-            ]
-            if p and Path(p).is_file()
-        ),
-        None,
-    )
+    browser = _browser_executable()
     if browser is None:
         if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
             pytest.fail("CI requires Chromium for surface compositing tests")
@@ -372,19 +420,34 @@ window.addEventListener('load',()=>setTimeout(()=>{
     assert report == {"passed": True}, report
 
 
+@pytest.mark.parametrize("check", ["compositing", "picking"])
+def test_browser_checks_honor_configured_executable(tmp_path, monkeypatch, check):
+    configured = tmp_path / "configured-chrome"
+    configured.touch()
+    default = tmp_path / "default-chromium"
+    default.touch()
+    monkeypatch.setenv("CHROME_BIN", str(configured))
+    monkeypatch.setattr(shutil, "which", lambda _: str(default))
+    commands = []
+
+    class BrowserSelected(Exception):
+        pass
+
+    def capture(command, **kwargs):
+        commands.append(command)
+        raise BrowserSelected
+
+    monkeypatch.setattr(subprocess, "run", capture)
+    with pytest.raises(BrowserSelected):
+        if check == "compositing":
+            test_transparent_shells_are_order_independent_and_preserve_opaque_depth(tmp_path, False)
+        else:
+            test_browser_picks_holes_and_bodies_and_respects_hidden_layers_and_drags(tmp_path)
+    assert commands[0][0] == str(configured)
+
+
 def test_browser_picks_holes_and_bodies_and_respects_hidden_layers_and_drags(tmp_path):
-    browser = next(
-        (
-            path
-            for path in [
-                shutil.which("chromium"),
-                shutil.which("google-chrome"),
-                "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-            ]
-            if path and Path(path).is_file()
-        ),
-        None,
-    )
+    browser = _browser_executable()
     if browser is None:
         if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
             pytest.fail("CI requires Chromium or Edge for WebGL picking tests")

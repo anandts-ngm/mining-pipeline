@@ -1160,12 +1160,13 @@ def test_phase11_orchestration_attaches_campaign_and_keeps_qgis_portable(
     ).to_file(source / "Old_anomaly_map.gpkg", layer="anomaly — final", driver="GPKG")
     configured = config.model_copy(
         update={
+            "ip_survey": config.ip_survey.model_copy(update={"source_crs": config.target_epsg}),
             "paths": config.paths.model_copy(
                 update={
                     "phase11_magnetic_source": source,
                     "phase11_ip_source": ip_folder if dedicated_ip_root else None,
                 }
-            )
+            ),
         }
     )
     ctx = RunContext(config=configured, register=register, run_id="phase11-magnetic-integration")

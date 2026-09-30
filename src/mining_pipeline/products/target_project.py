@@ -134,9 +134,8 @@ def _source_epsg(path: Path, layer: str | None, project_epsg: int) -> int | None
     Earth is in EPSG:4326, so its degrees land within a degree of the origin - off the map, which
     on screen is indistinguishable from a layer that failed to load.
 
-    The declared CRS is not trusted on its own: one layer delivered here claims a projected system
-    while holding degrees. Coordinates that cannot be metres are reported as geographic whatever
-    the file says.
+    The declared CRS is authoritative. Coordinate magnitude alone cannot distinguish
+    geographic degrees from projected coordinates near the origin.
 
     Returns ``None`` when the source already matches the project, so nothing is written.
     """
@@ -150,7 +149,9 @@ def _source_epsg(path: Path, layer: str | None, project_epsg: int) -> int | None
     except Exception:  # noqa: BLE001 - an unreadable source is left to QGIS to complain about
         return None
     epsg = source_epsg(frame)
-    return epsg if epsg is not None and epsg != project_epsg else None
+    if epsg is None:
+        raise ValueError(f"vector source CRS needs an explicit EPSG declaration: {path}")
+    return epsg if epsg != project_epsg else None
 
 
 def _relative(path: Path, project: Path) -> str:

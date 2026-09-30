@@ -276,6 +276,7 @@ def test_inversion_recovers_the_chargeable_block_and_writes_its_products(inverte
         "XV_Test_Phase11_IP_Inversion_T1_Data_v01.parquet",
         "XV_Test_Phase11_IP_Inversion_T1_QC_v01.parquet",
         "XV_Test_Phase11_IP_Inversion_T1_Metadata_v01.json",
+        "IP_Collection.json",
         "XV_Test_Phase11_IP_Inversion_v01.gpkg",
     }
     assert set(fiona.listlayers(result.geopackage)) == {

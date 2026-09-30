@@ -720,6 +720,7 @@ def magnetics_process(
             or project_root / "cache" / "magnetics" / cfg.project.storage_slug,
             project_name=cfg.project.name,
             data_prefix=cfg.data_prefix,
+            ip_station_options=cfg.ip_survey.station_options(),
             target_epsg=cfg.target_epsg,
             boundary=boundary,
             dem_path=dem_path,
@@ -1100,6 +1101,7 @@ def magnetics_bodies(
                     dem_path=dem_path,
                     context=context,
                     source_root=cfg.phase11_magnetic_roots or None,
+                    ip_station_options=cfg.ip_survey.station_options(),
                     previous_exploration_root=_previous_exploration_root(cfg),
                 )
                 outputs.extend(refreshed)
@@ -1313,6 +1315,7 @@ def magnetics_followup(
             context=magnetic_atlas.resolve_atlas_context_for_config(cfg, register),
             settings=settings,
             source_root=cfg.phase11_magnetic_roots or None,
+            ip_station_options=cfg.ip_survey.station_options(),
             previous_exploration_root=_previous_exploration_root(cfg),
         )
     except (MagneticCampaignError, OSError, ValueError) as exc:

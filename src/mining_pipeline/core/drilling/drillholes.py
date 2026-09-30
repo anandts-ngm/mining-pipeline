@@ -38,6 +38,7 @@ __all__ = [
     "intercepts",
     "interval_traces",
     "metal_summary",
+    "unambiguous_collars",
 ]
 
 #: What was assumed about the hole path, carried on every geometry this module writes.
@@ -55,6 +56,7 @@ class TraceBasis:
     placed_intervals: int = 0
     unplaced_holes: tuple[str, ...] = ()
     unplaced_intervals: int = 0
+    ambiguous_holes: tuple[str, ...] = ()
     dropped_intervals: int = 0
     notes: tuple[str, ...] = ()
 
@@ -153,9 +155,9 @@ def interval_traces(
         if column not in collar_frame.columns:
             raise ValueError(f"the collar table has no {column!r} column")
 
-    located = collar_frame.dropna(
-        subset=[easting_column, northing_column, elevation_column]
-    ).drop_duplicates(subset=[hole_column])
+    supported = unambiguous_collars(collar_frame, hole_column=hole_column)
+    ambiguous = tuple(sorted(set(collar_frame[hole_column]) - set(supported[hole_column])))
+    located = supported.dropna(subset=[easting_column, northing_column, elevation_column])
     index = located.set_index(hole_column)
 
     surveyed = dip_column is not None and dip_column in located.columns
@@ -164,7 +166,11 @@ def interval_traces(
     placed = interval_frame[known].copy()
 
     depths = placed[[from_column, to_column]].apply(pd.to_numeric, errors="coerce")
-    usable = depths.notna().all(axis=1) & (depths[to_column] > depths[from_column])
+    usable = (
+        np.isfinite(depths).all(axis=1)
+        & depths[from_column].ge(0)
+        & (depths[to_column] > depths[from_column])
+    )
     dropped = int((~usable).sum())
     placed = placed[usable]
     depths = depths[usable]
@@ -217,7 +223,7 @@ def interval_traces(
         )
     if len(unplaced):
         notes.append(
-            f"{unplaced[hole_column].nunique()} hole(s) have intervals but no located collar, "
+            f"{unplaced[hole_column].nunique()} hole(s) have intervals but no unique supported collar, "
             "so their assays cannot be placed in space - they are returned, not discarded"
         )
     basis = TraceBasis(
@@ -227,10 +233,22 @@ def interval_traces(
         placed_intervals=int(len(placed)),
         unplaced_holes=tuple(sorted(unplaced[hole_column].dropna().astype(str).unique())),
         unplaced_intervals=int(len(unplaced)),
+        ambiguous_holes=ambiguous,
         dropped_intervals=dropped,
         notes=tuple(notes),
     )
     return traces, unplaced, basis
+
+
+def unambiguous_collars(collars, *, hole_column: str = "hole_id"):
+    """Withhold placement when a hole has more than one candidate collar position."""
+    import pandas as pd
+
+    frame = pd.DataFrame(collars)
+    ambiguous = frame[hole_column].duplicated(keep=False)
+    if "position_status" in frame:
+        ambiguous |= frame.position_status.eq("conflicting_positions")
+    return frame.loc[~ambiguous].copy()
 
 
 def intercepts(
@@ -244,6 +262,7 @@ def intercepts(
     to_column: str = "to_m",
     min_length_m: float = 0.0,
     max_internal_waste_m: float = 0.0,
+    issues: list[dict[str, Any]] | None = None,
 ) -> list[Intercept]:
     """Contiguous runs at or above ``cutoff``, length-weighted.
 
@@ -256,12 +275,23 @@ def intercepts(
 
     import pandas as pd
 
-    frame = pd.DataFrame(intervals)
+    frame = _checked_intervals(intervals, hole_column, from_column, to_column)
     if element not in frame.columns:
         raise ValueError(f"the interval table has no {element!r} column")
+    diagnostics = _interval_issues(frame, hole_column, from_column, to_column)
+    if issues is not None:
+        issues.extend(diagnostics)
+    elif diagnostics:
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "%d invalid or overlapping intervals withheld from %s intercepts",
+            len(diagnostics),
+            element,
+        )
     found: list[Intercept] = []
     for hole, block in frame.groupby(hole_column, sort=True):
-        ordered = block.sort_values(from_column)
+        ordered = block.sort_values("_from_depth", kind="stable")
         depths_from = pd.to_numeric(ordered[from_column], errors="coerce").to_numpy(float)
         depths_to = pd.to_numeric(ordered[to_column], errors="coerce").to_numpy(float)
         values = pd.to_numeric(ordered[element], errors="coerce").to_numpy(float)
@@ -269,9 +299,29 @@ def intercepts(
         run: list[int] = []
         waste: list[int] = []
         bridged: list[int] = []
+        previous_end = None
         for position in range(len(ordered)):
-            length = depths_to[position] - depths_from[position]
-            if not (np.isfinite(depths_from[position]) and np.isfinite(length) and length > 0):
+            usable = ordered.iloc[position]["interval_status"] == "valid"
+            gap = previous_end is not None and depths_from[position] != previous_end
+            if not usable or gap:
+                if run:
+                    found.append(
+                        _close(
+                            hole,
+                            element,
+                            unit,
+                            cutoff,
+                            run,
+                            bridged,
+                            depths_from,
+                            depths_to,
+                            values,
+                            min_length_m,
+                        )
+                    )
+                run, waste, bridged = [], [], []
+            previous_end = depths_to[position] if usable else None
+            if not usable:
                 continue
             if np.isfinite(values[position]) and values[position] >= float(cutoff):
                 # Below-cut-off material that a later ore sample bridges over is part of the
@@ -338,6 +388,52 @@ def intercepts(
     return [item for item in found if item is not None]
 
 
+def _checked_intervals(intervals, hole_column, from_column, to_column):
+    import pandas as pd
+
+    frame = pd.DataFrame(intervals).copy().reset_index(drop=True)
+    depths = frame[[from_column, to_column]].apply(pd.to_numeric, errors="coerce")
+    valid = (
+        np.isfinite(depths).all(axis=1)
+        & depths[from_column].ge(0)
+        & depths[to_column].gt(depths[from_column])
+    )
+    frame["interval_status"] = np.where(valid, "valid", "invalid depth interval")
+    identified = frame[hole_column].notna() & frame[hole_column].astype(str).str.strip().ne("")
+    frame.loc[~identified, "interval_status"] = "missing hole identity"
+    frame["_from_depth"] = depths[from_column]
+    frame["_to_depth"] = depths[to_column]
+    for _, block in frame[valid & identified].groupby(hole_column, sort=False):
+        furthest = -math.inf
+        previous = None
+        for index in block.sort_values("_from_depth", kind="stable").index:
+            start = _number(frame.at[index, "_from_depth"])
+            end = _number(frame.at[index, "_to_depth"])
+            if start < furthest:
+                frame.at[index, "interval_status"] = "overlapping interval"
+                frame.at[previous, "interval_status"] = "overlapping interval"
+            if end > furthest:
+                furthest, previous = end, index
+    return frame
+
+
+def _interval_issues(frame, hole_column, from_column, to_column):
+    records = []
+    for index, row in frame[frame.interval_status.ne("valid")].iterrows():
+        record = {
+            "hole_id": str(row[hole_column]),
+            "record_index": int(index) + 1,
+            "issue": row.interval_status,
+            "from_m": float(row._from_depth) if np.isfinite(row._from_depth) else None,
+            "to_m": float(row._to_depth) if np.isfinite(row._to_depth) else None,
+        }
+        for column in ("source_file", "source_record", "sample_id"):
+            if column in row:
+                record[column] = str(row[column])
+        records.append(record)
+    return records
+
+
 def _close(
     hole,
     element: str,
@@ -397,6 +493,7 @@ class MetalSummary:
     best_intercept: Intercept | None = None
     intercepts_found: int = 0
     detail: tuple[Intercept, ...] = field(default_factory=tuple)
+    interval_issues: tuple[dict[str, Any], ...] = field(default_factory=tuple)
 
 
 def metal_summary(
@@ -415,12 +512,14 @@ def metal_summary(
 
     import pandas as pd
 
-    frame = pd.DataFrame(intervals)
+    frame = _checked_intervals(intervals, hole_column, from_column, to_column)
     values = pd.to_numeric(frame[element], errors="coerce")
     lengths = pd.to_numeric(frame[to_column], errors="coerce") - pd.to_numeric(
         frame[from_column], errors="coerce"
     )
-    analysed = values.notna()
+    analysed = np.isfinite(values) & frame.interval_status.eq("valid")
+    values = values.where(analysed)
+    issues: list[dict[str, Any]] = []
     found = intercepts(
         frame,
         element=element,
@@ -431,6 +530,7 @@ def metal_summary(
         to_column=to_column,
         min_length_m=min_length_m,
         max_internal_waste_m=max_internal_waste_m,
+        issues=issues,
     )
     best = max(found, key=lambda item: item.grade_thickness) if found else None
     peak_row = frame.loc[values.idxmax()] if analysed.any() else None
@@ -449,4 +549,5 @@ def metal_summary(
         best_intercept=best,
         intercepts_found=len(found),
         detail=tuple(sorted(found, key=lambda item: -item.grade_thickness)),
+        interval_issues=tuple(issues),
     )

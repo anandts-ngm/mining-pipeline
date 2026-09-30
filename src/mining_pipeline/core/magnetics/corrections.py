@@ -239,6 +239,24 @@ def _join_unique_text(values) -> str:
     return " | ".join(sorted({str(value) for value in values if str(value)}))
 
 
+def apply_optional_base_correction(observations, base, settings: CampaignSettings):
+    """Keep unavailable corrections null while retaining a provisional interpretation field."""
+    if base is None or base.empty:
+        result = observations.copy()
+        for column in ("base_mag_nt", "diurnal_variation_nt", "diurnal_corrected_nt"):
+            result[column] = np.nan
+        metrics = {"base_coverage_fraction": 0.0}
+    else:
+        result, metrics = apply_base_correction(observations, base, settings)
+    result["diurnal_correction_applied"] = result["diurnal_corrected_nt"].notna()
+    result["interpretation_field_nt"] = result["diurnal_corrected_nt"].fillna(
+        result["platform_corrected_nt"]
+    )
+    metrics["base_corrected_observations"] = int(result["diurnal_correction_applied"].sum())
+    metrics["base_uncorrected_observations"] = int((~result["diurnal_correction_applied"]).sum())
+    return result, metrics
+
+
 def apply_base_correction(observations, base, settings: CampaignSettings):
     import pandas as pd
 
@@ -489,8 +507,14 @@ def correct_crossover_residuals(crossovers, base, compensation_paths, settings):
 
     if crossovers.empty:
         return crossovers.copy()
+    result = crossovers.copy()
+    result["raw_residual_nt"] = result["residual_nt"]
+    result["production_corrections_applied"] = False
+    supported = crossovers.loc[~crossovers["qa_only"]] if "qa_only" in crossovers else crossovers
+    if supported.empty:
+        return result
     rows = []
-    for crossover in crossovers.itertuples():
+    for crossover in supported.itertuples():
         for side in ("line", "tie"):
             rows.append(
                 {
@@ -518,7 +542,7 @@ def correct_crossover_residuals(crossovers, base, compensation_paths, settings):
         raise MagneticCampaignError("base data do not cover all crossover times")
     corrected["tmi_anomaly_nt"] = corrected["diurnal_corrected_nt"] - corrected["igrf_total_nt"]
     pivot = corrected.pivot(index="crossover_id", columns="side", values="tmi_anomaly_nt")
-    result = crossovers.copy()
-    result["raw_residual_nt"] = result["residual_nt"]
-    result["residual_nt"] = result["crossover_id"].map((pivot["line"] - pivot["tie"]).to_dict())
+    updated = result["crossover_id"].map((pivot["line"] - pivot["tie"]).to_dict())
+    result.loc[updated.notna(), "residual_nt"] = updated.dropna()
+    result["production_corrections_applied"] = updated.notna()
     return result

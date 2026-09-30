@@ -913,7 +913,6 @@ def build_mosaic(
 
     import rasterio
     from rasterio.enums import Resampling
-    from rasterio.merge import merge
 
     usable = [item for item in sources if item.open_status == "pass"]
     if not usable:
@@ -962,9 +961,9 @@ def build_mosaic(
                 output_options["photometric"] = "RGB"
                 if datasets[0].count == 4:
                     output_options["alpha"] = "YES"
-            merge(
+            raster_writers.merge_rasters(
                 datasets,
-                dst_path=plain,
+                plain,
                 res=(output_res, output_res) if resolution else None,
                 # Passing the terrain grid's own extent makes surface and terrain products share a
                 # pixel lattice, so a height model is a straight subtraction with no resampling.
@@ -1009,9 +1008,14 @@ def write_plain_copy(source: Path, destination: Path) -> Path:
         profile.pop("predictor", None)
         _apply_tiling(profile, reader.width, reader.height)
         with rasterio.open(destination, "w", **profile) as writer:
-            for index in reader.indexes:
-                for _block, window in reader.block_windows(index):
-                    writer.write(reader.read(index, window=window), index, window=window)
+            raster_writers.copy_metadata(reader, writer)
+            for _block, window in reader.block_windows(1):
+                raster_writers.write_masked(
+                    writer,
+                    reader.read(masked=True, window=window),
+                    window=window,
+                    dataset_mask=raster_writers.uses_dataset_mask(reader),
+                )
     return destination
 
 
@@ -1042,14 +1046,14 @@ def display_range(
             raise ValueError(f"display-range bands {bands} exceed raster band count {reader.count}")
         overviews = reader.overviews(bands[0])
         factor = overviews[-1] if overviews else 1
-        data = reader.read(
+        data = raster_writers.read_physical(
+            reader,
             list(bands),
             out_shape=(
                 len(bands),
                 max(1, reader.height // factor),
                 max(1, reader.width // factor),
             ),
-            masked=True,
         )
     values = np.ma.compressed(data.astype("float64"))
     values = values[np.isfinite(values)]
@@ -1078,7 +1082,12 @@ def write_object_height(surface: Path, terrain: Path, destination: Path) -> Path
     with tempfile.TemporaryDirectory(prefix="p05-dz-") as temp:
         plain = Path(temp) / "height.tif"
         with rasterio.open(surface) as top, rasterio.open(terrain) as base:
-            if (top.width, top.height) != (base.width, base.height):
+            if (top.width, top.height, top.crs, top.transform) != (
+                base.width,
+                base.height,
+                base.crs,
+                base.transform,
+            ):
                 raise Phase05DataError(
                     "object height needs a shared grid: surface "
                     f"{top.width}x{top.height} vs terrain {base.width}x{base.height}"
@@ -1096,9 +1105,15 @@ def write_object_height(surface: Path, terrain: Path, destination: Path) -> Path
             # raster, so a fixed tile size fails on anything small. Tile only where it helps.
             _apply_tiling(profile, base.width, base.height)
             with rasterio.open(plain, "w", **profile) as target:
+                target.set_band_unit(1, "m")
+                target.set_band_description(1, "surface minus terrain height")
+                target.update_tags(
+                    source_surface_contract=raster_writers.source_contract(top),
+                    source_terrain_contract=raster_writers.source_contract(base),
+                )
                 for _index, window in base.block_windows(1):
-                    a = top.read(1, window=window, masked=True)
-                    b = base.read(1, window=window, masked=True)
+                    a = raster_writers.read_elevation(top, window=window)
+                    b = raster_writers.read_elevation(base, window=window)
                     height = np.ma.filled(a - b, np.nan)
                     invalid = ~np.isfinite(height)
                     target.write(
@@ -1123,7 +1138,6 @@ def build_full_area_dem(
     """
 
     import rasterio
-    from rasterio.merge import merge
 
     usable = [
         block.dem for block in blocks if block.dem is not None and block.dem.open_status == "pass"
@@ -1141,10 +1155,11 @@ def build_full_area_dem(
         plain = Path(temp) / "mosaic.tif"
         datasets = [rasterio.open(item.path) for item in usable]
         try:
-            merge(
+            predictor = raster_writers.predictor_for(datasets[0].dtypes[0])
+            raster_writers.merge_rasters(
                 datasets,
-                dst_path=plain,
-                dst_kwds={"compress": "DEFLATE", "predictor": 3},
+                plain,
+                dst_kwds={"compress": "DEFLATE", **({"predictor": predictor} if predictor else {})},
             )
         finally:
             for dataset in datasets:
@@ -1153,7 +1168,7 @@ def build_full_area_dem(
             plain,
             destination,
             compress="DEFLATE",
-            predictor="3",
+            predictor=predictor,
             overview_resampling="AVERAGE",
         )
     merged = inspect_raster(destination, destination.parent)
@@ -1247,7 +1262,7 @@ def _terrain_window_arrays(
         width + 2 * halo,
         height + 2 * halo,
     )
-    elevation = source.read(1, window=padded, boundless=True, masked=True)
+    elevation = raster_writers.read_elevation(source, window=padded, boundless=True)
     invalid = np.ma.getmaskarray(elevation)
     values = dem.fill_nan_with_mean(elevation.astype("float64").filled(np.nan))
     inner = (slice(halo, -halo), slice(halo, -halo))
@@ -1365,6 +1380,19 @@ def write_terrain_stack(
             for key, path in plain.items()
         }
         try:
+            for key, handle in handles.items():
+                handle.update_tags(source_raster_contract=raster_writers.source_contract(source))
+                unit = (
+                    "degree"
+                    if key in ("slope", "aspect")
+                    else "1/m"
+                    if key.startswith("curvature_")
+                    else "m"
+                    if key in ("tpi", "tri", "roughness") or key.startswith("lrm_")
+                    else None
+                )
+                if unit:
+                    handle.set_band_unit(1, unit)
             for bounds, arrays in _terrain_windows(source, source_dem, jobs, pool_size):
                 window = Window(*bounds)  # ty: ignore[too-many-positional-arguments]
                 for key, array in arrays.items():
@@ -1474,11 +1502,13 @@ def write_terrain_products(
     from rasterio.windows import Window
 
     source_dem = Path(source_dem)
+    with rasterio.open(source_dem) as source:
+        predictor = raster_writers.predictor_for(source.dtypes[0])
     raster_writers.write_cog(
         source_dem,
         dtm_output,
         compress="DEFLATE",
-        predictor="3",
+        predictor=predictor,
         overview_resampling="AVERAGE",
     )
     with (
@@ -1498,6 +1528,9 @@ def write_terrain_products(
             rasterio.open(plain_hillshade, "w", **hillshade_profile) as hillshade_target,
             rasterio.open(plain_slope, "w", **slope_profile) as slope_target,
         ):
+            slope_target.set_band_unit(1, "degree")
+            for target in (hillshade_target, slope_target):
+                target.update_tags(source_raster_contract=raster_writers.source_contract(source))
             for _index, window in source.block_windows(1):
                 padded = Window(
                     window.col_off - 1,  # ty: ignore[too-many-positional-arguments]
@@ -1505,7 +1538,7 @@ def write_terrain_products(
                     window.width + 2,
                     window.height + 2,
                 )
-                elevation = source.read(1, window=padded, boundless=True, masked=True)
+                elevation = raster_writers.read_elevation(source, window=padded, boundless=True)
                 invalid = np.ma.getmaskarray(elevation)
                 values = dem.fill_nan_with_mean(elevation.astype("float64").filled(np.nan))
                 hs = dem.hillshade(values, source.res[0], source.res[1])[1:-1, 1:-1]
@@ -1709,12 +1742,12 @@ def draft_outcrop_candidates(
     from shapely.geometry import shape
 
     with rasterio.open(slope) as slope_reader:
-        slope_values = slope_reader.read(1, masked=True)
+        slope_values = raster_writers.read_physical(slope_reader)
         transform = slope_reader.transform
     with rasterio.open(roughness) as roughness_reader:
-        roughness_values = roughness_reader.read(1, masked=True)
+        roughness_values = raster_writers.read_physical(roughness_reader)
     with rasterio.open(object_height) as height_reader:
-        height_values = height_reader.read(1, masked=True)
+        height_values = raster_writers.read_physical(height_reader)
 
     shapes = {slope_values.shape, roughness_values.shape, height_values.shape}
     if len(shapes) != 1:

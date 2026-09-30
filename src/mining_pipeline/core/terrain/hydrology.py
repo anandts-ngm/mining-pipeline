@@ -88,9 +88,12 @@ def _working_dem(dem_path: Path, destination: Path) -> tuple[float, float]:
     import numpy as np
     import rasterio
 
+    from mining_pipeline.core.spatial import raster_writers
+
     with rasterio.open(dem_path) as source:
-        band = source.read(1, masked=True)
+        band = raster_writers.read_elevation(source)
         profile = source.profile.copy()
+        lineage = raster_writers.source_contract(source)
     mask = np.ma.getmaskarray(band)
     if mask.all():
         raise HydrologyError(f"DEM {Path(dem_path).name} has no valid cells")
@@ -102,6 +105,8 @@ def _working_dem(dem_path: Path, destination: Path) -> tuple[float, float]:
         profile.pop(key, None)
     with rasterio.open(destination, "w", **profile) as target:
         target.write(np.where(mask, _WORKING_NODATA, values).astype("float32"), 1)
+        target.set_band_unit(1, "m")
+        target.update_tags(source_raster_contract=lineage)
     valid = values[~mask]
     return float(valid.min()), float(valid.max())
 
@@ -166,30 +171,56 @@ def build_hydrology(
     streams_shp = workdir / "streams.shp"
     contours_shp = workdir / "contours.shp"
 
-    def _run(tool: str, ret: int, out: Path) -> None:
+    def _run(tool: str, call, out: Path) -> None:
+        from collections import deque
+
+        messages = deque(maxlen=20)
+        restored = {}
+        for attribute, replacement in (
+            ("verbose", True),
+            ("default_callback", lambda message: messages.append(str(message)[-500:])),
+        ):
+            if hasattr(wbt, attribute):
+                restored[attribute] = getattr(wbt, attribute)
+                setattr(wbt, attribute, replacement)
+        try:
+            ret = call()
+        except Exception as exc:  # noqa: BLE001 - retain SDK diagnostics and restore its state
+            raise HydrologyError(
+                f"WhiteboxTools {tool} raised {type(exc).__name__}: {exc}; "
+                f"output_present={out.exists()}\n" + "\n".join(messages)
+            ) from exc
+        finally:
+            for attribute, original in restored.items():
+                setattr(wbt, attribute, original)
         if ret != 0 or not out.exists():
-            raise HydrologyError(f"WhiteboxTools {tool} failed (ret={ret}, missing {out.name})")
+            raise HydrologyError(
+                f"WhiteboxTools {tool} failed (ret={ret}, output_present={out.exists()}, {out.name})\n"
+                + "\n".join(messages)
+            )
 
     # Every tool below reads the filled surface, so the nodata normalization has to happen before
     # the fill rather than anywhere later.
     working = workdir / "dem_input.tif"
     low, high = _working_dem(dem_path, working)
-    _run("FillDepressions", wbt.fill_depressions(str(working), str(filled)), filled)
+    _run("FillDepressions", lambda: wbt.fill_depressions(str(working), str(filled)), filled)
     _assert_fill_preserved_terrain(filled, low, high)
-    _run("D8Pointer", wbt.d8_pointer(str(filled), str(d8ptr)), d8ptr)
+    _run("D8Pointer", lambda: wbt.d8_pointer(str(filled), str(d8ptr)), d8ptr)
     _run(
         "D8FlowAccumulation",
-        wbt.d8_flow_accumulation(str(filled), str(facc), out_type="cells"),
+        lambda: wbt.d8_flow_accumulation(str(filled), str(facc), out_type="cells"),
         facc,
     )
     _run(
         "ExtractStreams",
-        wbt.extract_streams(str(facc), str(streams_r), float(params.stream_threshold_cells)),
+        lambda: wbt.extract_streams(
+            str(facc), str(streams_r), float(params.stream_threshold_cells)
+        ),
         streams_r,
     )
     _run(
         "RasterStreamsToVector",
-        wbt.raster_streams_to_vector(str(streams_r), str(d8ptr), str(streams_shp)),
+        lambda: wbt.raster_streams_to_vector(str(streams_r), str(d8ptr), str(streams_shp)),
         streams_shp,
     )
     # Subbasins, not Basins. ``Basins`` delineates areas draining to the edge of the grid, so on
@@ -197,20 +228,20 @@ def build_hydrology(
     # area here) plus slivers - which cannot attribute a stream-sediment anomaly to anywhere.
     # ``Subbasins`` partitions the same area at stream junctions, giving one catchment per stream
     # link, which is the unit follow-up sampling actually works in.
-    _run("Subbasins", wbt.subbasins(str(d8ptr), str(streams_r), str(basins_r)), basins_r)
+    _run("Subbasins", lambda: wbt.subbasins(str(d8ptr), str(streams_r), str(basins_r)), basins_r)
     contour_source = filled
     factor = _aggregation_factor(native_res_m, params.contour_resolution_m)
     if factor > 1:
         coarse = workdir / "dem_for_contours.tif"
         _run(
             "AggregateRaster",
-            wbt.aggregate_raster(str(filled), str(coarse), agg_factor=factor, type="mean"),
+            lambda: wbt.aggregate_raster(str(filled), str(coarse), agg_factor=factor, type="mean"),
             coarse,
         )
         contour_source = coarse
     _run(
         "ContoursFromRaster",
-        wbt.contours_from_raster(
+        lambda: wbt.contours_from_raster(
             str(contour_source), str(contours_shp), interval=params.contour_interval_m
         ),
         contours_shp,

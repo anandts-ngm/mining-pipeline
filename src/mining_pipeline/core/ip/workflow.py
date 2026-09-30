@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
@@ -12,6 +13,7 @@ from .contracts import InversionSettings, IpInversionSupport, LineInversion
 from .geometry import chainage_mapper
 from .inversion_2d import CELL_LAYER, IP_INVERSION_SUFFIX, LINE_LAYER, ZONE_LAYER, invert_line
 from .readers import read_elrec_bin, receiver_file
+from .storage import MANIFEST, publish_collection, verify_collection
 
 
 def invert_delivered_lines(
@@ -23,6 +25,47 @@ def invert_delivered_lines(
     settings: InversionSettings = InversionSettings(),
     terrain_of=None,
     terrain_source: str | None = None,
+) -> IpInversionSupport | None:
+    """Publish a complete section collection, preserving the previous results on failure."""
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".ip-stage-", dir=output_dir) as temporary:
+        stage = Path(temporary) / "sections"
+        result = _invert_delivered_lines(
+            ip_support,
+            stage,
+            data_prefix=data_prefix,
+            target_epsg=target_epsg,
+            settings=settings,
+            terrain_of=terrain_of,
+            terrain_source=terrain_source,
+            checkpoint_root=output_dir / ".ip_cache",
+        )
+        if result is None:
+            return None
+        if result.geopackage is None:
+            raise ValueError("IP inversion produced no GeoPackage")
+        destination = publish_collection(
+            stage, output_dir, data_prefix, "2D", (line.line_id for line in result.lines)
+        )
+        return IpInversionSupport(
+            result.lines,
+            destination / result.geopackage.name,
+            tuple(destination / path.relative_to(stage) for path in result.outputs)
+            + (destination / MANIFEST,),
+        )
+
+
+def _invert_delivered_lines(
+    ip_support,
+    output_dir: Path,
+    *,
+    data_prefix: str,
+    target_epsg: int,
+    settings: InversionSettings,
+    terrain_of,
+    terrain_source: str | None,
+    checkpoint_root: Path,
 ) -> IpInversionSupport | None:
     """Invert every delivered line whose receiver file is readable; write the products."""
 
@@ -41,6 +84,9 @@ def invert_delivered_lines(
     line_rows = []
     zone_frames = []
     cell_frames = []
+    tokens = [_token(str(value)) for value in ip_support.lines["line_id"]]
+    if any(not token for token in tokens) or len(set(tokens)) != len(tokens):
+        raise ValueError("IP line identifiers collide in output filenames")
     for line in ip_support.lines.to_dict("records"):
         line_id = str(line["line_id"])
         raw_file = receiver_file(line)
@@ -74,10 +120,15 @@ def invert_delivered_lines(
             line_id=line_id,
             settings=settings,
             station_spacing_m=float(line.get("electrode_spacing_m") or 0) or None,
-            checkpoint_dir=output_dir / ".ip_cache" / _token(line_id),
+            checkpoint_dir=checkpoint_root / _token(line_id),
         )
         result.metadata["instrument"] = metadata
-        result.metadata["source_file"] = raw_file.name
+        from mining_pipeline.core.datasets.fingerprints import sha256_file
+
+        result.metadata["source_file"] = str(raw_file.resolve())
+        result.metadata["source_sha256"] = sha256_file(raw_file)
+        result.metadata["station_crs"] = stations.crs.to_wkt() if stations.crs else None
+        result.metadata["stations"] = stations.drop(columns="geometry").to_dict("records")
         if terrain_source is not None:
             result.metadata["terrain_source"] = terrain_source
         results.append(result)
@@ -192,6 +243,23 @@ def _token(text: str) -> str:
 
 
 def load_ip_inversion(directory: Path, prefix: str) -> IpInversionSupport | None:
+    from .storage import read_collection
+
+    if not Path(directory).is_dir():
+        return None
+
+    current_manifest = Path(directory) / "inversion" / "IP_2D" / MANIFEST
+    if (
+        current_manifest.is_file()
+        and json.loads(current_manifest.read_text(encoding="utf8")).get("prefix") != prefix
+    ):
+        return None
+
+    with read_collection(Path(directory), prefix, "2D") as scope:
+        return _load_ip_inversion(scope, prefix)
+
+
+def _load_ip_inversion(directory: Path, prefix: str) -> IpInversionSupport | None:
     """The inverted lines written beside a campaign, or None."""
 
     import geopandas as gpd
@@ -201,6 +269,11 @@ def load_ip_inversion(directory: Path, prefix: str) -> IpInversionSupport | None
     package = directory / f"{prefix}{IP_INVERSION_SUFFIX}_v01.gpkg"
     if not package.is_file():
         return None
+    manifest = directory / MANIFEST
+    document = verify_collection(directory) if manifest.is_file() else None
+    membership = set(gpd.read_file(package, layer=LINE_LAYER)["line_id"].astype(str))
+    if document is not None and membership != set(document["line_ids"]):
+        raise ValueError("IP collection and GeoPackage membership disagree")
     lines = []
     outputs = [package]
     for metadata_path in sorted(
@@ -208,6 +281,8 @@ def load_ip_inversion(directory: Path, prefix: str) -> IpInversionSupport | None
     ):
         stem = str(metadata_path).removesuffix("_Metadata_v01.json")
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        if str(metadata.get("line_id")) not in membership:
+            continue
         readings_path, cells_path = (
             Path(f"{stem}_Data_v01.parquet"),
             Path(f"{stem}_Model_v01.parquet"),
@@ -226,7 +301,7 @@ def load_ip_inversion(directory: Path, prefix: str) -> IpInversionSupport | None
             if ZONE_LAYER in fiona.listlayers(package):
                 all_zones = gpd.read_file(package, layer=ZONE_LAYER)
                 zones = all_zones[all_zones["line_id"] == metadata.get("line_id")]
-        except Exception:  # noqa: BLE001
+        except (OSError, ValueError):
             zones = pd.DataFrame()
         lines.append(
             LineInversion(
@@ -242,4 +317,8 @@ def load_ip_inversion(directory: Path, prefix: str) -> IpInversionSupport | None
         )
     if not lines:
         return None
+    if {line.line_id for line in lines} != membership:
+        raise ValueError("IP GeoPackage has lines without complete numerical products")
+    if document is not None:
+        outputs.append(manifest)
     return IpInversionSupport(lines=tuple(lines), geopackage=package, outputs=tuple(outputs))

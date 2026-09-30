@@ -4,7 +4,7 @@ A licence with a Soviet-era report behind it usually has three kinds of record o
 was already tested: a borehole register (depths, lithology, assays, but positions only on the
 old survey grid), a factual-material map that was later georeferenced and digitised into
 collars, trenches and pits with modern coordinates, and the occasional GPS waypoint from a
-field visit that found the old casing. This module joins them on the hole number and writes one
+field visit that found the old casing. This module joins declared report and hole identities and writes one
 GeoPackage the 3-D scene, the QGIS project, the atlas sheets and the follow-up proposal can all
 read, so a reader sees what was drilled beside what the inversion says.
 
@@ -74,7 +74,7 @@ SECTION_TOKENS = ("section",)
 WAYPOINT_TOKENS = ("old_well", "waypoint", "field_point")
 REGISTER_TOKENS = ("burtgel", "register", "tsoonog")
 REGISTER_SHEET_TOKENS = ("цооног", "hole", "collar")
-#: A digitised collar this close to a GPS waypoint of the same programme is the same hole.
+#: Maximum map/GPS disagreement accepted after the source-qualified hole identity is proven.
 WAYPOINT_SUPERSEDES_M = 100.0
 CAVEAT = (
     "Historical workings: positions digitised from a georeferenced 1:10 000 report map (or a "
@@ -372,7 +372,8 @@ def build_historical_workings(
         frame = _read_vector(path, layer, target_epsg)
         if frame is None:
             continue
-        for record in frame.to_dict("records"):
+        digest = _file_digest(path)
+        for row_number, record in enumerate(frame.to_dict("records"), start=1):
             geometry = record["geometry"]
             if geometry is None or geometry.is_empty:
                 continue
@@ -385,6 +386,8 @@ def build_historical_workings(
             collar_rows.append(
                 {
                     "hole_number": number,
+                    "hole_id": record.get("hole_id") or label,
+                    "report_id": _first_number(record.get("report"), record.get("REPORT")),
                     "label": label or f"C-{number}",
                     "easting": float(geometry.x),
                     "northing": float(geometry.y),
@@ -394,6 +397,10 @@ def build_historical_workings(
                     "year": None,
                     "position_basis": "2026 GPS waypoint at the historical collar",
                     "position_source": f"{path.name}" + (f":{layer}" if layer else ""),
+                    "source_path": str(path.resolve()),
+                    "source_layer": layer or "",
+                    "source_record": row_number,
+                    "source_sha256": digest,
                     "field_comment": str(record.get("Comment") or ""),
                     "precedence": 0,
                 }
@@ -410,7 +417,8 @@ def build_historical_workings(
         frame = _read_vector(path, layer, target_epsg)
         if frame is None:
             continue
-        for record in frame.to_dict("records"):
+        digest = _file_digest(path)
+        for row_number, record in enumerate(frame.to_dict("records"), start=1):
             geometry = record["geometry"]
             if geometry is None or geometry.is_empty:
                 continue
@@ -427,6 +435,8 @@ def build_historical_workings(
             collar_rows.append(
                 {
                     "hole_number": number,
+                    "hole_id": record.get("hole_id") or label,
+                    "report_id": report,
                     "label": label,
                     "easting": float(geometry.x),
                     "northing": float(geometry.y),
@@ -436,6 +446,10 @@ def build_historical_workings(
                     "year": int(year) if year and year > 0 else None,
                     "position_basis": "digitised from the georeferenced report map",
                     "position_source": f"{path.name}" + (f":{layer}" if layer else ""),
+                    "source_path": str(path.resolve()),
+                    "source_layer": layer or "",
+                    "source_record": row_number,
+                    "source_sha256": digest,
                     "field_comment": "",
                     "precedence": 1,
                 }
@@ -516,6 +530,8 @@ def build_historical_workings(
     trace_rows = []
     trace_geoms = []
     for record in collars.to_dict("records"):
+        if record.get("position_status") == "conflicting_positions":
+            continue
         depth = record.get("depth_m")
         elevation = record.get("elevation_m")
         if (
@@ -729,48 +745,82 @@ def _concat_layers(entries, epsg: int, id_fields, id_name: str, size_fields, siz
     )  # ty: ignore[no-matching-overload]
 
 
-def _resolve_collars(rows, notes: list[str]):
-    """One row per located hole: waypoints first, digitised positions they supersede dropped."""
+def _collar_identity(record):
+    from mining_pipeline.core.datasets.fingerprints import sha256_value
 
+    declared = _text(record.get("hole_id")).strip().upper()
+    match = re.fullmatch(r"DH-(.+)-(\d+)", declared)
+    report = _first_number(record.get("report_id"), record.get("report"), record.get("REPORT"))
+    if match:
+        if report and report > 0 and match[1] != f"{report:.0f}":
+            raise ValueError("collar hole ID disagrees with its declared report")
+        if int(match[2]) != int(record["hole_number"]):
+            raise ValueError("collar hole ID disagrees with its recorded hole number")
+        return declared, "declared hole ID"
+    if report and report > 0:
+        return f"DH-{report:.0f}-{int(record['hole_number'])}", "declared report and hole number"
+    source = (
+        _text(record.get("source_sha256"))
+        or _text(record.get("source_path"))
+        or _text(record.get("position_source"))
+    )
+    identity = sha256_value({"source": source, "layer": _text(record.get("source_layer"))})[:16]
+    return (
+        f"DH-SOURCE{identity.upper()}-{int(record['hole_number'])}",
+        "source-qualified; report unverified",
+    )
+
+
+def _resolve_collars(rows, notes: list[str]):
+    """Resolve positions only within a proven hole identity, retaining every source record."""
     import pandas as pd
 
     frame = pd.DataFrame(rows)
     if frame.empty:
         return frame
-    # The same file staged in two folders is one record.
-    frame["_e"] = frame["easting"].round(1)
-    frame["_n"] = frame["northing"].round(1)
-    frame = frame.drop_duplicates(subset=["hole_number", "_e", "_n", "position_source"]).drop(
-        columns=["_e", "_n"]
-    )
-    frame = frame.sort_values(["precedence", "hole_number"]).reset_index(drop=True)
-    keep = np.ones(len(frame), dtype=bool)
-    waypoints = frame[frame["precedence"] == 0]
-    for position in np.flatnonzero((frame["precedence"] > 0).to_numpy()):
-        record = frame.iloc[int(position)]
-        index = int(position)
-        if not len(waypoints):
-            break
-        distance = np.hypot(
-            waypoints["easting"] - record["easting"], waypoints["northing"] - record["northing"]
+    identities = [_collar_identity(record) for record in frame.to_dict("records")]
+    frame["hole_id"] = [identity for identity, _ in identities]
+    frame["identity_basis"] = [basis for _, basis in identities]
+    unverified = frame.identity_basis.eq("source-qualified; report unverified").sum()
+    if unverified:
+        notes.append(
+            f"{unverified} collar record(s) lack a declared report identity; retained with "
+            "source-qualified IDs without assuming a register association"
         )
-        nearest = int(distance.argmin())
-        if float(distance.iloc[nearest]) <= WAYPOINT_SUPERSEDES_M:
-            keep[index] = False
+    resolved = []
+    for identity, group in frame.groupby("hole_id", sort=True):
+        ordered = group.sort_values("precedence", kind="stable")
+        best = ordered[ordered.precedence.eq(ordered.precedence.min())]
+        coordinate_columns = [c for c in ("easting", "northing", "elevation_m") if c in best]
+        best = best.drop_duplicates(coordinate_columns)
+        selected = best.iloc[0]
+        displacement = np.hypot(
+            group.easting - selected.easting, group.northing - selected.northing
+        )
+        superseded = group.precedence.gt(selected.precedence)
+        replacement = selected.precedence == 0 and superseded.any()
+        conflict = len(best) > 1 or (replacement and displacement.max() > WAYPOINT_SUPERSEDES_M)
+        if conflict:
+            kept = ordered.drop_duplicates(coordinate_columns)
+            status = "conflicting_positions"
             notes.append(
-                f"digitised collar {record['label']} ({record['position_source']}) superseded by GPS "
-                f"waypoint {waypoints.iloc[nearest]['label']} {float(distance.iloc[nearest]):.0f} m away"
+                f"{identity}: {len(kept)} conflicting collar positions retained; no position selected"
             )
-    frame = frame[keep].reset_index(drop=True)
-    counts = frame["hole_number"].value_counts()
-    frame["duplicate_position"] = frame["hole_number"].map(lambda n: bool(counts.get(n, 0) > 1))
-    for number, group in frame.groupby("hole_number"):
-        if len(group) > 1:
-            notes.append(
-                f"hole {number} is drawn at {len(group)} positions ({', '.join(group['position_source'].unique())}); "
-                "the report map or the digitiser labelled two holes alike"
-            )
-    return frame
+        else:
+            kept = best.iloc[:1]
+            status = "measured_replacement" if replacement else "consistent_position"
+            if replacement:
+                notes.append(
+                    f"{identity}: digitised position superseded by GPS waypoint {selected['label']}; "
+                    f"maximum displacement {displacement.max():.1f} m; both source records retained"
+                )
+        provenance = group.drop(columns=["geometry"], errors="ignore").to_json(orient="records")
+        for record in kept.to_dict("records"):
+            record["position_records"] = provenance
+            record["position_status"] = status
+            record["duplicate_position"] = bool(conflict)
+            resolved.append(record)
+    return pd.DataFrame(resolved).reset_index(drop=True)
 
 
 def _join_register(collars, holes, lithology, samples, report_label: str, notes: list[str]):
@@ -794,7 +844,8 @@ def _join_register(collars, holes, lithology, samples, report_label: str, notes:
             ]
         )
     collars = collars.copy()
-    collars["hole_id"] = [f"DH-{report_label}-{int(n)}" for n in collars["hole_number"]]
+    if "hole_id" not in collars:
+        collars["hole_id"] = pd.Series(dtype="object")
     collars["register_status"] = "NOT IN REGISTER"
     collars["depth_m"] = collars["depth_map_m"]
     collars["depth_basis"] = np.where(collars["depth_map_m"].notna(), "map label", "unknown")
@@ -810,12 +861,12 @@ def _join_register(collars, holes, lithology, samples, report_label: str, notes:
         collars[column] = ""
     collars["elevation_basis"] = np.where(collars["elevation_m"].notna(), "waypoint", "")
     if len(holes):
-        by_number = holes.drop_duplicates("hole_number").set_index("hole_number")
+        by_identity = holes.drop_duplicates("hole_id").set_index("hole_id", drop=False)
         for index, record in collars.iterrows():
-            number = record["hole_number"]
-            if number not in by_number.index:
+            identity = record["hole_id"]
+            if identity not in by_identity.index:
                 continue
-            hole = by_number.loc[number]
+            hole = by_identity.loc[identity]
             collars.at[index, "hole_id"] = str(hole["hole_id"])
             collars.at[index, "register_status"] = "REGISTERED"
             if pd.notna(hole["depth_m"]):
@@ -843,26 +894,26 @@ def _join_register(collars, holes, lithology, samples, report_label: str, notes:
                     if value is None or (isinstance(value, float) and math.isnan(value))
                     else str(value)
                 )
-        unlocated = sorted(set(by_number.index) - set(collars["hole_number"]))
+        unlocated = sorted(set(by_identity.index) - set(collars["hole_id"]))
         if unlocated:
             notes.append(
                 f"{len(unlocated)} register hole(s) have no located collar and stay off the map: "
-                + ", ".join(str(by_number.loc[n, "hole_id"]) for n in unlocated)
+                + ", ".join(str(identity) for identity in unlocated)
             )
     collars["lithology_intervals"] = 0
     collars["samples"] = 0
     for column, _element in ELEMENT_COLUMNS:
         collars[f"max_{column}"] = np.nan
     if len(lithology):
-        counts = lithology.groupby("hole_number").size()
-        collars["lithology_intervals"] = collars["hole_number"].map(counts).fillna(0).astype(int)
+        counts = lithology.groupby("hole_id").size()
+        collars["lithology_intervals"] = collars["hole_id"].map(counts).fillna(0).astype(int)
     if len(samples):
-        counts = samples.groupby("hole_number").size()
-        collars["samples"] = collars["hole_number"].map(counts).fillna(0).astype(int)
+        counts = samples.groupby("hole_id").size()
+        collars["samples"] = collars["hole_id"].map(counts).fillna(0).astype(int)
         for column, _element in ELEMENT_COLUMNS:
             if column in samples.columns:
-                peak = samples.groupby("hole_number")[column].max()
-                collars[f"max_{column}"] = collars["hole_number"].map(peak)
+                peak = samples.groupby("hole_id")[column].max()
+                collars[f"max_{column}"] = collars["hole_id"].map(peak)
     collars["grade_summary"] = [grade_summary(record) for record in collars.to_dict("records")]
     return collars
 

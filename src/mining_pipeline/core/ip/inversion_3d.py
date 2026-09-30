@@ -5,10 +5,14 @@ from __future__ import annotations
 import json
 import logging
 import math
+from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import numpy as np
+
+from mining_pipeline.core.datasets.fingerprints import sha256_file
 
 from .contracts import Ip3DResult, Settings3D
 from .geometry import (
@@ -22,6 +26,7 @@ from .inversion import solve_models
 from .quality import assess_readings, qc_summary
 from .readers import read_elrec_bin, receiver_file
 from .results import attach_fit, inversion_metadata
+from .storage import MANIFEST, publish_collection
 
 __all__ = ["IP3D_SCOPE", "Ip3DResult", "Settings3D", "invert_lines_3d"]
 
@@ -85,6 +90,10 @@ def _line_readings(ip_support, terrain_of):
             {
                 "line_id": line_id,
                 "source_file": raw_file.name,
+                "source_path": str(raw_file.resolve()),
+                "source_sha256": sha256_file(raw_file),
+                "station_crs": stations.crs.to_wkt() if stations.crs else None,
+                "stations": stations.drop(columns="geometry").to_dict("records"),
                 "array": classify_array(frame),
                 "instrument": instrument,
                 "readings": int(len(frame)),
@@ -203,6 +212,64 @@ def invert_lines_3d(
     terrain_of,
     settings: Settings3D = Settings3D(),
     line_ids: tuple[str, ...] | None = None,
+    terrain_source: str | None = None,
+) -> Ip3DResult | None:
+    """Publish a complete 3-D collection, including only this run's slices and comparisons."""
+    deliverables = Path(deliverables)
+    deliverables.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".ip-stage-", dir=deliverables) as temporary:
+        stage = Path(temporary)
+        result = _invert_lines_3d(
+            ip_support,
+            stage,
+            data_prefix=data_prefix,
+            target_epsg=target_epsg,
+            terrain_of=terrain_of,
+            settings=settings,
+            line_ids=line_ids,
+            checkpoint_root=deliverables / ".ip_cache",
+            terrain_source=terrain_source,
+        )
+        if result is None:
+            return None
+        scope = result.scope_dir
+        for path in (result.geopackage, result.data, result.qc):
+            if path is not None:
+                path.rename(scope / path.name)
+        destination = publish_collection(scope, deliverables, data_prefix, "3D", result.lines)
+
+        def moved(path):
+            return (
+                destination / path.name
+                if path.parent == stage
+                else destination / path.relative_to(scope)
+            )
+
+        return replace(
+            result,
+            scope_dir=destination,
+            model=moved(result.model),
+            metadata=moved(result.metadata),
+            geopackage=moved(result.geopackage),
+            data=moved(result.data),
+            bodies=tuple(moved(path) for path in result.bodies),
+            slices=tuple(moved(path) for path in result.slices),
+            qc=moved(result.qc) if result.qc is not None else None,
+            manifest=destination / MANIFEST,
+        )
+
+
+def _invert_lines_3d(
+    ip_support,
+    deliverables: Path,
+    *,
+    data_prefix: str,
+    target_epsg: int,
+    terrain_of,
+    settings: Settings3D,
+    line_ids: tuple[str, ...] | None,
+    checkpoint_root: Path,
+    terrain_source: str | None,
 ) -> Ip3DResult | None:
     """Invert acquired pole, dipole or mixed arrays jointly in 3-D.
 
@@ -288,7 +355,7 @@ def invert_lines_3d(
         ip_frame,
         settings,
         background_rho,
-        checkpoint_dir=deliverables / ".ip_cache" / "IP_3D",
+        checkpoint_dir=checkpoint_root / "IP_3D",
     )
     sigma, eta = np.exp(fitted.dc.model), fitted.ip.model
     eta_sparse = fitted.sparse_ip.model if fitted.sparse_ip is not None else None
@@ -437,6 +504,7 @@ def invert_lines_3d(
     # ------------------------------------------------------------------ metadata
     pairwise = _line_separations(ip_support.stations, tuple(f["line_id"] for f in line_facts))
     metadata = {
+        "terrain_source": terrain_source,
         "scope": IP3D_SCOPE,
         "method": (
             "joint 3-D DC/IP on one topography-following TreeMesh; log-conductivity from V/I with "

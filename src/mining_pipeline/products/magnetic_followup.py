@@ -1201,6 +1201,7 @@ def run_followup(
     link_external_context: bool = True,
     source_root=None,
     previous_exploration_root: Path | None = None,
+    ip_station_options: dict | None = None,
 ) -> tuple[FollowupProposal, tuple[Path, ...]]:
     """Propose, then refresh the campaign's atlas and QGIS project so both carry the proposal.
 
@@ -1233,6 +1234,7 @@ def run_followup(
             data_prefix=prefix,
             target_epsg=epsg,
             boundary=boundary,
+            **(ip_station_options or {}),
         )
         if ip_support is not None:
             outputs.extend(ip_support.outputs)

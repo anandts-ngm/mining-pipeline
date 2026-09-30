@@ -641,21 +641,25 @@ class FigureSources:
 
         root = Path(self.deliverables)
         if scope == "IP_3D":
-            data = root / f"{self.data_prefix}_Phase11_IP_Inversion_3D_Data_v01.parquet"
-            meta = root / "inversion" / "IP_3D" / "IP_3D_Inversion_Metadata_v01.json"
-            if not data.is_file() or not meta.is_file():
-                return None
-            metadata = json.loads(meta.read_text(encoding="utf-8"))
-            lines = ", ".join(
-                str(item.get("line_id", item)) if isinstance(item, dict) else str(item)
-                for item in metadata.get("lines", ())
-            )
-            return ip_data_graphs(
-                pd.read_parquet(data),
-                metadata,
-                heading=f"Joint 3-D DC/IP inversion, lines {lines}: {metadata.get('readings', '?')} "
-                "readings",
-            )
+            from mining_pipeline.core.ip.storage import MANIFEST, read_collection
+
+            with read_collection(root, self.data_prefix, "3D") as folder:
+                base = folder if (folder / MANIFEST).is_file() else root
+                data = base / f"{self.data_prefix}_Phase11_IP_Inversion_3D_Data_v01.parquet"
+                meta = folder / "IP_3D_Inversion_Metadata_v01.json"
+                if not data.is_file() or not meta.is_file():
+                    return None
+                metadata = json.loads(meta.read_text(encoding="utf-8"))
+                lines = ", ".join(
+                    str(item.get("line_id", item)) if isinstance(item, dict) else str(item)
+                    for item in metadata.get("lines", ())
+                )
+                return ip_data_graphs(
+                    pd.read_parquet(data),
+                    metadata,
+                    heading=f"Joint 3-D DC/IP inversion, lines {lines}: {metadata.get('readings', '?')} "
+                    "readings",
+                )
         stem = "MVI" if tag == "MVI" else "Scalar"
         data = root / "inversion" / scope / f"{scope}_{stem}_Data_Residuals_v01.parquet"
         meta = root / "inversion" / scope / f"{scope}_Inversion_Metadata_v01.json"

@@ -95,9 +95,19 @@ def test_three_dimensional_inversion_filters_mapped_geometry_before_meshing(tmp_
     class CheckedMeshInputs(Exception):
         pass
 
+    captured_qc = []
+    original_write = pd.DataFrame.to_parquet
+
+    def capture_qc(table, path, *args, **kwargs):
+        if str(path).endswith("_QC_v01.parquet"):
+            captured_qc.append(table.copy())
+        return original_write(table, path, *args, **kwargs)
+
+    monkeypatch.setattr(pd.DataFrame, "to_parquet", capture_qc)
+
     def check_frame(accepted, *args):
         assert accepted.reading.tolist() == [0]
-        qc = pd.read_parquet(tmp_path / "Test_Phase11_IP_Inversion_3D_QC_v01.parquet")
+        qc = captured_qc[0]
         assert len(qc) == 2 and qc.use_dc.tolist() == [True, False]
         raise CheckedMeshInputs
 
@@ -106,3 +116,4 @@ def test_three_dimensional_inversion_filters_mapped_geometry_before_meshing(tmp_
         inversion_3d.invert_lines_3d(
             support, tmp_path, data_prefix="Test", target_epsg=32649, terrain_of=None
         )
+    assert not (tmp_path / "inversion" / "IP_3D").exists()

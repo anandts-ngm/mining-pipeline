@@ -95,8 +95,14 @@ def reproject_raster(
     ``resampling`` is a :class:`rasterio.warp.Resampling` name ('bilinear' for
     continuous data, 'nearest' for categorical/classified rasters).
     """
+    import numpy as np
     import rasterio
-    from rasterio.warp import Resampling, calculate_default_transform, reproject
+    from pyproj import CRS
+    from pyproj.crs import CompoundCRS
+    from rasterio.vrt import WarpedVRT
+    from rasterio.warp import Resampling, calculate_default_transform
+
+    from mining_pipeline.core.spatial import raster_writers
 
     src = Path(src)
     dst = Path(dst)
@@ -104,23 +110,47 @@ def reproject_raster(
     dst_crs = f"EPSG:{dst_epsg}"
     rs = Resampling[resampling]
     with rasterio.open(src) as ds:
+        if ds.crs is None:
+            raise ValueError("raster has no source CRS; supply a georeferenced source")
+        source_crs = CRS(ds.crs)
+        output_crs = dst_crs
+        horizontal_crs = ds.crs
+        if source_crs.is_compound:
+            horizontal_crs = source_crs.sub_crs_list[0].to_wkt()
+            vertical = [item for item in source_crs.sub_crs_list if item.is_vertical]
+            if vertical:
+                output_crs = CompoundCRS(
+                    f"EPSG:{dst_epsg} + {vertical[0].name}", [CRS(dst_crs), vertical[0]]
+                ).to_wkt()
         transform, width, height = calculate_default_transform(
-            ds.crs, dst_crs, ds.width, ds.height, *ds.bounds
+            horizontal_crs, dst_crs, ds.width, ds.height, *ds.bounds
         )
         profile = ds.profile.copy()
-        profile.update(crs=dst_crs, transform=transform, width=width, height=height, driver="GTiff")
-        with rasterio.open(dst, "w", **profile) as out:
-            for i in range(1, ds.count + 1):
-                reproject(
-                    source=rasterio.band(ds, i),
-                    destination=rasterio.band(out, i),
-                    src_transform=ds.transform,
-                    src_crs=ds.crs,
-                    dst_transform=transform,
-                    dst_crs=dst_crs,
-                    src_nodata=ds.nodata,
-                    dst_nodata=ds.nodata,
-                    resampling=rs,
+        profile.update(
+            crs=output_crs, transform=transform, width=width, height=height, driver="GTiff"
+        )
+        with (
+            raster_writers.warp_source(ds) as view,
+            WarpedVRT(
+                view,
+                src_crs=horizontal_crs,
+                crs=dst_crs,
+                transform=transform,
+                width=width,
+                height=height,
+                dtype="float64",
+                nodata=np.nan,
+                resampling=rs,
+            ) as warped,
+            rasterio.open(dst, "w", **profile) as out,
+        ):
+            raster_writers.copy_metadata(ds, out, grid_changed=True)
+            for _, window in out.block_windows(1):
+                raster_writers.write_masked(
+                    out,
+                    warped.read(masked=True, window=window),
+                    window=window,
+                    dataset_mask=raster_writers.uses_dataset_mask(ds),
                 )
     return dst
 
@@ -156,6 +186,8 @@ def reproject_clip_cog(
     dst = Path(dst)
     with rasterio.open(src) as ds:
         src_crs = ds.crs
+        if src_crs is None:
+            raise ValueError("raster has no source CRS; cannot clip or reproject")
         src_epsg = src_crs.to_epsg() if src_crs else None
         nodata = ds.nodata
     if nodata is None:

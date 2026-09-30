@@ -194,10 +194,13 @@ def curvature(z: np.ndarray, xres: float, yres: float) -> tuple[np.ndarray, np.n
 def _read_elevation(path: Path):
     import rasterio
 
+    from mining_pipeline.core.spatial.raster_writers import read_elevation, source_contract
+
     with rasterio.open(path) as ds:
-        band = ds.read(1, masked=True).astype("float64").filled(np.nan)
+        band = read_elevation(ds).filled(np.nan)
         xres, yres = ds.res
         profile = ds.profile.copy()
+        profile["source_raster_contract"] = source_contract(ds)
     return band, xres, yres, profile
 
 
@@ -211,6 +214,7 @@ def _write_cog(
     predictor: str | None,
     overview_resampling: str,
     invalid_mask: np.ndarray | None = None,
+    unit: str | None = None,
 ) -> Path:
     """Write ``array`` as a COG. The profile is built **fresh** (crs/transform/size only)
     so a source DEM's compression/predictor can never leak onto a derivative."""
@@ -231,6 +235,10 @@ def _write_cog(
         out_arr = array if invalid_mask is None else np.where(invalid_mask, nodata, array)
         with rasterio.open(tmpf, "w", **prof) as ds:
             ds.write(out_arr.astype(dtype), 1)
+            if unit:
+                ds.set_band_unit(1, unit)
+            if "source_raster_contract" in base_profile:
+                ds.update_tags(source_raster_contract=base_profile["source_raster_contract"])
         raster_writers.write_cog(
             tmpf,
             path,
@@ -271,6 +279,17 @@ def derive_terrain(dem_path: Path, outputs: dict[str, Path]) -> tuple[list[Path]
                 predictor="3",
                 overview_resampling="AVERAGE",
                 invalid_mask=invalid,
+                unit=(
+                    "degree"
+                    if key in ("slope", "aspect")
+                    else "m"
+                    if key == "tri"
+                    else "1/m"
+                    if "curvature" in key
+                    else "cell"
+                    if key == "flow"
+                    else None
+                ),
             )
         )
 

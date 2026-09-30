@@ -1063,9 +1063,16 @@ def _line_major(per_kind: list[list]) -> list:
 def _ip_inversion_qgis_layers(project_path: Path, output_dir, prefix: str):
     """The pipeline's own IP inversion: line with its fit, chargeable zones, model cells."""
 
+    from mining_pipeline.core.ip.storage import read_collection
+
+    with read_collection(Path(output_dir), prefix, "2D") as scope:
+        return _ip_inversion_qgis_layers_in_collection(project_path, scope, prefix)
+
+
+def _ip_inversion_qgis_layers_in_collection(project_path, scope, prefix):
     from mining_pipeline.core import ip_inversion
 
-    package = Path(output_dir) / f"{prefix}{ip_inversion.IP_INVERSION_SUFFIX}_v01.gpkg"
+    package = scope / f"{prefix}{ip_inversion.IP_INVERSION_SUFFIX}_v01.gpkg"
     if not package.is_file():
         return ()
     layers, _extent = qgis_project.layers_from_geopackages(
@@ -1130,9 +1137,17 @@ def _ip_3d_qgis_layers(project_path: Path, output_dir, prefix: str):
     ones; this adds only what lives in the campaign folder itself.
     """
 
+    from mining_pipeline.core.ip.storage import MANIFEST, read_collection
+
+    with read_collection(Path(output_dir), prefix, "3D") as scope:
+        base = scope if (scope / MANIFEST).is_file() else Path(output_dir)
+        return _ip_3d_qgis_layers_in_collection(project_path, base, prefix)
+
+
+def _ip_3d_qgis_layers_in_collection(project_path, base, prefix):
     from mining_pipeline.core import ip_inversion_3d
 
-    package = Path(output_dir) / f"{prefix}{ip_inversion_3d.IP3D_SUFFIX}_v01.gpkg"
+    package = base / f"{prefix}{ip_inversion_3d.IP3D_SUFFIX}_v01.gpkg"
     if not package.is_file():
         return ()
     layers, _extent = qgis_project.layers_from_geopackages(project_path, ((package, IP_3D_GROUP),))

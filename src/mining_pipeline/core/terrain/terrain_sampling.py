@@ -7,6 +7,8 @@ import numpy as np
 import rasterio
 from pyproj import CRS, Transformer
 
+from mining_pipeline.core.spatial.raster_writers import read_elevation, source_contract
+
 
 class RasterTerrain:
     def __init__(self, path, *, epsg, fallback, offset=0.0, cache_bytes=64 * 1024**2):
@@ -16,6 +18,7 @@ class RasterTerrain:
             if ds.crs is None:
                 raise ValueError(f"terrain CRS is missing: {path}")
             self.height, self.width = ds.height, ds.width
+            self.source_contract = source_contract(ds)
             self.inverse = ~ds.transform
             self.transformer = Transformer.from_crs(epsg, ds.crs, always_xy=True)
             self.same_crs = CRS.from_epsg(epsg) == ds.crs
@@ -36,7 +39,7 @@ class RasterTerrain:
                 )
             )
             self.array = (
-                ds.read(1, masked=True).astype("float64").filled(np.nan)
+                read_elevation(ds).filled(np.nan)
                 if ds.width * ds.height * 8 <= cache_bytes
                 else None
             )
@@ -44,18 +47,13 @@ class RasterTerrain:
         @lru_cache(maxsize=max(1, cache_bytes // (256 * 256 * 8)))
         def block(row, col):
             with rasterio.open(self.path) as ds:
-                return (
-                    ds.read(
-                        1,
-                        window=(
-                            (row, min(row + 256, self.height)),
-                            (col, min(col + 256, self.width)),
-                        ),
-                        masked=True,
-                    )
-                    .astype("float64")
-                    .filled(np.nan)
-                )
+                return read_elevation(
+                    ds,
+                    window=(
+                        (row, min(row + 256, self.height)),
+                        (col, min(col + 256, self.width)),
+                    ),
+                ).filled(np.nan)
 
         self.block = block
 

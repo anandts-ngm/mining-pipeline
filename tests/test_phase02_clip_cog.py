@@ -229,14 +229,15 @@ def test_cog_writes_are_bigtiff_so_campaign_products_do_not_fail_at_4gb(tmp_path
     from mining_pipeline.core.spatial import raster_writers
 
     captured: dict[str, str] = {}
+    original_copy = rio_shutil.copy
 
     def _capture(_src, _dst, **opts):
         captured.update(opts)
+        return original_copy(_src, _dst, **opts)
 
     monkeypatch.setattr(rio_shutil, "copy", _capture)
-    raster_writers.write_cog(
-        tmp_path / "in.tif", tmp_path / "out.tif", compress="DEFLATE", predictor="3"
-    )
+    source = _raster(tmp_path / "in.tif", epsg=32647, size=8, res=1, origin=(300000, 5100000))
+    raster_writers.write_cog(source, tmp_path / "out.tif", compress="DEFLATE", predictor="3")
 
     assert captured["BIGTIFF"] == "YES"
     assert captured["COMPRESS"] == "DEFLATE"

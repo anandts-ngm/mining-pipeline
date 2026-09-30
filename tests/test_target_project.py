@@ -243,8 +243,8 @@ def test_a_layer_in_another_projection_declares_its_own_crs(tmp_path):
     assert _layer_epsg(_read(project.path), "Licence boundary") == "EPSG:4326"
 
 
-def test_degrees_labelled_as_metres_are_still_read_as_degrees(tmp_path):
-    """A source can carry a projected code over geographic numbers; the numbers decide."""
+def test_projected_coordinates_near_origin_keep_declared_crs(tmp_path):
+    """Coordinate magnitude cannot override the source's declared projection."""
 
     project = _project(
         tmp_path,
@@ -254,7 +254,20 @@ def test_degrees_labelled_as_metres_are_still_read_as_degrees(tmp_path):
         boundary_layer="license_boundary",
     )
 
-    assert _layer_epsg(_read(project.path), "Licence boundary") == "EPSG:4326"
+    assert _layer_epsg(_read(project.path), "Licence boundary") != "EPSG:4326"
+
+
+def test_unlabelled_vector_cannot_inherit_project_crs(tmp_path):
+    import pytest
+
+    with pytest.raises(ValueError, match="source CRS"):
+        _project(
+            tmp_path,
+            boundary=_boundary_in_degrees(
+                tmp_path / "unknown.gpkg", "license_boundary", declared_epsg=None
+            ),
+            boundary_layer="license_boundary",
+        )
 
 
 def test_a_layer_already_in_the_project_crs_is_left_to_inherit_it(tmp_path):

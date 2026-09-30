@@ -46,6 +46,11 @@ _CROSSOVER_COLUMNS = [
     "tie_altitude_m",
     "line_track_deg",
     "tie_track_deg",
+    "line_interpolation_span_m",
+    "tie_interpolation_span_m",
+    "height_separation_m",
+    "support_status",
+    "uncertainty_basis",
     "geometry",
 ]
 
@@ -81,9 +86,9 @@ def prepare_survey(
             dem_path=dem_path if dem_path is not None and dem_path.is_file() else None,
         )
         axis = _dominant_axis(lines)
-        normalized_ties = normalized_crossovers = None
+        normalized_tie_points = None
     else:
-        observations, lines, normalized_ties, normalized_crossovers = _normalized_geometry(
+        observations, lines, normalized_tie_points = _normalized_geometry(
             inputs,
             settings,
             normalized=normalized,
@@ -95,7 +100,7 @@ def prepare_survey(
     if has_acquisition and normalized is not None and normalized.assigned_sources:
         import pandas as pd
 
-        assigned, assigned_lines, normalized_ties, normalized_crossovers = _normalized_geometry(
+        assigned, assigned_lines, normalized_tie_points = _normalized_geometry(
             inputs,
             settings,
             normalized=normalized,
@@ -161,7 +166,7 @@ def prepare_survey(
     observations["sensor_noise_nt"] = observations["line_id"].map(
         lines.set_index("line_id")["noise_100hz_nt"]
     )
-    if normalized_ties is None or normalized_crossovers is None:
+    if normalized_tie_points is None:
         ties, crossovers = _tie_crossovers(
             source_frames,
             {} if settings.survey_selection == "all_valid" else gps_frames,
@@ -171,7 +176,7 @@ def prepare_survey(
             settings,
         )
     else:
-        ties, crossovers = normalized_ties, normalized_crossovers
+        ties, crossovers = _normalized_tie_crossovers(normalized_tie_points, lines, observations)
         if has_acquisition and source_frames:
             import pandas as pd
 
@@ -217,6 +222,12 @@ def prepare_survey(
         "median_agl_m": _finite_median(observations["agl_m"]),
         "terrain_clearance_basis": settings.terrain_clearance_basis,
         "crossover_count": len(crossovers),
+        "crossover_qa_only_count": int(crossovers["qa_only"].sum()) if not crossovers.empty else 0,
+        "crossover_support_gaps": json.dumps(
+            crossovers.loc[crossovers["qa_only"], "support_status"].value_counts().to_dict()
+            if not crossovers.empty and "support_status" in crossovers
+            else {}
+        ),
         "qa_tie_count": len(ties),
         "point_survey_input_rows": sum(r["rows"] for r in point_records),
         "point_survey_native_duplicates": sum(r["native_duplicates"] for r in point_records),
@@ -628,8 +639,7 @@ def _normalized_geometry(
     if settings.survey_selection == "all_valid":
         lines["line_acceptance"] = "ALL_VALID_MEASUREMENTS"
         lines["geometry_role"] = "SUPPLIED_PATH"
-    ties, crossovers = _normalized_tie_crossovers(tie_points, lines, observations)
-    return observations, lines, ties, crossovers
+    return observations, lines, tie_points
 
 
 def _normalized_tie_crossovers(tie_points, lines, observations):
@@ -650,35 +660,17 @@ def _normalized_tie_crossovers(tie_points, lines, observations):
                 "end_utc": points["timestamp_utc"].max(),
                 "length_m": geometry.length,
                 "production_lines_crossed": int(
-                    sum(geometry.distance(item) <= 35.0 for item in lines.geometry)
+                    sum(geometry.intersects(item) for item in lines.geometry)
                 ),
                 "qa_only": False,
                 "geometry": geometry,
             }
         )
-        tie_noise = _fourth_difference_noise(points["mag_nt"].to_numpy(float))
-        for line in lines.itertuples():
-            distance = points.geometry.distance(line.geometry)
-            if distance.empty or float(distance.min()) > 35.0:
-                continue
-            tie_point = points.loc[distance.idxmin()]
-            production = observations[observations["line_id"].eq(line.line_id)]
-            line_point = production.loc[production.geometry.distance(tie_point.geometry).idxmin()]
-            line_noise = float(getattr(line, "noise_100hz_nt", np.nan))
-            uncertainty = math.sqrt(
-                np.nan_to_num(line_noise, nan=1.0) ** 2 + np.nan_to_num(tie_noise, nan=1.0) ** 2
+        crossover_rows.extend(
+            _geometric_crossovers(
+                str(tie_id), points, lines, observations, False, len(crossover_rows)
             )
-            crossover_rows.append(
-                _crossover_row(
-                    f"MAG-X{len(crossover_rows) + 1:03d}",
-                    line.line_id,
-                    str(tie_id),
-                    line_point,
-                    tie_point,
-                    max(uncertainty, 0.01),
-                    False,
-                )
-            )
+        )
     ties = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         tie_rows,
         columns=[
@@ -777,9 +769,7 @@ def _tie_crossovers(frames, gps_frames, lines, observations, source_axes, settin
                 segment["Latitude"].to_numpy(float),
             )
             geometry = LineString(zip(x, y, strict=True))
-            crossed = sum(
-                geometry.distance(item) <= settings.line_buffer_m for item in lines.geometry
-            )
+            crossed = sum(geometry.intersects(item) for item in lines.geometry)
             if duration < 45 or geometry.length < 500 or crossed < 2:
                 continue
             tie_id = f"MAG-T{len(tie_rows) + 1:03d}"
@@ -827,29 +817,7 @@ def _tie_crossovers(frames, gps_frames, lines, observations, source_axes, settin
             geometry=gpd.points_from_xy(frame["Longitude"], frame["Latitude"]),
             crs="EPSG:4326",
         ).to_crs(lines.crs)
-        tie_noise = _fourth_difference_noise(frame["Mag"].to_numpy(float))
-        for line in lines.itertuples():
-            distances = points.geometry.distance(line.geometry)
-            if distances.empty or float(distances.min()) > settings.line_buffer_m:
-                continue
-            tie_point = points.loc[distances.idxmin()]
-            production = observations[observations["line_id"].eq(line.line_id)]
-            nearest = production.loc[production.geometry.distance(tie_point.geometry).idxmin()]
-            line_noise = float(line.noise_100hz_nt)
-            uncertainty = math.sqrt(
-                np.nan_to_num(line_noise, nan=1.0) ** 2 + np.nan_to_num(tie_noise, nan=1.0) ** 2
-            )
-            rows.append(
-                _crossover_row(
-                    f"MAG-X{len(rows) + 1:03d}",
-                    line.line_id,
-                    tie_id,
-                    nearest,
-                    tie_point,
-                    max(uncertainty, 0.01),
-                    qa_only,
-                )
-            )
+        rows.extend(_geometric_crossovers(tie_id, points, lines, observations, qa_only, len(rows)))
     crossovers = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         rows,
         columns=_CROSSOVER_COLUMNS,
@@ -857,6 +825,130 @@ def _tie_crossovers(frames, gps_frames, lines, observations, source_axes, settin
         crs=lines.crs,
     )
     return ties, crossovers
+
+
+def _crossover_profile(points):
+    import pandas as pd
+    from shapely.geometry import LineString
+
+    aliases = {
+        "timestamp": "timestamp_utc",
+        "Mag": "mag_nt",
+        "Altitude": "gps_altitude_m",
+        "Track": "track_deg",
+    }
+    points = points.rename(
+        columns={key: value for key, value in aliases.items() if value not in points}
+    )
+    points = points.copy()
+    points["timestamp_utc"] = pd.to_datetime(points["timestamp_utc"], utc=True, format="mixed")
+    points = points.sort_values("timestamp_utc")
+    if len(points) < 2 or points["timestamp_utc"].isna().any():
+        return None
+    xy = np.column_stack((points.geometry.x, points.geometry.y))
+    if not np.isfinite(xy).all() or not np.isfinite(points["mag_nt"].to_numpy(float)).all():
+        return None
+    distance = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))]
+    geometry = LineString(xy)
+    # A self-crossing path has more than one acquisition time at the same position.
+    if distance[-1] <= 0 or not geometry.is_simple:
+        return None
+    return points, geometry, distance
+
+
+def _interpolate_crossover(profile, position, inverse):
+    import pandas as pd
+
+    points, geometry, distance = profile
+    along = geometry.project(position)
+    right = int(np.clip(np.searchsorted(distance, along, side="right"), 1, len(points) - 1))
+    left = right - 1
+    span = distance[right] - distance[left]
+    fraction = float((along - distance[left]) / span) if span > 0 else 0.0
+    first, second = points.iloc[left], points.iloc[right]
+    moment = first.timestamp_utc + (second.timestamp_utc - first.timestamp_utc) * fraction
+    longitude, latitude = inverse.transform(position.x, position.y)
+    row = {
+        "timestamp_utc": moment,
+        "longitude": longitude,
+        "latitude": latitude,
+        "geometry": position,
+    }
+    for column in ("mag_nt", "gps_altitude_m", "track_deg"):
+        a = float(first.get(column, np.nan))
+        b = float(second.get(column, np.nan))
+        if fraction == 0 or fraction == 1:
+            row[column] = a if fraction == 0 else b
+            continue
+        difference = ((b - a + 180) % 360) - 180 if column == "track_deg" else b - a
+        row[column] = a + fraction * difference
+    return pd.Series(row), float(span), (1 - fraction) ** 2 + fraction**2
+
+
+def _geometric_crossovers(tie_id, tie_points, lines, observations, qa_only, start_index):
+    from pyproj import Transformer
+
+    tie_profile = _crossover_profile(tie_points)
+    if tie_profile is None:
+        return []
+    inverse = Transformer.from_crs(lines.crs, 4326, always_xy=True)
+    tie_noise = _fourth_difference_noise(tie_profile[0]["mag_nt"].to_numpy(float))
+    rows = []
+    for line in lines.itertuples():
+        profile = _crossover_profile(observations.loc[observations["line_id"].eq(line.line_id)])
+        if profile is None:
+            continue
+        intersection = profile[1].intersection(tie_profile[1])
+        positions = (
+            [intersection]
+            if intersection.geom_type == "Point"
+            else (
+                list(intersection.geoms)
+                if intersection.geom_type in {"MultiPoint", "GeometryCollection"}
+                else []
+            )
+        )
+        for position in positions:
+            if (
+                position.is_empty
+                or position.geom_type != "Point"
+                or line.geometry.distance(position) > 1e-6
+            ):
+                continue
+            line_point, line_span, line_weight = _interpolate_crossover(profile, position, inverse)
+            tie_point, tie_span, tie_weight = _interpolate_crossover(tie_profile, position, inverse)
+            separation = abs(line_point.gps_altitude_m - tie_point.gps_altitude_m)
+            if not np.isfinite(separation):
+                support = "unknown_height_comparison"
+            elif separation > 1e-6:
+                support = "different_height_comparison"
+            else:
+                support = "common_position_and_height"
+            line_noise = float(getattr(line, "noise_100hz_nt", np.nan))
+            uncertainty = math.sqrt(
+                np.nan_to_num(line_noise, nan=1.0) ** 2 * line_weight
+                + np.nan_to_num(tie_noise, nan=1.0) ** 2 * tie_weight
+            )
+            row = _crossover_row(
+                f"MAG-X{start_index + len(rows) + 1:03d}",
+                line.line_id,
+                tie_id,
+                line_point,
+                tie_point,
+                max(uncertainty, 0.01),
+                qa_only or support != "common_position_and_height",
+            )
+            row.update(
+                {
+                    "line_interpolation_span_m": line_span,
+                    "tie_interpolation_span_m": tie_span,
+                    "height_separation_m": separation,
+                    "support_status": support,
+                    "uncertainty_basis": "interpolated sensor noise; interpolation and position uncertainty unquantified",
+                }
+            )
+            rows.append(row)
+    return rows
 
 
 def _crossover_row(identifier, line_id, tie_id, line_point, tie_point, uncertainty, qa_only):
@@ -879,9 +971,7 @@ def _crossover_row(identifier, line_id, tie_id, line_point, tie_point, uncertain
         "tie_latitude": float(_value(tie_point, "latitude", "Latitude")),
         "tie_longitude": float(_value(tie_point, "longitude", "Longitude")),
         "line_altitude_m": line_altitude,
-        "tie_altitude_m": float(
-            _value(tie_point, "gps_altitude_m", "Altitude", default=line_altitude)
-        ),
+        "tie_altitude_m": float(_value(tie_point, "gps_altitude_m", "Altitude", default=np.nan)),
         "line_track_deg": float(_value(line_point, "track_deg", "Track", default=np.nan)),
         "tie_track_deg": float(_value(tie_point, "track_deg", "Track", default=np.nan)),
         "geometry": tie_point.geometry,

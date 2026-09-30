@@ -70,6 +70,7 @@ def write_drilling_3d(
 
     import geopandas as gpd
     import pandas as pd
+    import pyogrio
 
     from mining_pipeline.core.datasets.tabular_normalization import normalize_table, table_frame
 
@@ -138,15 +139,27 @@ def write_drilling_3d(
     sample_traces.to_file(gpkg, layer="drill_sample_interval_3d", driver="GPKG")
     lith_traces.to_file(gpkg, layer="drill_lithology_interval_3d", driver="GPKG")
     collars.to_file(gpkg, layer="drill_collar", driver="GPKG")
-    gpd.read_file(workings, layer="historical_trace").to_file(
-        gpkg, layer="drill_trace_3d", driver="GPKG"
-    )
+    source_gaps = []
+    if "historical_trace" in {name for name, _geometry in pyogrio.list_layers(workings)}:
+        historical_traces = gpd.read_file(workings, layer="historical_trace")
+    else:
+        historical_traces = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {"hole_id": pd.Series(dtype="str")}, geometry=[], crs=f"EPSG:{epsg}"
+        )
+        source_gaps.append(
+            "No historical trace layer supplied; source collars and intervals retained"
+        )
+    historical_traces.to_file(gpkg, layer="drill_trace_3d", driver="GPKG")
     intercept_table = pd.DataFrame([asdict(item) for item in all_intercepts])
     if len(intercept_table):
         intercept_table["grade_thickness"] = [item.grade_thickness for item in all_intercepts]
         # An intercept is a downhole run, so its map position is the collar it came from.
         placed = intercept_table.merge(
-            collars[["hole_id", "easting", "northing", "elevation_m"]], on="hole_id", how="left"
+            drillholes.unambiguous_collars(collars)[
+                ["hole_id", "easting", "northing", "elevation_m"]
+            ],
+            on="hole_id",
+            how="inner",
         )
         gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
             placed,
@@ -159,8 +172,6 @@ def write_drilling_3d(
 
     carried = []
     if halos is not None and Path(halos).is_file():
-        import pyogrio
-
         for name, _geometry in pyogrio.list_layers(halos):
             if name == "layer_styles":
                 continue
@@ -182,6 +193,7 @@ def write_drilling_3d(
         json.dumps(
             {
                 "source_register": source_register_note or str(workings),
+                "source_gaps": source_gaps,
                 "collar_positions": sorted(set(collars["position_basis"].dropna().astype(str))),
                 "collar_elevations": sorted(set(collars["elevation_basis"].dropna().astype(str))),
                 "hole_path": sample_basis.path_basis,

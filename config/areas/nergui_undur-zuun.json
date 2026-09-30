@@ -5,6 +5,9 @@
     "name": "Zuun",
     "slug": "zuun"
   },
+  "ip_survey": {
+    "source_crs": 32649
+  },
   "paths": {
     "phase11_ip_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.2 IP & Resistivity/01. Raw Data Collection",
     "phase11_magnetic_source": [

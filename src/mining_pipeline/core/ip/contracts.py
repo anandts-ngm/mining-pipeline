@@ -195,6 +195,7 @@ class Ip3DResult:
     chargeable_threshold_mv_v: float
     notes: tuple[str, ...] = field(default_factory=tuple)
     qc: Path | None = None
+    manifest: Path | None = None
 
     @property
     def outputs(self) -> tuple[Path, ...]:
@@ -206,4 +207,5 @@ class Ip3DResult:
             *self.bodies,
             *self.slices,
             *((self.qc,) if self.qc is not None else ()),
+            *((self.manifest,) if self.manifest is not None else ()),
         )

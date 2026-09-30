@@ -604,6 +604,31 @@ class VersioningConfig(BaseModel):
     draft_suffix: str = "_DRAFT"
 
 
+class IpSurveyConfig(BaseModel):
+    """Declared coordinate reference for station tables without a file CRS."""
+
+    model_config = ConfigDict(extra="forbid")
+    source_crs: str | int | None = None
+    elevation_unit: Literal["m", "ft"] = "m"
+    vertical_datum: str = "unknown"
+
+    def station_options(self) -> dict[str, object]:
+        return {
+            "station_source_crs": self.source_crs,
+            "station_elevation_unit": self.elevation_unit,
+            "station_vertical_datum": self.vertical_datum,
+        }
+
+    @field_validator("source_crs")
+    @classmethod
+    def _valid_source_crs(cls, value):
+        if value is not None:
+            from pyproj import CRS
+
+            CRS.from_user_input(value)
+        return value
+
+
 class ProjectConfig(BaseModel):
     """Fully-validated project configuration.
 
@@ -633,6 +658,7 @@ class ProjectConfig(BaseModel):
     evidence_stack: EvidenceStackConfig = Field(default_factory=EvidenceStackConfig)
     licence_view: LicenceViewConfig | None = None
     survey_area: SurveyArea | None = None
+    ip_survey: IpSurveyConfig = Field(default_factory=IpSurveyConfig)
 
     # Filled in by the loader; not part of the JSON document.
     base_dir: Path
@@ -740,6 +766,8 @@ class ProjectConfig(BaseModel):
             # Likewise additive: a licence config declares no survey area, so the legacy shape is
             # unchanged for every project that existed before areas could nest.
             data.pop("survey_area", None)
+            if self.ip_survey == IpSurveyConfig():
+                data.pop("ip_survey", None)
             paths = data.get("paths")
             if isinstance(paths, dict):
                 paths.pop("raw_archive", None)

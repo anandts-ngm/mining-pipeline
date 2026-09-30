@@ -225,7 +225,9 @@ def test_raw_only_line_and_mismatched_receiver_name_are_consumed(tmp_path):
     found = discover_ip_lines(folder)
     assert len(found) == 1 and found[0].readings is None
     assert found[0].raw_binary is not None and found[0].raw_binary.name == "L4.bin"
-    support = build_ip_line_support(folder, tmp_path / "out", data_prefix="Test", target_epsg=32649)
+    support = build_ip_line_support(
+        folder, tmp_path / "out", data_prefix="Test", target_epsg=32649, station_source_crs=32649
+    )
     assert support is not None and support.line_count == 1 and support.block_count == 0
     loaded = load_ip_support(tmp_path / "out", "Test")
     assert loaded is not None and loaded.line_count == 1

@@ -251,6 +251,9 @@ class Phase11Followup(Phase):
                     data_prefix=ctx.config.data_prefix,
                     target_epsg=ctx.config.target_epsg,
                     boundary=boundary,
+                    station_source_crs=ctx.config.ip_survey.source_crs,
+                    station_elevation_unit=ctx.config.ip_survey.elevation_unit,
+                    station_vertical_datum=ctx.config.ip_survey.vertical_datum,
                 )
                 if self._ip_support is not None:
                     result.outputs.extend(self._ip_support.outputs)
@@ -289,6 +292,7 @@ class Phase11Followup(Phase):
                     ),
                     link_external_context=False,
                     previous_exploration_root=_previous_exploration_root(ctx.config),
+                    ip_station_options=ctx.config.ip_survey.station_options(),
                 )
             except magnetics.MagneticCampaignError as exc:
                 raise Phase11DataError(f"magnetics follow-up proposal failed: {exc}") from exc

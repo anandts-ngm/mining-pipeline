@@ -346,7 +346,13 @@ def _sources(tmp_path):
     waypoint_dir = previous / "Locations"
     waypoint_dir.mkdir()
     waypoints = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"Name": ["C-7"], "Descript": ["57.6"], "Comment": ["casing found"], "Elevation": [1058.6]},
+        {
+            "Name": ["C-7"],
+            "REPORT": [3694],
+            "Descript": ["57.6"],
+            "Comment": ["casing found"],
+            "Elevation": [1058.6],
+        },
         geometry=[Point(671_780.0, 5_446_300.0, 1058.6)],
         crs=f"EPSG:{EPSG}",
     )
@@ -372,7 +378,7 @@ def _sources(tmp_path):
     return source, tmp_path / "raw" / "07_Previous_Exploration"
 
 
-def test_sources_are_discovered_joined_on_the_hole_number_and_written(tmp_path):
+def test_sources_are_joined_on_the_declared_report_and_hole_identity(tmp_path):
     import geopandas as gpd
 
     source, previous = _sources(tmp_path)
@@ -397,9 +403,10 @@ def test_sources_are_discovered_joined_on_the_hole_number_and_written(tmp_path):
     )
     assert support is not None and support.title == "Historical workings (report 3694)"
     collars = support.collars.set_index("label")
-    # Four digitised collars; the GPS waypoint C-7 supersedes the digitised C7 20 m away.
+    # The waypoint explicitly declares report 3694, proving it identifies the mapped C7.
     assert sorted(collars.index) == ["C-31", "C-7", "C01", "C9"]
     assert collars.loc["C-7", "position_basis"].startswith("2026 GPS waypoint")
+    assert len(json.loads(collars.loc["C-7", "position_records"])) == 2
     assert collars.loc["C-7", "elevation_m"] == pytest.approx(1058.6)
     assert collars.loc["C-7", "hole_id"] == "DH-3694-7" and collars.loc["C-7", "depth_m"] == 57.6
     assert (

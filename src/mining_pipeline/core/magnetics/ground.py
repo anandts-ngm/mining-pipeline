@@ -482,20 +482,21 @@ def process_ground_campaign(
             f"{malformed_rows} malformed GSM-19W row(s) (truncated lines or corrupted serial "
             "transfers) were skipped."
         )
-    base_metrics: dict[str, float | int | str] = {}
+    points, base_metrics = corrections.apply_optional_base_correction(points, base, settings)
+    base_complete = bool(base_metrics["base_coverage_fraction"] == 1.0)
     if base is None or base.empty:
-        points["base_mag_nt"] = np.nan
-        points["diurnal_variation_nt"] = np.nan
-        points["diurnal_corrected_nt"] = points["mag_nt"]
         gaps.append("No contemporaneous base record was supplied for the ground survey.")
-    else:
-        points, base_metrics = corrections.apply_base_correction(points, base, settings)
-        if float(base_metrics["base_coverage_fraction"]) < 1.0:
-            gaps.append("The ground base record does not cover every retained observation.")
+    elif not base_complete:
+        gaps.append("The ground base record does not cover every retained observation.")
+    if not base_complete:
+        gaps.append(
+            "Uncovered ground observations retain the measured field for provisional interpretation; "
+            "their diurnal variability is unquantified by the sensor/base noise uncertainty proxy."
+        )
     igrf = corrections.igrf14(points)
     for column in igrf:
         points[column] = igrf[column]
-    points["tmi_anomaly_nt"] = points["diurnal_corrected_nt"] - points["igrf_total_nt"]
+    points["tmi_anomaly_nt"] = points["interpretation_field_nt"] - points["igrf_total_nt"]
     points["levelled_nt"] = points["tmi_anomaly_nt"]
     noise = points.groupby("line_id")["mag_nt"].agg(
         lambda values: _fourth_difference_noise(values.to_numpy(float))
@@ -503,13 +504,26 @@ def process_ground_campaign(
     lines["noise_1hz_nt"] = lines["line_id"].map(noise)
     points["sensor_noise_nt"] = points["line_id"].map(noise)
     base_noise = float(base_metrics.get("base_noise_nt", 1.0))
+    if not np.isfinite(base_noise):
+        base_noise = 1.0
     points["uncertainty_nt"] = np.sqrt(
         np.nan_to_num(points["sensor_noise_nt"].to_numpy(float), nan=1.0) ** 2
         + base_noise**2
         + 1.0**2
     )
+    points["uncertainty_basis"] = np.where(
+        points["diurnal_correction_applied"],
+        "sensor/base noise and 1 nT model proxy",
+        "sensor/base noise and 1 nT model proxy; diurnal variability unquantified",
+    )
     coverage, coverage_gaps = _coverage_layers(lines, boundary_union, ground_settings)
-    coverage["coverage_status"] = "GROUND_BASE_CORRECTED_PROVISIONAL"
+    corrected_by_block = points.groupby("block_id")["diurnal_correction_applied"].mean()
+    fraction = coverage["block_id"].map(corrected_by_block)
+    coverage["coverage_status"] = np.select(
+        (fraction.eq(1), fraction.gt(0)),
+        ("GROUND_BASE_CORRECTED_PROVISIONAL", "GROUND_BASE_PARTIAL_PROVISIONAL"),
+        default="GROUND_BASE_UNAVAILABLE_PROVISIONAL",
+    )
     grid_settings = replace(settings, line_buffer_m=30.0, inversion_mode="off")
     grids, transform, _cv_rows, grid_metrics = interpretation.build_interpretation_grids(
         points,
@@ -548,7 +562,7 @@ def process_ground_campaign(
         "instrument_correction_offset_nt": correction_offset,
         "instrument_correction_residual_rmse_nt": correction_rmse,
         "status": "PROVISIONAL_NON_SCORING",
-        "stage": "BASE_CORRECTED",
+        "stage": "BASE_CORRECTED" if base_complete else "QA_VALID",
         **base_metrics,
         **{f"grid_{key}": value for key, value in grid_metrics.items()},
     }

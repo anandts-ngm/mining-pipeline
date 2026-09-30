@@ -77,7 +77,7 @@ def test_discovery_needs_the_reading_header_and_a_station_file(tmp_path):
 
 def test_readings_are_placed_along_the_line_at_their_pseudo_depth(tmp_path):
     delivery = ip_survey.discover_ip_lines(_write_line(tmp_path / "IP"))[0]
-    stations = ip_survey.read_stations(delivery, epsg=EPSG)
+    stations = ip_survey.read_stations(delivery, epsg=EPSG, source_crs=EPSG)
     readings = ip_survey.georeference_readings(ip_survey.read_readings(delivery), stations)
 
     assert (
@@ -125,7 +125,12 @@ def test_support_products_are_written_read_back_and_carried_by_atlas_and_project
     out = tmp_path / "deliverables"
 
     support = ip_survey.build_ip_line_support(
-        source, out, data_prefix="XV_Test", target_epsg=EPSG, boundary=boundary
+        source,
+        out,
+        data_prefix="XV_Test",
+        target_epsg=EPSG,
+        boundary=boundary,
+        station_source_crs=EPSG,
     )
 
     assert support is not None and support.line_count == 1 and support.block_count == 30

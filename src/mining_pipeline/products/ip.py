@@ -186,7 +186,7 @@ def _scene(output, prefix, project_name, epsg, support, sections, metadata):
     valid = np.isfinite(heights)
     terrain = NearestNDInterpolator(points[valid, :2], heights[valid])
     elevation = float(np.median(heights[valid]))
-    dem = Path(metadata.get("terrain_source", ""))
+    dem = Path(metadata.get("terrain_source") or "")
     terrain_name = "terrain sampled from the inversion mesh"
     if dem.is_file():
         terrain = bodies.terrain_sampler(dem, epsg=epsg, fallback_elevation=elevation)
@@ -260,6 +260,35 @@ def write_delivery(
     sections=None,
     volume=None,
     output_profile="essentials",
+    map_depth_m=100,
+):
+    """Render one current volume while its collection is protected from replacement."""
+    from mining_pipeline.core.ip.storage import read_collection
+
+    with read_collection(Path(output), prefix, "3D"):
+        return _write_delivery(
+            output,
+            prefix=prefix,
+            project_name=project_name,
+            epsg=epsg,
+            support=support,
+            sections=sections,
+            volume=volume,
+            output_profile=output_profile,
+            map_depth_m=map_depth_m,
+        )
+
+
+def _write_delivery(
+    output,
+    *,
+    prefix,
+    project_name,
+    epsg,
+    support,
+    sections=None,
+    volume=None,
+    output_profile="essentials",
     map_depth_m=100.0,
 ):
     """Render saved numerical results; never rerun an inversion to refresh a report."""
@@ -267,6 +296,7 @@ def write_delivery(
     import rasterio
 
     from mining_pipeline.core.ip.reciprocity import reciprocal_diagnostics
+    from mining_pipeline.core.ip.storage import MANIFEST, collection_scope, verify_collection
     from mining_pipeline.core.ip.workflow import load_ip_inversion
     from mining_pipeline.core.output_profile import OutputProfile
 
@@ -275,22 +305,30 @@ def write_delivery(
     output = Path(output)
     if sections is None:
         sections = load_ip_inversion(output, prefix)
-    volume_metadata = output / "inversion" / "IP_3D" / "IP_3D_Inversion_Metadata_v01.json"
+    volume_scope = collection_scope(output, prefix, "3D")
+    volume_base = volume_scope if (volume_scope / MANIFEST).is_file() else output
+    if (volume_scope / MANIFEST).is_file():
+        verify_collection(volume_scope)
+    volume_metadata = volume_scope / "IP_3D_Inversion_Metadata_v01.json"
     metadata = (
         json.loads(volume_metadata.read_text(encoding="utf-8"))
         if volume_metadata.is_file()
         else None
     )
-    qc_paths = list(output.glob(f"{prefix}_Phase11_IP_Inversion_3D_QC_v01.parquet"))
+    qc_paths = list(volume_base.glob(f"{prefix}_Phase11_IP_Inversion_3D_QC_v01.parquet"))
     if not qc_paths:
-        qc_paths = sorted(output.glob(f"{prefix}_Phase11_IP_Inversion_*_QC_v01.parquet"))
+        qc_paths = (
+            [path for path in sections.outputs if path.name.endswith("_QC_v01.parquet")]
+            if sections
+            else []
+        )
     diagnostic_outputs = []
     fit_tables = {}
     if sections is not None:
         fit_tables["2_5D"] = pd.concat(
             [line.readings for line in sections.lines], ignore_index=True
         )
-    volume_data = output / f"{prefix}_Phase11_IP_Inversion_3D_Data_v01.parquet"
+    volume_data = volume_base / f"{prefix}_Phase11_IP_Inversion_3D_Data_v01.parquet"
     if volume_data.is_file():
         fit_tables["3D"] = pd.read_parquet(volume_data)
     for method, table in fit_tables.items():
@@ -322,6 +360,13 @@ def write_delivery(
     lines = support.lines["line_id"].astype(str).tolist()
     facts = [
         f"{project_name} | EPSG:{epsg} | Acquired lines: {', '.join(lines)}",
+        "Elevation datum: "
+        + ", ".join(
+            sorted(set(support.stations["vertical_datum"].astype(str)))
+            if "vertical_datum" in support.stations
+            else ["unknown"]
+        )
+        + ". Vertical coordinates are displayed in metres; no vertical-datum transformation was applied.",
         "Method: DC voltage/current data recover bounded log-conductivity. Linearized IP then recovers intrinsic chargeability with that conductivity fixed. Chargeability is inverted as a fraction and displayed in mV/V.",
         "The per-reading QC files retain all observations and exclusion reasons. Decay-shape warnings increase IP uncertainty; negative measurements alone are retained. Unknown receiver q units are not treated as mV/V errors.",
         "The inversion fits integrated apparent chargeability. Decay windows support QC; full waveform/spectral IP inversion and electromagnetic-coupling separation are not implemented.",
@@ -414,7 +459,7 @@ def write_delivery(
         *magnetics._ip_inversion_qgis_layers(project, output, prefix),
         *magnetics._ip_3d_qgis_layers(project, output, prefix),
     ]
-    for package in sorted((output / "inversion").rglob("*Bodies*.gpkg")):
+    for package in sorted(volume_scope.rglob("*Bodies*.gpkg")):
         entries, _ = qgis_project.layers_from_geopackages(
             project, ((package, "IP bodies - interpreted model"),)
         )
@@ -428,7 +473,7 @@ def write_delivery(
                 )
             else:
                 layers.append(replace(layer, visible=False, read_only=True))
-    slice_paths = sorted((output / "inversion").rglob("*.tif"))
+    slice_paths = sorted(volume_scope.rglob("*.tif"))
     selected_slices = _essential_depth_slices(slice_paths, map_depth_m)
     for path in slice_paths:
         if profile == OutputProfile.ESSENTIALS and path not in selected_slices:
