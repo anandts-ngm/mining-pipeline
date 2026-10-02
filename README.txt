@@ -24,7 +24,7 @@ currently configured:
 
 Installation
 ------------
-Python 3.11 or 3.12. From the repository root:
+Python 3.13, the one version pyproject.toml supports. From the repository root:
 
     pip install -e .
 

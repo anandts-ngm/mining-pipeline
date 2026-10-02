@@ -54,16 +54,22 @@ def test_ci_test_targets_still_exist() -> None:
     assert not missing, "CI references deleted test targets: " + ", ".join(missing)
 
 
-def test_ci_targets_windows_and_covers_the_declared_python_minimum() -> None:
+def test_ci_targets_windows_on_the_one_declared_python() -> None:
+    import tomllib
+
     workflow = (REPOSITORY_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf8")
     runners = re.findall(r"^\s+runs-on: (.+)$", workflow, re.MULTILINE)
     assert runners and set(runners) == {"[self-hosted, Windows, X64, mining-pipeline]"}
     # On a self-hosted runner an explicit cache request uploads the machine's whole uv cache.
     assert "enable-cache" not in workflow
-    matrix = re.search(r"python-version: \[([^\]]+)\]", workflow)
-    assert matrix is not None
-    versions = set(re.findall(r'"([0-9.]+)"', matrix.group(1)))
-    assert versions == {"3.11", "3.12", "3.13"}
+    project = tomllib.loads((REPOSITORY_ROOT / "pyproject.toml").read_text(encoding="utf8"))
+    declared = project["project"]["requires-python"]
+    supported = re.fullmatch(r">=3\.(\d+),<3\.(\d+)", declared)
+    assert supported is not None, f"requires-python should pin one minor version: {declared}"
+    assert int(supported.group(2)) == int(supported.group(1)) + 1, declared
+    # Every CI job runs the interpreter the project declares, and only that one.
+    assert set(re.findall(r'python-version: "([0-9.]+)"', workflow)) == {f"3.{supported.group(1)}"}
+    assert "matrix" not in workflow
     assert "shell: pwsh" in workflow
     assert "unshare --net" not in workflow
     assert "MINING_PIPELINE_PROCESS_NETWORK_ISOLATED" not in workflow
