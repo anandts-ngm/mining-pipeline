@@ -166,3 +166,67 @@ def test_leave_one_line_out_caps_the_number_of_held_out_lines():
         block, "levelled_nt", CampaignSettings(target_epsg=EPSG, lolo_max_lines=0)
     )
     assert len(everything) == 20
+
+
+@pytest.mark.parametrize("cap", [2, 7, 30])
+def test_block_selection_never_exceeds_the_observation_cap(cap):
+    """Stations far apart need bins much wider than the mesh cell; the cap still holds."""
+
+    import geopandas as gpd
+
+    from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+
+    stations = np.arange(100)
+    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "line_id": [f"MAG-L{number // 10:03d}" for number in stations],
+            "block_id": "MAG-B01",
+            "levelled_nt": np.sin(stations / 5.0),
+            "gps_altitude_m": 1_240.0,
+            "terrain_m": 1_200.0,
+            "agl_m": 40.0,
+            "uncertainty_nt": 2.0,
+            "igrf_total_nt": 58_900.0,
+            "igrf_inclination_deg": 66.0,
+            "igrf_declination_deg": 1.5,
+        },
+        geometry=gpd.points_from_xy(
+            683_000.0 + 1_000.0 * (stations // 10), 5_450_000.0 + 1_000.0 * (stations % 10)
+        ),
+        crs=f"EPSG:{EPSG}",
+    )
+    settings = CampaignSettings(
+        target_epsg=EPSG, max_inversion_observations=cap, inversion_observation_selection="block"
+    )
+    try:
+        prepared = inversion._prepare(frame, settings)
+    except MagneticCampaignError as exc:
+        assert cap < 4 and "max_inversion_observations" in str(exc)
+        return
+    assert len(prepared["observed"]) <= cap
+    assert prepared["bin_size_m"] > 10 * prepared["mesh_cell_m"]
+    assert "widened" in prepared["selection"]
+
+
+def test_block_selection_refuses_readings_without_a_position(survey_frame):
+    import geopandas as gpd
+
+    from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+
+    frame = survey_frame.copy()
+    frame.geometry = gpd.points_from_xy(
+        np.r_[np.nan, frame.geometry.x.to_numpy()[1:]], frame.geometry.y, crs=frame.crs
+    )
+    settings = CampaignSettings(
+        target_epsg=EPSG, max_inversion_observations=1, inversion_observation_selection="block"
+    )
+    with pytest.raises(MagneticCampaignError, match="finite position"):
+        inversion._prepare(frame, settings)
+
+
+@pytest.mark.parametrize("cap", [0, -5])
+def test_the_observation_cap_must_allow_at_least_one_observation(cap):
+    from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+
+    with pytest.raises(MagneticCampaignError, match="max_inversion_observations"):
+        CampaignSettings(target_epsg=EPSG, max_inversion_observations=cap)

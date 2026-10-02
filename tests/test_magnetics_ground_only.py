@@ -694,3 +694,85 @@ def test_ground_interpretation_retains_truthful_base_coverage(
     if coverage != "complete":
         assert not result.coverage.coverage_status.eq("GROUND_BASE_CORRECTED_PROVISIONAL").all()
         assert any("unquantified" in gap for gap in result.gaps)
+
+
+def _mixed_campaign(ground_only_root, boundary, tmp_path):
+    """The walked survey without its base, beside a UAV point survey over the same lines."""
+
+    import geopandas as gpd
+    import pandas as pd
+
+    raw = ground_only_root / "01_RAW DATA"
+    for base_file in (raw / "02_DSH_Base_Station_Data").glob("*.txt"):
+        base_file.unlink()
+    times = pd.date_range("2025-11-02T03:00:00Z", periods=200, freq="s")
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "Counter": np.arange(200),
+            "Date": times.strftime("%Y/%m/%d"),
+            "Time": times.strftime("%H:%M:%S"),
+            "Mag": BASE_FIELD + 30.0 * np.sin(np.arange(200) / 20.0),
+            "MagValid": 1,
+            "Altitude": 1_900.0,
+        },
+        geometry=gpd.points_from_xy(
+            560_000.0 + np.tile(np.arange(20) * 10.0, 10),
+            4_945_200.0 + np.repeat(np.arange(10) * 10.0, 20),
+        ),
+        crs=f"EPSG:{EPSG}",
+    ).to_file(raw / "uav_points.gpkg", layer="readings")
+
+    return process_campaign(
+        source_root=raw,
+        output_dir=tmp_path / "deliverables",
+        cache_root=tmp_path / "cache",
+        project_name="Mixed",
+        data_prefix="Mixed",
+        target_epsg=EPSG,
+        boundary=boundary,
+        dem_path=None,
+        run_id="mixed",
+        settings=CampaignSettings(
+            target_epsg=EPSG, survey_selection="all_valid", inversion_mode="off"
+        ),
+    )
+
+
+def test_a_mixed_campaign_reports_the_ground_stage_its_corrections_reached(
+    ground_only_root, boundary, tmp_path
+):
+    import geopandas as gpd
+
+    result = _mixed_campaign(ground_only_root, boundary, tmp_path)
+    manifest = json.loads(result.manifest.read_text(encoding="utf-8"))
+    ground = manifest["ground_campaign"]
+    assert manifest["metrics"]["airborne_source_files"] == 1
+    assert ground["metrics"]["base_corrected_observations"] == 0
+    assert ground["stage"] == ground["metrics"]["stage"] == CampaignStage.QA_VALID.value
+    walked = gpd.read_file(result.geopackage, layer="ground_magnetic_observations")
+    assert not walked.diurnal_correction_applied.any()
+    assert walked.diurnal_corrected_nt.isna().all()
+    coverage = gpd.read_file(result.geopackage, layer="ground_magnetic_coverage")
+    assert coverage.coverage_status.eq("GROUND_BASE_UNAVAILABLE_PROVISIONAL").all()
+
+
+def test_a_fresh_project_lists_the_rasters_its_rebuild_finds(ground_only_root, boundary, tmp_path):
+    from mining_pipeline.products import magnetics as magnetic_products
+    from mining_pipeline.products.qgis_project import read_qgz_layers
+
+    result = _mixed_campaign(ground_only_root, boundary, tmp_path)
+    project = next(path for path in result.outputs if path.suffix == ".qgz")
+
+    def rasters(path):
+        return {
+            (layer["datasource"], layer["checked"])
+            for layer in read_qgz_layers(path)
+            if layer["geometry"] == "Raster" and "_Phase11_" in layer["datasource"]
+        }
+
+    fresh = rasters(project)
+    assert any("_Merged_residual_tmi" in source for source, _checked in fresh)
+    rebuilt = magnetic_products.rebuild_qgis_from_deliverables(
+        project.parent, project_name="Mixed", epsg=EPSG
+    )
+    assert rasters(rebuilt) == fresh

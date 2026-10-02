@@ -3,8 +3,9 @@
 These are the pages a geophysical reviewer turns to before believing a body: does the model fit
 the data and where does it not (observed, predicted, misfit, normalised-residual histogram,
 convergence); what does the model look like in a vertical cut through each core and along the
-IP lines, with the depth of investigation hatched and the proposed holes projected; and do the
-inversion-free Euler depths agree with the inverted core tops.
+IP lines, with the depth of investigation hatched and the proposed holes projected; and are the
+inversion-free Euler depths consistent with the inverted core tops, remembering that each locates
+a different feature of a body and both come from the same observations.
 """
 
 from __future__ import annotations
@@ -1004,7 +1005,17 @@ def euler_page(
             + (f" ({window_m:,.0f} m windows)" if window_m else "")
             + ": solutions kept where the depth uncertainty is under 20 % and the source falls inside the window."
         ),
-        "Depths are below ground under each solution. Where the Euler depth for the fitting index agrees with the inversion core top the two independent methods support one another; where they part, the structural index or the model is wrong.",
+        "Depths are below ground under each solution. An Euler depth locates one point of the "
+        "source its index assumes: "
+        + "; ".join(
+            f"N={si:g}, the {euler_module.STRUCTURAL_INDEX_DEPTH_POINT[si]}"
+            for si in sorted(counts)
+            if si in euler_module.STRUCTURAL_INDEX_DEPTH_POINT
+        )
+        + ". A core top is where the smoothed inversion model first exceeds its body threshold, "
+        "so a compact body's Euler centre lies below its core top by about half its thickness. "
+        "Both come from the same observations: agreement is a consistency check, not independent "
+        "confirmation, and a difference alone does not show the index or the model to be wrong.",
     ]
     _notes(content, LEGEND_X, y, notes, width=36, size=5.8)
     return pdf_map.PdfPage("\n".join(content), images)

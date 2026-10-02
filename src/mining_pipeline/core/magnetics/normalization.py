@@ -23,12 +23,16 @@ from mining_pipeline.core.magnetics.contracts import (
     MagneticCampaignError,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 _PARQUET_CONTRACT = b"mining_pipeline.magnetic_observations"
+# MagArrow copies the two heights of the NMEA GGA sentence: "Altitude" is the antenna above the
+# geoid (mean sea level) and "HeightOverEllipsoid" is the geoid's own height above the WGS 84
+# ellipsoid (the GGA geoid separation), not the sensor's ellipsoidal height. The sensor's
+# ellipsoidal height is their sum.
 _NUMERIC = {
     "counter": ("Counter", "counter"),
-    "height_over_ellipsoid_m": ("HeightOverEllipsoid", "height_over_ellipsoid_m"),
-    "uncertainty_nt": ("uncertainty_nt",),
+    "geoid_separation_m": ("HeightOverEllipsoid", "geoid_separation_m"),
+    "measurement_uncertainty_nt": ("measurement_uncertainty_nt", "uncertainty_nt"),
 }
 _LEGACY = {
     "counter": "Counter",
@@ -39,16 +43,15 @@ _LEGACY = {
     "track_deg": "Track",
     "speed_knots": "SpeedOverGround",
     "gps_altitude_m": "Altitude",
-    "height_over_ellipsoid_m": "HeightOverEllipsoid",
     "location_source": "LocationSource",
 }
 _UNITS = {
     "mag_nt": "nT",
-    "uncertainty_nt": "nT",
+    "measurement_uncertainty_nt": "nT",
     "latitude": "degree",
     "longitude": "degree",
     "gps_altitude_m": "m",
-    "height_over_ellipsoid_m": "m",
+    "geoid_separation_m": "m",
     "speed_knots": "knot",
     "track_deg": "degree",
 }
@@ -196,7 +199,7 @@ def _read_canonical(frame, metadata):
         "source_id",
         "source_record",
         "normalization_valid",
-        "uncertainty_nt",
+        *_NUMERIC,
     }
     if (
         not isinstance(metadata, dict)
@@ -303,8 +306,16 @@ def _canonical(raw, source_id):
     frame["vertical_reference"] = frame.vertical_reference.fillna("unspecified")
     unit_column = aliases.get("magunit")
     if unit_column is not None:
-        units = raw[str(unit_column).strip()].astype("string").str.strip().str.casefold()
-        factor = units.map({"nt": 1.0, "ut": 1000.0, "Ã‚Âµt": 1000.0, "ÃŽÂ¼t": 1000.0, "t": 1e9})
+        # NFKC folds the micro sign (U+00B5) into the Greek mu (U+03BC), so both spellings of
+        # microtesla meet one key.
+        units = (
+            raw[str(unit_column).strip()]
+            .astype("string")
+            .str.normalize("NFKC")
+            .str.strip()
+            .str.casefold()
+        )
+        factor = units.map({"nt": 1.0, "ut": 1000.0, "μt": 1000.0, "t": 1e9})
         if factor.isna().any():
             raise MagneticCampaignError("unknown magnetic field unit")
         frame["mag_nt"] *= factor.to_numpy()

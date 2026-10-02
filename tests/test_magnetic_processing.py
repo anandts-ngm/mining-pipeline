@@ -543,12 +543,15 @@ def test_magnetic_coverage_does_not_downgrade_other_acquired_geophysics():
 
 
 def test_igrf14_matches_2026_nergui_undur_reference():
+    # An independent IGRF-14 synthesis (ppigrf 2) gives 59211.02 nT, -8.804° and 69.074° at this
+    # position 1500 m above the WGS 84 ellipsoid.
     frame = pd.DataFrame(
         {
             "timestamp_utc": ["2026-08-24T01:00:00Z"],
             "latitude": [49.2084],
             "longitude": [113.5405],
             "gps_altitude_m": [1500.0],
+            "vertical_reference": ["WGS 84 ellipsoid"],
         }
     )
 
@@ -557,6 +560,43 @@ def test_igrf14_matches_2026_nergui_undur_reference():
     assert field["igrf_total_nt"] == pytest.approx(59211.04, abs=0.2)
     assert field["igrf_declination_deg"] == pytest.approx(-8.804, abs=0.01)
     assert field["igrf_inclination_deg"] == pytest.approx(69.074, abs=0.01)
+
+
+def test_igrf14_is_evaluated_at_the_ellipsoidal_height_however_the_altitude_is_referenced():
+    """A GNSS altitude is measured above the geoid, but IGRF is defined on the ellipsoid.
+
+    MagArrow copies the NMEA GGA antenna altitude above mean sea level into ``Altitude`` and the
+    GGA geoid separation into ``HeightOverEllipsoid``; at Nergui Undur the receiver reports -21.0 m.
+    The same sensor position given as that pair or as a declared ellipsoidal height is one field.
+    """
+
+    def evaluated(**heights):
+        frame = pd.DataFrame(
+            {
+                "timestamp_utc": ["2026-08-24T01:00:00Z"],
+                "latitude": [49.2084],
+                "longitude": [113.5405],
+                **{name: [value] for name, value in heights.items()},
+            }
+        )
+        return igrf14(frame).iloc[0]
+
+    receiver = evaluated(gps_altitude_m=1521.0, geoid_separation_m=-21.0)
+    declared = evaluated(gps_altitude_m=1500.0, vertical_reference="WGS 84 ellipsoid")
+    modelled = evaluated(gps_altitude_m=1521.0)
+
+    assert receiver["igrf_ellipsoidal_height_m"] == declared["igrf_ellipsoidal_height_m"] == 1500.0
+    assert receiver["igrf_total_nt"] == pytest.approx(declared["igrf_total_nt"], abs=1e-6)
+    # The independent ppigrf value at 1500 m above the ellipsoid.
+    assert receiver["igrf_total_nt"] == pytest.approx(59211.02, abs=0.2)
+    # With no recorded separation the bundled EGM96 geoid supplies one, within a metre of what
+    # the MagArrow receivers record here.
+    assert modelled["igrf_ellipsoidal_height_m"] == pytest.approx(1500.0, abs=1.5)
+    assert modelled["igrf_total_nt"] == pytest.approx(receiver["igrf_total_nt"], abs=0.05)
+    assert (
+        len({receiver.igrf_height_basis, declared.igrf_height_basis, modelled.igrf_height_basis})
+        == 3
+    )
 
 
 def test_base_correction_does_not_extrapolate_or_bridge_long_gaps():
@@ -1832,3 +1872,89 @@ def test_gsm_base_still_rejects_invalid_or_ambiguous_times(tmp_path, token):
     )
     with pytest.raises(MagneticCampaignError, match="invalid GSM-19W time"):
         parse_base_files((path,))
+
+
+def test_the_sensitivity_kernel_is_stored_only_within_the_memory_budget():
+    from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+    from mining_pipeline.core.magnetics.solvers import sensitivity_storage
+
+    budget = CampaignSettings(target_epsg=32649, inversion_sensitivity_memory_gib=8.0)
+    scalar = sensitivity_storage(12_000, 100_000, budget)
+    vector = sensitivity_storage(12_000, 3 * 100_000, budget)
+
+    assert scalar["sensitivity_storage"] == "ram"
+    assert scalar["sensitivity_kernel_gib"] == pytest.approx(4.47, abs=0.01)
+    assert vector["sensitivity_storage"] == "forward_only"
+    assert vector["sensitivity_kernel_gib"] == pytest.approx(13.41, abs=0.01)
+    assert vector["sensitivity_memory_budget_gib"] == 8.0
+    with pytest.raises(MagneticCampaignError, match="memory budget"):
+        CampaignSettings(target_epsg=32649, inversion_sensitivity_memory_gib=0.0)
+
+
+@pytest.mark.parametrize("solver", ["scalar", "vector"])
+def test_an_inversion_without_a_stored_kernel_recovers_the_same_model(solver):
+    pytest.importorskip("simpeg")
+    from discretize import TensorMesh
+    from simpeg import maps
+    from simpeg.potential_fields import magnetics
+
+    from mining_pipeline.engine.workflows.magnetic_inversion import (
+        _scalar_inversion,
+        _survey,
+        _vector_inversion,
+    )
+
+    mesh = TensorMesh([[(20.0, 6)], [(20.0, 6)], [(20.0, 5)]], x0=(-60, -60, -100))
+    active = mesh.cell_centers[:, 2] < 0
+    east, north = np.meshgrid((-40.0, 0.0, 40.0), (-40.0, 0.0, 40.0))
+    prepared = {
+        "locations": np.column_stack((east.ravel(), north.ravel(), np.full(9, 20.0))),
+        "observed": np.zeros(9),
+        "uncertainty": np.ones(9),
+        "amplitude": 59_200.0,
+        "inclination": 69.0,
+        "declination": -8.8,
+    }
+    survey, _data = _survey(prepared)
+    simulation = magnetics.simulation.Simulation3DIntegral(
+        survey=survey,
+        mesh=mesh,
+        chiMap=maps.IdentityMap(nP=int(active.sum())),
+        active_cells=active,
+        engine="choclo",
+    )
+    true_model = np.zeros(int(active.sum()))
+    centres = mesh.cell_centers[active]
+    true_model[
+        (np.abs(centres[:, 0]) <= 20) & (np.abs(centres[:, 1]) <= 20) & (centres[:, 2] >= -60)
+    ] = 0.03
+    prepared["observed"] = simulation.dpred(true_model)
+    invert = _scalar_inversion if solver == "scalar" else _vector_inversion
+
+    results = {}
+    for budget in (64.0, 1e-9):
+        diagnostics: dict = {}
+        settings = CampaignSettings(
+            target_epsg=32649,
+            inversion_sensitivity_memory_gib=budget,
+            inversion_max_iterations=8,
+            inversion_irls_iterations=2,
+        )
+        model, predicted, sensitivity = invert(
+            mesh, active, dict(prepared), diagnostics=diagnostics, settings=settings
+        )
+        results[diagnostics["sensitivity_storage"]] = (model, predicted, sensitivity)
+
+    assert set(results) == {"ram", "forward_only"}
+    (model, predicted, sensitivity), (unstored_model, unstored_predicted, unstored_sensitivity) = (
+        results["ram"],
+        results["forward_only"],
+    )
+    # The unstored kernel is float64 where the stored one is float32. The sensitivity and the fit
+    # agree closely, and so does the scalar model. The vector inversion's spherical stage takes a
+    # different iteration path from that rounding alone, so only its fit is held to the same bar.
+    np.testing.assert_allclose(unstored_sensitivity, sensitivity, rtol=1e-6)
+    data_range = float(np.ptp(prepared["observed"]))
+    np.testing.assert_allclose(unstored_predicted, predicted, atol=0.01 * data_range)
+    if solver == "scalar":
+        np.testing.assert_allclose(unstored_model, model, atol=0.01 * float(np.max(model)))

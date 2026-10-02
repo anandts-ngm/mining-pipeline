@@ -68,6 +68,9 @@ class CampaignSettings:
     inversion_mode: str = "auto"
     target_depth_m: float = 250.0
     max_inversion_observations: int = 12_000
+    #: Memory, in GiB, the dense sensitivity kernel may occupy. Unset, it is 60% of the installed
+    #: physical memory; a larger kernel is applied without being stored.
+    inversion_sensitivity_memory_gib: float | None = None
     inversion_min_lines_per_scope: int = 4
     inversion_slice_depths_m: tuple[float, ...] = (25.0, 50.0, 100.0, 150.0, 200.0, 250.0)
     dem_vertical_offset_m: float | None = None
@@ -148,6 +151,13 @@ class CampaignSettings:
             not math.isfinite(self.map_support_distance_m) or self.map_support_distance_m <= 0
         ):
             raise MagneticCampaignError("map support distance must be positive and finite")
+        if self.max_inversion_observations < 1:
+            raise MagneticCampaignError("max_inversion_observations must allow one observation")
+        if self.inversion_sensitivity_memory_gib is not None and not (
+            math.isfinite(self.inversion_sensitivity_memory_gib)
+            and self.inversion_sensitivity_memory_gib > 0
+        ):
+            raise MagneticCampaignError("the sensitivity memory budget must be positive and finite")
 
 
 @dataclass(frozen=True)

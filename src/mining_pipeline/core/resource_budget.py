@@ -5,6 +5,15 @@ from pathlib import Path
 
 
 def available_memory_bytes():
+    return _physical_memory()[1]
+
+
+def total_memory_bytes():
+    """Installed physical memory, which unlike the available amount is the same on every run."""
+    return _physical_memory()[0]
+
+
+def _physical_memory() -> tuple[int, int]:
     if os.name == "nt":
         import ctypes
         from ctypes import wintypes
@@ -31,13 +40,15 @@ def available_memory_bytes():
         status.length = ctypes.sizeof(status)
         if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
             raise OSError("cannot inspect available physical memory")
-        return int(status.available)
+        return int(status.total), int(status.available)
     values = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
+    total = int(values["MemTotal"].split()[0]) * 1024
     available = int(values["MemAvailable"].split()[0]) * 1024
     limit, used = Path("/sys/fs/cgroup/memory.max"), Path("/sys/fs/cgroup/memory.current")
     if limit.is_file() and used.is_file() and limit.read_text().strip() != "max":
+        total = min(total, int(limit.read_text()))
         available = min(available, max(0, int(limit.read_text()) - int(used.read_text())))
-    return available
+    return total, available
 
 
 def memory_limited_workers(requested, bytes_per_worker, *, available=None):

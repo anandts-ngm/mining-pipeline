@@ -260,10 +260,10 @@ def test_minimum_terrain_clearance_must_be_a_finite_height(height):
         CampaignSettings(target_epsg=32646, minimum_terrain_clearance_m=height)
 
 
-def _point_survey(tmp_path):
+def _point_survey(tmp_path, **columns):
     source = tmp_path / "input"
     source.mkdir()
-    frame = _frame().iloc[:1].copy()
+    frame = _frame().iloc[:1].assign(**columns)
     frame = pd.concat([frame] * 200, ignore_index=True)
     x = 450000 + np.tile(np.arange(20) * 10.0, 10)
     y = 5100000 + np.repeat(np.arange(10) * 10.0, 20)
@@ -323,6 +323,20 @@ def test_full_mapping_workflow_deduplicates_reexports_and_writes_real_grids(tmp_
             assert ds.read(1, masked=True).count() > 0
     assert any("reduced_to_pole" in p.name for p in result.rasters)
     assert len(gpd.read_file(result.geopackage, layer="magnetic_observations_10hz")) == 200
+
+
+def test_recorded_measurement_uncertainty_bounds_the_delivered_uncertainty(tmp_path):
+    """Processing may add error components to a reading but never makes it more precise."""
+
+    source, boundary = _point_survey(tmp_path, uncertainty_nt=17.0, HeightOverEllipsoid=-21.0)
+    result = _unified_campaign(tmp_path, source, boundary, None)
+    readings = gpd.read_file(result.geopackage, layer="magnetic_observations_10hz")
+    assert len(readings) == 200
+    assert readings.measurement_uncertainty_nt.eq(17.0).all()
+    assert (readings.uncertainty_nt >= 17.0).all()
+    np.testing.assert_allclose(readings.igrf_ellipsoidal_height_m, readings.gps_altitude_m - 21.0)
+    manifest = json.loads(result.manifest.read_text())
+    assert manifest["metrics"]["measurement_uncertainty_recorded_observations"] == 200
 
 
 def test_full_mapping_workflow_drops_readings_below_the_terrain_clearance(tmp_path):

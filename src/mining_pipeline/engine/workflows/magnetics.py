@@ -276,10 +276,14 @@ def process_campaign(
     for column in igrf:
         observations[column] = igrf[column]
     state.checks["igrf14_removed_at_observation_coordinates"] = True
+    state.metrics["igrf_height_basis"] = json.dumps(
+        observations["igrf_height_basis"].value_counts().to_dict()
+    )
     base_complete = False
     base = None
     if inputs.base:
         base = corrections.parse_base_files(inputs.base)
+        state.gaps.extend(_set_aside_base_gaps(base))
     observations, base_metrics = corrections.apply_optional_base_correction(
         observations, base, settings
     )
@@ -333,11 +337,13 @@ def process_campaign(
         state.gaps.append(
             "No accepted tie-line leveling solution is available for the retained production lines."
         )
-    sensor_uncertainty = np.nan_to_num(observations["sensor_noise_nt"].to_numpy(float), nan=1.0)
-    base_uncertainty = _finite_or(state.metrics.get("base_noise_nt"), 1.0)
-    level_uncertainty = _finite_or(state.metrics.get("crossover_rmse_after_nt"), 1.0)
-    observations["uncertainty_nt"] = np.sqrt(
-        sensor_uncertainty**2 + base_uncertainty**2 + level_uncertainty**2 + 1.0**2
+    observations["uncertainty_nt"] = corrections.observation_uncertainty(
+        observations,
+        base_nt=_finite_or(state.metrics.get("base_noise_nt"), 1.0),
+        level_nt=_finite_or(state.metrics.get("crossover_rmse_after_nt"), 1.0),
+    )
+    state.metrics["measurement_uncertainty_recorded_observations"] = int(
+        np.isfinite(corrections.recorded_measurement_uncertainty(observations)).sum()
     )
     terrain_samples_complete = (
         dem_path is not None and Path(dem_path).is_file() and observations["agl_m"].notna().all()
@@ -744,7 +750,9 @@ def process_campaign(
         data_prefix,
         target_epsg,
         gpkg,
-        (*rasters, *ground_rasters),
+        products.campaign_rasters(
+            (*rasters, *ground_rasters, *((merged_raster,) if merged_raster is not None else ()))
+        ),
         inversion_outputs,
         state.status,
         settings,
@@ -848,7 +856,7 @@ def process_campaign(
             "ground_campaign": (
                 {
                     "status": "PROVISIONAL_NON_SCORING",
-                    "stage": "BASE_CORRECTED",
+                    "stage": ground_campaign.metrics["stage"],
                     "metrics": ground_campaign.metrics,
                     "data_gaps": ground_campaign.gaps,
                     "sources": [str(path.resolve()) for path in ground_campaign.source_files],
@@ -931,6 +939,7 @@ def _process_ground_only_campaign(
         state=state,
     )
     base = corrections.parse_base_files(inputs.base) if inputs.base else None
+    state.gaps.extend(_set_aside_base_gaps(base))
     ground_campaign = ground.process_ground_campaign(
         inputs.ground_survey,
         base=base,
@@ -1167,7 +1176,7 @@ def _process_ground_only_campaign(
         data_prefix,
         target_epsg,
         gpkg,
-        rasters,
+        products.campaign_rasters(rasters),
         inversion_outputs,
         state.status,
         settings,
@@ -1550,6 +1559,15 @@ def _finite_or(value, default: float) -> float:
     except (TypeError, ValueError):
         return default
     return number if np.isfinite(number) else default
+
+
+def _set_aside_base_gaps(base) -> list[str]:
+    if base is None:
+        return []
+    return [
+        f"Base file set aside: {Path(item['paths'][0]).name}: {item['reason']}."
+        for item in base.attrs.get("base_rejected_sources", ())
+    ]
 
 
 def _inversion_execution_allowed(*, terrain_complete: bool, mode: str) -> bool:

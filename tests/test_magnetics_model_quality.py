@@ -160,3 +160,87 @@ def test_scalar_doi_excludes_padding_and_withholds_an_underfit_pair(monkeypatch,
         assert metadata["constrained_fraction"] == 1.0
         assert metadata["doi_depth_m"] is None
         assert fields["doi_index"].tolist() == pytest.approx([0.0, 1.0])
+
+
+def _block_record(**overrides):
+    """A block's inversion metadata, shaped as the campaign writes it since fit statuses exist."""
+
+    record = {
+        "fit": {"scalar_normalized_rmse": 1.07, "mvi_normalized_rmse": 1.10},
+        "convergence": {
+            "scalar": {"iteration_limit_reached": False},
+            "mvi": {"spherical": {"iteration_limit_reached": False}},
+        },
+        "model_quality": {
+            "scalar": {"status": "FIT_TARGET_REACHED"},
+            "mvi": {"status": "FIT_TARGET_REACHED"},
+        },
+        "depth_of_investigation": {"status": "ESTIMATED", "threshold": 0.2},
+        "mvi_depth_of_investigation": {
+            "status": "NOT_ESTIMATED",
+            "reason": "Scalar reference-model DOI does not establish vector-model resolution.",
+        },
+    }
+    record.update(overrides)
+    return record
+
+
+def test_a_fitted_magnetic_model_supports_decisions_and_says_what_its_depth_rests_on():
+    from mining_pipeline.core.magnetics.model_quality import magnetic_model_support
+
+    scalar = magnetic_model_support(_block_record(), "scalar")
+    vector = magnetic_model_support(_block_record(), "mvi")
+    assert scalar.eligible and scalar.doi_state == "computed"
+    assert vector.eligible and vector.doi_state == "not_estimated"
+    assert "vector-model resolution" in vector.decision_basis
+
+
+def test_a_magnetic_record_from_before_fit_statuses_is_judged_by_its_own_misfit():
+    from mining_pipeline.core.magnetics.model_quality import magnetic_model_support
+
+    # The 2026-09-16 Nergui Undur licence blocks: no model_quality, scalar NRMS 1.07, MVI 1.68.
+    legacy = _block_record(fit={"scalar_normalized_rmse": 1.07, "mvi_normalized_rmse": 1.68})
+    del legacy["model_quality"], legacy["mvi_depth_of_investigation"]
+    scalar = magnetic_model_support(legacy, "scalar")
+    vector = magnetic_model_support(legacy, "mvi")
+    assert scalar.eligible and "derived from the recorded misfit" in scalar.fit_status
+    assert not vector.eligible and "MISFIT_ABOVE_TARGET" in vector.fit_status
+    assert vector.decision_use == "diagnostic_only"
+
+
+@pytest.mark.parametrize(
+    ("record", "kind", "eligible", "doi_state"),
+    [
+        (
+            _block_record(model_quality={"scalar": {"status": "ITERATION_LIMIT"}}),
+            "scalar",
+            False,
+            "computed",
+        ),
+        (
+            _block_record(
+                depth_of_investigation={"status": "NOT_ESTIMATED", "reason": "pair underfit"}
+            ),
+            "scalar",
+            False,
+            "failed",
+        ),
+        (
+            _block_record(depth_of_investigation={"status": "NOT_ESTIMATED"}),
+            "scalar",
+            True,
+            "disabled",
+        ),
+        (_block_record(depth_of_investigation=None), "scalar", False, "unrecorded"),
+        (_block_record(fit={}, model_quality={}, convergence={}), "mvi", False, "not_estimated"),
+    ],
+)
+def test_magnetic_decision_use_follows_the_fit_and_the_requested_doi(
+    record, kind, eligible, doi_state
+):
+    from mining_pipeline.core.magnetics.model_quality import magnetic_model_support
+
+    support = magnetic_model_support(record, kind)
+    assert support.eligible is eligible
+    assert support.doi_state == doi_state
+    assert support.decision_basis

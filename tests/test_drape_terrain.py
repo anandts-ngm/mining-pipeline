@@ -189,3 +189,71 @@ def test_ground_nothing_flew_over_is_left_empty(reference_dem, tmp_path):
         band = raster.read(1, masked=True)
     # Lines are 100 m apart and the fill reaches one 20 m cell, so mid-line ground stays nodata.
     assert band.mask.any()
+
+
+def test_a_flight_holding_its_clearance_exactly_is_a_drape(reference_dem):
+    """Quantised or synthetic heights can hold the clearance to the centimetre or better.
+
+    The clearance then has no variance, so its correlation with the ground is undefined; that is
+    the ideal drape, not a failed one. A level flight over the same ridge is still refused.
+    """
+
+    x, y, _ = _flight(100.0)
+    with rasterio.open(reference_dem) as raster:
+        ground = np.array([v[0] for v in raster.sample(np.column_stack([x, y]))], dtype=float)
+    covered = ground > -9000.0
+    altitude = np.where(covered, ground + 100.0, _ground(x, y) + 100.0)
+
+    exact = drape_terrain.measure_drape(
+        x, y, altitude, reference_dem_paths=[reference_dem], target_epsg=EPSG
+    )
+    level = drape_terrain.measure_drape(
+        x,
+        y,
+        np.full(x.shape, ground[covered].max() + 100.0),
+        reference_dem_paths=[reference_dem],
+        target_epsg=EPSG,
+    )
+
+    assert exact.draped, exact.reason
+    assert exact.median_clearance_m == pytest.approx(100.0, abs=1e-6)
+    assert exact.spread_m < 1e-6 and exact.relief_m > 200.0
+    assert not level.draped
+
+
+def test_terrain_measured_along_a_single_line_is_filled_along_it_and_no_further():
+    """Measured cells in one row or column have no triangulation; the fill must not need one."""
+
+    complete = np.array([[1.0, 2.0, 3.0]])
+    filled, reachable = drape_terrain._fill_between(complete, limit_cells=2)
+    np.testing.assert_array_equal(filled, complete)
+    assert not reachable.any()
+
+    line = np.full((7, 9), np.nan)
+    line[3, [0, 4, 8]] = [0.0, 4.0, 8.0]
+    filled, reachable = drape_terrain._fill_between(line, limit_cells=2)
+    np.testing.assert_allclose(filled[3], np.arange(9.0))
+    rows, columns = np.indices(line.shape)
+    nearest = np.min([np.hypot(rows - 3, columns - column) for column in (0, 4, 8)], axis=0)
+    assert np.isfinite(filled[nearest <= 2]).all()
+    assert np.isnan(filled[nearest > 2]).all()
+
+
+def test_a_single_flight_line_still_yields_its_terrain(tmp_path):
+    along = np.arange(TOP - HEIGHT * CELL + 10.0, TOP, 5.0)
+    x = np.full(along.shape, LEFT + 510.0)
+    altitude = _ground(x, along) + 100.0
+    result = drape_terrain.write_drape_terrain(
+        x,
+        along,
+        altitude,
+        tmp_path / "terrain.tif",
+        target_epsg=EPSG,
+        cell_m=CELL,
+        clearance_m=100.0,
+    )
+    with rasterio.open(result.path) as raster:
+        recovered = np.array(
+            [v[0] for v in raster.sample(np.column_stack([x, along]))], dtype=float
+        )
+    assert np.abs(recovered - _ground(x, along)).max() < 5.0

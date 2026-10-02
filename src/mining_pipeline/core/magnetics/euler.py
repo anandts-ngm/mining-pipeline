@@ -24,6 +24,15 @@ STRUCTURAL_INDEX_MEANING = {
     2.0: "pipe / horizontal cylinder",
     3.0: "sphere / dipole",
 }
+#: The point of the idealised source that each index's depth locates (Reid et al., 1990). For a
+#: compact body it is the centre, not the top, so an Euler depth and an inversion body's top are
+#: estimates of different features even where both are right.
+STRUCTURAL_INDEX_DEPTH_POINT = {
+    0.0: "edge of the contact",
+    1.0: "top of the dyke or sill edge",
+    2.0: "axis of the pipe or cylinder",
+    3.0: "centre of the sphere or dipole",
+}
 
 
 @dataclass(frozen=True)
@@ -83,7 +92,12 @@ def euler_solutions(
             if float(np.ptp(values)) < settings.min_window_range_nt:
                 continue
             x, y = xx[sl][finite], yy[sl][finite]
-            a = np.column_stack((tx[finite], ty[finite], tz[finite], np.full(finite.sum(), n)))
+            # The background enters multiplied by N, so at N = 0 its column would be all zeros.
+            # A contact instead satisfies the equation with a constant on the right-hand side
+            # (Reid et al., 1990), and that constant takes the fourth column; no background can
+            # be identified.
+            fourth = np.full(finite.sum(), n if n else 1.0)
+            a = np.column_stack((tx[finite], ty[finite], tz[finite], fourth))
             b = x * tx[finite] + y * ty[finite] + n * values
             try:
                 params, _residuals, rank, _sv = np.linalg.lstsq(a, b, rcond=None)
@@ -116,7 +130,7 @@ def euler_solutions(
                     "depth_below_plane_m": z0,
                     "depth_error_m": depth_error,
                     "structural_index": n,
-                    "background_nt": base,
+                    "background_nt": base if n else float("nan"),
                     "window_m": w * cell,
                     "window_range_nt": float(np.ptp(values)),
                     "misfit_nt": math.sqrt(sigma2 / max(n, 1.0) ** 2),

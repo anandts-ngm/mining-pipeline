@@ -1,6 +1,7 @@
 import hashlib
 import shutil
 from datetime import timedelta, timezone
+from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
@@ -180,3 +181,54 @@ def test_naive_normalized_timestamp_is_labelled_as_an_assumption(tmp_path, decla
     )
     base = parse_base_files((path,))
     assert "unverified" in base["base_time_basis"].iloc[0].lower()
+
+
+def test_unusable_base_records_are_counted_and_never_reach_the_correction(tmp_path):
+    invalid = tmp_path / "invalid_base.csv"
+    pd.DataFrame(
+        {"timestamp_utc": ["bad", "2026-09-01T00:00:02Z"], "mag_nt": ["bad", "inf"]}
+    ).to_csv(invalid, index=False)
+    with pytest.raises(MagneticCampaignError, match="no valid UTC field values"):
+        parse_base_files((invalid,))
+
+    valid = tmp_path / "valid_base.csv"
+    pd.DataFrame(
+        {
+            "timestamp_utc": pd.date_range("2026-09-01T00:00:00Z", periods=5, freq="s").strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            ),
+            "mag_nt": [59000.0, np.inf, 59000.2, np.nan, 59000.4],
+        }
+    ).to_csv(valid, index=False)
+    base = parse_base_files((invalid, valid))
+
+    assert base.mag_nt.tolist() == [59000.0, 59000.2, 59000.4]
+    assert base.attrs["base_qc"]["base_invalid_rejected"] == 4
+    assert base.attrs["base_qc"]["base_sources_without_valid_records"] == '["invalid_base.csv"]'
+    rejected = {
+        Path(source["paths"][0]).name: source["invalid_records"]
+        for source in base.attrs["base_sources"].values()
+    }
+    assert rejected == {"invalid_base.csv": 2, "valid_base.csv": 2}
+
+
+def test_an_undatable_base_copy_is_set_aside_without_losing_the_dated_one(tmp_path):
+    """Nergui Undur's Heseg Uul Hoid folder holds the 09.06 base twice: once in its dated day
+    folder, once byte for byte in an undated Base_Station folder. The copy that cannot be placed
+    in time is set aside with its reason; only when no base can be read does the campaign stop."""
+
+    dated = _gsm(tmp_path / "2026.09.06" / "Base.txt", [59000, 59001, 59002], header=False)
+    undated = tmp_path / "Base_Station" / "Base.txt"
+    undated.parent.mkdir()
+    undated.write_bytes(dated.read_bytes())
+
+    base = parse_base_files((dated, undated))
+
+    assert len(base) == 3 and base["timestamp_utc"].dt.day.unique().tolist() == [6]
+    (rejected,) = base.attrs["base_rejected_sources"]
+    assert Path(rejected["paths"][0]).parent.name == "Base_Station"
+    assert "no dated /ID header" in rejected["reason"]
+    assert "same bytes as" in rejected["reason"] and "2026.09.06" in rejected["reason"]
+    assert base.attrs["base_qc"]["base_sources_rejected"] == 1
+    with pytest.raises(MagneticCampaignError, match="no dated /ID header"):
+        parse_base_files((undated,))

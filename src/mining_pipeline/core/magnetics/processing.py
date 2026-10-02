@@ -570,6 +570,7 @@ def _production_observations(
     import geopandas as gpd
     import pandas as pd
 
+    from mining_pipeline.core.magnetics.measurements import usable_readings
     from mining_pipeline.core.magnetics.navigation import interpolate_navigation_speed
 
     frames = {name: interpolate_navigation_speed(frame) for name, frame in frames.items()}
@@ -578,13 +579,7 @@ def _production_observations(
         frame = frames[line.source_stem]
         start = pd.Timestamp(line.start_utc)
         end = pd.Timestamp(line.end_utc)
-        retained = (
-            frame["timestamp"].between(start, end)
-            & frame["Latitude"].notna()
-            & frame["Longitude"].notna()
-            & frame["Mag"].notna()
-            & frame["MagValid"].eq(1)
-        )
+        retained = frame["timestamp"].between(start, end) & usable_readings(frame)
         if settings is not None:
             track = frame["Track"].to_numpy(dtype=float)
             speed = frame["SpeedOverGround"].to_numpy(dtype=float)
@@ -601,20 +596,47 @@ def _production_observations(
         part = frame[retained].copy()
         if part.empty:
             continue
-        gps = gps_frames[line.source_stem].dropna(subset=["timestamp", "Altitude"])
-        part["gps_altitude_m"] = np.interp(
-            part["timestamp"].astype("int64").to_numpy(dtype=float),
-            gps["timestamp"].astype("int64").to_numpy(dtype=float),
-            gps["Altitude"].to_numpy(dtype=float),
-        )
+        gps = gps_frames[line.source_stem]
+        part["gps_altitude_m"] = _at_fix_times(gps, "Altitude", part["timestamp"])
+        if gps.get("geoid_separation_m", pd.Series(dtype=float)).notna().any():
+            part["geoid_separation_m"] = _at_fix_times(gps, "geoid_separation_m", part["timestamp"])
         part["line_id"] = line.line_id
         part["block_id"] = line.block_id
         selected.append(part)
     if not selected:
         return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            columns=["geometry"], geometry="geometry", crs=f"EPSG:{target_epsg}"
+            columns=[*_OBSERVATION_COLUMNS, "geometry"],
+            geometry="geometry",
+            crs=f"EPSG:{target_epsg}",
         )
     return _observation_frame(pd.concat(selected, ignore_index=True), target_epsg)
+
+
+def _at_fix_times(gps, column: str, timestamps) -> np.ndarray:
+    fixes = gps.dropna(subset=["timestamp", column])
+    return np.interp(
+        timestamps.astype("int64").to_numpy(dtype=float),
+        fixes["timestamp"].astype("int64").to_numpy(dtype=float),
+        fixes[column].to_numpy(dtype=float),
+    )
+
+
+_OBSERVATION_COLUMNS = [
+    "line_id",
+    "block_id",
+    "source_file",
+    "timestamp_utc",
+    "easting_m",
+    "northing_m",
+    "gps_altitude_m",
+    "mag_nt",
+    "latitude",
+    "longitude",
+    "mag_valid",
+    "track_deg",
+    "speed_knots",
+    "speed_interpolated",
+]
 
 
 def _observation_frame(frame, target_epsg):
@@ -637,22 +659,7 @@ def _observation_frame(frame, target_epsg):
     frame["mag_valid"] = frame["MagValid"]
     frame["track_deg"] = frame.get("Track")
     frame["speed_knots"] = frame.get("SpeedOverGround")
-    keep = [
-        "line_id",
-        "block_id",
-        "source_file",
-        "timestamp_utc",
-        "easting_m",
-        "northing_m",
-        "gps_altitude_m",
-        "mag_nt",
-        "latitude",
-        "longitude",
-        "mag_valid",
-        "track_deg",
-        "speed_knots",
-        "speed_interpolated",
-    ]
+    keep = list(_OBSERVATION_COLUMNS)
     keep.extend(
         column
         for column in (
@@ -660,6 +667,8 @@ def _observation_frame(frame, target_epsg):
             "source_record",
             "normalization_valid",
             "mag_valid_recorded",
+            "measurement_uncertainty_nt",
+            "geoid_separation_m",
             "vertical_reference",
             "field_kind",
             "correction_history",

@@ -26,6 +26,35 @@ def _length_scales(settings):
     return {"length_scale_" + axis: scale for axis in "xyz"}
 
 
+def sensitivity_storage(observations: int, parameters: int, settings=None) -> dict:
+    """Keep the sensitivity kernel in memory when it fits the budget, else never store it.
+
+    SimPEG holds the dense kernel as float32, ``observations x parameters x 4`` bytes, which for
+    a vector inversion is three parameters per cell. Its ``forward_only`` storage computes the
+    same products and sensitivity diagonal from the kernel formulas on demand, in float64: each
+    iteration costs more, but memory no longer grows with the problem.
+
+    The default budget is a share of the installed memory, not of what happens to be free,
+    because the choice must not change between runs: the vector inversion's spherical stage
+    follows a different iteration path when its kernel changes precision, and the same data
+    would otherwise give a slightly different magnetisation model on a busier day.
+    """
+    from mining_pipeline.core.resource_budget import total_memory_bytes
+
+    kernel = observations * parameters * np.dtype(np.float32).itemsize
+    configured = getattr(settings, "inversion_sensitivity_memory_gib", None)
+    if configured is not None:
+        budget, basis = float(configured) * 2**30, "configured sensitivity memory budget"
+    else:
+        budget, basis = 0.6 * total_memory_bytes(), "60% of the installed physical memory"
+    return {
+        "sensitivity_storage": "ram" if kernel <= budget else "forward_only",
+        "sensitivity_kernel_gib": kernel / 2**30,
+        "sensitivity_memory_budget_gib": budget / 2**30,
+        "sensitivity_memory_basis": basis,
+    }
+
+
 def _survey(prepared):
     from simpeg import data
     from simpeg.potential_fields import magnetics
@@ -86,6 +115,7 @@ def _scalar_inversion(
     gc.collect()
     survey, observed = _survey(prepared)
     count = int(active.sum())
+    storage = sensitivity_storage(len(prepared["observed"]), count, settings)
     mapping = maps.IdentityMap(nP=count)
     simulation = magnetics.simulation.Simulation3DIntegral(
         survey=survey,
@@ -93,6 +123,7 @@ def _scalar_inversion(
         chiMap=mapping,
         active_cells=active,
         engine="choclo",
+        store_sensitivities=storage["sensitivity_storage"],
     )
     misfit = data_misfit.L2DataMisfit(simulation=simulation, data=observed)
     regularizer = regularization.Sparse(
@@ -138,6 +169,7 @@ def _scalar_inversion(
     sensitivity = np.sqrt(np.maximum(simulation.getJtJdiag(model), 0.0))
     if diagnostics is not None:
         diagnostics.update(_optimizer_diagnostics(optimizer, problem))
+        diagnostics.update(storage)
         diagnostics["norms"] = [float(value) for value in norms]
         diagnostics["history"] = _history(history)
     return model, predicted, sensitivity
@@ -176,6 +208,7 @@ def _vector_inversion(
     gc.collect()
     survey, observed = _survey(prepared)
     count = int(active.sum())
+    storage = sensitivity_storage(len(prepared["observed"]), 3 * count, settings)
     identity = maps.IdentityMap(nP=3 * count)
     simulation = magnetics.simulation.Simulation3DIntegral(
         survey=survey,
@@ -184,6 +217,7 @@ def _vector_inversion(
         active_cells=active,
         model_type="vector",
         engine="choclo",
+        store_sensitivities=storage["sensitivity_storage"],
     )
     misfit = data_misfit.L2DataMisfit(simulation=simulation, data=observed)
     wires = maps.Wires(("x", count), ("y", count), ("z", count))
@@ -318,6 +352,7 @@ def _vector_inversion(
     if diagnostics is not None:
         diagnostics.update(
             {
+                **storage,
                 "cartesian": cartesian_diagnostics,
                 "spherical": {
                     **_optimizer_diagnostics(optimizer, spherical_problem),

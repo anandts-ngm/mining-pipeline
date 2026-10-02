@@ -543,6 +543,13 @@ def magnetics_process(
         min=40,
         help="Maximum evenly indexed observations used in each inversion scope.",
     ),
+    inversion_memory_gib: float | None = typer.Option(
+        None,
+        "--inversion-memory-gib",
+        min=0.1,
+        help="Memory the dense sensitivity kernel may occupy; larger kernels are not stored. "
+        "Default: 60% of the installed physical memory.",
+    ),
     inversion_depth: float = typer.Option(
         250.0,
         "--inversion-depth",
@@ -736,6 +743,7 @@ def magnetics_process(
                 inversion_sensitivity_ensemble=sensitivity_ensemble,
                 target_depth_m=inversion_depth,
                 max_inversion_observations=max_inversion_observations,
+                inversion_sensitivity_memory_gib=inversion_memory_gib,
                 dem_vertical_offset_m=dem_vertical_offset,
                 dem_vertical_offset_basis=(
                     "explicit command-line offset"

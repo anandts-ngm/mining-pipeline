@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 from pathlib import Path
 
@@ -40,9 +41,54 @@ from mining_pipeline.core.magnetics.base_readers import (
 )
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
 
+ELLIPSOIDAL_DECLARED = "declared ellipsoidal altitude"
+RECEIVER_GEOID = "altitude above mean sea level plus the receiver's geoid separation"
+MODELLED_GEOID = "altitude above mean sea level plus the EGM96 geoid separation"
+NO_ALTITUDE = "no altitude; evaluated on the ellipsoid"
+
+
+def ellipsoidal_heights(frame) -> tuple[np.ndarray, np.ndarray]:
+    """Sensor heights above the WGS 84 ellipsoid, on which IGRF is defined, and how each was found.
+
+    GNSS receivers report altitude above the geoid (mean sea level) together with the geoid's
+    separation from the ellipsoid, as NMEA GGA does; the ellipsoidal height is their sum. A source
+    that declares its altitudes ellipsoidal is used as recorded. Where no separation was recorded,
+    the altitude is taken as above mean sea level and geomaglib's EGM96 geoid supplies it.
+    """
+    from geomaglib.util import alt_to_ellipsoid_height
+
+    count = len(frame)
+    altitude = np.asarray(frame.get("gps_altitude_m", np.full(count, np.nan)), dtype=float)
+    separation = np.asarray(frame.get("geoid_separation_m", np.full(count, np.nan)), dtype=float)
+    reference = frame.get("vertical_reference")
+    declared = (
+        np.zeros(count, dtype=bool)
+        if reference is None
+        else reference.astype("string").str.casefold().str.contains("ellipsoid").fillna(False)
+        & ~reference.astype("string").str.casefold().str.contains("geoid").fillna(False)
+    )
+    declared = np.asarray(declared, dtype=bool)
+    height = np.where(declared, altitude, altitude + separation)
+    basis = np.where(declared, ELLIPSOIDAL_DECLARED, RECEIVER_GEOID).astype(object)
+    modelled = ~declared & np.isfinite(altitude) & ~np.isfinite(separation)
+    if modelled.any():
+        height[modelled] = 1000.0 * np.asarray(
+            alt_to_ellipsoid_height(
+                altitude[modelled] / 1000.0,
+                frame["latitude"].to_numpy(float)[modelled],
+                frame["longitude"].to_numpy(float)[modelled],
+            ),
+            dtype=float,
+        )
+        basis[modelled] = MODELLED_GEOID
+    unknown = ~np.isfinite(height)
+    height[unknown] = 0.0
+    basis[unknown] = NO_ALTITUDE
+    return height, basis
+
 
 def igrf14(frame):
-    """Evaluate IGRF-14 at every observation location and UTC date."""
+    """Evaluate IGRF-14 at every observation location, ellipsoidal height and UTC date."""
 
     import geomaglib
     import pandas as pd
@@ -69,12 +115,14 @@ def igrf14(frame):
     )
     latitude = frame["latitude"].to_numpy(float)
     longitude = frame["longitude"].to_numpy(float)
-    altitude_km = frame.get("gps_altitude_m", 0.0)
-    altitude_km = np.nan_to_num(np.asarray(altitude_km, dtype=float), nan=0.0) / 1000.0
+    height_m, height_basis = ellipsoidal_heights(frame)
+    altitude_km = height_m / 1000.0
     field = {
         "igrf_total_nt": np.empty(len(frame), dtype=float),
         "igrf_declination_deg": np.empty(len(frame), dtype=float),
         "igrf_inclination_deg": np.empty(len(frame), dtype=float),
+        "igrf_ellipsoidal_height_m": height_m,
+        "igrf_height_basis": height_basis,
     }
     coefficient_path = Path(geomaglib.__file__).parent / "cof" / "IGRF14_sv.COF"
     campaign_days = timestamps.dt.floor("D")
@@ -121,6 +169,30 @@ def igrf14(frame):
     return pd.DataFrame(field, index=frame.index)
 
 
+def observation_uncertainty(observations, *, base_nt: float, level_nt: float) -> np.ndarray:
+    """One standard deviation per reading, in nT, for gridding and inversion weights.
+
+    The terms are combined as independent errors: the reading's own error, the base-station
+    noise, the levelling residual and 1 nT for the main-field model. The reading's own error is
+    the larger of the uncertainty recorded with the measurement and the line's estimated sensor
+    noise. Both describe the same instrument error, so they are not added, and processing can
+    only make a recorded measurement less certain, never more.
+    """
+    estimated = np.nan_to_num(observations["sensor_noise_nt"].to_numpy(float), nan=1.0)
+    recorded = recorded_measurement_uncertainty(observations)
+    reading = np.fmax(recorded, estimated)
+    return np.sqrt(reading**2 + base_nt**2 + level_nt**2 + 1.0**2)
+
+
+def recorded_measurement_uncertainty(observations) -> np.ndarray:
+    """The uncertainty a source recorded for each reading; NaN where it recorded none."""
+    count = len(observations)
+    recorded = np.asarray(
+        observations.get("measurement_uncertainty_nt", np.full(count, np.nan)), dtype=float
+    )
+    return np.where(np.isfinite(recorded) & (recorded > 0), recorded, np.nan)
+
+
 def parse_base_files(paths: tuple[Path, ...]):
     import pandas as pd
 
@@ -130,6 +202,10 @@ def parse_base_files(paths: tuple[Path, ...]):
 
     frames = []
     sources = {}
+    set_aside: list[dict] = []
+    read_by_digest: dict[str, Path] = {}
+    invalid: dict[str, int] = {}
+    retained: dict[str, int] = {}
     content_groups: dict[str, list[Path]] = {}
     source_hashes: dict[str, str] = {}
     for path in sorted(paths):
@@ -140,11 +216,25 @@ def parse_base_files(paths: tuple[Path, ...]):
         source_hashes[identity] = digest
     for identity, copies in content_groups.items():
         path = copies[0]
-        frame = _read_base_file(path, pd)
-        if not {"timestamp_utc", "mag_nt"}.issubset(frame.columns):
-            raise MagneticCampaignError(
-                f"base file {path.name} must contain timestamp_utc and mag_nt"
+        try:
+            frame = _read_base_file(path, pd)
+            if not {"timestamp_utc", "mag_nt"}.issubset(frame.columns):
+                raise MagneticCampaignError(
+                    f"base file {path.name} must contain timestamp_utc and mag_nt"
+                )
+        except MagneticCampaignError as exc:
+            # A base file that cannot be read or placed in time is set aside with its reason, so
+            # the bases that can be read still correct the survey; only when none can does the
+            # campaign stop.
+            set_aside.append(
+                {
+                    "paths": [str(item.resolve()) for item in copies],
+                    "source_sha256": source_hashes[identity],
+                    "reason": str(exc),
+                }
             )
+            continue
+        read_by_digest.setdefault(source_hashes[identity], path)
         frame = frame.copy()
         frame["timestamp_utc"] = pd.to_datetime(
             frame["timestamp_utc"], utc=True, errors="coerce", format="mixed"
@@ -153,15 +243,31 @@ def parse_base_files(paths: tuple[Path, ...]):
         frame["base_source"] = ";".join(sorted(item.name for item in copies))
         frame["base_source_ids"] = identity
         frame["base_source_records"] = [f"{identity}:{index + 1}" for index in range(len(frame))]
+        usable = frame.timestamp_utc.notna() & np.isfinite(frame.mag_nt)
+        invalid[identity] = int((~usable).sum())
+        retained[identity] = int(usable.sum())
         sources[identity] = {
             "paths": [str(item.resolve()) for item in copies],
             "source_sha256": source_hashes[identity],
             "date_interpretation": base_date_parameters(path),
             "normalized_dataset": frame.attrs.get("normalized_dataset"),
+            "invalid_records": invalid[identity],
         }
-        frames.append(frame.loc[frame.timestamp_utc.notna() & np.isfinite(frame.mag_nt)])
+        frames.append(frame.loc[usable])
+    for item in set_aside:
+        twin = read_by_digest.get(item["source_sha256"])
+        if twin is not None:
+            item["reason"] += f"; same bytes as {twin.parent.name}/{twin.name}, which was read"
     if not frames:
-        raise MagneticCampaignError("no base magnetometer records were supplied")
+        raise MagneticCampaignError(
+            "no base magnetometer file could be read: "
+            + "; ".join(item["reason"] for item in set_aside)
+            if set_aside
+            else "no base magnetometer records were supplied"
+        )
+    unusable_sources = sorted(
+        content_groups[identity][0].name for identity, count in retained.items() if not count
+    )
     combined = pd.concat(frames, ignore_index=True).sort_values("timestamp_utc")
     if combined.empty:
         raise MagneticCampaignError("base magnetometer files contain no valid UTC field values")
@@ -192,7 +298,11 @@ def parse_base_files(paths: tuple[Path, ...]):
     )
     result, spike_rejected, spike_threshold = _despike_base_series(result)
     result.attrs["base_sources"] = sources
+    result.attrs["base_rejected_sources"] = set_aside
     result.attrs["base_qc"] = {
+        "base_invalid_rejected": sum(invalid.values()),
+        "base_sources_rejected": len(set_aside),
+        "base_sources_without_valid_records": json.dumps(unusable_sources),
         "base_quality_rejected": quality_rejected,
         "base_spike_rejected": spike_rejected,
         "base_spike_threshold_nt": spike_threshold,

@@ -10,6 +10,37 @@ import pandas as pd
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 
 
+def usable_readings(
+    frame,
+    *,
+    time="timestamp",
+    field="Mag",
+    quality="MagValid",
+    latitude="Latitude",
+    longitude="Longitude",
+):
+    """The acceptance rule every geometry adapter applies before it chooses readings.
+
+    A reading is usable when it has a time, a position, a finite positive total field and no
+    instrument flag marking it invalid. A source that records no quality flag at all has not
+    flagged its readings invalid, so its readings are judged on the other tests alone.
+    """
+    recorded = (
+        frame["mag_valid_recorded"].astype(bool)
+        if "mag_valid_recorded" in frame
+        else pd.Series(quality in frame, index=frame.index)
+    )
+    flag = frame[quality] if quality in frame else pd.Series(np.nan, index=frame.index)
+    values = pd.to_numeric(frame[field], errors="coerce").to_numpy(float)
+    return (
+        frame[time].notna()
+        & (flag.eq(1) | ~recorded)
+        & (np.isfinite(values) & (values > 0))
+        & frame[latitude].between(-90, 90)
+        & frame[longitude].between(-180, 180)
+    )
+
+
 def filter_measurements(frames, settings, *, dem_path=None, deduplicate=True):
     """Select supported measurements before choosing supplied or detected path geometry."""
     from pyproj import Transformer
@@ -23,17 +54,7 @@ def filter_measurements(frames, settings, *, dem_path=None, deduplicate=True):
     path_tolerance = min(0.1, settings.grid_spacing_m / 100.0)
     for source, original in frames.items():
         frame = interpolate_navigation_speed(original.sort_values("timestamp"))
-        basic = (
-            frame.timestamp.notna()
-            & (
-                frame.MagValid.eq(1)
-                | ~frame.get("mag_valid_recorded", pd.Series(True, index=frame.index))
-            )
-            & np.isfinite(frame.Mag)
-            & frame.Mag.gt(0)
-            & frame.Latitude.between(-90, 90)
-            & frame.Longitude.between(-180, 180)
-        )
+        basic = usable_readings(frame)
         altitude = _navigation_heights(frame, maximum_gap)
         located = basic.to_numpy() & np.isfinite(altitude)
         clearance = _terrain_clearance(frame, altitude, located, projector, dem_path, settings)
@@ -53,8 +74,15 @@ def filter_measurements(frames, settings, *, dem_path=None, deduplicate=True):
             "terrain_clearance_basis": settings.terrain_clearance_basis,
             "path_simplification_tolerance_m": path_tolerance,
         }
+        separation = (
+            _navigation_heights(frame, maximum_gap, column="geoid_separation_m")
+            if "geoid_separation_m" in frame
+            else None
+        )
         frame = frame.loc[valid].copy()
         frame["Altitude"] = altitude[valid]
+        if separation is not None:
+            frame["geoid_separation_m"] = separation[valid]
         before = len(frame)
         if deduplicate:
             columns = ["timestamp", "Mag", "Latitude", "Longitude", "Altitude"]
@@ -67,7 +95,7 @@ def filter_measurements(frames, settings, *, dem_path=None, deduplicate=True):
                     "mag_valid_recorded",
                     "MagValid",
                     "Counter",
-                    "uncertainty_nt",
+                    "measurement_uncertainty_nt",
                 )
                 if c in frame
             ]
@@ -267,9 +295,10 @@ def rebuild_acquisition_paths(observations, lines, boundary, settings):
     return result
 
 
-def _navigation_heights(frame, maximum_gap_s):
+def _navigation_heights(frame, maximum_gap_s, column="Altitude"):
+    """A navigation-fix quantity at every reading, interpolated only between nearby fixes."""
     fixes = (
-        frame.loc[frame.LocationSource.eq("G"), ["timestamp", "Altitude"]]
+        frame.loc[frame.LocationSource.eq("G"), ["timestamp", column]]
         .replace([np.inf, -np.inf], np.nan)
         .dropna()
         .sort_values("timestamp")
@@ -282,7 +311,7 @@ def _navigation_heights(frame, maximum_gap_s):
     times = (frame.timestamp - origin).dt.total_seconds().to_numpy(float)
     fix_times = (fixes.timestamp - origin).dt.total_seconds().to_numpy(float)
     if len(fixes) == 1:
-        result[times == fix_times[0]] = float(fixes.Altitude.iloc[0])
+        result[times == fix_times[0]] = float(fixes[column].iloc[0])
         return result
     right = np.searchsorted(fix_times, times, side="left").clip(1, len(fixes) - 1)
     left = right - 1
@@ -292,5 +321,5 @@ def _navigation_heights(frame, maximum_gap_s):
         | (times == fix_times[left])
         | (times == fix_times[right])
     )
-    result[supported] = np.interp(times[supported], fix_times, fixes.Altitude)
+    result[supported] = np.interp(times[supported], fix_times, fixes[column])
     return result

@@ -41,6 +41,12 @@ DRAPE_SPREAD_LIMIT = 0.35
 #: as well, or the recovered surface would invert the very topography it claims to measure.
 DRAPE_CORRELATION_LIMIT = 0.5
 
+#: A clearance steadier than this, in metres, is finer than either a GNSS altitude or a DEM
+#: resolves. Its correlation with the ground then measures only rounding (or is undefined when
+#: the clearance is exactly constant), so such a flight is the ideal drape and is accepted on its
+#: spread alone.
+STEADY_CLEARANCE_M = 0.01
+
 #: Default grid cell, metres. Coarser than the flight line spacing would erase the along-line
 #: detail; much finer only interpolates between lines and pretends to a resolution not flown.
 DEFAULT_CELL_M = 25.0
@@ -158,12 +164,12 @@ def measure_drape(
     clearance = z[overlap] - ground[overlap]
     relief = float(np.nanmax(ground[overlap]) - np.nanmin(ground[overlap]))
     spread = float(np.std(clearance))
-    correlation = float(np.corrcoef(clearance, ground[overlap])[0, 1])
+    steady = spread <= STEADY_CLEARANCE_M
+    correlation = float("nan") if steady else float(np.corrcoef(clearance, ground[overlap])[0, 1])
     draped = bool(
         relief > 0
         and spread < DRAPE_SPREAD_LIMIT * relief
-        and np.isfinite(correlation)
-        and abs(correlation) < DRAPE_CORRELATION_LIMIT
+        and (steady or (np.isfinite(correlation) and abs(correlation) < DRAPE_CORRELATION_LIMIT))
     )
     return DrapeMeasurement(
         readings=int(overlap.sum()),
@@ -221,14 +227,28 @@ def _fill_between(grid, limit_cells: int):
     reachable = (~known) & (distance <= limit_cells)
 
     filled = grid.copy()
-    measured_rows, measured_columns = np.nonzero(known)
-    if len(measured_rows) >= 3:
-        interpolator = LinearNDInterpolator(
-            np.column_stack((measured_rows, measured_columns)), grid[known]
+    measured = np.column_stack(np.nonzero(known)).astype(float)
+    targets = np.column_stack(np.nonzero(reachable)).astype(float)
+    rank = np.linalg.matrix_rank(measured - measured.mean(axis=0)) if len(measured) > 1 else 0
+    if rank == 2 and len(targets):
+        interpolator = LinearNDInterpolator(measured, grid[known])
+        filled[reachable] = interpolator(targets)
+    elif rank == 1 and len(targets):
+        # Cells measured along one line (a single flight line, or a one-row grid) span no
+        # triangle. Between them the ground is interpolated along that line; off it, as outside
+        # any hull, it can only be extended from the nearest measurement below.
+        direction = measured[-1] - measured[0]
+        direction /= np.hypot(*direction)
+        along = (measured - measured[0]) @ direction
+        order = np.argsort(along)
+        offset = targets - measured[0]
+        position = offset @ direction
+        on_line = (np.abs(offset @ np.array([-direction[1], direction[0]])) < 1e-9) & (
+            (position >= along.min()) & (position <= along.max())
         )
-        target_rows, target_columns = np.nonzero(reachable)
-        interpolated = interpolator(np.column_stack((target_rows, target_columns)))
-        filled[target_rows, target_columns] = interpolated
+        values = np.full(len(targets), np.nan)
+        values[on_line] = np.interp(position[on_line], along[order], grid[known][order])
+        filled[reachable] = values
     # Outside the hull the interpolator returns nothing; extend from the nearest measurement.
     outstanding = reachable & ~np.isfinite(filled)
     filled[outstanding] = grid[rows[outstanding], columns[outstanding]]

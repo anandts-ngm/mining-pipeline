@@ -310,7 +310,7 @@ def test_normalize_command_produces_inspectable_dataset_without_inversion(tmp_pa
     )
     assert result.exit_code == 0, result.output
     manifest = json.loads((output / "Normalized_Magnetics.json").read_text())
-    assert manifest["schema_version"] == 1
+    assert manifest["schema_version"] == 2
     assert manifest["sources"][0]["new_rows"] == 120
     artifact = Path(manifest["sources"][0]["artifact"])
     assert len(pd.read_parquet(artifact)) == 120
@@ -554,3 +554,137 @@ def test_filtering_all_supplied_readings_keeps_other_valid_acquisitions(tmp_path
     records = json.loads(result[-1]["measurement_selection_sources"])
     assert sum(r["missing_bracketed_height"] for r in records) == 120
     assert sum(r["selected_rows"] for r in records) == 120
+
+
+def _survey_rows(observations):
+    elapsed = pd.to_datetime(observations.timestamp_utc, utc=True) - pd.Timestamp(
+        "2025-11-02T04:00:00Z"
+    )
+    return elapsed.dt.total_seconds().round().astype(int).to_numpy()
+
+
+def _settings(selection):
+    return CampaignSettings(
+        target_epsg=32646,
+        survey_selection=selection,
+        production_speed_max_knots=20,
+        line_min_duration_s=45,
+        line_min_length_m=500,
+    )
+
+
+@pytest.mark.parametrize("selection", ["production_lines", "all_valid"])
+@pytest.mark.parametrize("assigned", [False, True])
+def test_recorded_uncertainty_and_geoid_separation_reach_every_prepared_reading(
+    tmp_path, selection, assigned
+):
+    raw = survey()
+    raw["uncertainty_nt"] = 17.0
+    raw["HeightOverEllipsoid"] = -21.0
+    if assigned:
+        raw["line_id"] = "MAG-L001"
+    source = tmp_path / "survey.csv"
+    raw.to_csv(source, index=False)
+    observations = _prepare_all(CampaignInputs(tmp_path, (source,)), settings=_settings(selection))[
+        0
+    ]
+    assert len(observations) > 100
+    assert observations.measurement_uncertainty_nt.eq(17.0).all()
+    assert observations.geoid_separation_m.eq(-21.0).all()
+
+
+@pytest.mark.parametrize("selection", ["production_lines", "all_valid"])
+def test_geoid_separation_recorded_at_fixes_is_carried_to_the_readings_between_them(
+    tmp_path, selection
+):
+    raw = survey()
+    # MagArrow writes the GGA altitude and geoid separation on navigation fixes only.
+    between = raw.index % 2 == 1
+    raw["LocationSource"] = np.where(between, "I", "G")
+    raw["HeightOverEllipsoid"] = np.where(between, np.nan, -21.0 + 0.001 * raw.index)
+    raw.loc[between, "Altitude"] = np.nan
+    source = tmp_path / "survey.csv"
+    raw.to_csv(source, index=False)
+    observations = _prepare_all(CampaignInputs(tmp_path, (source,)), settings=_settings(selection))[
+        0
+    ]
+    rows = _survey_rows(observations)
+    assert (rows % 2 == 1).sum() > 50
+    np.testing.assert_allclose(observations.geoid_separation_m, -21.0 + 0.001 * rows)
+
+
+_REJECTED = {30: ("Mag", np.inf), 40: ("Mag", np.nan), 50: ("MagValid", 0), 60: ("Mag", -5.0)}
+
+
+# A converter export always carries MagValid and never line IDs, so it appears only that way.
+@pytest.mark.parametrize(
+    ("container", "assigned", "quality_recorded"),
+    [
+        *(
+            (container, assigned, quality)
+            for container in ("csv", "gpkg")
+            for assigned in (False, True)
+            for quality in (True, False)
+        ),
+        ("converter", False, True),
+    ],
+)
+@pytest.mark.parametrize("selection", ["production_lines", "all_valid"])
+def test_every_geometry_adapter_accepts_the_same_readings(
+    tmp_path, container, assigned, selection, quality_recorded
+):
+    raw = survey()
+    for row, (column, value) in _REJECTED.items():
+        raw.loc[row, column] = value
+    if not quality_recorded:
+        raw = raw.drop(columns="MagValid")
+    if assigned:
+        raw["line_id"] = "MAG-L001"
+    if container == "gpkg":
+        source = tmp_path / "survey.gpkg"
+        gpd.GeoDataFrame(
+            raw, geometry=gpd.points_from_xy(raw.Longitude, raw.Latitude), crs=4326
+        ).to_file(source, layer="survey")  # ty: ignore[no-matching-overload]
+    else:
+        if container == "converter":
+            raw["GgaSentence"], raw["RmcSentence"] = "", ""
+        source = tmp_path / "survey.csv"
+        raw.to_csv(source, index=False)
+    observations = _prepare_all(CampaignInputs(tmp_path, (source,)), settings=_settings(selection))[
+        0
+    ]
+    rows = set(_survey_rows(observations))
+    rejected = {
+        row for row, (column, _) in _REJECTED.items() if column == "Mag" or quality_recorded
+    }
+    assert rows.isdisjoint(rejected)
+    assert {29, 31, 39, 41, 49, 51, 59, 61} <= rows
+    assert (50 in rows) is not quality_recorded
+    assert np.isfinite(observations.mag_nt).all() and observations.mag_nt.gt(0).all()
+
+
+@pytest.mark.parametrize("extension", ["csv", "parquet", "gpkg"])
+@pytest.mark.parametrize("unit", ["µT", "μT", " µt ", "uT"])
+def test_microtesla_spellings_convert_to_nanotesla_in_every_container(tmp_path, extension, unit):
+    from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+    from mining_pipeline.core.magnetics.normalization import normalize_source
+
+    def written(frame, name):
+        path = tmp_path / f"{name}.{extension}"
+        if extension == "gpkg":
+            gpd.GeoDataFrame(
+                frame, geometry=gpd.points_from_xy(frame.Longitude, frame.Latitude), crs=4326
+            ).to_file(path, layer="survey")  # ty: ignore[no-matching-overload]
+        elif extension == "parquet":
+            frame.to_parquet(path, index=False)
+        else:
+            frame.to_csv(path, index=False, encoding="utf8")
+        return path
+
+    raw = survey()
+    raw["Mag"] = 59.0
+    raw["mag_unit"] = unit
+    result = normalize_source(written(raw, "microtesla"))
+    np.testing.assert_allclose(result.observations.mag_nt, 59000.0)
+    with pytest.raises(MagneticCampaignError, match="unit declaration conflicts"):
+        normalize_source(written(raw.rename(columns={"Mag": "mag_nt"}), "conflict"))

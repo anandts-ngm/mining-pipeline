@@ -704,8 +704,12 @@ def _prepare_block_averaged(frame, settings: CampaignSettings):
     cell = _base_cell(frame, regional=True)
     x = frame.geometry.x.to_numpy(float)
     y = frame.geometry.y.to_numpy(float)
+    if not (np.isfinite(x).all() and np.isfinite(y).all()):
+        raise MagneticCampaignError("every reading given to an inversion needs a finite position")
+    cap = settings.max_inversion_observations
+    footprint = max(float(np.ptp(x)), float(np.ptp(y)), cell)
     bin_size = cell
-    for _attempt in range(12):
+    while True:
         keys = pd.DataFrame(
             {
                 "bx": np.floor(x / bin_size).astype(np.int64),
@@ -713,8 +717,15 @@ def _prepare_block_averaged(frame, settings: CampaignSettings):
             }
         )
         groups = keys.groupby(["bx", "by"], sort=False).indices
-        if len(groups) <= settings.max_inversion_observations:
+        if len(groups) <= cap:
             break
+        # Once a bin is wider than the whole survey, at most four remain (two per axis, where
+        # the survey straddles a bin edge), so widening further cannot help a smaller cap.
+        if bin_size > footprint:
+            raise MagneticCampaignError(
+                f"max_inversion_observations={cap} cannot be met: bins wider than the "
+                f"{footprint:.0f} m survey still leave {len(groups)} block averages"
+            )
         bin_size *= 1.25
     representative = np.array([int(members[len(members) // 2]) for members in groups.values()])
 
@@ -746,8 +757,14 @@ def _prepare_block_averaged(frame, settings: CampaignSettings):
         "amplitude": float(frame["igrf_total_nt"].median()),
         "inclination": float(frame["igrf_inclination_deg"].median()),
         "declination": float(frame["igrf_declination_deg"].median()),
-        "selection": f"block averages on {bin_size:.1f} m bins ({int(counts.sum())} readings)",
+        "selection": f"block averages on {bin_size:.1f} m bins ({int(counts.sum())} readings)"
+        + (
+            f"; widened from the {cell:.1f} m mesh cell to stay within {cap} observations"
+            if bin_size > cell
+            else ""
+        ),
         "bin_size_m": float(bin_size),
+        "mesh_cell_m": float(cell),
         "readings_per_bin_median": float(np.median(counts)),
     }
 

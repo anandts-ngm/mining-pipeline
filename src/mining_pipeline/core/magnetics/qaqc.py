@@ -113,11 +113,13 @@ def prepare_survey(
         lines = pd.concat([lines, assigned_lines], ignore_index=True)
         axis = _dominant_axis(lines)
     if normalized is not None:
+        from mining_pipeline.core.magnetics.normalization import SCHEMA_VERSION
+
         point_records[:] = [
             r for r in normalized.records if Path(r["source"]) in inputs.point_survey
         ]
         selection_metrics.update(
-            normalized_schema_version=1,
+            normalized_schema_version=SCHEMA_VERSION,
             normalized_input_rows=sum(r["rows"] for r in normalized.records),
             normalized_unique_rows=sum(r["new_rows"] for r in normalized.records),
             normalized_cache_hits=sum(r["cache_reused"] for r in normalized.records),
@@ -528,6 +530,7 @@ def _normalized_geometry(
     import pandas as pd
     from shapely.geometry import LineString, Point
 
+    from mining_pipeline.core.magnetics.measurements import usable_readings
     from mining_pipeline.core.magnetics.normalization import normalize_campaign
 
     normalized = normalized or normalize_campaign(inputs, ())
@@ -555,6 +558,7 @@ def _normalized_geometry(
                 source.observations.loc[selected_frame.index].assign(
                     source_file=label,
                     gps_altitude_m=selected_frame.Altitude,
+                    geoid_separation_m=selected_frame.geoid_separation_m,
                     speed_knots=selected_frame.SpeedOverGround,
                 )
             )
@@ -578,7 +582,14 @@ def _normalized_geometry(
         "SUPPLIED_" + frame.loc[frame.block_id.isin(reserved_blocks), "block_id"]
     )
     frame = frame.loc[
-        frame.normalization_valid & (frame.mag_valid.eq(1) | ~frame.mag_valid_recorded)
+        usable_readings(
+            frame,
+            time="timestamp_utc",
+            field="mag_nt",
+            quality="mag_valid",
+            latitude="latitude",
+            longitude="longitude",
+        )
     ].copy()
     frame["line_kind"] = frame.line_kind.fillna("production")
     required = {"line_id", "latitude", "longitude", "timestamp_utc", "mag_nt"}

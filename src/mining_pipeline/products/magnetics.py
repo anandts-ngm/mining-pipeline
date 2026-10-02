@@ -1766,6 +1766,17 @@ def _field_layer_visible(raster: Path, rasters) -> bool:
     return not any(merged_tag in Path(other).name.casefold() for other in rasters)
 
 
+def campaign_rasters(paths) -> tuple[Path, ...]:
+    """A campaign folder's interpretation rasters in project order.
+
+    The project written at the end of a run and one rebuilt later from the folder must list the
+    same grids in the same order, including the merged UAV-and-ground field that decides which
+    grid opens ticked, so both take their raster list from here.
+    """
+
+    return tuple(sorted((Path(path) for path in paths), key=_raster_order_key))
+
+
 def _raster_order_key(path: Path) -> tuple[int, int, str]:
     """Airborne before ground products, each in the order the workflow writes them."""
 
@@ -1800,7 +1811,7 @@ def rebuild_qgis_from_deliverables(
     gpkg = directory / f"{prefix}_Phase11_Magnetic_Campaign_Data_v01.gpkg"
     if not gpkg.is_file():
         raise MagneticCampaignError(f"campaign GeoPackage missing: {gpkg.name}")
-    rasters = tuple(sorted(directory.glob("*.tif"), key=_raster_order_key))
+    rasters = campaign_rasters(directory.glob("*.tif"))
     inversion_dir = directory / "inversion"
     inversion_outputs: tuple[Path, ...] = ()
     if inversion_dir.is_dir():

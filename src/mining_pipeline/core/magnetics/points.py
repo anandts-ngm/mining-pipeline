@@ -29,6 +29,7 @@ _ALIASES = {
     "gps_altitude_m": "Altitude",
     "heightover": "HeightOverEllipsoid",
     "heightoverellipsoid": "HeightOverEllipsoid",
+    "geoid_separation_m": "geoid_separation_m",
     "speedoverg": "SpeedOverGround",
     "speedoverground": "SpeedOverGround",
     "speed_knots": "SpeedOverGround",
@@ -46,6 +47,7 @@ _ALIASES = {
     "field_kind": "field_kind",
     "mag_unit": "mag_unit",
     "uncertainty_nt": "uncertainty_nt",
+    "measurement_uncertainty_nt": "measurement_uncertainty_nt",
     "vertical_reference": "vertical_reference",
     "correction_history": "correction_history",
 }

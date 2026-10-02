@@ -506,10 +506,8 @@ def process_ground_campaign(
     base_noise = float(base_metrics.get("base_noise_nt", 1.0))
     if not np.isfinite(base_noise):
         base_noise = 1.0
-    points["uncertainty_nt"] = np.sqrt(
-        np.nan_to_num(points["sensor_noise_nt"].to_numpy(float), nan=1.0) ** 2
-        + base_noise**2
-        + 1.0**2
+    points["uncertainty_nt"] = corrections.observation_uncertainty(
+        points, base_nt=base_noise, level_nt=0.0
     )
     points["uncertainty_basis"] = np.where(
         points["diurnal_correction_applied"],
@@ -551,6 +549,7 @@ def process_ground_campaign(
         ),
         "spike_free_records": int(raw["qa_usable"].sum()),
         "retained_line_observations": int(len(points)),
+        "igrf_height_basis": json.dumps(points["igrf_height_basis"].value_counts().to_dict()),
         "reconstructed_lines": int(len(lines)),
         "survey_axis_deg": float(axis),
         "declared_utm_zones": ",".join(declared_zones) or "none",

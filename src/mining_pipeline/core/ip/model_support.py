@@ -14,7 +14,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+
+from mining_pipeline.core.model_support import (
+    DECISION_ELIGIBLE,
+    DIAGNOSTIC_ONLY,
+    FIT_TARGET_REACHED,
+    ModelSupport,
+)
 
 __all__ = [
     "DECISION_ELIGIBLE",
@@ -23,28 +29,6 @@ __all__ = [
     "ModelSupport",
     "electrical_model_support",
 ]
-
-FIT_TARGET_REACHED = "FIT_TARGET_REACHED"
-DECISION_ELIGIBLE = "eligible"
-DIAGNOSTIC_ONLY = "diagnostic_only"
-
-
-@dataclass(frozen=True)
-class ModelSupport:
-    """The fit and DOI state of one electrical model, and the decision use it allows."""
-
-    fit_status: str
-    doi_state: str
-    decision_use: str
-    decision_basis: str
-
-    @property
-    def eligible(self) -> bool:
-        return self.decision_use == DECISION_ELIGIBLE
-
-    def fields(self) -> dict[str, str]:
-        return asdict(self)
-
 
 _DOI_BASIS = {
     "computed": "IP DOI computed.",

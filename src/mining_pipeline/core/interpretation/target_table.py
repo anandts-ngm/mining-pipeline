@@ -29,6 +29,7 @@ import numpy as np
 
 from mining_pipeline.core.interpretation import target_geometry as tg
 from mining_pipeline.core.magnetics.bodies import build_regular_grid
+from mining_pipeline.core.magnetics.model_quality import magnetic_model_support
 
 __all__ = ["TargetTableResult", "write_target_table"]
 
@@ -279,7 +280,8 @@ def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dic
         )
         if lattice is None or found_facts is None:
             continue
-        targets.extend(replace(target, **MAGNETIC_SUPPORT_UNASSESSED) for target in found)
+        support = magnetic_model_support(meta, tag.casefold()).fields()
+        targets.extend(replace(target, **support) for target in found)
         masks.update(found_masks)
         lattices[f"{block}:{tag}"] = lattice
         facts[f"{block}:{tag}"] = found_facts
@@ -291,18 +293,6 @@ def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dic
 #: the magnetic one - and its overlaps with the 2.5-D zones say where the two inversions agree.
 IP3D_SCOPE = "IP_3D"
 IP3D_TAG = "IP3D"
-
-#: The magnetic block metadata this table reads records the fit as numbers but not as a status,
-#: so the table states plainly that it has not judged those bodies rather than imply it has.
-MAGNETIC_SUPPORT_UNASSESSED = {
-    "fit_status": "",
-    "doi_state": "",
-    "decision_use": "not_assessed",
-    "decision_basis": (
-        "The magnetic block metadata records no fit status, so this table does not judge "
-        "decision use; read the campaign's inversion checks."
-    ),
-}
 
 
 def ip3d_targets(deliverables: Path) -> tuple[list, dict, dict, dict]:
@@ -619,11 +609,13 @@ def write_target_table(
                     "was contoured with no DOI mask at all."
                 ),
                 "decision_use_note": (
-                    "decision_use is 'eligible' only when the source electrical model reached "
-                    "its DC and IP fit targets and its requested DOI could be computed; "
-                    "'diagnostic_only' targets are drawn so the failure can be inspected and "
-                    "must not drive a drill or sampling decision. Magnetic bodies read "
-                    "'not_assessed' because their block metadata records no fit status."
+                    "decision_use is 'eligible' only when the source model reached its fit "
+                    "targets (DC and IP for an electrical model) and its requested DOI could be "
+                    "computed; 'diagnostic_only' targets are drawn so the failure can be "
+                    "inspected and must not drive a drill or sampling decision. A magnetic "
+                    "block recorded before fit statuses existed is judged by its recorded "
+                    "misfit, and the MVI model's depth support is never assessed because the "
+                    "scalar reference-model DOI does not establish vector-model resolution."
                 ),
                 "attitude_note": (
                     "shape_class says whether dip and strike are worth reading. At this "

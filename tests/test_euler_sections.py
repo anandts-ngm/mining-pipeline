@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 
 import numpy as np
 import pandas as pd
@@ -76,6 +77,25 @@ def test_euler_recovers_a_dipole_depth_with_structural_index_three():
             vertical_derivative_up=derivative_up,
             structural_index=3.0,
         )
+
+
+def test_euler_index_three_locates_a_sphere_centre_a_radius_below_its_top():
+    """Outside a uniformly magnetised sphere the field is its centre dipole's, so N = 3 finds the
+    centre: for a 30 m sphere 60 m down, 30 m deeper than the body's top."""
+
+    centre, radius = 60.0, 30.0
+    field, derivative_up, eastings, northings = _dipole_grid(centre)
+    solutions = euler.euler_solutions(
+        field,
+        eastings,
+        northings,
+        vertical_derivative_up=derivative_up,
+        structural_index=3.0,
+        settings=euler.EulerSettings(window_cells=11, min_window_range_nt=2.0),
+    )
+    depth = float(np.median([s["depth_below_plane_m"] for s in solutions]))
+    assert abs(depth - centre) < abs(depth - (centre - radius)) / 3
+    assert euler.STRUCTURAL_INDEX_DEPTH_POINT[3.0] == "centre of the sphere or dipole"
 
 
 def test_solutions_get_ground_depths_and_are_written_read_and_matched_to_picks(tmp_path):
@@ -357,8 +377,6 @@ def test_vector_grid_does_not_reuse_a_legacy_scalar_doi(tmp_path):
 
 
 def test_qc_section_and_euler_sheets_render_from_a_campaign_folder(tmp_path):
-    import re
-
     import geopandas as gpd
     from affine import Affine
     from shapely.geometry import Point
@@ -490,6 +508,11 @@ def test_qc_section_and_euler_sheets_render_from_a_campaign_folder(tmp_path):
     )
     assert "Euler deconvolution depths" in page.content and "110 m windows" in page.content
     assert "AN-001" in page.content and "sphere / dipole" in page.content
+    # An Euler depth and a core top are different features of a body, computed from one dataset.
+    wording = " ".join(re.findall(r"\(([^()]*)\) Tj", page.content))
+    assert "centre of the sphere or dipole" in wording
+    assert "consistency check" in wording
+    assert "model is wrong" not in wording
     assert qc.core_tops_near_picks(parts, picks) == {"AN-001": 60.0}
     assert qc.core_tops_near_picks(parts.iloc[:0], picks) == {}
 
@@ -497,3 +520,37 @@ def test_qc_section_and_euler_sheets_render_from_a_campaign_folder(tmp_path):
         tmp_path / "sheets.pdf", [*qc_pages, *pages, page], page_width=842.0, page_height=595.0
     )
     assert b"/Count 3" in pdf.read_bytes()
+
+
+@pytest.mark.parametrize("contact_constant_nt", [0.0, 20.0])
+def test_euler_index_zero_locates_a_contact_like_source(contact_constant_nt):
+    """With N = 0 there is no background term; a contact's constant takes its place.
+
+    The field a (x - x0) / R + b ln R, with R the distance to the source, satisfies Euler's
+    equation for N = 0 with the constant b on the right-hand side, the form Reid et al. (1990)
+    give for a magnetic contact; b = 0 is a field homogeneous of degree zero.
+    """
+
+    x0, y0, depth = -1.0, -2.0, 60.0
+    eastings = northings = np.arange(-300.0, 300.1, 10.0)
+    xx, yy = np.meshgrid(eastings, northings)
+    dx, dy, dz = xx - x0, yy - y0, -depth
+    distance = np.sqrt(dx**2 + dy**2 + dz**2)
+    field = 100.0 * dx / distance + contact_constant_nt * np.log(distance)
+    downward = -100.0 * dx * dz / distance**3 + contact_constant_nt * dz / distance**2
+
+    solutions = euler.euler_solutions(
+        field,
+        eastings,
+        northings,
+        vertical_derivative_up=-downward,
+        structural_index=0.0,
+        settings=euler.EulerSettings(window_cells=11, min_window_range_nt=2.0),
+    )
+
+    assert len(solutions) >= 3
+    located = np.median(
+        [[s["easting"], s["northing"], s["depth_below_plane_m"]] for s in solutions], axis=0
+    )
+    np.testing.assert_allclose(located, [x0, y0, depth], atol=3.0)
+    assert all(math.isnan(s["background_nt"]) for s in solutions)
