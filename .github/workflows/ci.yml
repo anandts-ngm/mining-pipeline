@@ -29,7 +29,9 @@ defaults:
 jobs:
   test:
     name: Full suite (Windows, Python ${{ matrix.python-version }})
-    runs-on: windows-latest
+    # The project's own Windows workstation. Hosted Windows runners take about forty minutes per
+    # Python version on two cores, and the account's shared Actions allowance ran out under that load.
+    runs-on: [self-hosted, Windows, X64, mining-pipeline]
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -37,11 +39,13 @@ jobs:
         python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
+      # Caching stays at the action's default, which is off on self-hosted runners: uv's own cache
+      # on the runner persists between jobs, and uploading it to the Actions cache would only add
+      # transfer time.
       - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
           version: "0.11.21"
           python-version: ${{ matrix.python-version }}
-          enable-cache: true
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -85,8 +89,11 @@ jobs:
       - name: Full suite, including numerical recovery and browser tests
         env:
           MINING_PIPELINE_REQUIRE_BROWSER: "1"
+        # A short base directory keeps git's object paths in the temporary-repository tests under
+        # the Windows path limit, and keeps each job's files apart from local runs on the same host.
         run: |
-          uv run --no-sync python -m pytest -q -n 2 -ra --durations=20 `
+          uv run --no-sync python -m pytest -q -n 8 -ra --durations=20 `
+            --basetemp="$env:RUNNER_TEMP\pytest" `
             --junitxml=artifacts/tests.xml `
             --cov=mining_pipeline --cov-branch --cov-report=xml:artifacts/coverage.xml `
             --cov-report=term:skip-covered
@@ -130,7 +137,7 @@ jobs:
 
   pydantic-floor:
     name: Base install at Pydantic 2.7 (Windows, Python 3.11)
-    runs-on: windows-latest
+    runs-on: [self-hosted, Windows, X64, mining-pipeline]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -182,14 +189,14 @@ jobs:
     name: CI passed
     if: always()
     needs: [test, pydantic-floor]
-    runs-on: windows-latest
+    runs-on: [self-hosted, Windows, X64, mining-pipeline]
+    timeout-minutes: 5
     steps:
       - name: Require every validation job
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
-          @'
-          import json, os
-          results = json.loads(os.environ['RESULTS'])
-          assert all(job['result'] == 'success' for job in results.values()), results
-          '@ | python -
+          $results = ($env:RESULTS | ConvertFrom-Json).PSObject.Properties
+          $failed = @($results | Where-Object { $_.Value.result -ne 'success' })
+          $results | ForEach-Object { "$($_.Name): $($_.Value.result)" }
+          if ($failed.Count -gt 0) { exit 1 }
