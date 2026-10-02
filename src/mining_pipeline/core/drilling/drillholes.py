@@ -166,11 +166,8 @@ def interval_traces(
     placed = interval_frame[known].copy()
 
     depths = placed[[from_column, to_column]].apply(pd.to_numeric, errors="coerce")
-    usable = (
-        np.isfinite(depths).all(axis=1)
-        & depths[from_column].ge(0)
-        & (depths[to_column] > depths[from_column])
-    )
+    start, end = depths[from_column].to_numpy(float), depths[to_column].to_numpy(float)
+    usable = np.isfinite(start) & np.isfinite(end) & (start >= 0) & (end > start)
     dropped = int((~usable).sum())
     placed = placed[usable]
     depths = depths[usable]
