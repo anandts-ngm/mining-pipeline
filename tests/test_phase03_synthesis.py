@@ -644,6 +644,143 @@ def test_phase03_merges_multiple_exact_sources_into_one_canonical_layer(raw_arch
     assert phase._ingested_layers.count("mineral_occurrences_point") == 1
 
 
+def _resolved_layer(ctx, frame, *, name, target, role, manifest_character):
+    from mining_pipeline.core.datasets.run_artifacts import sha256_file
+    from mining_pipeline.engine.storage.evidence_manifest import (
+        EvidenceExecutionMode,
+        EvidenceLifecycleState,
+        EvidenceOrigin,
+        EvidenceRecord,
+        EvidenceSourceKind,
+        ResolvedEvidence,
+    )
+
+    root = paths.phase_dir(ctx.config.output_root, "03") / "exact-geology-sources"
+    root.mkdir(parents=True, exist_ok=True)
+    artifact = root / f"{name}.gpkg"
+    frame.to_file(artifact, layer="features", driver="GPKG")
+    record = EvidenceRecord(
+        evidence_id=f"EV-{name}",
+        source_kind=EvidenceSourceKind.PIPELINE_RUN,
+        source_run_id=f"source-run-{name}",
+        source_authority_path="run_manifest.json",
+        source_authority_sha256="a" * 64,
+        artifact_path=f"phases/03/{artifact.name}",
+        artifact_sha256=sha256_file(artifact),
+        artifact_size_bytes=artifact.stat().st_size,
+        layer_name="features",
+        target_layer_name=target,
+        evidence_role=role,
+        origin=EvidenceOrigin.HUMAN_DIGITIZED,
+        lifecycle_state=EvidenceLifecycleState.SEALED_SUPPORT_EVIDENCE,
+        eligible_phases=("03",),
+        eligible_modes=(EvidenceExecutionMode.SUPPORT_EVIDENCE,),
+    )
+    return ResolvedEvidence(
+        manifest_id=manifest_character * 64,
+        manifest_sha256="d" * 64,
+        catalog_entry_id="e" * 64,
+        record=record,
+        artifact=artifact,
+    )
+
+
+def _three_overlapping_fault_sources(config):
+    """A and B share fault 2 with conflicting lithology; C repeats fault 1 exactly.
+
+    B lists its duplicate first and C its new fault first, so an ID counter that advances by the
+    retained count instead of past the IDs it minted hands C's new fault an ID already in use.
+    """
+
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    def faults(rows):
+        return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {"lithology": [lith for lith, _ in rows]},
+            geometry=[
+                LineString([(400_000 + 100 * n, 5_000_000), (400_050 + 100 * n, 5_000_900)])
+                for _, n in rows
+            ],
+            crs=f"EPSG:{config.target_epsg}",
+        )
+
+    return {
+        "A": faults([("granite contact", 1), ("sheared siltstone", 2)]),
+        "B": faults([("brecciated quartzite", 2), ("chloritic schist", 3)]),
+        "C": faults([("andesite dyke", 5), ("granite contact", 1)]),
+    }
+
+
+def _run_with_sources(raw_archive, order):
+    import dataclasses as _dataclasses
+
+    from mining_pipeline.engine.storage.evidence_manifest import EvidenceRole
+
+    config, register, _raw = raw_archive
+    config = config.model_copy(
+        update={"project": config.project.model_copy(update={"slug": "testarea"})}
+    )
+    ctx = _ctx(config, register)
+    Phase00Archive().run(ctx)
+    phase1 = Phase01DataAudit()
+    phase1.prepare(ctx)
+    phase1.run(ctx)
+    phase = Phase03GeologySynthesis()
+    phase.prepare(ctx)
+    sources = _three_overlapping_fault_sources(config)
+    ctx.resolved_evidence = tuple(
+        _resolved_layer(
+            ctx,
+            sources[name],
+            name=name,
+            target="faults_structures_line",
+            role=EvidenceRole.STRUCTURE,
+            manifest_character="bcd"[index],
+        )
+        for index, name in enumerate(order)
+    )
+    del _dataclasses
+    phase.run(ctx)
+    return config, _evidence_gpkg(config)
+
+
+@pytest.mark.parametrize("order", [("A", "B", "C"), ("C", "B", "A")])
+def test_phase03_feature_ids_and_attribute_rows_join_whatever_the_source_order(raw_archive, order):
+    """GEOL-01: IDs are minted after reconciliation, per area, and the sidecar joins on them."""
+
+    from mining_pipeline.core.spatial import vector_io
+    from mining_pipeline.phases.phase03_geology_synthesis import SOURCE_ATTRIBUTE_LAYER
+
+    config, gpkg = _run_with_sources(raw_archive, order)
+    code = config.project.data_prefix_code
+    keys = set()
+    for layer, _geometry, _prefix in EVIDENCE_LAYERS:
+        frame = vector_io.read_layer(gpkg, layer)
+        ids = frame["feature_id"].fillna("").astype(str)
+        assert (ids.str.strip() != "").all(), f"{layer} has features without an ID"
+        assert not ids.duplicated().any(), f"{layer} repeats an ID: {sorted(ids)}"
+        assert all(value.startswith(f"{code}-") for value in ids), f"{layer}: {sorted(ids)}"
+        keys.update((layer, value) for value in ids)
+    faults = vector_io.read_layer(gpkg, "faults_structures_line")
+    assert len(faults) == 4  # faults 1, 2, 3, 5: the two repeats collapse onto the first copy
+    sidecar = vector_io.read_layer(gpkg, SOURCE_ATTRIBUTE_LAYER)
+    for row in sidecar.to_dict("records"):
+        assert (row["evidence_layer"], row["feature_id"]) in keys, row
+    # Every source's attributes survive, each joined to the one retained fault it describes:
+    # fault 2 carries both conflicting lithologies, the exact repeat of fault 1 adds nothing.
+    by_geometry = dict(zip(faults["feature_id"], faults.geometry.to_wkt(), strict=True))
+    described = sorted(
+        (by_geometry[row["feature_id"]], row["lithology"])
+        for row in sidecar[sidecar["evidence_layer"] == "faults_structures_line"].to_dict("records")
+    )
+    assert [lith for _wkt, lith in described].count("granite contact") == 1
+    assert len(described) == 5
+    wkt_of_fault_2 = next(wkt for wkt, lith in described if lith == "sheared siltstone")
+    assert (wkt_of_fault_2, "brecciated quartzite") in described
+    assert set(sidecar["source_raw_filename"]) >= {f"{name}.gpkg" for name in order}
+
+
 def test_phase03_never_discovers_nearby_unregistered_evidence(raw_archive):
     """Rich-looking evidence is not discovered or normalized because of file proximity."""
 
@@ -1098,27 +1235,31 @@ def test_source_attributes_survive_the_fixed_evidence_schema(tmp_path):
         crs="EPSG:32647",
     )
 
-    prepared = phase._prepare_evidence_gdf(
-        source,
+    path = tmp_path / "evidence.gpkg"
+    prepared, _repeated = phase._admit(
+        path,
         "geology_units_50k_polygon",
-        target_epsg=32647,
-        evidence_type="geology",
-        filename="Geology.shp",
-        feature_id_start=1,
-        replace_feature_ids=True,
+        phase._prepare_evidence_gdf(
+            source,
+            "geology_units_50k_polygon",
+            target_epsg=32647,
+            evidence_type="geology",
+            filename="Geology.shp",
+        ),
     )
 
     # The geometry layer keeps its fixed schema.
     assert "Lithology" not in prepared.columns
     assert "unit_code" not in prepared.columns
+    assert list(prepared["feature_id"]) == ["BUD-GEO50-0001", "BUD-GEO50-0002"]
 
-    path = tmp_path / "evidence.gpkg"
-    vector_io.write_layer(prepared, path, layer="geology_units_50k_polygon")
     assert phase._write_source_attributes(path) == SOURCE_ATTRIBUTE_LAYER
 
     kept = vector_io.read_layer(path, SOURCE_ATTRIBUTE_LAYER)
     assert len(kept) == 2
     assert set(kept["feature_id"]) == set(prepared["feature_id"])
+    assert set(kept["evidence_layer"]) == {"geology_units_50k_polygon"}
+    assert set(kept["source_raw_filename"]) == {"Geology.shp"}
     by_id = {row["feature_id"]: row for _, row in kept.iterrows()}
     first = by_id[prepared["feature_id"].iloc[0]]
     assert first["lithology"] == "sandstone, siltstone"
@@ -1127,6 +1268,30 @@ def test_source_attributes_survive_the_fixed_evidence_schema(tmp_path):
     # Bookkeeping the authoring GIS wrote about itself is the only thing dropped.
     assert "objectid" not in kept.columns
     assert "shape_area" not in kept.columns
+
+
+def test_a_missing_source_value_is_left_empty_not_written_as_text():
+    """Real Khetsuu Khutul and Zuun attribute rows carried 2,840 and 1,612 values reading "nan"."""
+
+    import geopandas as gpd
+    import pandas as pd
+    from shapely.geometry import box
+
+    from mining_pipeline.core.geology.evidence_ledger import source_attributes
+
+    source = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "Lithology": ["granite", None],
+            "thickness_m": [1.5, float("nan")],
+            "samples": pd.array([3, None], dtype="Int64"),
+            "geometry": [box(0, 0, 1, 1), box(2, 2, 3, 3)],
+        },
+        geometry="geometry",
+        crs="EPSG:32647",
+    )
+    first, second = source_attributes(source, (), ())
+    assert first == {"lithology": "granite", "thickness_m": "1.5", "samples": "3"}
+    assert second == {"lithology": "", "thickness_m": "", "samples": ""}
 
 
 def test_phase03_ships_a_grouped_synthesis_project_over_terrain(raw_archive):

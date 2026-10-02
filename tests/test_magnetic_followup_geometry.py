@@ -290,6 +290,10 @@ def test_modelled_target_unit_uses_the_explicit_aim_xyz(monkeypatch):
         ]
 
     monkeypatch.setattr(geological_model, "unit_lookup", lambda _: lookup)
+    # A model without alternative-assumption scenarios has nothing to compare the aim against.
+    monkeypatch.setattr(
+        geological_model, "scenario_lookup", lambda _: lambda x, y, z: [[] for _ in x]
+    )
     result = followup._with_modelled_units(collars, object())
     assert result.iloc[0].modelled_unit_target == "EAST"
     assert calls[-1] == (1200.0, 1000.0, 1595.0)

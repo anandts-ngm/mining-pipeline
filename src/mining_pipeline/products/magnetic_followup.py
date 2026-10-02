@@ -996,13 +996,15 @@ def _with_modelled_units(collars, geomodel):
     at = columns.index("priority") if "priority" in columns else len(columns)
     if "nearest_ip_zone_mv_v" in columns:
         at = columns.index("nearest_ip_zone_mv_v") + 1
-    for offset, name in enumerate(("modelled_unit_collar", "modelled_unit_target")):
+    names = ("modelled_unit_collar", "modelled_unit_target", "modelled_unit_target_scenarios")
+    for offset, name in enumerate(names):
         if name in collars.columns:
             collars = collars.drop(columns=[name])
         collars.insert(min(at + offset, len(collars.columns)), name, "")
     if geomodel is None or not len(collars):
         return collars
     lookup = geological_model.unit_lookup(geomodel)
+    alternatives = geological_model.scenario_lookup(geomodel)
     for position, record in enumerate(_records(collars)):
         geometry = record.get("geometry")
         rl = _num(record, "rl_m")
@@ -1010,15 +1012,22 @@ def _with_modelled_units(collars, geomodel):
             continue
         at_collar = lookup([geometry.x], [geometry.y], [rl - 5.0])[0]
         aim = [_num(record, name) for name in ("aim_easting", "aim_northing", "aim_elevation_m")]
-        at_target = (
-            lookup([aim[0]], [aim[1]], [aim[2]])[0] if all(v is not None for v in aim) else None
-        )
+        known = all(v is not None for v in aim)
+        at_target = lookup([aim[0]], [aim[1]], [aim[2]])[0] if known else None
         collars.iloc[position, collars.columns.get_loc("modelled_unit_collar")] = (
             at_collar.code if at_collar else ""
         )
         collars.iloc[position, collars.columns.get_loc("modelled_unit_target")] = (
             at_target.code if at_target else ""
         )
+        if known and at_target is not None:
+            target_code = at_target.code
+            scenarios = alternatives([aim[0]], [aim[1]], [aim[2]])[0]
+            if scenarios:
+                same = sum(1 for unit in scenarios if unit is not None and unit.code == target_code)
+                collars.iloc[
+                    position, collars.columns.get_loc("modelled_unit_target_scenarios")
+                ] = f"{same} of {len(scenarios)}"
     return collars
 
 
@@ -1030,9 +1039,15 @@ def _geomodel_notes(collars) -> list[str]:
         target = record.get("modelled_unit_target")
         if not target:
             continue
+        agreement = record.get("modelled_unit_target_scenarios")
         notes.append(
             f"scout hole {record.get('drill_hole_id', '')}: the geological model puts the collar in "
-            f"{record.get('modelled_unit_collar') or 'no unit'} and the aim in {target}."
+            f"{record.get('modelled_unit_collar') or 'no unit'} and the aim in {target}"
+            + (
+                f" (the same unit in {agreement} alternative-assumption models)."
+                if agreement
+                else " (not tested against alternative assumptions)."
+            )
         )
     return notes
 

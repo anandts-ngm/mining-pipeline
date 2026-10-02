@@ -147,6 +147,16 @@ class FieldDataset:
     #: two records - but a shared identifier is a field data-entry error that has to be visible,
     #: because every downstream join on that identifier will be ambiguous.
     identifier_conflicts: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: Per kind, each record replaced by a strictly newer edit of itself: the identifier, the
+    #: capture and edit time kept, and the capture and edit time replaced.
+    superseded_edits: dict[str, list[dict[str, str]]] = field(default_factory=dict)
+    #: Identifiers edited at one place into different versions with no strictly newer valid
+    #: edit time among them. Every version is kept and flagged ``edit_conflict``: choosing one
+    #: would be a guess about which observation the geologist meant.
+    edit_conflicts: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: Per kind, records whose two spellings of one field carried different values; the folded
+    #: column keeps the first, and the row here says what the other spelling said.
+    alias_conflicts: dict[str, list[dict]] = field(default_factory=dict)
     #: Layer names found in a capture that this module does not recognise, with how many features
     #: each held. Recording them is the difference between "the campaign has no vein data" and
     #: "the vein data is in a layer nobody mapped".
@@ -157,6 +167,26 @@ class FieldDataset:
     def count(self, kind: str) -> int:
         frame = self.layers.get(kind)
         return 0 if frame is None else len(frame)
+
+    def reconciliation_notes(self) -> list[str]:
+        """One line per kind for each decision about versions of a record a reader must see."""
+
+        notes = [
+            f"{kind}: {len(audits)} record(s) replaced by a later edit of themselves (edit times "
+            "decide); the replaced versions are listed in the source inventory."
+            for kind, audits in sorted(self.superseded_edits.items())
+        ]
+        notes += [
+            f"{kind}: identifier(s) {', '.join(ids)} edited at one place into different versions "
+            "with no later edit time; every version kept and flagged edit_conflict."
+            for kind, ids in sorted(self.edit_conflicts.items())
+        ]
+        notes += [
+            f"{kind}: {len(rows)} record(s) whose two spellings of one field disagree; the first "
+            "value kept, both listed in the source inventory."
+            for kind, rows in sorted(self.alias_conflicts.items())
+        ]
+        return notes
 
 
 #: ``20260610_11AZ`` -> ``AZ``; ``20260613_SH`` -> ``SH``.
@@ -375,14 +405,24 @@ def read_campaign(root: str | Path, *, target_epsg: int | None = None) -> FieldD
         )
 
     layers: dict[str, gpd.GeoDataFrame] = {}
+    superseded: dict[str, list[dict[str, str]]] = {}
+    edit_conflicts: dict[str, tuple[str, ...]] = {}
+    alias_conflicts: dict[str, list[dict]] = {}
     for kind, frames in collected.items():
         merged = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
             pd.concat(frames, ignore_index=True), crs=frames[0].crs, geometry="geometry"
         )
-        merged = _fold_case_variant_columns(merged)
-        merged, dropped = _deduplicate(merged, kind)
-        if dropped:
-            duplicates[kind] = dropped
+        merged, disagreements = _fold_case_variant_columns(merged, kind)
+        if disagreements:
+            alias_conflicts[kind] = disagreements
+        result = _deduplicate(merged, kind)
+        merged = result.frame
+        if result.dropped:
+            duplicates[kind] = result.dropped
+        if result.superseded:
+            superseded[kind] = result.superseded
+        if result.conflicts:
+            edit_conflicts[kind] = result.conflicts
         shared = _shared_identifiers(merged, kind)
         if shared:
             conflicts[kind] = shared
@@ -395,13 +435,17 @@ def read_campaign(root: str | Path, *, target_epsg: int | None = None) -> FieldD
         captures=captures,
         duplicates=duplicates,
         identifier_conflicts=conflicts,
+        superseded_edits=superseded,
+        edit_conflicts=edit_conflicts,
+        alias_conflicts=alias_conflicts,
         unrecognised_layers=unrecognised,
         ingest_failures=failures,
     )
 
 
-def _fold_case_variant_columns(frame):
-    """Coalesce columns whose names differ only in case into one.
+def _fold_case_variant_columns(frame, kind: str = ""):
+    """Coalesce columns whose names differ only in case into one. Returns the frame and the
+    records whose spellings disagreed.
 
     Captures made on different mornings spell the same field ``Route_ID``, ``Route_id`` and
     ``route_ID``. Concatenating them yields three sparse columns, and a GeoPackage cannot hold
@@ -410,10 +454,14 @@ def _fold_case_variant_columns(frame):
     before writing, because three spellings of one value look like three different payloads to a
     content comparison.
 
-    Values are coalesced first-non-null in column order, which is safe precisely because these
-    are the same field: a record populates whichever spelling its own capture used, and no record
-    populates two.
+    Usually a record populates only the spelling its own capture used, but one layer can carry
+    two names that become one after aliasing (the template's ``Observation_ID`` beside the
+    master's ``obs_id``, renamed ``observation_id``). Values are coalesced first-non-null, the
+    canonical spelling kept as the column name, and any record whose spellings disagree is
+    returned rather than resolved in silence.
     """
+
+    import pandas as pd
 
     groups: dict[str, list[str]] = {}
     for column in frame.columns:
@@ -422,50 +470,145 @@ def _fold_case_variant_columns(frame):
         groups.setdefault(str(column).casefold(), []).append(column)
     duplicated = {key: names for key, names in groups.items() if len(names) > 1}
     if not duplicated:
-        return frame
-    for names in duplicated.values():
-        keep, *rest = names
+        return frame, []
+    canonical = {name.casefold(): name for name in CANONICAL_COLUMNS}
+    identifier = f"{kind}_id"
+    disagreements: list[dict] = []
+    for folded, names in duplicated.items():
+        keep = next((n for n in names if n == canonical.get(folded)), names[0])
+        values = frame[names]
+        filled = values.notna()
+        for position in range(len(frame)):
+            present = {n: values.iloc[position][n] for n in names if filled.iloc[position][n]}
+            if len({repr(v) for v in present.values()}) > 1:
+                identity = next(
+                    (
+                        frame.iloc[position][n]
+                        for n in groups.get(identifier.casefold(), [])
+                        if pd.notna(frame.iloc[position][n])
+                    ),
+                    None,
+                )
+                disagreements.append(
+                    {
+                        "column": keep,
+                        "record": None if identity is None else str(identity),
+                        "values": {n: str(v) for n, v in present.items()},
+                        "source_capture": str(frame.iloc[position].get("source_capture", "")),
+                    }
+                )
         combined = frame[keep]
-        for other in rest:
-            combined = combined.combine_first(frame[other])
+        for other in names:
+            if other != keep:
+                combined = combined.combine_first(frame[other])
         frame[keep] = combined
-        frame = frame.drop(columns=rest)
-    return frame
+        frame = frame.drop(columns=[name for name in names if name != keep])
+    return frame, disagreements
 
 
 def _shared_identifiers(frame, kind: str) -> tuple[str, ...]:
-    """Identifiers that survive dedup on more than one record, i.e. one id at two places."""
+    """Identifiers on records at more than one place. Same-place versions of one record are an
+    edit conflict, reported as such, not this data-entry error."""
 
     key = f"{kind}_id"
     if key not in frame.columns:
         return ()
-    counts = frame[key].value_counts(dropna=True)
+    places = frame[[key]].assign(_place=frame.geometry.to_wkb().map(repr)).dropna(subset=[key])
+    counts = places.drop_duplicates()[key].value_counts()
     return tuple(str(value) for value in counts[counts > 1].index)
 
 
 #: Columns this module adds. They differ between copies of the same record, so a content
 #: comparison has to ignore them or nothing would ever match.
-_PROVENANCE = ("source_capture", "source_geologist", "source_is_master")
+_PROVENANCE = ("source_capture", "source_geologist", "source_is_master", "edit_conflict")
 
 #: Columns that carry a record's edit time, most authoritative first.
 _RECENCY_COLUMNS = ("updated_at", "created_at", "work_date")
 
 
-def _content_signature(frame, geometry_signature, *, ignore=()):
-    """A bytes-safe, order-stable signature of everything a record says.
+def _instants(column):
+    """Edit times as UTC instants, whatever mix of spellings a column holds.
 
-    ``repr`` rather than ``astype(str)``: QField layers can carry a BLOB column, and decoding
-    those bytes as UTF-8 raises rather than yielding a comparable value.
+    A device writes its clock time without a zone and the compiled master writes the same time
+    with ``+00:00``. Parsed with the first row's format, every value spelled differently became
+    "no time", so a zoned master edit could never be the newer one. Reading a bare time as UTC
+    makes the two spellings one moment and orders bare times among themselves as before.
     """
 
-    payload = [
-        column
-        for column in frame.columns
-        if column not in _PROVENANCE and column != "geometry" and column not in ignore
+    import pandas as pd
+
+    return pd.to_datetime(column, errors="coerce", utc=True, format="mixed")
+
+
+def _comparable(value):
+    """A value as deduplication compares it.
+
+    Every spelling of "nothing here" is one value: a device writes an empty photo field as
+    NULL and the compiled master as NaN, and comparing their ``repr`` made a resync look like
+    an edit. Numbers compare by value and text without surrounding blanks; anything else by its
+    ``repr``, which keeps a BLOB column comparable without decoding it.
+    """
+
+    import math
+
+    import numpy as np
+    import pandas as pd
+
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value.strip() or None
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    if isinstance(value, (int, float, np.integer, np.floating)):
+        number = float(value)
+        return None if math.isnan(number) else number
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    return repr(value)
+
+
+def _readings(frame) -> tuple[list[str], list[tuple]]:
+    """The compared columns, and every row's values in them as :func:`_comparable` reads them,
+    with times as instants.
+
+    A column is read as times when it carries edit times, or when any copy stores it as a
+    date-time: a device GeoPackage types a track's ``start_time`` while the compiled master
+    writes the same moment as text.
+
+    Plain tuples rather than a frame: pandas stores a missing value in a text column as NaN, so
+    putting the readings back into a frame would undo reading every missing value as ``None``.
+    """
+
+    import datetime
+
+    import pandas as pd
+
+    columns = [
+        column for column in frame.columns if column not in _PROVENANCE and column != "geometry"
     ]
-    if not payload:
-        return geometry_signature
-    return geometry_signature + "|" + frame[payload].map(repr).agg("|".join, axis=1)
+    readings = []
+    for column in columns:
+        raw = frame[column].tolist()
+        values = [_comparable(value) for value in raw]
+        if column in _RECENCY_COLUMNS or any(isinstance(v, datetime.date) for v in raw):
+            instants = _instants(frame[column]).tolist()
+            values = [
+                value if pd.isna(instant) else instant.isoformat()
+                for value, instant in zip(values, instants, strict=True)
+            ]
+        readings.append(values)
+    return columns, list(zip(*readings, strict=True)) if readings else [()] * len(frame)
+
+
+def _recency_frame(frame):
+    """The edit-time columns a frame carries, most authoritative first, as instants."""
+
+    available = [column for column in _RECENCY_COLUMNS if column in frame.columns]
+    return frame[available].apply(_instants)
 
 
 def _order_by_recency(frame):
@@ -476,30 +619,96 @@ def _order_by_recency(frame):
     lost to the original synced on the 10th, and was counted as a duplicate rather than an edit.
     """
 
-    import pandas as pd
-
-    available = [column for column in _RECENCY_COLUMNS if column in frame.columns]
-    if not available:
+    recency = _recency_frame(frame)
+    if not len(recency.columns):
         return frame
-    ordering = frame[available].apply(lambda column: pd.to_datetime(column, errors="coerce"))
-    ranked = frame.assign(**{f"_recency_{i}": ordering[c] for i, c in enumerate(available)})
-    sort_columns = [f"_recency_{i}" for i in range(len(available))]
+    sort_columns = [f"_recency_{i}" for i in range(len(recency.columns))]
+    ranked = frame.assign(
+        **{name: recency[c] for name, c in zip(sort_columns, recency.columns, strict=True)}
+    )
     ranked = ranked.sort_values(sort_columns, ascending=False, na_position="last", kind="stable")
     return ranked.drop(columns=sort_columns)
 
 
-def _deduplicate(merged: gpd.GeoDataFrame, kind: str) -> tuple[gpd.GeoDataFrame, int]:
-    """Collapse only records that genuinely repeat. Returns the frame and the number dropped.
+@dataclass(frozen=True)
+class Deduplication:
+    """A deduplicated layer and what deduplication decided about each repeat."""
 
-    Three cases have to be told apart, and the previous rule conflated all of them.
+    frame: gpd.GeoDataFrame
+    #: Records not kept: exact repeats, copies merged into the record they repeat, and versions
+    #: replaced by a strictly newer edit.
+    dropped: int
+    superseded: list[dict[str, str]]
+    #: Identifiers kept as several flagged versions because no edit time orders them.
+    conflicts: tuple[str, ...]
+
+
+def _strictly_newer(first, second) -> bool:
+    """True when ``first`` was demonstrably edited after ``second``.
+
+    The edit-time columns are read in order of authority; the first one in which both carry a
+    valid time decides, and an equal time passes the decision to the next. Two versions with no
+    shared valid time are not ordered at all: a missing time is not an old one.
+    """
+
+    import pandas as pd
+
+    for value_first, value_second in zip(first, second, strict=True):
+        if pd.isna(value_first) or pd.isna(value_second):
+            continue
+        if value_first != value_second:
+            return value_first > value_second
+    return False
+
+
+def _agree(first: tuple, second: tuple) -> bool:
+    """No column in which both versions hold a value and the values differ."""
+
+    return all(a is None or b is None or a == b for a, b in zip(first, second, strict=True))
+
+
+def _fill_gaps(frame, row: int, donors, columns, readings) -> None:
+    """Give ``row`` each value it lacks from the first of ``donors`` that holds one."""
+
+    for position, column in enumerate(columns):
+        if readings[row][position] is not None:
+            continue
+        donor = next((other for other in donors if readings[other][position] is not None), None)
+        if donor is None:
+            continue
+        value = frame.at[donor, column]
+        try:
+            frame.at[row, column] = value
+        except (TypeError, ValueError):
+            # A column read as empty floats or as text refuses a value of another kind.
+            frame[column] = frame[column].astype(object)
+            frame.at[row, column] = value
+
+
+def _deduplicate(merged: gpd.GeoDataFrame, kind: str) -> Deduplication:
+    """Collapse only records that genuinely repeat, and say what happened to the rest.
+
+    Five cases have to be told apart, and the earliest rule conflated all of them.
 
     The master database is bundled verbatim into every archive synced after it was compiled, so
     whole layers arrive as exact copies - one per archive. Those must collapse, and the ones
     carrying no identifier at all (planned routes, the licence boundary) can only be collapsed on
     what they contain.
 
-    A record edited on the device between syncs arrives twice under one identifier with different
-    attributes. That is one record, and the copy to keep is the later one.
+    Copies of one record (one identifier, one place) can also differ only where one of them is
+    empty: the staging master adds derived columns that the device capture never had. Nothing in
+    them disagrees, so they are one record carrying every value either copy holds. The edit time
+    is one of the compared values, so a later edit that cleared a field is not a copy: it
+    disagrees about when it was made, and the next rule decides it.
+
+    A record edited on the device between syncs arrives twice with values that do disagree. That
+    is one record, and the copy to keep is the later one - when a valid edit time shows which is
+    later. The replaced version is listed with both captures and times, and gives the kept one
+    nothing: its values are the ones the edit replaced.
+
+    When nothing shows it - no edit time, the same time, a time on one copy only - choosing a
+    version is a guess about which observation the geologist meant. Every version is kept,
+    flagged ``edit_conflict``, and its identifier listed.
 
     But two records at *different places* under one identifier are two records, whatever the
     identifier says. On this campaign the observation and sample layers both carry the literal
@@ -508,18 +717,84 @@ def _deduplicate(merged: gpd.GeoDataFrame, kind: str) -> tuple[gpd.GeoDataFrame,
     foliation reading among them - and reported the loss as a resync.
     """
 
-    merged = _order_by_recency(merged)
+    import pandas as pd
+
+    merged = _order_by_recency(merged).reset_index(drop=True)
     geometry_signature = merged.geometry.to_wkb().map(repr)
+    columns, readings = _readings(merged)
+    content = pd.Series(
+        [f"{place}|{values!r}" for place, values in zip(geometry_signature, readings, strict=True)],
+        index=merged.index,
+    )
     key = f"{kind}_id"
 
-    if key in merged.columns and merged[key].notna().any():
-        identified = merged[key].notna()
-        # Identity is the pair, not the id: same id at a different place is a different record.
-        by_place = merged[key].astype(str) + "|" + geometry_signature
-        content = _content_signature(merged, geometry_signature)
-        repeated = (identified & by_place.duplicated()) | (~identified & content.duplicated())
-    else:
-        repeated = _content_signature(merged, geometry_signature).duplicated()
+    if not (key in merged.columns and merged[key].notna().any()):
+        repeated = content.duplicated()
+        return Deduplication(merged[~repeated].reset_index(drop=True), int(repeated.sum()), [], ())
 
-    kept = merged[~repeated].reset_index(drop=True)
-    return kept, int(repeated.sum())
+    recency = _recency_frame(merged)
+    # A frame with no edit-time column yields no tuples at all, not one empty tuple per row.
+    times = (
+        [tuple(row) for row in recency.itertuples(index=False)]
+        if len(recency.columns)
+        else [() for _ in range(len(merged))]
+    )
+    identified = merged[key].notna()
+    drop = content.duplicated() & ~identified
+    conflicting = []
+    superseded: list[dict[str, str]] = []
+    flagged = []
+    kept = merged.copy()
+    # Identity is the pair, not the id: same id at a different place is a different record.
+    by_place = merged[key].astype(str) + "|" + geometry_signature
+    for _place, positions in merged[identified].groupby(by_place[identified]).groups.items():
+        versions: dict[str, int] = {}
+        for row in list(positions):  # most recently edited first
+            if content[row] in versions:
+                drop[row] = True  # an exact repeat of a version already kept
+            else:
+                versions[content[row]] = row
+        if len(versions) == 1:
+            continue
+        newest, *others = list(versions.values())
+        copies = [other for other in others if _agree(readings[newest], readings[other])]
+        opposed = [other for other in others if other not in copies]
+        copies_agree = all(
+            _agree(readings[a], readings[b]) for i, a in enumerate(copies) for b in copies[i + 1 :]
+        )
+        if copies_agree and all(_strictly_newer(times[newest], times[o]) for o in opposed):
+            _fill_gaps(kept, newest, copies, columns, readings)
+            drop[others] = True
+            for other in opposed:
+                superseded.append(
+                    {
+                        "identifier": str(merged.at[newest, key]),
+                        "kept_capture": str(merged.at[newest, "source_capture"])
+                        if "source_capture" in merged
+                        else "",
+                        "kept_time": _first_time(merged, newest),
+                        "replaced_capture": str(merged.at[other, "source_capture"])
+                        if "source_capture" in merged
+                        else "",
+                        "replaced_time": _first_time(merged, other),
+                    }
+                )
+        else:
+            flagged.extend(versions.values())
+            conflicting.append(str(merged.at[newest, key]))
+    if flagged:
+        kept["edit_conflict"] = False
+        kept.loc[flagged, "edit_conflict"] = True
+    kept = kept[~drop].reset_index(drop=True)
+    return Deduplication(kept, int(drop.sum()), superseded, tuple(sorted(set(conflicting))))
+
+
+def _first_time(frame, row: int) -> str:
+    """The most authoritative edit time a record carries, as written, or ``""``."""
+
+    for column in _RECENCY_COLUMNS:
+        if column in frame.columns and frame.at[row, column] == frame.at[row, column]:
+            value = frame.at[row, column]
+            if value is not None and str(value).strip():
+                return str(value)
+    return ""

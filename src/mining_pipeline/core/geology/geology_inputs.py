@@ -6,7 +6,11 @@ import geopandas as gpd
 import pandas as pd
 from shapely import force_2d
 
-from mining_pipeline.core.geology.field_mapping import _canonicalise, _deduplicate
+from mining_pipeline.core.geology.field_mapping import (
+    _canonicalise,
+    _deduplicate,
+    _shared_identifiers,
+)
 from mining_pipeline.core.spatial.vector_io import to_target_crs
 
 
@@ -33,7 +37,8 @@ def read_observations(specs, *, resolve, fingerprint, epsg, aoi):
         empty = gpd.GeoDataFrame(pd.DataFrame({"geometry": []}), geometry="geometry", crs=epsg)  # ty: ignore[no-matching-overload]
         return empty, {"sources": inventory, "duplicates": 0}
     merged = gpd.GeoDataFrame(pd.concat(frames, ignore_index=True), crs=epsg)  # ty: ignore[no-matching-overload]
-    merged, duplicates = _deduplicate(merged, "observation")
+    deduplicated = _deduplicate(merged, "observation")
+    merged, duplicates = deduplicated.frame, deduplicated.dropped
     fields = [
         "observation_id",
         "work_date",
@@ -57,20 +62,16 @@ def read_observations(specs, *, resolve, fingerprint, epsg, aoi):
         "str_note",
         "gps_accuracy_m",
         "source_capture",
+        "edit_conflict",
         "geometry",
     ]
     return merged[[c for c in fields if c in merged]].reset_index(drop=True), {
         "sources": inventory,
         "duplicates": duplicates,
         "retained": len(merged),
-        "identifier_conflicts": sorted(
-            merged.loc[merged.observation_id.duplicated(False), "observation_id"]
-            .dropna()
-            .astype(str)
-            .unique()
-        )
-        if "observation_id" in merged
-        else [],
+        "identifier_conflicts": sorted(_shared_identifiers(merged, "observation")),
+        "superseded_edits": deduplicated.superseded,
+        "edit_conflicts": list(deduplicated.conflicts),
     }
 
 

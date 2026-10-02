@@ -215,6 +215,7 @@ class Phase06ReconPXRF(Phase):
                 f"{kind}: identifier(s) {', '.join(ids)} carried by records at more than one "
                 "location; both kept, but any join on that identifier is ambiguous."
             )
+        self._notes.extend(dataset.reconciliation_notes())
         self._unrecognised_layers = dataset.unrecognised_layers
         if dataset.unrecognised_layers:
             top = sorted(dataset.unrecognised_layers.items(), key=lambda item: -item[1])[:6]
@@ -427,6 +428,9 @@ class Phase06ReconPXRF(Phase):
                     "geologists": sorted({c.geologist for c in dataset.captures}),
                     "record_counts": self._counts,
                     "repeated_records_dropped": dataset.duplicates,
+                    "superseded_edits": dataset.superseded_edits,
+                    "edit_conflicts": {k: list(v) for k, v in dataset.edit_conflicts.items()},
+                    "alias_conflicts": dataset.alias_conflicts,
                     "pxrf_exports": [p.name for p in exports],
                     "pxrf_exports_parsed": self._pxrf_parsed,
                     "pxrf_support_workbooks": self._pxrf_support,

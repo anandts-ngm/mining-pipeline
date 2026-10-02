@@ -29,6 +29,7 @@ from mining_pipeline.core.datasets.source_traceability import (
 )
 from mining_pipeline.core.execution_policy import ExecutionMode
 from mining_pipeline.core.gates import GateDecision, evaluate_gate
+from mining_pipeline.core.geology.evidence_ledger import EvidenceLedger, source_attributes
 from mining_pipeline.core.interpretation import field_deliveries
 from mining_pipeline.core.interpretation.deposit_models import (
     DEPOSIT_MODEL_SCORING_CRITERIA,
@@ -82,28 +83,35 @@ EVIDENCE_FIELDS: dict[str, str] = {
     "review_date": "str:32",
 }
 
-# The preliminary 17-layer support-evidence GPKG: (layer_name, geometry_type, feature_id prefix).
-# A prefix of "" means the layer has no Appendix-A feature-ID prefix (inherited/context
-# layers). The 17-layer legacy schema remains the implemented deterministic contract.
+# The preliminary 17-layer support-evidence GPKG: (layer_name, geometry_type, feature_id token).
+# A feature's ID is ``<area>-<token>-0001``: ``BUD`` for Buduunkhad, whose IDs predate the other
+# areas, and the project's data-prefix code elsewhere. The Appendix-A tokens are kept as the
+# guide gives them, so two pairs of layers share one (MIN, OBS) and an ID is unique only within
+# its layer; the layers the guide gave no token received one, because a feature without an ID
+# cannot carry the attributes the 14-column schema has no room for.
 EVIDENCE_LAYERS: list[tuple[str, str, str]] = [
-    ("license_boundary", "MultiPolygon", ""),
-    (_CMCS_BUFFER_LAYER, "MultiPolygon", ""),
-    ("tectonic_terrane_context_polygon", "MultiPolygon", ""),
-    ("metallogenic_zones_polygon", "MultiPolygon", "BUD-MET"),
-    ("ore_district_node_context_polygon", "MultiPolygon", ""),
-    ("geology_units_200k_polygon", "MultiPolygon", "BUD-GEO200"),
-    ("geology_units_50k_polygon", "MultiPolygon", "BUD-GEO50"),
-    ("faults_structures_line", "MultiLineString", "BUD-STR"),
-    ("intrusive_contacts_line", "MultiLineString", ""),
-    ("dyke_vein_line", "MultiLineString", ""),
-    ("mineral_occurrences_point", "MultiPoint", "BUD-MIN"),
-    ("mineralized_points_point", "MultiPoint", "BUD-MIN"),
-    ("prospectivity_target_zones_polygon", "MultiPolygon", "BUD-TGT"),
-    ("source_material_observation_point", "MultiPoint", "BUD-OBS"),
-    ("source_material_route_line", "MultiLineString", "BUD-RTE"),
-    ("source_material_trench_pit_point", "MultiPoint", "BUD-OBS"),
-    ("cmcs_nearest_occurrences_point", "MultiPoint", ""),
+    ("license_boundary", "MultiPolygon", "LIC"),
+    (_CMCS_BUFFER_LAYER, "MultiPolygon", "CMCS"),
+    ("tectonic_terrane_context_polygon", "MultiPolygon", "TEC"),
+    ("metallogenic_zones_polygon", "MultiPolygon", "MET"),
+    ("ore_district_node_context_polygon", "MultiPolygon", "ORE"),
+    ("geology_units_200k_polygon", "MultiPolygon", "GEO200"),
+    ("geology_units_50k_polygon", "MultiPolygon", "GEO50"),
+    ("faults_structures_line", "MultiLineString", "STR"),
+    ("intrusive_contacts_line", "MultiLineString", "ICT"),
+    ("dyke_vein_line", "MultiLineString", "DYK"),
+    ("mineral_occurrences_point", "MultiPoint", "MIN"),
+    ("mineralized_points_point", "MultiPoint", "MIN"),
+    ("prospectivity_target_zones_polygon", "MultiPolygon", "TGT"),
+    ("source_material_observation_point", "MultiPoint", "OBS"),
+    ("source_material_route_line", "MultiLineString", "RTE"),
+    ("source_material_trench_pit_point", "MultiPoint", "OBS"),
+    ("cmcs_nearest_occurrences_point", "MultiPoint", "CNO"),
 ]
+_ID_TOKENS = {name: token for name, _geometry, token in EVIDENCE_LAYERS}
+#: The registered-support package's alteration layer, which takes IDs the same way.
+_SUPPORT_ALTERATION_LAYER = "mapped_alteration_polygon"
+_ID_TOKENS[_SUPPORT_ALTERATION_LAYER] = "ALT"
 
 # The layer the validated #68 mineralized points are ingested into.
 _MINERALIZED_LAYER = "mineralized_points_point"
@@ -434,7 +442,7 @@ class Phase03GeologySynthesis(Phase):
         self._model_scores = None
         self._coordinate_corrections = []
         self._layer_feature_counts = {}
-        self._source_attributes = []
+        self._ledger = EvidenceLedger(None, _ID_TOKENS)
 
     # ------------------------------------------------------------------ #
 
@@ -446,6 +454,13 @@ class Phase03GeologySynthesis(Phase):
         # we ingest #68 BEFORE emitting the registers so the occurrence registers are populated
         # from the ingested points rather than shipped as empty templates (dry-run keeps them empty).
         evidence_path = self._emit_evidence_schema(ctx, pdir, result)
+        # Buduunkhad's IDs predate the other areas and keep its BUD prefix.
+        self._ledger = EvidenceLedger(
+            None
+            if str(ctx.config.storage_path) == "buduunkhad"
+            else ctx.config.project.data_prefix_code,
+            _ID_TOKENS,
+        )
 
         if not ctx.dry_run:
             self._emit_source_traceability(ctx, pdir, result)
@@ -456,11 +471,12 @@ class Phase03GeologySynthesis(Phase):
                 if output not in result.outputs:
                     result.add_output(output)
             self._ingest_human_layers(ctx, evidence_path)
+            self._validate_feature_ids(evidence_path)
             sidecar = self._write_source_attributes(evidence_path)
             if sidecar is not None:
                 self._notes.append(
-                    f"{len(self._source_attributes)} source attribute record(s) kept in "
-                    f"{sidecar}; join to a geometry layer on feature_id"
+                    f"{len(self._ledger.attributes)} source attribute record(s) kept in "
+                    f"{sidecar}; join to a geometry layer on (evidence_layer, feature_id)"
                 )
             self._refresh_layer_feature_counts(evidence_path)
 
@@ -497,7 +513,7 @@ class Phase03GeologySynthesis(Phase):
     def feature_id(prefix: str, row_number: int) -> str:
         """Appendix-A feature id: ``BUD-<PREFIX>-0001`` (equivalent to the QGIS
         ``concat('BUD-MIN-', lpad(@row_number, 4, '0'))`` expression). ``prefix`` is the
-        already-``BUD-``-qualified token from :data:`EVIDENCE_LAYERS`, e.g. ``BUD-MIN``.
+        area-qualified token, e.g. ``BUD-MIN``; the evidence ledger mints them.
         """
         return f"{prefix}-{row_number:04d}"
 
@@ -588,23 +604,30 @@ class Phase03GeologySynthesis(Phase):
         result.add_output(buffer_path)
 
         # populate the evidence GPKG's buffer + license_boundary layers (schema-aligned, 32647)
-        ring_geom = self._prepare_evidence_gdf(
-            rings[["geometry"]].copy(),
+        self._admit(
+            evidence_path,
             _CMCS_BUFFER_LAYER,
-            target_epsg=cfg.target_epsg,
-            evidence_type="buffer",
-            limitation=CMCS_LIMITATION,
+            self._prepare_evidence_gdf(
+                rings[["geometry"]].copy(),
+                _CMCS_BUFFER_LAYER,
+                target_epsg=cfg.target_epsg,
+                evidence_type="buffer",
+                limitation=CMCS_LIMITATION,
+            ),
+            dedupe=False,
         )
-        vector_io.write_layer(ring_geom, evidence_path, layer=_CMCS_BUFFER_LAYER, mode="a")
-
-        boundary_geom = self._prepare_evidence_gdf(
-            boundary[[boundary.geometry.name]].copy(),
+        self._admit(
+            evidence_path,
             "license_boundary",
-            target_epsg=cfg.target_epsg,
-            input_no=str(cfg.boundary.input_no),
-            evidence_type="boundary",
+            self._prepare_evidence_gdf(
+                boundary[[boundary.geometry.name]].copy(),
+                "license_boundary",
+                target_epsg=cfg.target_epsg,
+                input_no=str(cfg.boundary.input_no),
+                evidence_type="boundary",
+            ),
+            dedupe=False,
         )
-        vector_io.write_layer(boundary_geom, evidence_path, layer="license_boundary", mode="a")
 
         # Step 7A (methodology v8/v9) — standalone 25 km near-occurrence coverage buffer.
         buf25 = vector_io.buffer_rings(boundary, [25000], cfg.target_epsg)
@@ -653,7 +676,9 @@ class Phase03GeologySynthesis(Phase):
         # The evidence GPKG keeps its fixed 14-column shared schema (geometry-only in), but the
         # #68 source attributes (occurrence id, commodity, rock, mineralization, ...) are preserved
         # into the occurrence registers rather than discarded.
-        gdf = self._prepare_evidence_gdf(
+        # Each register row is an occurrence, whatever its coordinates, and the registers below
+        # align with it row for row: nothing is reconciled away.
+        features, attributes = self._prepare_evidence_gdf(
             raw_gdf[[raw_gdf.geometry.name]].copy(),
             _MINERALIZED_LAYER,
             target_epsg=cfg.target_epsg,
@@ -662,6 +687,9 @@ class Phase03GeologySynthesis(Phase):
             evidence_type="occurrence",
             filename=rec.filename,
             source_group=rec.evidence_group,
+        )
+        gdf, _repeated = self._ledger.admit(
+            evidence_path, _MINERALIZED_LAYER, features, attributes, dedupe=False
         )
         self._mineralized_points = len(gdf)
         self._build_occurrence_rows(raw_gdf, gdf, rec, ingest)
@@ -853,14 +881,22 @@ class Phase03GeologySynthesis(Phase):
     # Step 8 — ingest registered and explicitly selected support evidence
     # ------------------------------------------------------------------ #
 
-    @staticmethod
-    def _area_feature_ids(ctx: RunContext, layer: str, start: int, count: int) -> list[str] | None:
-        prefix = next(spec[2] for spec in EVIDENCE_LAYERS if spec[0] == layer)
-        if not prefix:
-            return None
-        if str(ctx.config.storage_path) != "buduunkhad" and prefix.startswith("BUD-"):
-            prefix = f"{ctx.config.project.data_prefix_code}-{prefix.removeprefix('BUD-')}"
-        return [f"{prefix}-{number:04d}" for number in range(start, start + count)]
+    def _write_support_alteration(self, support_path: Path, alteration, *, appending: bool) -> None:
+        """Append mapped alteration to the registered-support package, each polygon with an ID
+        that no earlier one in the package carries."""
+
+        if not appending:
+            self._ledger.forget(support_path, _SUPPORT_ALTERATION_LAYER)
+        fresh, _repeated = self._ledger.admit(
+            support_path,
+            _SUPPORT_ALTERATION_LAYER,
+            alteration.reset_index(drop=True),
+            [{} for _ in range(len(alteration))],
+            dedupe=False,
+        )
+        vector_io.write_layer(
+            fresh, support_path, layer=_SUPPORT_ALTERATION_LAYER, mode="a" if appending else "w"
+        )
 
     def _ingest_registered_layers(
         self,
@@ -905,24 +941,23 @@ class Phase03GeologySynthesis(Phase):
                     continue
                 if role == "mapped-mineralization-polygon":
                     target = "prospectivity_target_zones_polygon"
-                    existing = vector_io.read_layer(evidence_path, target)
-                    start = len(existing) + 1
-                    prepared = self._prepare_evidence_gdf(
-                        raw,
+                    self._admit(
+                        evidence_path,
                         target,
-                        target_epsg=ctx.config.target_epsg,
-                        input_no=str(record.no),
-                        evidence_type="mapped mineralization zone",
-                        filename=record.filename,
-                        source_group=record.evidence_group,
-                        limitation=(
-                            "Mapped field mineralization zone; geometry and interpretation "
-                            "require field and analytical confirmation"
+                        self._prepare_evidence_gdf(
+                            raw,
+                            target,
+                            target_epsg=ctx.config.target_epsg,
+                            input_no=str(record.no),
+                            evidence_type="mapped mineralization zone",
+                            filename=record.filename,
+                            source_group=record.evidence_group,
+                            limitation=(
+                                "Mapped field mineralization zone; geometry and interpretation "
+                                "require field and analytical confirmation"
+                            ),
                         ),
-                        feature_id_start=start,
-                        replace_feature_ids=True,
                     )
-                    vector_io.write_layer(prepared, evidence_path, layer=target, mode="a")
                     if target not in self._ingested_layers:
                         self._ingested_layers.append(target)
                     continue
@@ -938,12 +973,7 @@ class Phase03GeologySynthesis(Phase):
                     "Mapped alteration zone; usable for desktop targeting and subject to "
                     "field and analytical confirmation"
                 )
-                vector_io.write_layer(
-                    alteration,
-                    support_path,
-                    layer="mapped_alteration_polygon",
-                    mode="a" if support_written else "w",
-                )
+                self._write_support_alteration(support_path, alteration, appending=support_written)
                 support_written = True
                 if "mapped_alteration_polygon" not in self._ingested_layers:
                     self._ingested_layers.append("mapped_alteration_polygon")
@@ -964,32 +994,25 @@ class Phase03GeologySynthesis(Phase):
                 if "confidence" in raw:
                     raw["source_confidence"] = raw["confidence"]
                     raw = raw.drop(columns="confidence")
-                existing = vector_io.read_layer(evidence_path, target)
-                start = len(existing) + 1
-                prepared = self._prepare_evidence_gdf(
-                    raw,
+                fresh, _repeated = self._admit(
+                    evidence_path,
                     target,
-                    target_epsg=ctx.config.target_epsg,
-                    input_no=str(record.no),
-                    evidence_type="registered geological mapping",
-                    filename=record.filename,
-                    source_group=record.evidence_group,
-                    limitation=(
-                        "Preliminary digitised mapping; usable for desktop targeting and subject "
-                        "to field verification"
+                    self._prepare_evidence_gdf(
+                        raw,
+                        target,
+                        target_epsg=ctx.config.target_epsg,
+                        input_no=str(record.no),
+                        evidence_type="registered geological mapping",
+                        filename=record.filename,
+                        source_group=record.evidence_group,
+                        limitation=(
+                            "Preliminary digitised mapping; usable for desktop targeting and "
+                            "subject to field verification"
+                        ),
                     ),
-                    feature_id_start=start,
-                    replace_feature_ids=True,
                 )
-                feature_ids = self._area_feature_ids(ctx, target, start, len(prepared))
-                if feature_ids is not None:
-                    prepared["feature_id"] = feature_ids
-                existing_signatures = set(existing.geometry.to_wkb())
-                fresh = prepared[~prepared.geometry.to_wkb().isin(existing_signatures)]
-                if len(fresh):
-                    vector_io.write_layer(fresh, evidence_path, layer=target, mode="a")
-                    if target not in self._ingested_layers:
-                        self._ingested_layers.append(target)
+                if len(fresh) and target not in self._ingested_layers:
+                    self._ingested_layers.append(target)
                 consumed_layers.add(actual)
 
             for source_layer in _REGISTERED_ALTERATION_LAYERS:
@@ -1005,14 +1028,6 @@ class Phase03GeologySynthesis(Phase):
                 alteration = alteration[alteration.geometry.notna()].copy()
                 alteration = alteration[~alteration.geometry.is_empty].reset_index(drop=True)
                 if len(alteration):
-                    prefix = (
-                        "BUD-ALT"
-                        if str(ctx.config.storage_path) == "buduunkhad"
-                        else f"{ctx.config.project.data_prefix_code}-ALT"
-                    )
-                    alteration["feature_id"] = [
-                        f"{prefix}-{index:04d}" for index in range(1, len(alteration) + 1)
-                    ]
                     alteration["source_raw_input_no"] = str(record.no)
                     alteration["source_raw_filename"] = record.filename
                     alteration["source_group"] = record.evidence_group
@@ -1022,11 +1037,8 @@ class Phase03GeologySynthesis(Phase):
                         "Preliminary digitised alteration; usable for desktop targeting and "
                         "subject to field verification"
                     )
-                    vector_io.write_layer(
-                        alteration,
-                        support_path,
-                        layer="mapped_alteration_polygon",
-                        mode="a" if support_written else "w",
+                    self._write_support_alteration(
+                        support_path, alteration, appending=support_written
                     )
                     support_written = True
                     if "mapped_alteration_polygon" not in self._ingested_layers:
@@ -1101,35 +1113,24 @@ class Phase03GeologySynthesis(Phase):
         def append(frame, layer: str, evidence_type: str, limitation: str) -> int:
             if frame is None or not len(frame):
                 return 0
-            existing = vector_io.read_layer(evidence_path, layer)
-            start = len(existing) + 1
-            prefix = next(spec[2] for spec in EVIDENCE_LAYERS if spec[0] == layer)
-            if str(ctx.config.storage_path) != "buduunkhad" and prefix.startswith("BUD-"):
-                prefix = f"{ctx.config.project.data_prefix_code}-{prefix.removeprefix('BUD-')}"
-            prepared_source = frame.copy()
-            prepared_source["feature_id"] = [
-                f"{prefix}-{number:04d}" for number in range(start, start + len(frame))
-            ]
-            prepared = self._prepare_evidence_gdf(
-                prepared_source,
+            fresh, _repeated = self._admit(
+                evidence_path,
                 layer,
-                target_epsg=ctx.config.target_epsg,
-                evidence_type=evidence_type,
-                filename="configured GPX field campaign",
-                source_group="Phase 03 configured field source",
-                limitation=limitation,
-                feature_id_start=start,
-                replace_feature_ids=True,
-                validation_status="Executed contractor field campaign",
-                confidence="Medium",
+                self._prepare_evidence_gdf(
+                    frame.copy(),
+                    layer,
+                    target_epsg=ctx.config.target_epsg,
+                    evidence_type=evidence_type,
+                    filename="configured GPX field campaign",
+                    source_group="Phase 03 configured field source",
+                    limitation=limitation,
+                    validation_status="Executed contractor field campaign",
+                    confidence="Medium",
+                ),
             )
-            area_ids = self._area_feature_ids(ctx, layer, start, len(prepared))
-            if area_ids is not None:
-                prepared["feature_id"] = area_ids
-            vector_io.write_layer(prepared, evidence_path, layer=layer, mode="a")
             if layer not in self._ingested_layers:
                 self._ingested_layers.append(layer)
-            return len(prepared)
+            return len(fresh)
 
         route_count = append(
             track_frame,
@@ -1253,12 +1254,15 @@ class Phase03GeologySynthesis(Phase):
             merged = combined(frames)
             if merged is None:
                 continue
-            vector_io.write_layer(
-                merged,
-                support_path,
-                layer=layer_name,
-                mode="a" if support_written else "w",
-            )
+            if layer_name == _SUPPORT_ALTERATION_LAYER:
+                self._write_support_alteration(support_path, merged, appending=support_written)
+            else:
+                vector_io.write_layer(
+                    merged,
+                    support_path,
+                    layer=layer_name,
+                    mode="a" if support_written else "w",
+                )
             support_written = True
 
         routed_counts: dict[str, int] = {}
@@ -1288,7 +1292,6 @@ class Phase03GeologySynthesis(Phase):
 
         layer_names = {name for name, _geom, _pref in EVIDENCE_LAYERS}
         reserved = {_CMCS_BUFFER_LAYER, _MINERALIZED_LAYER, "license_boundary"}
-        next_feature_number: dict[str, int] = {}
         # One source layer is often catalogued more than once, each registration copying the
         # geometry into its own intake artifact - so the bytes differ while the ground does not,
         # and selection cannot tell them apart. Appending both put 33 faults in as 66 and 80
@@ -1296,13 +1299,8 @@ class Phase03GeologySynthesis(Phase):
         #
         # Geometry alone is the key. The provenance columns this phase stamps - feature id,
         # source group, limitation - are deliberately different for each registration, so any
-        # comparison that included them would find nothing to collapse.
-        written_geometry: dict[str, set[bytes]] = {}
-        for target in layer_names - reserved:
-            existing = vector_io.read_layer(evidence_path, target)
-            if len(existing):
-                written_geometry[target] = set(existing.geometry.to_wkb())
-                next_feature_number[target] = len(existing) + 1
+        # comparison that included them would find nothing to collapse. A repeat that
+        # describes the rock differently keeps its description, joined to the first copy.
         selected = ctx.evidence_for("03", mode=EvidenceExecutionMode.SUPPORT_EVIDENCE)
         for resolved in selected:
             record = resolved.record
@@ -1333,38 +1331,28 @@ class Phase03GeologySynthesis(Phase):
                 )
             gdf = vector_io.read_layer(resolved.artifact, record.layer_name)
             resolved.verify_current_artifact()
-            feature_id_start = next_feature_number.get(target, 1)
-            gdf = self._prepare_evidence_gdf(
-                gdf,
+            fresh, repeated = self._admit(
+                evidence_path,
                 target,
-                target_epsg=ctx.config.target_epsg,
-                evidence_type=record.evidence_role.value,
-                filename=resolved.artifact.name,
-                source_group=(
-                    f"manifest:{resolved.manifest_id[:24]}:{sha256_value(record.evidence_id)[:24]}"
+                self._prepare_evidence_gdf(
+                    gdf,
+                    target,
+                    target_epsg=ctx.config.target_epsg,
+                    evidence_type=record.evidence_role.value,
+                    filename=resolved.artifact.name,
+                    source_group=(
+                        f"manifest:{resolved.manifest_id[:24]}:{sha256_value(record.evidence_id)[:24]}"
+                    ),
+                    limitation="; ".join(record.limitations) or HISTORICAL_LIMITATION,
                 ),
-                limitation="; ".join(record.limitations) or HISTORICAL_LIMITATION,
-                feature_id_start=feature_id_start,
-                replace_feature_ids=True,
             )
-            feature_ids = self._area_feature_ids(ctx, target, feature_id_start, len(gdf))
-            if feature_ids is not None:
-                gdf["feature_id"] = feature_ids
-            seen = written_geometry.setdefault(target, set())
-            signature = gdf.geometry.to_wkb()
-            fresh = gdf[~signature.isin(seen)]
-            repeated = len(gdf) - len(fresh)
             if repeated:
                 self._notes.append(
-                    f"{target}: dropped {repeated} feature(s) from {record.evidence_id} already "
-                    "present from an earlier registration of the same geometry."
+                    f"{target}: {repeated} feature(s) from {record.evidence_id} repeat the geometry "
+                    "of an earlier registration and were not written again; their attributes join "
+                    "the feature already there."
                 )
-            if not len(fresh):
-                continue
-            seen.update(signature[~signature.isin(seen)])
-            next_feature_number[target] = feature_id_start + len(fresh)
-            vector_io.write_layer(fresh, evidence_path, layer=target, mode="a")
-            if target not in self._ingested_layers:
+            if len(fresh) and target not in self._ingested_layers:
                 self._ingested_layers.append(target)
 
     def _refresh_layer_feature_counts(self, evidence_path: Path) -> None:
@@ -1425,15 +1413,17 @@ class Phase03GeologySynthesis(Phase):
         filename: str = "",
         source_group: str = "",
         limitation: str = HISTORICAL_LIMITATION,
-        feature_id_start: int = 1,
-        replace_feature_ids: bool = False,
         validation_status: str = HISTORICAL_VALIDATION,
         confidence: str = "Needs verification",
     ):
         """Enforce ``target_epsg``, promote to the layer's Multi* geometry, stamp mandatory
-        provenance fields, mint ``feature_id`` where missing/blank, and reindex to *exactly* the
-        evidence schema columns + geometry so appending aligns by name (fiona/pyogrio otherwise
-        matches positionally and scrambles values across columns)."""
+        provenance fields and reindex to *exactly* the evidence schema columns + geometry so
+        appending aligns by name (fiona/pyogrio otherwise matches positionally and scrambles
+        values across columns).
+
+        Returns ``(features, attributes)``: the conformed features with an empty ``feature_id``
+        (the ledger mints it once the feature is known to be new) and, row for row, the source
+        attributes the schema has no home for. Pass both to :meth:`_admit`."""
         import geopandas as gpd
         from shapely import force_2d
         from shapely.geometry import (
@@ -1446,7 +1436,7 @@ class Phase03GeologySynthesis(Phase):
         )
 
         gdf = gdf.reset_index(drop=True).copy()
-        _, geom_type, prefix = next(spec for spec in EVIDENCE_LAYERS if spec[0] == layer)
+        _, geom_type, _token = next(spec for spec in EVIDENCE_LAYERS if spec[0] == layer)
 
         # invariant #4: every deliverable is EPSG:32647. Human-digitized layers may arrive in any
         # identified CRS and are reprojected. A missing CRS is ambiguous and must fail closed.
@@ -1483,16 +1473,11 @@ class Phase03GeologySynthesis(Phase):
             ):
                 gdf[col] = value
 
-        blank_ids = (
-            "feature_id" not in gdf
-            or gdf["feature_id"].isna().all()
-            or (gdf["feature_id"].astype(str).str.strip() == "").all()
-        )
-        if prefix and (blank_ids or replace_feature_ids):
-            gdf["feature_id"] = [
-                self.feature_id(prefix, feature_id_start + i) for i in range(len(gdf))
-            ]
-        setdefault("feature_id", "")
+        # The ledger mints every feature ID after reconciliation; an ID the source carried is
+        # its own identity and travels with the source attributes instead.
+        if "feature_id" in gdf:
+            gdf["source_feature_id"] = gdf["feature_id"]
+        gdf["feature_id"] = ""
         setdefault("source_raw_input_no", input_no)
         setdefault("source_raw_filename", filename)
         setdefault("source_group", source_group)
@@ -1514,60 +1499,31 @@ class Phase03GeologySynthesis(Phase):
         if ((reviewers == "") != (review_dates == "")).any():
             raise ValueError("reviewer and review_date must both be present or both be empty")
 
-        self._capture_source_attributes(gdf, layer)
-        return gdf[[*EVIDENCE_FIELDS.keys(), "geometry"]]
+        return (
+            gdf[[*EVIDENCE_FIELDS.keys(), "geometry"]],
+            source_attributes(gdf, EVIDENCE_FIELDS, _BOOKKEEPING_COLUMNS),
+        )
 
-    def _capture_source_attributes(self, gdf, layer: str) -> None:
-        """Keep what the schema is about to drop, keyed to the feature it describes.
+    def _admit(self, package: Path, layer: str, prepared, *, dedupe: bool = True):
+        """Reconcile ``prepared`` (from :meth:`_prepare_evidence_gdf`) and append what is new.
 
-        The 14-column evidence schema is a shared contract and widening it would change every
-        layer built on it, so a geology polygon's ``unit_code``, ``Lithology`` and ``age`` are
-        projected away. Discarding them outright loses the only record of what rock a feature
-        is. They are therefore relocated rather than dropped: the geometry layer keeps its fixed
-        schema, and the source's own attributes travel beside it keyed by ``feature_id``.
-
-        Everything the source declared is kept except the authoring GIS's own bookkeeping — the
-        module cannot know which field a geologist will need, and guessing is how ``Lithology``
-        came to be lost in the first place.
+        Returns the written features, with their IDs, and the number that repeated a geometry
+        already in the layer.
         """
 
-        schema_columns = {name.casefold() for name in EVIDENCE_FIELDS}
-        extras = [
-            column
-            for column in gdf.columns
-            if column != "geometry"
-            and str(column).casefold() not in schema_columns
-            and str(column).casefold() not in _BOOKKEEPING_COLUMNS
-        ]
-        if not extras:
-            return
-        # strict: a length mismatch would silently attach one feature's lithology to another,
-        # which is worse than losing it.
-        for feature_id, row in zip(
-            gdf["feature_id"].astype(str), gdf[extras].to_dict("records"), strict=True
-        ):
-            values = {
-                str(key).casefold(): "" if value is None else str(value).strip()
-                for key, value in row.items()
-            }
-            if not any(values.values()):
-                continue
-            self._source_attributes.append(
-                {"feature_id": feature_id, "evidence_layer": layer, **values}
-            )
+        features, attributes = prepared
+        fresh, repeated = self._ledger.admit(package, layer, features, attributes, dedupe=dedupe)
+        if len(fresh):
+            vector_io.write_layer(fresh, package, layer=layer, mode="a")
+        return fresh, repeated
+
+    def _validate_feature_ids(self, evidence_path: Path) -> None:
+        self._ledger.validate(
+            evidence_path, [layer for layer, _geometry, _token in EVIDENCE_LAYERS]
+        )
 
     def _write_source_attributes(self, evidence_path: Path) -> str | None:
-        """Emit the captured attributes as an aspatial companion table."""
-
-        if not self._source_attributes:
-            return None
-        import pandas as pd
-
-        frame = pd.DataFrame(self._source_attributes).fillna("")
-        leading = ["feature_id", "evidence_layer"]
-        ordered = leading + sorted(name for name in frame.columns if name not in leading)
-        vector_io.write_attribute_table(frame[ordered], evidence_path, SOURCE_ATTRIBUTE_LAYER)
-        return SOURCE_ATTRIBUTE_LAYER
+        return self._ledger.write_attributes(evidence_path, SOURCE_ATTRIBUTE_LAYER)
 
     # ------------------------------------------------------------------ #
     # schema + template emission

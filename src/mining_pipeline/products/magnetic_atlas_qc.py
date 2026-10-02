@@ -72,11 +72,36 @@ def _header(title: str, subtitle: str, page_number: int, *, footer: str = FOOTER
     ]
 
 
-def _notes(content: list[str], x: float, y: float, notes, *, width: int = 34, size: float = 6.0):
-    for note in notes:
-        for line in textwrap.wrap(str(note), width):
-            content.append(pdf_map.pdf_text(x, y, line, size))
-            y -= size * 1.42
+#: The lowest a note line may sit: clear of the footer line drawn at y = 30.
+NOTES_BOTTOM = 44.0
+
+
+def _notes(
+    content: list[str],
+    x: float,
+    y: float,
+    notes,
+    *,
+    width: int = 34,
+    size: float = 6.0,
+    bottom: float = NOTES_BOTTOM,
+):
+    """Wrapped notes from ``y`` down, ``width`` characters to a line at ``size``.
+
+    Notes that would run into the footer are set smaller, with proportionally more characters
+    to a line so the column keeps its width: a long caveat stays on the page instead of running
+    beside the page number. Notes that fit are set exactly as asked.
+    """
+
+    for scale in (1.0, 0.92, 0.85, 0.78):
+        blocks = [textwrap.wrap(str(note), round(width / scale)) for note in notes]
+        step = size * scale * 1.42
+        if y - sum(len(block) * step + 3 for block in blocks) >= bottom:
+            break
+    for block in blocks:
+        for line in block:
+            content.append(pdf_map.pdf_text(x, y, line, size * scale))
+            y -= step
         y -= 3
     return y
 
@@ -1541,17 +1566,18 @@ def _geomodel_map_page(
     y = 500.0
     content.append("0 0 0 rg")
     content.append(pdf_map.pdf_text(LEGEND_X, y, "Modelled units (young to old)", 8))
-    y -= 14
+    # The first entry starts below the north arrow, which a long label would otherwise cross.
+    y -= 22
     for unit, colour in zip(model.units, palette, strict=True):
         content.append(f"{colour[0] / 255:.3f} {colour[1] / 255:.3f} {colour[2] / 255:.3f} rg")
         content.append(f"{LEGEND_X:.2f} {y - 2:.2f} 10 8 re f")
         content.append("0 0 0 rg")
-        content.append(
-            pdf_map.pdf_text(
-                LEGEND_X + 14, y, f"{_unit_label(unit)} {unit.kind}, {unit.age_ma:g} Ma", 6.5
-            )
-        )
-        y -= 11
+        # An age written as a range of chart terms is longer than the column is wide.
+        label = f"{_unit_label(unit)} {unit.kind}, {unit.age_label}"
+        for line in textwrap.wrap(label, 46):
+            content.append(pdf_map.pdf_text(LEGEND_X + 14, y, line, 6.5))
+            y -= 8.5
+        y -= 2.5
     y -= 6
     content.append(pdf_map.pdf_text(LEGEND_X, y, "Drill check (square at the collar)", 7.5))
     y -= 11
@@ -1571,15 +1597,37 @@ def _geomodel_map_page(
     y -= 14
     manifest = model.manifest
     dc = manifest.get("drill_check", {})
+    stability = manifest.get("stability") or {}
+    held_out = (manifest.get("cover_model") or {}).get("held_out") or {}
     notes = [
         f"Bedrock unit beneath the Quaternary cover from the implicit model; darker where the cover is thicker; "
         "unit codes in ASCII (gamma as g, pi as p, subscripts as digits). "
         f"{manifest.get('contact_points', 0)} contact points ({manifest.get('contact_points_from_logs', 0)} from logs), "
         f"{manifest.get('orientations', 0)} derived orientations, {manifest.get('resolution', {}).get('cell_m', 0):g} m cells.",
         (
-            f"Drill check: {dc.get('agree', 0)} of {dc.get('holes', 0)} logged holes agree with the model on the bedrock kind."
+            f"Drill check: {dc.get('agree', 0)} of {dc.get('holes', 0)} logged holes agree with the model on the bedrock kind"
+            + (
+                f" ({dc.get('held_out_agree', 0)} with the cover predicted without the hole"
+                + (
+                    f"; held-out cover error {held_out['mean_abs_error_m']:.1f} m on average"
+                    if held_out.get("mean_abs_error_m") is not None
+                    else ""
+                )
+                + ")."
+                if "held_out_agree" in dc
+                else "."
+            )
             if has_drill_check
             else "No logged holes are available for drill validation of this model."
+        ),
+        (
+            f"Assumption scenarios: {stability['count']} alternative models; "
+            f"{100 * stability['cells_same_in_every_scenario_fraction']:.0f}% of the block below ground keeps its unit "
+            f"in every one, and {stability.get('intrusive_contact_cells_in_every_scenario', 0)} of "
+            f"{stability.get('intrusive_contact_cells', 0)} intrusive contact cells hold in all of them "
+            "(a sensitivity to the assumptions, not a probability)."
+            if stability.get("count")
+            else "This model was not rebuilt under alternative assumptions: its stability is not assessed."
         ),
         "Unit colours: "
         + "; ".join(sorted({u.colour_source for u in model.units if u.colour_source}))
@@ -1587,7 +1635,7 @@ def _geomodel_map_page(
         *(manifest.get("notes") or []),
         CAVEAT_GEO,
     ]
-    _notes(content, LEGEND_X, y, notes, width=36, size=5.8)
+    _notes(content, LEGEND_X, y, notes, width=48, size=5.8)
     return pdf_map.PdfPage("\n".join(content), images)
 
 

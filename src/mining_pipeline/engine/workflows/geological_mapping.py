@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import unicodedata
 from pathlib import Path
 
 from mining_pipeline.core.output_profile import OutputProfile
@@ -11,6 +12,77 @@ from mining_pipeline.core.remote_sensing.aster_geology import build_mapping
 from mining_pipeline.core.remote_sensing.aster_products import resolve_products
 from mining_pipeline.core.remote_sensing.aster_spectral import process_scene
 from mining_pipeline.core.spatial.vector_io import read_boundary, to_target_crs
+
+INVENTORY = "Geological_Campaign.json"
+ACQUISITION = "ASTER L1B acquisition"
+
+
+def _directory_key(identifier: str) -> str:
+    """How a delivery file system tells two folder names apart: not by case, and not by Unicode
+    normalisation, so "A" and "a", or a composed and a decomposed accent, are one folder."""
+
+    return unicodedata.normalize("NFC", identifier).casefold()
+
+
+def _made_from(document: dict, key: str) -> str | None:
+    """The hash of the acquisition an inventory says made the scene folder ``key``.
+
+    Inventories written before each scene recorded its source still hold the specification
+    that made them, and the scene's path there names one recorded acquisition: the one whose
+    resolved path ends with it. A scene the inventory cannot tie to one acquisition is unknown.
+    """
+
+    for scene in document.get("scenes", []):
+        if _directory_key(scene["id"]) == key and scene.get("source_sha256"):
+            return scene["source_sha256"]
+    specified = (document.get("input_spec") or {}).get("scenes", [])
+    path = next((s.get("path") for s in specified if _directory_key(str(s["id"])) == key), None)
+    if not path:
+        return None
+    wanted = Path(path).parts
+    hashes = {
+        source["sha256"]
+        for source in document.get("sources", [])
+        if source.get("role") == ACQUISITION
+        and Path(source["path"]).parts[-len(wanted) :] == wanted
+    }
+    return hashes.pop() if len(hashes) == 1 else None
+
+
+def _refuse_incompatible_output(output: Path, scenes, scene_hashes: dict[str, str]) -> None:
+    """An output folder may be rerun from the same acquisitions; it is never written over by
+    another one, by a different spelling of one, or where no inventory says what it holds."""
+
+    on_disk = (
+        {_directory_key(path.name): path.name for path in output.iterdir() if path.is_dir()}
+        if output.is_dir()
+        else {}
+    )
+    document: dict = {}
+    if (output / INVENTORY).is_file():
+        document = json.loads((output / INVENTORY).read_text(encoding="utf-8"))
+    recorded = {_directory_key(scene["id"]) for scene in document.get("scenes", [])}
+    for scene in scenes:
+        key = _directory_key(scene["id"])
+        existing = on_disk.get(key)
+        if existing is None:
+            continue
+        if existing != scene["id"]:
+            raise ValueError(
+                f"scene {scene['id']!r} would write into the existing folder {existing!r} of {output}; "
+                "a case-insensitive file system treats them as one. Use a new output folder."
+            )
+        made_from = _made_from(document, key) if key in recorded else None
+        if made_from is None:
+            raise ValueError(
+                f"{output / existing} exists but no campaign inventory records what made it; "
+                "use a new output folder."
+            )
+        if made_from != scene_hashes[scene["id"]]:
+            raise ValueError(
+                f"scene {scene['id']!r} in {output} was made from a different acquisition; use a new "
+                "output folder rather than overwrite it."
+            )
 
 
 def execute(spec_path: Path, output: Path, *, render=True, output_profile=None):
@@ -27,10 +99,19 @@ def execute(spec_path: Path, output: Path, *, render=True, output_profile=None):
 
     scenes = spec["scenes"]
     identifiers = [scene["id"] for scene in scenes]
-    if not scenes or len(set(identifiers)) != len(identifiers):
+    if not scenes:
         raise ValueError("supply one unique identifier per ASTER acquisition")
     if any(Path(value).name != value or value in {".", ".."} for value in identifiers):
         raise ValueError("scene identifiers must be single directory names")
+    keys = [_directory_key(value) for value in identifiers]
+    if len(set(keys)) != len(keys):
+        clashing = sorted(
+            value for value, key in zip(identifiers, keys, strict=True) if keys.count(key) > 1
+        )
+        raise ValueError(
+            "supply one unique identifier per ASTER acquisition: "
+            f"{', '.join(map(repr, clashing))} name one directory on a case-insensitive file system"
+        )
     boundary = to_target_crs(read_boundary(resolve(spec["boundary"])), epsg)
     analysis = to_target_crs(read_boundary(resolve(spec["analysis_boundary"])), epsg)
     aoi = analysis.geometry.union_all()
@@ -52,11 +133,14 @@ def execute(spec_path: Path, output: Path, *, render=True, output_profile=None):
 
     fingerprint(resolve(spec["boundary"]), "licence boundary")
     fingerprint(resolve(spec["analysis_boundary"]), "spectral analysis boundary")
+    for scene in scenes:
+        fingerprint(resolve(scene["path"]), ACQUISITION)
+    scene_hashes = {scene["id"]: sources[str(resolve(scene["path"]))]["sha256"] for scene in scenes}
+    _refuse_incompatible_output(output, scenes, scene_hashes)
     output.mkdir(parents=True, exist_ok=True)
     results = []
     for scene in scenes:
         source = resolve(scene["path"])
-        fingerprint(source, "ASTER L1B acquisition")
         destination = output / scene["id"]
         rasters, alterations, spectral = process_scene(
             source,
@@ -101,6 +185,8 @@ def execute(spec_path: Path, output: Path, *, render=True, output_profile=None):
             {
                 "id": scene["id"],
                 "directory": str(destination),
+                "source": str(source),
+                "source_sha256": scene_hashes[scene["id"]],
                 "metadata": evidence["metadata"],
                 "artifacts": [
                     {
@@ -123,7 +209,7 @@ def execute(spec_path: Path, output: Path, *, render=True, output_profile=None):
         "evidence_family": "remote_sensing",
         "comparison_rule": "Overlapping scenes are temporal comparisons within one evidence family.",
     }
-    (output / "Geological_Campaign.json").write_text(
+    (output / INVENTORY).write_text(
         json.dumps(inventory, indent=2, ensure_ascii=False, allow_nan=False), encoding="utf-8"
     )
     return inventory

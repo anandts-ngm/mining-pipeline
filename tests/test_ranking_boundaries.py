@@ -15,9 +15,9 @@ import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
+from mining_pipeline.core.geology.geological_model import grow_by_one_cell
 from mining_pipeline.core.interpretation import anomaly_stack, target_geometry
 from mining_pipeline.core.remote_sensing import aster, sentinel
-from mining_pipeline.engine.workflows import evidence_stack
 
 EPSG = 32647
 TRANSFORM = from_origin(300_000, 5_100_000, 10, 10)
@@ -119,7 +119,7 @@ def test_contact_dilation_does_not_connect_opposite_grid_faces(axis, edge):
             if 0 <= neighbour[direction] < 4:
                 expected[tuple(neighbour)] = True
 
-    np.testing.assert_array_equal(evidence_stack._dilate(mask), expected)
+    np.testing.assert_array_equal(grow_by_one_cell(mask), expected)
 
 
 def test_constant_spectral_field_has_no_high_tail_candidates(tmp_path):

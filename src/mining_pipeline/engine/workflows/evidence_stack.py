@@ -143,18 +143,6 @@ def _magnetics_layer(
     return voxels, layer, facts
 
 
-def _dilate(mask: np.ndarray) -> np.ndarray:
-    grown = mask.copy()
-    for axis in range(mask.ndim):
-        lower = [slice(None)] * mask.ndim
-        upper = [slice(None)] * mask.ndim
-        lower[axis] = slice(None, -1)
-        upper[axis] = slice(1, None)
-        grown[tuple(lower)] |= mask[tuple(upper)]
-        grown[tuple(upper)] |= mask[tuple(lower)]
-    return grown
-
-
 def _geology_layer(
     deliverables: Path, voxels: VoxelGrid, *, data_prefix: str
 ) -> tuple[EvidenceVolume | None, np.ndarray, dict | None]:
@@ -164,9 +152,17 @@ def _geology_layer(
     geometric statement "an intrusive unit meets a non-intrusive one here" is the one the
     model can actually make. Calling a unit favourable would be a geologist's judgement
     dressed up as a derived layer.
+
+    Where that contact runs depends on assumed dips, unit order, reach and cover as much as on
+    the map, so the layer speaks only where the model's alternative-assumption scenarios agree:
+    present where every one of them puts a contact, absent where none does, and silent where
+    they disagree. A model without scenarios cannot say which of its contacts survive its own
+    assumptions, so it contributes no layer at all.
     """
 
     import pyvista as pv
+
+    from mining_pipeline.core.geology.geological_model import contact_cells
 
     meta_path = deliverables / f"{data_prefix}_Phase11_Geological_Model_v01.json"
     mesh_path = deliverables / f"{data_prefix}_Phase11_Geological_Model_v01.vtu"
@@ -188,27 +184,46 @@ def _geology_layer(
         np.asarray(voxels.origin, dtype=float),
         (voxels.shape[2], voxels.shape[1], voxels.shape[0]),
     )
-    units, _, _ = build_regular_grid(centres, widths, unit_index, cell=voxels.cell, lattice=lattice)
-    air, _, _ = build_regular_grid(centres, widths, above, cell=voxels.cell, lattice=lattice)
-    units = _xyz(units)
-    air = _xyz(air)
 
+    def regular(values):
+        grid, _, _ = build_regular_grid(centres, widths, values, cell=voxels.cell, lattice=lattice)
+        return _xyz(grid)
+
+    units = regular(unit_index)
+    air = regular(above)
     below_ground = np.isfinite(units) & np.isfinite(air) & (air < 0.5)
-    is_intrusive = np.isin(np.nan_to_num(units, nan=-1.0).astype(int), sorted(intrusive))
-    is_intrusive &= below_ground
-    other_rock = below_ground & ~is_intrusive
-
-    # A contact is an intrusive cell with a non-intrusive neighbour, or the reverse. Dilating
-    # both by one cell and intersecting is the same statement in two lines.
-    contact = _dilate(is_intrusive) & _dilate(other_rock) & below_ground
-    layer = volume_layer("intrusive contact", contact, below_ground)
-    facts = {
+    contact = contact_cells(units, below_ground, intrusive)
+    facts: dict = {
         "intrusive_unit_indices": sorted(intrusive),
         "model_status": "provisional, not production-accepted",
         "caveat": model_meta.get("caveat"),
         "modelled_cells_on_grid": int(below_ground.sum()),
         "contact_cells": int(contact.sum()),
     }
+    fields = [s["field"] for s in model_meta.get("scenarios") or [] if s["field"] in mesh.cell_data]
+    if not fields:
+        facts["decision_use"] = "not_assessed"
+        facts["excluded"] = (
+            "the model records no alternative-assumption scenarios, so none of its contacts is "
+            "known to survive its own assumptions"
+        )
+        return None, below_ground, facts
+    alternatives = [
+        contact_cells(
+            regular(np.asarray(mesh.cell_data[name], dtype=float)), below_ground, intrusive
+        )
+        for name in fields
+    ]
+    always = contact & np.logical_and.reduce(alternatives)
+    never = ~contact & ~np.logical_or.reduce(alternatives)
+    support = below_ground & (always | never)
+    layer = volume_layer("intrusive contact", always, support)
+    facts.update(
+        decision_use="eligible",
+        scenarios=len(fields),
+        contact_cells_in_every_scenario=int(always.sum()),
+        cells_where_scenarios_disagree=int((below_ground & ~support).sum()),
+    )
     return layer, below_ground, facts
 
 

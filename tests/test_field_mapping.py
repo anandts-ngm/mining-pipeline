@@ -357,6 +357,169 @@ def test_an_edit_at_the_same_place_keeps_the_later_copy(tmp_path):
     assert dataset.layers["observation"].iloc[0]["rock_type"] == "diorite"
 
 
+def _observation(rock, *, updated_at=None):
+    columns = {"observation_id": ["A1"], "rock_type": [rock]}
+    if updated_at is not None:
+        columns["updated_at"] = [updated_at]
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        columns, geometry=[Point(500000, 5100000)], crs="EPSG:32647"
+    )
+
+
+@pytest.mark.parametrize(
+    "times",
+    [(None, None), ("2026-06-12T09:00:00", "2026-06-12T09:00:00"), ("2026-06-12T09:00:00", None)],
+)
+def test_same_place_edits_without_a_newer_time_are_kept_as_a_conflict(tmp_path, times):
+    """GEOL-02: two versions of one record and nothing that says which came last."""
+
+    _archive(
+        tmp_path, "20260610_11AZ", {"observation": _observation("granite", updated_at=times[0])}
+    )
+    _archive(
+        tmp_path, "20260613_14SH", {"observation": _observation("diorite", updated_at=times[1])}
+    )
+
+    dataset = fm.read_campaign(tmp_path)
+    observations = dataset.layers["observation"]
+    assert sorted(observations["rock_type"]) == ["diorite", "granite"]
+    assert observations["edit_conflict"].all()
+    assert dataset.edit_conflicts["observation"] == ("A1",)
+    # Same place, so not the "one identifier at two locations" data-entry error.
+    assert "observation" not in dataset.identifier_conflicts
+    assert "observation" not in dataset.duplicates
+
+
+def test_versions_that_differ_only_in_how_a_value_is_missing_are_one_record(tmp_path):
+    """Real Sant captures: a device writes an empty photo as NULL, the master as NaN."""
+
+    device = _observation("granite")
+    device["photo_2"] = [None]
+    master = _observation("granite")
+    master["photo_2"] = [float("nan")]
+    _archive(tmp_path, "20260802_EC", {"observation": device})
+    _archive(tmp_path, "20260805_EE", {"observation": master})
+    dataset = fm.read_campaign(tmp_path)
+    assert dataset.count("observation") == 1 and not dataset.edit_conflicts
+
+
+def test_versions_that_fill_each_others_gaps_merge_into_one_record(tmp_path):
+    """Real Kheseg Uul: the staging master adds derived columns a device capture leaves empty.
+
+    A value beside an empty cell is not a disagreement; keeping one version would drop the
+    other's values, and flagging both would double the observation.
+    """
+
+    device = _observation("granite", updated_at="2026-08-19T01:17:56")
+    device["note"] = ["fresh outcrop"]
+    master = _observation("granite", updated_at="2026-08-19 01:17:56+00:00")
+    master["confirmed_sample"] = [True]
+    _archive(tmp_path, "20260819_EE", {"observation": device})
+    _archive(tmp_path, "20260901_EC", {"observation": master})
+    dataset = fm.read_campaign(tmp_path)
+    record = dataset.layers["observation"]
+    assert len(record) == 1 and not dataset.edit_conflicts and not dataset.superseded_edits
+    assert record.iloc[0]["note"] == "fresh outcrop" and bool(record.iloc[0]["confirmed_sample"])
+
+
+def test_an_exact_resync_is_one_record_and_no_conflict(tmp_path):
+    for name in ("20260610_11AZ", "20260613_14AZ"):
+        _archive(tmp_path, name, {"observation": _observation("granite")})
+    dataset = fm.read_campaign(tmp_path)
+    assert dataset.count("observation") == 1 and dataset.duplicates["observation"] == 1
+    assert not dataset.edit_conflicts and not dataset.superseded_edits
+    assert "edit_conflict" not in dataset.layers["observation"].columns
+
+
+def test_a_strictly_newer_edit_keeps_an_audit_of_what_it_replaced(tmp_path):
+    _archive(
+        tmp_path,
+        "20260610_11AZ",
+        {"observation": _observation("granite", updated_at="2026-06-10T08:00:00")},
+    )
+    _archive(
+        tmp_path,
+        "20260613_14AZ",
+        {"observation": _observation("diorite", updated_at="2026-06-13T17:00:00")},
+    )
+    dataset = fm.read_campaign(tmp_path)
+    assert dataset.layers["observation"]["rock_type"].tolist() == ["diorite"]
+    (audit,) = dataset.superseded_edits["observation"]
+    assert audit["identifier"] == "A1"
+    assert audit["kept_capture"].startswith("20260613_14AZ") and audit[
+        "replaced_capture"
+    ].startswith("20260610_11AZ")
+    assert (
+        audit["kept_time"] == "2026-06-13T17:00:00"
+        and audit["replaced_time"] == "2026-06-10T08:00:00"
+    )
+    assert dataset.duplicates["observation"] == 1
+
+
+def test_a_time_one_copy_stores_as_a_date_and_the_other_as_text_is_one_value(tmp_path):
+    """Real Urtiin Gol tracks: the device GeoPackage types ``start_time`` as a date-time and the
+    compiled master writes the same moment as text."""
+
+    device = _observation("granite")
+    device["start_time"] = pd.to_datetime(["2026-08-11 00:52:24.819"], utc=True)
+    master = _observation("granite")
+    master["start_time"] = ["2026-08-11 00:52:24.819000+00:00"]
+    _archive(tmp_path, "20260811_EC", {"observation": device})
+    _archive(tmp_path, "20260901_EC", {"observation": master})
+    dataset = fm.read_campaign(tmp_path)
+    assert dataset.count("observation") == 1 and not dataset.edit_conflicts
+
+
+def test_an_edit_time_written_with_a_zone_still_orders_the_versions(tmp_path):
+    """The compiled master writes edit times with ``+00:00``; the device writes them bare.
+
+    Parsed in the first row's format, the zoned time read as no time at all, so the later edit
+    could not be shown to be later.
+    """
+
+    _archive(
+        tmp_path,
+        "20260610_11AZ",
+        {"observation": _observation("granite", updated_at="2026-06-10T08:00:00")},
+    )
+    _archive(
+        tmp_path,
+        "20260613_14EC",
+        {"observation": _observation("diorite", updated_at="2026-06-13 17:00:00+00:00")},
+    )
+    dataset = fm.read_campaign(tmp_path)
+    assert dataset.layers["observation"]["rock_type"].tolist() == ["diorite"]
+    assert not dataset.edit_conflicts
+    (audit,) = dataset.superseded_edits["observation"]
+    assert audit["replaced_time"] == "2026-06-10T08:00:00"
+
+
+def test_two_spellings_of_one_field_that_disagree_are_recorded(tmp_path):
+    """GEOL-02: the template's ``Observation_ID`` beside the master's ``obs_id`` in one layer.
+
+    The master spelling is renamed to ``observation_id``, which then differs from the template's
+    only by case; folding them kept the first value and dropped the second without a word.
+    """
+
+    both = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "Observation_ID": ["A1", "B1"],
+            "obs_id": ["A2", None],
+            "rock_type": ["granite", "basalt"],
+        },
+        geometry=[Point(500000, 5100000), Point(500100, 5100000)],
+        crs="EPSG:32647",
+    )
+    _archive(tmp_path, "20260610_11AZ", {"observation": both})
+
+    dataset = fm.read_campaign(tmp_path)
+    observations = dataset.layers["observation"]
+    assert "observation_id" in observations.columns  # the canonical spelling survives the fold
+    (conflict,) = dataset.alias_conflicts["observation"]
+    assert conflict["column"] == "observation_id"
+    assert conflict["values"] == {"Observation_ID": "A1", "observation_id": "A2"}
+
+
 def test_case_variant_field_names_are_folded_so_a_geopackage_can_hold_them(tmp_path):
     """``Route_ID`` and ``route_id`` are one field, and a GeoPackage cannot hold both.
 

@@ -7,9 +7,16 @@ elevation; orientations are derived from the contact trend with an assumed dip (
 intrusive contacts, flat for cover and unconformities) because no structural measurement
 exists on the block; the base of the Quaternary cover is pinned where the old holes logged it.
 
-Everything the model is built from is written beside it, with its basis, and every hole with
-a lithology log is checked against the model it helped build. The model is an interpretation
-aid for placing holes, not a geological fact: the caveat says so on every product.
+So little is measured that most of the volume is assumption, and the products have to say
+which parts. Every unit records its age as the chart interval its legend names (or unknown),
+why it sits where it does in the stack, its relation, its assumed orientation and its reach.
+The block is then rebuilt under each alternative a geologist would still accept - other dips,
+the other order of units whose ages overlap, contacts moved within their mapping uncertainty,
+shorter and longer reach, thinner and thicker cover - and the share of those models that keep
+each cell's unit is written beside the base model. The bedrock surfaces use no drill data, so
+the drill check of the bedrock is independent; the cover, pinned to every log, is checked
+against what the other holes alone predict. The model is an interpretation aid for placing
+holes, not a geological fact: the caveat says so on every product.
 """
 
 from __future__ import annotations
@@ -18,11 +25,14 @@ import dataclasses
 import json
 import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+from mining_pipeline.core.geology import chronostratigraphy
 
 GEOMODEL_SUFFIX = "_Phase11_Geological_Model_v01"
 BEDROCK_SUFFIX = "_Phase11_Geological_Model_Bedrock_v01"
@@ -35,28 +45,17 @@ CAVEAT = (
     "GemPy implicit model from the digitised 1:50 000 geology, the DEM and the historical "
     "lithology logs: contacts sampled along mapped boundaries at the ground, orientations "
     "derived from the contact trend with assumed dips (no structural measurement on the block), "
-    "cover base pinned where holes logged it. An interpretation aid for hole placement, not a "
-    "geological fact; provisional, not production-accepted."
+    "units stacked by their mapped age intervals (by kind where the age is unknown), every "
+    "bedrock unit eroding the older ones, cover base pinned where holes logged it. Rebuilt under "
+    "alternative dips, unit orders, contact positions, reaches and cover thicknesses; agreement "
+    "between those models is a sensitivity to the assumptions, not a probability. Holes are "
+    "checked against cover predicted without them. An interpretation aid for hole placement, "
+    "not a geological fact; provisional, not production-accepted."
 )
 
-#: Period names (English and Mongolian) to a representative age in Ma, youngest first.
-PERIOD_AGES_MA = (
-    (("quaternary", "дөрөвдөгч", "holocene", "pleistocene"), 1.0),
-    (("neogene", "неоген"), 12.0),
-    (("paleogene", "палеоген"), 45.0),
-    (("cretaceous", "цэрд"), 100.0),
-    (("jurassic", "юра"), 170.0),
-    (("triassic", "триас"), 230.0),
-    (("early permian", "доод пермь", "cisuralian"), 290.0),
-    (("permian", "пермь"), 275.0),
-    (("carboniferous", "карбон"), 330.0),
-    (("middle devonian", "дунд девон"), 385.0),
-    (("devonian", "девон"), 395.0),
-    (("silurian", "силур"), 430.0),
-    (("ordovician", "ордовик"), 465.0),
-    (("cambrian", "кембри"), 510.0),
-    (("proterozoic", "протерозой", "precambrian"), 800.0),
-)
+#: Where a unit whose age the map does not give sits in the stack: an assumption by kind (cover
+#: on top, then intrusions, volcanics, sediments), recorded as such on every unit it is used for.
+KIND_STACK_AGE_MA = {"cover": 1.0, "intrusive": 200.0, "volcanic": 300.0, "sediment": 400.0}
 COVER_TOKENS = ("дөрөвдөгч", "quaternary", "alluvi", "хурдас")
 INTRUSIVE_TOKENS = (
     "интрузив",
@@ -112,27 +111,6 @@ LOG_SEDIMENT_TOKENS = (
     "элсэн чулуу",
 )
 LOG_VOLCANIC_TOKENS = ("лав", "туф", "липарит", "дацит", "андезит", "риодацит")
-#: ICS International Chronostratigraphic Chart colours (CGMW scheme) by period, youngest
-#: first; the geology layer's own ``ICS_color`` column wins when it carries one.
-ICS_PERIOD_COLOURS = (
-    (("quaternary", "дөрөвдөгч", "holocene", "pleistocene"), "#F9F97F"),
-    (("neogene", "неоген"), "#FFE619"),
-    (("paleogene", "палеоген"), "#FD9A52"),
-    (("early cretaceous", "доод цэрд"), "#8CCD57"),
-    (("cretaceous", "цэрд"), "#7FC64E"),
-    (("late jurassic", "дээд юра"), "#B3E3EE"),
-    (("jurassic", "юра"), "#34B2C9"),
-    (("triassic", "триас"), "#812B92"),
-    (("early permian", "доод пермь", "cisuralian"), "#EF5845"),
-    (("permian", "пермь"), "#F04028"),
-    (("carboniferous", "карбон"), "#67A599"),
-    (("middle devonian", "дунд девон"), "#F1C868"),
-    (("devonian", "девон"), "#CB8C37"),
-    (("silurian", "силур"), "#B3E1B6"),
-    (("ordovician", "ордовик"), "#009270"),
-    (("cambrian", "кембри"), "#7FA056"),
-    (("proterozoic", "протерозой", "precambrian"), "#F73563"),
-)
 ICS_COLOUR_COLUMNS = ("ICS_color", "ICS_colour", "ics_color")
 LEGEND_COLOUR_COLUMNS = ("legend_color", "legend_colour", "color", "colour")
 UNIT_COLOURS = {
@@ -154,6 +132,8 @@ class ModelSettings:
     orientation_spacing_m: float = 400.0
     intrusive_dip_deg: float = 80.0
     unconformity_dip_deg: float = 10.0
+    #: Dip direction of an unconformity, degrees clockwise from north (assumed: north).
+    unconformity_dip_azimuth_deg: float = 0.0
     #: Nugget for a hard contact (units mapped side by side) and a soft one (a unit's edge that
     #: is only where the cover happens to end).
     hard_nugget: float = 1e-5
@@ -172,6 +152,21 @@ class ModelSettings:
     #: A bedrock unit is modelled only within this horizontal distance of its own outcrop (or
     #: half its outcrop diameter, whichever is larger); beyond it the field is extrapolation.
     reach_m: float = 500.0
+    reach_factor: float = 1.0
+    #: Alternative assumptions the model is rebuilt under, each one a choice a geologist would
+    #: still accept for this map, so that the products can say which parts of the volume follow
+    #: from the mapped data and which from one assumption. ``scenarios=False`` builds one model.
+    scenarios: bool = True
+    scenario_intrusive_dips_deg: tuple[float, ...] = (65.0, 90.0)
+    #: (dip, dip direction) pairs for unconformities: flat, and the assumed dip reversed.
+    scenario_unconformities: tuple[tuple[float, float], ...] = ((0.0, 0.0), (10.0, 180.0))
+    scenario_reach_factors: tuple[float, ...] = (0.5, 2.0)
+    scenario_cover_factors: tuple[float, ...] = (0.5, 2.0)
+    #: Neighbouring units whose ages overlap or are unknown are tried the other way round, at
+    #: most this many pairs, youngest first.
+    max_order_scenarios: int = 3
+    #: Positional uncertainty of a mapped contact: 0.5 mm at the 1:50 000 map scale.
+    contact_position_sd_m: float = 25.0
 
 
 @dataclass(frozen=True)
@@ -180,10 +175,28 @@ class UnitSpec:
     key: str
     name: str
     kind: str
+    #: Midpoint of the unit's chart interval; NaN when the map gives no recognisable age.
     age_ma: float
     colour: tuple[float, float, float]
     description: str = ""
     colour_source: str = "kind default"
+    #: The age text as the map gives it, the chart term(s) it was read as, and the chart
+    #: interval (younger, older) in Ma; ``None`` when unknown.
+    age_source: str = ""
+    age_term: str = ""
+    age_interval_ma: tuple[float, float] | None = None
+    #: Why the unit sits where it does in the stack: its interval, or an assumption by kind.
+    stack_basis: str = ""
+
+    @property
+    def age_label(self) -> str:
+        if self.age_interval_ma is not None:
+            younger, older = self.age_interval_ma
+            return f"{self.age_term}, {older:g}-{younger:g} Ma"
+        if math.isfinite(self.age_ma):
+            # A model written before ages became intervals carries one representative age.
+            return f"{self.age_ma:g} Ma (representative)"
+        return "age unknown"
 
 
 @dataclass(frozen=True)
@@ -221,13 +234,17 @@ def _column(frame, candidates) -> str | None:
     return None
 
 
-def period_age_ma(text) -> float:
-    lowered = str(text or "").casefold()
-    for tokens, age in PERIOD_AGES_MA:
-        if any(token in lowered for token in tokens):
-            return age
-    match = re.search(r"(\d+(?:\.\d+)?)\s*ma", lowered)
-    return float(match.group(1)) if match else float("nan")
+def read_unit_age(text):
+    """``(interval, term)`` for an age text: a chart term, an explicit ``N Ma``, or ``(None, "")``."""
+
+    reading = chronostratigraphy.read_age(text)
+    if reading is not None:
+        return reading.interval_ma, reading.term
+    match = re.search(r"(\d+(?:\.\d+)?)\s*ma\b", str(text or "").casefold())
+    if match:
+        age = float(match.group(1))
+        return (age, age), f"{age:g} Ma (stated)"
+    return None, ""
 
 
 def classify_unit(code: str, description: str, age_text: str = "") -> str:
@@ -258,13 +275,10 @@ def _hex_colour(text) -> tuple[float, float, float] | None:
 
 
 def ics_period_colour(age_text) -> tuple[float, float, float] | None:
-    """The ICS chart colour of the period named in ``age_text``, or None."""
+    """The ICS chart colour of the youngest term named in ``age_text``, or None."""
 
-    lowered = str(age_text or "").casefold()
-    for tokens, colour in ICS_PERIOD_COLOURS:
-        if any(token in lowered for token in tokens):
-            return _hex_colour(colour)
-    return None
+    reading = chronostratigraphy.read_age(age_text)
+    return _hex_colour(reading.colour) if reading is not None and reading.colour else None
 
 
 def unit_colour(group, geology, kind: str, age_text: str):
@@ -287,11 +301,39 @@ def unit_colour(group, geology, kind: str, age_text: str):
     return UNIT_COLOURS[kind], "kind default"
 
 
-def unit_key(code: str) -> str:
+def _key_slug(code: str) -> str:
     replacements = {"γ": "g", "π": "p", "δ": "d", "₁": "1", "₂": "2", "₃": "3", "₄": "4"}
     text = "".join(replacements.get(ch, ch) for ch in str(code))
-    text = re.sub(r"[^A-Za-z0-9]+", "", text)
-    return text or "unit"
+    return re.sub(r"[^A-Za-z0-9]+", "", text)
+
+
+def unit_keys(codes) -> dict[str, str]:
+    """A file-name-safe key per unit code, readable where it can be and never shared.
+
+    The key names the unit's surface file and its entry in the voxel block, so it must be ASCII
+    and distinct even on a case-insensitive file system: ``J₂-₃``, ``J2-3`` and ``J23`` all slug
+    to ``J23``, and ``D2`` and ``d2`` name one file on Windows. A code keeps its readable slug
+    when no other code in the set shares it (ignoring case); colliding codes, and codes with
+    nothing ASCII to keep, take a suffix from a hash of the full code. The map therefore depends
+    on the codes alone, never on the order the polygons arrive in.
+    """
+
+    import hashlib
+    from collections import Counter
+
+    slugs = {str(code): _key_slug(code) for code in codes}
+    taken = Counter(slug.casefold() for slug in slugs.values())
+    keys = {}
+    for code, slug in slugs.items():
+        if slug and taken[slug.casefold()] == 1:
+            keys[code] = slug
+        else:
+            keys[code] = f"{slug or 'unit'}_{hashlib.sha1(code.encode('utf-8')).hexdigest()[:6]}"
+    if len({key.casefold() for key in keys.values()}) != len(keys):
+        raise ValueError(
+            f"geological unit codes do not map to distinct keys: {sorted(keys.items())}"
+        )
+    return keys
 
 
 def classify_log(description) -> str:
@@ -353,23 +395,43 @@ def prepare_units(geology, extent, settings: ModelSettings = ModelSettings()):
     frame = geology[geology.intersects(window)].copy()
     frame["geometry"] = frame.geometry.intersection(window)
     frame = frame[~frame.geometry.is_empty]
+    # One code typed composed in one polygon and decomposed in the next is one unit.
+    frame[code_column] = frame[code_column].map(
+        lambda value: unicodedata.normalize("NFC", value) if isinstance(value, str) else value
+    )
+    groups = list(frame.groupby(code_column))
+    keys = unit_keys(str(code) for code, _group in groups)
     units: list[UnitSpec] = []
     dissolved = []
-    for code, group in frame.groupby(code_column):
+    stack_ages: list[float] = []
+    for code, group in groups:
         geometry = group.geometry.union_all()
         description = " ".join(
             str(group[_column(geology, (c,))].iloc[0]) for c in description_columns
         )
-        age_text = str(group[age_column].iloc[0]) if age_column else ""
+        age_value = group[age_column].iloc[0] if age_column else None
+        age_text = "" if age_value is None or age_value != age_value else str(age_value)
         kind = classify_unit(str(code), description, age_text)
         colour, colour_source = unit_colour(group, geology, kind, age_text)
-        age = period_age_ma(age_text)
-        if not math.isfinite(age):
-            age = {"cover": 1.0, "intrusive": 200.0, "volcanic": 300.0, "sediment": 400.0}[kind]
+        interval, term = read_unit_age(age_text)
+        if interval is not None:
+            age = 0.5 * (interval[0] + interval[1])
+            stack_age = age
+            stack_basis = (
+                f"age {term} ({interval[1]:g}-{interval[0]:g} Ma, {chronostratigraphy.CHART})"
+            )
+        else:
+            age = float("nan")
+            stack_age = KIND_STACK_AGE_MA[kind]
+            stack_basis = (
+                f"age unknown (map age text: {age_text!r}); stacked as if {stack_age:g} Ma by "
+                "kind (assumed: cover above intrusive above volcanic above sediment)"
+            )
+        stack_ages.append(stack_age)
         units.append(
             UnitSpec(
                 code=str(code),
-                key=unit_key(str(code)),
+                key=keys[str(code)],
                 name=str(group[_column(geology, ("utga_description", "Name", "name"))].iloc[0])
                 if _column(geology, ("utga_description", "Name", "name"))
                 else str(code),
@@ -378,10 +440,14 @@ def prepare_units(geology, extent, settings: ModelSettings = ModelSettings()):
                 colour=colour,
                 description=description[:300],
                 colour_source=colour_source,
+                age_source=age_text,
+                age_term=term,
+                age_interval_ma=interval,
+                stack_basis=stack_basis,
             )
         )
         dissolved.append({"code": str(code), "geometry": geometry})
-    order = sorted(range(len(units)), key=lambda i: (units[i].age_ma, units[i].kind != "cover"))
+    order = sorted(range(len(units)), key=lambda i: (stack_ages[i], units[i].kind != "cover"))
     units = [units[i] for i in order]
     polygons = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         [dissolved[i] for i in order], geometry="geometry", crs=geology.crs
@@ -496,55 +562,136 @@ def _lines(geometry):
     return []
 
 
+def _wendland(distance, radius: float) -> np.ndarray:
+    """Wendland's C2 kernel: 1 at zero distance, zero with zero slope at ``radius``, positive
+    definite in the plane, so a kriging system built from it is solvable and its prediction
+    returns smoothly to the baseline at the edge of every hole's reach."""
+
+    s = np.clip(np.asarray(distance, dtype=float) / radius, 0.0, 1.0)
+    return (1.0 - s) ** 4 * (4.0 * s + 1.0)
+
+
+@dataclass(frozen=True)
+class CoverModel:
+    """Cover thickness: an assumed taper under the mapped cover, corrected towards the logs.
+
+    The baseline is zero at the mapped cover edge and grows one metre per ``cover_taper`` metres
+    inward up to ``cover_thickness_m``. Each logged hole contributes its residual (logged minus
+    baseline at the hole); the residuals are simple-kriged with a compact Wendland kernel of
+    radius ``log_influence_m``. That honours every log at its hole, blends neighbouring holes
+    instead of averaging them away, and fades continuously to the baseline at the radius, where
+    a correction normalised by its own weight used to stay at full strength and then drop to
+    nothing. Logged depths carry no stated uncertainty, so the holes are honoured exactly; the
+    kriging variance is reported as hole support (1 at a hole, 0 beyond every hole's reach),
+    and every hole can be predicted from the others alone.
+    """
+
+    bodies: tuple
+    pins: np.ndarray  # (n, 3): easting, northing, residual in metres
+    settings: ModelSettings
+
+    def baseline_at(self, eastings, northings) -> np.ndarray:
+        import shapely
+
+        x = np.asarray(eastings, dtype=float).ravel()
+        y = np.asarray(northings, dtype=float).ravel()
+        thickness = np.zeros(x.shape)
+        for body in self.bodies:
+            inside = shapely.contains_xy(body, x, y)
+            if not inside.any():
+                continue
+            edge = shapely.distance(body.boundary, shapely.points(x[inside], y[inside]))
+            thickness[inside] = np.maximum(
+                thickness[inside],
+                np.minimum(self.settings.cover_thickness_m, edge / self.settings.cover_taper),
+            )
+        return thickness
+
+    def _kernel(self, x, y, pins) -> np.ndarray:
+        distance = np.hypot(x[:, None] - pins[None, :, 0], y[:, None] - pins[None, :, 1])
+        return _wendland(distance, self.settings.log_influence_m)
+
+    def _system(self, pins) -> np.ndarray:
+        # A whisker of jitter keeps two holes logged at one collar solvable; it moves an honoured
+        # value by less than a millimetre.
+        return self._kernel(pins[:, 0], pins[:, 1], pins) + 1e-9 * np.eye(len(pins))
+
+    def _correction(self, x, y, pins) -> np.ndarray:
+        if not len(pins):
+            return np.zeros(x.shape)
+        weights = np.linalg.solve(self._system(pins), pins[:, 2])
+        return self._kernel(x, y, pins) @ weights
+
+    def thickness_at(self, eastings, northings) -> np.ndarray:
+        x = np.asarray(eastings, dtype=float).ravel()
+        y = np.asarray(northings, dtype=float).ravel()
+        return np.maximum(self.baseline_at(x, y) + self._correction(x, y, self.pins), 0.0)
+
+    def support_at(self, eastings, northings) -> np.ndarray:
+        """1 minus the normalised kriging variance: how much the logs pin the cover here."""
+
+        x = np.asarray(eastings, dtype=float).ravel()
+        y = np.asarray(northings, dtype=float).ravel()
+        if not len(self.pins):
+            return np.zeros(x.shape)
+        k = self._kernel(x, y, self.pins)
+        solved = np.linalg.solve(self._system(self.pins), k.T)
+        return np.clip(np.sum(k.T * solved, axis=0), 0.0, 1.0)
+
+    def held_out_at_pins(self) -> np.ndarray:
+        """Each hole's cover predicted from the baseline and every other hole, never itself."""
+
+        out = np.zeros(len(self.pins))
+        for index in range(len(self.pins)):
+            others = np.delete(self.pins, index, axis=0)
+            x, y = self.pins[index : index + 1, 0], self.pins[index : index + 1, 1]
+            out[index] = max(
+                float(self.baseline_at(x, y)[0] + self._correction(x, y, others)[0]), 0.0
+            )
+        return out
+
+
+def _pinning(drill_summary):
+    """The holes whose logs constrain the cover: a ground elevation and a recognised bedrock."""
+
+    if drill_summary is None or not len(drill_summary):
+        return drill_summary.iloc[0:0] if drill_summary is not None else None
+    return drill_summary[
+        np.isfinite(drill_summary["ground_m"].astype(float))
+        & (drill_summary["bedrock_class"] != "unknown")
+    ]
+
+
+def cover_model(cover_units, polygons, drill_summary, settings: ModelSettings = ModelSettings()):
+    """The :class:`CoverModel` of the mapped cover units and the holes that log them."""
+
+    bodies = tuple(
+        polygons.loc[polygons["code"] == unit.code, "geometry"].iloc[0]
+        for unit in cover_units
+        if (polygons["code"] == unit.code).any()
+    )
+    model = CoverModel(bodies=bodies, pins=np.zeros((0, 3)), settings=settings)
+    pinned = _pinning(drill_summary)
+    if pinned is None or not len(pinned):
+        return model
+    x = pinned["easting"].to_numpy(float)
+    y = pinned["northing"].to_numpy(float)
+    residual = pinned["cover_thickness_m"].to_numpy(float) - model.baseline_at(x, y)
+    return dataclasses.replace(model, pins=np.column_stack((x, y, residual)))
+
+
 def cover_thickness_field(
     cover_units, polygons, drill_summary, xx, yy, settings: ModelSettings = ModelSettings()
 ):
     """Cover thickness (m) on the model grid: a layer under the ground rather than a surface.
 
-    Zero at the mapped cover edge, one metre thicker per ``cover_taper`` metres inward up to the
-    assumed thickness, and pulled to the logged thickness around every hole with a log (a
-    weighted correction that fades out at ``log_influence_m``). A thin surficial unit modelled
-    as its own implicit surface, pinned at zero on high and low edges alike, comes out as a
-    smoothed terrain that puts cover on the hills and none in the valleys; this does not.
+    A thin surficial unit modelled as its own implicit surface, pinned at zero on high and low
+    edges alike, comes out as a smoothed terrain that puts cover on the hills and none in the
+    valleys; a thickness layer under the ground does not. See :class:`CoverModel`.
     """
 
-    import shapely
-
-    flat_x, flat_y = xx.ravel(), yy.ravel()
-    thickness = np.zeros(flat_x.shape)
-    for unit in cover_units:
-        body = polygons.loc[polygons["code"] == unit.code, "geometry"]
-        if not len(body):
-            continue
-        body = body.iloc[0]
-        inside = shapely.contains_xy(body, flat_x, flat_y)
-        if not inside.any():
-            continue
-        edge_distance = shapely.distance(
-            body.boundary, shapely.points(flat_x[inside], flat_y[inside])
-        )
-        thickness[inside] = np.maximum(
-            thickness[inside],
-            np.minimum(settings.cover_thickness_m, edge_distance / settings.cover_taper),
-        )
-    if drill_summary is not None and len(drill_summary):
-        pinned = drill_summary[
-            np.isfinite(drill_summary["ground_m"]) & (drill_summary["bedrock_class"] != "unknown")
-        ]
-        if len(pinned):
-            weights = np.zeros(flat_x.shape)
-            corrections = np.zeros(flat_x.shape)
-            for row in pinned.to_dict("records"):
-                distance = np.hypot(flat_x - row["easting"], flat_y - row["northing"])
-                weight = np.clip(1.0 - distance / settings.log_influence_m, 0.0, None) ** 2
-                if not weight.any():
-                    continue
-                at_hole = thickness[np.argmin(distance)]
-                corrections += weight * (float(row["cover_thickness_m"]) - at_hole)
-                weights += weight
-            has = weights > 0
-            thickness[has] += corrections[has] / weights[has]
-    return np.maximum(thickness, 0.0).reshape(xx.shape)
+    model = cover_model(cover_units, polygons, drill_summary, settings)
+    return model.thickness_at(xx.ravel(), yy.ravel()).reshape(xx.shape)
 
 
 def thin_points(frame, per_unit: int, keep_sources=("historical log",)):
@@ -565,11 +712,29 @@ def thin_points(frame, per_unit: int, keep_sources=("historical log",)):
     return pd.concat(parts).sort_index().reset_index(drop=True)
 
 
+def _dip_and_azimuth(pole) -> tuple[float, float]:
+    """Dip and dip direction (degrees) of the plane whose GemPy gradient is ``pole``.
+
+    GemPy writes a gradient as (sin d sin a, sin d cos a, cos d) times the polarity, so the
+    plane's dip direction is where its upward normal leans: the gradient itself when it points
+    up, its reverse when it points down.
+    """
+
+    x, y, z = pole
+    if z < 0:
+        x, y, z = -x, -y, -z
+    return math.degrees(math.acos(max(-1.0, min(1.0, z)))), math.degrees(math.atan2(x, y)) % 360.0
+
+
 def derive_orientations(units, polygons, contacts, settings: ModelSettings = ModelSettings()):
     """One orientation per stretch of contact: the trend of the boundary with an assumed dip.
 
-    Intrusive contacts dip steeply outward, so their pole points into the body; cover base and
-    unconformities are near flat, so their pole points up. Every row records that basis.
+    GemPy's gradient points into the younger side of a surface. An intrusion is the younger
+    side of its contact, so its gradient points into the body; for that contact to dip steeply
+    outward - the body widening with depth - the gradient must also point down. Pointing it up
+    instead tilts every contact inward and closes each intrusion into a shallow bowl a few
+    hundred metres down. Stratified units lie above a near-flat base, so their gradient points
+    up. Every row records that basis and the dip and dip direction it amounts to.
     """
 
     import pandas as pd
@@ -609,18 +774,29 @@ def derive_orientations(units, polygons, contacts, settings: ModelSettings = Mod
                 if not inward:
                     nx, ny = -nx, -ny  # now points into the body
                 dip = math.radians(settings.intrusive_dip_deg)
-                pole = (nx * math.sin(dip), ny * math.sin(dip), math.cos(dip))
+                pole = (nx * math.sin(dip), ny * math.sin(dip), -math.cos(dip))
                 basis = f"contact trend, {settings.intrusive_dip_deg:g} deg dip outward (assumed)"
             else:
                 dip = math.radians(settings.unconformity_dip_deg if unit.kind != "cover" else 0.0)
-                pole = (0.0, 0.0, 1.0) if dip == 0 else (0.0, math.sin(dip), math.cos(dip))
+                azimuth = math.radians(settings.unconformity_dip_azimuth_deg)
+                pole = (
+                    (0.0, 0.0, 1.0)
+                    if dip == 0
+                    else (
+                        math.sin(dip) * math.sin(azimuth),
+                        math.sin(dip) * math.cos(azimuth),
+                        math.cos(dip),
+                    )
+                )
                 basis = (
                     "cover base, horizontal (assumed)"
                     if unit.kind == "cover"
-                    else f"unconformity, {settings.unconformity_dip_deg:g} deg dip north (assumed)"
+                    else f"unconformity, {settings.unconformity_dip_deg:g} deg dip towards "
+                    f"{settings.unconformity_dip_azimuth_deg:g} deg (assumed)"
                 )
             norm = math.sqrt(sum(v * v for v in pole)) or 1.0
             pole = tuple(v / norm for v in pole)
+            dip_deg, dip_azimuth_deg = _dip_and_azimuth(pole)
             rows.append(
                 {
                     "easting": x,
@@ -630,8 +806,8 @@ def derive_orientations(units, polygons, contacts, settings: ModelSettings = Mod
                     "pole_x": pole[0],
                     "pole_y": pole[1],
                     "pole_z": pole[2],
-                    "dip_deg": math.degrees(math.acos(max(-1.0, min(1.0, pole[2])))),
-                    "dip_azimuth_deg": (math.degrees(math.atan2(pole[0], pole[1])) + 180.0) % 360.0,
+                    "dip_deg": dip_deg,
+                    "dip_azimuth_deg": dip_azimuth_deg,
                     "basis": basis,
                     "source": "derived",
                 }
@@ -700,6 +876,179 @@ def drill_constraints(units, historical, terrain_of, extent_xy=None):
     return pd.DataFrame(rows), pd.DataFrame(summaries)
 
 
+# --------------------------------------------------------------------------- assumption scenarios
+
+
+@dataclass(frozen=True)
+class Scenario:
+    """One alternative to the base assumptions, varied alone so its effect can be named."""
+
+    id: str
+    assumption: str
+    settings: ModelSettings
+    #: Bedrock unit codes, youngest first, when the stack order is the assumption varied.
+    order: tuple[str, ...] | None = None
+    #: Every mapped contact moved within its positional uncertainty.
+    jitter: bool = False
+    #: Only the reach or the cover changes, so GemPy's fields from the base run are reused.
+    reuse_fields: bool = False
+
+
+def assumption_scenarios(bedrock_units, settings: ModelSettings) -> tuple[Scenario, ...]:
+    """The geologist-bounded alternatives for this stack: dips, order, contact position, reach,
+    cover. A choice the stack does not make (no intrusion, no stratified surface, no pair of units
+    whose order the ages leave open) produces no scenario."""
+
+    replace = dataclasses.replace
+    surfaced = bedrock_units[:-1]
+    out: list[Scenario] = []
+    if any(unit.kind == "intrusive" for unit in surfaced):
+        for dip in settings.scenario_intrusive_dips_deg:
+            if dip != settings.intrusive_dip_deg:
+                out.append(
+                    Scenario(
+                        f"intrusive dip {dip:g}",
+                        f"intrusive contacts dip {dip:g} deg outward, not {settings.intrusive_dip_deg:g}",
+                        replace(settings, intrusive_dip_deg=dip),
+                    )
+                )
+    if any(unit.kind != "intrusive" for unit in surfaced):
+        for dip, azimuth in settings.scenario_unconformities:
+            if (dip, azimuth) != (
+                settings.unconformity_dip_deg,
+                settings.unconformity_dip_azimuth_deg,
+            ):
+                out.append(
+                    Scenario(
+                        f"unconformity {dip:g} to {azimuth:g}",
+                        f"unconformities dip {dip:g} deg towards {azimuth:g} deg, not "
+                        f"{settings.unconformity_dip_deg:g} towards {settings.unconformity_dip_azimuth_deg:g}",
+                        replace(
+                            settings, unconformity_dip_deg=dip, unconformity_dip_azimuth_deg=azimuth
+                        ),
+                    )
+                )
+    codes = [unit.code for unit in bedrock_units]
+    swaps = 0
+    for index in range(len(bedrock_units) - 1):
+        younger, older = bedrock_units[index], bedrock_units[index + 1]
+        if swaps >= settings.max_order_scenarios:
+            break
+        if chronostratigraphy.intervals_overlap(younger.age_interval_ma, older.age_interval_ma):
+            order = codes.copy()
+            order[index], order[index + 1] = order[index + 1], order[index]
+            out.append(
+                Scenario(
+                    f"{older.key} above {younger.key}",
+                    f"{older.code} younger than {younger.code}: their ages overlap or one is unknown",
+                    settings,
+                    order=tuple(order),
+                )
+            )
+            swaps += 1
+    if settings.contact_position_sd_m > 0:
+        out.append(
+            Scenario(
+                "contacts moved",
+                f"every mapped contact moved by its positional uncertainty "
+                f"(standard deviation {settings.contact_position_sd_m:g} m)",
+                settings,
+                jitter=True,
+            )
+        )
+    for factor in settings.scenario_reach_factors:
+        if factor != 1.0:
+            out.append(
+                Scenario(
+                    f"reach x{factor:g}",
+                    f"each unit modelled to {factor:g} times its reach from its own outcrop",
+                    replace(settings, reach_factor=settings.reach_factor * factor),
+                    reuse_fields=True,
+                )
+            )
+    for factor in settings.scenario_cover_factors:
+        if factor != 1.0:
+            out.append(
+                Scenario(
+                    f"cover x{factor:g}",
+                    f"assumed cover thickness {settings.cover_thickness_m * factor:g} m, not "
+                    f"{settings.cover_thickness_m:g}",
+                    replace(settings, cover_thickness_m=settings.cover_thickness_m * factor),
+                    reuse_fields=True,
+                )
+            )
+    return tuple(out)
+
+
+def grow_by_one_cell(mask: np.ndarray) -> np.ndarray:
+    """``mask`` dilated by one cell along every axis (face neighbours)."""
+
+    grown = mask.copy()
+    for axis in range(mask.ndim):
+        lower = [slice(None)] * mask.ndim
+        upper = [slice(None)] * mask.ndim
+        lower[axis] = slice(None, -1)
+        upper[axis] = slice(1, None)
+        grown[tuple(lower)] |= mask[tuple(upper)]
+        grown[tuple(upper)] |= mask[tuple(lower)]
+    return grown
+
+
+def contact_cells(unit_indices, below_ground, intrusive_indices) -> np.ndarray:
+    """Cells on an intrusive contact: below ground, an intrusive cell beside a non-intrusive one
+    or the reverse. Axis order does not matter; the grid only has to be regular."""
+
+    units = np.nan_to_num(np.asarray(unit_indices, dtype=float), nan=-1.0).astype(int)
+    below = np.asarray(below_ground, dtype=bool)
+    intrusive = np.isin(units, sorted(intrusive_indices)) & below
+    other = below & ~intrusive
+    return grow_by_one_cell(intrusive) & grow_by_one_cell(other) & below
+
+
+def _bedrock_inputs(units, polygons, terrain_of, settings: ModelSettings):
+    """Contacts, orientations and the bedrock units that keep a surface, for one stack order."""
+
+    import pandas as pd
+
+    contacts = sample_contacts(units, polygons, terrain_of, settings)
+    bedrock = tuple(unit for unit in units if unit.kind != "cover")
+    counts = contacts.groupby("unit").size() if len(contacts) else pd.Series(dtype=int)
+    kept = tuple(
+        unit
+        for unit in bedrock
+        if unit == bedrock[-1] or int(counts.get(unit.code, 0)) >= settings.min_contact_points
+    )
+    contacts = contacts[contacts["unit"].isin([unit.code for unit in kept[:-1]])]
+    if len(contacts):
+        contacts = thin_points(contacts.reset_index(drop=True), settings.max_contacts_per_unit)
+        orientations = thin_points(
+            derive_orientations(kept, polygons, contacts, settings),
+            settings.max_orientations_per_unit,
+        )
+    else:
+        orientations = pd.DataFrame()
+    return kept, contacts, orientations, counts
+
+
+def _layered(bedrock_grid, thickness, ground, zc, has_cover: bool):
+    """The cover laid from the ground down to its thickness; the bedrock map under it."""
+
+    unit_grid = bedrock_grid.copy()
+    cover_base = ground - thickness
+    if has_cover:
+        in_cover = (zc[:, None, None] <= ground[None, :, :]) & (
+            zc[:, None, None] > cover_base[None, :, :]
+        )
+        unit_grid[in_cover] = 0
+    bedrock = np.full(ground.shape, -1, dtype=int)
+    top_layer = np.where(
+        zc[:, None, None] <= cover_base[None, :, :], np.arange(len(zc))[:, None, None], -1
+    ).max(axis=0)
+    iy, ix = np.nonzero(top_layer >= 0)
+    bedrock[iy, ix] = unit_grid[top_layer[iy, ix], iy, ix]
+    return unit_grid, bedrock
+
+
 # --------------------------------------------------------------------------- build
 
 
@@ -725,6 +1074,7 @@ def build_geological_model(
 
     output_dir = Path(output_dir)
     xmin, ymin, xmax, ymax = (float(v) for v in extent_xy)
+    inner_xy = (xmin, ymin, xmax, ymax)
     m = settings.margin_m
     extent_xy = (xmin - m, ymin - m, xmax + m, ymax + m)
     notes: list[str] = []
@@ -735,31 +1085,21 @@ def build_geological_model(
         return None
     if len(units) < 2:
         return None
-    contacts = sample_contacts(units, polygons, terrain_of, settings)
     drill_points, drill_summary = drill_constraints(units, historical, terrain_of, extent_xy)
     cover_units = tuple(u for u in units if u.kind == "cover")
-    bedrock_units = tuple(u for u in units if u.kind != "cover")
-    counts = contacts.groupby("unit").size() if len(contacts) else pd.Series(dtype=int)
-    kept_units = [
-        u
-        for u in bedrock_units
-        if u == bedrock_units[-1] or int(counts.get(u.code, 0)) >= settings.min_contact_points
-    ]
-    dropped = [u.code for u in bedrock_units if u not in kept_units]
+    all_bedrock = tuple(u for u in units if u.kind != "cover")
+    bedrock_units, contacts, orientations, counts = _bedrock_inputs(
+        units, polygons, terrain_of, settings
+    )
+    dropped = [u.code for u in all_bedrock if u not in bedrock_units]
     if dropped:
         notes.append(
             f"unit(s) without enough contact points inside the block, folded into the basement: {', '.join(dropped)}"
         )
-    bedrock_units = tuple(kept_units)
-    contacts = contacts[contacts["unit"].isin([u.code for u in bedrock_units[:-1]])]
     if len(bedrock_units) < 2 or not len(contacts):
         return None
-    contacts = thin_points(contacts.reset_index(drop=True), settings.max_contacts_per_unit)
-    orientations = thin_points(
-        derive_orientations(bedrock_units, polygons, contacts, settings),
-        settings.max_orientations_per_unit,
-    )
     units = (*cover_units[:1], *bedrock_units)  # model order, youngest first
+    index_of = {unit.code: index for index, unit in enumerate(units)}
 
     # Ground and vertical extent.
     cell = settings.cell_m
@@ -784,38 +1124,104 @@ def build_geological_model(
         z_bottom + nz * cell,
     ]
 
-    fields, element_ids = _compute(
-        bedrock_units,
-        contacts,
-        orientations,
-        extent,
-        (nx, ny, nz),
-        np.c_[xx.ravel(), yy.ravel(), ground.ravel()],
-    )
-    offset = len(units) - len(bedrock_units)
-    unit_grid = offset + _assign_units(fields, bedrock_units, polygons, extent, cell, settings)
-    # The cover: a layer from the ground down to the thickness field; the bedrock beneath it.
-    thickness = (
-        cover_thickness_field(cover_units[:1], polygons, drill_summary, xx, yy, settings)
+    topography = np.c_[xx.ravel(), yy.ravel(), ground.ravel()]
+    zc = z_bottom + (np.arange(nz) + 0.5) * cell
+    above = zc[:, None, None] > ground[None, :, :]
+
+    def solve(order, scenario_contacts, scenario_orientations, scenario_settings):
+        fields, ids = _compute(
+            order, scenario_contacts, scenario_orientations, extent, (nx, ny, nz), topography
+        )
+        series = _assign_units(fields, order, polygons, extent, cell, scenario_settings)
+        return np.array([index_of[u.code] for u in order])[series], fields, ids
+
+    def covered(bedrock_grid, scenario_settings):
+        # The cover: a layer from the ground down to the thickness field; the bedrock beneath it.
+        cover = cover_model(cover_units[:1], polygons, drill_summary, scenario_settings)
+        thickness = (
+            cover.thickness_at(xx.ravel(), yy.ravel()).reshape(xx.shape)
+            if cover_units
+            else np.zeros((ny, nx))
+        )
+        unit_grid, bedrock = _layered(bedrock_grid, thickness, ground, zc, bool(cover_units))
+        return unit_grid, bedrock, thickness, cover
+
+    base_bedrock_grid, fields, element_ids = solve(bedrock_units, contacts, orientations, settings)
+    unit_grid, bedrock, thickness, cover = covered(base_bedrock_grid, settings)
+    support = (
+        cover.support_at(xx.ravel(), yy.ravel()).reshape(xx.shape)
         if cover_units
         else np.zeros((ny, nx))
     )
-    zc = z_bottom + (np.arange(nz) + 0.5) * cell
-    cover_base = ground - thickness
-    if cover_units:
-        in_cover = (zc[:, None, None] <= ground[None, :, :]) & (
-            zc[:, None, None] > cover_base[None, :, :]
-        )
-        unit_grid[in_cover] = 0
-    bedrock = np.full((ny, nx), -1, dtype=int)
-    top_layer = np.where(
-        zc[:, None, None] <= cover_base[None, :, :], np.arange(nz)[:, None, None], -1
-    ).max(axis=0)
-    iy_rock, ix_rock = np.nonzero(top_layer >= 0)
-    bedrock[iy_rock, ix_rock] = unit_grid[top_layer[iy_rock, ix_rock], iy_rock, ix_rock]
-    thickness = np.where(thickness > 0, thickness, 0.0)
-    # Drill check.
+
+    # The same block rebuilt under each alternative assumption, every grid in base unit indices.
+    scenario_runs: list[tuple[Scenario, np.ndarray, np.ndarray]] = []
+    if settings.scenarios:
+        base_codes = {unit.code for unit in bedrock_units}
+        rng = np.random.default_rng(0)
+        for scenario in assumption_scenarios(bedrock_units, settings):
+            if scenario.reuse_fields:
+                series = _assign_units(
+                    {**fields, "agreement": {}},
+                    bedrock_units,
+                    polygons,
+                    extent,
+                    cell,
+                    scenario.settings,
+                )
+                grid_s = np.array([index_of[u.code] for u in bedrock_units])[series]
+            elif scenario.order is not None:
+                # Units the base folded into the basement stay folded: they have no index.
+                ordered = tuple(
+                    next(u for u in bedrock_units if u.code == code)
+                    for code in scenario.order
+                    if code in base_codes
+                )
+                kept_s, contacts_s, orientations_s, _ = _bedrock_inputs(
+                    (*cover_units, *ordered), polygons, terrain_of, scenario.settings
+                )
+                if len(kept_s) < 2 or not len(contacts_s):
+                    continue
+                grid_s, _, _ = solve(kept_s, contacts_s, orientations_s, scenario.settings)
+            elif scenario.jitter:
+                moved = contacts.copy()
+                moved["easting"] += rng.normal(0.0, settings.contact_position_sd_m, len(moved))
+                moved["northing"] += rng.normal(0.0, settings.contact_position_sd_m, len(moved))
+                moved["elevation_m"] = np.asarray(
+                    terrain_of(moved["easting"].to_numpy(float), moved["northing"].to_numpy(float)),
+                    dtype=float,
+                )
+                moved = moved[np.isfinite(moved["elevation_m"])]
+                grid_s, _, _ = solve(bedrock_units, moved, orientations, scenario.settings)
+            else:
+                orientations_s = thin_points(
+                    derive_orientations(bedrock_units, polygons, contacts, scenario.settings),
+                    scenario.settings.max_orientations_per_unit,
+                )
+                grid_s, _, _ = solve(bedrock_units, contacts, orientations_s, scenario.settings)
+            unit_grid_s, bedrock_s, _, _ = covered(grid_s, scenario.settings)
+            scenario_runs.append((scenario, unit_grid_s, bedrock_s))
+    # Drill check. The bedrock surfaces use no drill data, so the bedrock comparison is
+    # independent of the holes; the cover is pinned to each hole's own log, so the cover is also
+    # compared with what the model predicts there from every other hole (held out).
+    pinned = _pinning(drill_summary)
+    held_out = (
+        dict(zip(pinned["hole_id"], cover.held_out_at_pins(), strict=True))
+        if cover_units and pinned is not None and len(pinned)
+        else {}
+    )
+
+    def bedrock_under(ix, iy, depth_m):
+        layers = np.nonzero(zc <= ground[iy, ix] - depth_m)[0]
+        return units[int(base_bedrock_grid[layers[-1], iy, ix])] if len(layers) else None
+
+    def agreement(modelled, logged):
+        if modelled and modelled.kind == logged:
+            return "AGREES"
+        return ("MODEL SAYS " + (modelled.kind if modelled else "nothing")).upper()
+
     check_rows = []
+    hole_cells: list[tuple[int, int, str]] = []
     for row in drill_summary.to_dict("records"):
         if row["bedrock_class"] == "unknown" or not math.isfinite(row["ground_m"]):
             continue
@@ -823,9 +1229,17 @@ def build_geological_model(
         iy = int((row["northing"] - extent[2]) // cell)
         if not (0 <= ix < nx and 0 <= iy < ny):
             continue
+        hole_cells.append((ix, iy, row["bedrock_class"]))
         unit_index = int(bedrock[iy, ix])
         modelled = units[unit_index] if unit_index >= 0 else None
-        modelled_cover = float(thickness[iy, ix])
+        cover_without = float(held_out.get(row["hole_id"], 0.0))
+        unit_without = bedrock_under(ix, iy, cover_without)
+        scenario_agree = sum(
+            1
+            for _scenario, _grid, bedrock_s in scenario_runs
+            if int(bedrock_s[iy, ix]) >= 0
+            and units[int(bedrock_s[iy, ix])].kind == row["bedrock_class"]
+        )
         check_rows.append(
             {
                 "hole_id": row["hole_id"],
@@ -833,18 +1247,22 @@ def build_geological_model(
                 "easting": row["easting"],
                 "northing": row["northing"],
                 "logged_cover_m": row["cover_thickness_m"],
-                "modelled_cover_m": modelled_cover,
+                "modelled_cover_m": float(thickness[iy, ix]),
+                "held_out_cover_m": cover_without,
                 "logged_bedrock": row["bedrock_class"],
                 "modelled_unit": modelled.code if modelled else "",
                 "modelled_kind": modelled.kind if modelled else "",
-                "agreement": (
-                    "AGREES"
-                    if modelled and modelled.kind == row["bedrock_class"]
-                    else ("MODEL SAYS " + (modelled.kind if modelled else "nothing")).upper()
-                ),
+                "agreement": agreement(modelled, row["bedrock_class"]),
+                "held_out_unit": unit_without.code if unit_without else "",
+                "held_out_agreement": agreement(unit_without, row["bedrock_class"]),
+                "scenarios_agreeing": scenario_agree,
+                "scenarios": len(scenario_runs),
             }
         )
     drill_check = pd.DataFrame(check_rows)
+    stability = _scenario_stability(
+        units, unit_grid, bedrock, scenario_runs, above, xx, yy, inner_xy, hole_cells
+    )
 
     # Write products.
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -880,10 +1298,21 @@ def build_geological_model(
             "key": u.key,
             "name": u.name,
             "kind": u.kind,
-            "age_ma": u.age_ma,
+            "age_ma": u.age_ma if math.isfinite(u.age_ma) else None,
+            "age_source": u.age_source,
+            "age_term": u.age_term,
+            "age_younger_ma": u.age_interval_ma[0] if u.age_interval_ma else None,
+            "age_older_ma": u.age_interval_ma[1] if u.age_interval_ma else None,
+            "stack_basis": u.stack_basis,
             "colour_hex": _hex(u.colour),
             "colour_source": u.colour_source,
             "relation": _relation(u, i, len(units)),
+            "relation_basis": _relation_basis(u, i, len(units)),
+            "orientation_basis": _orientation_basis(u, i, len(units), settings),
+            "reach_m": round(_reach_m(polygons, u, settings), 1)
+            if u.kind != "cover" and i < len(units) - 1
+            else None,
+            "scenario_stable_fraction": stability["per_unit_stable_fraction"].get(u.key),
             "description": u.description,
             "contact_points": int(counts.get(u.code, 0)),
         }
@@ -909,10 +1338,17 @@ def build_geological_model(
     grid.cell_data["unit_index"] = np.transpose(unit_grid, (0, 1, 2)).ravel(
         order="C"
     )  # (nz, ny, nx) -> x fastest
-    above = np.zeros((nz, ny, nx), dtype=bool)
-    for iz in range(nz):
-        above[iz] = zc[iz] > ground
     grid.cell_data["above_ground"] = above.ravel(order="C").astype(np.uint8)
+    # Each alternative-assumption model beside the base one, in the same unit indices, and the
+    # share of them that give every cell the base unit.
+    for number, (_scenario, grid_s, _bedrock_s) in enumerate(scenario_runs, start=1):
+        grid.cell_data[_scenario_field(number)] = grid_s.ravel(order="C").astype(np.int16)
+    if scenario_runs:
+        grid.cell_data["scenario_agreement"] = (
+            np.mean([grid_s == unit_grid for _s, grid_s, _b in scenario_runs], axis=0)
+            .ravel(order="C")
+            .astype(np.float32)
+        )
     grid.field_data["unit_keys"] = np.array([u.key for u in units])  # ASCII only: VTK
     grid.field_data["crs_epsg"] = np.array([target_epsg], dtype=np.int32)
     voxels = output_dir / f"{data_prefix}{GEOMODEL_SUFFIX}.vtu"
@@ -972,10 +1408,19 @@ def build_geological_model(
         extent,
         cell,
         target_epsg,
+        support,
     )
     agree = int((drill_check["agreement"] == "AGREES").sum()) if len(drill_check) else 0
+    held_out_agree = (
+        int((drill_check["held_out_agreement"] == "AGREES").sum()) if len(drill_check) else 0
+    )
+    cover_errors = (
+        (drill_check["held_out_cover_m"] - drill_check["logged_cover_m"]).to_numpy(float)
+        if len(drill_check) and cover_units
+        else np.zeros(0)
+    )
     manifest = {
-        "format_version": "1.0.0",
+        "format_version": "1.1.0",
         "engine": "GemPy",
         "extent": {
             "xmin": extent[0],
@@ -995,10 +1440,22 @@ def build_geological_model(
         "orientations": int(len(orientations)),
         "cover_model": {
             "method": "thickness layer under the ground: zero at the mapped edge, one metre per "
-            f"{settings.cover_taper:g} m inward up to the assumed thickness, pulled to the logged "
-            f"thickness within {settings.log_influence_m:g} m of a hole",
+            f"{settings.cover_taper:g} m inward up to the assumed thickness; each logged hole's "
+            "residual simple-kriged with a compact Wendland C2 kernel of radius "
+            f"{settings.log_influence_m:g} m, so the log is honoured at its hole and the "
+            "correction returns continuously to the baseline at the radius",
             "assumed_thickness_m": settings.cover_thickness_m,
+            "influence_radius_m": settings.log_influence_m,
             "holes_pinning": int(len(drill_points)),
+            "log_uncertainty": "none stated: logged cover depths are honoured exactly",
+            "held_out": {
+                "holes": int(len(cover_errors)),
+                "mean_abs_error_m": float(np.mean(np.abs(cover_errors)))
+                if len(cover_errors)
+                else None,
+                "bias_m": float(np.mean(cover_errors)) if len(cover_errors) else None,
+                "basis": "each hole's cover predicted from the baseline and every other hole",
+            },
         },
         "reach": {u.key: round(_reach_m(polygons, u, settings), 1) for u in bedrock_units[:-1]},
         "point_budget": {
@@ -1006,16 +1463,39 @@ def build_geological_model(
             "max_orientations_per_unit": settings.max_orientations_per_unit,
         },
         "orientation_basis": "derived from contact trends with assumed dips; no structural measurement on the block",
+        "assumptions": {
+            "intrusive_contacts": f"dip {settings.intrusive_dip_deg:g} deg outward from the body",
+            "unconformities": f"dip {settings.unconformity_dip_deg:g} deg towards "
+            f"{settings.unconformity_dip_azimuth_deg:g} deg",
+            "relations": "every bedrock unit erodes the older ones; no onlap or conformable "
+            "relation is mapped",
+            "unknown_ages": "stacked by kind: cover above intrusive above volcanic above sediment",
+            "contact_position_sd_m": settings.contact_position_sd_m,
+        },
+        "scenarios": [
+            {
+                "field": _scenario_field(number),
+                "id": scenario.id,
+                "assumption": scenario.assumption,
+                "gempy_run": not scenario.reuse_fields,
+                **stability["scenarios"][number - 1],
+            }
+            for number, (scenario, _grid, _bedrock) in enumerate(scenario_runs, start=1)
+        ],
+        "stability": {key: value for key, value in stability.items() if key != "scenarios"},
         "drill_check": {
             "holes": int(len(drill_check)),
             "agree": agree,
             "disagree": int(len(drill_check)) - agree,
+            "held_out_agree": held_out_agree,
+            "basis": "the bedrock surfaces use no drill data; the cover is compared held out",
         },
         "bedrock_raster": bedrock_path.name if bedrock_path else None,
         "bedrock_raster_bands": [
             "bedrock unit index",
             "cover thickness m",
             "ground elevation m used by the model",
+            "cover hole support (1 at a logged hole, 0 beyond every hole's reach)",
         ],
         "voxels": voxels.name,
         "surfaces": [{"unit": key, "file": path.name} for key, path in surfaces],
@@ -1137,7 +1617,108 @@ def _compute(units, contacts, orientations, extent, resolution, topography_xyz):
 def _reach_m(polygons, unit, settings: ModelSettings) -> float:
     body = polygons.loc[polygons["code"] == unit.code, "geometry"]
     area = float(body.iloc[0].area) if len(body) else 0.0
-    return max(settings.reach_m, 0.5 * math.sqrt(area))
+    return settings.reach_factor * max(settings.reach_m, 0.5 * math.sqrt(area))
+
+
+def _scenario_field(number: int) -> str:
+    return f"scenario_{number:02d}_unit_index"
+
+
+def _relation_basis(unit, index: int, count: int) -> str:
+    if unit.kind == "cover":
+        return "thickness layer under the ground (see cover_model)"
+    if index == count - 1:
+        return "basement: fills the volume below every younger surface"
+    return "erodes every older unit (assumed for every bedrock unit: no onlap or conformable relation is mapped)"
+
+
+def _orientation_basis(unit, index: int, count: int, settings: ModelSettings) -> str:
+    if unit.kind == "cover":
+        return "none: the cover is a thickness layer, not a surface"
+    if index == count - 1:
+        return "none: the basement has no surface of its own"
+    if unit.kind == "intrusive":
+        return (
+            f"contact trend, {settings.intrusive_dip_deg:g} deg dip outward "
+            "(assumed; no structural measurement on the block)"
+        )
+    return (
+        f"unconformity, {settings.unconformity_dip_deg:g} deg dip towards "
+        f"{settings.unconformity_dip_azimuth_deg:g} deg (assumed; no structural measurement on the block)"
+    )
+
+
+def _scenario_stability(units, unit_grid, bedrock, runs, above, xx, yy, inner_xy, hole_cells):
+    """How much of the base model each alternative assumption leaves in place.
+
+    Counted inside the requested block, not its margin, and below ground: the share of cells
+    that change unit, the share of the bedrock map that changes, how much the intrusive contact
+    overlaps the base one, the drill check, and the share of each unit's cells that keep that
+    unit in every scenario. It measures sensitivity to the assumptions, not a probability: the
+    scenarios are bounds a geologist would accept, not a sample from a justified prior.
+    """
+
+    inner = (xx >= inner_xy[0]) & (xx <= inner_xy[2]) & (yy >= inner_xy[1]) & (yy <= inner_xy[3])
+    below = ~above
+    cells = below & inner[None, :, :]
+    total = int(cells.sum())
+    intrusive = [index for index, unit in enumerate(units) if unit.kind == "intrusive"]
+    base_contact = contact_cells(unit_grid, below, intrusive) & cells
+    stable_contact = base_contact.copy()
+    mapped = (bedrock >= 0) & inner
+    same_everywhere = np.ones(unit_grid.shape, dtype=bool)
+    rows = []
+    for _scenario, grid_s, bedrock_s in runs:
+        same = grid_s == unit_grid
+        same_everywhere &= same
+        contact_s = contact_cells(grid_s, below, intrusive) & cells
+        stable_contact &= contact_s
+        union = int((base_contact | contact_s).sum())
+        rows.append(
+            {
+                "changed_cell_fraction": round(float((~same & cells).sum()) / max(total, 1), 4),
+                "bedrock_map_changed_fraction": round(
+                    float(((bedrock_s != bedrock) & mapped).sum()) / max(int(mapped.sum()), 1), 4
+                ),
+                "intrusive_contact_overlap": round(int((base_contact & contact_s).sum()) / union, 4)
+                if union
+                else None,
+                "drill_agree": sum(
+                    1
+                    for ix, iy, kind in hole_cells
+                    if bedrock_s[iy, ix] >= 0 and units[int(bedrock_s[iy, ix])].kind == kind
+                ),
+                "unit_cells": {
+                    unit.key: int(((grid_s == index) & cells).sum())
+                    for index, unit in enumerate(units)
+                },
+            }
+        )
+    per_unit = {}
+    for index, unit in enumerate(units):
+        mine = (unit_grid == index) & cells
+        count = int(mine.sum())
+        per_unit[unit.key] = (
+            round(float((mine & same_everywhere).sum()) / count, 4) if count and runs else None
+        )
+    return {
+        "scenarios": rows,
+        "count": len(runs),
+        "inner_below_ground_cells": total,
+        "base_unit_cells": {
+            unit.key: int(((unit_grid == index) & cells).sum()) for index, unit in enumerate(units)
+        },
+        "cells_same_in_every_scenario_fraction": round(
+            float((same_everywhere & cells).sum()) / max(total, 1), 4
+        )
+        if runs
+        else None,
+        "intrusive_contact_cells": int(base_contact.sum()),
+        "intrusive_contact_cells_in_every_scenario": int(stable_contact.sum()) if runs else None,
+        "per_unit_stable_fraction": per_unit,
+        "basis": "share of alternative-assumption models that leave a cell's unit unchanged, inside "
+        "the requested block and below ground; a sensitivity to the assumptions, not a probability",
+    }
 
 
 def _assign_units(fields, units, polygons, extent, cell, settings: ModelSettings):
@@ -1204,7 +1785,7 @@ def _unit_at(unit_grid, extent, cell, x, y, z):
     return int(unit_grid[iz, iy, ix])
 
 
-def _write_bedrock(path: Path, bedrock, thickness, ground, extent, cell, epsg: int):
+def _write_bedrock(path: Path, bedrock, thickness, ground, extent, cell, epsg: int, support=None):
     import rasterio
     from rasterio.transform import from_origin
 
@@ -1216,7 +1797,7 @@ def _write_bedrock(path: Path, bedrock, thickness, ground, extent, cell, epsg: i
         driver="GTiff",
         width=nx,
         height=ny,
-        count=3,
+        count=3 if support is None else 4,
         dtype="float32",
         crs=f"EPSG:{epsg}",
         transform=transform,
@@ -1231,6 +1812,11 @@ def _write_bedrock(path: Path, bedrock, thickness, ground, extent, cell, epsg: i
         dataset.set_band_description(1, "bedrock unit index (see manifest units)")
         dataset.set_band_description(2, "cover thickness m")
         dataset.set_band_description(3, "ground elevation m used by the model")
+        if support is not None:
+            dataset.write(np.flipud(np.asarray(support, dtype="float32")), 4)
+            dataset.set_band_description(
+                4, "cover hole support (1 at a logged hole, 0 beyond every hole's reach)"
+            )
     return path
 
 
@@ -1248,16 +1834,25 @@ def load_geological_model(directory: Path, prefix: str) -> GeologicalModel | Non
     if not manifest_path.is_file() or not package.is_file():
         return None
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    def interval(unit):
+        younger, older = unit.get("age_younger_ma"), unit.get("age_older_ma")
+        return None if younger is None or older is None else (float(younger), float(older))
+
     units = tuple(
         UnitSpec(
             code=u["code"],
             key=u["key"],
             name=u["name"],
             kind=u["kind"],
-            age_ma=float(u["age_ma"]),
+            age_ma=float(u["age_ma"]) if u.get("age_ma") is not None else float("nan"),
             colour=_from_hex(u["colour_hex"]),
             description=u.get("description", ""),
             colour_source=u.get("colour_source", ""),
+            age_source=u.get("age_source", ""),
+            age_term=u.get("age_term", ""),
+            age_interval_ma=interval(u),
+            stack_basis=u.get("stack_basis", ""),
         )
         for u in manifest.get("units", [])
     )
@@ -1309,8 +1904,8 @@ def bedrock_rasters(model: GeologicalModel):
     return unit_index, thickness, ground, transform
 
 
-def unit_grid_of(model: GeologicalModel):
-    """``(grid (nz, ny, nx) of unit indices, origin (x, y, z), cell)`` from the voxel block."""
+def _voxel_fields(model: GeologicalModel, names):
+    """``({name: grid (nz, ny, nx)}, origin (x, y, z), cell)`` for unit-index cell arrays."""
 
     import pyvista as pv
 
@@ -1318,16 +1913,77 @@ def unit_grid_of(model: GeologicalModel):
         return None
     grid = pv.read(model.voxels)
     centres = np.asarray(grid.cell_centers().points, dtype=float)
-    unit_index = np.asarray(grid.cell_data["unit_index"], dtype=int)
     extent = model.manifest["extent"]
     cell = float(model.manifest["resolution"]["cell_m"])
     nx, ny, nz = (int(model.manifest["resolution"][k]) for k in ("nx", "ny", "nz"))
-    unit_grid = np.full((nz, ny, nx), len(model.units) - 1, dtype=int)
     ix = np.clip(((centres[:, 0] - extent["xmin"]) // cell).astype(int), 0, nx - 1)
     iy = np.clip(((centres[:, 1] - extent["ymin"]) // cell).astype(int), 0, ny - 1)
     iz = np.clip(((centres[:, 2] - extent["zmin"]) // cell).astype(int), 0, nz - 1)
-    unit_grid[iz, iy, ix] = unit_index
-    return unit_grid, (float(extent["xmin"]), float(extent["ymin"]), float(extent["zmin"])), cell
+    out = {}
+    for name in names:
+        if name not in grid.cell_data:
+            continue
+        unit_grid = np.full((nz, ny, nx), len(model.units) - 1, dtype=int)
+        unit_grid[iz, iy, ix] = np.asarray(grid.cell_data[name], dtype=int)
+        out[name] = unit_grid
+    return out, (float(extent["xmin"]), float(extent["ymin"]), float(extent["zmin"])), cell
+
+
+def unit_grid_of(model: GeologicalModel):
+    """``(grid (nz, ny, nx) of unit indices, origin (x, y, z), cell)`` from the voxel block."""
+
+    loaded = _voxel_fields(model, ["unit_index"])
+    if loaded is None or "unit_index" not in loaded[0]:
+        return None
+    return loaded[0]["unit_index"], loaded[1], loaded[2]
+
+
+def scenario_unit_grids(model: GeologicalModel):
+    """``([(scenario id, grid (nz, ny, nx))], origin, cell)``; an empty list for a model built
+    without alternative-assumption scenarios."""
+
+    scenarios = model.manifest.get("scenarios") or []
+    loaded = _voxel_fields(model, [scenario["field"] for scenario in scenarios])
+    if loaded is None:
+        return None
+    grids, origin, cell = loaded
+    return [(s["id"], grids[s["field"]]) for s in scenarios if s["field"] in grids], origin, cell
+
+
+def scenario_lookup(model: GeologicalModel):
+    """``lookup(eastings, northings, elevations) -> list[list[UnitSpec | None]]``: the unit each
+    alternative-assumption model puts at every point, empty lists when there are no scenarios."""
+
+    loaded = scenario_unit_grids(model)
+    if loaded is None or not loaded[0]:
+        return lambda e, n, z: [[] for _ in np.atleast_1d(e)]
+    grids, origin, cell = loaded
+
+    def lookup(eastings, northings, elevations):
+        out = []
+        for x, y, z in zip(
+            np.atleast_1d(eastings),
+            np.atleast_1d(northings),
+            np.atleast_1d(elevations),
+            strict=True,
+        ):
+            units = []
+            for _id, grid in grids:
+                index = _unit_at(
+                    grid,
+                    (origin[0], None, origin[1], None, origin[2]),
+                    cell,
+                    float(x),
+                    float(y),
+                    float(z),
+                )
+                units.append(
+                    model.units[index] if index is not None and index < len(model.units) else None
+                )
+            out.append(units)
+        return out
+
+    return lookup
 
 
 def unit_lookup(model: GeologicalModel):
