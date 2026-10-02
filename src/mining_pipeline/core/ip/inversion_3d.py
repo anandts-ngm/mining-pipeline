@@ -23,6 +23,7 @@ from .geometry import (
     ip_survey_from,
 )
 from .inversion import solve_models
+from .model_support import electrical_model_support
 from .quality import assess_readings, qc_summary
 from .readers import read_elrec_bin, receiver_file
 from .results import attach_fit, inversion_metadata
@@ -544,6 +545,7 @@ def _invert_lines_3d(
         "caveat": CAVEAT,
         "notes": notes,
     }
+    metadata["model_support"] = electrical_model_support(metadata).fields()
     metadata_path = scope_dir / f"{IP3D_SCOPE}_Inversion_Metadata_v01.json"
     metadata_path.write_text(
         json.dumps(metadata, indent=2, ensure_ascii=False, default=str) + "\n", encoding="utf-8"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -427,3 +428,75 @@ def test_missing_ip_preserves_the_dc_model_and_rendered_delivery(tmp_path):
     text = " ".join(" ".join(page.extract_text() for page in PdfReader(outputs[0]).pages).split())
     assert "IP: no usable observations; model unavailable" in text
     assert "IP inversion models: line DC_ONLY" in text
+
+
+def _shapefile_delivery(folder, line_id: str, chainage_step: float):
+    """A delivery whose stations arrive as a shapefile, chainage carried in the attributes."""
+
+    import geopandas as gpd
+    from shapely.geometry import Point
+
+    from tests.test_ip_survey import _write_line
+
+    _write_line(folder, line_id, with_image=False)
+    (folder / f"{line_id}_point.xlsx").unlink()
+    x = 600_000.0 + np.arange(-100.0, 401.0, 50.0)
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"Station": np.arange(len(x)) * chainage_step - 100.0, "Z": 1000.0},
+        geometry=[Point(value, 5_000_000.0) for value in x],
+        crs=32649,
+    ).to_file(folder / f"{line_id}_point.shp")
+    return folder
+
+
+def test_a_station_shapefile_differing_only_in_its_sidecars_is_a_different_acquisition(tmp_path):
+    """Same geometry bytes, different chainage in the .dbf: that is not a duplicate delivery."""
+
+    import shutil
+
+    from mining_pipeline.core.ip.survey import discover_ip_lines
+
+    one = _shapefile_delivery(tmp_path / "one", "T1", 50.0)
+    two = tmp_path / "two"
+    shutil.copytree(one, two)
+    _shapefile_delivery(tmp_path / "rewrite", "T1", 100.0)
+    for suffix in (".shp", ".shx", ".dbf", ".prj", ".cpg"):
+        source = tmp_path / "rewrite" / f"T1_point{suffix}"
+        if source.is_file():
+            shutil.copyfile(source, two / source.name)
+    shutil.rmtree(tmp_path / "rewrite")
+    assert (one / "T1_point.shp").read_bytes() == (two / "T1_point.shp").read_bytes()
+    assert (one / "T1_point.dbf").read_bytes() != (two / "T1_point.dbf").read_bytes()
+
+    with pytest.raises(ValueError, match="Different acquisitions"):
+        discover_ip_lines(tmp_path)
+
+
+def test_an_exact_copy_of_a_shapefile_delivery_is_still_one_acquisition(tmp_path):
+    import shutil
+
+    from mining_pipeline.core.ip.survey import discover_ip_lines
+
+    one = _shapefile_delivery(tmp_path / "one", "T1", 50.0)
+    shutil.copytree(one, tmp_path / "two")
+    assert [delivery.line_id for delivery in discover_ip_lines(tmp_path)] == ["T1"]
+
+
+def test_station_shapefile_sidecars_are_recorded_as_station_coordinates(tmp_path):
+    import json
+
+    from mining_pipeline.core.ip.survey import build_ip_line_support
+
+    folder = _shapefile_delivery(tmp_path / "raw", "T1", 50.0)
+    support = build_ip_line_support(
+        folder, tmp_path / "out", data_prefix="Test", target_epsg=32649, station_source_crs=32649
+    )
+    assert support is not None and support.manifest is not None
+    sources = json.loads(support.manifest.read_text(encoding="utf-8"))["sources"]
+    roles = {
+        Path(item["file"]).suffix.casefold(): item["role"]
+        for item in sources
+        if "_point" in item["file"]
+    }
+    assert {".shp", ".dbf", ".prj"} <= set(roles)
+    assert set(roles.values()) == {"station coordinates"}

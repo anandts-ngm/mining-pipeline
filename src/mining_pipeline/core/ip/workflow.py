@@ -12,6 +12,7 @@ import numpy as np
 from .contracts import InversionSettings, IpInversionSupport, LineInversion
 from .geometry import chainage_mapper
 from .inversion_2d import CELL_LAYER, IP_INVERSION_SUFFIX, LINE_LAYER, ZONE_LAYER, invert_line
+from .model_support import electrical_model_support
 from .readers import read_elrec_bin, receiver_file
 from .storage import MANIFEST, publish_collection, verify_collection
 
@@ -201,6 +202,11 @@ def _invert_delivered_lines(
                 ],
                 "chargeable_zones": int(len(result.zones)),
                 "chargeable_threshold_mv_v": result.metadata["chargeable_zones"]["threshold_mv_v"],
+                **{
+                    key: value
+                    for key, value in electrical_model_support(result.metadata).fields().items()
+                    if key != "decision_basis"
+                },
                 "geometry": LineString(list(zip(*mapper(chain)[:2], strict=True))),
             }
         )

@@ -353,3 +353,21 @@ def test_campaign_identity_checked_after_competing_publication(tmp_path, monkeyp
     current = storage.verify_collection(output / "inversion" / "IP_2D")
     assert current["prefix"] == "Other"
     assert set(current["files"]) == {"b.dat"}
+
+
+@pytest.mark.parametrize("ids", [["A-B", "A_B"], ["ZN L1", "ZN-L1"], ["--", "B"]])
+def test_line_ids_that_share_a_file_token_are_refused_before_any_write(tmp_path, writer_stub, ids):
+    """Two acquisitions must never share products; one with no usable token has no file name."""
+
+    output = tmp_path / "output"
+    with pytest.raises(ValueError, match="collide in output filenames"):
+        _write(_support(tmp_path, ids), output)
+    assert not output.exists() or not any(output.rglob("*_Metadata_v01.json"))
+
+
+def test_a_line_id_with_spaces_round_trips_through_the_loader(tmp_path, writer_stub):
+    output = tmp_path / "output"
+    _write(_support(tmp_path, ["ZN L9", "ZN-L8"]), output)
+    loaded = workflow.load_ip_inversion(output, "Test")
+    assert loaded is not None
+    assert sorted(item.line_id for item in loaded.lines) == ["ZN L9", "ZN-L8"]

@@ -104,6 +104,7 @@ _COLLAR_COLUMNS = (
     "end_northing",
     "target_intercept_from_m",
     "target_intercept_to_m",
+    "target_intercept_truncated",
     "target_rationale",
     "expected_mineralization",
     "section_line",
@@ -396,6 +397,18 @@ def propose_infill_points(
     )
 
 
+def intercept_description(collar) -> str:
+    """The planned downhole interval in words, saying when the assumed body outruns the hole."""
+
+    text = (
+        f"{float(collar.target_intercept_from_m):.0f}-"
+        f"{float(collar.target_intercept_to_m):.0f} m downhole"
+    )
+    if bool(getattr(collar, "target_intercept_truncated", False)):
+        text += "; the assumed body continues past the planned end of hole"
+    return text
+
+
 def propose_drill_collars(
     trenches: gpd.GeoDataFrame,
     targets: gpd.GeoDataFrame,
@@ -440,8 +453,13 @@ def propose_drill_collars(
         trace = LineString([(collar.x, collar.y), (end_easting, end_northing)])
         if not boundary.covers(collar) or not boundary.covers(trace):
             continue
-        intercept_from = standoff_m / math.cos(math.radians(abs(dip_deg)))
-        intercept_to = min(depth, intercept_from + anomaly_width)
+        # The provisional body spans the horizontal interval [standoff, standoff + width] ahead
+        # of the collar; a hole at this dip crosses it over downhole lengths scaled by
+        # 1 / cos(dip) at both ends. Adding the horizontal width downhole would understate it.
+        secant = 1.0 / math.cos(math.radians(abs(dip_deg)))
+        intercept_from = standoff_m * secant
+        intercept_end = horizontal_reach * secant
+        intercept_to = min(depth, intercept_end)
         rows.append(
             {
                 "drill_hole_id": f"SC-{len(rows) + 1:02d}",
@@ -456,6 +474,7 @@ def propose_drill_collars(
                 "end_northing": round(end_northing, 1),
                 "target_intercept_from_m": round(intercept_from, 0),
                 "target_intercept_to_m": round(intercept_to, 0),
+                "target_intercept_truncated": bool(intercept_end > depth),
                 "target_rationale": str(trench["reason_for_trench"]),
                 "expected_mineralization": str(trench["expected_mineralization"]),
                 "section_line": trench["trench_id"],

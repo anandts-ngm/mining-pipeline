@@ -191,3 +191,183 @@ def test_the_written_products_carry_the_ranking_and_its_reasoning(tmp_path):
     assert "evidence lines agree" in frame.iloc[0]["rationale"]
     # The method statement travels with the product, not only in the code.
     assert "deliberately not produced" in result.metadata["ranking"]
+
+
+def test_breadth_of_agreement_picks_the_site_before_intensity_does():
+    """In one connected cluster a three-line cell outranks two louder two-line neighbours."""
+
+    shape = (5, 8)
+    magnetic, ferric, geochemical = (np.zeros(shape) for _ in range(3))
+    # Cluster A, one connected run on row 2: a weak cell where all three lines agree beside two
+    # loud cells where only magnetics and ferric oxide do.
+    magnetic[2, 1] = ferric[2, 1] = geochemical[2, 1] = 1.5
+    magnetic[2, 2:4] = ferric[2, 2:4] = 10.0
+    # Cluster B, separate: two loud two-line cells and nothing broader.
+    magnetic[0, 6:8] = ferric[0, 6:8] = 10.0
+    distance = np.full(shape, 5.0)
+
+    rows, agree, _spoke = st.rank_targets(
+        magnetic=magnetic,
+        ferric=ferric,
+        geochemical=geochemical,
+        sample_distance=distance,
+        grid=(0.0, 0.0, 80.0, 50.0, 10.0),
+        magnetic_fence=1.0,
+        ferric_fence=1.0,
+        geochemical_fence=1.0,
+    )
+
+    assert int(agree[2, 1]) == 3
+    first, second = rows[0], rows[1]
+    assert first["lines_agreeing"] == 3
+    assert (first["easting"], first["northing"]) == (15.0, 25.0)
+    assert second["lines_agreeing"] == 2 and second["northing"] == 45.0
+
+
+def _noisy_magnetic_raster(path, hot_cells):
+    """A field with measurement noise, so its background has a spread a fence can be set on."""
+
+    values = np.random.default_rng(7).normal(1.0, 0.05, (N, N)).astype("float32")
+    for row, column in hot_cells:
+        values[row - 1 : row + 2, column - 1 : column + 2] = 50.0
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        width=N,
+        height=N,
+        count=1,
+        dtype="float32",
+        crs=f"EPSG:{EPSG}",
+        transform=from_origin(LEFT, TOP, CELL, CELL),
+        nodata=-9999.0,
+    ) as sink:
+        sink.write(values, 1)
+    return path
+
+
+def _index_raster(path, value=0.3):
+    """A ferric-index raster that saw the whole grid and found only background."""
+
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        width=N,
+        height=N,
+        count=1,
+        dtype="float32",
+        crs=f"EPSG:{EPSG}",
+        transform=from_origin(LEFT, TOP, CELL, CELL),
+        nodata=-9999.0,
+    ) as sink:
+        sink.write(np.full((N, N), value, dtype="float32"), 1)
+    return path
+
+
+def _site(table, row, column):
+    near = (abs(table["easting"] - (LEFT + (column + 0.5) * CELL)) <= 2 * CELL) & (
+        abs(table["northing"] - (TOP - (row + 0.5) * CELL)) <= 2 * CELL
+    )
+    assert near.any(), "no target near the coincidence"
+    return table[near].iloc[0]
+
+
+def test_imagery_that_looked_and_saw_background_is_a_line_that_spoke(tmp_path):
+    """A ferric polygon is only the anomaly; the index raster says where the imagery looked."""
+
+    magnetic = _noisy_magnetic_raster(tmp_path / "mag.tif", hot_cells=[(20, 20)])
+    ferric = _ferric(tmp_path / "ferric.gpkg", cells=[(5, 5)])
+    samples = _samples(tmp_path / "samples.gpkg", cells=[(20, 20)])
+
+    def fuse(output, support=()):
+        return st.write_sample_targets(
+            output,
+            data_prefix="XV022905_Test",
+            target_epsg=EPSG,
+            magnetic_raster=magnetic,
+            ferric_polygons=ferric,
+            sample_points=samples,
+            cell_m=CELL,
+            ferric_support=support,
+        )
+
+    silent = fuse(tmp_path / "silent")
+    spoke = fuse(tmp_path / "spoke", (_index_raster(tmp_path / "index.tif"),))
+
+    # Without a footprint the ground outside the anomaly says nothing either way.
+    assert _site(silent.table, 20, 20)["lines_available"] == 2
+    # With it, the imagery looked there and found background: two of three, not two of two.
+    site = _site(spoke.table, 20, 20)
+    assert (site["lines_agreeing"], site["lines_available"]) == (2, 3)
+    assert "ferric oxide" in spoke.metadata["support"]
+
+
+def test_equivalent_sources_in_another_crs_place_the_same_targets(tmp_path):
+    """Bounds, buffers and grids are all taken in the project CRS, whatever a source declares."""
+
+    bodies = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"doi_constrained_fraction": [0.9]},
+        geometry=[_cell_polygon(18, 18, 5)],
+        crs=f"EPSG:{EPSG}",
+    )
+    native = {
+        "magnetic_bodies": tmp_path / "bodies.gpkg",
+        "ferric_polygons": _ferric(tmp_path / "ferric.gpkg", cells=[(19, 19)]),
+        "sample_points": _samples(tmp_path / "samples.gpkg", cells=[(20, 20)]),
+    }
+    bodies.to_file(native["magnetic_bodies"], layer="magnetic_body")
+    foreign = {}
+    for name, path in native.items():
+        frame = gpd.read_file(path)
+        foreign[name] = tmp_path / f"wgs84_{path.name}"
+        frame.to_crs(epsg=4326).to_file(foreign[name], driver="GPKG")
+
+    common = {"data_prefix": "T", "target_epsg": EPSG, "cell_m": CELL}
+    expected = st.write_sample_targets(tmp_path / "native", **native, **common).table
+    actual = st.write_sample_targets(tmp_path / "foreign", **foreign, **common).table
+
+    assert len(expected) and len(actual) == len(expected)
+    for column in ("lines_agreeing", "lines_available"):
+        assert actual[column].tolist() == expected[column].tolist()
+    assert np.allclose(actual["easting"], expected["easting"], atol=CELL)
+    assert np.allclose(actual["northing"], expected["northing"], atol=CELL)
+
+
+def test_a_concave_licence_proposes_nothing_in_its_notch(tmp_path):
+    """The licence clips the final sites, not only the box drawn around it."""
+
+    # An L-shaped licence: the north-east quarter of the grid is outside it.
+    notch_row, notch_column = 8, 32
+    licence = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        geometry=[
+            Polygon(
+                [
+                    (LEFT, BOTTOM),
+                    (RIGHT, BOTTOM),
+                    (RIGHT, TOP - 20 * CELL),
+                    (LEFT + 20 * CELL, TOP - 20 * CELL),
+                    (LEFT + 20 * CELL, TOP),
+                    (LEFT, TOP),
+                ]
+            )
+        ],
+        crs=f"EPSG:{EPSG}",
+    )
+    result = st.write_sample_targets(
+        tmp_path / "out",
+        data_prefix="T",
+        target_epsg=EPSG,
+        magnetic_raster=_noisy_magnetic_raster(
+            tmp_path / "mag.tif", hot_cells=[(notch_row, notch_column), (30, 10)]
+        ),
+        ferric_polygons=_ferric(
+            tmp_path / "ferric.gpkg", cells=[(notch_row, notch_column), (30, 10)]
+        ),
+        boundary=licence,
+        cell_m=CELL,
+    )
+
+    sites = gpd.points_from_xy(result.table["easting"], result.table["northing"])
+    assert len(result.table) >= 1
+    assert all(licence.geometry.iloc[0].covers(point) for point in sites)

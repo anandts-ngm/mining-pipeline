@@ -215,37 +215,50 @@ def _geology_layer(
 def _ip_layers(
     deliverables: Path, voxels: VoxelGrid, *, data_prefix: str
 ) -> tuple[list[EvidenceVolume], list[dict]]:
-    from mining_pipeline.core.ip.storage import read_collection
+    """One evidence layer per decision-eligible inverted line.
 
-    with read_collection(deliverables, data_prefix, "2D") as scope:
-        return _ip_layers_in_collection(scope, voxels, data_prefix=data_prefix)
+    A line whose inversion missed its fit or lost its requested DOI measures nothing a
+    coincidence count may rely on, so it contributes neither presence nor support; its facts
+    entry says why it was left out.
+    """
 
-
-def _ip_layers_in_collection(
-    deliverables: Path, voxels: VoxelGrid, *, data_prefix: str
-) -> tuple[list[EvidenceVolume], list[dict]]:
     import geopandas as gpd
-    import pandas as pd
 
-    package = deliverables / f"{data_prefix}_Phase11_IP_Inversion_v01.gpkg"
-    if not package.is_file():
-        return [], []
-    lines = gpd.read_file(package, layer="ip_inversion_line")
+    from mining_pipeline.core.ip.inversion_2d import LINE_LAYER
+    from mining_pipeline.core.ip.model_support import electrical_model_support
+    from mining_pipeline.core.ip.storage import read_collection
+    from mining_pipeline.core.ip.workflow import load_ip_inversion
+
+    with read_collection(deliverables, data_prefix, "2D"):
+        support = load_ip_inversion(deliverables, data_prefix)
+        if support is None or support.geopackage is None:
+            return [], []
+        lines = gpd.read_file(support.geopackage, layer=LINE_LAYER).set_index("line_id")
     eastings, northings, _elevations = voxels.centres()
     east_lo, east_hi = eastings.min() - voxels.cell, eastings.max() + voxels.cell
     north_lo, north_hi = northings.min() - voxels.cell, northings.max() + voxels.cell
 
     layers: list[EvidenceVolume] = []
     facts: list[dict] = []
-    for _, line in lines.iterrows():
-        stem = str(line["line_id"]).replace("-", "_")
-        model = pd.read_parquet(
-            deliverables / f"{data_prefix}_Phase11_IP_Inversion_{stem}_Model_v01.parquet"
-        )
+    for inverted in support.lines:
+        line = lines.loc[inverted.line_id]
+        state = electrical_model_support(inverted.metadata)
+        model = inverted.cells
         inside = model["easting"].between(east_lo, east_hi) & model["northing"].between(
             north_lo, north_hi
         )
         if not inside.any():
+            continue
+        if not state.eligible:
+            facts.append(
+                {
+                    "line_id": inverted.line_id,
+                    "decision_use": state.decision_use,
+                    "fit_status": state.fit_status,
+                    "doi_state": state.doi_state,
+                    "excluded": state.decision_basis,
+                }
+            )
             continue
         model = model[inside]
         coordinates = np.asarray(line.geometry.coords, dtype=float)
@@ -274,7 +287,7 @@ def _ip_layers_in_collection(
         present[xi, yi, zi] = True
 
         layer = section_layer(
-            f"IP {line['line_id']}",
+            f"IP {inverted.line_id}",
             present,
             grid=voxels,
             line_easting=coordinates[:, 0],
@@ -285,7 +298,7 @@ def _ip_layers_in_collection(
         layers.append(layer)
         facts.append(
             {
-                "line_id": str(line["line_id"]),
+                "line_id": inverted.line_id,
                 "array": str(line["array"]),
                 "readings": int(line["readings"]),
                 "chargeable_threshold_mv_v": threshold,
@@ -293,6 +306,9 @@ def _ip_layers_in_collection(
                 "corridor_half_width_m": voxels.cell / 2.0,
                 "supported_cells": int(layer.support.sum()),
                 "chargeable_cells": int(layer.present.sum()),
+                "decision_use": state.decision_use,
+                "fit_status": state.fit_status,
+                "doi_state": state.doi_state,
             }
         )
     return layers, facts

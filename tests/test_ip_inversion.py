@@ -236,6 +236,9 @@ def inverted(tmp_path_factory):
 
 def test_inversion_recovers_the_chargeable_block_and_writes_its_products(inverted):
     import fiona
+    import geopandas as gpd
+
+    from mining_pipeline.core.ip.model_support import electrical_model_support
 
     result, out, _stations = inverted
     assert result is not None and len(result.lines) == 1
@@ -271,6 +274,12 @@ def test_inversion_recovers_the_chargeable_block_and_writes_its_products(inverte
         most_conductive["resistivity_ohm_m"].median()
     )
     assert len(line.zones) >= 1 and line.zones.iloc[0]["zone_id"].startswith("T1-IP")
+    support = electrical_model_support(line.metadata)
+    assert line.metadata["model_support"] == support.fields()
+    assert set(line.zones["decision_use"]) == {support.decision_use}
+    line_layer = gpd.read_file(result.geopackage, layer="ip_inversion_line")
+    assert line_layer.loc[0, "decision_use"] == support.decision_use
+    assert line_layer.loc[0, "fit_status"] == support.fit_status
     assert {p.name for p in result.outputs} == {
         "XV_Test_Phase11_IP_Inversion_T1_Model_v01.parquet",
         "XV_Test_Phase11_IP_Inversion_T1_Data_v01.parquet",
@@ -302,6 +311,7 @@ def test_sheets_project_layers_and_proposal_columns_read_the_inversion(inverted)
     import geopandas as gpd
     from shapely.geometry import Point
 
+    from mining_pipeline.core.ip.model_support import electrical_model_support
     from mining_pipeline.products import magnetic_atlas_qc as qc
     from mining_pipeline.products import magnetic_followup, pdf_map
     from mining_pipeline.products import magnetics as magnetic_products
@@ -341,12 +351,23 @@ def test_sheets_project_layers_and_proposal_columns_read_the_inversion(inverted)
         "nearest_ip_zone_depth_m",
         "nearest_ip_zone_mv_v",
     ]
-    assert tagged.iloc[0]["nearest_ip_zone"] == zone["zone_id"] and tagged.iloc[0][
-        "nearest_ip_zone_distance_m"
-    ] == pytest.approx(40.0, abs=0.2)
     assert tagged.iloc[1]["nearest_ip_zone"] == ""
     notes = magnetic_followup._ip_zone_notes(tagged, None)
-    assert len(notes) == 1 and notes[0].startswith("scout hole MSC-01: inverted chargeable zone")
+    # Ten iterations is a short fixture; whether it reaches the fit target decides whether its
+    # zone may be cited beside a collar. Both outcomes are checked against the line's own record.
+    if electrical_model_support(result.lines[0].metadata).eligible:
+        assert tagged.iloc[0]["nearest_ip_zone"] == zone["zone_id"] and tagged.iloc[0][
+            "nearest_ip_zone_distance_m"
+        ] == pytest.approx(40.0, abs=0.2)
+        assert len(notes) == 1 and notes[0].startswith(
+            "scout hole MSC-01: inverted chargeable zone"
+        )
+        assert magnetic_followup._ip_support_notes(result) == []
+    else:
+        assert tagged.iloc[0]["nearest_ip_zone"] == "" and notes == []
+        assert magnetic_followup._ip_support_notes(result)[0].startswith(
+            "IP line T1 not used for proposals"
+        )
 
 
 def test_chargeable_zones_group_contiguous_columns_inside_the_doi():

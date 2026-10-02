@@ -288,3 +288,39 @@ def test_a_body_with_a_tight_band_carries_no_such_flag(tmp_path):
 
     # BODY spans 23.14 to 77.81 Mm3, a factor of 3.4 - a real range, not a merge.
     assert "Not separable at this threshold" not in _text(result.path)
+
+
+def test_a_diagnostic_only_target_is_marked_and_yields_its_detail_sheet_to_usable_ones(tmp_path):
+    """A failed model's large blob must not take the detail sheet a decision-grade body needs."""
+
+    failed = {
+        **BODY,
+        "target_id": "IP3D-01",
+        "volume_m3": 9.0e9,
+        "decision_use": "diagnostic_only",
+        "decision_basis": "DC fit ITERATION_LIMIT. Drawn for diagnosis, not for decisions.",
+    }
+    usable = {**BODY, "decision_use": "not_assessed"}
+    failed_zone = {**ZONE, "target_id": "ZN-L8-IP01", "line_id": "ZN-L8"}
+    failed_zone["decision_use"] = "diagnostic_only"
+
+    result = target_report.write_target_report(
+        tmp_path / "targets.pdf",
+        title="T",
+        subtitle="S",
+        bodies=[failed, usable],
+        zones=[failed_zone, ZONE],
+        detail_limit=1,
+    )
+
+    assert result.detail_sheets == ("B02-SCALAR-03",)
+    text = _text(result.path)
+    assert "IP3D-01 *" in text and "ZN-L8-IP01 *" in text
+    assert "ZN-L6-IP01 *" not in text and "B02-SCALAR-03 *" not in text
+    assert "* Diagnostic only: the inversion behind this target" in text
+
+    both = target_report.write_target_report(
+        tmp_path / "both.pdf", title="T", subtitle="S", bodies=[failed, usable], detail_limit=2
+    )
+    assert both.detail_sheets == ("B02-SCALAR-03", "IP3D-01")
+    assert "Diagnostic only, not a drill target. DC fit ITERATION_LIMIT" in _text(both.path)

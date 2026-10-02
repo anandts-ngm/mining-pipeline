@@ -1745,6 +1745,14 @@ def interpret_sample_targets(
     samples: Path | None = typer.Option(
         None, "--samples", help="Element points from `interpret sample-elements`."
     ),
+    magnetic_support: list[Path] | None = typer.Option(
+        None,
+        "--magnetic-support",
+        help=(
+            "Where the magnetic survey looked: coverage polygons or a gridded raster "
+            "(repeatable). Without it, ground outside the bodies is silent, not background."
+        ),
+    ),
     cell: float = typer.Option(25.0, "--cell", help="Working cell, metres."),
     output: Path | None = typer.Option(
         None, "--output", help="Defaults to <interpretation root>/sample_targets."
@@ -1762,6 +1770,13 @@ def interpret_sample_targets(
             boundary, _dem = resolve_registered_support(cfg, register)
         except Exception:  # noqa: BLE001 - the fusion is still meaningful without a boundary
             boundary = None
+        # `interpret ferric-oxide` writes its index rasters beside the anomaly polygons, and they
+        # are where the imagery looked; reading them keeps background from passing for silence.
+        ferric_support = (
+            tuple(sorted(ferric.parent.glob(f"{ferric.stem.removesuffix('_Anomalies')}_*.tif")))
+            if ferric is not None
+            else ()
+        )
         result = write_sample_targets(
             output or cfg.interpretation_root / "sample_targets",
             data_prefix=cfg.data_prefix,
@@ -1772,6 +1787,8 @@ def interpret_sample_targets(
             sample_points=samples,
             boundary=boundary,
             cell_m=cell,
+            ferric_support=ferric_support,
+            magnetic_support=tuple(magnetic_support or ()),
         )
     except (OSError, ValueError, KeyError) as exc:
         typer.secho(str(exc), fg="red", err=True)
@@ -1779,6 +1796,8 @@ def interpret_sample_targets(
 
     lines = ", ".join(result.lines_available) or "none"
     typer.secho(f"{len(result.table)} target(s) from evidence lines: {lines}", fg="green")
+    for name, basis in result.metadata["support"].items():
+        typer.echo(f"  {name} support: {basis}")
     typer.echo(f"  where all three agree: {result.metadata['targets_three_line']}")
     typer.echo(f"  on ground not yet sampled: {result.metadata['targets_on_unsampled_ground']}")
     for row in result.table.head(10).itertuples():

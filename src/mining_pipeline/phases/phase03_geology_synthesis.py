@@ -37,6 +37,7 @@ from mining_pipeline.core.interpretation.deposit_models import (
     deposit_model_total,
     score_deposit_models,
 )
+from mining_pipeline.core.interpretation.score_stability import deposit_model_stability
 from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
 from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.engine.storage.evidence_manifest import (
@@ -2014,6 +2015,12 @@ class Phase03GeologySynthesis(Phase):
         for model, _conf in DEPOSIT_MODELS:
             total[model] = deposit_model_total(scored[model])
         rows.append(total)
+        # The shares and points are expert priors. How often each model still leads when they
+        # are redrawn says whether the lead is earned by evidence or by the chosen numbers.
+        leads = deposit_model_stability(
+            self._criterion_evidence(), observed_elements=self._observed_elements()
+        )
+        rows.append({"criterion": "Leads in redrawn weightings (share)", **leads})
         return rows
 
     def _support_availability_rows(self, ctx: RunContext) -> list[dict[str, object]]:

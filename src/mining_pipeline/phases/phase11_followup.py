@@ -664,8 +664,7 @@ class Phase11Followup(Phase):
                                 ),
                                 (
                                     "Expected intercept",
-                                    f"{collar.target_intercept_from_m:.0f}-"
-                                    f"{collar.target_intercept_to_m:.0f} m downhole",
+                                    followup_planning.intercept_description(collar),
                                 ),
                                 ("Target", str(collar.target_rationale)),
                                 (

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -169,17 +169,19 @@ def score_deposit_models(
     evidence: Sequence[CriterionEvidence],
     *,
     observed_elements: Sequence[str] = (),
+    affinities: Mapping[str, Mapping[str, float]] = DEPOSIT_MODEL_CRITERION_AFFINITY,
 ) -> dict[str, tuple[DepositModelCriterionScore, ...]]:
     """Score every candidate model against the rubric using only assembled evidence.
 
     Deterministic and reproducible: the same evidence always yields the same matrix. A criterion
     with no evidence is reported as missing at zero rather than estimated, so an unscored model is
-    visibly unscored instead of quietly averaged.
+    visibly unscored instead of quietly averaged. ``affinities`` exists so the rubric's own
+    expert shares can be perturbed to measure how much the outcome depends on them.
     """
 
     measured = {value.strip().casefold() for value in observed_elements if value.strip()}
     scored: dict[str, tuple[DepositModelCriterionScore, ...]] = {}
-    for model, affinity in DEPOSIT_MODEL_CRITERION_AFFINITY.items():
+    for model, affinity in affinities.items():
         rows: list[DepositModelCriterionScore] = []
         for item in evidence:
             share = affinity.get(item.criterion_id, 0.0)

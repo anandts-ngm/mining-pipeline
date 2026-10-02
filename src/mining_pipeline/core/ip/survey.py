@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from mining_pipeline.core.datasets.files import dataset_files, dataset_sha256
 from mining_pipeline.core.spatial import vector_io
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -59,8 +60,6 @@ class IpLineDelivery:
 
     @property
     def source_files(self) -> tuple[Path, ...]:
-        from mining_pipeline.core.datasets.files import dataset_files
-
         return tuple(
             member
             for path in (
@@ -287,7 +286,7 @@ def discover_ip_lines(root) -> tuple[IpLineDelivery, ...]:
             raise ValueError(f"Ambiguous station assignment for receiver file {raw}")
         identity = (
             _sha256(raw) if raw is not None else None,
-            _sha256(stations),
+            dataset_sha256(stations),
             _sha256(table) if table is not None else None,
         )
         previous = seen.get(line_id.casefold())
@@ -781,14 +780,16 @@ def _raw_facts(delivery: IpLineDelivery) -> dict[str, Any]:
 
 
 def _source_role(path: Path, delivery: IpLineDelivery) -> str:
-    if path == delivery.readings:
-        return "delivered inverted model table (block centres)"
-    if path == delivery.stations:
-        return "station coordinates"
-    if path == delivery.topography:
-        return "topography along the line"
-    if path == delivery.raw_binary:
-        return "receiver raw file"
+    """The role of a source file, sidecars included: a .dbf carries the station's chainage."""
+
+    for source, role in (
+        (delivery.readings, "delivered inverted model table (block centres)"),
+        (delivery.stations, "station coordinates"),
+        (delivery.topography, "topography along the line"),
+        (delivery.raw_binary, "receiver raw file"),
+    ):
+        if source is not None and path in dataset_files(source):
+            return role
     return "delivered inverted section (image)"
 
 

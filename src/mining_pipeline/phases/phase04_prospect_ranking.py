@@ -11,6 +11,7 @@ from shapely.geometry.base import BaseGeometry
 from mining_pipeline.core.datasets import naming, registers
 from mining_pipeline.core.datasets.run_artifacts import sha256_file
 from mining_pipeline.core.geochemistry import geochem_grid
+from mining_pipeline.core.interpretation import score_stability
 from mining_pipeline.core.interpretation.deposit_models import DEPOSIT_MODELS
 from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
 from mining_pipeline.core.spatial import vector_io
@@ -21,9 +22,11 @@ from mining_pipeline.products import prospect_maps
 # Preliminary-prospect status stamp (invariant #8: never ore proof).
 PROSPECT_VALIDATION = "Preliminary — not ore proof"
 PROSPECT_LIMITATION = (
-    "Desktop evidence-scored prospect; requires field/lab validation (drone/recon/sampling)"
+    "Desktop evidence-scored prospect on expert-assigned heuristic weights, not calibrated "
+    "against outcomes; requires field/lab validation (drone/recon/sampling)"
 )
 PHASE04_DESKTOP_MATRIX_LABEL = "Phase-4 guide §6 desktop 8-criterion matrix"
+_STABILITY_NAME = "{}_Prospect_Rank_Stability.csv"
 
 # Phase-4 guide §6 desktop scoring matrix — 8 weighted criteria summing to 100. The repository
 # retains this exact implementation as the automated candidate generator and legacy regression
@@ -106,7 +109,9 @@ _PROSPECT_COLUMNS: list[str] = [
     "mean_score",
     "centroid_E",
     "centroid_N",
+    "peak_grid_id",
     *_SCORE_COLS,
+    "cluster_criteria",
     "dist_fault_m",
     "dist_dyke_m",
     "dist_occ_m",
@@ -135,7 +140,9 @@ _PROSPECT_PROPS: dict[str, str] = {
     "mean_score": "float",
     "centroid_E": "float",
     "centroid_N": "float",
+    "peak_grid_id": "str:16",
     **dict.fromkeys(_SCORE_COLS, "int"),
+    "cluster_criteria": "str:128",
     "dist_fault_m": "float",
     "dist_dyke_m": "float",
     "dist_occ_m": "float",
@@ -161,7 +168,9 @@ _RANKING_TABLE_COLUMNS = [
     "area_ha",
     "max_score",
     "mean_score",
+    "peak_grid_id",
     *_SCORE_COLS,
+    "cluster_criteria",
     "dominant_deposit_model",
     "model_confidence",
     "validation_priority",
@@ -1080,6 +1089,13 @@ class Phase04ProspectRanking(Phase):
                 else f"{ctx.config.project.data_prefix_code}-PSP"
             )
             r["candidate_id"] = f"{prefix}-{i:04d}"
+        members = [row.pop("_member_scores") for row in prospects]
+        if prospects:
+            stability = pdir / "03_Scoring_Matrix" / _STABILITY_NAME.format(cfg.data_prefix)
+            for path in score_stability.write_prospect_rank_stability(
+                prospects, members, _SCORE_COLS, classify=classify, destination=stability
+            ):
+                result.add_output(path)
 
         # write the prospect polygons gpkg (02)
         prospect_path = (
@@ -1352,10 +1368,16 @@ class Phase04ProspectRanking(Phase):
                 "centroid_E": round(rep.x, 1),
                 "centroid_N": round(rep.y, 1),
             }
+            # The breakdown is the peak cell's own, so it sums to the shown score; per-criterion
+            # cluster maxima would add up cells that never co-occur. Ties: lowest grid id.
+            peak = members.sort_values(["score", "grid_id"], ascending=[False, True]).iloc[0]
+            row["peak_grid_id"] = str(peak["grid_id"])
             for key, _w, _a in PROSPECT_CRITERIA:
-                # the cells already carry the correct per-criterion points (graded for
-                # model_fit/confidence); the prospect takes the best member cell's value
-                row[f"score_{key}"] = int(members[f"score_{key}"].max())
+                row[f"score_{key}"] = int(peak[f"score_{key}"])
+            row["cluster_criteria"] = ",".join(
+                key for key, _w, _a in PROSPECT_CRITERIA if int(members[f"score_{key}"].max()) > 0
+            )
+            row["_member_scores"] = members[_SCORE_COLS].to_numpy(float)
             # nearest-feature distances (from the cluster geometry)
             one = pd.DataFrame({"geometry": [geom]})
             one_gdf = gpd.GeoDataFrame(one, geometry="geometry", crs=f"EPSG:{epsg}")  # ty: ignore[no-matching-overload]
@@ -1371,7 +1393,8 @@ class Phase04ProspectRanking(Phase):
     def _interpret(self, row: dict) -> dict:
         """Deposit-model wiring + interpretive text for a prospect row (v9 §04 step 5 / guide §6.7)."""
         self._model_wired = True
-        present_crit = [k for k, _w, _a in PROSPECT_CRITERIA if row.get(f"score_{k}", 0) > 0]
+        # The interpretation reads every criterion scored anywhere in the prospect, not the peak's.
+        present_crit = [key for key in str(row.get("cluster_criteria") or "").split(",") if key]
         interp = (
             "Structural/alteration + geochem/occurrence target"
             if {"geology", "structure", "geochem", "occurrence"} & set(present_crit)
@@ -2291,12 +2314,14 @@ class Phase04ProspectRanking(Phase):
                 f"(confidence {prospect.get('model_confidence', 'unstated')})"
             )
 
-            document.add_heading("Score by evidence group", level=3)
+            peak_cell = prospect.get("peak_grid_id") or "the peak cell"
+            document.add_heading(f"Score by evidence group, at {peak_cell}", level=3)
             table = document.add_table(rows=1, cols=4)
             table.style = "Light Grid Accent 1"
             header = table.rows[0].cells
             for index, title in enumerate(("Criterion", "Score", "Max", "Scored on")):
                 header[index].text = title
+            elsewhere = set(str(prospect.get("cluster_criteria") or "").split(","))
             for criterion, weight, _default in PROSPECT_CRITERIA:
                 cells = table.add_row().cells
                 scored = prospect.get(f"score_{criterion}", 0)
@@ -2304,12 +2329,16 @@ class Phase04ProspectRanking(Phase):
                 cells[1].text = str(scored)
                 cells[2].text = str(weight)
                 cells[3].text = (
-                    "evidence present"
+                    f"evidence present at {peak_cell}"
                     if scored
                     else (
-                        "no evidence at this prospect"
-                        if self._criteria_available.get(criterion)
-                        else "criterion has no evidence source in this run"
+                        "present elsewhere in the prospect, not at its peak cell"
+                        if criterion in elsewhere
+                        else (
+                            "no evidence at this prospect"
+                            if self._criteria_available.get(criterion)
+                            else "criterion has no evidence source in this run"
+                        )
                     )
                 )
 

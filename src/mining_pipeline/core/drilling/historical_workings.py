@@ -169,15 +169,9 @@ _HISTORICAL_PATH = re.compile(
 
 
 def _file_digest(path: Path) -> str:
-    from mining_pipeline.core.datasets.fingerprints import sha256_file, sha256_value
-    from mining_pipeline.core.spatial.vector_io import dataset_files
+    from mining_pipeline.core.datasets.files import dataset_sha256
 
-    components = dataset_files(path)
-    if len(components) == 1:
-        return sha256_file(path)
-    return sha256_value(
-        [{"suffix": p.suffix.casefold(), "sha256": sha256_file(p)} for p in components]
-    )
+    return dataset_sha256(path)
 
 
 def discover_sources(roots) -> dict[str, list]:

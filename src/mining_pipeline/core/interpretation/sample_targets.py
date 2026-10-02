@@ -25,6 +25,7 @@ sampling precisely because the answer is not yet known.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -102,6 +103,44 @@ def _read_raster_on(grid, path, *, target_epsg: int):
         if raster.nodata is not None:
             out[np.isclose(out, raster.nodata)] = np.nan
     return out, transform
+
+
+def _projected_bounds(path: Path, target_epsg: int) -> tuple[float, float, float, float]:
+    """A raster's extent in the project CRS, so mixed-CRS sources share one working box."""
+
+    import rasterio
+    from rasterio.warp import transform_bounds
+
+    with rasterio.open(path) as raster:
+        if raster.crs is None:
+            raise ValueError(f"{Path(path).name} declares no CRS; its extent cannot be placed")
+        if raster.crs.to_epsg() == target_epsg:
+            return tuple(raster.bounds)
+        return tuple(transform_bounds(raster.crs, f"EPSG:{target_epsg}", *raster.bounds))
+
+
+def _support_on(grid, paths, *, target_epsg: int):
+    """Where the given rasters, or polygon layers, say a line looked; ``None`` when not supplied.
+
+    An anomaly layer is only where a line found something. Where it looked and found background
+    is a different fact, and only a coverage source can supply it.
+    """
+
+    import geopandas as gpd
+    import numpy as np
+
+    from mining_pipeline.core.spatial.vector_io import to_target_crs
+
+    supported = None
+    for path in (Path(p) for p in paths):
+        if path.suffix.casefold() in {".tif", ".tiff", ".vrt", ".img"}:
+            values, _transform = _read_raster_on(grid, path, target_epsg=target_epsg)
+            covered = np.isfinite(values)
+        else:
+            frame = to_target_crs(gpd.read_file(path), target_epsg)
+            covered = np.isfinite(_rasterise_polygons(grid, frame, target_epsg=target_epsg))
+        supported = covered if supported is None else supported | covered
+    return supported
 
 
 def _rasterise_polygons(grid, frame, *, target_epsg: int, value_column: str | None = None):
@@ -224,9 +263,12 @@ def rank_targets(
         cells = int(mask.sum())
         if cells < MIN_CLUSTER_CELLS:
             continue
-        # The site is the strongest cell in the cluster, not its centroid: a geologist walks to
-        # the best exposure, and a centroid can land on ground no line actually liked.
-        flat = np.where(mask, strength, -np.inf)
+        # The site is the best cell in the cluster, not its centroid: a geologist walks to the
+        # best exposure, and a centroid can land on ground no line actually liked. Best means the
+        # broadest agreement first and strength only within it, the same order the clusters are
+        # ranked by, so two loud lines cannot hide three agreeing ones next to them.
+        broadest = mask & (agree == agree[mask].max())
+        flat = np.where(broadest, strength, -np.inf)
         index = np.unravel_index(int(np.argmax(flat)), flat.shape)
         easting = xmin + (index[1] + 0.5) * cell
         northing = ymax - (index[0] + 0.5) * cell
@@ -262,18 +304,23 @@ def write_sample_targets(
     boundary=None,
     cell_m: float = DEFAULT_CELL_M,
     sample_strength_column: str = "anomaly_strength",
+    ferric_support: Sequence[Path] = (),
+    magnetic_support: Sequence[Path] = (),
 ) -> SampleTargets:
     """Fuse the available evidence lines and write ranked rock-chip sites.
 
     Every input is optional because a licence rarely has all of them, and the output says which
     lines were present rather than pretending to a three-way coincidence built from two.
+
+    ``ferric_support`` and ``magnetic_support`` say where an anomaly-only line actually looked:
+    the ferric index rasters, the magnetic survey coverage. Inside them a cell with no anomaly is
+    background the line reported; outside them, and without them, it is silence.
     """
 
     import json
 
     import geopandas as gpd
     import numpy as np
-    import rasterio
 
     from mining_pipeline.core.geochemistry.geochem import background_fence
 
@@ -281,14 +328,18 @@ def write_sample_targets(
     output_dir.mkdir(parents=True, exist_ok=True)
     stem = f"{data_prefix}_Rock_Chip_Targets"
 
-    # The working extent is whatever the evidence covers, intersected with the licence.
+    # The working extent is whatever the evidence covers, intersected with the licence. Every
+    # source is taken into the project CRS before its extent, buffer or grid is used, because a
+    # box built from mixed native coordinates covers ground none of them describe.
     bounds: list[tuple[float, float, float, float]] = []
     if magnetic_raster is not None and Path(magnetic_raster).is_file():
-        with rasterio.open(magnetic_raster) as raster:
-            bounds.append(tuple(raster.bounds))
+        bounds.append(_projected_bounds(Path(magnetic_raster), target_epsg))
+    for path in (*ferric_support, *magnetic_support):
+        if Path(path).suffix.casefold() in {".tif", ".tiff", ".vrt", ".img"}:
+            bounds.append(_projected_bounds(Path(path), target_epsg))
     bodies_frame = None
     if magnetic_bodies is not None and Path(magnetic_bodies).is_file():
-        bodies_frame = gpd.read_file(magnetic_bodies)
+        bodies_frame = to_target_crs(gpd.read_file(magnetic_bodies), target_epsg)
         if "doi_constrained_fraction" in bodies_frame.columns:
             from mining_pipeline.core.magnetics.model_quality import doi_support_mask
 
@@ -302,12 +353,12 @@ def write_sample_targets(
             bounds.append(tuple(bodies_frame.total_bounds))
     ferric_frame = None
     if ferric_polygons is not None and Path(ferric_polygons).is_file():
-        ferric_frame = gpd.read_file(ferric_polygons)
+        ferric_frame = to_target_crs(gpd.read_file(ferric_polygons), target_epsg)
         if len(ferric_frame):
             bounds.append(tuple(ferric_frame.total_bounds))
     points_frame = None
     if sample_points is not None and Path(sample_points).is_file():
-        points_frame = gpd.read_file(sample_points)
+        points_frame = to_target_crs(gpd.read_file(sample_points), target_epsg)
         if len(points_frame):
             bounds.append(tuple(points_frame.total_bounds))
     if not bounds:
@@ -317,14 +368,22 @@ def write_sample_targets(
     ymin = min(b[1] for b in bounds)
     xmax = max(b[2] for b in bounds)
     ymax = max(b[3] for b in bounds)
+    licence = None
     if boundary is not None and len(boundary):
-        frame = to_target_crs(boundary, target_epsg)
-        bx = frame.total_bounds
+        licence = to_target_crs(boundary, target_epsg)
+        bx = licence.total_bounds
         xmin, ymin = max(xmin, bx[0]), max(ymin, bx[1])
         xmax, ymax = min(xmax, bx[2]), min(ymax, bx[3])
     grid = (xmin, ymin, xmax, ymax, cell_m)
     width = max(1, int(round((xmax - xmin) / cell_m)))
     height = max(1, int(round((ymax - ymin) / cell_m)))
+    # The licence polygon itself, not its bounding box, decides which cells may hold a site; a
+    # concave licence or one with a hole would otherwise propose ground outside it.
+    inside = (
+        np.isfinite(_rasterise_polygons(grid, licence, target_epsg=target_epsg))
+        if licence is not None
+        else np.ones((height, width), dtype=bool)
+    )
 
     available: list[str] = []
     magnetic = np.full((height, width), np.nan, dtype="float32")
@@ -377,6 +436,29 @@ def write_sample_targets(
     ferric_fence = float(np.nanmin(ferric)) - 1e-6 if np.isfinite(ferric).any() else float("nan")
     # Likewise a located sample only contributes where it was itself flagged anomalous.
     geochemical_fence = 0.0 if np.isfinite(geochemical).any() else float("nan")
+
+    support: dict[str, str] = {}
+    for name, values, fence, paths, anomaly_layer in (
+        ("ferric oxide", ferric, ferric_fence, ferric_support, ferric_frame is not None),
+        ("magnetics", magnetic, magnetic_fence, magnetic_support, bodies_frame is not None),
+    ):
+        if not anomaly_layer:
+            continue
+        looked = _support_on(grid, paths, target_epsg=target_epsg) if paths else None
+        if looked is None:
+            if name in available:
+                support[name] = (
+                    "anomaly polygons only; ground outside them is silent, not background"
+                )
+            continue
+        # Background is any finite value below the fence: it adds to what spoke and never to
+        # what agreed. Imagery that looked everywhere and found nothing still spoke.
+        values[~np.isfinite(values) & looked] = fence - 1.0 if np.isfinite(fence) else 0.0
+        if name not in available:
+            available.append(name)
+        support[name] = f"coverage from {len(paths)} source(s); outside an anomaly is background"
+    for values in (magnetic, ferric, geochemical):
+        values[~inside] = np.nan
 
     rows, agree, spoke = rank_targets(
         magnetic=magnetic,
@@ -464,6 +546,8 @@ def write_sample_targets(
             "lines_available counts the lines that could have spoken at a site; a line that did "
             "not reach it is silent, not negative"
         ),
+        "support": support,
+        "licence_mask": "licence polygon" if licence is not None else "none supplied",
     }
     (output_dir / f"{stem}.json").write_text(
         json.dumps(metadata, indent=2, default=str) + "\n", encoding="utf-8"

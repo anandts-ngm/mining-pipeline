@@ -143,6 +143,12 @@ class VolumeTarget:
     #: Per-quantity ``(low, high)`` across the bracketing thresholds. The band is the estimate.
     bands: dict[str, tuple[float, float]] = field(default_factory=dict)
     band_basis: str = ""
+    #: Whether a decision product may use the body, judged from the source model's own fit and
+    #: depth-of-investigation record; see :mod:`mining_pipeline.core.ip.model_support`.
+    fit_status: str = ""
+    doi_state: str = ""
+    decision_use: str = ""
+    decision_basis: str = ""
 
     def band(self, name: str) -> tuple[float, float] | None:
         return self.bands.get(name)
@@ -196,6 +202,10 @@ class SectionTarget:
     not_estimable_reason: str = SECTION_BLIND
     bands: dict[str, tuple[float, float]] = field(default_factory=dict)
     band_basis: str = ""
+    fit_status: str = ""
+    doi_state: str = ""
+    decision_use: str = ""
+    decision_basis: str = ""
 
 
 @dataclass(frozen=True)

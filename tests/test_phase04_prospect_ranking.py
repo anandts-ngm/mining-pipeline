@@ -1023,3 +1023,38 @@ def test_access_and_safety_screen_states_what_it_cannot_know(raw_archive):
         assert row["access_rating"]
         assert row["terrain_risk"]
         assert "driveability" in row["limitation"]
+
+
+def test_a_prospect_score_decomposes_into_its_peak_cells_own_criteria():
+    """Two 35-point neighbours scored by different evidence must not sum to a 70-point breakdown."""
+
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    from mining_pipeline.phases.phase04_prospect_ranking import PROSPECT_CRITERIA
+
+    keys = [key for key, _weight, _available in PROSPECT_CRITERIA]
+    west = dict.fromkeys(keys, 0) | {"geology": 20, "occurrence": 15}
+    east = dict.fromkeys(keys, 0) | {"geochem": 20, "structure": 10, "confidence": 5}
+    cells = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        [
+            {"grid_id": "G00002", **{f"score_{k}": v for k, v in east.items()}, "score": 35},
+            {"grid_id": "G00001", **{f"score_{k}": v for k, v in west.items()}, "score": 35},
+        ],
+        geometry=[box(250, 0, 500, 250), box(0, 0, 250, 250)],
+        crs="EPSG:32647",
+    )
+    cells["evidence_signature"] = ["GCH+STR", "GEO+OCC"]
+    clusters = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"cluster_id": [1]}, geometry=[box(0, 0, 500, 250)], crs="EPSG:32647"
+    )
+    joined = gpd.sjoin(cells, clusters, predicate="within", how="left")
+
+    phase = Phase04ProspectRanking()
+    (row,) = phase._build_prospects(clusters, joined, {}, {}, 32647, box(-10, -10, 510, 260))
+
+    breakdown = {key: row[f"score_{key}"] for key in keys}
+    assert sum(breakdown.values()) == row["max_score"] == 35
+    # Ties go to the lowest grid id, so the cited cell does not depend on row order.
+    assert row["peak_grid_id"] == "G00001" and breakdown == west
+    assert row["cluster_criteria"] == "geology,occurrence,geochem,structure,confidence"

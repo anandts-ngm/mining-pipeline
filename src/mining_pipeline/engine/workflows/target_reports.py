@@ -142,13 +142,16 @@ def summary_lines(bodies, zones, overlaps, *, scope: str) -> list[str]:
         f"{scope}: {len(bodies)} interpreted 3-D body(ies), {len(zones)} IP chargeable zone(s), "
         f"{len(overlaps)} place(s) where a body and a zone describe the same ground."
     ]
-    if bodies:
+    # The headline numbers come from bodies a decision may use; a failed model's blob is
+    # counted below as diagnostic rather than quoted as the licence's largest target.
+    usable = [b for b in bodies if b.get("decision_use") != "diagnostic_only"]
+    if usable:
         deepest = max(
-            (b for b in bodies if isinstance(b.get("depth_to_bottom_m"), int | float)),
+            (b for b in usable if isinstance(b.get("depth_to_bottom_m"), int | float)),
             key=lambda b: float(b["depth_to_bottom_m"]),
             default=None,
         )
-        largest = max(bodies, key=lambda b: float(b.get("volume_m3") or 0.0))
+        largest = max(usable, key=lambda b: float(b.get("volume_m3") or 0.0))
         lines.append(
             f"Largest body {largest.get('target_id')} at "
             f"{float(largest.get('volume_m3') or 0.0) / 1e6:,.2f} Mm3; "
@@ -164,6 +167,13 @@ def summary_lines(bodies, zones, overlaps, *, scope: str) -> list[str]:
             "No inverted induced-polarisation line covers this ground, so nothing here is "
             "corroborated by a second method. That is a coverage gap, not a negative result."
         )
+    diagnostic = [row for row in (*bodies, *zones) if row.get("decision_use") == "diagnostic_only"]
+    if diagnostic:
+        lines.append(
+            f"{len(diagnostic)} target(s) marked * come from an inversion that missed its fit "
+            "target, lost its requested depth of investigation, or records no fit result. They "
+            "are drawn for diagnosis and are not drill targets."
+        )
     return lines
 
 
@@ -173,7 +183,12 @@ def _basis(document: dict) -> list[str]:
         f"{key}: level {facts.get('level'):.5g}, bracketed at {facts.get('bracket')}; "
         f"{facts.get('octree_cells_interpretable'):,} of {facts.get('octree_cells_finite'):,} "
         f"mesh cells interpretable (sensitivity >= p{mask.get('sensitivity_percentile')}, "
-        f"DOI <= {facts.get('doi_threshold')}, 0-{facts.get('depth_core_m'):g} m depth core)."
+        + (
+            f"DOI <= {facts.get('doi_threshold')}"
+            if facts.get("doi_applied", True)
+            else "no DOI mask"
+        )
+        + f", 0-{facts.get('depth_core_m'):g} m depth core)."
         for key, facts in sorted(document.get("per_model", {}).items())
     ]
     basis.append(mask.get("why", ""))

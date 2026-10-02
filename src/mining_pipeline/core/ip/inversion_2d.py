@@ -15,6 +15,7 @@ from .geometry import (
     pseudo_positions,
 )
 from .inversion import solve_models
+from .model_support import electrical_model_support
 from .quality import assess_readings, qc_summary
 from .results import attach_fit, inversion_metadata
 
@@ -213,6 +214,12 @@ def invert_line(
         "caveat": CAVEAT,
         "notes": notes,
     }
+    support = electrical_model_support(metadata)
+    metadata["model_support"] = support.fields()
+    if len(zones):
+        zones = zones.assign(
+            decision_use=support.decision_use, decision_basis=support.decision_basis
+        )
     return LineInversion(
         line_id=line_id,
         array=array,

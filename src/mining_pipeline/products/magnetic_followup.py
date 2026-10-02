@@ -903,8 +903,35 @@ def _with_nearest_historical(frame, historical):
     return frame
 
 
+def _decision_lines(ip_model) -> list:
+    from mining_pipeline.core.ip.model_support import electrical_model_support
+
+    if ip_model is None or ip_model.is_empty:
+        return []
+    return [line for line in ip_model.lines if electrical_model_support(line.metadata).eligible]
+
+
+def _ip_support_notes(ip_model) -> list[str]:
+    """Say which inverted lines the proposal set aside, and the line's own reason."""
+
+    from mining_pipeline.core.ip.model_support import electrical_model_support
+
+    if ip_model is None or ip_model.is_empty:
+        return []
+    notes = []
+    for line in ip_model.lines:
+        state = electrical_model_support(line.metadata)
+        if not state.eligible:
+            notes.append(f"IP line {line.line_id} not used for proposals: {state.decision_basis}")
+    return notes
+
+
 def _with_nearest_ip_zone(frame, ip_model, radius_m: float = 300.0):
-    """Name the nearest inverted chargeable zone within reach of each proposed work item."""
+    """Name the nearest decision-eligible chargeable zone within reach of each work item.
+
+    A zone from a line whose inversion missed its fit or lost its requested DOI is not cited:
+    naming it beside a collar would read as support the model cannot give.
+    """
 
     if frame is None:
         return frame
@@ -928,7 +955,7 @@ def _with_nearest_ip_zone(frame, ip_model, radius_m: float = 300.0):
         return frame
     zones = [
         zone
-        for line in ip_model.lines
+        for line in _decision_lines(ip_model)
         if line.zones is not None and len(line.zones)
         for zone in line.zones.to_dict("records")
         if "easting" in zone and math.isfinite(float(zone.get("easting", float("nan"))))
@@ -1111,6 +1138,7 @@ def build_proposal(
     collars = _with_nearest_ip_zone(collars, ip_model)
     trenches = _with_nearest_ip_zone(trenches, ip_model)
     notes.extend(_ip_zone_notes(collars, trenches))
+    notes.extend(_ip_support_notes(ip_model))
     from mining_pipeline.core.geology import geological_model
 
     geomodel = geological_model.load_geological_model(directory, prefix)

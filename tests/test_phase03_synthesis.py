@@ -194,8 +194,11 @@ def test_phase03_score_matrix_shape(project):
     header = [c.value for c in ws[1]]
     # criterion + max_points + 6 models = 8 columns
     assert len(header) == 8
-    # 8 criteria + total row = 9 data rows
-    assert ws.max_row == 1 + 9
+    # 8 criteria + total row + how often each model leads when the expert numbers are redrawn
+    assert ws.max_row == 1 + 9 + 1
+    leads = [c.value for c in ws[ws.max_row]]
+    assert leads[0] == "Leads in redrawn weightings (share)"
+    assert all(0 <= float(value) <= 1 for value in leads[2:])
 
 
 def test_phase03_real_run_binds_exact_phase00_source_set(raw_archive):

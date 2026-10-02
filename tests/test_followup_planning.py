@@ -266,3 +266,53 @@ def test_no_corridor_empty_schema_does_not_break_collar_generation():
     assert collars.empty
     assert "target_id" in collars.columns
     assert fp.drill_traces(collars).empty
+
+
+@pytest.mark.parametrize("dip", [-45.0, -60.0, -75.0])
+def test_the_downhole_intercept_crosses_the_assumed_body_at_the_holes_own_dip(dip):
+    """Both ends of the interval are where the hole enters and leaves the assumed slab.
+
+    The slab is the provisional body: a vertical plane spanning the anomaly's horizontal width
+    ahead of the stand-off. Its crossing is measured here geometrically, in the hole's section.
+    """
+
+    import math
+
+    from shapely.geometry import LineString, box
+
+    standoff, trench_length = 50.0, 60.0
+    width = trench_length / 1.5
+    trenches = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        [
+            {
+                "trench_id": "TR-01",
+                "target_id": "BUD-TGT-0001",
+                "priority": 1,
+                "azimuth_deg": 90.0,
+                "length_m": trench_length,
+                "reason_for_trench": "test",
+                "expected_mineralization": "test",
+                "geometry": LineString([(470.0, 200.0), (530.0, 200.0)]),
+            }
+        ],
+        geometry="geometry",
+        crs="EPSG:32647",
+    )
+    big = Polygon([(-5000, -5000), (5000, -5000), (5000, 5000), (-5000, 5000)])
+    collars = fp.propose_drill_collars(trenches, _targets(), big, dip_deg=dip, standoff_m=standoff)
+    assert len(collars) == 1
+    planned = float(collars["planned_depth_m"].iloc[0])
+    collar = collars.iloc[0]
+
+    # Section coordinates: horizontal distance ahead of the collar, and depth below it.
+    angle = math.radians(abs(dip))
+    hole = LineString([(0.0, 0.0), (5000 * math.cos(angle), -5000 * math.sin(angle))])
+    crossing = hole.intersection(box(standoff, -10_000, standoff + width, 0.0))
+    entry, exit_ = sorted(hole.project(point) for point in map(Point, crossing.coords))
+
+    assert collar["target_intercept_from_m"] == pytest.approx(round(entry), abs=0.5)
+    assert collar["target_intercept_to_m"] == pytest.approx(round(min(exit_, planned)), abs=0.5)
+    assert bool(collar["target_intercept_truncated"]) == (exit_ > planned)
+    assert ("continues past the planned end" in fp.intercept_description(collar)) == (
+        exit_ > planned
+    )

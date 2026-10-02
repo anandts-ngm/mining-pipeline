@@ -93,6 +93,20 @@ VECTOR_LIMIT = (
     "magnetisation in each cell; a body's attitude is a property of the shape of the recovered "
     "volume, and that is where every dip and strike here comes from."
 )
+DIAGNOSTIC_NOTE = (
+    "* Diagnostic only: the inversion behind this target missed its fit target, lost its "
+    "requested depth of investigation, or records no fit result. It is drawn so the model can "
+    "be inspected; it is not a drill target."
+)
+
+
+def _diagnostic(row: Mapping[str, Any]) -> bool:
+    return row.get("decision_use") == "diagnostic_only"
+
+
+def _target_label(row: Mapping[str, Any]) -> str:
+    label = str(row.get("target_id") or "-")
+    return f"{label} *" if _diagnostic(row) else label
 
 
 @dataclass(frozen=True)
@@ -280,7 +294,7 @@ def _register_pages(
             )
         for row in chunk:
             cells = (
-                str(row.get("target_id") or "-"),
+                _target_label(row),
                 _number(row.get("centroid_easting_m")),
                 _number(row.get("centroid_northing_m")),
                 _number(row.get("centroid_elevation_m")),
@@ -302,7 +316,7 @@ def _register_pages(
                 content.append(pdf_map.pdf_text(x, y, text, 6.6))
             y -= 15
         _rule(content, y + 6)
-        _wrapped(
+        y = _wrapped(
             content,
             48,
             y - 8,
@@ -312,6 +326,8 @@ def _register_pages(
             width=150,
             size=7.5,
         )
+        if any(_diagnostic(row) for row in chunk):
+            _wrapped(content, 48, y - 4, DIAGNOSTIC_NOTE, width=150, size=7.5)
         pages.append(pdf_map.PdfPage(content="\n".join(content)))
     return pages
 
@@ -436,8 +452,15 @@ def _detail_page(
     y = _wrapped(
         content, 190, y, str(row.get("depth_caveat") or MAGNETIC_LIMIT), width=104, size=7.5
     )
+    warnings = []
+    if _diagnostic(row):
+        warnings.append(
+            f"Diagnostic only, not a drill target. {row.get('decision_basis') or ''}".strip()
+        )
     ratio = _merge_ratio(row)
     if ratio is not None:
+        warnings.append(MERGE_WARNING.format(ratio=ratio))
+    for warning in warnings:
         y -= 12
         content.extend(
             [
@@ -449,7 +472,8 @@ def _detail_page(
                 "0 0 0 rg",
             ]
         )
-        _wrapped(content, 60, y, MERGE_WARNING.format(ratio=ratio), width=140, size=7.5)
+        _wrapped(content, 60, y, warning, width=140, size=7.5)
+        y -= 36
     return pdf_map.PdfPage(content="\n".join(content))
 
 
@@ -493,7 +517,7 @@ def _zone_page(
         content.append(pdf_map.pdf_text(48, y, "No inverted IP line covers this area.", 8.5))
     for row in zones:
         cells = (
-            str(row.get("target_id") or "-"),
+            _target_label(row),
             str(row.get("line_id") or "-"),
             _number(row.get("along_from_m")),
             _number(row.get("along_to_m")),
@@ -514,6 +538,8 @@ def _zone_page(
             content.append(pdf_map.pdf_text(x, y, text, 6.6))
         y -= 15
     _rule(content, y + 6)
+    if any(_diagnostic(row) for row in zones):
+        y = _wrapped(content, 48, y - 4, DIAGNOSTIC_NOTE, width=150, size=7.5)
     y -= 10
     content.append(pdf_map.pdf_text(48, y, "Not estimable from one line", 10))
     y -= 16
@@ -694,14 +720,17 @@ def write_target_report(
     the licence and each area without knowing which it is looking at.
     """
 
+    # Diagnostic-only bodies sort after every usable one, so the detail sheets go to targets
+    # a decision can rest on before they go to a failed model's largest blob.
     ordered = sorted(
         bodies,
         key=lambda row: (
+            _diagnostic(row),
             -(
                 float(row.get("volume_m3") or 0.0)
                 if isinstance(row.get("volume_m3"), int | float)
                 else 0.0
-            )
+            ),
         ),
     )
     pages = [_cover_page(title, subtitle, summary)]

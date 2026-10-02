@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -168,6 +168,7 @@ def _targets_for_model(
     population = grid[np.isfinite(grid)]
     level = float(np.percentile(population, LEVEL_PERCENTILE))
     bracket = [float(np.percentile(population, q)) for q in BRACKET_PERCENTILES]
+    doi_mask = f"DOI <= {doi_threshold}" if doi is not None else "no DOI mask"
     found = tg.volume_targets(
         grid,
         origin=origin,
@@ -178,7 +179,7 @@ def _targets_for_model(
         source=source,
         level_basis=(
             f"p{LEVEL_PERCENTILE:g} = {level:.5g} {unit} of the interpretable model "
-            f"(sensitivity >= p{SENSITIVITY_PERCENTILE:g}, DOI <= {doi_threshold}, "
+            f"(sensitivity >= p{SENSITIVITY_PERCENTILE:g}, {doi_mask}, "
             f"0-{core_depth:g} m depth core), {population.size:,} cells; bracketed at "
             f"p{BRACKET_PERCENTILES[0]:g}/p{BRACKET_PERCENTILES[1]:g}"
         ),
@@ -200,6 +201,7 @@ def _targets_for_model(
         "octree_cells_finite": int(finite.sum()),
         "octree_cells_interpretable": int(keep.sum()),
         "sensitivity_floor": floor if np.isfinite(floor) else None,
+        "doi_applied": doi is not None,
         "doi_threshold": doi_threshold,
         "depth_core_m": core_depth,
         "grid_cells": int(population.size),
@@ -277,7 +279,7 @@ def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dic
         )
         if lattice is None or found_facts is None:
             continue
-        targets.extend(found)
+        targets.extend(replace(target, **MAGNETIC_SUPPORT_UNASSESSED) for target in found)
         masks.update(found_masks)
         lattices[f"{block}:{tag}"] = lattice
         facts[f"{block}:{tag}"] = found_facts
@@ -290,9 +292,27 @@ def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dic
 IP3D_SCOPE = "IP_3D"
 IP3D_TAG = "IP3D"
 
+#: The magnetic block metadata this table reads records the fit as numbers but not as a status,
+#: so the table states plainly that it has not judged those bodies rather than imply it has.
+MAGNETIC_SUPPORT_UNASSESSED = {
+    "fit_status": "",
+    "doi_state": "",
+    "decision_use": "not_assessed",
+    "decision_basis": (
+        "The magnetic block metadata records no fit status, so this table does not judge "
+        "decision use; read the campaign's inversion checks."
+    ),
+}
+
 
 def ip3d_targets(deliverables: Path) -> tuple[list, dict, dict, dict]:
-    """Chargeability bodies from the joint 3-D inversion, or nothing when it was not run."""
+    """Chargeability bodies from the joint 3-D inversion, or nothing when it was not run.
+
+    A model that missed its fit or lost its DOI still yields bodies, because they are how the
+    failure is inspected, but each one carries the model's decision state with it.
+    """
+
+    from mining_pipeline.core.ip.model_support import electrical_model_support
 
     directory = deliverables / "inversion" / IP3D_SCOPE
     model = directory / f"{IP3D_SCOPE}_Chargeability_Model_v01.vtu"
@@ -300,6 +320,7 @@ def ip3d_targets(deliverables: Path) -> tuple[list, dict, dict, dict]:
     if not model.is_file() or not meta_path.is_file():
         return [], {}, {}, {}
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    support = electrical_model_support(meta)
     doi_threshold = float((meta.get("depth_of_investigation") or {}).get("threshold", 0.4))
     core_depth = float(
         meta.get("depth_core_m") or (meta.get("mesh") or {}).get("depth_core_m", 300.0)
@@ -332,36 +353,46 @@ def ip3d_targets(deliverables: Path) -> tuple[list, dict, dict, dict]:
         return [], {}, {}, {}
     facts["chargeable_threshold_mv_v"] = meta.get("chargeable_threshold_mv_v")
     facts["lines"] = [line.get("line_id") for line in meta.get("lines", [])]
+    facts["model_support"] = support.fields()
     key = f"{IP3D_SCOPE}:{IP3D_TAG}"
-    return found, masks, {key: lattice}, {key: facts}
+    return (
+        [replace(target, **support.fields()) for target in found],
+        masks,
+        {key: lattice},
+        {key: facts},
+    )
 
 
 def _section_targets_for(deliverables: Path, data_prefix: str) -> tuple[list, dict, dict]:
-    from mining_pipeline.core.ip.storage import read_collection
+    """Chargeable zones from every inverted line, each carrying its own line's decision state.
 
-    with read_collection(deliverables, data_prefix, "2D") as scope:
-        return _section_targets_in_collection(scope, data_prefix)
+    Lines are read through the IP package's own loader, which finds each line's products from
+    its recorded metadata rather than rebuilding file names here, so a line id the writer
+    tokenised differently still resolves.
+    """
 
-
-def _section_targets_in_collection(deliverables: Path, data_prefix: str) -> tuple[list, dict, dict]:
     import geopandas as gpd
     import pandas as pd
 
-    package = deliverables / f"{data_prefix}_Phase11_IP_Inversion_v01.gpkg"
+    from mining_pipeline.core.ip.inversion_2d import LINE_LAYER
+    from mining_pipeline.core.ip.model_support import electrical_model_support
+    from mining_pipeline.core.ip.storage import read_collection
+    from mining_pipeline.core.ip.workflow import load_ip_inversion
+
     targets: list[tg.SectionTarget] = []
     cells: dict[str, pd.DataFrame] = {}
     geometry: dict[str, object] = {}
-    if not package.is_file():
-        log.info("no IP inversion package at %s; no section targets", package.name)
-        return targets, cells, geometry
-    lines = gpd.read_file(package, layer="ip_inversion_line")
-    for _, line in lines.iterrows():
-        line_id = str(line["line_id"])
-        stem = line_id.replace("-", "_")
-        model = pd.read_parquet(
-            deliverables / f"{data_prefix}_Phase11_IP_Inversion_{stem}_Model_v01.parquet"
-        )
-        threshold = float(line["chargeable_threshold_mv_v"])
+    with read_collection(deliverables, data_prefix, "2D"):
+        support = load_ip_inversion(deliverables, data_prefix)
+        if support is None or support.geopackage is None:
+            log.info("no IP inversion package under %s; no section targets", deliverables)
+            return targets, cells, geometry
+        lines = gpd.read_file(support.geopackage, layer=LINE_LAYER).set_index("line_id")
+    for line in support.lines:
+        line_id = line.line_id
+        model = line.cells
+        threshold = float(lines.loc[line_id, "chargeable_threshold_mv_v"])
+        state = electrical_model_support(line.metadata)
         found = tg.section_targets(
             model,
             line_id=line_id,
@@ -384,9 +415,15 @@ def _section_targets_in_collection(deliverables: Path, data_prefix: str) -> tupl
                 & model["elevation_m"].between(target.elevation_bottom_m, target.elevation_top_m)
             )
             cells[target.target_id] = model[inside]
-        geometry[line_id] = line.geometry
-        targets.extend(found)
-        log.info("%s: %d chargeable zones at >= %.2f mV/V", line_id, len(found), threshold)
+        geometry[line_id] = lines.loc[line_id, "geometry"]
+        targets.extend(replace(target, **state.fields()) for target in found)
+        log.info(
+            "%s: %d chargeable zones at >= %.2f mV/V (%s)",
+            line_id,
+            len(found),
+            threshold,
+            state.decision_use,
+        )
     return targets, cells, geometry
 
 
@@ -575,10 +612,18 @@ def write_target_table(
                     ),
                 },
                 "doi_constrained_fraction_note": (
-                    "1.0 for every body by construction: the interpretable-model mask keeps "
-                    "only cells with DOI at or below the threshold, so a body cannot contain "
-                    "an unconstrained cell. It is the mask that earns the number, not the "
-                    "body - read it as 'this table interprets data-constrained model only'."
+                    "1.0 for every body of a model whose per_model entry has doi_applied: the "
+                    "interpretable-model mask keeps only cells with DOI at or below the "
+                    "threshold, so such a body cannot contain an unconstrained cell. It is the "
+                    "mask that earns the number, not the body. A model without doi_applied "
+                    "was contoured with no DOI mask at all."
+                ),
+                "decision_use_note": (
+                    "decision_use is 'eligible' only when the source electrical model reached "
+                    "its DC and IP fit targets and its requested DOI could be computed; "
+                    "'diagnostic_only' targets are drawn so the failure can be inspected and "
+                    "must not drive a drill or sampling decision. Magnetic bodies read "
+                    "'not_assessed' because their block metadata records no fit status."
                 ),
                 "attitude_note": (
                     "shape_class says whether dip and strike are worth reading. At this "
