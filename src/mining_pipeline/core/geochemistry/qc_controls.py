@@ -20,14 +20,16 @@ reading a verdict can always see which rule made it.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Set
 from dataclasses import dataclass
 from pathlib import Path
 
-from mining_pipeline.core.geochemistry.pxrf_readers import ControlKind
+from mining_pipeline.core.geochemistry.pxrf_readers import CRM_ROLE_LABELS, ControlKind
 
 __all__ = [
     "CertifiedValue",
     "control_counts",
+    "control_key",
     "crm_assessment",
     "duplicate_rpd",
     "insertion_rate",
@@ -62,6 +64,90 @@ def control_counts(kinds) -> dict[str, int]:
     return {
         str(kind): int(count) for kind, count in kinds[~routine_mask(kinds)].value_counts().items()
     }
+
+
+def control_key(
+    journal,
+    laboratory_ids: Set[str],
+    *,
+    crm_codes: Mapping[str, str],
+    duplicate_ids: Set[str],
+):
+    """Keep journal control roles authoritative while filling material identity independently.
+
+    A generic CRM role identifies a control, not a certified material. The keyed team record
+    may supply that missing identity; differing explicit declarations remain visible without
+    replacing the journal's role or material code.
+    """
+
+    import pandas as pd
+
+    def material_code(value):
+        if pd.isna(value):
+            return None
+        text = str(value)
+        folded = text.strip().casefold()
+        return (
+            None
+            if folded in CRM_ROLE_LABELS or folded in {"", "nan", "none", "<na>", "nat"}
+            else text
+        )
+
+    def team_record(sample_id):
+        if sample_id in crm_codes:
+            return ControlKind.CRM, material_code(crm_codes[sample_id])
+        if sample_id in duplicate_ids:
+            return ControlKind.FIELD_DUPLICATE, "dub"
+        return None
+
+    rows = []
+    for entry in journal[~routine_mask(journal["control_kind"])].itertuples():
+        code = material_code(entry.qa_qc) if entry.control_kind == "crm" else str(entry.qa_qc)
+        row = {
+            "sample_id": entry.sample_id,
+            "kind": entry.control_kind,
+            "code": code,
+            "typing_source": "journal",
+            "code_source": "journal" if code is not None else None,
+            "code_conflict": None,
+        }
+        team = team_record(entry.sample_id)
+        if team is not None:
+            team_kind, team_code = team
+            if entry.control_kind == team_kind and code is None:
+                row["code"] = team_code
+                row["code_source"] = "team_qaqc_workbook" if team_code is not None else None
+            elif entry.control_kind != team_kind or (
+                entry.control_kind == ControlKind.CRM
+                and team_code is not None
+                and str(code).strip().casefold() != team_code.strip().casefold()
+            ):
+                row["code_conflict"] = (
+                    f"Journal declaration retained: role={entry.control_kind}, code={code!r}; "
+                    f"team_qaqc_workbook declares role={team_kind}, code={team_code!r}."
+                )
+        rows.append(row)
+    typed = {row["sample_id"] for row in rows}
+    routine_ids = set(journal.loc[routine_mask(journal["control_kind"]), "sample_id"])
+    for sample_id in sorted((laboratory_ids | routine_ids) - typed):
+        team = team_record(sample_id)
+        if team is None:
+            continue
+        kind, code = team
+        rows.append(
+            {
+                "sample_id": sample_id,
+                "kind": kind,
+                "code": code,
+                "typing_source": "team_qaqc_workbook",
+                "code_source": "team_qaqc_workbook" if code is not None else None,
+                "code_conflict": None,
+            }
+        )
+    return pd.DataFrame(
+        rows,
+        columns=["sample_id", "kind", "code", "typing_source", "code_source", "code_conflict"],
+    )
 
 
 @dataclass(frozen=True)

@@ -32,6 +32,8 @@ CONTROL_KINDS: frozenset[ControlKind] = frozenset(
     {ControlKind.CALIBRATION, ControlKind.CRM, ControlKind.BLANK, ControlKind.FIELD_DUPLICATE}
 )
 
+CRM_ROLE_LABELS = frozenset({"certified reference material", "crm", "standard", "standart"})
+
 
 DETECTION_LIMIT_SIGMA: float = 3.0
 
@@ -167,6 +169,8 @@ def classify_reading(*labels: object) -> ControlKind:
         text = str(label).strip().casefold()
         if not text or text in {"nan", "none", "<na>", "nat"}:
             continue
+        if text in CRM_ROLE_LABELS:
+            return ControlKind.CRM
         for token, kind in _CONTROL_PATTERNS:
             if token in text:
                 return kind

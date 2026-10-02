@@ -78,15 +78,22 @@ def write_qaqc_report(
         crm_blocks = (report_docx.Paragraph("No CRM verdict could be computed."),)
     else:
         counts = crm["verdict"].value_counts()
+        supplied = (
+            crm["criterion"].fillna("").astype(str).str.strip() if "criterion" in crm else None
+        )
+        criteria = tuple(dict.fromkeys(supplied[supplied.ne("")])) if supplied is not None else ()
+        if supplied is None or supplied.eq("").any():
+            criteria = (*criteria, "Criterion metadata not supplied for one or more CRM rows.")
         crm_blocks = (
             report_docx.Table(
                 header=("Verdict", "Standard/element pairs"),
                 rows=tuple((str(k), str(v)) for k, v in counts.items()),
             ),
             report_docx.Paragraph(
-                "Verdicts follow the certificate: inside 2SD passes, inside 3SD warns, "
-                "beyond fails. Every assessed row is in the CRM register."
+                "Criteria recorded in the supplied assessments are listed below. Each row's "
+                "criterion and verdict remain in the CRM register."
             ),
+            report_docx.Bullets(criteria),
         )
     duplicate_blocks: tuple[report_docx.Block, ...]
     if duplicates is None or not len(duplicates):

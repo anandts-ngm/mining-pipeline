@@ -323,56 +323,24 @@ class Phase09SoilGrid(Phase):
             raise Phase09DataError(str(exc)) from exc
 
     def _qc_key(self, ctx: RunContext, grid: pd.DataFrame, lab) -> pd.DataFrame:
-        """Type every QC insert: the journal is primary, the team workbook covers its gaps.
+        """Reconcile configured control declarations without conflating role and identity."""
 
-        Three lab-reported inserts never made it into the journal's QA/QC column. Their identity
-        survives only in the team's QA/QC workbook, so those rows carry their source with them.
-        """
-
-        import pandas as pd
-
-        rows = [
-            {
-                "sample_id": row.sample_id,
-                "kind": row.control_kind,
-                "code": str(row.qa_qc),
-                "typing_source": "journal",
-            }
-            for row in grid[~qc_controls.routine_mask(grid["control_kind"])].itertuples()
-        ]
-        typed = {row["sample_id"] for row in rows}
         lab_ids = set(lab.results["sample_id"].unique()) if lab is not None else set()
         primaries = set(grid.loc[qc_controls.routine_mask(grid["control_kind"]), "sample_id"])
         workbook = self._team_qaqc_workbook(ctx)
-        if workbook is not None:
-            # Every id the journal did not type is a candidate - including ones the register
-            # currently classes as ground. A control misfiled as a station is exactly the case
-            # the workbook key exists to catch.
-            crm_map, duplicate_ids = workbook
-            for sample_id in sorted((lab_ids | primaries) - typed):
-                if sample_id in crm_map:
-                    kind, code = "crm", crm_map[sample_id]
-                elif sample_id in duplicate_ids:
-                    kind, code = "field_duplicate", "dub"
-                else:
-                    continue
-                rows.append(
-                    {
-                        "sample_id": sample_id,
-                        "kind": kind,
-                        "code": code,
-                        "typing_source": "team_qaqc_workbook",
-                    }
-                )
-                typed.add(sample_id)
+        crm_map, duplicate_ids = workbook if workbook is not None else ({}, set())
+        key = qc_controls.control_key(grid, lab_ids, crm_codes=crm_map, duplicate_ids=duplicate_ids)
+        for row in key[key["code_conflict"].notna()].itertuples():
+            self._notes.append(f"{row.sample_id}: {row.code_conflict}")
+        typed = set(key["sample_id"])
         untyped = sorted(lab_ids - primaries - typed)
         self._untyped_inserts = tuple(untyped)
         if untyped:
             self._notes.append(
-                f"{len(untyped)} laboratory insert(s) have no QC typing in any held source: "
-                + ", ".join(untyped)
+                f"{len(untyped)} laboratory insert(s) have no QC typing in the configured "
+                "journal or team workbook: " + ", ".join(untyped)
             )
-        return pd.DataFrame(rows, columns=["sample_id", "kind", "code", "typing_source"])
+        return key
 
     def _apply_qc_key(self, grid: pd.DataFrame, qc_key: pd.DataFrame) -> pd.DataFrame:
         """Reclassify the register from the full QC key, then count what remains as ground.
@@ -404,7 +372,10 @@ class Phase09SoilGrid(Phase):
             None,
         )
         if path is None:
-            self._notes.append("No team QA/QC workbook held; workbook-typed inserts unavailable.")
+            self._notes.append(
+                f"No team QA/QC workbook found under the configured laboratory root {root}; "
+                "workbook-typed inserts unavailable."
+            )
             return None
         try:
             import pandas as pd
