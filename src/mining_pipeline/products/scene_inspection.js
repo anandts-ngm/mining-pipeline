@@ -283,7 +283,14 @@ const SceneInspection = (() => {
                     head.append(header); table.append(head, body);
                     for (const record of section.table.records) {
                         const row = document.createElement("tr");
-                        for (const [key] of section.table.columns) { const cell = document.createElement("td"); cell.textContent = translate(record[key]); if(key === "description")cell.className="description"; row.append(cell); }
+                        for (const [key] of section.table.columns) {
+                            const cell = document.createElement("td");cell.dataset.field=key;
+                            if(key==='notes'&&record[key]!=null&&record[key]!==''){
+                                const expanded=document.createElement('details'),summary=document.createElement('summary'),text=document.createElement('div');
+                                summary.textContent='Show source notes';text.textContent=String(record[key]);expanded.append(summary,text);cell.append(expanded);
+                            }else cell.textContent=translate(record[key]);
+                            if(key === "description")cell.className="description";row.append(cell);
+                        }
                         body.append(row);
                     }
                     scroller.append(table); box.append(scroller);

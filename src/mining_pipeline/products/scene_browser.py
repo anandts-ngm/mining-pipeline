@@ -94,8 +94,11 @@ html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 sy
 #feature-inspector dt{color:#9fb4c7}#feature-inspector dd{margin:0;overflow-wrap:anywhere}
 #feature-inspector details{border-top:1px solid rgba(255,255,255,.15);margin-top:8px;padding-top:6px}#feature-inspector summary{cursor:pointer;font-weight:600}
 #feature-inspector .inspection-table{overflow:auto;max-height:340px;margin-top:6px}
-#feature-inspector table{width:100%}#panel #feature-inspector th,#panel #feature-inspector td{text-align:left;vertical-align:top;white-space:normal;overflow-wrap:anywhere}#panel #feature-inspector td:first-child{white-space:nowrap}
-#panel #feature-inspector td.description{font:12px/1.5 system-ui,Segoe UI,Arial}
+#feature-inspector table{width:max-content;min-width:100%}#panel #feature-inspector th,#panel #feature-inspector td{text-align:left;vertical-align:top;white-space:nowrap;overflow-wrap:normal;min-width:84px}
+#panel #feature-inspector td.description{font:12px/1.5 system-ui,Segoe UI,Arial;white-space:normal;overflow-wrap:break-word;min-width:280px;max-width:420px}
+#panel #feature-inspector td[data-field=source],#panel #feature-inspector td[data-field=source_locator],#panel #feature-inspector td[data-field=source_sha256],#panel #feature-inspector td[data-field=depth_basis]{white-space:normal;overflow-wrap:anywhere;min-width:220px;max-width:300px}
+#panel #feature-inspector td[data-field=notes]{white-space:normal;overflow-wrap:anywhere;min-width:220px;max-width:320px}
+#panel #feature-inspector td[data-field=notes] details{border:0;margin:0;padding:0;width:280px}#panel #feature-inspector td[data-field=notes] details div{white-space:pre-wrap;margin-top:6px}
 #panel{position:fixed;right:12px;top:12px;background:rgba(16,20,24,.94);padding:8px 10px;border-radius:6px;width:min(560px,calc(100vw - 48px));max-height:calc(100vh - 65px);overflow:auto;z-index:3;box-sizing:border-box}
 #hud{z-index:3}
 #panel tbody tr.tgt td{background:rgba(255,140,90,.16)}
