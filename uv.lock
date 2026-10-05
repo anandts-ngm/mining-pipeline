@@ -630,7 +630,7 @@ name = "intel-cmplr-lib-ur"
 version = "2026.1.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "umf" },
+    { name = "umf", marker = "sys_platform != 'darwin'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/80/f0/b7e8305da2d2ea162599795886d03a809bf1554ec5079c59f147b506f277/intel_cmplr_lib_ur-2026.1.2-py2.py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:b27207f3b42d12ce88cd53ca8b3b7a7e79755aa07a84eccf1c209fcbefe468bf", size = 31636265, upload-time = "2026-09-05T10:34:45.121Z" },
@@ -642,7 +642,7 @@ name = "intel-openmp"
 version = "2026.1.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "intel-cmplr-lib-ur" },
+    { name = "intel-cmplr-lib-ur", marker = "sys_platform != 'darwin'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/8b/4d/27cb1284bee222fdd4f4280a651c264031bc1f8ebbdbd29cdfd0f906a466/intel_openmp-2026.1.2-py2.py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:4612231a3605db891265c1d8cc4af49ee66009dc55f24012770a9faf3d8ac35e", size = 52545398, upload-time = "2026-09-05T10:34:33.577Z" },
@@ -979,6 +979,10 @@ magnetics = [
 pointcloud = [
     { name = "lazrs" },
 ]
+visualization = [
+    { name = "pyvista" },
+    { name = "vtk" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -1023,6 +1027,7 @@ requires-dist = [
     { name = "python-docx", specifier = ">=1.1" },
     { name = "pyvista", marker = "extra == 'ip'", specifier = "==0.48.4" },
     { name = "pyvista", marker = "extra == 'magnetics'", specifier = "==0.48.4" },
+    { name = "pyvista", marker = "extra == 'visualization'", specifier = "==0.48.4" },
     { name = "rasterio", specifier = ">=1.3" },
     { name = "reportlab", specifier = ">=4.2,<6" },
     { name = "ruff", marker = "extra == 'dev'", specifier = "==0.15.22" },
@@ -1039,22 +1044,23 @@ requires-dist = [
     { name = "typer", specifier = ">=0.12" },
     { name = "vtk", marker = "extra == 'ip'", specifier = "==9.6.2" },
     { name = "vtk", marker = "extra == 'magnetics'", specifier = "==9.6.2" },
+    { name = "vtk", marker = "extra == 'visualization'", specifier = "==9.6.2" },
     { name = "whitebox", marker = "extra == 'dem'", specifier = ">=2.3" },
     { name = "wmm-calculator", specifier = "==1.4.4" },
     { name = "xarray", specifier = ">=2024.1" },
     { name = "xlrd", specifier = ">=2.0.2" },
     { name = "xrft", specifier = ">=1.0.1,<2" },
 ]
-provides-extras = ["dem", "documents", "core-photos", "core-vision", "pointcloud", "magnetics", "inversion", "ip", "ip-fast", "dev"]
+provides-extras = ["visualization", "dem", "documents", "core-photos", "core-vision", "pointcloud", "magnetics", "inversion", "ip", "ip-fast", "dev"]
 
 [[package]]
 name = "mkl"
 version = "2026.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "intel-openmp" },
-    { name = "onemkl-license" },
-    { name = "tbb" },
+    { name = "intel-openmp", marker = "sys_platform != 'darwin'" },
+    { name = "onemkl-license", marker = "sys_platform != 'darwin'" },
+    { name = "tbb", marker = "sys_platform != 'darwin'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/61/da/4921e17b1f455f7fed30d5cc0964f3289eee6a6cb03cdf7d5e20c14bd025/mkl-2026.1.0-py2.py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:4d5a26449818a8aebd4b2aaf6b291831e691f9cf74b152df49b99cf48bbd5360", size = 224034262, upload-time = "2026-07-01T15:11:10.038Z" },
@@ -1369,9 +1375,9 @@ name = "pypardiso"
 version = "0.4.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "mkl" },
-    { name = "numpy" },
-    { name = "scipy" },
+    { name = "mkl", marker = "sys_platform != 'darwin'" },
+    { name = "numpy", marker = "sys_platform != 'darwin'" },
+    { name = "scipy", marker = "sys_platform != 'darwin'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/0a/f8/38f3c9983ffc789fa7ddda88cf2ce388a489698ba73edb9e5355a564966e/pypardiso-0.4.7.tar.gz", hash = "sha256:0f307c749ace576d9de5c63ce39af0e850d8f772697260454f3deb0202a7a92d", size = 13851, upload-time = "2025-11-02T23:11:32.229Z" }
 wheels = [
@@ -1897,7 +1903,7 @@ name = "tbb"
 version = "2023.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "tcmlib" },
+    { name = "tcmlib", marker = "sys_platform != 'darwin'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/25/0c/0266c71e3fa50a71db5ce8a1d0807863df3215c5f7b5fe7c98b257561138/tbb-2023.1.0-py2.py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:64ad35241c736a595498f5343abec8eaaa203e9fe0dbdbf4b86d37c5a3ab1d9c", size = 6840282, upload-time = "2026-07-01T15:10:33.348Z" },
@@ -2141,7 +2147,7 @@ name = "umf"
 version = "1.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "tcmlib" },
+    { name = "tcmlib", marker = "sys_platform != 'darwin'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c4/72/2e0182f4e6a727a15d0a8a99a82182a4f5bdec1a4f5767acfd2abdc72070/umf-1.1.0-py2.py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:567152c5ee6b8e16cc56b29a8a9a6b918de1febf89877f71ea2e8247ef39fc32", size = 424455, upload-time = "2026-04-24T14:13:51.436Z" },

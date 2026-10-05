@@ -1,0 +1,106 @@
+"""Shared drillhole display geometry and styling; symbol dimensions are not measurements."""
+
+from __future__ import annotations
+
+import math
+from numbers import Real
+
+import numpy as np
+
+from mining_pipeline.core.drilling.interval_logs import hole_positions
+
+
+def drillhole_path(hole: dict) -> dict | None:
+    """Use supported surveyed paths or explicit collar/toe coordinates without inventing positions."""
+    keys = ("e", "n", "z", "depth_m")
+    if not all(
+        isinstance(hole.get(key), Real) and not isinstance(hole[key], bool | np.bool_)
+        for key in keys
+    ):
+        return None
+    try:
+        depth = float(hole["depth_m"])
+        collar = np.asarray([hole.get(key) for key in ("e", "n", "z")], dtype=float)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not math.isfinite(depth) or depth <= 0 or not np.isfinite(collar).all():
+        return None
+    if hole.get("surveys"):
+        count = max(1, math.ceil(depth / 2))
+        depths = sorted(
+            {depth * i / count for i in range(count + 1)}
+            | {row["depth_m"] for row in hole["surveys"] if 0 <= row["depth_m"] <= depth}
+        )
+        points = hole_positions(hole, depths)
+        if points is None:
+            return None
+        basis = str(
+            hole.get("path_basis")
+            or "Minimum-curvature display from recorded grid-north survey stations"
+        )
+        if depth > max(row["depth_m"] for row in hole["surveys"]):
+            basis += "; beyond the final survey, the last measured tangent is extended for display"
+    else:
+        if not all(
+            isinstance(hole.get(key), Real) and not isinstance(hole[key], bool | np.bool_)
+            for key in ("e1", "n1", "z1")
+        ):
+            return None
+        try:
+            toe = np.asarray([hole.get(key) for key in ("e1", "n1", "z1")], dtype=float)
+        except (TypeError, ValueError):
+            return None
+        if not np.isfinite(toe).all() or np.array_equal(collar, toe):
+            return None
+        depths = [0.0, depth]
+        points = [collar.tolist(), toe.tolist()]
+        basis = str(
+            hole.get("path_basis")
+            or "Straight display between recorded collar and toe; deviation not measured"
+        )
+    return {
+        "points": points,
+        "depths_m": depths,
+        "path_basis": basis,
+        "geometry_authority": "display_only",
+    }
+
+
+def drillhole_style(scene: dict) -> dict:
+    """Size symbols from drill support, independently of terrain or model extents."""
+    from matplotlib import colormaps
+
+    lengths = []
+    for hole in scene.get("drillholes", []):
+        path = drillhole_path(hole)
+        if path is not None:
+            points = np.asarray(path["points"], dtype=float)
+            lengths.append(float(np.linalg.norm(np.diff(points, axis=0), axis=1).sum()))
+    reference_length = max(lengths, default=1.0)
+    radius = reference_length / 110
+
+    def palette(name, count):
+        return colormaps[name](np.linspace(0, 1, count))[:, :3].tolist()
+
+    return {
+        "version": 1,
+        "geometry_authority": "display_only",
+        "radius_is_physical": False,
+        "size_basis": "Exaggerated display symbols; radius is longest supported trajectory length / 110, not a measured borehole radius",
+        "reference_length_m": reference_length,
+        "radius_m": radius,
+        "interval_radius_m": radius * 1.04,
+        "point_radius_m": radius * 1.25,
+        "tube_sides": 24,
+        "sphere_theta_resolution": 16,
+        "sphere_phi_resolution": 12,
+        "actual_color": [66 / 255, 165 / 255, 245 / 255],
+        "planned_color": [239 / 255, 64 / 255, 51 / 255],
+        "inactive_color": [107 / 255, 123 / 255, 141 / 255],
+        "missing_color": [168 / 255, 173 / 255, 180 / 255],
+        "qualified_color": [168 / 255, 173 / 255, 180 / 255],
+        "conflict_color": [242 / 255, 164 / 255, 239 / 255],
+        "categorical_palette": palette("tab20", 20),
+        "numeric_palette": palette("viridis", 256),
+        "point_palette": palette("plasma", 256),
+    }

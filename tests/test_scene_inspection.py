@@ -461,6 +461,9 @@ def test_browser_picks_holes_and_bodies_and_respects_hidden_layers_and_drags(tmp
             "e": -60,
             "n": 0,
             "z": 100,
+            "e1": -60,
+            "n1": 0,
+            "z1": -100,
             "depth_m": 200,
             "kind": "historical",
             "path_basis": "Vertical display assumption",
@@ -506,8 +509,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const frames=[];window.requestAnimationFrame=callback=>frames.push(callback);
  const advanceFrame=()=>frames.splice(0).forEach(callback=>callback(performance.now()));
  try{
-  check(propMesh.mode===gl.LINES && propMesh.count===2,'drill renders its centreline without a solid radius');
-  check(drillLogs.meshes.every(m=>m.mode===gl.LINES),'coloured depth intervals use the same line renderer');
+  check(propMesh.mode===gl.TRIANGLES,'drill renders a smooth tube whose width is a display symbol');
+  check(drillLogs.meshes.every(m=>m.mode===gl.TRIANGLES),'coloured depth intervals use the same tube renderer');
   check(!document.body.dataset.injected && !document.querySelector('#hud img'), 'source labels must be text, never executable HTML');
   check(document.querySelector('#hud h1').textContent.includes('<img'), 'source labels remain readable');
   const legend=document.querySelector('#surface-legend');
@@ -573,7 +576,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   fire('pointermove',700,500);const cancelled=project(0,0,0);
   check(Math.hypot(reset.x-cancelled.x,reset.y-cancelled.y)<.001,'cancelled drags must stop navigation');
   const logControl=document.querySelector('#drill-log-channel'),logLegend=document.querySelector('#drill-log-legend');
-  check(logControl.value==='cu'&&logLegend.textContent.includes('1 to 2 %'),'numeric interval scale and units');
+  check(logControl.value==='cu'&&logLegend.textContent.includes('0 to 100 %'),'percentage interval scale and units');
   const intervalPoint=project(-60,0,25),gapPoint=project(-60,0,-30);
   check(inspector.pick(intervalPoint.x,intervalPoint.y)?.key==='interval:1','pick actual lower assay interval: '+inspector.pick(intervalPoint.x,intervalPoint.y)?.key+' point '+JSON.stringify(intervalPoint));
   inspector.inspect('interval:1');check(details.textContent.includes('50–90 m')&&details.textContent.includes('2 %'),'interval result in sidebar');

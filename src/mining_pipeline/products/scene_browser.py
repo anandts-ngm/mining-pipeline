@@ -22,8 +22,9 @@ def _json_safe(value):
 
 
 def render_scene_html(scene: dict) -> str:
-    """Render an existing scene without recalculating its models or display geometry."""
+    """Render existing models with shared drill symbols and source-preserving logs."""
     from mining_pipeline.core.drilling.interval_logs import build_scene_logs
+    from mining_pipeline.products.drill_style import drillhole_path, drillhole_style
 
     if scene.get("coordinate_mode") == "local_hole":
         if scene.get("epsg") is not None:
@@ -50,13 +51,26 @@ def render_scene_html(scene: dict) -> str:
     camera = (Path(__file__).parent / "scene_camera.js").read_text(encoding="utf-8")
     transparency = (Path(__file__).parent / "scene_transparency.js").read_text(encoding="utf-8")
     logs = (Path(__file__).parent / "scene_drill_logs.js").read_text(encoding="utf-8")
-    log_data = json.dumps(build_scene_logs(scene), allow_nan=False).replace("<", "\\u003c")
+    logs_payload = build_scene_logs(scene)
+    paths = {
+        str(index): path
+        for index, hole in enumerate(scene.get("drillholes", []))
+        if (path := drillhole_path(hole)) is not None
+    }
+    logs_payload["paths"] = {index: path["points"] for index, path in paths.items()}
+    logs_payload["path_basis"] = {index: path["path_basis"] for index, path in paths.items()}
+    logs_payload["unlocated_hole_indices"] = [
+        index for index in range(len(scene.get("drillholes", []))) if str(index) not in paths
+    ]
+    log_data = json.dumps(logs_payload, allow_nan=False).replace("<", "\\u003c")
+    style_data = json.dumps(drillhole_style(scene), allow_nan=False).replace("<", "\\u003c")
     return (
         _SCENE_TEMPLATE.replace("__INSPECTION_JS__", inspection)
         .replace("__CAMERA_JS__", camera)
         .replace("__TRANSPARENCY_JS__", transparency)
         .replace("__DRILL_LOG_JS__", logs)
         .replace("__DRILL_LOG_DATA__", log_data)
+        .replace("__DRILLHOLE_STYLE__", style_data)
         .replace("__SCENE_JSON__", payload)
     )
 
@@ -120,6 +134,7 @@ html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 sy
 <button id="toggle" type="button">Hide panels</button><div id="warn" hidden></div>
 <script id="scene" type="application/json">__SCENE_JSON__</script>
 <script id="drill-log-data" type="application/json">__DRILL_LOG_DATA__</script>
+<script id="drillhole-style" type="application/json">__DRILLHOLE_STYLE__</script>
 <script>
 __INSPECTION_JS__
 __CAMERA_JS__
@@ -128,6 +143,7 @@ __DRILL_LOG_JS__
 (function(){
 const S=JSON.parse(document.getElementById('scene').textContent);
 const drillLogData=JSON.parse(document.getElementById('drill-log-data').textContent);
+const drillStyle=JSON.parse(document.getElementById('drillhole-style').textContent);
 SceneInspection.setTranslations(S.display_translations);
 const localHole=S.coordinate_mode==='local_hole';
 const ipOnly=S.method==='ip', integrated=S.method==='integrated';document.title=localHole?'Illustrative local hole log':integrated?'Integrated drill programme':(ipOnly?'DC/IP':'Magnetic')+' inversion 3-D scene';
@@ -144,7 +160,7 @@ let showGround=true,showDepths=true,showStrikes=true,labelAll=false;
 function shown(p,i){if(!visible[p.body])return false;if(selected>=0)return selected===i;
  return labelAll||p.major;}
 const vsrc=`attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat3 nm;uniform float vex;uniform vec3 org;varying vec3 vn;varying vec2 vuv;varying float vz;
-void main(){vec3 q=vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex);gl_Position=mvp*vec4(q,1.0);vn=nm*nrm;vuv=uv;vz=p.z;}`;
+void main(){vec3 q=vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex);gl_Position=mvp*vec4(q,1.0);vn=nm*vec3(nrm.x,nrm.y,nrm.z/vex);vuv=uv;vz=p.z;}`;
 const fsrc=`precision mediump float;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int transparencyPass;uniform float alpha;varying vec3 vn;varying vec2 vuv;
 void main(){vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){c=texture2D(tex,vuv);}float a=clamp(alpha*c.a,0.,1.);if(a<=0.)discard;vec3 rgb=c.rgb*(0.45+0.55*d);if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
 function shader(t,s){const sh=gl.createShader(t);gl.shaderSource(sh,s);gl.compileShader(sh);return sh;}
@@ -290,26 +306,21 @@ const dropVerts=[];
 parts.forEach(p=>{dropVerts.push(p.p.top_easting_m,p.p.top_northing_m,p.p.top_elevation_m,
                                  p.p.top_easting_m,p.p.top_northing_m,p.p.ground_elevation_m);});
 const droppers=dropVerts.length?{vb:positionBuffer(dropVerts),count:dropVerts.length/3}:null;
-const holes=(S.drillholes||[]).map(h=>{const z=(h.z!=null&&isFinite(h.z))?h.z:SZ;const d=(h.depth_m!=null&&isFinite(h.depth_m))?h.depth_m:20;const e1=(h.e1!=null&&isFinite(h.e1))?h.e1:h.e,n1=(h.n1!=null&&isFinite(h.n1))?h.n1:h.n,z1=(h.z1!=null&&isFinite(h.z1))?h.z1:z-d;return {h:h,z:z,d:d,e1:e1,n1:n1,z1:z1,kind:h.kind||'historical'};});
-holes.forEach((o,i)=>{o.path=drillLogData.paths[String(i)]||null;});
-function holeMesh(list,colour){
- if(!list.length)return null;
- const P=[],N=[],I=[];
- list.forEach(o=>{
-  const points=o.path||[[o.h.e,o.h.n,o.z],[o.e1,o.n1,o.z1]];
-  points.slice(1).forEach((p,i)=>{const base=P.length/3;P.push(...points[i],...p);N.push(0,0,1,0,0,1);I.push(base,base+1);});
- });
- const wide=P.length/3>65535;if(wide)gl.getExtension('OES_element_index_uint');
- return {vb:positionBuffer(P),nb:buf(new Float32Array(N)),ib:buf(wide?new Uint32Array(I):new Uint16Array(I),gl.ELEMENT_ARRAY_BUFFER),count:I.length,type:wide?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT,mode:gl.LINES,colour:colour};
+const holes=(S.drillholes||[]).map((h,i)=>({h,z:h.z,d:h.depth_m,e1:h.e1,n1:h.n1,z1:h.z1,kind:h.kind||'historical',path:drillLogData.paths[String(i)]||null,path_basis:drillLogData.path_basis[String(i)]||null}));
+function drillMesh(geometry,colour){
+ let {positions:P,normals:N,indices:I}=geometry;if(!I.length)return null;
+ const wide=P.length/3>65535,indexed=!wide||gl.getExtension('OES_element_index_uint');
+ if(!indexed){const vertices=[],normals=[];for(const index of I){vertices.push(...P.slice(index*3,index*3+3));normals.push(...N.slice(index*3,index*3+3));}P=vertices;N=normals;}
+ return {vb:positionBuffer(P),nb:buf(new Float32Array(N)),ib:indexed?buf(wide?new Uint32Array(I):new Uint16Array(I),gl.ELEMENT_ARRAY_BUFFER):null,count:indexed?I.length:P.length/3,type:wide?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT,mode:gl.TRIANGLES,tri:true,colour};
+}
+function holeMesh(list,colour,radius=drillStyle.radius_m){
+ return drillMesh(SceneDrillLogs.tubeGeometry(list.filter(o=>o.path).map(o=>o.path),radius,drillStyle.tube_sides),colour);
 }
 function pointMesh(point,colour){
- const r=span/260, offsets=[[r,0,0],[-r,0,0],[0,r,0],[0,-r,0],[0,0,r],[0,0,-r]],P=[];
- offsets.forEach(delta=>P.push(...point.map((value,i)=>value+delta[i])));
- const faces=new Uint16Array([0,2,4,2,1,4,1,3,4,3,0,4,2,0,5,1,2,5,3,1,5,0,3,5]);
- return {vb:positionBuffer(P),nb:buf(normals(P,faces)),ib:buf(faces,gl.ELEMENT_ARRAY_BUFFER),count:faces.length,type:gl.UNSIGNED_SHORT,mode:gl.TRIANGLES,colour};
+ return drillMesh(SceneDrillLogs.pointGeometry(point,drillStyle.point_radius_m,drillStyle.sphere_theta_resolution,drillStyle.sphere_phi_resolution),colour);
 }
-const histMesh=holeMesh(holes.filter(o=>o.kind!=='proposed'),[0.96,0.55,0.95]);const propMesh=holeMesh(holes.filter(o=>o.kind==='proposed'),[0.95,0.25,0.2]);const holeBuf=(histMesh||propMesh)?true:null;let showHoles=true;
-const drillLogs=SceneDrillLogs.create(drillLogData,S,holeMesh,gl,pointMesh);
+const histMesh=holeMesh(holes.filter(o=>o.kind!=='proposed'),drillStyle.actual_color);const propMesh=holeMesh(holes.filter(o=>o.kind==='proposed'),drillStyle.planned_color);const holeBuf=(histMesh||propMesh)?true:null;let showHoles=true;
+const drillLogs=SceneDrillLogs.create(drillLogData,S,holeMesh,gl,pointMesh,drillStyle);
 // Strike bar: a horizontal line through each part's centre along its own long axis, as long as the
 // part is. Azimuth is a strike, not a bearing, so the line runs both ways and carries no arrow.
 const strikeVerts=[];
@@ -365,7 +376,7 @@ function draw(){sceneRevision++;if(inspector)inspector.changed();gl.useProgram(p
   parts.forEach((p,i)=>{if(shown(p,i))gl.drawArrays(gl.LINES,i*2,2);});}
  if(strikes&&showStrikes){gl.uniform4f(U.col,0.35,0.94,0.55,1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,strikes.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);
   parts.forEach((p,i)=>{if(p.strikeOk&&shown(p,i))gl.drawArrays(gl.LINES,i*2,2);});}
- if(showHoles)[histMesh,propMesh,...drillLogs.meshes].forEach(m=>{if(!m)return;gl.depthFunc(m===histMesh||m===propMesh?gl.LESS:gl.LEQUAL);gl.uniform1i(U.useTex,0);const hc=m===histMesh&&drillLogs.active?[0.48,0.51,0.55]:m.colour;gl.uniform4f(U.col,hc[0],hc[1],hc[2],1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(m.mode,m.count,m.type,0);gl.disableVertexAttribArray(A.n);gl.vertexAttrib3f(A.n,0,0,1);});
+ if(showHoles)[histMesh,propMesh,...drillLogs.meshes].forEach(m=>{if(!m)return;gl.depthFunc(m===histMesh||m===propMesh?gl.LESS:gl.LEQUAL);gl.uniform1i(U.useTex,0);const hc=m===histMesh&&drillLogs.active?drillStyle.inactive_color:m.colour;gl.uniform4f(U.col,hc[0],hc[1],hc[2],1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);if(m.ib){gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(m.mode,m.count,m.type,0);}else gl.drawArrays(m.mode,0,m.count);gl.disableVertexAttribArray(A.n);gl.vertexAttrib3f(A.n,0,0,1);});
  gl.depthFunc(gl.LESS);
  document.getElementById('coords').textContent=localHole?`LOCAL metres | X ${B.emin.toFixed(0)}..${B.emax.toFixed(0)} Y ${B.nmin.toFixed(0)}..${B.nmax.toFixed(0)} Z ${B.zmin.toFixed(0)}..${B.zmax.toFixed(0)} | Relative origin, not surveyed RL | vertical x${vexag.toFixed(1)}`:`EPSG:${S.epsg}  E ${B.emin.toFixed(0)}..${B.emax.toFixed(0)}  N ${B.nmin.toFixed(0)}..${B.nmax.toFixed(0)}  Z ${B.zmin.toFixed(0)}..${B.zmax.toFixed(0)} m  | ground ${SZ.toFixed(0)} m  | vertical x${vexag.toFixed(1)}`;
  transparency.present();document.getElementById('transparency-status').textContent=transparency.supported?'':'Opaque surfaces: this device does not support blended transparency.';drawLabels();}
@@ -389,7 +400,7 @@ function drawLabels(){const host=document.getElementById('labels');const out=[];
   const a=q.strike_azimuth_deg*Math.PI/180,r=q.strike_length_m/2;
   put('strike',`${fmt(q.strike_azimuth_deg)}&deg;`,
       project(q.centroid_easting_m+Math.sin(a)*r,q.centroid_northing_m+Math.cos(a)*r,q.centroid_elevation_m));});
- if(showHoles)holes.forEach((o,i)=>put(o.kind==='proposed'?'hole proposed':'hole',o.h.label,project(o.h.e,o.h.n,o.z+6),o.h.title,`hole:${i}`));
+ if(showHoles)holes.forEach((o,i)=>{if(o.path)put(o.kind==='proposed'?'hole proposed':'hole',o.h.label||o.h.id,project(o.h.e,o.h.n,o.z+6),o.h.title,`hole:${i}`);});
  // An outline that carries a label (an IP line) is named on the ground at its midpoint.
  (S.overlays||[]).forEach((ov,oi)=>{if(!overlayVisible[oi])return;ov.rings.forEach((r,ri)=>{if(!r.label)return;const m=r.pts[Math.floor(r.pts.length/2)];put('line',r.label,project(m[0],m[1],GZ(m[0],m[1])+LIFT),r.title,`overlay:${oi}:${ri}`);});});
  host.innerHTML=out.join('');}
@@ -405,6 +416,7 @@ function onFloor(v){return FLOOR_M>0&&v!=null&&isFinite(v)&&v>=FLOOR_M-30;}
 function escapeHTML(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 const hud=document.getElementById('hud');let html=`<h1>${escapeHTML(S.project)} - ${localHole?'Illustrative local hole log':integrated?'drill programme':(ipOnly?'DC/IP':'magnetic')+' inversion bodies'}</h1><div>Run ${escapeHTML(S.run_id)} | ${escapeHTML(S.status)}</div><div>Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels</div>`;
 if(localHole)html+=`<div class="grpnote"><b>LOCAL metres; no licence or model alignment.</b> ${escapeHTML(S.coordinate_basis)}<br>Point pXRF observations are not interval grades; logged lengths are not true widths. Path and display extent are assumptions or recorded log coverage, not an end-of-hole declaration.</div>`;
+if(drillLogData.unlocated_hole_indices.length)html+=`<div class="grpnote">No display trajectory: collar or trajectory coordinates are incomplete. Inspect source records: ${drillLogData.unlocated_hole_indices.map(i=>`<button type="button" data-inspect="hole:${i}">${escapeHTML(S.drillholes[i].id)}</button>`).join(' ')}</div>`;
 html+='<div class="grpnote">Click a feature for details in the right sidebar. Esc returns to the overview.</div>';
 if(integrated){html+='<div class="grp"><a href="Drill_Programme.html" style="color:#8dd8ff">Open collar table and target sections</a></div>';}
 html+=`<div class="row"><label>Vertical exaggeration <input id="vex" type="range" min="1" max="4" step="0.1" value="1"></label></div>`;

@@ -56,6 +56,9 @@ def test_installed_wheel_loads_packaged_methodology(tmp_path: Path, color: bool)
         "mining_pipeline/products/scientific_scene.py",
         "mining_pipeline/products/scene_browser.py",
         "mining_pipeline/products/scene_native.py",
+        "mining_pipeline/products/drill_style.py",
+        "mining_pipeline/products/drill_log_native.py",
+        "mining_pipeline/products/scene_viewer.py",
         "mining_pipeline/core/interpretation/prospect_scoring.py",
         "mining_pipeline/readiness_cli.py",
         "mining_pipeline/products/scene_inspection.js",
@@ -131,6 +134,7 @@ assert len(methodology_identity) == 64
 assert mining_pipeline.__version__ == {expected_version!r}
 distribution = metadata.distribution('mining-pipeline')
 assert distribution.version == {expected_version!r}
+assert 'visualization' in distribution.metadata.get_all('Provides-Extra')
 asset = resources.files('mining_pipeline.products').joinpath('scene_inspection.js').read_text(encoding='utf8')
 assert 'const SceneInspection' in asset
 from mining_pipeline.core.magnetics.bodies import render_scene_html
@@ -151,6 +155,22 @@ if {color!r}:
     assert '\\x1b[' in normalization_help.output, normalization_help.output
 core_photo_help = CliRunner().invoke(entry.load(), ['drilling', 'core-photos', '--help'], color={color!r})
 assert core_photo_help.exit_code == 0, core_photo_help.output
+native_help = CliRunner().invoke(entry.load(), ['interpret', 'view-3d', '--help'], color={color!r})
+assert native_help.exit_code == 0, native_help.output
+assert '--snapshot' in unstyle(native_help.output), native_help.output
+from mining_pipeline.products.drill_style import drillhole_style
+assert drillhole_style({{}})['radius_is_physical'] is False
+import os
+if os.environ.get('MINING_PIPELINE_REQUIRE_NATIVE') == '1':
+    import json
+    from mining_pipeline.products.scene_viewer import open_scene
+    native_source = Path('native-scene.json')
+    native_source.write_text(json.dumps({{'epsg': 32649, 'origin': [500000, 5100000, 1500],
+        'drillholes': [{{'id': 'SYNTHETIC-PLAN', 'kind': 'proposed', 'e': 500000, 'n': 5100000,
+            'z': 1500, 'e1': 500000, 'n1': 5100000, 'z1': 1400, 'depth_m': 100,
+            'path_basis': 'Synthetic straight design'}}]}}), encoding='utf8')
+    open_scene(native_source, snapshot=Path('native-scene.png'))
+    assert Path('native-scene.png').is_file()
 core_template = resources.files('mining_pipeline.products').joinpath('core_photo_review.html').read_text(encoding='utf8')
 assert '__CORE_DATA__' in core_template
 assert '--source' in unstyle(normalization_help.output), normalization_help.output

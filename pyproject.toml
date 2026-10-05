@@ -46,6 +46,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+visualization = ["pyvista==0.48.4", "vtk==9.6.2"]
 # Optional Phase-02 tooling: whitebox (vector hydrology), scikit-image (lineament draft).
 # Phase 02 degrades gracefully (notes instead of outputs) when these are absent.
 dem = ["whitebox>=2.3", "scikit-image>=0.22"]

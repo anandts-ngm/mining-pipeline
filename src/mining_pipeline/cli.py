@@ -1970,6 +1970,34 @@ def interpret_targeting_report(
     typer.echo(str(report.path))
 
 
+@interpret_app.command("view-3d")
+def interpret_view_3d(
+    scene: Path = typer.Argument(
+        ..., exists=True, dir_okay=False, help="Scene HTML/JSON or native drill export manifest."
+    ),
+    snapshot: Path | None = typer.Option(
+        None, "--snapshot", help="Render an image instead of opening the native desktop viewer."
+    ),
+) -> None:
+    """Open delivered models and drillholes with the shared PyVista/VTK display style."""
+    from mining_pipeline.products.scene_viewer import open_scene
+
+    try:
+        open_scene(scene, snapshot=snapshot)
+    except ImportError as exc:
+        typer.secho(
+            f"Native visualization dependencies unavailable: {exc}. Install mining-pipeline[visualization].",
+            fg="red",
+            err=True,
+        )
+        raise typer.Exit(2) from exc
+    except (OSError, ValueError, RuntimeError, KeyError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(2) from exc
+    if snapshot is not None:
+        typer.echo(str(snapshot))
+
+
 @interpret_app.command("scene")
 def interpret_scene(
     config: Path = _CONFIG_OPT,

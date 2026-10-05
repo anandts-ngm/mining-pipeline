@@ -199,7 +199,7 @@ def hole_positions(hole, depths):
         return minimum_curvature(collar, hole["surveys"], depths).tolist()
     if not hole.get("path_basis"):
         return None
-    toe = [hole.get("e1", collar[0]), hole.get("n1", collar[1]), hole.get("z1", collar[2] - depth)]
+    toe = [hole.get(key) for key in ("e1", "n1", "z1")]
     if not all(_finite(v) for v in toe):
         return None
     return [[a + (b - a) * d / depth for a, b in zip(collar, toe, strict=True)] for d in depths]

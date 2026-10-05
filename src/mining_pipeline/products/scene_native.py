@@ -9,6 +9,7 @@ from urllib.parse import unquote, urlsplit
 
 import numpy as np
 
+from mining_pipeline.products.drill_style import drillhole_path, drillhole_style
 from mining_pipeline.products.scientific_scene import ScientificScene, decode_display_surface
 
 
@@ -75,12 +76,99 @@ class NativeScene:
     def clip(self, node_id: str, *, normal, origin, invert=False):
         return self.volume(node_id).clip(normal=normal, origin=origin, invert=invert, crinkle=True)
 
+    def _drill_record(self, node_id: str):
+        node = self.nodes[node_id]
+        if node["kind"] != "drill":
+            raise ValueError("native drill geometry requires a drill node")
+        display = node["display"]
+        return self.scene.payload[display["collection"]][display["index"]]
+
+    def drill_centerline(self, node_id: str):
+        """Return the supported world-coordinate display path without inventing a collar."""
+        import pyvista as pv
+        from vtkmodules.vtkCommonCore import vtkStringArray
+
+        path = drillhole_path(self._drill_record(node_id))
+        if path is None:
+            return None
+        points = np.asarray(path["points"], dtype=float)
+        line = pv.PolyData()
+        line.points = points
+        line.lines = np.concatenate(([len(points)], np.arange(len(points), dtype=np.int64)))
+        line.point_data["measured_depth_m"] = np.asarray(path["depths_m"], dtype=float)
+        line.set_active_scalars(None)
+        for name, value in (
+            ("path_basis", path["path_basis"]),
+            ("geometry_authority", "display_only"),
+            ("node_id", node_id),
+        ):
+            # VTK strings retain source-language descriptions without NumPy's ASCII coercion.
+            array = vtkStringArray()
+            array.SetName(name)
+            array.InsertNextValue(str(value))
+            line.GetFieldData().AddArray(array)
+        return line
+
+    def drill_tube(self, node_id: str):
+        """Create a visual shell; its radius is never a physical borehole measurement."""
+        line = self.drill_centerline(node_id)
+        if line is None:
+            return None
+        style = drillhole_style(self.scene.payload)
+        return self._drill_tube(line, style)
+
+    @staticmethod
+    def _drill_tube(line, style):
+        tube = line.tube(radius=style["radius_m"], n_sides=style["tube_sides"], capping=True)
+        tube.field_data["display_radius_m"] = [style["radius_m"]]
+        tube.field_data["radius_is_physical"] = [False]
+        return tube
+
+    def _pick_drill(self, node_id: str, point):
+        line = self.drill_centerline(node_id)
+        if line is None:
+            return None
+        points = np.asarray(line.points, dtype=float)
+        starts, directions = points[:-1], np.diff(points, axis=0)
+        squared = np.einsum("ij,ij->i", directions, directions)
+        fractions = np.divide(
+            np.einsum("ij,ij->i", point - starts, directions),
+            squared,
+            out=np.zeros_like(squared),
+            where=squared > 0,
+        )
+        fractions = np.clip(fractions, 0, 1)
+        projected = starts + fractions[:, None] * directions
+        distances = np.linalg.norm(projected - point, axis=1)
+        segment = int(np.argmin(distances))
+        radius = drillhole_style(self.scene.payload)["radius_m"]
+        if distances[segment] > radius * (1 + 1e-6):
+            return None
+        depths = np.asarray(line.point_data["measured_depth_m"], dtype=float)
+        depth = depths[segment] + fractions[segment] * (depths[segment + 1] - depths[segment])
+        return {
+            **copy.deepcopy(self.nodes[node_id]),
+            "node_id": node_id,
+            "hole": copy.deepcopy(self._drill_record(node_id)),
+            "world_xyz_m": point.tolist(),
+            "centerline_world_xyz_m": projected[segment].tolist(),
+            "measured_depth_m": float(depth),
+            "depth_basis": "Projection onto the scene display trajectory; not a new survey",
+            "path_basis": str(line.field_data["path_basis"][0]),
+            "segment_index": segment,
+            "geometry_authority": "display_only",
+            "display_radius_m": radius,
+            "radius_is_physical": False,
+        }
+
     def pick(self, node_id: str, world_xyz) -> dict | None:
         node = self.nodes[node_id]
-        grid, path, actual, bound = self._load_volume(node_id)
         point = np.asarray(world_xyz, dtype=float)
         if point.shape != (3,) or not np.isfinite(point).all():
             raise ValueError("native picking requires a finite world XYZ point")
+        if node["kind"] == "drill":
+            return self._pick_drill(node_id, point)
+        grid, path, actual, bound = self._load_volume(node_id)
         ordinal = int(grid.find_containing_cell(point))
         if ordinal < 0:
             return None
@@ -167,7 +255,56 @@ class NativeScene:
         # PyVista 0.48.4's wrapped-method annotations retain an already bound self argument.
         plotter.set_background("#101418")  # ty: ignore[invalid-argument-type]
         candidates = []
+        drill_candidates = []
+        unlocated_drills = []
+        style = drillhole_style(self.scene.payload)
         for node_id, node in self.nodes.items():
+            if node["kind"] == "drill":
+                centerline = self.drill_centerline(node_id)
+                if centerline is None:
+                    unlocated_drills.append(node_id)
+                    continue
+                tube = self._drill_tube(centerline, style)
+                hole = self._drill_record(node_id)
+                colour = (
+                    style["planned_color"]
+                    if hole.get("kind") == "proposed"
+                    else style["actual_color"]
+                )
+                collar_point = np.asarray(centerline.points[0]) - self.origin
+                tube.points = np.asarray(tube.points, dtype=float) - self.origin
+                plotter.add_mesh(
+                    tube,
+                    color=colour,
+                    smooth_shading=True,
+                    name=node_id,
+                    show_scalar_bar=False,
+                )
+                plotter.add_mesh(
+                    pv.Sphere(
+                        radius=style["point_radius_m"],
+                        center=collar_point,
+                        theta_resolution=style["sphere_theta_resolution"],
+                        phi_resolution=style["sphere_phi_resolution"],
+                    ),
+                    color=colour,
+                    smooth_shading=True,
+                    name=f"{node_id}:collar",
+                    pickable=False,
+                )
+                label = str(hole.get("id") or node_id)
+                plotter.add_point_labels(
+                    [collar_point],
+                    [label],
+                    text_color=colour,
+                    point_size=0,
+                    font_size=10,
+                    always_visible=True,
+                    show_points=False,
+                    name=f"{node_id}:label",
+                )
+                drill_candidates.append(node_id)
+                continue
             if node["kind"] not in {"volume", "surface"}:
                 continue
             if node["planning_excluded"] and not diagnostic:
@@ -248,12 +385,18 @@ class NativeScene:
         terrain = self.terrain_surface()
         if terrain is not None and terrain.n_cells:
             plotter.add_mesh(terrain, color="tan", opacity=0.5, pickable=False)
-        if on_pick is not None and candidates:
+        if on_pick is not None and (candidates or drill_candidates):
             actor_nodes = {
                 plotter.actors[name].GetAddressAsString(""): node_id
                 for node_id in candidates
                 for name in (node_id, f"{node_id}:slice", f"{node_id}:clip")
             }
+            actor_nodes.update(
+                {
+                    plotter.actors[node_id].GetAddressAsString(""): node_id
+                    for node_id in drill_candidates
+                }
+            )
 
             def picked(local_xyz, picker):
                 actor = (
@@ -270,8 +413,42 @@ class NativeScene:
                     on_pick(record)
 
             plotter.enable_surface_point_picking(
-                callback=picked, picker="cell", show_point=False, use_picker=True
+                callback=picked,
+                picker="cell",
+                show_point=False,
+                show_message=False,
+                use_picker=True,
+                tolerance=0.003,
             )  # ty: ignore[missing-argument]
+        if drill_candidates or unlocated_drills:
+            note = "Drill tubes are display symbols; thickness is not physical borehole diameter."
+            if on_pick is not None:
+                note += " P or right-click: inspect source records."
+            if unlocated_drills:
+                note += f" {len(unlocated_drills)} drill paths unlocated; source records retained."
+            plotter.add_text(
+                note,
+                position="lower_left",
+                font_size=9,
+                color="white",
+                name="drill-display-basis",
+            )
+            for index, (label, colour) in enumerate(
+                (
+                    ("Actual / current / historical", style["actual_color"]),
+                    ("Planned", style["planned_color"]),
+                )
+            ):
+                plotter.add_text(
+                    label,
+                    position=(
+                        max(8, window_size[0] - 245),
+                        max(32, window_size[1] - 36 - 20 * index),
+                    ),
+                    font_size=9,
+                    color=colour,
+                    name=f"drill-class:{index}",
+                )
         plotter.add_text(
             "Native model cells; diagnostic inspection"
             if diagnostic

@@ -157,7 +157,13 @@ const SceneInspection = (() => {
         };
         meshes.forEach((mesh, i) => add(`body:${i}`, mesh, () => state().visible[i], () => bodyDetails(scene.bodies[i], scene.epsg, null, mesh.bounds)));
         geoMeshes.forEach((mesh, i) => add(`geology:${i}`, mesh, () => state().geoVisible[i], () => ({title: mesh.name, rows: [["Type", "Geological surface"], ["CRS", `EPSG:${scene.epsg}`]]})));
-        holes.forEach((hole, i) => add(`hole:${i}`, holeMesh([hole], [1, 1, 1]), () => state().showHoles, () => drillDetails(hole.h, scene.epsg), true));
+        holes.forEach((hole, i) => add(`hole:${i}`, holeMesh([hole], [1, 1, 1]), () => state().showHoles, () => {
+            const details=drillDetails(hole.h, scene.epsg);
+            details.rows.push(['Display trajectory',hole.path_basis||'Not displayed — collar or trajectory coordinates incomplete']);
+            if(!hole.path)for(const channel of hole.h.logs||[])details.sections.push({title:`${channel.label} · source intervals, spatial position unavailable`,table:{
+                columns:[['sample_id','Sample'],['from_m','From m'],['to_m','To m'],['value',`Source value${channel.unit?' ('+channel.unit+')':''}`],['qualifier','Qualifier'],['method','Method'],['source','Source'],['source_sha256','Source SHA256'],['source_locator','Source locator'],['notes','Notes']],records:channel.intervals||[]}});
+            return details;
+        }, true));
         overlayBufs.forEach(mesh => add(`overlay:${mesh.ov}:${mesh.ri}`, mesh, () => state().overlayVisible[mesh.ov], () => featureDetails(scene.overlays[mesh.ov], mesh.feature, scene.epsg), true));
         options.parts.forEach((part, i) => keys.set(`part:${i}`, {key: `part:${i}`, shown: () => state().visible[part.body], details: () => bodyDetails(scene.bodies[part.body], scene.epsg, part.p)}));
         const intervalStart=entries.length;
@@ -209,7 +215,7 @@ const SceneInspection = (() => {
                 for (const priority of [false, true]) {
                     if (priority) gl.clear(gl.DEPTH_BUFFER_BIT);
                     for (const entry of entries.slice(1)) {
-                        if (entry.priority !== priority || !entry.shown()) continue;
+                        if (entry.priority !== priority || !entry.shown() || !entry.mesh) continue;
                         gl.depthFunc(entry.key.startsWith('interval:')||entry.key.startsWith('point:')?gl.LEQUAL:gl.LESS);
                         const mesh = entry.mesh, id = entry.id;
                         gl.uniform3f(identity, (id & 255) / 255, ((id >> 8) & 255) / 255, ((id >> 16) & 255) / 255);

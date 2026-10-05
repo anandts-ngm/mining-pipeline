@@ -1,36 +1,92 @@
 "use strict";
 
 const SceneDrillLogs = (() => {
-    const grey = [0.48,0.51,0.55], conflict = [0.95,0.65,0.95], qualified = [0.7,0.7,0.48];
-    const anchors = [[0.19,0.07,0.23],[0.16,0.47,0.98],[0.13,0.89,0.63],[0.77,0.9,0.17],[0.99,0.49,0.11],[0.48,0.02,0.01]];
     const css = c => `rgb(${c.map(v=>Math.round(v*255)).join(',')})`;
     const number = v => Number(v).toLocaleString('en-US',{maximumSignificantDigits:5});
-    function ramp(t) {
-        const x=Math.max(0,Math.min(1,t))*(anchors.length-1), i=Math.min(anchors.length-2,Math.floor(x)), f=x-i;
-        return anchors[i].map((v,k)=>v*(1-f)+anchors[i+1][k]*f);
+    const subtract=(a,b)=>a.map((value,i)=>value-b[i]);
+    const dot=(a,b)=>a.reduce((value,x,i)=>value+x*b[i],0);
+    const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+    const unit=a=>{const length=Math.hypot(...a);return length>1e-12?a.map(value=>value/length):null;};
+    function tubeGeometry(paths, radius, sides) {
+        if(!Number.isFinite(radius)||radius<=0||!Number.isInteger(sides)||sides<3)throw Error('Invalid drill tube display dimensions');
+        const positions=[],normals=[],indices=[];
+        for(const path of paths){
+            const points=[];
+            for(const point of path){
+                if(!Array.isArray(point)||point.length!==3||!point.every(Number.isFinite))throw Error('Drill tube requires finite XYZ coordinates');
+                if(!points.length||Math.hypot(...subtract(point,points.at(-1)))>1e-12)points.push(point);
+            }
+            if(points.length<2)continue;
+            const segments=points.slice(1).map((point,i)=>unit(subtract(point,points[i])));
+            const tangents=points.map((point,i)=>i===0?segments[0]:i===points.length-1?segments.at(-1):unit(segments[i-1].map((v,k)=>v+segments[i][k]))||segments[i]);
+            const start=positions.length/3;
+            let previous=null;
+            points.forEach((point,i)=>{
+                const tangent=tangents[i];
+                let normal=previous&&unit(previous.map((v,k)=>v-dot(previous,tangent)*tangent[k]));
+                if(!normal){const axis=[0,1,2].reduce((best,k)=>Math.abs(tangent[k])<Math.abs(tangent[best])?k:best,0);normal=unit(cross(tangent,[0,1,2].map(k=>k===axis?1:0)));}
+                const binormal=cross(tangent,normal);previous=normal;
+                for(let side=0;side<sides;side++){
+                    const theta=2*Math.PI*side/sides,n=normal.map((v,k)=>v*Math.cos(theta)+binormal[k]*Math.sin(theta));
+                    positions.push(...point.map((value,k)=>value+radius*n[k]));normals.push(...n);
+                    if(i){const a=start+(i-1)*sides+side,b=start+(i-1)*sides+(side+1)%sides,c=start+i*sides+side,d=start+i*sides+(side+1)%sides;indices.push(a,b,c,b,d,c);}
+                }
+            });
+            // Separate cap vertices keep their flat normals out of the smooth side wall.
+            for(const end of [0,points.length-1]){
+                const centre=positions.length/3,normal=tangents[end].map(v=>end===0?-v:v);
+                positions.push(...points[end]);normals.push(...normal);
+                for(let side=0;side<sides;side++){
+                    positions.push(...positions.slice((start+end*sides+side)*3,(start+end*sides+side+1)*3));normals.push(...normal);
+                }
+                for(let side=0;side<sides;side++){
+                    const a=centre+1+side,b=centre+1+(side+1)%sides;
+                    indices.push(...(end===0?[centre,b,a]:[centre,a,b]));
+                }
+            }
+        }
+        return {positions,normals,indices};
     }
-    function category(value) {
-        let hash=2166136261;for(const c of value)hash=Math.imul(hash^c.codePointAt(0),16777619)>>>0;
-        const hue=(hash%360)/60, x=0.7*(1-Math.abs(hue%2-1));
-        return [[0.7,x,0],[x,0.7,0],[0,0.7,x],[0,x,0.7],[x,0,0.7],[0.7,0,x]][Math.floor(hue)].map(v=>v+0.18);
+    function pointGeometry(point, radius, thetaResolution, phiResolution) {
+        if(!Array.isArray(point)||point.length!==3||!point.every(Number.isFinite)||!Number.isFinite(radius)||radius<=0||!Number.isInteger(thetaResolution)||thetaResolution<3||!Number.isInteger(phiResolution)||phiResolution<3)throw Error('Invalid drill point display dimensions');
+        const positions=[],normals=[],indices=[];
+        for(let row=0;row<=phiResolution;row++){
+            const phi=Math.PI*row/phiResolution;
+            for(let column=0;column<thetaResolution;column++){
+                const theta=2*Math.PI*column/thetaResolution,n=[Math.sin(phi)*Math.cos(theta),Math.sin(phi)*Math.sin(theta),Math.cos(phi)];
+                positions.push(...point.map((v,k)=>v+radius*n[k]));normals.push(...n);
+                if(row){const a=(row-1)*thetaResolution+column,b=(row-1)*thetaResolution+(column+1)%thetaResolution,c=row*thetaResolution+column,d=row*thetaResolution+(column+1)%thetaResolution;indices.push(a,c,b,b,c,d);}
+            }
+        }
+        return {positions,normals,indices};
     }
-    function colour(channel, span) {
-        if(span.status==='conflict'||span.status==='repeat')return conflict;
-        if(span.status==='qualified')return qualified;
-        if(span.status!=='value')return grey;
-        if(channel.type==='categorical')return category(span.value);
-        const range=channel.maximum-channel.minimum;
-        const fraction=range?(span.value-channel.minimum)/range:0.5;
-        return ramp(Math.round(fraction*63)/63);
+    function category(channel,value,style) {
+        const index=Math.max(0,(channel.categories||[]).indexOf(value));
+        return style.categorical_palette[index%style.categorical_palette.length];
+    }
+    function scale(channel) {
+        return channel.unit==='%'?[0,100]:[channel.minimum,channel.maximum];
+    }
+    function colour(channel, span, style) {
+        if(span.status==='conflict'||span.status==='repeat')return style.conflict_color;
+        if(span.status==='qualified')return style.qualified_color;
+        if(span.status!=='value')return style.missing_color;
+        if(channel.type==='categorical')return category(channel,span.value,style);
+        const [minimum,maximum]=scale(channel),range=maximum-minimum;
+        if(!range)return style.actual_color;
+        const palette=channel.support==='point'?style.point_palette:style.numeric_palette;
+        const index=Math.min(palette.length-1,Math.max(0,Math.floor((span.value-minimum)/range*palette.length)));
+        return palette[index];
     }
     function pieces(span, hole) {
-        return span.points.slice(1).map((point,i)=>({h:{...hole,e:span.points[i][0],n:span.points[i][1]},z:span.points[i][2],e1:point[0],n1:point[1],z1:point[2]}));
+        return Array.isArray(span.points)&&span.points.length>=2?[{h:hole,path:span.points}]:[];
     }
     function details(hole, channel, span) {
         const status={conflict:'Overlapping results',qualified:'Qualified result',missing:'No recorded value'};
         const rows=[['Depth along hole',`${number(span.from_m)}–${number(span.to_m)} m`],
             [channel.label,span.status==='value'?`${span.value}${channel.unit?' '+channel.unit:''}`:status[span.status]],
             ['Trajectory',hole.path_basis||''],['Collar elevation',hole.elevation_basis||'']];
+        if(!pieces(span,hole).length)rows.push(['Spatial support','Unlocated — no display geometry']);
         const records=span.records.map(r=>({...r,depth:`${number(r.from_m)}–${number(r.to_m)} m`,result:`${r.qualifier||(r.value??'Unknown')}${channel.unit?' '+channel.unit:''}`}));
         return {title:hole.id,subtitle:channel.label,rows,links:span.records.filter(r=>r.photo).map(r=>({label:'Core photograph',url:r.photo})),sections:[{title:'Source intervals',open:true,table:{columns:[['sample_id','Sample'],['depth','Depth'],['result','Result'],['method','Method'],['source','Source'],['notes','Notes']],records}}]};
     }
@@ -48,7 +104,7 @@ const SceneDrillLogs = (() => {
             sections:[{title:'Original point observations — repeats kept separately',open:true,table:{
                 columns:[['sample_id','Sample / reading'],['depth','Depth'],['result','Source result'],['raw_value','Raw value'],['qualifier','Qualifier'],['reported_error','Provider error (not full analytical uncertainty)'],['error_units','Error units'],['lod','LOD / screening bound (see source notes)'],['lod_units','LOD / bound units'],['reported_unit','Source unit statement'],['method','Method'],['source','Source'],['source_locator','Source locator'],['source_sha256','Source SHA256'],['depth_basis','Depth authority'],['notes','Notes']],records}}]};
     }
-    function create(data, scene, holeMesh, gl, pointMesh=null) {
+    function create(data, scene, holeMesh, gl, pointMesh=null, style) {
         const available=key=>data.tracks.some(t=>t.channel===key)||(data.point_tracks||[]).some(t=>t.channel===key);
         let active=data.channels.find(c=>c.key===scene.drill_log_channel&&available(c.key))?.key || data.channels.find(c=>c.label==='Cu (copper)'&&available(c.key))?.key || data.channels.find(c=>available(c.key))?.key || '', meshes=[], picks=[];
         const dispose=mesh=>{if(mesh)for(const k of ['vb','nb','ib'])if(mesh[k])gl.deleteBuffer(mesh[k]);};
@@ -57,16 +113,28 @@ const SceneDrillLogs = (() => {
             const channel=data.channels.find(c=>c.key===key);if(!channel)return;
             const groups=new Map();
             for(const track of data.tracks.filter(t=>t.channel===key))for(const span of track.spans){
-                const hole=scene.drillholes[track.hole_index], c=colour(channel,span), segments=pieces(span,hole), k=c.join(',');
-                if(!groups.has(k))groups.set(k,{colour:c,segments:[]});
-                groups.get(k).segments.push(...segments);
-                picks.push({key:`interval:${picks.length}`,mesh:holeMesh(segments,c),details:()=>details(hole,channel,span)});
+                const hole=scene.drillholes[track.hole_index], c=colour(channel,span,style), segments=pieces(span,hole), k=c.join(',');
+                if(segments.length){
+                    if(!groups.has(k))groups.set(k,{colour:c,segments:[]});
+                    groups.get(k).segments.push(...segments);
+                }
+                picks.push({key:`interval:${picks.length}`,mesh:segments.length?holeMesh(segments,c,style.interval_radius_m):null,
+                    unlocated_label:segments.length?'':`${hole.id} · ${number(span.from_m)}–${number(span.to_m)} m · ${span.records.length} source record(s)`,
+                    details:()=>details(hole,channel,span)});
             }
             // Bound each index buffer below WebGL 1's 16-bit vertex limit.
-            for(const group of groups.values())for(let i=0;i<group.segments.length;i+=2000)meshes.push(holeMesh(group.segments.slice(i,i+2000),group.colour));
+            for(const group of groups.values()){
+                let batch=[],vertices=0;
+                for(const segment of group.segments){
+                    const count=(segment.path.length+2)*style.tube_sides+2;
+                    if(batch.length&&vertices+count>65000){meshes.push(holeMesh(batch,group.colour,style.interval_radius_m));batch=[];vertices=0;}
+                    batch.push(segment);vertices+=count;
+                }
+                if(batch.length)meshes.push(holeMesh(batch,group.colour,style.interval_radius_m));
+            }
             for(const track of (data.point_tracks||[]).filter(t=>t.channel===key))for(const point of track.points){
                 if(!point.point||!pointMesh)continue;
-                const hole=scene.drillholes[track.hole_index], mesh=pointMesh(point.point,colour(channel,point));
+                const hole=scene.drillholes[track.hole_index], mesh=pointMesh(point.point,colour(channel,point,style));
                 meshes.push(mesh);
                 picks.push({key:`point:${picks.length}`,mesh,details:()=>pointDetails(hole,channel,point)});
             }
@@ -91,20 +159,32 @@ const SceneDrillLogs = (() => {
             const swatch=(c,text,container=legend)=>{const row=document.createElement('div'), sw=document.createElement('span');sw.className='sw';sw.style.background=css(c);row.append(sw,document.createTextNode(SceneInspection.translate(text)));container.append(row);};
             function update(){
                 legend.replaceChildren();const c=data.channels.find(c=>c.key===active);
-                if(c?.type==='numeric'&&c.minimum!=null){const bar=document.createElement('div');bar.style.cssText='height:12px;background:linear-gradient(to right,'+anchors.map(css).join(',')+')';legend.append(bar);const range=document.createElement('div');range.textContent=`${number(c.minimum)} to ${number(c.maximum)} ${c.unit} · linear scale`;legend.append(range);}
+                if(c?.type==='numeric'&&c.minimum!=null){
+                    const [minimum,maximum]=scale(c),palette=c.support==='point'?style.point_palette:style.numeric_palette;
+                    const bar=document.createElement('div');bar.style.cssText='height:12px;background:'+(minimum===maximum?css(style.actual_color):'linear-gradient(to right,'+palette.map(css).join(',')+')');legend.append(bar);
+                    const range=document.createElement('div');range.textContent=minimum===maximum?`${number(minimum)} ${c.unit||'(units unknown)'} · constant recorded value`:`${number(minimum)} to ${number(maximum)} ${c.unit||'(units unknown)'} · linear scale`;legend.append(range);
+                }
                 if(c?.type==='categorical'){
                     const box=document.createElement('details'), summary=document.createElement('summary');summary.textContent=`${c.categories.length} recorded descriptions / categories`;box.append(summary);
                     const list=document.createElement('div');list.style.cssText='max-height:220px;overflow:auto';box.append(list);
-                    c.categories.forEach(v=>swatch(category(v),v,list));legend.append(box);
+                    c.categories.forEach(v=>swatch(category(c,v,style),v,list));legend.append(box);
                 }
-                swatch(c?grey:[0.96,0.55,0.95],c?'No value recorded / gap':'Historical / current hole');swatch([0.95,0.25,0.2],'Planned hole');
-                if(c&&data.tracks.some(t=>t.channel===active&&t.spans.some(s=>s.status==='conflict')))swatch(conflict,'Overlapping results — click for records');
-                if(c&&data.tracks.some(t=>t.channel===active&&t.spans.some(s=>s.status==='qualified')))swatch(qualified,'Qualified result — click for qualifier');
+                swatch(c?style.missing_color:style.actual_color,c?'No value recorded / gap':'Actual / historical hole');swatch(style.planned_color,'Planned hole');
+                if(c&&data.tracks.some(t=>t.channel===active&&t.spans.some(s=>s.status==='conflict')))swatch(style.conflict_color,'Overlapping results — click for records');
+                if(c&&data.tracks.some(t=>t.channel===active&&t.spans.some(s=>s.status==='qualified')))swatch(style.qualified_color,'Qualified result — click for qualifier');
+                const geometryNote=document.createElement('div');geometryNote.textContent='Tube width is a display symbol, not the physical borehole diameter.';legend.append(geometryNote);
+                const unlocated=picks.filter(p=>p.unlocated_label);
+                if(unlocated.length){
+                    const box=document.createElement('details'),summary=document.createElement('summary');summary.textContent=`${unlocated.length} unlocated source intervals`;box.append(summary);
+                    const list=document.createElement('div');list.style.cssText='max-height:220px;overflow:auto';
+                    for(const pick of unlocated){const button=document.createElement('button');button.type='button';button.dataset.inspect=pick.key;button.textContent=pick.unlocated_label;button.style.cssText='display:block;margin:5px 0';list.append(button);}
+                    box.append(list);legend.append(box);
+                }
                 if(c?.support==='point'){
                     const note=document.createElement('div');note.textContent=`Point observations only; marker size is a display symbol, not sample length. ${c.unit?'Native '+c.unit+' scale.':'Units unknown; no conversion applied.'}`;legend.append(note);
                     const points=(data.point_tracks||[]).filter(t=>t.channel===active).flatMap(t=>t.points);
-                    if(points.some(p=>p.status==='repeat'))swatch(conflict,'Repeated point observations — click for every original record');
-                    if(points.some(p=>p.status==='qualified'))swatch(qualified,'Censored / qualified point — click for raw value');
+                    if(points.some(p=>p.status==='repeat'))swatch(style.conflict_color,'Repeated point observations — click for every original record');
+                    if(points.some(p=>p.status==='qualified'))swatch(style.qualified_color,'Censored / qualified point — click for raw value');
                     const missing=points.filter(p=>!p.point);
                     if(missing.length){
                         const box=document.createElement('details'),summary=document.createElement('summary');summary.textContent=`${missing.reduce((n,p)=>n+p.records.length,0)} unlocated source observations`;box.append(summary);
@@ -120,5 +200,5 @@ const SceneDrillLogs = (() => {
         }
         return {get active(){return active},get meshes(){return meshes},get picks(){return picks},controls};
     }
-    return {create,colour,details,pointDetails,pieces};
+    return {create,colour,scale,details,pointDetails,pieces,tubeGeometry,pointGeometry};
 })();
