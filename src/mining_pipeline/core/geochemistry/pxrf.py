@@ -403,11 +403,18 @@ def read_pxrf(
 
 
 def _normalized_export(path: Path, data) -> VantaExport:
+    from mining_pipeline.core.geochemistry.normalization import pxrf_scientific_contract
+
     readings = data.frame("readings")
+    results = data.frame("results")
     readings["source"] = data.manifest["source_name"] if path.is_dir() else path.name
     readings["source_path"] = str(path.resolve())
     readings.attrs["normalized_dataset"] = str(data.directory)
-    return VantaExport(path, readings, data.frame("results"))
+    contract = pxrf_scientific_contract(data).model_dump(mode="json")
+    readings.attrs["scientific_contract"] = contract
+    results.attrs["normalized_dataset"] = str(data.directory)
+    results.attrs["scientific_contract"] = contract
+    return VantaExport(path, readings, results)
 
 
 def background_fence(values, *, ceiling_ppm: float = PHYSICAL_CEILING_PPM):

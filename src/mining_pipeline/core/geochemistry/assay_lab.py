@@ -146,12 +146,16 @@ def read_certificates_under(root: str | Path) -> CertificateHarvest:
 
 
 def read_sgs_certificate(path: str | Path, *, cache_root: Path | None = None) -> SgsCertificate:
-    from mining_pipeline.core.geochemistry.normalization import normalize_assays
+    from mining_pipeline.core.geochemistry.normalization import (
+        assay_scientific_contract,
+        normalize_assays,
+    )
 
     data = normalize_assays(Path(path), cache_root=cache_root)
     metadata = data.metadata
     results = data.frame("results")
     results.attrs["normalized_dataset"] = str(data.directory)
+    results.attrs["scientific_contract"] = assay_scientific_contract(data).model_dump(mode="json")
     return SgsCertificate(
         Path(path),
         metadata["job"],

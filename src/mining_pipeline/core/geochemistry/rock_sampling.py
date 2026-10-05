@@ -115,11 +115,15 @@ def is_lab_submission_workbook(path: str | Path) -> bool:
 
 
 def read_sampling_journal(path: str | Path, *, cache_root: Path | None = None):
-    from mining_pipeline.core.geochemistry.normalization import normalize_sampling
+    from mining_pipeline.core.geochemistry.normalization import (
+        normalize_sampling,
+        sampling_scientific_contract,
+    )
 
     data = normalize_sampling(Path(path), cache_root=cache_root)
     frame = data.frame("samples")
     frame.attrs["normalized_dataset"] = str(data.directory)
+    frame.attrs["scientific_contract"] = sampling_scientific_contract(data).model_dump(mode="json")
     return frame
 
 

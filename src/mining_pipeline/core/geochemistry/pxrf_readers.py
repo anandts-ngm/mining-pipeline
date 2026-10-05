@@ -43,6 +43,44 @@ _ELEMENT_FIELD = re.compile(r"^(?P<element>[A-Z][a-z]?|LE) (?P<field>Concentrati
 
 _ELEMENT_PPM = re.compile(r"^(?:pXRF[ _])?(?P<element>[A-Z][a-z]?|LE)[ _]ppm$", re.IGNORECASE)
 
+_SOURCE_ROW = "__geochemistry_source_row"
+_SOURCE_SHEET = "__geochemistry_source_sheet"
+
+
+def _source_frame(frame, sheet: str | int, header: int = 0, *, records=None):
+    if {_SOURCE_ROW, _SOURCE_SHEET}.intersection(frame.columns):
+        raise PXRFError("source contains reserved geochemistry locator columns")
+    frame[_SOURCE_ROW] = records if records is not None else frame.index + header + 2
+    frame[_SOURCE_SHEET] = str(sheet)
+    return frame
+
+
+def _cell_origin(frame, column: str):
+    return {
+        "source_record": frame[_SOURCE_ROW].to_numpy(),
+        "source_sheet": frame[_SOURCE_SHEET].to_numpy(),
+        "source_column": column,
+    }
+
+
+def csv_source_records(
+    path: Path, row_count: int, *, separator: str = ",", skiprows: int = 0
+) -> list[int | None]:
+    """Match pandas' retained rows to logical CSV records, including skipped blank records."""
+    import csv
+
+    records: list[int | None] = []
+    header_seen = False
+    with path.open(encoding="utf-8-sig", newline="") as source:
+        for number, row in enumerate(csv.reader(source, delimiter=separator), start=1):
+            if number <= skiprows or not row or (len(row) == 1 and not row[0].strip()):
+                continue
+            if not header_seen:
+                header_seen = True
+            else:
+                records.append(number)
+    return records if len(records) == row_count else [None] * row_count
+
 
 _BACKUP_META: dict[str, str] = {
     "File #": "reading_number",
@@ -335,8 +373,10 @@ def _tidy_from_pairs(frame, reading_keys, measured: dict[str, dict[str, str]], u
         value, declared_limit, censored, missing = _reported_concentrations(
             frame[columns["Concentration"]]
         )
+        reported = value.copy()
         value = value * factors
-        error = pd.to_numeric(frame[columns["Error1s"]], errors="coerce") * factors
+        reported_error = pd.to_numeric(frame[columns["Error1s"]], errors="coerce")
+        error = reported_error * factors
         limit = (declared_limit * factors).fillna(error * DETECTION_LIMIT_SIGMA)
         tidy.append(
             pd.DataFrame(
@@ -348,9 +388,26 @@ def _tidy_from_pairs(frame, reading_keys, measured: dict[str, dict[str, str]], u
                         lambda v: str(v) if pd.notna(v) else None
                     ),
                     "error_1s_ppm": error,
+                    "reported_error": reported_error,
+                    "reported_value": reported,
+                    "reported_unit": units.map(lambda v: str(v) if pd.notna(v) else None),
+                    "unit_to_ppm_scale": factors,
+                    "unit_basis": units.map(
+                        lambda v: (
+                            "source_unit_field"
+                            if pd.notna(v) and str(v).strip()
+                            else "legacy_dialect_default_ppm"
+                        )
+                    ),
                     "detection_limit_ppm": limit,
+                    "detection_limit_basis": declared_limit.map(
+                        lambda v: "literal_left_censor_bound" if pd.notna(v) else None
+                    ).fillna(
+                        limit.map(lambda v: "3*reported_Error1s" if pd.notna(v) else "unrecorded")
+                    ),
                     "censored": censored,
                     "missing": missing,
+                    **_cell_origin(frame, columns["Concentration"]),
                 }
             )
         )
@@ -374,9 +431,17 @@ def _tidy_from_ppm(frame, reading_keys, columns: dict[str, str]):
                     "raw_value": frame[column].map(lambda v: str(v) if pd.notna(v) else None),
                     # A literal limit survives even when counting errors were not exported.
                     "error_1s_ppm": float("nan"),
+                    "reported_value": value,
+                    "reported_unit": "ppm",
+                    "unit_to_ppm_scale": 1.0,
+                    "unit_basis": "source_column_ppm_suffix",
                     "detection_limit_ppm": declared_limit,
+                    "detection_limit_basis": declared_limit.map(
+                        lambda v: "literal_left_censor_bound" if pd.notna(v) else "unrecorded"
+                    ),
                     "censored": censored,
                     "missing": missing,
+                    **_cell_origin(frame, column),
                 }
             )
         )
@@ -391,13 +456,23 @@ def _read_frame(path: Path):
             with path.open(encoding="utf-8-sig") as source:
                 first = source.readline().strip()
             separator = first[4:] if first.casefold().startswith("sep=") else ","
-            return pd.read_csv(
+            preamble = first.casefold().startswith("sep=")
+            frame = pd.read_csv(
                 path,
                 encoding="utf-8-sig",
                 sep=separator,
-                skiprows=1 if first.casefold().startswith("sep=") else 0,
+                skiprows=1 if preamble else 0,
             )
-        return pd.read_excel(path)
+            return _source_frame(
+                frame,
+                "csv",
+                records=csv_source_records(
+                    path, len(frame), separator=separator, skiprows=1 if preamble else 0
+                ),
+            )
+        with pd.ExcelFile(path) as workbook:
+            sheet = workbook.sheet_names[0]
+            return _source_frame(pd.read_excel(workbook, sheet_name=sheet), sheet)
     except Exception as exc:  # noqa: BLE001 - surfaced as a phase-level data error
         raise PXRFError(f"cannot read pXRF workbook {path.name}: {exc}") from exc
 
@@ -425,6 +500,8 @@ def _base_readings(frame, path: Path, meta: dict[str, str]):
     with path.open("rb") as source:
         namespace = file_digest(source, "sha256").hexdigest()
     readings.insert(2, "reading_key", [f"{namespace}:{i}" for i in readings["reading_index"]])
+    readings["source_record"] = frame.get(_SOURCE_ROW, None)
+    readings["source_sheet"] = frame.get(_SOURCE_SHEET, None)
     for column in ("latitude", "longitude", "easting", "northing", "elevation"):
         if column in readings.columns:
             readings[column] = pd.to_numeric(readings[column], errors="coerce")
@@ -513,7 +590,9 @@ def read_screening_workbook(path: str | Path, *, projected_epsg: int | None = No
                 for header, row in enumerate(preview.itertuples(index=False, name=None)):
                     if not any(_ELEMENT_PPM.match(str(value)) for value in row if pd.notna(value)):
                         continue
-                    candidate = pd.read_excel(workbook, sheet_name=sheet, header=header)
+                    candidate = _source_frame(
+                        pd.read_excel(workbook, sheet_name=sheet, header=header), sheet, header
+                    )
                     candidate_columns = _ppm_columns(candidate)
                     if not candidate_columns:
                         continue
@@ -605,7 +684,7 @@ def _element_sheets(workbook, declared: dict[str, str]) -> dict[str, tuple[str, 
 
     carried: list[tuple[set[str], Any]] = []
     for sheet in workbook.sheet_names:
-        frame = pd.read_excel(workbook, sheet_name=sheet)
+        frame = _source_frame(pd.read_excel(workbook, sheet_name=sheet), sheet)
         present = {str(column).strip() for column in frame.columns} & set(declared)
         if present and "File #" in frame.columns:
             carried.append((present, frame))
@@ -662,7 +741,7 @@ def read_declared_unit_workbook(
 
         position = None
         for sheet in workbook.sheet_names:
-            frame = pd.read_excel(workbook, sheet_name=sheet)
+            frame = _source_frame(pd.read_excel(workbook, sheet_name=sheet), sheet)
             columns = {str(column).strip() for column in frame.columns}
             if "File #" in columns and {"Easting", "Northing"} <= columns:
                 position = frame
@@ -704,6 +783,12 @@ def read_declared_unit_workbook(
                         .to_numpy(),
                         "reported_below_detection": False,
                         "reported_unit": unit if factor else f"undeclared scale ({unit})",
+                        "unit_to_ppm_scale": factor,
+                        "unit_basis": "source_element_unit_table" if factor else "unrecorded",
+                        "detection_limit_basis": "unrecorded",
+                        "source_record": keyed[_SOURCE_ROW].reindex(order).to_numpy(),
+                        "source_sheet": keyed[_SOURCE_SHEET].reindex(order).to_numpy(),
+                        "source_column": element,
                     }
                 )
             )
@@ -754,7 +839,9 @@ def _read_native_element_table(
                 labels = {str(value).strip() for value in row if pd.notna(value)}
                 if "File #" not in labels:
                     continue
-                candidate = pd.read_excel(workbook, sheet_name=sheet, header=header)
+                candidate = _source_frame(
+                    pd.read_excel(workbook, sheet_name=sheet, header=header), sheet, header
+                )
                 elements = [
                     str(column)
                     for column in candidate.columns
@@ -810,6 +897,12 @@ def _read_native_element_table(
                         "raw_value": raw.map(lambda v: str(v) if pd.notna(v) else None),
                         "reported_below_detection": below,
                         "reported_unit": unit,
+                        "unit_to_ppm_scale": factor,
+                        "unit_basis": "caller_native_unit_declaration"
+                        if factor is not None
+                        else "unrecorded",
+                        "detection_limit_basis": "unrecorded",
+                        **_cell_origin(frame, element),
                     }
                 )
             )
@@ -850,8 +943,8 @@ def read_instrument_backup_csv(
         raise PXRFError(f"cannot read pXRF backup {path.name}: {exc}") from exc
 
     header: list[str] | None = None
-    records: list[dict[str, str]] = []
-    for row in _csv.reader(io.StringIO(text)):
+    records: list[dict[str, object]] = []
+    for source_record, row in enumerate(_csv.reader(io.StringIO(text)), start=1):
         if not row:
             continue
         first = row[0].strip()
@@ -862,7 +955,13 @@ def read_instrument_backup_csv(
             continue
         # Ragged by design: zip to the shorter of the two rather than padding, so a reading
         # never acquires a column its own header did not carry.
-        records.append(dict(zip(header, row, strict=False)))
+        records.append(
+            {
+                **dict(zip(header, row, strict=False)),
+                _SOURCE_ROW: source_record,
+                _SOURCE_SHEET: "csv",
+            }
+        )
     if not records:
         raise PXRFError(f"pXRF backup {path.name} carries no reading under a 'File #' header")
 
@@ -905,6 +1004,10 @@ def read_instrument_backup_csv(
                     "raw_value": raw.map(lambda v: str(v) if pd.notna(v) else None),
                     "reported_below_detection": below,
                     "reported_unit": "unverified native scale",
+                    "unit_to_ppm_scale": np.nan,
+                    "unit_basis": "unrecorded",
+                    "detection_limit_basis": "unrecorded",
+                    **_cell_origin(frame, element),
                 }
             )
         )

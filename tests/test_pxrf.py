@@ -56,9 +56,13 @@ def test_vanta_csv_uses_the_same_readings_and_detection_limits_as_workbook(tmp_p
     csv.write_text(preamble + pd.read_excel(workbook).to_csv(index=False), encoding="utf-8-sig")
     expected = pxrf.read_pxrf(workbook)
     actual = pxrf.read_pxrf(csv)
+    source_identity = ["reading_key", "source_record", "source_sheet"]
     pd.testing.assert_frame_equal(
-        actual.results.drop(columns="reading_key"), expected.results.drop(columns="reading_key")
+        actual.results.drop(columns=source_identity), expected.results.drop(columns=source_identity)
     )
+    assert actual.results.source_sheet.eq("csv").all()
+    assert expected.results.source_sheet.eq("Sheet1").all()
+    assert actual.results.source_record.is_unique
     assert (
         actual.readings.instrument_serial.tolist() == expected.readings.instrument_serial.tolist()
     )

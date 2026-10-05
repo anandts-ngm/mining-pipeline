@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from mining_pipeline.core.geochemistry import sample_ids
-from mining_pipeline.core.geochemistry.pxrf_readers import classify_reading
+from mining_pipeline.core.geochemistry.pxrf_readers import classify_reading, csv_source_records
 
 if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
     pass
@@ -123,6 +123,7 @@ def _read_sampling_journal(path: str | Path):
         if missing:
             raise RockSamplingError(f"{path.name} lacks CSV journal columns {sorted(missing)}")
         journal = raw[list(selected_columns)].rename(columns=selected_columns)
+        journal["source_record"] = csv_source_records(path, len(raw))
         journal = journal.dropna(subset=["sample_id_raw"]).copy()
         for column in _JOURNAL_COLUMNS.values():
             if column not in journal.columns:
@@ -168,6 +169,7 @@ def _read_sampling_journal(path: str | Path):
         frame = pd.read_excel(path, sheet_name=sheet, header=header)
         frame = frame[[c for c in frame.columns if str(c) in _JOURNAL_COLUMNS]]
         frame = frame.rename(columns={c: _JOURNAL_COLUMNS[str(c)] for c in frame.columns})
+        frame["source_record"] = frame.index + header + 2
         frame = frame.dropna(subset=["sample_id_raw"])
         for column in _JOURNAL_COLUMNS.values():
             if column not in frame.columns:

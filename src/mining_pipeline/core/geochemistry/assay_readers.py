@@ -85,9 +85,15 @@ def _read_sgs_certificate(path: str | Path) -> SgsCertificate:
     path = Path(path)
     if path.suffix.casefold() == ".xlsx":
         try:
-            frame = pd.read_excel(
-                path, sheet_name=0, header=None, dtype=object, keep_default_na=False
-            )
+            with pd.ExcelFile(path) as workbook:
+                source_sheet = workbook.sheet_names[0]
+                frame = pd.read_excel(
+                    workbook,
+                    sheet_name=source_sheet,
+                    header=None,
+                    dtype=object,
+                    keep_default_na=False,
+                )
         except (OSError, ValueError) as exc:
             raise AssayLabError(f"{path.name} is not a readable SGS workbook") from exc
         rows = [
@@ -95,6 +101,7 @@ def _read_sgs_certificate(path: str | Path) -> SgsCertificate:
             for row in frame.itertuples(index=False, name=None)
         ]
     else:
+        source_sheet = "csv"
         # The lab exports cp1252 (µ appears in screen-size analytes); utf-8 refuses these bytes.
         rows = list(csv.reader(path.read_text(encoding="cp1252").splitlines()))
     if len(rows) < 8:
@@ -166,6 +173,7 @@ def _read_sgs_certificate(path: str | Path) -> SgsCertificate:
                 dict(
                     _result(sample_id, analyte, row[column].strip()),
                     source_record=source_record,
+                    source_sheet=source_sheet,
                     analyte_column=column,
                 )
             )
@@ -190,6 +198,7 @@ def _result(sample_id: str, analyte: Analyte, cell: str) -> dict[str, object]:
         "method": analyte.method,
         "raw_value": cell,
         "reported_unit": analyte.unit,
+        "unit_to_ppm_scale": factor,
         "lower_detection_ppm": analyte.lower_detection_ppm,
         "upper_detection_ppm": analyte.upper_detection_ppm,
         "value_ppm": None,
