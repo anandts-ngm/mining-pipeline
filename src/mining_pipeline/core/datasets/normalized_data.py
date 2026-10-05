@@ -15,6 +15,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pandas as pd
 import pyarrow as pa
@@ -23,6 +24,12 @@ import pyarrow.parquet as pq
 from mining_pipeline.core.datasets import atomic, files
 from mining_pipeline.core.datasets.atomic import atomic_bytes as _atomic_bytes
 from mining_pipeline.core.datasets.fingerprints import sha256_file, sha256_value
+
+if TYPE_CHECKING:
+    from mining_pipeline.core.datasets.scientific_contract import (
+        ScientificDatasetContract,
+        ScientificDeclaration,
+    )
 
 _KEY = b"mining_pipeline.normalized_data"
 _VERSION = 1
@@ -41,6 +48,20 @@ class NormalizedData:
     def frame(self, name: str) -> pd.DataFrame:
         """Return the domain table, without transport bookkeeping columns."""
         return self.tables[name].drop(columns=sorted(_RESERVED)).copy()
+
+    def frame_with_provenance(self, name: str) -> pd.DataFrame:
+        """Keep transport identity alongside any adapter-owned original row locators.
+
+        ``_source_record`` identifies a normalized output row. It does not replace
+        the original source's sheet, row, analyte or other record identity.
+        """
+        return self.tables[name].copy()
+
+    def scientific_contract(self, declaration: ScientificDeclaration) -> ScientificDatasetContract:
+        """Bind explicit scientific meaning to the verified published dataset."""
+        from mining_pipeline.core.datasets.scientific_contract import contract_from_normalized
+
+        return contract_from_normalized(self, declaration)
 
 
 def cache_directory() -> Path:
