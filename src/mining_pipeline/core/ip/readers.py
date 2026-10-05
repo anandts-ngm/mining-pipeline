@@ -28,15 +28,29 @@ from mining_pipeline.core.ip.iris_binary import (
 )
 
 
-def read_elrec_bin(path: Path, *, cache_root: Path | None = None):
-    """Read a receiver acquisition or a validated normalized IP dataset."""
-    from .normalization import normalize_ip
+def read_elrec_bin(
+    path: Path, *, cache_root: Path | None = None, preserve_provenance: bool = False
+):
+    """Read native receiver values; opt in to original byte locators and transport IDs."""
+    from .normalization import ip_scientific_contract, normalize_ip
 
     data = normalize_ip(Path(path), cache_root=cache_root)
-    frame = data.frame("readings")
+    frame = (
+        data.frame_with_provenance("readings")
+        if preserve_provenance
+        else data.frame("readings").drop(
+            columns=["source_byte_start", "source_byte_end"], errors="ignore"
+        )
+    )
     for name in ("windows_ms", "window_m_mv_v"):
         frame[name] = [json.dumps(list(values)) for values in frame[name]]
     frame.attrs["normalized_dataset"] = str(data.directory)
+    contract = ip_scientific_contract(data)
+    frame.attrs["scientific_contract"] = contract.model_dump(mode="json")
+    frame.attrs["scientific_contract_fingerprint"] = contract.fingerprint()
+    frame.attrs["scientific_contract_scope"] = (
+        "native normalized readings payload; public JSON window serialization is presentation"
+    )
     return dict(data.metadata["instrument"]), frame
 
 
