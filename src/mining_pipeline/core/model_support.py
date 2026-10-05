@@ -9,6 +9,7 @@ every decision product can read it the same way.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from typing import Self
@@ -18,6 +19,18 @@ __all__ = ["DECISION_ELIGIBLE", "DIAGNOSTIC_ONLY", "FIT_TARGET_REACHED", "ModelS
 FIT_TARGET_REACHED = "FIT_TARGET_REACHED"
 DECISION_ELIGIBLE = "eligible"
 DIAGNOSTIC_ONLY = "diagnostic_only"
+
+_UNQUALIFIED_FIT_STATUSES = frozenset(
+    {
+        "INVALID_NUMERICS",
+        "ITERATION_LIMIT",
+        "MISFIT_ABOVE_TARGET",
+        "FIT_REJECTED",
+        "FIT_UNKNOWN",
+        "UNRECORDED",
+    }
+)
+_UNQUALIFIED_DOI_STATES = frozenset({"failed", "unrecorded", "unknown", "unavailable"})
 
 
 @dataclass(frozen=True)
@@ -56,4 +69,22 @@ class ModelSupport:
                 decision_use=DIAGNOSTIC_ONLY,
                 decision_basis="Recorded decision-use state is unknown; inspection only.",
             )
-        return cls(**{name: str(value) for name, value in fields.items()})
+        recorded = {name: str(value) for name, value in fields.items()}
+        if recorded["decision_use"] == DECISION_ELIGIBLE:
+            # Domain labels and derivation notes vary; only explicit failure or unknown
+            # statuses contradict eligibility, rather than imposing one status grammar.
+            fit_tokens = set(re.findall(r"\b[A-Z][A-Z_]*\b", recorded["fit_status"].upper()))
+            unqualified_fit = sorted(fit_tokens & _UNQUALIFIED_FIT_STATUSES)
+            conflicts = []
+            if unqualified_fit:
+                conflicts.append("fit " + ", ".join(unqualified_fit))
+            if recorded["doi_state"].strip().casefold() in _UNQUALIFIED_DOI_STATES:
+                conflicts.append("DOI " + recorded["doi_state"])
+            if conflicts:
+                recorded["decision_use"] = DIAGNOSTIC_ONLY
+                recorded["decision_basis"] += (
+                    " Qualification conflict: eligible decision use contradicts recorded "
+                    + "; ".join(conflicts)
+                    + ". Inspection only."
+                )
+        return cls(**recorded)
