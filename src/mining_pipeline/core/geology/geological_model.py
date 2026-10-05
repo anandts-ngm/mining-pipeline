@@ -5,18 +5,17 @@ the lithology logged in the historical holes become one implicit model whose uni
 volume under the block. Contacts are sampled along the mapped unit boundaries at the ground
 elevation; orientations are derived from the contact trend with an assumed dip (steep for
 intrusive contacts, flat for cover and unconformities) because no structural measurement
-exists on the block; the base of the Quaternary cover is pinned where the old holes logged it.
+is ingested by this model; qualified available logs constrain the cover base.
 
 So little is measured that most of the volume is assumption, and the products have to say
 which parts. Every unit records its age as the chart interval its legend names (or unknown),
 why it sits where it does in the stack, its relation, its assumed orientation and its reach.
-The block is then rebuilt under each alternative a geologist would still accept - other dips,
-the other order of units whose ages overlap, contacts moved within their mapping uncertainty,
-shorter and longer reach, thinner and thicker cover - and the share of those models that keep
-each cell's unit is written beside the base model. The bedrock surfaces use no drill data, so
-the drill check of the bedrock is independent; the cover, pinned to every log, is checked
-against what the other holes alone predict. The model is an interpretation aid for placing
-holes, not a geological fact: the caveat says so on every product.
+When enabled, an assumption ensemble varies dips, overlapping-age unit orders, contact
+positions, reach and cover thickness. The share of computed alternatives that retain each
+cell's unit is written beside the base model. The bedrock surfaces use no drill data, so an
+available bedrock drill check is independent. Qualified cover predictions can be checked
+with each logged location withheld. The manifest records which checks and alternatives were
+actually computed. The model is an interpretation aid, not a geological fact.
 """
 
 from __future__ import annotations
@@ -27,6 +26,7 @@ import math
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -42,15 +42,12 @@ UNIT_TABLE = "geomodel_unit"
 DRILL_CHECK_TABLE = "geomodel_drill_check"
 SURFACE_LAYER = "geomodel_surface"
 CAVEAT = (
-    "GemPy implicit model from the digitised 1:50 000 geology, the DEM and the historical "
-    "lithology logs: contacts sampled along mapped boundaries at the ground, orientations "
-    "derived from the contact trend with assumed dips (no structural measurement on the block), "
-    "units stacked by their mapped age intervals (by kind where the age is unknown), every "
-    "bedrock unit eroding the older ones, cover base pinned where holes logged it. Rebuilt under "
-    "alternative dips, unit orders, contact positions, reaches and cover thicknesses; agreement "
-    "between those models is a sensitivity to the assumptions, not a probability. Holes are "
-    "checked against cover predicted without them. An interpretation aid for hole placement, "
-    "not a geological fact; provisional, not production-accepted."
+    "GemPy implicit interpretation from supplied mapped geology and surface elevations. "
+    "Contact trends define orientations with assumed dips; unit ages or declared kind "
+    "assumptions define stacking. Bedrock units use erosional relations; only eligible logged "
+    "constraints, if supplied, affect cover. Computed assumption-scenario agreement measures "
+    "sensitivity, not probability. This model does not establish unique geology, mineralization "
+    "or economic viability; provisional, not production-accepted."
 )
 
 #: Where a unit whose age the map does not give sits in the stack: an assumption by kind (cover
@@ -149,6 +146,9 @@ class ModelSettings:
     cover_thickness_m: float = 15.0
     cover_taper: float = 5.0
     log_influence_m: float = 300.0
+    #: Numerical qualification budgets, not observational uncertainty or physical cover bounds.
+    log_condition_limit: float = 1e8
+    log_amplification_limit: float = 10.0
     #: A bedrock unit is modelled only within this horizontal distance of its own outcrop (or
     #: half its outcrop diameter, whichever is larger); beyond it the field is extrapolation.
     reach_m: float = 500.0
@@ -168,6 +168,25 @@ class ModelSettings:
     #: Positional uncertainty of a mapped contact: 0.5 mm at the 1:50 000 map scale.
     contact_position_sd_m: float = 25.0
 
+    def __post_init__(self):
+        if not math.isfinite(self.log_influence_m) or self.log_influence_m <= 0:
+            raise ValueError("cover influence radius must be positive and finite")
+        if not math.isfinite(self.log_condition_limit) or self.log_condition_limit < 1:
+            raise ValueError("cover covariance condition limit must be finite and at least one")
+        if not math.isfinite(self.log_amplification_limit) or self.log_amplification_limit < 1:
+            raise ValueError(
+                "cover interpolation amplification limit must be finite and at least one"
+            )
+        if (
+            self.cover_thickness_m < 0
+            or not math.isfinite(self.cover_thickness_m)
+            or not math.isfinite(self.cover_taper)
+            or self.cover_taper <= 0
+        ):
+            raise ValueError(
+                "mapped cover thickness must be finite/nonnegative and its taper positive"
+            )
+
 
 @dataclass(frozen=True)
 class UnitSpec:
@@ -185,11 +204,17 @@ class UnitSpec:
     age_source: str = ""
     age_term: str = ""
     age_interval_ma: tuple[float, float] | None = None
+    age_uncertainty_ma: float | None = None
+    age_uncertainty_basis: str = ""
     #: Why the unit sits where it does in the stack: its interval, or an assumption by kind.
     stack_basis: str = ""
 
     @property
     def age_label(self) -> str:
+        if self.age_uncertainty_ma is not None:
+            return (
+                f"{self.age_ma:g} +/- {self.age_uncertainty_ma:g} Ma ({self.age_uncertainty_basis})"
+            )
         if self.age_interval_ma is not None:
             younger, older = self.age_interval_ma
             return f"{self.age_term}, {older:g}-{younger:g} Ma"
@@ -240,10 +265,9 @@ def read_unit_age(text):
     reading = chronostratigraphy.read_age(text)
     if reading is not None:
         return reading.interval_ma, reading.term
-    match = re.search(r"(\d+(?:\.\d+)?)\s*ma\b", str(text or "").casefold())
-    if match:
-        age = float(match.group(1))
-        return (age, age), f"{age:g} Ma (stated)"
+    numeric = chronostratigraphy.read_numeric_age(text)
+    if numeric is not None:
+        return numeric.interval_ma, numeric.term
     return None, ""
 
 
@@ -414,12 +438,19 @@ def prepare_units(geology, extent, settings: ModelSettings = ModelSettings()):
         kind = classify_unit(str(code), description, age_text)
         colour, colour_source = unit_colour(group, geology, kind, age_text)
         interval, term = read_unit_age(age_text)
+        numeric = chronostratigraphy.read_numeric_age(age_text)
         if interval is not None:
             age = 0.5 * (interval[0] + interval[1])
             stack_age = age
             stack_basis = (
-                f"age {term} ({interval[1]:g}-{interval[0]:g} Ma, {chronostratigraphy.CHART})"
+                f"{term}; explicit numerical age stated by the source"
+                if numeric is not None
+                else f"age {term} ({interval[1]:g}-{interval[0]:g} Ma, {chronostratigraphy.CHART})"
             )
+        elif numeric is not None:
+            age = numeric.central_ma
+            stack_age = age
+            stack_basis = "representative stated central age; stated uncertainty is retained, not interpreted as hard bounds"
         else:
             age = float("nan")
             stack_age = KIND_STACK_AGE_MA[kind]
@@ -443,6 +474,8 @@ def prepare_units(geology, extent, settings: ModelSettings = ModelSettings()):
                 age_source=age_text,
                 age_term=term,
                 age_interval_ma=interval,
+                age_uncertainty_ma=numeric.uncertainty_ma if numeric else None,
+                age_uncertainty_basis=numeric.uncertainty_basis if numeric else "",
                 stack_basis=stack_basis,
             )
         )
@@ -578,17 +611,20 @@ class CoverModel:
     The baseline is zero at the mapped cover edge and grows one metre per ``cover_taper`` metres
     inward up to ``cover_thickness_m``. Each logged hole contributes its residual (logged minus
     baseline at the hole); the residuals are simple-kriged with a compact Wendland kernel of
-    radius ``log_influence_m``. That honours every log at its hole, blends neighbouring holes
-    instead of averaging them away, and fades continuously to the baseline at the radius, where
-    a correction normalised by its own weight used to stay at full strength and then drop to
-    nothing. Logged depths carry no stated uncertainty, so the holes are honoured exactly; the
-    kriging variance is reported as hole support (1 at a hole, 0 beyond every hole's reach),
-    and every hole can be predicted from the others alone.
+    radius ``log_influence_m``. A qualified solve honours each accepted location, blends holes
+    and fades continuously to the baseline at the radius. Contradictory colocated records are
+    retained but withheld from constraints. Independent neighbouring observations are preserved;
+    excessive covariance conditioning or interpolation-weight amplification makes their estimate
+    unqualified. This is a numerical assessment, not a measured log uncertainty. Solver-only
+    fallback to the mapped baseline remains explicitly unsupported within the affected influence.
     """
 
     bodies: tuple
     pins: np.ndarray  # (n, 3): easting, northing, residual in metres
     settings: ModelSettings
+    observations: tuple[dict, ...] = ()
+    withheld_pins: np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))
+    issues: tuple[dict, ...] = ()
 
     def baseline_at(self, eastings, northings) -> np.ndarray:
         import shapely
@@ -612,14 +648,38 @@ class CoverModel:
         return _wendland(distance, self.settings.log_influence_m)
 
     def _system(self, pins) -> np.ndarray:
-        # A whisker of jitter keeps two holes logged at one collar solvable; it moves an honoured
-        # value by less than a millimetre.
-        return self._kernel(pins[:, 0], pins[:, 1], pins) + 1e-9 * np.eye(len(pins))
+        return self._kernel(pins[:, 0], pins[:, 1], pins)
+
+    @cached_property
+    def condition_number(self) -> float:
+        return float(np.linalg.cond(self._system(self.pins))) if len(self.pins) else 1.0
+
+    @cached_property
+    def _inverse(self) -> np.ndarray | None:
+        if (
+            not math.isfinite(self.condition_number)
+            or self.condition_number > self.settings.log_condition_limit
+        ):
+            return None
+        return (
+            np.linalg.solve(self._system(self.pins), np.eye(len(self.pins)))
+            if len(self.pins)
+            else np.zeros((0, 0))
+        )
 
     def _correction(self, x, y, pins) -> np.ndarray:
         if not len(pins):
             return np.zeros(x.shape)
-        weights = np.linalg.solve(self._system(pins), pins[:, 2])
+        if pins is self.pins:
+            if self._inverse is None:
+                return np.zeros(x.shape)
+            weights = self._inverse @ pins[:, 2]
+        else:
+            system = self._system(pins)
+            condition = float(np.linalg.cond(system))
+            if not math.isfinite(condition) or condition > self.settings.log_condition_limit:
+                return np.zeros(x.shape)
+            weights = np.linalg.solve(system, pins[:, 2])
         return self._kernel(x, y, pins) @ weights
 
     def thickness_at(self, eastings, northings) -> np.ndarray:
@@ -628,15 +688,38 @@ class CoverModel:
         return np.maximum(self.baseline_at(x, y) + self._correction(x, y, self.pins), 0.0)
 
     def support_at(self, eastings, northings) -> np.ndarray:
-        """1 minus the normalised kriging variance: how much the logs pin the cover here."""
+        """Qualified normalized covariance support, not physical measurement confidence."""
 
         x = np.asarray(eastings, dtype=float).ravel()
         y = np.asarray(northings, dtype=float).ravel()
-        if not len(self.pins):
+        if not len(self.pins) or self._inverse is None:
             return np.zeros(x.shape)
         k = self._kernel(x, y, self.pins)
-        solved = np.linalg.solve(self._system(self.pins), k.T)
-        return np.clip(np.sum(k.T * solved, axis=0), 0.0, 1.0)
+        solved = self._inverse @ k.T
+        return np.clip(np.sum(k.T * solved, axis=0), 0.0, 1.0) * self.qualified_at(x, y)
+
+    def qualified_at(self, eastings, northings) -> np.ndarray:
+        """No decision support where a constraint conflict or unstable interpolation reaches."""
+
+        x = np.asarray(eastings, dtype=float).ravel()
+        y = np.asarray(northings, dtype=float).ravel()
+        qualified = np.isfinite(x) & np.isfinite(y)
+        if len(self.withheld_pins):
+            qualified &= ~np.any(self._kernel(x, y, self.withheld_pins) > 0, axis=1)
+        if len(self.pins):
+            k = self._kernel(x, y, self.pins)
+            if self._inverse is None:
+                qualified &= ~np.any(k > 0, axis=1)
+            else:
+                # L1 interpolation weights bound amplification of an error in any input log.
+                # This limit withholds support; it never clips a predicted physical thickness.
+                weights = k @ self._inverse
+                qualified &= (
+                    np.sum(np.abs(weights), axis=1) <= self.settings.log_amplification_limit
+                )
+                raw = self.baseline_at(x, y) + weights @ self.pins[:, 2]
+                qualified &= raw >= -1e-7
+        return qualified
 
     def held_out_at_pins(self) -> np.ndarray:
         """Each hole's cover predicted from the baseline and every other hole, never itself."""
@@ -645,10 +728,24 @@ class CoverModel:
         for index in range(len(self.pins)):
             others = np.delete(self.pins, index, axis=0)
             x, y = self.pins[index : index + 1, 0], self.pins[index : index + 1, 1]
-            out[index] = max(
-                float(self.baseline_at(x, y)[0] + self._correction(x, y, others)[0]), 0.0
+            without = dataclasses.replace(self, pins=others)
+            out[index] = (
+                float(without.thickness_at(x, y)[0])
+                if without.qualified_at(x, y)[0]
+                else float("nan")
             )
         return out
+
+    def held_out_by_hole(self) -> dict[str, float]:
+        held_out = self.held_out_at_pins()
+        lookup = {
+            (float(pin[0]), float(pin[1])): value
+            for pin, value in zip(self.pins, held_out, strict=True)
+        }
+        return {
+            str(row["hole_id"]): float(lookup.get((row["easting"], row["northing"]), float("nan")))
+            for row in self.observations
+        }
 
 
 def _pinning(drill_summary):
@@ -674,10 +771,68 @@ def cover_model(cover_units, polygons, drill_summary, settings: ModelSettings = 
     pinned = _pinning(drill_summary)
     if pinned is None or not len(pinned):
         return model
-    x = pinned["easting"].to_numpy(float)
-    y = pinned["northing"].to_numpy(float)
-    residual = pinned["cover_thickness_m"].to_numpy(float) - model.baseline_at(x, y)
-    return dataclasses.replace(model, pins=np.column_stack((x, y, residual)))
+    groups: dict[tuple[float, float], list[dict]] = {}
+    observations = []
+    issues = []
+    invalid_positions = []
+    for index, row in enumerate(pinned.to_dict("records")):
+        x, y, depth = float(row["easting"]), float(row["northing"]), float(row["cover_thickness_m"])
+        record = {
+            "hole_id": str(row.get("hole_id", index)),
+            "easting": x if math.isfinite(x) else None,
+            "northing": y if math.isfinite(y) else None,
+            "logged_cover_m": depth if math.isfinite(depth) else None,
+            "state": "accepted",
+        }
+        observations.append(record)
+        if not all(math.isfinite(v) for v in (x, y, depth)) or depth < 0:
+            record["state"] = "withheld_invalid_values"
+            issues.append({"kind": "invalid_log_values", "hole_ids": [record["hole_id"]]})
+            if math.isfinite(x) and math.isfinite(y):
+                invalid_positions.append((x, y, 0.0))
+            continue
+        groups.setdefault((x, y), []).append(record)
+    accepted, withheld = [], list(invalid_positions)
+    for (x, y), records in groups.items():
+        values = [record["logged_cover_m"] for record in records]
+        tolerance = np.finfo(float).eps * max(1.0, *map(abs, values)) * 8
+        residual = values[0] - float(model.baseline_at([x], [y])[0])
+        if max(values) - min(values) > tolerance:
+            withheld.append((x, y, residual))
+            for record in records:
+                record["state"] = "withheld_conflict"
+            issues.append(
+                {
+                    "kind": "conflicting_colocated_logs",
+                    "easting": x,
+                    "northing": y,
+                    "hole_ids": [record["hole_id"] for record in records],
+                    "logged_cover_m": values,
+                }
+            )
+        else:
+            accepted.append((x, y, residual))
+    result = dataclasses.replace(
+        model,
+        pins=np.asarray(accepted, dtype=float).reshape(-1, 3),
+        withheld_pins=np.asarray(withheld, dtype=float).reshape(-1, 3),
+        observations=tuple(observations),
+        issues=tuple(issues),
+    )
+    if result._inverse is None:
+        for record in observations:
+            if record["state"] == "accepted":
+                record["state"] = "withheld_unstable_covariance"
+        issue = {
+            "kind": "ill_conditioned_covariance",
+            "condition_number": result.condition_number
+            if math.isfinite(result.condition_number)
+            else None,
+            "limit": settings.log_condition_limit,
+            "basis": "mapped baseline used for numerical processing; correction influence is unqualified",
+        }
+        result = dataclasses.replace(result, issues=(*result.issues, issue))
+    return result
 
 
 def cover_thickness_field(
@@ -861,7 +1016,7 @@ def drill_constraints(units, historical, terrain_of, extent_xy=None):
             }
         )
         if cover_units and math.isfinite(ground) and summary["bedrock_class"] != "unknown":
-            thickness = max(float(summary["cover_thickness_m"]), 0.5)
+            thickness = float(summary["cover_thickness_m"])
             rows.append(
                 {
                     "easting": x,
@@ -871,6 +1026,7 @@ def drill_constraints(units, historical, terrain_of, extent_xy=None):
                     "nugget": ModelSettings().hard_nugget,
                     "basis": f"hole {collar.get('label', collar['hole_id'])}: cover {thickness:.0f} m, then {summary['bedrock_class']} (pins the cover thickness)",
                     "source": "historical log",
+                    "hole_id": str(collar["hole_id"]),
                 }
             )
     return pd.DataFrame(rows), pd.DataFrame(summaries)
@@ -1063,12 +1219,35 @@ def build_geological_model(
     dem_path: Path | None = None,
     historical=None,
     settings: ModelSettings = ModelSettings(),
+    vertical_datum: str = "unknown",
+    source_hashes: dict[str, str] | None = None,
 ) -> GeologicalModel | None:
     """Build the model over ``extent_xy`` (xmin, ymin, xmax, ymax) and write every product."""
 
     import geopandas as gpd
     import pandas as pd
     import pyvista as pv
+
+    from mining_pipeline.core.geology.model_provenance import (
+        model_identity,
+        output_identity,
+        seal_model_manifest,
+    )
+
+    supplied_terrain = terrain_of
+    terrain_samples = []
+
+    def terrain_of(eastings, northings):
+        x, y = np.broadcast_arrays(
+            np.asarray(eastings, dtype=float), np.asarray(northings, dtype=float)
+        )
+        values = np.asarray(supplied_terrain(eastings, northings), dtype=float)
+        if values.size != x.size:
+            raise ValueError(
+                "terrain callback must return one supplied elevation per queried coordinate"
+            )
+        terrain_samples.append(np.column_stack((x.ravel(), y.ravel(), values.ravel())))
+        return values
 
     from mining_pipeline.core.spatial import vector_io
 
@@ -1109,9 +1288,17 @@ def build_geological_model(
     gy = extent_xy[1] + (np.arange(ny) + 0.5) * cell
     xx, yy = np.meshgrid(gx, gy)
     ground = np.asarray(terrain_of(xx.ravel(), yy.ravel()), dtype=float).reshape(yy.shape)
+    terrain_support = np.isfinite(ground)
+    estimated_ground = int((~terrain_support).sum())
+    fill_basis = "median finite supplied grid ground"
     if not np.isfinite(ground).any():
         ground = np.full(yy.shape, float(np.nanmedian(contacts["elevation_m"])))
+        fill_basis = "median finite mapped-contact terrain elevation"
     ground = np.where(np.isfinite(ground), ground, np.nanmedian(ground))
+    if estimated_ground:
+        notes.append(
+            f"{estimated_ground} grid cells use {fill_basis} for numerical processing only; supplied terrain support remains absent"
+        )
     z_top = float(np.nanmax(ground)) + 2 * cell
     z_bottom = float(np.nanmin(ground)) - settings.depth_m
     nz = int(math.ceil((z_top - z_bottom) / cell))
@@ -1148,6 +1335,7 @@ def build_geological_model(
 
     base_bedrock_grid, fields, element_ids = solve(bedrock_units, contacts, orientations, settings)
     unit_grid, bedrock, thickness, cover = covered(base_bedrock_grid, settings)
+    cover_qualified = cover.qualified_at(xx.ravel(), yy.ravel()).reshape(xx.shape)
     support = (
         cover.support_at(xx.ravel(), yy.ravel()).reshape(xx.shape)
         if cover_units
@@ -1199,17 +1387,13 @@ def build_geological_model(
                     scenario.settings.max_orientations_per_unit,
                 )
                 grid_s, _, _ = solve(bedrock_units, contacts, orientations_s, scenario.settings)
-            unit_grid_s, bedrock_s, _, _ = covered(grid_s, scenario.settings)
+            unit_grid_s, bedrock_s, _, cover_s = covered(grid_s, scenario.settings)
+            cover_qualified &= cover_s.qualified_at(xx.ravel(), yy.ravel()).reshape(xx.shape)
             scenario_runs.append((scenario, unit_grid_s, bedrock_s))
     # Drill check. The bedrock surfaces use no drill data, so the bedrock comparison is
     # independent of the holes; the cover is pinned to each hole's own log, so the cover is also
     # compared with what the model predicts there from every other hole (held out).
-    pinned = _pinning(drill_summary)
-    held_out = (
-        dict(zip(pinned["hole_id"], cover.held_out_at_pins(), strict=True))
-        if cover_units and pinned is not None and len(pinned)
-        else {}
-    )
+    held_out = cover.held_out_by_hole() if cover_units else {}
 
     def bedrock_under(ix, iy, depth_m):
         layers = np.nonzero(zc <= ground[iy, ix] - depth_m)[0]
@@ -1232,8 +1416,12 @@ def build_geological_model(
         hole_cells.append((ix, iy, row["bedrock_class"]))
         unit_index = int(bedrock[iy, ix])
         modelled = units[unit_index] if unit_index >= 0 else None
-        cover_without = float(held_out.get(row["hole_id"], 0.0))
-        unit_without = bedrock_under(ix, iy, cover_without)
+        cover_without = (
+            float(held_out.get(str(row["hole_id"]), float("nan"))) if cover_units else 0.0
+        )
+        unit_without = (
+            bedrock_under(ix, iy, cover_without) if math.isfinite(cover_without) else None
+        )
         scenario_agree = sum(
             1
             for _scenario, _grid, bedrock_s in scenario_runs
@@ -1254,7 +1442,11 @@ def build_geological_model(
                 "modelled_kind": modelled.kind if modelled else "",
                 "agreement": agreement(modelled, row["bedrock_class"]),
                 "held_out_unit": unit_without.code if unit_without else "",
-                "held_out_agreement": agreement(unit_without, row["bedrock_class"]),
+                "held_out_agreement": agreement(unit_without, row["bedrock_class"])
+                if math.isfinite(cover_without)
+                else "NOT ASSESSED",
+                "terrain_supported": bool(terrain_support[iy, ix]),
+                "cover_qualified": bool(cover_qualified[iy, ix]),
                 "scenarios_agreeing": scenario_agree,
                 "scenarios": len(scenario_runs),
             }
@@ -1272,6 +1464,14 @@ def build_geological_model(
     contact_table = (
         pd.concat([contacts, drill_points], ignore_index=True) if len(drill_points) else contacts
     )
+    contact_table = contact_table.copy()
+    contact_table["constraint_status"] = "mapped bedrock contact"
+    if len(drill_points):
+        states = {str(row["hole_id"]): row["state"] for row in cover.observations}
+        contact_table.loc[len(contacts) :, "constraint_status"] = [
+            states.get(str(hole), "not accepted as a cover constraint")
+            for hole in drill_points["hole_id"]
+        ]
     vector_io.write_layer(
         gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
             contact_table,
@@ -1303,6 +1503,8 @@ def build_geological_model(
             "age_term": u.age_term,
             "age_younger_ma": u.age_interval_ma[0] if u.age_interval_ma else None,
             "age_older_ma": u.age_interval_ma[1] if u.age_interval_ma else None,
+            "age_uncertainty_ma": u.age_uncertainty_ma,
+            "age_uncertainty_basis": u.age_uncertainty_basis,
             "stack_basis": u.stack_basis,
             "colour_hex": _hex(u.colour),
             "colour_source": u.colour_source,
@@ -1339,6 +1541,16 @@ def build_geological_model(
         order="C"
     )  # (nz, ny, nx) -> x fastest
     grid.cell_data["above_ground"] = above.ravel(order="C").astype(np.uint8)
+    geological_support = terrain_support & cover_qualified
+    for name, valid in (
+        ("terrain_support", terrain_support),
+        ("cover_qualified", cover_qualified),
+        ("geological_support", geological_support),
+    ):
+        grid.cell_data[name] = (
+            np.broadcast_to(valid, unit_grid.shape).ravel(order="C").astype(np.uint8)
+        )
+    grid.field_data["geological_support_contract"] = np.array(["1.0"])
     # Each alternative-assumption model beside the base one, in the same unit indices, and the
     # share of them that give every cell the base unit.
     for number, (_scenario, grid_s, _bedrock_s) in enumerate(scenario_runs, start=1):
@@ -1361,7 +1573,7 @@ def build_geological_model(
     for index, unit in enumerate(units):
         if unit.kind == "cover":
             continue  # a few metres thick: the bedrock raster carries it, a voxel surface cannot
-        indicator = ((unit_grid == index) & ~above).astype(float)
+        indicator = ((unit_grid == index) & ~above & geological_support[None, :, :]).astype(float)
         if indicator.sum() < 8:
             continue
         cell_grid = pv.ImageData(
@@ -1409,6 +1621,7 @@ def build_geological_model(
         cell,
         target_epsg,
         support,
+        terrain_support,
     )
     agree = int((drill_check["agreement"] == "AGREES").sum()) if len(drill_check) else 0
     held_out_agree = (
@@ -1419,9 +1632,40 @@ def build_geological_model(
         if len(drill_check) and cover_units
         else np.zeros(0)
     )
+    cover_errors = cover_errors[np.isfinite(cover_errors)]
+    provenance = model_identity(
+        geology=geology,
+        terrain_samples=np.concatenate(terrain_samples),
+        target_epsg=target_epsg,
+        settings=settings,
+        historical=historical,
+        vertical_datum=vertical_datum,
+        source_hashes=source_hashes,
+        dem_path=dem_path,
+    )
     manifest = {
-        "format_version": "1.1.0",
+        "format_version": "1.3.0",
         "engine": "GemPy",
+        "provenance": provenance,
+        "output_integrity": output_identity(
+            [package, voxels, bedrock_path, *(path for _key, path in surfaces)]
+        ),
+        "ground_support": {
+            "contract_version": "1.0",
+            "field": "terrain_support",
+            "basis": "finite original supplied callback value before solver filling; raw observation validity is not independently established",
+            "supplied_cells": int(terrain_support.sum()),
+            "estimated_cells": estimated_ground,
+            "fill_method": fill_basis if estimated_ground else None,
+            "filled_ground_is_decision_support": False,
+            "vertical_datum": str(vertical_datum or "unknown"),
+        },
+        "geological_support": {
+            "contract_version": "1.0",
+            "field": "geological_support",
+            "basis": "terrain_support AND cover_qualified under every computed assumption scenario; still requires scenario agreement, not geological validation",
+            "eligible_columns": int(geological_support.sum()),
+        },
         "extent": {
             "xmin": extent[0],
             "xmax": extent[1],
@@ -1442,19 +1686,31 @@ def build_geological_model(
             "method": "thickness layer under the ground: zero at the mapped edge, one metre per "
             f"{settings.cover_taper:g} m inward up to the assumed thickness; each logged hole's "
             "residual simple-kriged with a compact Wendland C2 kernel of radius "
-            f"{settings.log_influence_m:g} m, so the log is honoured at its hole and the "
-            "correction returns continuously to the baseline at the radius",
+            f"{settings.log_influence_m:g} m. Qualified accepted locations are honoured; "
+            "contradictions and unstable predictions are explicitly unqualified. "
+            "The correction returns continuously to the baseline at the radius",
             "assumed_thickness_m": settings.cover_thickness_m,
             "influence_radius_m": settings.log_influence_m,
-            "holes_pinning": int(len(drill_points)),
-            "log_uncertainty": "none stated: logged cover depths are honoured exactly",
+            "holes_pinning": int(len(cover.pins)) if cover._inverse is not None else 0,
+            "distinct_candidate_locations": int(len(cover.pins)),
+            "observations": cover.observations,
+            "qualification_issues": cover.issues,
+            "covariance_condition_number": cover.condition_number
+            if math.isfinite(cover.condition_number)
+            else None,
+            "condition_limit": settings.log_condition_limit,
+            "interpolation_weight_amplification_limit": settings.log_amplification_limit,
+            "qualified_columns": int(cover_qualified.sum()),
+            "qualification_field": "cover_qualified",
+            "log_uncertainty": "unknown: no measured error model supplied; accepted distinct constraints are exact only conditional on the chosen covariance",
+            "support_basis": "normalized assumed-covariance geometry, not physical measurement uncertainty or probability",
             "held_out": {
                 "holes": int(len(cover_errors)),
                 "mean_abs_error_m": float(np.mean(np.abs(cover_errors)))
                 if len(cover_errors)
                 else None,
                 "bias_m": float(np.mean(cover_errors)) if len(cover_errors) else None,
-                "basis": "each hole's cover predicted from the baseline and every other hole",
+                "basis": "each accepted location held out, including all colocated repeat descriptions; unqualified predictions excluded",
             },
         },
         "reach": {u.key: round(_reach_m(polygons, u, settings), 1) for u in bedrock_units[:-1]},
@@ -1495,15 +1751,30 @@ def build_geological_model(
             "bedrock unit index",
             "cover thickness m",
             "ground elevation m used by the model",
-            "cover hole support (1 at a logged hole, 0 beyond every hole's reach)",
+            "qualified normalized cover covariance support; not physical confidence",
+            "terrain support (1 finite supplied ground; 0 estimated ground)",
         ],
         "voxels": voxels.name,
         "surfaces": [{"unit": key, "file": path.name} for key, path in surfaces],
         "element_ids": element_ids,
         "lith_agreement": fields.get("agreement", {}),
         "notes": notes,
-        "caveat": CAVEAT,
+        "caveat": CAVEAT
+        + " "
+        + (
+            f"{len(scenario_runs)} alternative-assumption models were computed."
+            if scenario_runs
+            else "No alternative-assumption models were computed; stability is not assessed."
+        )
+        + " "
+        + (
+            f"{len(drill_check)} logged holes were compared with modelled bedrock; "
+            f"{len(cover_errors)} qualified held-out cover predictions were evaluated."
+            if len(drill_check)
+            else "No logged holes were available for validation."
+        ),
     }
+    manifest = seal_model_manifest(manifest)
     manifest_path = output_dir / f"{data_prefix}{GEOMODEL_SUFFIX}.json"
     manifest_path.write_text(
         json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
@@ -1785,7 +2056,17 @@ def _unit_at(unit_grid, extent, cell, x, y, z):
     return int(unit_grid[iz, iy, ix])
 
 
-def _write_bedrock(path: Path, bedrock, thickness, ground, extent, cell, epsg: int, support=None):
+def _write_bedrock(
+    path: Path,
+    bedrock,
+    thickness,
+    ground,
+    extent,
+    cell,
+    epsg: int,
+    support=None,
+    terrain_support=None,
+):
     import rasterio
     from rasterio.transform import from_origin
 
@@ -1797,16 +2078,16 @@ def _write_bedrock(path: Path, bedrock, thickness, ground, extent, cell, epsg: i
         driver="GTiff",
         width=nx,
         height=ny,
-        count=3 if support is None else 4,
+        count=5 if terrain_support is not None else (3 if support is None else 4),
         dtype="float32",
         crs=f"EPSG:{epsg}",
         transform=transform,
-        nodata=-1.0,
+        nodata=float("nan"),
         compress="deflate",
     ) as dataset:
-        dataset.write(np.flipud(bedrock.astype("float32")), 1)
+        dataset.write(np.flipud(np.where(bedrock >= 0, bedrock, np.nan).astype("float32")), 1)
         dataset.write(
-            np.flipud(np.where(np.isfinite(thickness), thickness, -1.0).astype("float32")), 2
+            np.flipud(np.where(np.isfinite(thickness), thickness, np.nan).astype("float32")), 2
         )
         dataset.write(np.flipud(np.asarray(ground, dtype="float32")), 3)
         dataset.set_band_description(1, "bedrock unit index (see manifest units)")
@@ -1815,7 +2096,12 @@ def _write_bedrock(path: Path, bedrock, thickness, ground, extent, cell, epsg: i
         if support is not None:
             dataset.write(np.flipud(np.asarray(support, dtype="float32")), 4)
             dataset.set_band_description(
-                4, "cover hole support (1 at a logged hole, 0 beyond every hole's reach)"
+                4, "cover hole support (qualified covariance geometry; not physical confidence)"
+            )
+        if terrain_support is not None:
+            dataset.write(np.flipud(np.asarray(terrain_support, dtype="float32")), 5)
+            dataset.set_band_description(
+                5, "terrain support (1 finite supplied ground; 0 estimated ground)"
             )
     return path
 
@@ -1823,7 +2109,9 @@ def _write_bedrock(path: Path, bedrock, thickness, ground, extent, cell, epsg: i
 # --------------------------------------------------------------------------- read back
 
 
-def load_geological_model(directory: Path, prefix: str) -> GeologicalModel | None:
+def load_geological_model(
+    directory: Path, prefix: str, *, expected_fingerprint: str | None = None
+) -> GeologicalModel | None:
     import fiona
     import geopandas as gpd
     import pandas as pd
@@ -1834,6 +2122,14 @@ def load_geological_model(directory: Path, prefix: str) -> GeologicalModel | Non
     if not manifest_path.is_file() or not package.is_file():
         return None
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    from mining_pipeline.core.geology.model_provenance import verify_model_manifest
+
+    manifest["reuse_verification"] = verify_model_manifest(
+        directory,
+        manifest,
+        package_filename=package.name,
+        expected_fingerprint=expected_fingerprint,
+    )
 
     def interval(unit):
         younger, older = unit.get("age_younger_ma"), unit.get("age_older_ma")
@@ -1852,6 +2148,8 @@ def load_geological_model(directory: Path, prefix: str) -> GeologicalModel | Non
             age_source=u.get("age_source", ""),
             age_term=u.get("age_term", ""),
             age_interval_ma=interval(u),
+            age_uncertainty_ma=u.get("age_uncertainty_ma"),
+            age_uncertainty_basis=u.get("age_uncertainty_basis", ""),
             stack_basis=u.get("stack_basis", ""),
         )
         for u in manifest.get("units", [])

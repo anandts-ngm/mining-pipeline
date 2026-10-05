@@ -76,8 +76,14 @@ class EvidenceLedger:
         self.tokens = tokens
         self._next: dict[tuple[str, str], int] = {}
         self._geometry: dict[tuple[str, str], dict[bytes, str]] = {}
-        self._recorded: set[tuple] = set()
-        self.attributes: list[dict[str, str]] = []
+        self._records: dict[tuple, dict[str, str]] = {}
+
+    @property
+    def attributes(self) -> list[dict[str, str]]:
+        return list(self._records.values())
+
+    def attributes_for(self, package: Path) -> list[dict[str, str]]:
+        return [row for key, row in self._records.items() if key[0] == str(package)]
 
     def prefix(self, layer: str) -> str:
         return f"{self.area_code or 'BUD'}-{self.tokens[layer]}"
@@ -88,6 +94,9 @@ class EvidenceLedger:
         key = (str(package), layer)
         self._geometry[key] = {}
         self._next[key] = 1
+        self._records = {
+            signature: row for signature, row in self._records.items() if signature[:2] != key
+        }
 
     def _load(self, package: Path, layer: str) -> tuple[str, str]:
         key = (str(package), layer)
@@ -127,20 +136,25 @@ class EvidenceLedger:
                 known.setdefault(signature, fid)
                 keep.append(position)
             ids.append(fid)
-            self._record(layer, fid, attributes[position], features.iloc[position])
+            self._record(key[0], layer, fid, attributes[position], features.iloc[position])
         fresh = features.iloc[keep].copy()
         fresh["feature_id"] = [ids[position] for position in keep]
         return fresh, len(features) - len(keep)
 
-    def _record(self, layer: str, fid: str, values: dict[str, str], feature) -> None:
-        if not values or not any(values.values()):
-            return
-        signature = (layer, fid, tuple(sorted(values.items())))
-        if signature in self._recorded:
-            return  # the same rock described twice is described once
-        self._recorded.add(signature)
+    def _record(self, package: str, layer: str, fid: str, values: dict[str, str], feature) -> None:
         identity = {key: str(feature.get(key, "") or "") for key in ATTRIBUTE_KEYS[2:]}
-        self.attributes.append({"feature_id": fid, "evidence_layer": layer, **identity, **values})
+        if not any(values.values()) and not any(identity.values()):
+            return
+        signature = (
+            package,
+            layer,
+            fid,
+            tuple(sorted(identity.items())),
+            tuple(sorted(values.items())),
+        )
+        self._records.setdefault(
+            signature, {"feature_id": fid, "evidence_layer": layer, **identity, **values}
+        )
 
     @staticmethod
     def validate(package: Path, layers) -> None:
@@ -161,11 +175,12 @@ class EvidenceLedger:
         """Write the attribute rows as an aspatial table joined on (evidence_layer, feature_id),
         refusing a row that would join no feature."""
 
-        if not self.attributes:
+        attributes = self.attributes_for(package)
+        if not attributes:
             return None
         import pandas as pd
 
-        frame = pd.DataFrame(self.attributes).fillna("")
+        frame = pd.DataFrame(attributes).fillna("")
         written = {
             layer: set(vector_io.read_layer(package, layer)["feature_id"].astype(str))
             for layer in sorted(set(frame["evidence_layer"]))

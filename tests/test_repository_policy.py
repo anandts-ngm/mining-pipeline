@@ -75,6 +75,27 @@ def test_ci_targets_windows_on_the_one_declared_python() -> None:
     assert "MINING_PIPELINE_PROCESS_NETWORK_ISOLATED" not in workflow
 
 
+def test_production_desktop_runner_accepts_only_main_branch_validation() -> None:
+    import yaml
+
+    workflow = yaml.load(
+        (REPOSITORY_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf8"),
+        Loader=yaml.BaseLoader,
+    )
+    triggers = workflow["on"]
+    assert not {"pull_request", "pull_request_target", "workflow_run"} & triggers.keys()
+    assert triggers["push"]["branches"] == ["main"]
+    assert {"workflow_dispatch", "schedule"} <= triggers.keys()
+    for job in workflow["jobs"].values():
+        assert "github.ref == 'refs/heads/main'" in job["if"]
+
+
+def test_ci_actions_use_immutable_commit_references() -> None:
+    workflow = (REPOSITORY_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf8")
+    actions = re.findall(r"^\s+(?:- )?uses: (\S+)", workflow, re.MULTILINE)
+    assert actions and all(re.fullmatch(r"[^@]+@[0-9a-f]{40}", action) for action in actions)
+
+
 def test_windows_ci_preserves_capabilities_and_exact_wheel_validation() -> None:
     workflow = (REPOSITORY_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf8")
     for required in (

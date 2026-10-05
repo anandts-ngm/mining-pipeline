@@ -31,7 +31,12 @@ def _read_base_file_raw(path: Path, pd):
         return _parse_gsm19w(path, pd)
     else:
         separator = "\t" if path.suffix.casefold() == ".txt" else ","
-        frame = pd.read_csv(path, sep=separator)
+        try:
+            frame = pd.read_csv(path, sep=separator)
+        except (pd.errors.EmptyDataError, pd.errors.ParserError) as exc:
+            raise MagneticCampaignError(
+                f"base file {path.name} has an unreadable table format: {exc}"
+            ) from exc
     frame = frame.copy()
 
     def clock_basis(value):

@@ -1507,10 +1507,13 @@ def _geomodel_map_page(
     with rasterio.open(model.bedrock) as dataset:
         unit_index = dataset.read(1)
         thickness = dataset.read(2)
+        terrain_support = dataset.read(5) if dataset.count >= 5 else None
         bounds = dataset.bounds
     palette = _unit_rgb(model)
     rgb = np.full((*unit_index.shape, 3), 247, dtype=np.uint8)
     valid = unit_index >= 0
+    if terrain_support is not None:
+        valid &= terrain_support == 1
     rgb[valid] = palette[np.clip(unit_index[valid].astype(int), 0, len(palette) - 1)]
     alpha = np.where(valid, 200, 0).astype(np.uint8)
     # Cover thickness darkens the colour a little, so thick cover reads as such.
@@ -1633,7 +1636,7 @@ def _geomodel_map_page(
         + "; ".join(sorted({u.colour_source for u in model.units if u.colour_source}))
         + ".",
         *(manifest.get("notes") or []),
-        CAVEAT_GEO,
+        manifest.get("caveat") or CAVEAT_GEO,
     ]
     _notes(content, LEGEND_X, y, notes, width=48, size=5.8)
     return pdf_map.PdfPage("\n".join(content), images)
@@ -1652,6 +1655,8 @@ def rasterio_rowcol(transform, xs, ys):
 def _geomodel_section_page(
     model, subtitle, page_number, *, extent, terrain_of, collars, historical_records
 ):
+    import rasterio
+
     from mining_pipeline.core.geology import geological_model
 
     content = _header(
@@ -1666,6 +1671,11 @@ def _geomodel_section_page(
         return pdf_map.PdfPage("\n".join(content), images)
     grid, origin, cell = lookup_grid
     rasters = geological_model.bedrock_rasters(model)
+    terrain_support = None
+    if rasters is not None:
+        with rasterio.open(model.bedrock) as dataset:
+            if dataset.count >= 5:
+                terrain_support = dataset.read(5)
     palette = _unit_rgb(model)
     cover_colour = next((u.colour for u in model.units if u.kind == "cover"), None)
     xmin, ymin, xmax, ymax = (float(v) for v in extent)
@@ -1729,6 +1739,15 @@ def _geomodel_section_page(
                 np.nan,
             )
             ground = np.where(np.isfinite(sampled), sampled, ground)
+            if terrain_support is not None:
+                supported = ok & (
+                    terrain_support[
+                        rows.clip(0, model_ground.shape[0] - 1),
+                        cols.clip(0, model_ground.shape[1] - 1),
+                    ]
+                    == 1
+                )
+                ground = np.where(supported, ground, np.nan)
             cover = np.where(
                 ok,
                 thickness[
@@ -1863,7 +1882,7 @@ def _geomodel_section_page(
             py = bottom + (z - z_bottom) * sy
             content.append(f"{left:.2f} {py:.2f} m {left - 3:.2f} {py:.2f} l S")
             content.append(pdf_map.pdf_text(left - 30, py - 2, f"{z:.0f}", 6))
-        content.append(pdf_map.pdf_text(left - 34, top + 3, "m RL", 5.5))
+        content.append(pdf_map.pdf_text(left - 34, top + 3, "m", 5.5))
     y = 500.0
     content.append("0 0 0 rg")
     content.append(pdf_map.pdf_text(628.0, y, "Units", 8))
@@ -1880,10 +1899,12 @@ def _geomodel_section_page(
         628.0,
         y,
         (
-            "Distance along the section (m) and elevation (m RL); black: ground; red: proposed scout holes within 200 m; dark magenta: historical holes within 200 m.",
+            "Distance along the section (m) and elevation (m); "
+            f"vertical datum: {(model.manifest.get('ground_support') or {}).get('vertical_datum', 'unknown')}. "
+            "Black: ground; red: proposed scout holes within 200 m; dark magenta: historical holes within 200 m.",
             "Units below the ground only; columns without terrain support are blank. The cover is drawn as a band from the ground to its modelled thickness (a few metres, thinner than a voxel).",
             "Unit codes in ASCII: gamma written g, pi written p, subscript digits written plain.",
-            CAVEAT_GEO,
+            model.manifest.get("caveat") or CAVEAT_GEO,
         ),
         width=44,
         size=5.8,

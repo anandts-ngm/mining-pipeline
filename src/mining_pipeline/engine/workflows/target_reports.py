@@ -142,9 +142,26 @@ def summary_lines(bodies, zones, overlaps, *, scope: str) -> list[str]:
         f"{scope}: {len(bodies)} interpreted 3-D body(ies), {len(zones)} IP chargeable zone(s), "
         f"{len(overlaps)} place(s) where a body and a zone describe the same ground."
     ]
+    if overlaps:
+        independent = sum(
+            row.get("decision_use") == "eligible" and row.get("independent_corroboration") is True
+            for row in overlaps
+        )
+        consistency = sum(
+            row.get("decision_use") == "eligible"
+            and row.get("acquisition_relationship") == "same_acquisition_consistency"
+            for row in overlaps
+        )
+        excluded = sum(row.get("decision_use") != "eligible" for row in overlaps)
+        lines.append(
+            f"Overlaps: {independent} qualified independent acquisition agreement(s), "
+            f"{consistency} same-acquisition consistency intersection(s), "
+            f"{excluded} diagnostic or unassessed intersection(s). Geometric overlap alone "
+            "is not decision corroboration."
+        )
     # The headline numbers come from bodies a decision may use; a failed model's blob is
     # counted below as diagnostic rather than quoted as the licence's largest target.
-    usable = [b for b in bodies if b.get("decision_use") != "diagnostic_only"]
+    usable = [b for b in bodies if b.get("decision_use") == "eligible"]
     if usable:
         deepest = max(
             (b for b in usable if isinstance(b.get("depth_to_bottom_m"), int | float)),

@@ -98,6 +98,10 @@ DIAGNOSTIC_NOTE = (
     "requested depth of investigation, or records no fit result. It is drawn so the model can "
     "be inspected; it is not a drill target."
 )
+UNASSESSED_NOTE = (
+    "? Unassessed qualification: the source does not establish decision eligibility. "
+    "Shown for inspection; no fit failure is inferred and no decision corroboration is claimed."
+)
 
 
 def _diagnostic(row: Mapping[str, Any]) -> bool:
@@ -106,7 +110,28 @@ def _diagnostic(row: Mapping[str, Any]) -> bool:
 
 def _target_label(row: Mapping[str, Any]) -> str:
     label = str(row.get("target_id") or "-")
-    return f"{label} *" if _diagnostic(row) else label
+    if _diagnostic(row):
+        return f"{label} *"
+    return label if row.get("decision_use") == "eligible" else f"{label} ?"
+
+
+def _overlap_qualification(row: Mapping[str, Any]) -> str:
+    use = row.get("decision_use")
+    label = (
+        "Diagnostic overlap - no decision corroboration."
+        if use == "diagnostic_only"
+        else "Qualified intersection."
+        if use == "eligible"
+        else "Overlap qualification not assessed - no decision corroboration."
+    )
+    relationship = row.get("acquisition_relationship")
+    if relationship == "same_acquisition_consistency":
+        label += " Same acquisition: model consistency, not independent corroboration."
+    elif relationship == "independent_acquisitions":
+        label += " Distinct acquisitions; agreement does not establish geological uniqueness."
+    else:
+        label += " Acquisition independence not recorded."
+    return f"{label} {row.get('decision_basis') or ''}".strip()
 
 
 @dataclass(frozen=True)
@@ -327,7 +352,9 @@ def _register_pages(
             size=7.5,
         )
         if any(_diagnostic(row) for row in chunk):
-            _wrapped(content, 48, y - 4, DIAGNOSTIC_NOTE, width=150, size=7.5)
+            y = _wrapped(content, 48, y - 4, DIAGNOSTIC_NOTE, width=150, size=7.5)
+        if any(row.get("decision_use") != "eligible" and not _diagnostic(row) for row in chunk):
+            _wrapped(content, 48, y - 4, UNASSESSED_NOTE, width=150, size=7.5)
         pages.append(pdf_map.PdfPage(content="\n".join(content)))
     return pages
 
@@ -442,7 +469,8 @@ def _detail_page(
             f"{_number(item.get('along_from_m'))}-{_number(item.get('along_to_m'))} m along the "
             f"line at {_number(item.get('depth_from_m'))}-{_number(item.get('depth_to_m'))} m "
             f"depth; body centroid "
-            f"{_number(item.get('body_centroid_distance_to_line_m'), 1)} m from the line.",
+            f"{_number(item.get('body_centroid_distance_to_line_m'), 1)} m from the line. "
+            f"{_overlap_qualification(item)}",
             width=104,
             size=7.5,
         )
@@ -457,6 +485,8 @@ def _detail_page(
         warnings.append(
             f"Diagnostic only, not a drill target. {row.get('decision_basis') or ''}".strip()
         )
+    elif row.get("decision_use") != "eligible":
+        warnings.append(f"Unassessed qualification. {row.get('decision_basis') or UNASSESSED_NOTE}")
     ratio = _merge_ratio(row)
     if ratio is not None:
         warnings.append(MERGE_WARNING.format(ratio=ratio))
@@ -540,6 +570,8 @@ def _zone_page(
     _rule(content, y + 6)
     if any(_diagnostic(row) for row in zones):
         y = _wrapped(content, 48, y - 4, DIAGNOSTIC_NOTE, width=150, size=7.5)
+    if any(row.get("decision_use") != "eligible" and not _diagnostic(row) for row in zones):
+        y = _wrapped(content, 48, y - 4, UNASSESSED_NOTE, width=150, size=7.5)
     y -= 10
     content.append(pdf_map.pdf_text(48, y, "Not estimable from one line", 10))
     y -= 16
@@ -574,8 +606,8 @@ def _overlap_page(
         503,
         "Reported as the part of the section that falls inside the body, never as a shared "
         "volume: a 2.5-D section has no width to share, so an intersection volume would be "
-        "manufactured. Two independent methods describing the same ground at the same depth is "
-        "the strongest statement this dataset can make.",
+        "manufactured. Source fit and local depth support qualify each intersection. Different "
+        "inversions of the same readings provide consistency, not independent corroboration.",
         width=150,
         size=7.5,
     )
@@ -605,6 +637,7 @@ def _overlap_page(
         for (_heading, x), text in zip(_OVERLAP_COLUMNS, cells, strict=True):
             content.append(pdf_map.pdf_text(x, y, text, 6.8))
         y -= 15
+        y = _wrapped(content, 48, y, _overlap_qualification(row), width=150, size=6.8) - 6
     return pdf_map.PdfPage(content="\n".join(content))
 
 
@@ -741,7 +774,17 @@ def write_target_report(
         detailed.append(str(row.get("target_id") or ""))
     pages.append(_zone_page(title, subtitle, list(zones), len(pages) + 1))
     pages.append(_pick_page(title, subtitle, list(picks), len(pages) + 1))
-    pages.append(_overlap_page(title, subtitle, list(overlaps), len(pages) + 1))
+    batch: list[Mapping[str, Any]] = []
+    used_height = 0.0
+    for overlap in overlaps:
+        height = 21.0 + len(textwrap.wrap(_overlap_qualification(overlap), 150)) * 6.8 * 1.45
+        if batch and used_height + height > 400:
+            pages.append(_overlap_page(title, subtitle, batch, len(pages) + 1))
+            batch, used_height = [], 0.0
+        batch.append(overlap)
+        used_height += height
+    if batch or not overlaps:
+        pages.append(_overlap_page(title, subtitle, batch, len(pages) + 1))
     pages.append(_basis_page(title, subtitle, len(pages) + 1, basis))
 
     written = pdf_map.write_pdf_document(

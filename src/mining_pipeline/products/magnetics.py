@@ -94,7 +94,8 @@ def write_ground_rasters(output_dir, prefix, epsg, ground, settings):
                 units = _magnetic_grid_units(name)
                 dataset.update_tags(
                     campaign_status="PROVISIONAL_NON_SCORING",
-                    processing_stage="BASE_CORRECTED",
+                    processing_stage=str(ground.metrics["stage"]),
+                    base_coverage_fraction=str(ground.metrics["base_coverage_fraction"]),
                     target_scoring_allowed="false",
                     evidence_family="ground_gsm19w_campaign",
                     grid_method="Harmonica EquivalentSources",

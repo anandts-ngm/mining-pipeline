@@ -316,3 +316,45 @@ def test_the_downhole_intercept_crosses_the_assumed_body_at_the_holes_own_dip(di
     assert ("continues past the planned end" in fp.intercept_description(collar)) == (
         exit_ > planned
     )
+
+
+def test_a_steep_scout_hole_that_stops_before_the_body_has_no_intercept():
+    from shapely.geometry import LineString
+
+    trenches = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        [
+            {
+                "trench_id": "TR-01",
+                "target_id": "BUD-TGT-0001",
+                "priority": 1,
+                "azimuth_deg": 90.0,
+                "length_m": 60.0,
+                "reason_for_trench": "test",
+                "expected_mineralization": "test",
+                "geometry": LineString([(470.0, 200.0), (530.0, 200.0)]),
+            }
+        ],
+        geometry="geometry",
+        crs="EPSG:32647",
+    )
+    big = Polygon([(-5000, -5000), (5000, -5000), (5000, 5000), (-5000, 5000)])
+    collars = fp.propose_drill_collars(trenches, _targets(), big, dip_deg=-80.0)
+    collar = collars.iloc[0]
+    assert pd.isna(collar["target_intercept_from_m"])
+    assert pd.isna(collar["target_intercept_to_m"])
+    assert collar["target_intercept_status"] == "NO_INTERSECTION"
+    assert "does not reach" in fp.intercept_description(collar)
+
+
+@pytest.mark.parametrize(
+    "dip,standoff", [(0.0, 50.0), (5.0, 50.0), (-90.0, 50.0), (float("nan"), 50.0), (-60.0, -1.0)]
+)
+def test_scout_design_rejects_invalid_dips_and_standoffs(dip, standoff):
+    with pytest.raises(ValueError):
+        fp.propose_drill_collars(
+            fp.empty_trenches(_targets().crs),
+            _targets(),
+            _boundary(),
+            dip_deg=dip,
+            standoff_m=standoff,
+        )

@@ -475,7 +475,7 @@ class Phase03GeologySynthesis(Phase):
             sidecar = self._write_source_attributes(evidence_path)
             if sidecar is not None:
                 self._notes.append(
-                    f"{len(self._ledger.attributes)} source attribute record(s) kept in "
+                    f"{len(self._ledger.attributes_for(evidence_path))} source attribute record(s) kept in "
                     f"{sidecar}; join to a geometry layer on (evidence_layer, feature_id)"
                 )
             self._refresh_layer_feature_counts(evidence_path)
@@ -897,6 +897,7 @@ class Phase03GeologySynthesis(Phase):
         vector_io.write_layer(
             fresh, support_path, layer=_SUPPORT_ALTERATION_LAYER, mode="a" if appending else "w"
         )
+        self._ledger.write_attributes(support_path, SOURCE_ATTRIBUTE_LAYER)
 
     def _ingest_registered_layers(
         self,

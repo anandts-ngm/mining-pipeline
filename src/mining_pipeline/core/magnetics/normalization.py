@@ -430,9 +430,12 @@ def normalize_source(
     )
 
 
+_READING_METADATA = ("measurement_uncertainty_nt", "geoid_separation_m")
+
+
 def _without_repeats(frame, reference):
     if frame.empty or reference.empty:
-        return frame, 0
+        return frame, 0, []
     keys = [
         "timestamp_utc",
         "acquisition_date_utc",
@@ -445,6 +448,9 @@ def _without_repeats(frame, reference):
         "correction_history",
         "vertical_reference",
         "gps_altitude_m",
+        *_READING_METADATA,
+        "source_id",
+        "source_record",
     ]
     left = frame[keys].copy()
     left["row"] = frame.index
@@ -471,7 +477,7 @@ def _without_repeats(frame, reference):
             match[name + "_previous"] = match[name]
         matches.append(match)
     if not matches:
-        return frame, 0
+        return frame, 0, []
     match = pd.concat(matches, ignore_index=True)
     distance = np.hypot(
         (match.latitude - match.latitude_previous) * 111132,
@@ -495,7 +501,75 @@ def _without_repeats(frame, reference):
     ]
     times = match.groupby("row").timestamp_utc_previous.nunique()
     repeated = times[times.eq(1)].index.to_numpy()
-    return frame.drop(index=repeated), len(repeated)
+    match = match.loc[match.row.isin(repeated)]
+    changes = []
+    for name in _READING_METADATA:
+        values, previous = match[name], match[name + "_previous"]
+        conflict = (
+            values.notna()
+            & previous.notna()
+            & ~np.isclose(values, previous, rtol=1e-9, atol=1e-9, equal_nan=True)
+        )
+        if conflict.any():
+            records = match.loc[
+                conflict,
+                ["source_id", "source_record", "source_id_previous", "source_record_previous"],
+            ]
+            raise MagneticCampaignError(
+                f"same-reading metadata conflict in {name}; reconcile the authoritative source records: "
+                + records.head(10).to_json(orient="records")
+                + f" ({len(records)} conflicting records)"
+            )
+        enriched = match.loc[match.row.isin(repeated) & values.notna() & previous.isna()]
+        for record in enriched.to_dict("records"):
+            changes.append(
+                {
+                    "source_id": record["source_id_previous"],
+                    "source_record": record["source_record_previous"],
+                    "field": name,
+                    "value": float(record[name]),
+                    "provider_source_id": record["source_id"],
+                    "provider_source_record": record["source_record"],
+                }
+            )
+    return frame.drop(index=repeated), len(repeated), changes
+
+
+def _within_source_repeats(frame, subset):
+    duplicate = frame.duplicated(subset, keep=False) & frame.normalization_valid
+    if not duplicate.any():
+        return frame, 0, [], {}
+    frame = frame.copy()
+    changes = []
+    dropped = []
+    repeats_per_reading = {}
+    for _key, group in frame.loc[duplicate].groupby(subset, dropna=False, sort=False):
+        retained = group.index[0]
+        repeats_per_reading[retained] = len(group) - 1
+        for name in _READING_METADATA:
+            recorded = group.loc[group[name].notna(), name]
+            if recorded.empty:
+                continue
+            if not np.isclose(recorded, recorded.iloc[0], rtol=1e-9, atol=1e-9).all():
+                raise MagneticCampaignError(
+                    f"same-reading metadata conflict in {name}; reconcile source "
+                    f"{group.source_id.iloc[0]} records {group.source_record.tolist()}"
+                )
+            if pd.isna(frame.loc[retained, name]):
+                provider = group.loc[recorded.index[0]]
+                frame.loc[retained, name] = recorded.iloc[0]
+                changes.append(
+                    {
+                        "source_id": frame.loc[retained, "source_id"],
+                        "source_record": frame.loc[retained, "source_record"],
+                        "field": name,
+                        "value": float(recorded.iloc[0]),
+                        "provider_source_id": provider.source_id,
+                        "provider_source_record": provider.source_record,
+                    }
+                )
+        dropped.extend(group.index[1:])
+    return frame.drop(index=dropped), len(dropped), changes, repeats_per_reading
 
 
 def normalize_campaign(
@@ -519,8 +593,6 @@ def normalize_campaign(
     for normalized in normalized_inputs:
         path = normalized.source
         frame = normalized.observations
-        frame, repeated = _without_repeats(frame, reference)
-        before = len(frame)
         subset = [
             "timestamp_utc",
             "mag_nt",
@@ -533,8 +605,29 @@ def normalize_campaign(
             "correction_history",
             "vertical_reference",
         ]
-        duplicate = frame.duplicated(subset) & frame.normalization_valid
-        frame = frame.loc[~duplicate].copy()
+        frame, within_duplicates, own_enrichments, repeats_per_reading = _within_source_repeats(
+            frame, subset
+        )
+        reconciled_index = frame.index
+        frame, repeated, enrichments = _without_repeats(frame, reference)
+        # A repeated export accounts for every original row that repeats the earlier source,
+        # including local copies reconciled before scientific metadata comparison.
+        repeated_local = sum(
+            repeats_per_reading.get(index, 0) for index in reconciled_index.difference(frame.index)
+        )
+        repeated += repeated_local
+        within_duplicates -= repeated_local
+        for change in enrichments:
+            for previous, record in zip(sources, records, strict=True):
+                if previous.metadata["source_id"] != change["source_id"]:
+                    continue
+                selected = previous.observations.source_record.eq(change["source_record"])
+                previous.observations.loc[selected, change["field"]] = change["value"]
+                record["metadata_enrichments"].append(change)
+            selected = reference.source_id.eq(change["source_id"]) & reference.source_record.eq(
+                change["source_record"]
+            )
+            reference.loc[selected, change["field"]] = change["value"]
         if not frame.empty:
             reference_columns = [
                 "timestamp_utc",
@@ -548,6 +641,9 @@ def normalize_campaign(
                 "correction_history",
                 "vertical_reference",
                 "gps_altitude_m",
+                *_READING_METADATA,
+                "source_id",
+                "source_record",
             ]
             reference = pd.concat(
                 [reference, frame.loc[frame.normalization_valid, reference_columns]],
@@ -560,7 +656,8 @@ def normalize_campaign(
                 "source_id": normalized.metadata["source_id"],
                 "rows": normalized.metadata["rows"],
                 "native_duplicates": repeated,
-                "point_duplicates": before - len(frame),
+                "point_duplicates": within_duplicates,
+                "metadata_enrichments": own_enrichments,
                 "new_rows": len(frame),
                 "cache_reused": normalized.cache_reused,
                 "artifact": str(normalized.artifact) if normalized.artifact else None,

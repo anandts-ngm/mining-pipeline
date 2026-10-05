@@ -418,7 +418,6 @@ def test_a_line_that_misses_the_body_reports_no_overlap_at_all():
     zone = tg.SectionTarget(
         target_id="S01", source="IP", line_id="L1", quantity="chargeability_mv_v", unit="mV/V"
     )
-
     assert (
         tg.overlaps_with_sections(
             [body],
@@ -431,6 +430,62 @@ def test_a_line_that_misses_the_body_reports_no_overlap_at_all():
         )
         == []
     )
+
+
+@pytest.mark.parametrize("section_use", ["diagnostic_only", "eligible", ""])
+def test_overlap_preserves_source_qualification_and_shared_acquisition(section_use):
+    import pandas as pd
+
+    body = tg.VolumeTarget(
+        target_id="IP3D-01",
+        source="joint 3-D DC/IP inversion",
+        quantity="chargeability",
+        unit="mV/V",
+        decision_use="eligible",
+        fit_status="DC and IP reached target",
+        doi_state="computed",
+        decision_basis="Fits reached target and IP DOI computed.",
+        acquisition_ids=("IP:campaign:L1",),
+    )
+    zone = tg.SectionTarget(
+        target_id="L1-IP01",
+        source="L1 2.5-D DC/IP inversion",
+        line_id="L1",
+        quantity="chargeability_mv_v",
+        unit="mV/V",
+        decision_use=section_use,
+        fit_status="IP ITERATION_LIMIT"
+        if section_use == "diagnostic_only"
+        else "IP reached target",
+        doi_state="computed",
+        decision_basis="Recorded IP qualification.",
+        acquisition_ids=("IP:campaign:L1",),
+    )
+    cells = pd.DataFrame(
+        {
+            "easting": [0.5],
+            "northing": [0.5],
+            "elevation_m": [0.5],
+            "along_m": [0.5],
+            "decision_supported": [True],
+        }
+    )
+    overlap = tg.overlaps_with_sections(
+        [body],
+        [zone],
+        masks={body.target_id: np.ones((1, 1, 1), dtype=bool)},
+        origin=(0, 0, 0),
+        cell=1.0,
+        shape=(1, 1, 1),
+        section_cells={zone.target_id: cells},
+    )[0]
+    assert overlap.shared_cells == 1
+    assert overlap.section_decision_use == (section_use or "not_assessed")
+    assert overlap.volume_decision_use == "eligible"
+    assert overlap.acquisition_relationship == "same_acquisition_consistency"
+    assert overlap.independent_corroboration is False
+    assert overlap.decision_use == (section_use or "diagnostic_only")
+    assert overlap.qualified_shared_cells == (1 if section_use == "eligible" else 0)
 
 
 def test_a_blob_is_told_apart_from_a_sheet_so_its_dip_is_not_quoted():

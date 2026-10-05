@@ -7,6 +7,7 @@ import json
 import unicodedata
 from pathlib import Path
 
+from mining_pipeline.config import _portable_component
 from mining_pipeline.core.output_profile import OutputProfile
 from mining_pipeline.core.remote_sensing.aster_geology import build_mapping
 from mining_pipeline.core.remote_sensing.aster_products import resolve_products
@@ -103,6 +104,8 @@ def execute(spec_path: Path, output: Path, *, render=True, output_profile=None):
         raise ValueError("supply one unique identifier per ASTER acquisition")
     if any(Path(value).name != value or value in {".", ".."} for value in identifiers):
         raise ValueError("scene identifiers must be single directory names")
+    for value in identifiers:
+        _portable_component(value)
     keys = [_directory_key(value) for value in identifiers]
     if len(set(keys)) != len(keys):
         clashing = sorted(

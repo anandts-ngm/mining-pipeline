@@ -161,8 +161,8 @@ _UNITS: tuple[_Unit, ...] = (
         "#7FA056",
         (
             ("late", "Late Cambrian (Furongian)", 485.4, 497.0, None),
-            ("middle", "Middle Cambrian (Miaolingian)", 497.0, 506.5, None),
-            ("early", "Early Cambrian", 506.5, 538.8, None),
+            ("middle", "Middle Cambrian (Miaolingian)", 497.0, 509.0, None),
+            ("early", "Early Cambrian", 509.0, 538.8, None),
         ),
     ),
     _Unit(
@@ -369,3 +369,60 @@ def intervals_overlap(
     if first is None or second is None:
         return True
     return first[0] < second[1] and second[0] < first[1]
+
+
+@dataclass(frozen=True)
+class NumericAgeReading:
+    """An explicit numerical age; stated uncertainty does not define hard age bounds."""
+
+    source: str
+    central_ma: float
+    interval_ma: tuple[float, float] | None
+    uncertainty_ma: float | None = None
+    uncertainty_basis: str = ""
+
+    @property
+    def term(self) -> str:
+        if self.uncertainty_ma is not None:
+            return f"{self.central_ma:g} +/- {self.uncertainty_ma:g} Ma ({self.uncertainty_basis})"
+        if self.interval_ma and self.interval_ma[0] != self.interval_ma[1]:
+            return f"{self.interval_ma[0]:g}-{self.interval_ma[1]:g} Ma (stated range)"
+        return f"{self.central_ma:g} Ma (stated)"
+
+
+def read_numeric_age(text) -> NumericAgeReading | None:
+    """Read one complete Ma expression, refusing partial matches and undefined units."""
+
+    import math
+
+    source = str(text or "").strip()
+    normal = unicodedata.normalize("NFKC", source).casefold().replace("–", "-").replace("—", "-")
+    number = r"(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?"
+    uncertainty = re.fullmatch(
+        rf"({number})\s*(ma)?\s*(?:±|\+\s*/\s*-)\s*({number})\s*(ma)?\s*(?:\(([^()]*)\))?",
+        normal,
+    )
+    if uncertainty:
+        central, unit, error, error_unit, convention = uncertainty.groups()
+        if not (unit or error_unit) or not all(math.isfinite(float(v)) for v in (central, error)):
+            return None
+        return NumericAgeReading(
+            source,
+            float(central),
+            None,
+            float(error),
+            convention.strip()
+            if convention
+            else "stated uncertainty; coverage convention unspecified",
+        )
+    interval = re.fullmatch(rf"({number})\s*(?:ma)?\s*(?:-|to)\s*({number})\s*ma", normal)
+    if interval:
+        limits = sorted(float(v) for v in interval.groups())
+        if not all(math.isfinite(v) for v in limits):
+            return None
+        return NumericAgeReading(source, 0.5 * sum(limits), (limits[0], limits[1]))
+    point = re.fullmatch(rf"({number})\s*ma", normal)
+    if point and math.isfinite(float(point.group(1))):
+        age = float(point.group(1))
+        return NumericAgeReading(source, age, (age, age))
+    return None

@@ -32,16 +32,18 @@ def sensitivity_storage(observations: int, parameters: int, settings=None) -> di
     SimPEG holds the dense kernel as float32, ``observations x parameters x 4`` bytes, which for
     a vector inversion is three parameters per cell. Its ``forward_only`` storage computes the
     same products and sensitivity diagonal from the kernel formulas on demand, in float64: each
-    iteration costs more, but memory no longer grows with the problem.
+    iteration costs more, but the dense kernel is not retained. Mesh, regularization, optimizer
+    and temporary arrays still require memory and are not bounded by this kernel budget.
 
     The default budget is a share of the installed memory, not of what happens to be free,
     because the choice must not change between runs: the vector inversion's spherical stage
     follows a different iteration path when its kernel changes precision, and the same data
     would otherwise give a slightly different magnetisation model on a busier day.
     """
-    from mining_pipeline.core.resource_budget import total_memory_bytes
+    from mining_pipeline.core.resource_budget import available_memory_bytes, total_memory_bytes
 
     kernel = observations * parameters * np.dtype(np.float32).itemsize
+    available = available_memory_bytes()
     configured = getattr(settings, "inversion_sensitivity_memory_gib", None)
     if configured is not None:
         budget, basis = float(configured) * 2**30, "configured sensitivity memory budget"
@@ -52,6 +54,12 @@ def sensitivity_storage(observations: int, parameters: int, settings=None) -> di
         "sensitivity_kernel_gib": kernel / 2**30,
         "sensitivity_memory_budget_gib": budget / 2**30,
         "sensitivity_memory_basis": basis,
+        "available_physical_memory_gib": available / 2**30,
+        "sensitivity_kernel_exceeds_available_memory": kernel > available,
+        "sensitivity_memory_estimate_scope": (
+            "Dense float32 sensitivity kernel only; excludes mesh, regularization, "
+            "optimizer, temporary arrays and other process memory."
+        ),
     }
 
 

@@ -32,6 +32,10 @@ def _parts(**overrides):
         "ground_elevation_m": 1700.0,
         "strike_azimuth_deg": 0.0,
         "ply_path": None,
+        "fit_status": "MVI FIT_TARGET_REACHED",
+        "doi_state": "not_estimated",
+        "decision_use": "eligible",
+        "decision_basis": "Literal geometry fixture with a fitted model; vector depth support unassessed.",
     }
     return pd.DataFrame([{**row, **overrides}])
 

@@ -1769,15 +1769,14 @@ def interpret_sample_targets(
     """Rank rock-chip sites by how many independent evidence lines agree on the same ground."""
 
     from mining_pipeline.core.interpretation.sample_targets import write_sample_targets
-    from mining_pipeline.core.magnetics.processing import resolve_registered_support
+    from mining_pipeline.core.magnetics.processing import (
+        MagneticProcessingError,
+        resolve_registered_support,
+    )
 
     try:
         cfg, register = load_project(config)
-        boundary = None
-        try:
-            boundary, _dem = resolve_registered_support(cfg, register)
-        except Exception:  # noqa: BLE001 - the fusion is still meaningful without a boundary
-            boundary = None
+        boundary, _dem = resolve_registered_support(cfg, register)
         # `interpret ferric-oxide` writes its index rasters beside the anomaly polygons, and they
         # are where the imagery looked; reading them keeps background from passing for silence.
         ferric_support = (
@@ -1798,7 +1797,7 @@ def interpret_sample_targets(
             ferric_support=ferric_support,
             magnetic_support=tuple(magnetic_support or ()),
         )
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, MagneticProcessingError) as exc:
         typer.secho(str(exc), fg="red", err=True)
         raise typer.Exit(2) from exc
 

@@ -40,11 +40,16 @@ extras into the workspace .venv, as CI does:
     uv run --no-sync ty check
     uv run --no-sync pytest -q -n 8
 
-Select .venv/Scripts/python.exe on Windows or .venv/bin/python on Linux in the editor.
+Select .venv/Scripts/python.exe in the Windows editor.
 The dev extra alone does not install optional processing libraries such as Torch and
 Transformers. Use the same .venv for command-line and editor checks. When maintaining
 an existing local environment with additional tools, add --inexact to uv sync to
 preserve packages outside the lockfile.
+
+CI currently validates pushes to main, the weekly schedule and manual runs of main.
+Pull-request execution is disabled while the runner shares the production desktop
+account. Restore it only on an isolated Windows runner with no production data or
+user credentials accessible; main-only execution is an interim risk reduction.
 
 Command-line entry points
 -------------------------

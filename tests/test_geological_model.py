@@ -385,7 +385,8 @@ def test_model_fills_the_block_and_checks_the_holes(built):
         unit_index = dataset.read(1)
         thickness = dataset.read(2)
         support = dataset.read(4)
-        assert dataset.crs.to_epsg() == EPSG and dataset.count == 4
+        assert dataset.crs.to_epsg() == EPSG and dataset.count == 5
+        assert (dataset.read(5) == 1).all()  # this fixture supplies finite terrain everywhere
         assert "hole support" in dataset.descriptions[3]
     # The cover is pinned only near logged holes; far from all of them it is the baseline.
     assert support.max() > 0.5 and support.min() == 0.0
@@ -472,6 +473,9 @@ def test_model_records_its_assumptions_and_their_sensitivity(built):
     assert set(check["scenarios"]) == {len(ids)}
     assert manifest["drill_check"]["held_out_agree"] <= manifest["drill_check"]["holes"]
     assert manifest["cover_model"]["held_out"]["holes"] == 3
+    assert "7 alternative-assumption models were computed" in manifest["caveat"]
+    assert "3 logged holes were compared" in manifest["caveat"]
+    assert "3 qualified held-out cover predictions were evaluated" in manifest["caveat"]
     reloaded = gm.load_geological_model(_out, "XV_Test")
     assert reloaded is not None and reloaded.units[1].age_interval_ma == (145.0, 201.4)
 
@@ -524,7 +528,13 @@ def test_evidence_stack_counts_only_contacts_every_scenario_keeps(tmp_path):
 
     import pyvista as pv
 
+    from mining_pipeline.core.geology.model_provenance import (
+        model_identity,
+        output_identity,
+        seal_model_manifest,
+    )
     from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+    from mining_pipeline.core.spatial import vector_io
     from mining_pipeline.engine.workflows.evidence_stack import _geology_layer
 
     grid = pv.ImageData(dimensions=(5, 2, 3), spacing=(50.0, 50.0, 50.0), origin=(0.0, 0.0, 0.0))
@@ -534,6 +544,8 @@ def test_evidence_stack_counts_only_contacts_every_scenario_keeps(tmp_path):
     moved = np.array([1, 1, 1, 2] * 2)
     grid.cell_data["unit_index"] = base
     grid.cell_data["above_ground"] = np.zeros(8, dtype=np.uint8)
+    grid.cell_data["terrain_support"] = np.ones(8, dtype=np.uint8)
+    grid.cell_data["geological_support"] = np.ones(8, dtype=np.uint8)
     grid.cell_data["scenario_01_unit_index"] = moved
     grid.cast_to_unstructured_grid().save(tmp_path / "T_Phase11_Geological_Model_v01.vtu")
     meta = {
@@ -544,7 +556,18 @@ def test_evidence_stack_counts_only_contacts_every_scenario_keeps(tmp_path):
         ],
         "scenarios": [{"field": "scenario_01_unit_index", "id": "intrusive dip 65"}],
         "caveat": "test",
+        "voxels": "T_Phase11_Geological_Model_v01.vtu",
     }
+    package = tmp_path / "T_Phase11_Geological_Model_v01.gpkg"
+    vector_io.write_attribute_table(pd.DataFrame(meta["units"]), package, gm.UNIT_TABLE)
+    meta["provenance"] = model_identity(
+        geology=pd.DataFrame(meta["units"]),
+        terrain_samples=np.array([[0.0, 0.0, 100.0]]),
+        target_epsg=EPSG,
+        settings=gm.ModelSettings(scenarios=False),
+    )
+    meta["output_integrity"] = output_identity([package, tmp_path / meta["voxels"]])
+    meta = seal_model_manifest(meta)
     (tmp_path / "T_Phase11_Geological_Model_v01.json").write_text(
         json.dumps(meta), encoding="utf-8"
     )
@@ -564,6 +587,7 @@ def test_evidence_stack_counts_only_contacts_every_scenario_keeps(tmp_path):
     )
 
     meta.pop("scenarios")
+    meta = seal_model_manifest(meta)
     (tmp_path / "T_Phase11_Geological_Model_v01.json").write_text(
         json.dumps(meta), encoding="utf-8"
     )

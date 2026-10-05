@@ -92,7 +92,17 @@ def test_a_pick_covered_by_two_areas_is_filed_once():
 
 def test_the_summary_names_the_missing_second_method():
     lines = tr.summary_lines(
-        [{"target_id": "B01-MVI-01", "volume_m3": 2.0e6, "depth_to_bottom_m": 240.0}],
+        [
+            {
+                "target_id": "B01-MVI-01",
+                "volume_m3": 2.0e6,
+                "depth_to_bottom_m": 240.0,
+                "fit_status": "MVI FIT_TARGET_REACHED",
+                "doi_state": "not_estimated",
+                "decision_use": "eligible",
+                "decision_basis": "The MVI fit reached its target; vector depth resolution is unassessed.",
+            }
+        ],
         [],
         [],
         scope="North",

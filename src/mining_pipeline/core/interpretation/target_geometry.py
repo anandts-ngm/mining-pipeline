@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 import numpy as np
@@ -149,6 +149,7 @@ class VolumeTarget:
     doi_state: str = ""
     decision_use: str = ""
     decision_basis: str = ""
+    acquisition_ids: tuple[str, ...] = ()
 
     def band(self, name: str) -> tuple[float, float] | None:
         return self.bands.get(name)
@@ -206,6 +207,7 @@ class SectionTarget:
     doi_state: str = ""
     decision_use: str = ""
     decision_basis: str = ""
+    acquisition_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -232,6 +234,23 @@ class TargetOverlap:
         "section cells inside the body's voxel set; no shared volume is reported because a "
         "2.5-D section has no width to share"
     )
+    volume_source: str = ""
+    section_source: str = ""
+    volume_fit_status: str = ""
+    section_fit_status: str = ""
+    volume_doi_state: str = ""
+    section_doi_state: str = ""
+    volume_decision_use: str = "not_assessed"
+    section_decision_use: str = "not_assessed"
+    volume_decision_basis: str = ""
+    section_decision_basis: str = ""
+    volume_acquisition_ids: tuple[str, ...] = ()
+    section_acquisition_ids: tuple[str, ...] = ()
+    acquisition_relationship: str = "not_assessed"
+    qualified_shared_cells: int = 0
+    independent_corroboration: bool = False
+    decision_use: str = "not_assessed"
+    decision_basis: str = "Source qualification and acquisition independence were not assessed."
 
 
 def _axis_centres(origin, cell: float, shape) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -399,7 +418,9 @@ def _measure(
         cube = np.asarray(doi, dtype=float)[iz, iy, ix]
         measured = np.isfinite(cube)
         if measured.any():
-            constrained = float(np.count_nonzero(cube <= doi_threshold) / mask.sum())
+            constrained = float(
+                np.count_nonzero((cube >= 0) & (cube <= doi_threshold)) / mask.sum()
+            )
 
     return {
         "centroid_easting_m": float(centroid[0]),
@@ -711,9 +732,21 @@ def section_targets(
     import pandas as pd
 
     frame = pd.DataFrame(model)
+    if "doi_ip_index" in frame:
+        frame = frame.copy()
+        frame["doi_index"] = frame["doi_ip_index"]
     for column in ("along_m", "elevation_m", quantity):
         if column not in frame.columns:
             raise ValueError(f"{line_id}: the section model has no {column!r} column")
+    finite = np.isfinite(frame[["along_m", "elevation_m"]].to_numpy(float)).all(axis=1)
+    if "cell_m" in frame:
+        sizes = frame["cell_m"].to_numpy(float)
+        finite &= np.isfinite(sizes) & (sizes > 0)
+    if "in_core" in frame:
+        finite &= frame["in_core"].eq(True).fillna(False).to_numpy(dtype=bool)
+    frame = frame[finite]
+    if frame.empty:
+        return []
     wanted = (quantity, "easting", "northing", "depth_m", "doi_index", "resistivity_ohm_m")
     painted, along_axis, elevation_axis, cell = _paint_section(frame, wanted)
     min_cells = max(1, int(round(float(min_area_m2) / cell**2)))
@@ -753,8 +786,10 @@ def section_targets(
         constrained = float("nan")
         if "doi_index" in painted:
             doi = painted["doi_index"][mask]
-            if np.isfinite(doi).any():
-                constrained = float(np.count_nonzero(doi <= doi_threshold) / doi.size)
+            if np.isfinite(doi).any() and math.isfinite(doi_threshold) and 0 < doi_threshold < 1:
+                constrained = float(
+                    np.count_nonzero((doi >= 0) & (doi <= doi_threshold)) / doi.size
+                )
         resistivity = float("nan")
         if "resistivity_ohm_m" in painted:
             band = painted["resistivity_ohm_m"][mask]
@@ -856,6 +891,37 @@ def overlaps_with_sections(
                 if math.isfinite(ground)
                 else np.full(int(inside.sum()), np.nan)
             )
+            volume_use = body.decision_use or "not_assessed"
+            section_use = zone.decision_use or "not_assessed"
+            from mining_pipeline.core.model_support import ModelSupport
+
+            volume_support = ModelSupport.from_fields(asdict(body))
+            section_support = ModelSupport.from_fields(asdict(zone))
+            local_support = np.equal(cells.get("decision_supported", np.zeros(len(cells))), True)
+            qualified = int(np.count_nonzero(inside & local_support))
+            if not volume_support.eligible or not section_support.eligible:
+                use = "diagnostic_only"
+            elif qualified == 0:
+                use = "not_assessed"
+            else:
+                use = "eligible"
+            if body.acquisition_ids and zone.acquisition_ids:
+                relationship = (
+                    "same_acquisition_consistency"
+                    if set(body.acquisition_ids) & set(zone.acquisition_ids)
+                    else "independent_acquisitions"
+                )
+            else:
+                relationship = "not_assessed"
+            basis = (
+                f"3-D source: {volume_support.decision_basis}; "
+                f"section source: {section_support.decision_basis}; "
+                f"{qualified} intersection cell(s) have recorded IP depth support. "
+            )
+            if relationship == "same_acquisition_consistency":
+                basis += "Two inversions of the same acquisition provide consistency, not independent corroboration."
+            elif relationship == "not_assessed":
+                basis += "Acquisition independence is not recorded."
             found.append(
                 TargetOverlap(
                     volume_target_id=body.target_id,
@@ -864,10 +930,33 @@ def overlaps_with_sections(
                     shared_cells=int(inside.sum()),
                     along_from_m=float(along[inside].min()),
                     along_to_m=float(along[inside].max()),
-                    depth_from_m=float(np.nanmin(depths)) if depths.size else float("nan"),
-                    depth_to_m=float(np.nanmax(depths)) if depths.size else float("nan"),
+                    depth_from_m=float(np.nanmin(depths))
+                    if np.isfinite(depths).any()
+                    else float("nan"),
+                    depth_to_m=float(np.nanmax(depths))
+                    if np.isfinite(depths).any()
+                    else float("nan"),
                     body_centroid_distance_to_line_m=distance,
                     section_fraction_inside_body=float(inside.sum() / inside.size),
+                    volume_source=body.source,
+                    section_source=zone.source,
+                    volume_fit_status=body.fit_status,
+                    section_fit_status=zone.fit_status,
+                    volume_doi_state=body.doi_state,
+                    section_doi_state=zone.doi_state,
+                    volume_decision_use=volume_use,
+                    section_decision_use=section_use,
+                    volume_decision_basis=body.decision_basis,
+                    section_decision_basis=zone.decision_basis,
+                    volume_acquisition_ids=body.acquisition_ids,
+                    section_acquisition_ids=zone.acquisition_ids,
+                    acquisition_relationship=relationship,
+                    qualified_shared_cells=qualified if use == "eligible" else 0,
+                    independent_corroboration=(
+                        use == "eligible" and relationship == "independent_acquisitions"
+                    ),
+                    decision_use=use,
+                    decision_basis=basis,
                 )
             )
     return found

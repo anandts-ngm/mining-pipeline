@@ -160,6 +160,40 @@ def test_the_overlap_sheet_refuses_to_report_a_shared_volume(tmp_path):
     assert "94" in body
 
 
+def test_overlap_report_marks_diagnostic_sources_and_same_acquisition_consistency(tmp_path):
+    overlap = {
+        **OVERLAP,
+        "decision_use": "diagnostic_only",
+        "decision_basis": "IP fit ITERATION_LIMIT; no decision corroboration",
+        "acquisition_relationship": "same_acquisition_consistency",
+        "qualified_shared_cells": 0,
+    }
+    result = target_report.write_target_report(
+        tmp_path / "targets.pdf",
+        title="T",
+        subtitle="S",
+        bodies=[BODY],
+        zones=[ZONE],
+        overlaps=[overlap],
+    )
+    body = _text(result.path)
+    assert "Diagnostic overlap" in body
+    assert "Same acquisition" in body
+    assert "ITERATION_LIMIT" in body
+    assert "Two independent methods describing" not in body
+
+
+def test_report_keeps_an_unassessed_body_inspectable_with_explicit_qualification(tmp_path):
+    result = target_report.write_target_report(
+        tmp_path / "targets.pdf",
+        title="T",
+        subtitle="S",
+        bodies=[{**BODY, "decision_use": "not_assessed"}],
+    )
+    assert result.bodies == 1
+    assert "Unassessed qualification" in _text(result.path)
+
+
 def test_a_target_no_ip_line_crosses_says_coverage_not_absence_of_metal(tmp_path):
     result = target_report.write_target_report(
         tmp_path / "targets.pdf", title="T", subtitle="S", bodies=[BODY], overlaps=[]

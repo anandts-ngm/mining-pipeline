@@ -2,8 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
-  pull_request:
+    branches: [main]
   workflow_dispatch:
   schedule:
     - cron: "23 3 * * 1"
@@ -29,12 +28,13 @@ defaults:
 jobs:
   test:
     name: Full suite (Windows, Python 3.13)
+    if: github.ref == 'refs/heads/main'
     # The project's own Windows workstation. Hosted Windows runners take about forty minutes on two
     # cores, and the account's shared Actions allowance ran out under that load.
     runs-on: [self-hosted, Windows, X64, mining-pipeline]
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # Caching stays at the action's default, which is off on self-hosted runners: uv's own cache
       # on the runner persists between jobs, and uploading it to the Actions cache would only add
       # transfer time.
@@ -42,7 +42,7 @@ jobs:
         with:
           version: "0.11.21"
           python-version: "3.13"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
       - name: Check the committed lockfile
@@ -114,14 +114,14 @@ jobs:
       - name: Git diff check
         run: git diff --check
       - name: Archive the tested wheel
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: wheel-windows-py3.13
           path: artifacts/wheel/
           if-no-files-found: error
       - name: Preserve test evidence and resolved dependencies
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: checks-windows-py3.13
           path: |
@@ -133,10 +133,11 @@ jobs:
 
   pydantic-floor:
     name: Base install at Pydantic 2.10 (Windows, Python 3.13)
+    if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, Windows, X64, mining-pipeline]
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
           version: "0.11.21"
@@ -174,7 +175,7 @@ jobs:
             tests/test_wheel_prompts.py --junitxml=artifacts/floor-tests.xml
       - name: Preserve floor test results and the tested wheel
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pydantic-floor-checks
           path: |
@@ -183,7 +184,7 @@ jobs:
 
   ci:
     name: CI passed
-    if: always()
+    if: always() && github.ref == 'refs/heads/main'
     needs: [test, pydantic-floor]
     runs-on: [self-hosted, Windows, X64, mining-pipeline]
     timeout-minutes: 5

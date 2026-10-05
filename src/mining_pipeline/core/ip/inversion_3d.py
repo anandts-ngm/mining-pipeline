@@ -416,6 +416,9 @@ def _invert_lines_3d(
         else settings.chargeable_min_mv_v
     )
     widths = mesh.h_gridded[active]
+    support_metadata = inversion_metadata(
+        fitted, settings, background_rho, in_core_active, mesh.cell_volumes[active]
+    )
     body_outputs = iso_bodies.write_scope_bodies(
         centres=centres[active],
         widths=widths,
@@ -435,6 +438,7 @@ def _invert_lines_3d(
         doi_index=doi if np.isfinite(doi).any() else None,
         doi_threshold=settings.doi_threshold,
         level_unit="mV/V",
+        model_support={"chargeability": electrical_model_support(support_metadata)},
     )
 
     # ------------------------------------------------------------------ depth slices
@@ -529,9 +533,7 @@ def _invert_lines_3d(
             "solver": fitted.dc.metadata["linear_solver"],
         },
         "depth_core_m": depth,
-        **inversion_metadata(
-            fitted, settings, background_rho, in_core_active, mesh.cell_volumes[active]
-        ),
+        **support_metadata,
         "qc": qc_summary(qc),
         "body_doi_support": "reported_per_body" if np.isfinite(doi).any() else "unknown",
         "chargeable_threshold_mv_v": threshold,

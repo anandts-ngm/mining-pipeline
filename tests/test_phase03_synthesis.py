@@ -768,14 +768,18 @@ def test_phase03_feature_ids_and_attribute_rows_join_whatever_the_source_order(r
     for row in sidecar.to_dict("records"):
         assert (row["evidence_layer"], row["feature_id"]) in keys, row
     # Every source's attributes survive, each joined to the one retained fault it describes:
-    # fault 2 carries both conflicting lithologies, the exact repeat of fault 1 adds nothing.
+    # fault 2 carries both conflicting lithologies; identical fault 1 descriptions retain
+    # their separate source attribution while sharing the one reconciled feature.
     by_geometry = dict(zip(faults["feature_id"], faults.geometry.to_wkt(), strict=True))
     described = sorted(
         (by_geometry[row["feature_id"]], row["lithology"])
         for row in sidecar[sidecar["evidence_layer"] == "faults_structures_line"].to_dict("records")
     )
-    assert [lith for _wkt, lith in described].count("granite contact") == 1
-    assert len(described) == 5
+    assert [lith for _wkt, lith in described].count("granite contact") == 2
+    assert len(described) == 6
+    granite = sidecar[sidecar["lithology"] == "granite contact"]
+    assert set(granite["source_raw_filename"]) == {"A.gpkg", "C.gpkg"}
+    assert granite["feature_id"].nunique() == 1
     wkt_of_fault_2 = next(wkt for wkt, lith in described if lith == "sheared siltstone")
     assert (wkt_of_fault_2, "brecciated quartzite") in described
     assert set(sidecar["source_raw_filename"]) >= {f"{name}.gpkg" for name in order}

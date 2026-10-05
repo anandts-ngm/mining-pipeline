@@ -73,7 +73,13 @@ def _samples(path, cells, strength=2.0):
 
 def test_doi_screen_prefers_supported_bodies_over_regularization_dominated_bodies(tmp_path):
     bodies = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"doi_constrained_fraction": [0.9, 0.1]},
+        {
+            "doi_constrained_fraction": [0.9, 0.1],
+            "fit_status": ["scalar FIT_TARGET_REACHED"] * 2,
+            "doi_state": ["computed"] * 2,
+            "decision_use": ["eligible"] * 2,
+            "decision_basis": ["Recorded successful fit and computed DOI"] * 2,
+        },
         geometry=[_cell_polygon(8, 8, 3), _cell_polygon(30, 30, 3)],
         crs=f"EPSG:{EPSG}",
     )
@@ -307,7 +313,13 @@ def test_equivalent_sources_in_another_crs_place_the_same_targets(tmp_path):
     """Bounds, buffers and grids are all taken in the project CRS, whatever a source declares."""
 
     bodies = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"doi_constrained_fraction": [0.9]},
+        {
+            "doi_constrained_fraction": [0.9],
+            "fit_status": ["scalar FIT_TARGET_REACHED"],
+            "doi_state": ["computed"],
+            "decision_use": ["eligible"],
+            "decision_basis": ["Recorded successful fit and computed DOI"],
+        },
         geometry=[_cell_polygon(18, 18, 5)],
         crs=f"EPSG:{EPSG}",
     )

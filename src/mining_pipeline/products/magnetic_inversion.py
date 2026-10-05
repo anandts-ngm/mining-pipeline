@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
+from mining_pipeline.core.magnetics.model_quality import body_model_support
 from mining_pipeline.core.magnetics.numerical_inversion import _full_model, _terrain_values
 from mining_pipeline.core.output_profile import OutputProfile
 
@@ -84,6 +85,7 @@ def _write_qgis_products(
     mvi_products: dict | None = None,
     inducing_field: tuple[float, float, float] | None = None,
     doi_index=None,
+    model_metadata: dict | None = None,
 ) -> tuple[Path, ...]:
     if scope_geometry is None or scope_geometry.is_empty:
         scope_geometry = frame.geometry.union_all().convex_hull
@@ -182,6 +184,12 @@ def _write_qgis_products(
                 inducing_field=inducing_field,
                 doi_index={"susceptibility": doi_index} if doi_index is not None else None,
                 doi_threshold=float(settings.doi_threshold),
+                model_support={
+                    quantity: body_model_support(
+                        model_metadata if model_metadata is not None else context, quantity
+                    )
+                    for quantity in quantities
+                },
             )
         )
     except (MagneticCampaignError, ValueError, RuntimeError, OSError) as exc:

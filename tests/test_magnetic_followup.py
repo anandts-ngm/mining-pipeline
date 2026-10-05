@@ -53,6 +53,10 @@ def _parts(*rows):
         "top_elevation_m": GROUND - 8.0,
         "ground_elevation_m": GROUND,
         "ply_path": None,
+        "fit_status": "MVI FIT_TARGET_REACHED",
+        "doi_state": "not_estimated",
+        "decision_use": "eligible",
+        "decision_basis": "Literal planning fixture with a fitted model; vector depth support unassessed.",
     }
     frame = pd.DataFrame([{**defaults, **row} for row in rows])
     frame["part_id"] = [magnetic_followup._part_id(r) for r in frame.to_dict("records")]
@@ -430,7 +434,13 @@ def _campaign_folder(tmp_path):
     vector_io.write_layer(surfaces, bodies_gpkg, "inversion_bodies")
     vector_io.write_attribute_table(parts, bodies_gpkg, "inversion_body_parts", mode="a")
     (scope_dir / "block_MAG_B01_Inversion_Metadata_v01.json").write_text(
-        json.dumps({"base_cell_m": 24.8}), encoding="utf-8"
+        json.dumps(
+            {
+                "base_cell_m": 24.8,
+                "model_quality": {"mvi": {"status": "FIT_TARGET_REACHED"}},
+            }
+        ),
+        encoding="utf-8",
     )
     return prefix, boundary
 

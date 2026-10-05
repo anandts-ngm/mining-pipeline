@@ -16,7 +16,7 @@ import base64
 import io
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -25,6 +25,8 @@ import numpy as np
 
 from mining_pipeline.core.magnetics import units
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+from mining_pipeline.core.magnetics.model_quality import body_model_support
+from mining_pipeline.core.model_support import ModelSupport
 from mining_pipeline.core.spatial.model_surfaces import (
     encode_surface,
     read_surface,
@@ -694,6 +696,7 @@ def write_scope_bodies(
     doi_index=None,
     doi_threshold: float = 0.2,
     level_unit: str = "SI",
+    model_support: Mapping[str, ModelSupport] | None = None,
 ) -> tuple[Path, ...]:
     """Write isosurfaces, footprints and a manifest for one inversion scope.
 
@@ -732,6 +735,7 @@ def write_scope_bodies(
     footprint_frames = []
     grids_meta = {}
     for quantity, values in quantities.items():
+        support = (model_support or {}).get(quantity) or body_model_support({}, quantity)
         values = np.asarray(values, dtype=float)
         if sensitivity and quantity in sensitivity and min_sensitivity_percentile:
             weights = np.asarray(sensitivity[quantity], dtype=float)
@@ -817,6 +821,7 @@ def write_scope_bodies(
                 vector_grids=vector_grids,
                 field=inducing_field,
             )
+            measured = [{**part, **support.fields()} for part in measured]
             watertight = surface.n_open_edges == 0
             volume = float(abs(surface.volume)) if watertight else _summed_volume(measured)
             footprint = footprints(grid, origin, spacing, level, terrain_of, epsg=epsg)
@@ -827,6 +832,7 @@ def write_scope_bodies(
                 level_kind=level_kind,
                 body=stem,
                 doi_constrained_fraction=constrained,
+                **support.fields(),
             )
             footprint_frames.append(footprint)
             depth_to_top = (
@@ -876,6 +882,7 @@ def write_scope_bodies(
                     "body": stem,
                     "scope": scope,
                     **_json_safe(asdict(body)),
+                    **support.fields(),
                     "part_count": len(measured),
                     "caveat": BODY_CAVEAT,
                     "geometry": body_surface_geometry(points, faces),
@@ -890,6 +897,7 @@ def write_scope_bodies(
                         "percentile": percentile,
                         "level_kind": level_kind,
                         **_json_safe(part),
+                        **support.fields(),
                     }
                 )
     if body_rows:
@@ -957,8 +965,21 @@ def write_scope_bodies(
                     "footprint_basis": footprint_basis,
                     "terrain_median_m": terrain_median,
                     "grids": grids_meta,
+                    "model_support": {
+                        quantity: (
+                            (model_support or {}).get(quantity) or body_model_support({}, quantity)
+                        ).fields()
+                        for quantity in quantities
+                    },
                     "bodies": [
-                        {**asdict(body), "parts": body_parts.get(stem, [])}
+                        {
+                            **asdict(body),
+                            **(
+                                (model_support or {}).get(body.quantity)
+                                or body_model_support({}, body.quantity)
+                            ).fields(),
+                            "parts": body_parts.get(stem, []),
+                        }
                         for body, stem in zip(bodies, stems, strict=True)
                     ],
                     "bodies_geopackage": (
@@ -1334,6 +1355,9 @@ def bodies_from_models(
                     metadata.get("depth_of_investigation", {}).get("threshold", 0.2)
                 ),
                 level_unit="mV/V" if electrical else "SI",
+                model_support={
+                    quantity: body_model_support(metadata, quantity) for quantity in quantities
+                },
             )
         )
     return tuple(outputs)

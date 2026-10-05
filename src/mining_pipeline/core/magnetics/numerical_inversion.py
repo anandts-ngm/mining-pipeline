@@ -350,6 +350,7 @@ def run_inversions(
             mvi_products=mvi_products,
             inducing_field=inducing_field,
             doi_index=scalar_fields.get("doi_index"),
+            model_metadata={"model_quality": quality, "depth_of_investigation": doi_metadata},
         )
         outputs.extend(qgis_outputs)
         walked_scope = scope.startswith(GROUND_SCOPE_PREFIX)
@@ -707,7 +708,6 @@ def _prepare_block_averaged(frame, settings: CampaignSettings):
     if not (np.isfinite(x).all() and np.isfinite(y).all()):
         raise MagneticCampaignError("every reading given to an inversion needs a finite position")
     cap = settings.max_inversion_observations
-    footprint = max(float(np.ptp(x)), float(np.ptp(y)), cell)
     bin_size = cell
     while True:
         keys = pd.DataFrame(
@@ -719,13 +719,6 @@ def _prepare_block_averaged(frame, settings: CampaignSettings):
         groups = keys.groupby(["bx", "by"], sort=False).indices
         if len(groups) <= cap:
             break
-        # Once a bin is wider than the whole survey, at most four remain (two per axis, where
-        # the survey straddles a bin edge), so widening further cannot help a smaller cap.
-        if bin_size > footprint:
-            raise MagneticCampaignError(
-                f"max_inversion_observations={cap} cannot be met: bins wider than the "
-                f"{footprint:.0f} m survey still leave {len(groups)} block averages"
-            )
         bin_size *= 1.25
     representative = np.array([int(members[len(members) // 2]) for members in groups.values()])
 

@@ -281,7 +281,15 @@ def coincidence_summary(table, layers: list[EvidenceVolume]) -> dict[str, object
     """What the stack found, stated so a partial look cannot read as a full one."""
 
     if table is None or not len(table):
-        return {"cells": 0, "layers": [layer.name for layer in layers]}
+        return {
+            "cells": 0,
+            "layers": [f"{layer.name} ({layer.dimensionality})" for layer in layers],
+            "cells_by_present_and_support": [],
+            "fully_agreeing_cells": 0,
+            "max_support_anywhere": 0,
+            "layer_count": len(layers),
+            "cells_where_every_layer_could_speak": 0,
+        }
     present = np.asarray(table["present"], dtype=int)
     support = np.asarray(table["support"], dtype=int)
     combinations, counts = np.unique(np.stack((present, support)), axis=1, return_counts=True)

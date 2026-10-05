@@ -105,6 +105,7 @@ _COLLAR_COLUMNS = (
     "target_intercept_from_m",
     "target_intercept_to_m",
     "target_intercept_truncated",
+    "target_intercept_status",
     "target_rationale",
     "expected_mineralization",
     "section_line",
@@ -400,6 +401,8 @@ def propose_infill_points(
 def intercept_description(collar) -> str:
     """The planned downhole interval in words, saying when the assumed body outruns the hole."""
 
+    if getattr(collar, "target_intercept_status", "") == "NO_INTERSECTION":
+        return "No planned intersection: the hole does not reach the assumed body."
     text = (
         f"{float(collar.target_intercept_from_m):.0f}-"
         f"{float(collar.target_intercept_to_m):.0f} m downhole"
@@ -428,6 +431,11 @@ def propose_drill_collars(
     import geopandas as gpd
     import numpy as np
     from shapely.geometry import LineString, Point
+
+    if not math.isfinite(dip_deg) or not -90.0 < dip_deg < 0.0:
+        raise ValueError("Scout dip must be finite and between -90 and 0 degrees.")
+    if not math.isfinite(standoff_m) or standoff_m < 0:
+        raise ValueError("Scout standoff must be finite and non-negative.")
 
     go_targets = targets[targets["decision"] == "GO"]
     rows = []
@@ -460,6 +468,7 @@ def propose_drill_collars(
         intercept_from = standoff_m * secant
         intercept_end = horizontal_reach * secant
         intercept_to = min(depth, intercept_end)
+        intersects = intercept_from < intercept_to
         rows.append(
             {
                 "drill_hole_id": f"SC-{len(rows) + 1:02d}",
@@ -472,9 +481,10 @@ def propose_drill_collars(
                 "planned_depth_m": round(depth, 0),
                 "end_easting": round(end_easting, 1),
                 "end_northing": round(end_northing, 1),
-                "target_intercept_from_m": round(intercept_from, 0),
-                "target_intercept_to_m": round(intercept_to, 0),
-                "target_intercept_truncated": bool(intercept_end > depth),
+                "target_intercept_from_m": round(intercept_from, 0) if intersects else None,
+                "target_intercept_to_m": round(intercept_to, 0) if intersects else None,
+                "target_intercept_truncated": bool(intersects and intercept_end > depth),
+                "target_intercept_status": "INTERSECTION" if intersects else "NO_INTERSECTION",
                 "target_rationale": str(trench["reason_for_trench"]),
                 "expected_mineralization": str(trench["expected_mineralization"]),
                 "section_line": trench["trench_id"],

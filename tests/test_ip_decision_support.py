@@ -124,6 +124,7 @@ def _write_ip3d_scope(root: Path, metadata: dict, *, doi_value: float) -> Path:
     grid.cell_data["depth_below_surface_m"] = 700.0 - centres[:, 2]
     grid.cell_data["sensitivity"] = np.ones(len(centres))
     grid.cell_data["doi_index"] = np.full(len(centres), doi_value)
+    grid.cell_data["in_core"] = np.ones(len(centres))
     grid.cast_to_unstructured_grid().save(str(scope / "IP_3D_Chargeability_Model_v01.vtu"))
     (scope / "IP_3D_Inversion_Metadata_v01.json").write_text(
         json.dumps(
@@ -337,6 +338,290 @@ def test_the_evidence_stack_counts_only_decision_eligible_ip_lines(tmp_path):
     assert "DC fit ITERATION_LIMIT" in by_line["ZN-L8"]["excluded"]
 
 
+@pytest.mark.parametrize("doi", [0.9, float("nan")])
+def test_ip_cells_outside_recorded_doi_support_cannot_vote(tmp_path, doi):
+    from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+    from mining_pipeline.engine.workflows import evidence_stack
+
+    root = _write_section_collection(
+        tmp_path / "deliverables", {"L1": ("L1", _metadata(), 5_000_000.0, doi)}
+    )
+    voxels = VoxelGrid((600_000.0, 4_999_987.5, 600.0), 25.0, (16, 1, 4))
+    layers, facts = evidence_stack._ip_layers(root, voxels, data_prefix=PREFIX)
+    assert sum(int(layer.support.sum()) for layer in layers) == 0
+    assert sum(int(layer.present.sum()) for layer in layers) == 0
+    assert facts[0]["depth_support"] == ("not_assessed" if np.isnan(doi) else "unsupported")
+
+
+def test_report_summary_distinguishes_geometry_from_qualified_corroboration():
+    from mining_pipeline.engine.workflows import target_reports
+
+    overlaps = [
+        {"decision_use": "diagnostic_only", "independent_corroboration": False},
+        {
+            "decision_use": "eligible",
+            "independent_corroboration": False,
+            "acquisition_relationship": "same_acquisition_consistency",
+        },
+        {"decision_use": "eligible", "independent_corroboration": True},
+    ]
+    lines = target_reports.summary_lines([], [], overlaps, scope="Test")
+    assert any("1 qualified independent" in line for line in lines)
+    assert any("1 same-acquisition" in line for line in lines)
+    assert any("1 diagnostic or unassessed" in line for line in lines)
+
+
+def test_ip_support_is_the_finite_core_cell_footprint_not_a_global_depth_floor(tmp_path):
+    from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+    from mining_pipeline.engine.workflows import evidence_stack
+
+    root = _write_section_collection(
+        tmp_path / "deliverables", {"L1": ("L1", _metadata(), 5_000_000.0, 0.1)}
+    )
+    model_path = root / f"{PREFIX}_Phase11_IP_Inversion_L1_Model_v01.parquet"
+    model = pd.DataFrame(
+        {
+            "line_id": "L1",
+            "along_m": [12.5, 37.5, 62.5, 87.5, 112.5, 37.5],
+            "easting": [600_012.5, 600_037.5, 600_062.5, 600_087.5, 600_112.5, 600_037.5],
+            "northing": 5_000_000.0,
+            "elevation_m": [612.5, 612.5, 612.5, 612.5, 612.5, 587.5],
+            "cell_m": 25.0,
+            "chargeability_mv_v": [20.0, 20.0, 20.0, np.nan, 20.0, 20.0],
+            "doi_index": [0.3, 0.8, 0.1, 0.1, 0.1, 0.1],
+            "in_core": [True, True, False, True, True, True],
+        }
+    )
+    model.to_parquet(model_path, index=False)
+    voxels = VoxelGrid((600_000.0, 4_999_987.5, 600.0), 25.0, (4, 1, 2))
+    layers, _facts = evidence_stack._ip_layers(root, voxels, data_prefix=PREFIX)
+    expected = np.zeros(voxels.shape, dtype=bool)
+    expected[0, 0, 0] = True
+    assert len(layers) == 1
+    np.testing.assert_array_equal(layers[0].support, expected)
+    np.testing.assert_array_equal(layers[0].present, expected)
+
+
+@pytest.mark.parametrize("doi,agreements", [(0.3, 4), (0.9, 0), (-0.1, 0)])
+def test_public_stack_counts_only_supported_ip_corroboration(tmp_path, doi, agreements):
+    import pyvista as pv
+
+    from mining_pipeline.engine.workflows.evidence_stack import write_evidence_stack
+
+    root = _write_section_collection(
+        tmp_path / "deliverables", {"L1": ("L1", _metadata(), 5_000_000.0, doi)}
+    )
+    scope = root / "inversion/block_B01"
+    scope.mkdir(parents=True)
+    model = pv.ImageData(
+        dimensions=(9, 3, 3), spacing=(50, 50, 50), origin=(600_000.0, 4_999_950.0, 600.0)
+    )
+    model.cell_data["susceptibility_si"] = np.full(model.n_cells, 0.02)
+    model.cell_data["doi_index"] = np.full(model.n_cells, 0.1)
+    model.cast_to_unstructured_grid().save(scope / "block_B01_Scalar_Susceptibility_Model_v01.vtu")
+    (scope / "block_B01_Inversion_Metadata_v01.json").write_text(
+        json.dumps(
+            {
+                "model_quality": {"scalar": {"status": "FIT_TARGET_REACHED"}},
+                "depth_of_investigation": {"status": "ESTIMATED", "threshold": 0.2},
+            }
+        )
+    )
+    result = write_evidence_stack(
+        root, tmp_path / "stack", data_prefix=PREFIX, epsg=EPSG, blocks=("B01",)
+    )
+    assert result.corroborated_cells["B01"] == agreements
+    records = pd.read_parquet(tmp_path / "stack/B01_evidence_stack.parquet")
+    # Two eastings (175 and225m), both columns 25m from the line, one elevation (675m)
+    # intersect the literal 150..250m,640..680m chargeable rectangle in the section.
+    assert int(((records["support"] == 2) & (records["present"] == 2)).sum()) == agreements
+
+
+def test_unassessed_body_qualification_is_not_a_decision_headline():
+    from mining_pipeline.engine.workflows import target_reports
+
+    lines = target_reports.summary_lines(
+        [
+            {"target_id": "UNKNOWN", "volume_m3": 9.0, "decision_use": "not_assessed"},
+            {"target_id": "ELIGIBLE", "volume_m3": 2.0, "decision_use": "eligible"},
+        ],
+        [],
+        [],
+        scope="Test",
+    )
+    assert any(line.startswith("Largest body ELIGIBLE") for line in lines)
+    assert not any(line.startswith("Largest body UNKNOWN") for line in lines)
+
+
+@pytest.mark.parametrize("threshold", [0.0, 1.0, -0.1, float("nan")])
+def test_invalid_ip_doi_threshold_is_not_assessed_as_supported(threshold):
+    from mining_pipeline.core.ip.model_support import electrical_cell_support
+
+    metadata = _metadata()
+    metadata["depth_of_investigation"]["threshold"] = threshold
+    frame = _section_cells("L1", northing=5_000_000.0, doi=0.0)
+    assert not electrical_cell_support(frame, metadata).any()
+
+
+def test_section_support_fraction_uses_the_recorded_threshold(tmp_path):
+    from mining_pipeline.core.interpretation import target_table
+
+    root = _write_section_collection(
+        tmp_path / "deliverables", {"L1": ("L1", _metadata(), 5_000_000.0, 0.3)}
+    )
+    targets, cells, _geometry = target_table._section_targets_for(root, PREFIX)
+    assert targets and all(target.doi_constrained_fraction == 1.0 for target in targets)
+    assert all(frame["decision_supported"].all() for frame in cells.values())
+
+
+@pytest.mark.parametrize("reversed_geometry", [False, True])
+@pytest.mark.parametrize("exterior_cells", [False, True])
+def test_bent_ip_section_uses_physical_chainage_and_nonzero_origin_without_tail_support(
+    tmp_path, reversed_geometry, exterior_cells
+):
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+    from mining_pipeline.engine.workflows import evidence_stack
+
+    root = _write_section_collection(
+        tmp_path / "deliverables", {"L1": ("L1", _metadata(), 0.0, 0.3)}
+    )
+    line_path = root / f"{PREFIX}_Phase11_IP_Inversion_v01.gpkg"
+    lines = gpd.read_file(line_path, layer="ip_inversion_line")
+    coordinates = [(0, 0), (40, 0), (40, 40)]
+    lines.geometry = [LineString(coordinates[::-1] if reversed_geometry else coordinates)]
+    lines.to_file(line_path, layer="ip_inversion_line", driver="GPKG")
+    model = pd.DataFrame(
+        {
+            "along_m": np.arange(1005.0, 1080.0, 10.0),
+            "elevation_m": 5.0,
+            "cell_m": 10.0,
+            "easting": [5, 15, 25, 35, 40, 40, 40, 40],
+            "northing": [0, 0, 0, 0, 5, 15, 25, 35],
+            "in_core": True,
+            "doi_ip_index": 0.3,
+            "chargeability_mv_v": 20.0,
+        }
+    )
+    if exterior_cells:
+        exterior = pd.DataFrame(
+            {
+                "along_m": [985.0, 995.0, 1085.0, 1095.0],
+                "easting": [-15.0, -5.0, 40.0, 40.0],
+                "northing": [0.0, 0.0, 45.0, 55.0],
+                "elevation_m": 5.0,
+                "cell_m": 10.0,
+                "in_core": True,
+                "doi_ip_index": 0.3,
+                "chargeability_mv_v": 20.0,
+            }
+        )
+        model = pd.concat([exterior, model], ignore_index=True)
+    model.to_parquet(root / f"{PREFIX}_Phase11_IP_Inversion_L1_Model_v01.parquet", index=False)
+    voxels = VoxelGrid((0, -5, 0), 10, (5, 7, 1))
+    layers, _facts = evidence_stack._ip_layers(root, voxels, data_prefix=PREFIX)
+    expected = np.zeros(voxels.shape, bool)
+    expected[:, 0, 0] = True
+    expected[3:5, 1:4, 0] = True
+    if exterior_cells:
+        expected[3:5, 4, 0] = True
+    np.testing.assert_array_equal(layers[0].support, expected)
+    np.testing.assert_array_equal(layers[0].present, expected)
+
+
+def test_nonmonotone_ip_chainage_mapping_is_explicitly_unassessed(tmp_path):
+    from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+    from mining_pipeline.engine.workflows import evidence_stack
+
+    root = _write_section_collection(
+        tmp_path / "deliverables", {"L1": ("L1", _metadata(), 5_000_000.0, 0.3)}
+    )
+    pd.DataFrame(
+        {
+            "along_m": [5.0, 15.0, 25.0],
+            "elevation_m": 612.5,
+            "cell_m": 25.0,
+            "easting": [600_005.0, 600_015.0, 600_010.0],
+            "northing": 5_000_000.0,
+            "in_core": True,
+            "doi_index": 0.3,
+            "chargeability_mv_v": 20.0,
+        }
+    ).to_parquet(root / f"{PREFIX}_Phase11_IP_Inversion_L1_Model_v01.parquet", index=False)
+    layers, facts = evidence_stack._ip_layers(
+        root, VoxelGrid((600_000, 4_999_987.5, 600), 25, (4, 1, 1)), data_prefix=PREFIX
+    )
+    assert not layers
+    assert facts[0]["depth_support"] == "not_assessed"
+    assert "monoton" in facts[0]["excluded"]
+
+
+def test_3d_ip_target_extraction_honors_the_persisted_horizontal_core(tmp_path):
+    import pyvista as pv
+
+    from mining_pipeline.core.interpretation import target_table
+
+    root = _write_ip3d_scope(tmp_path / "scope", _metadata(), doi_value=0.1)
+    model_path = root / "inversion/IP_3D/IP_3D_Chargeability_Model_v01.vtu"
+    model = pv.read(model_path)
+    model.cell_data["in_core"] = np.zeros(model.n_cells)
+    model.save(model_path)
+    targets, _masks, _lattices, _facts = target_table.ip3d_targets(root)
+    assert not targets, "padding outside the persisted electrode footprint is not a target"
+
+
+@pytest.mark.parametrize("threshold", [None, 0.0, 1.0, 1.2, -0.1, float("nan")])
+def test_3d_ip_invalid_recorded_doi_threshold_keeps_diagnostics_without_decision_use(
+    tmp_path, threshold
+):
+    from mining_pipeline.core.interpretation import target_table
+
+    metadata = _metadata()
+    metadata["depth_of_investigation"]["threshold"] = threshold
+    root = _write_ip3d_scope(tmp_path / "scope", metadata, doi_value=0.1)
+    targets, _masks, _lattices, facts = target_table.ip3d_targets(root)
+    assert targets
+    assert all(target.decision_use == "diagnostic_only" for target in targets)
+    assert all("threshold" in target.decision_basis for target in targets)
+    assert not facts["IP_3D:IP3D"]["doi_applied"]
+
+
+@pytest.mark.parametrize("threshold", [None, 1.2, float("nan")])
+def test_2d_ip_invalid_recorded_doi_threshold_is_truthfully_unassessed(tmp_path, threshold):
+    from mining_pipeline.core.interpretation import target_table
+
+    metadata = _metadata()
+    metadata["depth_of_investigation"]["threshold"] = threshold
+    root = _write_section_collection(
+        tmp_path / "deliverables", {"L1": ("L1", metadata, 5_000_000.0, 0.1)}
+    )
+    targets, cells, _geometry = target_table._section_targets_for(root, PREFIX)
+    assert targets
+    assert all(
+        target.decision_use == "diagnostic_only" and np.isnan(target.doi_constrained_fraction)
+        for target in targets
+    )
+    assert all(not frame.decision_supported.any() for frame in cells.values())
+
+
+def test_legacy_resistivity_doi_does_not_claim_ip_zone_depth_support(tmp_path):
+    from mining_pipeline.core.interpretation import target_table
+
+    metadata = _legacy(100.0, 100.0, 100.0, 100.0)
+    root = _write_section_collection(
+        tmp_path / "deliverables", {"L1": ("L1", metadata, 5_000_000.0, 0.1)}
+    )
+    targets, cells, _geometry = target_table._section_targets_for(root, PREFIX)
+    assert targets
+    assert all(
+        target.doi_state == "resistivity_only" and np.isnan(target.doi_constrained_fraction)
+        for target in targets
+    )
+    assert all(not frame.decision_supported.any() for frame in cells.values())
+
+
 def test_the_report_summary_counts_diagnostic_targets_and_the_basis_names_a_missing_mask():
     from mining_pipeline.engine.workflows import target_reports
 
@@ -347,8 +632,8 @@ def test_the_report_summary_counts_diagnostic_targets_and_the_basis_names_a_miss
     zones = [{"target_id": "ZN-L8-IP01", "decision_use": "diagnostic_only"}]
     lines = target_reports.summary_lines(bodies, zones, [], scope="Licence")
     assert any(line.startswith("2 target(s) marked * come from an inversion") for line in lines)
-    # The larger body is diagnostic, so the headline quotes the usable one.
-    assert any(line.startswith("Largest body B01-MVI-01") for line in lines)
+    # Neither failed nor unassessed bodies may supply a decision headline.
+    assert not any(line.startswith("Largest body") for line in lines)
 
     facts = {
         "level": 10.0,

@@ -129,6 +129,7 @@ def _targets_for_model(
     source: str,
     prefix: str,
     depth_caveat: str,
+    core_mask: np.ndarray | None = None,
 ) -> tuple[list, dict, tuple | None, dict | None]:
     """Mask one voxel model to its interpretable core, grid it, and contour its bodies.
 
@@ -137,20 +138,43 @@ def _targets_for_model(
     """
 
     finite = np.isfinite(values)
+    samples = sensitivity[finite & np.isfinite(sensitivity)] if sensitivity is not None else None
     floor = (
-        float(np.percentile(sensitivity[finite & np.isfinite(sensitivity)], SENSITIVITY_PERCENTILE))
-        if sensitivity is not None
+        float(np.percentile(samples, SENSITIVITY_PERCENTILE))
+        if samples is not None and len(samples)
+        else np.inf
+        if samples is not None
         else -np.inf
     )
     keep = finite
+    if core_mask is not None:
+        keep = keep & np.isfinite(core_mask) & (core_mask == 1)
     if sensitivity is not None:
         keep = keep & (sensitivity >= floor)
     if doi is not None:
-        keep = keep & np.isfinite(doi) & (doi <= doi_threshold)
+        keep = keep & np.isfinite(doi) & (doi >= 0) & (doi <= doi_threshold)
     keep = keep & np.isfinite(depth) & (depth >= 0.0) & (depth <= core_depth)
     if not keep.any():
         log.info("%s %s: nothing survives the interpretable-model mask", scope, tag)
-        return [], {}, None, None
+        return (
+            [],
+            {},
+            None,
+            {
+                "octree_cells_finite": int(finite.sum()),
+                "octree_cells_interpretable": 0,
+                "sensitivity_floor": floor if np.isfinite(floor) else None,
+                "doi_applied": doi is not None,
+                "doi_threshold": doi_threshold,
+                "depth_core_m": core_depth,
+                "grid_cells": 0,
+                "level": float("nan"),
+                "bracket": [],
+                "body_count": 0,
+                "minimum_body_cells": MIN_BODY_CELLS,
+                "empty_reason": "No finite cells meet the source core, depth, sensitivity and DOI masks.",
+            },
+        )
 
     grid, origin, cell = build_regular_grid(
         centres, widths, np.where(keep, values, np.nan), cell=CELL_M
@@ -208,10 +232,20 @@ def _targets_for_model(
         "grid_cells": int(population.size),
         "level": level,
         "bracket": bracket,
+        "body_count": len(found),
+        "minimum_body_cells": MIN_BODY_CELLS,
         "population_percentiles": {
             f"p{q:g}": float(np.percentile(population, q)) for q in (50, 80, 90, 95, 99)
         },
     }
+    if not found:
+        rejected = tg.connected_bodies(grid, level, min_cells=1)
+        facts["largest_rejected_component_cells"] = max(
+            (int(mask.sum()) for mask in rejected), default=0
+        )
+        facts["empty_reason"] = (
+            "No threshold component meets the minimum body size inside the source core masks."
+        )
     log.info(
         "%s %s: %s of %s octree cells interpretable; %d bodies at >= %.5g %s",
         scope,
@@ -279,9 +313,13 @@ def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dic
             depth_caveat=tg.MAGNETIC_DEPTH_CAVEAT,
         )
         if lattice is None or found_facts is None:
+            if found_facts is not None:
+                facts[f"{block}:{tag}"] = found_facts
             continue
         support = magnetic_model_support(meta, tag.casefold()).fields()
-        targets.extend(replace(target, **support) for target in found)
+        targets.extend(
+            replace(target, acquisition_ids=(f"MAG:{block}",), **support) for target in found
+        )
         masks.update(found_masks)
         lattices[f"{block}:{tag}"] = lattice
         facts[f"{block}:{tag}"] = found_facts
@@ -302,7 +340,10 @@ def ip3d_targets(deliverables: Path) -> tuple[list, dict, dict, dict]:
     failure is inspected, but each one carries the model's decision state with it.
     """
 
-    from mining_pipeline.core.ip.model_support import electrical_model_support
+    from mining_pipeline.core.ip.model_support import (
+        electrical_model_support,
+        recorded_doi_threshold,
+    )
 
     directory = deliverables / "inversion" / IP3D_SCOPE
     model = directory / f"{IP3D_SCOPE}_Chargeability_Model_v01.vtu"
@@ -311,17 +352,39 @@ def ip3d_targets(deliverables: Path) -> tuple[list, dict, dict, dict]:
         return [], {}, {}, {}
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     support = electrical_model_support(meta)
-    doi_threshold = float((meta.get("depth_of_investigation") or {}).get("threshold", 0.4))
+    held_threshold = recorded_doi_threshold(meta)
+    doi_threshold = held_threshold if held_threshold is not None else float("nan")
     core_depth = float(
         meta.get("depth_core_m") or (meta.get("mesh") or {}).get("depth_core_m", 300.0)
     )
     centres, widths, arrays = _mesh(model)
+    core_mask = arrays.get("in_core")
+    if core_mask is None and meta.get("footprint_wkt"):
+        from shapely import contains_xy, from_wkt
+
+        footprint = from_wkt(meta["footprint_wkt"])
+        core_mask = contains_xy(footprint, centres[:, 0], centres[:, 1]).astype(float)
+    if core_mask is None and support.eligible:
+        support = replace(
+            support,
+            decision_use="diagnostic_only",
+            decision_basis=support.decision_basis
+            + " The model records no horizontal core footprint.",
+        )
     depth = arrays.get("depth_below_surface_m")
     if depth is None or "chargeability_mv_v" not in arrays:
         return [], {}, {}, {}
-    doi = arrays.get("doi_index")
-    if doi is not None and not np.isfinite(doi).any():
-        doi = None  # run without a DOI pair: nothing to mask on
+    doi = arrays.get("doi_ip_index", arrays.get("doi_index"))
+    if support.doi_state != "computed" or held_threshold is None:
+        doi = None
+    elif doi is None or not np.isfinite(doi).any():
+        doi = None
+        support = replace(
+            support,
+            decision_use="diagnostic_only",
+            decision_basis=support.decision_basis
+            + " Computed IP DOI cells are missing or non-finite; diagnostic extraction has no DOI mask.",
+        )
     found, masks, lattice, facts = _targets_for_model(
         centres=centres,
         widths=widths,
@@ -338,17 +401,26 @@ def ip3d_targets(deliverables: Path) -> tuple[list, dict, dict, dict]:
         source="joint 3-D DC/IP inversion",
         prefix=f"{IP3D_TAG}-",
         depth_caveat=tg.ELECTRICAL_DEPTH_CAVEAT,
+        core_mask=core_mask,
     )
-    if lattice is None or facts is None:
+    if facts is None:
         return [], {}, {}, {}
     facts["chargeable_threshold_mv_v"] = meta.get("chargeable_threshold_mv_v")
     facts["lines"] = [line.get("line_id") for line in meta.get("lines", [])]
     facts["model_support"] = support.fields()
+    facts["horizontal_core_applied"] = core_mask is not None
     key = f"{IP3D_SCOPE}:{IP3D_TAG}"
     return (
-        [replace(target, **support.fields()) for target in found],
+        [
+            replace(
+                target,
+                acquisition_ids=tuple(f"IP:{line_id}" for line_id in facts["lines"] if line_id),
+                **support.fields(),
+            )
+            for target in found
+        ],
         masks,
-        {key: lattice},
+        {key: lattice} if lattice is not None else {},
         {key: facts},
     )
 
@@ -365,7 +437,11 @@ def _section_targets_for(deliverables: Path, data_prefix: str) -> tuple[list, di
     import pandas as pd
 
     from mining_pipeline.core.ip.inversion_2d import LINE_LAYER
-    from mining_pipeline.core.ip.model_support import electrical_model_support
+    from mining_pipeline.core.ip.model_support import (
+        electrical_cell_support,
+        electrical_model_support,
+        recorded_doi_threshold,
+    )
     from mining_pipeline.core.ip.storage import read_collection
     from mining_pipeline.core.ip.workflow import load_ip_inversion
 
@@ -383,6 +459,12 @@ def _section_targets_for(deliverables: Path, data_prefix: str) -> tuple[list, di
         model = line.cells
         threshold = float(lines.loc[line_id, "chargeable_threshold_mv_v"])
         state = electrical_model_support(line.metadata)
+        held_threshold = recorded_doi_threshold(line.metadata)
+        doi_threshold = (
+            held_threshold
+            if state.doi_state == "computed" and held_threshold is not None
+            else float("nan")
+        )
         found = tg.section_targets(
             model,
             line_id=line_id,
@@ -396,6 +478,7 @@ def _section_targets_for(deliverables: Path, data_prefix: str) -> tuple[list, di
             ),
             bracket=(threshold * 0.8, threshold * 1.2),
             min_area_m2=MIN_SECTION_AREA_M2,
+            doi_threshold=doi_threshold,
             prefix=f"{line_id}-IP",
         )
         for target in found:
@@ -404,9 +487,14 @@ def _section_targets_for(deliverables: Path, data_prefix: str) -> tuple[list, di
                 & model["along_m"].between(target.along_from_m, target.along_to_m)
                 & model["elevation_m"].between(target.elevation_bottom_m, target.elevation_top_m)
             )
-            cells[target.target_id] = model[inside]
+            held = model[inside].copy()
+            held["decision_supported"] = electrical_cell_support(held, line.metadata)
+            cells[target.target_id] = held
         geometry[line_id] = lines.loc[line_id, "geometry"]
-        targets.extend(replace(target, **state.fields()) for target in found)
+        targets.extend(
+            replace(target, acquisition_ids=(f"IP:{line_id}",), **state.fields())
+            for target in found
+        )
         log.info(
             "%s: %d chargeable zones at >= %.2f mV/V (%s)",
             line_id,
@@ -553,7 +641,14 @@ def write_target_table(
 
     volume_table = pd.DataFrame([target_row(target) for target in volume])
     section_table = pd.DataFrame([target_row(target) for target in sections])
-    overlap_table = pd.DataFrame([asdict(item) for item in found_overlaps])
+    overlap_table = pd.DataFrame(
+        [asdict(item) for item in found_overlaps],
+        columns=list(tg.TargetOverlap.__dataclass_fields__),
+    )
+    for table in (volume_table, section_table, overlap_table):
+        for column in table.columns:
+            if column.endswith("acquisition_ids"):
+                table[column] = table[column].map(json.dumps)
 
     stem = f"{data_prefix}_Target_Geometry"
     archive = write_body_archive(
@@ -561,8 +656,7 @@ def write_target_table(
     )
     volume_table.to_csv(output_dir / f"{stem}_3D_Bodies.csv", index=False)
     section_table.to_csv(output_dir / f"{stem}_IP_Sections.csv", index=False)
-    if len(overlap_table):
-        overlap_table.to_csv(output_dir / f"{stem}_MVI_IP_Overlap.csv", index=False)
+    overlap_table.to_csv(output_dir / f"{stem}_MVI_IP_Overlap.csv", index=False)
 
     gpkg = output_dir / f"{stem}.gpkg"
     if gpkg.exists():

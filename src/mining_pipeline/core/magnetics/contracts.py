@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from enum import StrEnum
+from numbers import Integral
 from pathlib import Path
 from typing import Any
 
@@ -151,8 +152,14 @@ class CampaignSettings:
             not math.isfinite(self.map_support_distance_m) or self.map_support_distance_m <= 0
         ):
             raise MagneticCampaignError("map support distance must be positive and finite")
-        if self.max_inversion_observations < 1:
-            raise MagneticCampaignError("max_inversion_observations must allow one observation")
+        if (
+            isinstance(self.max_inversion_observations, bool)
+            or not isinstance(self.max_inversion_observations, Integral)
+            or self.max_inversion_observations < 40
+        ):
+            raise MagneticCampaignError(
+                "max_inversion_observations must be an integer allowing at least 40 observations"
+            )
         if self.inversion_sensitivity_memory_gib is not None and not (
             math.isfinite(self.inversion_sensitivity_memory_gib)
             and self.inversion_sensitivity_memory_gib > 0

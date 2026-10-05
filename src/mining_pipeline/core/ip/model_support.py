@@ -15,6 +15,8 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 
+import numpy as np
+
 from mining_pipeline.core.model_support import (
     DECISION_ELIGIBLE,
     DIAGNOSTIC_ONLY,
@@ -28,6 +30,8 @@ __all__ = [
     "FIT_TARGET_REACHED",
     "ModelSupport",
     "electrical_model_support",
+    "electrical_cell_support",
+    "recorded_doi_threshold",
 ]
 
 _DOI_BASIS = {
@@ -55,6 +59,8 @@ def electrical_model_support(metadata: Mapping) -> ModelSupport:
         )
     elif doi_state == "unrecorded":
         problems.append("the inversion record has no depth-of-investigation entry")
+    elif doi_state == "computed" and recorded_doi_threshold(metadata) is None:
+        problems.append("computed IP DOI has no valid recorded threshold between zero and one")
     fit_status = "; ".join(
         f"{name} {status}" + (" (derived from the recorded misfit and target)" if derived else "")
         for name, (status, derived) in fits.items()
@@ -71,6 +77,50 @@ def electrical_model_support(metadata: Mapping) -> ModelSupport:
         doi_state=doi_state,
         decision_use=DECISION_ELIGIBLE,
         decision_basis=f"DC and IP fits reached their target; {_DOI_BASIS[doi_state]}",
+    )
+
+
+def recorded_doi_threshold(metadata: Mapping) -> float | None:
+    """A recorded DOI threshold satisfying the inversion settings' physical index contract."""
+
+    try:
+        threshold = float(metadata["depth_of_investigation"]["threshold"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return threshold if math.isfinite(threshold) and 0 < threshold < 1 else None
+
+
+def electrical_cell_support(cells, metadata: Mapping) -> np.ndarray:
+    """Cells with recorded core geometry and chargeability DOI support.
+
+    A configured-disabled DOI or an older resistivity-only pair does not establish IP depth
+    support. Those models remain drawable; they cannot supply a depth-qualified cell vote.
+    """
+
+    supported = np.zeros(len(cells), dtype=bool)
+    state = electrical_model_support(metadata)
+    required = ("easting", "northing", "elevation_m", "cell_m", "chargeability_mv_v", "in_core")
+    if (
+        not state.eligible
+        or state.doi_state != "computed"
+        or any(name not in cells for name in required)
+    ):
+        return supported
+    doi_name = "doi_ip_index" if "doi_ip_index" in cells else "doi_index"
+    if doi_name not in cells:
+        return supported
+    threshold = recorded_doi_threshold(metadata)
+    if threshold is None:
+        return supported
+    doi = np.asarray(cells[doi_name], dtype=float)
+    values = np.column_stack([np.asarray(cells[name], dtype=float) for name in required])
+    return (
+        np.isfinite(values).all(axis=1)
+        & (values[:, 3] > 0)
+        & (values[:, 5] == 1)
+        & np.isfinite(doi)
+        & (doi >= 0)
+        & (doi <= threshold)
     )
 
 

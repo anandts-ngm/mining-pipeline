@@ -292,6 +292,75 @@ def rank_targets(
     return rows, agree, spoke
 
 
+def _publish_targets(output_dir, stem, table, frame, metadata):
+    import json
+    import shutil
+    from tempfile import TemporaryDirectory
+
+    import geopandas as gpd
+    import pandas as pd
+
+    from mining_pipeline.core.datasets.directory_transaction import install_directory
+    from mining_pipeline.core.datasets.fingerprints import sha256_file, sha256_value
+
+    owned = {f"{stem}.{suffix}" for suffix in ("csv", "gpkg", "json")}
+
+    def unrelated_files(root):
+        files = {}
+        directories = [root]
+        while directories:
+            for path in directories.pop().iterdir():
+                if path.is_symlink() or path.is_junction():
+                    raise ValueError("sampling output contains a linked file or directory")
+                if path.is_dir():
+                    directories.append(path)
+                elif path.relative_to(root).parts[0] not in owned:
+                    files[path.relative_to(root).as_posix()] = sha256_file(path)
+        return files
+
+    previous_unrelated = unrelated_files(output_dir)
+    with TemporaryDirectory(dir=output_dir.parent, prefix=".sampling-stage-") as temporary:
+        staging = Path(temporary) / "products"
+        staging.mkdir()
+        for existing in output_dir.iterdir():
+            if existing.name in owned:
+                continue
+            target = staging / existing.name
+            if existing.is_dir():
+                shutil.copytree(existing, target, symlinks=True)
+            else:
+                shutil.copy2(existing, target, follow_symlinks=False)
+
+        frame.to_file(staging / f"{stem}.gpkg", layer="rock_chip_target", driver="GPKG")
+        table.to_csv(staging / f"{stem}.csv", index=False)
+        metadata["products"] = {
+            name: {"sha256": sha256_file(staging / name), "rows": len(table)}
+            for name in (f"{stem}.csv", f"{stem}.gpkg")
+        }
+        metadata["generation_id"] = sha256_value(metadata["products"])
+        (staging / f"{stem}.json").write_text(
+            json.dumps(metadata, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+        )
+
+        def verify(root):
+            recorded = json.loads((root / f"{stem}.json").read_text(encoding="utf-8"))
+            for name, identity in recorded["products"].items():
+                if identity["sha256"] != sha256_file(root / name):
+                    raise ValueError("sampling product hash does not match its generation")
+            csv = pd.read_csv(root / f"{stem}.csv")
+            spatial = gpd.read_file(root / f"{stem}.gpkg", layer="rock_chip_target")
+            if not len(csv) == len(spatial) == recorded["targets"]:
+                raise ValueError("sampling product counts disagree")
+            if spatial.crs != frame.crs:
+                raise ValueError("sampling product CRS changed during publication")
+
+        def unchanged(root):
+            if unrelated_files(root) != previous_unrelated:
+                raise ValueError("unrelated sampling-folder files changed during publication")
+
+        install_directory(staging, output_dir, verify, validate_destination=unchanged)
+
+
 def write_sample_targets(
     output_dir: Path,
     *,
@@ -317,14 +386,16 @@ def write_sample_targets(
     background the line reported; outside them, and without them, it is silence.
     """
 
-    import json
-
     import geopandas as gpd
     import numpy as np
 
+    from mining_pipeline.config import _portable_component
     from mining_pipeline.core.geochemistry.geochem import background_fence
 
+    _portable_component(data_prefix)
     output_dir = Path(output_dir)
+    if any(path.is_symlink() or path.is_junction() for path in (output_dir, *output_dir.parents)):
+        raise ValueError("sampling output path contains a linked file or directory")
     output_dir.mkdir(parents=True, exist_ok=True)
     stem = f"{data_prefix}_Rock_Chip_Targets"
 
@@ -338,8 +409,20 @@ def write_sample_targets(
         if Path(path).suffix.casefold() in {".tif", ".tiff", ".vrt", ".img"}:
             bounds.append(_projected_bounds(Path(path), target_epsg))
     bodies_frame = None
+    body_qualification = {"supplied": 0, "eligible": 0, "excluded": 0, "reasons": []}
     if magnetic_bodies is not None and Path(magnetic_bodies).is_file():
         bodies_frame = to_target_crs(gpd.read_file(magnetic_bodies), target_epsg)
+        from mining_pipeline.core.model_support import ModelSupport
+
+        states = [ModelSupport.from_fields(row) for row in bodies_frame.to_dict("records")]
+        eligible = np.asarray([state.eligible for state in states], dtype=bool)
+        body_qualification = {
+            "supplied": len(states),
+            "eligible": int(eligible.sum()),
+            "excluded": int((~eligible).sum()),
+            "reasons": sorted({state.decision_basis for state in states if not state.eligible}),
+        }
+        bodies_frame = bodies_frame.loc[eligible].copy()
         if "doi_constrained_fraction" in bodies_frame.columns:
             from mining_pipeline.core.magnetics.model_quality import doi_support_mask
 
@@ -473,7 +556,20 @@ def write_sample_targets(
 
     import pandas as pd
 
-    table = pd.DataFrame(rows)
+    schema = {
+        "easting": "float64",
+        "northing": "float64",
+        "lines_agreeing": "int64",
+        "lines_available": "int64",
+        "strength": "float64",
+        "area_m2": "float64",
+        "magnetic_value": "float64",
+        "ferric_value": "float64",
+        "geochemical_value": "float64",
+        "nearest_sample_m": "float64",
+        "rank": "int64",
+    }
+    table = pd.DataFrame(rows, columns=list(schema)).astype(schema)
     # Carry the nearest assay's identity and its elements onto the target, so the marker says what
     # was actually found near it rather than making a reader join two layers to find out.
     if len(table) and points_frame is not None and len(points_frame):
@@ -494,10 +590,9 @@ def write_sample_targets(
                 elements.append(str(nearest.get("elements_found", "")))
             table["nearest_sample_id"] = identities
             table["nearest_sample_elements"] = elements
-    written: list[Path] = []
-    if len(table):
-        table["already_sampled"] = table["nearest_sample_m"] <= ALREADY_SAMPLED_M
-        table["rationale"] = [
+    table["already_sampled"] = table["nearest_sample_m"] <= ALREADY_SAMPLED_M
+    table["rationale"] = pd.Series(
+        [
             f"{row.lines_agreeing:.0f} of {row.lines_available:.0f} evidence lines agree here"
             + (
                 f"; nearest existing sample {row.nearest_sample_m:.0f} m"
@@ -510,20 +605,15 @@ def write_sample_targets(
                 else ""
             )
             for row in table.itertuples()
-        ]
-        frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            table,
-            geometry=gpd.points_from_xy(table["easting"], table["northing"]),
-            crs=f"EPSG:{target_epsg}",
-        )
-        package = output_dir / f"{stem}.gpkg"
-        if package.exists():
-            package.unlink()
-        frame.to_file(package, layer="rock_chip_target", driver="GPKG")
-        written.append(package)
-        csv_path = output_dir / f"{stem}.csv"
-        table.to_csv(csv_path, index=False)
-        written.append(csv_path)
+        ],
+        index=table.index,
+        dtype="string",
+    )
+    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        table,
+        geometry=gpd.points_from_xy(table["easting"], table["northing"]),
+        crs=f"EPSG:{target_epsg}",
+    )
 
     metadata = {
         "evidence_lines_available": available,
@@ -531,7 +621,7 @@ def write_sample_targets(
         "targets": int(len(table)),
         "targets_three_line": int((table["lines_agreeing"] >= 3).sum()) if len(table) else 0,
         "targets_on_unsampled_ground": int((~table["already_sampled"]).sum()) if len(table) else 0,
-        "magnetic_fence": magnetic_fence,
+        "magnetic_fence": magnetic_fence if np.isfinite(magnetic_fence) else None,
         "magnetic_evidence": "inverted bodies" if magnetic_from_bodies else "gridded raster",
         "magnetic_body_reach_m": MAGNETIC_BODY_REACH_M if magnetic_from_bodies else None,
         "min_doi_constrained_fraction": (
@@ -548,11 +638,28 @@ def write_sample_targets(
         ),
         "support": support,
         "licence_mask": "licence polygon" if licence is not None else "none supplied",
+        "magnetic_body_qualification": body_qualification,
+        "evidence_grid": {
+            "inside_licence_cells": int(inside.sum()),
+            "cells_with_two_or_more_lines_agreeing": int((agree >= 2).sum()),
+            "minimum_cluster_cells": MIN_CLUSTER_CELLS,
+            "lines": {
+                name: {
+                    "supported_cells": int(np.isfinite(values).sum()),
+                    "anomalous_cells": int((np.isfinite(values) & (values > fence)).sum())
+                    if np.isfinite(fence)
+                    else 0,
+                    "fence": fence if np.isfinite(fence) else None,
+                }
+                for name, values, fence in (
+                    ("magnetics", magnetic, magnetic_fence),
+                    ("ferric oxide", ferric, ferric_fence),
+                    ("geochemistry", geochemical, geochemical_fence),
+                )
+            },
+        },
     }
-    (output_dir / f"{stem}.json").write_text(
-        json.dumps(metadata, indent=2, default=str) + "\n", encoding="utf-8"
-    )
-    written.append(output_dir / f"{stem}.json")
+    _publish_targets(output_dir, stem, table, frame, metadata)
     return SampleTargets(
         table=table, cell_m=cell_m, lines_available=tuple(available), metadata=metadata
     )

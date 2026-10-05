@@ -32,6 +32,8 @@ from mining_pipeline.core.drilling.followup_geometry import (
 )
 from mining_pipeline.core.interpretation import followup_planning
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+from mining_pipeline.core.magnetics.model_quality import body_model_support
+from mining_pipeline.core.model_support import ModelSupport
 from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.products import pdf_map
 
@@ -167,6 +169,20 @@ def load_parts(directory: Path) -> pd.DataFrame:
         bodies = pd.DataFrame(gpd.read_file(package, layer=BODIES_LAYER))
         if parts.empty:
             continue
+        from mining_pipeline.core.magnetics.bodies import scope_metadata
+
+        metadata = scope_metadata(package.parent)
+        body_records = {str(record["body"]): record for record in _records(bodies)}
+        states = [
+            body_model_support(metadata, str(record.get("quantity", ""))).fields()
+            if metadata
+            else ModelSupport.from_fields(
+                {**body_records.get(str(record["body"]), {}), **record}
+            ).fields()
+            for record in _records(parts)
+        ]
+        for key in ("fit_status", "doi_state", "decision_use", "decision_basis"):
+            parts[key] = [state[key] for state in states]
         ply_by_body = {
             str(record["body"]): str(package.parent / str(record.get("ply", "")))
             for record in _records(bodies)
@@ -210,6 +226,21 @@ def base_cell_m(directory: Path) -> float | None:
 
 def _records(frame) -> list[Record]:
     return list(frame.to_dict("records")) if len(frame) else []
+
+
+def _decision_parts(parts):
+    if parts.empty:
+        return parts, []
+    records = _records(parts)
+    states = [ModelSupport.from_fields(record) for record in records]
+    eligible = np.array([state.eligible for state in states], dtype=bool)
+    notes = [
+        f"{record.get('part_id', record.get('body', 'body'))}: diagnostic-only inversion; "
+        f"{state.decision_basis}; not used for planning."
+        for record, state in zip(records, states, strict=True)
+        if not state.eligible
+    ]
+    return parts.loc[eligible].copy(), notes
 
 
 def _part_id(record: Record) -> str:
@@ -299,9 +330,9 @@ def propose_trenches(
     import pandas as pd
 
     crs = getattr(picks, "crs", None)
+    parts, notes = _decision_parts(parts)
     halos = _surface_halos(parts, settings)
     rows: list[Record] = []
-    notes: list[str] = []
     centres: list[tuple[float, float]] = []
 
     def too_close(x: float, y: float) -> bool:
@@ -654,6 +685,9 @@ def propose_collars(
         return _empty_frame(_COLLAR_COLUMNS, crs), (
             "No inversion bodies on disk; no hole proposed.",
         )
+    parts, notes = _decision_parts(parts)
+    if parts.empty:
+        return _empty_frame(_COLLAR_COLUMNS, crs), tuple(notes)
     cores = parts[
         (parts["percentile"] >= 97.0)
         & (parts["face_count"] >= settings.min_core_faces)

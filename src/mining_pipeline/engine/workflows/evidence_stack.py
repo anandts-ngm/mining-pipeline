@@ -4,8 +4,8 @@ One run of `core.volume_stack` against the campaign's real outputs:
 
 * the scalar magnetic inversion, a **volume**, supported where the DOI says the data reach;
 * the geological model, a **volume**, supported inside its extent and below ground;
-* each inverted IP line, a **section**, supported within half a cell of its own line and
-  above the deepest elevation the inversion resolved;
+* each inverted IP line, a **section**, supported within half a stack cell of its own line,
+  inside finite core cell footprints whose chargeability DOI meets the recorded threshold;
 * soil geochemistry, a **surface**, supported at one cell per sampled column.
 
 Blocks carry different subsets - one may have soil and no IP, another both lines and no
@@ -25,7 +25,6 @@ from mining_pipeline.core.interpretation.volume_stack import (
     EvidenceVolume,
     VoxelGrid,
     coincidence_summary,
-    section_layer,
     stack_evidence,
     surface_layer,
     volume_layer,
@@ -105,20 +104,25 @@ def _xyz(grid: np.ndarray) -> np.ndarray:
 def _magnetics_layer(
     deliverables: Path, block: str, *, susceptibility_si: float
 ) -> tuple[VoxelGrid, EvidenceVolume, dict]:
+    from mining_pipeline.core.magnetics.model_quality import magnetic_model_support
+
     directory = deliverables / "inversion" / f"block_{block}"
     meta = json.loads(
         (directory / f"block_{block}_Inversion_Metadata_v01.json").read_text(encoding="utf-8")
     )
-    doi_threshold = float(meta["depth_of_investigation"].get("threshold", DOI_FALLBACK))
+    state = magnetic_model_support(meta, "scalar")
+    doi_threshold = float(meta.get("depth_of_investigation", {}).get("threshold", DOI_FALLBACK))
+    if not np.isfinite(doi_threshold) or not 0 <= doi_threshold <= 1:
+        raise ValueError(f"{block}: recorded magnetic DOI threshold is invalid")
 
     centres, widths, values, doi = _octree(
         directory / f"block_{block}_Scalar_Susceptibility_Model_v01.vtu", "susceptibility_si"
     )
     model, origin, cell = build_regular_grid(centres, widths, values, cell=CELL_M)
     lattice = (origin, model.shape)
-    if doi is None:
-        raise ValueError(f"{block}: the scalar model carries no DOI cube; rerun with --doi")
-    doi_cube, _, _ = build_regular_grid(centres, widths, doi, cell=CELL_M, lattice=lattice)
+    doi_cube = np.full(model.shape, np.nan)
+    if doi is not None:
+        doi_cube, _, _ = build_regular_grid(centres, widths, doi, cell=CELL_M, lattice=lattice)
 
     model = _xyz(model)
     doi_cube = _xyz(doi_cube)
@@ -131,7 +135,14 @@ def _magnetics_layer(
     # Support is where the data reach, not where the mesh extends: a cell the DOI calls
     # regularisation is a cell the inversion could not speak about, and counting it would
     # let the smoothness operator vote.
-    support = np.isfinite(model) & np.isfinite(doi_cube) & (doi_cube <= doi_threshold)
+    support = (
+        state.eligible
+        & (state.doi_state == "computed")
+        & np.isfinite(model)
+        & np.isfinite(doi_cube)
+        & (doi_cube >= 0)
+        & (doi_cube <= doi_threshold)
+    )
     present = support & (model >= susceptibility_si)
     layer = volume_layer("magnetic susceptibility", present, support)
     facts = {
@@ -139,7 +150,14 @@ def _magnetics_layer(
         "susceptibility_level_si": susceptibility_si,
         "mesh_cells_on_grid": int(np.isfinite(model).sum()),
         "data_constrained_cells": int(support.sum()),
+        **state.fields(),
     }
+    if not support.any():
+        facts["excluded"] = (
+            state.decision_basis
+            if not state.eligible
+            else "No finite cells have computed DOI support; the model contributes no evidence."
+        )
     return voxels, layer, facts
 
 
@@ -163,13 +181,42 @@ def _geology_layer(
     import pyvista as pv
 
     from mining_pipeline.core.geology.geological_model import contact_cells
+    from mining_pipeline.core.geology.model_provenance import (
+        VERIFIED_MANIFEST_STATUSES,
+        verify_model_manifest,
+    )
 
     meta_path = deliverables / f"{data_prefix}_Phase11_Geological_Model_v01.json"
-    mesh_path = deliverables / f"{data_prefix}_Phase11_Geological_Model_v01.vtu"
-    if not meta_path.is_file() or not mesh_path.is_file():
-        # Without a model there is no "below ground" either, so every column is reachable.
-        return None, np.ones(voxels.shape, dtype=bool), None
-    model_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if not meta_path.is_file():
+        return (
+            None,
+            np.zeros(voxels.shape, dtype=bool),
+            {
+                "decision_use": "not_assessed",
+                "excluded": "No geological model supplies supported terrain for surface placement.",
+            },
+        )
+    try:
+        model_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        if not isinstance(model_meta, dict):
+            raise ValueError("geological model manifest must be an object")
+        verification = verify_model_manifest(
+            deliverables,
+            model_meta,
+            package_filename=f"{data_prefix}_Phase11_Geological_Model_v01.gpkg",
+        )
+        if verification not in VERIFIED_MANIFEST_STATUSES:
+            raise ValueError(verification)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        return (
+            None,
+            np.zeros(voxels.shape, dtype=bool),
+            {
+                "decision_use": "not_assessed",
+                "excluded": f"Geological validity/provenance is unverified: {exc}",
+            },
+        )
+    mesh_path = deliverables / model_meta["voxels"]
     intrusive = {
         int(unit["unit_index"]) for unit in model_meta["units"] if unit["kind"] == "intrusive"
     }
@@ -192,14 +239,36 @@ def _geology_layer(
     units = regular(unit_index)
     air = regular(above)
     below_ground = np.isfinite(units) & np.isfinite(air) & (air < 0.5)
-    contact = contact_cells(units, below_ground, intrusive)
+    supplied_ground = below_ground.copy()
+    terrain_support = np.zeros(voxels.shape, dtype=bool)
+    if "terrain_support" in mesh.cell_data:
+        terrain = regular(np.asarray(mesh.cell_data["terrain_support"], dtype=float))
+        terrain_support = np.isfinite(terrain) & (terrain == 1.0)
+    below_ground &= terrain_support
+    geological_support = np.zeros(voxels.shape, dtype=bool)
+    if "geological_support" in mesh.cell_data:
+        qualified = regular(np.asarray(mesh.cell_data["geological_support"], dtype=float))
+        geological_support = np.isfinite(qualified) & (qualified == 1.0)
+    geological_support &= below_ground
+    qualified_units = np.where(geological_support, units, np.nan)
+    contact = contact_cells(qualified_units, geological_support, intrusive)
     facts: dict = {
         "intrusive_unit_indices": sorted(intrusive),
         "model_status": "provisional, not production-accepted",
         "caveat": model_meta.get("caveat"),
         "modelled_cells_on_grid": int(below_ground.sum()),
         "contact_cells": int(contact.sum()),
+        "terrain_validity": "recorded" if "terrain_support" in mesh.cell_data else "unrecorded",
+        "ground_cells_without_terrain_support": int((supplied_ground & ~terrain_support).sum()),
+        "geological_cells_with_qualified_support": int(geological_support.sum()),
+        "reuse_verification": verification,
     }
+    if not {"terrain_support", "geological_support"} <= set(mesh.cell_data):
+        facts["decision_use"] = "not_assessed"
+        facts["excluded"] = (
+            "The legacy model carries no complete terrain/geological validity contract."
+        )
+        return None, below_ground, facts
     fields = [s["field"] for s in model_meta.get("scenarios") or [] if s["field"] in mesh.cell_data]
     if not fields:
         facts["decision_use"] = "not_assessed"
@@ -210,21 +279,108 @@ def _geology_layer(
         return None, below_ground, facts
     alternatives = [
         contact_cells(
-            regular(np.asarray(mesh.cell_data[name], dtype=float)), below_ground, intrusive
+            np.where(
+                geological_support,
+                regular(np.asarray(mesh.cell_data[name], dtype=float)),
+                np.nan,
+            ),
+            geological_support,
+            intrusive,
         )
         for name in fields
     ]
     always = contact & np.logical_and.reduce(alternatives)
     never = ~contact & ~np.logical_or.reduce(alternatives)
-    support = below_ground & (always | never)
+    support = geological_support & (always | never)
     layer = volume_layer("intrusive contact", always, support)
     facts.update(
-        decision_use="eligible",
+        decision_use="eligible" if support.any() else "not_assessed",
         scenarios=len(fields),
         contact_cells_in_every_scenario=int(always.sum()),
-        cells_where_scenarios_disagree=int((below_ground & ~support).sum()),
+        cells_where_scenarios_disagree=int((geological_support & ~support).sum()),
     )
     return layer, below_ground, facts
+
+
+def _ip_section_layer(
+    name: str, model, metadata: dict, geometry, voxels: VoxelGrid, threshold: float
+) -> EvidenceVolume:
+    """Sample the section's finite cell footprints, not its enclosing depth rectangle."""
+
+    from shapely import distance, line_locate_point, points
+
+    from mining_pipeline.core.ip.model_support import electrical_cell_support
+
+    east, north, elevation = voxels.centres()
+    mesh_e, mesh_n = np.meshgrid(east, north, indexing="ij")
+    columns = points(mesh_e.ravel(), mesh_n.ravel())
+    projected = np.asarray(line_locate_point(geometry, columns))
+    near = np.asarray(distance(geometry, columns)) <= voxels.cell / 2.0
+    qualified = electrical_cell_support(model, metadata)
+    support = np.zeros((len(columns), len(elevation)), dtype=bool)
+    present = np.zeros_like(support)
+    required = ("along_m", "easting", "northing", "elevation_m", "cell_m")
+    if any(column not in model for column in required):
+        return EvidenceVolume(
+            name, "section", present.reshape(voxels.shape), support.reshape(voxels.shape)
+        )
+    values = model[list(required)].to_numpy(float)
+    finite = np.isfinite(values).all(axis=1) & (values[:, 4] > 0)
+    mapped = finite.copy()
+    if "in_core" in model:
+        mapped &= model["in_core"].eq(True).fillna(False).to_numpy(bool)
+    tolerance = max(float(geometry.length), 1.0) * 1e-10
+    source_points = points(values[:, 1], values[:, 2])
+    # Extrapolated mesh centres beyond the acquired line cannot be interpolation anchors:
+    # nearest-point projection would collapse all of them onto the same endpoint.
+    mapped &= np.asarray(distance(geometry, source_points)) <= tolerance
+    held = model[mapped].sort_values("along_m").drop_duplicates("along_m")
+    if held.empty:
+        return EvidenceVolume(
+            name, "section", present.reshape(voxels.shape), support.reshape(voxels.shape)
+        )
+    chain = held["along_m"].to_numpy(float)
+    physical = np.asarray(line_locate_point(geometry, points(held["easting"], held["northing"])))
+    if len(physical) > 1:
+        differences = np.diff(physical)
+        if np.all(differences < -tolerance):
+            physical = geometry.length - physical
+            projected = geometry.length - projected
+        elif not np.all(differences > tolerance):
+            raise ValueError(
+                "IP section chainage cannot map monotonically onto its source line geometry."
+            )
+    footprint_columns: dict[tuple[float, float], np.ndarray] = {}
+    # Coarse cells land first; an unsupported refinement must erase a coarse-cell vote.
+    for index in np.argsort(-values[:, 4]):
+        if not finite[index]:
+            continue
+        along, _e, _n, z, size = values[index]
+        key = (float(along), float(size))
+        if key not in footprint_columns:
+            if len(chain) > 1:
+                lo, hi = np.interp([along - size / 2, along + size / 2], chain, physical)
+                if along - size / 2 < chain[0]:
+                    lo = physical[0] + (along - size / 2 - chain[0]) * (
+                        physical[1] - physical[0]
+                    ) / (chain[1] - chain[0])
+                if along + size / 2 > chain[-1]:
+                    hi = physical[-1] + (along + size / 2 - chain[-1]) * (
+                        physical[-1] - physical[-2]
+                    ) / (chain[-1] - chain[-2])
+            else:
+                lo, hi = physical[0] - size / 2, physical[0] + size / 2
+            footprint_columns[key] = np.flatnonzero(near & (projected >= lo) & (projected < hi))
+        column_indices = footprint_columns[key]
+        depth_indices = np.flatnonzero((elevation >= z - size / 2) & (elevation < z + size / 2))
+        selection = np.ix_(column_indices, depth_indices)
+        support[selection] = qualified[index]
+        present[selection] = (
+            qualified[index] and float(model["chargeability_mv_v"].iloc[index]) >= threshold
+        )
+    return EvidenceVolume(
+        name, "section", present.reshape(voxels.shape), support.reshape(voxels.shape)
+    )
 
 
 def _ip_layers(
@@ -249,9 +405,9 @@ def _ip_layers(
         if support is None or support.geopackage is None:
             return [], []
         lines = gpd.read_file(support.geopackage, layer=LINE_LAYER).set_index("line_id")
-    eastings, northings, _elevations = voxels.centres()
-    east_lo, east_hi = eastings.min() - voxels.cell, eastings.max() + voxels.cell
-    north_lo, north_hi = northings.min() - voxels.cell, northings.max() + voxels.cell
+    east_lo, north_lo, _ = voxels.origin
+    east_hi = east_lo + voxels.cell * voxels.shape[0]
+    north_hi = north_lo + voxels.cell * voxels.shape[1]
 
     layers: list[EvidenceVolume] = []
     facts: list[dict] = []
@@ -259,8 +415,12 @@ def _ip_layers(
         line = lines.loc[inverted.line_id]
         state = electrical_model_support(inverted.metadata)
         model = inverted.cells
-        inside = model["easting"].between(east_lo, east_hi) & model["northing"].between(
-            north_lo, north_hi
+        half = model.get("cell_m", 0.0) / 2.0
+        inside = (
+            (model["easting"] + half >= east_lo)
+            & (model["easting"] - half < east_hi)
+            & (model["northing"] + voxels.cell / 2 >= north_lo)
+            & (model["northing"] - voxels.cell / 2 < north_hi)
         )
         if not inside.any():
             continue
@@ -275,41 +435,23 @@ def _ip_layers(
                 }
             )
             continue
-        model = model[inside]
-        coordinates = np.asarray(line.geometry.coords, dtype=float)
-
         threshold = float(line["chargeable_threshold_mv_v"])
-        resolved = model[model["in_core"].astype(bool)]
-        floor = float(resolved["elevation_m"].min()) if len(resolved) else None
-
-        present = np.zeros(voxels.shape, dtype=bool)
-        chargeable = model[model["chargeability_mv_v"] >= threshold]
-        xi = np.clip(
-            ((chargeable["easting"] - voxels.origin[0]) / voxels.cell).astype(int),
-            0,
-            voxels.shape[0] - 1,
-        )
-        yi = np.clip(
-            ((chargeable["northing"] - voxels.origin[1]) / voxels.cell).astype(int),
-            0,
-            voxels.shape[1] - 1,
-        )
-        zi = np.clip(
-            ((chargeable["elevation_m"] - voxels.origin[2]) / voxels.cell).astype(int),
-            0,
-            voxels.shape[2] - 1,
-        )
-        present[xi, yi, zi] = True
-
-        layer = section_layer(
-            f"IP {inverted.line_id}",
-            present,
-            grid=voxels,
-            line_easting=coordinates[:, 0],
-            line_northing=coordinates[:, 1],
-            half_width_m=voxels.cell / 2.0,
-            min_elevation_m=floor,
-        )
+        try:
+            layer = _ip_section_layer(
+                f"IP {inverted.line_id}", model, inverted.metadata, line.geometry, voxels, threshold
+            )
+        except ValueError as exc:
+            facts.append(
+                {
+                    "line_id": inverted.line_id,
+                    "decision_use": "not_assessed",
+                    "fit_status": state.fit_status,
+                    "doi_state": state.doi_state,
+                    "depth_support": "not_assessed",
+                    "excluded": str(exc),
+                }
+            )
+            continue
         layers.append(layer)
         facts.append(
             {
@@ -317,7 +459,11 @@ def _ip_layers(
                 "array": str(line["array"]),
                 "readings": int(line["readings"]),
                 "chargeable_threshold_mv_v": threshold,
-                "deepest_resolved_elevation_m": floor,
+                "depth_support": "assessed" if layer.support.any() else "unsupported",
+                "doi_threshold": (inverted.metadata.get("depth_of_investigation") or {}).get(
+                    "threshold"
+                ),
+                "depth_support_basis": "finite core IP cell footprints with computed chargeability DOI; no depth rectangle or out-of-extent clipping",
                 "corridor_half_width_m": voxels.cell / 2.0,
                 "supported_cells": int(layer.support.sum()),
                 "chargeable_cells": int(layer.present.sum()),
@@ -326,6 +472,19 @@ def _ip_layers(
                 "doi_state": state.doi_state,
             }
         )
+        doi_values = model.get("doi_ip_index", model.get("doi_index"))
+        try:
+            recorded_threshold = float(facts[-1]["doi_threshold"])
+            threshold_valid = 0 < recorded_threshold < 1
+        except (TypeError, ValueError):
+            threshold_valid = False
+        if (
+            state.doi_state != "computed"
+            or not threshold_valid
+            or doi_values is None
+            or not np.isfinite(doi_values).any()
+        ):
+            facts[-1]["depth_support"] = "not_assessed"
     return layers, facts
 
 
