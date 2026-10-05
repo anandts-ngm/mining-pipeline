@@ -11,9 +11,19 @@ Support evidence only — never ore proof (invariant #8).
 
 from __future__ import annotations
 
+import json
+import shutil
+import subprocess
+from contextlib import contextmanager
+from copy import copy
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import MethodType
+
+from mining_pipeline.core.datasets.raw_guard import compute_sha256
+from mining_pipeline.core.toolchain import command, subprocess_environment
 
 
 class HydrologyError(RuntimeError):
@@ -137,7 +147,112 @@ def _assert_fill_preserved_terrain(filled: Path, low: float, high: float) -> Non
         )
 
 
+@contextmanager
+def _isolated_whitebox(wbt, workdir: Path):
+    directory = getattr(wbt, "exe_path", None)
+    name = getattr(wbt, "exe_name", None)
+    if directory is None or name is None:
+        yield wbt, {"status": "unrecorded", "max_procs": None}
+        return
+    source = Path(directory) / name
+    if not source.is_file():
+        raise HydrologyError(f"WhiteboxTools executable is missing: {source}")
+
+    # FillDepressions receives equal-elevation pits in worker arrival order and
+    # retains that order when sorting ties. One worker makes its flat gradients
+    # repeatable. Whitebox stores settings beside its executable, so isolate the
+    # executable rather than changing a shared installation's processor budget.
+    with TemporaryDirectory(prefix=".whitebox-", dir=workdir) as temporary:
+        binary_dir = Path(temporary)
+        executable = binary_dir / source.name
+        shutil.copy2(source, executable)
+        for library in source.parent.glob("*.dll"):
+            shutil.copy2(library, binary_dir / library.name)
+        settings = {
+            "verbose_mode": False,
+            "working_directory": "",
+            "compress_rasters": False,
+            "max_procs": 1,
+        }
+        (binary_dir / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        env = subprocess_environment(executable)
+
+        def inspect_binary(option):
+            try:
+                return subprocess.run(
+                    command(executable, (option,)),
+                    cwd=binary_dir,
+                    env=env,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                ).stdout
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise HydrologyError(
+                    f"WhiteboxTools initialization failed ({option}): {type(exc).__name__}: {exc}"
+                ) from exc
+
+        version = inspect_binary("--version").strip()
+        license_text = inspect_binary("--license")
+        (binary_dir / "LICENSE.txt").write_text(license_text, encoding="utf-8")
+        isolated = copy(wbt)
+        isolated.exe_path = str(binary_dir)
+
+        def run_tool(tool, tool_name, args, callback=None):
+            completed = subprocess.run(
+                command(executable, (f"--run={tool_name}", "-v=false", *args)),
+                cwd=binary_dir,
+                env=env,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            report = callback or tool.default_callback
+            for line in (completed.stdout + completed.stderr).splitlines()[-20:]:
+                report(line)
+            return completed.returncode
+
+        # The SDK's default runner temporarily changes the Python process's cwd.
+        # Keep its argument builders, with a subprocess-local cwd and real exit status.
+        isolated.run_tool = MethodType(run_tool, isolated)
+        metadata = {
+            "status": "recorded",
+            "solver": "WhiteboxTools FillDepressions+D8Pointer+D8FlowAccumulation+Subbasins",
+            "binary_sha256": compute_sha256(executable),
+            "binary_version": version.splitlines()[0] if version else "unknown",
+            "max_procs": 1,
+            "fill_fix_flats": True,
+            "flat_increment": "WhiteboxTools automatic",
+            "repeatability_scope": "Same executable, inputs and numerical parameters; not scientific terrain validation",
+        }
+        yield isolated, metadata
+
+
 def build_hydrology(
+    dem_path: Path,
+    workdir: Path,
+    *,
+    wbt,
+    params: HydrologyParams = HydrologyParams(),
+):
+    """DEM hydrology with reproducible routing and isolated Whitebox settings."""
+    workdir = Path(workdir).resolve()
+    workdir.mkdir(parents=True, exist_ok=True)
+    with _isolated_whitebox(wbt, workdir) as (tool, execution):
+        frames = _build_hydrology(dem_path, workdir, wbt=tool, params=params)
+    for frame in frames:
+        frame.attrs["hydrology_execution"] = execution
+        frame["routing_max_procs"] = execution["max_procs"]
+        frame["routing_binary_sha256"] = execution.get("binary_sha256")
+        frame["routing_solver_version"] = execution.get("binary_version")
+    (workdir / "hydrology_execution.json").write_text(
+        json.dumps(execution, indent=2) + "\n", encoding="utf-8"
+    )
+    return frames
+
+
+def _build_hydrology(
     dem_path: Path,
     workdir: Path,
     *,

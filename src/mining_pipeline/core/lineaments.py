@@ -25,6 +25,7 @@ import math
 import re
 from dataclasses import dataclass
 from importlib import import_module
+from numbers import Integral
 from pathlib import Path
 from typing import cast
 
@@ -50,6 +51,15 @@ class LineamentParams:
     hough_line_length_px: int = 40  # ~500 m at 12.5 m pixels
     hough_line_gap_px: int = 3
     min_length_m: float = 500.0
+    hough_seed: int = 0
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.hough_seed, bool)
+            or not isinstance(self.hough_seed, Integral)
+            or self.hough_seed < 0
+        ):
+            raise ValueError("Hough seed must be a non-negative integer")
 
 
 _AZIMUTH_IN_NAME = re.compile(r"(?:az|azimuth)[_-]?(\d{1,3})|_(\d{1,3})deg", re.IGNORECASE)
@@ -205,6 +215,7 @@ def extract_lineaments(hillshade_paths: list[Path], *, params: LineamentParams =
         threshold=params.hough_threshold,
         line_length=params.hough_line_length_px,
         line_gap=params.hough_line_gap_px,
+        rng=int(params.hough_seed),
     )
 
     draw_line = import_module("skimage.draw").line
@@ -231,6 +242,7 @@ def extract_lineaments(hillshade_paths: list[Path], *, params: LineamentParams =
                 "n_azimuths": int(len(hillshade_paths)),
                 "n_illumination_axes": int(len(family_edges)),
                 "evidence_axes": families_here,
+                "hough_seed": int(params.hough_seed),
                 "validation_status": DRAFT_VALIDATION,
                 "limitation": DRAFT_LIMITATION,
                 "source": "multi-azimuth hillshade Canny+Hough (deterministic first pass)",
