@@ -19,6 +19,7 @@ import json
 import math
 import re
 import warnings
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -207,7 +208,7 @@ def discover_sources(roots, *, registered_sources=(), notes=None) -> dict[str, l
         and not record.get("input_record", {}).get("is_sidecar", False)
     }
     notes = notes if notes is not None else []
-    candidates = dict.fromkeys(explicit, True)
+    candidates = dict.fromkeys(sorted(explicit), True)
     for root in roots:
         if root is None or not Path(root).is_dir():
             continue
@@ -222,7 +223,7 @@ def discover_sources(roots, *, registered_sources=(), notes=None) -> dict[str, l
     # The same package or scan often sits in several folders (field returns, archive
     # copies); bytes decide, so each is read once.
     digests: set[str] = set()
-    for path, historical in sorted(candidates.items()):
+    for path, historical in candidates.items():
         if not path.is_file():
             if path in explicit:
                 notes.append(f"registered historical input {path} disappeared before discovery")
@@ -961,10 +962,23 @@ def _build_historical_workings(
     )
     for stale in output_dir.glob(f"{data_prefix}_Phase11_Historical_Map_*_v01.tif"):
         stale.unlink()
+    selected_maps = []
     for path in found["maps"]:
         if window is not None and not _map_intersects(path, target_epsg, window):
             notes.append(f"map {path.name} lies beyond 3 km of the located workings; skipped")
             continue
+        selected_maps.append(path)
+    stems = {
+        path: re.sub(r"[^A-Za-z0-9]+", "_", path.stem).strip("_") or "Map" for path in selected_maps
+    }
+    counts = Counter(stem.casefold() for stem in stems.values())
+    names = {
+        path: f"{stem}_{_file_digest(path)[:16]}" if counts[stem.casefold()] > 1 else stem
+        for path, stem in stems.items()
+    }
+    if len({name.casefold() for name in names.values()}) != len(names):
+        raise ValueError("distinct historical maps resolve to the same output basename")
+    for path in selected_maps:
         slug = re.sub(
             r"[^A-Za-z0-9]+",
             "_",
@@ -972,7 +986,7 @@ def _build_historical_workings(
             if path.parent.name and path.parent not in {Path(r) for r in roots if r}
             else path.stem,
         ).strip("_")
-        target = output_dir / f"{data_prefix}{MAP_SUFFIX.format(slug=slug)}.tif"
+        target = output_dir / f"{data_prefix}{MAP_SUFFIX.format(slug=names[path])}.tif"
         try:
             _derive_map(path, target, target_epsg, max_pixels=max_map_pixels)
         except Exception as exc:  # noqa: BLE001 - a map that will not warp is a note, not a failure

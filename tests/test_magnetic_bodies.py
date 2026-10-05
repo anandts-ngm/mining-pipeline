@@ -45,6 +45,23 @@ def _reject_non_finite(token):
     raise AssertionError(f"non-standard JSON constant written: {token}")
 
 
+@pytest.mark.parametrize("unit", [None, ""])
+@pytest.mark.parametrize("percentile", [None, 90])
+def test_explicit_unknown_body_unit_is_not_labelled_as_si(unit, percentile):
+    record = {"quantity": "susceptibility", "level": 0.02, "unit": unit, "percentile": percentile}
+    label = bodies.body_label(record, field_nt=50000)
+    assert "unit unrecorded" in label
+    assert "SI" not in label and "A/m" not in label
+    if percentile is None:
+        assert "unit unrecorded" in bodies.level_tag(record)
+
+
+@pytest.mark.parametrize("quantity,unit", [("susceptibility", "SI"), ("chargeability", "mV/V")])
+def test_legacy_body_without_a_unit_keeps_its_known_quantity_convention(quantity, unit):
+    record = {"quantity": quantity, "level": 0.02, "percentile": 90}
+    assert unit in bodies.body_label(record)
+
+
 def test_json_safe_turns_non_finite_values_into_null():
     payload = {"a": float("nan"), "b": [1.0, np.float64("inf"), np.int64(3)], "c": (2.5, "x")}
     assert bodies._json_safe(payload) == {"a": None, "b": [1.0, None, 3], "c": [2.5, "x"]}

@@ -248,7 +248,7 @@ def test_kompsat_processing_record_forbids_external_distribution() -> None:
         kompsat.KompsatProcessingRecord.model_validate(payload)
 
 
-def _write_raster(path, array, *, dtype, nodata, count=1):
+def _write_raster(path, array, *, dtype, nodata, count=1, quantity="ndvi"):
     import numpy as np
     import rasterio
     from rasterio.transform import from_origin
@@ -269,6 +269,15 @@ def _write_raster(path, array, *, dtype, nodata, count=1):
         nodata=nodata,
     ) as dataset:
         dataset.write(data)
+        for band in range(1, count + 1):
+            dataset.set_band_unit(band, "1")
+            dataset.update_tags(
+                band,
+                quantity=quantity,
+                calibration_reference="Analytical synthetic fixture",
+                radiometric_basis="toa_reflectance",
+                qualification="calibrated",
+            )
     return path
 
 
@@ -284,17 +293,19 @@ def test_outcrop_candidates_separate_bare_ground_from_vegetation_water_and_shado
 
     size = 200
     ndvi = np.full((size, size), 0.55, dtype="float32")  # vegetated background
-    brightness = np.full((size, size), 180.0, dtype="float32")
+    brightness = np.full((size, size), 0.18, dtype="float32")
 
     ndvi[10:70, 10:70] = 0.02  # bare, bright  -> outcrop candidate
     ndvi[10:70, 100:160] = -0.30  # water: unvegetated but dark
-    brightness[10:70, 100:160] = 12.0
+    brightness[10:70, 100:160] = 0.012
     ndvi[120:180, 10:70] = 0.03  # shadowed slope: unvegetated but dark
-    brightness[120:180, 10:70] = 8.0
+    brightness[120:180, 10:70] = 0.008
 
     ndvi_path = _write_raster(tmp_path / "ndvi.tif", ndvi, dtype="float32", nodata=-9999.0)
     stack = np.repeat(brightness[np.newaxis, :, :], 4, axis=0)
-    ms_path = _write_raster(tmp_path / "ms.tif", stack, dtype="float32", nodata=0.0, count=4)
+    ms_path = _write_raster(
+        tmp_path / "ms.tif", stack, dtype="float32", nodata=0.0, count=4, quantity="toa_reflectance"
+    )
 
     polygons = kompsat._draft_outcrop_polygons(ndvi_path, ms_path)
     assert polygons, "the bright bare patch was not detected"
@@ -350,7 +361,7 @@ def test_interpretation_gpkg_populates_outcrop_and_leaves_interpretive_layers_em
 
     ndvi = np.full((height, width), 0.50, dtype="float32")
     ndvi[100:300, 100:300] = 0.01
-    brightness = np.full((height, width), 150.0, dtype="float32")
+    brightness = np.full((height, width), 0.15, dtype="float32")
     ndvi_path = _write_raster(tmp_path / "ndvi.tif", ndvi, dtype="float32", nodata=-9999.0)
     ms_path = _write_raster(
         tmp_path / "ms.tif",
@@ -358,6 +369,7 @@ def test_interpretation_gpkg_populates_outcrop_and_leaves_interpretive_layers_em
         dtype="float32",
         nodata=0.0,
         count=4,
+        quantity="toa_reflectance",
     )
 
     destination = tmp_path / "interpretation.gpkg"

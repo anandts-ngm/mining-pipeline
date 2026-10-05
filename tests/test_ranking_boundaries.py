@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -41,6 +42,61 @@ def _raster(path, values, *, transform=TRANSFORM):
     ) as writer:
         writer.write(np.where(np.isfinite(data), data, -9999.0))
     return path
+
+
+def _bind_sentinel_fixture(phase, index, mask):
+    identities = []
+    for product, path in (
+        ("LithologyIndex_B11B12_B08B11_B04B03", index),
+        ("UsablePixelMask", mask),
+    ):
+        with rasterio.open(path) as reader:
+            data = reader.read(masked=True)
+            identities.append(
+                sentinel.SentinelOutputIdentity(
+                    product=product,
+                    path=path.name,
+                    sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                    size_bytes=path.stat().st_size,
+                    band_count=reader.count,
+                    dtype=reader.dtypes[0],
+                    finite_pixels=int(np.count_nonzero(~np.any(np.ma.getmaskarray(data), axis=0))),
+                )
+            )
+    source = index.parent / "synthetic_source.zip"
+    source.write_bytes(b"synthetic source identity; not a real SAFE archive")
+    with rasterio.open(mask) as mask_reader:
+        valid_pixel_count = int(np.count_nonzero(mask_reader.read(1) == 1))
+    record = sentinel.SentinelProcessingRecord(
+        source_run_id="synthetic-source",
+        processing_run_id="synthetic-processing",
+        source_path=source.name,
+        source_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+        source_size_bytes=source.stat().st_size,
+        metadata_member="synthetic/MTD_MSIL2A.xml",
+        band_members={band: f"synthetic/{band}.jp2" for band in sentinel.REQUIRED_BANDS},
+        quantification_value=10000,
+        additive_offsets=dict.fromkeys(sentinel.SPECTRAL_BANDS, 0),
+        target_epsg=EPSG,
+        target_resolution_m=10,
+        clip_buffer_m=0,
+        valid_pixel_count=valid_pixel_count,
+        outputs=tuple(identities),
+    )
+    record_path = index.with_suffix(".json")
+    record_path.write_text(record.model_dump_json(), encoding="utf-8")
+    phase._sentinel_usable_masks[index] = mask
+    phase._sentinel_scene_products[index] = sentinel.SentinelSceneProducts(
+        products={
+            "LithologyIndex_B11B12_B08B11_B04B03": index,
+            "UsablePixelMask": mask,
+        },
+        record_path=record_path,
+        source_sha256=record.source_sha256,
+        metadata_member=record.metadata_member,
+        band_members=record.band_members,
+        record_sha256=hashlib.sha256(record_path.read_bytes()).hexdigest(),
+    )
 
 
 @pytest.mark.parametrize("axis", [0, 1, 2])
@@ -166,10 +222,15 @@ def test_sentinel_geological_indices_exclude_unusable_pixels(scl):
 def test_sentinel_all_cloud_scene_cannot_supply_spectral_candidates(tmp_path):
     products, _ = sentinel._build_products(_sentinel_arrays(9), np.ones((100, 100), bool))
     path = _raster(tmp_path / "cloud_lith.tif", products["LithologyIndex_B11B12_B08B11_B04B03"][0])
-    with pytest.raises(ValueError, match="no jointly valid"):
-        anomaly_stack.spectral_contrast_candidates(
-            path, target_epsg=EPSG, band_names=("B11/B12", "B08/B11", "B04/B03")
-        )
+    candidates = anomaly_stack.spectral_contrast_candidates(
+        path, target_epsg=EPSG, band_names=("B11/B12", "B08/B11", "B04/B03")
+    )
+    assert candidates.empty
+    processing = candidates.attrs["candidate_processing"]
+    assert processing["status"] == "processed"
+    assert processing["jointly_valid_pixel_count"] == 0
+    assert "No jointly valid pixels" in processing["empty_reason"]
+    assert processing["threshold_values"] is None
 
 
 def test_phase02_requires_declared_sentinel_quality_support(tmp_path):
@@ -185,7 +246,7 @@ def test_phase02_requires_declared_sentinel_quality_support(tmp_path):
     phase._vector_outputs = []
     phase._received_alteration_vectors = []
     context = SimpleNamespace(
-        config=SimpleNamespace(target_epsg=EPSG),
+        config=SimpleNamespace(target_epsg=EPSG, data_prefix="X"),
         data_name=lambda *args, **kwargs: "anomalies.gpkg",
     )
 
@@ -262,8 +323,9 @@ def test_phase02_prefers_quality_screened_generated_indices(tmp_path):
     phase._sentinel_extras = [index, mask]
     phase._vector_outputs = []
     phase._received_alteration_vectors = []
+    _bind_sentinel_fixture(phase, index, mask)
     context = SimpleNamespace(
-        config=SimpleNamespace(target_epsg=EPSG),
+        config=SimpleNamespace(target_epsg=EPSG, data_prefix="X"),
         data_name=lambda *args, **kwargs: "screened_anomalies.gpkg",
     )
 

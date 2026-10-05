@@ -13,11 +13,63 @@ from shapely.geometry import LineString, box
 from mining_pipeline.core.magnetics import euler
 from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.products import magnetic_atlas
+from mining_pipeline.products.scene_terrain import SceneRasterTerrain
 
 EPSG = 32649
 PREFIX = "Terrain_Test"
 EAST = np.array([500005.0, 500105.0])
 NORTH = np.array([5500205.0, 5500105.0])
+
+
+@pytest.mark.parametrize("declared", [False, True])
+def test_scene_terrain_exposes_the_original_raster_contract_without_guessed_datum(
+    tmp_path, declared
+):
+    from pyproj import CRS, Transformer
+
+    path = tmp_path / "source-terrain.tif"
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        width=2,
+        height=2,
+        count=1,
+        dtype="float32",
+        crs="EPSG:32648",
+        transform=from_origin(500000, 5500020, 10, 10),
+    ) as dataset:
+        dataset.write(np.full((2, 2), 150, dtype="float32"), 1)
+        dataset.scales = (0.5,)
+        dataset.offsets = (100.0,)
+        dataset.write_mask(np.array([[255, 0], [255, 255]], dtype="uint8"))
+        dataset.update_tags(source_identity="literal terrain")
+        if declared:
+            dataset.set_band_unit(1, "ft")
+            dataset.update_tags(1, vertical_datum="local surveyed datum")
+    sampler = SceneRasterTerrain(path, epsg=EPSG, fallback=1234, offset=25)
+    contract = json.loads(sampler.source_contract)
+    assert CRS.from_wkt(contract["crs"]) == CRS.from_epsg(32648)
+    assert contract["scales"] == [0.5]
+    assert contract["offsets"] == [100.0]
+    assert contract["units"] == ["ft" if declared else None]
+    assert contract["metadata"]["0"][""]["source_identity"] == "literal terrain"
+    band_tags = contract["metadata"].get("1", {}).get("", {})
+    assert band_tags.get("vertical_datum") == ("local surveyed datum" if declared else None)
+    assert sampler.source_metadata[0]["source_contract"] == sampler.source_contract
+    assert sampler.source_metadata[0]["processing_crs_epsg"] == EPSG
+    assert sampler.resolution_m > 0
+    xy = Transformer.from_crs(32648, EPSG, always_xy=True).transform(
+        [500005, 500015, 600000], [5500015, 5500015, 5600000]
+    )
+    observed = sampler.sample_metadata(*xy)
+    assert observed["observed_valid"].tolist() == [True, False, False]
+    assert not observed["derived_interpolated"].any()
+    assert observed["source_index"].tolist() == [0, -1, -1]
+    expected = 175 * (0.3048 if declared else 1) + 25
+    assert observed["elevation"][0] == pytest.approx(expected)
+    assert np.isnan(observed["elevation"][1:]).all()
+    np.testing.assert_allclose(sampler(*xy), [expected, 1234, 1234])
 
 
 @pytest.fixture
@@ -105,6 +157,11 @@ def test_rebuild_uses_physical_dem_and_campaign_offset(campaign, monkeypatch):
     assert terrain["vertical_offset_m"] == 25
     assert len(terrain["sha256"]) == 64
     assert terrain["historical_identity"] == "unrecorded"
+    assert terrain["source_contract"]["units"] == ["m"]
+    assert (
+        terrain["source_contract"]["metadata"].get("0", {}).get("", {}).get("vertical_datum")
+        is None
+    )
 
 
 def test_explicit_dem_works_without_visual_context(campaign, monkeypatch):

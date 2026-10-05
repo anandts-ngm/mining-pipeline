@@ -440,7 +440,7 @@ def test_sources_are_joined_on_the_declared_report_and_hole_identity(tmp_path):
     assert len(support.lithology) == 3 and len(support.samples) == 3
     assert [title for title, _p in support.maps] == ["Kheseg Uul fact map 1982"]
     derived = support.maps[0][1]
-    assert derived.name == "XV_Test_Phase11_Historical_Map_Kheseg_Uul_fact_map_1982_v01.tif"
+    assert derived.name == "XV_Test_Phase11_Historical_Map_171_v01.tif"
     import rasterio
 
     with rasterio.open(derived) as dataset:

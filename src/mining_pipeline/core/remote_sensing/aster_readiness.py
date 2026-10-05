@@ -21,7 +21,7 @@ from mining_pipeline.core.datasets.run_artifacts import (
 )
 from mining_pipeline.core.remote_sensing.aster import BAND_SUBDATASETS
 
-ASTER_READINESS_FORMAT_VERSION = "1.0.0"
+ASTER_READINESS_FORMAT_VERSION = "1.1.0"
 ASTER_READINESS_COMPONENT = "buduunkhad.phase02.aster-readiness-v1"
 
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
@@ -102,10 +102,10 @@ class AsterRasterValidation(_StrictModel):
 
 
 class _AsterReadinessIdentity(_StrictModel):
-    format_version: Literal["1.0.0"] = ASTER_READINESS_FORMAT_VERSION
+    format_version: Literal["1.0.0", "1.1.0"] = "1.1.0"
     source_run_id: NonEmpty
     processing_run_id: NonEmpty
-    source_input_no: Literal[73] = 73
+    source_input_no: int = Field(default=73, ge=1)
     source: AsterFileIdentity
     target_epsg: int = Field(gt=0)
     gdal_version: NonEmpty | None = None
@@ -116,6 +116,7 @@ class _AsterReadinessIdentity(_StrictModel):
     geolocation_evidence_complete: bool
     reprojection_test_passed: bool
     outputs: tuple[AsterRasterValidation, ...] = ()
+    expected_output_count: int = Field(default=0, ge=0)
     status: AsterReadinessStatus
     findings: tuple[NonEmpty, ...] = Field(min_length=1)
     limitations: tuple[NonEmpty, ...] = Field(min_length=1)
@@ -143,6 +144,8 @@ class _AsterReadinessIdentity(_StrictModel):
         output_ready = bool(self.outputs) and all(
             item.epsg == self.target_epsg and item.finite_pixel_count > 0 for item in self.outputs
         )
+        if self.format_version == "1.1.0":
+            output_ready &= self.expected_output_count == len(self.outputs)
         if self.reprojection_test_passed != output_ready:
             raise ValueError("ASTER reprojection result is inconsistent")
         ready = all(
@@ -171,16 +174,31 @@ class AsterReadinessRecord(_AsterReadinessIdentity):
         identity = _AsterReadinessIdentity.model_validate(
             self.model_dump(mode="python", exclude={"readiness_id"})
         )
-        if self.readiness_id != sha256_value(identity):
+        identity_value = (
+            identity
+            if identity.format_version == "1.1.0"
+            else identity.model_dump(mode="python", exclude={"expected_output_count"})
+        )
+        if self.readiness_id != sha256_value(identity_value):
             raise ValueError("ASTER readiness identity is invalid")
         return self
 
     @classmethod
     def create(cls, **values: object) -> AsterReadinessRecord:
+        if "expected_output_count" not in values:
+            output_values = values.get("outputs", ())
+            if not isinstance(output_values, (tuple, list)):
+                raise ValueError("ASTER readiness outputs must be a sequence")
+            values["expected_output_count"] = len(output_values)
         identity = _AsterReadinessIdentity.model_validate(values)
+        identity_value = (
+            identity
+            if identity.format_version == "1.1.0"
+            else identity.model_dump(mode="python", exclude={"expected_output_count"})
+        )
         return cls(
             **identity.model_dump(mode="python"),
-            readiness_id=sha256_value(identity),
+            readiness_id=sha256_value(identity_value),
         )
 
 
@@ -195,13 +213,21 @@ def validate_aster_readiness(
     gdalwarp: Path | None,
     output_rasters: Iterable[Path] = (),
     processing_finding: str | None = None,
+    source_input_no: int = 73,
+    required_logical_subdatasets: Iterable[str] | None = None,
 ) -> AsterReadinessRecord:
     """Inspect one exact HDF and its produced rasters without changing either."""
 
     source = _file_identity(source_phase_root, source_path)
-    required = tuple(
-        sorted(f"{swath}:{subdataset}" for swath, subdataset in BAND_SUBDATASETS.values())
+    required = (
+        tuple(sorted(set(required_logical_subdatasets)))
+        if required_logical_subdatasets is not None
+        else tuple(
+            sorted(f"{swath}:{subdataset}" for swath, subdataset in BAND_SUBDATASETS.values())
+        )
     )
+    if not required:
+        raise ValueError("ASTER readiness requires explicit nonempty consumed bands")
     inspections: tuple[AsterSubdatasetInspection, ...] = ()
     gdal_version: str | None = None
     source_opened = False
@@ -219,7 +245,10 @@ def validate_aster_readiness(
             findings.append(f"HDF inspection failed: {type(exc).__name__}: {str(exc)[:240]}")
 
     outputs: list[AsterRasterValidation] = []
-    for output in sorted((Path(item) for item in output_rasters), key=lambda item: item.as_posix()):
+    requested_outputs = tuple(
+        sorted((Path(item) for item in output_rasters), key=lambda item: item.as_posix())
+    )
+    for output in requested_outputs:
         try:
             outputs.append(_validate_output(phase_root, output))
         except (OSError, ValueError, ArtifactSealError) as exc:
@@ -232,8 +261,10 @@ def validate_aster_readiness(
     geolocation_complete = bool(inspections) and all(
         "none" not in item.geolocation_evidence for item in inspections
     )
-    reprojection_passed = bool(outputs) and all(
-        item.epsg == target_epsg and item.finite_pixel_count > 0 for item in outputs
+    reprojection_passed = (
+        bool(outputs)
+        and all(item.epsg == target_epsg and item.finite_pixel_count > 0 for item in outputs)
+        and len(outputs) == len(requested_outputs)
     )
     if processing_finding:
         findings.append(processing_finding)
@@ -257,6 +288,7 @@ def validate_aster_readiness(
     return AsterReadinessRecord.create(
         source_run_id=source_run_id,
         processing_run_id=processing_run_id,
+        source_input_no=source_input_no,
         source=source,
         target_epsg=target_epsg,
         gdal_version=gdal_version,
@@ -267,6 +299,7 @@ def validate_aster_readiness(
         geolocation_evidence_complete=geolocation_complete,
         reprojection_test_passed=reprojection_passed,
         outputs=tuple(sorted(outputs, key=lambda item: item.artifact.path)),
+        expected_output_count=len(requested_outputs),
         status=status,
         findings=tuple(sorted(set(findings))),
         limitations=tuple(

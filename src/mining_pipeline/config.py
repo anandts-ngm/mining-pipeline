@@ -94,6 +94,7 @@ class InputRecord(BaseModel):
     #: another licence's routing and per-band tuning by coincidence. Stating the role here is the
     #: register saying what a file is for; blank leaves the legacy numbering in charge.
     processing_role: str = ""
+    processing_profile_id: str = ""
 
     @field_validator("evidence_group", "filename")
     @classmethod
@@ -1157,6 +1158,7 @@ def load_register(path: Path) -> list[InputRecord]:
                     is_sidecar=row.get("is_sidecar", "").strip().lower() in _BOOL_TRUE,
                     parent_file=row.get("parent_file", "").strip(),
                     processing_role=row.get("processing_role", "").strip(),
+                    processing_profile_id=row.get("processing_profile_id", "").strip(),
                 )
             )
     _validate_register(records)

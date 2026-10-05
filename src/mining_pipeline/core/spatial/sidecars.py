@@ -8,6 +8,7 @@ orphaned. A "bundle" is a parent file plus every sidecar that shares its stem
 from __future__ import annotations
 
 import shutil
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,6 +18,7 @@ SIDECAR_SUFFIXES: tuple[str, ...] = (
     ".tif.aux.xml",
     ".tif.ovr",
     ".aux.xml",
+    ".msk",
     ".ovr",
     ".tfw",
     ".jgw",
@@ -117,7 +119,26 @@ class BundleCopy:
         return [self.parent, *self.sidecars]
 
 
-def copy_bundle(src_parent: Path, dst_dir: Path, *, overwrite: bool = False) -> BundleCopy:
+def bundle_members(src_parent: Path, *, companions: Sequence[Path] = ()) -> tuple[Path, ...]:
+    """Expand explicitly declared sibling assets together with their own sidecars."""
+    src_parent = Path(src_parent)
+    roots = [src_parent, *companions]
+    members = dict.fromkeys(member for root in roots for member in (root, *find_sidecars(root)))
+    if any(
+        not member.is_file() or member.resolve().parent != src_parent.resolve().parent
+        for member in members
+    ):
+        raise ValueError("bundle companions must be regular files in the source directory")
+    return tuple(members)
+
+
+def copy_bundle(
+    src_parent: Path,
+    dst_dir: Path,
+    *,
+    overwrite: bool = False,
+    companions: Sequence[Path] = (),
+) -> BundleCopy:
     """Copy ``src_parent`` and all its sidecars into ``dst_dir`` as a bundle.
 
     Returns the destination paths. Never modifies the source. Raises if a target
@@ -128,13 +149,21 @@ def copy_bundle(src_parent: Path, dst_dir: Path, *, overwrite: bool = False) -> 
     dst_dir.mkdir(parents=True, exist_ok=True)
 
     if src_parent.is_dir():
+        if companions:
+            raise ValueError("directory datasets cannot declare sibling file companions")
         target = dst_dir / src_parent.name
         if target.exists() and not overwrite:
             raise FileExistsError(f"Refusing to overwrite existing working copy: {target}")
         shutil.copytree(src_parent, target, dirs_exist_ok=overwrite, copy_function=shutil.copy2)
         return BundleCopy(parent=target, sidecars=[])
 
-    members = [src_parent, *find_sidecars(src_parent)]
+    members = bundle_members(src_parent, companions=companions)
+    if not overwrite:
+        for member in members:
+            if (dst_dir / member.name).exists():
+                raise FileExistsError(
+                    f"Refusing to overwrite existing working copy: {dst_dir / member.name}"
+                )
     copied: list[Path] = []
     for member in members:
         target = dst_dir / member.name

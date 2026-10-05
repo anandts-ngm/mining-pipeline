@@ -8,13 +8,18 @@ import math
 import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any, Literal
 from zipfile import BadZipFile, ZipFile
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from mining_pipeline.core.datasets.run_artifacts import has_symlink_component
+from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.run_artifacts import (
+    has_symlink_component,
+    require_regular_file_under,
+)
 from mining_pipeline.core.spatial import raster_writers
 
 SPECTRAL_BANDS = ("B02", "B03", "B04", "B05", "B06", "B07", "B08", "B8A", "B11", "B12")
@@ -70,6 +75,23 @@ _PREFERRED_RESOLUTION = {
     "B12": "20m",
     "SCL": "20m",
 }
+_PRODUCT_INPUTS = {
+    "NaturalRGB": ("B04", "B03", "B02"),
+    "Geology_RGB_B12_B08_B03": ("B12", "B08", "B03"),
+    "FalseColor_B08_B04_B03": ("B08", "B04", "B03"),
+    "LithologyIndex_B11B12_B08B11_B04B03": ("B11", "B12", "B08", "B04", "B03", "SCL"),
+    "NDVI": ("B08", "B04"),
+    "NDWI": ("B03", "B08"),
+    "VegetationMask": ("B08", "B04", "SCL"),
+    "WaterMask": ("B03", "B08", "SCL"),
+    "CloudShadowMask": ("B03", "B08", "B04", "SCL"),
+    "UsablePixelMask": ("B03", "B08", "B04", "SCL"),
+    "IronOxideIndex_B04B02": ("B04", "B02", "B03", "B08", "SCL"),
+    "FerricIndex_B11B08": ("B11", "B08", "B03", "B04", "SCL"),
+    "ClaySWIRIndex_B11B12": ("B11", "B12", "B03", "B08", "B04", "SCL"),
+    "FerrousIndex_B12B08": ("B12", "B08", "B03", "B04", "SCL"),
+    "BrightnessIndex": ("B02", "B03", "B04"),
+}
 
 
 class SentinelProcessingError(RuntimeError):
@@ -107,6 +129,14 @@ class SentinelProcessingRecord(BaseModel):
     target_resolution_m: float = Field(gt=0)
     clip_buffer_m: int = Field(ge=0)
     valid_pixel_count: int = Field(ge=0)
+    resampling_support_basis: str = "unrecorded"
+    acquisition_time: str = "unrecorded"
+    spacecraft_name: str = "unrecorded"
+    source_product_id: str = "unrecorded"
+    processing_baseline: str = "unrecorded"
+    source_grid_metadata: dict[str, dict] = Field(default_factory=dict)
+    software_versions: dict[str, str] = Field(default_factory=dict)
+    processing_code_sha256: dict[str, str] = Field(default_factory=dict)
     outputs: tuple[SentinelOutputIdentity, ...]
     validation_status: str = "Support evidence only"
     limitation: str = "Not ore proof; requires field/lab validation"
@@ -138,6 +168,10 @@ class SentinelSafeSource:
     band_members: Mapping[str, str]
     quantification_value: float
     additive_offsets: Mapping[str, float]
+    acquisition_time: str = "unrecorded"
+    spacecraft_name: str = "unrecorded"
+    source_product_id: str = "unrecorded"
+    processing_baseline: str = "unrecorded"
 
 
 @dataclass(frozen=True)
@@ -145,6 +179,54 @@ class SentinelProcessingResult:
     record: SentinelProcessingRecord
     record_path: Path
     outputs: tuple[Path, ...]
+
+
+@dataclass(frozen=True)
+class SentinelSceneProducts:
+    products: dict[str, Path]
+    record_path: Path
+    source_sha256: str
+    metadata_member: str
+    band_members: dict[str, str]
+    record_sha256: str
+
+    def verify(self, source: Path, mask: Path | None, directory: Path) -> SentinelProcessingRecord:
+        record_path = require_regular_file_under(
+            directory, self.record_path, description="Sentinel processing record"
+        )
+        if _sha256(record_path) != self.record_sha256:
+            raise ValueError("Sentinel processing record changed after native processing")
+        record = load_processing_record(record_path)
+        if (record.source_sha256, record.metadata_member, record.band_members) != (
+            self.source_sha256,
+            self.metadata_member,
+            self.band_members,
+        ):
+            raise ValueError("Sentinel source identity differs from its native processing record")
+        consumed = {
+            "LithologyIndex_B11B12_B08B11_B04B03": source,
+            "UsablePixelMask": mask,
+            **{
+                name: self.products[name]
+                for name in ("ClaySWIRIndex_B11B12", "FerricIndex_B11B08")
+                if name in self.products
+            },
+        }
+        outputs = {output.product: output for output in record.outputs}
+        for product, path in consumed.items():
+            if path is None or product not in outputs or self.products.get(product) != path:
+                raise ValueError(f"Sentinel {product} is not bound to this acquisition")
+            path = require_regular_file_under(directory, path, description=f"Sentinel {product}")
+            expected = outputs[product]
+            if (
+                expected.path != path.name
+                or path.stat().st_size != expected.size_bytes
+                or _sha256(path) != expected.sha256
+            ):
+                raise ValueError(
+                    f"Sentinel {product} changed or differs from its processing record"
+                )
+        return record
 
 
 def _sha256(path: Path) -> str:
@@ -196,6 +278,7 @@ def inspect_safe_archive(path: Path) -> SentinelSafeSource:
             root = ET.fromstring(bundle.read(metadata[0]))
             quantification: float | None = None
             offsets_by_id: dict[str, float] = {}
+            identity = {}
             for element in root.iter():
                 tag = _tag_name(element.tag)
                 text = (element.text or "").strip()
@@ -205,12 +288,37 @@ def inspect_safe_archive(path: Path) -> SentinelSafeSource:
                     band_id = element.attrib.get("band_id")
                     if band_id is not None:
                         offsets_by_id[band_id] = float(text)
+                elif (
+                    tag
+                    in {
+                        "PRODUCT_START_TIME",
+                        "SPACECRAFT_NAME",
+                        "PRODUCT_URI",
+                        "PROCESSING_BASELINE",
+                    }
+                    and text
+                ):
+                    identity[tag] = text
             if quantification is None or not math.isfinite(quantification) or quantification <= 0:
                 raise SentinelProcessingError("SAFE BOA quantification value is missing or invalid")
             offsets = {
                 band: offsets_by_id.get(metadata_id, 0.0)
                 for band, metadata_id in _BAND_METADATA_IDS.items()
             }
+            baseline = identity.get("PROCESSING_BASELINE")
+            if baseline is not None and (
+                not math.isfinite(float(baseline)) or float(baseline) <= 0
+            ):
+                raise SentinelProcessingError("SAFE processing baseline is invalid")
+            requires_offsets = baseline is not None and float(baseline) >= 4
+            if (requires_offsets or offsets_by_id) and not set(
+                _BAND_METADATA_IDS.values()
+            ).issubset(offsets_by_id):
+                raise SentinelProcessingError(
+                    "SAFE radiometric offsets are missing for required bands"
+                )
+            if not all(math.isfinite(value) for value in offsets.values()):
+                raise SentinelProcessingError("SAFE radiometric offsets must be finite")
             members = {band: _select_member(names, band) for band in REQUIRED_BANDS}
             selected = (*metadata, *members.values())
             if any(
@@ -230,6 +338,10 @@ def inspect_safe_archive(path: Path) -> SentinelSafeSource:
         band_members=members,
         quantification_value=quantification,
         additive_offsets=offsets,
+        acquisition_time=identity.get("PRODUCT_START_TIME", "unrecorded"),
+        spacecraft_name=identity.get("SPACECRAFT_NAME", "unrecorded"),
+        source_product_id=identity.get("PRODUCT_URI", "unrecorded"),
+        processing_baseline=identity.get("PROCESSING_BASELINE", "unrecorded"),
     )
 
 
@@ -279,6 +391,15 @@ def _vsi_zip_path(archive: Path, member: str) -> str:
 
 def _target_grid(aoi, *, target_epsg: int, resolution_m: float):
     from affine import Affine
+    from pyproj import CRS
+
+    crs = CRS.from_epsg(target_epsg)
+    if not crs.is_projected or any(axis.unit_conversion_factor != 1 for axis in crs.axis_info[:2]):
+        raise SentinelProcessingError("Sentinel target CRS must use projected metres")
+    if not math.isfinite(resolution_m) or resolution_m <= 0:
+        raise SentinelProcessingError("Sentinel target resolution must be finite and positive")
+    if aoi.crs is None:
+        raise SentinelProcessingError("Sentinel AOI CRS is required")
 
     projected = aoi.to_crs(epsg=target_epsg)
     left, bottom, right, top = projected.total_bounds
@@ -313,6 +434,15 @@ def _read_aligned(
     shapes = [mapping(geometry) for geometry in projected.geometry if geometry is not None]
     inside = geometry_mask(shapes, out_shape=(height, width), transform=transform, invert=True)
     arrays: dict[str, object] = {}
+    with rasterio.open(_vsi_zip_path(source.archive, source.band_members["SCL"])) as dataset:
+        if dataset.crs is None:
+            raise SentinelProcessingError("SAFE SCL source CRS is missing")
+        classification = dataset.read(1, masked=True)
+        classification_support = (
+            ~np.ma.getmaskarray(classification) & np.isin(np.asarray(classification), (5, 7))
+        ).astype("uint8")
+        classification_transform, classification_crs = dataset.transform, dataset.crs
+    contributor_support = inside.copy()
     for band in REQUIRED_BANDS:
         categorical = band == "SCL"
         destination = np.full(
@@ -322,8 +452,11 @@ def _read_aligned(
         )
         member = _vsi_zip_path(source.archive, source.band_members[band])
         with rasterio.open(member) as dataset:
+            if dataset.crs is None:
+                raise SentinelProcessingError(f"SAFE {band} source CRS is missing")
+            native_values = dataset.read(1, masked=True)
             reproject(
-                source=rasterio.band(dataset, 1),
+                source=native_values.filled(0),
                 destination=destination,
                 src_transform=dataset.transform,
                 src_crs=dataset.crs,
@@ -334,6 +467,45 @@ def _read_aligned(
                 resampling=Resampling.nearest if categorical else Resampling.bilinear,
                 num_threads=2,
             )
+            if not categorical:
+                band_support = np.full((dataset.height, dataset.width), 255, dtype="uint8")
+                reproject(
+                    classification_support,
+                    band_support,
+                    src_transform=classification_transform,
+                    src_crs=classification_crs,
+                    src_nodata=None,
+                    dst_transform=dataset.transform,
+                    dst_crs=dataset.crs,
+                    dst_nodata=255,
+                    resampling=Resampling.nearest,
+                    num_threads=2,
+                )
+                band_support[
+                    (band_support != 1)
+                    | np.ma.getmaskarray(native_values)
+                    | (np.asarray(native_values) == 0)
+                    | ~np.isfinite(np.asarray(native_values))
+                ] = 0
+                support_fraction = np.full((height, width), np.nan, dtype="float32")
+                # QA follows the spectral band's own kernel. A separately warped
+                # 20 m SCL cannot certify a downsampled 10 m band's contributors.
+                # Zero remains a rejected contributor, not interpolation NoData.
+                reproject(
+                    band_support,
+                    support_fraction,
+                    src_transform=dataset.transform,
+                    src_crs=dataset.crs,
+                    src_nodata=None,
+                    dst_transform=transform,
+                    dst_crs=f"EPSG:{target_epsg}",
+                    dst_nodata=np.nan,
+                    resampling=Resampling.bilinear,
+                    num_threads=2,
+                )
+                contributor_support &= np.isfinite(support_fraction) & (
+                    support_fraction >= 1 - 1e-6
+                )
         if categorical:
             destination[~inside] = 255
         else:
@@ -343,6 +515,7 @@ def _read_aligned(
             ) / source.quantification_value
             destination[~raw_valid] = np.nan
         arrays[band] = destination
+    arrays["ResamplingSupport"] = contributor_support
     return arrays, transform, inside
 
 
@@ -367,11 +540,15 @@ def _build_products(arrays: Mapping[str, Any], inside):
     scl = arrays["SCL"]
     ndvi = _normalized_difference(b08, b04)
     ndwi = _normalized_difference(b03, b08)
-    valid = inside & np.isfinite(ndvi) & np.isfinite(ndwi) & (scl != 0) & (scl != 255)
-    cloud_shadow = valid & np.isin(scl, (1, 3, 8, 9, 10, 11))
-    vegetation = valid & (ndvi > 0.3)
+    valid = inside & np.isfinite(ndvi) & np.isfinite(ndwi) & np.isin(scl, tuple(range(1, 12)))
+    # Class 2 is dark features in older baselines and cast shadow in newer ones;
+    # neither supplies reliable illumination for positive geological spectral evidence.
+    cloud_shadow = valid & np.isin(scl, (1, 2, 3, 8, 9, 10, 11))
+    vegetation = valid & ((ndvi > 0.3) | (scl == 4))
     water = valid & ((ndwi > 0.2) | (scl == 6))
     usable = valid & ~cloud_shadow & ~vegetation & ~water
+    if "ResamplingSupport" in arrays:
+        usable &= arrays["ResamplingSupport"]
 
     def binary(mask):
         result = np.full(mask.shape, np.nan, dtype="float32")
@@ -397,7 +574,7 @@ def _build_products(arrays: Mapping[str, Any], inside):
         ),
         "NDVI": (ndvi, ("NDVI",), False),
         "NDWI": (ndwi, ("NDWI",), False),
-        "VegetationMask": (binary(vegetation), ("NDVI > 0.3",), True),
+        "VegetationMask": (binary(vegetation), ("NDVI > 0.3 or SCL vegetation",), True),
         "WaterMask": (binary(water), ("NDWI > 0.2 or SCL water",), True),
         "CloudShadowMask": (
             binary(cloud_shadow),
@@ -432,6 +609,7 @@ def _write_product(
     transform,
     epsg: int,
     quality_mask_applied: bool = False,
+    metadata: Mapping[str, str] | None = None,
 ):
     import numpy as np
     import rasterio
@@ -469,6 +647,7 @@ def _write_product(
                 dataset.colorinterp = (ColorInterp.red, ColorInterp.green, ColorInterp.blue)
             for index, description in enumerate(descriptions, start=1):
                 dataset.set_band_description(index, description)
+                dataset.set_band_unit(index, "1")
             dataset.update_tags(
                 validation_status="Support evidence only",
                 limitation="Not ore proof; requires field/lab validation",
@@ -476,8 +655,10 @@ def _write_product(
             if quality_mask_applied:
                 dataset.update_tags(
                     quality_mask_applied="true",
-                    quality_mask_basis="SCL, NDVI and NDWI usable-pixel screen",
+                    quality_mask_basis="SCL, NDVI and NDWI; native SCL classes aligned to each spectral grid, then conservative support propagated with each band's bilinear kernel",
                 )
+            if metadata:
+                dataset.update_tags(**metadata)
         raster_writers.write_cog(
             plain,
             path,
@@ -504,11 +685,45 @@ def process_safe_archive(
     import numpy as np
     import rasterio
 
-    source = inspect_safe_archive(source_path)
+    raw_path = Path(source_path).absolute()
+    targets = [Path(path).absolute() for path in (*output_paths.values(), record_path)]
+    if has_symlink_component(raw_path) or any(has_symlink_component(path) for path in targets):
+        raise SentinelProcessingError("Sentinel source and output paths must not use symlinks")
+    resolved_targets = [path.resolve() for path in targets]
+    if len(set(resolved_targets)) != len(resolved_targets):
+        raise SentinelProcessingError("Sentinel outputs and record must have distinct paths")
+    if any(
+        path.resolve() == raw_path.resolve()
+        or (path.exists() and raw_path.exists() and path.samefile(raw_path))
+        for path in targets
+    ):
+        raise SentinelProcessingError("Sentinel outputs must be distinct from the source archive")
+    source_hash = _sha256(raw_path)
+    source_size = raw_path.stat().st_size
+    source = inspect_safe_archive(raw_path)
+    source_grids = {}
+    for band, member in source.band_members.items():
+        with rasterio.open(_vsi_zip_path(source.archive, member)) as dataset:
+            source_grids[band] = {
+                "crs_wkt": dataset.crs.to_wkt() if dataset.crs is not None else None,
+                "delivered_resolution": list(dataset.res),
+                "transform": list(dataset.transform)[:6],
+                "width": dataset.width,
+                "height": dataset.height,
+                "nominal_sensor_support_m": int(_PREFERRED_RESOLUTION[band][:-1]),
+            }
+    software = {name: version(name) for name in ("numpy", "rasterio", "pyproj", "shapely")}
+    software["GDAL"] = rasterio.__gdal_version__
+    code_hashes = {
+        "sentinel.py": _sha256(Path(__file__)),
+        "raster_writers.py": _sha256(Path(raster_writers.__file__)),
+    }
     arrays, transform, inside = _read_aligned(
         source, aoi, target_epsg=target_epsg, resolution_m=target_resolution_m
     )
     products, valid_pixels = _build_products(arrays, inside)
+    if raw_path.stat().st_size != source_size or _sha256(raw_path) != source_hash:
+        raise SentinelProcessingError("Sentinel source archive changed during processing")
     if set(output_paths) != set(products):
         missing = sorted(set(products) - set(output_paths))
         extra = sorted(set(output_paths) - set(products))
@@ -522,6 +737,54 @@ def process_safe_archive(
     identities: list[SentinelOutputIdentity] = []
     for product, (array, descriptions, binary) in products.items():
         path = Path(output_paths[product])
+        inputs = _PRODUCT_INPUTS[product]
+        if product in GEOLOGICAL_INDEX_PRODUCTS or product == "UsablePixelMask":
+            inputs = tuple(dict.fromkeys((*inputs, *REQUIRED_BANDS)))
+        quantity = (
+            "quality_flags"
+            if binary
+            else "surface_reflectance"
+            if product
+            in {
+                "NaturalRGB",
+                "Geology_RGB_B12_B08_B03",
+                "FalseColor_B08_B04_B03",
+                "BrightnessIndex",
+            }
+            else "spectral_index"
+        )
+        metadata = {
+            "quantity": quantity,
+            "source_archive_sha256": source_hash,
+            "source_metadata_member": source.metadata_member,
+            "source_product_id": source.source_product_id,
+            "acquisition_time": source.acquisition_time,
+            "spacecraft_name": source.spacecraft_name,
+            "processing_baseline": source.processing_baseline,
+            "source_run_id": source_run_id,
+            "processing_run_id": processing_run_id,
+            "source_reflectance_basis": "surface_reflectance",
+            "source_calibration_formula": "(DN + BOA_ADD_OFFSET) / BOA_QUANTIFICATION_VALUE",
+            "source_quantification_value": str(source.quantification_value),
+            "source_band_offsets": json.dumps(
+                {band: source.additive_offsets[band] for band in inputs if band != "SCL"},
+                sort_keys=True,
+            ),
+            "source_band_members": json.dumps(
+                {band: source.band_members[band] for band in inputs}, sort_keys=True
+            ),
+            "source_grid_metadata": json.dumps(
+                {band: source_grids[band] for band in inputs}, sort_keys=True
+            ),
+            "native_sensor_resolution_m": str(
+                max(int(_PREFERRED_RESOLUTION[band][:-1]) for band in inputs)
+            ),
+            "native_support_basis": "Nominal sensor band sampling and contributing source QA; delivered grid is not independent finer support",
+            "delivered_resolution_m": f"{target_resolution_m:g}",
+            "processing_code_sha256": json.dumps(code_hashes, sort_keys=True),
+            "software_versions": json.dumps(software, sort_keys=True),
+            "uncertainty_status": "not_quantified",
+        }
         _write_product(
             path,
             array,
@@ -530,6 +793,7 @@ def process_safe_archive(
             transform=transform,
             epsg=target_epsg,
             quality_mask_applied=product in GEOLOGICAL_INDEX_PRODUCTS,
+            metadata=metadata,
         )
         written.append(path)
         with rasterio.open(path) as dataset:
@@ -549,12 +813,14 @@ def process_safe_archive(
                     finite_pixels=finite_pixels,
                 )
             )
+    if raw_path.stat().st_size != source_size or _sha256(raw_path) != source_hash:
+        raise SentinelProcessingError("Sentinel source archive changed during output generation")
     record = SentinelProcessingRecord(
         source_run_id=source_run_id,
         processing_run_id=processing_run_id,
         source_path=Path(source_path).name,
-        source_sha256=_sha256(Path(source_path)),
-        source_size_bytes=Path(source_path).stat().st_size,
+        source_sha256=source_hash,
+        source_size_bytes=source_size,
         metadata_member=source.metadata_member,
         band_members=dict(source.band_members),
         quantification_value=source.quantification_value,
@@ -563,13 +829,23 @@ def process_safe_archive(
         target_resolution_m=target_resolution_m,
         clip_buffer_m=clip_buffer_m,
         valid_pixel_count=valid_pixels,
+        resampling_support_basis="Native SCL bare/unclassified support aligned nearest to each required spectral band's actual grid, including its validity mask and DN=0 exclusion. Support propagated with the same bilinear band-to-target kernel; any rejected contributor removes geological support. Source classification and reflectance remain available for inspection.",
+        acquisition_time=source.acquisition_time,
+        spacecraft_name=source.spacecraft_name,
+        source_product_id=source.source_product_id,
+        processing_baseline=source.processing_baseline,
+        source_grid_metadata=source_grids,
+        software_versions=software,
+        processing_code_sha256=code_hashes,
         outputs=tuple(identities),
     )
     target = Path(record_path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        json.dumps(record.model_dump(mode="json"), indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
+    atomic_bytes(
+        target,
+        (json.dumps(record.model_dump(mode="json"), indent=2, sort_keys=True) + "\n").encode(
+            "utf-8"
+        ),
     )
     return SentinelProcessingResult(record=record, record_path=target, outputs=tuple(written))
 

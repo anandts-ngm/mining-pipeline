@@ -42,6 +42,101 @@ def _chemistry():
     )
 
 
+def _literal_ip_source(tmp_path):
+    import json
+
+    import pyvista as pv
+
+    mesh = pv.RectilinearGrid(
+        [0.0, 10.0, 20.0, 30.0], [0.0, 10.0], [-60.0, -50.0]
+    ).cast_to_unstructured_grid()
+    mesh.cell_data["chargeability_mv_v"] = [100.0, 1.0, 1.0]
+    mesh.cell_data["doi_dc_index"] = [0.1, 0.1, 0.1]
+    mesh.cell_data["doi_ip_index"] = [0.1, 0.1, 0.1]
+    mesh.cell_data["in_core"] = [1.0, 1.0, 1.0]
+    source = tmp_path / "model.vtu"
+    fit = tmp_path / "fit.json"
+    fit.write_text(
+        json.dumps(
+            {
+                "dc": {"objective_normalised_rms": 0.8},
+                "ip": {"objective_normalised_rms": 0.9},
+            }
+        ),
+        encoding="utf-8",
+    )
+    return mesh, {
+        "path": source,
+        "name": "literal",
+        "family": "ip",
+        "quantity": "chargeability_mv_v",
+        "metadata_path": fit,
+        "doi_columns": ["doi_dc_index", "doi_ip_index"],
+    }
+
+
+@pytest.mark.parametrize("column", ["doi_dc_index", "doi_ip_index"])
+def test_negative_doi_cell_cannot_vote_or_become_a_drill_seed(tmp_path, column):
+    mesh, spec = _literal_ip_source(tmp_path)
+    mesh.cell_data[column][0] = -0.1
+    mesh.save(spec["path"])
+
+    def terrain(x, y):
+        return np.zeros_like(x)
+
+    volume = read_volume(spec, terrain=terrain, settings=Settings())
+    assert volume.decision_eligible
+    assert volume.valid.tolist() == [False, True, True]
+    assert volume.threshold == 1
+    chemistry = pd.DataFrame(columns=["sample_id", "method", "anomalous"])
+    seeds = _seeds([volume], terrain, Settings(), chemistry)
+    assert seeds and all(seed[4] != 0 for seed in seeds)
+    evidence = ShallowModelEvidence([volume], terrain, 100)
+    assert evidence.evaluate(np.array([[5.0, 5.0]]))["ip_support_fraction"] == 0
+
+
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), -1.0, 2.0])
+def test_legacy_core_mask_requires_finite_binary_cell_values(tmp_path, invalid):
+    from mining_pipeline.core.drilling.evidence import UnsupportedVolumeError
+
+    mesh, spec = _literal_ip_source(tmp_path)
+    mesh.cell_data["in_core"][0] = invalid
+    mesh.save(spec["path"])
+    with pytest.raises(UnsupportedVolumeError, match="binary"):
+        read_volume(spec, terrain=lambda x, y: np.zeros_like(x), settings=Settings())
+
+
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), -0.1, 1.5, True])
+def test_model_doi_override_cannot_disable_the_declared_index_domain(tmp_path, invalid):
+    from mining_pipeline.core.drilling.evidence import UnsupportedVolumeError
+
+    mesh, spec = _literal_ip_source(tmp_path)
+    mesh.save(spec["path"])
+    with pytest.raises(UnsupportedVolumeError, match="DOI threshold"):
+        read_volume(
+            dict(spec, doi_threshold=invalid),
+            terrain=lambda x, y: np.zeros_like(x),
+            settings=Settings(),
+        )
+
+
+@pytest.mark.parametrize("dtype", [bool, np.uint8, float])
+@pytest.mark.parametrize("threshold", [0.0, 1.0])
+def test_valid_binary_core_and_boundary_doi_cutoffs_remain_supported(tmp_path, dtype, threshold):
+    mesh, spec = _literal_ip_source(tmp_path)
+    mesh.cell_data["in_core"] = np.array([0, 1, 1], dtype=dtype)
+    mesh.cell_data["doi_dc_index"] = [threshold] * 3
+    mesh.cell_data["doi_ip_index"] = [threshold] * 3
+    mesh.save(spec["path"])
+    volume = read_volume(
+        dict(spec, doi_threshold=threshold),
+        terrain=lambda x, y: np.zeros_like(x),
+        settings=Settings(),
+    )
+    assert volume.decision_eligible
+    assert volume.valid.tolist() == [False, True, True]
+
+
 def test_unqualified_volume_cannot_become_a_drill_seed_or_trench_vote():
     volume = _volume()
 
@@ -664,3 +759,87 @@ def test_geochemistry_preserves_declared_identifier_locators_and_numeric_rows(tm
         '{"raw_id": "001", "source_row": 13}',
         '{"raw_id": "1", "source_row": 14}',
     ]
+
+
+@pytest.mark.parametrize(
+    "unit,factor,bound", [("ppm", 1, ">100"), ("%", 10000, ">0.01"), ("ppb", 0.001, ">100000")]
+)
+def test_right_censored_source_keeps_lower_bound_without_fitting_it_as_exact(
+    tmp_path, unit, factor, bound
+):
+    import json
+
+    from mining_pipeline.core.drilling.evidence import read_geochemistry
+
+    source = tmp_path / "bounded.csv"
+    exact = np.array([10, 11, 12, 13, 14, 15, 16, 17, 100], float)
+    pd.DataFrame(
+        {
+            "id": [f"E{i}" for i in range(9)] + ["bound"],
+            "e": [500000] * 10,
+            "n": [5400000] * 10,
+            "cu": [*(exact / factor), bound],
+            "original_row": np.arange(2, 12),
+        }
+    ).to_csv(source, index=False)
+    result, thresholds = read_geochemistry(
+        [
+            {
+                "path": source,
+                "name": "literal",
+                "epsg": 32649,
+                "sample_id": "id",
+                "easting": "e",
+                "northing": "n",
+                "original_record_locator_columns": ["original_row"],
+                "elements": {"Cu": {"laboratory": "cu", "unit": unit}},
+            }
+        ],
+        target_epsg=32649,
+    )
+    assert result.sample_id.tolist() == [*(f"E{i}" for i in range(9)), "bound"]
+    bounded = result[result.sample_id.eq("bound")].iloc[0]
+    assert bounded.over_limit and not bounded.censored
+    assert bounded.lower_bound_ppm == pytest.approx(100)
+    assert pd.isna(bounded.detection_limit_ppm)
+    assert bounded.raw_value == bound and bounded.unit == unit
+    assert bounded.value_basis == "right_censor_bound"
+    assert bounded.anomalous
+    assert bounded.anomaly_basis == "lower_bound_exceeds_background_fence"
+    assert bounded.source_record_ordinal == 10
+    assert json.loads(bounded.original_record_locator) == {"original_row": 11}
+    # Nine exact values have log quartiles log10(12) and log10(16), independent of the bound.
+    assert thresholds.iloc[0].fence_ppm == pytest.approx(16 * (16 / 12) ** 1.5)
+    assert thresholds.iloc[0].detections == 9
+
+
+def test_unresolved_censor_and_analysis_records_remain_inspectable_without_positive_votes(tmp_path):
+    from mining_pipeline.core.drilling.evidence import read_geochemistry
+
+    source = tmp_path / "unresolved.csv"
+    source.write_text(
+        "id,e,n,cu\nright,500000,5400000,>LOD\nleft,500010,5400010,<LOD\nmissing,500020,5400020,not analysed\nlow_bound,500030,5400030,>5\n",
+        encoding="utf-8",
+    )
+    result, _ = read_geochemistry(
+        [
+            {
+                "path": source,
+                "name": "literal",
+                "epsg": 32649,
+                "sample_id": "id",
+                "easting": "e",
+                "northing": "n",
+                "elements": {"Cu": {"laboratory": "cu", "unit": "ppm"}},
+            }
+        ],
+        target_epsg=32649,
+    )
+    assert result.sample_id.tolist() == ["right", "left", "missing", "low_bound"]
+    assert result.raw_value.tolist() == [">LOD", "<LOD", "not analysed", ">5"]
+    assert result.value_ppm.iloc[:3].isna().all()
+    assert result.lower_bound_ppm.iloc[:3].isna().all()
+    assert result.over_limit.tolist() == [True, False, False, True]
+    assert result.censored.tolist() == [False, True, False, False]
+    assert result.value_basis.iloc[:3].eq("unrecorded").all()
+    assert not result.anomalous.any()

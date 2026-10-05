@@ -344,6 +344,9 @@ def write_index_raster(
     dst: Path,
     *,
     compress: str = "DEFLATE",
+    unit: str | None = None,
+    description: str | None = None,
+    metadata: dict[str, str] | None = None,
 ) -> Path:
     """Write a float32 index (NaN -> -9999 nodata) or uint8 binary/score raster as COG."""
     import rasterio
@@ -371,6 +374,13 @@ def write_index_raster(
     tmp = dst.with_suffix(".tmp.tif")
     with rasterio.open(tmp, "w", **prof) as out:
         out.write(data, 1)
+        if unit is not None:
+            out.set_band_unit(1, unit)
+        if description is not None:
+            out.set_band_description(1, description)
+        if metadata:
+            out.update_tags(**metadata)
+            out.update_tags(1, **metadata)
     try:
         raster_writers.write_cog(tmp, dst, compress=compress, predictor=predictor)
     finally:

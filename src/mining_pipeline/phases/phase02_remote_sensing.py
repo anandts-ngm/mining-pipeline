@@ -5,15 +5,24 @@ Derived products remain support evidence until validated against field and labor
 
 from __future__ import annotations
 
+import json
 import re
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from mining_pipeline.core import lineaments
-from mining_pipeline.core.datasets import naming, registers
+from mining_pipeline.core.datasets import naming, raw_guard, registers
 from mining_pipeline.core.geology import geological_campaign
-from mining_pipeline.core.methodology import load_phase02_processing_contract
+from mining_pipeline.core.methodology import DemProcessingProfile, load_phase02_processing_contract
 from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
-from mining_pipeline.core.remote_sensing import aster, aster_readiness, kompsat, sentinel
+from mining_pipeline.core.remote_sensing import (
+    aster,
+    aster_readiness,
+    aster_support,
+    kompsat,
+    landsat,
+    sentinel,
+)
 from mining_pipeline.core.spatial import crs as crs_mod
 from mining_pipeline.core.spatial import raster_writers, vector_io
 from mining_pipeline.core.terrain import dem, hydrology
@@ -49,6 +58,12 @@ _RS_LOG_COLUMNS = [
 _TERRAIN_INDEX_COLUMNS = [
     "dem_source_no",
     "dem_source_file",
+    "dem_source_sha256",
+    "processing_profile_id",
+    "processing_record",
+    "native_resolution_m",
+    "vertical_datum",
+    "source_qualification",
     "derivative",
     "output_filename",
     "output_crs",
@@ -109,8 +124,51 @@ def _is_aster_primary_source(rec: object) -> bool:
     different from saying the chain failed.
     """
 
-    return getattr(rec, "file_type", "") == "hdf" or getattr(rec, "no", None) in _ASTER_HDF
+    return str(getattr(rec, "processing_role", "") or "").strip() == "aster-granule"
 
+
+def _dem_processing_profile(ctx: RunContext, rec) -> DemProcessingProfile:
+    profiles = load_phase02_processing_contract().dem_profiles
+    declared = str(getattr(rec, "processing_profile_id", "") or "").strip()
+    if declared:
+        matches = [profile for profile in profiles if profile.profile_id == declared]
+    elif ctx.config.input_register.phase_binding == "pinned":
+        matches = [profile for profile in profiles if profile.input_number == rec.no]
+    else:
+        matches = [profile for profile in profiles if profile.input_number is None]
+    if len(matches) != 1:
+        raise ValueError(
+            f"DEM input #{rec.no} has no unique processing profile: {declared or 'default'}"
+        )
+    return matches[0]
+
+
+@dataclass
+class _ProcessedDEM:
+    source_no: int
+    source_filename: str
+    path: Path
+    profile: DemProcessingProfile
+    processing_record: Path
+    source_sha256: str
+    vertical_datum: str
+    hillshades: tuple[Path, ...] = ()
+    derivatives: dict[str, Path] = field(default_factory=dict)
+
+    def fields(self) -> dict[str, object]:
+        return {
+            "dem_source_no": self.source_no,
+            "dem_source_file": self.source_filename,
+            "dem_source_sha256": self.source_sha256,
+            "processing_profile_id": self.profile.profile_id,
+            "processing_record": self.processing_record.name,
+            "native_resolution_m": self.profile.native_resolution_m,
+            "vertical_datum": self.vertical_datum,
+            "source_qualification": self.profile.source_qualification,
+        }
+
+
+_SentinelSceneProducts = sentinel.SentinelSceneProducts
 
 _DEM_CLIP_M = 5000
 _SENTINEL_CLIP_M = 1000
@@ -165,7 +223,7 @@ class Phase02RemoteSensing(Phase):
         RequiredProduct("Remote-sensing QA/QC report", "06_RemoteSensing_QAQC/*.docx"),
     )
     gate_condition = (
-        "Remote-sensing rasters reprojected/clipped to the project target CRS, written as valid "
+        "Remote-sensing rasters retain their declared native or configured processing grids, written as valid "
         "COGs, labelled support evidence; QA/QC passed."
     )
     custom_subfolders = [
@@ -216,8 +274,8 @@ class Phase02RemoteSensing(Phase):
     _aster_readiness_path: Path | None
     _aster_extras: list[Path]  # non-COG ASTER outputs (polygons gpkg, threshold register)
     _hydrology_note: str  # "" until attempted; then a produced/skipped summary
-    #: The clipped elevation DEM this run produced, set by the dem-elevation role.
-    _primary_dem_path: Path | None
+    _dem_products: list[_ProcessedDEM]
+    _terrain_extras: list[Path]
     _lineaments_note: str
     _vector_outputs: list[Path]  # hydrology/lineament GPKGs (not COGs)
     _sentinel_safe_processed: bool
@@ -240,11 +298,15 @@ class Phase02RemoteSensing(Phase):
         self._flow_skips = []
         self._aster_processed = False
         self._aster_targets = 0
+        self._aster_processing_note = ""
+        self._qualified_aster_polygons: list[Path] = []
+        self._aster_scene_products: dict[Path, aster_support.AsterSupportResult] = {}
         self._aster_readiness_status = None
         self._aster_readiness_path = None
         self._aster_extras = []
         self._hydrology_note = ""
-        self._primary_dem_path = None
+        self._dem_products = []
+        self._terrain_extras = []
         #: Raster records the register routed to this phase, whatever became of them.
         self._raster_candidates = 0
         self._lineaments_note = ""
@@ -253,6 +315,9 @@ class Phase02RemoteSensing(Phase):
         self._sentinel_safe_processed = False
         self._sentinel_safe_note = ""
         self._sentinel_extras = []
+        self._landsat_extras: list[Path] = []
+        self._sentinel_usable_masks: dict[Path, Path] = {}
+        self._sentinel_scene_products: dict[Path, _SentinelSceneProducts] = {}
         self._kompsat_inventory_path = None
         self._kompsat_inventory_note = ""
         self._kompsat_processing_path = None
@@ -298,9 +363,19 @@ class Phase02RemoteSensing(Phase):
         for rec in sorted(self.records(ctx), key=lambda r: r.no):
             role = _processing_role(rec, legacy_numbering=legacy_numbering)
             tuning_no = rec.no if legacy_numbering else None
-            if rec.file_type == "raster":
+            if rec.file_type == "raster" or role in {
+                "aster-granule",
+                "sentinel-safe",
+                "landsat-scene",
+            }:
                 self._raster_candidates += 1
             with ctx.step(f"raster:{role}"):
+                if role == "landsat-scene":
+                    self._rows.append(self._do_landsat_scene(ctx, rec, pdir))
+                    continue
+                if role == "sentinel-safe":
+                    self._do_sentinel_safe(ctx, pdir, sentinel_aoi, rec=rec)
+                    continue
                 if role == "received-alteration-polygon":
                     self._rows.append(self._do_received_alteration_polygon(ctx, rec, dem_aoi, pdir))
                     continue
@@ -429,10 +504,14 @@ class Phase02RemoteSensing(Phase):
                     )
 
         if root := ctx.config.phase02_geological_deliverables_root:
-            self._aster_extras.extend(
-                geological_campaign.materialize(
-                    root, pdir / "02_ASTER_Workflow_v5" / "08_Campaign", epsg=epsg
-                )
+            campaign_outputs = geological_campaign.materialize(
+                root, pdir / "02_ASTER_Workflow_v5" / "08_Campaign", epsg=epsg
+            )
+            self._aster_extras.extend(campaign_outputs)
+            self._qualified_aster_polygons.extend(
+                path
+                for path in campaign_outputs
+                if "ASTER_High_Alteration_Support_Polygons" in path.name and path.suffix == ".gpkg"
             )
         with ctx.step("sentinel-safe"):
             self._do_sentinel_safe(ctx, pdir, sentinel_aoi)
@@ -462,10 +541,14 @@ class Phase02RemoteSensing(Phase):
             result.add_output(p)
         for p in self._aster_extras:
             result.add_output(p)
+        for p in self._terrain_extras:
+            result.add_output(p)
         self._declare_alteration_evidence(pdir, result)
         for p in self._vector_outputs:
             result.add_output(p)
         for p in self._sentinel_extras:
+            result.add_output(p)
+        for p in self._landsat_extras:
             result.add_output(p)
         if self._kompsat_inventory_path is not None:
             result.add_output(self._kompsat_inventory_path)
@@ -474,11 +557,11 @@ class Phase02RemoteSensing(Phase):
         with ctx.step("geology-project"):
             project_layers = self._write_geology_project(ctx, pdir, result)
         result.log(
-            f"reprojected/clipped {self._reprojected} raster(s) → COG; "
+            f"normalized {self._reprojected} raster input(s) → COG; "
             f"{self._derivatives} terrain derivative(s); {self._skipped} skipped (no overlap); "
             f"{self._failed} failed"
             + (
-                f"; ASTER frozen support chain: {self._aster_targets} target polygon(s)"
+                f"; ASTER calibrated support: {self._aster_targets} spectral hypothesis polygon(s)"
                 if self._aster_processed
                 else "; ASTER: calibrated geological campaign reused"
                 if ctx.config.phase02_geological_deliverables_root
@@ -495,90 +578,40 @@ class Phase02RemoteSensing(Phase):
     # ---- unified anomaly layer ---------------------------------------- #
 
     def _do_anomaly_stack(self, ctx: RunContext, pdir: Path) -> None:
-        """Reconcile the separate sensor evidence onto one set of footprints.
-
-        Phase 02 hands over ~80 products, each stamped support-only and each answering a different
-        question. Working out which lines agree on the same ground is mechanical, and doing it by
-        hand in QGIS is how footprints get missed. The layer records what was measured and which
-        lines are present; it deliberately computes no composite score, because weighting the lines
-        against each other is Phase 04's job and Phase 04 is accountable for it.
-        """
-
         from mining_pipeline.core.interpretation import anomaly_stack
 
-        source = self._find_output("ASTER_High_Alteration_Support_Polygons", suffix=".gpkg")
-        support_class = None
-        spine_line = "aster-alteration"
-        if source is not None:
-            try:
-                anomalies = vector_io.read_layer(source, "aster_high_alteration_support")
-            except Exception as exc:  # pragma: no cover - unreadable source is reported, not fatal
-                self._anomaly_note = f"skipped ({type(exc).__name__})"
-                return
-            support_class = self._find_output("ASTER_Alteration_Support_Class", suffix=".tif")
-        elif self._received_alteration_vectors:
-            anomalies = self._received_alteration_candidates(ctx.config.target_epsg)
-            if anomalies.empty:
-                self._anomaly_note = "no received alteration polygon exceeds the minimum area"
-                return
-            source = self._received_alteration_vectors[0]
-            spine_line = "received-alteration-mapping"
-        else:
-            source = self._find_output("Sentinel2_LithologyIndex", suffix=".tif") or (
-                self._find_output("lith", suffix=".tif")
-            )
-            if source is None:
-                self._anomaly_note = "skipped (no ASTER or Sentinel spectral candidate source)"
-                return
-            try:
-                anomalies = anomaly_stack.spectral_contrast_candidates(
-                    source,
-                    target_epsg=ctx.config.target_epsg,
-                    band_names=("B11/B12", "B08/B11", "B04/B03"),
-                    usable_mask=self._find_output("Sentinel2_UsablePixelMask", suffix=".tif"),
-                    require_usable_support=True,
-                )
-            except Exception as exc:  # noqa: BLE001 - finding is retained for the phase gate
-                self._anomaly_note = f"skipped ({type(exc).__name__}: {str(exc)[:120]})"
-                return
-            if anomalies.empty:
-                self._anomaly_note = "no coherent multi-index Sentinel spectral candidates"
-                return
-            spine_line = "sentinel-spectral-contrast"
-
-        rasters = []
-        if spine_line == "sentinel-spectral-contrast":
-            rasters.extend(
-                [
-                    anomaly_stack.EvidenceRaster("sentinel_b11_b12_mean", source, band=1),
-                    anomaly_stack.EvidenceRaster("sentinel_b08_b11_mean", source, band=2),
-                    anomaly_stack.EvidenceRaster("sentinel_b04_b03_mean", source, band=3),
-                ]
-            )
-        for column, marker, line in (
-            ("sentinel_clay_index_mean", "Sentinel2_ClaySWIRIndex", "sentinel-spectral"),
-            ("sentinel_ferric_index_mean", "Sentinel2_FerricIndex", "sentinel-spectral"),
-            ("slope_deg_mean", "ALOS-PALSAR_DEM_12p5m_UTM47N_SlopeDeg", None),
-        ):
-            path = self._find_output(marker, suffix=".tif")
-            if path is not None:
-                rasters.append(anomaly_stack.EvidenceRaster(column=column, path=path, line=line))
-
-        stacked = anomaly_stack.stack_remote_sensing_anomalies(
-            anomalies,
-            support_class_raster=support_class,
-            evidence_rasters=tuple(rasters),
+        shared_rasters = []
+        primary_dem = next(
+            (product for product in self._dem_products if product.profile.vector_hydrology), None
+        )
+        if primary_dem is not None and (slope := primary_dem.derivatives.get("slope")) is not None:
+            shared_rasters.append(anomaly_stack.EvidenceRaster(column="slope_deg_mean", path=slope))
+        assembled = anomaly_stack.assemble_remote_sensing_anomalies(
+            pdir,
+            target_epsg=ctx.config.target_epsg,
+            aster_polygons=tuple(self._qualified_aster_polygons),
+            aster_bindings=self._aster_scene_products,
+            received_polygons=tuple(self._received_alteration_vectors),
+            outputs=tuple(self._outputs),
+            sentinel_masks=self._sentinel_usable_masks,
+            sentinel_scenes=self._sentinel_scene_products,
+            evidence_rasters=tuple(shared_rasters),
             vectors=anomaly_stack.EvidenceLines(
                 lineaments=self._anomaly_vector("Lineament", "lineament"),
                 exposure=self._anomaly_vector("Lineament_Outcrop", "outcrop"),
             ),
-            target_epsg=ctx.config.target_epsg,
-            spine_line=spine_line,
         )
+        if assembled.frame is None:
+            self._anomaly_note = "skipped (no qualified candidate acquisition)" + (
+                "; " + "; ".join(assembled.failures) if assembled.failures else ""
+            )
+            return
+        stacked = assembled.frame
         destination = (
             pdir
             / "06_RemoteSensing_QAQC"
-            / ctx.data_name(
+            / naming.data_name(
+                ctx.config.data_prefix,
                 "Phase2_RemoteSensing_Anomalies",
                 crs_or_param=f"EPSG{ctx.config.target_epsg}",
                 ext="gpkg",
@@ -586,42 +619,34 @@ class Phase02RemoteSensing(Phase):
         )
         vector_io.write_layer(stacked, destination, layer=anomaly_stack.ANOMALY_LAYER)
         self._vector_outputs.append(destination)
+        acquisition_path = destination.with_suffix(".json")
+        acquisition_path.write_text(
+            json.dumps(
+                {
+                    "acquisitions": assembled.acquisitions,
+                    "unavailable": assembled.failures,
+                    "qualification": "Acquisitions and spectral indices are correlated remote-sensing support, not independent geological observations.",
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        self._sentinel_extras.append(acquisition_path)
         multi = int((stacked["evidence_line_count"] > 1).sum()) if len(stacked) else 0
         self._anomaly_note = (
-            f"{len(stacked)} {spine_line} candidate footprint(s), "
-            f"{multi} with 2+ evidence lines; machine draft, support only"
+            f"{len(stacked)} candidate footprint(s); {len(assembled.acquisitions)} acquisition(s) evaluated; "
+            f"{multi} with 2+ evidence lines; correlated spectral products remain one "
+            "remote-sensing family; machine draft, support only"
+            + ("; unavailable: " + "; ".join(assembled.failures) if assembled.failures else "")
         )
 
     def _received_alteration_candidates(self, target_epsg: int):
-        """Merge contiguous received alteration polygons into reviewable footprints."""
+        from mining_pipeline.core.interpretation import anomaly_stack
 
-        import geopandas as gpd
-        import pandas as pd
-
-        frames = [
-            vector_io.read_layer(path, "received_alteration")
-            for path in self._received_alteration_vectors
-        ]
-        combined = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            pd.concat(frames, ignore_index=True),
-            geometry="geometry",
-            crs=frames[0].crs,
+        return anomaly_stack.received_alteration_candidates(
+            tuple(self._received_alteration_vectors), target_epsg=target_epsg
         )
-        if combined.crs is None or combined.crs.to_epsg() != target_epsg:
-            combined = combined.to_crs(epsg=target_epsg)
-        dissolved = combined[["alteration_type", "geometry"]].dissolve(
-            by="alteration_type", as_index=False
-        )
-        dissolved = dissolved.explode(index_parts=False).reset_index(drop=True)
-        dissolved["candidate_basis"] = "received digitised alteration polygon"
-        dissolved["source_file"] = dissolved["alteration_type"].map(
-            {
-                str(frame["alteration_type"].iloc[0]): str(frame["source_file"].iloc[0])
-                for frame in frames
-                if len(frame)
-            }
-        )
-        return dissolved
 
     def _find_output(self, marker: str, *, suffix: str) -> Path | None:
         """The single emitted product whose filename carries ``marker``."""
@@ -648,104 +673,29 @@ class Phase02RemoteSensing(Phase):
         return None
 
     def _write_geology_project(self, ctx: RunContext, pdir: Path, result: PhaseResult) -> int:
-        """One QGIS project carrying every Phase 02 product, grouped and styled.
-
-        Phase 02 answers where to look: where alteration support sits, which structures show,
-        where outcrop is exposed and where terrain allows access. That is a reading task, and it
-        needs the layers in one project in a sensible order - not eighty files in six folders.
-        """
-
-        import os
-
-        import rasterio
-
-        from mining_pipeline.products import qgis_project
-
-        qgz_path = (
+        path = (
             pdir
             / "06_RemoteSensing_QAQC"
-            / (f"{ctx.config.register_prefix}_Phase2_RemoteSensing_Geology.qgz")
+            / f"{ctx.config.register_prefix}_Phase2_RemoteSensing_Geology.qgz"
         )
-
-        def rel(path: Path) -> str:
-            return Path(os.path.relpath(path, qgz_path.parent)).as_posix()
-
-        layers: list[qgis_project.QgzLayer] = []
-        boundary = remote_sensing_project.boundary_source(
-            ctx.phase_dir("01") / "05_KMZ_KML_to_GPKG"
+        terrain_path = next(
+            (product.path for product in self._dem_products if product.profile.vector_hydrology),
+            self._dem_products[0].path if self._dem_products else None,
         )
-        if boundary is not None:
-            layers.append(
-                qgis_project.QgzLayer(
-                    name="License Boundary",
-                    source=f"{rel(boundary)}|layername=license_boundary",
-                    geometry="MultiPolygon",
-                    symbol=qgis_project.polygon_outline("227,26,28,255", 0.8),
-                    group="00_PROJECT_CONTROL",
-                )
-            )
-
-        rasters = [
-            p
-            for p in dict.fromkeys(self._outputs + self._aster_extras + self._sentinel_extras)
-            if p.suffix == ".tif"
-        ]
-        terrain_name: str | None = None
-        for path in sorted(rasters, key=lambda p: p.name):
-            try:
-                with rasterio.open(path) as reader:
-                    band_count = reader.count
-            except Exception:
-                continue
-            group = remote_sensing_project.group(path.name)
-            # The clipped DEM is the terrain surface, and it is a Phase 02 output - so unlike
-            # Phase 01 this project can carry a 3D scene without referencing anything it does
-            # not own.
-            is_terrain = "DEM" in path.name and "Clip" in path.name and "ALOS" in path.name
-            name = path.stem.replace(f"{ctx.config.data_prefix}_", "")
-            if is_terrain and terrain_name is None:
-                terrain_name = name
-            layers.append(
-                qgis_project.QgzLayer(
-                    name=name,
-                    source=rel(path),
-                    geometry="Raster",
-                    provider="gdal",
-                    # Only the basemap starts visible: eighty rasters drawn at once is unreadable,
-                    # and a geologist switches one interpretation layer on at a time.
-                    visible=group == "01_BASEMAP_REFERENCE" and "HighResolution" in path.name,
-                    group=group,
-                    raster_style=remote_sensing_project.raster_style(path, band_count),
-                )
-            )
-
-        for path in dict.fromkeys(self._aster_extras + self._vector_outputs):
-            if path.suffix != ".gpkg":
-                continue
-            for layer_name in vector_io.list_gpkg_layers(path):
-                geometry = remote_sensing_project.vector_geometry(path, layer_name)
-                if geometry is None:
-                    continue
-                layers.append(
-                    qgis_project.QgzLayer(
-                        name=layer_name,
-                        source=f"{rel(path)}|layername={layer_name}",
-                        geometry=geometry,
-                        symbol=remote_sensing_project.vector_symbol(geometry, layer_name),
-                        group=remote_sensing_project.group(path.name),
-                    )
-                )
-
-        qgis_project.write_layered_qgz(
-            qgz_path,
+        count = remote_sensing_project.write_geology_project(
+            path,
+            raster_paths=self._outputs + self._aster_extras + self._sentinel_extras,
+            vector_paths=self._aster_extras + self._vector_outputs,
+            boundary=remote_sensing_project.boundary_source(
+                ctx.phase_dir("01") / "05_KMZ_KML_to_GPKG"
+            ),
+            terrain_path=terrain_path,
             epsg=ctx.config.target_epsg,
-            title=f"{ctx.config.project.name} Phase 2 Remote Sensing Geology",
-            layers=layers,
-            initial_extent=remote_sensing_project.boundary_extent(boundary),
-            terrain_layer_name=terrain_name,
+            data_prefix=ctx.config.data_prefix,
+            project_name=ctx.config.project.name,
         )
-        result.add_output(qgz_path)
-        return len(layers)
+        result.add_output(path)
+        return count
 
     # ------------------------------------------------------------------ #
 
@@ -773,26 +723,75 @@ class Phase02RemoteSensing(Phase):
     # per-raster processing
     # ------------------------------------------------------------------ #
 
-    def _do_sentinel_safe(self, ctx: RunContext, pdir: Path, aoi) -> None:
-        """Process one exact supplementary L2A SAFE archive when Phase 00 contains it."""
+    def _do_landsat_scene(self, ctx: RunContext, rec, pdir: Path) -> dict[str, object]:
+        row = self._base_row(
+            ctx,
+            rec,
+            action="Collection 2 L2 calibration+QA+native-grid COG",
+            clip_label="Full scene",
+            compress="DEFLATE",
+        )
+        try:
+            source = ctx.phase00_input_path(rec)
+            processed = landsat.normalize_scene(source, pdir / "Landsat" / f"Input{rec.no}")
+        except (OSError, ValueError, KeyError) as exc:
+            self._failed += 1
+            row.update(decision="Fail", note=f"{type(exc).__name__}: {str(exc)[:200]}")
+            return row
+        manifest = processed.manifest
+        outputs = [
+            processed.directory / product["file"] for product in manifest["products"].values()
+        ]
+        self._outputs.extend(outputs)
+        record_path = processed.directory / "Landsat_Scene.json"
+        self._landsat_extras.append(record_path)
+        self._reprojected += 1
+        source_epsg = manifest["spatial"].get("epsg")
+        row.update(
+            native_epsg=source_epsg or manifest["spatial"]["crs_wkt"],
+            output_crs=f"EPSG:{source_epsg}" if source_epsg else manifest["spatial"]["crs_wkt"],
+            output=record_path.name,
+            derivative=f"{len(outputs)} native-grid L2 science/QA raster product(s)",
+            decision="Pass",
+            note=f"Native delivered grid retained; {manifest['status']}; source-specific scale/offsets, QA and missing bands recorded. Surface temperature is not a mineral identification; cache_reused={processed.cache_reused}.",
+        )
+        return row
+
+    def _do_sentinel_safe(self, ctx: RunContext, pdir: Path, aoi, *, rec=None) -> None:
+        """Process a declared SAFE scene or the exact pinned supplementary source."""
 
         profile = load_phase02_processing_contract().supplementary_sentinel_safe
+        if rec is None and ctx.config.input_register.phase_binding != "pinned":
+            if not self._sentinel_safe_note:
+                self._sentinel_safe_note = (
+                    "No supplementary SAFE source is configured for this area."
+                )
+            return
         try:
-            source = sentinel.resolve_safe_archive(
-                ctx.phase_dir("00"),
-                profile.archive_relative_path,
-                expected_sha256=profile.source_sha256,
-                expected_size_bytes=profile.source_size_bytes,
+            source = (
+                ctx.phase00_input_path(rec)
+                if rec is not None
+                else sentinel.resolve_safe_archive(
+                    ctx.phase_dir("00"),
+                    profile.archive_relative_path,
+                    expected_sha256=profile.source_sha256,
+                    expected_size_bytes=profile.source_size_bytes,
+                )
             )
-        except sentinel.SentinelProcessingError as exc:
+        except (OSError, sentinel.SentinelProcessingError) as exc:
+            if rec is not None:
+                self._failed += 1
             self._sentinel_safe_note = f"unavailable: {exc}; received-derivative branch retained"
+            self._record_sentinel_failure(ctx, rec)
             return
         if aoi is None:
             self._failed += 1
             self._sentinel_safe_note = "failed: Phase 01 1 km Sentinel AOI is missing"
+            self._record_sentinel_failure(ctx, rec)
             return
 
         cfg = ctx.config
+        source_token = f"_Input{rec.no}" if rec is not None else ""
         epsg_tag = naming.epsg_tag(cfg.target_epsg)
         composite_dir = pdir / "01_Sentinel2_SNAP13" / "05_Composites"
         index_dir = pdir / "01_Sentinel2_SNAP13" / "04_Indices"
@@ -818,7 +817,7 @@ class Phase02RemoteSensing(Phase):
             product: directory
             / naming.data_name(
                 cfg.data_prefix,
-                f"Sentinel2_{product}",
+                f"Sentinel2_{product}{source_token}",
                 crs_or_param=epsg_tag,
                 version=1,
                 ext="tif",
@@ -829,7 +828,7 @@ class Phase02RemoteSensing(Phase):
             pdir
             / "01_Sentinel2_SNAP13"
             / "02_QAQC"
-            / f"{cfg.register_prefix}_Sentinel2_SAFE_Processing_Record.json"
+            / f"{cfg.register_prefix}_Sentinel2_SAFE{source_token}_Processing_Record.json"
         )
         try:
             processed = sentinel.process_safe_archive(
@@ -846,9 +845,24 @@ class Phase02RemoteSensing(Phase):
         except Exception as exc:  # noqa: BLE001 - preserve other Phase 02 outputs and fail QA/QC
             self._failed += 1
             self._sentinel_safe_note = f"failed: {type(exc).__name__}: {str(exc)[:160]}"
+            self._record_sentinel_failure(ctx, rec)
             ctx.logger.warning("Sentinel SAFE processing failed: %s", exc)
             return
         self._sentinel_safe_processed = True
+        self._reprojected += 1
+        self._sentinel_usable_masks[output_paths["LithologyIndex_B11B12_B08B11_B04B03"]] = (
+            output_paths["UsablePixelMask"]
+        )
+        self._sentinel_scene_products[output_paths["LithologyIndex_B11B12_B08B11_B04B03"]] = (
+            _SentinelSceneProducts(
+                products=output_paths,
+                record_path=processed.record_path,
+                source_sha256=processed.record.source_sha256,
+                metadata_member=processed.record.metadata_member,
+                band_members=processed.record.band_members,
+                record_sha256=raw_guard.compute_sha256(processed.record_path),
+            )
+        )
         self._outputs.extend(processed.outputs)
         self._sentinel_extras.append(processed.record_path)
         self._sentinel_safe_note = (
@@ -857,9 +871,11 @@ class Phase02RemoteSensing(Phase):
         )
         self._rows.append(
             {
-                "no": "supplementary-safe",
+                "no": rec.no if rec is not None else "supplementary-safe",
                 "filename": source.name,
-                "source_group": "07_Basemap_Sentinel2_ASTER/Sentinel2_L2A_SAFE",
+                "source_group": rec.evidence_group
+                if rec is not None
+                else "07_Basemap_Sentinel2_ASTER/Sentinel2_L2A_SAFE",
                 "native_epsg": "SAFE granule metadata",
                 "output_crs": f"EPSG:{cfg.target_epsg}",
                 "processing_action": "L2A SAFE align/clip/reflectance/composites/indices/masks",
@@ -874,15 +890,29 @@ class Phase02RemoteSensing(Phase):
             }
         )
 
+    def _record_sentinel_failure(self, ctx: RunContext, rec) -> None:
+        if rec is None:
+            return
+        row = self._base_row(
+            ctx, rec, action="L2A SAFE calibration+QA", clip_label="1km", compress="DEFLATE"
+        )
+        row.update(decision="Fail", note=self._sentinel_safe_note)
+        self._rows.append(row)
+
     def _do_kompsat_inventory(self, ctx: RunContext, pdir: Path) -> None:
         """Record the exact bundle/sidecar bytes without opening excluded imagery."""
 
         legacy_numbering = ctx.config.input_register.phase_binding == "pinned"
-        if not legacy_numbering and not any(
-            _processing_role(record, legacy_numbering=False) == "kompsat-band"
-            for record in self.records(ctx)
-        ):
-            self._kompsat_inventory_note = "not registered for this area"
+        if not legacy_numbering:
+            registered = any(
+                _processing_role(record, legacy_numbering=False) == "kompsat-band"
+                for record in self.records(ctx)
+            )
+            self._kompsat_inventory_note = (
+                "unresolved: KOMPSAT band and RPC DEM identities require an explicit bundle mapping"
+                if registered
+                else "not registered for this area"
+            )
             return
 
         phase00 = ctx.phase_dir("00")
@@ -1031,10 +1061,17 @@ class Phase02RemoteSensing(Phase):
         self._outputs.extend(processed.raster_outputs)
         self._vector_outputs.append(processed.interpretation_path)
         self._kompsat_processing_path = processed.record_path
+        ndvi_note = (
+            f"calibrated NDVI {processed.record.ndvi_min:.3f}..{processed.record.ndvi_max:.3f}"
+            if processed.record.ndvi_status == "calibrated"
+            and processed.record.ndvi_min is not None
+            and processed.record.ndvi_max is not None
+            else "NDVI unavailable: no explicit validated band reflectance calibration"
+        )
         self._kompsat_processing_note = (
             f"{len(processed.raster_outputs)} COG(s), "
             f"{processed.record.lineament_feature_count} machine lineament candidate(s), "
-            f"NDVI {processed.record.ndvi_min:.3f}..{processed.record.ndvi_max:.3f}"
+            f"{ndvi_note}"
         )
         for row in self._rows:
             if row.get("no") in _KOMPSAT_BANDS:
@@ -1059,6 +1096,7 @@ class Phase02RemoteSensing(Phase):
         nodata_fallback: float | None = None,
         band_subset: tuple[int, ...] | None = None,
         require_aoi: bool = True,
+        source_identity: str = "",
     ) -> dict[str, object]:
         cfg = ctx.config
         action = "reproject+clip+COG" if require_aoi else "reproject+COG"
@@ -1077,7 +1115,12 @@ class Phase02RemoteSensing(Phase):
         row["native_epsg"] = audit.epsg if audit.epsg is not None else ""
         predictor = raster_writers.predictor_for(audit.dtype) if audit.readable else None
         token = f"Clip{clip_label}" if require_aoi else "Reprojected"
-        desc = f"{_output_desc(rec.filename, cfg.data_prefix)}_{token}"
+        source_desc = _output_desc(rec.filename, cfg.data_prefix)
+        desc = (
+            f"{source_desc}_{source_identity}_{token}"
+            if source_identity
+            else f"{source_desc}_{token}"
+        )
         out_name = naming.data_name(
             cfg.data_prefix, desc, crs_or_param=naming.epsg_tag(epsg), version=1, ext="tif"
         )
@@ -1198,28 +1241,66 @@ class Phase02RemoteSensing(Phase):
     def _do_dem_elev(
         self, ctx: RunContext, rec, aoi, reproj_dir: Path, deriv_dir: Path, epsg: int
     ) -> dict[str, object]:
+        try:
+            profile = _dem_processing_profile(ctx, rec)
+        except ValueError as exc:
+            self._failed += 1
+            row = self._base_row(
+                ctx, rec, action="resolve DEM processing profile", clip_label="", compress="DEFLATE"
+            )
+            row.update(decision="Fail", note=str(exc))
+            return row
+        if profile.clip_buffer_m != _DEM_CLIP_M:
+            aoi = self._load_buffer_aoi(ctx, profile.clip_buffer_m)
+        clip_label = (
+            f"{profile.clip_buffer_m // 1000}km"
+            if profile.clip_buffer_m % 1000 == 0
+            else f"{profile.clip_buffer_m}m"
+        )
         row = self._do_passthrough(
             ctx,
             rec,
             aoi=aoi,
             dest_dir=reproj_dir,
             epsg=epsg,
-            clip_label=f"{_DEM_CLIP_M // 1000}km",
+            clip_label=clip_label,
             compress="DEFLATE",
             categorical=False,
             nodata_fallback=-9999.0,
+            source_identity=f"Input{rec.no}",
         )
         if row.get("decision") != "Pass":
             return row
         cfg = ctx.config
         dem_path = reproj_dir / str(row["output"])
-        # Remember it rather than re-deriving it later from a filename. The vector hydrology used
-        # to find this raster by globbing "*ALOS-PALSAR_DEM*Clip*", which is one area's naming:
-        # a second licence writing "Alos_Palsar_DEM" matched nothing, so its contours, drainage
-        # and watersheds were silently skipped while the phase still gated go.
-        if self._primary_dem_path is None:
-            self._primary_dem_path = dem_path
-        dem_desc = _output_desc(rec.filename, cfg.data_prefix)
+        dem_desc = f"{_output_desc(rec.filename, cfg.data_prefix)}_Input{rec.no}"
+        record_path = deriv_dir / naming.data_name(
+            cfg.data_prefix, f"{dem_desc}_Terrain_Processing_Record", version=1, ext="json"
+        )
+        import rasterio
+
+        source = ctx.phase00_input_path(rec)
+        with rasterio.open(dem_path) as ds:
+            vertical_datum = ds.tags().get("vertical_datum", profile.vertical_datum)
+            grid = {
+                "crs": ds.crs.to_string() if ds.crs else None,
+                "transform": list(ds.transform),
+                "shape": [ds.height, ds.width],
+                "spacing": list(ds.res),
+            }
+        product = _ProcessedDEM(
+            rec.no,
+            rec.filename,
+            dem_path,
+            profile,
+            record_path,
+            raw_guard.compute_sha256(source),
+            vertical_datum,
+        )
+        self._dem_products.append(product)
+        row["note"] = (
+            f"profile={profile.profile_id}; {profile.source_qualification}; vertical datum={vertical_datum}"
+        )
 
         def name(suffix: str) -> Path:
             return deriv_dir / naming.data_name(
@@ -1242,7 +1323,37 @@ class Phase02RemoteSensing(Phase):
             "plan_curvature": name("PlanCurvature"),
             "flow": name("FlowAccumulation"),
         }
-        written, skipped = dem.derive_terrain(dem_path, outputs)
+        written, skipped = (
+            dem.derive_terrain(dem_path, outputs)
+            if profile.raster_derivatives
+            else ([], ["raster derivatives disabled by source processing profile"])
+        )
+        product.hillshades = tuple(
+            path for key, path in outputs.items() if key.startswith("hillshade") and path in written
+        )
+        product.derivatives = {key: path for key, path in outputs.items() if path in written}
+        record_path.parent.mkdir(parents=True, exist_ok=True)
+        record_path.write_text(
+            json.dumps(
+                {
+                    "format_version": "1.0.0",
+                    "source": {**product.fields(), "source_path": str(source)},
+                    "profile": profile.model_dump(mode="json"),
+                    "clipped_dem": {
+                        "path": str(dem_path),
+                        "sha256": raw_guard.compute_sha256(dem_path),
+                        **grid,
+                    },
+                    "terrain_products": [str(path) for path in written],
+                    "processing_notes": skipped,
+                    "validation_status": SUPPORT_VALIDATION,
+                    "limitation": SUPPORT_LIMITATION,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        self._terrain_extras.append(record_path)
         self._derivatives += len(written)
         self._outputs.extend(written)
         self._flow_skips.extend(skipped)
@@ -1251,8 +1362,7 @@ class Phase02RemoteSensing(Phase):
             if path in written_set:
                 self._terrain_rows.append(
                     {
-                        "dem_source_no": rec.no,
-                        "dem_source_file": rec.filename,
+                        **product.fields(),
                         "derivative": key,
                         "output_filename": path.name,
                         "output_crs": f"EPSG:{epsg}",
@@ -1274,37 +1384,37 @@ class Phase02RemoteSensing(Phase):
         what a later phase reads.
         """
 
-        source = self._find_output("ASTER_High_Alteration_Support_Polygons", suffix=".gpkg")
+        sources = list(dict.fromkeys(self._qualified_aster_polygons))
         layer_name = "aster_high_alteration_support"
         source_description = "ASTER high-alteration support polygons"
-        if source is None:
+        if not sources:
             source = self._find_output("Phase2_RemoteSensing_Anomalies", suffix=".gpkg")
+            sources = [source] if source is not None else []
             layer_name = "remote_sensing_anomaly_polygon"
             source_description = "integrated received remote-sensing anomaly polygons"
-        if source is None or not source.is_file():
-            return
-        result.evidence_products.append(
-            PhaseEvidenceProduct(
-                relative_path=source.relative_to(pdir).as_posix(),
-                layer_name=layer_name,
-                evidence_role=EvidenceRole.ALTERATION_SUPPORT,
-                # Phase 04 admits remote sensing only as a legacy comparator; the record must say
-                # so explicitly or EvidenceRecord refuses it.
-                eligible_phases=("03", "04"),
-                eligible_modes=(
-                    EvidenceExecutionMode.LEGACY_COMPARATOR,
-                    EvidenceExecutionMode.SUPPORT_EVIDENCE,
-                ),
-                limitations=(
-                    "Alteration mineralogy is inferred from received remote-sensing products "
-                    "and has not been confirmed in the field.",
-                ),
-                registration_reason=(
-                    f"Phase 02 registers its own {source_description} so downstream phases use "
-                    "this run's resolved evidence."
-                ),
+        for source in sources:
+            if not source.is_file():
+                continue
+            result.evidence_products.append(
+                PhaseEvidenceProduct(
+                    relative_path=source.relative_to(pdir).as_posix(),
+                    layer_name=layer_name,
+                    evidence_role=EvidenceRole.ALTERATION_SUPPORT,
+                    eligible_phases=("03", "04"),
+                    eligible_modes=(
+                        EvidenceExecutionMode.LEGACY_COMPARATOR,
+                        EvidenceExecutionMode.SUPPORT_EVIDENCE,
+                    ),
+                    limitations=(
+                        "Spectral alteration hypotheses have not been confirmed in the field.",
+                        "Multiple spectral responses or acquisitions belong to one remote-sensing evidence family, not independent mineral observations.",
+                    ),
+                    registration_reason=(
+                        f"Phase 02 registers its own {source_description} so downstream phases use "
+                        "this run's resolved evidence."
+                    ),
+                )
             )
-        )
 
     def _write_handover(
         self,
@@ -1363,25 +1473,16 @@ class Phase02RemoteSensing(Phase):
         }
 
     # ------------------------------------------------------------------ #
-    # ASTER frozen support chain (#73): extract → project → indices → score → targets
+    # Calibrated ASTER support products
     # ------------------------------------------------------------------ #
 
     def _do_aster(self, ctx: RunContext, rec, pdir: Path, stats_aoi) -> dict[str, object]:
-        """Run the frozen ASTER support chain, degrading to the method note on any obstacle.
-
-        ``stats_aoi`` (the 5 km buffer GeoDataFrame, or None) supplies pixels for estimating
-        anomaly thresholds, which are applied full-scene. Degradation
-        (missing working copy, no HDF4-capable gdalwarp, extraction/processing failure) is
-        recorded as a Method-note row rather than a batch failure; ASTER remains an explicit
-        data gap.
-        """
+        """Publish calibrated native-telescope products within the declared analysis boundary."""
         row = self._base_row(
             ctx,
             rec,
-            action=(
-                f"HDF4 extract → EPSG:{ctx.config.target_epsg} → frozen alteration support score"
-            ),
-            clip_label="Full scene",
+            action=f"HDF4 calibration → native telescope grids EPSG:{ctx.config.target_epsg} → screened spectral hypotheses",
+            clip_label="5km analysis AOI",
             compress="DEFLATE",
         )
         wc = ctx.phase_dir("00") / rec.evidence_group / rec.filename
@@ -1400,6 +1501,7 @@ class Phase02RemoteSensing(Phase):
                 phase_root=pdir,
                 gdalwarp=None,
                 finding="ASTER processing was unavailable because HDF4-capable GDAL was absent.",
+                source_input_no=rec.no,
             )
             row.update(
                 output_crs=f"EPSG:{ctx.config.target_epsg} (target)",
@@ -1409,7 +1511,9 @@ class Phase02RemoteSensing(Phase):
             )
             return row
         try:
-            res = self._run_aster_chain(ctx, wc, pdir / "02_ASTER_Workflow_v5", gdalwarp, stats_aoi)
+            res = self._run_aster_chain(
+                ctx, wc, pdir / "02_ASTER_Workflow_v5" / f"Input{rec.no}", stats_aoi
+            )
         except Exception as exc:  # noqa: BLE001 - degrade to the note, keep the batch going
             ctx.logger.warning("ASTER chain failed; method-note fallback: %s", exc)
             readiness = self._write_aster_readiness(
@@ -1418,6 +1522,7 @@ class Phase02RemoteSensing(Phase):
                 phase_root=pdir,
                 gdalwarp=gdalwarp,
                 finding=f"ASTER processing failed: {type(exc).__name__}: {str(exc)[:200]}",
+                source_input_no=rec.no,
             )
             row.update(
                 output_crs=f"EPSG:{ctx.config.target_epsg} (target)",
@@ -1426,26 +1531,42 @@ class Phase02RemoteSensing(Phase):
                 f"method-note fallback; readiness={readiness.status.value}.",
             )
             return row
+        scene = res.metadata.get("scene", {})
+        consumed_bands = tuple(scene.get("calibration", {}))
         readiness = self._write_aster_readiness(
             ctx,
             source=wc,
             phase_root=pdir,
             gdalwarp=gdalwarp,
-            output_rasters=(*res.band_files, *res.index_files, *res.score_files),
+            output_rasters=res.raster_outputs,
+            source_input_no=rec.no,
+            required_logical_subdatasets=tuple(
+                f"{'VNIR' if band in ('1', '2', '3N') else 'SWIR' if band in ('4', '5', '6', '7', '8', '9') else 'TIR'}_Swath:ImageData{band}"
+                for band in consumed_bands
+            ),
         )
-        self._aster_processed = True
-        self._aster_targets = res.n_targets
-        score_file = res.score_files[-1] if res.score_files else None
+        ready = readiness.status is aster_readiness.AsterReadinessStatus.READY
+        self._aster_processed = self._aster_processed or ready
+        if ready:
+            self._reprojected += 1
+            self._aster_targets += res.n_targets
+            self._qualified_aster_polygons.append(res.polygon_file)
+            self._aster_scene_products[res.polygon_file] = res
+        gaps = scene.get("data_gaps", [])
+        self._aster_processing_note = (
+            f"{len(res.raster_outputs)} calibrated native-grid raster product(s); "
+            f"{res.n_targets} spectral-support polygon(s). "
+            "Optical TOA or explicitly supplied surface reflectance; TIR at-sensor radiance. "
+            "Heuristic screening; no confirmed mineral identification. "
+            + "; ".join(str(gap) for gap in gaps)
+        )
         row.update(
             native_epsg="(swath GCPs)",
             output_crs=f"EPSG:{ctx.config.target_epsg}",
-            output=score_file.name if score_file else "",
-            derivative=f"{len(res.index_files)} indices + {len(res.score_files) - 1} binaries "
-            f"+ score + {res.n_targets} target polygon(s)",
-            decision="Pass",
-            note="Frozen support chain: 11 bands → 7 indices → mean+1.5σ binaries → weighted score "
-            "(2·clay+ferric+chlorite+silica) → targets ≥3; "
-            f"readiness={readiness.status.value}.",
+            output=res.record_path.name,
+            derivative=f"{len(res.raster_outputs)} calibrated raster product(s), {res.n_targets} spectral-support polygon(s)",
+            decision="Pass" if ready else "Method-note",
+            note=f"{self._aster_processing_note}; readiness={readiness.status.value}; cache_reused={res.cache_reused}.",
         )
         return row
 
@@ -1458,6 +1579,8 @@ class Phase02RemoteSensing(Phase):
         gdalwarp: Path | None,
         output_rasters: tuple[Path, ...] = (),
         finding: str | None = None,
+        source_input_no: int = 73,
+        required_logical_subdatasets: tuple[str, ...] | None = None,
     ) -> aster_readiness.AsterReadinessRecord:
         record = aster_readiness.validate_aster_readiness(
             source_run_id=ctx.source_run_id_for("00"),
@@ -1469,12 +1592,18 @@ class Phase02RemoteSensing(Phase):
             gdalwarp=gdalwarp,
             output_rasters=output_rasters,
             processing_finding=finding,
+            source_input_no=source_input_no,
+            required_logical_subdatasets=required_logical_subdatasets,
         )
         path = (
             phase_root
             / "02_ASTER_Workflow_v5"
             / "06_QAQC"
-            / f"{ctx.config.register_prefix}_ASTER_HDF_Readiness_Record.json"
+            / (
+                f"{ctx.config.register_prefix}_ASTER_HDF_Readiness_Record.json"
+                if ctx.config.input_register.phase_binding == "pinned"
+                else f"{ctx.config.register_prefix}_ASTER_HDF_Readiness_Record_Input{source_input_no}.json"
+            )
         )
         aster_readiness.write_aster_readiness_record(record, path)
         self._aster_readiness_status = record.status
@@ -1487,89 +1616,29 @@ class Phase02RemoteSensing(Phase):
         ctx: RunContext,
         hdf_wc: Path,
         aster_dir: Path,
-        gdalwarp: Path,
         stats_aoi,
-    ) -> aster.AsterResult:
+    ) -> aster_support.AsterSupportResult:
         cfg = ctx.config
-        epsg = cfg.target_epsg
-        params = aster.AsterParams(epsg=epsg)
-
-        def out_name(desc: str, ext: str = "tif") -> str:
-            return naming.data_name(
-                cfg.data_prefix, desc, crs_or_param=naming.epsg_tag(epsg), version=1, ext=ext
-            )
-
-        bands = aster.extract_bands(hdf_wc, aster_dir / "03_Project_UTM47", gdalwarp, epsg=epsg)
-        arrays, profile = aster.read_aligned(bands)
-        indices = aster.compute_indices(arrays)
-        res = aster.AsterResult(band_files=list(bands.values()))
-
-        idx_dir = aster_dir / "04_Index_Calculation"
-        for name, arr in indices.items():
-            out = idx_dir / out_name(f"ASTER_{name}")
-            aster.write_index_raster(arr, profile, out)
-            res.index_files.append(out)
-
-        # Threshold statistics basis: the licence-area subset (5 km buffer) per the geologist's
-        # 2026-07-07 decision (02-3) — matching how the reference outputs were thresholded on
-        # licence-clipped rasters. Thresholds apply full-scene (district context preserved).
-        if stats_aoi is not None:
-            stats_mask = aster.aoi_mask(stats_aoi, profile)
-            stats_basis = "5 km buffer AOI (licence-area subset)"
-        else:
-            stats_mask = None
-            stats_basis = "full scene (no Phase-01 buffer AOI found)"
-        binaries, score, stats = aster.score_targets(
-            indices, params=params, stats_mask=stats_mask, stats_basis=stats_basis
+        res = aster_support.process_support_scene(
+            hdf_wc,
+            aster_dir / "Calibrated_Support",
+            stats_aoi,
+            target_epsg=cfg.target_epsg,
+            data_prefix=cfg.data_prefix,
+            source_run_id=ctx.source_run_id_for("00"),
+            processing_run_id=ctx.run_id,
         )
-        res.stats_rows = stats
-        score_dir = aster_dir / "05_Score_Class_Binary"
-        for short, binary in binaries.items():
-            out = score_dir / out_name(f"ASTER_{short.capitalize()}_Anomaly_Binary")
-            aster.write_index_raster(binary, profile, out)
-            res.score_files.append(out)
-        # Named for what it measures, not for what it might mean. This phase produces support
-        # evidence: a weighted spectral score over ASTER indices. Calling the raster a porphyry
-        # target score, and 3,562 polygons "porphyry targets", asserts a deposit model that no
-        # remote-sensing product can establish - and a geologist opening the layer reads exactly
-        # what the filename says it is.
-        score_out = score_dir / out_name("ASTER_High_Alteration_Support_Score")
-        aster.write_index_raster(score, profile, score_out)
-        res.score_files.append(score_out)  # kept last: _do_aster reports it as THE output
-
-        # Methodology deliverable: the Low/Moderate/High class map that turns a continuous
-        # support score into something readable on a map.
-        class_out = score_dir / out_name("ASTER_Alteration_Support_Class")
-        aster.write_index_raster(aster.classify_support(score, params=params), profile, class_out)
-        res.score_files.insert(0, class_out)
-
-        gdf = aster.polygonize_targets(score, profile, params=params)
-        res.n_targets = len(gdf)
-        if len(gdf):
-            poly_out = score_dir / out_name("ASTER_High_Alteration_Support_Polygons", ext="gpkg")
-            vector_io.write_layer(gdf, poly_out, layer="aster_high_alteration_support")
-            res.polygon_file = poly_out
-            self._aster_extras.append(poly_out)
-
         reg = aster_dir / "06_QAQC" / f"{cfg.register_prefix}_ASTER_Anomaly_Threshold_Register.xlsx"
         registers.write_table_xlsx(
-            stats,
-            [
-                "component",
-                "index",
-                "weight",
-                "threshold_basis",
-                "mean",
-                "std",
-                "threshold",
-                "anomaly_pixels",
-                "valid_pixels",
-            ],
+            res.stats_rows,
+            list(dict.fromkeys(key for row in res.stats_rows for key in row)),
             reg,
             sheet_title="ASTER thresholds",
         )
-        self._aster_extras.append(reg)
-        self._outputs.extend(res.index_files + res.score_files)  # COGs (is_cog-checked in qaqc)
+        self._aster_extras.extend((reg, res.record_path))
+        if res.polygon_file is not None:
+            self._aster_extras.append(res.polygon_file)
+        self._outputs.extend(res.raster_outputs)
         return res
 
     # ------------------------------------------------------------------ #
@@ -1577,12 +1646,15 @@ class Phase02RemoteSensing(Phase):
     # ------------------------------------------------------------------ #
 
     def _primary_clipped_dem(self, dem_reproj_dir: Path) -> Path | None:
-        """The clipped ALOS-PALSAR 12.5 m DEM COG (the primary DEM for vector products)."""
-        if self._primary_dem_path is not None and self._primary_dem_path.is_file():
-            return self._primary_dem_path
-        # Fallback for a run that reused an earlier phase directory rather than producing one.
-        hits = sorted(dem_reproj_dir.glob("*DEM*Clip*_v01.tif"))
-        return hits[0] if hits else None
+        """The first current-run DEM whose own profile permits vector hydrology."""
+        return next(
+            (
+                product.path
+                for product in self._dem_products
+                if product.profile.vector_hydrology and product.path.is_file()
+            ),
+            None,
+        )
 
     def _do_hydrology(self, ctx: RunContext, dem_reproj_dir: Path, pdir: Path) -> None:
         """Contours + drainage network + watersheds from the clipped DEM (WhiteboxTools).
@@ -1593,83 +1665,124 @@ class Phase02RemoteSensing(Phase):
         import tempfile
 
         cfg = ctx.config
-        dem_cog = self._primary_clipped_dem(dem_reproj_dir)
-        if dem_cog is None:
-            self._hydrology_note = "skipped: clipped ALOS DEM not found"
+        products = [
+            product
+            for product in self._dem_products
+            if product.profile.vector_hydrology and product.path.is_file()
+        ]
+        if not products:
+            self._hydrology_note = "skipped: no current-run DEM profile permits vector hydrology"
             return
         wbt = hydrology.find_whitebox()
         if wbt is None:
             self._hydrology_note = "skipped: whitebox not installed (pip install whitebox)"
             return
         out_dir = pdir / "04_ALOS_ASTERGDEM_GlobalMapper_QGIS" / "05_Drainage_Watershed"
-        params = hydrology.HydrologyParams()
-        try:
-            with tempfile.TemporaryDirectory(prefix="wbt_") as tmp:
-                contours, streams, basins = hydrology.build_hydrology(
-                    dem_cog, Path(tmp), wbt=wbt, params=params
-                )
-        except Exception as exc:  # noqa: BLE001 - degrade to the note
-            ctx.logger.warning("hydrology chain failed: %s", exc)
-            self._hydrology_note = f"failed: {type(exc).__name__}: {str(exc)[:120]}"
-            return
         epsg = cfg.target_epsg
-        named = [
-            (contours, f"DEM_Contours_{int(params.contour_interval_m)}m", "contours"),
-            (streams, "DEM_Drainage_Network", "drainage_network"),
-            (basins, "DEM_Watersheds", "watersheds"),
-        ]
-        for gdf, desc, layer in named:
-            if not len(gdf):
-                continue
-            gdf["validation_status"] = SUPPORT_VALIDATION
-            gdf["limitation"] = SUPPORT_LIMITATION
-            out = out_dir / naming.data_name(
-                cfg.data_prefix, desc, crs_or_param=naming.epsg_tag(epsg), version=1, ext="gpkg"
+        notes, failures = [], []
+        for index, product in enumerate(products):
+            profile = product.profile
+            assert profile.contour_interval_m is not None
+            assert profile.stream_threshold_cells is not None
+            assert profile.minimum_basin_area_ha is not None
+            params = hydrology.HydrologyParams(
+                contour_interval_m=profile.contour_interval_m,
+                stream_threshold_cells=profile.stream_threshold_cells,
+                min_basin_area_ha=profile.minimum_basin_area_ha,
             )
-            vector_io.write_layer(gdf.to_crs(epsg=epsg), out, layer=layer)
-            self._vector_outputs.append(out)
+            try:
+                with tempfile.TemporaryDirectory(prefix="wbt_") as tmp:
+                    contours, streams, basins = hydrology.build_hydrology(
+                        product.path, Path(tmp), wbt=wbt, params=params
+                    )
+            except Exception as exc:  # noqa: BLE001 - retain independent DEM results
+                ctx.logger.warning(
+                    "hydrology chain failed for %s: %s", product.source_filename, exc
+                )
+                failures.append(
+                    f"{product.source_filename}: {type(exc).__name__}: {str(exc)[:120]}"
+                )
+                continue
+            source_prefix = (
+                ""
+                if index == 0
+                else f"{_output_desc(product.source_filename, cfg.data_prefix)}_Input{product.source_no}_"
+            )
+            named = [
+                (contours, f"DEM_Contours_{params.contour_interval_m:g}m", "contours"),
+                (streams, "DEM_Drainage_Network", "drainage_network"),
+                (basins, "DEM_Watersheds", "watersheds"),
+            ]
+            for gdf, desc, layer in named:
+                if not len(gdf):
+                    continue
+                for key, value in product.fields().items():
+                    gdf[key] = value
+                gdf["validation_status"] = SUPPORT_VALIDATION
+                gdf["limitation"] = SUPPORT_LIMITATION
+                out = out_dir / naming.data_name(
+                    cfg.data_prefix,
+                    f"{source_prefix}{desc}",
+                    crs_or_param=naming.epsg_tag(epsg),
+                    version=1,
+                    ext="gpkg",
+                )
+                vector_io.write_layer(gdf.to_crs(epsg=epsg), out, layer=layer)
+                self._vector_outputs.append(out)
+            notes.append(
+                f"{product.source_filename} [{profile.profile_id}]: {len(contours)} contour line(s) @ {params.contour_interval_m:g} m, "
+                f"{len(streams)} stream segment(s) (threshold {params.stream_threshold_cells} cells), {len(basins)} watershed(s)"
+            )
         self._hydrology_note = (
-            f"{len(contours)} contour line(s) @ {int(params.contour_interval_m)} m, "
-            f"{len(streams)} stream segment(s) (threshold "
-            f"{params.stream_threshold_cells} cells), {len(basins)} watershed(s)"
-        )
+            "failed: " + "; ".join(failures) + "; " if failures else ""
+        ) + "; ".join(notes)
 
     def _do_lineaments(self, ctx: RunContext, deriv_dir: Path) -> None:
-        """First-pass lineament draft from the ALOS multi-azimuth hillshades (Canny+Hough).
+        """Independent lineament drafts from each DEM's multi-azimuth hillshades.
 
         The output is a MACHINE DRAFT of an interpretive product — stamped for geologist
         review, never fed to scoring unreviewed. Degrades to a note without scikit-image.
         """
         cfg = ctx.config
-        shades = sorted(deriv_dir.glob("*Hillshade_Az*_v01.tif"))
-        if len(shades) < 2:
-            self._lineaments_note = "skipped: <2 ALOS azimuth hillshades found"
+        products = [product for product in self._dem_products if len(product.hillshades) >= 2]
+        if not products:
+            self._lineaments_note = "skipped: no current-run DEM has >=2 azimuth hillshades"
             return
-        try:
-            gdf = lineaments.extract_lineaments(shades)
-        except lineaments.LineamentError as exc:
-            self._lineaments_note = f"skipped: {exc}"
-            return
-        except Exception as exc:  # noqa: BLE001 - degrade to the note
-            ctx.logger.warning("lineament extraction failed: %s", exc)
-            self._lineaments_note = f"failed: {type(exc).__name__}: {str(exc)[:120]}"
-            return
-        if not len(gdf):
-            self._lineaments_note = "0 segments above the length threshold"
-            return
-        out = deriv_dir / naming.data_name(
-            cfg.data_prefix,
-            "DEM_Lineament_Draft",
-            crs_or_param=naming.epsg_tag(cfg.target_epsg),
-            version=1,
-            ext="gpkg",
-        )
-        vector_io.write_layer(gdf.to_crs(epsg=cfg.target_epsg), out, layer="lineament_draft")
-        self._vector_outputs.append(out)
-        self._lineaments_note = (
-            f"{len(gdf)} draft segment(s) from {len(shades)} azimuth hillshades "
-            "(machine draft — geologist review required)"
-        )
+        notes, skipped, failures = [], [], []
+        for product in products:
+            try:
+                gdf = lineaments.extract_lineaments(list(product.hillshades))
+            except lineaments.LineamentError as exc:
+                skipped.append(f"{product.source_filename}: {exc}")
+                continue
+            except Exception as exc:  # noqa: BLE001 - retain independent DEM results
+                ctx.logger.warning(
+                    "lineament extraction failed for %s: %s", product.source_filename, exc
+                )
+                failures.append(
+                    f"{product.source_filename}: {type(exc).__name__}: {str(exc)[:120]}"
+                )
+                continue
+            if len(gdf):
+                for key, value in product.fields().items():
+                    gdf[key] = value
+                out = deriv_dir / naming.data_name(
+                    cfg.data_prefix,
+                    f"{_output_desc(product.source_filename, cfg.data_prefix)}_Input{product.source_no}_DEM_Lineament_Draft",
+                    crs_or_param=naming.epsg_tag(cfg.target_epsg),
+                    version=1,
+                    ext="gpkg",
+                )
+                vector_io.write_layer(
+                    gdf.to_crs(epsg=cfg.target_epsg), out, layer="lineament_draft"
+                )
+                self._vector_outputs.append(out)
+            notes.append(
+                f"{product.source_filename}: {len(gdf)} draft segment(s) from {len(product.hillshades)} azimuth hillshades "
+                "(machine draft — geologist review required)"
+            )
+        prefix = "failed: " if failures else "skipped: " if not notes and skipped else ""
+        self._lineaments_note = prefix + "; ".join([*failures, *notes, *skipped])
 
     def _note_row(self, ctx: RunContext, rec, action: str) -> dict[str, object]:
         row = self._base_row(
@@ -1688,33 +1801,12 @@ class Phase02RemoteSensing(Phase):
     # ------------------------------------------------------------------ #
 
     def _write_method_notes(self, ctx: RunContext, pdir: Path) -> tuple[Path, ...]:
-        prefix = f"{ctx.config.project.project_code}_{ctx.config.project.name}"
-        notes = {
-            pdir
-            / "01_Sentinel2_SNAP13"
-            / "04_Indices"
-            / f"{prefix}_Sentinel2_Method_Note.md": _SENTINEL_NOTE,
-            pdir
-            / "02_ASTER_Workflow_v5"
-            / "04_Index_Calculation"
-            / f"{prefix}_ASTER_Method_Note.md": _ASTER_NOTE,
-            pdir
-            / "03_KOMPSAT2_ILWIS368_QGIS"
-            / "04_Orthorectification"
-            / f"{prefix}_KOMPSAT2_Method_Note.md": _KOMPSAT_NOTE,
-            pdir
-            / "04_ALOS_ASTERGDEM_GlobalMapper_QGIS"
-            / "05_Drainage_Watershed"
-            / f"{prefix}_Drainage_Watershed_Contour_Method_Note.md": _HYDRO_NOTE,
-            pdir
-            / "05_Basemap_Google_HighRes"
-            / "03_QAQC"
-            / f"{prefix}_Basemap_Interpretation_Method_Note.md": _BASEMAP_NOTE,
-        }
-        for path, text in notes.items():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
-        return tuple(sorted(notes))
+        return remote_sensing_project.write_method_notes(
+            pdir,
+            project_prefix=f"{ctx.config.project.project_code}_{ctx.config.project.name}",
+            epsg=ctx.config.target_epsg,
+            sentinel_resolution_m=load_phase02_processing_contract().supplementary_sentinel_safe.target_resolution_m,
+        )
 
     # ------------------------------------------------------------------ #
 
@@ -1729,7 +1821,7 @@ class Phase02RemoteSensing(Phase):
             )
             return report
 
-        any_fail = any(r.get("decision") == "Fail" for r in self._rows)
+        any_fail = self._failed > 0 or any(r.get("decision") == "Fail" for r in self._rows)
         # Producing nothing is not the same as nothing going wrong. This item read the failure
         # count alone, so a phase that routed no raster at all passed it: the register's
         # processing_role column was never parsed, Sant reprojected zero rasters across several
@@ -1743,7 +1835,7 @@ class Phase02RemoteSensing(Phase):
         else:
             decision = Decision.PASS
         note = (
-            f"{self._reprojected} reprojected/clipped; {self._skipped} skipped (no overlap); "
+            f"{self._reprojected} normalized raster input(s); {self._skipped} skipped (no overlap); "
             f"{self._failed} failed."
         )
         if produced_nothing:
@@ -1754,7 +1846,7 @@ class Phase02RemoteSensing(Phase):
         elif self._raster_candidates == 0:
             note = "the register routes no raster to this phase."
         report.add(
-            f"Rasters reprojected/clipped to EPSG:{ctx.config.target_epsg} (per-product buffer)",
+            "Rasters normalized on declared native or configured processing grids",
             RECORDED_ACCEPTANCE,
             decision=decision,
             note=note,
@@ -1783,12 +1875,11 @@ class Phase02RemoteSensing(Phase):
             + (f" Flow notes: {'; '.join(self._flow_skips)}." if self._flow_skips else ""),
         )
         report.add(
-            "ASTER alteration indices + porphyry target score produced (frozen support chain)",
+            "ASTER calibrated spectral-support products produced",
             RECORDED_ACCEPTANCE,
             decision=Decision.PASS if self._aster_processed else Decision.NA,
             note=(
-                f"7 ratio indices, mean+1.5σ binaries (licence-subset stats basis), weighted "
-                f"target score, {self._aster_targets} target polygon(s); thresholds logged."
+                self._aster_processing_note
                 if self._aster_processed
                 else "Method-note fallback (no HDF4-capable GDAL, or extraction failed) — "
                 "acceptable: ASTER is support evidence."
@@ -1798,7 +1889,13 @@ class Phase02RemoteSensing(Phase):
         # Sant arrives with alteration indices already computed elsewhere: there is no granule to
         # establish readiness over, and reporting that absence as a failure would block a phase
         # that has nothing left to do.
-        aster_primary_registered = any(_is_aster_primary_source(rec) for rec in self.records(ctx))
+        aster_primary_registered = any(
+            _processing_role(
+                rec, legacy_numbering=ctx.config.input_register.phase_binding == "pinned"
+            )
+            == "aster-granule"
+            for rec in self.records(ctx)
+        )
         if not aster_primary_registered:
             report.add(
                 "ASTER exact-source technical readiness recorded",
@@ -1868,97 +1965,6 @@ class Phase02RemoteSensing(Phase):
             note=self._kompsat_processing_note or "Processing was not attempted.",
         )
         return report
-
-
-# --------------------------------------------------------------------------- #
-# method-note bodies
-# --------------------------------------------------------------------------- #
-
-_SUPPORT_FOOTER = (
-    "\n\n> **validation_status:** Support evidence only.  \n"
-    "> **limitation:** Not ore proof; requires field/lab validation.\n"
-)
-
-_SENTINEL_NOTE = (
-    "# Phase 02 — Sentinel-2 indices/masks/composites\n\n"
-    "Registered inputs #74/#77/#78 remain integrity-bound received composites/ratios and are\n"
-    "reprojected and clipped to the adopted 1 km context. When Phase 00 also contains exactly one\n"
-    "supplementary L2A `.SAFE.zip`, the pipeline binds its SHA-256, reads the BOA scale/offsets,\n"
-    "aligns B02–B12 and SCL to a 10 m EPSG:32647 grid, clips to the same 1 km AOI, and writes the\n"
-    "products below as COGs. A missing SAFE source leaves the received-derivative branch intact.\n\n"
-    "Formulas (EPSG:32647, 10 m, bilinear):\n"
-    "- NDVI = (B08 − B04) / (B08 + B04); vegetation mask NDVI > 0.3\n"
-    "- NDWI = (B03 − B08) / (B03 + B08); water mask NDWI > 0.2\n"
-    "- shadow/dark mask: B04 < 0.05 (reflectance) or < 500 (DN scale)\n"
-    "- usable-pixel mask = (VegetationMask==0) AND (WaterShadowMask==0)\n"
-    "- Natural RGB = B04/B03/B02; Geology RGB = B12/B08/B03; FalseColor = B08/B04/B03\n"
-    "- lithology index stack = ratios B11/B12, B08/B11, B04/B03\n"
-    "- alteration indices: iron-oxide B04/B02, ferric B11/B08, clay/SWIR B11/B12,\n"
-    "  ferrous B12/B08, brightness (B02+B03+B04)/3\n" + _SUPPORT_FOOTER
-)
-
-_ASTER_NOTE = (
-    "# Phase 02 — ASTER L1B alteration processing (frozen support-evidence chain)\n\n"
-    "The implemented processing sequence uses\n"
-    "11 swath\n"
-    "bands (VNIR/SWIR/TIR) GCP-warped to EPSG:32647 via an HDF4-capable `gdalwarp`\n"
-    "(QGIS-bundled; `MINING_PIPELINE_GDAL_BIN` overrides discovery), aligned to the 30 m SWIR grid\n"
-    "(bilinear), then:\n\n"
-    "- **Frozen indices:** Ferric_Iron=B02/B01 · Clay_AlOH=B05/B06 (≡ Sericite/\n"
-    "  Illite) · Advanced_Argillic=B04/B06 · Chlorite_Epidote_MgOH=B07/B08 (≡ Carbonate/\n"
-    "  Mg-OH) · Silica=B13/B12 · Quartz_Rich=B14/B12 · NDVI=(B3N−B02)/(B3N+B02)\n"
-    "- **Anomaly binaries:** index > mean + 1.5·σ with the statistics computed on the\n"
-    "  **licence-area subset (5 km buffer AOI)**\n"
-    "  and the threshold applied full-scene (thresholds + basis logged in the\n"
-    "  `ASTER_Anomaly_Threshold_Register`).\n"
-    "- **Porphyry target score:** 2·clay + ferric + chlorite + silica (0–5); **target\n"
-    "  polygons** = score ≥ 3, area ≥ 0.5 ha; confidence High ≥ 5 / Moderate 3–4.\n\n"
-    "Without an HDF4-capable GDAL the chain degrades to this note (install QGIS or set\n"
-    "`MINING_PIPELINE_GDAL_BIN`).\n\n" + _SUPPORT_FOOTER
-)
-
-_KOMPSAT_NOTE = (
-    "# Phase 02 — KOMPSAT-2 orthorectification & pan-sharpening\n\n"
-    "The pipeline hashes the five registered parent images and every `.txt`, `.rpc` and `.eph`\n"
-    "sidecar, validates the embedded RPC and L1G metadata, and uses the registered ALOS-PALSAR\n"
-    "DEM for RPC terrain correction onto the exact Phase 01 licence-plus-1-km AOI. Band identity:\n"
-    "PN=PAN, M1=Green, M2=Blue, M3=NIR, M4=Red. Steps: ortho each band → EPSG:32647; MS band\n"
-    "stack (B1=Blue,B2=Green,B3=Red,B4=NIR); true-colour (R/G/B = Red/Green/Blue); false-colour\n"
-    "(NIR/Red/Green); NDVI = (NIR − Red)/(NIR + Red); Brovey RGB pan-sharpen → orthobasemap;\n"
-    "Canny/Hough lineament candidates → review GeoPackage. Outcrop, access-track and disturbance\n"
-    "layers stay empty until an evidence-based interpretation supplies them. The registered EULA\n"
-    "remains absent; processing stays local and excludes provider egress and\n"
-    "external publication. Keep .rpc/.eph/.txt with their parent.\n" + _SUPPORT_FOOTER
-)
-
-_HYDRO_NOTE = (
-    "# Phase 02 — Contour / drainage network / watershed (computed)\n\n"
-    "The pipeline produces the raster terrain derivatives (multi-azimuth hillshade, slope,\n"
-    "aspect, TRI, profile/plan curvature, flow-accumulation) in 04_Terrain_Derivatives, and the\n"
-    "**vector** products below from the clipped ALOS-PALSAR 12.5 m DEM using WhiteboxTools:\n\n"
-    "- Contour (gpkg): interval 20 m, attribute `HEIGHT`.\n"
-    "- Drainage network (gpkg): FillDepressions → D8Pointer → D8FlowAccumulation →\n"
-    "  ExtractStreams (threshold 1000 cells at 12.5 m) → RasterStreamsToVector.\n"
-    "- Watershed / catchments (gpkg): Subbasins, one catchment per stream link, slivers below\n"
-    "  25 ha dropped. Subbasins rather than Basins: on a clipped DEM the latter returns a single\n"
-    "  catchment covering nearly the whole clip, which cannot localize a stream-sediment anomaly.\n"
-    "  Pour points are not produced.\n\n"
-    "The DEM is cast to float32 with nodata -9999 before filling. As delivered it is int16 with\n"
-    "nodata 32767 and roughly a third of its bounding box nodata, which WhiteboxTools read as\n"
-    "terrain: the ground became one walled depression, filling flooded it, and every product\n"
-    "downstream of the fill was wrong. A range check on the filled surface now fails the phase\n"
-    "rather than shipping that.\n"
-    "Used in Phase 8 stream-sediment / heavy-mineral follow-up.\n" + _SUPPORT_FOOTER
-)
-
-_BASEMAP_NOTE = (
-    "# Phase 02 — Google / high-resolution basemap interpretation (orchestrated)\n\n"
-    "The pipeline reprojects #75 (2.4 m, WGS84→EPSG:32647) and reprojects+clips #76 (0.15 m,\n"
-    "EPSG:3857→EPSG:32647, licence + 1 km) as COGs in 02_Reproject_Clip. Manual digitising on\n"
-    "the high-res basemap produces (EPSG:32647 gpkg): field-access tracks, outcrop-visibility\n"
-    "zones, old-workings/disturbance, road/track mapping — for field access & route planning.\n"
-    + _SUPPORT_FOOTER
-)
 
 
 PHASE = Phase02RemoteSensing

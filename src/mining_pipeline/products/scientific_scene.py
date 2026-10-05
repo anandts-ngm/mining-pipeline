@@ -20,7 +20,7 @@ from mining_pipeline.core.spatial.model_surfaces import decode_surface, triangle
 SCENE_SCHEMA = "scientific-scene/1"
 
 
-def _known_crs(value):
+def _known_declaration(value):
     if isinstance(value, str) and value.strip().casefold() in {
         "unknown",
         "unrecorded",
@@ -81,9 +81,9 @@ def scene_body_context(body: Mapping, *, epsg: int) -> dict:
     source_epsg = body.get("crs_epsg", body.get("epsg"))
     metadata = copy.deepcopy(body.get("scientific_metadata") or {})
     source_epsg = (
-        _known_crs(metadata.get("processing_crs"))
-        or _known_crs(metadata.get("crs_epsg"))
-        or _known_crs(source_epsg)
+        _known_declaration(metadata.get("processing_crs"))
+        or _known_declaration(metadata.get("crs_epsg"))
+        or _known_declaration(source_epsg)
     )
     if source_epsg is not None and CRS.from_user_input(source_epsg) != CRS.from_epsg(epsg):
         raise ValueError("scene body and scene coordinate systems differ")
@@ -103,7 +103,7 @@ def scene_body_context(body: Mapping, *, epsg: int) -> dict:
         or (support.decision_basis if excluded else None),
         "scientific_metadata": metadata,
         "source_crs_state": "declared"
-        if _known_crs(metadata.get("source_crs", body.get("crs_epsg", body.get("epsg"))))
+        if _known_declaration(metadata.get("source_crs", body.get("crs_epsg", body.get("epsg"))))
         is not None
         else "unrecorded",
         "processing_crs_state": "declared" if source_epsg is not None else "unrecorded",
@@ -163,10 +163,19 @@ def scene_body_context(body: Mapping, *, epsg: int) -> dict:
             )
         pending = False
         if quantity is not None:
+            field = body.get("quantity_field")
+            if field is not None and quantity["field"] is not None and field != quantity["field"]:
+                raise ValueError("scene quantity field disagrees with its canonical quantity field")
             result["quantity_calibration"] = copy.deepcopy(quantity)
             pending = (
                 quantity["calibration_scale"] is not None and not quantity["calibration_applied"]
             )
+            unit = _known_declaration(body.get("unit"))
+            expected_units = {quantity["unit"]} - {None}
+            if pending and quantity["source_unit"] is not None:
+                expected_units.add(quantity["source_unit"])
+            if unit is not None and expected_units and str(unit).strip() not in expected_units:
+                raise ValueError("scene quantity unit disagrees with its canonical quantity unit")
             result["calibration_state"] = (
                 "pending"
                 if pending
@@ -174,6 +183,12 @@ def scene_body_context(body: Mapping, *, epsg: int) -> dict:
                 if quantity["calibration_applied"]
                 else "unrecorded"
             )
+        elif (
+            quantities
+            and body.get("quantity_field") is not None
+            and all(item["field"] is not None for item in quantities)
+        ):
+            raise ValueError("scene quantity field is absent from its canonical quantity fields")
         quality = manifest["quality"]
         reasons = []
         if quality["decision_qualification"] != "eligible":

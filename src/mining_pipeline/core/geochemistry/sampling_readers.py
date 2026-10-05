@@ -91,7 +91,7 @@ _CSV_JOURNAL_COLUMNS: dict[str, str] = {
 
 def _header_row(frame, marker: str) -> int:
     for index in range(min(8, len(frame))):
-        if any(str(value).strip() == marker for value in frame.iloc[index]):
+        if any(str(value).strip().casefold() == marker.casefold() for value in frame.iloc[index]):
             return index
     raise RockSamplingError(f"no header row carries {marker!r} in the first eight rows")
 
@@ -109,7 +109,16 @@ def _read_sampling_journal(path: str | Path):
     path = Path(path)
     if path.suffix.casefold() == ".csv":
         try:
-            raw = pd.read_csv(path, low_memory=False)
+            headers = pd.read_csv(path, nrows=0).columns
+            identifiers = [name for name in headers if str(name).strip().casefold() == "sample_id"]
+            raw = pd.read_csv(
+                path,
+                low_memory=False,
+                converters={
+                    name: lambda value: str(value) if str(value).strip() else None
+                    for name in identifiers
+                },
+            )
         except (OSError, UnicodeError, pd.errors.ParserError) as exc:
             raise RockSamplingError(f"{path.name} is not a readable CSV journal") from exc
         available = {str(column).strip().casefold(): column for column in raw.columns}
@@ -149,34 +158,51 @@ def _read_sampling_journal(path: str | Path):
         journal["control_kind"] = journal["qa_qc"].map(lambda value: classify_reading(value).value)
         return journal.reset_index(drop=True)
     try:
-        with pd.ExcelFile(path) as workbook:
-            available = set(workbook.sheet_names)
+        workbook = pd.ExcelFile(path)
     except (OSError, ValueError) as exc:
         raise RockSamplingError(f"{path.name} is not a readable workbook") from exc
-    selected = [item for item in _JOURNAL_SHEETS if item[0] in available]
-    if not selected:
-        selected = [item for item in _JOURNAL_SHEET_ALIASES if item[0] in available]
-    if not selected:
-        expected = ", ".join(
-            repr(sheet) for sheet, _ in (*_JOURNAL_SHEETS, *_JOURNAL_SHEET_ALIASES)
-        )
-        raise RockSamplingError(f"{path.name} has none of the sampling sheets {expected}")
+    with workbook:
+        available = set(workbook.sheet_names)
+        selected = [item for item in _JOURNAL_SHEETS if item[0] in available]
+        if not selected:
+            selected = [item for item in _JOURNAL_SHEET_ALIASES if item[0] in available]
+        if not selected:
+            expected = ", ".join(
+                repr(sheet) for sheet, _ in (*_JOURNAL_SHEETS, *_JOURNAL_SHEET_ALIASES)
+            )
+            raise RockSamplingError(f"{path.name} has none of the sampling sheets {expected}")
 
-    frames = []
-    for sheet, default_mode in selected:
-        raw = pd.read_excel(path, sheet_name=sheet, header=None)
-        header = _header_row(raw, "Master Sample ID")
-        frame = pd.read_excel(path, sheet_name=sheet, header=header)
-        frame = frame[[c for c in frame.columns if str(c) in _JOURNAL_COLUMNS]]
-        frame = frame.rename(columns={c: _JOURNAL_COLUMNS[str(c)] for c in frame.columns})
-        frame["source_record"] = frame.index + header + 2
-        frame = frame.dropna(subset=["sample_id_raw"])
-        for column in _JOURNAL_COLUMNS.values():
-            if column not in frame.columns:
-                frame[column] = None
-        frame["mode"] = frame["mode"].fillna(default_mode)
-        frame["source_sheet"] = sheet
-        frames.append(frame)
+        frames = []
+        aliases = {name.casefold(): target for name, target in _JOURNAL_COLUMNS.items()}
+        for sheet, default_mode in selected:
+            raw = workbook.parse(sheet_name=sheet, header=None)
+            header = _header_row(raw, "Master Sample ID")
+            frame = workbook.parse(sheet_name=sheet, header=header)
+            columns = {
+                name: aliases[str(name).strip().casefold()]
+                for name in frame.columns
+                if str(name).strip().casefold() in aliases
+            }
+            identifiers = [name for name, target in columns.items() if target == "sample_id_raw"]
+            # Measurement NA handling must not erase literal sample names such as NA or NULL.
+            lexical = workbook.parse(
+                sheet_name=sheet,
+                header=header,
+                usecols=identifiers,
+                keep_default_na=False,
+                dtype=str,
+            )
+            for name in lexical:
+                frame[name] = lexical[name].map(lambda value: value if str(value).strip() else None)
+            frame = frame[list(columns)].rename(columns=columns)
+            frame["source_record"] = frame.index + header + 2
+            frame = frame.dropna(subset=["sample_id_raw"])
+            for column in _JOURNAL_COLUMNS.values():
+                if column not in frame.columns:
+                    frame[column] = None
+            frame["mode"] = frame["mode"].fillna(default_mode)
+            frame["source_sheet"] = sheet
+            frames.append(frame)
     journal = pd.concat(frames, ignore_index=True)
     for column in _NUMERIC:
         journal[column] = pd.to_numeric(journal[column], errors="coerce")

@@ -207,24 +207,7 @@ def phase_input_candidates(
             )
         )
     elif phase.id == "11":
-        phase11_root = config.phase11_magnetic_root
-        has_native = bool(
-            phase11_root
-            and phase11_root.is_dir()
-            and next(iter(phase11_root.rglob("*.magdata")), None)
-        )
-        candidates.extend(
-            _directory_candidates(
-                "phase11_magnetics",
-                config.phase11_magnetic_root,
-                selected=lambda path: _phase11_magnetic_input(path, has_native, phase11_root),
-                considered=lambda path: (
-                    path.suffix.casefold()
-                    in {".magdata", ".bas", ".csv", ".txt", ".parquet", ".gdb"}
-                ),
-                selection_reason="Phase 10 TMI support or regenerable converter export",
-            )
-        )
+        candidates.extend(_phase11_candidates(config, register))
     if phase.id == "99" and config.phase99_drone_results_root is not None:
         from mining_pipeline.engine.publication.results_view import verify_results_view
 
@@ -237,39 +220,188 @@ def phase_input_candidates(
     return tuple(candidates)
 
 
-def _phase11_magnetic_input(path: Path, has_native: bool, root: Path | None) -> bool:
-    if processed_geophysics.is_ddip_inversion(path) or processed_geophysics.is_ip_database(path):
-        return True
-    suffix = path.suffix.casefold()
-    if suffix == ".magdata":
-        return True
-    relative = (
-        path.relative_to(root).as_posix().casefold()
-        if root is not None and path.is_relative_to(root)
-        else path.name.casefold()
+def _dependency_candidates(
+    source_key: str, path: Path, *, components: tuple[Path, ...] | None = None
+) -> list[InputCandidate]:
+    from mining_pipeline.core.datasets.files import dataset_files
+    from mining_pipeline.core.spatial.sidecars import find_sidecars
+
+    return [
+        candidate
+        for member in dict.fromkeys(
+            (*(components if components is not None else dataset_files(path)), *find_sidecars(path))
+        )
+        for candidate in _exact_candidate(source_key, member)
+    ]
+
+
+def _phase11_candidates(config: ProjectConfig, register: list[InputRecord]) -> list[InputCandidate]:
+    from mining_pipeline.core.interpretation import delivered_vectors
+    from mining_pipeline.core.magnetics import acquisition, constraints, normalization
+    from mining_pipeline.phases.phase11_followup import _has_native_magnetic_campaign
+
+    roots = config.phase11_magnetic_roots
+    available = tuple(root for root in roots if root.is_dir())
+    native = (
+        bool(available)
+        and all(root.is_dir() for root in roots)
+        and any(_has_native_magnetic_campaign(root) for root in available)
     )
-    if suffix == ".bas" or any(
-        token in relative
-        for token in (
-            "base",
-            "diurnal",
-            "compensation",
-            "calibration",
-            "vendor_comp",
-            "heading_comp",
-            "navigation",
-            "trajectory",
-            "rtk",
-            "ppk",
+    selected: set[Path] = set()
+    candidates: list[InputCandidate] = []
+    if native:
+        campaign = acquisition.discover_campaign(roots)
+        for path in (
+            *campaign.consumed,
+            *constraints.discover_constraints(roots),
+            *delivered_vectors.discover_delivered_vectors(roots),
+        ):
+            components = normalization.source_components(path) if path in campaign.survey else None
+            dependencies = _dependency_candidates("phase11_magnetics", path, components=components)
+            selected.update(item.path.resolve() for item in dependencies if item.path is not None)
+            candidates.extend(item for item in dependencies if item.status is InputStatus.MISSING)
+        candidates.extend(_phase11_registered_candidates(config, register))
+        candidates.extend(_phase11_historical_candidates(config, roots))
+        candidates.extend(_phase11_ip_candidates(roots, "phase11_magnetics_ip"))
+    if available and roots[0].is_dir():
+        selected.update(
+            path.resolve()
+            for path in paths.iter_file_paths(roots[0])
+            if processed_geophysics.is_ddip_inversion(path)
+            or processed_geophysics.is_ip_database(path)
+        )
+    considered = {
+        ".magdata",
+        ".bas",
+        ".csv",
+        ".txt",
+        ".parquet",
+        ".gdb",
+        ".shp",
+        ".gpkg",
+        ".geojson",
+        ".pdf",
+        ".docx",
+        ".xls",
+        ".xlsx",
+    }
+    for index, root in enumerate(roots or (None,), start=1):
+        candidates.extend(
+            _directory_candidates(
+                "phase11_magnetics" if index == 1 else f"phase11_magnetics:{index}",
+                root,
+                selected=lambda path: path.resolve() in selected,
+                considered=lambda path: (
+                    path.suffix.casefold() in considered or path.resolve() in selected
+                ),
+                selection_reason="not selected by Phase 11 campaign or processed-support consumers",
+            )
+        )
+    candidates.extend(_phase11_ip_candidates(config.phase11_ip_roots, "phase11_ip"))
+    return candidates
+
+
+def _phase11_ip_candidates(roots: tuple[Path, ...], source_key: str) -> list[InputCandidate]:
+    from mining_pipeline.core import ip_survey
+
+    available = tuple(root for root in roots if root.is_dir())
+    selected = {
+        path.resolve()
+        for delivery in ip_survey.discover_ip_lines(available)
+        for path in delivery.source_files
+    }
+    candidates = []
+    for index, root in enumerate(roots, start=1):
+        candidates.extend(
+            _directory_candidates(
+                f"{source_key}:{index}",
+                root,
+                selected=lambda path: path.resolve() in selected,
+                considered=lambda path: (
+                    path.suffix.casefold()
+                    in {".xls", ".xlsx", ".shp", ".txt", ".bin", ".jpg", ".jpeg", ".png"}
+                    or path.resolve() in selected
+                ),
+                selection_reason="not selected by the station-located IP delivery consumer",
+            )
+        )
+    return candidates
+
+
+def _phase11_registered_candidates(
+    config: ProjectConfig, register: list[InputRecord]
+) -> list[InputCandidate]:
+    from mining_pipeline.products import magnetic_atlas
+
+    support = [record for record in register if record.no == config.boundary.input_no]
+    dem = next(
+        (
+            record
+            for record in register
+            if "alos" in record.filename.casefold()
+            and "dem" in record.filename.casefold()
+            and record.filename.casefold().endswith((".tif", ".tiff"))
+        ),
+        None,
+    )
+    if dem is not None:
+        support.append(dem)
+    candidates: list[InputCandidate] = []
+    if not any(record.no == config.boundary.input_no for record in support):
+        candidates.append(
+            InputCandidate(
+                source_key="phase11_registered_boundary",
+                configured_path=f"register input #{config.boundary.input_no}",
+                status=InputStatus.MISSING,
+                reason="configured magnetic boundary is absent from the input register",
+            )
+        )
+    for record in support:
+        path = raw_guard.resolve_registered_input(config.raw_root, record)
+        source_key = f"phase11_registered_support:{record.no:03d}"
+        if path is None:
+            configured = config.raw_root / (record.relative_path or record.filename)
+            candidates.extend(_exact_candidate(source_key, configured))
+        else:
+            candidates.extend(_dependency_candidates(source_key, path))
+    context = magnetic_atlas.resolve_atlas_context_for_config(config, register)
+    for path in dict.fromkeys(
+        (
+            *([context.dem] if context.dem is not None else []),
+            *([context.basemap] if context.basemap is not None else []),
+            *(path for _, path in (*context.composites, *context.rasters)),
+            *(vector.path for vector in context.vectors if vector.path is not None),
         )
     ):
-        return suffix in {".bas", ".csv", ".txt", ".parquet"}
-    return (
-        not has_native
-        and suffix in {".csv", ".txt", ".parquet"}
-        and not processed_geophysics.is_tmi_export(path)
-        and not any(token in path.stem.casefold() for token in ("_10hz", "_100hz", "_1000hz"))
+        candidates.extend(_dependency_candidates("phase11_atlas_context", path))
+    return candidates
+
+
+def _phase11_historical_candidates(
+    config: ProjectConfig, roots: tuple[Path, ...]
+) -> list[InputCandidate]:
+    from mining_pipeline.core.drilling import historical_workings
+
+    selection = historical_workings.configured_historical_sources(config)
+    found = historical_workings.discover_sources(
+        (*roots, *selection.roots), registered_sources=selection.records
     )
+    candidates = _exact_candidate("phase11_historical_register", config.register_path)
+    for items in found.values():
+        for item in items:
+            path = item[0] if isinstance(item, tuple) else item
+            candidates.extend(_dependency_candidates("phase11_historical", Path(path)))
+    for record in selection.records:
+        if record["resolution_status"] != "resolved":
+            candidates.append(
+                InputCandidate(
+                    source_key=f"phase11_historical:{record['input_record']['no']:03d}",
+                    configured_path=record.get("expected_path", record["file"]),
+                    status=InputStatus.MISSING,
+                    reason=record["diagnostic"],
+                )
+            )
+    return candidates
 
 
 def _registered_raw_candidates(

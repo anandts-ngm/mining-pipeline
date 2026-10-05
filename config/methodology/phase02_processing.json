@@ -1,5 +1,5 @@
 {
-  "format_version": "1.4.0",
+  "format_version": "1.5.0",
   "phase_id": "02",
   "policy_status": "adopted-support-evidence-contract",
   "scientific_use": "support-evidence-only",
@@ -71,6 +71,9 @@
       "profile_id": "alos-palsar-12p5m-support-v1",
       "input_number": 12,
       "nominal_resolution_m": 12.5,
+      "native_resolution_m": null,
+      "vertical_datum": "unknown",
+      "source_qualification": "12.5 m is delivered raster spacing, not established native terrain resolution. An ASF RTC auxiliary DEM may be resampled SRTM/NED and ellipsoidal; the actual supplied DEM source and vertical datum require their own metadata.",
       "clip_buffer_m": 5000,
       "raster_derivatives": true,
       "vector_hydrology": true,
@@ -84,6 +87,9 @@
       "profile_id": "aster-gdem-30m-support-v1",
       "input_number": 9,
       "nominal_resolution_m": 30.0,
+      "native_resolution_m": null,
+      "vertical_datum": "unknown",
+      "source_qualification": "Registered ASTER GDEM support raster; native terrain support and vertical datum are not established by grid spacing alone.",
       "clip_buffer_m": 5000,
       "raster_derivatives": true,
       "vector_hydrology": false,
@@ -92,6 +98,22 @@
       "stream_threshold_cells": null,
       "minimum_basin_area_ha": null,
       "rationale": "Retain ASTER GDEM as a secondary raster-terrain comparison; the current pipeline does not derive the authoritative vector hydrology package from it."
+    },
+    {
+      "profile_id": "generic-dem-support-v1",
+      "input_number": null,
+      "nominal_resolution_m": null,
+      "native_resolution_m": null,
+      "vertical_datum": "unknown",
+      "source_qualification": "Received elevation support. Sensor identity, native terrain resolution and vertical datum remain unverified unless source metadata declares them; no ALOS or ASTER identity is inferred from another area's input numbers.",
+      "clip_buffer_m": 5000,
+      "raster_derivatives": true,
+      "vector_hydrology": true,
+      "sink_treatment": "fill-depressions",
+      "contour_interval_m": 20.0,
+      "stream_threshold_cells": 1000,
+      "minimum_basin_area_ha": 25.0,
+      "rationale": "Explicit support-only processing defaults for role-driven elevation inputs without a declared sensor-specific profile; derived products retain each source separately."
     }
   ],
   "parameter_policy": [

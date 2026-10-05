@@ -49,6 +49,13 @@ def test_installed_wheel_loads_packaged_methodology(tmp_path: Path, color: bool)
         "mining_pipeline/products/qgis_profile.py",
         "mining_pipeline/core/interpretation/deposit_models.py",
         "mining_pipeline/core/datasets/fingerprints.py",
+        "mining_pipeline/core/datasets/scientific_contract.py",
+        "mining_pipeline/core/remote_sensing/satellite_catalog.py",
+        "mining_pipeline/core/remote_sensing/landsat.py",
+        "mining_pipeline/core/remote_sensing/aster_support.py",
+        "mining_pipeline/products/scientific_scene.py",
+        "mining_pipeline/products/scene_browser.py",
+        "mining_pipeline/products/scene_native.py",
         "mining_pipeline/core/interpretation/prospect_scoring.py",
         "mining_pipeline/readiness_cli.py",
         "mining_pipeline/products/scene_inspection.js",
@@ -150,12 +157,26 @@ assert '--source' in unstyle(normalization_help.output), normalization_help.outp
 domain_help = CliRunner().invoke(entry.load(), ['normalize', '--help'], color={color!r})
 assert domain_help.exit_code == 0, domain_help.output
 assert 'ground-magnetics' in unstyle(domain_help.output), domain_help.output
-from mining_pipeline.core.geochemistry.normalization import normalize_sampling
+from mining_pipeline.core.geochemistry.normalization import normalize_sampling, sampling_scientific_contract
+from mining_pipeline.core.datasets.scientific_contract import ScientificPrerequisiteError
 sample_source = Path('sampling.csv')
-sample_source.write_text('sample_id,easting,northing\\nA-1,500000,5100000\\n', encoding='utf8')
+sample_source.write_text('sample_id,easting,northing\\n001,500000,5100000\\n', encoding='utf8')
 normalized = normalize_sampling(sample_source, cache_root=Path('normalized'))
-assert normalized.tables['samples'].iloc[0].sample_id == 'A-1'
+assert normalized.tables['samples'].iloc[0].sample_id == '001'
 assert normalize_sampling(sample_source, cache_root=Path('normalized')).cache_reused
+scientific_contract = sampling_scientific_contract(normalized)
+assert scientific_contract.evidence_kind == 'observation'
+assert scientific_contract.spatial.processing_crs is None
+assert scientific_contract.original_record_locators[0].fields == ('source_sheet', 'source_record')
+try:
+    scientific_contract.require_spatial(horizontal=True)
+except ScientificPrerequisiteError:
+    pass
+else:
+    raise AssertionError('Undeclared sample coordinates acquired an authoritative CRS')
+from mining_pipeline.core.remote_sensing.satellite_catalog import get_product
+assert get_product('SENTINEL_2', 'L2A').measured_regions == ('VNIR', 'SWIR')
+assert get_product('LANDSAT_8', 'C2_L2SP') is not None
 profile_help = CliRunner().invoke(entry.load(), ['interpret', 'qgis-profile', '--help'], color={color!r})
 assert profile_help.exit_code == 0, profile_help.output
 assert '--spec' in unstyle(profile_help.output), profile_help.output

@@ -162,6 +162,23 @@ def load_inventory_record(path: Path) -> KompsatBundleInventoryRecord:
     return KompsatBundleInventoryRecord.model_validate_json(Path(path).read_text(encoding="utf-8"))
 
 
+class KompsatBandCalibration(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+    role: Literal["BLUE", "GREEN", "RED", "NIR"]
+    gain: float = Field(gt=0)
+    offset: float
+    basis: Literal["toa_reflectance", "surface_reflectance"]
+    reference: str = Field(min_length=1)
+
+    @field_validator("reference")
+    @classmethod
+    def _reference_is_meaningful(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("reflectance calibration requires a source reference")
+        return value
+
+
 class KompsatSourceInspection(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -177,6 +194,7 @@ class KompsatSourceInspection(BaseModel):
     product_level: str
     source_dem_record: str
     source_licence_record: str
+    sidecars: tuple[KompsatFileIdentity, ...] = ()
 
 
 class KompsatOutputIdentity(BaseModel):
@@ -198,7 +216,7 @@ class KompsatOutputIdentity(BaseModel):
 class KompsatProcessingRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    format_version: Literal["1.0.0"] = "1.0.0"
+    format_version: Literal["1.0.0", "1.1.0"] = "1.0.0"
     source_run_id: str
     processing_run_id: str
     authority_basis: Literal["phase02_processing.json", "METH-DISC-074"] = "phase02_processing.json"
@@ -215,8 +233,11 @@ class KompsatProcessingRecord(BaseModel):
     orthorectification_method: Literal["RPC_DEM"] = "RPC_DEM"
     pansharpen_method: Literal["Brovey-RGB"] = "Brovey-RGB"
     outputs: tuple[KompsatOutputIdentity, ...]
-    ndvi_min: float = Field(ge=-1.0, le=1.0)
-    ndvi_max: float = Field(ge=-1.0, le=1.0)
+    ndvi_min: float | None = Field(default=None, ge=-1.0, le=1.0)
+    ndvi_max: float | None = Field(default=None, ge=-1.0, le=1.0)
+    ndvi_status: Literal["calibrated", "unavailable", "legacy-unverified"] = "legacy-unverified"
+    reflectance_calibrations: tuple[KompsatBandCalibration, ...] = ()
+    radiometry_limitation: str = "Reflectance calibration not established in this legacy record"
     lineament_feature_count: int = Field(ge=0)
     #: Exposure-visibility candidates. Defaulted so records written before the outcrop pass
     #: existed still load; a fresh run always states the count.
@@ -239,6 +260,23 @@ class KompsatProcessingRecord(BaseModel):
             raise ValueError("every processed KOMPSAT source must expose RPC metadata")
         if self.external_egress_allowed or self.external_publication_allowed:
             raise ValueError("The processing contract does not allow external KOMPSAT distribution")
+        if self.format_version == "1.1.0":
+            if self.ndvi_status == "legacy-unverified":
+                raise ValueError("new KOMPSAT processing must state radiometric qualification")
+            if self.ndvi_status == "unavailable" and (
+                self.ndvi_min is not None or self.ndvi_max is not None or self.outcrop_feature_count
+            ):
+                raise ValueError("uncalibrated KOMPSAT cannot claim NDVI or exposure evidence")
+            if self.ndvi_status == "calibrated" and (
+                self.ndvi_min is None
+                or self.ndvi_max is None
+                or self.ndvi_min > self.ndvi_max
+                or tuple(item.role for item in self.reflectance_calibrations) != MS_BAND_ORDER
+                or len({item.basis for item in self.reflectance_calibrations}) != 1
+            ):
+                raise ValueError(
+                    "calibrated NDVI requires valid statistics and complete reflectance calibration"
+                )
         return self
 
 
@@ -291,6 +329,9 @@ def _inspect_source(root: Path, role: KompsatRole, path: Path) -> KompsatSourceI
             product_level=metadata.get("AUX_PRODUCT_LEVEL", ""),
             source_dem_record=metadata.get("CAL_DEM_FILE", ""),
             source_licence_record=metadata.get("LICENCE", ""),
+            sidecars=tuple(
+                _identity(root, resolved.with_suffix(suffix)) for suffix in REQUIRED_SIDECARS
+            ),
         )
 
 
@@ -347,6 +388,7 @@ def _write_rpc_stack(
     geometry: Any,
     target_epsg: int,
     resolution_m: float,
+    calibrations: tuple[KompsatBandCalibration, ...] = (),
 ) -> None:
     import rasterio
     from rasterio.warp import Resampling, reproject
@@ -366,6 +408,8 @@ def _write_rpc_stack(
         "blockysize": 512,
     }
     destination.parent.mkdir(parents=True, exist_ok=True)
+    if calibrations and len(calibrations) != len(source_paths):
+        raise KompsatProcessingError("reflectance calibration must cover each output band")
     with rasterio.open(destination, "w+", **profile) as output:
         for output_band, source_path in enumerate(source_paths, start=1):
             with rasterio.open(source_path) as source:
@@ -384,6 +428,22 @@ def _write_rpc_stack(
                     num_threads=2,
                     RPC_DEM=str(dem_path),
                 )
+            if calibrations:
+                calibration = calibrations[output_band - 1]
+                output.set_band_unit(output_band, "1")
+                output.update_tags(
+                    output_band,
+                    quantity=calibration.basis,
+                    calibration_reference=calibration.reference,
+                )
+            else:
+                output.set_band_unit(output_band, "DN")
+                output.update_tags(
+                    output_band, quantity="digital_number", calibration_status="unverified"
+                )
+        if calibrations:
+            output.scales = tuple(item.gain for item in calibrations)
+            output.offsets = tuple(item.offset for item in calibrations)
         _mask_outside_geometry(output, geometry)
 
 
@@ -398,8 +458,13 @@ def _write_selected_bands(source: Path, destination: Path, bands: tuple[int, ...
             profile = dataset.profile.copy()
             profile.update(driver="GTiff", count=len(bands))
             with rasterio.open(plain, "w", **profile) as output:
+                output.scales = tuple(dataset.scales[band - 1] for band in bands)
+                output.offsets = tuple(dataset.offsets[band - 1] for band in bands)
                 for output_band, source_band in enumerate(bands, start=1):
                     output.write(dataset.read(source_band), output_band)
+                    output.update_tags(output_band, **dataset.tags(source_band))
+                    if dataset.units[source_band - 1]:
+                        output.set_band_unit(output_band, dataset.units[source_band - 1])
         write_cog(
             plain,
             destination,
@@ -409,7 +474,31 @@ def _write_selected_bands(source: Path, destination: Path, bands: tuple[int, ...
         )
 
 
-def _write_ndvi(source: Path, destination: Path) -> tuple[float, float]:
+def _reflectance_basis(dataset: Any, bands: tuple[int, ...]) -> str:
+    bases = set()
+    for band in bands:
+        tags = dataset.tags(band)
+        basis = tags.get("quantity")
+        if (
+            basis not in {"toa_reflectance", "surface_reflectance"}
+            or dataset.units[band - 1] != "1"
+            or not tags.get("calibration_reference", "").strip()
+            or not math.isfinite(dataset.scales[band - 1])
+            or dataset.scales[band - 1] <= 0
+            or not math.isfinite(dataset.offsets[band - 1])
+        ):
+            raise KompsatProcessingError(
+                "KOMPSAT spectral evidence requires declared reflectance calibration"
+            )
+        bases.add(basis)
+    if len(bases) != 1:
+        raise KompsatProcessingError("KOMPSAT spectral evidence cannot mix reflectance quantities")
+    return next(iter(bases))
+
+
+def _write_ndvi(
+    source: Path, destination: Path, *, unavailable_reason: str | None = None
+) -> tuple[float | None, float | None]:
     import numpy as np
     import rasterio
 
@@ -420,23 +509,49 @@ def _write_ndvi(source: Path, destination: Path) -> tuple[float, float]:
     with TemporaryDirectory() as tmp:
         plain = Path(tmp) / "ndvi.tif"
         with rasterio.open(source) as dataset:
+            basis = (
+                _reflectance_basis(dataset, (3, 4)) if unavailable_reason is None else "unavailable"
+            )
             profile = dataset.profile.copy()
             profile.update(driver="GTiff", count=1, dtype="float32", nodata=-9999.0)
             with rasterio.open(plain, "w", **profile) as output:
+                output.set_band_unit(1, "1")
+                output.update_tags(
+                    1,
+                    quantity="ndvi",
+                    radiometric_basis=basis,
+                    qualification="unavailable" if unavailable_reason else "calibrated",
+                    limitation=unavailable_reason
+                    or "Reflectance NDVI is not a mineral or outcrop observation",
+                )
                 for _, window in dataset.block_windows(1):
-                    red = dataset.read(3, window=window).astype("float32")
-                    nir = dataset.read(4, window=window).astype("float32")
-                    denominator = nir + red
-                    valid = (red > 0) & (nir > 0) & (denominator != 0)
-                    values = np.full(red.shape, -9999.0, dtype="float32")
-                    values[valid] = np.clip(
-                        (nir[valid] - red[valid]) / denominator[valid], -1.0, 1.0
+                    red = (
+                        dataset.read(3, window=window).astype("float64") * dataset.scales[2]
+                        + dataset.offsets[2]
                     )
+                    nir = (
+                        dataset.read(4, window=window).astype("float64") * dataset.scales[3]
+                        + dataset.offsets[3]
+                    )
+                    denominator = nir + red
+                    valid = (
+                        (dataset.read_masks(3, window=window) > 0)
+                        & (dataset.read_masks(4, window=window) > 0)
+                        & np.isfinite(red)
+                        & np.isfinite(nir)
+                        & (red >= 0)
+                        & (nir >= 0)
+                        & (denominator > 0)
+                    )
+                    if unavailable_reason is not None:
+                        valid[:] = False
+                    values = np.full(red.shape, -9999.0, dtype="float32")
+                    values[valid] = (nir[valid] - red[valid]) / denominator[valid]
                     if valid.any():
                         minimum = min(minimum, float(values[valid].min()))
                         maximum = max(maximum, float(values[valid].max()))
                     output.write(values, 1, window=window)
-        if maximum < minimum:
+        if maximum < minimum and unavailable_reason is None:
             raise KompsatProcessingError("KOMPSAT NDVI contains no valid pixels")
         write_cog(
             plain,
@@ -445,7 +560,7 @@ def _write_ndvi(source: Path, destination: Path) -> tuple[float, float]:
             predictor="3",
             overview_resampling="AVERAGE",
         )
-    return minimum, maximum
+    return (None, None) if unavailable_reason is not None else (minimum, maximum)
 
 
 def brovey_rgb(rgb: Any, pan: Any) -> Any:
@@ -562,18 +677,40 @@ def _draft_outcrop_polygons(
     from shapely.geometry import shape
 
     with rasterio.open(ndvi_path) as ndvi_reader:
+        ndvi_tags = ndvi_reader.tags(1)
+        if ndvi_tags.get("quantity") != "ndvi" or ndvi_tags.get("qualification") != "calibrated":
+            raise KompsatProcessingError("Exposure screening requires qualified reflectance NDVI")
         ndvi = ndvi_reader.read(1)
+        ndvi_valid = ndvi_reader.read_masks(1) > 0
         ndvi_nodata = ndvi_reader.nodata
         transform = ndvi_reader.transform
-        pixel_area = abs(transform.a * transform.e)
+        pixel_area = abs(transform.a * transform.e - transform.b * transform.d)
+        crs = ndvi_reader.crs
     with rasterio.open(multispectral_path) as ms_reader:
-        if (ms_reader.height, ms_reader.width) != ndvi.shape:
+        basis = _reflectance_basis(ms_reader, (1, 2, 3, 4))
+        if ndvi_tags.get("radiometric_basis") != basis:
+            raise KompsatProcessingError("Exposure screening cannot mix reflectance quantities")
+        if (
+            (ms_reader.height, ms_reader.width) != ndvi.shape
+            or ms_reader.transform != transform
+            or ms_reader.crs != crs
+        ):
             raise KompsatProcessingError(
                 "KOMPSAT NDVI and multispectral stack are on different grids"
             )
-        brightness = ms_reader.read((1, 2, 3)).astype("float32").mean(axis=0)
+        if crs is None or not crs.is_projected or abs(crs.linear_units_factor[1] - 1.0) > 1e-9:
+            raise KompsatProcessingError("Exposure screening requires a projected metre CRS")
+        bands = ms_reader.read((1, 2, 3)).astype("float64")
+        bands = (
+            bands * np.asarray(ms_reader.scales[:3])[:, None, None]
+            + np.asarray(ms_reader.offsets[:3])[:, None, None]
+        )
+        brightness = bands.mean(axis=0)
+        ms_valid = np.all(ms_reader.read_masks((1, 2, 3)) > 0, axis=0) & np.all(
+            np.isfinite(bands) & (bands >= 0), axis=0
+        )
 
-    valid = brightness > 0
+    valid = ndvi_valid & ms_valid & np.isfinite(ndvi) & (brightness > 0)
     if ndvi_nodata is not None:
         valid &= ndvi != ndvi_nodata
     if not valid.any():
@@ -784,6 +921,7 @@ def process_bundle(
     pan_resolution_m: float = 1.0,
     multispectral_resolution_m: float = 4.0,
     licence_record_present: bool = False,
+    reflectance_calibrations: tuple[KompsatBandCalibration, ...] = (),
 ) -> KompsatProcessingResult:
     """RPC+DEM orthorectify, derive and QA the exact local KOMPSAT bundle."""
 
@@ -793,6 +931,13 @@ def process_bundle(
         raise KompsatProcessingError("KOMPSAT image mapping must be PAN/GREEN/BLUE/NIR/RED")
     if tuple(output_paths) != PROCESSING_PRODUCTS:
         raise KompsatProcessingError("KOMPSAT output mapping is incomplete or out of order")
+    if reflectance_calibrations and (
+        tuple(item.role for item in reflectance_calibrations) != MS_BAND_ORDER
+        or len({item.basis for item in reflectance_calibrations}) != 1
+    ):
+        raise KompsatProcessingError(
+            "KOMPSAT reflectance calibration must cover BLUE/GREEN/RED/NIR with one physical basis"
+        )
     root = Path(phase00_root).resolve()
     outputs_root = Path(output_root).resolve()
     resolved_images = {
@@ -834,6 +979,7 @@ def process_bundle(
                 geometry=geometry,
                 target_epsg=target_epsg,
                 resolution_m=multispectral_resolution_m,
+                calibrations=reflectance_calibrations,
             )
             write_cog(
                 pan_plain,
@@ -853,7 +999,12 @@ def process_bundle(
         shutil.copyfile(output_paths["ms_ortho_bundle"], output_paths["ms_stack"])
         _write_selected_bands(output_paths["ms_stack"], output_paths["true_color"], (3, 2, 1))
         _write_selected_bands(output_paths["ms_stack"], output_paths["false_color"], (4, 3, 2))
-        ndvi_min, ndvi_max = _write_ndvi(output_paths["ms_stack"], output_paths["ndvi"])
+        radiometry_limitation = "Reflectance coefficients were not supplied; raw DN is retained for display and lineaments, and NDVI/exposure evidence is unavailable"
+        ndvi_min, ndvi_max = _write_ndvi(
+            output_paths["ms_stack"],
+            output_paths["ndvi"],
+            unavailable_reason=None if reflectance_calibrations else radiometry_limitation,
+        )
         _write_pansharpened(
             output_paths["pan_ortho"],
             output_paths["ms_stack"],
@@ -864,8 +1015,8 @@ def process_bundle(
             interpretation_path,
             target_epsg=target_epsg,
             source_filename=resolved_images["PAN"].name,
-            ndvi_path=Path(output_paths["ndvi"]),
-            multispectral_path=Path(output_paths["ms_stack"]),
+            ndvi_path=Path(output_paths["ndvi"]) if reflectance_calibrations else None,
+            multispectral_path=Path(output_paths["ms_stack"]) if reflectance_calibrations else None,
         )
         output_identities = tuple(
             _output_identity(outputs_root, product_id, Path(output_paths[product_id]), target_epsg)
@@ -874,6 +1025,7 @@ def process_bundle(
         if any(item.cog_valid is False for item in output_identities):
             raise KompsatProcessingError("one or more KOMPSAT raster outputs are not valid COGs")
         record = KompsatProcessingRecord(
+            format_version="1.1.0",
             source_run_id=source_run_id,
             processing_run_id=processing_run_id,
             source_assets=inspections,
@@ -886,6 +1038,11 @@ def process_bundle(
             outputs=output_identities,
             ndvi_min=ndvi_min,
             ndvi_max=ndvi_max,
+            ndvi_status="calibrated" if reflectance_calibrations else "unavailable",
+            reflectance_calibrations=reflectance_calibrations,
+            radiometry_limitation="Declared reflectance calibration; no field validation implied"
+            if reflectance_calibrations
+            else radiometry_limitation,
             lineament_feature_count=lineament_count,
             outcrop_feature_count=outcrop_count,
             licence_record_present=licence_record_present,

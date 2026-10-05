@@ -12,14 +12,22 @@ class SceneRasterTerrain:
         self.source_metadata = [
             {
                 "path": str(self.native.path.resolve()),
-                "source_contract": self.native.source_contract,
+                "source_contract": self.source_contract,
                 "processing_crs_epsg": epsg,
-                "resolution_m": self.native.resolution_m,
+                "resolution_m": self.resolution_m,
                 "elevation_shift_m": float(offset),
                 "display_fallback_m": self.fallback,
                 "resampling": "nearest source cell",
             }
         ]
+
+    @property
+    def source_contract(self):
+        return self.native.source_contract
+
+    @property
+    def resolution_m(self):
+        return self.native.resolution_m
 
     def __call__(self, eastings, northings):
         values = self.native(eastings, northings)

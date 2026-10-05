@@ -97,8 +97,9 @@ def test_phase02_real_run(raw_archive):
     assert aster_notes
     aster_note = aster_notes[0].read_text(encoding="utf-8")
     assert "implemented processing sequence" in aster_note
-    assert "mean + 1.5" in aster_note
-    assert "frozen support-evidence chain" in aster_note
+    assert "DN-to-radiance calibration" in aster_note
+    assert "Post-March-2008 SWIR is excluded" in aster_note
+    assert "independent probabilities" in aster_note
     assert "geologist's QGIS SOP" not in aster_note
     assert "reference `ASTER_Project` outputs" not in aster_note
     assert list((pdir / "03_KOMPSAT2_ILWIS368_QGIS" / "04_Orthorectification").glob("*.md"))
@@ -158,7 +159,7 @@ def test_phase02_aster_falls_back_to_method_note_without_gdal(raw_archive, monke
     assert phase._aster_readiness_path == readiness_path
 
     report = phase.qaqc(ctx)
-    aster_item = next(i for i in report.items if "ASTER alteration" in i.item)
+    aster_item = next(i for i in report.items if "ASTER calibrated spectral" in i.item)
     assert aster_item.decision.value == "N/A"
     readiness_item = next(i for i in report.items if "ASTER exact-source" in i.item)
     assert readiness_item.decision.value == "Pass"
@@ -387,3 +388,90 @@ def test_producing_no_raster_fails_the_gate_when_the_register_offered_some():
     # A register that routes no raster here is a legitimate zero, not a failure.
     assert item(candidates=0, reprojected=0).status is GateStatus.GO
     assert item(candidates=21, reprojected=21).status is GateStatus.GO
+
+
+def test_plain_remote_sensing_project_preserves_crs_terrain_and_portable_sources(tmp_path):
+    import zipfile
+    from xml.etree import ElementTree
+
+    import geopandas as gpd
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+    from shapely.geometry import box
+
+    from mining_pipeline.products.remote_sensing_project import write_geology_project
+
+    inputs = tmp_path / "derived"
+    inputs.mkdir()
+    terrain = inputs / "Artsat_DEM_Clip5km.tif"
+    with rasterio.open(
+        terrain,
+        "w",
+        driver="GTiff",
+        width=4,
+        height=4,
+        count=1,
+        dtype="float32",
+        crs="EPSG:32646",
+        transform=from_origin(500000, 5100040, 10, 10),
+    ) as destination:
+        destination.write(np.arange(16, dtype="float32").reshape(4, 4) + 1200, 1)
+        destination.set_band_unit(1, "m")
+    boundary = inputs / "LicenseBoundary.gpkg"
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"licence": ["Artsat"]}, geometry=[box(500000, 5100000, 500040, 5100040)], crs=32646
+    ).to_file(boundary, layer="license_boundary")
+    project = tmp_path / "view" / "Artsat.qgz"
+
+    write_geology_project(
+        project,
+        raster_paths=[terrain],
+        vector_paths=[],
+        boundary=boundary,
+        terrain_path=terrain,
+        epsg=32646,
+        data_prefix="Artsat",
+        project_name="Artsat",
+    )
+
+    with zipfile.ZipFile(project) as archive:
+        document = ElementTree.fromstring(
+            archive.read(next(n for n in archive.namelist() if n.endswith(".qgs")))
+        )
+    assert document.findtext("projectCrs/spatialrefsys/authid") == "EPSG:32646"
+    layers = document.findall("projectlayers/maplayer")
+    assert {layer.findtext("layername") for layer in layers} == {"License Boundary", "DEM_Clip5km"}
+    for layer in layers:
+        datasource = layer.findtext("datasource")
+        assert datasource is not None
+        source = datasource.split("|", 1)[0]
+        assert not Path(source).is_absolute()
+        assert (project.parent / source).resolve() in {terrain.resolve(), boundary.resolve()}
+    terrain_layer = next(layer for layer in layers if layer.findtext("layername") == "DEM_Clip5km")
+    terrain_reference = document.find("mapViewDocks3D/view/qgis3d/terrain")
+    assert terrain_reference is not None
+    assert terrain_reference.get("layer") == terrain_layer.findtext("id")
+
+
+def test_plain_operator_notes_use_declared_crs_resolution_and_current_qa(tmp_path):
+    from mining_pipeline.products.remote_sensing_project import write_method_notes
+
+    paths = write_method_notes(
+        tmp_path, project_prefix="Artsat", epsg=32646, sentinel_resolution_m=20
+    )
+    sentinel_note = next(path for path in paths if "Sentinel2" in path.name).read_text(
+        encoding="utf8"
+    )
+
+    assert "EPSG:32646" in sentinel_note and "(20 m)" in sentinel_note
+    assert "{{" not in sentinel_note and "EPSG:32647" not in sentinel_note
+    assert "per-band contributor QA" in sentinel_note
+    assert "CloudShadowMask" in sentinel_note
+    assert "no mineral identity, ore, grade" in sentinel_note
+
+    basemap_note = next(path for path in paths if "Basemap" in path.name).read_text(encoding="utf8")
+    assert "EPSG:32646" in basemap_note
+    assert "native CRS and resolution" in " ".join(basemap_note.split())
+    assert "#75" not in basemap_note and "#76" not in basemap_note
+    assert "0.15 m" not in basemap_note and "2.4 m" not in basemap_note

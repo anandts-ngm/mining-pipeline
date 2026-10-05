@@ -179,6 +179,49 @@ def test_native_asset_identity_failure_abstains(tmp_path):
         adapter.volume("bodies:0")
 
 
+def test_native_pick_rejects_asset_changed_between_hash_verification_and_read(
+    tmp_path, monkeypatch
+):
+    import pyvista as pv
+
+    adapter, path, origin = _native_scene(tmp_path)
+    reader = pv.read
+    replacement = reader(path)
+    replacement.cell_data["susceptibility_si"] += 1000
+
+    def replace_after_verification(filename, *args, **kwargs):
+        replacement.save(path)
+        return reader(filename, *args, **kwargs)
+
+    monkeypatch.setattr(pv, "read", replace_after_verification)
+    with pytest.raises(ValueError, match="changed|hash differs"):
+        adapter.pick("bodies:0", origin + [3, 4.5, 6])
+
+
+def test_native_unbound_pick_cannot_pair_first_hash_with_a_second_asset_read(tmp_path, monkeypatch):
+    import pyvista as pv
+
+    adapter, path, origin = _native_scene(tmp_path)
+    adapter.scene.payload["bodies"][0]["authoritative_vtu"] = str(path)
+    adapter = NativeScene(ScientificScene.from_portable(adapter.scene.payload))
+    replacement = pv.read(path)
+    replacement.cell_data["susceptibility_si"] += 1000
+    reference = adapter._reference
+    calls = 0
+
+    def replace_after_first_reference(node):
+        nonlocal calls
+        result = reference(node)
+        calls += 1
+        if calls == 1:
+            replacement.save(path)
+        return result
+
+    monkeypatch.setattr(adapter, "_reference", replace_after_first_reference)
+    with pytest.raises(ValueError, match="changed|hash differs"):
+        adapter.pick("bodies:0", origin + [3, 4.5, 6])
+
+
 @pytest.mark.parametrize("volume_rendering", [False, True])
 def test_native_render_small_volume_and_masked_terrain(tmp_path, volume_rendering):
     from PIL import Image
@@ -822,3 +865,57 @@ def test_native_interactive_pick_uses_selected_actor_when_model_cells_overlap(
         assert results[0]["identity_bound"] is True
     finally:
         plotter.close()
+
+
+@pytest.mark.parametrize(
+    "declaration,message",
+    [
+        ({"unit": "mV/V"}, "canonical quantity unit"),
+        ({"quantity_field": "chargeability_mv_v"}, "canonical quantity field"),
+    ],
+)
+def test_scene_rejects_explicit_quantity_declarations_conflicting_with_canonical_asset(
+    tmp_path, declaration, message
+):
+    adapter, path, _ = _native_scene(tmp_path)
+    body = adapter.scene.payload["bodies"][0]
+    manifest = _native_canonical_manifest(path, "SI")
+    manifest["quantities"][0].update(
+        calibration_scale=1.0, calibration_offset=0.0, calibration_applied=True
+    )
+    body.update(dataset_manifest=manifest, **declaration)
+    with pytest.raises(ValueError, match=message):
+        ScientificScene.from_portable(adapter.scene.payload)
+
+
+@pytest.mark.parametrize("unit", [None, "unknown", "SI"])
+def test_scene_canonical_quantity_binding_preserves_unknown_units_and_display_aliases(
+    tmp_path, unit
+):
+    adapter, path, _ = _native_scene(tmp_path)
+    body = adapter.scene.payload["bodies"][0]
+    manifest = _native_canonical_manifest(path, "SI")
+    manifest["quantities"][0].update(
+        calibration_scale=1.0, calibration_offset=0.0, calibration_applied=True
+    )
+    body.update(dataset_manifest=manifest, quantity="Scalar susceptibility", unit=unit)
+    scene = ScientificScene.from_portable(adapter.scene.payload)
+    record = scene.payload["bodies"][0]
+    assert record["unit"] == unit
+    assert record["quantity"] == "Scalar susceptibility"
+    assert record["quantity_calibration"]["field"] == "susceptibility_si"
+    assert record["quantity_calibration"]["unit"] == "SI"
+
+
+def test_scene_pending_quantity_can_declare_its_explicit_source_unit(tmp_path):
+    adapter, path, origin = _native_scene(tmp_path)
+    body = adapter.scene.payload["bodies"][0]
+    body.update(dataset_manifest=_native_canonical_manifest(path, "raw_code"), unit="raw_code")
+    adapter = NativeScene(ScientificScene.from_portable(adapter.scene.payload))
+    selected = adapter.pick("bodies:0", origin + [3, 4.5, 6])
+    assert selected is not None
+    assert selected["unit"] == "raw_code"
+    assert selected["quantity_calibration"]["unit"] == "SI"
+    assert selected["cell_data"]["susceptibility_si"] == 107
+    assert selected["planning_excluded"] is True
+    assert selected["calibration_state"] == "pending"

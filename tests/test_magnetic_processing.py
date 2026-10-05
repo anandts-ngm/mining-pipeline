@@ -434,7 +434,9 @@ def test_phase11_discovers_native_base_compensation_and_navigation(project):
     consumed = {
         candidate.path.name
         for candidate in candidates
-        if candidate.path and candidate.status is InputStatus.CONSUMED
+        if candidate.path
+        and candidate.status is InputStatus.CONSUMED
+        and candidate.source_key == "phase11_magnetics"
     }
     assert consumed == {
         "ACQU01.magdata",
@@ -443,6 +445,12 @@ def test_phase11_discovers_native_base_compensation_and_navigation(project):
         "heading.csv",
         "trajectory.parquet",
     }
+    assert any(
+        candidate.path == config.register_path
+        and candidate.source_key == "phase11_historical_register"
+        and candidate.status is InputStatus.CONSUMED
+        for candidate in candidates
+    )
 
 
 def test_precision_navigation_requires_explicit_sensor_positions(tmp_path):

@@ -18,8 +18,8 @@ from mining_pipeline.products.drill_report import (
 
 
 def _qualified_model_name(index, volume):
-    token = bodies._safe_token(volume.name) or "Model"
-    return f"{index:02d}_{token}_Qualified_Model.vtu"
+    stem = bodies._safe_token(volume.name) or "Model"
+    return f"{index:02d}_{stem}_Qualified_Model.vtu"
 
 
 def _write_qualified_model(path, volume):

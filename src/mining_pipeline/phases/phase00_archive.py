@@ -120,6 +120,7 @@ class Phase00Archive(Phase):
         checksums_by_path = {r.relative_path: r for r in self._checksums}
         inv_rows: list[dict[str, object]] = []
         copied_targets: list[Path] = []
+        copied_sources: set[Path] = set()
         for rec in sorted(ctx.register, key=lambda r: r.no):
             group_dir = archive_dir / rec.evidence_group
             src = index.get(rec.filename)
@@ -136,16 +137,25 @@ class Phase00Archive(Phase):
             else:
                 assert_not_raw_write(working_copy, raw_root)  # never write into raw
                 if not rec.is_sidecar:
+                    companions = ()
+                    if rec.processing_role == "landsat-scene":
+                        from mining_pipeline.core.remote_sensing.landsat import scene_files
+
+                        companions = scene_files(src)[1:]
                     members = (
                         paths.iter_tree_paths(src)
                         if src.is_dir()
-                        else iter([src, *sidecars.find_sidecars(src)])
+                        else iter(sidecars.bundle_members(src, companions=companions))
                     )
                     for member in members:
                         _require_archive_path(
                             archive_dir, group_dir / member.relative_to(src.parent)
                         )
-                    bundle = sidecars.copy_bundle(src, group_dir, overwrite=True)
+                        if member.is_file():
+                            copied_sources.add(member)
+                    bundle = sidecars.copy_bundle(
+                        src, group_dir, overwrite=True, companions=companions
+                    )
                     copied_targets.extend(bundle.all_files)
                     self._copied_parents += 1
                 open_status, copy_status = "Present (not format-validated)", "Copied"
@@ -171,6 +181,9 @@ class Phase00Archive(Phase):
             for source_path in index.values()
             for member in raw_guard.iter_dataset_files(source_path)
         }
+        registered_paths.update(
+            member.relative_to(raw_root).as_posix() for member in copied_sources
+        )
         supp_dir = archive_dir / self.SUPPLEMENTARY_DIR
         for f in raw_guard.iter_files(raw_root):
             relative = f.relative_to(raw_root)

@@ -1,6 +1,7 @@
 """Historical observations survive multiple sources, absent metadata and repeated delivery."""
 
 import json
+from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
@@ -427,6 +428,102 @@ def test_grayscale_map_retains_validity_and_replicates_display_channels(tmp_path
         assert display[0, 3, 3] > display[0, 0, 0]
         assert dataset.transform == from_origin(500000, 5400000, 10, 10)
         assert dataset.crs.to_epsg() == 32649
+
+
+@pytest.mark.parametrize("names", [("sheet-A", "sheet-B"), ("sheet-A", "sheet_A")])
+def test_registered_maps_share_a_folder_without_overwriting_source_sheets(
+    tmp_path, monkeypatch, names
+):
+    archive = tmp_path / "archive"
+    directory = archive / "georeferenced-scans"
+    directory.mkdir(parents=True)
+    sources = []
+    masks = {}
+    for index, name in enumerate(names):
+        path = directory / f"{name}.tif"
+        values = np.arange(1, 10, dtype=np.uint8).reshape(3, 3)
+        if index:
+            values = values[:, ::-1]
+        mask = np.full((3, 3), 255, dtype=np.uint8)
+        mask[0 if index == 0 else 2, 0] = 0
+        masks[path.name] = mask
+        with rasterio.open(
+            path,
+            "w",
+            driver="GTiff",
+            count=1,
+            dtype="uint8",
+            width=3,
+            height=3,
+            crs=32649,
+            transform=from_origin(500000, 5400030, 10, 10),
+        ) as dataset:
+            dataset.write(values, 1)
+            dataset.write_mask(mask)
+        sources.append({"path": str(path), "resolution_status": "resolved"})
+    before = {item["path"]: sha256_file(Path(item["path"])) for item in sources}
+    output = tmp_path / "output"
+    support = hw.build_historical_workings(
+        [archive],
+        output,
+        data_prefix="TEST",
+        target_epsg=32649,
+        registered_sources=sources,
+    )
+    assert support is not None and support.manifest is not None
+    assert len({path.name for _, path in support.maps}) == 2
+    assert all(title == "georeferenced scans" for title, _ in support.maps)
+    derived = {}
+    for _, path in support.maps:
+        with rasterio.open(path) as dataset:
+            source = dataset.tags()["source"]
+            assert source not in derived
+            assert dataset.tags()["source_sha256"] == before[str(directory / source)]
+            np.testing.assert_array_equal(dataset.read(4), masks[source])
+            pixels = dataset.read(1)
+            assert (pixels[1, 0] < pixels[1, 2]) == (source == names[0] + ".tif")
+            assert dataset.crs.to_epsg() == 32649
+            derived[source] = path.name
+    assert set(derived) == {name + ".tif" for name in names}
+    manifest = json.loads(support.manifest.read_text(encoding="utf8"))
+    for _, path in support.maps:
+        assert manifest["products"][path.name]["sha256"] == sha256_file(path)
+    second = hw.build_historical_workings(
+        [directory, archive],
+        output,
+        data_prefix="TEST",
+        target_epsg=32649,
+        registered_sources=list(reversed(sources)),
+    )
+    assert second is not None
+    assert {path.name for _, path in second.maps} == set(derived.values())
+    generation = {
+        path.relative_to(output).as_posix(): sha256_file(path)
+        for path in output.rglob("*")
+        if path.is_file()
+    }
+    original_verify = hw._verify_historical_generation
+
+    def fail_installed(root, prefix, epsg):
+        original_verify(root, prefix, epsg)
+        if root == output.resolve():
+            raise ValueError("independent map-generation install failure")
+
+    monkeypatch.setattr(hw, "_verify_historical_generation", fail_installed)
+    with pytest.raises(ValueError, match="map-generation install failure"):
+        hw.build_historical_workings(
+            [archive],
+            output,
+            data_prefix="TEST",
+            target_epsg=32649,
+            registered_sources=sources,
+        )
+    assert {
+        path.relative_to(output).as_posix(): sha256_file(path)
+        for path in output.rglob("*")
+        if path.is_file()
+    } == generation
+    assert {item["path"]: sha256_file(Path(item["path"])) for item in sources} == before
 
 
 def _drilling_source(path, *, place_all):

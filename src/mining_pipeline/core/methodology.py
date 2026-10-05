@@ -109,11 +109,14 @@ class KompsatProcessingProfile(BaseModel):
 
 
 class DemProcessingProfile(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
     profile_id: str
-    input_number: Literal[9, 12]
-    nominal_resolution_m: float = Field(gt=0)
+    input_number: int | None = Field(default=None, ge=1)
+    nominal_resolution_m: float | None = Field(default=None, gt=0)
+    native_resolution_m: float | None = Field(default=None, gt=0)
+    vertical_datum: str = "unknown"
+    source_qualification: str = "Native terrain support and vertical datum unverified"
     clip_buffer_m: int = Field(gt=0)
     raster_derivatives: bool
     vector_hydrology: bool
@@ -143,7 +146,7 @@ class DemProcessingProfile(BaseModel):
 class Phase02ProcessingContract(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    format_version: Literal["1.4.0"]
+    format_version: Literal["1.4.0", "1.5.0"]
     phase_id: Literal["02"]
     policy_status: Literal["adopted-support-evidence-contract"]
     scientific_use: Literal["support-evidence-only"]
@@ -158,8 +161,21 @@ class Phase02ProcessingContract(BaseModel):
     def _covers_the_exact_registered_assets(self) -> Phase02ProcessingContract:
         if tuple(item.input_number for item in self.basemap_assets) != (75, 76):
             raise ValueError("Phase 02 basemap contract must cover inputs 75 and 76 in order")
-        if tuple(item.input_number for item in self.dem_profiles) != (12, 9):
+        if tuple(item.input_number for item in self.dem_profiles[:2]) != (12, 9):
             raise ValueError("Phase 02 DEM contract must cover primary input 12 then input 9")
+        profile_ids = tuple(item.profile_id for item in self.dem_profiles)
+        declared_inputs = tuple(
+            item.input_number for item in self.dem_profiles if item.input_number is not None
+        )
+        if len(set(profile_ids)) != len(profile_ids) or len(set(declared_inputs)) != len(
+            declared_inputs
+        ):
+            raise ValueError("DEM profile IDs and explicit input bindings must be unique")
+        generic = tuple(item for item in self.dem_profiles if item.input_number is None)
+        if self.format_version == "1.5.0" and (
+            len(generic) != 1 or generic[0].profile_id != "generic-dem-support-v1"
+        ):
+            raise ValueError("Phase 02 v1.5 requires one generic DEM support profile")
         return self
 
 

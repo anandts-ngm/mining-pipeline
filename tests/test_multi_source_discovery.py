@@ -119,3 +119,19 @@ def test_historical_maps_need_a_historical_path_and_are_read_once(tmp_path):
     found = historical_workings.discover_sources([operator, contractor])
     assert found["maps"] == [report_map]
     assert contractor_grid not in found["maps"]
+
+
+def test_registered_historical_identity_precedes_unregistered_duplicate(tmp_path):
+    archive = tmp_path / "a_archive"
+    registered_root = tmp_path / "z_current"
+    declared = _tif(registered_root / "declared.tif", 7)
+    duplicate = archive / "fact_map_1982" / declared.name
+    duplicate.parent.mkdir(parents=True)
+    shutil.copyfile(declared, duplicate)
+
+    found = historical_workings.discover_sources(
+        [archive, registered_root],
+        registered_sources=[{"path": str(declared), "resolution_status": "resolved"}],
+    )
+
+    assert found["maps"] == [declared]

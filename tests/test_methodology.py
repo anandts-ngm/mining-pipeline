@@ -23,7 +23,7 @@ def test_phase02_numerical_parameters_are_preserved() -> None:
 
     contract = load_phase02_processing_contract()
     assert contract.scientific_use == "support-evidence-only"
-    assert contract.format_version == "1.4.0"
+    assert contract.format_version == "1.5.0"
     sentinel = contract.sentinel_profile
     assert sentinel.input_numbers == (74, 77, 78)
     assert sentinel.operation == "reproject-and-clip"

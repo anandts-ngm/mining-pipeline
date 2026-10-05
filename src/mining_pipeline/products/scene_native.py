@@ -45,11 +45,15 @@ class NativeScene:
             raise ValueError("authoritative scene asset hash differs from its recorded identity")
         return path, actual, expected is not None
 
-    def volume(self, node_id: str):
+    def _load_volume(self, node_id: str):
         import pyvista as pv
 
-        path, _actual, _bound = self._reference(self.nodes[node_id])
+        path, actual, bound = self._reference(self.nodes[node_id])
         grid = pv.read(path)
+        with path.open("rb") as stream:
+            after_read = hashlib.file_digest(stream, "sha256").hexdigest()
+        if after_read != actual:
+            raise ValueError("authoritative scene asset changed during reading")
         if not isinstance(grid, pv.UnstructuredGrid):
             raise ValueError("authoritative volume asset must be an unstructured VTU grid")
         shift = float(self.nodes[node_id].get("elevation_shift_m", 0))
@@ -60,7 +64,10 @@ class NativeScene:
             points[:, 2] += shift
             grid.points = points
         grid.cell_data["scene_cell_ordinal"] = np.arange(grid.n_cells, dtype=np.int64)
-        return grid
+        return grid, path, actual, bound
+
+    def volume(self, node_id: str):
+        return self._load_volume(node_id)[0]
 
     def slice(self, node_id: str, *, normal, origin):
         return self.volume(node_id).slice(normal=normal, origin=origin)
@@ -70,8 +77,7 @@ class NativeScene:
 
     def pick(self, node_id: str, world_xyz) -> dict | None:
         node = self.nodes[node_id]
-        path, actual, bound = self._reference(node)
-        grid = self.volume(node_id)
+        grid, path, actual, bound = self._load_volume(node_id)
         point = np.asarray(world_xyz, dtype=float)
         if point.shape != (3,) or not np.isfinite(point).all():
             raise ValueError("native picking requires a finite world XYZ point")

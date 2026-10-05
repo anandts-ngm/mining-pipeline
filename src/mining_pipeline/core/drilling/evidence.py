@@ -37,6 +37,15 @@ class UnsupportedVolumeError(ValueError):
     """The model is readable but has no cells meeting the requested evidence support."""
 
 
+def _binary_cell_mask(mesh, field, name):
+    mask = np.asarray(mesh.cell_data[field])
+    if mask.shape != (mesh.n_cells,) or not np.isin(mask, [0, 1]).all():
+        raise UnsupportedVolumeError(
+            f"{name}: declared cell mask {field} must contain finite binary values"
+        )
+    return mask.astype(bool)
+
+
 def planning_records(frame):
     """Retain legacy declared observations while respecting every explicit exclusion."""
     if "decision_use" not in frame:
@@ -238,12 +247,7 @@ def read_volume(spec: dict[str, Any], *, terrain, settings, ip_lines=None):
                 raise UnsupportedVolumeError(
                     f"{spec['name']}: declared cell support/validity mask {field} is absent"
                 )
-            mask = np.asarray(mesh.cell_data[field])
-            if mask.shape != (mesh.n_cells,) or not np.isin(mask, [0, 1]).all():
-                raise UnsupportedVolumeError(
-                    f"{spec['name']}: declared cell mask {field} must contain finite binary values"
-                )
-            support_masks[field] = mask.astype(bool)
+            support_masks[field] = _binary_cell_mask(mesh, field, spec["name"])
             valid &= support_masks[field]
     if spec.get("planning_area") is not None:
         from shapely import intersects_xy
@@ -253,7 +257,7 @@ def read_volume(spec: dict[str, Any], *, terrain, settings, ip_lines=None):
         )
         valid &= support_masks["within_planning_area"]
     if "in_core" in mesh.cell_data:
-        support_masks["within_model_core"] = np.asarray(mesh["in_core"], bool)
+        support_masks["within_model_core"] = _binary_cell_mask(mesh, "in_core", spec["name"])
         valid &= support_masks["within_model_core"]
     else:
         # Bound padding by the model's configured depth and horizontal acquisition footprint.
@@ -271,10 +275,28 @@ def read_volume(spec: dict[str, Any], *, terrain, settings, ip_lines=None):
             f"{spec['name']}: missing requested DOI arrays {sorted(missing_doi)}"
         )
     doi_columns = list(requested_doi)
-    doi_threshold = float(spec.get("doi_threshold", settings.doi_threshold))
+    recorded_threshold = spec.get("doi_threshold", settings.doi_threshold)
+    try:
+        doi_threshold = float(recorded_threshold)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise UnsupportedVolumeError(
+            f"{spec['name']}: DOI threshold must be finite and between 0 and 1"
+        ) from exc
+    if (
+        isinstance(recorded_threshold, (bool, np.bool_))
+        or not np.isfinite(doi_threshold)
+        or not 0 <= doi_threshold <= 1
+    ):
+        raise UnsupportedVolumeError(
+            f"{spec['name']}: DOI threshold must be finite and between 0 and 1"
+        )
     for column in doi_columns:
-        doi = np.asarray(mesh[column], float)
-        support_masks[column + "_passes"] = np.isfinite(doi) & (doi <= doi_threshold)
+        doi = np.asarray(mesh.cell_data[column], float)
+        if doi.shape != (mesh.n_cells,):
+            raise UnsupportedVolumeError(
+                f"{spec['name']}: DOI array {column} must contain one scalar per model cell"
+            )
+        support_masks[column + "_passes"] = np.isfinite(doi) & (doi >= 0) & (doi <= doi_threshold)
         valid &= support_masks[column + "_passes"]
     if spec["family"] == "ip" and len(doi_columns) != 2:
         raise UnsupportedVolumeError("joint IP targeting requires both DC and conditional IP DOI")
@@ -506,6 +528,7 @@ def read_geochemistry(specs, *, target_epsg):
                         decision_qualification="eligible",
                         limitations=(
                             "Declared located analytical data; adapter does not establish independent analytical validation or pXRF calibration.",
+                            "Right-censored results are lower bounds, excluded from background fitting; a positive anomaly requires the known bound to exceed the exact/left-censored population fence.",
                             *(
                                 f"Configured {element}:{method} channel {column} is absent"
                                 for element, method, column in missing_channels
@@ -587,11 +610,17 @@ def read_geochemistry(specs, *, target_epsg):
                     )
                     raw = raw.strip()
                     censored = raw.startswith("<")
-                    bound = pd.to_numeric(raw[1:].strip(), errors="coerce") if censored else np.nan
+                    over_limit = raw.startswith(">")
+                    bound = (
+                        pd.to_numeric(raw[1:].strip(), errors="coerce")
+                        if censored or over_limit
+                        else np.nan
+                    )
+                    value_basis = "reported_numeric" if np.isfinite(value) else "unrecorded"
                     if not np.isfinite(value):
-                        if not censored:
-                            continue
-                        value = bound
+                        value = bound if np.isfinite(bound) else np.nan
+                        if np.isfinite(bound):
+                            value_basis = "left_censor_bound" if censored else "right_censor_bound"
                     unit = columns.get(method + "_unit", columns["unit"])
                     declared_quantity = next(
                         (q for q in contract.quantities if q.field == column), None
@@ -616,9 +645,12 @@ def read_geochemistry(specs, *, target_epsg):
                             "value": float(value),
                             "unit": unit,
                             "value_ppm": float(value) * factor,
+                            "value_basis": value_basis,
                             "censored": censored,
-                            "detection_limit_ppm": float(bound) * factor,
-                            "over_limit": raw.startswith(">"),
+                            "detection_limit_ppm": float(bound) * factor if censored else np.nan,
+                            "lower_bound_ppm": float(bound) * factor if over_limit else np.nan,
+                            "upper_bound_ppm": float(bound) * factor if censored else np.nan,
+                            "over_limit": over_limit,
                             "raw_value": raw,
                             "population": spec["name"],
                             "source": str(path),
@@ -663,15 +695,17 @@ def read_geochemistry(specs, *, target_epsg):
     tidy.attrs["scientific_contracts"] = contracts
     tidy.attrs["source_diagnostics"] = diagnostics
     tidy["anomalous"] = False
+    tidy["anomaly_basis"] = "not_assessed"
     thresholds = []
     # Instrument and laboratory populations have separate background distributions.
     for (population, method), subset in tidy.groupby(["population", "method"]):
-        supported = planning_records(subset).drop_duplicates(
-            [*key, "easting", "northing", "value_ppm"]
+        supported = planning_records(subset)
+        background = supported[~supported.over_limit].drop_duplicates(
+            [*key, "easting", "northing", "value_ppm", "censored", "detection_limit_ppm"]
         )
-        if supported.empty:
+        if background.empty:
             continue
-        table = geochem.element_thresholds(supported)
+        table = geochem.element_thresholds(background)
         table["population"] = population
         table["method"] = method
         thresholds.append(table)
@@ -683,7 +717,24 @@ def read_geochemistry(specs, *, target_epsg):
                     & (tidy.element == row.element)
                     & tidy.decision_use.isin((DECISION_ELIGIBLE, "legacy_declared_observation"))
                 )
-                tidy.loc[mask, "anomalous"] = (~tidy.loc[mask, "censored"]) & (
-                    tidy.loc[mask, "value_ppm"] > row.fence_ppm
+                block = tidy.loc[mask]
+                lower_proves_anomaly = block.over_limit & (block.lower_bound_ppm > row.fence_ppm)
+                tidy.loc[mask, "anomalous"] = lower_proves_anomaly | (
+                    ~block.censored & ~block.over_limit & (block.value_ppm > row.fence_ppm)
+                )
+                tidy.loc[mask, "anomaly_basis"] = np.select(
+                    [
+                        lower_proves_anomaly,
+                        block.over_limit,
+                        block.censored,
+                        np.isfinite(block.value_ppm),
+                    ],
+                    [
+                        "lower_bound_exceeds_background_fence",
+                        "right_censored_anomaly_unresolved",
+                        "left_censored",
+                        "exact_value_compared_with_background_fence",
+                    ],
+                    default="unresolved",
                 )
     return tidy, pd.concat(thresholds, ignore_index=True) if thresholds else pd.DataFrame()

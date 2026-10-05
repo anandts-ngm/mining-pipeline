@@ -10,6 +10,7 @@ import json
 from dataclasses import dataclass, replace
 from importlib.metadata import version
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -22,6 +23,9 @@ from mining_pipeline.core.magnetics.contracts import (
     ExportSet,
     MagneticCampaignError,
 )
+
+if TYPE_CHECKING:
+    import pyarrow as pa
 
 SCHEMA_VERSION = 2
 _PARQUET_CONTRACT = b"mining_pipeline.magnetic_observations"
@@ -122,11 +126,54 @@ def reader_identity():
     }
 
 
+def _legacy_contract_path(path: Path, schema: pa.Schema) -> Path | None:
+    metadata = schema.metadata or {}
+    if (
+        b"mining_pipeline.normalized_data" not in metadata
+        and _PARQUET_CONTRACT not in metadata
+        and {"normalization_valid", "mag_valid_recorded", "source_id", "source_record"}.issubset(
+            schema.names
+        )
+    ):
+        return path.parent / "dataset.json"
+    return None
+
+
+def source_components(path: Path) -> tuple[Path, ...]:
+    """Return files read by the observation adapter, including required absent contracts."""
+    path = Path(path)
+    components = points.dataset_files(path)
+    if path.suffix.casefold() == ".parquet":
+        import pyarrow.parquet as parquet
+
+        contract = _legacy_contract_path(path, parquet.read_schema(path))
+        if contract is not None:
+            components.append(contract)
+    return tuple(dict.fromkeys(components))
+
+
 def _components(path):
-    return [
-        {"suffix": p.suffix.casefold(), "sha256": sha256_file(p), "bytes": p.stat().st_size}
-        for p in points.dataset_files(path)
-    ]
+    source = Path(path)
+    components = []
+    for component in source_components(source):
+        try:
+            components.append(
+                {
+                    "suffix": component.suffix.casefold(),
+                    "sha256": sha256_file(component),
+                    "bytes": component.stat().st_size,
+                }
+            )
+        except OSError as exc:
+            if (
+                source.suffix.casefold() == ".parquet"
+                and component == source.parent / "dataset.json"
+            ):
+                raise MagneticCampaignError(
+                    f"normalized magnetic Parquet lacks a valid schema contract: {source}"
+                ) from exc
+            raise
+    return components
 
 
 def _read_source(path, export):
@@ -140,7 +187,8 @@ def _read_source(path, export):
         import pyarrow.parquet as parquet
 
         frame = pd.read_parquet(path)
-        schema_metadata = parquet.read_schema(path).metadata or {}
+        schema = parquet.read_schema(path)
+        schema_metadata = schema.metadata or {}
         shared = schema_metadata.get(b"mining_pipeline.normalized_data")
         encoded = schema_metadata.get(_PARQUET_CONTRACT)
         if shared is not None:
@@ -151,12 +199,10 @@ def _read_source(path, export):
             frame.attrs["magnetic_contract"] = contract["metadata"]
         elif encoded is not None:
             frame.attrs["magnetic_contract"] = json.loads(encoded)
-        elif {"normalization_valid", "mag_valid_recorded", "source_id", "source_record"}.issubset(
-            frame
-        ):
+        elif (contract_path := _legacy_contract_path(path, schema)) is not None:
             # Early schema-1 caches kept the contract in a hash-verified sidecar.
             try:
-                saved = json.loads((path.parent / "dataset.json").read_text(encoding="utf8"))
+                saved = json.loads(contract_path.read_text(encoding="utf8"))
                 item = saved["artifact"]
                 if item["path"] != path.name or sha256_file(path) != item["sha256"]:
                     raise ValueError("artifact identity does not match")
@@ -387,7 +433,7 @@ def normalize_source(
                 "source_id": source_id,
                 "components": components,
                 "rows": len(frame),
-                "units": _UNITS,
+                "units": dict(_UNITS),
                 "horizontal_crs": "EPSG:4326",
                 "source_crs": frame.source_crs.unique().tolist(),
                 "vertical_reference": references[0] if len(references) == 1 else references,
@@ -422,6 +468,8 @@ def normalize_source(
         parameters=dict(dependency, reader=identity if identity is not None else reader_identity()),
         cache_root=cache_root,
     )
+    if _components(source) != components:
+        raise MagneticCampaignError(f"source changed during normalization: {source}")
     if export is not None and sha256_file(export.csv_10hz) != dependency["export_sha256"]:
         raise MagneticCampaignError(f"export changed during normalization: {source}")
     artifact = data.directory / data.manifest["tables"]["observations"]["file"]

@@ -86,13 +86,20 @@ def body_colour(
     return shades[1] if core else shades[0]
 
 
+def _body_unit(body: dict) -> str:
+    if "unit" in body:
+        value = body["unit"]
+        return str(value).strip() if value is not None and str(value).strip() else "unit unrecorded"
+    return QUANTITY_UNITS.get(str(body.get("quantity") or "").casefold(), "SI")
+
+
 def level_tag(body: dict) -> str:
     """``p97`` for a percentile shell, ``0.02 SI shell`` for an absolute cutoff."""
 
     percentile = body.get("percentile")
     if percentile is not None:
         return f"p{int(float(percentile))}"
-    unit = body.get("unit") or QUANTITY_UNITS.get(str(body.get("quantity") or "").casefold(), "SI")
+    unit = _body_unit(body)
     return f"{float(body.get('level') or 0.0):.3g} {unit} shell"
 
 
@@ -105,7 +112,7 @@ def body_label(body: dict, field_nt: float | None = None) -> str:
 
     level = float(body.get("level") or 0.0)
     quantity = str(body.get("quantity") or "")
-    unit = body.get("unit") or QUANTITY_UNITS.get(quantity.casefold(), "SI")
+    unit = _body_unit(body)
     # SI is the magnetic case and keeps its A/m companion; any other unit is stated as is.
     cutoff = units.si_and_a_per_m(level, field_nt) if unit == "SI" else f"{level:.3g} {unit}"
     return f"{body.get('scope', '')} {quantity} {level_tag(body)} (>= {cutoff})"

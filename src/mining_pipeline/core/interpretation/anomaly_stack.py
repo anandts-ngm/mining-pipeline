@@ -13,9 +13,12 @@ records what was measured on it and which lines are present, and the weighting s
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from mining_pipeline.core.remote_sensing import aster_support, sentinel
 
 #: A polygon smaller than this is below the coarsest contributing sensor's ability to place it.
 #: ASTER is 15-30 m; a sub-hectare "anomaly" is a threshold artefact, not a footprint.
@@ -84,11 +87,15 @@ def spectral_contrast_candidates(
     establish cloud, vegetation or water screening when ``require_usable_support`` is set.
     """
 
+    from importlib.metadata import version
+
     import geopandas as gpd
     import numpy as np
     import rasterio
     from rasterio import features
     from shapely.geometry import shape
+
+    from mining_pipeline.core.datasets.fingerprints import sha256_file, sha256_value
 
     path = Path(path)
     if not band_names:
@@ -97,6 +104,59 @@ def spectral_contrast_candidates(
         raise ValueError("percentile must be between 0 and 100")
     if not 1 <= minimum_indices <= len(band_names):
         raise ValueError("minimum_indices must be between one and the number of bands")
+
+    method = {
+        "method": "multi-index-high-tail-spectral-contrast-v1",
+        "parameters": {
+            "target_epsg": target_epsg,
+            "band_names": list(band_names),
+            "percentile": float(percentile),
+            "percentile_method": "linear",
+            "minimum_indices": minimum_indices,
+            "min_area_m2": float(min_area_m2),
+            "require_usable_support": require_usable_support,
+            "usable_mask_supplied": usable_mask is not None,
+        },
+        "processing_code_sha256": {"anomaly_stack.py": sha256_file(Path(__file__))},
+        "software_versions": {
+            **{
+                name: version(name)
+                for name in ("numpy", "rasterio", "geopandas", "shapely", "pyproj")
+            },
+            "GDAL": rasterio.__gdal_version__,
+        },
+    }
+    method["method_fingerprint"] = sha256_value(method)
+
+    def processing_record(valid_pixels, reason, thresholds=None):
+        return {
+            **method,
+            "status": "processed",
+            "jointly_valid_pixel_count": valid_pixels,
+            "empty_reason": reason,
+            "threshold_values": (
+                dict(zip(band_names, thresholds, strict=True)) if thresholds is not None else None
+            ),
+            "threshold_evaluation": (
+                "evaluated" if thresholds is not None else "not_evaluated_no_valid_pixels"
+            ),
+        }
+
+    columns = {
+        "candidate_basis": [],
+        "source_file": [],
+        "spectral_indices": [],
+        "spectral_percentile": [],
+        "spectral_indices_min": [],
+        "threshold_values": [],
+    }
+
+    def empty_result(valid_pixels, reason, thresholds=None):
+        frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {**columns, "geometry": []}, geometry="geometry", crs=f"EPSG:{target_epsg}"
+        )
+        frame.attrs["candidate_processing"] = processing_record(valid_pixels, reason, thresholds)
+        return frame
 
     with rasterio.open(path) as reader:
         if reader.crs is None:
@@ -121,10 +181,18 @@ def spectral_contrast_candidates(
                 valid &= ~np.ma.getmaskarray(usable) & (np.asarray(usable) == 1)
         elif require_usable_support and reader.tags().get("quality_mask_applied") != "true":
             raise ValueError("Sentinel quality support is unavailable; retain indices as context")
-        if not valid.any():
-            raise ValueError(f"spectral-index raster has no jointly valid pixels: {path}")
+        valid_pixels = int(np.count_nonzero(valid))
+        if not valid_pixels:
+            return empty_result(
+                0,
+                "No jointly valid pixels remain after source validity and explicit quality screening.",
+            )
         thresholds = tuple(
-            float(np.percentile(np.asarray(data[index][valid], dtype="float64"), percentile))
+            float(
+                np.percentile(
+                    np.asarray(data[index][valid], dtype="float64"), percentile, method="linear"
+                )
+            )
             for index in range(len(indexes))
         )
         votes = np.zeros(valid.shape, dtype="uint8")
@@ -145,17 +213,11 @@ def spectral_contrast_candidates(
         ]
         source_crs = reader.crs
 
-    columns = {
-        "candidate_basis": [],
-        "source_file": [],
-        "spectral_indices": [],
-        "spectral_percentile": [],
-        "spectral_indices_min": [],
-        "threshold_values": [],
-    }
     if not geometries:
-        return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            {**columns, "geometry": []}, geometry="geometry", crs=f"EPSG:{target_epsg}"
+        return empty_result(
+            valid_pixels,
+            "No pixels have the required number of spectral high-tail contrast votes.",
+            thresholds,
         )
     frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {
@@ -177,7 +239,13 @@ def spectral_contrast_candidates(
     )
     if frame.crs is None or frame.crs.to_epsg() != target_epsg:
         frame = frame.to_crs(epsg=target_epsg)
-    return frame[frame.geometry.area >= min_area_m2].reset_index(drop=True)
+    result = frame[frame.geometry.area >= min_area_m2].reset_index(drop=True)
+    result.attrs["candidate_processing"] = processing_record(
+        valid_pixels,
+        "No candidate footprint meets the minimum area." if result.empty else None,
+        thresholds,
+    )
+    return result
 
 
 def _mean_within(
@@ -389,3 +457,288 @@ def _overlap_fraction(polygons, geometries: list, target_epsg: int) -> list[floa
         overlap = candidates.geometry.intersection(geometry).area.sum()
         fractions.append(round(min(float(overlap) / float(area), 1.0), 4))
     return fractions
+
+
+@dataclass(frozen=True)
+class RemoteSensingAnomalyAssembly:
+    frame: Any
+    acquisitions: list[dict[str, object]]
+    failures: list[str]
+
+
+def assemble_remote_sensing_anomalies(
+    root: Path,
+    *,
+    target_epsg: int,
+    aster_polygons: tuple[Path, ...] = (),
+    aster_bindings: Mapping[Path, aster_support.AsterSupportResult] | None = None,
+    received_polygons: tuple[Path, ...] = (),
+    outputs: tuple[Path, ...] = (),
+    sentinel_masks: Mapping[Path, Path] | None = None,
+    sentinel_scenes: Mapping[Path, sentinel.SentinelSceneProducts] | None = None,
+    evidence_rasters: tuple[EvidenceRaster, ...] = (),
+    vectors: EvidenceLines | None = None,
+) -> RemoteSensingAnomalyAssembly:
+    """Reconcile acquisitions while retaining their own measurements and source authority."""
+    import json
+
+    import geopandas as gpd
+    import pandas as pd
+    import rasterio
+
+    from mining_pipeline.core.datasets import raw_guard
+    from mining_pipeline.core.spatial import vector_io
+
+    frames = []
+    acquisitions: list[dict[str, object]] = []
+    failures: list[str] = []
+    shared_rasters = evidence_rasters
+    sentinel_masks = sentinel_masks or {}
+    sentinel_scenes = sentinel_scenes or {}
+    aster_bindings = aster_bindings or {}
+
+    def stack_source(
+        anomalies,
+        source,
+        spine_line,
+        *,
+        support_class=None,
+        scene=None,
+        scene_record=None,
+        aster_result=None,
+    ):
+        anomalies = anomalies.copy()
+        relative = source.relative_to(root).as_posix() if source is not None else ""
+        identity: dict[str, object] = {"source_product": relative}
+        if source is not None and source.is_file():
+            identity["source_product_sha256"] = raw_guard.compute_sha256(source)
+        anomalies["source_product"] = relative
+        anomalies["evidence_family"] = "remote_sensing"
+        anomalies["spectral_acquisition_qualification"] = (
+            "Spectral measurements are source-specific; separate acquisition rows do not "
+            "supply independent evidence families. No cross-acquisition means are assigned."
+        )
+        rasters = list(shared_rasters)
+        if spine_line == "sentinel-spectral-contrast":
+            rasters.extend(
+                EvidenceRaster(column, source, band=band)
+                for band, column in enumerate(
+                    ("sentinel_b11_b12_mean", "sentinel_b08_b11_mean", "sentinel_b04_b03_mean"),
+                    1,
+                )
+            )
+            if source.is_file():
+                with rasterio.open(source) as reader:
+                    anomalies["source_grid_resolution_m"] = max(reader.res)
+                    anomalies["source_native_sensor_resolution_m"] = reader.tags().get(
+                        "native_sensor_resolution_m", "unrecorded"
+                    )
+                    identity.update(
+                        grid_resolution_m=list(reader.res),
+                        native_sensor_resolution_m=reader.tags().get(
+                            "native_sensor_resolution_m", "unrecorded"
+                        ),
+                        processing_crs=reader.crs.to_string() if reader.crs else None,
+                    )
+            mask = sentinel_masks.get(source)
+            anomalies["source_usable_mask"] = (
+                mask.relative_to(root).as_posix() if mask is not None else ""
+            )
+            identity["source_usable_mask"] = (
+                mask.relative_to(root).as_posix() if mask is not None else None
+            )
+            if mask is not None and mask.is_file():
+                identity["source_usable_mask_sha256"] = raw_guard.compute_sha256(mask)
+            if scene is not None:
+                anomalies["source_identity_status"] = "verified_native_processing_record"
+                anomalies["source_sha256"] = scene.source_sha256
+                anomalies["source_metadata_member"] = scene.metadata_member
+                anomalies["source_processing_record"] = scene.record_path.relative_to(
+                    root
+                ).as_posix()
+                anomalies["source_band_members_json"] = json.dumps(
+                    scene.band_members, sort_keys=True
+                )
+                identity.update(
+                    source_identity_status="verified_native_processing_record",
+                    source_sha256=scene.source_sha256,
+                    metadata_member=scene.metadata_member,
+                    source_processing_record=scene.record_path.relative_to(root).as_posix(),
+                    source_band_members=scene.band_members,
+                    source_processing_record_sha256=scene.record_sha256,
+                )
+                if scene_record is not None:
+                    anomalies["source_acquisition_time"] = scene_record.acquisition_time
+                    anomalies["source_product_id"] = scene_record.source_product_id
+                    identity.update(
+                        acquisition_time=scene_record.acquisition_time,
+                        source_product_id=scene_record.source_product_id,
+                        spacecraft_name=scene_record.spacecraft_name,
+                        processing_baseline=scene_record.processing_baseline,
+                    )
+                for column, product in (
+                    ("sentinel_clay_index_mean", "ClaySWIRIndex_B11B12"),
+                    ("sentinel_ferric_index_mean", "FerricIndex_B11B08"),
+                ):
+                    if (path := scene.products.get(product)) is not None:
+                        # Ratios from the same observation belong to the spine's single family.
+                        rasters.append(EvidenceRaster(column, path))
+            else:
+                anomalies["source_identity_status"] = "unattributed_received_context"
+                identity["source_identity_status"] = "unattributed_received_context"
+        elif aster_result is not None:
+            metadata = aster_result.metadata
+            record = aster_result.record_path
+            anomalies["source_identity_status"] = "verified_native_processing_record"
+            anomalies["source_sha256"] = metadata["dependencies"]["source_sha256"]
+            anomalies["source_acquisition_date"] = metadata["scene"]["acquisition_date"]
+            anomalies["source_processing_record"] = record.relative_to(root).as_posix()
+            identity.update(
+                source_sha256=metadata["dependencies"]["source_sha256"],
+                acquisition_date=metadata["scene"]["acquisition_date"],
+                source_processing_record=record.relative_to(root).as_posix(),
+                source_identity_status="verified_native_processing_record",
+                source_processing_generation_sha256=metadata["generation_sha256"],
+            )
+        stacked = stack_remote_sensing_anomalies(
+            anomalies,
+            support_class_raster=support_class,
+            evidence_rasters=tuple(rasters),
+            vectors=vectors,
+            target_epsg=target_epsg,
+            spine_line=spine_line,
+        )
+        if scene is not None:
+            scene.verify(source, sentinel_masks.get(source), root)
+        if aster_result is not None:
+            aster_support.verify_result(aster_result)
+        processing = anomalies.attrs.get("candidate_processing")
+        thresholds = processing.get("threshold_values") if processing is not None else None
+        threshold_values = (
+            [";".join(f"{name}={value:.8g}" for name, value in thresholds.items())]
+            if thresholds is not None
+            else sorted(set(anomalies.get("threshold_values", [])))
+        )
+        frames.append(stacked)
+        acquisitions.append(
+            {
+                **identity,
+                "spine": spine_line,
+                "status": "candidates" if len(stacked) else "empty_valid_result",
+                "candidate_count": len(stacked),
+                "threshold_values": threshold_values,
+                "processing": processing,
+            }
+        )
+
+    for source in dict.fromkeys(aster_polygons):
+        try:
+            aster_result = aster_bindings.get(source)
+            if aster_result is not None:
+                aster_support.verify_result(aster_result)
+                if aster_result.polygon_file != source:
+                    raise ValueError("ASTER polygon differs from its captured native source")
+            anomalies = vector_io.read_layer(source, "aster_high_alteration_support")
+            classes = [
+                path
+                for path in outputs
+                if "ASTER_Alteration_Support_Class" in path.name and path.parent == source.parent
+            ]
+            support_class = classes[0] if len(classes) == 1 else None
+            if (
+                support_class is not None
+                and aster_result is not None
+                and support_class not in aster_result.raster_outputs
+            ):
+                raise ValueError("ASTER support class is not bound to its native processing record")
+            stack_source(
+                anomalies,
+                source,
+                "aster-alteration",
+                support_class=support_class,
+                aster_result=aster_result,
+            )
+        except Exception as exc:  # noqa: BLE001 - continue independently resolved acquisitions
+            failures.append(f"{source.name}: {type(exc).__name__}: {str(exc)[:120]}")
+    if received_polygons:
+        anomalies = received_alteration_candidates(received_polygons, target_epsg=target_epsg)
+        anomalies["source_products_json"] = json.dumps(
+            [path.relative_to(root).as_posix() for path in received_polygons]
+        )
+        source = received_polygons[0] if len(received_polygons) == 1 else None
+        stack_source(anomalies, source, "received-alteration-mapping")
+    sources = list(sentinel_masks)
+    sources.extend(
+        path
+        for path in dict.fromkeys(outputs)
+        if path not in sentinel_masks and path.suffix == ".tif" and "lith" in path.name.casefold()
+    )
+    for source in sources:
+        try:
+            scene = sentinel_scenes.get(source)
+            scene_record = (
+                scene.verify(source, sentinel_masks.get(source), root)
+                if scene is not None
+                else None
+            )
+            anomalies = spectral_contrast_candidates(
+                source,
+                target_epsg=target_epsg,
+                band_names=("B11/B12", "B08/B11", "B04/B03"),
+                usable_mask=sentinel_masks.get(source),
+                require_usable_support=True,
+            )
+            stack_source(
+                anomalies,
+                source,
+                "sentinel-spectral-contrast",
+                scene=scene,
+                scene_record=scene_record,
+            )
+        except Exception as exc:  # noqa: BLE001 - unsupported context cannot hide another scene
+            failures.append(f"{source.name}: {type(exc).__name__}: {str(exc)[:120]}")
+    if not frames:
+        return RemoteSensingAnomalyAssembly(None, acquisitions, failures)
+    nonempty = [frame for frame in frames if len(frame)]
+    stacked = (
+        gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            pd.concat(nonempty, ignore_index=True),
+            geometry="geometry",
+            crs=target_epsg,
+        )
+        if nonempty
+        else frames[0]
+    )
+    stacked["anomaly_id"] = [f"RS-ANOM-{i:05d}" for i in range(1, len(stacked) + 1)]
+    return RemoteSensingAnomalyAssembly(stacked, acquisitions, failures)
+
+
+def received_alteration_candidates(paths: tuple[Path, ...], *, target_epsg: int):
+    """Merge contiguous received alteration polygons into reviewable footprints."""
+
+    import geopandas as gpd
+    import pandas as pd
+
+    from mining_pipeline.core.spatial import vector_io
+
+    frames = [vector_io.read_layer(path, "received_alteration") for path in paths]
+    combined = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        pd.concat(frames, ignore_index=True),
+        geometry="geometry",
+        crs=frames[0].crs,
+    )
+    if combined.crs is None or combined.crs.to_epsg() != target_epsg:
+        combined = combined.to_crs(epsg=target_epsg)
+    dissolved = combined[["alteration_type", "geometry"]].dissolve(
+        by="alteration_type", as_index=False
+    )
+    dissolved = dissolved.explode(index_parts=False).reset_index(drop=True)
+    dissolved["candidate_basis"] = "received digitised alteration polygon"
+    dissolved["source_file"] = dissolved["alteration_type"].map(
+        {
+            str(frame["alteration_type"].iloc[0]): str(frame["source_file"].iloc[0])
+            for frame in frames
+            if len(frame)
+        }
+    )
+    return dissolved
