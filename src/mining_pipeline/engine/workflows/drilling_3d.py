@@ -17,11 +17,18 @@ it would only lose the source's own Clarke ratios and anomaly ranks.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
-from dataclasses import asdict, dataclass
+import shutil
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
+from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.directory_transaction import install_directory
+from mining_pipeline.core.datasets.files import dataset_sha256
+from mining_pipeline.core.datasets.fingerprints import sha256_file, sha256_value
 from mining_pipeline.core.drilling import drillholes
 
 __all__ = ["CUTOFFS", "Drilling3DResult", "write_drilling_3d"]
@@ -68,13 +75,141 @@ def write_drilling_3d(
 ) -> Drilling3DResult:
     """Write the 3-D drilling GeoPackage, the intercept table and their provenance document."""
 
+    import pyogrio
+
+    from mining_pipeline.config import _portable_component
+
+    _portable_component(data_prefix)
+    deliverables, output_dir = Path(deliverables), Path(output_dir)
+    workings = deliverables / f"{data_prefix}_Phase11_Historical_Workings_v01.gpkg"
+    if not workings.is_file():
+        raise FileNotFoundError(f"no historical workings package: {workings}")
+    input_digest = dataset_sha256(workings)
+    source_manifest = workings.with_suffix(".json")
+    manifest_bytes = source_manifest.read_bytes() if source_manifest.is_file() else None
+    manifest_digest = (
+        hashlib.sha256(manifest_bytes).hexdigest() if manifest_bytes is not None else None
+    )
+    source_metadata = json.loads(manifest_bytes) if manifest_bytes is not None else {}
+    output_dir.mkdir(parents=True, exist_ok=True)
+    owned = {
+        f"{data_prefix}_{name}"
+        for name in (
+            "Historical_Drilling_3D.gpkg",
+            "Historical_Drilling.json",
+            "Historical_Drill_Intercepts.csv",
+            "Unplaced_Drill_Samples.csv",
+            "Unplaced_Drill_Lithology.csv",
+        )
+    }
+
+    def unrelated_files(root):
+        files = {}
+        for path in root.rglob("*"):
+            if path.is_symlink() or path.is_junction():
+                raise ValueError("drilling output contains a linked file or directory")
+            if path.is_file() and path.relative_to(root).parts[0] not in owned | {".normalized"}:
+                files[path.relative_to(root).as_posix()] = sha256_file(path)
+        return files
+
+    previous_unrelated = unrelated_files(output_dir)
+
+    def verify_sources():
+        if not workings.is_file() or dataset_sha256(workings) != input_digest:
+            raise ValueError("historical workings source changed during drilling delivery")
+        current_manifest = source_manifest.read_bytes() if source_manifest.is_file() else None
+        if current_manifest != manifest_bytes:
+            raise ValueError("historical workings manifest changed during drilling delivery")
+
+    with TemporaryDirectory(dir=output_dir.parent, prefix=".drilling-stage-") as temporary:
+        staging = Path(temporary) / "products"
+        staging.mkdir()
+        for existing in output_dir.iterdir():
+            if existing.name in owned:
+                continue
+            if existing.is_dir():
+                shutil.copytree(existing, staging / existing.name, symlinks=True)
+            else:
+                shutil.copy2(existing, staging / existing.name, follow_symlinks=False)
+        result = _build_drilling_3d(
+            deliverables,
+            staging,
+            data_prefix=data_prefix,
+            epsg=epsg,
+            halos=halos,
+            source_register_note=source_register_note,
+            cutoffs=cutoffs,
+            input_digest=input_digest,
+            source_metadata=source_metadata,
+            manifest_digest=manifest_digest,
+        )
+        document = json.loads(result.document.read_bytes(), parse_constant=lambda _value: None)
+        products = {
+            name: {"sha256": sha256_file(staging / name)}
+            for name in sorted(owned - {result.document.name})
+            if (staging / name).is_file()
+        }
+        document["products"] = products
+        document["generation_id"] = sha256_value(products)
+        atomic_bytes(
+            result.document, (json.dumps(document, indent=2, allow_nan=False) + "\n").encode("utf8")
+        )
+        document_digest = sha256_file(result.document)
+
+        def verify(root):
+            verify_sources()
+            if sha256_file(root / result.document.name) != document_digest:
+                raise ValueError("drilling manifest differs from its verified generation")
+            for name, identity in products.items():
+                if sha256_file(root / name) != identity["sha256"]:
+                    raise ValueError("drilling product differs from its verified generation")
+            for layer, count in (
+                ("drill_collar", result.collars),
+                ("drill_sample_interval_3d", result.placed_samples),
+            ):
+                if (
+                    pyogrio.read_info(root / result.geopackage.name, layer=layer)["features"]
+                    != count
+                ):
+                    raise ValueError("drilling layer count differs from its recorded generation")
+            if unrelated_files(root) != previous_unrelated:
+                raise ValueError("unrelated drilling-folder files changed during publication")
+
+        def unchanged(root):
+            verify_sources()
+            if unrelated_files(root) != previous_unrelated:
+                raise ValueError("unrelated drilling-folder files changed during publication")
+
+        install_directory(staging, output_dir, verify, validate_destination=unchanged)
+        return replace(
+            result,
+            output_dir=output_dir,
+            geopackage=output_dir / result.geopackage.name,
+            document=output_dir / result.document.name,
+        )
+
+
+def _build_drilling_3d(
+    deliverables: Path,
+    output_dir: Path,
+    *,
+    data_prefix: str,
+    epsg: int,
+    halos: Path | None,
+    source_register_note: str,
+    cutoffs: tuple[tuple[str, str, float], ...],
+    input_digest: str,
+    source_metadata: dict,
+    manifest_digest: str | None,
+) -> Drilling3DResult:
+
     import geopandas as gpd
     import pandas as pd
     import pyogrio
 
     from mining_pipeline.core.datasets.environment_identity import computation_identity
-    from mining_pipeline.core.datasets.files import dataset_sha256
     from mining_pipeline.core.datasets.tabular_normalization import normalize_table, table_frame
+    from mining_pipeline.core.spatial.vector_io import write_attribute_table
 
     deliverables = Path(deliverables)
     output_dir = Path(output_dir)
@@ -82,13 +217,26 @@ def write_drilling_3d(
     workings = deliverables / f"{data_prefix}_Phase11_Historical_Workings_v01.gpkg"
     if not workings.is_file():
         raise FileNotFoundError(f"no historical workings package: {workings}")
-    input_digest = dataset_sha256(workings)
     source_manifest = workings.with_suffix(".json")
-    source_metadata = (
-        json.loads(source_manifest.read_text(encoding="utf8")) if source_manifest.is_file() else {}
-    )
+    source_layers = {name for name, _geometry in pyogrio.list_layers(workings)}
+    source_gaps = []
 
     def read_layer(layer, family, *, allow_empty=False):
+        if layer not in source_layers and allow_empty:
+            source_gaps.append(
+                f"No {layer} layer supplied; source observations retained without invented geometry"
+            )
+            columns = {"hole_id": pd.Series(dtype=str)}
+            if layer == "historical_collar":
+                columns.update(
+                    {key: pd.Series(dtype=float) for key in ("easting", "northing", "elevation_m")}
+                )
+                columns.update(
+                    {key: pd.Series(dtype=str) for key in ("position_basis", "elevation_basis")}
+                )
+            else:
+                columns.update({key: pd.Series(dtype=float) for key in ("from_m", "to_m")})
+            return gpd.GeoDataFrame(columns, geometry=[], crs=epsg)  # ty: ignore[no-matching-overload]
         return table_frame(
             normalize_table(
                 workings,
@@ -100,7 +248,7 @@ def write_drilling_3d(
             )
         )
 
-    collars = read_layer("historical_collar", "drilling_collars")
+    collars = read_layer("historical_collar", "drilling_collars", allow_empty=True)
     samples = read_layer("historical_sample", "drilling_intervals", allow_empty=True)
     lithology = read_layer("historical_lithology", "drilling_lithology", allow_empty=True)
     log.info(
@@ -146,8 +294,10 @@ def write_drilling_3d(
     sample_traces.to_file(gpkg, layer="drill_sample_interval_3d", driver="GPKG")
     lith_traces.to_file(gpkg, layer="drill_lithology_interval_3d", driver="GPKG")
     collars.to_file(gpkg, layer="drill_collar", driver="GPKG")
-    source_gaps = []
-    if "historical_trace" in {name for name, _geometry in pyogrio.list_layers(workings)}:
+    if "historical_hole" in source_layers:
+        holes = read_layer("historical_hole", "drilling_hole_register", allow_empty=True)
+        write_attribute_table(holes, gpkg, "drill_hole_register")
+    if "historical_trace" in source_layers:
         historical_traces = gpd.read_file(workings, layer="historical_trace")
     else:
         historical_traces = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
@@ -202,17 +352,13 @@ def write_drilling_3d(
         (output_dir / f"{data_prefix}_Unplaced_Drill_Lithology.csv").unlink(missing_ok=True)
 
     document = output_dir / f"{data_prefix}_Historical_Drilling.json"
-    if dataset_sha256(workings) != input_digest:
-        raise ValueError("historical workings source changed during drilling delivery")
     document.write_text(
         json.dumps(
             {
                 "source_register": source_register_note or str(workings),
                 "source_sha256": input_digest,
-                "source_manifest": str(source_manifest) if source_manifest.is_file() else None,
-                "source_manifest_sha256": dataset_sha256(source_manifest)
-                if source_manifest.is_file()
-                else None,
+                "source_manifest": str(source_manifest) if manifest_digest is not None else None,
+                "source_manifest_sha256": manifest_digest,
                 "source_scientific_contracts": [
                     record["scientific_contract"]
                     for record in source_metadata.get("sources", [])

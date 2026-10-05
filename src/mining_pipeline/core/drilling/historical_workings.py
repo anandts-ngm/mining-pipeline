@@ -182,7 +182,7 @@ def _file_digest(path: Path) -> str:
     return dataset_sha256(path)
 
 
-def discover_sources(roots) -> dict[str, list]:
+def discover_sources(roots, *, registered_sources=(), notes=None) -> dict[str, list]:
     """Wells, trenches, pits, section lines, registers, waypoints and georeferenced maps.
 
     ``roots`` are the folders to search: the campaign's geophysics source and the licence's
@@ -199,51 +199,75 @@ def discover_sources(roots) -> dict[str, list]:
         "maps": [],
         "csv": [],
     }
-    seen: set[Path] = set()
+    explicit = {
+        Path(record["path"]).resolve()
+        for record in registered_sources
+        if record.get("resolution_status") == "resolved"
+        and record.get("path")
+        and not record.get("input_record", {}).get("is_sidecar", False)
+    }
+    notes = notes if notes is not None else []
+    candidates = dict.fromkeys(explicit, True)
+    for root in roots:
+        if root is None or not Path(root).is_dir():
+            continue
+        root = Path(root)
+        for path in sorted(root.rglob("*")):
+            if path.is_file():
+                historical = bool(
+                    _HISTORICAL_PATH.search((Path(root.name) / path.relative_to(root)).as_posix())
+                )
+                path = path.resolve()
+                candidates[path] = candidates.get(path, False) or historical
     # The same package or scan often sits in several folders (field returns, archive
     # copies); bytes decide, so each is read once.
     digests: set[str] = set()
-    for root in roots:
-        if root is None:
+    for path, historical in sorted(candidates.items()):
+        if not path.is_file():
+            if path in explicit:
+                notes.append(f"registered historical input {path} disappeared before discovery")
             continue
-        root = Path(root)
-        if not root.is_dir():
+        name = path.name
+        if "_Phase11_" in name or name.startswith("~"):
             continue
-        for path in sorted(root.rglob("*")):
-            if not path.is_file() or path in seen:
-                continue
-            name = path.name
-            if "_Phase11_" in name or name.startswith("~"):
-                continue
-            suffix = path.suffix.casefold()
-            if suffix not in {".gpkg", ".shp", ".xlsx", ".xls", ".tif", ".tiff", ".csv"}:
-                continue
-            # A richer archive holds plenty that merely sounds historical: a conceptual 3-D
-            # model with a drillhole-trace layer, this year's collars, candidate trenches from
-            # an IP study. Previous exploration announces itself in the path, so require it.
-            if not _HISTORICAL_PATH.search((Path(root.name) / path.relative_to(root)).as_posix()):
-                continue
-            digest = _file_digest(path)
-            if digest in digests:
-                seen.add(path)
-                continue
-            digests.add(digest)
-            if suffix == ".gpkg":
-                _classify_package(path, found)
-            elif suffix == ".shp":
-                if _has_token(path.stem, WAYPOINT_TOKENS):
-                    found["waypoints"].append((path, None))
-                elif _has_token(path.stem, WELL_TOKENS):
-                    found["wells"].append((path, None))
-                elif _has_token(path.stem, TRENCH_TOKENS):
-                    found["trenches"].append((path, None))
-            elif suffix in {".xlsx", ".xls"} and _has_token(path.stem, REGISTER_TOKENS):
-                found["registers"].append(path)
-            elif suffix == ".csv":
-                found["csv"].append(path)
-            elif suffix in {".tif", ".tiff"} and _georeferenced(path):
-                found["maps"].append(path)
-            seen.add(path)
+        suffix = path.suffix.casefold()
+        if suffix not in {".gpkg", ".shp", ".xlsx", ".xls", ".tif", ".tiff", ".csv"}:
+            if path in explicit:
+                notes.append(
+                    f"registered historical input {path.name}: unsupported format {suffix}"
+                )
+            continue
+        # A richer archive holds plenty that merely sounds historical: a conceptual 3-D
+        # model with a drillhole-trace layer, this year's collars, candidate trenches from
+        # an IP study. Previous exploration announces itself in the path, so require it.
+        if not historical:
+            continue
+        digest = _file_digest(path)
+        if digest in digests:
+            continue
+        digests.add(digest)
+        previous = sum(map(len, found.values()))
+        if suffix == ".gpkg":
+            _classify_package(path, found)
+        elif suffix == ".shp":
+            if _has_token(path.stem, WAYPOINT_TOKENS):
+                found["waypoints"].append((path, None))
+            elif _has_token(path.stem, WELL_TOKENS):
+                found["wells"].append((path, None))
+            elif _has_token(path.stem, TRENCH_TOKENS):
+                found["trenches"].append((path, None))
+        elif suffix in {".xlsx", ".xls"} and (
+            path in explicit or _has_token(path.stem, REGISTER_TOKENS)
+        ):
+            found["registers"].append(path)
+        elif suffix == ".csv":
+            found["csv"].append(path)
+        elif suffix in {".tif", ".tiff"} and _georeferenced(path):
+            found["maps"].append(path)
+        if path in explicit and sum(map(len, found.values())) == previous:
+            notes.append(
+                f"registered historical input {path.name}: unsupported scientific schema or geometry"
+            )
     return found
 
 
@@ -446,6 +470,118 @@ def build_historical_workings(
     registered_sources: Sequence[Mapping[str, Any]] = (),
     source_diagnostics: Sequence[str] = (),
 ) -> HistoricalWorkings | None:
+    """Publish a verified historical generation while preserving the previous one on failure."""
+    import shutil
+    from tempfile import TemporaryDirectory
+
+    from mining_pipeline.core.datasets.directory_transaction import install_directory
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
+
+    output_dir = Path(output_dir).resolve()
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    owned = {f"{data_prefix}{HISTORICAL_SUFFIX}.{suffix}" for suffix in ("gpkg", "json")}
+
+    def is_owned(name):
+        return name in owned or bool(
+            re.fullmatch(re.escape(data_prefix) + r"_Phase11_Historical_Map_.*_v01\.tif", name)
+        )
+
+    def snapshot(root):
+        if not root.exists():
+            return {}
+        identities = {}
+        for path in [root, *root.rglob("*")]:
+            if path.is_symlink() or path.is_junction():
+                raise ValueError("historical output contains a linked file or directory")
+            identities[path.relative_to(root).as_posix()] = (
+                sha256_file(path) if path.is_file() else "directory"
+            )
+        return identities
+
+    previous = snapshot(output_dir)
+    with TemporaryDirectory(dir=output_dir.parent, prefix=".historical-stage-") as temporary:
+        staging = Path(temporary) / "products"
+        staging.mkdir()
+        if output_dir.is_dir():
+            for existing in output_dir.iterdir():
+                if is_owned(existing.name):
+                    continue
+                target = staging / existing.name
+                if existing.is_dir():
+                    shutil.copytree(existing, target)
+                else:
+                    shutil.copy2(existing, target)
+        support = _build_historical_workings(
+            tuple(roots),
+            staging,
+            data_prefix=data_prefix,
+            target_epsg=target_epsg,
+            terrain_of=terrain_of,
+            max_map_pixels=max_map_pixels,
+            extent_xy=extent_xy,
+            source_crs=source_crs,
+            registered_sources=registered_sources,
+            source_diagnostics=source_diagnostics,
+        )
+        if support is None:
+            return None
+
+        def unchanged(root):
+            if snapshot(root) != previous:
+                raise ValueError("historical output changed during staged publication")
+
+        install_directory(
+            staging,
+            output_dir,
+            lambda root: _verify_historical_generation(root, data_prefix, target_epsg),
+            validate_destination=unchanged,
+        )
+        return dataclasses.replace(
+            support,
+            geopackage=output_dir / support.geopackage.name if support.geopackage else None,
+            manifest=output_dir / support.manifest.name if support.manifest else None,
+            maps=tuple((title, output_dir / path.name) for title, path in support.maps),
+        )
+
+
+def _verify_historical_generation(directory: Path, prefix: str, epsg: int) -> None:
+    from mining_pipeline.core.datasets.fingerprints import sha256_file, sha256_value
+
+    payload = json.loads(
+        (directory / f"{prefix}{HISTORICAL_SUFFIX}.json").read_text(encoding="utf8")
+    )
+    for name, identity in payload["products"].items():
+        if Path(name).name != name or sha256_file(directory / name) != identity["sha256"]:
+            raise ValueError("historical product hash does not match its generation")
+    if payload["generation_id"] != sha256_value(payload["products"]):
+        raise ValueError("historical generation identity differs from its products")
+    loaded = load_historical_workings(directory, prefix)
+    if loaded is None or loaded.summary() != payload["summary"]:
+        raise ValueError("historical product observations differ from their manifest")
+    for frame in (
+        loaded.collars,
+        loaded.traces,
+        loaded.trenches,
+        loaded.pits,
+        loaded.section_lines,
+    ):
+        if frame is not None and len(frame) and frame.crs.to_epsg() != epsg:
+            raise ValueError("historical spatial product CRS differs from the consumed frame")
+
+
+def _build_historical_workings(
+    roots,
+    output_dir: Path,
+    *,
+    data_prefix: str,
+    target_epsg: int,
+    terrain_of=None,
+    max_map_pixels: int = 4000,
+    extent_xy=None,
+    source_crs: Mapping[str, str | int] | None = None,
+    registered_sources: Sequence[Mapping[str, Any]] = (),
+    source_diagnostics: Sequence[str] = (),
+) -> HistoricalWorkings | None:
     """Join every discovered record and write the GeoPackage, manifest and derived map rasters.
 
     Returns ``None`` when the roots hold nothing historical, so callers keep their products as
@@ -460,10 +596,10 @@ def build_historical_workings(
 
     from mining_pipeline.core.spatial import vector_io
 
-    found = discover_sources(roots)
+    notes: list[str] = list(source_diagnostics)
+    found = discover_sources(roots, registered_sources=registered_sources, notes=notes)
     if not any(found.values()) and not registered_sources and not source_diagnostics:
         return None
-    notes: list[str] = list(source_diagnostics)
     sources: list[dict[str, Any]] = [dict(record) for record in registered_sources]
     register_tables: dict[str, list] = {"holes": [], "lithology": [], "samples": []}
     for register in found["registers"]:
@@ -514,6 +650,9 @@ def build_historical_workings(
         )
         if kind in register_tables:
             register_tables[kind].append(frame)
+        elif kind == "samples_and_lithology":
+            register_tables["samples"].append(frame)
+            register_tables["lithology"].append(frame)
         elif kind == "source_catalogue":
             catalogues.append(frame)
         else:
@@ -546,6 +685,12 @@ def build_historical_workings(
                 if frame is not None
                 else None,
                 "scientific_contract": frame.attrs.get("scientific_contract")
+                if frame is not None
+                else None,
+                "source_scientific_contract": frame.attrs.get("source_scientific_contract")
+                if frame is not None
+                else None,
+                "source_normalized_dataset": frame.attrs.get("source_normalized_dataset")
                 if frame is not None
                 else None,
             }
@@ -854,6 +999,9 @@ def build_historical_workings(
         source_catalogue=source_catalogue,
     )
     manifest = output_dir / f"{data_prefix}{HISTORICAL_SUFFIX}.json"
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
+
+    products = {path.name: {"sha256": sha256_file(path)} for path in support.outputs}
     manifest.write_text(
         json.dumps(
             {
@@ -877,6 +1025,8 @@ def build_historical_workings(
                 "sources": sources,
                 "notes": notes,
                 "caveat": CAVEAT,
+                "products": products,
+                "generation_id": sha256_value(products),
             },
             indent=2,
             ensure_ascii=False,
@@ -923,6 +1073,7 @@ def _spatial_provenance(record):
             "position_uncertainty_m",
             "scientific_role",
             "scientific_contract_fingerprint",
+            "source_scientific_contract_fingerprint",
             "normalization_source_id",
             "normalization_record",
         )
@@ -930,8 +1081,10 @@ def _spatial_provenance(record):
 
 
 def _read_vector(path: Path, layer: str | None, epsg: int, *, source_crs=None, notes=None):
+    import pandas as pd
     from pyproj import CRS
 
+    from mining_pipeline.core.datasets.normalized_data import normalize, require_columns
     from mining_pipeline.core.datasets.scientific_contract import (
         QualityDeclaration,
         ScientificDeclaration,
@@ -1008,8 +1161,7 @@ def _read_vector(path: Path, layer: str | None, epsg: int, *, source_crs=None, n
     native = data.frame_with_provenance("records")
     frame["normalization_source_id"] = native["_source_id"]
     frame["normalization_record"] = native["_source_record"]
-    frame["scientific_contract_fingerprint"] = contract.fingerprint()
-    frame.attrs["scientific_contract"] = contract.model_dump(mode="json")
+    frame["source_scientific_contract_fingerprint"] = contract.fingerprint()
     for name, coordinate in (("source_x", "x"), ("source_y", "y"), ("source_z", "z")):
         frame[name] = [
             getattr(geometry, coordinate)
@@ -1020,9 +1172,63 @@ def _read_vector(path: Path, layer: str | None, epsg: int, *, source_crs=None, n
             else None
             for geometry in frame.geometry
         ]
+    native_crs = frame.crs
     if frame.crs.to_epsg() != epsg:
         frame = frame.to_crs(epsg=epsg)
-    return frame
+    consumed_declaration = ScientificDeclaration(
+        family="historical_workings_spatial_consumed",
+        representation="vector",
+        evidence_kind="derived",
+        spatial=SpatialDeclaration(
+            source_crs=native_crs.to_wkt(),
+            processing_crs=frame.crs.to_wkt(),
+            horizontal_unit=frame.crs.axis_info[0].unit_name if frame.crs.axis_info else None,
+            coordinate_convention="XY; source native coordinates and geometry retained separately",
+            support_kind=declaration.spatial.support_kind,
+        ),
+        quality=declaration.quality,
+    )
+
+    def read_consumed():
+        geometry_column = frame.geometry.name
+        records = pd.DataFrame(frame.drop(columns=[geometry_column]))
+        records[geometry_column] = frame.geometry.to_wkb()
+        records.attrs = {}
+        return {"records": records}, {
+            "source_crs_wkt": frame.crs.to_wkt(),
+            "geometry_column": geometry_column,
+            "geometry_encoding": "WKB",
+            "source_scientific_contract": contract.model_dump(mode="json"),
+            "source_normalized_dataset": str(data.directory),
+        }
+
+    consumed = normalize(
+        path,
+        family=consumed_declaration.family,
+        reader=read_consumed,
+        validator=lambda result: require_columns(
+            result.tables["records"], {"source_geometry_wkb", "source_crs"}, "records"
+        ),
+        code_paths=[Path(__file__)],
+        parameters={
+            "layer": layer,
+            "source_contract_fingerprint": contract.fingerprint(),
+            "target_crs": frame.crs.to_wkt(),
+            "operation": "pyproj via GeoDataFrame.to_crs; original source coordinates retained separately; no vertical datum declared",
+            "source_crs_basis": basis,
+        },
+    )
+    if consumed.manifest["dependency"]["source_id"] != data.manifest["dependency"]["source_id"]:
+        raise ValueError(
+            f"spatial source {label} changed between native and consumed normalization"
+        )
+    consumed_contract = consumed.scientific_contract(consumed_declaration)
+    result = table_frame(consumed)
+    result["scientific_contract_fingerprint"] = consumed_contract.fingerprint()
+    result.attrs["scientific_contract"] = consumed_contract.model_dump(mode="json")
+    result.attrs["source_scientific_contract"] = contract.model_dump(mode="json")
+    result.attrs["source_normalized_dataset"] = str(data.directory)
+    return result
 
 
 def _concat_layers(
@@ -1622,6 +1828,7 @@ def scene_hole_records(support: HistoricalWorkings) -> dict[str, dict[str, Any]]
         "position_uncertainty_m",
         "scientific_role",
         "scientific_contract_fingerprint",
+        "source_scientific_contract_fingerprint",
         "normalization_source_id",
         "normalization_record",
     )

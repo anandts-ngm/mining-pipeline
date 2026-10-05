@@ -475,3 +475,249 @@ def test_repeated_drilling_delivery_removes_obsolete_optional_tables(tmp_path):
     assert not (output / "TEST_Unplaced_Drill_Samples.csv").exists()
     assert not (output / "TEST_Unplaced_Drill_Lithology.csv").exists()
     assert unrelated.read_text(encoding="utf8") == "keep\n"
+
+
+def test_csv_identifiers_preserve_leading_zeros_and_source_attributes(tmp_path):
+    from mining_pipeline.core.drilling.normalization import historical_csv_table
+
+    source = tmp_path / "holes.csv"
+    source.write_text("hole_id,total_depth_m\n001,20\n1,30\n", encoding="utf8")
+    kind, frame = historical_csv_table(source, bundle_id="independent")
+    assert kind == "holes"
+    assert frame.original_hole_id.tolist() == ["001", "1"]
+    assert frame.hole_id.nunique() == 2
+    assert [json.loads(value)["hole_id"] for value in frame.source_attributes] == ["001", "1"]
+    assert frame.source_row.tolist() == [2, 3]
+
+
+def test_csv_reader_preserves_declared_identifiers_without_coercing_measurements(tmp_path):
+    from mining_pipeline.core.drilling.normalization import read_identifier_csv
+
+    source = tmp_path / "observations.csv"
+    source.write_text("SampleCode,measurement\n001,0.5\n1,0.8\n", encoding="utf8")
+    frame = read_identifier_csv(source, identifiers=("samplecode",))
+    assert frame.SampleCode.tolist() == ["001", "1"]
+    assert frame.measurement.tolist() == [0.5, 0.8]
+
+
+def test_combined_csv_retains_assay_and_lithology_views_of_original_record(tmp_path):
+    raw = tmp_path / "historical"
+    raw.mkdir()
+    (raw / "intervals.csv").write_text(
+        "hole_id,sample_id,from_m,to_m,Cu_pct,description\n001,0007,0,2,0.5,andesite\n",
+        encoding="utf8",
+    )
+    support = hw.build_historical_workings(
+        [raw], tmp_path / "output", data_prefix="TEST", target_epsg=32649
+    )
+    assert support is not None and support.collars.empty
+    assert len(support.samples) == len(support.lithology) == 1
+    sample, lithology = support.samples.iloc[0], support.lithology.iloc[0]
+    assert sample.cu_pct == 0.5 and sample.sample_id == "0007"
+    assert sample.original_hole_id == "001" and lithology.description == "andesite"
+    assert sample.hole_id == lithology.hole_id
+    assert sample.source_sha256 == lithology.source_sha256
+    assert sample.normalization_record == lithology.normalization_record == 1
+    assert sample.scientific_contract_fingerprint == lithology.scientific_contract_fingerprint
+
+
+def test_explicit_registered_source_is_consumed_without_historical_path_tokens(tmp_path):
+    from types import SimpleNamespace
+
+    archive = tmp_path / "raw"
+    container = archive / "current"
+    container.mkdir(parents=True)
+    source = container / "collars.csv"
+    source.write_text("hole_id,total_depth_m\n001,20\n", encoding="utf8")
+    register = tmp_path / "input_register.csv"
+    pd.DataFrame(
+        [
+            {
+                "no": 1,
+                "evidence_group": "07_Previous_Exploration",
+                "filename": source.name,
+                "file_type": "table",
+                "primary_phase": "03",
+                "relative_path": "current/collars.csv",
+            }
+        ]
+    ).to_csv(register, index=False)
+    selection = hw.configured_historical_sources(
+        SimpleNamespace(raw_root=archive, register_path=register)
+    )
+    support = hw.build_historical_workings(
+        selection.roots,
+        tmp_path / "output",
+        data_prefix="TEST",
+        target_epsg=32649,
+        registered_sources=selection.records,
+        source_diagnostics=selection.diagnostics,
+    )
+    assert support is not None and support.holes.original_hole_id.tolist() == ["001"]
+    assert support.collars.empty
+    assert selection.records[0]["resolution_status"] == "resolved"
+    assert any(
+        item.get("path") == str(source.resolve()) and item.get("records") == 1
+        for item in support.sources
+    )
+
+
+def test_reprojected_vector_contract_binds_consumed_coordinates_and_keeps_native_contract(tmp_path):
+    from pathlib import Path
+
+    from pyproj import CRS
+
+    from mining_pipeline.core.datasets.normalized_data import load_dataset
+    from mining_pipeline.core.datasets.tabular_normalization import table_frame
+
+    source = tmp_path / "1982_report.gpkg"
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"hole_id": ["DH-3694-1"]}, geometry=[Point(111, 48)], crs=4326
+    ).to_file(source, layer="historical_collar")
+    frame = hw._read_vector(source, "historical_collar", 32649)
+    assert frame is not None and frame.crs.to_epsg() == 32649
+    contract = ScientificDatasetContract.model_validate_json(
+        json.dumps(frame.attrs["scientific_contract"])
+    )
+    assert CRS.from_user_input(contract.spatial.processing_crs).to_epsg() == 32649
+    assert contract.spatial.horizontal_unit == "metre"
+    native = ScientificDatasetContract.model_validate_json(
+        json.dumps(frame.attrs["source_scientific_contract"])
+    )
+    assert CRS.from_user_input(native.spatial.processing_crs).to_epsg() == 4326
+    assert native.spatial.horizontal_unit == "degree" and native.evidence_kind == "observation"
+    assert contract.evidence_kind == "derived" and contract.fingerprint() != native.fingerprint()
+    consumed = table_frame(load_dataset(Path(frame.attrs["normalized_dataset"])))
+    assert consumed.crs == frame.crs
+    assert consumed.geometry.iloc[0].equals_exact(frame.geometry.iloc[0], tolerance=0)
+    assert frame.source_x.tolist() == [111] and frame.source_y.tolist() == [48]
+
+
+def test_failed_historical_writer_preserves_previous_complete_generation(tmp_path, monkeypatch):
+    from mining_pipeline.core.spatial import vector_io
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    _register(raw / "1982_register.xlsx", "DH-3694-1")
+    _collars(raw / "1982_report.gpkg", ["DH-3694-1"])
+    with rasterio.open(
+        raw / "1982_scan.tif",
+        "w",
+        driver="GTiff",
+        count=1,
+        dtype="uint8",
+        width=4,
+        height=4,
+        crs=32649,
+        transform=from_origin(500000, 5400000, 10, 10),
+    ) as dataset:
+        dataset.write(np.arange(16, dtype=np.uint8).reshape(4, 4), 1)
+    output = tmp_path / "output"
+    first = hw.build_historical_workings([raw], output, data_prefix="TEST", target_epsg=32649)
+    assert first is not None and first.geopackage is not None and first.manifest is not None
+    unrelated = output / "research.bin"
+    unrelated.write_bytes(b"unrelated evidence")
+    before = {path.name: sha256_file(path) for path in (*first.outputs, unrelated)}
+    _register(raw / "1982_register.xlsx", "DH-3694-1", depth=30)
+
+    def fail(*args, **kwargs):
+        raise OSError("independent injected writer failure")
+
+    monkeypatch.setattr(vector_io, "write_layer", fail)
+    with pytest.raises(OSError, match="injected writer failure"):
+        hw.build_historical_workings([raw], output, data_prefix="TEST", target_epsg=32649)
+    assert first.geopackage.exists()
+    assert {path.name: sha256_file(path) for path in (*first.outputs, unrelated)} == before
+    loaded = hw.load_historical_workings(output, "TEST")
+    assert loaded is not None and pd.to_numeric(loaded.collars.depth_m).tolist() == [20]
+
+
+def test_unsupported_only_registered_source_publishes_explicit_gap_without_observations(tmp_path):
+    source = tmp_path / "current" / "records.txt"
+    source.parent.mkdir()
+    source.write_text("unadapted source evidence\n", encoding="utf8")
+    before = sha256_file(source)
+    output = tmp_path / "output"
+    support = hw.build_historical_workings(
+        [source.parent],
+        output,
+        data_prefix="TEST",
+        target_epsg=32649,
+        registered_sources=(
+            {
+                "path": str(source),
+                "resolution_status": "resolved",
+                "sha256": before,
+                "kind": "registered historical input",
+            },
+        ),
+    )
+    assert support is not None and support.geopackage is not None and support.manifest is not None
+    assert support.collars.empty and support.holes.empty and support.samples.empty
+    assert any("records.txt" in note and "unsupported format" in note for note in support.notes)
+    hw._verify_historical_generation(output, "TEST", 32649)
+    loaded = hw.load_historical_workings(output, "TEST")
+    assert loaded is not None and loaded.sources[0]["path"] == str(source)
+    assert sha256_file(source) == before
+
+
+def test_failed_historical_install_verification_rolls_back_previous_generation(
+    tmp_path, monkeypatch
+):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    source = raw / "1982_register.xlsx"
+    _register(source, "DH-3694-1")
+    output = tmp_path / "output"
+    first = hw.build_historical_workings([raw], output, data_prefix="TEST", target_epsg=32649)
+    assert first is not None
+    unrelated = output / "research" / "evidence.bin"
+    unrelated.parent.mkdir()
+    unrelated.write_bytes(b"unrelated evidence")
+    before = {
+        path.relative_to(output).as_posix(): sha256_file(path)
+        for path in output.rglob("*")
+        if path.is_file()
+    }
+    _register(source, "DH-3694-1", depth=30)
+    original_verify = hw._verify_historical_generation
+    verified = []
+
+    def fail_installed(root, prefix, epsg):
+        original_verify(root, prefix, epsg)
+        verified.append(root)
+        if root == output.resolve():
+            raise ValueError("independent injected installed verification failure")
+
+    monkeypatch.setattr(hw, "_verify_historical_generation", fail_installed)
+    with pytest.raises(ValueError, match="installed verification failure"):
+        hw.build_historical_workings([raw], output, data_prefix="TEST", target_epsg=32649)
+    assert len(verified) == 2 and verified[-1] == output.resolve()
+    assert {
+        path.relative_to(output).as_posix(): sha256_file(path)
+        for path in output.rglob("*")
+        if path.is_file()
+    } == before
+    loaded = hw.load_historical_workings(output, "TEST")
+    assert loaded is not None and loaded.holes.depth_m.tolist() == [20]
+
+
+def test_successful_historical_rerun_installs_one_verified_generation(tmp_path):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    source = raw / "1982_register.xlsx"
+    _register(source, "DH-3694-1")
+    output = tmp_path / "output"
+    hw.build_historical_workings([raw], output, data_prefix="TEST", target_epsg=32649)
+    unrelated = output / "research.txt"
+    unrelated.write_text("retain exact unrelated bytes\n", encoding="utf8")
+    _register(source, "DH-3694-1", depth=30)
+    second = hw.build_historical_workings([raw], output, data_prefix="TEST", target_epsg=32649)
+    assert second is not None and second.manifest is not None and second.geopackage is not None
+    manifest = json.loads(second.manifest.read_text(encoding="utf8"))
+    assert manifest["products"][f"TEST{hw.HISTORICAL_SUFFIX}.gpkg"]["sha256"] == sha256_file(
+        second.geopackage
+    )
+    loaded = hw.load_historical_workings(output, "TEST")
+    assert loaded is not None and loaded.holes.depth_m.tolist() == [30]
+    assert unrelated.read_text(encoding="utf8") == "retain exact unrelated bytes\n"

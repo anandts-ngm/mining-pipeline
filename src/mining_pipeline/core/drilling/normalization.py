@@ -1,5 +1,6 @@
 """Historical hole registers retain unlocated holes and original interval assays."""
 
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +29,8 @@ def historical_declaration(tables, *, family, kind="register") -> ScientificDecl
                 if column.endswith("_pct")
                 else "g/t"
                 if column.endswith("_gpt")
+                else "ppm"
+                if column.endswith("_ppm")
                 else None
             )
             if unit is not None:
@@ -60,7 +63,7 @@ def historical_declaration(tables, *, family, kind="register") -> ScientificDecl
             coordinate_convention="downhole depth from the collar" if quantities else None,
             vertical_unit="m" if any(q.unit == "m" for q in quantities) else None,
             support_kind="interval"
-            if kind in {"register", "samples", "lithology"}
+            if kind in {"register", "samples", "lithology", "samples_and_lithology"}
             else "nonspatial",
         ),
         quality=QualityDeclaration(
@@ -68,7 +71,7 @@ def historical_declaration(tables, *, family, kind="register") -> ScientificDecl
             if any("normalization_valid" in frame for frame in tables.values())
             else (),
             support_status="recorded"
-            if kind in {"register", "samples", "lithology"}
+            if kind in {"register", "samples", "lithology", "samples_and_lithology"}
             else "unrecorded",
             decision_qualification="diagnostic_only",
             limitations=(
@@ -155,6 +158,23 @@ def normalize_drilling(source: Path, *, cache_root: Path | None = None) -> Norma
     )
 
 
+def read_identifier_csv(source: Path, *, identifiers: Sequence[str] | None = None) -> pd.DataFrame:
+    """Read named identifiers as strings before CSV type inference can discard significant zeros."""
+    import csv
+
+    with source.open(encoding="utf-8-sig", newline="") as stream:
+        headings = next(csv.reader(stream), [])
+    declared = {field.casefold() for field in identifiers or ()}
+    fields = {
+        heading: "string"
+        for heading in headings
+        if heading.casefold() in declared
+        or heading.casefold().endswith("_id")
+        or heading.casefold() == "id"
+    }
+    return pd.read_csv(source, dtype=fields, keep_default_na=False)
+
+
 def _adapt_historical_csv(source: Path, *, bundle_id: str):
     """Adapt declared historical CSV fields while keeping the original columns and identities."""
     import csv
@@ -162,16 +182,8 @@ def _adapt_historical_csv(source: Path, *, bundle_id: str):
     import re
 
     from mining_pipeline.core.datasets.fingerprints import sha256_value
-    from mining_pipeline.core.datasets.tabular_normalization import normalize_table, table_frame
 
-    data = normalize_table(
-        source,
-        family="historical_workings_csv",
-        declaration={"historical_bundle_id": bundle_id},
-        required_columns=set(),
-        allow_empty=True,
-    )
-    frame = table_frame(data)
+    frame = read_identifier_csv(source)
     frame["source_attributes"] = [
         json.dumps(record, ensure_ascii=False)
         for record in json.loads(frame.to_json(orient="records", force_ascii=False))
@@ -185,9 +197,9 @@ def _adapt_historical_csv(source: Path, *, bundle_id: str):
         "description_en": "description",
     }
     for column in list(frame):
-        canonical = aliases.get(column.casefold(), column.casefold())
+        canonical = aliases.get(str(column).casefold(), str(column).casefold())
         if canonical != column and canonical not in frame:
-            if canonical.casefold() == column.casefold():
+            if canonical.casefold() == str(column).casefold():
                 frame.rename(columns={column: canonical}, inplace=True)
             else:
                 frame[canonical] = frame[column]
@@ -197,9 +209,12 @@ def _adapt_historical_csv(source: Path, *, bundle_id: str):
         kind = "source_catalogue"
     elif "hole_id" in columns:
         if {"from_m", "to_m"} <= columns:
-            if "description" in columns:
+            has_assays = any(str(column).endswith(("_pct", "_gpt", "_ppm")) for column in columns)
+            if "description" in columns and has_assays:
+                kind = "samples_and_lithology"
+            elif "description" in columns:
                 kind = "lithology"
-            elif any(column.endswith(("_pct", "_gpt")) for column in columns):
+            elif has_assays:
                 kind = "samples"
         elif "depth_m" in columns:
             kind = "holes"
@@ -221,9 +236,9 @@ def _adapt_historical_csv(source: Path, *, bundle_id: str):
         frame["hole_id"] = identities
         frame["identity_basis"] = bases
         for column in frame:
-            if column.endswith(("_m", "_pct", "_gpt")):
+            if str(column).endswith(("_m", "_pct", "_gpt", "_ppm")):
                 frame[column] = pd.to_numeric(frame[column], errors="coerce")
-        if kind in {"holes", "lithology", "samples"}:
+        if kind in {"holes", "lithology", "samples", "samples_and_lithology"}:
             frame["normalization_valid"] = _valid(frame, kind)
     if "source_file" in frame:
         frame["original_source_file"] = frame["source_file"]
