@@ -538,12 +538,14 @@ class NativeDrillLogView:
             )
             for key, label, unit in (
                 ("reported_error", "Source-reported error", "error_unit"),
-                ("lod", "Source-reported detection limit", "lod_unit"),
+                ("lod", "LOD / screening bound (see source notes)", "lod_unit"),
             ):
                 if row.get(key) is not None:
                     lines.append(
                         f"{label}: {row[key]} {row.get(unit) or '(unit/convention unknown)'}"
                     )
+            if row.get("notes"):
+                lines.append("Source notes: " + str(row["notes"]))
             lines.append("Source: " + str(row.get("source") or "unrecorded"))
             if row.get("source_locator"):
                 lines.append(str(row["source_locator"]))

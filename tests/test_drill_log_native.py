@@ -408,3 +408,51 @@ def test_native_log_rejects_undeclared_or_non_metre_coordinate_units(log_export,
     manifest_path.write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match="metre units"):
         NativeDrillLogView(manifest_path, off_screen=True)
+
+
+def test_native_point_pick_shows_calculated_screening_basis_without_claiming_vendor_lod(log_export):
+    import pyvista as pv
+    from vtkmodules.vtkRenderingCore import vtkTextActor
+
+    from mining_pipeline.products.drill_log_native import NativeDrillLogView
+
+    manifest_path, _, paths, _, _ = log_export
+    mesh = pv.read(paths[1])
+    rows = [json.loads(str(value)) for value in mesh.cell_data["record_json"]]
+    notes = "Calculated screening bound = 3 times reported error; vendor LOD was not supplied."
+    rows[0].update(lod=9, lod_unit="ppm", reported_error=3, error_unit="ppm", notes=notes)
+    _strings(mesh, "record_json", [json.dumps(row) for row in rows])
+    mesh.save(paths[1])
+    manifest = json.loads(manifest_path.read_text())
+    reference = str(paths[1].relative_to(manifest_path.parent))
+    manifest["products"][reference] = hashlib.sha256(paths[1].read_bytes()).hexdigest()
+    manifest_path.write_text(json.dumps(manifest))
+    view = NativeDrillLogView(manifest_path, off_screen=True)
+    try:
+        geometry = view.rendered[1]
+        assert geometry is not None
+        cell = next(
+            i
+            for i in range(geometry.n_cells)
+            if geometry.point_data["display_record_id"][geometry.GetCell(i).GetPointId(0)] == 0
+        )
+
+        class Picker:
+            def GetDataSet(self):
+                return geometry
+
+            def GetCellId(self):
+                return cell
+
+        view.picked([0, 0, -2], Picker())
+        actor = view.plotter.actors["selected"]
+        assert isinstance(actor, vtkTextActor)
+        text = " ".join(actor.GetInput().split())
+        assert "LOD / screening bound (see source notes): 9 ppm" in text
+        assert notes in text
+        assert "Source-reported detection limit" not in text
+        assert view.selected_records[0]["lod"] == 9
+        assert view.selected_records[0]["reported_error"] == 3
+        assert [row["value"] for row in view.selected_records] == [0, 7]
+    finally:
+        view.plotter.close()
