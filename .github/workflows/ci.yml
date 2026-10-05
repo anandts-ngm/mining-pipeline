@@ -142,6 +142,9 @@ jobs:
         with:
           version: "0.11.21"
           python-version: "3.13"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
       - name: Install base runtime with the declared Pydantic floor
         run: |
           uv venv
@@ -175,6 +178,7 @@ jobs:
             tests/test_satellite_catalog.py tests/test_geochemistry_scientific_contract.py `
             tests/test_ip_scientific_contract.py `
             tests/test_core_photos.py tests/test_drill_interval_logs.py `
+            tests/test_drill_point_logs.py tests/test_drill_log_workflow_points.py `
             tests/test_wheel_prompts.py --junitxml=artifacts/floor-tests.xml
       - name: Preserve floor test results and the tested wheel
         if: always()

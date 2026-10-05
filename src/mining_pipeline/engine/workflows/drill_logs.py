@@ -11,7 +11,7 @@ from pyproj import CRS
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.fingerprints import sha256_file, sha256_value
 from mining_pipeline.core.drilling import interval_logs, trajectories
-from mining_pipeline.core.drilling.interval_logs import LogChannel, build_scene_logs
+from mining_pipeline.core.drilling.interval_logs import LogChannel, PointChannel, build_scene_logs
 from mining_pipeline.core.magnetics import bodies
 from mining_pipeline.core.magnetics.bodies import render_scene_html
 from mining_pipeline.products.scene_update import SceneDocument
@@ -48,31 +48,58 @@ class MeasuredHole(BaseModel):
 class HoleLogs(BaseModel):
     model_config = ConfigDict(extra="forbid")
     hole_id: str
-    channels: list[LogChannel]
-    trajectory: Literal["recorded", "planned_projection"] = "recorded"
+    channels: list[LogChannel] = Field(default_factory=list)
+    point_channels: list[PointChannel] = Field(default_factory=list)
+    trajectory: Literal["recorded", "planned_projection", "local_illustration"] = "recorded"
     projection_basis: str = ""
 
     @model_validator(mode="after")
     def projection(self):
-        if self.trajectory == "planned_projection" and not self.projection_basis.strip():
-            raise ValueError("planned projections require an explicit basis")
+        if self.trajectory != "recorded" and not self.projection_basis.strip():
+            raise ValueError(
+                "planned projections and local illustrations require an explicit basis"
+            )
         return self
 
 
 class LogSpecification(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version: Literal[1] = 1
-    epsg: int
+    coordinate_mode: Literal["projected", "local_hole"] = "projected"
+    epsg: int | None = None
     holes: list[MeasuredHole] = Field(default_factory=list)
     logs: list[HoleLogs] = Field(default_factory=list)
 
+    @model_validator(mode="after")
+    def coordinates(self):
+        if self.coordinate_mode == "local_hole":
+            if self.epsg is not None or self.holes:
+                raise ValueError(
+                    "local illustrations cannot declare an EPSG or supplied measured collars"
+                )
+            if any(item.trajectory != "local_illustration" for item in self.logs):
+                raise ValueError(
+                    "local hole logs require an explicitly labelled local illustration"
+                )
+        else:
+            if self.epsg is None:
+                raise ValueError("projected drill logs require an EPSG")
+            if any(item.trajectory == "local_illustration" for item in self.logs):
+                raise ValueError("local illustrations cannot be attached to projected scenes")
+        return self
+
 
 def _apply_spec(scene, spec):
+    if spec.coordinate_mode != scene.get("coordinate_mode", "projected"):
+        raise ValueError("drill log and scene coordinate modes must agree")
     if spec.epsg != scene["epsg"]:
         raise ValueError("drill log and scene CRS must agree")
-    crs = CRS.from_epsg(spec.epsg)
-    if not crs.is_projected or any(axis.unit_conversion_factor != 1 for axis in crs.axis_info[:2]):
-        raise ValueError("drill trajectories require a projected CRS in metres")
+    if spec.coordinate_mode == "projected":
+        crs = CRS.from_epsg(spec.epsg)
+        if not crs.is_projected or any(
+            axis.unit_conversion_factor != 1 for axis in crs.axis_info[:2]
+        ):
+            raise ValueError("drill trajectories require a projected CRS in metres")
     holes = scene.setdefault("drillholes", [])
     supplied = [h.id for h in spec.holes]
     if len(supplied) != len(set(supplied)):
@@ -104,6 +131,7 @@ def _apply_spec(scene, spec):
                 f"logs need one {'planned' if proposed else 'measured or historical'} collar: {item.hole_id}"
             )
         channels = [c.model_dump() for c in item.channels]
+        point_channels = [c.model_dump() for c in item.point_channels]
         if proposed:
             for channel in channels:
                 channel["key"] = "projected_" + channel["key"]
@@ -113,7 +141,23 @@ def _apply_spec(scene, spec):
                         "Provisional projection onto planned trajectory; " + row["method"]
                     )
                     row["notes"] = item.projection_basis + " " + row["notes"]
+            for channel in point_channels:
+                channel["key"] = "projected_" + channel["key"]
+                channel["label"] += " · projected onto plan"
+                for row in channel["points"]:
+                    row["method"] = (
+                        "Provisional projection onto planned trajectory; " + row["method"]
+                    )
+                    row["notes"] = item.projection_basis + " " + row["notes"]
+        if item.trajectory == "local_illustration":
+            hole = matches[0]
+            if hole.get("surveys") or not hole.get("path_basis"):
+                raise ValueError(
+                    "local logs need an existing explicitly assumed display path, not measured surveys"
+                )
+            hole["log_projection_basis"] = item.projection_basis
         matches[0]["logs"] = channels
+        matches[0]["point_logs"] = point_channels
 
 
 def _photo_collection(directory, output_parent):
@@ -193,7 +237,11 @@ def execute(
                 c for c in hole.get("logs", []) if not c["key"].startswith("photo_")
             ] + channels
         reference["spatial_status"] = (
-            "linked_to_recorded_collar" if matches else "awaiting_actual_collar"
+            "linked_to_local_illustration"
+            if matches and scene.get("coordinate_mode") == "local_hole"
+            else "linked_to_recorded_collar"
+            if matches
+            else "awaiting_actual_collar"
         )
     logs = build_scene_logs(scene)
     report = {
@@ -203,10 +251,18 @@ def execute(
         "holes": len(scene.get("drillholes", [])),
         "channels": len(logs["channels"]),
         "interval_spans": sum(len(t["spans"]) for t in logs["tracks"]),
+        "point_records": sum(len(p["records"]) for t in logs["point_tracks"] for p in t["points"]),
+        "located_point_records": sum(
+            len(p["records"])
+            for t in logs["point_tracks"]
+            for p in t["points"]
+            if p["point"] is not None
+        ),
+        "coordinate_mode": scene.get("coordinate_mode", "projected"),
         "issues": logs["issues"],
         "core_collections": scene.get("core_collections", []),
         "specification_sha256": sha256_file(specification) if specification else None,
-        "processing": "Drill interval display only; existing inversion and geological model geometry retained",
+        "processing": "Drill interval and point-observation display only; existing inversion and geological model geometry retained",
         "software": {name: version(name) for name in ("mining-pipeline", "numpy", "pydantic")},
         "implementation_sha256": {
             str(path.relative_to(Path(__file__).parents[2])): sha256_file(path)
@@ -215,6 +271,7 @@ def execute(
                 Path(interval_logs.__file__),
                 Path(trajectories.__file__),
                 Path(bodies.__file__),
+                Path(__file__).parents[2] / "products" / "scene_browser.py",
                 Path(__file__).parents[2] / "products" / "scene_drill_logs.js",
                 Path(__file__).parents[2] / "products" / "scene_inspection.js",
             ]
