@@ -522,7 +522,7 @@ class Phase09SoilGrid(Phase):
                             _metres(grid.median_station_spacing_m),
                         ),
                         ("Median line separation", _metres(grid.median_line_separation_m)),
-                        ("Median line azimuth", _degrees(grid.median_line_azimuth_deg)),
+                        ("Axial mean line azimuth", _degrees(grid.median_line_azimuth_deg)),
                         ("Nearest methodology design", grid.grid_type or "unclassifiable"),
                     ),
                 ),

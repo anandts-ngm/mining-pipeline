@@ -571,6 +571,8 @@ def depth_response(journal, values_wide, *, elements: tuple[str, ...]):
     confounded with geology. The bands are still worth tabulating - they are the only depth
     variation that exists - but the table answers "what was sampled where" and cannot answer
     "which depth performs best". That requires the orientation profiles the methodology asks for.
+
+    Absent optional analytical data retains the sampled depth coverage, with null responses.
     """
 
     import pandas as pd
@@ -583,7 +585,9 @@ def depth_response(journal, values_wide, *, elements: tuple[str, ...]):
     banded["depth_band"] = (
         banded["depth_from"].round(2).astype(str) + "-" + banded["depth_to"].round(2).astype(str)
     )
-    merged = banded.merge(values_wide, on="sample_id", how="left")
+    merged = (
+        banded if values_wide is None else banded.merge(values_wide, on="sample_id", how="left")
+    )
     rows = []
     for band, group in merged.groupby("depth_band"):
         row: dict[str, object] = {"depth_band": band, "samples": int(len(group))}
@@ -591,7 +595,7 @@ def depth_response(journal, values_wide, *, elements: tuple[str, ...]):
             column = f"{element}_ppm"
             values = (
                 pd.to_numeric(group[column], errors="coerce").dropna()
-                if column in group.columns
+                if values_wide is not None and column in group.columns
                 else pd.Series(dtype="float64")
             )
             row[f"{element}_median_ppm"] = float(values.median()) if len(values) else None

@@ -13,6 +13,7 @@ detection limit and manufacture anomalies out of censoring.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -42,7 +43,11 @@ NEXT_GRID: dict[str, str] = {
 
 @dataclass(frozen=True)
 class ExecutedGrid:
-    """What the walked stations say the grid actually was."""
+    """What the walked stations say the grid actually was.
+
+    ``median_line_azimuth_deg`` retains its historical field name for compatibility, but holds
+    the axial circular mean. A balanced set without a preferred axis has no aggregate bearing.
+    """
 
     line_count: int
     station_count: int
@@ -80,12 +85,36 @@ def grid_series(
     return soil[mask].copy()
 
 
+def mean_axial_azimuth(azimuths: Iterable[float]) -> float | None:
+    """Mean undirected bearing in degrees clockwise from north, in [0, 180).
+
+    Doubling the bearings makes opposite ends of one axis coincide on the circle. Empty or
+    numerically balanced directions have no preferred axis; nonfinite observations are invalid.
+    """
+
+    import math
+
+    angles = [float(value) for value in azimuths]
+    if not all(math.isfinite(value) for value in angles):
+        raise ValueError("axial azimuths must be finite")
+    if not angles:
+        return None
+    doubled = [math.radians(2.0 * (value % 180.0)) for value in angles]
+    sine = math.fsum(math.sin(value) for value in doubled)
+    cosine = math.fsum(math.cos(value) for value in doubled)
+    # This tolerance removes floating-point cancellation, not a scientific spread threshold.
+    if math.hypot(sine, cosine) <= 32.0 * math.ulp(1.0) * len(angles):
+        return None
+    bearing = (math.degrees(math.atan2(sine, cosine)) / 2.0) % 180.0
+    return bearing if bearing < 180.0 else 0.0
+
+
 def executed_grid(points: gpd.GeoDataFrame, *, line_column: str = "line_id") -> ExecutedGrid:
     """Reconstruct the executed grid from station points.
 
     Lines are ordered along their own principal axis (not x or y, which breaks on oblique
     grids); line separation is the median gap between line centroids projected onto the normal
-    of the median line azimuth. The grid classifies as the nearest methodology design in
+    of the axial mean line azimuth. The grid classifies as the nearest methodology design in
     log-space, because 100 x 25 versus 200 x 50 is a ratio question, not a difference question.
     """
 
@@ -146,7 +175,7 @@ def executed_grid(points: gpd.GeoDataFrame, *, line_column: str = "line_id") -> 
         )
     )
 
-    median_azimuth = float(np.median(azimuths)) if azimuths else None
+    median_azimuth = mean_axial_azimuth(azimuths)
     line_separation = None
     if median_azimuth is not None and len(lines) >= 2:
         theta = np.radians(median_azimuth)
