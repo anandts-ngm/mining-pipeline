@@ -18,6 +18,8 @@ import dataclasses
 import json
 import math
 import re
+import warnings
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -52,7 +54,9 @@ PIT_LAYER = "historical_pit"
 SECTION_LAYER = "historical_section_line"
 LITHOLOGY_TABLE = "historical_lithology"
 SAMPLE_TABLE = "historical_sample"
+HOLE_TABLE = "historical_hole"
 PROVENANCE_TABLE = "source_provenance"
+SOURCE_CATALOGUE_TABLE = "historical_source_catalogue"
 
 #: Layer or file names that carry each kind of record (matched case-insensitively).
 #: Layers naming work that has not happened: an interpretation package can sit on a path that
@@ -77,9 +81,10 @@ REGISTER_SHEET_TOKENS = ("цооног", "hole", "collar")
 #: Maximum map/GPS disagreement accepted after the source-qualified hole identity is proven.
 WAYPOINT_SUPERSEDES_M = 100.0
 CAVEAT = (
-    "Historical workings: positions digitised from a georeferenced 1:10 000 report map (or a "
-    "2026 GPS waypoint where one exists), depths and geology from the converted register; "
-    "map-scale positions, not surveyed collars. No historical value has been reinterpreted."
+    "Historical workings: supplied digitised map positions and GPS waypoints, depths and geology "
+    "from attributable historical registers. Unmeasured coordinate uncertainty, unspecified "
+    "vertical references and unknown acquisition dates remain explicit. Vertical traces are "
+    "display assumptions where no downhole survey was supplied. No historical value has been reinterpreted."
 )
 ELEMENT_COLUMNS = (
     ("cu_pct", "Cu"),
@@ -109,6 +114,8 @@ class HistoricalWorkings:
     title: str = "Historical workings"
     sources: tuple[dict[str, Any], ...] = ()
     notes: tuple[str, ...] = field(default_factory=tuple)
+    holes: Any = None
+    source_catalogue: Any = None
 
     @property
     def is_empty(self) -> bool:
@@ -139,6 +146,7 @@ class HistoricalWorkings:
             "section_lines": self._count(self.section_lines),
             "lithology_intervals": int(len(self.lithology)),
             "samples": int(len(self.samples)),
+            "register_holes": self._count(self.holes),
             "maps": [title for title, _path in self.maps],
         }
 
@@ -189,6 +197,7 @@ def discover_sources(roots) -> dict[str, list]:
         "waypoints": [],
         "registers": [],
         "maps": [],
+        "csv": [],
     }
     seen: set[Path] = set()
     # The same package or scan often sits in several folders (field returns, archive
@@ -207,12 +216,12 @@ def discover_sources(roots) -> dict[str, list]:
             if "_Phase11_" in name or name.startswith("~"):
                 continue
             suffix = path.suffix.casefold()
-            if suffix not in {".gpkg", ".shp", ".xlsx", ".xls", ".tif", ".tiff"}:
+            if suffix not in {".gpkg", ".shp", ".xlsx", ".xls", ".tif", ".tiff", ".csv"}:
                 continue
             # A richer archive holds plenty that merely sounds historical: a conceptual 3-D
             # model with a drillhole-trace layer, this year's collars, candidate trenches from
             # an IP study. Previous exploration announces itself in the path, so require it.
-            if not _HISTORICAL_PATH.search(path.relative_to(root).as_posix()):
+            if not _HISTORICAL_PATH.search((Path(root.name) / path.relative_to(root)).as_posix()):
                 continue
             digest = _file_digest(path)
             if digest in digests:
@@ -230,10 +239,104 @@ def discover_sources(roots) -> dict[str, list]:
                     found["trenches"].append((path, None))
             elif suffix in {".xlsx", ".xls"} and _has_token(path.stem, REGISTER_TOKENS):
                 found["registers"].append(path)
+            elif suffix == ".csv":
+                found["csv"].append(path)
             elif suffix in {".tif", ".tiff"} and _georeferenced(path):
                 found["maps"].append(path)
             seen.add(path)
     return found
+
+
+@dataclass(frozen=True)
+class ConfiguredHistoricalSources:
+    roots: tuple[Path, ...]
+    records: tuple[dict[str, Any], ...]
+    diagnostics: tuple[str, ...]
+
+
+def configured_historical_sources(config) -> ConfiguredHistoricalSources:
+    """Keep every selected register identity and diagnose unresolved source bindings."""
+    from mining_pipeline.config import load_register
+    from mining_pipeline.core.datasets.raw_guard import RawIntegrityError, resolve_registered_input
+
+    archive = Path(config.raw_root).resolve()
+    roots = set()
+    records = []
+    diagnostics = []
+    if config.register_path.is_file():
+        for record in load_register(config.register_path):
+            if not _has_token(record.evidence_group, ("historical", "previous")):
+                continue
+            identity = {
+                "kind": "registered historical input",
+                "input_record": record.model_dump(mode="json"),
+                "archive_root": str(archive),
+                "register_path": str(config.register_path.resolve()),
+                "file": record.filename,
+                "path": None,
+                "sha256": None,
+            }
+            try:
+                path = resolve_registered_input(archive, record)
+            except RawIntegrityError as exc:
+                diagnostic = f"historical input {record.no} {record.filename}: ambiguous or invalid source binding: {exc}"
+                diagnostics.append(diagnostic)
+                records.append(
+                    {
+                        **identity,
+                        "resolution_status": "ambiguous_or_invalid",
+                        "diagnostic": diagnostic,
+                    }
+                )
+                continue
+            if path is None:
+                expected = archive / record.relative_path if record.relative_path else archive
+                diagnostic = f"historical input {record.no} {record.filename} missing from configured path: {expected}"
+                diagnostics.append(diagnostic)
+                records.append(
+                    {
+                        **identity,
+                        "resolution_status": "missing",
+                        "expected_path": str(expected),
+                        "diagnostic": diagnostic,
+                    }
+                )
+                continue
+            records.append(
+                {
+                    **identity,
+                    "path": str(path.resolve()),
+                    "sha256": _file_digest(path),
+                    "resolution_status": "resolved",
+                }
+            )
+            container = next(
+                (
+                    parent
+                    for parent in path.parents
+                    if parent.name.casefold() == record.evidence_group.casefold()
+                ),
+                path.parent,
+            )
+            roots.add(container)
+    else:
+        diagnostics.append(f"historical input register missing: {config.register_path}")
+    legacy = archive / "07_Previous_Exploration"
+    if legacy.is_dir():
+        roots.add(legacy)
+    return ConfiguredHistoricalSources(tuple(sorted(roots)), tuple(records), tuple(diagnostics))
+
+
+def configured_historical_roots(
+    config, *, diagnostics: list[str] | None = None
+) -> tuple[Path, ...]:
+    """Compatibility view of resolved source roots with visible resolution diagnostics."""
+    selection = configured_historical_sources(config)
+    if diagnostics is not None:
+        diagnostics.extend(selection.diagnostics)
+    elif selection.diagnostics:
+        warnings.warn("; ".join(selection.diagnostics), RuntimeWarning, stacklevel=2)
+    return selection.roots
 
 
 def _classify_package(path: Path, found: dict[str, list]) -> None:
@@ -300,13 +403,30 @@ def _georeferenced(path: Path) -> bool:
 # --------------------------------------------------------------------------- register
 
 
-def read_register(path: Path, *, cache_root: Path | None = None):
-    from mining_pipeline.core.drilling.normalization import normalize_drilling
+def read_register(path: Path, *, cache_root: Path | None = None, with_provenance: bool = False):
+    from mining_pipeline.core.drilling.normalization import (
+        historical_declaration,
+        normalize_drilling,
+    )
 
     data = normalize_drilling(Path(path), cache_root=cache_root)
-    frames = tuple(data.frame(name) for name in ("holes", "lithology", "samples"))
+    contract = data.scientific_contract(historical_declaration(data.tables, family=data.family))
+    frames = tuple(
+        data.frame_with_provenance(name).rename(
+            columns={
+                "_source_id": "normalization_source_id",
+                "_source_record": "normalization_record",
+            }
+        )
+        if with_provenance
+        else data.frame(name)
+        for name in ("holes", "lithology", "samples")
+    )
     for frame in frames:
         frame.attrs["normalized_dataset"] = str(data.directory)
+        frame.attrs["scientific_contract"] = contract.model_dump(mode="json")
+        if with_provenance:
+            frame["scientific_contract_fingerprint"] = contract.fingerprint()
     return frames
 
 
@@ -322,6 +442,9 @@ def build_historical_workings(
     terrain_of=None,
     max_map_pixels: int = 4000,
     extent_xy=None,
+    source_crs: Mapping[str, str | int] | None = None,
+    registered_sources: Sequence[Mapping[str, Any]] = (),
+    source_diagnostics: Sequence[str] = (),
 ) -> HistoricalWorkings | None:
     """Join every discovered record and write the GeoPackage, manifest and derived map rasters.
 
@@ -338,14 +461,14 @@ def build_historical_workings(
     from mining_pipeline.core.spatial import vector_io
 
     found = discover_sources(roots)
-    if not any(found[key] for key in ("wells", "waypoints", "trenches", "pits")):
+    if not any(found.values()) and not registered_sources and not source_diagnostics:
         return None
-    notes: list[str] = []
-    sources: list[dict[str, Any]] = []
-    holes = lithology = samples = pd.DataFrame()
+    notes: list[str] = list(source_diagnostics)
+    sources: list[dict[str, Any]] = [dict(record) for record in registered_sources]
+    register_tables: dict[str, list] = {"holes": [], "lithology": [], "samples": []}
     for register in found["registers"]:
         try:
-            holes, lithology, samples = read_register(register)
+            holes, lithology, samples = read_register(register, with_provenance=True)
         except (OSError, ValueError, KeyError, IndexError) as exc:
             notes.append(f"register {register.name} skipped: {exc}")
             continue
@@ -356,14 +479,83 @@ def build_historical_workings(
                 "holes": int(len(holes)),
                 "lithology_intervals": int(len(lithology)),
                 "samples": int(len(samples)),
+                "path": str(register.resolve()),
+                "sha256": _file_digest(register),
+                "normalized_dataset": holes.attrs.get("normalized_dataset"),
+                "scientific_contract": holes.attrs.get("scientific_contract"),
             }
         )
-        break  # one register per licence; the first found is the one registered
+        for name, frame in zip(register_tables, (holes, lithology, samples), strict=True):
+            if len(frame):
+                register_tables[name].append(frame)
+    from mining_pipeline.core.datasets.fingerprints import sha256_value
+    from mining_pipeline.core.drilling.normalization import historical_csv_table
+
+    catalogues = []
+    for source in found["csv"]:
+        bundle_id = sha256_value(
+            sorted(_file_digest(path) for path in found["csv"] if path.parent == source.parent)
+        )[:16]
+        try:
+            kind, frame = historical_csv_table(source, bundle_id=bundle_id)
+        except (OSError, ValueError, KeyError) as exc:
+            notes.append(f"historical CSV {source.name} skipped: {exc}")
+            continue
+        sources.append(
+            {
+                "file": source.name,
+                "path": str(source.resolve()),
+                "sha256": _file_digest(source),
+                "kind": f"historical CSV {kind}",
+                "records": len(frame),
+                "normalized_dataset": frame.attrs.get("normalized_dataset"),
+                "scientific_contract": frame.attrs.get("scientific_contract"),
+            }
+        )
+        if kind in register_tables:
+            register_tables[kind].append(frame)
+        elif kind == "source_catalogue":
+            catalogues.append(frame)
+        else:
+            notes.append(
+                f"historical CSV {source.name}: unsupported scientific schema; normalized source table retained"
+            )
+    source_catalogue = pd.concat(catalogues, ignore_index=True) if catalogues else pd.DataFrame()
+    holes, lithology, samples = (
+        pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+        for frames in register_tables.values()
+    )
+
+    def read_vector(path, layer):
+        declarations = source_crs or {}
+        resolved = str(path.resolve())
+        declared = declarations.get(f"{resolved}:{layer}") if layer else None
+        if declared is None:
+            declared = declarations.get(resolved)
+        frame = _read_vector(path, layer, target_epsg, source_crs=declared, notes=notes)
+        sources.append(
+            {
+                "file": path.name,
+                "path": resolved,
+                "layer": layer,
+                "sha256": _file_digest(path),
+                "kind": "historical spatial input",
+                "geometry_status": "located" if frame is not None else "withheld",
+                "source_crs_declaration": declared,
+                "normalized_dataset": frame.attrs.get("normalized_dataset")
+                if frame is not None
+                else None,
+                "scientific_contract": frame.attrs.get("scientific_contract")
+                if frame is not None
+                else None,
+            }
+        )
+        return frame
 
     report_label = ""
     collar_rows: list[dict[str, Any]] = []
     for path, layer in found["waypoints"]:
-        frame = _read_vector(path, layer, target_epsg)
+        frame = read_vector(path, layer)
         if frame is None:
             continue
         digest = _file_digest(path)
@@ -377,6 +569,7 @@ def build_historical_workings(
                 continue
             depth = _first_number(record.get("Descript"), record.get("Depth"), record.get("depth"))
             elevation = geometry.z if geometry.has_z else _first_number(record.get("Elevation"))
+            year = _first_number(record.get("Year"), record.get("year"))
             collar_rows.append(
                 {
                     "hole_number": number,
@@ -388,13 +581,17 @@ def build_historical_workings(
                     "elevation_m": elevation,
                     "depth_map_m": depth,
                     "area_map": str(record.get("Area") or ""),
-                    "year": None,
-                    "position_basis": "2026 GPS waypoint at the historical collar",
+                    "year": int(year) if year and year.is_integer() and year > 0 else None,
+                    "position_basis": (
+                        f"{year:.0f} " if year and year.is_integer() and year > 0 else ""
+                    )
+                    + "GPS waypoint at the historical collar",
                     "position_source": f"{path.name}" + (f":{layer}" if layer else ""),
                     "source_path": str(path.resolve()),
                     "source_layer": layer or "",
                     "source_record": row_number,
                     "source_sha256": digest,
+                    **_spatial_provenance(record),
                     "field_comment": str(record.get("Comment") or ""),
                     "precedence": 0,
                 }
@@ -408,7 +605,7 @@ def build_historical_workings(
             }
         )
     for path, layer in found["wells"]:
-        frame = _read_vector(path, layer, target_epsg)
+        frame = read_vector(path, layer)
         if frame is None:
             continue
         digest = _file_digest(path)
@@ -444,6 +641,7 @@ def build_historical_workings(
                     "source_layer": layer or "",
                     "source_record": row_number,
                     "source_sha256": digest,
+                    **_spatial_provenance(record),
                     "field_comment": "",
                     "precedence": 1,
                 }
@@ -457,11 +655,15 @@ def build_historical_workings(
             }
         )
     collars = _resolve_collars(collar_rows, notes)
-    if len(holes):
-        register_ids = [str(h) for h in holes["hole_id"]]
-        if not report_label:
-            numbers = [n for n in (re.findall(r"\d{3,}", hid) for hid in register_ids) if n]
-            report_label = numbers[0][0] if numbers else ""
+    reports = {
+        match[1]
+        for identity in (list(collars.get("hole_id", [])) + list(holes.get("hole_id", [])))
+        if (match := re.fullmatch(r"DH-(\d+)-\d+", str(identity)))
+    }
+    if len(reports) == 1:
+        report_label = next(iter(reports))
+    elif len(reports) > 1:
+        report_label = "historical"
     if not report_label:
         report_label = "historical"
     collars = _join_register(collars, holes, lithology, samples, report_label, notes)
@@ -473,8 +675,13 @@ def build_historical_workings(
         missing = collars["elevation_m"].isna().to_numpy() | ~np.isfinite(
             collars["elevation_m"].to_numpy(float)
         )
-        collars.loc[missing, "elevation_m"] = ground[missing]
-        collars.loc[missing, "elevation_basis"] = "DEM at the collar"
+        fill = missing & np.isfinite(ground)
+        collars.loc[fill, "elevation_m"] = ground[fill]
+        collars.loc[fill, "elevation_basis"] = "DEM at the collar"
+        if np.any(missing & ~np.isfinite(ground)):
+            notes.append(
+                "DEM has no valid elevation at some historical collars; elevations withheld"
+            )
     trenches = _concat_layers(
         found["trenches"],
         target_epsg,
@@ -482,6 +689,7 @@ def build_historical_workings(
         "trench_id",
         ("LONG_m", "length_m"),
         "length_m",
+        reader=read_vector,
     )
     pits = _concat_layers(
         found["pits"],
@@ -490,9 +698,16 @@ def build_historical_workings(
         "pit_id",
         ("Depth", "depth_m"),
         "depth_m",
+        reader=read_vector,
     )
     sections = _concat_layers(
-        found["sections"], target_epsg, ("Id", "id", "name"), "section_id", (), None
+        found["sections"],
+        target_epsg,
+        ("Id", "id", "name"),
+        "section_id",
+        (),
+        None,
+        reader=read_vector,
     )
     for key, frame in (("trenches", trenches), ("pits", pits), ("sections", sections)):
         if frame is not None:
@@ -542,6 +757,8 @@ def build_historical_workings(
                 "collar_elevation_m": float(elevation),
                 "toe_elevation_m": float(elevation) - float(depth),
                 "orientation": "vertical (no survey record)",
+                "scientific_role": "display assumption",
+                "vertical_reference": record.get("vertical_reference", "unspecified"),
             }
         )
         trace_geoms.append(
@@ -570,6 +787,10 @@ def build_historical_workings(
         )
     if len(samples):
         vector_io.write_attribute_table(samples.astype({"hole_id": str}), geopackage, SAMPLE_TABLE)
+    if len(holes):
+        vector_io.write_attribute_table(holes.astype({"hole_id": str}), geopackage, HOLE_TABLE)
+    if len(source_catalogue):
+        vector_io.write_attribute_table(source_catalogue, geopackage, SOURCE_CATALOGUE_TABLE)
     vector_io.write_attribute_table(
         pd.DataFrame(
             [
@@ -629,6 +850,8 @@ def build_historical_workings(
         title=title,
         sources=tuple(sources),
         notes=tuple(notes),
+        holes=holes,
+        source_catalogue=source_catalogue,
     )
     manifest = output_dir / f"{data_prefix}{HISTORICAL_SUFFIX}.json"
     manifest.write_text(
@@ -646,6 +869,8 @@ def build_historical_workings(
                     "section_lines": SECTION_LAYER,
                     "lithology": LITHOLOGY_TABLE,
                     "samples": SAMPLE_TABLE,
+                    "holes": HOLE_TABLE,
+                    "source_catalogue": SOURCE_CATALOGUE_TABLE,
                 },
                 "maps": [{"title": t, "file": p.name} for t, p in maps],
                 "summary": support.summary(),
@@ -683,35 +908,132 @@ def _text(value) -> str:
     return str(value)
 
 
-def _read_vector(path: Path, layer: str | None, epsg: int):
+def _spatial_provenance(record):
+    return {
+        name: record.get(name)
+        for name in (
+            "source_crs",
+            "source_crs_basis",
+            "source_x",
+            "source_y",
+            "source_z",
+            "source_geometry_wkb",
+            "source_attributes",
+            "vertical_reference",
+            "position_uncertainty_m",
+            "scientific_role",
+            "scientific_contract_fingerprint",
+            "normalization_source_id",
+            "normalization_record",
+        )
+    }
+
+
+def _read_vector(path: Path, layer: str | None, epsg: int, *, source_crs=None, notes=None):
+    from pyproj import CRS
+
+    from mining_pipeline.core.datasets.scientific_contract import (
+        QualityDeclaration,
+        ScientificDeclaration,
+        SpatialDeclaration,
+    )
     from mining_pipeline.core.datasets.tabular_normalization import normalize_table, table_frame
+
+    notes = notes if notes is not None else []
+    label = f"{path.name}" + (f":{layer}" if layer else "")
 
     try:
         data = normalize_table(
             path,
             family="historical_workings_spatial",
-            declaration={"layer": layer, "undeclared_crs_fallback_epsg": epsg},
+            declaration={"layer": layer, "source_crs": source_crs},
             required_columns=set(),
         )
         frame = table_frame(data)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 - preserve independent sources after a parse failure
+        notes.append(f"spatial source {label} skipped: {exc}")
         return None
     if frame.empty or not hasattr(frame, "geometry"):
         return None
+    frame["source_attributes"] = [
+        json.dumps(record, ensure_ascii=False)
+        for record in json.loads(
+            frame.drop(columns=[frame.geometry.name]).to_json(
+                orient="records", force_ascii=False, date_format="iso"
+            )
+        )
+    ]
+    frame["source_geometry_wkb"] = frame.geometry.to_wkb(hex=True)
+    if "vertical_reference" not in frame:
+        frame["vertical_reference"] = "unspecified"
+    if "position_uncertainty_m" not in frame:
+        frame["position_uncertainty_m"] = None
+    frame["scientific_role"] = "observation"
     if frame.crs is None:
-        frame = frame.set_crs(epsg=epsg)
-    elif frame.crs.to_epsg() != epsg:
+        if source_crs is None:
+            notes.append(f"spatial source {label} has no source CRS; geometry withheld")
+            return None
+        frame = frame.set_crs(CRS.from_user_input(source_crs))
+        basis = "explicit declaration"
+    else:
+        if source_crs is not None and frame.crs != CRS.from_user_input(source_crs):
+            raise ValueError(f"spatial source {label}: explicit source CRS conflicts with file CRS")
+        basis = "source metadata"
+    frame["source_crs"] = frame.crs.to_wkt()
+    frame["source_crs_basis"] = basis
+    unit = frame.crs.axis_info[0].unit_name if frame.crs.axis_info else None
+    declaration = ScientificDeclaration(
+        family=data.family,
+        representation="vector",
+        evidence_kind="observation",
+        spatial=SpatialDeclaration(
+            source_crs=frame.crs.to_wkt(),
+            processing_crs=frame.crs.to_wkt(),
+            coordinate_convention="geometry x,y in the original source coordinate order",
+            horizontal_unit=unit,
+            support_kind="point"
+            if frame.geometry.geom_type.str.contains("Point").all()
+            else "surface",
+        ),
+        quality=QualityDeclaration(
+            support_status="recorded",
+            decision_qualification="diagnostic_only",
+            limitations=(
+                "Native source geometry and attributes retained; coordinate uncertainty, vertical datum and acquisition time are unrecorded unless explicitly supplied",
+                "Transport record ordinal is not an original source feature ID",
+            ),
+        ),
+    )
+    contract = data.scientific_contract(declaration)
+    native = data.frame_with_provenance("records")
+    frame["normalization_source_id"] = native["_source_id"]
+    frame["normalization_record"] = native["_source_record"]
+    frame["scientific_contract_fingerprint"] = contract.fingerprint()
+    frame.attrs["scientific_contract"] = contract.model_dump(mode="json")
+    for name, coordinate in (("source_x", "x"), ("source_y", "y"), ("source_z", "z")):
+        frame[name] = [
+            getattr(geometry, coordinate)
+            if geometry is not None
+            and geometry.geom_type == "Point"
+            and not geometry.is_empty
+            and (coordinate != "z" or geometry.has_z)
+            else None
+            for geometry in frame.geometry
+        ]
+    if frame.crs.to_epsg() != epsg:
         frame = frame.to_crs(epsg=epsg)
     return frame
 
 
-def _concat_layers(entries, epsg: int, id_fields, id_name: str, size_fields, size_name):
+def _concat_layers(
+    entries, epsg: int, id_fields, id_name: str, size_fields, size_name, *, reader=None
+):
     import geopandas as gpd
     import pandas as pd
 
     frames = []
     for path, layer in entries:
-        frame = _read_vector(path, layer, epsg)
+        frame = reader(path, layer) if reader is not None else _read_vector(path, layer, epsg)
         if frame is None:
             continue
         out = gpd.GeoDataFrame(geometry=frame.geometry, crs=frame.crs)  # ty: ignore[no-matching-overload]
@@ -730,6 +1052,12 @@ def _concat_layers(entries, epsg: int, id_fields, id_name: str, size_fields, siz
             if extra in frame.columns:
                 out[extra.casefold()] = frame[extra]
         out["source"] = f"{path.name}" + (f":{layer}" if layer else "")
+        out["source_path"] = str(path.resolve())
+        out["source_sha256"] = _file_digest(path)
+        out["source_layer"] = layer or ""
+        out["source_record"] = np.arange(1, len(frame) + 1)
+        out["source_crs"] = frame["source_crs"]
+        out["source_crs_basis"] = frame["source_crs_basis"]
         out = out[out.geometry.apply(lambda g: g is not None and not g.is_empty).to_numpy(bool)]
         frames.append(out)
     if not frames:
@@ -841,6 +1169,8 @@ def _join_register(collars, holes, lithology, samples, report_label: str, notes:
     if "hole_id" not in collars:
         collars["hole_id"] = pd.Series(dtype="object")
     collars["register_status"] = "NOT IN REGISTER"
+    collars["register_records"] = "[]"
+    collars["register_source"] = ""
     collars["depth_m"] = collars["depth_map_m"]
     collars["depth_basis"] = np.where(collars["depth_map_m"].notna(), "map label", "unknown")
     for column in (
@@ -855,24 +1185,39 @@ def _join_register(collars, holes, lithology, samples, report_label: str, notes:
         collars[column] = ""
     collars["elevation_basis"] = np.where(collars["elevation_m"].notna(), "waypoint", "")
     if len(holes):
-        by_identity = holes.drop_duplicates("hole_id").set_index("hole_id", drop=False)
+        by_identity = dict(iter(holes.groupby("hole_id", sort=False)))
         for index, record in collars.iterrows():
             identity = record["hole_id"]
-            if identity not in by_identity.index:
+            if identity not in by_identity:
                 continue
-            hole = by_identity.loc[identity]
-            collars.at[index, "hole_id"] = str(hole["hole_id"])
+            records = by_identity[identity]
+            collars.at[index, "register_records"] = records.to_json(orient="records")
+            collars.at[index, "register_source"] = "; ".join(
+                sorted(set(records.get("source_file", pd.Series(dtype="str")).dropna().astype(str)))
+            )
             collars.at[index, "register_status"] = "REGISTERED"
-            if pd.notna(hole["depth_m"]):
+            depths = pd.to_numeric(records["depth_m"], errors="coerce")
+            depths = depths[np.isfinite(depths) & depths.ge(0)].unique()
+            if len(depths) > 1:
+                collars.at[index, "register_status"] = "CONFLICTING REGISTER RECORDS"
+                collars.at[index, "depth_m"] = np.nan
+                collars.at[index, "depth_basis"] = "conflicting register depths; no depth selected"
+                notes.append(
+                    f"{identity}: conflicting register depths {sorted(depths)}; all source records retained"
+                )
+            elif len(depths) == 1:
+                depth = float(depths[0])
                 if (
                     pd.notna(record["depth_map_m"])
-                    and abs(float(hole["depth_m"]) - float(record["depth_map_m"])) > 2.0
+                    and abs(depth - float(record["depth_map_m"])) > 2.0
                 ):
                     notes.append(
-                        f"{hole['hole_id']}: register depth {float(hole['depth_m']):.1f} m, map label {float(record['depth_map_m']):.1f} m; the register is used"
+                        f"{identity}: register depth {depth:.1f} m, map label {float(record['depth_map_m']):.1f} m; the register is used"
                     )
-                collars.at[index, "depth_m"] = float(hole["depth_m"])
+                collars.at[index, "depth_m"] = depth
                 collars.at[index, "depth_basis"] = "register"
+            else:
+                collars.at[index, "register_status"] = "INVALID REGISTER DEPTH"
             for column, source in (
                 ("area", "area"),
                 ("occurrence", "occurrence"),
@@ -882,13 +1227,11 @@ def _join_register(collars, holes, lithology, samples, report_label: str, notes:
                 ("ocr_status", "ocr_status"),
                 ("register_note", "note"),
             ):
-                value = hole.get(source)
-                collars.at[index, column] = (
-                    ""
-                    if value is None or (isinstance(value, float) and math.isnan(value))
-                    else str(value)
+                values = (
+                    records.get(source, pd.Series(dtype="object")).dropna().astype(str).unique()
                 )
-        unlocated = sorted(set(by_identity.index) - set(collars["hole_id"]))
+                collars.at[index, column] = values[0] if len(values) == 1 else ""
+        unlocated = sorted(set(by_identity) - set(collars["hole_id"]))
         if unlocated:
             notes.append(
                 f"{len(unlocated)} register hole(s) have no located collar and stay off the map: "
@@ -972,29 +1315,38 @@ def _derive_map(source: Path, target: Path, epsg: int, *, max_pixels: int) -> Pa
     from rasterio.enums import ColorInterp, Resampling
     from rasterio.warp import calculate_default_transform, reproject
 
+    if max_pixels < 1:
+        raise ValueError("max_map_pixels must be positive")
     with rasterio.open(source) as dataset:
         scale = max(1, int(math.ceil(max(dataset.width, dataset.height) / max_pixels)))
-        width, height = dataset.width // scale, dataset.height // scale
+        width, height = max(1, dataset.width // scale), max(1, dataset.height // scale)
         bands = min(dataset.count, 3)
         data = dataset.read(
             list(range(1, bands + 1)),
             out_shape=(bands, height, width),
             resampling=Resampling.average,
         )
-        if bands == 1 and dataset.colormap(1) if dataset.count == 1 else False:
+        valid = dataset.dataset_mask(out_shape=(height, width), resampling=Resampling.nearest) > 0
+        colormap = None
+        if dataset.count == 1 and dataset.colorinterp[0] == ColorInterp.palette:
             colormap = dataset.colormap(1)
+        if colormap:
             lookup = np.array(
-                [colormap.get(i, (0, 0, 0, 255))[:3] for i in range(256)], dtype=np.uint8
+                [colormap.get(i, (0, 0, 0, 255))[:3] for i in range(max(colormap) + 1)],
+                dtype=np.uint8,
             )
-            rgb = np.moveaxis(lookup[data[0].astype(int)], -1, 0)
+            indices = np.where(valid, data[0], 0).astype(int)
+            rgb = np.moveaxis(lookup[indices], -1, 0)
         else:
             rgb = np.empty((3, height, width), dtype=np.uint8)
             for band in range(3):
                 values = data[min(band, bands - 1)].astype(float)
-                finite = values[np.isfinite(values)]
+                finite = values[valid & np.isfinite(values)]
                 low, high = np.percentile(finite, (0.5, 99.5)) if finite.size else (0.0, 1.0)
-                rgb[band] = np.clip(
-                    np.round((values - low) / max(high - low, 1e-9) * 255.0), 0, 255
+                rgb[band] = np.where(
+                    valid & np.isfinite(values),
+                    np.clip(np.round((values - low) / max(high - low, 1e-9) * 255.0), 0, 255),
+                    0,
                 ).astype(np.uint8)
         src_transform = dataset.transform * dataset.transform.scale(
             dataset.width / width, dataset.height / height
@@ -1007,16 +1359,18 @@ def _derive_map(source: Path, target: Path, epsg: int, *, max_pixels: int) -> Pa
         alpha = np.zeros((dst_height, dst_width), dtype=np.uint8)
         for band in range(3):
             reproject(
-                rgb[band],
+                np.where(valid, rgb[band].astype(np.float32), np.nan),
                 out[band],
                 src_transform=src_transform,
                 src_crs=dataset.crs,
                 dst_transform=dst_transform,
                 dst_crs=dst_crs,
                 resampling=Resampling.bilinear,
+                src_nodata=np.nan,
+                dst_nodata=0,
             )
         reproject(
-            np.full((height, width), 255, dtype=np.uint8),
+            valid.astype(np.uint8) * 255,
             alpha,
             src_transform=src_transform,
             src_crs=dataset.crs,
@@ -1035,7 +1389,6 @@ def _derive_map(source: Path, target: Path, epsg: int, *, max_pixels: int) -> Pa
             "compress": "deflate",
             "photometric": "RGB",
             "tiled": True,
-            "nodata": 0,
         }
         target.unlink(missing_ok=True)
         with rasterio.open(target, "w", **profile) as destination:
@@ -1049,6 +1402,10 @@ def _derive_map(source: Path, target: Path, epsg: int, *, max_pixels: int) -> Pa
             )
             destination.update_tags(
                 source=source.name,
+                source_sha256=_file_digest(source),
+                source_crs=dataset.crs.to_wkt(),
+                source_transform=json.dumps(tuple(dataset.transform)),
+                validity="source dataset mask; nearest resampling for alpha",
                 derived="downsampled 8-bit copy for display; the source remains the record",
             )
     return target
@@ -1105,6 +1462,8 @@ def load_historical_workings(directory: Path, prefix: str) -> HistoricalWorkings
         title=str(payload.get("title") or "Historical workings"),
         sources=tuple(payload.get("sources", [])),
         notes=tuple(payload.get("notes", [])),
+        holes=table(HOLE_TABLE),
+        source_catalogue=table(SOURCE_CATALOGUE_TABLE),
     )
 
 
@@ -1246,6 +1605,25 @@ def scene_hole_records(support: HistoricalWorkings) -> dict[str, dict[str, Any]]
         "source_file",
         "depth_basis",
         "depth_note",
+        "source_crs",
+        "source_crs_basis",
+        "source_x",
+        "source_y",
+        "source_z",
+        "source_path",
+        "source_layer",
+        "source_record",
+        "source_sha256",
+        "source_geometry_wkb",
+        "source_attributes",
+        "position_records",
+        "register_records",
+        "vertical_reference",
+        "position_uncertainty_m",
+        "scientific_role",
+        "scientific_contract_fingerprint",
+        "normalization_source_id",
+        "normalization_record",
     )
     result = {}
     for collar in support.collars.to_dict("records"):

@@ -77,3 +77,47 @@ def test_changed_planner_or_runtime_invalidates_identical_inputs(monkeypatch):
     monkeypatch.setattr(inputs, "planner_identity", lambda: {**identity, "code_sha256": "changed"})
     with pytest.raises(ValueError, match="computation changed"):
         validate_cached_inputs(metadata, {}, [])
+
+
+@pytest.mark.parametrize("role", ["dataset_manifest", "scientific_manifest"])
+@pytest.mark.parametrize("scope", ["top", "volumes", "geochemistry", "surface_context"])
+def test_scientific_contract_files_are_bound_and_invalidate_cached_search(tmp_path, role, scope):
+    contract = tmp_path / "scientific.json"
+    contract.write_text('{"version": 1}', encoding="utf8")
+    declaration = {role: "scientific.json"}
+    if scope != "top":
+        (tmp_path / "observations.csv").write_text("measurement\n42\n", encoding="utf8")
+        declaration["path"] = "observations.csv"
+    spec = declaration if scope == "top" else {scope: [declaration]}
+    before = source_records(spec, resolve=lambda value: tmp_path / value)
+    assert str(contract.resolve()) in {r["path"] for r in before}
+    metadata = {
+        "input_snapshot_version": SNAPSHOT_VERSION,
+        "input_spec": spec,
+        "sources": before,
+        "computation_identity": planner_identity(),
+    }
+    contract.write_text('{"version": 2}', encoding="utf8")
+    with pytest.raises(ValueError, match="planning input changed"):
+        validate_cached_inputs(
+            metadata, spec, source_records(spec, resolve=lambda value: tmp_path / value)
+        )
+
+
+def test_inline_scientific_contracts_are_bound_by_specification_without_fake_paths(tmp_path):
+    observed = tmp_path / "observations.csv"
+    observed.write_text("measurement\n42\n", encoding="utf8")
+    spec = {
+        "volumes": [
+            {
+                "path": "observations.csv",
+                "dataset_manifest": {
+                    "family": "magnetic",
+                    "provenance": {"payloads": [{"path": "payload.vtu"}]},
+                },
+            }
+        ]
+    }
+    assert {
+        row["path"] for row in source_records(spec, resolve=lambda value: tmp_path / value)
+    } == {str(observed.resolve())}

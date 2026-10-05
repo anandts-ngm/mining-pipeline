@@ -352,6 +352,7 @@ def _sources(tmp_path):
             "Descript": ["57.6"],
             "Comment": ["casing found"],
             "Elevation": [1058.6],
+            "Year": [2026],
         },
         geometry=[Point(671_780.0, 5_446_300.0, 1058.6)],
         crs=f"EPSG:{EPSG}",

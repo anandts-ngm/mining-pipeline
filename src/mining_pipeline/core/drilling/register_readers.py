@@ -72,15 +72,14 @@ def _read_register(path: Path):
                 "drive_url",
                 "note",
             ]
-            holes = _rename_by_position(table, names)
+            holes = _rename_by_position(table, names, sheet=hole_sheet, row_offset=header + 2)
             holes["depth_m"] = pd.to_numeric(holes["depth_m"], errors="coerce")
             holes["hole_number"] = holes["hole_id"].map(hole_number)
         lith_sheet = _sheet_named(workbook, ("литологи", "litholog", "geology"))
         if lith_sheet is not None:
             raw = pd.read_excel(workbook, sheet_name=lith_sheet, header=None)
-            table = pd.read_excel(
-                workbook, sheet_name=lith_sheet, header=_header_row(raw, "цооног")
-            )
+            header = _header_row(raw, "цооног")
+            table = pd.read_excel(workbook, sheet_name=lith_sheet, header=header)
             table = table.dropna(subset=[table.columns[0]])
             lithology = _rename_by_position(
                 table,
@@ -94,6 +93,8 @@ def _read_register(path: Path):
                     "qa_note",
                     "checked",
                 ],
+                sheet=lith_sheet,
+                row_offset=header + 2,
             )
             for column in ("from_m", "to_m", "thickness_m"):
                 lithology[column] = pd.to_numeric(lithology[column], errors="coerce")
@@ -129,6 +130,8 @@ def _read_register(path: Path):
                     "qa_note",
                     "checked",
                 ],
+                sheet=sample_sheet,
+                row_offset=header + 3,
             )
             for column in samples.columns:
                 if column.endswith(("_m", "_pct", "_gpt")):
@@ -137,11 +140,14 @@ def _read_register(path: Path):
         return holes, lithology, samples
 
 
-def _rename_by_position(table, names):
+def _rename_by_position(table, names, *, sheet=None, row_offset=0):
     import pandas as pd
 
     table = table.iloc[:, : len(names)].copy()
     table.columns = names[: table.shape[1]]
     for name in names[table.shape[1] :]:
         table[name] = pd.NA
+    if sheet is not None:
+        table["source_sheet"] = sheet
+        table["source_row"] = table.index.to_numpy() + row_offset
     return table.reset_index(drop=True)

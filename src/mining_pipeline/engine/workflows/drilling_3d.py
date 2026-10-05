@@ -72,6 +72,8 @@ def write_drilling_3d(
     import pandas as pd
     import pyogrio
 
+    from mining_pipeline.core.datasets.environment_identity import computation_identity
+    from mining_pipeline.core.datasets.files import dataset_sha256
     from mining_pipeline.core.datasets.tabular_normalization import normalize_table, table_frame
 
     deliverables = Path(deliverables)
@@ -80,6 +82,11 @@ def write_drilling_3d(
     workings = deliverables / f"{data_prefix}_Phase11_Historical_Workings_v01.gpkg"
     if not workings.is_file():
         raise FileNotFoundError(f"no historical workings package: {workings}")
+    input_digest = dataset_sha256(workings)
+    source_manifest = workings.with_suffix(".json")
+    source_metadata = (
+        json.loads(source_manifest.read_text(encoding="utf8")) if source_manifest.is_file() else {}
+    )
 
     def read_layer(layer, family, *, allow_empty=False):
         return table_frame(
@@ -169,6 +176,8 @@ def write_drilling_3d(
         intercept_table.to_csv(
             output_dir / f"{data_prefix}_Historical_Drill_Intercepts.csv", index=False
         )
+    else:
+        (output_dir / f"{data_prefix}_Historical_Drill_Intercepts.csv").unlink(missing_ok=True)
 
     carried = []
     if halos is not None and Path(halos).is_file():
@@ -183,16 +192,44 @@ def write_drilling_3d(
         unplaced_samples.to_csv(
             output_dir / f"{data_prefix}_Unplaced_Drill_Samples.csv", index=False
         )
+    else:
+        (output_dir / f"{data_prefix}_Unplaced_Drill_Samples.csv").unlink(missing_ok=True)
     if len(unplaced_lith):
         unplaced_lith.to_csv(
             output_dir / f"{data_prefix}_Unplaced_Drill_Lithology.csv", index=False
         )
+    else:
+        (output_dir / f"{data_prefix}_Unplaced_Drill_Lithology.csv").unlink(missing_ok=True)
 
     document = output_dir / f"{data_prefix}_Historical_Drilling.json"
+    if dataset_sha256(workings) != input_digest:
+        raise ValueError("historical workings source changed during drilling delivery")
     document.write_text(
         json.dumps(
             {
                 "source_register": source_register_note or str(workings),
+                "source_sha256": input_digest,
+                "source_manifest": str(source_manifest) if source_manifest.is_file() else None,
+                "source_manifest_sha256": dataset_sha256(source_manifest)
+                if source_manifest.is_file()
+                else None,
+                "source_scientific_contracts": [
+                    record["scientific_contract"]
+                    for record in source_metadata.get("sources", [])
+                    if record.get("scientific_contract")
+                ],
+                "inherited_source_gaps": source_metadata.get("notes", []),
+                "scientific_roles": {
+                    "collars_and_logs": "historical observations; source qualification retained",
+                    "interval_placements": "derived display geometry using the recorded orientation assumption",
+                    "intercepts": "derived length-weighted summaries at declared heuristic cutoffs; no grade or economic qualification",
+                },
+                "computation_identity": computation_identity(
+                    (
+                        "mining_pipeline.core.drilling.drillholes",
+                        "mining_pipeline.engine.workflows.drilling_3d",
+                    )
+                ),
                 "source_gaps": source_gaps,
                 "collar_positions": sorted(set(collars["position_basis"].dropna().astype(str))),
                 "collar_elevations": sorted(set(collars["elevation_basis"].dropna().astype(str))),

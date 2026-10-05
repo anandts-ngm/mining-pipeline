@@ -52,9 +52,13 @@ def source_records(spec, *, resolve):
             for item in value:
                 paths(item, role)
         elif isinstance(value, dict):
-            for key in ("path", "metadata_path"):
+            for key in ("path", "metadata_path", "dataset_manifest", "scientific_manifest"):
                 if value.get(key):
-                    add(value[key], role)
+                    reference = value[key]
+                    if isinstance(reference, str | Path):
+                        add(reference, role)
+                    elif isinstance(reference, dict) and reference.get("path"):
+                        add(reference["path"], role)
 
     for key in (
         "terrain",
@@ -66,6 +70,10 @@ def source_records(spec, *, resolve):
     ):
         if spec.get(key):
             add(spec[key], key)
+    paths(
+        {key: spec[key] for key in ("dataset_manifest", "scientific_manifest") if spec.get(key)},
+        "scientific contract",
+    )
     for key in (
         "ip_lines",
         "magnetic_lines",
