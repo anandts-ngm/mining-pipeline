@@ -25,6 +25,26 @@ def render_scene_html(scene: dict) -> str:
     """Render an existing scene without recalculating its models or display geometry."""
     from mining_pipeline.core.drilling.interval_logs import build_scene_logs
 
+    if scene.get("coordinate_mode") == "local_hole":
+        if scene.get("epsg") is not None:
+            raise ValueError("local hole view cannot declare a geospatial CRS")
+        if not str(scene.get("coordinate_basis") or "").strip():
+            raise ValueError("local hole view requires an explicit spatial assumption basis")
+        if any(
+            scene.get(key)
+            for key in ("bodies", "geology", "terrain", "surfaces", "overlays", "boundary")
+        ):
+            raise ValueError(
+                "local hole view cannot contain geospatial model, terrain or overlay inputs"
+            )
+        for hole in scene.get("drillholes", []):
+            if (
+                hole.get("coordinate_mode") != "local_hole"
+                or not str(hole.get("path_basis") or "").strip()
+            ):
+                raise ValueError(
+                    "local hole geometry requires its own explicit local spatial path basis"
+                )
     payload = json.dumps(_json_safe(scene), allow_nan=False).replace("</", "<\\/")
     inspection = (Path(__file__).parent / "scene_inspection.js").read_text(encoding="utf-8")
     camera = (Path(__file__).parent / "scene_camera.js").read_text(encoding="utf-8")
@@ -106,7 +126,8 @@ __DRILL_LOG_JS__
 const S=JSON.parse(document.getElementById('scene').textContent);
 const drillLogData=JSON.parse(document.getElementById('drill-log-data').textContent);
 SceneInspection.setTranslations(S.display_translations);
-const ipOnly=S.method==='ip', integrated=S.method==='integrated';document.title=integrated?'Integrated drill programme':(ipOnly?'DC/IP':'Magnetic')+' inversion 3-D scene';
+const localHole=S.coordinate_mode==='local_hole';
+const ipOnly=S.method==='ip', integrated=S.method==='integrated';document.title=localHole?'Illustrative local hole log':integrated?'Integrated drill programme':(ipOnly?'DC/IP':'Magnetic')+' inversion 3-D scene';
 const canvas=document.getElementById('c');const gl=canvas.getContext('webgl',{antialias:true});
 let inspector=null,sceneRevision=0;
 if(!gl){document.getElementById('warn').hidden=false;document.getElementById('warn').textContent='WebGL is not available in this viewer.';return;}
@@ -278,8 +299,14 @@ function holeMesh(list,colour){
  const wide=P.length/3>65535;if(wide)gl.getExtension('OES_element_index_uint');
  return {vb:positionBuffer(P),nb:buf(new Float32Array(N)),ib:buf(wide?new Uint32Array(I):new Uint16Array(I),gl.ELEMENT_ARRAY_BUFFER),count:I.length,type:wide?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT,mode:gl.LINES,colour:colour};
 }
+function pointMesh(point,colour){
+ const r=span/260, offsets=[[r,0,0],[-r,0,0],[0,r,0],[0,-r,0],[0,0,r],[0,0,-r]],P=[];
+ offsets.forEach(delta=>P.push(...point.map((value,i)=>value+delta[i])));
+ const faces=new Uint16Array([0,2,4,2,1,4,1,3,4,3,0,4,2,0,5,1,2,5,3,1,5,0,3,5]);
+ return {vb:positionBuffer(P),nb:buf(normals(P,faces)),ib:buf(faces,gl.ELEMENT_ARRAY_BUFFER),count:faces.length,type:gl.UNSIGNED_SHORT,mode:gl.TRIANGLES,colour};
+}
 const histMesh=holeMesh(holes.filter(o=>o.kind!=='proposed'),[0.96,0.55,0.95]);const propMesh=holeMesh(holes.filter(o=>o.kind==='proposed'),[0.95,0.25,0.2]);const holeBuf=(histMesh||propMesh)?true:null;let showHoles=true;
-const drillLogs=SceneDrillLogs.create(drillLogData,S,holeMesh,gl);
+const drillLogs=SceneDrillLogs.create(drillLogData,S,holeMesh,gl,pointMesh);
 // Strike bar: a horizontal line through each part's centre along its own long axis, as long as the
 // part is. Azimuth is a strike, not a bearing, so the line runs both ways and carries no arrow.
 const strikeVerts=[];
@@ -337,17 +364,17 @@ function draw(){sceneRevision++;if(inspector)inspector.changed();gl.useProgram(p
   parts.forEach((p,i)=>{if(p.strikeOk&&shown(p,i))gl.drawArrays(gl.LINES,i*2,2);});}
  if(showHoles)[histMesh,propMesh,...drillLogs.meshes].forEach(m=>{if(!m)return;gl.depthFunc(m===histMesh||m===propMesh?gl.LESS:gl.LEQUAL);gl.uniform1i(U.useTex,0);const hc=m===histMesh&&drillLogs.active?[0.48,0.51,0.55]:m.colour;gl.uniform4f(U.col,hc[0],hc[1],hc[2],1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(m.mode,m.count,m.type,0);gl.disableVertexAttribArray(A.n);gl.vertexAttrib3f(A.n,0,0,1);});
  gl.depthFunc(gl.LESS);
- document.getElementById('coords').textContent=`EPSG:${S.epsg}  E ${B.emin.toFixed(0)}..${B.emax.toFixed(0)}  N ${B.nmin.toFixed(0)}..${B.nmax.toFixed(0)}  Z ${B.zmin.toFixed(0)}..${B.zmax.toFixed(0)} m  | ground ${SZ.toFixed(0)} m  | vertical x${vexag.toFixed(1)}`;
+ document.getElementById('coords').textContent=localHole?`LOCAL metres | X ${B.emin.toFixed(0)}..${B.emax.toFixed(0)} Y ${B.nmin.toFixed(0)}..${B.nmax.toFixed(0)} Z ${B.zmin.toFixed(0)}..${B.zmax.toFixed(0)} | Relative origin, not surveyed RL | vertical x${vexag.toFixed(1)}`:`EPSG:${S.epsg}  E ${B.emin.toFixed(0)}..${B.emax.toFixed(0)}  N ${B.nmin.toFixed(0)}..${B.nmax.toFixed(0)}  Z ${B.zmin.toFixed(0)}..${B.zmax.toFixed(0)} m  | ground ${SZ.toFixed(0)} m  | vertical x${vexag.toFixed(1)}`;
  transparency.present();document.getElementById('transparency-status').textContent=transparency.supported?'':'Opaque surfaces: this device does not support blended transparency.';drawLabels();}
 function drawLabels(){const host=document.getElementById('labels');const out=[];
  function put(cls,text,pos,title,key){if(!pos||pos.x<-80||pos.y<-40||pos.x>viewW+80||pos.y>viewH+40)return;
   const safe=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
   out.push(`<div class="${cls}"${key?` data-inspect="${safe(key)}"`:''} style="left:${pos.x.toFixed(1)}px;top:${pos.y.toFixed(1)}px">${safe(SceneInspection.translate(text)).replace(/&amp;deg;/g,'&deg;')}</div>`);}
  if(showGround){
-  gridE.forEach(x=>put('tick','E '+x.toFixed(0),project(x,GEXT[1],GZ(x,GEXT[1]))));
-  gridN.forEach(y=>put('tick','N '+y.toFixed(0),project(GEXT[0],y,GZ(GEXT[0],y))));
+  gridE.forEach(x=>put('tick',(localHole?'X ':'E ')+x.toFixed(0),project(x,GEXT[1],GZ(x,GEXT[1]))));
+  gridN.forEach(y=>put('tick',(localHole?'Y ':'N ')+y.toFixed(0),project(GEXT[0],y,GZ(GEXT[0],y))));
   const mx=(GEXT[0]+GEXT[2])/2;
-  put('ground',TER?`ground surface (${TER.min.toFixed(0)}-${TER.max.toFixed(0)} m)`:`ground ${SZ.toFixed(0)} m`,
+  put('ground',localHole?'Relative origin plane — not observed ground':TER?`ground surface (${TER.min.toFixed(0)}-${TER.max.toFixed(0)} m)`:`ground ${SZ.toFixed(0)} m`,
    project(mx,GEXT[3],GZ(mx,GEXT[3])));}
  if(floorGrid&&showFloor){const mx=(GEXT[0]+GEXT[2])/2;
   put('floor',`contouring stops ${FLOOR_M.toFixed(0)} m below ground`,
@@ -373,7 +400,8 @@ function vol(v){return v==null||!isFinite(v)?'-':Math.round(v).toLocaleString('e
 // A base within one base cell of the extraction floor was cut by it rather than by geology.
 function onFloor(v){return FLOOR_M>0&&v!=null&&isFinite(v)&&v>=FLOOR_M-30;}
 function escapeHTML(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-const hud=document.getElementById('hud');let html=`<h1>${escapeHTML(S.project)} - ${integrated?'drill programme':(ipOnly?'DC/IP':'magnetic')+' inversion bodies'}</h1><div>Run ${escapeHTML(S.run_id)} | ${escapeHTML(S.status)}</div><div>Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels</div>`;
+const hud=document.getElementById('hud');let html=`<h1>${escapeHTML(S.project)} - ${localHole?'Illustrative local hole log':integrated?'drill programme':(ipOnly?'DC/IP':'magnetic')+' inversion bodies'}</h1><div>Run ${escapeHTML(S.run_id)} | ${escapeHTML(S.status)}</div><div>Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels</div>`;
+if(localHole)html+=`<div class="grpnote"><b>LOCAL metres; no licence or model alignment.</b> ${escapeHTML(S.coordinate_basis)}<br>Point pXRF observations are not interval grades; logged lengths are not true widths. Path and display extent are assumptions or recorded log coverage, not an end-of-hole declaration.</div>`;
 html+='<div class="grpnote">Click a feature for details in the right sidebar. Esc returns to the overview.</div>';
 if(integrated){html+='<div class="grp"><a href="Drill_Programme.html" style="color:#8dd8ff">Open collar table and target sections</a></div>';}
 html+=`<div class="row"><label>Vertical exaggeration <input id="vex" type="range" min="1" max="4" step="0.1" value="1"></label></div>`;
@@ -399,7 +427,7 @@ if(targets.length){html+=`<div class="grp">Where this survey says to test (${tar
  targets.forEach(o=>{const idx=parts.findIndex(p=>(S.bodies[p.body].stem||'')===o.h.body&&p.p.part===o.h.part);
   const q=idx>=0?parts[idx].p:null;
   html+=`<div class="grpnote"><b>${escapeHTML(o.h.id)}</b>${o.h.depth_m?` ${fmt(o.h.depth_m)} m planned`:''}${q?`, into ${parts[idx].label}: top ${fmt(q.depth_to_top_m)} m below ground, ${vol(q.volume_m3)} m3`:''}.</div>`;});}
-html+=`<div class="row"><label><input id="grd" type="checkbox" checked> Ground grid and coordinates</label></div>`;
+html+=`<div class="row"><label><input id="grd" type="checkbox" checked> ${localHole?'Relative origin grid (not ground)':'Ground grid and coordinates'}</label></div>`;
 if(floorGrid){html+=`<div class="row"><label><input id="flr" type="checkbox" checked> Model floor: ${FLOOR_M.toFixed(0)} m below ground</label></div>`;}
 if(S.overlays&&S.overlays.length){html+=`<div class="grp">Outlines on the ground</div>`;
  S.overlays.forEach((ov,oi)=>{

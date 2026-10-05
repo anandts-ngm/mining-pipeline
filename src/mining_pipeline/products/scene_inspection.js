@@ -41,7 +41,9 @@ const SceneInspection = (() => {
 
     function drillDetails(hole, epsg) {
         const proposed=hole.kind==="proposed", history=proposed?null:historicalDetails(hole.historical);
-        const rows=[["Depth",number(hole.depth_m,1,"m")],["Easting",number(hole.e,2)],["Northing",number(hole.n,2)]];
+        const local=hole.coordinate_mode==='local_hole';
+        const rows=[[local?'Logged display extent':'Depth',number(local?(hole.display_extent_m??hole.depth_m):hole.depth_m,1,"m")],[local?'Local X':'Easting',number(hole.e,2)],[local?'Local Y':'Northing',number(hole.n,2)]];
+        if(local)rows.push(['Spatial basis','Illustrative local metres; no authoritative collar or licence alignment'],['Display extent basis',hole.depth_extent_basis||'Recorded log coverage, not an end-of-hole declaration'],['Path basis',hole.path_basis||'Unrecorded']);
         if(proposed) rows.push(["Azimuth",number(hole.azimuth_deg,1,"°")],["Dip",number(hole.dip_deg,1,"°")]);
         if(history) rows.push(...history.rows);
         if(proposed && hole.rig) rows.push(["Rig",`${hole.rig}${hole.core_size?" / "+hole.core_size:""}`]);
@@ -53,7 +55,8 @@ const SceneInspection = (() => {
         if(proposed && hole.historical_elements) rows.push(["Historical enrichment",value(hole.historical_elements)]);
         if(proposed && hole.nearby_historical_holes) rows.push(["Nearby old holes",value(hole.nearby_historical_holes)]);
         if(proposed && hole.inclination_basis) rows.push(["Angle basis",value(hole.inclination_basis)]);
-        const collar=[["CRS",`EPSG:${epsg}`],["Elevation",number(hole.z,2,"m")]];
+        const collar=[["CRS",local?'LOCAL metres — CRS unknown':`EPSG:${epsg}`],[local?'Relative Z (not RL)':'Elevation',number(hole.z,2,"m")]];
+        if(local)collar.push(['Elevation basis',hole.elevation_basis||'Relative origin; RL and vertical datum unknown']);
         if(!proposed) collar.push(["Azimuth",number(hole.azimuth_deg,1,"°")],["Dip",number(hole.dip_deg,1,"°")]);
         if(proposed && finite(hole.z) && finite(hole.z1)) collar.push(["Vertical depth",number(hole.z-hole.z1,1,"m")]);
         const register=hole.historical?.register || {};
@@ -162,7 +165,7 @@ const SceneInspection = (() => {
             for(const entry of entries.slice(intervalStart))keys.delete(entry.key);
             entries.splice(intervalStart);
             for(const item of items)add(item.key,item.mesh,()=>state().showHoles,item.details,true);
-            revision=-1;if(pinned?.key.startsWith('interval:'))clear();
+            revision=-1;if(pinned?.key.startsWith('interval:')||pinned?.key.startsWith('point:'))clear();
         }
 
         function shader(type, source) {
@@ -207,7 +210,7 @@ const SceneInspection = (() => {
                     if (priority) gl.clear(gl.DEPTH_BUFFER_BIT);
                     for (const entry of entries.slice(1)) {
                         if (entry.priority !== priority || !entry.shown()) continue;
-                        gl.depthFunc(entry.key.startsWith('interval:')?gl.LEQUAL:gl.LESS);
+                        gl.depthFunc(entry.key.startsWith('interval:')||entry.key.startsWith('point:')?gl.LEQUAL:gl.LESS);
                         const mesh = entry.mesh, id = entry.id;
                         gl.uniform3f(identity, (id & 255) / 255, ((id >> 8) & 255) / 255, ((id >> 16) & 255) / 255);
                         gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vb); gl.enableVertexAttribArray(position); gl.vertexAttribPointer(position, 3, gl.FLOAT, false, 0, 0);

@@ -6,7 +6,7 @@ import re
 from collections import defaultdict
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from mining_pipeline.core.drilling.trajectories import minimum_curvature
 
@@ -49,6 +49,58 @@ class LogChannel(BaseModel):
                 raise ValueError("numeric logs require numeric values or a qualifier")
             if self.type == "categorical" and not isinstance(row.value, str):
                 raise ValueError("categorical logs require text labels")
+        return self
+
+
+class LogPoint(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    depth_m: float | None = Field(ge=0)
+    value: float | str | None
+    raw_value: str = ""
+    qualifier: str = ""
+    reported_error: float | str | None = None
+    lod: float | str | None = None
+    error_unit: str = ""
+    lod_unit: str = ""
+    reported_unit: str = ""
+    sample_id: str = ""
+    source: str = ""
+    source_sha256: str = Field(default="", pattern=r"^(?:[a-fA-F0-9]{64})?$")
+    source_locator: str = ""
+    method: str = ""
+    notes: str = ""
+    photo: str = ""
+    depth_basis: str = ""
+
+    @field_validator("depth_m", "value", "reported_error", "lod", mode="before")
+    @classmethod
+    def quantities(cls, value):
+        if isinstance(value, bool):
+            raise ValueError("boolean is not a measured depth or quantity")
+        return value
+
+
+class PointChannel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+    unit: str = ""
+    unit_basis: str = ""
+    type: Literal["numeric", "categorical"] = "numeric"
+    instrument: str = ""
+    points: list[LogPoint]
+
+    @model_validator(mode="after")
+    def values(self):
+        for row in self.points:
+            if row.value is None or row.qualifier:
+                continue
+            if self.type == "numeric" and not _finite(row.value):
+                raise ValueError("numeric point logs require numeric values or a qualifier")
+            if self.type == "categorical" and not isinstance(row.value, str):
+                raise ValueError("categorical point logs require text labels")
         return self
 
 
@@ -153,8 +205,87 @@ def hole_positions(hole, depths):
     return [[a + (b - a) * d / depth for a, b in zip(collar, toe, strict=True)] for d in depths]
 
 
+def _build_point_tracks(hole, hole_index, channels, issues):
+    tracks = []
+    for raw in hole.get("point_logs", []):
+        declaration = PointChannel.model_validate(raw | {"points": []})
+        metadata = declaration.model_dump(exclude={"points"}) | {"support": "point"}
+        key = declaration.key
+        if key in channels and channels[key] != metadata:
+            raise ValueError(f"incompatible log definitions: {key}")
+        channels[key] = metadata
+        grouped = defaultdict(list)
+        for index, raw_row in enumerate(raw["points"]):
+            try:
+                row = LogPoint.model_validate(raw_row)
+                PointChannel.model_validate(declaration.model_dump() | {"points": [row]})
+            except ValueError as error:
+                issues.append(
+                    {
+                        "hole_id": hole["id"],
+                        "channel": key,
+                        "reason": "invalid_point",
+                        "record": raw_row,
+                        "detail": str(error),
+                    }
+                )
+                continue
+            if (
+                row.depth_m is not None
+                and _finite(hole.get("depth_m"))
+                and row.depth_m > hole["depth_m"]
+            ):
+                issues.append(
+                    {
+                        "hole_id": hole["id"],
+                        "channel": key,
+                        "reason": "outside_recorded_depth",
+                        "record": raw_row,
+                    }
+                )
+                continue
+            group = row.depth_m if row.depth_m is not None else ("unknown", index)
+            grouped[group].append(row.model_dump())
+        points = []
+        for rows in grouped.values():
+            depth = rows[0]["depth_m"]
+            positions = hole_positions(hole, [depth]) if depth is not None else None
+            if positions is None:
+                issues.append(
+                    {
+                        "hole_id": hole["id"],
+                        "channel": key,
+                        "reason": "unknown_point_depth" if depth is None else "unlocated_point",
+                        "depth_m": depth,
+                        "records": rows,
+                    }
+                )
+            value = rows[0]["value"]
+            status = (
+                "repeat"
+                if len(rows) > 1
+                else "qualified"
+                if rows[0]["qualifier"]
+                else "missing"
+                if value is None or value == ""
+                else "value"
+            )
+            points.append(
+                {
+                    "depth_m": depth,
+                    "point": positions[0] if positions is not None else None,
+                    "status": status,
+                    "value": value if status == "value" else None,
+                    "records": rows,
+                }
+            )
+        if points:
+            tracks.append({"hole_index": hole_index, "channel": key, "points": points})
+    return tracks
+
+
 def build_scene_logs(scene):
-    channels, tracks, issues, paths = {}, [], [], {}
+    channels, tracks, point_tracks, issues, paths = {}, [], [], [], {}
     for hi, hole in enumerate(scene.get("drillholes", [])):
         if hole.get("surveys") and _finite(hole.get("depth_m")) and hole["depth_m"] > 0:
             count = max(1, math.ceil(hole["depth_m"] / 2))
@@ -248,6 +379,7 @@ def build_scene_logs(scene):
                 )
             if spans:
                 tracks.append({"hole_index": hi, "channel": key, "spans": spans})
+        point_tracks.extend(_build_point_tracks(hole, hi, channels, issues))
     for key, channel in channels.items():
         values = [
             s["value"]
@@ -256,6 +388,14 @@ def build_scene_logs(scene):
             for s in t["spans"]
             if s["status"] == "value"
         ]
+        values.extend(
+            row["value"]
+            for track in point_tracks
+            if track["channel"] == key
+            for point in track["points"]
+            for row in point["records"]
+            if not row["qualifier"] and row["value"] is not None and row["value"] != ""
+        )
         if channel["type"] == "numeric":
             channel["minimum"] = min(values) if values else None
             channel["maximum"] = max(values) if values else None
@@ -265,6 +405,7 @@ def build_scene_logs(scene):
         "version": 1,
         "channels": list(channels.values()),
         "tracks": tracks,
+        "point_tracks": point_tracks,
         "issues": issues,
         "paths": paths,
     }
