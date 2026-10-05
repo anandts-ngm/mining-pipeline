@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
+from copy import copy
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -44,6 +46,12 @@ def _hillshades(tmp_path):
     values = np.full(rows.shape, 128, dtype="uint8")
     values[pattern] = 20
     return [_raster(tmp_path / f"hs_az{azimuth}.tif", values) for azimuth in (315, 45)]
+
+
+def _optional_file_state(path):
+    if not path.exists():
+        return None
+    return path.read_bytes(), path.stat().st_mtime_ns
 
 
 def test_hough_repeats_the_same_geometries_and_records_an_explicit_seed(tmp_path):
@@ -95,10 +103,33 @@ def test_invalid_whitebox_executable_is_an_explicit_hydrology_failure(tmp_path):
 
 @pytest.mark.xdist_group("whitebox")
 @pytest.mark.skipif(find_whitebox() is None, reason="WhiteboxTools executable unavailable")
-def test_hydrology_repeats_equal_pit_routing_without_mutating_shared_installation(tmp_path):
-    tool = find_whitebox()
+@pytest.mark.parametrize("settings_present", [False, True], ids=["fresh", "configured"])
+def test_hydrology_repeats_equal_pit_routing_without_mutating_shared_installation(
+    tmp_path, settings_present
+):
+    installed_tool = find_whitebox()
+    installation = tmp_path / "shared-installation"
+    installation.mkdir()
+    installed_directory = Path(installed_tool.exe_path)
+    installed_settings = installed_directory / "settings.json"
+    installed_settings_original = _optional_file_state(installed_settings)
+    installed_binary = installed_directory / installed_tool.exe_name
+    installed_binary_original = (
+        hashlib.sha256(installed_binary.read_bytes()).hexdigest(),
+        installed_binary.stat().st_mtime_ns,
+    )
+    shutil.copy2(installed_binary, installation)
+    for library in installed_directory.glob("*.dll"):
+        shutil.copy2(library, installation / library.name)
+    if settings_present:
+        (installation / "settings.json").write_text(
+            json.dumps({"max_procs": 3, "verbose_mode": True, "working_directory": "untouched"}),
+            encoding="utf-8",
+        )
+    tool = copy(installed_tool)
+    tool.exe_path = str(installation)
     settings = Path(tool.exe_path) / "settings.json"
-    original = (settings.read_bytes(), settings.stat().st_mtime_ns)
+    original = _optional_file_state(settings)
     original_exe_path = tool.exe_path
     rows, cols = np.mgrid[:120, :120]
     values = (
@@ -136,9 +167,14 @@ def test_hydrology_repeats_equal_pit_routing_without_mutating_shared_installatio
             assert frame["routing_max_procs"].eq(1).all()
         record = json.loads((workdir / "hydrology_execution.json").read_text(encoding="utf-8"))
         assert record["max_procs"] == 1
-        assert settings.read_bytes() == original[0]
-        assert settings.stat().st_mtime_ns == original[1]
+        assert _optional_file_state(settings) == original
         assert tool.exe_path == original_exe_path
+        assert _optional_file_state(installed_settings) == installed_settings_original
+        assert (
+            hashlib.sha256(installed_binary.read_bytes()).hexdigest(),
+            installed_binary.stat().st_mtime_ns,
+        ) == installed_binary_original
+        assert Path(installed_tool.exe_path) == installed_directory
     for arrays in snapshots[1:]:
         for first, second in zip(snapshots[0], arrays, strict=True):
             np.testing.assert_array_equal(first, second)
