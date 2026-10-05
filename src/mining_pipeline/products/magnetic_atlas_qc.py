@@ -1275,16 +1275,24 @@ def _ip_model_page(
     x_min = float(cells["along_m"].min() - cells["cell_m"].max() / 2.0)
     x_max = float(cells["along_m"].max() + cells["cell_m"].max() / 2.0)
     sx = (right - left) / (x_max - x_min)
+    chain0, section_line = 0.0, None
+    station_chain, station_elevation = np.zeros(0), np.zeros(0)
+    if stations is not None and len(stations) > 1:
+        chain0, section_line, (station_chain, station_elevation) = _ip_line_geometry(stations)
+    chain, ground = np.zeros(0), np.zeros(0)
+    if "depth_m" in cells:
+        # Depth was measured below the inversion terrain, which may differ from survey RL.
+        profile = cells.assign(model_ground=cells["elevation_m"] + cells["depth_m"])
+        profile = profile[np.isfinite(profile["along_m"]) & np.isfinite(profile["model_ground"])]
+        profile = profile.groupby("along_m", sort=True)["model_ground"].median()
+        chain, ground = profile.index.to_numpy(float), profile.to_numpy(float)
+    has_ground = bool(len(chain))
     ground_top = float(cells["elevation_m"].max() + cells["cell_m"].max())
-    z_top = ground_top + 15.0
+    levels = np.r_[ground_top, ground, station_elevation]
+    z_top = float(levels[np.isfinite(levels)].max()) + 15.0
     z_bottom = float(cells["elevation_m"].min() - cells["cell_m"].max() / 2.0)
     slots = ((312.0, 520.0), (62.0, 270.0))
     sy = (slots[0][1] - slots[0][0]) / (z_top - z_bottom)
-    chain0, section_line = 0.0, None
-    chain, ground = np.zeros(0), np.zeros(0)
-    if stations is not None and len(stations) > 1:
-        chain0, section_line, (chain, ground) = _ip_line_geometry(stations)
-    has_ground = bool(len(chain)) and bool(np.isfinite(ground).any())
     holes = []
     if section_line is not None:
         if collars is not None and len(collars):
@@ -1353,23 +1361,27 @@ def _ip_model_page(
                     doi_grid.shape[0] * step * sy,
                 )
             )
-        # Chargeable zones as outlines on both panels.
+        # Zone depths describe envelopes below model terrain, not surveyed station heights.
         content.extend(("0.95 0.95 0.2 RG", "0.9 w", "[3 2] 0 d"))
         for zone in (
-            line.zones.to_dict("records") if line.zones is not None and len(line.zones) else []
+            line.zones.to_dict("records")
+            if has_ground and line.zones is not None and len(line.zones)
+            else []
         ):
-            zx0 = left + (float(zone["along_from_m"]) - x_min) * sx
-            zx1 = left + (float(zone["along_to_m"]) - x_min) * sx
-            g_mid = (
-                float(np.interp((zone["along_from_m"] + zone["along_to_m"]) / 2.0, chain, ground))
-                if has_ground
-                else ground_top
+            start, end = float(zone["along_from_m"]), float(zone["along_to_m"])
+            zone_chain = np.r_[start, chain[(chain > start) & (chain < end)], end]
+            zone_ground = np.interp(zone_chain, chain, ground)
+            zone_x = left + (zone_chain - x_min) * sx
+            zone_top = bottom + (zone_ground - float(zone["depth_from_m"]) - z_bottom) * sy
+            zone_bottom = bottom + (zone_ground - float(zone["depth_to_m"]) - z_bottom) * sy
+            vertices = list(zip(zone_x, zone_top, strict=True)) + list(
+                zip(zone_x[::-1], zone_bottom[::-1], strict=True)
             )
-            zy1 = bottom + (g_mid - float(zone["depth_from_m"]) - z_bottom) * sy
-            zy0 = bottom + (g_mid - float(zone["depth_to_m"]) - z_bottom) * sy
-            content.append(f"{zx0:.2f} {zy0:.2f} {zx1 - zx0:.2f} {zy1 - zy0:.2f} re S")
+            content.extend(
+                f"{x:.2f} {y:.2f} {'l' if i else 'm'}" for i, (x, y) in enumerate(vertices)
+            )
+            content.append("h S")
         content.append("[] 0 d")
-        # Ground and electrodes.
         if has_ground:
             content.extend(("0 0 0 RG", "0.9 w"))
             pts = [
@@ -1379,8 +1391,9 @@ def _ip_model_page(
             ]
             if pts:
                 content.extend((*pts, "S"))
-            content.append("0.2 0.2 0.2 rg")
-            for c, g in zip(chain, ground, strict=True):
+        if len(station_chain):
+            content.append("0.5 0.5 0.5 rg")
+            for c, g in zip(station_chain, station_elevation, strict=True):
                 if math.isfinite(g):
                     content.append(
                         f"{left + (c - x_min) * sx - 1.2:.2f} {bottom + (g - z_bottom) * sy - 1.2:.2f} 2.4 2.4 re f"
@@ -1421,10 +1434,16 @@ def _ip_model_page(
         f"{(sy / sx) if sx else 1.0:.1f}x. Resistivity inverted first, then chargeability with resistivity fixed. "
         f"Smooth L2 model regularization; {meta.get('settings', {}).get('data_loss', 'l2').upper()} data loss.",
         f"Hatched: the panel's DOI is unavailable or above {meta.get('depth_of_investigation', {}).get('threshold', DOI_DISPLAY_THRESHOLD):g}. "
-        "DC and IP DOI are separate. Yellow dashed: chargeable zones, cells above "
+        "DC and IP DOI are separate. Yellow dashed: chargeable zone depth envelopes, cells above "
         f"{meta.get('chargeable_zones', {}).get('threshold_mv_v', float('nan')):.1f} mV/V; support is unknown when IP DOI is unavailable"
         + (f" ({len(zones)} zone(s))." if zones is not None and len(zones) else " (none)."),
-        "Red: proposed scout holes within 150 m of the line; dark magenta: historical holes; squares: electrodes.",
+        "Black: modeled surface reconstructed from saved cell elevation + depth. "
+        "Grey squares: survey station elevations, not the modeled electrode positions. "
+        "No vertical-datum correction is implied."
+        if has_ground
+        else "Black modeled surface unavailable: saved cell depths are absent or nonfinite; "
+        "zone depth envelopes are not plotted. Grey squares: survey station elevations.",
+        "Red: proposed scout holes within 150 m of the line; dark magenta: historical holes.",
         CAVEAT_IP,
     ]
     _notes(content, column_x, 520.0, notes, width=46, size=5.8)
