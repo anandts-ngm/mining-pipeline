@@ -220,6 +220,12 @@ def test_canonical_body_alignment_preserves_faces_and_updates_part_elevations(ex
     faces = base64.b64encode(np.array([[0, 1, 2]], dtype="<u4").tobytes()).decode("ascii")
     body = {
         "scope": "block_B01",
+        "qualification": {
+            "fit_status": "FIT_TARGET_REACHED",
+            "doi_state": "estimated",
+            "decision_use": "eligible",
+            "decision_basis": "Synthetic qualified geometry test",
+        },
         "quantity": "mvi_amplitude",
         "name": "test",
         "level": 1,
@@ -352,7 +358,20 @@ def shallow_volume(family="ip", depth=50):
     xy = mesh.cell_centers().points
     mesh["value"] = np.where(abs(xy[:, 0] - 500040) < 11, 20.0, 1.0)
     return Volume(
-        "model", family, mesh, "value", np.ones(mesh.n_cells, bool), 10, True, Path("model.vtu")
+        "model",
+        family,
+        mesh,
+        "value",
+        np.ones(mesh.n_cells, bool),
+        10,
+        True,
+        Path("model.vtu"),
+        qualification={
+            "fit_status": "SYNTHETIC_ASSUMPTION",
+            "doi_state": "synthetic_mask",
+            "decision_use": "eligible",
+            "decision_basis": "Analytical test fixture; no field validation claimed.",
+        },
     )
 
 

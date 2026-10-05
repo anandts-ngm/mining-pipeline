@@ -40,7 +40,7 @@ def intersection_sensitivity(
             row.azimuth_deg, abs(row.dip_deg)
         )
         for percentile in (85, 90, 95):
-            threshold = float(np.percentile(volume.values[volume.valid], percentile))
+            threshold = volume.percentile(percentile)
             for elevation_offset in elevation_offsets_m:
                 shifted = xyz.copy()
                 shifted[:, 2] += elevation_offset
@@ -54,6 +54,7 @@ def intersection_sensitivity(
                         "model": volume.name,
                         "threshold_percentile": percentile,
                         "threshold": threshold,
+                        "threshold_basis": "physical-volume-weighted inverse CDF of supported cells",
                         "relative_elevation_scenario_m": elevation_offset,
                         "intersection_m": sum(b - a for a, b in spans),
                         "first_entry_m": spans[0][0] if spans else None,

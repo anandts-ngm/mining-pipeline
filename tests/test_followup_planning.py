@@ -358,3 +358,143 @@ def test_scout_design_rejects_invalid_dips_and_standoffs(dip, standoff):
             dip_deg=dip,
             standoff_m=standoff,
         )
+
+
+@pytest.mark.parametrize("exclusion", ["diagnostic_only", "unsupported", "canonical_quality"])
+def test_explicit_diagnostic_go_target_cannot_generate_designs_or_positive_readiness(exclusion):
+    targets = _targets().iloc[[0]].copy()
+    legacy_trenches = fp.propose_trenches(_corridors(), targets, _boundary())
+    if exclusion == "canonical_quality":
+        targets["canonical_quality"] = [{"decision_qualification": "unsupported"}]
+    else:
+        targets["decision_use"] = exclusion
+    proposed = {
+        "trenches": fp.propose_trenches(_corridors(), targets, _boundary()),
+        "survey": fp.propose_survey_lines(
+            targets, _boundary(), kind="IP", line_spacing_m=200, maximum_lines=3
+        ),
+        "infill": fp.propose_infill_points(_corridors(), targets, _boundary()),
+        "collars": fp.propose_drill_collars(legacy_trenches, targets, _boundary()),
+    }
+    assert {name: frame.empty for name, frame in proposed.items()} == dict.fromkeys(proposed, True)
+    readiness = fp.readiness_matrix(targets)
+    assert not readiness.drill_readiness.isin(["CONDITIONAL_DRILL", "DRILL_READY"]).any()
+
+
+def test_eligible_followup_design_retains_distinct_source_uncertainty_and_support(tmp_path):
+    import json
+
+    targets = _targets().iloc[[0]].copy()
+    target_metadata = {
+        "source_id": "target-source",
+        "acquisition_id": "soil-campaign",
+        "uncertainty": {"kind": "absolute_bound", "value": 2.0, "unit": "ppm"},
+        "native_support": {"kind": "point", "resolution_m": 25.0},
+    }
+    targets["decision_use"] = "eligible"
+    targets["role"] = "interpretation"
+    targets["scientific_metadata"] = [target_metadata]
+    corridors = _corridors().iloc[[0]].copy()
+    corridor_metadata = {
+        "source_id": "corridor-source",
+        "acquisition_id": "structural-map",
+        "uncertainty": {"kind": "absolute_bound", "value": 5.0, "unit": "m"},
+        "support_mask": [True, False, True],
+    }
+    corridors["decision_use"] = "eligible"
+    corridors["scientific_metadata"] = [corridor_metadata]
+    trenches = fp.propose_trenches(corridors, targets, _boundary())
+    collars = fp.propose_drill_collars(trenches, targets, _boundary())
+    traces = fp.drill_traces(collars)
+    expected = {"target": target_metadata, "corridor": corridor_metadata}
+    for frame in (trenches, collars, traces):
+        row = frame.iloc[0]
+        context = json.loads(row["source_context_json"])
+        assert context[0]["metadata"]["role"] == "interpretation"
+        assert {
+            item["kind"]: item["metadata"]["scientific_metadata"] for item in context
+        } == expected
+        assert row["role"] == "planned_design"
+        assert row["qualification_state"] == "qualified_evidence"
+        assert row["decision_use"] == "eligible"
+        assert json.loads(row["design_assumptions_json"])
+    assert (
+        json.loads(collars.iloc[0]["design_assumptions_json"])["target_geometry_basis"]
+        == "Assumed vertical slab inferred from trench plan width; no measured subsurface body."
+    )
+    output = tmp_path / "proposals.gpkg"
+    traces.to_file(output, layer="proposed_trace", driver="GPKG")
+    restored = gpd.read_file(output, layer="proposed_trace")
+    assert restored.iloc[0]["source_context_json"] == traces.iloc[0]["source_context_json"]
+    survey = fp.propose_survey_lines(
+        targets, _boundary(), kind="IP", line_spacing_m=200, maximum_lines=3
+    )
+    infill = fp.propose_infill_points(corridors, targets, _boundary())
+    for frame, kinds in ((survey, {"target"}), (infill, {"target", "corridor"})):
+        assert len(frame)
+        assert set(frame.role) == {"planned_design"}
+        contexts = json.loads(frame.iloc[0]["source_context_json"])
+        assert {item["kind"] for item in contexts} == kinds
+        assert contexts[0]["metadata"]["scientific_metadata"] == target_metadata
+
+
+def test_legacy_handoff_is_explicit_and_duplicate_indices_do_not_bypass_exclusion():
+    targets = _targets().iloc[[0, 1]].copy()
+    targets.index = [7, 7]
+    targets["decision_use"] = [pd.NA, "diagnostic_only"]
+    survey = fp.propose_survey_lines(
+        targets,
+        _boundary(),
+        kind="MAG",
+        line_spacing_m=100,
+        maximum_lines=3,
+        decisions=("GO", "CONDITIONAL_GO"),
+    )
+    assert set(survey.target_id) == {"BUD-TGT-0001"}
+    assert set(survey.qualification_state) == {"legacy_staged_handoff"}
+    assert set(survey.role) == {"planned_design"}
+
+
+def test_explicit_corridor_trench_and_collar_exclusions_remain_enforced():
+    targets = _targets().iloc[[0]].copy()
+    corridors = _corridors().iloc[[0]].copy()
+    trenches = fp.propose_trenches(corridors, targets, _boundary())
+    collars = fp.propose_drill_collars(trenches, targets, _boundary())
+    corridors["scientific_metadata"] = [{"qualification": {"decision_use": "diagnostic_only"}}]
+    assert fp.propose_trenches(corridors, targets, _boundary()).empty
+    assert fp.propose_infill_points(corridors, targets, _boundary()).empty
+    trenches["decision_use"] = "unsupported"
+    assert fp.propose_drill_collars(trenches, targets, _boundary()).empty
+    collars["planning_excluded"] = True
+    assert fp.drill_traces(collars).empty
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_inline_canonical_quality_exclusion_overrides_go(as_json):
+    import json
+
+    from mining_pipeline.core.datasets.scientific_contract import (
+        HashedAsset,
+        QualityDeclaration,
+        ScientificDatasetContract,
+        ScientificProvenance,
+    )
+
+    contract = ScientificDatasetContract(
+        family="target_inputs",
+        representation="vector",
+        evidence_kind="interpretation",
+        quality=QualityDeclaration(decision_qualification="diagnostic_only"),
+        provenance=ScientificProvenance(
+            source_id="a" * 64,
+            source_components=(HashedAsset(name="input", sha256="b" * 64),),
+            payloads=(HashedAsset(name="targets", sha256="c" * 64),),
+        ),
+    )
+    targets = _targets().iloc[[0]].copy()
+    targets["decision_use"] = "eligible"
+    targets["dataset_manifest"] = [
+        json.dumps(contract.model_dump(mode="json")) if as_json else contract
+    ]
+    assert fp.propose_trenches(_corridors(), targets, _boundary()).empty
+    assert fp.readiness_matrix(targets).iloc[0]["drill_readiness"] == "HOLD"

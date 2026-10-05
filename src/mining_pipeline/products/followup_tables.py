@@ -39,7 +39,10 @@ def write_readiness(path: Path, readiness: pd.DataFrame) -> Path:
                     "status": "CONDITIONAL_DRILL",
                     "meaning": "geology strong; trench/geophysics/permit prerequisites open",
                 },
-                {"status": "HOLD", "meaning": "target valid; geometry or evidence thin"},
+                {
+                    "status": "HOLD",
+                    "meaning": "evidence is excluded or geometry/evidence is insufficient; inspect qualification and criteria",
+                },
                 {"status": "DO_NOT_DRILL", "meaning": "evidence does not justify drilling"},
             ]
         ).to_excel(workbook, sheet_name="status_definitions", index=False)

@@ -120,10 +120,14 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
     model_specs = []
     for item in spec["volumes"]:
         item = dict(item, path=path(item["path"]))
+        item.setdefault("require_measured_fit", True)
+        item["processing_crs"] = f"EPSG:{epsg}"
         if planning_boundary is not None:
             item["planning_area"] = search_area
         if item.get("metadata_path"):
             item["metadata_path"] = path(item["metadata_path"])
+        if isinstance(item.get("dataset_manifest"), str):
+            item["dataset_manifest"] = path(item["dataset_manifest"])
         if item["family"] == "magnetic":
             subset = footprints[
                 footprints[spec.get("magnetic_scope_column", "block_id")] == item["scope"]
@@ -133,6 +137,9 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
             item["footprint"] = subset.geometry.union_all()
         model_specs.append(item)
     geochem_specs = [dict(item, path=path(item["path"])) for item in spec["geochemistry"]]
+    for item in geochem_specs:
+        if isinstance(item.get("dataset_manifest"), str):
+            item["dataset_manifest"] = path(item["dataset_manifest"])
     chemistry, thresholds = read_geochemistry(geochem_specs, target_epsg=epsg)
     integrated = None
     if spec.get("integrated_evidence"):
@@ -230,6 +237,14 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
         "coordinate_convention": "Easting/northing in project CRS; azimuth clockwise from grid north, dip negative below horizontal; length measured downhole",
         "elevation_convention": "common input DEM reference; magnetic meshes shifted explicitly as specified",
         "sources": sources,
+        "geochemistry_contracts": chemistry.attrs.get("scientific_contracts", []),
+        "design_assumptions": {
+            "trajectory": "Straight, undeviated proposed hole; downhole length is not true geological width",
+            "terrain": "Finite source terrain required along collar-to-toe path; slope uses a 25 m baseline",
+            "subsurface": "Model cell response and orientation are predictions, with nonunique geological causes",
+            "field_constraints": "Pad, access, water, permits and hole deviation remain unverified",
+            "uncertainty": "Unknown unless supplied; deterministic perturbations are sensitivity scenarios, not probabilities",
+        },
         "input_snapshot_version": SNAPSHOT_VERSION,
         "computation_identity": planner_identity(),
         "search_artifacts": search_artifacts(output),
@@ -249,6 +264,11 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
                 "doi_threshold": v.doi_threshold,
                 "normalized_rms": v.normalized_rms,
                 "fit_assessment": v.fit_assessment,
+                "qualification": v.qualification,
+                "scientific_metadata": v.scientific_metadata,
+                "unit": v.unit,
+                "threshold_basis": "physical-volume-weighted inverse CDF of supported native model cells",
+                "support_masks": sorted(v.support_masks or {}),
             }
             for v in volumes
         ],
@@ -261,6 +281,15 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
         "verified_magnetic_sources": verified_magnetic_sources,
         "verified_ip_sources": verified_ip_sources,
         "integrated_evidence": bool(integrated is not None),
+        "source_diagnostics": chemistry.attrs.get("source_diagnostics", []),
+        "scoring_policy": {
+            "pxrf_contributes": integrated is not None,
+            "pxrf_weight": 10.0 if integrated is not None else 0.0,
+            "laboratory_weight": 20.0,
+            "station_saturation_count": 3,
+            "same_station_combination": "maximum of laboratory and pXRF contributions",
+            "calibration_state": "heuristic_relative_utility; not a probability",
+        },
     }
     if integrated is not None:
         from mining_pipeline.core.drilling.integrated_evidence import ranking_sensitivity

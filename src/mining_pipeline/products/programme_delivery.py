@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import copy
 import hashlib
 import json
@@ -12,21 +11,52 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.magnetics import bodies
+from mining_pipeline.core.model_support import ModelSupport
 from mining_pipeline.core.spatial.model_surfaces import (
-    decode_surface,
     encode_surface,
     surface_geometry,
 )
 from mining_pipeline.products import qgis_project
 from mining_pipeline.products.qgis_merge import add_group
 from mining_pipeline.products.scene_update import SceneDocument, rebase_scene_links
+from mining_pipeline.products.scientific_scene import decode_display_surface, encode_display_surface
 
 
 def read_scene(path):
     text = path.read_text(encoding="utf8")
     document = SceneDocument(text)
     return json.loads(text[document.start : document.end])
+
+
+def _incoming_scene(path, scene_parent):
+    scene = rebase_scene_links(read_scene(path), path.parent, scene_parent)
+    fingerprint = sha256_file(path)
+    for index, record in enumerate(scene.get("bodies", [])):
+        source_id = record.get("source_node_id", record.get("node_id", f"bodies:{index}"))
+        record["source_node_id"] = source_id
+        record["source_scene_sha256"] = fingerprint
+        record["node_id"] = f"scene:{fingerprint}:{source_id}"
+    return scene
+
+
+def _retain_qualification(record, reason=None):
+    fields = record.get("qualification") or record
+    if record.get("qualification") and any(
+        key in record and record[key] != fields.get(key)
+        for key in ("fit_status", "doi_state", "decision_use", "decision_basis")
+    ):
+        raise ValueError("nested and flat model qualification disagree")
+    support = ModelSupport.from_fields(fields)
+    record.update(support.fields())
+    record["qualification"] = support.fields()
+    excluded = bool(record.get("planning_excluded")) or reason is not None or not support.eligible
+    record["planning_excluded"] = excluded
+    record["exclusion_reason"] = (
+        reason or record.get("exclusion_reason") or support.decision_basis if excluded else None
+    )
+    return record
 
 
 def canonical_bodies(magnetic_scene, supported_scene, metadata):
@@ -48,12 +78,32 @@ def canonical_bodies(magnetic_scene, supported_scene, metadata):
         if len(shifts) != 1:
             raise ValueError("conflicting magnetic display shifts")
         shift = shifts.pop()
-        delta = shift - float(record.get("elevation_shift_m", 0))
-        vertices, faces = decode_surface(record)
+        authority = record.get("authoritative_vtu")
+        pending = float(record.get("elevation_shift_m", 0))
+        processed = isinstance(authority, dict) and authority.get("coordinate_state") == "processed"
+        if processed:
+            applied = float(
+                record.get(
+                    "source_elevation_shift_m",
+                    float((record.get("scientific_metadata") or {}).get("elevation_shift_m", 0))
+                    + pending,
+                )
+            )
+            # The asset's stored transform stays fixed when the requested scene transform changes.
+            asset_shift = applied - pending
+            delta = shift - applied
+            record["elevation_shift_m"] = shift - asset_shift
+        else:
+            delta = shift - float(record.get("source_elevation_shift_m", pending))
+            record["elevation_shift_m"] = shift
+        vertices, faces = decode_display_surface(record)
         vertices = vertices.copy()
         vertices[:, 2] += delta
-        record.update(encode_surface(vertices, faces))
-        record["elevation_shift_m"] = shift
+        encoder = (
+            encode_display_surface if record.get("encoding") == "local_float32" else encode_surface
+        )
+        record.update(encoder(vertices, faces))
+        record["source_elevation_shift_m"] = shift
         for part in record.get("parts", []):
             for key in (
                 "centroid_elevation_m",
@@ -68,30 +118,30 @@ def canonical_bodies(magnetic_scene, supported_scene, metadata):
         source_model = record["scope"] + (
             "_MVI" if record["quantity"] == "mvi_amplitude" else "_Scalar"
         )
-        record["planning_use"] = excluded.get(
-            source_model, "Full model context; supported subset is a separate contour"
+        _retain_qualification(record, excluded.get(source_model))
+        record["planning_use"] = record["exclusion_reason"] or (
+            "Full model context; supported subset is a separate contour"
         )
-        record["planning_excluded"] = source_model in excluded
-        record["exclusion_reason"] = excluded.get(source_model)
         record["render_method"] = record.get("render_method") or (
             "Reused magnetic contour; existing one-cell smoothing; unchanged triangles"
         )
         record["visible_default"] = (
             record["quantity"] == "mvi_amplitude"
             and record.get("percentile") == 90
-            and source_model not in excluded
+            and not record["planning_excluded"]
         )
         record["scene_role"] = "full_model"
         record["name"] = "Full model | " + record["name"].removeprefix("Full model | ")
         result.append(record)
     for record in supported_scene["bodies"]:
         record = copy.deepcopy(record)
+        _retain_qualification(record)
         record["scene_role"] = "planning_support"
         record["name"] = "Support diagnostic | " + record["name"].removeprefix(
             "Support diagnostic | "
         )
         record.setdefault("render_method", "Native mesh contour; no smoothing or decimation")
-        record["planning_use"] = (
+        record["planning_use"] = record["exclusion_reason"] or (
             "Support-filtered model used for candidate selection; intersections use original model cells"
         )
         # Masked cells can yield disconnected open isosurfaces. They are useful support
@@ -116,32 +166,37 @@ def update_delivery(base, output, products, options):
     metadata = json.loads((products / "Drill_Programme.json").read_text(encoding="utf8"))
     holes = pd.read_csv(products / "Drill_Collars.csv")
     trenches = gpd.read_file(products / "Exploration_Programme.gpkg", layer="planned_trench")
-    combined = read_scene(base / options["combined_scene"])
-    supported = read_scene(products / "Drill_Programme_3D.html")
-    magnetic = read_scene(base / options["magnetic_scene"])
+    scene_parent = (output / options["combined_scene"]).parent
+    combined = rebase_scene_links(
+        read_scene(base / options["combined_scene"]),
+        (base / options["combined_scene"]).parent,
+        scene_parent,
+    )
+    supported = _incoming_scene(products / "Drill_Programme_3D.html", scene_parent)
+    magnetic = _incoming_scene(base / options["magnetic_scene"], scene_parent)
     combined["bodies"] = canonical_bodies(magnetic, supported, metadata)
     for relative in options.get("additional_model_scenes", []):
-        extra = read_scene(base / relative)
+        extra = _incoming_scene(base / relative, scene_parent)
         if extra["epsg"] != combined["epsg"]:
             raise ValueError("additional model scene uses a different coordinate reference")
         for record in extra["bodies"]:
             if record.get("quantity") != "chargeability" or record.get("scope") == "ip":
                 continue
             record = copy.deepcopy(record)
+            _retain_qualification(record)
             record["name"] = "Full model | " + record["name"].removeprefix("Full model | ")
             record["scene_role"] = "full_model"
             record["render_method"] = (
                 "Reused original model contour; unchanged vertices and triangles"
             )
-            record["planning_use"] = "Full model context; supported subset is a separate contour"
-            record["visible_default"] = record.get("percentile") == 90
+            record["planning_use"] = record["exclusion_reason"] or (
+                "Full model context; supported subset is a separate contour"
+            )
+            record["visible_default"] = (
+                record.get("percentile") == 90 and not record["planning_excluded"]
+            )
             combined["bodies"].append(record)
-    geometry = np.vstack(
-        [
-            np.frombuffer(base64.b64decode(b["vertices"]), dtype="<f4").reshape(-1, 3)
-            for b in combined["bodies"]
-        ]
-    )
+    geometry = np.vstack([decode_display_surface(b)[0] for b in combined["bodies"]])
     for axis, low, high in ((0, "emin", "emax"), (1, "nmin", "nmax"), (2, "zmin", "zmax")):
         combined["bounds"][low] = min(combined["bounds"][low], float(geometry[:, axis].min()))
         combined["bounds"][high] = max(combined["bounds"][high], float(geometry[:, axis].max()))
@@ -236,6 +291,8 @@ def update_delivery(base, output, products, options):
         ]
         emin, emax, nmin, nmax = min(eastings), max(eastings), min(northings), max(northings)
         combined["origin"][:2] = [float((emin + emax) / 2), float((nmin + nmax) / 2)]
+        if "frame" in combined:
+            combined["frame"]["world_origin_m"] = list(combined["origin"])
         combined["view_span_m"] = float(max(emax - emin, nmax - nmin) + 400)
     combined["project"] = metadata["project"]
     combined["method"] = "integrated"
@@ -292,7 +349,10 @@ def update_delivery(base, output, products, options):
             f'<p><a href="{relative_product}/Drill_Design_Comparison.pdf">Alternative drill designs: comparison report</a></p>'
             f'<p><a href="{relative_product}/Drill_Design_Comparison_3D.html">Compare drill designs in 3D</a></p>'
         )
-    _canonical_gis(products, combined["bodies"], metadata["epsg"])
+    gis_bodies = rebase_scene_links({"bodies": combined["bodies"]}, scene_parent, products)[
+        "bodies"
+    ]
+    _canonical_gis(products, gis_bodies, metadata["epsg"])
     add_group(
         products / "Drill_Programme.qgz",
         products / "Model_Surfaces.qgz",
@@ -340,16 +400,30 @@ def update_delivery(base, output, products, options):
 def _canonical_gis(products, records, epsg):
     rows = []
     for record in records:
-        vertices, faces = decode_surface(record)
+        vertices, faces = decode_display_surface(record)
+        qualified = _retain_qualification(copy.deepcopy(record))
         rows.append(
             {
                 "name": record["name"],
+                "node_id": record.get("node_id"),
+                "source_node_id": record.get("source_node_id"),
+                "source_scene_sha256": record.get("source_scene_sha256"),
                 "quantity": record["quantity"],
                 "threshold": record["level"],
                 "render_method": record["render_method"],
                 "planning_use": record["planning_use"],
-                "planning_excluded": bool(record.get("planning_excluded")),
-                "exclusion_reason": record.get("exclusion_reason"),
+                "planning_excluded": qualified["planning_excluded"],
+                "exclusion_reason": qualified["exclusion_reason"],
+                "unit": record.get("unit"),
+                **qualified["qualification"],
+                "qualification_json": json.dumps(qualified["qualification"], sort_keys=True),
+                "scientific_metadata_json": json.dumps(
+                    record.get("scientific_metadata"), sort_keys=True
+                ),
+                "native_support_json": json.dumps(record.get("native_support"), sort_keys=True),
+                "authoritative_vtu_json": json.dumps(
+                    record.get("authoritative_vtu"), sort_keys=True
+                ),
                 "geometry": surface_geometry(vertices, faces),
             }
         )

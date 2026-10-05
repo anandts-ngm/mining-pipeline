@@ -83,10 +83,15 @@ const SceneInspection = (() => {
         return bounds;
     }
     function bodyDetails(body,epsg,part=null,bounds=null) {
-        const rows=[["Type",quantity(body.quantity)],["Threshold",number(body.level,6,body.unit || "")]];
+        const calibration=body.quantity_calibration,pending=body.calibration_state==='pending';
+        const unit=pending?(calibration?.source_unit||'unit unknown'):(body.unit||'');
+        const rows=[["Type",quantity(body.quantity)],["Threshold",number(body.level,6,unit)]];
+        if(pending)rows.push(["Intended physical unit",value(calibration?.unit)],
+            ["Calibration",`Pending: stored value × ${value(calibration?.calibration_scale)} + ${value(calibration?.calibration_offset)}; raw values retained`]);
         if(body.render_method) rows.push(["Surface",body.render_method]);
         if(body.display_cell_m) rows.push(["Display cell",`${number(body.display_cell_m,1)} m`]);
         if(body.boundary_closure) rows.push(["Surface limits",body.boundary_closure]);
+        for(const [key,label] of [["fit_status","Fit"],["doi_state","DOI state"],["decision_use","Decision use"],["decision_basis","Decision basis"]])if(body[key])rows.push([label,body[key]]);
         if(body.planning_excluded) rows.push(["Status","Excluded from planning — diagnostic model"]);
         if(body.exclusion_reason) rows.push(["Exclusion reason",body.exclusion_reason]);
         if(body.planning_use) rows.push(["Planning",body.planning_use]);
@@ -195,7 +200,7 @@ const SceneInspection = (() => {
                 gl.disable(gl.BLEND); gl.disable(gl.DITHER); gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
                 gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
                 for (let i = 0; i < gl.getParameter(gl.MAX_VERTEX_ATTRIBS); i++) gl.disableVertexAttribArray(i);
-                gl.uniformMatrix4fv(matrix, false, view.mvp); gl.uniform3fv(origin, scene.origin); gl.uniform1f(exaggeration, view.vexag);
+                gl.uniformMatrix4fv(matrix, false, view.mvp); gl.uniform3fv(origin, view.gpuLocal ? [0,0,0] : scene.origin); gl.uniform1f(exaggeration, view.vexag);
                 // Thin field features remain selectable through translucent model shells and drapes.
                 // Within each group the nearest visible geometry wins; hidden layers never participate.
                 for (const priority of [false, true]) {

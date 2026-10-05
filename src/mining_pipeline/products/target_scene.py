@@ -161,6 +161,47 @@ def preview_drape(preview_dir: Path, master_dir: Path, *, long_edge: int = DRAPE
     return canvas, (xmin, ymin, xmax, ymax), tuple(sorted(skipped))
 
 
+class DisplayTerrainSampler:
+    """Scene-only resampled terrain retaining original coverage and fill provenance."""
+
+    def __init__(self, values, observed, interpolated, source_index, extent, source_metadata):
+        self.values = values
+        self.observed = observed
+        self.interpolated = interpolated
+        self.source_index = source_index
+        self.extent = extent
+        self.source_metadata = source_metadata
+
+    def sample_metadata(self, eastings, northings):
+        import numpy as np
+
+        x, y = np.broadcast_arrays(np.asarray(eastings, float), np.asarray(northings, float))
+        xmin, ymin, xmax, ymax = self.extent
+        height, width = self.values.shape
+        inside = (
+            np.isfinite(x) & np.isfinite(y) & (x >= xmin) & (x <= xmax) & (y >= ymin) & (y <= ymax)
+        )
+        columns = np.clip(
+            np.floor(np.where(inside, (x - xmin) / (xmax - xmin) * width, 0)).astype(int),
+            0,
+            width - 1,
+        )
+        rows = np.clip(
+            np.floor(np.where(inside, (ymax - y) / (ymax - ymin) * height, 0)).astype(int),
+            0,
+            height - 1,
+        )
+        return {
+            "elevation": np.where(inside, self.values[rows, columns], np.nan),
+            "observed_valid": inside & self.observed[rows, columns],
+            "derived_interpolated": inside & self.interpolated[rows, columns],
+            "source_index": np.where(inside, self.source_index[rows, columns], -1),
+        }
+
+    def __call__(self, eastings, northings):
+        return self.sample_metadata(eastings, northings)["elevation"]
+
+
 def terrain_sampler(
     sources, extent, *, target_epsg: int, max_side: int = 2048, fill_distance_m: float = 250.0
 ):
@@ -171,19 +212,25 @@ def terrain_sampler(
     scene's own extent: the drone DTM is 561 megapixels, and reading it whole to sample a grid of
     a few tens of thousands of points would cost gigabytes for nothing.
 
-    Gaps inside surveyed ground - a dropout, a shadowed return, a block edge - are closed out to
-    ``fill_distance_m`` from the nearest measurement, because the scene fills whatever it cannot
-    sample with one flat sheet at the median elevation, and a flat sheet under real imagery reads
-    as measured ground. Further out nothing was surveyed and the flat sheet is the honest answer.
+    Gaps within ``fill_distance_m`` may be nearest-value filled for display. Original coverage,
+    fill status and contributing source indices remain separate from these display elevations.
 
     Returns ``(sampler, used)`` where ``used`` names the sources that contributed, or
     ``(None, ())`` when none could be read.
     """
 
+    from types import SimpleNamespace
+
     import numpy as np
     import rasterio
     from rasterio.enums import Resampling
     from rasterio.warp import reproject
+
+    from mining_pipeline.core.spatial.raster_writers import (
+        elevation_unit_factor,
+        source_contract,
+        warp_source,
+    )
 
     xmin, ymin, xmax, ymax = (float(v) for v in extent)
     span = max(xmax - xmin, ymax - ymin)
@@ -198,24 +245,78 @@ def terrain_sampler(
     transform = from_origin(xmin, ymax, cell, (ymax - ymin) / height)
 
     grids: list[tuple[str, np.ndarray]] = []
+    source_metadata = []
     for label, path in sources:
         if path is None or not Path(path).is_file():
             continue
         block = np.full((height, width), np.nan, dtype="float32")
         try:
             with rasterio.open(path) as raster:
-                reproject(
-                    source=rasterio.band(raster, 1),
-                    destination=block,
-                    src_transform=raster.transform,
-                    src_crs=raster.crs,
-                    dst_transform=transform,
-                    dst_crs=f"EPSG:{target_epsg}",
-                    dst_nodata=np.nan,
-                    resampling=Resampling.bilinear,
+                if raster.crs is None:
+                    continue
+                with warp_source(raster) as warped:
+                    reproject(
+                        source=rasterio.band(warped, 1),
+                        destination=block,
+                        src_transform=warped.transform,
+                        src_crs=warped.crs,
+                        dst_transform=transform,
+                        dst_crs=f"EPSG:{target_epsg}",
+                        dst_nodata=np.nan,
+                        resampling=Resampling.bilinear,
+                    )
+                    native = np.full((height, width), np.nan, dtype="float32")
+                    reproject(
+                        source=rasterio.band(warped, 1),
+                        destination=native,
+                        src_transform=warped.transform,
+                        src_crs=warped.crs,
+                        dst_transform=transform,
+                        dst_crs=f"EPSG:{target_epsg}",
+                        dst_nodata=np.nan,
+                        resampling=Resampling.nearest,
+                    )
+                block[~np.isfinite(native)] = np.nan
+                tags = {**raster.tags(), **raster.tags(1)}
+                unit = raster.units[0] or next(
+                    (
+                        tags[key]
+                        for key in ("vertical_unit", "elevation_unit", "unit", "units")
+                        if tags.get(key)
+                    ),
+                    None,
                 )
-                if raster.nodata is not None:
-                    block[np.isclose(block, raster.nodata)] = np.nan
+                if isinstance(unit, str) and unit.casefold() in {
+                    "unknown",
+                    "unrecorded",
+                    "unspecified",
+                    "undeclared",
+                }:
+                    unit = None
+                factor = elevation_unit_factor(SimpleNamespace(units=(unit,), crs=raster.crs))
+                block = (block * raster.scales[0] + raster.offsets[0]) * factor
+                metadata = {
+                    "label": str(label),
+                    "path": str(Path(path).resolve()),
+                    "source_crs": raster.crs.to_wkt(),
+                    "source_resolution": list(raster.res),
+                    "source_resolution_unit": "source CRS axis unit",
+                    "processing_crs_epsg": target_epsg,
+                    "resampling": "bilinear; original coverage sampled with nearest cells",
+                    "quantity": "elevation",
+                    "unit": unit,
+                    "vertical_datum": tags.get("vertical_datum"),
+                    "source_scale": float(raster.scales[0]),
+                    "source_offset": float(raster.offsets[0]),
+                    "source_contract": source_contract(raster),
+                    "scale_offset_applied": True,
+                    "display_elevation_unit": "m",
+                    "display_unit_assumption": None
+                    if unit
+                    else "Undeclared elevation unit treated as metres for legacy display only; no physical unit declaration.",
+                    "role": "derived_observation",
+                    "planning_authority": False,
+                }
         except Exception:  # noqa: BLE001 - an unreadable source is skipped, not fatal
             continue
         # A DEM that reads as a constant, or as an obviously non-terrestrial value, is not terrain.
@@ -226,49 +327,32 @@ def terrain_sampler(
         if finite.size == 0:
             continue
         grids.append((label, block))
+        source_metadata.append(metadata)
     if not grids:
         return None, ()
 
-    # Close the small holes inside surveyed ground. A DTM has gaps - water, shadowed returns,
-    # block edges - and the scene fills whatever it cannot sample with one flat sheet at the
-    # median elevation. That is the right answer for ground nobody surveyed, and the wrong one
-    # under a hole in the middle of a block, where it would drape real aerial imagery over
-    # invented flat ground. Interpolation reaches only as far as the gaps between passes; ground
-    # further out stays unsampled and is honestly flat.
     combined = np.full(grids[0][1].shape, np.nan, dtype="float32")
-    for _label, block in grids:
-        missing = ~np.isfinite(combined)
+    source_index = np.full(combined.shape, -1, dtype=int)
+    for index, (_label, block) in enumerate(grids):
+        missing = ~np.isfinite(combined) & np.isfinite(block)
         combined[missing] = block[missing]
+        source_index[missing] = index
     known = np.isfinite(combined)
+    interpolated = np.zeros_like(known)
     if known.any() and not known.all():
         from scipy.ndimage import distance_transform_edt
 
-        # Nearest-value fill, not triangulated interpolation: the grid here has millions of cells
-        # and a Delaunay triangulation over the known ones would cost minutes for a surface no
-        # one measures off. A distance transform does it in one pass, and over a gap the size of
-        # a dropout the difference between nearest and linear is smaller than the DTM's own noise.
         distance, (rows_src, columns_src) = distance_transform_edt(~known, return_indices=True)
-        reach_cells = max(1, int(round(fill_distance_m / max(cell, 1e-6))))
+        reach_cells = max(0, float(fill_distance_m) / max(cell, 1e-6))
         fillable = (~known) & (distance <= reach_cells)
         if fillable.any():
             combined[fillable] = combined[rows_src[fillable], columns_src[fillable]]
+            source_index[fillable] = source_index[rows_src[fillable], columns_src[fillable]]
+            interpolated[fillable] = True
             grids.append(("interpolated between passes", combined))
-
-    def sample(eastings, northings):
-        x = np.asarray(eastings, dtype=float)
-        y = np.asarray(northings, dtype=float)
-        columns = np.clip(((x - xmin) / cell).astype(int), 0, width - 1)
-        rows = np.clip(((ymax - y) / ((ymax - ymin) / height)).astype(int), 0, height - 1)
-        out = np.full(x.shape, np.nan, dtype=float)
-        for _label, block in grids:
-            missing = ~np.isfinite(out)
-            if not missing.any():
-                break
-            values = block[rows[missing], columns[missing]]
-            target = np.flatnonzero(missing)
-            out[target] = values
-        return out
-
+    sample = DisplayTerrainSampler(
+        combined, known, interpolated, source_index, (xmin, ymin, xmax, ymax), source_metadata
+    )
     return sample, tuple(label for label, _block in grids)
 
 

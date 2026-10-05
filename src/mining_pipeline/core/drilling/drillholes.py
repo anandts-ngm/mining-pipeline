@@ -199,9 +199,13 @@ def interval_traces(
             azimuth_deg=azimuth,
         )
         record = interval.to_dict()
-        record["collar_easting_m"] = start[0]
-        record["collar_northing_m"] = start[1]
+        record["collar_easting_m"] = float(collar[easting_column])
+        record["collar_northing_m"] = float(collar[northing_column])
         record["collar_elevation_m"] = float(collar[elevation_column])
+        record["interval_from_easting_m"] = start[0]
+        record["interval_from_northing_m"] = start[1]
+        record["interval_to_easting_m"] = end[0]
+        record["interval_to_northing_m"] = end[1]
         record["elevation_from_m"] = start[2]
         record["elevation_to_m"] = end[2]
         record["interval_length_m"] = float(depth[to_column] - depth[from_column])

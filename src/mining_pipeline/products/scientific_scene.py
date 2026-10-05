@@ -1,0 +1,346 @@
+"""Attributable product scene; canonical scientific assets remain the data authority."""
+
+from __future__ import annotations
+
+import base64
+import copy
+import hashlib
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+from pyproj import CRS
+
+from mining_pipeline.core.datasets.scientific_contract import ScientificDatasetContract
+from mining_pipeline.core.model_support import DIAGNOSTIC_ONLY, ModelSupport
+from mining_pipeline.core.spatial.model_surfaces import decode_surface, triangle_arrays
+
+SCENE_SCHEMA = "scientific-scene/1"
+
+
+def _known_crs(value):
+    if isinstance(value, str) and value.strip().casefold() in {
+        "unknown",
+        "unrecorded",
+        "unspecified",
+        "undeclared",
+        "not_supplied",
+    }:
+        return None
+    return value
+
+
+def _dataset_reference(value):
+    if isinstance(value, ScientificDatasetContract):
+        contract = ScientificDatasetContract.model_validate(value)
+    elif isinstance(value, dict) and not ("path" in value and "provenance" not in value):
+        contract = ScientificDatasetContract.model_validate_json(json.dumps(value, allow_nan=False))
+    else:
+        return copy.deepcopy(value), None
+    return contract.model_dump(mode="json"), contract.fingerprint()
+
+
+def encode_display_surface(points, faces):
+    """Subtract a float64 world origin before the display-only float32 conversion."""
+    points, faces = triangle_arrays(points, faces)
+    origin = (points.min(axis=0) + points.max(axis=0)) / 2 if len(points) else np.zeros(3)
+    local = (points - origin).astype("<f4")
+    if not np.isfinite(local).all():
+        raise ValueError("surface coordinates exceed scene precision range")
+    packed_points, packed_faces = local.tobytes(), faces.astype("<u4").tobytes()
+    return {
+        "vertices": base64.b64encode(packed_points).decode("ascii"),
+        "faces": base64.b64encode(packed_faces).decode("ascii"),
+        "encoding": "local_float32",
+        "render_origin_m": origin.tolist(),
+        "geometry_sha256": hashlib.sha256(packed_points + packed_faces).hexdigest(),
+        "coordinate_rounding_m": float(np.max(np.abs(points - (local + origin))))
+        if points.size
+        else 0.0,
+        "geometry_authority": "display_only",
+    }
+
+
+def decode_display_surface(record):
+    """Read local scene surfaces and existing absolute-coordinate HTML records."""
+    points, faces = decode_surface(record)
+    encoding = record.get("encoding", "absolute_float32")
+    if encoding == "local_float32":
+        origin = np.asarray(record.get("render_origin_m"), dtype=float)
+        if origin.shape != (3,) or not np.isfinite(origin).all():
+            raise ValueError("local scene surface requires a finite float64 world origin")
+        points = points + origin
+    elif encoding != "absolute_float32":
+        raise ValueError(f"unsupported scene surface encoding: {encoding}")
+    return points, faces
+
+
+def scene_body_context(body: Mapping, *, epsg: int) -> dict:
+    source_epsg = body.get("crs_epsg", body.get("epsg"))
+    metadata = copy.deepcopy(body.get("scientific_metadata") or {})
+    source_epsg = (
+        _known_crs(metadata.get("processing_crs"))
+        or _known_crs(metadata.get("crs_epsg"))
+        or _known_crs(source_epsg)
+    )
+    if source_epsg is not None and CRS.from_user_input(source_epsg) != CRS.from_epsg(epsg):
+        raise ValueError("scene body and scene coordinate systems differ")
+    fields = body.get("qualification") or body
+    if body.get("qualification") and any(
+        key in body and body[key] != fields.get(key)
+        for key in ("fit_status", "doi_state", "decision_use", "decision_basis")
+    ):
+        raise ValueError("nested and flat model qualification disagree")
+    support = ModelSupport.from_fields(fields)
+    excluded = bool(body.get("planning_excluded")) or not support.eligible
+    result = {
+        **support.fields(),
+        "qualification": support.fields(),
+        "planning_excluded": excluded,
+        "exclusion_reason": body.get("exclusion_reason")
+        or (support.decision_basis if excluded else None),
+        "scientific_metadata": metadata,
+        "source_crs_state": "declared"
+        if _known_crs(metadata.get("source_crs", body.get("crs_epsg", body.get("epsg"))))
+        is not None
+        else "unrecorded",
+        "processing_crs_state": "declared" if source_epsg is not None else "unrecorded",
+        "geometry_authority": "display_only",
+        "elevation_shift_m": body.get("elevation_shift_m", metadata.get("elevation_shift_m", 0)),
+    }
+    for key in (
+        "dataset_manifest",
+        "dataset_manifest_asset_root",
+        "authoritative_vtu",
+        "authoritative_vtu_path",
+        "authoritative_vtu_sha256",
+        "quantity_field",
+        "source_ids",
+        "source_hashes",
+        "acquisition_ids",
+        "evidence_family_ids",
+        "uncertainty",
+        "native_support",
+        "vertical_datum",
+        "processing_parameters",
+        "software_versions",
+        "parent_product_ids",
+        "source_elevation_shift_m",
+        "model_qualification",
+        "source_node_id",
+        "source_scene_sha256",
+    ):
+        if key in body:
+            result[key] = copy.deepcopy(body[key])
+    manifest = result.get("dataset_manifest", metadata.get("dataset_manifest"))
+    manifest, fingerprint = _dataset_reference(manifest)
+    if "dataset_manifest" in metadata:
+        metadata["dataset_manifest"] = manifest
+    if manifest is not None:
+        result["dataset_manifest"] = manifest
+    if fingerprint is not None:
+        result["dataset_manifest_fingerprint"] = fingerprint
+        processing_crs = manifest["spatial"]["processing_crs"]
+        if processing_crs is not None and CRS.from_user_input(processing_crs) != CRS.from_epsg(
+            epsg
+        ):
+            raise ValueError("canonical dataset and scene coordinate systems differ")
+        quantities = manifest["quantities"]
+        quantity = next(
+            (
+                item
+                for item in quantities
+                if item["field"] is not None and item["field"] == body.get("quantity_field")
+            ),
+            None,
+        )
+        if quantity is None:
+            quantity = next(
+                (item for item in quantities if item["name"] == body.get("quantity")),
+                quantities[0] if len(quantities) == 1 else None,
+            )
+        pending = False
+        if quantity is not None:
+            result["quantity_calibration"] = copy.deepcopy(quantity)
+            pending = (
+                quantity["calibration_scale"] is not None and not quantity["calibration_applied"]
+            )
+            result["calibration_state"] = (
+                "pending"
+                if pending
+                else "applied"
+                if quantity["calibration_applied"]
+                else "unrecorded"
+            )
+        quality = manifest["quality"]
+        reasons = []
+        if quality["decision_qualification"] != "eligible":
+            reasons.append(f"Canonical dataset qualification: {quality['decision_qualification']}.")
+        if pending:
+            reasons.append(
+                "Declared physical calibration is pending; stored values remain diagnostic."
+            )
+        if reasons:
+            original = result.setdefault("model_qualification", support.fields())
+            reason = " ".join([*reasons, *quality["limitations"]])
+            effective = ModelSupport(
+                fit_status=support.fit_status,
+                doi_state=support.doi_state,
+                decision_use=DIAGNOSTIC_ONLY,
+                decision_basis=f"{ModelSupport.from_fields(original).decision_basis} {reason}",
+            )
+            exclusion = result.get("exclusion_reason") or ""
+            result.update(
+                **effective.fields(),
+                qualification=effective.fields(),
+                planning_excluded=True,
+                exclusion_reason=exclusion
+                if reason in exclusion
+                else f"{exclusion} {reason}".strip(),
+            )
+    reference = result.get("authoritative_vtu") or result.get("authoritative_vtu_path")
+    if (
+        isinstance(reference, str)
+        and metadata.get("source_path")
+        and metadata.get("source_sha256")
+        and Path(reference).resolve() == Path(metadata["source_path"]).resolve()
+    ):
+        result.setdefault("authoritative_vtu_sha256", metadata["source_sha256"])
+    return result
+
+
+@dataclass(frozen=True)
+class ScientificScene:
+    """One product manifest shared by portable and native scene adapters."""
+
+    payload: dict
+
+    @classmethod
+    def from_portable(cls, payload: Mapping) -> ScientificScene:
+        scene = copy.deepcopy(dict(payload))
+        schema = scene.get("scene_schema")
+        if schema is not None and schema != SCENE_SCHEMA:
+            raise ValueError(f"unsupported scientific scene schema: {schema}")
+        crs = CRS.from_epsg(int(scene["epsg"]))
+        if not crs.is_projected or any(
+            axis.unit_conversion_factor != 1 for axis in crs.axis_info[:2]
+        ):
+            raise ValueError("scene coordinates require a projected CRS in metres")
+        origin = np.asarray(scene["origin"], dtype=float)
+        if origin.shape != (3,) or not np.isfinite(origin).all():
+            raise ValueError("scene world origin must contain finite XYZ coordinates")
+        scene["scene_schema"] = SCENE_SCHEMA
+        scene.setdefault(
+            "frame",
+            {
+                "horizontal_crs": crs.to_wkt(),
+                "epsg": int(scene["epsg"]),
+                "axis_order": "XYZ",
+                "axes": ["easting", "northing", "elevation"],
+                "horizontal_unit": "m",
+                "vertical_unit": "m",
+                "vertical_datum": scene.get("vertical_datum"),
+                "world_origin_m": origin.tolist(),
+            },
+        )
+        frame = scene["frame"]
+        if (
+            CRS.from_user_input(frame["horizontal_crs"]) != crs
+            or frame["axis_order"] != "XYZ"
+            or frame["horizontal_unit"] != "m"
+            or frame["vertical_unit"] != "m"
+            or frame["axes"] != ["easting", "northing", "elevation"]
+            or not np.array_equal(np.asarray(frame["world_origin_m"], float), origin)
+        ):
+            raise ValueError("scene frame disagrees with its portable coordinates")
+        nodes = []
+        for collection in ("bodies", "geology"):
+            for index, record in enumerate(scene.get(collection, [])):
+                context = scene_body_context(record, epsg=int(scene["epsg"]))
+                record.update(context)
+                identifier = str(record.get("node_id") or f"{collection}:{index}")
+                record["node_id"] = identifier
+                record["visible_default"] = (
+                    bool(record.get("visible_default", True)) and not context["planning_excluded"]
+                )
+                nodes.append(
+                    {
+                        **context,
+                        "id": identifier,
+                        "kind": "volume"
+                        if context.get("authoritative_vtu") or context.get("authoritative_vtu_path")
+                        else "surface",
+                        "role": "model_prediction" if collection == "bodies" else "interpretation",
+                        "quantity": record.get("quantity"),
+                        "unit": record.get("unit"),
+                        "display": {"collection": collection, "index": index},
+                    }
+                )
+        identifiers = [node["id"] for node in nodes]
+        for collection, kind in (
+            ("surfaces", "raster"),
+            ("overlays", "vector"),
+            ("drillholes", "drill"),
+        ):
+            for index, record in enumerate(scene.get(collection, [])):
+                identifier = str(record.get("node_id") or f"{collection}:{index}")
+                record["node_id"] = identifier
+                role = record.get("role", "unrecorded")
+                if collection == "drillholes":
+                    role = (
+                        "design_assumption"
+                        if record.get("kind") == "proposed"
+                        else "observation"
+                        if record.get("kind") == "historical"
+                        else role
+                    )
+                manifest, fingerprint = _dataset_reference(
+                    record.get(
+                        "dataset_manifest",
+                        (record.get("scientific_metadata") or {}).get("dataset_manifest"),
+                    )
+                )
+                if manifest is not None:
+                    record["dataset_manifest"] = manifest
+                    if "dataset_manifest" in (record.get("scientific_metadata") or {}):
+                        record["scientific_metadata"]["dataset_manifest"] = manifest
+                nodes.append(
+                    {
+                        "id": identifier,
+                        "kind": kind,
+                        "role": role,
+                        "scientific_metadata": copy.deepcopy(
+                            record.get("scientific_metadata") or {}
+                        ),
+                        "dataset_manifest": manifest,
+                        "dataset_manifest_fingerprint": fingerprint,
+                        "display": {"collection": collection, "index": index},
+                        "geometry_authority": "display_only",
+                    }
+                )
+                identifiers.append(identifier)
+        if len(set(identifiers)) != len(identifiers):
+            raise ValueError("scene node identifiers must be unique")
+        scene["nodes"] = nodes
+        return cls(scene)
+
+    @classmethod
+    def read(cls, path: Path) -> ScientificScene:
+        from mining_pipeline.products.scene_update import SceneDocument
+
+        text = Path(path).read_text(encoding="utf8")
+        if Path(path).suffix.casefold() == ".html":
+            document = SceneDocument(text)
+            text = text[document.start : document.end]
+        return cls.from_portable(json.loads(text))
+
+    def write_manifest(self, path: Path) -> Path:
+        from mining_pipeline.core.datasets.atomic import atomic_bytes
+
+        path = Path(path)
+        atomic_bytes(
+            path, json.dumps(self.payload, allow_nan=False, ensure_ascii=False).encode("utf8")
+        )
+        return path

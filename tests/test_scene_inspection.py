@@ -619,3 +619,146 @@ window.addEventListener('load',()=>setTimeout(()=>{
     assert match, result.stderr.decode("utf8", errors="replace")[-2000:]
     report = json.loads(html.unescape(match.group(1)))
     assert report == {"passed": True}, report
+
+
+def test_browser_world_origin_preserves_local_gpu_positions_and_picking(tmp_path):
+    from mining_pipeline.products.scientific_scene import encode_display_surface
+
+    browser = _browser_executable()
+    if browser is None:
+        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
+            pytest.fail("CI requires Chromium for scene coordinate precision checks")
+        pytest.skip("Chromium is required for scene coordinate precision checks")
+    scene = _scene()
+    shift = np.array([450000.12, 5100000.24, 100.12])
+    scene["origin"] = shift.tolist()
+    for key in scene["bounds"]:
+        scene["bounds"][key] += shift[0 if key[0] == "e" else 1 if key[0] == "n" else 2]
+    scene["surface_elevation_m"] += shift[2]
+    for record in scene["bodies"] + scene["geology"]:
+        points = np.frombuffer(base64.b64decode(record["vertices"]), dtype="<f4").reshape(-1, 3)
+        faces = np.frombuffer(base64.b64decode(record["faces"]), dtype="<u4").reshape(-1, 3)
+        record.update(encode_display_surface(points + shift, faces))
+    for hole in scene["drillholes"]:
+        for key, axis in (("e", 0), ("n", 1), ("z", 2), ("e1", 0), ("n1", 1), ("z1", 2)):
+            hole[key] += shift[axis]
+    page = render_scene_html(scene)
+    checks = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={};try{
+  const precise=localPositions([O[0]+.01,O[1]+.02,O[2]+.03]);
+  if(Math.max(...Array.from(precise,(x,i)=>Math.abs(x-[.01,.02,.03][i])))>1e-7)throw Error('World coordinates rounded before subtracting origin');
+  draw();if(Array.from(gl.getUniform(prog,U.org)).some(x=>x!==0))throw Error('GPU origin must be local zero');
+  const p=project(O[0]+65,O[1]+55,O[2]);
+  if(inspector.pick(p.x,p.y)?.key!=='body:0')throw Error('Large-world body picking failed');
+  const h=project(O[0],O[1],O[2]+50);
+  if(inspector.pick(h.x,h.y)?.key!=='hole:0')throw Error('Large-world hole picking failed');
+  if(gl.getError()!==0)throw Error('WebGL error');result.passed=true;
+ }catch(error){result.error=String(error);}
+ const out=document.createElement('pre');out.id='precision-result';out.textContent=JSON.stringify(result);document.body.append(out);
+},100));
+"""
+    page = page.replace(
+        "window.addEventListener('resize',draw);draw();",
+        checks + "window.addEventListener('resize',draw);draw();",
+    )
+    path = tmp_path / "precision.html"
+    path.write_text(page, encoding="utf8")
+    result = subprocess.run(
+        [
+            browser,
+            "--headless",
+            "--no-sandbox",
+            "--no-first-run",
+            "--enable-unsafe-swiftshader",
+            "--use-angle=swiftshader",
+            f"--user-data-dir={tmp_path / 'browser'}",
+            "--window-size=900,700",
+            "--virtual-time-budget=3000",
+            "--dump-dom",
+            path.as_uri(),
+        ],
+        capture_output=True,
+        timeout=50,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+    )
+    match = re.search(
+        r'<pre id="precision-result">(.*?)</pre>', result.stdout.decode("utf8", errors="replace")
+    )
+    assert match, result.stderr.decode("utf8", errors="replace")[-2000:]
+    assert json.loads(html.unescape(match.group(1))) == {"passed": True}
+
+
+@pytest.mark.parametrize("drape_extent", [[0, 0, 383, 383], [0.2, 0.4, 382.7, 382.8]])
+def test_browser_drape_triangles_do_not_span_unsupported_terrain(tmp_path, drape_extent):
+    node = shutil.which("node")
+    if node is None:
+        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
+            pytest.fail("CI requires Node for terrain geometry tests")
+        pytest.skip("Node is required to execute the browser terrain mesh")
+    scene = _scene()
+    count = 384
+    unsupported = np.zeros((count, count), dtype=bool)
+    unsupported[6, 6] = True
+    scene["terrain"] = {
+        "nx": count,
+        "ny": count,
+        "extent": [0, 0, 383, 383],
+        "z": base64.b64encode(np.full(count * count, 100, dtype="<f4").tobytes()).decode(),
+        "display_fallback": unsupported.ravel().tolist(),
+        "observed_valid": (~unsupported).ravel().tolist(),
+        "derived_interpolated": [False] * (count * count),
+        "min": 100,
+        "max": 100,
+    }
+    scene["surfaces"] = [{"name": "terrain test", "extent": drape_extent, "image": "test"}]
+    page = render_scene_html(scene)
+    start, end = page.index("const TER="), page.index("let surfaceIndex=")
+    checks = r"""
+const assert=require('node:assert/strict');
+const mesh=surfaces[0];assert.ok(mesh.ib.length>0,'All terrain geometry was removed');
+const crosses=(a,b,p)=>(b[0]-a[0])*(p[1]-a[1])-(b[1]-a[1])*(p[0]-a[0]);
+for(let i=0;i<mesh.ib.length;i+=3){
+ const vertices=Array.from(mesh.ib.slice(i,i+3),k=>Array.from(mesh.vb.slice(3*k,3*k+2)));
+ const signs=vertices.map((v,k)=>crosses(v,vertices[(k+1)%3],[6,6]));
+ assert.ok(!(signs.every(x=>x>=0)||signs.every(x=>x<=0)),
+  `Rendered triangle crosses unsupported terrain at 6,6: ${JSON.stringify(vertices)}`);
+}
+"""
+    prefix = (
+        "const S="
+        + json.dumps(scene)
+        + ";const SZ=0;const gl={ELEMENT_ARRAY_BUFFER:1,createTexture:()=>({})};"
+        "class Image{};const buf=x=>x,positionBuffer=x=>x;"
+        "function b64f(s){const b=Buffer.from(s,'base64');return new Float32Array(b.buffer,b.byteOffset,b.length/4);}"
+    )
+    script = tmp_path / "terrain.js"
+    script.write_text(prefix + page[start:end] + checks, encoding="utf8")
+    result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+
+
+def test_browser_pending_calibration_reports_raw_threshold_and_intended_physical_unit(tmp_path):
+    node = shutil.which("node")
+    if node is None:
+        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
+            pytest.fail("CI requires Node for scene quantity details")
+        pytest.skip("Node is required for scene quantity details")
+    source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_inspection.js"
+    checks = r"""
+const assert=require('node:assert/strict');
+for(const sourceUnit of ['raw_code',null]){
+ const details=SceneInspection.bodyDetails({quantity:'susceptibility',level:107,unit:'SI',
+  calibration_state:'pending',quantity_calibration:{unit:'SI',source_unit:sourceUnit,
+   calibration_scale:.5,calibration_offset:100,calibration_applied:false}},32646);
+ const rows=Object.fromEntries(details.rows);
+ assert.equal(rows.Threshold,`107 ${sourceUnit||'unit unknown'}`);
+ assert.equal(rows['Intended physical unit'],'SI');
+ assert.ok(rows.Calibration.toLowerCase().includes('pending'));
+ assert.ok(rows.Calibration.includes('0.5')&&rows.Calibration.includes('100'));
+}
+"""
+    script = tmp_path / "calibration.js"
+    script.write_text(source.read_text(encoding="utf8") + checks, encoding="utf8")
+    result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr

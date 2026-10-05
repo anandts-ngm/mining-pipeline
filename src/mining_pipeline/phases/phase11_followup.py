@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from mining_pipeline.core import ip_survey, magnetics
 from mining_pipeline.core.datasets.ingestion import IngestFailure
+from mining_pipeline.core.drilling import historical_workings
 from mining_pipeline.core.interpretation import followup_planning, processed_geophysics
 from mining_pipeline.core.magnetics import processing as magnetic_processing
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
@@ -31,16 +32,6 @@ if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
 
 class Phase11DataError(Exception):
     """Phase 11 cannot proceed on the bound predecessor products."""
-
-
-def _previous_exploration_root(config) -> Path | None:
-    """The licence's previous-exploration folder, so the proposal knows what was drilled."""
-
-    try:
-        candidate = Path(config.raw_root) / "07_Previous_Exploration"
-    except (TypeError, ValueError, AttributeError):
-        return None
-    return candidate if candidate.is_dir() else None
 
 
 class Phase11Followup(Phase):
@@ -281,6 +272,10 @@ class Phase11Followup(Phase):
                 _support, dem_path = magnetic_processing.resolve_registered_support(
                     ctx.config, ctx.register
                 )
+                historical_sources = historical_workings.configured_historical_sources(ctx.config)
+                self._gaps.extend(
+                    gap for gap in historical_sources.diagnostics if gap not in self._gaps
+                )
                 self._magnetic_proposal, proposal_outputs = magnetic_followup.run_followup(
                     self._magnetic_campaign.output_dir,
                     boundary=boundary,
@@ -291,7 +286,7 @@ class Phase11Followup(Phase):
                         ctx.config, ctx.register
                     ),
                     link_external_context=False,
-                    previous_exploration_root=_previous_exploration_root(ctx.config),
+                    historical_source_selection=historical_sources,
                     ip_station_options=ctx.config.ip_survey.station_options(),
                 )
             except magnetics.MagneticCampaignError as exc:

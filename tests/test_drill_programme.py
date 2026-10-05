@@ -31,6 +31,12 @@ def test_search_rejects_a_trajectory_crossing_air_or_unknown_terrain(monkeypatch
         10,
         True,
         Path("synthetic.vtu"),
+        qualification={
+            "fit_status": "SYNTHETIC_ASSUMPTION",
+            "doi_state": "synthetic_mask",
+            "decision_use": "eligible",
+            "decision_basis": "Analytical test fixture; no field validation claimed.",
+        },
     )
     chemistry = pd.DataFrame(
         {
@@ -248,6 +254,12 @@ def test_search_area_excludes_stronger_regional_targets_before_candidate_limit()
         10,
         True,
         Path("synthetic.vtu"),
+        qualification={
+            "fit_status": "SYNTHETIC_ASSUMPTION",
+            "doi_state": "synthetic_mask",
+            "decision_use": "eligible",
+            "decision_basis": "Analytical test fixture; no field validation claimed.",
+        },
     )
     chemistry = pd.DataFrame(columns=["sample_id", "method", "anomalous"])
     arguments = (
@@ -335,6 +347,12 @@ def test_trajectory_search_hits_supported_target_and_is_contained(
         10,
         True,
         Path("synthetic.vtu"),
+        qualification={
+            "fit_status": "SYNTHETIC_ASSUMPTION",
+            "doi_state": "synthetic_mask",
+            "decision_use": "eligible",
+            "decision_basis": "Analytical test fixture; no field validation claimed.",
+        },
     )
     chemistry = pd.DataFrame(
         {
@@ -359,6 +377,12 @@ def test_trajectory_search_hits_supported_target_and_is_contained(
                 1,
                 False,
                 Path("magnetic.vtu"),
+                qualification={
+                    "fit_status": "SYNTHETIC_ASSUMPTION",
+                    "doi_state": "synthetic_mask",
+                    "decision_use": "eligible",
+                    "decision_basis": "Analytical test fixture; no field validation claimed.",
+                },
             )
         )
     settings = replace(

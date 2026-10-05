@@ -10,6 +10,8 @@ import pandas as pd
 from scipy.spatial import KDTree
 from shapely.geometry import Point
 
+from mining_pipeline.core.drilling.evidence import planning_records
+from mining_pipeline.core.model_support import DECISION_ELIGIBLE
 from mining_pipeline.core.spatial.vector_io import to_target_crs
 
 
@@ -26,9 +28,8 @@ class IntegratedEvidence:
     def contributions(self, xy):
         xy = np.atleast_2d(xy)
         result = {k: np.zeros(len(xy)) for k in ("surface", "historical", "geology")}
-        chemistry = self.chemistry[
-            self.chemistry.anomalous & self.chemistry.element.isin(self.elements)
-        ]
+        chemistry = planning_records(self.chemistry)
+        chemistry = chemistry[chemistry.anomalous & chemistry.element.isin(self.elements)]
         # One station contributes once, regardless of repeats, elements or instruments.
         for method, weight in (("laboratory", 20.0), ("pxrf", 10.0)):
             stations = chemistry[chemistry.method == method].drop_duplicates("sample_id")
@@ -36,8 +37,9 @@ class IntegratedEvidence:
                 tree = KDTree(stations[["easting", "northing"]].to_numpy(float))
                 count = np.asarray(tree.query_ball_point(xy, self.radius_m, return_length=True))
                 result["surface"] = np.maximum(result["surface"], weight * np.minimum(count / 3, 1))
-        if len(self.historical):
-            for _, hole in self.historical.groupby("hole_id"):
+        history = planning_records(self.historical)
+        if len(history):
+            for _, hole in history.groupby("hole_id"):
                 distance = np.linalg.norm(
                     xy - hole[["easting", "northing"]].iloc[0].to_numpy(float), axis=1
                 )
@@ -46,6 +48,9 @@ class IntegratedEvidence:
                 score = 15 * strength * np.maximum(0, 1 - distance / self.history_radius_m)
                 result["historical"] = np.maximum(result["historical"], score)
         for spec, frame in self.surfaces:
+            frame = planning_records(frame)
+            if spec.get("decision_use", DECISION_ELIGIBLE) != DECISION_ELIGIBLE:
+                continue
             weight = float(spec.get("target_weight", 0))
             if weight <= 0 or frame.empty:
                 continue
@@ -61,14 +66,13 @@ class IntegratedEvidence:
 
     def describe(self, xy):
         e, n = xy
-        dist = np.hypot(self.chemistry.easting - e, self.chemistry.northing - n)
-        local = self.chemistry[
-            (dist <= self.radius_m)
-            & self.chemistry.anomalous
-            & self.chemistry.element.isin(self.elements)
+        chemistry = planning_records(self.chemistry)
+        dist = np.hypot(chemistry.easting - e, chemistry.northing - n)
+        local = chemistry[
+            (dist <= self.radius_m) & chemistry.anomalous & chemistry.element.isin(self.elements)
         ]
         elements = sorted(local.element.unique())
-        history = self.historical
+        history = planning_records(self.historical)
         if len(history):
             history = history[
                 np.hypot(history.easting - e, history.northing - n) <= self.history_radius_m

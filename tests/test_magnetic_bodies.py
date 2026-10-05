@@ -296,11 +296,10 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
     payload = html[html.index(">", start) + 1 : html.index("</script>", start)]
     scene_json = json.loads(payload, parse_constant=_reject_non_finite)
     assert len(scene_json["bodies"]) == 4 and scene_json["epsg"] == EPSG
-    import base64
 
-    rendered = np.frombuffer(
-        base64.b64decode(scene_json["bodies"][0]["vertices"]), dtype="<f4"
-    ).reshape(-1, 3)
+    from mining_pipeline.products.scientific_scene import decode_display_surface
+
+    rendered, _ = decode_display_surface(scene_json["bodies"][0])
     original, _ = bodies.read_surface(records[0]["path"])
     np.testing.assert_allclose(rendered[:, :2], original[:, :2])
     np.testing.assert_allclose(rendered[:, 2], original[:, 2] - 26, atol=0.001)

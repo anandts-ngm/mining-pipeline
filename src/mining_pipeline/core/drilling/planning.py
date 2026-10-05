@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import math
 
 import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.drilling.contracts import Rig, Settings
+from mining_pipeline.core.drilling.evidence import planning_records
 from mining_pipeline.core.interpretation import target_geometry
 
 
@@ -107,8 +109,12 @@ def trajectory_robustness(row, volume, terrain, settings):
 def _seeds(volumes, terrain, settings, geochemistry, boundary=None, integrated=None):
     from shapely import intersects_xy
 
+    volumes = [volume for volume in volumes if volume.decision_eligible]
+    geochemistry = planning_records(geochemistry)
     seeds = []
     for volume in volumes:
+        if not volume.decision_eligible:
+            continue
         xyz = volume.centres
         depth = terrain(xyz[:, 0], xyz[:, 1]) - xyz[:, 2]
         mask = (
@@ -186,6 +192,10 @@ def plan_holes(
     from shapely.geometry import LineString
 
     committed_holes = tuple(committed_holes)
+    volumes = [volume for volume in volumes if volume.decision_eligible]
+    if not volumes:
+        raise ValueError("No qualified model volumes are available for drill planning")
+    geochemistry = planning_records(geochemistry)
     reserved_ids = {r["drill_hole_id"] for r in committed_holes}
     if len(reserved_ids) != len(committed_holes) or any(
         not isinstance(r["drill_hole_id"], str)
@@ -295,7 +305,7 @@ def plan_holes(
             default_dip = available[np.argmin(abs(available - settings.default_inclination_deg))]
             valid &= inclination == default_dip
         target_distances = np.linalg.norm(sample_xy - aim[:2], axis=1)
-        nearest = int(np.argmin(target_distances))
+        nearest = int(np.argmin(target_distances)) if len(target_distances) else None
         local_ids = set(
             samples.loc[target_distances <= settings.geochemistry_radius_m, "sample_id"]
         )
@@ -377,6 +387,23 @@ def plan_holes(
         row = {
             "candidate_id": seed_id,
             "source_model": name,
+            "evidence_role": "planned_design",
+            "source_model_sha256": (volume.scientific_metadata or {}).get("source_sha256"),
+            "source_acquisition_id": (volume.scientific_metadata or {}).get("acquisition_id"),
+            "source_acquisition_ids": json.dumps(
+                (volume.scientific_metadata or {}).get("acquisition_ids", [])
+            ),
+            "source_scientific_metadata": json.dumps(volume.scientific_metadata or {}),
+            "source_evidence_family_id": (volume.scientific_metadata or {}).get(
+                "evidence_family_id"
+            ),
+            "source_model_unit": volume.unit,
+            "source_model_qualification": json.dumps(volume.qualification),
+            "uncertainty": json.dumps(
+                (volume.scientific_metadata or {}).get("uncertainty", {"state": "unknown"})
+            ),
+            "vertical_datum": (volume.scientific_metadata or {}).get("vertical_datum", "unknown"),
+            "design_assumptions": "Straight undeviated trajectory; model plane is an interpretation; DEM slope sampled on a 25 m baseline; pad, access, water and downhole deviation require field verification",
             "seed_source_model": seed_source,
             "family": volume.family,
             "easting": float(collar[k, 0]),
@@ -419,8 +446,12 @@ def plan_holes(
             "anomalous_lab_samples": int(anomaly.sample_id.nunique()),
             "local_pxrf_samples": int(local_pxrf.sample_id.nunique()),
             "anomalous_pxrf_samples": int(pxrf_anomaly.sample_id.nunique()),
-            "nearest_sample_id": str(samples.iloc[nearest].sample_id),
-            "nearest_sample_distance_m": float(target_distances[nearest]),
+            "nearest_sample_id": str(samples.iloc[nearest].sample_id)
+            if nearest is not None
+            else "",
+            "nearest_sample_distance_m": float(target_distances[nearest])
+            if nearest is not None
+            else float("nan"),
             "approval_status": "automated",
             "status": "PROPOSED_EXPLORATION_HOLE",
             "field_constraints": "Collar survey, pad, access, water and hole deviation not verified",
@@ -442,7 +473,12 @@ def plan_holes(
             value, support, index = other.sample(trace)
             profile[other.name + "_value"] = value
             profile[other.name + "_supported"] = support
+            profile[other.name + "_cell_id"] = index
             profile[other.name + "_high"] = support & (value >= other.threshold)
+            for mask_name, mask in (other.support_masks or {}).items():
+                profile[other.name + "_" + mask_name] = (index >= 0) & np.asarray(mask, bool)[
+                    np.maximum(index, 0)
+                ]
             for col in ("doi_dc_index", "doi_ip_index", "doi_index", "chargeability_sparse_mv_v"):
                 if col in other.mesh.cell_data:
                     profile[other.name + "_" + col] = np.where(

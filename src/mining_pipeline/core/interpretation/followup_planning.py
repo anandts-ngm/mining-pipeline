@@ -10,7 +10,11 @@ resolve. The computation's job is to make the field review concrete, not to pre-
 
 from __future__ import annotations
 
+import json
 import math
+from collections.abc import Mapping
+from datetime import date, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -23,6 +27,197 @@ UNVERIFIED = "PENDING_FIELD_VERIFICATION"
 PENDING_APPROVAL = "PENDING_APPROVAL"
 
 _BOUNDARY_CONTAINMENT_INSET_M = 0.001
+
+_DESIGN_METADATA_COLUMNS = (
+    "role",
+    "decision_use",
+    "qualification_state",
+    "source_context_json",
+    "design_assumptions_json",
+)
+_SCIENTIFIC_FIELDS = {
+    "role",
+    "decision_use",
+    "qualification",
+    "fit_status",
+    "doi_state",
+    "decision_basis",
+    "scientific_metadata",
+    "dataset_manifest",
+    "dataset_manifest_fingerprint",
+    "canonical_quality",
+    "quality",
+    "uncertainty",
+    "native_support",
+    "support",
+    "support_mask",
+    "qa_qc",
+    "qaqc_flags",
+    "source_crs",
+    "processing_crs",
+    "vertical_datum",
+    "epsg",
+    "crs_epsg",
+    "quantity",
+    "unit",
+    "coordinate_convention",
+    "horizontal_unit",
+    "vertical_unit",
+    "processing_level",
+    "calibration",
+    "detection_limits",
+    "censoring",
+    "resolution",
+    "method",
+    "software_versions",
+    "parent_product_ids",
+    "planning_excluded",
+    "exclusion_reason",
+}
+
+
+def _json_value(value):
+    import numpy as np
+    import pandas as pd
+    from pydantic import BaseModel
+
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="json")
+    if isinstance(value, Mapping):
+        return {str(key): _json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, np.ndarray)):
+        return [_json_value(item) for item in value]
+    if isinstance(value, np.generic):
+        return _json_value(value.item())
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if value is pd.NA or value is pd.NaT:
+        return None
+    if isinstance(value, Path):
+        return value.as_posix()
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    return value
+
+
+def _record(record):
+    if hasattr(record, "_asdict"):
+        return record._asdict()
+    return dict(record)
+
+
+def _object(value):
+    value = _json_value(value)
+    if isinstance(value, str) and value.lstrip().startswith("{"):
+        value = json.loads(value)
+    return value if isinstance(value, dict) else {}
+
+
+def _contexts(record, kind):
+    record = _record(record)
+    previous = record.get("source_context_json")
+    if isinstance(previous, str) and previous.strip():
+        return json.loads(previous)
+    metadata = {
+        key: _json_value(value)
+        for key, value in record.items()
+        if key in _SCIENTIFIC_FIELDS
+        or key.startswith(
+            (
+                "source_",
+                "acquisition_",
+                "evidence_",
+                "support_",
+                "uncertainty_",
+                "processing_",
+                "calibration_",
+                "qaqc_",
+                "method_",
+            )
+        )
+    }
+    return [{"kind": kind, "id": record.get(f"{kind}_id"), "metadata": metadata}]
+
+
+def _qualification(record):
+    """Explicit exclusions override advancing ranks; undeclared inputs remain staged legacy."""
+    from mining_pipeline.core.datasets.scientific_contract import ScientificDatasetContract
+
+    record = _record(record)
+    blocks = [
+        record,
+        _object(record.get("qualification")),
+        _object(record.get("scientific_metadata")),
+        _object(_object(record.get("scientific_metadata")).get("qualification")),
+    ]
+    declared = False
+    for block in blocks:
+        excluded = _json_value(block.get("planning_excluded"))
+        if excluded is True or (
+            isinstance(excluded, str) and excluded.casefold() in {"true", "yes", "1"}
+        ):
+            return "excluded"
+        decision = block.get("decision_use")
+        if isinstance(decision, str) and decision.strip():
+            if decision not in {"eligible", "legacy_declared_observation"}:
+                return "excluded"
+            declared |= decision == "eligible"
+        for quality in (_object(block.get("canonical_quality")), _object(block.get("quality"))):
+            state = quality.get("decision_qualification")
+            if state is not None:
+                if state != "eligible":
+                    return "excluded"
+                declared = True
+        manifest = _object(block.get("dataset_manifest"))
+        if "provenance" in manifest:
+            contract = ScientificDatasetContract.model_validate_json(
+                json.dumps(manifest, allow_nan=False)
+            )
+            if contract.quality.decision_qualification != "eligible":
+                return "excluded"
+            declared = True
+        elif _object(manifest.get("quality")).get("decision_qualification") not in {
+            None,
+            "eligible",
+        }:
+            return "excluded"
+    previous = record.get("source_context_json")
+    if isinstance(previous, str) and previous.strip():
+        states = [_qualification(item["metadata"]) for item in json.loads(previous)]
+        if "excluded" in states:
+            return "excluded"
+        return (
+            "qualified_evidence"
+            if states and all(state == "qualified_evidence" for state in states)
+            else "legacy_staged_handoff"
+        )
+    return "qualified_evidence" if declared else "legacy_staged_handoff"
+
+
+def _qualified_rows(frame: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+    return frame.loc[[_qualification(row) != "excluded" for _, row in frame.iterrows()]]
+
+
+def _design_metadata(parents, assumptions):
+    contexts = []
+    for kind, record in parents:
+        for context in _contexts(record, kind):
+            if context not in contexts:
+                contexts.append(context)
+    states = [_qualification(context["metadata"]) for context in contexts]
+    qualified = bool(states) and all(state == "qualified_evidence" for state in states)
+    return {
+        "role": "planned_design",
+        "decision_use": "eligible" if qualified else "legacy_declared_observation",
+        "qualification_state": "qualified_evidence" if qualified else "legacy_staged_handoff",
+        "source_context_json": json.dumps(
+            contexts, allow_nan=False, sort_keys=True, separators=(",", ":")
+        ),
+        "design_assumptions_json": json.dumps(
+            assumptions, allow_nan=False, sort_keys=True, separators=(",", ":")
+        ),
+    }
+
 
 #: The methodology's rehabilitation defaults, carried on every ground-disturbing feature.
 REHABILITATION = "topsoil stripped and stored separately; backfilled after logging and sampling"
@@ -133,7 +328,9 @@ def _empty_geodataframe(columns: tuple[str, ...], crs):
     import geopandas as gpd
 
     return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {column: [] for column in columns}, geometry="geometry", crs=crs
+        {column: [] for column in (*columns, *_DESIGN_METADATA_COLUMNS)},
+        geometry="geometry",
+        crs=crs,
     )
 
 
@@ -204,8 +401,8 @@ def propose_trenches(
     import geopandas as gpd
 
     rows = []
-    advancing = targets[targets["decision"].isin(("GO", "CONDITIONAL_GO"))]
-    for corridor in corridors.itertuples():
+    advancing = _qualified_rows(targets[targets["decision"].isin(("GO", "CONDITIONAL_GO"))])
+    for corridor in _qualified_rows(corridors).itertuples():
         owners = advancing[advancing.geometry.intersects(corridor.geometry)]
         if not len(owners):
             continue
@@ -244,6 +441,14 @@ def propose_trenches(
                 "rehabilitation_method": REHABILITATION,
                 "priority": int(owner.get("final_rank", 0)) or len(rows) + 1,
                 "approval_status": PENDING_APPROVAL,
+                **_design_metadata(
+                    [("target", owner), ("corridor", corridor)],
+                    {
+                        "orientation_basis": "Crosses the interpreted corridor trend at 90 degrees in grid coordinates.",
+                        "length_basis": "1.5 times interpreted plan width, clipped to configured length limits and licence boundary.",
+                        "vertical_geometry": "Plan-view proposal; excavation depth, terrain, cover and rock conditions unverified.",
+                    },
+                ),
                 "geometry": geometry,
             }
         )
@@ -274,7 +479,7 @@ def propose_survey_lines(
     import numpy as np
 
     rows = []
-    for _, target in targets[targets["decision"].isin(decisions)].iterrows():
+    for _, target in _qualified_rows(targets[targets["decision"].isin(decisions)]).iterrows():
         rectangle = target.geometry.minimum_rotated_rectangle
         corners = np.asarray(rectangle.exterior.coords)[:4]
         edges = np.diff(np.vstack([corners, corners[:1]]), axis=0)[:2]
@@ -314,6 +519,14 @@ def propose_survey_lines(
                     "hse_risk": UNVERIFIED,
                     "priority": int(target.get("final_rank", 0)),
                     "decision": PENDING_APPROVAL,
+                    **_design_metadata(
+                        [("target", target)],
+                        {
+                            "orientation_basis": "Crosses minimum-rectangle target trend at 90 degrees in grid coordinates.",
+                            "spacing_m": line_spacing_m,
+                            "vertical_geometry": "Plan-view survey design; terrain, sensor support and access unverified.",
+                        },
+                    ),
                     "geometry": geometry,
                 }
             )
@@ -343,15 +556,17 @@ def propose_infill_points(
     import geopandas as gpd
     import numpy as np
 
-    advancing = targets[targets["decision"].isin(("GO", "CONDITIONAL_GO"))]
+    advancing = _qualified_rows(targets[targets["decision"].isin(("GO", "CONDITIONAL_GO"))])
     open_columns = ["open_north", "open_south", "open_east", "open_west"]
     rows: list[dict[str, object]] = []
-    for corridor in corridors.itertuples():
+    for corridor in _qualified_rows(corridors).itertuples():
         open_any = any(bool(getattr(corridor, column, False)) for column in open_columns)
         if not (open_any or int(corridor.sample_count) < 4):  # ty: ignore[invalid-argument-type]
             continue
-        if not advancing.geometry.intersects(corridor.geometry).any():
+        owners = advancing[advancing.geometry.intersects(corridor.geometry)]
+        if not len(owners):
             continue
+        owner = owners.iloc[0]
         trend = float(corridor.orientation_deg)  # ty: ignore[invalid-argument-type]
         along_dx, along_dy = _direction(trend)
         across_dx, across_dy = _direction(crossing_azimuth(trend))
@@ -388,6 +603,15 @@ def propose_infill_points(
                         ),
                         "qaqc_type": "blind QC slot (CRM / blank / duplicate)" if qc_slot else "",
                         "field_status": "PLANNED",
+                        **_design_metadata(
+                            [("target", owner), ("corridor", corridor)],
+                            {
+                                "orientation_basis": "Grid stations cross the interpreted corridor trend.",
+                                "line_spacing_m": line_spacing_m,
+                                "station_spacing_m": station_spacing_m,
+                                "measurement_state": "Proposed station; no sample or analysis exists.",
+                            },
+                        ),
                         "geometry": point,
                     }
                 )
@@ -437,12 +661,12 @@ def propose_drill_collars(
     if not math.isfinite(standoff_m) or standoff_m < 0:
         raise ValueError("Scout standoff must be finite and non-negative.")
 
-    go_targets = targets[targets["decision"] == "GO"]
+    go_targets = _qualified_rows(targets[targets["decision"] == "GO"])
     rows = []
     if trenches.empty or "target_id" not in trenches.columns:
         return empty_collars(targets.crs)
     for _, target in go_targets.iterrows():
-        owned = trenches[trenches["target_id"] == target["target_id"]]
+        owned = _qualified_rows(trenches[trenches["target_id"] == target["target_id"]])
         if not len(owned):
             continue
         trench = owned.sort_values("priority").iloc[0]
@@ -497,6 +721,19 @@ def propose_drill_collars(
                 "estimated_cost": None,
                 "priority": int(target.get("final_rank", 0)) or len(rows) + 1,
                 "decision": "PROPOSED - prerequisites open; see readiness matrix",
+                **_design_metadata(
+                    [("target", target), ("trench", trench)],
+                    {
+                        "target_geometry_basis": "Assumed vertical slab inferred from trench plan width; no measured subsurface body.",
+                        "trajectory_basis": "Straight scout path; no measured downhole survey.",
+                        "azimuth_reference": "grid north",
+                        "dip_convention": "degrees below horizontal, negative downward",
+                        "dip_deg": dip_deg,
+                        "standoff_m": standoff_m,
+                        "vertical_basis": "Collar elevation and vertical datum unrecorded; plan-view geometry only.",
+                        "terrain_rig_access": "Unverified; these proposals do not establish rig or terrain feasibility.",
+                    },
+                ),
                 "geometry": collar,
             }
         )
@@ -519,6 +756,13 @@ def drill_traces(collars: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
             "target_id": collar.target_id,
             "planned_depth_m": collar.planned_depth_m,
             "dip_deg": collar.dip_deg,
+            **_design_metadata(
+                [("collar", collar)],
+                json.loads(getattr(collar, "design_assumptions_json", "{}"))
+                or {
+                    "trajectory_basis": "Straight plan-view proposed trace; elevation and downhole deviation unrecorded.",
+                },
+            ),
             "geometry": LineString(
                 [
                     (collar.geometry.x, collar.geometry.y),  # ty: ignore[unresolved-attribute]
@@ -526,7 +770,7 @@ def drill_traces(collars: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
                 ]
             ),
         }
-        for collar in collars.itertuples()
+        for collar in _qualified_rows(collars).itertuples()
     ]
     return (
         gpd.GeoDataFrame(rows, geometry="geometry", crs=collars.crs)  # ty: ignore[no-matching-overload]
@@ -579,8 +823,32 @@ def readiness_matrix(targets: gpd.GeoDataFrame) -> pd.DataFrame:
             )
         )
         readiness = "CONDITIONAL_DRILL" if core_pass and target["decision"] == "GO" else "HOLD"
-        rows.append({"target_id": target["target_id"], **state, "drill_readiness": readiness})
-    return pd.DataFrame(rows, columns=["target_id", *READINESS_CRITERIA, "drill_readiness"])
+        qualification = _qualification(target)
+        if qualification == "excluded":
+            readiness = "HOLD"
+            for key in READINESS_CRITERIA[:5]:
+                state[key] = "EXCLUDED_EVIDENCE"
+        rows.append(
+            {
+                "target_id": target["target_id"],
+                **state,
+                "drill_readiness": readiness,
+                "qualification_state": qualification,
+                "source_context_json": json.dumps(
+                    _contexts(target, "target"), allow_nan=False, sort_keys=True
+                ),
+            }
+        )
+    return pd.DataFrame(
+        rows,
+        columns=[
+            "target_id",
+            *READINESS_CRITERIA,
+            "drill_readiness",
+            "qualification_state",
+            "source_context_json",
+        ],
+    )
 
 
 def work_quantities(

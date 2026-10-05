@@ -1,5 +1,6 @@
 """Cross-anomaly trench lines with explicit excavation-depth assumptions."""
 
+import json
 from dataclasses import dataclass
 
 import geopandas as gpd
@@ -9,6 +10,7 @@ from scipy.sparse.csgraph import connected_components
 from scipy.spatial import KDTree
 from shapely.geometry import LineString, Point
 
+from mining_pipeline.core.drilling.evidence import planning_records
 from mining_pipeline.core.interpretation.followup_planning import _longest_line_inside, line_at
 from mining_pipeline.core.trenching.evidence import ShallowModelEvidence
 
@@ -72,6 +74,10 @@ def _empty(epsg, rejected):
         "nearby_historical_holes",
         "approval_status",
         "geophysical_models",
+        "model_evidence",
+        "source_observation_records",
+        "evidence_role",
+        "design_assumptions",
     ]
     numeric = [
         "priority",
@@ -129,7 +135,7 @@ def plan_trenches(
     from pyproj import Transformer
     from shapely import intersects_xy
 
-    chemistry = evidence.chemistry
+    chemistry = planning_records(evidence.chemistry)
     selected = chemistry[chemistry.anomalous & chemistry.element.isin(evidence.elements)].copy()
     selected = selected[intersects_xy(boundary, selected.easting, selected.northing)]
     if (selected.groupby("sample_id")[["easting", "northing"]].nunique() > 1).any().any():
@@ -188,6 +194,29 @@ def plan_trenches(
                 azimuths = [(np.degrees(np.arctan2(along[0], along[1])) + 90) % 180]
                 basis = "Perpendicular to the principal trend of located surface anomalies"
         ids = set(subset.sample_id)
+        source_columns = [
+            key
+            for key in (
+                "sample_id",
+                "source_id",
+                "source_record_ordinal",
+                "original_record_locator",
+                "source_contract_fingerprint",
+                "acquisition_ids",
+                "method",
+                "element",
+                "unit",
+                "qaqc",
+                "uncertainty",
+                "decision_use",
+            )
+            if key in selected
+        ]
+        source_context = (
+            selected.loc[selected.sample_id.isin(ids), source_columns]
+            .sort_values(source_columns, kind="stable")
+            .to_json(orient="records")
+        )
         elements = ", ".join(sorted(selected.loc[selected.sample_id.isin(ids), "element"].unique()))
         designs = [(a, basis) for a in azimuths]
         crossings = dict(
@@ -277,6 +306,19 @@ def plan_trenches(
             )
             cluster_rows.append(
                 {
+                    "evidence_role": "planned_design",
+                    "source_observation_records": source_context,
+                    "design_assumptions": json.dumps(
+                        {
+                            "slope_baseline_m": 2 * settings.slope_half_baseline_m,
+                            "slope_limit_deg": settings.maximum_surface_slope_deg,
+                            "sampling_interval_m": settings.sampling_interval_m,
+                            "excavation_depth_m": depth,
+                            "floor_width_m": width,
+                            "subsurface_extent": "unmeasured",
+                            "model_use": "Qualified shallow model cells refine direction; model fit does not establish bedrock depth or grade",
+                        }
+                    ),
                     "cluster": int(cluster),
                     "azimuth_deg": azimuth,
                     "start_easting": start[0],

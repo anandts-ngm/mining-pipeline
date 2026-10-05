@@ -9,6 +9,40 @@ from PIL import Image
 from mining_pipeline.products import pdf_map
 
 
+def pxrf_scoring_description(metadata):
+    """Describe the policy that produced the recorded search, including legacy runs."""
+    policy = metadata.get("scoring_policy", {})
+    included = policy.get("pxrf_contributes", metadata.get("integrated_evidence"))
+    if included is True:
+        pxrf_weight = float(policy.get("pxrf_weight", 10))
+        lab_weight = float(policy.get("laboratory_weight", 20))
+        stations = int(policy.get("station_saturation_count", 3))
+        return (
+            f"pXRF can contribute up to {pxrf_weight:g} surface-chemistry utility points from "
+            f"anomalous eligible stations, saturating at {stations} stations. Laboratory evidence "
+            f"can contribute up to {lab_weight:g} points; the larger method contribution is used, "
+            "so the methods are not added as independent confirmations. Station counts alone do "
+            "not establish a contribution; the recorded surface contribution combines these methods. "
+            "This heuristic is not calibrated to grade or discovery probability."
+        )
+    if included is False:
+        return "pXRF is screening context and does not enter the score for this search."
+    return (
+        "The pXRF scoring policy was not recorded for this search; sample counts do not establish "
+        "whether pXRF entered the score."
+    )
+
+
+def surface_chemistry_description(row):
+    value = getattr(row, "surface_contribution", None)
+    if value is None:
+        return "Surface-chemistry contribution was not recorded in the collar table."
+    return (
+        f"Recorded surface-chemistry utility contribution: {value:g}. "
+        "This combined method contribution is not an assay prediction."
+    )
+
+
 def write_report(output, *, holes, metadata, images):
     pages = []
 
@@ -18,9 +52,22 @@ def write_report(output, *, holes, metadata, images):
     def header(title):
         return [text(40, 553, title, 20), text(40, 529, metadata["project"], 11)]
 
-    def paragraphs(commands, values, y, *, width=118, size=11):
+    def paragraphs(
+        commands,
+        values,
+        y,
+        *,
+        width=118,
+        size=11,
+        paginate=False,
+        continuation_title="Ranking and evidence | continued",
+    ):
         for value in values:
             for line in textwrap.wrap(str(value), width=width):
+                if paginate and y < 50:
+                    pages.append(pdf_map.PdfPage("\n".join(commands)))
+                    commands[:] = header(continuation_title)
+                    y = 500
                 commands.append(text(40, y, line, size))
                 y -= size + 4
             y -= 9
@@ -73,18 +120,19 @@ def write_report(output, *, holes, metadata, images):
             "The ranking is relative exploration utility, not ore probability. Magnetic scalar and vector models count as one evidence family. Modelled intervals are geophysical responses, not assay intersections or true widths.",
             f"{int((holes.local_lab_samples == 0).sum())} of {len(holes)} proposed holes have no local laboratory sample within "
             f"{metadata['settings']['geochemistry_radius_m']:g} m. Distant geochemistry remains regional context. "
-            f"{int((holes.local_pxrf_samples > 0).sum())} of {len(holes)} have pXRF field-screening samples within that radius; "
-            "pXRF is support evidence and does not enter the score.",
+            f"{int((holes.local_pxrf_samples > 0).sum())} of {len(holes)} have pXRF field-screening samples within that radius.",
+            pxrf_scoring_description(metadata),
             "Reserves are alternatives to reconsider after the initial holes. Inspect Drill_Programme.qgz or Drill_Programme_3D.html for the spatial evidence and model-support limits.",
         ],
         y - 18,
+        paginate=True,
     )
     pages.append(pdf_map.PdfPage("\n".join(commands)))
     for row, filename in zip(holes.itertuples(), images, strict=True):
         commands = header(
             f"{row.drill_hole_id} | {row.stage.title()} | {row.planned_depth_m:.0f} m"
         )
-        paragraphs(
+        y = paragraphs(
             commands,
             [
                 f"E {row.easting:.0f}, N {row.northing:.0f}; DEM RL {row.rl_m:.1f} m. "
@@ -98,12 +146,21 @@ def write_report(output, *, holes, metadata, images):
                 f"({row.anomalous_pxrf_samples} above the pXRF field fence). Nearest analytical station: {row.nearest_sample_id}, "
                 f"{row.nearest_sample_distance_m:.0f} m from the aim. Perturbation intersections: {row.perturbation_hits}/{row.perturbation_cases}; "
                 f"minimum supported intersection {row.perturbation_min_intersection_m:.0f} m. This is not a probability.",
+                surface_chemistry_description(row),
             ],
             504,
             size=10,
+            paginate=True,
+            continuation_title=f"{row.drill_hole_id} | Evidence continued",
         )
+        maximum_height = 267
+        if y < 330:
+            pages.append(pdf_map.PdfPage("\n".join(commands)))
+            commands = header(f"{row.drill_hole_id} | Model profile")
+            maximum_height = 425
         picture = Image.open(output / filename).convert("RGB")
-        width, height = min(750, 267 * picture.width / picture.height), 267
+        height = min(maximum_height, 750 * picture.height / picture.width)
+        width = height * picture.width / picture.height
         commands.append(f"q {width:.2f} 0 0 {height} {(842 - width) / 2:.2f} 38 cm /Profile Do Q")
         pages.append(
             pdf_map.PdfPage(
