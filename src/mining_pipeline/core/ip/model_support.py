@@ -53,6 +53,8 @@ def electrical_model_support(metadata: Mapping) -> ModelSupport:
         for name, (status, _derived) in fits.items()
         if status != FIT_TARGET_REACHED
     ]
+    spatial_problems, spatial_notes = _spatial_geometry(metadata)
+    problems.extend(spatial_problems)
     if doi_state == "failed":
         problems.append(
             "IP DOI was requested but is unusable" + (f" ({doi_reason})" if doi_reason else "")
@@ -76,8 +78,49 @@ def electrical_model_support(metadata: Mapping) -> ModelSupport:
         fit_status=fit_status,
         doi_state=doi_state,
         decision_use=DECISION_ELIGIBLE,
-        decision_basis=f"DC and IP fits reached their target; {_DOI_BASIS[doi_state]}",
+        decision_basis=f"DC and IP fits reached their target; {_DOI_BASIS[doi_state]}"
+        + (" " + " ".join(spatial_notes) if spatial_notes else ""),
     )
+
+
+def _spatial_geometry(metadata: Mapping) -> tuple[list[str], list[str]]:
+    from .survey import station_geometry
+
+    volume = metadata.get("scope") == "IP_3D"
+    records = metadata.get("lines", ()) if volume else (metadata,)
+    problems, notes = [], []
+    for record in records:
+        if not isinstance(record, Mapping):
+            problems.append("station geometry record is invalid")
+            continue
+        recorded = record.get("station_geometry")
+        recorded = recorded if isinstance(recorded, Mapping) else {}
+        geometry = recorded
+        if record.get("stations"):
+            try:
+                geometry = station_geometry(record["stations"])
+            except (KeyError, TypeError, ValueError) as exc:
+                problems.append(f"station geometry cannot be established ({exc})")
+                continue
+        if geometry.get("status") == "ambiguous":
+            used = recorded.get("mapped_ambiguous_readings_used")
+            if volume and type(used) is int and used == 0:
+                notes.append(
+                    f"{record.get('line_id', 'IP line')}: ambiguous station positions were "
+                    "withheld from the mapped objective; source observations remain in QC."
+                )
+            else:
+                chainages = ", ".join(
+                    f"{value:g}" for value in geometry.get("ambiguous_chainages_m", ())
+                )
+                problems.append(
+                    f"{record.get('line_id', 'IP line')}: ambiguous station geometry"
+                    + (f" at chainages {chainages} m" if chainages else "")
+                    + "; local electrical observations remain available, but spatial decision support is withheld"
+                )
+        elif geometry.get("status") not in (None, "consistent"):
+            problems.append("station geometry qualification is unknown")
+    return problems, notes
 
 
 def recorded_doi_threshold(metadata: Mapping) -> float | None:

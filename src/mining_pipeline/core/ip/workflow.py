@@ -15,6 +15,7 @@ from .inversion_2d import CELL_LAYER, IP_INVERSION_SUFFIX, LINE_LAYER, ZONE_LAYE
 from .model_support import electrical_model_support
 from .readers import read_elrec_bin, receiver_file
 from .storage import MANIFEST, publish_collection, verify_collection
+from .survey import station_geometry
 
 
 def invert_delivered_lines(
@@ -130,6 +131,14 @@ def _invert_delivered_lines(
         result.metadata["source_sha256"] = sha256_file(raw_file)
         result.metadata["station_crs"] = stations.crs.to_wkt() if stations.crs else None
         result.metadata["stations"] = stations.drop(columns="geometry").to_dict("records")
+        result.metadata["station_geometry"] = station_geometry(stations)
+        state = electrical_model_support(result.metadata)
+        result.metadata["model_support"] = state.fields()
+        if len(result.zones):
+            result.zones["decision_use"] = state.decision_use
+            result.zones["decision_basis"] = state.decision_basis
+        if result.metadata["station_geometry"]["status"] == "ambiguous":
+            result.metadata.setdefault("notes", []).append(state.decision_basis)
         if terrain_source is not None:
             result.metadata["terrain_source"] = terrain_source
         results.append(result)

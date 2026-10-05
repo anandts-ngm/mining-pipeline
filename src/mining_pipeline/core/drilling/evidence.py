@@ -199,6 +199,22 @@ def read_volume(spec: dict[str, Any], *, terrain, settings, ip_lines=None):
     if recorded_support is not None and not ModelSupport.from_fields(recorded_support).eligible:
         support = ModelSupport.from_fields(recorded_support)
         raise UnsupportedVolumeError(f"{spec['name']}: diagnostic model; {support.decision_basis}")
+    source_support = quality.get("source_model_support")
+    if source_support is not None:
+        support = ModelSupport.from_fields(source_support)
+        if not support.eligible:
+            raise UnsupportedVolumeError(
+                f"{spec['name']}: source diagnostic model; {support.decision_basis}"
+            )
+        if recorded_support is None:
+            recorded_support = source_support
+        else:
+            recorded_support = {
+                **recorded_support,
+                "decision_basis": ModelSupport.from_fields(recorded_support).decision_basis
+                + " Source qualification: "
+                + support.decision_basis,
+            }
     fit = quality["normalized_rms"]
     if quality["status"] == "FIT_REJECTED":
         raise UnsupportedVolumeError(

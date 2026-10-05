@@ -355,6 +355,54 @@ def _table_header(path: Path) -> tuple[str, ...]:
 # --------------------------------------------------------------------------- readers
 
 
+def station_geometry(stations) -> dict[str, Any]:
+    """Locate conflicting horizontal positions within one line without correcting the survey."""
+    records = stations.to_dict("records") if hasattr(stations, "to_dict") else list(stations)
+    values = np.asarray(
+        [[float(row[key]) for key in ("station_m", "easting", "northing")] for row in records],
+        dtype=float,
+    )
+    if values.ndim != 2 or values.shape[1] != 3 or len(values) < 2 or not np.isfinite(values).all():
+        raise ValueError("At least two finite, located stations are required")
+    values = values[np.argsort(values[:, 0], kind="stable")]
+    chain = values[:, 0]
+    if (np.diff(chain) <= 0).any():
+        raise ValueError("Station chainages must be unique and strictly increasing")
+    _positions, inverse, counts = np.unique(
+        values[:, 1:], axis=0, return_inverse=True, return_counts=True
+    )
+    ambiguous = counts[inverse] > 1
+    return {
+        "status": "ambiguous" if ambiguous.any() else "consistent",
+        "basis": "Distinct station chainages share supplied horizontal coordinates."
+        if ambiguous.any()
+        else "No coincident horizontal coordinates across distinct station chainages detected; this check does not validate the survey.",
+        "ambiguous_chainages_m": chain[ambiguous].tolist(),
+        "ambiguous_brackets_m": [
+            [float(chain[i]), float(chain[i + 1])]
+            for i in range(len(chain) - 1)
+            if ambiguous[i] or ambiguous[i + 1]
+        ],
+        "ambiguous_low_extrapolation": bool(ambiguous[:2].any()),
+        "ambiguous_high_extrapolation": bool(ambiguous[-2:].any()),
+        "chainage_extent_m": [float(chain[0]), float(chain[-1])],
+    }
+
+
+def ambiguous_station_positions(chainages, record: dict) -> np.ndarray:
+    """Positions that use a disputed station, including interpolation and endpoint bearing."""
+    values = np.asarray(chainages, dtype=float)
+    affected = np.isin(values, record["ambiguous_chainages_m"])
+    for start, end in record["ambiguous_brackets_m"]:
+        # A valid neighbour at a bracket boundary has zero weight from the disputed station.
+        affected |= (values > start) & (values < end)
+    if record["ambiguous_low_extrapolation"]:
+        affected |= values < record["chainage_extent_m"][0]
+    if record["ambiguous_high_extrapolation"]:
+        affected |= values > record["chainage_extent_m"][1]
+    return affected
+
+
 def read_stations(
     delivery: IpLineDelivery,
     *,

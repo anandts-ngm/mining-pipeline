@@ -6,6 +6,31 @@ from pathlib import Path
 from typing import Any
 
 
+def _source_support(metadata, family):
+    from mining_pipeline.core.model_support import ModelSupport
+
+    recorded = metadata.get("model_support")
+    support = None
+    declared_ip_support = family == "ip" and "model_support" in metadata
+    if declared_ip_support or isinstance(recorded, dict) and "decision_use" in recorded:
+        support = ModelSupport.from_fields(recorded if isinstance(recorded, dict) else {})
+        if not support.eligible:
+            return support.fields()
+    has_geometry = (
+        "stations" in metadata
+        or "station_geometry" in metadata
+        or any(
+            isinstance(line, dict) and ("stations" in line or "station_geometry" in line)
+            for line in (metadata.get("lines") or ())
+        )
+    )
+    if family == "ip" and has_geometry:
+        from mining_pipeline.core.ip.model_support import electrical_model_support
+
+        support = electrical_model_support(metadata)
+    return support.fields() if support is not None else None
+
+
 def metadata_path(spec):
     if spec.get("metadata_path"):
         return Path(spec["metadata_path"])
@@ -55,4 +80,5 @@ def model_fit(spec):
         "maximum_normalized_rms": ceiling,
         "missing_fit": missing,
         "metadata_path": str(path) if path else None,
+        "source_model_support": _source_support(metadata, spec["family"]),
     }

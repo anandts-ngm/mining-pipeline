@@ -28,6 +28,7 @@ from .quality import assess_readings, qc_summary
 from .readers import read_elrec_bin, receiver_file
 from .results import attach_fit, inversion_metadata
 from .storage import MANIFEST, publish_collection
+from .survey import ambiguous_station_positions, station_geometry
 
 __all__ = ["IP3D_SCOPE", "Ip3DResult", "Settings3D", "invert_lines_3d"]
 
@@ -73,17 +74,22 @@ def _line_readings(ip_support, terrain_of):
             )
         instrument, frame = read_elrec_bin(raw_file)
         mapper = chainage_mapper(stations)
+        geometry = station_geometry(stations)
+        ambiguous = np.zeros(len(frame), dtype=bool)
         for end in "abmn":
             e, n, z_station = mapper(frame[f"x_{end}"].to_numpy(float))
             z_terrain = np.asarray(terrain_of(e, n), dtype=float)
             finite_end = (
                 ~frame[f"remote_{end}"].to_numpy(bool) if end in "bn" else np.ones(len(frame), bool)
             )
+            ambiguous |= finite_end & ambiguous_station_positions(frame[f"x_{end}"], geometry)
             if not np.isfinite(z_terrain[finite_end]).all():
                 raise ValueError(f"{line_id}: terrain is missing at finite electrode {end.upper()}")
             frame[f"e_{end}"], frame[f"n_{end}"] = e, n
             frame[f"z_{end}_terrain"] = z_terrain
             frame[f"z_{end}_station"] = z_station
+        if geometry["status"] == "ambiguous":
+            frame["station_geometry_ambiguous"] = ambiguous
         frame.insert(0, "line_id", line_id)
         frames.append(frame)
         offsets = frame["z_a_terrain"] - frame["z_a_station"]
@@ -95,6 +101,7 @@ def _line_readings(ip_support, terrain_of):
                 "source_sha256": sha256_file(raw_file),
                 "station_crs": stations.crs.to_wkt() if stations.crs else None,
                 "stations": stations.drop(columns="geometry").to_dict("records"),
+                "station_geometry": geometry,
                 "array": classify_array(frame),
                 "instrument": instrument,
                 "readings": int(len(frame)),
@@ -105,7 +112,12 @@ def _line_readings(ip_support, terrain_of):
         )
     if not frames:
         return None, ()
-    return pd.concat(frames, ignore_index=True), tuple(line_facts)
+    combined = pd.concat(frames, ignore_index=True)
+    if "station_geometry_ambiguous" in combined:
+        combined["station_geometry_ambiguous"] = (
+            combined["station_geometry_ambiguous"].fillna(False).astype(bool)
+        )
+    return combined, tuple(line_facts)
 
 
 def _electrodes(frame) -> np.ndarray:
@@ -302,6 +314,30 @@ def _invert_lines_3d(
     scope_dir.mkdir(parents=True, exist_ok=True)
 
     qc = assess_readings(frame, settings)
+    if "station_geometry_ambiguous" in qc:
+        ambiguous = qc["station_geometry_ambiguous"].to_numpy(bool)
+        qc.loc[ambiguous, ["use_dc", "use_ip"]] = False
+        old_reason = qc.loc[ambiguous, "qc_reason"]
+        qc.loc[ambiguous, "qc_reason"] = np.where(
+            old_reason == "",
+            "ambiguous_station_position",
+            old_reason + "; ambiguous_station_position",
+        )
+        for facts in line_facts:
+            geometry = facts.get("station_geometry")
+            if geometry is None:
+                continue
+            subset = qc[qc["line_id"] == facts["line_id"]]
+            affected = subset["station_geometry_ambiguous"].to_numpy(bool)
+            geometry["mapped_ambiguous_readings_excluded"] = subset.loc[
+                affected, "reading"
+            ].tolist()
+            geometry["mapped_ambiguous_readings_used"] = int((affected & subset["use_dc"]).sum())
+            if affected.any():
+                notes.append(
+                    f"{facts['line_id']}: {int(affected.sum())} readings with ambiguous station positions "
+                    "withheld from the mapped 3-D objective and retained in QC; local observations were not changed."
+                )
     frame = qc[qc["use_dc"]].copy().reset_index(drop=True)
     if frame.empty:
         raise ValueError("No valid DC readings after QC")
@@ -438,7 +474,11 @@ def _invert_lines_3d(
         doi_index=doi if np.isfinite(doi).any() else None,
         doi_threshold=settings.doi_threshold,
         level_unit="mV/V",
-        model_support={"chargeability": electrical_model_support(support_metadata)},
+        model_support={
+            "chargeability": electrical_model_support(
+                {**support_metadata, "scope": IP3D_SCOPE, "lines": line_facts}
+            )
+        },
     )
 
     # ------------------------------------------------------------------ depth slices

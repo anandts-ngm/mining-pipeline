@@ -22,6 +22,7 @@ import numpy as np
 from mining_pipeline.core.geology.geological_model import CAVEAT as CAVEAT_GEO
 from mining_pipeline.core.ip import CAVEAT as CAVEAT_IP
 from mining_pipeline.core.ip import POLE_POLE_DEPTH_FRACTION
+from mining_pipeline.core.ip.model_support import electrical_model_support
 from mining_pipeline.core.magnetics import bodies as iso_bodies
 from mining_pipeline.core.magnetics import euler as euler_module
 from mining_pipeline.core.magnetics import sections as section_module
@@ -1429,6 +1430,7 @@ def _ip_model_page(
             atlas._colour_bar(bar_x, bottom + 6, top - bottom - 28, SPECTRUM, vmin, vmax, units)
         )
     zones = line.zones if line.zones is not None else None
+    support = electrical_model_support(meta)
     notes = [
         f"Line {line.line_id}: chainage along the line (m) and elevation (m RL); vertical exaggeration "
         f"{(sy / sx) if sx else 1.0:.1f}x. Resistivity inverted first, then chargeability with resistivity fixed. "
@@ -1444,6 +1446,7 @@ def _ip_model_page(
         else "Black modeled surface unavailable: saved cell depths are absent or nonfinite; "
         "zone depth envelopes are not plotted. Grey squares: survey station elevations.",
         "Red: proposed scout holes within 150 m of the line; dark magenta: historical holes.",
+        f"Spatial decision support: {support.decision_use}. {support.decision_basis}",
         CAVEAT_IP,
     ]
     _notes(content, column_x, 520.0, notes, width=46, size=5.8)
