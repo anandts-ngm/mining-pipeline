@@ -23,10 +23,29 @@ def normalize_table(
         suffix = source.suffix.casefold()
         crs = None
         geometry_column = None
+        identifiers = [declaration[key] for key in ("sample_id", "hole_id") if key in declaration]
+        converters = {
+            name: lambda value: str(value) if value != "" else None for name in identifiers
+        }
         if suffix == ".csv":
-            frame = pd.read_csv(source)
+            frame = pd.read_csv(source, converters=converters)
         elif suffix in {".xlsx", ".xls"}:
-            frame = pd.read_excel(source, sheet_name=declaration.get("sheet", 0))
+            sheet = declaration.get("sheet", 0)
+            with pd.ExcelFile(source) as workbook:
+                frame = workbook.parse(sheet_name=sheet)
+                if identifiers:
+                    # Excel NA parsing also runs after converters. Read identifiers
+                    # without that policy while measurements retain pandas' behavior.
+                    lexical = workbook.parse(
+                        sheet_name=sheet,
+                        usecols=lambda name: name in identifiers,
+                        keep_default_na=False,
+                        dtype=str,
+                    )
+                    for name in lexical:
+                        frame[name] = lexical[name].map(
+                            lambda value: value if value != "" else None
+                        )
         elif suffix in {".gpkg", ".shp"}:
             import geopandas as gpd
 
@@ -39,7 +58,6 @@ def normalize_table(
                 frame[geometry_column] = geometry
         else:
             raise ValueError(f"unsupported declared table format: {suffix}")
-        identifiers = [declaration[key] for key in ("sample_id", "hole_id") if key in declaration]
         spreadsheet_fields(frame, identifiers)
         return {"records": frame}, {
             "declaration": declaration,
