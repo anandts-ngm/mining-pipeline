@@ -41,6 +41,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     import geopandas as gpd
     import pandas as pd
 
+    from mining_pipeline.core.drilling.historical_workings import ConfiguredHistoricalSources
+
 PROPOSAL_SUFFIX = "_Phase11_Magnetic_Followup_Proposal_v01"
 TRENCH_LAYER = "proposed_trench"
 COLLAR_LAYER = "proposed_collar"
@@ -1278,6 +1280,7 @@ def run_followup(
     link_external_context: bool = True,
     source_root=None,
     previous_exploration_root: Path | None = None,
+    historical_source_selection: ConfiguredHistoricalSources | None = None,
     ip_station_options: dict | None = None,
 ) -> tuple[FollowupProposal, tuple[Path, ...]]:
     """Propose, then refresh the campaign's atlas and QGIS project so both carry the proposal.
@@ -1346,10 +1349,19 @@ def run_followup(
         fallback_elevation=float("nan"),
         vertical_offset_m=bodies.campaign_dem_vertical_offset(campaign_dir),
     )
-    historical_roots = [r for r in (*source_roots, previous_exploration_root) if r is not None]
-    if historical_roots:
-        from mining_pipeline.core.drilling import historical_workings
+    from mining_pipeline.core.drilling import historical_workings
 
+    selection = historical_source_selection or historical_workings.ConfiguredHistoricalSources(
+        (), (), ()
+    )
+    historical_roots = sorted(
+        {
+            Path(r)
+            for r in (*source_roots, previous_exploration_root, *selection.roots)
+            if r is not None
+        }
+    )
+    if historical_roots or selection.records or selection.diagnostics:
         historical = historical_workings.build_historical_workings(
             [Path(r) for r in historical_roots],
             campaign_dir,
@@ -1357,6 +1369,8 @@ def run_followup(
             target_epsg=epsg,
             terrain_of=terrain,
             extent_xy=_campaign_block(campaign_dir, prefix),
+            registered_sources=selection.records,
+            source_diagnostics=selection.diagnostics,
         )
         if historical is not None:
             outputs.extend(historical.outputs)

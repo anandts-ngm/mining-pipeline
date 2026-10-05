@@ -794,7 +794,7 @@ def magnetics_process(
             ),
             induced_magnetization_supported=induced_magnetization,
             atlas_context=magnetic_atlas.resolve_atlas_context_for_config(cfg, register),
-            previous_exploration_root=_previous_exploration_root(cfg),
+            historical_source_selection=_historical_sources(cfg),
         )
     except (MagneticCampaignError, OSError, ValueError) as exc:
         typer.secho(str(exc), fg="red", err=True)
@@ -828,14 +828,10 @@ def _ground_coverage_frames(campaign_dir: Path, prefix: str):
     return frames[0], frames[1]
 
 
-def _previous_exploration_root(cfg) -> Path | None:
-    """The licence's previous-exploration folder in the raw archive, when it has one."""
+def _historical_sources(cfg):
+    from mining_pipeline.core.drilling.historical_workings import configured_historical_sources
 
-    try:
-        candidate = Path(cfg.raw_root) / "07_Previous_Exploration"
-    except (TypeError, ValueError, AttributeError):
-        return None
-    return candidate if candidate.is_dir() else None
+    return configured_historical_sources(cfg)
 
 
 @magnetics_app.command("refresh-inversions")
@@ -1064,9 +1060,8 @@ def magnetics_bodies(
             from mining_pipeline.core.drilling import historical_workings
             from mining_pipeline.core.geology import geological_model
 
-            historical_roots = [
-                r for r in (*cfg.phase11_magnetic_roots, _previous_exploration_root(cfg)) if r
-            ]
+            selection = _historical_sources(cfg)
+            historical_roots = sorted({*cfg.phase11_magnetic_roots, *selection.roots})
             historical = (
                 historical_workings.build_historical_workings(
                     historical_roots,
@@ -1080,8 +1075,10 @@ def magnetics_bodies(
                         fallback_elevation=bodies.surface_elevation_for(records),
                         vertical_offset_m=bodies.campaign_dem_vertical_offset(Path(deliverables)),
                     ),
+                    registered_sources=selection.records,
+                    source_diagnostics=selection.diagnostics,
                 )
-                if historical_roots
+                if historical_roots or selection.records or selection.diagnostics
                 else historical_workings.load_historical_workings(Path(deliverables), prefix)
             )
             if historical is not None:
@@ -1111,7 +1108,7 @@ def magnetics_bodies(
                     context=context,
                     source_root=cfg.phase11_magnetic_roots or None,
                     ip_station_options=cfg.ip_survey.station_options(),
-                    previous_exploration_root=_previous_exploration_root(cfg),
+                    historical_source_selection=selection,
                 )
                 outputs.extend(refreshed)
             else:
@@ -1326,7 +1323,7 @@ def magnetics_followup(
             settings=settings,
             source_root=cfg.phase11_magnetic_roots or None,
             ip_station_options=cfg.ip_survey.station_options(),
-            previous_exploration_root=_previous_exploration_root(cfg),
+            historical_source_selection=_historical_sources(cfg),
         )
     except (MagneticCampaignError, OSError, ValueError) as exc:
         typer.secho(str(exc), fg="red", err=True)

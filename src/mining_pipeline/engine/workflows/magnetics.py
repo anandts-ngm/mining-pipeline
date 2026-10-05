@@ -57,6 +57,7 @@ def process_campaign(
     atlas_context=None,
     link_external_context: bool = True,
     previous_exploration_root: Path | None = None,
+    historical_source_selection: historical_workings.ConfiguredHistoricalSources | None = None,
     ip_station_options: dict | None = None,
 ) -> CampaignResult:
     """Process a magnetic campaign into ``output_dir``.
@@ -409,6 +410,7 @@ def process_campaign(
         terrain_of=terrain_of,
         state=state,
         extent_xy=magnetic_atlas.grid_extent(grids["residual_tmi"].shape, transform),
+        historical_source_selection=historical_source_selection,
     )
     ip_support = _ip_line_support(
         roots,
@@ -1734,7 +1736,15 @@ def _ip_line_support(
 
 
 def _historical_support(
-    roots, output_dir, *, data_prefix, target_epsg, terrain_of, state, extent_xy=None
+    roots,
+    output_dir,
+    *,
+    data_prefix,
+    target_epsg,
+    terrain_of,
+    state,
+    extent_xy=None,
+    historical_source_selection: historical_workings.ConfiguredHistoricalSources | None = None,
 ):
     """Previous exploration (collars, trenches, pits, report maps) joined into the folder.
 
@@ -1742,13 +1752,19 @@ def _historical_support(
     in the metrics, drawn in the scene, the sheets and the project, scored nowhere.
     """
 
+    selection = historical_source_selection or historical_workings.ConfiguredHistoricalSources(
+        (), (), ()
+    )
+    state.gaps.extend(item for item in selection.diagnostics if item not in state.gaps)
     support = historical_workings.build_historical_workings(
-        [Path(root) for root in roots if root is not None],
+        sorted({Path(root) for root in (*roots, *selection.roots) if root is not None}),
         output_dir,
         data_prefix=data_prefix,
         target_epsg=target_epsg,
         terrain_of=terrain_of,
         extent_xy=extent_xy,
+        registered_sources=selection.records,
+        source_diagnostics=selection.diagnostics,
     )
     if support is not None:
         summary = support.summary()
