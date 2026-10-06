@@ -25,6 +25,8 @@ from mining_pipeline.core.magnetics.processing import (
 
 def _two_block_survey(epsg: int = 32649):
     """Six N-S lines in two 3-line blocks 200 m apart: B01 at E 500000-500100, B02 at E 500300-500400."""
+    import geopandas as gpd
+
     inverse = Transformer.from_crs(epsg, 4326, always_xy=True)
     gps: dict[str, pd.DataFrame] = {}
     points = []
@@ -53,7 +55,11 @@ def _two_block_survey(epsg: int = 32649):
     observations["tmi_residual_nt"] = 40.0 * np.sin(
         observations["northing_m"] / 250.0
     ) + 5.0 * np.cos(observations["easting_m"] / 40.0)
-    return gps, observations
+    return gps, gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        observations,
+        geometry=gpd.points_from_xy(observations.easting_m, observations.northing_m),
+        crs=epsg,
+    )
 
 
 def test_block_outside_licence_is_a_gap_and_gridding_skips_it():

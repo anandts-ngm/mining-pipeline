@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import tempfile
@@ -15,7 +16,9 @@ from mining_pipeline.core.terrain import drone_survey
 from mining_pipeline.products import pdf_map, qgis_project, report_docx
 
 
-def write_rasters(output_dir, data_prefix, target_epsg, grids, transform, settings, wmm):
+def write_rasters(
+    output_dir, data_prefix, target_epsg, grids, transform, settings, wmm, *, rtp_field_basis=()
+):
     import rasterio
 
     names = {
@@ -55,8 +58,14 @@ def write_rasters(output_dir, data_prefix, target_epsg, grids, transform, settin
                     wmm_date=wmm.date,
                     wmm_total_nt=f"{wmm.total_nt:.6f}",
                     wmm_declination_deg=f"{wmm.declination_deg:.8f}",
+                    wmm_declination_reference="geographic north",
                     wmm_inclination_deg=f"{wmm.inclination_deg:.8f}",
                 )
+                if key == "reduced_to_pole" and rtp_field_basis:
+                    dataset.update_tags(
+                        declination_reference="projected grid north",
+                        rtp_field_basis=json.dumps(rtp_field_basis, sort_keys=True),
+                    )
             if destination.exists():
                 destination.unlink()
             raster_writers.write_cog(

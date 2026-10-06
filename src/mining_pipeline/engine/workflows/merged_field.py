@@ -52,20 +52,92 @@ def _metric(metrics: dict, *names: str):
     return None
 
 
-def _declination_from_inversions(deliverables: Path) -> float | None:
-    """The inducing-field declination the inversions on this ground were built with.
-
-    The campaign manifest records the RTP inclination but not the declination, so the angle
-    comes from the same IGRF the inversion used - the campaign's own, not a second opinion.
-    """
-
+def _declination_candidates(deliverables: Path, metrics: dict):
+    for prefix in ("rtp_", "grid_rtp_"):
+        if metrics.get(prefix + "declination_deg") is not None:
+            yield (
+                "campaign metrics " + prefix,
+                {
+                    "declination_deg": metrics[prefix + "declination_deg"],
+                    "declination_reference": metrics.get(prefix + "declination_reference"),
+                    "crs": metrics.get(prefix + "crs"),
+                },
+            )
     for meta_path in sorted(
         (deliverables / "inversion").glob("block_*/*_Inversion_Metadata_*.json")
     ):
         inducing = json.loads(meta_path.read_text(encoding="utf-8")).get("inducing_field", {})
-        if inducing.get("declination_deg") is not None:
-            return float(inducing["declination_deg"])
-    return None
+        yield meta_path.relative_to(deliverables).as_posix(), inducing
+
+
+def _matching_grid_field(deliverables: Path, metrics: dict, raster_crs):
+    from pyproj import CRS
+
+    rejected = []
+    model_fields = []
+    invalid_model = False
+    for source, field in _declination_candidates(deliverables, metrics):
+        reason = None
+        if field.get("declination_reference") != "projected grid north":
+            reason = "declination has no explicit projected grid north reference"
+        elif raster_crs is None or not raster_crs.is_projected or not field.get("crs"):
+            reason = "declination or merged raster has no declared projected CRS"
+        else:
+            try:
+                matches = CRS(field["crs"]) == CRS(raster_crs)
+            except ValueError:
+                matches = False
+            if not matches:
+                reason = "declination CRS differs from the merged raster CRS"
+        try:
+            declination = float(field.get("declination_deg"))
+        except (ValueError, TypeError):
+            declination = float("nan")
+        if not np.isfinite(declination):
+            reason = "declination is not finite"
+        if field.get("grid_declination_deg") is not None:
+            try:
+                grid_alias = float(field["grid_declination_deg"])
+            except (ValueError, TypeError):
+                grid_alias = float("nan")
+            difference = (grid_alias - declination + 180.0) % 360.0 - 180.0
+            if not np.isfinite(grid_alias) or abs(difference) > 1e-7:
+                reason = "declination aliases disagree"
+        if reason is None:
+            candidate = {
+                **field,
+                "source": source,
+                "declination_deg": declination,
+                "crs": raster_crs.to_string(),
+                "rejected_sources": rejected,
+                "spatial_approximation": "Uniform direction from the selected recorded source; fields from other scopes are not combined",
+            }
+            if source.startswith("campaign metrics "):
+                return candidate, rejected
+            model_fields.append(candidate)
+        else:
+            rejected.append({"source": source, "reason": reason})
+            if not source.startswith("campaign metrics "):
+                invalid_model = True
+    if model_fields and not invalid_model:
+        baseline = model_fields[0]["declination_deg"]
+        differences = [
+            (candidate["declination_deg"] - baseline + 180.0) % 360.0 - 180.0
+            for candidate in model_fields
+        ]
+        if all(abs(difference) <= 1e-7 for difference in differences):
+            return {
+                **model_fields[0],
+                "consistent_sources": [candidate["source"] for candidate in model_fields],
+            }, rejected
+        rejected.extend(
+            {
+                "source": candidate["source"],
+                "reason": "scoped inducing directions disagree; no global field was declared",
+            }
+            for candidate in model_fields
+        )
+    return None, rejected
 
 
 def write_merged_field_derivatives(
@@ -91,9 +163,6 @@ def write_merged_field_derivatives(
     metrics = json.loads(manifest_path.read_text(encoding="utf-8")).get("metrics", {})
 
     inclination = _metric(metrics, "rtp_inclination_deg", "grid_rtp_inclination_deg")
-    declination = _metric(metrics, "rtp_declination_deg", "grid_rtp_declination_deg")
-    if declination is None:
-        declination = _declination_from_inversions(deliverables)
     rtp_supported = bool(
         _metric(metrics, "rtp_assumption_supported", "grid_rtp_assumption_supported")
     )
@@ -112,6 +181,24 @@ def write_merged_field_derivatives(
         transform, crs, nodata = reader.transform, reader.crs, reader.nodata
         spacing = float(abs(reader.res[0]))
         height, width = values.shape
+    field, rejected_fields = _matching_grid_field(deliverables, metrics, crs)
+    declination = field["declination_deg"] if field is not None else None
+    unavailable_reason = (
+        "; ".join(dict.fromkeys(item["reason"] for item in rejected_fields))
+        or "No recorded declination has an explicit grid north reference matching the merged raster CRS"
+        if field is None
+        else None
+    )
+    try:
+        inclination = float(inclination)
+    except (ValueError, TypeError):
+        inclination = None
+    if inclination is None or not np.isfinite(inclination) or abs(inclination) > 90:
+        unavailable_reason = (
+            "Recorded inducing-field inclination is missing or outside its finite domain"
+        )
+        declination = None
+        inclination = None
     easting = transform.c + (np.arange(width) + 0.5) * spacing
     northing = transform.f - (np.arange(height) + 0.5) * spacing
     # The derivative operators want the field increasing northwards; a GeoTIFF stores it the
@@ -135,7 +222,7 @@ def write_merged_field_derivatives(
         declination_deg=float(declination) if declination is not None else None,
     )
     if "reduced_to_pole" not in products:
-        log.info("reduced_to_pole: not computed - the campaign recorded no stable RTP angles")
+        log.info("reduced_to_pole: not computed - %s", unavailable_reason)
 
     written: list[tuple[str, Path, int]] = []
     for name, product in products.items():
@@ -153,9 +240,13 @@ def write_merged_field_derivatives(
         if name == "reduced_to_pole" and not rtp_supported:
             tags["RTP_CAVEAT"] = (
                 "reduction to the pole assumes the sources are magnetised along the inducing "
-                "field; the campaign records that assumption as NOT supported here, so read "
-                "this sheet beside the MVI remanent fraction"
+                "field; the campaign records that assumption as NOT supported here. Read this "
+                "sheet beside MVI direction and transverse-component diagnostics; these are "
+                "non-unique and do not separate induced and remanent magnetisation"
             )
+        if name == "reduced_to_pole":
+            tags["declination_reference"] = "projected grid north"
+            tags["rtp_field_basis"] = json.dumps(field, sort_keys=True)
         with rasterio.open(
             path,
             "w",
@@ -177,6 +268,11 @@ def write_merged_field_derivatives(
         log.info("%s: %s finite cells -> %s", name, f"{written[-1][2]:,}", path.name)
 
     document = output_dir / f"{prefix}_Derivatives.json"
+    if "reduced_to_pole" not in products:
+        stale_rtp = output_dir / f"{prefix}_reduced_to_pole_v01.tif"
+        if stale_rtp.resolve() == merged.resolve():
+            raise ValueError("the managed RTP output aliases the source residual field")
+        stale_rtp.unlink(missing_ok=True)
     document.write_text(
         json.dumps(
             {
@@ -191,6 +287,9 @@ def write_merged_field_derivatives(
                 "upward_continuations_m": list(upward_heights_m),
                 "rtp_inclination_deg": inclination,
                 "rtp_declination_deg": declination,
+                "rtp_field_basis": field,
+                "rtp_rejected_field_sources": rejected_fields,
+                "rtp_unavailable_reason": unavailable_reason,
                 "rtp_assumption_supported": rtp_supported,
                 "reduced_to_pole": "reduced_to_pole" in products,
                 "merge_metrics": {k: v for k, v in metrics.items() if k.startswith("merged_")},

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from mining_pipeline.core.interpretation import processed_geophysics
+from mining_pipeline.core.magnetics.field_basis import grid_declination
 from mining_pipeline.core.spatial import vector_io
 
 if TYPE_CHECKING:
@@ -949,7 +950,7 @@ def _coverage_layers(lines, boundary_union, settings):
     return coverage, gaps
 
 
-def _grid_products(observations, lines, coverage, wmm, settings):
+def _grid_products(observations, lines, coverage, wmm, settings, *, field_basis=None):
     import harmonica as hm
     import rasterio.features
     import xarray as xr
@@ -1035,6 +1036,11 @@ def _grid_products(observations, lines, coverage, wmm, settings):
         }
         block_mean = float(data.mean())
         padded = xrft.pad(data - block_mean, pad_width=pad_width)
+        field = grid_declination(
+            block, settings.target_epsg, true_declination=wmm.declination_deg, source_model="WMM"
+        )
+        if field_basis is not None:
+            field_basis.append({"block_id": str(block_id), **field["field_metadata"]})
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", category=FutureWarning, module=r"harmonica|xrft")
             rtp = (
@@ -1042,7 +1048,7 @@ def _grid_products(observations, lines, coverage, wmm, settings):
                     hm.reduction_to_pole(
                         padded,
                         inclination=wmm.inclination_deg,
-                        declination=wmm.declination_deg,
+                        declination=field["declination"],
                     ),
                     pad_width=pad_width,
                 )

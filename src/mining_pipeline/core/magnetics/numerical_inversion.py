@@ -27,6 +27,7 @@ from mining_pipeline.core.magnetics.depth_of_investigation import (
 from mining_pipeline.core.magnetics.depth_of_investigation import (
     estimate_scalar_doi,
 )
+from mining_pipeline.core.magnetics.field_basis import uniform_grid_field
 from mining_pipeline.core.magnetics.model_quality import fit_quality
 from mining_pipeline.core.magnetics.solvers import (
     _history as _history,
@@ -375,6 +376,7 @@ def run_inversions(
                     "observation_selection": prepared["selection"],
                     "observed_field": "levelled_nt with the selected median removed",
                     "inducing_field": {
+                        **prepared.get("field_metadata", {}),
                         "amplitude_nt": float(prepared["amplitude"]),
                         "inclination_deg": float(prepared["inclination"]),
                         "declination_deg": float(prepared["declination"]),
@@ -393,6 +395,8 @@ def run_inversions(
                     "body_absolute_levels_si": list(settings.body_absolute_levels_si),
                     "mvi_products": (
                         {
+                            "coordinate_axes": "x grid easting; y grid northing; z up",
+                            "declination_reference": "projected grid north",
                             "parallel_si": "signed projection of the magnetisation on the inducing field",
                             "perpendicular_si": "magnitude perpendicular to the inducing field",
                             "transverse_ratio": "perpendicular / |parallel| per cell, capped at 99; not a Koenigsberger ratio",
@@ -686,9 +690,7 @@ def _prepare(frame, settings: CampaignSettings):
         "observed": observed,
         "removed_median_nt": removed_median,
         "uncertainty": uncertainty,
-        "amplitude": float(selected["igrf_total_nt"].median()),
-        "inclination": float(selected["igrf_inclination_deg"].median()),
-        "declination": float(selected["igrf_declination_deg"].median()),
+        **uniform_grid_field(selected, settings.target_epsg),
         "selection": "evenly indexed across the ordered survey records",
     }
 
@@ -747,9 +749,7 @@ def _prepare_block_averaged(frame, settings: CampaignSettings):
         "observed": observed,
         "removed_median_nt": removed_median,
         "uncertainty": uncertainty,
-        "amplitude": float(frame["igrf_total_nt"].median()),
-        "inclination": float(frame["igrf_inclination_deg"].median()),
-        "declination": float(frame["igrf_declination_deg"].median()),
+        **uniform_grid_field(frame, settings.target_epsg),
         "selection": f"block averages on {bin_size:.1f} m bins ({int(counts.sum())} readings)"
         + (
             f"; widened from the {cell:.1f} m mesh cell to stay within {cap} observations"
@@ -885,6 +885,9 @@ def _write_model(mesh, active, models, path: Path, epsg: int):
         full[name] = array
     vtk = mesh.to_vtk(models=full).cast_to_unstructured_grid()
     vtk.field_data["crs_epsg"] = np.array([epsg], dtype=np.int32)
+    if "magnetization_declination_deg" in models:
+        vtk.field_data["magnetization_coordinate_axes"] = ["x grid easting; y grid northing; z up"]
+        vtk.field_data["magnetization_declination_reference"] = ["projected grid north"]
     vtk.save(path)
     return path
 

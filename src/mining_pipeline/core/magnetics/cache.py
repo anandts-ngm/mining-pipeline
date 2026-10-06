@@ -134,6 +134,7 @@ def prepared_digest(prepared, resolution, depth, geometry):
         digest.update(str(values.shape).encode())
         digest.update(values.tobytes())
     digest.update(np.asarray([*resolution, depth], dtype="<f8").tobytes())
+    digest.update(json.dumps(prepared.get("field_metadata", {}), sort_keys=True).encode())
     if geometry is not None:
         digest.update(geometry.normalize().wkb)
     return digest.hexdigest()

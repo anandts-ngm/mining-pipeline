@@ -119,9 +119,19 @@ def run_magnetic_trial(
         frames_10hz, gps_frames, lines, observations, target_epsg, settings
     )
     coverage, gaps = processing._coverage_layers(lines, boundary_union, settings)
-    grids, transform = processing._grid_products(observations, lines, coverage, wmm, settings)
+    field_basis = []
+    grids, transform = processing._grid_products(
+        observations, lines, coverage, wmm, settings, field_basis=field_basis
+    )
     rasters = magnetic_trial.write_rasters(
-        output_dir, data_prefix, target_epsg, grids, transform, settings, wmm
+        output_dir,
+        data_prefix,
+        target_epsg,
+        grids,
+        transform,
+        settings,
+        wmm,
+        rtp_field_basis=field_basis,
     )
 
     source_rows = processing._source_rows(native_files, exports_10hz, exports_100hz, converter)
@@ -197,6 +207,7 @@ def run_magnetic_trial(
         "source_files": source_rows,
         "parameters": asdict(settings),
         "wmm": asdict(wmm),
+        "rtp_field_basis": field_basis,
         "counts": {
             "native_files": len(native_files),
             "production_lines": len(lines),

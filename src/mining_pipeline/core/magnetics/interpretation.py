@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
+from mining_pipeline.core.magnetics.field_basis import grid_declination
 
 
 def derivative_products(
@@ -141,6 +142,7 @@ def build_interpretation_grids(
     prediction_height = _prediction_height(observations)
     cv_rows: list[dict[str, float | str | int]] = []
     parameter_selection = []
+    field_basis = []
     skipped_blocks: list[str] = []
     gridded_blocks = 0
     for block_id, block_lines in lines.groupby("block_id"):
@@ -185,15 +187,16 @@ def build_interpretation_grids(
             coords={"northing": block_y, "easting": block_x},
             dims=("northing", "easting"),
         )
+        field = grid_declination(block, settings.target_epsg) if rtp_computed else None
+        if field is not None:
+            field_basis.append({"block_id": str(block_id), **field["field_metadata"]})
         products = derivative_products(
             data,
             upward_heights_m=settings.upward_continuations_m,
             inclination_deg=(
                 float(block["igrf_inclination_deg"].median()) if rtp_computed else None
             ),
-            declination_deg=(
-                float(block["igrf_declination_deg"].median()) if rtp_computed else None
-            ),
+            declination_deg=field["declination"] if field is not None else None,
         )
         geometry = block_outline(coverage, block_id)
         block_transform = Affine(
@@ -236,6 +239,7 @@ def build_interpretation_grids(
     metrics["rtp_computed"] = bool(rtp_computed)
     metrics["rtp_inclination_deg"] = inclination_median
     metrics["rtp_assumption_supported"] = bool(induced_magnetization_supported)
+    metrics["rtp_field_basis"] = json.dumps(field_basis, sort_keys=True)
     metrics["blocks_gridded"] = gridded_blocks
     metrics["blocks_too_thin_to_grid"] = len(skipped_blocks)
     if skipped_blocks:

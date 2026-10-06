@@ -56,6 +56,14 @@ def write_rasters(output_dir, prefix, epsg, grids, transform, state, settings):
                     ),
                     dem_vertical_offset_m=str(state.metrics.get("dem_vertical_offset_m", 0.0)),
                 )
+                if name == "reduced_to_pole" and state.metrics.get("rtp_field_basis"):
+                    dataset.update_tags(
+                        declination_reference="projected grid north",
+                        rtp_field_basis=state.metrics["rtp_field_basis"],
+                        induced_magnetization_supported=str(
+                            state.metrics.get("rtp_assumption_supported", False)
+                        ).lower(),
+                    )
             destination.unlink(missing_ok=True)
             raster_writers.write_cog(
                 plain,
@@ -108,6 +116,14 @@ def write_ground_rasters(output_dir, prefix, epsg, ground, settings):
                         "upward-positive" if name == "first_vertical_derivative" else ""
                     ),
                 )
+                if name == "reduced_to_pole" and ground.metrics.get("grid_rtp_field_basis"):
+                    dataset.update_tags(
+                        declination_reference="projected grid north",
+                        rtp_field_basis=ground.metrics["grid_rtp_field_basis"],
+                        induced_magnetization_supported=str(
+                            ground.metrics.get("grid_rtp_assumption_supported", False)
+                        ).lower(),
+                    )
             destination.unlink(missing_ok=True)
             raster_writers.write_cog(
                 plain,
