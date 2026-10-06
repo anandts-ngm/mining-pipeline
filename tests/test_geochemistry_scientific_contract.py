@@ -131,7 +131,7 @@ def test_only_nonfinite_or_negative_vendor_errors_do_not_establish_reported_unce
     assert data.frame("results").reported_error.iloc[:2].tolist() == [float("inf"), -1]
 
 
-def test_processed_richest_sheet_preserves_header_offset_and_blank_source_row(tmp_path):
+def test_processed_richest_sheet_keeps_source_numbering_across_a_blank_row(tmp_path):
     source = tmp_path / "screening.xlsx"
     with pd.ExcelWriter(source) as writer:
         pd.DataFrame({"Notes": ["summary"]}).to_excel(writer, sheet_name="Summary", index=False)
@@ -144,10 +144,10 @@ def test_processed_richest_sheet_preserves_header_offset_and_blank_source_row(tm
         ).to_excel(writer, sheet_name="All_classified", startrow=3, index=False)
     data = normalization.normalize_pxrf(source, cache_root=tmp_path / "cache")
     readings = data.frame("readings")
-    assert readings.source_sheet.tolist() == ["All_classified"] * 3
-    assert readings.source_record.tolist() == [5, 6, 7]
-    assert readings.loc[readings.sample_code.notna(), "source_record"].tolist() == [5, 7]
-    assert data.frame("results").source_record.tolist() == [5, 6, 7]
+    assert readings.source_sheet.tolist() == ["All_classified"] * 2
+    assert readings.source_record.tolist() == [5, 7]
+    assert readings.sample_code.tolist() == ["A", "B"]
+    assert data.frame("results").source_record.tolist() == [5, 7]
     contract = normalization.pxrf_scientific_contract(data)
     assert contract.quantities[0].uncertainty.kind == "unrecorded"
 

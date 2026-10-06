@@ -46,7 +46,7 @@ def test_numeric_nondetect_qualifier_preserves_the_reported_limit(tmp_path, dial
     frame = (
         pd.DataFrame({"Cu Concentration": values, "Cu Error1s": [10.0] * 5})
         if dialect == "raw"
-        else pd.DataFrame({"Cu_ppm": values})
+        else pd.DataFrame({"Sample_ID": [f"S{i}" for i in range(5)], "Cu_ppm": values})
     )
     frame.to_csv(source, index=False)
     reader = pxrf.read_vanta_export if dialect == "raw" else pxrf.read_screening_workbook

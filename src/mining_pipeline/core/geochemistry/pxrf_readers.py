@@ -48,9 +48,20 @@ _SOURCE_SHEET = "__geochemistry_source_sheet"
 
 
 def _source_frame(frame, sheet: str | int, header: int = 0, *, records=None):
+    import pandas as pd
+
     if {_SOURCE_ROW, _SOURCE_SHEET}.intersection(frame.columns):
         raise PXRFError("source contains reserved geochemistry locator columns")
-    frame[_SOURCE_ROW] = records if records is not None else frame.index + header + 2
+    original_records = pd.Series(records, index=frame.index) if records is not None else None
+    blank = frame.isna() | frame.apply(
+        lambda column: column.astype("string").str.strip().eq("").fillna(False)
+    )
+    frame = frame.loc[~blank.all(axis=1)].copy()
+    frame[_SOURCE_ROW] = (
+        original_records.loc[frame.index]
+        if original_records is not None
+        else frame.index + header + 2
+    )
     frame[_SOURCE_SHEET] = str(sheet)
     return frame
 
