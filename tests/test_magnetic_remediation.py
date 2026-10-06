@@ -13,13 +13,13 @@ import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import Point
 
+from mining_pipeline.core.body_model_support import body_model_support
 from mining_pipeline.core.magnetics.contracts import (
     CampaignInputs,
     CampaignSettings,
     MagneticCampaignError,
 )
 from mining_pipeline.core.magnetics.corrections import parse_base_files
-from mining_pipeline.core.magnetics.model_quality import body_model_support
 from mining_pipeline.core.magnetics.normalization import normalize_campaign
 from mining_pipeline.products import magnetic_followup as followup
 from mining_pipeline.products.magnetics import write_ground_rasters

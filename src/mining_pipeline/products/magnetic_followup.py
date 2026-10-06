@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from mining_pipeline.core.body_model_support import body_model_support
 from mining_pipeline.core.drilling.followup_geometry import (
     MeshIntersection,
     mesh_intervals,
@@ -32,7 +33,6 @@ from mining_pipeline.core.drilling.followup_geometry import (
 )
 from mining_pipeline.core.interpretation import followup_planning
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
-from mining_pipeline.core.magnetics.model_quality import body_model_support
 from mining_pipeline.core.model_support import ModelSupport
 from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.products import pdf_map

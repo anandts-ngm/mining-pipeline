@@ -108,6 +108,26 @@ def test_numerical_dependencies_exclude_presentation_but_include_solvers():
         assert seed.rsplit(".", 1)[0] + ".solvers" in modules
 
 
+def test_magnetic_fit_dependencies_exclude_electrical_mapping():
+    modules = {
+        record.module
+        for record in static_dependency_records(("mining_pipeline.core.magnetics.model_quality",))
+    }
+
+    assert "mining_pipeline.core.ip.model_support" not in modules
+    assert "mining_pipeline.core.ip.survey" not in modules
+
+
+def test_body_products_keep_electrical_station_qualification_dependencies():
+    modules = {
+        record.module
+        for record in static_dependency_records(("mining_pipeline.products.magnetic_inversion",))
+    }
+
+    assert "mining_pipeline.core.ip.model_support" in modules
+    assert "mining_pipeline.core.ip.survey" in modules
+
+
 def test_named_lazy_export_is_included_only_when_imported(tmp_path):
     root = tmp_path / "example_pkg"
     root.mkdir()

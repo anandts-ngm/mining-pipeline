@@ -24,9 +24,9 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.body_model_support import body_model_support
 from mining_pipeline.core.magnetics import units
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
-from mining_pipeline.core.magnetics.model_quality import body_model_support
 from mining_pipeline.core.model_support import ModelSupport
 from mining_pipeline.core.spatial.model_surfaces import (
     read_surface,

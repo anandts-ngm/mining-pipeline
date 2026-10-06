@@ -9,8 +9,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from mining_pipeline.core.body_model_support import body_model_support
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
-from mining_pipeline.core.magnetics.model_quality import body_model_support
 from mining_pipeline.core.magnetics.numerical_inversion import _full_model, _terrain_values
 from mining_pipeline.core.output_profile import OutputProfile
 
