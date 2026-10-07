@@ -5,6 +5,7 @@ from __future__ import annotations
 import zlib
 
 import pytest
+from pypdf import PdfReader
 
 from mining_pipeline.products import target_report
 
@@ -194,12 +195,13 @@ def test_report_keeps_an_unassessed_body_inspectable_with_explicit_qualification
     assert "Unassessed qualification" in _text(result.path)
 
 
-def test_a_target_no_ip_line_crosses_says_coverage_not_absence_of_metal(tmp_path):
+def test_empty_positive_overlap_leaves_legacy_model_coverage_unrecorded(tmp_path):
     result = target_report.write_target_report(
         tmp_path / "targets.pdf", title="T", subtitle="S", bodies=[BODY], overlaps=[]
     )
 
-    assert "absence of coverage, not a negative result" in _text(result.path)
+    assert "IP model coverage is unrecorded" in _text(result.path)
+    assert "No inverted IP line crosses this body" not in _text(result.path)
 
 
 def test_an_area_with_nothing_still_produces_a_report(tmp_path):
@@ -213,7 +215,8 @@ def test_an_area_with_nothing_still_produces_a_report(tmp_path):
     assert result.bodies == 0 and result.detail_sheets == ()
     body = _text(result.path)
     assert "No interpreted body meets the reporting threshold." in body
-    assert "No inverted IP line covers this area." in body
+    assert "No positive IP zone is reported" in body
+    assert "IP model coverage is unrecorded" in body
 
 
 def test_a_detail_sheet_is_written_for_each_target_up_to_the_limit(tmp_path):
@@ -228,7 +231,7 @@ def test_a_detail_sheet_is_written_for_each_target_up_to_the_limit(tmp_path):
     # Largest first, so the three detail sheets are the three largest bodies.
     assert result.detail_sheets == ("T05", "T04", "T03")
     # cover + register + three detail sheets + IP zones + map picks + overlap + basis
-    assert result.pages == 1 + 1 + 3 + 1 + 1 + 1 + 1
+    assert result.pages >= 1 + 1 + 3 + 1 + 1 + 1 + 1
 
 
 def test_the_two_standing_limits_appear_whatever_the_area_holds(tmp_path):
@@ -312,7 +315,10 @@ def test_a_body_that_merges_at_the_looser_threshold_is_flagged_as_unresolved(tmp
     body = _text(result.path)
     assert "Not separable at this threshold" in body
     assert "merges with the ground around it" in body
-    assert "should be read as unresolved rather than as a range" in body
+    visible = " ".join(
+        " ".join(page.extract_text().split()) for page in PdfReader(result.path).pages
+    )
+    assert "should be read as unresolved rather than as a range" in visible
 
 
 def test_a_body_with_a_tight_band_carries_no_such_flag(tmp_path):

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import math
 import textwrap
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -170,6 +170,139 @@ def _wrapped(content: list[str], x: float, y: float, text: str, *, width: int, s
     return y
 
 
+class PageFlow:
+    """Keep text and rows above the footer, repeating headings on continuation pages."""
+
+    def __init__(
+        self,
+        header: Callable[[int], list[str]],
+        first_page: int,
+        heading: str,
+        *,
+        columns: Sequence[tuple[str, float]] = (),
+        intro: str = "",
+        content: list[str] | None = None,
+        y: float | None = None,
+    ) -> None:
+        self.header = header
+        self.first_page = first_page
+        self.heading = heading
+        self.columns = columns
+        self.intro = intro
+        self.completed: list[pdf_map.PdfPage] = []
+        self.content: list[str] = []
+        self.y = 494.0
+        self._start()
+        if content is not None:
+            self.content = content
+        if y is not None:
+            self.y = y
+
+    def _start(self) -> None:
+        self.content = self.header(self.first_page + len(self.completed))
+        if self.heading:
+            self.content.append(pdf_map.pdf_text(48, 516, self.heading, 11))
+        self.y = 494.0
+        if self.intro:
+            self.text(self.intro, size=7.5, gap=6)
+        if self.columns:
+            for heading, x in self.columns:
+                self.content.append(pdf_map.pdf_text(x, self.y, heading, 7.5))
+            _rule(self.content, self.y - 5)
+            self.y -= 18
+
+    def ensure(self, height: float) -> None:
+        if self.y - height < 70:
+            self.completed.append(pdf_map.PdfPage(content="\n".join(self.content)))
+            self._start()
+
+    def text(
+        self, text: str, *, x: float = 48, width: int = 150, size: float = 8, gap: float = 4
+    ) -> None:
+        for paragraph in str(text).splitlines() or [""]:
+            for line in textwrap.wrap(paragraph, width) or [""]:
+                self.ensure(size * 1.45)
+                self.content.append(pdf_map.pdf_text(x, self.y, line, size))
+                self.y -= size * 1.45
+        self.y -= gap
+
+    def labelled(self, label: str, text: str) -> None:
+        self.ensure(18)
+        self.content.append(pdf_map.pdf_text(48, self.y, label, 9))
+        self.text(text, x=190, width=104, size=7.5, gap=6)
+
+    def row(self, values: Sequence[str], *, size: float = 6.8) -> None:
+        wrapped = []
+        for index, ((_heading, x), value) in enumerate(zip(self.columns, values, strict=True)):
+            right = self.columns[index + 1][1] if index + 1 < len(self.columns) else 804
+            width = max(1, int((right - x - 5) / (size * 0.56)))
+            wrapped.append(textwrap.wrap(str(value), width) or [""])
+        for line_number in range(max(map(len, wrapped))):
+            self.ensure(15)
+            for (_heading, x), lines in zip(self.columns, wrapped, strict=True):
+                if line_number < len(lines):
+                    self.content.append(pdf_map.pdf_text(x, self.y, lines[line_number], size))
+            self.y -= 15
+
+    def pages(self) -> list[pdf_map.PdfPage]:
+        return [*self.completed, pdf_map.PdfPage(content="\n".join(self.content))]
+
+
+def ip_coverage_lines(processing: Mapping[str, Any] | None) -> list[str]:
+    """Describe processing and local support without inferring field acquisition."""
+    if processing is None or processing.get("status") == "unrecorded":
+        return [
+            "IP model coverage is unrecorded in this legacy document. Empty positive zones or "
+            "overlaps do not establish absence of a field survey or model coverage."
+        ]
+    lines = list(processing.get("lines", []))
+    if not lines:
+        return [
+            "IP inversion outputs are unavailable for this scope; model coverage cannot be "
+            "assessed. This does not establish whether a field survey took place."
+        ]
+    return [_ip_line_statement(line) for line in lines]
+
+
+def _ip_line_statement(line: Mapping[str, Any]) -> str:
+    identifier = str(line.get("line_id") or "IP")
+    if line.get("processing_status") != "loaded":
+        status = "unrecorded" if line.get("processing_status") == "unrecorded" else "unavailable"
+        return (
+            f"IP line {identifier}: inversion coverage is {status}; this does not establish "
+            "whether a field survey took place."
+        )
+    finite = int(line.get("finite_model_cells") or 0)
+    supported = int(line.get("supported_model_cells") or 0)
+    if line.get("decision_use") == "diagnostic_only":
+        outcome = "diagnostic only; no decision corroboration"
+    elif not supported:
+        outcome = "local IP depth support is unassessed or unsupported; no decision corroboration"
+    elif line.get("positive_status") == "below_threshold":
+        outcome = "supported model cells are below the stored positive threshold"
+    else:
+        outcome = f"{int(line.get('positive_zone_count') or 0)} extracted positive zone(s)"
+    bracket = line.get("threshold_bracket_mv_v")
+    band = (
+        f"{_number(bracket[0], 2)}-{_number(bracket[1], 2)}"
+        if isinstance(bracket, list | tuple) and len(bracket) == 2
+        else "unrecorded"
+    )
+    geometry = (
+        "Model georeference or cell resolution is incomplete; spatial coverage is unassessed. "
+        if line.get("model_geometry_status") == "incomplete"
+        else ""
+    )
+    return (
+        f"IP line {identifier}: loaded {finite} finite model cell(s), {supported} locally "
+        f"supported; {outcome}. Threshold {_number(line.get('threshold_mv_v'), 2)} mV/V "
+        f"(bracket {band}); "
+        f"CRS {line.get('crs') or 'unrecorded'}; vertical datum {line.get('vertical_datum') or 'unrecorded'}. "
+        f"{geometry}"
+        f"{line.get('decision_basis') or ''}"
+    )
+
+
 def _number(value: Any, digits: int = 0, *, unit: str = "") -> str:
     """A value, or a dash. Never a zero standing in for a missing measurement."""
 
@@ -231,7 +364,7 @@ def _merge_ratio(row: Mapping[str, Any]) -> float | None:
     return ratio if ratio >= MERGE_RATIO else None
 
 
-def _cover_page(title: str, subtitle: str, summary: Sequence[str]) -> pdf_map.PdfPage:
+def _cover_pages(title: str, subtitle: str, summary: Sequence[str]) -> list[pdf_map.PdfPage]:
     """What this report gives, what it cannot, and what all of it is."""
 
     content = _header(title, subtitle, 1)
@@ -267,10 +400,16 @@ def _cover_page(title: str, subtitle: str, summary: Sequence[str]) -> pdf_map.Pd
     )
     _wrapped(content, 60, boxed - 38, KEY_POINT, width=140, size=8.5)
 
-    y3 = boxed - height - 20
+    flow = PageFlow(
+        lambda number: _header(title, subtitle, number),
+        1,
+        "Summary - continued",
+        content=content,
+        y=boxed - height - 20,
+    )
     for line in summary:
-        y3 = _wrapped(content, 48, y3, line, width=150, size=8.5) - 2
-    return pdf_map.PdfPage(content="\n".join(content))
+        flow.text(line, size=8.5, gap=2)
+    return flow.pages()
 
 
 #: Column layout of the register table: (heading, x, width in characters).
@@ -359,13 +498,14 @@ def _register_pages(
     return pages
 
 
-def _detail_page(
+def _detail_pages(
     title: str,
     subtitle: str,
     row: Mapping[str, Any],
     page_number: int,
     overlaps: Sequence[Mapping[str, Any]],
-) -> pdf_map.PdfPage:
+    ip_processing: Mapping[str, Any] | None,
+) -> list[pdf_map.PdfPage]:
     """One target in full, laid out as a geologist would write it down."""
 
     content = _header(title, subtitle, page_number)
@@ -427,43 +567,40 @@ def _detail_page(
         content.append(pdf_map.pdf_text(560, y, value, 8))
         y -= 15
 
-    y = 300.0
-    _rule(content, y + 12)
-    content.append(pdf_map.pdf_text(48, y, "Peak and mean value", 9))
-    content.append(
-        pdf_map.pdf_text(
-            190,
-            y,
-            f"max {_number(row.get('value_max'), 4)} / mean {_number(row.get('value_mean'), 4)} "
-            f"{row.get('unit', '')}  ({row.get('quantity', '')})",
-            8,
-        )
+    _rule(content, 312)
+    flow = PageFlow(
+        lambda number: _header(title, subtitle, number),
+        page_number,
+        f"{target_id} - detail continued",
+        content=content,
+        y=300,
     )
-    y -= 18
-    content.append(pdf_map.pdf_text(48, y, "Where the body ends", 9))
-    y = _wrapped(content, 190, y, str(row.get("level_basis") or "-"), width=104, size=7.5)
-    y -= 6
-    content.append(pdf_map.pdf_text(48, y, "Band basis", 9))
-    y = _wrapped(content, 190, y, str(row.get("band_basis") or "-"), width=104, size=7.5)
-    y -= 6
+    flow.labelled(
+        "Peak and mean value",
+        f"max {_number(row.get('value_max'), 4)} / mean {_number(row.get('value_mean'), 4)} "
+        f"{row.get('unit', '')}  ({row.get('quantity', '')})",
+    )
+    flow.labelled("Where the body ends", str(row.get("level_basis") or "-"))
+    flow.labelled("Band basis", str(row.get("band_basis") or "-"))
 
     mine = [item for item in overlaps if item.get("volume_target_id") == target_id]
-    content.append(pdf_map.pdf_text(48, y, "IP agreement", 9))
-    if not mine:
-        y = _wrapped(
-            content,
-            190,
-            y,
-            "No inverted IP line crosses this body. That is an absence of coverage, not a "
-            "negative result.",
-            width=104,
-            size=7.5,
+    coverage = [
+        item
+        for item in (ip_processing or {}).get("body_coverage", [])
+        if item.get("volume_target_id") == target_id
+    ]
+    if coverage:
+        for item in coverage:
+            flow.labelled("IP model coverage", _body_coverage_statement(item))
+    elif not mine:
+        flow.labelled(
+            "IP model coverage",
+            "No recorded model-domain assessment for this body. "
+            + " ".join(ip_coverage_lines(ip_processing)),
         )
     for item in mine:
-        y = _wrapped(
-            content,
-            190,
-            y,
+        flow.labelled(
+            "IP agreement",
             f"{item.get('section_target_id')} on line {item.get('line_id')}: "
             f"{item.get('shared_cells')} shared cell(s) over "
             f"{_number(item.get('along_from_m'))}-{_number(item.get('along_to_m'))} m along the "
@@ -471,15 +608,8 @@ def _detail_page(
             f"depth; body centroid "
             f"{_number(item.get('body_centroid_distance_to_line_m'), 1)} m from the line. "
             f"{_overlap_qualification(item)}",
-            width=104,
-            size=7.5,
         )
-        y -= 3
-    y -= 8
-    content.append(pdf_map.pdf_text(48, y, "Depth caveat", 9))
-    y = _wrapped(
-        content, 190, y, str(row.get("depth_caveat") or MAGNETIC_LIMIT), width=104, size=7.5
-    )
+    flow.labelled("Depth caveat", str(row.get("depth_caveat") or MAGNETIC_LIMIT))
     warnings = []
     if _diagnostic(row):
         warnings.append(
@@ -491,20 +621,41 @@ def _detail_page(
     if ratio is not None:
         warnings.append(MERGE_WARNING.format(ratio=ratio))
     for warning in warnings:
-        y -= 12
-        content.extend(
-            [
-                "0.98 0.93 0.90 rg",
-                f"48 {y - 30:.1f} 746 42 re f",
-                "0.6 0.3 0.25 RG",
-                "0.8 w",
-                f"48 {y - 30:.1f} 746 42 re S",
-                "0 0 0 rg",
-            ]
+        flow.labelled("Qualification", warning)
+    return flow.pages()
+
+
+def _body_coverage_statement(item: Mapping[str, Any]) -> str:
+    if item.get("spatial_assessment") == "unassessed":
+        return (
+            f"Line {item.get('line_id')}: model/body alignment is unassessed; "
+            "intersecting model-cell counts are unknown. No coverage conclusion is supported. "
+            f"{item.get('decision_basis') or ''}"
         )
-        _wrapped(content, 60, y, warning, width=140, size=7.5)
-        y -= 36
-    return pdf_map.PdfPage(content="\n".join(content))
+    count = int(item.get("model_cells_inside_body") or 0)
+    supported = int(item.get("supported_cells_inside_body") or 0)
+    if item.get("decision_use") == "diagnostic_only":
+        outcome = "diagnostic only; no decision corroboration"
+    elif not count:
+        outcome = "no finite model-cell centre intersects this body's voxel set"
+    elif not supported:
+        outcome = "local IP depth support is unassessed or unsupported; no decision corroboration"
+    elif (
+        item.get("positive_zone_count", 0) == 0
+        and item.get("above_threshold_cells_inside_body", 0) == 0
+    ):
+        outcome = "covered model cells are below the stored positive threshold"
+    elif not item.get("qualifying_overlap_count", 0):
+        outcome = "no qualifying positive coincidence with this body"
+    else:
+        outcome = f"{int(item['qualifying_overlap_count'])} qualified positive intersection(s)"
+    return (
+        f"Line {item.get('line_id')}: {count} finite model cell(s) inside this body, "
+        f"{supported} locally supported; {outcome}. "
+        f"{item.get('decision_basis') or ''} Coverage describes a 2.5-D model plane; "
+        f"vertical datum {item.get('vertical_datum') or 'unrecorded'}. "
+        "It does not establish a surveyed volume or absence of mineralisation."
+    )
 
 
 _ZONE_COLUMNS = (
@@ -522,29 +673,29 @@ _ZONE_COLUMNS = (
 )
 
 
-def _zone_page(
-    title: str, subtitle: str, zones: Sequence[Mapping[str, Any]], page_number: int
-) -> pdf_map.PdfPage:
+def _zone_pages(
+    title: str,
+    subtitle: str,
+    zones: Sequence[Mapping[str, Any]],
+    page_number: int,
+    ip_processing: Mapping[str, Any] | None,
+) -> list[pdf_map.PdfPage]:
     """The 2.5-D lines, with the three fields they cannot supply named as such."""
 
-    content = _header(title, subtitle, page_number)
-    content.append(pdf_map.pdf_text(48, 516, "IP chargeable zones - 2.5-D sections", 11))
-    content.append(
-        pdf_map.pdf_text(
-            48,
-            503,
+    flow = PageFlow(
+        lambda number: _header(title, subtitle, number),
+        page_number,
+        "IP chargeable zones - 2.5-D sections",
+        columns=_ZONE_COLUMNS,
+        intro=(
             "One line resolves its own vertical plane. Length, strike and volume are absent "
-            "below because they are not estimable from it.",
-            7.5,
-        )
+            "below because they are not estimable from it."
+        ),
     )
-    y = 486.0
-    for heading, x in _ZONE_COLUMNS:
-        content.append(pdf_map.pdf_text(x, y, heading, 7.5))
-    _rule(content, y - 5)
-    y -= 18
     if not zones:
-        content.append(pdf_map.pdf_text(48, y, "No inverted IP line covers this area.", 8.5))
+        flow.text(
+            "No positive IP zone is reported. Processing and model coverage are stated separately."
+        )
     for row in zones:
         cells = (
             _target_label(row),
@@ -564,20 +715,17 @@ def _zone_page(
                 else "-"
             ),
         )
-        for (_heading, x), text in zip(_ZONE_COLUMNS, cells, strict=True):
-            content.append(pdf_map.pdf_text(x, y, text, 6.6))
-        y -= 15
-    _rule(content, y + 6)
+        flow.row(cells, size=6.6)
     if any(_diagnostic(row) for row in zones):
-        y = _wrapped(content, 48, y - 4, DIAGNOSTIC_NOTE, width=150, size=7.5)
+        flow.text(DIAGNOSTIC_NOTE, size=7.5)
     if any(row.get("decision_use") != "eligible" and not _diagnostic(row) for row in zones):
-        y = _wrapped(content, 48, y - 4, UNASSESSED_NOTE, width=150, size=7.5)
-    y -= 10
-    content.append(pdf_map.pdf_text(48, y, "Not estimable from one line", 10))
-    y -= 16
+        flow.text(UNASSESSED_NOTE, size=7.5)
+    for statement in ip_coverage_lines(ip_processing):
+        flow.text(statement, size=7.5)
+    flow.text("Not estimable from one line", size=10)
     for item in NOT_FROM_2D:
-        y = _wrapped(content, 56, y, f"-  {item}", width=150, size=8) - 2
-    return pdf_map.PdfPage(content="\n".join(content))
+        flow.text(f"-  {item}", x=56, size=8, gap=2)
+    return flow.pages()
 
 
 _OVERLAP_COLUMNS = (
@@ -593,34 +741,26 @@ _OVERLAP_COLUMNS = (
 )
 
 
-def _overlap_page(
+def _overlap_pages(
     title: str, subtitle: str, overlaps: Sequence[Mapping[str, Any]], page_number: int
-) -> pdf_map.PdfPage:
+) -> list[pdf_map.PdfPage]:
     """Where a magnetic body and a chargeable zone describe the same ground."""
 
-    content = _header(title, subtitle, page_number)
-    content.append(pdf_map.pdf_text(48, 516, "MVI / IP overlap", 11))
-    y = _wrapped(
-        content,
-        48,
-        503,
-        "Reported as the part of the section that falls inside the body, never as a shared "
-        "volume: a 2.5-D section has no width to share, so an intersection volume would be "
-        "manufactured. Source fit and local depth support qualify each intersection. Different "
-        "inversions of the same readings provide consistency, not independent corroboration.",
-        width=150,
-        size=7.5,
+    flow = PageFlow(
+        lambda number: _header(title, subtitle, number),
+        page_number,
+        "MVI / IP overlap",
+        columns=_OVERLAP_COLUMNS,
+        intro=(
+            "Reported as the part of the section that falls inside the body, never as a shared "
+            "volume: a 2.5-D section has no width to share, so an intersection volume would be "
+            "manufactured. Source fit and local depth support qualify each intersection. Different "
+            "inversions of the same readings provide consistency, not independent corroboration."
+        ),
     )
-    y -= 6
-    for heading, x in _OVERLAP_COLUMNS:
-        content.append(pdf_map.pdf_text(x, y, heading, 7.5))
-    _rule(content, y - 5)
-    y -= 18
     if not overlaps:
-        content.append(
-            pdf_map.pdf_text(
-                48, y, "No interpreted body is crossed by an inverted IP line in this area.", 8.5
-            )
+        flow.text(
+            "No positive body/IP-zone coincidence is reported. This does not establish model or survey coverage."
         )
     for row in overlaps:
         cells = (
@@ -634,11 +774,9 @@ def _overlap_page(
             _number(row.get("depth_to_m")),
             _number(row.get("body_centroid_distance_to_line_m"), 1),
         )
-        for (_heading, x), text in zip(_OVERLAP_COLUMNS, cells, strict=True):
-            content.append(pdf_map.pdf_text(x, y, text, 6.8))
-        y -= 15
-        y = _wrapped(content, 48, y, _overlap_qualification(row), width=150, size=6.8) - 6
-    return pdf_map.PdfPage(content="\n".join(content))
+        flow.row(cells)
+        flow.text(_overlap_qualification(row), size=6.8, gap=6)
+    return flow.pages()
 
 
 _PICK_COLUMNS = (
@@ -655,9 +793,9 @@ _PICK_COLUMNS = (
 )
 
 
-def _pick_page(
+def _pick_pages(
     title: str, subtitle: str, picks: Sequence[Mapping[str, Any]], page_number: int
-) -> pdf_map.PdfPage:
+) -> list[pdf_map.PdfPage]:
     """2-D map anomalies: position and footprint, and nothing about depth.
 
     This is the weakest of the three tiers and the one most often quoted as though it were the
@@ -665,28 +803,20 @@ def _pick_page(
     thickness and no volume, and the page says so beside the table rather than after it.
     """
 
-    content = _header(title, subtitle, page_number)
-    content.append(
-        pdf_map.pdf_text(48, 516, "2-D map anomalies - picks from the gridded field", 11)
+    flow = PageFlow(
+        lambda number: _header(title, subtitle, number),
+        page_number,
+        "2-D map anomalies - picks from the gridded field",
+        columns=_PICK_COLUMNS,
+        intro=(
+            "Position and lateral extent only. No depth, thickness, dip or volume is claimed for "
+            "any row here - those require a model of the ground below the surface, and a picked "
+            "map anomaly is not one."
+        ),
     )
-    y = _wrapped(
-        content,
-        48,
-        503,
-        "Position and lateral extent only. No depth, thickness, dip or volume is claimed for "
-        "any row here - those require a model of the ground below the surface, and a picked "
-        "map anomaly is not one.",
-        width=150,
-        size=7.5,
-    )
-    y -= 4
-    for heading, x in _PICK_COLUMNS:
-        content.append(pdf_map.pdf_text(x, y, heading, 7.5))
-    _rule(content, y - 5)
-    y -= 18
     if not picks:
-        content.append(pdf_map.pdf_text(48, y, "No anomaly pick covers this area.", 8.5))
-    for row in list(picks)[:20]:
+        flow.text("No anomaly pick covers this area.", size=8.5)
+    for row in picks:
         cells = (
             str(row.get("anomaly_id") or "-"),
             _number(row.get("rank")),
@@ -699,38 +829,32 @@ def _pick_page(
             str(row.get("strength") or "-"),
             str(row.get("block_id") or "-"),
         )
-        for (_heading, x), text in zip(_PICK_COLUMNS, cells, strict=True):
-            content.append(pdf_map.pdf_text(x, y, text, 6.8))
-        y -= 15
-    _rule(content, y + 6)
-    y -= 12
-    content.append(pdf_map.pdf_text(48, y, "A map pick cannot give you", 10))
-    y -= 16
+        flow.row(cells)
+    flow.text("A map pick cannot give you", size=10)
     for item in NOT_FROM_MAP:
-        y = _wrapped(content, 56, y, f"-  {item}", width=150, size=8) - 2
-    return pdf_map.PdfPage(content="\n".join(content))
+        flow.text(f"-  {item}", x=56, size=8, gap=2)
+    return flow.pages()
 
 
-def _basis_page(
+def _basis_pages(
     title: str, subtitle: str, page_number: int, basis: Sequence[str]
-) -> pdf_map.PdfPage:
+) -> list[pdf_map.PdfPage]:
     """How every number was arrived at, and the two limits that bound all of them."""
 
-    content = _header(title, subtitle, page_number)
-    content.append(pdf_map.pdf_text(48, 516, "Basis and limits", 11))
-    y = 494.0
+    flow = PageFlow(
+        lambda number: _header(title, subtitle, number), page_number, "Basis and limits"
+    )
     for heading, body in (
         ("Magnetic depth is not electrical depth", MAGNETIC_LIMIT),
         ("A magnetisation vector is not a geological dip", VECTOR_LIMIT),
     ):
-        content.append(pdf_map.pdf_text(48, y, heading, 9.5))
-        y = _wrapped(content, 48, y - 15, body, width=150, size=8) - 12
+        flow.text(heading, size=9.5)
+        flow.text(body, size=8, gap=12)
     if basis:
-        content.append(pdf_map.pdf_text(48, y, "How this area's numbers were cut", 9.5))
-        y -= 15
+        flow.text("How this area's numbers were cut", size=9.5)
         for line in basis:
-            y = _wrapped(content, 48, y, line, width=150, size=8) - 4
-    return pdf_map.PdfPage(content="\n".join(content))
+            flow.text(line, size=8)
+    return flow.pages()
 
 
 def write_target_report(
@@ -745,6 +869,7 @@ def write_target_report(
     summary: Sequence[str] = (),
     basis: Sequence[str] = (),
     detail_limit: int = 12,
+    ip_processing: Mapping[str, Any] | None = None,
 ) -> TargetReport:
     """Write one target report: the cover, the register, a sheet per target, and the limits.
 
@@ -766,26 +891,16 @@ def write_target_report(
             ),
         ),
     )
-    pages = [_cover_page(title, subtitle, summary)]
+    pages = _cover_pages(title, subtitle, summary)
     pages.extend(_register_pages(title, subtitle, ordered, len(pages) + 1))
     detailed: list[str] = []
     for row in ordered[: max(int(detail_limit), 0)]:
-        pages.append(_detail_page(title, subtitle, row, len(pages) + 1, overlaps))
+        pages.extend(_detail_pages(title, subtitle, row, len(pages) + 1, overlaps, ip_processing))
         detailed.append(str(row.get("target_id") or ""))
-    pages.append(_zone_page(title, subtitle, list(zones), len(pages) + 1))
-    pages.append(_pick_page(title, subtitle, list(picks), len(pages) + 1))
-    batch: list[Mapping[str, Any]] = []
-    used_height = 0.0
-    for overlap in overlaps:
-        height = 21.0 + len(textwrap.wrap(_overlap_qualification(overlap), 150)) * 6.8 * 1.45
-        if batch and used_height + height > 400:
-            pages.append(_overlap_page(title, subtitle, batch, len(pages) + 1))
-            batch, used_height = [], 0.0
-        batch.append(overlap)
-        used_height += height
-    if batch or not overlaps:
-        pages.append(_overlap_page(title, subtitle, batch, len(pages) + 1))
-    pages.append(_basis_page(title, subtitle, len(pages) + 1, basis))
+    pages.extend(_zone_pages(title, subtitle, zones, len(pages) + 1, ip_processing))
+    pages.extend(_pick_pages(title, subtitle, picks, len(pages) + 1))
+    pages.extend(_overlap_pages(title, subtitle, overlaps, len(pages) + 1))
+    pages.extend(_basis_pages(title, subtitle, len(pages) + 1, basis))
 
     written = pdf_map.write_pdf_document(
         Path(path), pages, page_width=PAGE_WIDTH, page_height=PAGE_HEIGHT

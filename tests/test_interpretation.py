@@ -109,7 +109,8 @@ def test_the_summary_names_the_missing_second_method():
     )
     assert lines[0].startswith("North: 1 interpreted 3-D body(ies), 0 IP chargeable zone(s)")
     assert "Largest body B01-MVI-01 at 2.00 Mm3; deepest interpreted base 240 m" in lines[1]
-    assert "coverage gap, not a negative result" in lines[2]
+    assert "coverage is unrecorded" in lines[2]
+    assert "do not establish absence of a field survey" in lines[2]
 
 
 def test_licence_view_resolves_area_paths_against_that_areas_own_raw_root(tmp_path):

@@ -22,6 +22,7 @@ from pathlib import Path
 
 from mining_pipeline.core.spatial.vector_io import to_target_crs
 from mining_pipeline.products import pdf_map
+from mining_pipeline.products.target_report import PageFlow
 
 __all__ = ["TargetingReport", "write_targeting_report"]
 
@@ -252,7 +253,8 @@ def write_targeting_report(
         if samples is not None and "anomalous_count" in samples.columns
         else "Sample anomaly classifications were not supplied; screening remains unassessed."
     )
-    total_pages = 5
+    schedule_pages = _table_pages(target_frame, project_name, run_id, crs_label, 0)
+    total_pages = 4 + len(schedule_pages)
     pages: list[pdf_map.PdfPage] = []
 
     # 1 - the assays
@@ -395,7 +397,12 @@ def write_targeting_report(
     )
 
     # 5 - the table
-    pages.append(_table_page(target_frame, project_name, run_id, crs_label, total_pages))
+    pages.extend(
+        pdf_map.PdfPage(
+            content=page.content.replace(f"Page {number} of 0", f"Page {number} of {total_pages}")
+        )
+        for number, page in enumerate(schedule_pages, 5)
+    )
 
     pdf_map.write_pdf_document(output_path, pages, page_width=PAGE_WIDTH, page_height=PAGE_HEIGHT)
     return TargetingReport(
@@ -413,24 +420,29 @@ def _field(row, name: str, default=""):
     return default if got is None else got
 
 
-def _table_page(target_frame, project_name: str, run_id: str, crs_label: str, total: int):
+def _table_pages(target_frame, project_name: str, run_id: str, crs_label: str, total: int):
     """The markers as a table, each with the evidence and the elements found beside it."""
 
-    content = _header(
-        f"{project_name} - target schedule",
-        f"Each site with the evidence that placed it - {crs_label} - run {run_id}",
-        total,
-        total,
-    )
+    def header(number):
+        return (
+            _header(
+                f"{project_name} - target schedule",
+                f"Each site with the evidence that placed it - {crs_label} - run {run_id}",
+                number,
+                total,
+            )
+            + _footer()
+        )
+
     if target_frame is None or not len(target_frame):
+        content = header(5)
         statement = (
             "No readable target layer was supplied; target selection was not run by this report."
             if target_frame is None
             else "The supplied target layer contains no records; selection was not run by this report."
         )
         content.append(_text(44, 500, statement, 10))
-        content += _footer()
-        return pdf_map.PdfPage(content="\n".join(content))
+        return [pdf_map.PdfPage(content="\n".join(content))]
 
     columns = (
         (44.0, "Rank"),
@@ -443,12 +455,7 @@ def _table_page(target_frame, project_name: str, run_id: str, crs_label: str, to
         (386.0, "Elements found nearby"),
         (700.0, "New ground"),
     )
-    y = 512.0
-    content.append("0 0 0 rg")
-    for x, label in columns:
-        content.append(_text(x, y, label, 8.5))
-    content += ["0.6 0.6 0.6 RG", "0.6 w", f"44 {y - 5:.1f} m 798 {y - 5:.1f} l S", "0 0 0 rg"]
-    y -= 20
+    flow = PageFlow(header, 5, "", columns=tuple((label, x) for x, label in columns))
 
     ranked = target_frame.sort_values("rank") if "rank" in target_frame.columns else target_frame
     for row in ranked.itertuples():
@@ -460,24 +467,15 @@ def _table_page(target_frame, project_name: str, run_id: str, crs_label: str, to
             f"{int(_field(row, 'lines_agreeing', 0))}/{int(_field(row, 'lines_available', 0))}",
             str(_field(row, "nearest_sample_id", "-")),
             f"{float(_field(row, 'nearest_sample_m', 0.0)):.0f}",
-            str(_field(row, "nearest_sample_elements", ""))[:60],
+            str(_field(row, "nearest_sample_elements", "")),
             "no" if bool(_field(row, "already_sampled", False)) else "yes",
         )
-        for (x, _label), cell in zip(columns, cells, strict=False):
-            content.append(_text(x, y, cell, 8))
-        y -= 15
-        if y < 90:
-            break
+        flow.row(cells, size=8)
 
-    content.append("0.30 0.30 0.30 rg")
-    content.append(
-        _text(
-            44,
-            70,
-            "Lines = evidence lines agreeing / evidence lines that could speak there. A line that "
-            "does not reach a site is silent, not negative.",
-            7.2,
-        )
+    flow.text(
+        "Lines = evidence lines agreeing / evidence lines that could speak there. A line that "
+        "does not reach a site is silent, not negative.",
+        x=44,
+        size=7.2,
     )
-    content += _footer()
-    return pdf_map.PdfPage(content="\n".join(content))
+    return flow.pages()

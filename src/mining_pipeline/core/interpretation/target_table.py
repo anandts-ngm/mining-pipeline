@@ -425,7 +425,21 @@ def ip3d_targets(deliverables: Path) -> tuple[list, dict, dict, dict]:
     )
 
 
+@dataclass(frozen=True)
+class _SectionProcessing:
+    targets: list[tg.SectionTarget]
+    cells: dict
+    geometry: dict
+    models: dict
+    document: dict
+
+
 def _section_targets_for(deliverables: Path, data_prefix: str) -> tuple[list, dict, dict]:
+    result = _section_processing_for(deliverables, data_prefix)
+    return result.targets, result.cells, result.geometry
+
+
+def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionProcessing:
     """Chargeable zones from every inverted line, each carrying its own line's decision state.
 
     Lines are read through the IP package's own loader, which finds each line's products from
@@ -436,6 +450,7 @@ def _section_targets_for(deliverables: Path, data_prefix: str) -> tuple[list, di
     import geopandas as gpd
     import pandas as pd
 
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
     from mining_pipeline.core.ip.inversion_2d import LINE_LAYER
     from mining_pipeline.core.ip.model_support import (
         electrical_cell_support,
@@ -448,12 +463,57 @@ def _section_targets_for(deliverables: Path, data_prefix: str) -> tuple[list, di
     targets: list[tg.SectionTarget] = []
     cells: dict[str, pd.DataFrame] = {}
     geometry: dict[str, object] = {}
+    models: dict[str, pd.DataFrame] = {}
+    document: dict = {
+        "schema": "mining-pipeline.ip-model-coverage.v1",
+        "status": "unavailable",
+        "lines": [],
+        "body_coverage": [],
+        "producer": {
+            "target_table_sha256": sha256_file(Path(__file__)),
+            "target_geometry_sha256": sha256_file(Path(tg.__file__)),
+            "versions": {
+                "numpy": np.__version__,
+                "pandas": pd.__version__,
+                "geopandas": gpd.__version__,
+            },
+        },
+        "basis": (
+            "Coverage is the finite recovered model-cell domain and separately recorded local "
+            "IP DOI support. Positive zones and intersections are separate results. It does not "
+            "establish field-survey absence, geological uniqueness or surveyed vertical datum."
+        ),
+    }
     with read_collection(deliverables, data_prefix, "2D"):
         support = load_ip_inversion(deliverables, data_prefix)
         if support is None or support.geopackage is None:
             log.info("no IP inversion package under %s; no section targets", deliverables)
-            return targets, cells, geometry
+            return _SectionProcessing(targets, cells, geometry, models, document)
         lines = gpd.read_file(support.geopackage, layer=LINE_LAYER).set_index("line_id")
+        identities = {
+            str(path): {
+                "path": str(path),
+                "sha256": sha256_file(path),
+                "bytes": path.stat().st_size,
+            }
+            for path in support.outputs
+        }
+        metadata_paths = [
+            path for path in support.outputs if path.name.endswith("_Metadata_v01.json")
+        ]
+        sources = {}
+        for line, path in zip(support.lines, metadata_paths, strict=True):
+            stem = str(path).removesuffix("_Metadata_v01.json")
+            sources[line.line_id] = [
+                identities[str(support.geopackage)],
+                identities[str(path)],
+                identities[f"{stem}_Data_v01.parquet"],
+                identities[f"{stem}_Model_v01.parquet"],
+            ]
+            qc = identities.get(f"{stem}_QC_v01.parquet")
+            if qc is not None:
+                sources[line.line_id].append(qc)
+        document["status"] = "loaded"
     for line in support.lines:
         line_id = line.line_id
         model = line.cells
@@ -481,6 +541,54 @@ def _section_targets_for(deliverables: Path, data_prefix: str) -> tuple[list, di
             doi_threshold=doi_threshold,
             prefix=f"{line_id}-IP",
         )
+        held_model = model.copy()
+        held_model["decision_supported"] = electrical_cell_support(model, line.metadata)
+        models[line_id] = held_model
+        finite = tg.finite_section_model_cells(model)
+        supported = np.asarray(held_model["decision_supported"], dtype=bool) & finite
+        positive = finite & (np.asarray(model["chargeability_mv_v"], dtype=float) >= threshold)
+        domain = {}
+        for name in ("easting", "northing", "elevation_m", "along_m", "cell_m"):
+            values = model.loc[finite, name].to_numpy(float) if name in model else np.array([])
+            values = values[np.isfinite(values)]
+            domain[name] = [float(values.min()), float(values.max())] if values.size else None
+        document["lines"].append(
+            {
+                "line_id": line_id,
+                "array": line.array,
+                "dimensionality": "2.5-D model plane",
+                "processing_status": "loaded",
+                "source_files": sources[line_id],
+                "crs": lines.crs.to_string() if lines.crs is not None else None,
+                "vertical_datum": line.metadata.get("vertical_datum", "unrecorded"),
+                "quantity": "chargeability_mv_v",
+                "unit": "mV/V",
+                "threshold_mv_v": threshold,
+                "threshold_bracket_mv_v": [threshold * 0.8, threshold * 1.2],
+                "doi_threshold": held_threshold,
+                "finite_model_cells": int(finite.sum()),
+                "finite_model_basis": "Finite along_m, elevation_m and chargeability values in the section plane.",
+                "model_geometry_status": "complete"
+                if tg.section_model_geometry_complete(model, finite)
+                else "incomplete",
+                "model_domain": domain,
+                "supported_model_cells": int(supported.sum()),
+                "above_threshold_cells": int(positive.sum()),
+                "supported_above_threshold_cells": int((positive & supported).sum()),
+                "positive_zone_count": len(found),
+                "positive_status": (
+                    "no_finite_values"
+                    if not finite.any()
+                    else (
+                        "below_threshold"
+                        if not positive.any()
+                        else ("zones_extracted" if found else "no_qualifying_zone")
+                    )
+                ),
+                "acquisition_ids": [f"IP:{line_id}"],
+                **state.fields(),
+            }
+        )
         for target in found:
             inside = (
                 (model["chargeability_mv_v"] >= target.level)
@@ -502,7 +610,7 @@ def _section_targets_for(deliverables: Path, data_prefix: str) -> tuple[list, di
             threshold,
             state.decision_use,
         )
-    return targets, cells, geometry
+    return _SectionProcessing(targets, cells, geometry, models, document)
 
 
 @dataclass(frozen=True)
@@ -619,9 +727,15 @@ def write_target_table(
     lattices.update(ip3d_lattices)
     facts.update(ip3d_facts)
 
-    sections, section_cells, line_geometry = _section_targets_for(deliverables, data_prefix)
+    section_processing = _section_processing_for(deliverables, data_prefix)
+    sections, section_cells, line_geometry = (
+        section_processing.targets,
+        section_processing.cells,
+        section_processing.geometry,
+    )
 
     found_overlaps: list[tg.TargetOverlap] = []
+    body_coverage: list[dict] = []
     for key, (origin, cell, shape) in lattices.items():
         scope, tag = key.split(":")
         prefix = f"{IP3D_TAG}-" if scope == IP3D_SCOPE else f"{block_prefix(scope)}-{tag}-"
@@ -638,6 +752,26 @@ def write_target_table(
                 line_geometry=line_geometry,
             )
         )
+        body_coverage.extend(
+            tg.section_model_coverage(
+                subset,
+                masks=masks,
+                origin=origin,
+                cell=cell,
+                shape=shape,
+                line_models=section_processing.models,
+                line_facts=section_processing.document["lines"],
+                comparison_crs=f"EPSG:{epsg}",
+            )
+        )
+    for record in body_coverage:
+        record["qualifying_overlap_count"] = sum(
+            item.volume_target_id == record["volume_target_id"]
+            and item.line_id == record["line_id"]
+            and item.decision_use == "eligible"
+            for item in found_overlaps
+        )
+    section_processing.document["body_coverage"] = body_coverage
 
     volume_table = pd.DataFrame([target_row(target) for target in volume])
     section_table = pd.DataFrame([target_row(target) for target in sections])
@@ -720,6 +854,7 @@ def write_target_table(
                 "level_percentile": LEVEL_PERCENTILE,
                 "bracket_percentiles": list(BRACKET_PERCENTILES),
                 "per_model": facts,
+                "ip_processing": section_processing.document,
                 "what_3d_gives": [
                     "centroid and peak X/Y/Z",
                     "depth to top and bottom below ground",

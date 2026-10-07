@@ -16,7 +16,7 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from mining_pipeline.products.target_report import write_target_report
+from mining_pipeline.products.target_report import ip_coverage_lines, write_target_report
 
 __all__ = ["AreaFacts", "TargetReportsResult", "write_target_reports"]
 
@@ -137,7 +137,9 @@ def _pick_areas(deliverables: Path, facts: AreaFacts, *, data_prefix: str) -> di
     return by_area
 
 
-def summary_lines(bodies, zones, overlaps, *, scope: str) -> list[str]:
+def summary_lines(
+    bodies, zones, overlaps, *, scope: str, ip_processing: dict | None = None
+) -> list[str]:
     lines = [
         f"{scope}: {len(bodies)} interpreted 3-D body(ies), {len(zones)} IP chargeable zone(s), "
         f"{len(overlaps)} place(s) where a body and a zone describe the same ground."
@@ -179,11 +181,7 @@ def summary_lines(bodies, zones, overlaps, *, scope: str) -> list[str]:
                 else "no depth below ground could be established."
             )
         )
-    if not zones:
-        lines.append(
-            "No inverted induced-polarisation line covers this ground, so nothing here is "
-            "corroborated by a second method. That is a coverage gap, not a negative result."
-        )
+    lines.extend(ip_coverage_lines(ip_processing))
     diagnostic = [row for row in (*bodies, *zones) if row.get("decision_use") == "diagnostic_only"]
     if diagnostic:
         lines.append(
@@ -192,6 +190,44 @@ def summary_lines(bodies, zones, overlaps, *, scope: str) -> list[str]:
             "are drawn for diagnosis and are not drill targets."
         )
     return lines
+
+
+def _ip_processing_scope(
+    document: dict, facts: AreaFacts, *, slug: str | None = None, body_ids=None
+):
+    processing = document.get("ip_processing")
+    if not isinstance(processing, dict):
+        return None
+    configured = {
+        identifier for identifier, area in facts.line_area.items() if slug is None or area == slug
+    }
+    coverage = [
+        record
+        for record in processing.get("body_coverage", [])
+        if body_ids is None or record.get("volume_target_id") in body_ids
+    ]
+    intersecting = {
+        record.get("line_id")
+        for record in coverage
+        if int(record.get("model_cells_inside_body") or 0) > 0
+    }
+    lines = [
+        dict(record)
+        for record in processing.get("lines", [])
+        if slug is None or record.get("line_id") in configured | intersecting
+    ]
+    present = {record.get("line_id") for record in lines}
+    for identifier in sorted(configured - present):
+        lines.append({"line_id": identifier, "processing_status": "unavailable"})
+    return {**processing, "lines": lines, "body_coverage": coverage}
+
+
+def _ip_source_basis(processing: dict | None) -> list[str]:
+    return [
+        f"IP line {line.get('line_id')} source {source.get('path')}; SHA256 {source.get('sha256')}."
+        for line in (processing or {}).get("lines", [])
+        for source in line.get("source_files", [])
+    ]
 
 
 def _basis(document: dict) -> list[str]:
@@ -244,6 +280,18 @@ def write_target_reports(
             "out of every area report"
         )
     basis = _basis(document)
+    licence_processing = _ip_processing_scope(document, facts)
+    unassigned_lines = [
+        record.get("line_id")
+        for record in (licence_processing or {}).get("lines", [])
+        if record.get("processing_status") == "loaded"
+        and record.get("line_id") not in facts.line_area
+    ]
+    if unassigned_lines:
+        basis.append(
+            f"Loaded IP lines without a configured report-area attribution: {unassigned_lines}. "
+            "Their processing records remain in the licence report; local body assessments retain their line identity."
+        )
     picks_by_area = _pick_areas(Path(deliverables), facts, data_prefix=data_prefix)
     licence_slug = licence_name.replace(" ", "_")
 
@@ -256,9 +304,12 @@ def write_target_reports(
         zones=zones,
         overlaps=overlaps,
         picks=[row for rows in picks_by_area.values() for row in rows],
-        summary=summary_lines(bodies, zones, overlaps, scope="Across the licence"),
-        basis=basis,
+        summary=summary_lines(
+            bodies, zones, overlaps, scope="Across the licence", ip_processing=licence_processing
+        ),
+        basis=basis + _ip_source_basis(licence_processing),
         detail_limit=12,
+        ip_processing=licence_processing,
     )
     log.info(
         "licence: %d pages, %d bodies, %d zones, %d overlaps, %d picks -> %s",
@@ -277,20 +328,24 @@ def write_target_reports(
         ids = {row.get("target_id") for row in area_bodies}
         area_overlaps = [row for row in overlaps if row.get("volume_target_id") in ids]
         area_zones = [row for row in zones if zone_area(row, facts) == slug]
+        area_processing = _ip_processing_scope(document, facts, slug=slug, body_ids=ids)
         result = write_target_report(
             output_dir / f"{code}_{name.replace(' ', '_')}_Drill_Target_Report_v01.pdf",
             title=f"{project_title} - {name} - drill targets",
             subtitle=(
-                f"{name} only. Bodies whose centroid falls on this area's ground; the licence "
+                f"{name} only. Bodies assigned by the configured inversion-block area; the licence "
                 "report carries every area in one register."
             ),
             bodies=area_bodies,
             zones=area_zones,
             overlaps=area_overlaps,
             picks=picks_by_area.get(slug, []),
-            summary=summary_lines(area_bodies, area_zones, area_overlaps, scope=name),
-            basis=basis,
+            summary=summary_lines(
+                area_bodies, area_zones, area_overlaps, scope=name, ip_processing=area_processing
+            ),
+            basis=basis + _ip_source_basis(area_processing),
             detail_limit=8,
+            ip_processing=area_processing,
         )
         per_area[slug] = result.path
         log.info(
