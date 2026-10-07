@@ -52,6 +52,7 @@ from mining_pipeline.core.datasets.run_artifacts import (
     has_symlink_component,
     is_publishable_relative,
     is_working_copy,
+    reconcile_declared_output_artifacts,
     require_regular_file_under,
     sha256_file,
 )
@@ -460,7 +461,16 @@ def _load_run_phase_records(
                     output_artifacts = tuple(
                         RunOutputArtifact.model_validate(item) for item in artifact_values
                     )
-                except ValidationError as exc:
+                    if run_isolated:
+                        sealed_values = phase.get("sealed_files")
+                        if not isinstance(sealed_values, list):
+                            raise ValueError("run-isolated phase lacks a complete file seal")
+                        output_artifacts = reconcile_declared_output_artifacts(
+                            recorded_outputs,
+                            output_artifacts,
+                            (RunOutputArtifact.model_validate(item) for item in sealed_values),
+                        )
+                except (ValueError, ArtifactSealError) as exc:
                     raise PublishError(
                         f"run manifest output_artifacts is invalid: {manifest_path}"
                     ) from exc
@@ -1351,7 +1361,16 @@ def verify_publication_package(package_root: Path) -> PublicationManifest:
                 source_artifacts = tuple(
                     RunOutputArtifact.model_validate(value) for value in artifact_values
                 )
-            except ValidationError as exc:
+                if source_data.get("run_layout_version") == RUN_LAYOUT_VERSION:
+                    sealed_values = source_phase.get("sealed_files")
+                    if not isinstance(sealed_values, list):
+                        raise ValueError("run-isolated phase lacks a complete file seal")
+                    source_artifacts = reconcile_declared_output_artifacts(
+                        cast(list[str], output_values),
+                        source_artifacts,
+                        (RunOutputArtifact.model_validate(value) for value in sealed_values),
+                    )
+            except (ValueError, ArtifactSealError) as exc:
                 raise PublishError(
                     f"source artifact inventory is invalid for Phase {phase.phase_id}"
                 ) from exc

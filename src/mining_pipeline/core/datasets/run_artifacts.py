@@ -31,10 +31,13 @@ DELIVERABLE_SUFFIXES: Final[frozenset[str]] = frozenset(
         ".parquet",
         ".vtk",
         ".vtu",
+        ".jpg",
+        ".jpeg",
+        ".png",
     }
 )
 _LEGACY_SEALED_ONLY_DELIVERABLE_SUFFIXES: Final[frozenset[str]] = frozenset(
-    {".txt", ".vrt", ".zip"}
+    {".txt", ".vrt", ".zip", ".jpg", ".jpeg", ".png"}
 )
 
 #: Directories holding unmodified copies of registered raw inputs rather than deliverables.
@@ -94,10 +97,11 @@ def reconcile_declared_output_artifacts(
     output_artifacts: Iterable[RunOutputArtifact],
     sealed_files: Iterable[RunOutputArtifact],
 ) -> tuple[RunOutputArtifact, ...]:
-    """Validate a completed output inventory and recover the historical VRT omission.
+    """Validate completed artifacts and recover known classification omissions.
 
-    Early manifests omitted portable VRT, text-register and ZIP artifacts from the output-artifact
-    classification. Recovery requires their exact byte identity in the sealed-file inventory.
+    Earlier manifests omitted portable VRT, text-register, ZIP and scientific image outputs
+    from artifact classification. Recovery requires a declared path and its exact identity
+    in the sealed-file inventory; callers still verify those sealed bytes on disk.
     """
 
     declared = tuple(canonical_relative_path(path) for path in declared_paths)
