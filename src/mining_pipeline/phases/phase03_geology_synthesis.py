@@ -657,6 +657,9 @@ class Phase03GeologySynthesis(Phase):
         except KeyError:
             self._notes.append("#68 mineralized-point XLSX not in register; skipped")
             return
+        if rec.no not in {record.no for record in self.records(ctx)}:
+            self._notes.append("#68 not assigned to Phase 03 by the input binding; skipped")
+            return
         wc = ctx.phase_dir("00") / rec.evidence_group / rec.filename
         ingest = vector_io.xlsx_points_with_provenance(
             wc,
