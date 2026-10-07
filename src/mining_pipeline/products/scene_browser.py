@@ -415,6 +415,7 @@ function vol(v){return v==null||!isFinite(v)?'-':Math.round(v).toLocaleString('e
 function onFloor(v){return FLOOR_M>0&&v!=null&&isFinite(v)&&v>=FLOOR_M-30;}
 function escapeHTML(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 const hud=document.getElementById('hud');let html=`<h1>${escapeHTML(S.project)} - ${localHole?'Illustrative local hole log':integrated?'drill programme':(ipOnly?'DC/IP':'magnetic')+' inversion bodies'}</h1><div>Run ${escapeHTML(S.run_id)} | ${escapeHTML(S.status)}</div><div>Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels</div>`;
+for(const note of S.scene_notes||[])html+=`<div class="grpnote">${escapeHTML(note)}</div>`;
 if(localHole)html+=`<div class="grpnote"><b>LOCAL metres; no licence or model alignment.</b> ${escapeHTML(S.coordinate_basis)}<br>Point pXRF observations are not interval grades; logged lengths are not true widths. Path and display extent are assumptions or recorded log coverage, not an end-of-hole declaration.</div>`;
 if(drillLogData.unlocated_hole_indices.length)html+=`<div class="grpnote">No display trajectory: collar or trajectory coordinates are incomplete. Inspect source records: ${drillLogData.unlocated_hole_indices.map(i=>`<button type="button" data-inspect="hole:${i}">${escapeHTML(S.drillholes[i].id)}</button>`).join(' ')}</div>`;
 html+='<div class="grpnote">Click a feature for details in the right sidebar. Esc returns to the overview.</div>';

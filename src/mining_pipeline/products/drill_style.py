@@ -35,11 +35,10 @@ def drillhole_path(hole: dict) -> dict | None:
         if points is None:
             return None
         basis = str(
-            hole.get("path_basis")
-            or "Minimum-curvature display from recorded grid-north survey stations"
+            hole.get("path_basis") or "Minimum-curvature display from supplied grid-north stations"
         )
         if depth > max(row["depth_m"] for row in hole["surveys"]):
-            basis += "; beyond the final survey, the last measured tangent is extended for display"
+            basis += "; beyond the final survey station, the last supplied tangent is extended for display"
     else:
         if not all(
             isinstance(hole.get(key), Real) and not isinstance(hole[key], bool | np.bool_)

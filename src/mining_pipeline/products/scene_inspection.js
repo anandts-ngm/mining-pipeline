@@ -39,11 +39,19 @@ const SceneInspection = (() => {
         return {rows,sections};
     }
 
+    function drillBasis(hole) {
+        return [['path_basis','Display trajectory'],['position_basis','Position basis'],
+            ['elevation_basis','Elevation basis'],['survey_record','Survey / trajectory source'],
+            ['azimuth_reference','Display north reference']]
+            .filter(([key])=>hole[key]!=null&&hole[key]!=='').map(([key,label])=>[label,value(hole[key])]);
+    }
+
     function drillDetails(hole, epsg) {
         const proposed=hole.kind==="proposed", history=proposed?null:historicalDetails(hole.historical);
         const local=hole.coordinate_mode==='local_hole';
         const rows=[[local?'Logged display extent':'Depth',number(local?(hole.display_extent_m??hole.depth_m):hole.depth_m,1,"m")],[local?'Local X':'Easting',number(hole.e,2)],[local?'Local Y':'Northing',number(hole.n,2)]];
-        if(local)rows.push(['Spatial basis','Illustrative local metres; no authoritative collar or licence alignment'],['Display extent basis',hole.depth_extent_basis||'Recorded log coverage, not an end-of-hole declaration'],['Path basis',hole.path_basis||'Unrecorded']);
+        if(local)rows.push(['Spatial basis','Illustrative local metres; no authoritative collar or licence alignment'],['Display extent basis',hole.depth_extent_basis||'Recorded log coverage, not an end-of-hole declaration']);
+        rows.push(...drillBasis(hole));
         if(proposed) rows.push(["Azimuth",number(hole.azimuth_deg,1,"°")],["Dip",number(hole.dip_deg,1,"°")]);
         if(history) rows.push(...history.rows);
         if(proposed && hole.rig) rows.push(["Rig",`${hole.rig}${hole.core_size?" / "+hole.core_size:""}`]);

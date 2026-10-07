@@ -76,6 +76,14 @@ def scene_plotter(source: Path, *, off_screen: bool = False):
                 record["depth_basis"],
                 "Tube thickness is a display symbol, not physical borehole diameter.",
             ]
+            for key, label in (
+                ("position_basis", "Position basis"),
+                ("elevation_basis", "Elevation basis"),
+                ("survey_record", "Survey / trajectory source"),
+                ("azimuth_reference", "Display north reference"),
+            ):
+                if hole.get(key):
+                    lines.append(f"{label}: {hole[key]}")
         else:
             lines = [
                 f"{record.get('quantity') or 'Model cell'} · {record.get('unit') or 'Unit unknown'}",

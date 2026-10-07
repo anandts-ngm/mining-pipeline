@@ -467,6 +467,9 @@ def test_browser_picks_holes_and_bodies_and_respects_hidden_layers_and_drags(tmp
             "depth_m": 200,
             "kind": "historical",
             "path_basis": "Vertical display assumption",
+            "position_basis": "Logged collar; assumed projected CRS",
+            "elevation_basis": "DEM collar; surveyed RL and datum unknown",
+            "survey_record": "No downhole survey; logged orientation read as grid north",
             "logs": [
                 {
                     "key": "cu",
@@ -482,6 +485,7 @@ def test_browser_picks_holes_and_bodies_and_respects_hidden_layers_and_drags(tmp
         }
     )
     scene["project"] = attack
+    scene["scene_notes"] = ["Conditional trajectories: " + attack]
     scene["run_id"] = attack
     scene["bodies"][0]["name"] = attack
     scene["blocks"] = [{"scope": "unused", "title": attack, "facts": attack, "note": attack}]
@@ -513,6 +517,12 @@ window.addEventListener('load',()=>setTimeout(()=>{
   check(drillLogs.meshes.every(m=>m.mode===gl.TRIANGLES),'coloured depth intervals use the same tube renderer');
   check(!document.body.dataset.injected && !document.querySelector('#hud img'), 'source labels must be text, never executable HTML');
   check(document.querySelector('#hud h1').textContent.includes('<img'), 'source labels remain readable');
+  check(document.querySelector('#hud').textContent.includes('Conditional trajectories:'), 'scene qualifications are visible');
+  inspector.inspect('hole:'+S.drillholes.findIndex(h=>h.id==='H2'));
+  check(panel.textContent.includes('Logged collar; assumed projected CRS'), 'drill picks retain collar authority');
+  check(panel.textContent.includes('DEM collar; surveyed RL and datum unknown'), 'drill picks retain vertical authority');
+  check(panel.textContent.includes('No downhole survey; logged orientation read as grid north'), 'drill picks retain north and deviation authority');
+  window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
   const legend=document.querySelector('#surface-legend');
   check(legend.textContent.includes('-100 to 200 nT')&&legend.textContent.includes('<img'),'raster legend shows units and safe note');
   const selector=document.querySelector('#drape');selector.value='-1';selector.dispatchEvent(new Event('change'));

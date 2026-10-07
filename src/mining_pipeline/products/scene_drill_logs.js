@@ -81,11 +81,17 @@ const SceneDrillLogs = (() => {
     function pieces(span, hole) {
         return Array.isArray(span.points)&&span.points.length>=2?[{h:hole,path:span.points}]:[];
     }
+    function drillBasis(hole) {
+        return [['path_basis','Display trajectory'],['position_basis','Position basis'],
+            ['elevation_basis','Elevation basis'],['survey_record','Survey / trajectory source'],
+            ['azimuth_reference','Display north reference']]
+            .filter(([key])=>hole[key]!=null&&hole[key]!=='').map(([key,label])=>[label,String(hole[key])]);
+    }
     function details(hole, channel, span) {
         const status={conflict:'Overlapping results',qualified:'Qualified result',missing:'No recorded value'};
         const rows=[['Depth along hole',`${number(span.from_m)}–${number(span.to_m)} m`],
             [channel.label,span.status==='value'?`${span.value}${channel.unit?' '+channel.unit:''}`:status[span.status]],
-            ['Trajectory',hole.path_basis||''],['Collar elevation',hole.elevation_basis||'']];
+            ...drillBasis(hole)];
         if(!pieces(span,hole).length)rows.push(['Spatial support','Unlocated — no display geometry']);
         const records=span.records.map(r=>({...r,depth:`${number(r.from_m)}–${number(r.to_m)} m`,result:`${r.qualifier||(r.value??'Unknown')}${channel.unit?' '+channel.unit:''}`}));
         return {title:hole.id,subtitle:channel.label,rows,links:span.records.filter(r=>r.photo).map(r=>({label:'Core photograph',url:r.photo})),sections:[{title:'Source intervals',open:true,table:{columns:[['sample_id','Sample'],['depth','Depth'],['result','Result'],['method','Method'],['source','Source'],['notes','Notes']],records}}]};
@@ -94,8 +100,7 @@ const SceneDrillLogs = (() => {
         const rows=[['Support','Point observation; no interval grade or true width'],
             ['Depth along hole',point.depth_m==null?'Unknown':`${number(point.depth_m)} m`],
             ['Units',channel.unit||'Unknown — no conversion applied'],['Instrument',channel.instrument||'Unrecorded'],
-            ['Observations',String(point.records.length)],['Trajectory',hole.path_basis||'Unlocated'],
-            ['Position/elevation basis',hole.elevation_basis||'Unrecorded']];
+            ['Observations',String(point.records.length)],...drillBasis(hole)];
         if(channel.unit_basis)rows.push(['Unit authority',channel.unit_basis]);
         const records=point.records.map(r=>({...r,depth:r.depth_m==null?'Unknown':`${number(r.depth_m)} m`,
             result:r.raw_value||r.qualifier||(r.value??'Unknown'),error_units:r.error_unit||'Unknown',lod_units:r.lod_unit||'Unknown'}));

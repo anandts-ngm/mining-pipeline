@@ -35,6 +35,7 @@ class MeasuredHole(BaseModel):
     position_basis: str = Field(min_length=1)
     elevation_basis: str = Field(min_length=1)
     survey_record: str = Field(min_length=1)
+    path_basis: str = ""
     azimuth_reference: Literal["grid"] = "grid"
     surveys: list[SurveyStation] = Field(min_length=1)
 
@@ -110,7 +111,10 @@ def _apply_spec(scene, spec):
             raise ValueError("ambiguous existing collar identity")
         record = item.model_dump() | {
             "label": item.id,
-            "path_basis": "Minimum curvature between survey stations; last measured direction beyond final station",
+            "path_basis": item.path_basis
+            or "Minimum-curvature display from supplied grid-north stations; "
+            "the final supplied tangent is extended for display. "
+            + item.survey_record,
         }
         if matches:
             matches[0].update(record)
