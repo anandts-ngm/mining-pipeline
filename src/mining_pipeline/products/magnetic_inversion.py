@@ -147,6 +147,10 @@ def _write_qgis_products(
     try:
         from mining_pipeline.core.magnetics import bodies
 
+        qualification_metadata = {**context, **(model_metadata or {})}
+        if "campaign_status" in context:
+            # Current acquisition acceptance survives an independent numerical refresh.
+            qualification_metadata["campaign_status"] = context["campaign_status"]
         widths = mesh.h_gridded[active]
         quantities = {"susceptibility": scalar_model}
         if mvi_amplitude is not None:
@@ -185,9 +189,7 @@ def _write_qgis_products(
                 doi_index={"susceptibility": doi_index} if doi_index is not None else None,
                 doi_threshold=float(settings.doi_threshold),
                 model_support={
-                    quantity: body_model_support(
-                        model_metadata if model_metadata is not None else context, quantity
-                    )
+                    quantity: body_model_support(qualification_metadata, quantity)
                     for quantity in quantities
                 },
             )

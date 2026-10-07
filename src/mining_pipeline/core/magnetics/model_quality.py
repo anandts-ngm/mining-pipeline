@@ -1,4 +1,4 @@
-"""Numerical fit checks independent of campaign readiness and geological interpretation."""
+"""Numerical fit checks and decision support that preserves source campaign exclusions."""
 
 from __future__ import annotations
 
@@ -99,6 +99,9 @@ def magnetic_model_support(metadata: Mapping, kind: str) -> ModelSupport:
         )
     elif doi_state == "unrecorded":
         problems.append("the inversion record has no depth-of-investigation entry")
+    campaign_status = metadata.get("campaign_status")
+    if campaign_status in ("PROVISIONAL_NON_SCORING", "DATA_GAP"):
+        problems.append(f"source campaign {campaign_status} excludes decision use")
     fit_status = f"{label} {status}" + (
         " (derived from the recorded misfit and iteration count)" if derived else ""
     )
@@ -121,7 +124,12 @@ def magnetic_model_support(metadata: Mapping, kind: str) -> ModelSupport:
         fit_status=fit_status,
         doi_state=doi_state,
         decision_use=DECISION_ELIGIBLE,
-        decision_basis=f"{label} fit reached its target; {depth}",
+        decision_basis=f"{label} fit reached its target; {depth}"
+        + (
+            " Campaign production readiness is unrecorded; this qualification describes numerical support only."
+            if campaign_status is None
+            else ""
+        ),
     )
 
 

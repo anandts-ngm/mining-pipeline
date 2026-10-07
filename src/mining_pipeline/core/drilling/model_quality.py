@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 
-def _source_support(metadata, family):
+def _source_support(metadata, family, quantity):
     from mining_pipeline.core.model_support import ModelSupport
 
     recorded = metadata.get("model_support")
@@ -28,6 +28,23 @@ def _source_support(metadata, family):
         from mining_pipeline.core.ip.model_support import electrical_model_support
 
         support = electrical_model_support(metadata)
+    if family == "magnetic" and any(
+        key in metadata
+        for key in (
+            "campaign_status",
+            "model_quality",
+            "convergence",
+            "depth_of_investigation",
+            "mvi_depth_of_investigation",
+        )
+    ):
+        from mining_pipeline.core.magnetics.model_quality import magnetic_model_support
+
+        # Fit-only legacy sidecars cannot establish whether DOI was requested. Preserve
+        # that limited numerical path, but honor every explicit domain qualification.
+        support = magnetic_model_support(
+            metadata, "mvi" if "magnetization" in quantity else "scalar"
+        )
     return support.fields() if support is not None else None
 
 
@@ -80,5 +97,5 @@ def model_fit(spec):
         "maximum_normalized_rms": ceiling,
         "missing_fit": missing,
         "metadata_path": str(path) if path else None,
-        "source_model_support": _source_support(metadata, spec["family"]),
+        "source_model_support": _source_support(metadata, spec["family"], spec["quantity"]),
     }
