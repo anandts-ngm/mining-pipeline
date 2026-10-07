@@ -149,6 +149,7 @@ jobs:
             artifacts/*.xml
             artifacts/dependency-audit.json
             artifacts/audit-requirements.txt
+            artifacts/whitebox-toolchain.json
             uv.lock
           retention-days: 30
 
