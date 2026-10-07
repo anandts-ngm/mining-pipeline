@@ -6,9 +6,10 @@ survey has no terrain data at all. Those are spatial questions and they need spa
 each dataset's footprint is recorded as a polygon carrying the provenance that decides how much
 authority it has - source scale, native CRS, resolution.
 
-Footprints are reprojected to the project CRS by densifying the source outline before
-transforming it. A raster in geographic coordinates has curved edges in a projected CRS, and
-transforming four corners alone would cut the corners off its real coverage.
+Footprints follow the outer pixel edges, including rotated or sheared affine transforms. They
+describe the raster extent, not the locations of valid observations within its NoData mask.
+Source edges are densified before reprojection to approximate their transformed curves; the
+accuracy of that approximation depends on the extent and the CRS transformation.
 """
 
 from __future__ import annotations
@@ -16,9 +17,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-#: Vertices per footprint edge when reprojecting. Enough that the error from treating a
-#: transformed edge as straight stays well below one pixel at these scales.
-_EDGE_VERTICES = 25
+#: Segments per source edge for approximating nonlinear CRS transformations.
+_EDGE_SEGMENTS = 25
 
 
 @dataclass(frozen=True)
@@ -35,20 +35,15 @@ class CoverageEntry:
     note: str = ""
 
 
-def _densified_outline(bounds, count: int = _EDGE_VERTICES):
-    """The bounds rectangle with intermediate vertices along each edge."""
+def _densified_outline(corners, count: int = _EDGE_SEGMENTS):
+    """The affine footprint with every corner and intermediate edge vertices."""
 
     from shapely.geometry import Polygon
 
-    left, bottom, right, top = bounds
-    xs = [left + (right - left) * i / count for i in range(count)]
-    ys = [bottom + (top - bottom) * i / count for i in range(count)]
-    ring = (
-        [(x, bottom) for x in xs]
-        + [(right, y) for y in ys]
-        + [(x, top) for x in reversed(xs)]
-        + [(left, y) for y in reversed(ys)]
-    )
+    ring = []
+    for edge, (x0, y0) in enumerate(corners):
+        x1, y1 = corners[(edge + 1) % len(corners)]
+        ring.extend((x0 + (x1 - x0) * i / count, y0 + (y1 - y0) * i / count) for i in range(count))
     return Polygon(ring)
 
 
@@ -66,8 +61,11 @@ def raster_coverage(entry: CoverageEntry, *, target_epsg: int) -> dict[str, obje
     try:
         with rasterio.open(entry.path) as reader:
             crs = reader.crs
-            bounds = reader.bounds
             width, height = reader.width, reader.height
+            corners = tuple(
+                reader.transform * pixel_corner
+                for pixel_corner in ((0, 0), (width, 0), (width, height), (0, height))
+            )
             resolution = abs(float(reader.res[0]))
             band_count = reader.count
     except Exception:
@@ -75,7 +73,7 @@ def raster_coverage(entry: CoverageEntry, *, target_epsg: int) -> dict[str, obje
     if crs is None:
         return None
 
-    outline = _densified_outline(bounds)
+    outline = _densified_outline(corners)
     native = CRS.from_user_input(crs)
     target = CRS.from_epsg(target_epsg)
     if native != target:
