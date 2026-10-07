@@ -314,7 +314,9 @@ def read_volume(spec: dict[str, Any], *, terrain, settings, ip_lines=None):
             )
         support_masks[column + "_passes"] = np.isfinite(doi) & (doi >= 0) & (doi <= doi_threshold)
         valid &= support_masks[column + "_passes"]
-    if spec["family"] == "ip" and len(doi_columns) != 2:
+    if spec["family"] == "ip" and (
+        len(doi_columns) != 2 or set(doi_columns) != {"doi_dc_index", "doi_ip_index"}
+    ):
         raise UnsupportedVolumeError("joint IP targeting requires both DC and conditional IP DOI")
     if "sensitivity" in mesh.cell_data:
         sensitivity = np.asarray(mesh["sensitivity"], float)
