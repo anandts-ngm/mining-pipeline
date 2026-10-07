@@ -195,17 +195,41 @@ def warp_source(source):
 def write_masked(destination, data, *, window=None, dataset_mask=True):
     """Write masked raw values without treating measured zero as missing."""
     import numpy as np
-    from rasterio.enums import ColorInterp
+    from rasterio.enums import ColorInterp, MaskFlags
 
-    masks = np.ma.getmaskarray(data)
+    # A received raster's mask may call NaN or infinity valid even when a finite
+    # nodata code is declared. They cannot provide scientific pixel support.
+    masks = np.ma.getmaskarray(data) | ~np.isfinite(np.ma.getdata(data))
+    data = np.ma.array(data, mask=masks, copy=False)
     if data.ndim == 2:
         data, masks = data[None], masks[None]
     support_masks = masks[
         [i for i, kind in enumerate(destination.colorinterp) if kind != ColorInterp.alpha]
     ]
-    if dataset_mask and not np.all(support_masks == support_masks[0]):
-        raise ValueError("GeoTIFF shared mask cannot represent differing band masks without nodata")
     fill = destination.nodata if destination.nodata is not None else 0
+    if dataset_mask and not np.all(support_masks == support_masks[0]):
+        full_write = window is None and data.shape[1:] == (
+            destination.height,
+            destination.width,
+        )
+        shared_mask_exists = any(
+            MaskFlags.per_dataset in flags for flags in destination.mask_flag_enums
+        )
+        if not full_write or shared_mask_exists:
+            raise ValueError(
+                "Differing band masks require a full raster write without an existing shared mask"
+            )
+        if destination.nodata is None:
+            raise ValueError(
+                "GeoTIFF shared mask cannot represent differing band masks without nodata"
+            )
+        if np.any((~masks) & (np.ma.getdata(data) == fill)):
+            raise ValueError(
+                "Per-band nodata would discard valid measurements equal to the nodata code"
+            )
+        # A shared mask would override each band's nodata. Only a complete new
+        # image can safely select per-band nodata before any shared mask exists.
+        dataset_mask = False
     values = data.filled(fill)
     if np.issubdtype(np.dtype(destination.dtypes[0]), np.integer):
         values = np.rint(values)
