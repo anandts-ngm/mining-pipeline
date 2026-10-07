@@ -1639,6 +1639,13 @@ class Phase02RemoteSensing(Phase):
         if res.polygon_file is not None:
             self._aster_extras.append(res.polygon_file)
         self._outputs.extend(res.raster_outputs)
+        declared = {res.record_path, res.polygon_file, *res.raster_outputs}
+        # Calibration records belong to the scientific product and must survive phase sealing.
+        self._aster_extras.extend(
+            res.record_path.parent / payload["path"]
+            for payload in res.metadata["payloads"]
+            if res.record_path.parent / payload["path"] not in declared
+        )
         return res
 
     # ------------------------------------------------------------------ #

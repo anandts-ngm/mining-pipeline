@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 from contextlib import nullcontext
@@ -16,8 +17,18 @@ from shapely.geometry import LineString, box
 
 from mining_pipeline.core import lineaments
 from mining_pipeline.core.methodology import load_phase02_processing_contract
-from mining_pipeline.core.remote_sensing import aster, aster_readiness, aster_support
+from mining_pipeline.core.remote_sensing import (
+    aster,
+    aster_readiness,
+    aster_spectral,
+    aster_support,
+)
 from mining_pipeline.core.terrain import hydrology
+from mining_pipeline.engine.storage.run_storage import (
+    RunLayout,
+    generate_run_id,
+    seal_and_finalize_phase,
+)
 from mining_pipeline.phases import phase02_remote_sensing as module
 from mining_pipeline.phases.base import PhaseResult
 
@@ -305,12 +316,13 @@ def test_phase02_aster_uses_calibrated_band_availability_contract(tmp_path, monk
             n_targets=0,
             stats_rows=(),
             metadata={
+                "payloads": [],
                 "scene": {
                     "calibration": {"1": {}},
                     "swir_available": False,
                     "data_gaps": ["SWIR unavailable"],
                     "statistics": [],
-                }
+                },
             },
             cache_reused=False,
         )
@@ -327,6 +339,40 @@ def test_phase02_aster_uses_calibrated_band_availability_contract(tmp_path, monk
     assert "11 bands" not in str(row["note"])
     assert phase._outputs == [raster]
     assert metadata in phase._aster_extras
+
+
+@pytest.mark.parametrize(
+    "calibration_name", ["ASTER_Processing.json", "calibration/band_scales.json"]
+)
+def test_phase02_publishes_owned_aster_calibration_records(tmp_path, monkeypatch, calibration_name):
+    layout = RunLayout(tmp_path / "runs", generate_run_id())
+    stage = layout.staging_phase("02")
+    stage.mkdir(parents=True)
+    source = tmp_path / "source.hdf"
+    source.write_bytes(b"captured native ASTER fixture")
+    aoi = gpd.GeoDataFrame(geometry=[box(300000, 5099000, 300500, 5100000)], crs=32647)  # ty: ignore[no-matching-overload]
+    calibration = {"source_band": "1", "radiance_units": "W m-2 sr-1 um-1", "gain": 1.2345}
+
+    def spectral_result(_source, output, _aoi, **_kwargs):
+        calibration_path = output / calibration_name
+        calibration_path.parent.mkdir(parents=True, exist_ok=True)
+        calibration_path.write_text(json.dumps(calibration), encoding="utf-8")
+        return [], aoi.copy(), {"statistics": []}
+
+    monkeypatch.setattr(aster_spectral, "process_scene", spectral_result)
+    monkeypatch.setattr(aster, "find_hdf4_gdalwarp", lambda: None)
+    ctx = _context(tmp_path, binding="primary_phase")
+    ctx.run_id = layout.run_id
+    ctx.source_run_id_for = lambda _phase: "native-source-fixture"
+    phase = module.Phase02RemoteSensing()
+    produced = phase._run_aster_chain(ctx, source, stage / "ASTER", aoi)
+    outputs = tuple(phase._outputs + phase._aster_extras)
+    finalized, artifacts, _sealed = seal_and_finalize_phase(layout, "02", outputs)
+    sealed_calibration = layout.sealed_phase("02") / "ASTER/Calibrated_Support" / calibration_name
+    assert json.loads(sealed_calibration.read_text(encoding="utf-8")) == calibration
+    assert sealed_calibration in finalized
+    assert f"phases/02/ASTER/Calibrated_Support/{calibration_name}" in {p.path for p in artifacts}
+    assert produced.record_path.name == "ASTER_Support_Processing.json"
 
 
 def test_failed_aster_readiness_cannot_register_its_diagnostic_polygons(tmp_path):
