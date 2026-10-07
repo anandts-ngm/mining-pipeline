@@ -1918,6 +1918,12 @@ def run_pipeline(
                                 "AUTHORIZED OPERATIONAL EXCEPTION - " + decision.reason,
                                 overridden=True,
                             )
+                    if not report.passed and not dry_run and not decision.overridden:
+                        decision = GateDecision(
+                            phase.id,
+                            GateStatus.BLOCKED,
+                            "QA/QC failed before artifact sealing: " + decision.reason,
+                        )
                     outcome.gate_status = decision.status.value
                     outcome.gate_reason = decision.reason
                     outcome.gate_overridden = decision.overridden
@@ -1969,42 +1975,39 @@ def run_pipeline(
                         decision.status.value,
                         decision.reason,
                     )
-                except NotImplementedError as exc:
-                    outcome.ingest_failures = [
-                        failure.as_dict() for failure in phase.ingest_failures()
-                    ]
-                    outcome.status = "not-implemented"
-                    outcome.execution_status = "failed"
-                    outcome.evidence_status = "invalid"
-                    outcome.advance_allowed = False
-                    outcome.outputs = []
-                    outcome.output_artifacts = []
-                    outcome.sealed_files = []
-                    outcome.error = str(exc)
-                    manifest.error = f"NotImplementedError: {exc}"
-                    manifest.phases.append(outcome)
-                    manifest.stopped_at = phase.id
-                    logger.warning("Phase %s not implemented: %s", phase.id, exc)
-                    _write_manifest(layout, manifest)
-                    break
-                except Exception as exc:  # noqa: BLE001 - record + stop the run
-                    outcome.ingest_failures = [
-                        failure.as_dict() for failure in phase.ingest_failures()
-                    ]
-                    if not finalized:
-                        outcome.status = "error"
+                except Exception as exc:  # noqa: BLE001 - preserve the phase's seal authority
+                    error = f"{type(exc).__name__}: {exc}"
+                    if finalized:
+                        # Compatibility views and logging cannot undo an immutable phase seal.
+                        warning = (
+                            f"Phase {phase.id} sealed successfully but post-seal bookkeeping "
+                            f"failed: {error}"
+                        )
+                        manifest.warnings.append(warning)
+                        logger.warning(warning)
+                    else:
+                        outcome.ingest_failures = [
+                            failure.as_dict() for failure in phase.ingest_failures()
+                        ]
+                        not_implemented = isinstance(exc, NotImplementedError)
+                        outcome.status = "not-implemented" if not_implemented else "error"
                         outcome.execution_status = "failed"
                         outcome.evidence_status = "invalid"
+                        outcome.advance_allowed = False
+                        outcome.gate_status = GateStatus.BLOCKED.value
+                        outcome.gate_reason = "Execution failed before artifact sealing: " + error
+                        outcome.gate_overridden = False
+                        outcome.gate_provisional = False
                         outcome.outputs = []
                         outcome.output_artifacts = []
                         outcome.sealed_files = []
-                    outcome.error = f"{type(exc).__name__}: {exc}"
-                    manifest.error = outcome.error
-                    manifest.phases.append(outcome)
-                    manifest.stopped_at = phase.id
-                    logger.exception("Phase %s errored", phase.id)
-                    _write_manifest(layout, manifest)
-                    break
+                        outcome.error = str(exc) if not_implemented else error
+                        manifest.error = error
+                        manifest.phases.append(outcome)
+                        manifest.stopped_at = phase.id
+                        logger.exception("Phase %s errored", phase.id)
+                        _write_manifest(layout, manifest)
+                        break
                 finally:
                     ctx.active_phase_id = None
 
