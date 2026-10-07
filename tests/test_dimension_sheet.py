@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from pypdf import PdfReader
+
 from mining_pipeline.products import dimension_sheet
 
 
@@ -90,7 +92,7 @@ def test_the_ip_page_says_which_line_each_body_stands_on(tmp_path):
         },
         method_context={"IP3D": "one octree over ZN-L1, ZN-L5, ZN-L6"},
     )
-    text = result.path.read_bytes().decode("latin-1")
+    text = " ".join(PdfReader(result.path).pages[0].extract_text().split())
     assert "one octree over ZN-L1, ZN-L5, ZN-L6" in text
     assert "Which line each body stands on" in text
     assert "ZN-L6" in text and "nearest ZN-L5 at 310 m" in text
@@ -103,3 +105,42 @@ def test_the_ip_page_says_which_line_each_body_stands_on(tmp_path):
         methods=("IP3D",),
     )
     assert "Which line each body stands on" not in plain.path.read_bytes().decode("latin-1")
+
+
+def test_populated_sheet_keeps_all_rows_and_long_line_qualifications_visible(tmp_path):
+    identifiers = [f"IP3D-{index:02}" for index in range(1, 19)]
+    qualification = " ".join(
+        f"Qualification {index:03} describes unsupported interpolation between survey lines."
+        for index in range(80)
+    )
+    result = dimension_sheet.write_dimension_sheet(
+        tmp_path / "populated.pdf",
+        title="Populated model dimensions",
+        subtitle="Non-unique interpretation",
+        bodies=[_body(identifier, 1e6 * index) for index, identifier in enumerate(identifiers, 1)],
+        methods=("IP3D",),
+        body_lines=dict.fromkeys(identifiers, qualification),
+    )
+    reader = PdfReader(result.path)
+    assert result.pages == len(reader.pages)
+    texts = []
+    for number, page in enumerate(reader.pages, 1):
+        positions = []
+
+        def collect(text, _cm, tm, _font, size, positions=positions):
+            if text.strip():
+                positions.append((text.strip(), tm[4], tm[5], size))
+
+        texts.append(page.extract_text(visitor_text=collect))
+        assert f"Page {number}" in texts[-1]
+        for text, _x, y, _size in positions:
+            assert 28 <= y <= 565, f"Text outside printable page: {text[:80]} at {y}"
+            if y != 30:
+                assert y >= 70, f"Body text overlaps footer: {text[:80]} at {y}"
+    text = " ".join(" ".join(texts).split())
+    for identifier in identifiers:
+        assert text.count(identifier) == 2, f"Missing table row or line attribution: {identifier}"
+    assert text.count("Qualification 079") == len(identifiers)
+    assert len(reader.pages) > 1
+    assert "Electrical depth" in text
+    assert "Peak is the largest model value inside the body" in text

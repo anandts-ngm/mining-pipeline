@@ -22,13 +22,12 @@ from mining_pipeline.products import pdf_map
 from mining_pipeline.products.target_report import (
     PAGE_HEIGHT,
     PAGE_WIDTH,
+    PageFlow,
     _header,
     _million_band,
     _million_m3,
     _number,
-    _rule,
     _value_with_band,
-    _wrapped,
 )
 
 __all__ = ["DimensionSheet", "METHODS", "write_dimension_sheet"]
@@ -110,44 +109,28 @@ def _method_pages(
     context: str = "",
     body_lines: Mapping[str, str] | None = None,
 ) -> list[pdf_map.PdfPage]:
-    pages: list[pdf_map.PdfPage] = []
-    rows_per_page = 18
     ordered = sorted(rows, key=lambda r: -float(r.get("volume_m3") or 0.0))
-    for start in range(0, max(len(ordered), 1), rows_per_page):
-        chunk = ordered[start : start + rows_per_page]
-        content = _header(title, subtitle, first_page + len(pages))
-        content.append(
-            pdf_map.pdf_text(48, 516, heading + (f" - {context}" if context else ""), 11)
+    flow = PageFlow(
+        lambda number: _header(title, subtitle, number),
+        first_page,
+        heading,
+        columns=_COLUMNS,
+        intro=(f"{context}. " if context else "")
+        + f"{len(rows)} body(ies), {quantity}; largest first. Each cell reads value "
+        "(low-high across the bracketing thresholds). Depths are below ground at the body.",
+    )
+    if not ordered:
+        flow.text("No body of this method meets the reporting threshold.", size=8.5)
+    for row in ordered:
+        band = _million_band(row)
+        volume = (
+            f"{_million_m3(row.get('volume_m3'))} ({band})"
+            if band
+            else _million_m3(row.get("volume_m3"))
         )
-        content.append(
-            pdf_map.pdf_text(
-                48,
-                503,
-                f"{len(rows)} body(ies), {quantity}; largest first. Each cell reads value "
-                "(low-high across the bracketing thresholds). Depths are below ground at the body.",
-                7.5,
-            )
-        )
-        y = 486.0
-        for name, x in _COLUMNS:
-            content.append(pdf_map.pdf_text(x, y, name, 7.5))
-        _rule(content, y - 5)
-        y -= 18
-        if not chunk:
-            content.append(
-                pdf_map.pdf_text(
-                    48, y, "No body of this method meets the reporting threshold.", 8.5
-                )
-            )
-        for row in chunk:
-            band = _million_band(row)
-            volume = (
-                f"{_million_m3(row.get('volume_m3'))} ({band})"
-                if band
-                else _million_m3(row.get("volume_m3"))
-            )
-            doi = row.get("doi_constrained_fraction")
-            cells = (
+        doi = row.get("doi_constrained_fraction")
+        flow.row(
+            (
                 str(row.get("target_id") or "-"),
                 _value_with_band(row, "depth_to_top_m"),
                 _value_with_band(row, "depth_to_bottom_m"),
@@ -159,27 +142,20 @@ def _method_pages(
                 _number(row.get("value_max"), 2 if method != "IP3D" else 1),
                 _number(doi, 2) if doi is not None else "-",
             )
-            for (_name, x), text in zip(_COLUMNS, cells, strict=True):
-                content.append(pdf_map.pdf_text(x, y, text, 6.8))
-            y -= 15
-        _rule(content, y + 6)
-        y = _wrapped(content, 48, y - 10, caveat, width=160, size=7.5)
-        y = _wrapped(
-            content,
-            48,
-            y - 4,
-            "Thickness is the true thickness across the body's short axis; vertical extent is "
-            "top to bottom. 'DOI ok' is the share of the body's cells the data constrain by the "
-            "depth-of-investigation index - 1.00 means the mask kept only data-constrained cells, "
-            "which is how these tables are built. Peak is the largest model value inside the body.",
-            width=160,
-            size=7.5,
         )
-        attribution = _line_attribution(chunk, body_lines)
-        if attribution:
-            _wrapped(content, 48, y - 4, attribution, width=160, size=7.5)
-        pages.append(pdf_map.PdfPage(content="\n".join(content)))
-    return pages
+    flow.y -= 10
+    flow.text(caveat, size=7.5)
+    flow.text(
+        "Thickness is the true thickness across the body's short axis; vertical extent is "
+        "top to bottom. 'DOI ok' is the share of the body's cells the data constrain by the "
+        "depth-of-investigation index - 1.00 means the mask kept only data-constrained cells, "
+        "which is how these tables are built. Peak is the largest model value inside the body.",
+        size=7.5,
+    )
+    attribution = _line_attribution(ordered, body_lines)
+    if attribution:
+        flow.text(attribution, size=7.5)
+    return flow.pages()
 
 
 #: Page placement of the two images on a figure page (points): the body drawing above the
