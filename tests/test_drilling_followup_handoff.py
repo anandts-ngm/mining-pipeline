@@ -1,5 +1,4 @@
 from types import SimpleNamespace
-from typing import cast
 
 import geopandas as gpd
 import pytest
@@ -11,7 +10,9 @@ from mining_pipeline.phases.base import RunContext
 from mining_pipeline.products import magnetic_atlas, magnetic_followup
 
 
-def test_phase11_forwards_all_registered_historical_sources_and_gaps(tmp_path, monkeypatch):
+def test_phase11_forwards_all_registered_historical_sources_and_gaps(
+    project, tmp_path, monkeypatch
+):
     roots = (tmp_path / "historical-one", tmp_path / "historical-two")
     selection = historical_workings.ConfiguredHistoricalSources(
         roots,
@@ -20,19 +21,16 @@ def test_phase11_forwards_all_registered_historical_sources_and_gaps(tmp_path, m
     )
     magnetic_root = tmp_path / "magnetic"
     magnetic_root.mkdir()
-    config = SimpleNamespace(
-        raw_root=tmp_path / "raw",
-        phase11_magnetic_roots=(magnetic_root,),
-        phase11_ip_roots=(),
-        target_epsg=32649,
-        data_prefix="Test",
-        register_prefix="Test",
-        project=SimpleNamespace(name="Test"),
-        ip_survey=SimpleNamespace(station_options=lambda: {}),
+    config, register, _ = project
+    config = config.model_copy(
+        update={
+            "crs": config.crs.model_copy(update={"target_epsg": 32649}),
+            "paths": config.paths.model_copy(
+                update={"phase11_magnetic_source": [magnetic_root], "phase11_ip_source": []}
+            ),
+        }
     )
-    ctx = SimpleNamespace(
-        dry_run=False, config=config, register=[], phase_dir=lambda _: tmp_path / "output"
-    )
+    ctx = RunContext(config=config, register=register, run_id="historical-handoff")
     boundary = gpd.GeoDataFrame(geometry=[box(0, 0, 1000, 1000)], crs=32649)  # ty: ignore[no-matching-overload]
     targets = boundary.assign(target_id="T1", decision="GO", final_rank=1)
     phase = phase11_followup.Phase11Followup()
@@ -68,6 +66,6 @@ def test_phase11_forwards_all_registered_historical_sources_and_gaps(tmp_path, m
 
     monkeypatch.setattr(magnetic_followup, "run_followup", followup)
     with pytest.raises(FollowupReached):
-        phase.run(cast(RunContext, ctx))
+        phase.run(ctx)
     assert received.get("historical_source_selection") is selection
     assert selection.diagnostics[0] in phase._gaps
