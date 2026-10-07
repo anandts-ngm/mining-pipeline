@@ -331,8 +331,9 @@ def test_surface_context_does_not_extrapolate_distant_polygons(tmp_path):
 
 @pytest.mark.parametrize("with_magnetic_tail", [False, True])
 @pytest.mark.parametrize("has_commitment", [False, True])
+@pytest.mark.parametrize("hole_id_prefix", ["DDH", "KH-20261007"])
 def test_trajectory_search_hits_supported_target_and_is_contained(
-    with_magnetic_tail, has_commitment
+    with_magnetic_tail, has_commitment, hole_id_prefix
 ):
     from pyproj import Geod, Transformer
     from shapely.geometry import LineString, box
@@ -386,7 +387,12 @@ def test_trajectory_search_hits_supported_target_and_is_contained(
             )
         )
     settings = replace(
-        Settings(), initial_holes=1, reserve_holes=0, candidate_limit=2, maximum_length_m=350
+        Settings(),
+        initial_holes=1,
+        reserve_holes=0,
+        candidate_limit=2,
+        maximum_length_m=350,
+        **({"hole_id_prefix": hole_id_prefix} if hole_id_prefix != "DDH" else {}),
     )
     boundary = box(499500, 5399500, 500900, 5400900)
     holes, _, profiles, _ = plan_holes(
@@ -398,13 +404,17 @@ def test_trajectory_search_hits_supported_target_and_is_contained(
         rigs=[Rig("rig", {"HQ": 800}, 1200)],
         settings=settings,
         committed_holes=[
-            {"drill_hole_id": "DDH-01", "aim_easting": 501000, "aim_northing": 5401000}
+            {
+                "drill_hole_id": f"{hole_id_prefix}-01",
+                "aim_easting": 501000,
+                "aim_northing": 5401000,
+            }
         ]
         if has_commitment
         else (),
     )
     row = holes.iloc[0]
-    assert row.drill_hole_id == ("DDH-02" if has_commitment else "DDH-01")
+    assert row.drill_hole_id == f"{hole_id_prefix}-{'02' if has_commitment else '01'}"
     if has_commitment:
         with pytest.raises(ValueError, match="No additional supported targets"):
             plan_holes(

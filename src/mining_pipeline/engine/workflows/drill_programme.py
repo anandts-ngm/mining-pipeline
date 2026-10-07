@@ -18,6 +18,7 @@ from mining_pipeline.core.drilling.evidence import (
 )
 from mining_pipeline.core.drilling.inputs import (
     SNAPSHOT_VERSION,
+    owned_profile_artifacts,
     planner_identity,
     resolve_input,
     search_artifacts,
@@ -35,6 +36,7 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
     from mining_pipeline.products.drill_programme import write_delivery
 
     spec_path, output = Path(spec_path).resolve(), Path(output).resolve()
+    previous_profile_artifacts = owned_profile_artifacts(output)
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     epsg = int(spec["epsg"])
     from pyproj import CRS
@@ -329,6 +331,7 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
             context_rasters=[
                 (item["name"], path(item["path"])) for item in spec.get("context_rasters", [])
             ],
+            previous_profile_artifacts=previous_profile_artifacts,
         )
     if integrated is not None and spec.get("trenching") is not None:
         from mining_pipeline.core.trenching.planning import TrenchSettings, plan_trenches

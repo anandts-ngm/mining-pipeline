@@ -161,6 +161,7 @@ def write_delivery(
     magnetic_lines,
     context_rasters=(),
     planning_boundary=None,
+    previous_profile_artifacts=(),
 ):
     import geopandas as gpd
     import rasterio
@@ -184,9 +185,14 @@ def write_delivery(
         for hole in holes.drill_hole_id
         for suffix in ("Model_Profile.csv", "Profile.png")
     }
-    for pattern in ("DDH-*_Model_Profile.csv", "DDH-*_Profile.png"):
-        for stale in output.glob(pattern):
-            if stale.name not in expected_profiles:
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
+    from mining_pipeline.core.datasets.run_artifacts import require_regular_file_under
+
+    for artifact in previous_profile_artifacts:
+        stale = output / artifact["path"]
+        if stale.name not in expected_profiles and stale.is_file():
+            stale = require_regular_file_under(output, stale, description="owned drill profile")
+            if sha256_file(stale) == artifact["sha256"]:
                 stale.unlink()
     package = output / "Drill_Programme.gpkg"
     if package.exists():

@@ -502,9 +502,9 @@ def plan_holes(
             continue
         rank = len(selected) + 1
         number = rank
-        while f"DDH-{number:02d}" in reserved_ids:
+        while f"{settings.hole_id_prefix}-{number:02d}" in reserved_ids:
             number += 1
-        hole_id = f"DDH-{number:02d}"
+        hole_id = f"{settings.hole_id_prefix}-{number:02d}"
         reserved_ids.add(hole_id)
         row.update(
             rank=rank,

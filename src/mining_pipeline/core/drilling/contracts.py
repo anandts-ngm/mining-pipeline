@@ -3,7 +3,15 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
+
+
+def is_file_safe_hole_id(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and re.fullmatch(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*", value) is not None
+    )
 
 
 @dataclass(frozen=True)
@@ -48,8 +56,13 @@ class Settings:
     inclinations_deg: tuple[float, ...] = (45, 50, 55, 60, 65, 70, 75, 80, 85, 90)
     azimuth_step_deg: float = 15.0
     default_inclination_deg: float = 60.0
+    hole_id_prefix: str = "DDH"
 
     def __post_init__(self):
+        if not is_file_safe_hole_id(self.hole_id_prefix) or len(self.hole_id_prefix) > 64:
+            raise ValueError(
+                "hole_id_prefix must be 1-64 file-safe letters, digits, hyphens or underscores"
+            )
         if self.initial_holes < 1 or self.reserve_holes < 0:
             raise ValueError("positive initial hole count and nonnegative reserve count required")
         if not 0 < self.minimum_length_m <= self.maximum_length_m:

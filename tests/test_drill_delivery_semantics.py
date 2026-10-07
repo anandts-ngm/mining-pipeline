@@ -210,7 +210,7 @@ def delivery(tmp_path):
     output = tmp_path / "output"
     output.mkdir()
 
-    def render(**updates):
+    def render(*, previous_profile_artifacts=(), **updates):
         metadata.update(updates)
         write_delivery(
             output,
@@ -224,6 +224,7 @@ def delivery(tmp_path):
             boundary=boundary,
             ip_lines=lines,
             magnetic_lines=lines,
+            previous_profile_artifacts=previous_profile_artifacts,
         )
         return output
 
@@ -267,6 +268,54 @@ def test_integrated_pxrf_scoring_is_described_consistently_in_all_views(delivery
         assert "does not enter the score" not in text
         assert "not scored" not in text
         assert "kept out of the score" not in text
+
+
+def test_namespaced_drill_delivery_retains_ids_and_unrelated_profiles(delivery):
+    render, _, holes, _ = delivery
+    hole_id = "KH-20261007-01"
+    holes.loc[0, "drill_hole_id"] = hole_id
+    output = render()
+    unrelated = output / "DDH-99_Model_Profile.csv"
+    unrelated.write_text("private field note\n", encoding="utf-8")
+    output = render()
+    assert unrelated.read_text(encoding="utf-8") == "private field note\n"
+    assert (output / f"{hole_id}_Profile.png").is_file()
+    assert hole_id in (output / "Drill_Programme.html").read_text(encoding="utf-8")
+    assert hole_id in " ".join(
+        page.extract_text() for page in PdfReader(output / "Drill_Programme.pdf").pages
+    )
+    collars = gpd.read_file(output / "Drill_Programme.gpkg", layer="planned_collar")
+    traces = gpd.read_file(output / "Drill_Programme.gpkg", layer="planned_trace")
+    assert collars.drill_hole_id.tolist() == traces.drill_hole_id.tolist() == [hole_id]
+    document = SceneDocument((output / "Drill_Programme_3D.html").read_text(encoding="utf-8"))
+    scene = json.loads(document.text[document.start : document.end])
+    assert [hole["id"] for hole in scene["drillholes"]] == [hole_id]
+
+
+@pytest.mark.parametrize("edit_after_capture", [False, True])
+def test_renderer_cleans_only_recorded_unchanged_superseded_profiles(delivery, edit_after_capture):
+    from mining_pipeline.core.drilling.inputs import owned_profile_artifacts, search_artifacts
+
+    render, _, holes, _ = delivery
+    output = render()
+    holes.to_csv(output / "Drill_Collars.csv", index=False)
+    (output / "Drill_Candidates.csv").write_text("candidate_id\nC1\n")
+    old_profile = output / "DDH-01_Model_Profile.csv"
+    old_profile.write_text("downhole_m\n5\n")
+    (output / "Drill_Programme.json").write_text(
+        json.dumps({"search_artifacts": search_artifacts(output)})
+    )
+    recorded = owned_profile_artifacts(output)
+    if edit_after_capture:
+        old_profile.write_text("field correction after capture\n")
+    unrelated = output / "DDH-99_Model_Profile.csv"
+    unrelated.write_text("unrelated notes\n")
+    holes.loc[0, "drill_hole_id"] = "KH-20261007-01"
+    render(previous_profile_artifacts=recorded)
+    assert old_profile.exists() == edit_after_capture
+    assert not (output / "DDH-01_Profile.png").exists()
+    assert unrelated.read_text() == "unrelated notes\n"
+    assert (output / "KH-20261007-01_Profile.png").is_file()
 
 
 def test_explicit_pxrf_exclusion_policy_overrides_legacy_integrated_flag(delivery):

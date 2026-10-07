@@ -1,10 +1,13 @@
 """Complete file dependencies for reusable drill searches and publication."""
 
+import csv
 import json
 from pathlib import Path
 
 from mining_pipeline.core.datasets.environment_identity import computation_identity
 from mining_pipeline.core.datasets.fingerprints import sha256_file as sha256_of
+from mining_pipeline.core.datasets.run_artifacts import require_regular_file_under
+from mining_pipeline.core.drilling.contracts import is_file_safe_hole_id
 from mining_pipeline.core.spatial.sidecars import find_sidecars
 
 SNAPSHOT_VERSION = 2
@@ -219,12 +222,53 @@ def validate_cached_inputs(metadata, spec, current):
 
 
 def search_artifacts(output):
+    with (output / "Drill_Collars.csv").open(encoding="utf-8-sig", newline="") as stream:
+        table = csv.DictReader(stream)
+        if "drill_hole_id" not in (table.fieldnames or ()):
+            raise ValueError("drill collar table lacks hole IDs")
+        hole_ids = [row["drill_hole_id"] for row in table]
+    if len(set(hole_ids)) != len(hole_ids) or any(
+        not is_file_safe_hole_id(hole) for hole in hole_ids
+    ):
+        raise ValueError("drill collar table requires unique file-safe hole IDs")
     paths = [
         output / "Drill_Collars.csv",
         output / "Drill_Candidates.csv",
-        *sorted(output.glob("DDH-*_Model_Profile.csv")),
+        *(output / f"{hole}_Model_Profile.csv" for hole in sorted(hole_ids)),
     ]
-    return [{"path": p.name, "sha256": sha256_of(p)} for p in paths]
+    return [
+        {
+            "path": p.name,
+            "sha256": sha256_of(
+                require_regular_file_under(output, p, description="drill search artifact")
+            ),
+        }
+        for p in paths
+    ]
+
+
+def owned_profile_artifacts(output):
+    """Capture prior programme profiles before a new search replaces the collar table."""
+    owner = output / "Drill_Programme.json"
+    if not owner.is_file():
+        return ()
+    try:
+        metadata = json.loads(owner.read_text(encoding="utf-8"))
+        validate_cached_search(metadata, output)
+    except (OSError, ValueError, TypeError, KeyError):
+        return ()
+    profiles = []
+    for item in metadata["search_artifacts"]:
+        if not item["path"].endswith("_Model_Profile.csv"):
+            continue
+        profiles.append(item)
+        image = output / (item["path"].removesuffix("_Model_Profile.csv") + "_Profile.png")
+        if image.is_file():
+            path = require_regular_file_under(
+                output, image, description="owned drill profile image"
+            )
+            profiles.append({"path": path.name, "sha256": sha256_of(path)})
+    return tuple(profiles)
 
 
 def validate_cached_search(metadata, output):
