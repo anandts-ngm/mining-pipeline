@@ -431,15 +431,17 @@ def infill_recommendations(
 
     Open-ended corridors and thin clusters recommend the next-tighter design; a closed corridor
     already sampled by several stations recommends review instead of densification for its own
-    sake.
+    sake. An unknown executed grid remains unknown. The legacy recon starting point may support
+    a provisional design recommendation only as a separately recorded assumption.
     """
 
     import pandas as pd
 
-    current = (
-        current_grid_type if current_grid_type and current_grid_type in GRID_TYPES else "recon"
+    observed_known = current_grid_type in GRID_TYPES
+    design_start = (
+        current_grid_type if current_grid_type is not None and observed_known else "recon"
     )
-    tighter = NEXT_GRID[current]
+    tighter = NEXT_GRID[design_start]
     rows = []
     for row in corridors.itertuples():
         open_any = any(
@@ -452,13 +454,25 @@ def infill_recommendations(
         else:
             recommendation = "geological review before densifying"
             reason = "closed, multi-station corridor: geometry is resolved at this spacing"
+        if not observed_known:
+            if open_any or int(row.sample_count) < 4:  # ty: ignore[invalid-argument-type]
+                recommendation = f"provisional {recommendation} (assumed recon start)"
+            else:
+                reason = "closed, multi-station corridor: review coverage before selecting a grid"
+            reason += "; observed grid unknown; recon is a design assumption, not an executed grid"
         rows.append(
             {
                 "corridor_id": row.corridor_id,
                 "element_suite": row.element_suite,
                 "max_class": row.max_class,
                 "sample_count": row.sample_count,
-                "current_grid": current,
+                "current_grid": current_grid_type,
+                "observed_grid_state": "reconstructed" if observed_known else "unknown",
+                "design_start_grid": design_start,
+                "design_start_assumed": not observed_known,
+                "design_start_basis": "nearest methodology design reconstructed from executed stations"
+                if observed_known
+                else "conservative design assumption when observed grid cannot be classified",
                 "recommendation": recommendation,
                 "reason": reason,
             }
@@ -471,6 +485,10 @@ def infill_recommendations(
             "max_class",
             "sample_count",
             "current_grid",
+            "observed_grid_state",
+            "design_start_grid",
+            "design_start_assumed",
+            "design_start_basis",
             "recommendation",
             "reason",
         ],

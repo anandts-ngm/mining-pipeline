@@ -954,7 +954,14 @@ class Phase09SoilGrid(Phase):
         wrote = False
         if len(corridors):
             frame = corridors.merge(
-                infill[["corridor_id", "recommendation", "reason"]], on="corridor_id"
+                infill[
+                    [
+                        column
+                        for column in infill.columns
+                        if column == "corridor_id" or column not in corridors.columns
+                    ]
+                ],
+                on="corridor_id",
             )
             frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
                 frame, geometry="geometry", crs=corridors.crs
