@@ -196,6 +196,9 @@ _CSV_JOURNAL_COLUMNS: dict[str, str] = {
 def _read_csv_journal(path: Path, *, media: str, columns: dict[str, str]):
     import pandas as pd
 
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
+    from mining_pipeline.core.geochemistry.pxrf_readers import csv_source_records
+
     try:
         raw = pd.read_csv(path, low_memory=False)
     except (OSError, UnicodeError, pd.errors.ParserError) as exc:
@@ -221,6 +224,12 @@ def _read_csv_journal(path: Path, *, media: str, columns: dict[str, str]):
         if source in available
     }
     frame = raw.loc[selected, list(source_columns)].rename(columns=source_columns).copy()
+    frame["source_record"] = pd.Series(csv_source_records(path, len(raw)), index=raw.index).loc[
+        frame.index
+    ]
+    frame["source_sheet"] = "CSV"
+    frame["source_path"] = str(path.resolve())
+    frame["source_sha256"] = sha256_file(path)
     for column in columns.values():
         if column not in frame.columns:
             frame[column] = None
@@ -256,6 +265,9 @@ def _read_sheet(
 ):
     import pandas as pd
 
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
+    from mining_pipeline.core.geochemistry.pxrf_readers import _SOURCE_ROW, _source_frame
+
     candidates = (sheets,) if isinstance(sheets, str) else sheets
     try:
         available = set(pd.ExcelFile(path).sheet_names)
@@ -270,9 +282,14 @@ def _read_sheet(
         raise OrientationGeochemError(f"{path.name} has none of the sheets {expected}")
     raw = pd.read_excel(path, sheet_name=sheet, header=None)
     header = _header_row(raw, "Master Sample ID")
-    frame = pd.read_excel(path, sheet_name=sheet, header=header)
+    frame = _source_frame(pd.read_excel(path, sheet_name=sheet, header=header), sheet, header)
+    source_records = frame[_SOURCE_ROW]
     frame = frame[[c for c in frame.columns if str(c) in columns]]
     frame = frame.rename(columns={c: columns[str(c)] for c in frame.columns})
+    frame["source_record"] = source_records
+    frame["source_sheet"] = sheet
+    frame["source_path"] = str(path.resolve())
+    frame["source_sha256"] = sha256_file(path)
     for column in columns.values():
         if column not in frame.columns:
             frame[column] = None
@@ -563,6 +580,61 @@ def _comparison_row(element, pairs, rho, bias, reason, verdict="not-assessable")
     }
 
 
+DEPTH_RESPONSE_POLICY = (
+    "Diagnostic descriptive response: median of finite positive detected routine readings per "
+    "physical sample, then median across those sample responses with equal physical sample weight. "
+    "Declared controls, censored/over-limit/missing values and known failed or ineligible QA/QC "
+    "are excluded from the response, retained in the acquisition record and counted separately. "
+    "Unknown QA/QC remains unvalidated. Repeat range describes variability, not uncertainty. "
+    "No calibration or optimal-depth validation; depth differences across locations are confounded."
+)
+
+
+def _depth_reading_response(group, element, *, support_eligible=True):
+    import numpy as np
+    import pandas as pd
+
+    from mining_pipeline.core.geochemistry import qc_controls
+
+    def column(name):
+        return group.get(name, pd.Series(index=group.index, dtype="object"))
+
+    def flagged(name):
+        return column(name).fillna("").astype(str).str.casefold().isin(("true", "1", "1.0", "yes"))
+
+    values = pd.to_numeric(column(f"{element}_ppm"), errors="coerce")
+    censored = flagged(f"{element}_censored") | values.eq(0)
+    over_limit = flagged(f"{element}_over_limit")
+    missing = (
+        flagged(f"{element}_missing")
+        | flagged(f"{element}_not_analysed")
+        | (values.isna() & column(f"{element}_missing").isna() & ~censored & ~over_limit)
+    )
+    kinds = column("control_kind").fillna("unknown")
+    eligible = qc_controls.routine_mask(kinds) & support_eligible
+    for prefix in ("", f"{element}_"):
+        refused = column(f"{prefix}qc_eligible").fillna("").astype(str).str.casefold()
+        eligible &= ~refused.isin(("false", "0", "0.0", "no", "ineligible"))
+        for name in ("result_flags", "status"):
+            flags = column(f"{prefix}{name}").fillna("").astype(str).str.casefold()
+            eligible &= ~flags.str.contains(
+                r"error|invalid|fail|reject|ineligible|out[_ ]of[_ ]range", regex=True
+            )
+    detected = values[
+        eligible & ~censored & ~over_limit & ~missing & np.isfinite(values) & values.gt(0)
+    ]
+    return {
+        f"{element}_median_ppm": float(detected.median()) if len(detected) else None,
+        f"{element}_detected_readings": len(detected),
+        f"{element}_censored_readings": int(censored.sum()),
+        f"{element}_over_limit_readings": int(over_limit.sum()),
+        f"{element}_missing_readings": int(missing.sum()),
+        f"{element}_qc_excluded_readings": int((~eligible).sum()),
+        f"{element}_min_ppm": float(detected.min()) if len(detected) else None,
+        f"{element}_max_ppm": float(detected.max()) if len(detected) else None,
+    }
+
+
 def depth_response(journal, values_wide, *, elements: tuple[str, ...]):
     """Median element response by sampling-depth band, across the whole survey.
 
@@ -577,30 +649,86 @@ def depth_response(journal, values_wide, *, elements: tuple[str, ...]):
 
     import pandas as pd
 
+    from mining_pipeline.core.geochemistry import qc_controls
+
     banded = journal[journal["depth_from"].notna() & journal["depth_to"].notna()].copy()
-    if banded.empty:
-        return pd.DataFrame(
-            columns=["depth_band", "samples", *[f"{e}_median_ppm" for e in elements]]
-        )
+    supports = banded[["sample_id", "depth_from", "depth_to"]].drop_duplicates()
+    if supports.sample_id.duplicated().any():
+        raise OrientationGeochemError("conflicting sampling depths for one physical sample ID")
     banded["depth_band"] = (
         banded["depth_from"].round(2).astype(str) + "-" + banded["depth_to"].round(2).astype(str)
     )
-    merged = (
-        banded if values_wide is None else banded.merge(values_wide, on="sample_id", how="left")
+    readings = (
+        values_wide.copy(deep=True)
+        if values_wide is not None
+        else pd.DataFrame(columns=["sample_id"])
+    )
+    if "reading_key" in readings and readings.reading_key.duplicated().any():
+        raise OrientationGeochemError(
+            "repeated analytical acquisition identity; reconcile source exports first"
+        )
+    samples = []
+    for sample_id, support in banded.groupby("sample_id", sort=True):
+        group = readings[readings.sample_id.eq(sample_id)]
+        support_eligible = (
+            bool(qc_controls.routine_mask(support.control_kind).all())
+            if "control_kind" in support
+            else True
+        )
+        row = {
+            "sample_id": sample_id,
+            "depth_band": support.depth_band.iloc[0],
+            "readings": len(group),
+        }
+        for element in elements:
+            row.update(_depth_reading_response(group, element, support_eligible=support_eligible))
+        samples.append(row)
+    sample_responses = pd.DataFrame(
+        samples,
+        columns=list(samples[0])
+        if samples
+        else [
+            "sample_id",
+            "depth_band",
+            "readings",
+            *[f"{element}_median_ppm" for element in elements],
+        ],
     )
     rows = []
-    for band, group in merged.groupby("depth_band"):
-        row: dict[str, object] = {"depth_band": band, "samples": int(len(group))}
+    for band, group in sample_responses.groupby("depth_band"):
+        row: dict[str, object] = {
+            "depth_band": band,
+            "samples": int(len(group)),
+            "readings": int(group.readings.sum()),
+        }
         for element in elements:
-            column = f"{element}_ppm"
+            column = f"{element}_median_ppm"
             values = (
                 pd.to_numeric(group[column], errors="coerce").dropna()
-                if values_wide is not None and column in group.columns
+                if column in group.columns
                 else pd.Series(dtype="float64")
             )
             row[f"{element}_median_ppm"] = float(values.median()) if len(values) else None
+            row[f"{element}_responding_samples"] = len(values)
         rows.append(row)
-    return pd.DataFrame(rows).sort_values("depth_band", ignore_index=True)
+    result = pd.DataFrame(
+        rows,
+        columns=[
+            "depth_band",
+            "samples",
+            "readings",
+            *[
+                field
+                for element in elements
+                for field in (f"{element}_median_ppm", f"{element}_responding_samples")
+            ],
+        ],
+    ).sort_values("depth_band", ignore_index=True)
+    result.attrs["sample_responses"] = sample_responses
+    result.attrs["reading_records"] = readings
+    result.attrs["sample_depth_records"] = banded
+    result.attrs["response_policy"] = DEPTH_RESPONSE_POLICY
+    return result
 
 
 def line_spacing(journal):

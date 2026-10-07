@@ -96,6 +96,9 @@ class Phase08OrientationGeochem(Phase):
         self._certificates_parsed = 0
         self._pxrf_configured = False
         self._pxrf_parsed = False
+        self._pxrf_readings: pd.DataFrame | None = None
+        self._pxrf_results: pd.DataFrame | None = None
+        self._depth_readings: pd.DataFrame | None = None
         self._parsed_certificates: list = []
 
     def ingest_failures(self) -> tuple[IngestFailure, ...]:
@@ -125,7 +128,9 @@ class Phase08OrientationGeochem(Phase):
             measured_spacing = pd.to_numeric(spacing["median_spacing_m"], errors="coerce").dropna()
             if len(measured_spacing):
                 self._spacing_median = float(measured_spacing.median())
-        depth = orientation_geochem.depth_response(soil, wide, elements=_ELEMENTS[:8])
+        depth = orientation_geochem.depth_response(
+            soil, self._depth_readings, elements=_ELEMENTS[:8]
+        )
         self._depth_bands = len(depth)
 
         if wide is not None:
@@ -356,6 +361,11 @@ class Phase08OrientationGeochem(Phase):
         return stream, assay
 
     def _pxrf_wide(self, ctx: RunContext):
+        import pandas as pd
+
+        self._pxrf_readings = None
+        self._pxrf_results = None
+        self._depth_readings = None
         source = ctx.config.phase08_pxrf_root
         if source is None or not Path(source).is_file():
             self._notes.append("No pXRF workbook configured; the comparison cannot run.")
@@ -376,19 +386,53 @@ class Phase08OrientationGeochem(Phase):
                 f"configured pXRF workbook could not be parsed: {failure.note()}"
             ) from exc
         self._pxrf_parsed = True
+        self._pxrf_readings = export.readings.copy(deep=True)
+        self._pxrf_results = export.results.copy(deep=True)
+        metadata = export.readings.attrs.copy()
+        export = pxrf.combine_exports([export])
         wide = (
             export.results.pivot(index="reading_key", columns="element", values="concentration_ppm")
             .add_suffix("_ppm")
             .merge(
-                export.readings[["reading_key", "sample_code", "control_kind"]],
+                export.readings,
                 left_index=True,
                 right_on="reading_key",
             )
         )
-        wide["sample_id"] = wide["sample_code"].map(lambda v: sample_ids.normalise(str(v)))
+        wide = wide.reindex(
+            columns=list(dict.fromkeys((*self._pxrf_readings.columns, *wide.columns)))
+        )
+        for field in export.results.columns:
+            if field in {"reading_key", "element", "concentration_ppm"}:
+                continue
+            declared = export.results.pivot(index="reading_key", columns="element", values=field)
+            declared.columns = [f"{element}_{field}" for element in declared.columns]
+            wide = wide.merge(
+                declared, left_on="reading_key", right_index=True, how="left", validate="one_to_one"
+            )
+        wide.attrs.update(metadata)
+        wide["sample_id"] = wide["sample_code"].map(
+            lambda value: (
+                sample_ids.normalise(str(value)) if pd.notna(value) and str(value).strip() else None
+            )
+        )
+        self._depth_readings = wide.copy(deep=True)
+        unattributed = int(wide.sample_id.isna().sum())
+        if unattributed:
+            self._notes.append(
+                f"{unattributed} parsed pXRF acquisition(s) lack a recognized sample identifier; "
+                "original readings/results retained without a physical sample association."
+            )
         # Controls out: a CRM measured by both instruments correlates perfectly and says
         # nothing about the ground.
-        return wide[qc_controls.routine_mask(wide["control_kind"])]
+        routine = wide[qc_controls.routine_mask(wide["control_kind"]) & wide.sample_id.notna()]
+        if routine.empty:
+            self._notes.append(
+                "Parsed pXRF source has no attributed routine sample response; depth coverage "
+                "is retained and pXRF comparison remains UNTESTED."
+            )
+            return None
+        return routine
 
     def _read_lab(self, ctx: RunContext, soil):
         root = ctx.config.phase08_geochem_root
@@ -562,6 +606,8 @@ class Phase08OrientationGeochem(Phase):
         return path
 
     def _write_depth_horizon_mesh(self, ctx: RunContext, root: Path, soil, depth) -> Path:
+        import json
+
         import pandas as pd
 
         path = (
@@ -578,6 +624,42 @@ class Phase08OrientationGeochem(Phase):
         )
         with pd.ExcelWriter(path) as workbook:
             depth.to_excel(workbook, sheet_name="depth_bands", index=False)
+            for attribute, sheet in (
+                ("sample_responses", "sample_responses"),
+                ("sample_depth_records", "sample_depth_records"),
+                ("reading_records", "response_readings"),
+            ):
+                depth.attrs[attribute].to_excel(workbook, sheet_name=sheet, index=False)
+            if self._pxrf_readings is not None:
+                self._pxrf_readings.to_excel(workbook, sheet_name="pxrf_readings", index=False)
+            if self._pxrf_results is not None:
+                self._pxrf_results.to_excel(workbook, sheet_name="pxrf_results", index=False)
+            pd.DataFrame(
+                [
+                    {
+                        "table": table,
+                        "normalized_dataset": frame.attrs.get("normalized_dataset"),
+                        "scientific_contract": json.dumps(
+                            frame.attrs.get("scientific_contract"), ensure_ascii=False
+                        ),
+                    }
+                    for table, frame in (
+                        ("pxrf_readings", self._pxrf_readings),
+                        ("pxrf_results", self._pxrf_results),
+                    )
+                    if frame is not None
+                ],
+                columns=["table", "normalized_dataset", "scientific_contract"],
+            ).to_excel(workbook, sheet_name="source_contracts", index=False)
+            pd.DataFrame(
+                [
+                    {
+                        "policy": depth.attrs["response_policy"],
+                        "qualification": "diagnostic_only",
+                        "scope": "Depth workbook descriptive associations only; not a calibration or the soil screening map response policy",
+                    }
+                ]
+            ).to_excel(workbook, sheet_name="response_policy", index=False)
             horizon.to_excel(workbook, sheet_name="horizon_counts", index=False)
             regolith.to_excel(workbook, sheet_name="regolith_classes", index=False)
         return path
