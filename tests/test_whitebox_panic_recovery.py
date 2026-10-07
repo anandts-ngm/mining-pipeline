@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -35,7 +36,7 @@ def valley(tmp_path):
     return path, values
 
 
-def inject_fill(monkeypatch, failure, count, method="fill_depressions"):
+def inject_fill(monkeypatch, failure, count, method="fill_depressions", success=None):
     original = hydrology._isolated_whitebox
     calls = []
 
@@ -50,6 +51,8 @@ def inject_fill(monkeypatch, failure, count, method="fill_depressions"):
                 )
                 if len(calls) <= count:
                     return failure(isolated, Path(destination))
+                if success is not None:
+                    return success(source, destination)
                 return fill(source, destination)
 
             setattr(isolated, method, injected)
@@ -81,7 +84,14 @@ def test_fill_worker_race_retries_identical_inputs_and_preserves_analytical_vall
     monkeypatch, valley, tmp_path
 ):
     source, values = valley
-    calls = inject_fill(monkeypatch, known_race, count=2)
+
+    def analytical_fill(source, destination):
+        # This valley has no pits, so its exact filled solution equals the input.
+        # A real external call could hit the same race after both injected failures.
+        shutil.copyfile(source, destination)
+        return 0
+
+    calls = inject_fill(monkeypatch, known_race, count=2, success=analytical_fill)
     work = tmp_path / "work"
     frames = hydrology.build_hydrology(
         source,
