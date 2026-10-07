@@ -92,6 +92,12 @@ def mean_axial_azimuth(azimuths: Iterable[float]) -> float | None:
     numerically balanced directions have no preferred axis; nonfinite observations are invalid.
     """
 
+    return _mean_axial_azimuth(azimuths)
+
+
+def _mean_axial_azimuth(
+    azimuths: Iterable[float], *, numerical_resultant_error: float = 0.0
+) -> float | None:
     import math
 
     angles = [float(value) for value in azimuths]
@@ -103,10 +109,46 @@ def mean_axial_azimuth(azimuths: Iterable[float]) -> float | None:
     sine = math.fsum(math.sin(value) for value in doubled)
     cosine = math.fsum(math.cos(value) for value in doubled)
     # This tolerance removes floating-point cancellation, not a scientific spread threshold.
-    if math.hypot(sine, cosine) <= 32.0 * math.ulp(1.0) * len(angles):
+    if math.hypot(sine, cosine) <= numerical_resultant_error + 32.0 * math.ulp(1.0) * len(angles):
         return None
     bearing = (math.degrees(math.atan2(sine, cosine)) / 2.0) % 180.0
     return bearing if bearing < 180.0 else 0.0
+
+
+def _principal_axis_with_roundoff(coords):
+    """Line PCA and an angular bound for floating-point effects, not survey uncertainty.
+
+    Coordinate ULPs bound representation error; gamma_n bounds centering and matrix products.
+    The scatter perturbation is bounded by 2||X||||dX|| + ||dX||². Its eigenvalue gap gives
+    the Davis–Kahan angular bound, including the computed eigensystem's residual.
+    """
+
+    import math
+
+    import numpy as np
+
+    unit_roundoff = float(np.finfo(float).eps) / 2.0
+
+    def gamma(operations: int) -> float:
+        scaled = operations * unit_roundoff
+        return scaled / (1.0 - scaled)
+
+    offsets = coords - coords[0]
+    centred = offsets - offsets.mean(axis=0)
+    scatter = centred.T @ centred
+    eigenvalues, vectors = np.linalg.eigh(scatter)
+    axis = vectors[:, -1]
+    coordinate_error = float(np.linalg.norm(np.spacing(np.abs(coords))))
+    centering_error = coordinate_error + gamma(len(coords) + 3) * float(np.linalg.norm(offsets))
+    scatter_error = 2.0 * float(np.linalg.norm(centred)) * centering_error + centering_error**2
+    scatter_error += gamma(len(coords)) * float(np.linalg.norm(np.abs(centred).T @ np.abs(centred)))
+    scatter_error += float(np.linalg.norm(scatter - (vectors * eigenvalues) @ vectors.T))
+    scatter_error += float(np.linalg.norm(scatter)) * (
+        float(np.linalg.norm(vectors.T @ vectors - np.eye(2))) + gamma(8)
+    )
+    gap = float(eigenvalues[-1] - eigenvalues[0])
+    angular_error = math.asin(min(1.0, 2.0 * scatter_error / gap)) if gap > 0 else math.pi / 2.0
+    return centred, axis, angular_error
 
 
 def executed_grid(points: gpd.GeoDataFrame, *, line_column: str = "line_id") -> ExecutedGrid:
@@ -117,6 +159,8 @@ def executed_grid(points: gpd.GeoDataFrame, *, line_column: str = "line_id") -> 
     of the axial mean line azimuth. The grid classifies as the nearest methodology design in
     log-space, because 100 x 25 versus 200 x 50 is a ratio question, not a difference question.
     """
+
+    import math
 
     import geopandas as gpd
     import numpy as np
@@ -129,21 +173,20 @@ def executed_grid(points: gpd.GeoDataFrame, *, line_column: str = "line_id") -> 
     line_rows: list[dict[str, object]] = []
     station_gaps: list[float] = []
     azimuths: list[float] = []
+    angular_errors: list[float] = []
     for line_id, group in located.groupby(line_column, dropna=True):
         coords = np.column_stack([group.geometry.x.to_numpy(), group.geometry.y.to_numpy()])
         coords = np.unique(coords, axis=0)
         if len(coords) < 2:
             continue
-        centred = coords - coords.mean(axis=0)
-        # Principal axis via the 2x2 covariance eigenvector: stable for any line azimuth.
-        _, vectors = np.linalg.eigh(np.cov(centred.T))
-        axis = vectors[:, -1]
+        centred, axis, angular_error = _principal_axis_with_roundoff(coords)
         order = np.argsort(centred @ axis)
         ordered = coords[order]
         gaps = np.linalg.norm(np.diff(ordered, axis=0), axis=1)
         station_gaps.extend(float(g) for g in gaps)
         azimuth = float(np.degrees(np.arctan2(axis[0], axis[1])) % 180.0)
         azimuths.append(azimuth)
+        angular_errors.append(angular_error)
         line_rows.append(
             {
                 "line_id": line_id,
@@ -151,6 +194,7 @@ def executed_grid(points: gpd.GeoDataFrame, *, line_column: str = "line_id") -> 
                 "length_m": float(gaps.sum()),
                 "median_station_spacing_m": float(np.median(gaps)),
                 "azimuth_deg": azimuth,
+                "axis_numerical_error_deg": math.degrees(angular_error),
                 "geometry": LineString(ordered),
             }
         )
@@ -167,6 +211,7 @@ def executed_grid(points: gpd.GeoDataFrame, *, line_column: str = "line_id") -> 
                     "length_m",
                     "median_station_spacing_m",
                     "azimuth_deg",
+                    "axis_numerical_error_deg",
                     "geometry",
                 )
             },
@@ -175,7 +220,9 @@ def executed_grid(points: gpd.GeoDataFrame, *, line_column: str = "line_id") -> 
         )
     )
 
-    median_azimuth = mean_axial_azimuth(azimuths)
+    # A doubled-angle unit vector moves at most 2*sin(error) for an axis error in radians.
+    resultant_error = math.fsum(2.0 * math.sin(error) for error in angular_errors)
+    median_azimuth = _mean_axial_azimuth(azimuths, numerical_resultant_error=resultant_error)
     line_separation = None
     if median_azimuth is not None and len(lines) >= 2:
         theta = np.radians(median_azimuth)

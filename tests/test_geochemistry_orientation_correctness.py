@@ -17,7 +17,7 @@ from mining_pipeline.core.qaqc import Decision
 from mining_pipeline.phases.phase08_orientation_geochem import Phase08OrientationGeochem
 
 
-def _lines(angles, *, rotation=0.0, reversed_lines=False):
+def _lines(angles, *, rotation=0.0, reversed_lines=False, origin=(500000.0, 5500000.0)):
     rows = []
     rotation_radians = math.radians(rotation)
     normal = (math.cos(rotation_radians), -math.sin(rotation_radians))
@@ -29,8 +29,8 @@ def _lines(angles, *, rotation=0.0, reversed_lines=False):
                 {
                     "line_id": f"L{line_id}",
                     "geometry": Point(
-                        500000.0 + 100.0 * line_id * normal[0] + distance * math.sin(theta),
-                        5500000.0 + 100.0 * line_id * normal[1] + distance * math.cos(theta),
+                        origin[0] + 100.0 * line_id * normal[0] + distance * math.sin(theta),
+                        origin[1] + 100.0 * line_id * normal[1] + distance * math.cos(theta),
                     ),
                 }
             )
@@ -80,6 +80,71 @@ def test_balanced_orthogonal_lines_have_no_preferred_grid_axis():
     assert grid.median_line_azimuth_deg is None
     assert grid.median_line_separation_m is None
     assert grid.grid_type is None
+
+
+@pytest.mark.parametrize("rotation", [13.0, 23.0, 45.0, 70.0, 127.0])
+@pytest.mark.parametrize("origin", [(0.0, 0.0), (500000.0, 5500000.0), (2.0**40, -(2.0**40))])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_balanced_physical_axes_abstain_under_rotation_translation_and_record_order(
+    rotation, origin, reverse
+):
+    points = _lines((0.0, 90.0), rotation=rotation, origin=origin)
+    if reverse:
+        points = points.iloc[::-1].reset_index(drop=True)
+    original = points.copy(deep=True)
+    grid = soil_grid.executed_grid(points)
+
+    assert grid.line_count == 2 and grid.station_count == 6
+    assert grid.median_station_spacing_m == pytest.approx(25.0, abs=0.001)
+    assert grid.median_line_azimuth_deg is None
+    assert grid.median_line_separation_m is None and grid.grid_type is None
+    for line in grid.lines.itertuples():
+        expected = (rotation + 90.0 * int(str(line.line_id)[1:])) % 180.0
+        error = abs((line.azimuth_deg - expected + 90.0) % 180.0 - 90.0)
+        numerical_error = line.axis_numerical_error_deg
+        assert isinstance(numerical_error, float)
+        assert error <= numerical_error + 1e-12
+    pd.testing.assert_frame_equal(points, original)
+
+
+@pytest.mark.parametrize("rotation", [23.0, 127.0])
+@pytest.mark.parametrize("origin", [(500000.0, 5500000.0), (2.0**40, -(2.0**40))])
+@pytest.mark.parametrize("departure", [-0.05, 0.05])
+def test_resolvable_near_orthogonal_axes_keep_their_analytical_axial_mean(
+    rotation, origin, departure
+):
+    grid = soil_grid.executed_grid(
+        _lines((0.0, 90.0 + departure), rotation=rotation, origin=origin)
+    )
+    expected = (rotation + (45.0 if departure < 0 else -45.0) + departure / 2.0) % 180
+
+    assert grid.median_line_azimuth_deg is not None
+    error = abs((grid.median_line_azimuth_deg - expected + 90.0) % 180.0 - 90.0)
+    assert error < 0.005
+    assert grid.median_line_separation_m is not None and grid.grid_type is not None
+
+
+@pytest.mark.parametrize("rotation", [0.0, 23.0])
+@pytest.mark.parametrize("origin", [(500000.0, 5500000.0), (2.0**40, -(2.0**40))])
+def test_isotropic_station_scatter_has_no_numerically_resolved_principal_axis(rotation, origin):
+    theta = math.radians(rotation)
+    points = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"line_id": ["L1"] * 4},
+        geometry=[
+            Point(
+                origin[0] + x * math.cos(theta) - y * math.sin(theta),
+                origin[1] + x * math.sin(theta) + y * math.cos(theta),
+            )
+            for x, y in ((-25.0, 0.0), (25.0, 0.0), (0.0, -25.0), (0.0, 25.0))
+        ],
+        crs="EPSG:32649",
+    )
+    grid = soil_grid.executed_grid(points)
+
+    assert grid.line_count == 1 and grid.station_count == 4
+    assert grid.lines.axis_numerical_error_deg.tolist() == [90.0]
+    assert grid.median_line_azimuth_deg is None
+    assert grid.median_line_separation_m is None and grid.grid_type is None
 
 
 @pytest.mark.parametrize(
