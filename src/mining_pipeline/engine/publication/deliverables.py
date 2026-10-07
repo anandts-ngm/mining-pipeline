@@ -530,6 +530,89 @@ def build_inventory(files: list[CollectedFile]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def write_metadata_register(
+    path: Path,
+    *,
+    metadata_rows: list[dict[str, Any]],
+    lineage_rows: dict[str, list[dict[str, Any]]],
+) -> Path:
+    """Render source-bound metadata and lineage rows with stable workbook columns."""
+
+    import pandas as pd
+
+    columns = {
+        "source_lineage": (
+            "source_lineage_id",
+            "phase_id",
+            "source_run_id",
+            "source_lineage_status",
+            "source_manifest_sha256",
+            "source_phase_record_sha256",
+            "source_manifest_state",
+            "source_manifest_snapshot_sha256",
+            "source_run_started_at",
+            "source_run_finished_at",
+            "qualification",
+        ),
+        "input_inventory": (
+            "source_lineage_id",
+            "phase_id",
+            "source_run_id",
+            "source_keys",
+            "configured_path",
+            "resolved_path",
+            "sha256",
+            "size_bytes",
+            "disposition",
+            "consumption_status",
+            "reason",
+            "snapshot_sha256",
+            "source_manifest_sha256",
+            "source_phase_record_sha256",
+        ),
+        "source_records": (
+            "source_lineage_id",
+            "phase_id",
+            "source_run_id",
+            "source_phase_id",
+            "declared_source_phase",
+            "predecessor_run_id",
+            "source_file",
+            "role",
+            "record_status",
+            "input_no",
+            "source_artifact_path",
+            "source_sha256",
+            "source_size_bytes",
+            "original_inventory_path",
+            "original_inventory_sha256",
+            "original_inventory_locator",
+            "original_raw_path",
+            "original_raw_sha256",
+            "original_raw_size_bytes",
+            "original_raw_verification",
+            "provider_identity_status",
+            "provider_size_status",
+            "provider_identity",
+            "source_archive_identity",
+            "source_archive_path",
+            "record_path",
+            "record_sha256",
+            "record_locator",
+            "predecessor_manifest_sha256",
+            "predecessor_phase_record_sha256",
+        ),
+        "lineage_gaps": ("source_lineage_id", "phase_id", "source_run_id", "reason"),
+    }
+    with pd.ExcelWriter(path) as workbook:
+        pd.DataFrame(metadata_rows).to_excel(workbook, sheet_name="metadata_register", index=False)
+        for name, entries in lineage_rows.items():
+            pd.DataFrame(entries, columns=columns[name]).to_excel(
+                workbook, sheet_name=name, index=False
+            )
+    return path
+
+
 def write_final_qaqc_log(
     path: Path,
     *,

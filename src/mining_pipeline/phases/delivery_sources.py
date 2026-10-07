@@ -5,7 +5,7 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -23,6 +23,7 @@ from mining_pipeline.core.execution_policy import (
     validate_execution_policy_binding,
 )
 from mining_pipeline.engine.input_snapshot import InputSnapshot, InputSnapshotEntry, InputStatus
+from mining_pipeline.engine.publication import deliverables
 from mining_pipeline.engine.publication.results_view import ResultsViewManifest
 from mining_pipeline.engine.storage.results_preservation import drone_package_source
 from mining_pipeline.engine.storage.run_storage import (
@@ -645,9 +646,11 @@ class _LineageResolver:
             raise RunStorageError("producing source register schema is invalid")
         for index, row in enumerate(table.to_dict("records"), start=2):
             declared_phase = str(row["source_phase"])
-            token = declared_phase.strip()
-            valid_phase = re.fullmatch(r"[0-9]{1,2}", token) is not None and int(token) < 12
-            phase_id = token.zfill(2) if valid_phase else ""
+            phase_token = declared_phase.strip()
+            valid_phase = (
+                re.fullmatch(r"[0-9]{1,2}", phase_token) is not None and int(phase_token) < 12
+            )
+            phase_id = phase_token.zfill(2) if valid_phase else ""
             name = str(row["source_file"])
             record = {
                 "phase_id": source.phase_id,
@@ -932,3 +935,127 @@ def lineage_tables(lineages: list[DeliverySourceLineage]) -> dict[str, list[dict
             unique = {_json_identity(row): row for row in rows}
             tables[name].extend({"source_lineage_id": identity, **row} for row in unique.values())
     return tables
+
+
+def source_bound_metadata(
+    ctx: RunContext, root: Path, files: list[deliverables.CollectedFile]
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    """Assemble metadata from verified producing sources before workbook rendering."""
+
+    lineages = producing_source_lineage(ctx, {item.source_phase for item in files})
+    origins, refresh_lineage = preserved_file_lineage(ctx, root)
+    all_lineages = [*lineages.values(), *([refresh_lineage] if refresh_lineage else [])]
+    lineage_ids = {id(item): item.identity for item in all_lineages}
+    source_hashes: dict[Path, str] = {}
+    rows = []
+    for index, item in enumerate(files, start=1):
+        lineage = lineages[item.source_phase]
+        origin = origins.get(item.source_path.resolve(), {})
+        if origin.get("source_origin") == "imagery-refresh":
+            assert refresh_lineage is not None
+            lineage = refresh_lineage
+        source_run_id = origin.get("source_run_id", lineage.source_run_id)
+        if origin.get("source_origin") == "pipeline-output" and lineage.source_manifest_state in {
+            "completed",
+            "in_progress_snapshot",
+        }:
+            matches = [
+                artifact
+                for artifact in ctx.output_artifacts_for(item.source_phase)
+                if f"{source_run_id}/{artifact.path}" == origin["source_artifact_path"]
+            ]
+            if (
+                len(matches) != 1
+                or matches[0].sha256 != origin["source_sha256"]
+                or matches[0].size_bytes != origin["source_size_bytes"]
+            ):
+                raise RunStorageError(
+                    "preserved source origin contradicts its verified producing artifact"
+                )
+        source_path = item.source_path.resolve()
+        if source_path not in source_hashes:
+            source_hashes[source_path] = origin.get(
+                "packaged_source_sha256"
+            ) or deliverables.sha256_of(item.source_path)
+        source_hash = source_hashes[source_path]
+        artifact_path = str(item.source_path)
+        if not origin and lineage.source_manifest_state in {
+            "completed",
+            "in_progress_snapshot",
+        }:
+            artifact_path = item.source_path.relative_to(
+                ctx.config.runs_root / lineage.source_run_id
+            ).as_posix()
+        processor = (
+            f"mining-pipeline producing run {source_run_id}"
+            if lineage.source_manifest_state in {"completed", "in_progress_snapshot"}
+            or item.source_phase == "99"
+            else f"declared producing run {source_run_id}; run evidence unavailable"
+        )
+        if origin.get("source_origin") == "imagery-refresh":
+            processor = (
+                "verified imagery refresh archive"
+                if origin["source_archive_verification"] == "verified_refresh_archive"
+                else "verified imagery refresh view; archive bytes unavailable"
+            )
+        path = item.packaged_path or item.source_path
+        assert path is not None
+        crs = (
+            deliverables.crs_of(path)
+            if path.suffix.casefold() in deliverables.SPATIAL_SUFFIXES
+            else "not applicable"
+        )
+        modified = datetime.fromtimestamp(
+            os.stat(deliverables.long_path(item.source_path)).st_mtime, tz=UTC
+        )
+        rows.append(
+            {
+                "file_id": f"F{index:03d}",
+                "folder_name": item.target_folder,
+                "file_name": item.name,
+                "file_type": path.suffix.casefold().lstrip("."),
+                "source_input": lineage.summary,
+                "processing_phase": item.source_phase,
+                "source_location": str(item.source_path),
+                "crs": crs or "unreadable",
+                "processing_date": "",
+                "source_file_modified_at": modified.isoformat(),
+                "source_run_started_at": lineage.source_run_started_at,
+                "source_run_finished_at": lineage.source_run_finished_at,
+                "processor": processor,
+                "source_run_id": source_run_id,
+                "packaging_run_id": ctx.run_id,
+                "source_lineage_id": lineage_ids[id(lineage)],
+                "source_lineage_status": lineage.status,
+                "source_manifest_sha256": lineage.source_manifest_sha256,
+                "source_phase_record_sha256": lineage.source_phase_record_sha256,
+                "source_manifest_state": lineage.source_manifest_state,
+                "source_manifest_snapshot_sha256": lineage.source_manifest_snapshot_sha256,
+                "source_origin": origin.get(
+                    "source_origin",
+                    "package-control" if item.source_phase == "99" else "phase-output",
+                ),
+                "source_artifact_path": origin.get("source_artifact_path", artifact_path),
+                "source_sha256": origin.get("source_sha256", source_hash),
+                "source_location_sha256": source_hash,
+                "source_location_size_bytes": origin.get(
+                    "packaged_source_size_bytes", item.size_bytes
+                ),
+                "source_size_bytes": origin.get("source_size_bytes", item.size_bytes),
+                "source_archive_identity": origin.get("source_archive_identity", ""),
+                "source_archive_path": origin.get("source_archive_path", ""),
+                "source_archive_verification": origin.get("source_archive_verification", ""),
+                "results_view_id": origin.get("results_view_id", ""),
+                "results_view_manifest_sha256": origin.get("results_view_manifest_sha256", ""),
+                "included_as": item.included_as,
+                # Pass/Review/Fail is the guide's vocabulary. Review is the only status a
+                # computation may assign: Pass and Fail belong to the person who signs, and
+                # the reviewer fields stay blank until that person exists.
+                "qaqc_status": "Review",
+                "limitation_note": item.role,
+                "final_decision": "include",
+                "reviewer": "",
+                "review_date": "",
+            }
+        )
+    return rows, lineage_tables(all_lineages)
