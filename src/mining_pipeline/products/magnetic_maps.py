@@ -24,7 +24,7 @@ def output_files(output_dir, prefix):
 
 
 def _observation_grids(directory, campaign_package, rasters, available):
-    import geopandas as gpd
+    import pyogrio
     import rasterio
 
     outputs = []
@@ -40,7 +40,9 @@ def _observation_grids(directory, campaign_package, rasters, available):
         )
         if table not in available:
             continue
-        observations = gpd.read_file(campaign_package, layer=table)
+        fields = pyogrio.read_info(campaign_package, layer=table)["fields"]
+        quantity = "levelled_nt" if "levelled_nt" in fields else "tmi_anomaly_nt"
+        observations = pyogrio.read_dataframe(campaign_package, layer=table, columns=[quantity])
         with rasterio.open(source) as dataset:
             profile, tags = dataset.profile, dataset.tags()
             values, counts = cartography.bin_observations(
