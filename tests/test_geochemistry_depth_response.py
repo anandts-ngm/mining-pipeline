@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from io import BytesIO
 from types import SimpleNamespace
 from typing import Any
 
@@ -282,3 +283,200 @@ def test_public_phase08_workbook_separates_samples_and_acquisitions_with_source_
     assert {
         path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in (source, journal)
     } == before
+
+
+@pytest.mark.parametrize(
+    ("reader", "media", "mutation"),
+    [
+        (orientation_geochem.read_soil_journal, "soil", "replace"),
+        (orientation_geochem.read_stream_journal, "stream", "append"),
+        (orientation_geochem.read_heavy_mineral_journal, "heavy", "replace"),
+    ],
+)
+def test_csv_journal_snapshot_survives_source_change(
+    tmp_path, monkeypatch, reader, media, mutation
+):
+    source = tmp_path / "journal.csv"
+    original = (
+        "\ufeffsample_id,easting,northing,sample_type,description\n"
+        f'BK26-001S,500000,5500000,{media},"first\nquoted record"\n'
+        "\n"
+        f"BK26-002S,500100,5500000,{media},second\n"
+    ).encode()
+    replacement = (
+        "sample_id,easting,northing,sample_type,description\n"
+        f"BK26-999S,600000,5600000,{media},replacement\n"
+    ).encode()
+    changed = (
+        original + f"BK26-003S,500200,5500000,{media},appended\n".encode()
+        if mutation == "append"
+        else replacement
+    )
+    source.write_bytes(original)
+    archive = tmp_path / "original.csv"
+    archive.write_bytes(original)
+    read_csv = pd.read_csv
+
+    def read_and_change(*args, **kwargs):
+        frame = read_csv(*args, **kwargs)
+        source.write_bytes(changed)
+        return frame
+
+    monkeypatch.setattr(pd, "read_csv", read_and_change)
+    frame = reader(source)
+
+    assert frame.source_sha256.tolist() == [hashlib.sha256(original).hexdigest()] * 2
+    assert frame.sample_id.tolist() == ["BK26-001S", "BK26-002S"]
+    assert frame.easting.tolist() == [500000, 500100]
+    assert frame.description.tolist() == ["first\nquoted record", "second"]
+    assert frame.source_record.tolist() == [2, 4]
+    assert frame.source_sheet.tolist() == ["CSV"] * 2
+    assert frame.source_path.tolist() == [str(source.resolve())] * 2
+    assert archive.read_bytes() == original and source.read_bytes() == changed
+
+
+def _snapshot_journal_bytes(*, replacement=False):
+    buffer = BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as workbook:
+        pd.DataFrame(
+            {
+                "Master Sample ID": ["BK26-999S"]
+                if replacement
+                else ["BK26-001S", None, "BK26-002S"],
+                "QA_QC": ["Primary"] if replacement else ["Primary", None, "Primary"],
+                "Depth from cm": [50.0] if replacement else [10.0, None, 10.0],
+                "Depth to cm": [60.0] if replacement else [20.0, None, 20.0],
+                "Soil horizon": ["C"] if replacement else ["B", None, "B"],
+                "Grid/Line": ["new"] if replacement else ["L1", None, "L1"],
+            }
+        ).to_excel(
+            workbook,
+            sheet_name="05_Soil_Хөрс",
+            index=False,
+            startrow=0 if replacement else 2,
+        )
+        pd.DataFrame(columns=["Master Sample ID"]).to_excel(
+            workbook, sheet_name="03_heavy_mineral", index=False
+        )
+    return buffer.getvalue()
+
+
+def _change_xlsx_during_read(monkeypatch, source, replacement, boundary):
+    changed = False
+    read_excel = pd.read_excel
+    sheet_names = pd.ExcelFile.sheet_names.fget
+    assert sheet_names is not None
+
+    def change_once():
+        nonlocal changed
+        if not changed:
+            source.write_bytes(replacement)
+            changed = True
+
+    def read_and_change(*args, **kwargs):
+        frame = read_excel(*args, **kwargs)
+        if (boundary == "header" and kwargs.get("header") is None) or (
+            boundary == "values" and kwargs.get("header") is not None
+        ):
+            change_once()
+        return frame
+
+    def names_and_change(workbook):
+        names = sheet_names(workbook)
+        if boundary == "catalog":
+            change_once()
+        return names
+
+    monkeypatch.setattr(pd, "read_excel", read_and_change)
+    monkeypatch.setattr(pd.ExcelFile, "sheet_names", property(names_and_change))
+
+
+@pytest.mark.parametrize("boundary", ["catalog", "header", "values"])
+def test_xlsx_journal_snapshot_survives_source_change(tmp_path, monkeypatch, boundary):
+    source = tmp_path / "journal.xlsx"
+    original = _snapshot_journal_bytes()
+    replacement = _snapshot_journal_bytes(replacement=True)
+    source.write_bytes(original)
+    archive = tmp_path / "original.xlsx"
+    archive.write_bytes(original)
+    _change_xlsx_during_read(monkeypatch, source, replacement, boundary)
+
+    frame = orientation_geochem.read_soil_journal(source)
+
+    assert frame.sample_id.tolist() == ["BK26-001S", "BK26-002S"]
+    assert frame.depth_from.tolist() == [10.0, 10.0]
+    assert frame.depth_to.tolist() == [20.0, 20.0]
+    assert frame.horizon.tolist() == ["B", "B"]
+    assert frame.source_record.tolist() == [4, 6]
+    assert frame.source_sheet.tolist() == ["05_Soil_Хөрс"] * 2
+    assert frame.source_path.tolist() == [str(source.resolve())] * 2
+    assert frame.source_sha256.tolist() == [hashlib.sha256(original).hexdigest()] * 2
+    assert archive.read_bytes() == original and source.read_bytes() == replacement
+
+
+@pytest.mark.parametrize("boundary", ["csv", "header", "values"])
+def test_phase08_product_binds_journal_snapshot_during_source_change(
+    tmp_path, monkeypatch, boundary
+):
+    source = tmp_path / ("journal.csv" if boundary == "csv" else "journal.xlsx")
+    if boundary == "csv":
+        original = (
+            b"sample_id,easting,northing,sample_type,description\n"
+            b"BK26-001S,,,soil,first\n\nBK26-002S,,,soil,second\n"
+        )
+        replacement = (
+            b"sample_id,easting,northing,sample_type,description\nBK26-999S,,,soil,replacement\n"
+        )
+        read_csv = pd.read_csv
+        changed = False
+
+        def read_and_change(*args, **kwargs):
+            nonlocal changed
+            frame = read_csv(*args, **kwargs)
+            if not changed:
+                source.write_bytes(replacement)
+                changed = True
+            return frame
+
+        monkeypatch.setattr(pd, "read_csv", read_and_change)
+    else:
+        original = _snapshot_journal_bytes()
+        replacement = _snapshot_journal_bytes(replacement=True)
+        _change_xlsx_during_read(monkeypatch, source, replacement, boundary)
+    source.write_bytes(original)
+    archive = tmp_path / f"original{source.suffix}"
+    archive.write_bytes(original)
+    root = tmp_path / "outputs"
+    context: Any = SimpleNamespace(
+        dry_run=False,
+        run_id="source-snapshot",
+        phase_dir=lambda _: root,
+        config=SimpleNamespace(
+            phase08_journal_root=source,
+            phase08_pxrf_root=None,
+            phase08_geochem_root=None,
+            register_prefix="Observed",
+            data_prefix="Observed",
+            target_epsg=32649,
+            project=SimpleNamespace(project_code="EX", name="Observed", license_code="Test"),
+        ),
+    )
+
+    result = Phase08OrientationGeochem().run(context)
+
+    assert result.status == "ok"
+    product = root / "01_Orientation_Soil" / "Observed_Orientation_Soil_Register.xlsx"
+    delivered = pd.read_excel(product, sheet_name="soil_register")
+    assert delivered.sample_id.tolist() == ["BK26-001S", "BK26-002S"]
+    assert delivered.source_record.tolist() == ([2, 4] if boundary == "csv" else [4, 6])
+    assert delivered.source_sha256.tolist() == [hashlib.sha256(original).hexdigest()] * 2
+    assert delivered.source_path.tolist() == [str(source.resolve())] * 2
+    if boundary != "csv":
+        depths = pd.read_excel(
+            root / "02_Depth_Horizon_Mesh" / "Observed_Depth_Horizon_Mesh_Tests.xlsx",
+            sheet_name="sample_depth_records",
+        )
+        assert depths.depth_from.tolist() == [10, 10]
+        assert depths.depth_to.tolist() == [20, 20]
+        assert depths.source_sha256.tolist() == [hashlib.sha256(original).hexdigest()] * 2
+    assert archive.read_bytes() == original and source.read_bytes() == replacement

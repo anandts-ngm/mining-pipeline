@@ -193,14 +193,36 @@ _CSV_JOURNAL_COLUMNS: dict[str, str] = {
 }
 
 
+def _csv_journal_records(content: bytes, row_count: int) -> list[int | None]:
+    """Locate logical records in the same byte snapshot parsed by pandas."""
+
+    import csv
+    from io import BytesIO, TextIOWrapper
+
+    records: list[int | None] = []
+    header_seen = False
+    with TextIOWrapper(BytesIO(content), encoding="utf-8-sig", newline="") as source:
+        for number, row in enumerate(csv.reader(source), start=1):
+            if not row or (len(row) == 1 and not row[0].strip()):
+                continue
+            if not header_seen:
+                header_seen = True
+            else:
+                records.append(number)
+    return records if len(records) == row_count else [None] * row_count
+
+
 def _read_csv_journal(path: Path, *, media: str, columns: dict[str, str]):
+    from io import BytesIO
+
     import pandas as pd
 
-    from mining_pipeline.core.datasets.fingerprints import sha256_file
-    from mining_pipeline.core.geochemistry.pxrf_readers import csv_source_records
+    from mining_pipeline.core.datasets.fingerprints import sha256_bytes
 
     try:
-        raw = pd.read_csv(path, low_memory=False)
+        source_path = path.resolve()
+        content = source_path.read_bytes()
+        raw = pd.read_csv(BytesIO(content), low_memory=False)
     except (OSError, UnicodeError, pd.errors.ParserError) as exc:
         raise OrientationGeochemError(f"{path.name} is not a readable CSV journal") from exc
     available = {str(column).strip().casefold(): column for column in raw.columns}
@@ -224,12 +246,12 @@ def _read_csv_journal(path: Path, *, media: str, columns: dict[str, str]):
         if source in available
     }
     frame = raw.loc[selected, list(source_columns)].rename(columns=source_columns).copy()
-    frame["source_record"] = pd.Series(csv_source_records(path, len(raw)), index=raw.index).loc[
-        frame.index
-    ]
+    frame["source_record"] = pd.Series(
+        _csv_journal_records(content, len(raw)), index=raw.index
+    ).loc[frame.index]
     frame["source_sheet"] = "CSV"
-    frame["source_path"] = str(path.resolve())
-    frame["source_sha256"] = sha256_file(path)
+    frame["source_path"] = str(source_path)
+    frame["source_sha256"] = sha256_bytes(content)
     for column in columns.values():
         if column not in frame.columns:
             frame[column] = None
@@ -263,26 +285,34 @@ def _read_sheet(
     *,
     optional: bool = False,
 ):
+    from io import BytesIO
+
     import pandas as pd
 
-    from mining_pipeline.core.datasets.fingerprints import sha256_file
+    from mining_pipeline.core.datasets.fingerprints import sha256_bytes
     from mining_pipeline.core.geochemistry.pxrf_readers import _SOURCE_ROW, _source_frame
 
     candidates = (sheets,) if isinstance(sheets, str) else sheets
     try:
-        available = set(pd.ExcelFile(path).sheet_names)
+        source_path = path.resolve()
+        content = source_path.read_bytes()
+        workbook = pd.ExcelFile(BytesIO(content))
     except (OSError, ValueError) as exc:
         raise OrientationGeochemError(f"{path.name} is not a readable workbook") from exc
-    sheet = next((candidate for candidate in candidates if candidate in available), None)
-    if sheet is None:
-        if optional:
-            tidy_columns = list(dict.fromkeys((*columns.values(), "sample_id")))
-            return pd.DataFrame(columns=tidy_columns)
-        expected = ", ".join(repr(candidate) for candidate in candidates)
-        raise OrientationGeochemError(f"{path.name} has none of the sheets {expected}")
-    raw = pd.read_excel(path, sheet_name=sheet, header=None)
-    header = _header_row(raw, "Master Sample ID")
-    frame = _source_frame(pd.read_excel(path, sheet_name=sheet, header=header), sheet, header)
+    with workbook:
+        available = set(workbook.sheet_names)
+        sheet = next((candidate for candidate in candidates if candidate in available), None)
+        if sheet is None:
+            if optional:
+                tidy_columns = list(dict.fromkeys((*columns.values(), "sample_id")))
+                return pd.DataFrame(columns=tidy_columns)
+            expected = ", ".join(repr(candidate) for candidate in candidates)
+            raise OrientationGeochemError(f"{path.name} has none of the sheets {expected}")
+        raw = pd.read_excel(workbook, sheet_name=sheet, header=None)
+        header = _header_row(raw, "Master Sample ID")
+        frame = _source_frame(
+            pd.read_excel(workbook, sheet_name=sheet, header=header), sheet, header
+        )
     source_records = frame[_SOURCE_ROW]
     frame = frame[[c for c in frame.columns if str(c) in columns]]
     depth_headers = {
@@ -298,8 +328,8 @@ def _read_sheet(
         )
     frame["source_record"] = source_records
     frame["source_sheet"] = sheet
-    frame["source_path"] = str(path.resolve())
-    frame["source_sha256"] = sha256_file(path)
+    frame["source_path"] = str(source_path)
+    frame["source_sha256"] = sha256_bytes(content)
     for column in columns.values():
         if column not in frame.columns:
             frame[column] = None
