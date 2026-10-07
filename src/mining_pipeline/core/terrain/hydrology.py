@@ -11,9 +11,16 @@ Support evidence only — never ore proof (invariant #8).
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
+import os
+import re
 import shutil
 import subprocess
+import urllib.error
+import urllib.request
+import zipfile
 from contextlib import contextmanager
 from copy import copy
 from dataclasses import dataclass
@@ -22,6 +29,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MethodType
 
+from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.raw_guard import compute_sha256
 from mining_pipeline.core.toolchain import command, subprocess_environment
 
@@ -34,6 +42,12 @@ class HydrologyError(RuntimeError):
 #: so a tool that ignored the tag entirely would produce visibly wrong output rather than quietly
 #: plausible output - which is exactly how the 32767 defect survived (see :func:`_working_dem`).
 _WORKING_NODATA = -9999.0
+
+WHITEBOX_WINDOWS_SHA256 = "1212c668f89048e3189b9ad73f2670e60f8cd4b7a976272fc27f502c5157c925"
+WHITEBOX_WINDOWS_URLS = (
+    "https://www.whiteboxgeo.com/WBT_Windows/WhiteboxTools_win_amd64.zip",
+    "https://github.com/giswqs/whitebox-bin/raw/master/WhiteboxTools_win_amd64.zip",
+)
 
 
 @dataclass(frozen=True)
@@ -64,20 +78,93 @@ def _aggregation_factor(native_m: float, target_m: float | None) -> int:
 
 
 def find_whitebox():
-    """A ready ``WhiteboxTools`` instance, or ``None`` when unavailable.
-
-    ``whitebox`` is an optional dependency and downloads its binary on first use — any
-    import/init failure means "not available" rather than an error.
-    """
+    """Find an already provisioned tool without downloads or installation changes."""
     try:
         whitebox = import_module("whitebox")
+        configured = os.environ.get("WBT_PATH")
+        if configured is not None:
+            if not configured.strip():
+                return None
+            binary_directory = Path(configured.strip()).expanduser().resolve()
+        else:
+            binary_directory = Path(whitebox.__file__).resolve().parent
+            # The vendor constructor downloads its executable, opens a website and downloads
+            # examples when these directories are absent. Discovery cannot provision any of them.
+            if not all((binary_directory / name).is_dir() for name in ("WBT", "testdata")):
+                return None
+        if not (binary_directory / "whitebox_tools.exe").is_file():
+            return None
         wbt = whitebox.WhiteboxTools()
-        # The setter launches the binary and rewrites its shared settings.json. Discovery must
-        # remain read-only when separate runs or test workers inspect the same installation.
+        # WBT_PATH only disables the vendor downloader; it does not choose the executable.
+        wbt.set_whitebox_dir(str(binary_directory))
+        # set_verbose_mode launches the binary and rewrites shared settings.json. Assigning
+        # the flag keeps discovery read-only for separate runs inspecting the same installation.
         wbt.verbose = False
         return wbt
     except Exception:  # noqa: BLE001 - optional dependency, any failure -> unavailable
         return None
+
+
+def provision_whitebox(
+    directory: Path,
+    *,
+    expected_sha256: str = WHITEBOX_WINDOWS_SHA256,
+    urls: tuple[str, ...] = WHITEBOX_WINDOWS_URLS,
+    existing_binary: Path | None = None,
+) -> Path:
+    """Explicitly provision a verified Windows executable, separately from discovery.
+
+    The URLs are the wrapper's official distribution and transport fallback. They are not
+    versioned, so changed content must fail the checksum instead of upgrading the solver.
+    """
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
+        raise ValueError("WhiteboxTools provisioning requires a lowercase SHA-256 pin")
+    executable = Path(directory).resolve() / "whitebox_tools.exe"
+    if executable.is_file():
+        if compute_sha256(executable) != expected_sha256:
+            raise HydrologyError("Cached WhiteboxTools executable does not match the SHA-256 pin")
+        return executable
+    payload = None
+    if existing_binary is not None and Path(existing_binary).is_file():
+        candidate = Path(existing_binary).read_bytes()
+        if hashlib.sha256(candidate).hexdigest() == expected_sha256:
+            payload = candidate
+    if payload is None:
+        failures = []
+        for url in urls:
+            if not url.startswith("https://"):
+                raise ValueError("WhiteboxTools provisioning requires HTTPS distribution URLs")
+            try:
+                with urllib.request.urlopen(url, timeout=120) as response:
+                    archive = response.read(256 * 1024 * 1024 + 1)
+            except (urllib.error.URLError, TimeoutError) as exc:
+                failures.append(f"{url}: {exc}")
+                continue
+            if len(archive) > 256 * 1024 * 1024:
+                raise HydrologyError("WhiteboxTools archive exceeds the supported download size")
+            try:
+                with zipfile.ZipFile(io.BytesIO(archive)) as package:
+                    members = [
+                        item
+                        for item in package.infolist()
+                        if not item.is_dir()
+                        and item.filename.replace("\\", "/").rsplit("/", 1)[-1]
+                        == "whitebox_tools.exe"
+                    ]
+                    if len(members) != 1 or members[0].file_size > 128 * 1024 * 1024:
+                        raise HydrologyError(
+                            "WhiteboxTools archive must contain one bounded executable"
+                        )
+                    payload = package.read(members[0])
+            except zipfile.BadZipFile as exc:
+                raise HydrologyError("WhiteboxTools distribution is not a valid ZIP") from exc
+            break
+        if payload is None:
+            raise HydrologyError(f"WhiteboxTools download failed: {'; '.join(failures)}")
+    if hashlib.sha256(payload).hexdigest() != expected_sha256:
+        raise HydrologyError("WhiteboxTools distribution does not match the SHA-256 pin")
+    atomic_bytes(executable, payload)
+    return executable
 
 
 def _working_dem(dem_path: Path, destination: Path) -> tuple[float, float]:

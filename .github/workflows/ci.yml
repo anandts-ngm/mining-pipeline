@@ -66,15 +66,32 @@ jobs:
       - name: Prepare the optional terrain executable before tests go offline
         run: |
           @'
+          import hashlib
+          import json
+          import os
           from importlib.resources import files
           from pathlib import Path
-          from whitebox import WhiteboxTools
+          from mining_pipeline.core.terrain.hydrology import (
+              WHITEBOX_WINDOWS_SHA256, find_whitebox, provision_whitebox,
+          )
 
-          # Avoid downloading unused example DEMs after the executable installation.
-          Path(str(files('whitebox')), 'testdata').mkdir(exist_ok=True)
-          tool = WhiteboxTools()
+          # The runner tool cache survives checkout cleanup and environment reinstalls.
+          directory = Path(os.environ['RUNNER_TOOL_CACHE']) / 'mining-pipeline' / 'whitebox' / WHITEBOX_WINDOWS_SHA256
+          installed = Path(str(files('whitebox'))) / 'whitebox_tools.exe'
+          executable = provision_whitebox(directory, existing_binary=installed)
+          os.environ['WBT_PATH'] = str(executable.parent)
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf8') as stream:
+              stream.write(f'WBT_PATH={executable.parent}\n')
+          tool = find_whitebox()
+          assert tool is not None, executable
           version = tool.version()
           assert 'WhiteboxTools' in version, version
+          Path('artifacts/whitebox-toolchain.json').write_text(json.dumps({
+              'path': str(executable),
+              'sha256': hashlib.sha256(executable.read_bytes()).hexdigest(),
+              'version': version,
+              'discovery_downloads': False,
+          }, indent=2), encoding='utf8')
           print(version)
           '@ | uv run --no-sync python -
       - name: Lint, formatting and types
