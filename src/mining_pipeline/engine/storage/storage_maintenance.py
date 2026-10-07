@@ -10,7 +10,7 @@ import stat
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Literal, cast
 
 from mining_pipeline.core.datasets import winpath
@@ -528,6 +528,8 @@ def plan_storage_gc(
             continue
         if not entry.has_incomplete_staging or not entry.staging_usage.safe:
             continue
+        if _staging_is_referenced(audit, entry.run_id):
+            continue
         recoverable = entry.state in {"failed", "incomplete", "invalid"}
         if recoverable and not include_recoverable_staging:
             continue
@@ -692,7 +694,9 @@ def _require_bound_run_file(
     if not _safe_run_relative(relative, run_id=None):
         raise ValueError("run artifact path is unsafe")
     candidate = root / Path(relative)
-    if not candidate.is_file() or _is_link_like(candidate) or has_symlink_component(candidate):
+    if not candidate.is_file() or any(
+        _is_link_like(component) for component in (candidate, *candidate.parents)
+    ):
         raise ValueError(f"run artifact is missing or unsafe: {relative}")
     try:
         candidate.resolve(strict=True).relative_to(root.resolve(strict=True))
@@ -925,8 +929,11 @@ def _results_references(
         run_ids.add(top_run_id)
         for phase in manifest.phases:
             run_ids.add(phase.source_run_id)
-        file_runs: list[str] = []
+        file_runs: list[str | None] = []
         for item in manifest.files:
+            if item.origin == "imagery-refresh":
+                file_runs.append(None)
+                continue
             run_id = item.source_run_id
             if run_id is None:
                 # Results-view 1.1/1.2 did not carry the field, but materialization already
@@ -980,6 +987,8 @@ def _results_references(
             continue
         malformed = False
         for item, run_id in zip(manifest.files, file_runs, strict=True):
+            if run_id is None:
+                continue
             source_path = item.source_path
             normalized = _source_path_for_run(source_path, run_id)
             if normalized is None:
@@ -1007,7 +1016,112 @@ def _results_references(
             )
         if malformed:
             continue
+        try:
+            refresh_references, refresh_artifacts = _imagery_refresh_references(
+                summary, manifest, runs_root, owned_run_ids
+            )
+        except (OSError, UnicodeError, ValueError) as exc:
+            issues.append(f"results imagery refresh source is invalid at {summary}: {exc}")
+            continue
+        references.extend(refresh_references)
+        artifacts.extend(refresh_artifacts)
     return references, artifacts, issues
+
+
+def _imagery_refresh_references(
+    summary: Path,
+    manifest: ResultsViewManifest,
+    runs_root: Path,
+    owned_run_ids: Collection[str],
+) -> tuple[list[StorageReference], list[ProtectedArtifact]]:
+    refreshed = tuple(item for item in manifest.files if item.origin == "imagery-refresh")
+    if not refreshed:
+        return [], []
+    if any(item.phase_id != "05" for item in refreshed):
+        raise ValueError("imagery refresh must retain Phase 05 terrain provenance")
+    inventory_path = "05_drone_lidar/reports/Drone_Preview_Refresh.json"
+    inventory_record = next((item for item in refreshed if item.path == inventory_path), None)
+    if inventory_record is None:
+        raise ValueError("imagery refresh omits its sealed producer inventory")
+    inventory_file = _require_bound_run_file(
+        summary.parent,
+        inventory_path,
+        digest=inventory_record.sha256,
+        size_bytes=inventory_record.size_bytes,
+    )
+    inventory = _read_json_object(inventory_file)
+    declared_archive = inventory.get("archive_root")
+    if not isinstance(declared_archive, str) or not declared_archive:
+        raise ValueError("imagery refresh archive root is unrecorded")
+    archive = Path(declared_archive)
+    if (
+        not archive.is_absolute()
+        or ".." in archive.parts
+        or any(_is_link_like(component) for component in (archive, *archive.parents))
+    ):
+        raise ValueError("imagery refresh archive root is unsafe")
+    archive = archive.resolve(strict=True)
+    if not archive.is_dir():
+        raise ValueError("imagery refresh archive root is not a directory")
+    view_root = summary.parent.resolve(strict=True)
+    if archive == view_root or view_root in archive.parents:
+        raise ValueError("imagery refresh archive overlaps its delivered view")
+    previous_id = inventory.get("previous_view_id")
+    if (
+        not isinstance(previous_id, str)
+        or len(previous_id) != 64
+        or any(character not in "0123456789abcdef" for character in previous_id)
+    ):
+        raise ValueError("imagery refresh previous view identity is malformed")
+    previous_root = archive / "previous_results"
+    if previous_root.exists():
+        previous_summary = _require_bound_run_file(previous_root, RESULTS_SUMMARY_NAME)
+        previous = ResultsViewManifest.model_validate(_read_json_object(previous_summary))
+        previous_terrain = next(
+            (phase.source_run_id for phase in previous.phases if phase.phase_id == "05"), None
+        )
+        terrain = next(
+            (phase.source_run_id for phase in manifest.phases if phase.phase_id == "05"), None
+        )
+        if previous.view_id != previous_id or previous_terrain != terrain:
+            raise ValueError("imagery refresh previous view or terrain binding does not match")
+
+    references: list[StorageReference] = []
+    artifacts: list[ProtectedArtifact] = []
+    for item in refreshed:
+        relative = "new_files/" + item.path
+        if (
+            item.source_path != archive.name + "/" + relative
+            or item.sha256 != item.source_sha256
+            or item.size_bytes != item.source_size_bytes
+            or item.transformation is not None
+        ):
+            raise ValueError("imagery refresh source identity contradicts its producer inventory")
+        _require_bound_run_file(
+            summary.parent,
+            item.path,
+            digest=item.sha256,
+            size_bytes=item.size_bytes,
+        )
+        source = _require_bound_run_file(
+            archive,
+            relative,
+            digest=item.source_sha256,
+            size_bytes=item.source_size_bytes,
+        )
+        try:
+            run_relative = source.relative_to(runs_root)
+        except ValueError:
+            continue
+        owner = run_relative.parts[0]
+        if owner not in owned_run_ids:
+            continue
+        # Refresh archives are not phase executions. Only a real owned ancestor can be a
+        # deletion target; a matching archive basename elsewhere conveys no run ownership.
+        artifact_path = Path(*run_relative.parts[1:]).as_posix()
+        references.append(StorageReference("results-view", summary, owner, artifact_path))
+        artifacts.append(ProtectedArtifact(owner, artifact_path, "results-view", summary))
+    return references, artifacts
 
 
 def _evidence_references(
@@ -1142,6 +1256,18 @@ def _gc_target(entry: RunStorageEntry, kind: TargetKind, reason: str) -> Storage
     )
 
 
+def _staging_is_referenced(audit: StorageAudit, run_id: str) -> bool:
+    staging = PureWindowsPath("staging")
+    return any(
+        artifact.run_id == run_id
+        and (
+            PureWindowsPath(artifact.path).is_relative_to(staging)
+            or staging.is_relative_to(PureWindowsPath(artifact.path))
+        )
+        for artifact in audit.protected_artifacts
+    )
+
+
 def _validate_fresh_target(
     target: StorageGcTarget,
     audit: StorageAudit,
@@ -1150,7 +1276,9 @@ def _validate_fresh_target(
     entry = runs.get(target.run_id)
     if entry is None:
         raise StorageMaintenanceError(f"cleanup target no longer exists: {target.target_id}")
-    if target.kind == "run" and target.run_id in audit.protected_run_ids:
+    if (target.kind == "run" and target.run_id in audit.protected_run_ids) or (
+        target.kind == "staging" and _staging_is_referenced(audit, target.run_id)
+    ):
         raise StorageMaintenanceError(f"cleanup target is now referenced: {target.target_id}")
     usage = entry.usage if target.kind == "run" else entry.staging_usage
     if not usage.safe or usage.snapshot_sha256 != target.snapshot_sha256:
