@@ -457,6 +457,15 @@ class BoundaryConfig(BaseModel):
     buffers_m: list[int] = Field(default_factory=lambda: [500, 1000, 5000, 10000, 20000, 25000])
 
 
+class DecisionBoundaryConfig(BaseModel):
+    """An optional ranking and work-design area within the authoritative licence."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: Path
+    layer: str | None = Field(default=None, min_length=1)
+
+
 class EvidenceGroup(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -648,6 +657,7 @@ class ProjectConfig(BaseModel):
     input_register: RegisterConfig
     raw_manifest: RawManifestConfig | None = None
     boundary: BoundaryConfig
+    decision_boundary: DecisionBoundaryConfig | None = None
     evidence_groups: list[EvidenceGroup]
     master_gpkg_layers: list[GpkgLayer]
     confidence_levels: list[str]
@@ -767,6 +777,8 @@ class ProjectConfig(BaseModel):
             # Likewise additive: a licence config declares no survey area, so the legacy shape is
             # unchanged for every project that existed before areas could nest.
             data.pop("survey_area", None)
+            if self.decision_boundary is None:
+                data.pop("decision_boundary", None)
             if self.ip_survey == IpSurveyConfig():
                 data.pop("ip_survey", None)
             paths = data.get("paths")
@@ -1096,6 +1108,14 @@ class ProjectConfig(BaseModel):
 
     def _resolve(self, p: Path) -> Path:
         return p if p.is_absolute() else (self.base_dir / p)
+
+    @property
+    def decision_boundary_path(self) -> Path | None:
+        return (
+            self._resolve(self.decision_boundary.path.expanduser())
+            if self.decision_boundary is not None
+            else None
+        )
 
     @field_validator("evidence_groups")
     @classmethod

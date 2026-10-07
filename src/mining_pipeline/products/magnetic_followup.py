@@ -679,7 +679,7 @@ def propose_collars(
 
     import geopandas as gpd
     import pandas as pd
-    from shapely.geometry import Point
+    from shapely.geometry import LineString, Point
 
     rows: list[Record] = []
     notes: list[str] = []
@@ -748,8 +748,11 @@ def propose_collars(
         planned = design.planned_depth_m
         end, end_z = design.end[:2], design.end[2]
         collar_point = Point(collar)
-        if boundary is not None and not boundary.covers(collar_point):
-            notes.append(f"{part_id}: collar would sit outside the licence; not proposed.")
+        if boundary is not None and not boundary.covers(LineString([collar, end])):
+            notes.append(
+                f"{part_id}: collar or planned drill trace extends outside the planning "
+                "boundary; not proposed."
+            )
             taken.append(top)
             continue
         intercepts = hole_intercepts(
@@ -1272,6 +1275,7 @@ def run_followup(
     campaign_dir: Path,
     *,
     boundary,
+    decision_boundary=None,
     epsg: int,
     project_name: str,
     dem_path=None,
@@ -1403,7 +1407,7 @@ def run_followup(
         settings = ProposalSettings(surface_tolerance_m=cell) if cell else ProposalSettings()
     prefix, proposal = build_proposal(
         campaign_dir,
-        boundary=boundary,
+        boundary=decision_boundary if decision_boundary is not None else boundary,
         epsg=epsg,
         terrain_of=terrain if dem_path is not None else None,
         settings=settings,

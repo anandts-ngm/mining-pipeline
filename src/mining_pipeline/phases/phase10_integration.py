@@ -11,7 +11,7 @@ from mining_pipeline.core.magnetics import processing as magnetic_processing
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 from mining_pipeline.core.magnetics.support import CampaignSupport
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
-from mining_pipeline.core.spatial import vector_io
+from mining_pipeline.core.spatial import decision_boundary, vector_io
 from mining_pipeline.core.terrain import drone_survey
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
 from mining_pipeline.products import pdf_map, qgis_project, report_docx
@@ -59,7 +59,9 @@ class Phase10Integration(Phase):
         RequiredProduct("Target description sheets", "03_Target_Sheets/*.docx"),
         RequiredProduct("Final integrated QGIS project", "00_QGIS_Master/*.qgz"),
     )
-    non_overridable_qaqc_items = frozenset({"Licence boundary containment"})
+    non_overridable_qaqc_items = frozenset(
+        {"Licence boundary containment", "Decision area containment"}
+    )
     gate_condition = (
         "Final targets exist only where the Phase 04 polygons meet verified evidence: the "
         "hundred-point matrix is computed per target from sealed predecessor products, classes "
@@ -83,6 +85,8 @@ class Phase10Integration(Phase):
         self._rs_support: tuple[int, int] | None = None
         self._project_path: Path | None = None
         self._boundary_union = None
+        self._decision_boundary: gpd.GeoDataFrame | None = None
+        self._decision_union = None
         self._magnetic_trial: (
             magnetic_processing.MagneticTrialResult
             | processed_geophysics.TmiSupportResult
@@ -103,13 +107,20 @@ class Phase10Integration(Phase):
             result.log("dry-run Phase 10 paths and report shape created")
             return result
 
+        self._decision_boundary = None
         prospects = self._read_targets(ctx)
         evidence = self._read_evidence(ctx)
         boundary = cast("gpd.GeoDataFrame | None", evidence.get("boundary"))
+        assert self._decision_boundary is not None
         try:
             prospects, self._boundary_union = target_integration.clip_targets_to_boundary(
                 prospects, boundary
             )
+            self._decision_union = self._decision_boundary.geometry.union_all()
+            if ctx.config.decision_boundary is not None:
+                prospects, self._decision_union = target_integration.clip_targets_to_boundary(
+                    prospects, self._decision_boundary
+                )
         except ValueError as exc:
             raise Phase10DataError(str(exc)) from exc
         boundary = cast("gpd.GeoDataFrame", boundary)
@@ -162,6 +173,11 @@ class Phase10Integration(Phase):
             processed_geophysics.ProcessedGeophysicsError,
         ) as exc:
             raise Phase10DataError(f"configured geophysics ingestion failed: {exc}") from exc
+        if self._decision_boundary is not None:
+            for key in ("tmi_support", "ddip_support", "ddip_high_chargeability"):
+                frame = cast("gpd.GeoDataFrame | None", evidence.get(key))
+                if frame is not None:
+                    evidence[key] = decision_boundary.clip_evidence(frame, self._decision_boundary)
         targets = self._score(prospects, evidence)
         self._targets = targets
         self._risks = self._collect_risks(targets)
@@ -276,7 +292,14 @@ class Phase10Integration(Phase):
             return None
         self._record_source(phase_id, path, role, support_kind)
         frame.attrs["source_file"] = path.name
-        return frame.to_crs(epsg=ctx.config.target_epsg)
+        frame = frame.to_crs(epsg=ctx.config.target_epsg)
+        if (
+            ctx.config.decision_boundary is not None
+            and self._decision_boundary is not None
+            and layer != "license_boundary"
+        ):
+            return decision_boundary.clip_evidence(frame, self._decision_boundary)
+        return frame
 
     def _read_targets(self, ctx: RunContext) -> gpd.GeoDataFrame:
         prospects = self._read_layer(
@@ -323,6 +346,40 @@ class Phase10Integration(Phase):
         import pandas as pd
 
         evidence: dict[str, object] = {}
+        self._decision_boundary = None
+        boundary = self._read_layer(
+            ctx,
+            "04",
+            "*Evidence_Overlay*.gpkg",
+            "license_boundary",
+            "authoritative licence boundary",
+        )
+        if boundary is None:
+            raise Phase10DataError("No authoritative licence boundary is available")
+        configured = ctx.config.decision_boundary
+        try:
+            self._decision_boundary = decision_boundary.resolve_decision_boundary(
+                boundary,
+                epsg=ctx.config.target_epsg,
+                path=ctx.config.decision_boundary_path,
+                layer=configured.layer if configured is not None else None,
+            )
+        except (ValueError, OSError) as exc:
+            raise Phase10DataError(f"Decision area cannot be resolved: {exc}") from exc
+        evidence["boundary"] = boundary
+        evidence["decision_boundary"] = self._decision_boundary
+        self._notes.append(
+            "Decision area applied before routine assay fences and scoring; full analytical "
+            "rows and QA/QC controls remain retained. Existing predecessor anomaly classes "
+            "retain their original campaign background and qualification."
+        )
+        if configured is not None:
+            self._record_source(
+                "10-config",
+                cast("Path", ctx.config.decision_boundary_path),
+                f"decision area layer {self._decision_boundary.iloc[0]['source_layer']}; "
+                f"SHA256 {self._decision_boundary.iloc[0]['source_sha256']}",
+            )
         self._survey_remote_sensing(ctx)
         evidence["geology"] = self._read_layer(
             ctx,
@@ -355,13 +412,6 @@ class Phase10Integration(Phase):
             0,
             "deposit-model evidence matrix",
             "geology",
-        )
-        evidence["boundary"] = self._read_layer(
-            ctx,
-            "04",
-            "*Evidence_Overlay*.gpkg",
-            "license_boundary",
-            "authoritative licence boundary",
         )
         evidence["remote_anomalies"] = self._read_layer(
             ctx,
@@ -417,8 +467,8 @@ class Phase10Integration(Phase):
             excluded = len(assays) - len(routine_assays)
             if excluded:
                 self._notes.append(
-                    f"{excluded} assay row(s) excluded from the campaign fences: QC controls "
-                    "and ids absent from the rock sampling database."
+                    f"{excluded} assay row(s) excluded from the decision-area fences: QC "
+                    "controls, unmapped ids and routine samples outside the decision area."
                 )
             self._assay_rows = len(routine_assays)
             self._assay_samples = int(routine_assays["sample_id"].nunique())
@@ -774,6 +824,7 @@ class Phase10Integration(Phase):
         wrote = False
         layer_map = {
             "license_boundary": "boundary",
+            "decision_boundary": "decision_boundary",
             "final_geology": "geology",
             "final_structures": "faults",
             "drone_structures": "drone_structures",
@@ -1090,6 +1141,7 @@ class Phase10Integration(Phase):
             for sheet, key in (
                 ("rock_chip_phase07", "phase07_qaqc"),
                 ("soil_phase09", "phase09_qaqc"),
+                ("bound_assay_rows", "assays"),
             ):
                 frame = evidence.get(key)
                 (frame if frame is not None else pd.DataFrame()).to_excel(
@@ -1225,6 +1277,8 @@ class Phase10Integration(Phase):
                     dashed=True,
                 )
             )
+        if ctx.config.decision_boundary is not None and self._decision_boundary is not None:
+            layers.append(pdf_map.decision_area_layer(self._decision_boundary.geometry))
         labels = tuple(
             pdf_map.MapLabel(
                 x=float(target.geometry.centroid.x),
@@ -1397,6 +1451,18 @@ class Phase10Integration(Phase):
                 else Decision.FAIL
             ),
             note=f"{outside} target(s) extend outside the licence.",
+        )
+        report.add(
+            "Decision area containment",
+            "Every final target is covered by the decision area used for evidence selection.",
+            decision=(
+                Decision.PASS
+                if targets is not None
+                and len(targets)
+                and self._decision_union is not None
+                and targets.geometry.covered_by(self._decision_union).all()
+                else Decision.FAIL
+            ),
         )
         report.add(
             "Laboratory evidence integrated",

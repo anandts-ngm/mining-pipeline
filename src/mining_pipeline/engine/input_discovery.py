@@ -208,6 +208,15 @@ def phase_input_candidates(
         )
     elif phase.id == "11":
         candidates.extend(_phase11_candidates(config, register))
+    if phase.id in {"10", "11"} and config.decision_boundary is not None:
+        decision_path = config.decision_boundary_path
+        assert decision_path is not None
+        candidates.extend(
+            _dependency_candidates(
+                f"decision_boundary:{config.decision_boundary.layer or '<single-layer>'}",
+                decision_path,
+            )
+        )
     if phase.id == "99" and config.phase99_drone_results_root is not None:
         from mining_pipeline.engine.publication.results_view import verify_results_view
 

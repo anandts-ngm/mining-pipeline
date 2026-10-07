@@ -40,6 +40,16 @@ class MapLayer:
     show_in_legend: bool = True
 
 
+def decision_area_layer(geometries: Iterable[BaseGeometry]) -> MapLayer:
+    return MapLayer(
+        name="Decision area",
+        geometries=tuple(geometries),
+        stroke=(0.2, 0.5, 0.2),
+        line_width=1.8,
+        dashed=True,
+    )
+
+
 @dataclass(frozen=True)
 class MapColorRamp:
     """A continuous colour bar for layers whose fill encodes one value.

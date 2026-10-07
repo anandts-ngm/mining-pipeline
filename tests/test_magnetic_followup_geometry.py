@@ -170,6 +170,17 @@ def test_vertical_hole_can_reach_the_aim():
     assert row.aim_downhole_m == pytest.approx(105)
 
 
+def test_collar_inside_decision_boundary_cannot_send_trace_across_an_exclusion():
+    from shapely.geometry import Point, box
+
+    boundary = box(800, 800, 1400, 1200).difference(box(985, 900, 995, 1100))
+    unbounded, _ = followup.propose_collars(_parts(), None, crs=32649)
+    assert boundary.covers(Point(unbounded.iloc[0].easting, unbounded.iloc[0].northing))
+    collars, notes = followup.propose_collars(_parts(), boundary, crs=32649)
+    assert collars.empty
+    assert any("planned drill trace" in note for note in notes)
+
+
 def test_undulating_terrain_uses_the_nearest_valid_collar():
     def terrain(e, n):
         distance = (1000 - np.asarray(e)) / 0.5

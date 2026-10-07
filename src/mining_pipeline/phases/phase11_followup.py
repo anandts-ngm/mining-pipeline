@@ -12,7 +12,7 @@ from mining_pipeline.core.drilling import historical_workings
 from mining_pipeline.core.interpretation import followup_planning, processed_geophysics
 from mining_pipeline.core.magnetics import processing as magnetic_processing
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
-from mining_pipeline.core.spatial import vector_io
+from mining_pipeline.core.spatial import decision_boundary, vector_io
 from mining_pipeline.core.terrain import drone_survey
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
 from mining_pipeline.products import (
@@ -70,7 +70,9 @@ class Phase11Followup(Phase):
         "reserved; the readiness matrix leaves unexecuted prerequisites PENDING so no target "
         "reads DRILL_READY before trenching, geophysics, access, HSE, permits and budget close."
     )
-    non_overridable_qaqc_items = frozenset({"Licence boundary containment"})
+    non_overridable_qaqc_items = frozenset(
+        {"Licence boundary containment", "Decision area containment"}
+    )
 
     def __init__(self) -> None:
         self._notes: list[str] = []
@@ -86,6 +88,8 @@ class Phase11Followup(Phase):
         self._readiness: pd.DataFrame | None = None
         self._quantities: pd.DataFrame | None = None
         self._boundary_union = None
+        self._decision_boundary: gpd.GeoDataFrame | None = None
+        self._decision_union = None
         self._magnetic_campaign = None
         self._magnetic_proposal: magnetic_followup.FollowupProposal | None = None
         self._ddip_support: processed_geophysics.DdipSupportResult | None = None
@@ -140,6 +144,35 @@ class Phase11Followup(Phase):
         if boundary_union.is_empty:
             raise Phase11DataError("The bound licence boundary has no usable geometry")
         self._boundary_union = boundary_union
+        configured = ctx.config.decision_boundary
+        try:
+            self._decision_boundary = decision_boundary.resolve_decision_boundary(
+                boundary,
+                epsg=ctx.config.target_epsg,
+                path=ctx.config.decision_boundary_path,
+                layer=configured.layer if configured is not None else None,
+            )
+            decision_boundary.verify_decision_boundary(
+                decision_boundary.read_bound_decision_boundary(
+                    self._predecessor_file(ctx, "10", "*Final_Integrated_Evidence*.gpkg")
+                ),
+                self._decision_boundary,
+            )
+        except (ValueError, OSError) as exc:
+            raise Phase11DataError(f"Decision area cannot be used for planning: {exc}") from exc
+        self._decision_union = self._decision_boundary.geometry.union_all()
+        if not targets.geometry.covered_by(self._decision_union).all():
+            raise Phase11DataError(
+                "Final targets extend outside their decision area; rerun Phase 10 before planning"
+            )
+        planning_union = self._decision_union
+        if corridors is not None:
+            corridors = decision_boundary.clip_evidence(corridors, self._decision_boundary)
+        result.add_output(self._write_decision_area(ctx, root, boundary))
+        self._notes.append(
+            "Planning uses the exact decision area bound by Phase 10; the authoritative "
+            "licence remains the acquisition and atlas context."
+        )
         self._targets = targets
         if not targets["decision"].isin(("GO", "CONDITIONAL_GO")).any():
             self.omit_required_products("Proposed geophysics lines")
@@ -149,9 +182,9 @@ class Phase11Followup(Phase):
             )
 
         if corridors is not None and len(corridors):
-            self._trenches = followup_planning.propose_trenches(corridors, targets, boundary_union)
+            self._trenches = followup_planning.propose_trenches(corridors, targets, planning_union)
             self._infill = followup_planning.propose_infill_points(
-                corridors, targets, boundary_union
+                corridors, targets, planning_union
             )
         else:
             self._trenches = followup_planning.empty_trenches(targets.crs)
@@ -166,7 +199,7 @@ class Phase11Followup(Phase):
             )
         self._ip_lines = followup_planning.propose_survey_lines(
             targets,
-            boundary_union,
+            planning_union,
             kind="IP",
             line_spacing_m=200.0,
             maximum_lines=3,
@@ -174,14 +207,14 @@ class Phase11Followup(Phase):
         )
         self._magnetic_lines = followup_planning.propose_survey_lines(
             targets,
-            boundary_union,
+            planning_union,
             kind="MAG",
             line_spacing_m=100.0,
             maximum_lines=5,
             decisions=("GO", "CONDITIONAL_GO"),
         )
         self._collars = followup_planning.propose_drill_collars(
-            self._trenches, targets, boundary_union
+            self._trenches, targets, planning_union
         )
         self._readiness = followup_planning.readiness_matrix(targets)
         geophysics_roots = ctx.config.phase11_magnetic_roots
@@ -279,6 +312,7 @@ class Phase11Followup(Phase):
                 self._magnetic_proposal, proposal_outputs = magnetic_followup.run_followup(
                     self._magnetic_campaign.output_dir,
                     boundary=boundary,
+                    decision_boundary=self._decision_boundary,
                     epsg=ctx.config.target_epsg,
                     project_name=ctx.config.project.name,
                     dem_path=dem_path,
@@ -309,7 +343,7 @@ class Phase11Followup(Phase):
 
         for path in self._write_trench_package(ctx, root):
             result.add_output(path)
-        for path in self._write_geophysics_package(ctx, root, targets, boundary_union):
+        for path in self._write_geophysics_package(ctx, root, targets, planning_union):
             result.add_output(path)
         for path in self._write_infill_package(ctx, root):
             result.add_output(path)
@@ -477,6 +511,21 @@ class Phase11Followup(Phase):
         return targets
 
     # -- products -------------------------------------------------------------------------
+
+    def _write_decision_area(self, ctx: RunContext, root: Path, licence: gpd.GeoDataFrame) -> Path:
+        assert self._decision_boundary is not None
+        path = (
+            root
+            / "08_Work_Plan"
+            / ctx.data_name(
+                "Planning_Boundaries", crs_or_param=f"EPSG{ctx.config.target_epsg}", ext="gpkg"
+            )
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.unlink(missing_ok=True)
+        vector_io.write_layer(licence, path, layer="license_boundary", mode="w")
+        vector_io.write_layer(self._decision_boundary, path, layer="decision_boundary", mode="a")
+        return path
 
     def _write_trench_package(self, ctx: RunContext, root: Path) -> tuple[Path, ...]:
         import pandas as pd
@@ -807,6 +856,8 @@ class Phase11Followup(Phase):
                     dashed=True,
                 )
             )
+        if ctx.config.decision_boundary is not None and self._decision_boundary is not None:
+            layers.append(pdf_map.decision_area_layer(self._decision_boundary.geometry))
         layers.append(
             pdf_map.MapLayer(
                 name="Final targets",
@@ -959,6 +1010,18 @@ class Phase11Followup(Phase):
                 else f"{outside if outside >= 0 else 'unknown'} proposed geometries extend "
                 "outside the licence."
             ),
+        )
+        decision_outside = (
+            sum(int((~frame.geometry.covered_by(self._decision_union)).sum()) for frame in proposed)
+            if self._decision_union is not None
+            else -1
+        )
+        report.add(
+            "Decision area containment",
+            "All proposed geometries, including complete drill traces, are covered by the "
+            "decision area used before final ranking.",
+            decision=Decision.PASS if decision_outside == 0 else Decision.FAIL,
+            note=f"{decision_outside} proposed geometries extend outside the decision area.",
         )
         trenches = self._trenches
         report.add(
