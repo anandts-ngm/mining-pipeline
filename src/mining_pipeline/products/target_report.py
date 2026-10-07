@@ -94,9 +94,9 @@ VECTOR_LIMIT = (
     "volume, and that is where every dip and strike here comes from."
 )
 DIAGNOSTIC_NOTE = (
-    "* Diagnostic only: the inversion behind this target missed its fit target, lost its "
-    "requested depth of investigation, or records no fit result. It is drawn so the model can "
-    "be inspected; it is not a drill target."
+    "* Diagnostic only: the inversion behind this target is not qualified for decision use. "
+    "The recorded decision basis states the reason; this label does not imply a fit or "
+    "depth-support failure. Shown for inspection; it is not a drill target."
 )
 UNASSESSED_NOTE = (
     "? Unassessed qualification: the source does not establish decision eligibility. "
