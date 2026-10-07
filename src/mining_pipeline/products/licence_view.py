@@ -24,7 +24,12 @@ import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 
+from mining_pipeline.core.datasets.directory_transaction import _journal_path, install_directory
+from mining_pipeline.core.datasets.fingerprints import sha256_file
+from mining_pipeline.core.datasets.run_artifacts import has_symlink_component
 from mining_pipeline.products.report_docx import (
     Bullets,
     Paragraph,
@@ -37,6 +42,7 @@ from mining_pipeline.products.report_docx import (
 __all__ = [
     "AreaContribution",
     "LicenceView",
+    "LicenceDeliveryError",
     "build_licence_view",
 ]
 
@@ -103,9 +109,18 @@ class LicenceView:
     bytes: int
     qgis_projects: tuple[Path, ...] = field(default_factory=tuple)
     scenes: tuple[Path, ...] = field(default_factory=tuple)
-    #: Source files the platform could not read, by absolute path. A caller with a
-    #: long-path-capable copier places these; the report states them either way.
+    #: Complete deliveries have no uncarried files; failed attempts raise instead of returning.
     uncarried: tuple[str, ...] = field(default_factory=tuple)
+    delivery_manifest: Path | None = None
+
+
+class LicenceDeliveryError(ValueError):
+    """A failed delivery attempt, with a persistent failure inventory."""
+
+    def __init__(self, message: str, failure_manifest: Path, report: Path | None = None):
+        super().__init__(f"{message}; failure inventory: {failure_manifest}")
+        self.failure_manifest = failure_manifest
+        self.report = report
 
 
 #: Written into every delivery root. A rebuild replaces a folder only if it finds this, so
@@ -117,11 +132,12 @@ _MARKER = ".licence-view"
 def _refuse_unsafe_destination(root: Path, sources: Sequence[Path]) -> None:
     """Refuse to build into anything but an empty folder or a previous delivery.
 
-    The first act of building is to remove what is there. That is safe for a folder this
-    function wrote and unsafe for everything else, so the two are told apart by a marker
-    rather than by hoping the caller passed the right path.
+    A marker distinguishes owned generations from unrelated archives. The previous
+    generation is replaced only after a separately staged generation has been verified.
     """
 
+    if has_symlink_component(root) or root.is_junction():
+        raise ValueError(f"delivery root contains a linked path: {root}")
     resolved = root.expanduser().resolve(strict=False)
     for source in sources:
         other = Path(source).expanduser().resolve(strict=False)
@@ -140,36 +156,85 @@ def _refuse_unsafe_destination(root: Path, sources: Sequence[Path]) -> None:
         )
 
 
-def _copy_tree(source: Path, destination: Path) -> tuple[int, tuple[str, ...]]:
-    """Copy a folder, carrying what the platform can read and naming what it cannot.
+def _copy_tree(
+    source: Path, destination: Path, *, package_root: Path, entries: list[dict]
+) -> tuple[int, tuple[str, ...]]:
+    """Collect verified copies and actual errors without publishing an incomplete tree."""
 
-    A contractor package nests deeply enough that its own paths pass Windows' 260-character
-    limit, and ``shutil.copytree`` aborts the whole tree on the first one. A delivery that
-    stops because of a path length is worse than one that states which files it could not
-    carry, so the unreadable ones are returned to be reported and placed by a caller that
-    has a long-path-capable copier.
-    """
-
-    if not source.is_dir():
-        return (0, ())
+    source = source.expanduser().absolute()
     copied = 0
     unreadable: list[str] = []
 
-    def _unwalkable(error: OSError) -> None:
-        # An over-length path fails during traversal, not during the copy, so a walk that
-        # materialises its whole tree first defeats the tolerance this function is for.
-        unreadable.append(str(getattr(error, "filename", "") or source))
+    def failed(item: Path, status: str, error: Exception, target=None, digest=None, stage=None):
+        unreadable.append(str(item))
+        entries.append(
+            {
+                "source": str(item),
+                "destination": target.relative_to(package_root).as_posix() if target else None,
+                "status": status,
+                "stage": stage or status.removesuffix("_failed"),
+                "source_sha256": digest,
+                "copied_sha256": None,
+                "error_type": type(error).__name__,
+                "error_reason": str(error),
+            }
+        )
 
-    for directory, _subdirs, names in os.walk(source, onerror=_unwalkable):
+    if has_symlink_component(source) or source.is_junction():
+        failed(source, "source_failed", ValueError("source contains a linked path"))
+        return (0, tuple(unreadable))
+    try:
+        source.stat()
+        if not source.is_dir():
+            raise NotADirectoryError(f"source is not a directory: {source}")
+    except OSError as error:
+        failed(
+            source,
+            "source_missing" if isinstance(error, FileNotFoundError) else "source_failed",
+            error,
+        )
+        return (0, tuple(unreadable))
+
+    def _unwalkable(error: OSError) -> None:
+        failed(Path(error.filename or source), "traversal_failed", error)
+
+    for directory, subdirs, names in os.walk(source, onerror=_unwalkable):
+        for name in tuple(subdirs):
+            child = Path(directory) / name
+            if child.is_symlink() or child.is_junction():
+                subdirs.remove(name)
+                failed(child, "source_failed", ValueError("source directory is linked"))
         for name in sorted(names):
             item = Path(directory) / name
+            target = destination / item.relative_to(source)
+            digest = None
+            stage = "source_hash"
             try:
-                target = destination / item.relative_to(source)
+                if item.is_symlink():
+                    raise ValueError("source file is linked")
+                digest = sha256_file(item)
+                stage = "copy"
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(item, target)
+                stage = "copy_verification"
+                copied_digest = sha256_file(target)
+                if copied_digest != digest or sha256_file(item) != digest:
+                    raise ValueError("source changed or copied bytes do not match the source hash")
+                entries.append(
+                    {
+                        "source": str(item),
+                        "destination": target.relative_to(package_root).as_posix(),
+                        "status": "copied_verified",
+                        "stage": stage,
+                        "source_sha256": digest,
+                        "copied_sha256": copied_digest,
+                        "error_type": None,
+                        "error_reason": None,
+                    }
+                )
                 copied += 1
-            except OSError:
-                unreadable.append(str(item))
+            except (OSError, ValueError) as error:
+                failed(item, "copy_failed", error, target, digest, stage)
     return (copied, tuple(unreadable))
 
 
@@ -350,8 +415,8 @@ def _licence_section(
     gaps = [f"{area.name}: {gap}" for area in areas for gap in area.gaps]
     if uncarried:
         gaps.append(
-            f"{len(uncarried)} delivered file(s) exceed the platform path limit and are "
-            "placed separately; they are listed in the delivery manifest."
+            f"{len(uncarried)} source entry or entries could not be copied. This attempt "
+            "is incomplete; their actual errors are recorded in the failure inventory."
         )
     if gaps:
         blocks.append(Paragraph("Outstanding across the licence:"))
@@ -424,6 +489,79 @@ def _area_section(
     return Section(heading=area.name, blocks=tuple(blocks), level=1)
 
 
+def _inventory(root: Path) -> dict[str, str]:
+    if not root.exists():
+        return {}
+    entries = {}
+    for path in (root, *root.rglob("*")):
+        if path.is_symlink() or path.is_junction():
+            raise ValueError(f"delivery contains a linked entry: {path}")
+        entries[path.relative_to(root).as_posix()] = (
+            sha256_file(path) if path.is_file() else "directory"
+        )
+    return entries
+
+
+def _verify_delivery(root: Path) -> None:
+    import zipfile
+
+    payload = json.loads((root / "Delivery_Manifest.json").read_text(encoding="utf-8"))
+    if payload["status"] != "complete" or not (root / _MARKER).is_file():
+        raise ValueError("licence delivery is not a complete owned generation")
+    actual = {
+        name: digest
+        for name, digest in _inventory(root).items()
+        if digest != "directory" and name != "Delivery_Manifest.json"
+    }
+    if actual != payload["products"]:
+        raise ValueError("licence delivery product inventory or hashes changed")
+    for entry in payload["source_files"]:
+        if (
+            entry["status"] != "copied_verified"
+            or entry["source_sha256"] != entry["copied_sha256"]
+            or actual.get(entry["destination"]) != entry["copied_sha256"]
+        ):
+            raise ValueError("licence delivery contains an unverified source copy")
+    with zipfile.ZipFile(root / payload["report"]) as document:
+        if document.testzip() is not None or "word/document.xml" not in document.namelist():
+            raise ValueError("licence report is not a readable Word document")
+
+
+def _relative_slot(value: str) -> None:
+    path = Path(value)
+    if not value or path.is_absolute() or path.drive or any(p in {".", ".."} for p in path.parts):
+        raise ValueError(f"delivery folder name is not contained: {value!r}")
+
+
+def _publication_failure(root: Path, previous: dict, *, install_attempted: bool) -> dict:
+    if not install_attempted:
+        return {"status": "failed", "publication_status": "not_published"}
+    # Installation can fail after moving the new generation into place. The shared journal
+    # distinguishes unfinished recovery from a rollback that restored the initial bytes.
+    journal = _journal_path(root)
+    try:
+        if journal.is_file():
+            return {
+                "status": "recovery_required",
+                "publication_status": "unknown",
+                "transaction_journal": {
+                    "path": str(journal),
+                    "sha256": sha256_file(journal),
+                    "document": json.loads(journal.read_text(encoding="utf-8")),
+                },
+            }
+        if _inventory(root) == previous:
+            return {"status": "failed", "publication_status": "not_published"}
+    except (OSError, ValueError) as error:
+        return {
+            "status": "failed",
+            "publication_status": "unknown",
+            "publication_verification_error_type": type(error).__name__,
+            "publication_verification_error_reason": str(error),
+        }
+    return {"status": "failed", "publication_status": "unknown"}
+
+
 def build_licence_view(
     *,
     licence_name: str,
@@ -434,12 +572,143 @@ def build_licence_view(
     licence_magnetics: Path | None = None,
     licence_interpretation: Sequence[tuple[str, Path]] = (),
 ) -> LicenceView:
+    """Stage verified source copies and a report before replacing an owned delivery.
+
+    Failed attempts raise with a persistent error inventory. Interrupted rollback retains
+    the shared transaction journal and recoverable originals; the inventory records unknown
+    publication state rather than claiming that installed bytes have been removed.
+    """
+    root = Path(output_dir).expanduser()
+    sources = [
+        Path(path)
+        for area in areas
+        for path in (area.magnetics, area.geochemistry, area.delivered, area.delivered_geophysics)
+        if path is not None
+    ]
+    sources.extend(Path(path) for area in areas for _label, path in area.supporting)
+    sources.extend(Path(path) for _label, path in licence_interpretation)
+    if licence_magnetics is not None:
+        sources.append(Path(licence_magnetics))
+    _refuse_unsafe_destination(root, sources)
+    root = root.resolve()
+    _relative_slot(project_code)
+    if len(Path(project_code).parts) != 1:
+        raise ValueError("project code must be a single filename component")
+    for area in areas:
+        _relative_slot(area.slug)
+        if len(Path(area.slug).parts) != 1:
+            raise ValueError("area slug must be a single folder component")
+        for label, _source in area.supporting:
+            _relative_slot(label)
+    for label, _source in licence_interpretation:
+        _relative_slot(label)
+    previous = _inventory(root)
+    root.parent.mkdir(parents=True, exist_ok=True)
+    entries: list[dict] = []
+    staged = None
+    install_attempted = False
+    with TemporaryDirectory(dir=root.parent, prefix=".licence-stage-") as temporary:
+        staging = Path(temporary) / "products"
+        try:
+            staged = _build_staged(
+                licence_name=licence_name,
+                project_code=project_code,
+                areas=areas,
+                output_dir=staging,
+                generated_at=generated_at,
+                licence_magnetics=licence_magnetics,
+                licence_interpretation=licence_interpretation,
+                source_files=entries,
+            )
+            if staged.uncarried:
+                raise ValueError(
+                    f"{len(staged.uncarried)} source entry or entries could not be copied"
+                )
+            products = {
+                name: identity
+                for name, identity in _inventory(staging).items()
+                if identity != "directory"
+            }
+            manifest = {
+                "schema": "LicenceDelivery1.0",
+                "status": "complete",
+                "source_files": entries,
+                "products": products,
+                "report": staged.report.relative_to(staging).as_posix(),
+            }
+            (staging / "Delivery_Manifest.json").write_text(
+                json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+
+            def unchanged(destination):
+                _refuse_unsafe_destination(destination, sources)
+                if _inventory(destination) != previous:
+                    raise ValueError("licence delivery changed while replacement was staged")
+
+            install_attempted = True
+            install_directory(staging, root, _verify_delivery, validate_destination=unchanged)
+        except Exception as error:
+            attempt = root.parent / f".{root.name}.failed-{uuid4().hex}"
+            failure_manifest = Path(f"{attempt}.json")
+            report_path = None
+            failure = {
+                "schema": "LicenceDeliveryAttempt1.0",
+                **_publication_failure(root, previous, install_attempted=install_attempted),
+                "destination": str(root),
+                "source_files": entries,
+                "error_type": type(error).__name__,
+                "error_reason": str(error),
+                "report": str(report_path) if report_path else None,
+            }
+            failure_manifest.write_text(
+                json.dumps(failure, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            if staged is not None and staged.uncarried and staged.report.is_file():
+                candidate = Path(f"{attempt}.docx")
+                try:
+                    candidate.write_bytes(staged.report.read_bytes())
+                    report_path = candidate
+                    failure["report"] = str(report_path)
+                except OSError as report_error:
+                    failure["report_error_type"] = type(report_error).__name__
+                    failure["report_error_reason"] = str(report_error)
+                failure_manifest.write_text(
+                    json.dumps(failure, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+            raise LicenceDeliveryError(
+                "Licence delivery attempt failed", failure_manifest, report_path
+            ) from error
+    files = [path for path in root.rglob("*") if path.is_file()]
+    assert staged is not None
+    return LicenceView(
+        root=root,
+        report=root / staged.report.relative_to(staging),
+        areas=staged.areas,
+        files=len(files),
+        bytes=sum(path.stat().st_size for path in files),
+        qgis_projects=tuple(root / path.relative_to(staging) for path in staged.qgis_projects),
+        scenes=tuple(root / path.relative_to(staging) for path in staged.scenes),
+        delivery_manifest=root / "Delivery_Manifest.json",
+    )
+
+
+def _build_staged(
+    *,
+    licence_name: str,
+    project_code: str,
+    areas: Sequence[AreaContribution],
+    output_dir: Path,
+    generated_at: str,
+    licence_magnetics: Path | None = None,
+    licence_interpretation: Sequence[tuple[str, Path]] = (),
+    source_files: list[dict],
+) -> LicenceView:
     """Assemble one delivery folder for a licence and write its combined report.
 
     ``licence_interpretation`` carries licence-wide products derived from the sealed area work
     - a target-geometry table, a coincidence stack, the historical drilling in 3-D - into
-    ``00_Licence``. They have to be named here rather than written into the delivery by hand,
-    because the first act of a rebuild is to delete the folder.
+    ``00_Licence``. The caller publishes this generation only after its source copies and
+    report archive have passed verification.
     """
 
     root = Path(output_dir)
@@ -454,8 +723,6 @@ def build_licence_view(
     if licence_magnetics is not None:
         sources.append(Path(licence_magnetics))
     _refuse_unsafe_destination(root, sources)
-    if root.exists():
-        shutil.rmtree(root)
     root.mkdir(parents=True)
     (root / _MARKER).write_text(
         "Written by mining_pipeline.products.licence_view. Its presence is what allows "
@@ -464,13 +731,23 @@ def build_licence_view(
         encoding="utf-8",
     )
 
-    licence_manifest = _manifest(licence_magnetics)
-    covered = _covered_slugs(licence_manifest)
     manifests: dict[str, dict] = {}
     holdings: dict[str, dict[str, int]] = {}
     qgis: list[Path] = []
     scenes: list[Path] = []
     uncarried: list[str] = []
+    licence_dir = root / _LICENCE_DIRECTORY
+    licence_dir.mkdir()
+    if licence_magnetics is not None:
+        _, unreadable = _copy_tree(
+            Path(licence_magnetics),
+            licence_dir / "magnetics",
+            package_root=root,
+            entries=source_files,
+        )
+        uncarried.extend(unreadable)
+    licence_manifest = _manifest(licence_dir / "magnetics")
+    covered = _covered_slugs(licence_manifest)
 
     for index, area in enumerate(areas, start=1):
         folder = root / _AREA_DIRECTORY.format(index=index, slug=area.slug)
@@ -485,12 +762,14 @@ def build_licence_view(
         ):
             if source is None:
                 continue
-            files, unreadable = _copy_tree(Path(source), folder / label)
+            files, unreadable = _copy_tree(
+                Path(source), folder / label, package_root=root, entries=source_files
+            )
             if files:
                 counts[label] = files
             uncarried.extend(unreadable)
         holdings[area.slug] = counts
-        manifests[area.slug] = _manifest(area.magnetics)
+        manifests[area.slug] = _manifest(folder / "magnetics")
         # An area whose work is all licence-wide owns an empty folder otherwise, which reads
         # as a packaging fault rather than as the fact it is.
         (folder / "README.txt").write_text(
@@ -514,16 +793,14 @@ def build_licence_view(
         qgis.extend(sorted(folder.rglob("*.qgz")))
         scenes.extend(sorted(folder.rglob("*_3D_Scene_*.html")))
 
-    licence_dir = root / _LICENCE_DIRECTORY
-    licence_dir.mkdir()
     if licence_magnetics is not None:
-        _, unreadable = _copy_tree(Path(licence_magnetics), licence_dir / "magnetics")
-        uncarried.extend(unreadable)
         qgis.extend(sorted((licence_dir / "magnetics").rglob("*.qgz")))
         scenes.extend(sorted((licence_dir / "magnetics").rglob("*_3D_Scene_*.html")))
     interpretation: dict[str, int] = {}
     for label, source in licence_interpretation:
-        carried, unreadable = _copy_tree(Path(source), licence_dir / label)
+        carried, unreadable = _copy_tree(
+            Path(source), licence_dir / label, package_root=root, entries=source_files
+        )
         uncarried.extend(unreadable)
         interpretation[label] = carried
         qgis.extend(sorted((licence_dir / label).rglob("*.qgz")))
@@ -550,6 +827,31 @@ def build_licence_view(
             ),
         ),
     )
+    if uncarried:
+        report = Report(
+            title=f"{licence_name} - unpublished delivery attempt",
+            subtitle=(f"Licence {project_code}", f"Attempted {generated_at}"),
+            sections=(
+                Section(
+                    heading="Source copy failures",
+                    blocks=(
+                        Paragraph(
+                            "No new licence package was published. The source entries below "
+                            "could not be copied and verified; no secondary delivery location "
+                            "has been established."
+                        ),
+                        Bullets(
+                            items=tuple(
+                                f"{entry['source']}: {entry['error_type']}: {entry['error_reason']}"
+                                for entry in source_files
+                                if entry["status"] != "copied_verified"
+                            )
+                        ),
+                    ),
+                    level=1,
+                ),
+            ),
+        )
     report_path = write_report(report, licence_dir / f"{project_code}_Licence_Report_v01.docx")
 
     (root / _VIEWER_DIRECTORY / "README.txt").write_text(_VIEWER_NOTE, encoding="utf-8")
