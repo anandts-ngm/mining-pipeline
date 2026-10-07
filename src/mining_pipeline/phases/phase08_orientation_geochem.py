@@ -657,6 +657,13 @@ class Phase08OrientationGeochem(Phase):
                         "policy": depth.attrs["response_policy"],
                         "qualification": "diagnostic_only",
                         "scope": "Depth workbook descriptive associations only; not a calibration or the soil screening map response policy",
+                        "depth_unit_qualification": (
+                            "Depth numbers remain unconverted in their source numeric scale. "
+                            "Original headers and source-declared units, where available, "
+                            "are retained in sample_depth_records and are unvalidated. "
+                            "The physical sampling-depth scale requires field confirmation "
+                            "before comparing depths across sources or designing profiles."
+                        ),
                     }
                 ]
             ).to_excel(workbook, sheet_name="response_policy", index=False)

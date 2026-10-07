@@ -114,8 +114,8 @@ def merge_stream_assays(stream, lab_results=None, assay=None, *, method_by_eleme
     return merged, thresholds
 
 
-#: Soil journal header -> tidy name. The depth columns are headed "cm" but carry metres
-#: (0.15-0.30); values are kept as written and the ambiguity is the caller's to report.
+#: Soil journal header -> tidy name. Source depth declarations are retained without
+#: inferring a different physical unit from the magnitude of the recorded numbers.
 _SOIL_COLUMNS: dict[str, str] = {
     "QA_QC": "qa_qc",
     "Master Sample ID": "sample_id_raw",
@@ -285,7 +285,17 @@ def _read_sheet(
     frame = _source_frame(pd.read_excel(path, sheet_name=sheet, header=header), sheet, header)
     source_records = frame[_SOURCE_ROW]
     frame = frame[[c for c in frame.columns if str(c) in columns]]
+    depth_headers = {
+        columns[str(column)]: str(column)
+        for column in frame.columns
+        if columns[str(column)] in {"depth_from", "depth_to"}
+    }
     frame = frame.rename(columns={c: columns[str(c)] for c in frame.columns})
+    for field, native_header in depth_headers.items():
+        frame[f"source_{field}_header"] = native_header
+        frame[f"source_{field}_unit"] = (
+            "cm" if native_header in {"Depth from cm", "Depth to cm"} else None
+        )
     frame["source_record"] = source_records
     frame["source_sheet"] = sheet
     frame["source_path"] = str(path.resolve())
@@ -317,6 +327,26 @@ def read_soil_journal(path: str | Path):
     )
     for column in _SOIL_NUMERIC:
         journal[column] = pd.to_numeric(journal[column], errors="coerce")
+    depth_units = ["source_depth_from_unit", "source_depth_to_unit"]
+    for column in (
+        "source_depth_from_header",
+        "source_depth_to_header",
+        *depth_units,
+    ):
+        if column not in journal:
+            journal[column] = None
+    journal["depth_unit_status"] = (
+        journal[depth_units]
+        .notna()
+        .sum(axis=1)
+        .map(
+            {
+                0: "unavailable",
+                1: "partial_source_declared_unvalidated",
+                2: "source_declared_unvalidated",
+            }
+        )
+    )
     journal["control_kind"] = journal["qa_qc"].map(lambda v: classify_reading(v).value)
     parsed = journal["sample_id"].map(sample_ids.parse)
     journal["station_id"] = [
