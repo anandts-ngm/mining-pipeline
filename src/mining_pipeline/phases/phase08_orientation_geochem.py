@@ -19,7 +19,7 @@ from mining_pipeline.core.geochemistry import (
 from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
 from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
-from mining_pipeline.products import pdf_map, qgis_project, report_docx
+from mining_pipeline.products import pdf_map, qgis_project, report_docx, soil_reporting
 
 if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
     import pandas as pd
@@ -606,70 +606,15 @@ class Phase08OrientationGeochem(Phase):
         return path
 
     def _write_depth_horizon_mesh(self, ctx: RunContext, root: Path, soil, depth) -> Path:
-        import json
-
-        import pandas as pd
-
-        path = (
+        return soil_reporting.write_orientation_depth_workbook(
             root
             / "02_Depth_Horizon_Mesh"
-            / (f"{ctx.config.register_prefix}_Depth_Horizon_Mesh_Tests.xlsx")
+            / f"{ctx.config.register_prefix}_Depth_Horizon_Mesh_Tests.xlsx",
+            soil=soil,
+            depth=depth,
+            pxrf_readings=self._pxrf_readings,
+            pxrf_results=self._pxrf_results,
         )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        horizon = (
-            soil["horizon"].fillna("(blank)").value_counts().rename_axis("horizon").reset_index()
-        )
-        regolith = (
-            soil["regolith"].dropna().value_counts().rename_axis("regolith_class").reset_index()
-        )
-        with pd.ExcelWriter(path) as workbook:
-            depth.to_excel(workbook, sheet_name="depth_bands", index=False)
-            for attribute, sheet in (
-                ("sample_responses", "sample_responses"),
-                ("sample_depth_records", "sample_depth_records"),
-                ("reading_records", "response_readings"),
-            ):
-                depth.attrs[attribute].to_excel(workbook, sheet_name=sheet, index=False)
-            if self._pxrf_readings is not None:
-                self._pxrf_readings.to_excel(workbook, sheet_name="pxrf_readings", index=False)
-            if self._pxrf_results is not None:
-                self._pxrf_results.to_excel(workbook, sheet_name="pxrf_results", index=False)
-            pd.DataFrame(
-                [
-                    {
-                        "table": table,
-                        "normalized_dataset": frame.attrs.get("normalized_dataset"),
-                        "scientific_contract": json.dumps(
-                            frame.attrs.get("scientific_contract"), ensure_ascii=False
-                        ),
-                    }
-                    for table, frame in (
-                        ("pxrf_readings", self._pxrf_readings),
-                        ("pxrf_results", self._pxrf_results),
-                    )
-                    if frame is not None
-                ],
-                columns=["table", "normalized_dataset", "scientific_contract"],
-            ).to_excel(workbook, sheet_name="source_contracts", index=False)
-            pd.DataFrame(
-                [
-                    {
-                        "policy": depth.attrs["response_policy"],
-                        "qualification": "diagnostic_only",
-                        "scope": "Depth workbook descriptive associations only; not a calibration or the soil screening map response policy",
-                        "depth_unit_qualification": (
-                            "Depth numbers remain unconverted in their source numeric scale. "
-                            "Original headers and source-declared units, where available, "
-                            "are retained in sample_depth_records and are unvalidated. "
-                            "The physical sampling-depth scale requires field confirmation "
-                            "before comparing depths across sources or designing profiles."
-                        ),
-                    }
-                ]
-            ).to_excel(workbook, sheet_name="response_policy", index=False)
-            horizon.to_excel(workbook, sheet_name="horizon_counts", index=False)
-            regolith.to_excel(workbook, sheet_name="regolith_classes", index=False)
-        return path
 
     def _write_comparison_workbook(self, ctx: RunContext, root: Path, wide, lab) -> Path:
         import pandas as pd
@@ -914,61 +859,16 @@ class Phase08OrientationGeochem(Phase):
         return path
 
     def _write_method_report(self, ctx: RunContext, root: Path) -> Path:
-        verdicts: tuple[report_docx.Block, ...]
-        if self._comparison is None or self._comparison.empty:
-            verdicts = (report_docx.Paragraph("The comparison could not run."),)
-        else:
-            verdicts = (
-                report_docx.Table(
-                    header=("Element", "Pairs", "Spearman rho", "Median bias %", "Verdict"),
-                    rows=tuple(
-                        (
-                            str(r.element),
-                            str(r.pairs),
-                            "-" if r.spearman_rho is None else f"{r.spearman_rho:.2f}",
-                            "-" if r.median_bias_pct is None else f"{r.median_bias_pct:+.1f}",
-                            str(r.verdict),
-                        )
-                        for r in self._comparison.itertuples()
-                    ),
-                ),
-                report_docx.Paragraph(
-                    "Rank correlation is the screening question: a handheld that orders samples "
-                    "correctly is usable in the field even where its absolute values are biased. "
-                    "Absolute grades remain the laboratory's."
-                ),
-            )
-        untested = report_docx.Bullets(
-            (
-                "Horizon: recorded counts are in the horizon workbook. Controlled "
-                "alternative-horizon responses are not evaluated by this workflow.",
-                "Depth: recorded bands and signal associations describe coverage. Controlled "
-                "paired-station responses are not evaluated by this workflow.",
-                "Mesh: source sieve records are retained. Comparable split-sample responses "
-                "are not evaluated by this workflow.",
-                (
-                    f"Stream sediment: {self._stream_rows} executed location(s), "
-                    f"{self._stream_assayed} of {self._stream_routine} routine samples with "
-                    "laboratory assays; catchment analysis awaits a bound drainage/DEM product."
-                    if self._stream_rows
-                    else "Stream sediment: no executed register resolved."
-                ),
-            )
-        )
-        report = report_docx.Report(
-            title="Phase 8 Orientation Method Report",
-            subtitle=(_subtitle(ctx),),
-            sections=(
-                report_docx.Section("pXRF versus laboratory", verdicts),
-                report_docx.Section("Parameters still untested", (untested,)),
-                report_docx.Section("Notes", (report_docx.Bullets(tuple(self._notes)),)),
-            ),
-        )
-        return report_docx.write_report(
-            report,
+        return soil_reporting.write_orientation_method_report(
             root
             / "06_Recommended_Method"
-            / (f"{ctx.config.data_prefix}_Orientation_Method_Report_v01.docx"),
+            / f"{ctx.config.data_prefix}_Orientation_Method_Report_v01.docx",
+            subtitle=_subtitle(ctx),
+            comparison=self._comparison,
+            stream_rows=self._stream_rows,
+            stream_assayed=self._stream_assayed,
+            stream_routine=self._stream_routine,
+            notes=self._notes,
         )
 
     # -- qaqc -----------------------------------------------------------------------------

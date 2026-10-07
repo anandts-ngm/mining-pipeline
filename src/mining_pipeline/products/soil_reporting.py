@@ -1,4 +1,4 @@
-"""Soil QA/QC report composition and source-scoped evidence summaries."""
+"""Soil orientation and QA/QC products with source-scoped evidence summaries."""
 
 from __future__ import annotations
 
@@ -134,6 +134,134 @@ def write_qaqc_report(
             report_docx.Section("CRM performance", crm_blocks),
             report_docx.Section("Field duplicate precision", duplicate_blocks),
             report_docx.Section("Scheme gaps", (gaps,)),
+            report_docx.Section("Notes", (report_docx.Bullets(tuple(notes)),)),
+        ),
+    )
+    return report_docx.write_report(report, path)
+
+
+def write_orientation_depth_workbook(
+    path: Path,
+    *,
+    soil: pd.DataFrame,
+    depth: pd.DataFrame,
+    pxrf_readings: pd.DataFrame | None,
+    pxrf_results: pd.DataFrame | None,
+) -> Path:
+    import json
+
+    import pandas as pd
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    horizon = soil["horizon"].fillna("(blank)").value_counts().rename_axis("horizon").reset_index()
+    regolith = soil["regolith"].dropna().value_counts().rename_axis("regolith_class").reset_index()
+    with pd.ExcelWriter(path) as workbook:
+        depth.to_excel(workbook, sheet_name="depth_bands", index=False)
+        for attribute, sheet in (
+            ("sample_responses", "sample_responses"),
+            ("sample_depth_records", "sample_depth_records"),
+            ("reading_records", "response_readings"),
+        ):
+            depth.attrs[attribute].to_excel(workbook, sheet_name=sheet, index=False)
+        if pxrf_readings is not None:
+            pxrf_readings.to_excel(workbook, sheet_name="pxrf_readings", index=False)
+        if pxrf_results is not None:
+            pxrf_results.to_excel(workbook, sheet_name="pxrf_results", index=False)
+        pd.DataFrame(
+            [
+                {
+                    "table": table,
+                    "normalized_dataset": frame.attrs.get("normalized_dataset"),
+                    "scientific_contract": json.dumps(
+                        frame.attrs.get("scientific_contract"), ensure_ascii=False
+                    ),
+                }
+                for table, frame in (
+                    ("pxrf_readings", pxrf_readings),
+                    ("pxrf_results", pxrf_results),
+                )
+                if frame is not None
+            ],
+            columns=["table", "normalized_dataset", "scientific_contract"],
+        ).to_excel(workbook, sheet_name="source_contracts", index=False)
+        pd.DataFrame(
+            [
+                {
+                    "policy": depth.attrs["response_policy"],
+                    "qualification": "diagnostic_only",
+                    "scope": "Depth workbook descriptive associations only; not a calibration or the soil screening map response policy",
+                    "depth_unit_qualification": (
+                        "Depth numbers remain unconverted in their source numeric scale. "
+                        "Original headers and source-declared units, where available, "
+                        "are retained in sample_depth_records and are unvalidated. "
+                        "The physical sampling-depth scale requires field confirmation "
+                        "before comparing depths across sources or designing profiles."
+                    ),
+                }
+            ]
+        ).to_excel(workbook, sheet_name="response_policy", index=False)
+        horizon.to_excel(workbook, sheet_name="horizon_counts", index=False)
+        regolith.to_excel(workbook, sheet_name="regolith_classes", index=False)
+    return path
+
+
+def write_orientation_method_report(
+    path: Path,
+    *,
+    subtitle: str,
+    comparison: pd.DataFrame | None,
+    stream_rows: int,
+    stream_assayed: int,
+    stream_routine: int,
+    notes: Sequence[str],
+) -> Path:
+    verdicts: tuple[report_docx.Block, ...]
+    if comparison is None or comparison.empty:
+        verdicts = (report_docx.Paragraph("The comparison could not run."),)
+    else:
+        verdicts = (
+            report_docx.Table(
+                header=("Element", "Pairs", "Spearman rho", "Median bias %", "Verdict"),
+                rows=tuple(
+                    (
+                        str(r.element),
+                        str(r.pairs),
+                        "-" if r.spearman_rho is None else f"{r.spearman_rho:.2f}",
+                        "-" if r.median_bias_pct is None else f"{r.median_bias_pct:+.1f}",
+                        str(r.verdict),
+                    )
+                    for r in comparison.itertuples()
+                ),
+            ),
+            report_docx.Paragraph(
+                "Rank correlation is the screening question: a handheld that orders samples "
+                "correctly is usable in the field even where its absolute values are biased. "
+                "Absolute grades remain the laboratory's."
+            ),
+        )
+    untested = report_docx.Bullets(
+        (
+            "Horizon: recorded counts are in the horizon workbook. Controlled "
+            "alternative-horizon responses are not evaluated by this workflow.",
+            "Depth: recorded bands and signal associations describe coverage. Controlled "
+            "paired-station responses are not evaluated by this workflow.",
+            "Mesh: source sieve records are retained. Comparable split-sample responses "
+            "are not evaluated by this workflow.",
+            (
+                f"Stream sediment: {stream_rows} executed location(s), "
+                f"{stream_assayed} of {stream_routine} routine samples with "
+                "laboratory assays; catchment analysis awaits a bound drainage/DEM product."
+                if stream_rows
+                else "Stream sediment: no executed register resolved."
+            ),
+        )
+    )
+    report = report_docx.Report(
+        title="Phase 8 Orientation Method Report",
+        subtitle=(subtitle,),
+        sections=(
+            report_docx.Section("pXRF versus laboratory", verdicts),
+            report_docx.Section("Parameters still untested", (untested,)),
             report_docx.Section("Notes", (report_docx.Bullets(tuple(notes)),)),
         ),
     )
