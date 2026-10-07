@@ -19,11 +19,17 @@ visible and removes them.
 from __future__ import annotations
 
 import math
+import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
+from xml.etree import ElementTree as ET
 
 import numpy as np
+
+from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.directory_transaction import destination_lock
 
 __all__ = ["FilledBands", "bands_from_grid", "write_filled_bands"]
 
@@ -35,6 +41,9 @@ class FilledBands:
     band_count: int
     interior_gap_m2: float
     source: str
+    minimum: float | None = None
+    maximum: float | None = None
+    class_edges: tuple[float, ...] = ()
 
     @property
     def seamless(self) -> bool:
@@ -76,12 +85,15 @@ def bands_from_grid(
         raise ValueError("the grid has no finite cells to band")
 
     inner = np.linspace(minimum, maximum, classes - 1)
-    edges = np.concatenate(
-        [[float(np.nanmin(values)) - 1.0], inner, [float(np.nanmax(values)) + 1.0]]
-    )
+    floor = min(float(values[finite].min()), minimum)
+    ceiling = max(float(values[finite].max()), maximum)
+    lower = min(floor - 1.0, math.nextafter(floor, -math.inf))
+    upper = max(ceiling + 1.0, math.nextafter(ceiling, math.inf))
+    edges = np.concatenate([[lower], inner, [upper]])
+    if not np.isfinite(edges).all() or np.any(np.diff(edges) <= 0):
+        raise ValueError("band class edges must be finite and increasing")
     code = np.full(values.shape, -1, dtype="int32")
-    for index in range(len(edges) - 1):
-        code[finite & (values >= edges[index]) & (values < edges[index + 1])] = index
+    code[finite] = np.searchsorted(inner, values[finite], side="right")
 
     cell = float(abs(transform.a))
     # The ground the bands have to cover. A grid masked to surveyed ground has real holes in
@@ -128,7 +140,13 @@ def bands_from_grid(
     # Surveyed ground no band reached: the seams, and nothing else.
     gap = float(covered.difference(union).area)
     return FilledBands(
-        frame=frame, band_count=len(frame), interior_gap_m2=max(0.0, gap), source=source
+        frame=frame,
+        band_count=len(frame),
+        interior_gap_m2=max(0.0, gap),
+        source=source,
+        minimum=float(minimum),
+        maximum=float(maximum),
+        class_edges=tuple(float(value) for value in edges),
     )
 
 
@@ -147,19 +165,89 @@ def write_filled_bands(
 
     gpkg = Path(gpkg)
     frame = bands.frame
-    frame.to_file(gpkg, layer=layer, driver="GPKG")
-    # The stretch is the inner range - the first and last classes are the tails, and colouring
-    # across them would push every real band into the middle of the ramp.
-    low = float(frame["nt_low"].iloc[1]) if minimum is None else minimum
-    high = float(frame["nt_high"].iloc[-2]) if maximum is None else maximum
-    # The polygons already carry their own edges, tails included; those exact edges go in, so
-    # each band is coloured at its own midpoint against the stretch and the legend matches.
-    band_edges = [float(frame["nt_low"].iloc[0])] + [
-        float(value) for value in frame["nt_high"].tolist()
-    ]
+    required = {"band", "nt_low", "nt_high", "nt_mid", "presentation_only", "source_grid"}
+    if not required.issubset(frame.columns) or frame.empty or frame.crs is None:
+        raise ValueError("filled bands need attributed polygons and a declared CRS")
+    if (
+        frame.geometry.isna().any()
+        or frame.geometry.is_empty.any()
+        or not frame.geometry.is_valid.all()
+    ):
+        raise ValueError("filled band geometries must be nonempty and valid")
+    values = frame[["nt_low", "nt_high", "nt_mid"]].to_numpy(dtype=float)
+    if (
+        not np.isfinite(values).all()
+        or np.any(values[:, 1] <= values[:, 0])
+        or not np.allclose(values[:, 2], values[:, 0] / 2 + values[:, 1] / 2)
+        or frame["band"].duplicated().any()
+    ):
+        raise ValueError("filled band intervals need finite increasing bounds and their midpoints")
+    low = bands.minimum if minimum is None else minimum
+    high = bands.maximum if maximum is None else maximum
+    if low is None or high is None:
+        raise ValueError(
+            "filled bands without generation stretch need explicit minimum and maximum"
+        )
+    # Empty classes still delimit values: removing them joins sparse bands into false ranges.
+    band_edges = bands.class_edges or tuple(sorted(set(values[:, :2].ravel())))
+    if not all(math.isfinite(value) for value in band_edges):
+        raise ValueError("filled band class edges must be finite")
+    intervals = set(zip(band_edges, band_edges[1:], strict=False))
+    if any((row[0], row[1]) not in intervals for row in values):
+        raise ValueError("filled band intervals must match their generation class edges")
     edges, symbols = qgis_project.graduated_symbols(
         ramp, low, high, geometry="fill", edges=band_edges, outline=False
     )
     document = qgis_project.graduated_qml("nt_mid", edges, symbols, geometry_type=2)
-    qgis_project.write_geopackage_styles(gpkg, {layer: document})
+    declaration, _, xml = document.partition("\n")
+    style_root = ET.fromstring(xml)
+    # Decimal rounding of range limits can join narrow finite classes into false intervals.
+    for item, lower, upper in zip(
+        style_root.findall(".//ranges/range"), edges[:-1], edges[1:], strict=True
+    ):
+        item.set("lower", repr(float(lower)))
+        item.set("upper", repr(float(upper)))
+        item.set("label", f"{float(lower)} - {float(upper)}")
+    document = declaration + "\n" + ET.tostring(style_root, encoding="unicode")
+    if not layer:
+        raise ValueError("filled bands need a layer name")
+    gpkg.parent.mkdir(parents=True, exist_ok=True)
+    with (
+        destination_lock(gpkg),
+        TemporaryDirectory(dir=gpkg.parent, prefix=".filled-bands-") as temporary,
+    ):
+        staged = Path(temporary) / gpkg.name
+        if gpkg.exists():
+            original = sqlite3.connect(gpkg.resolve().as_uri() + "?mode=ro", uri=True)
+            replacement = sqlite3.connect(staged)
+            try:
+                original.backup(replacement)
+            finally:
+                replacement.close()
+                original.close()
+        frame.to_file(staged, layer=layer, driver="GPKG")
+        qgis_project.write_geopackage_styles(staged, {layer: document})
+        import geopandas as gpd
+
+        written = gpd.read_file(staged, layer=layer)
+        if len(written) != len(frame) or written.crs != frame.crs:
+            raise ValueError("staged filled bands do not preserve row count and CRS")
+        for name in required:
+            if written[name].tolist() != frame[name].tolist():
+                raise ValueError(f"staged filled bands changed {name}")
+        if not all(a.equals(b) for a, b in zip(written.geometry, frame.geometry, strict=True)):
+            raise ValueError("staged filled bands changed geometry")
+        connection = sqlite3.connect(staged)
+        try:
+            if connection.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                raise ValueError("staged filled bands are not a valid GeoPackage")
+            style = connection.execute(
+                "SELECT styleQML FROM layer_styles WHERE f_table_name=? AND useAsDefault=1",
+                (layer,),
+            ).fetchall()
+            if style != [(document,)]:
+                raise ValueError("staged filled bands have no matching default style")
+        finally:
+            connection.close()
+        atomic_bytes(gpkg, staged.read_bytes())
     return gpkg

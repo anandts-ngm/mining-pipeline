@@ -134,9 +134,9 @@ _ROLE_PATTERNS: tuple[tuple[str, str], ...] = (
     ),
     (rf"curvature|local_relief|topographic_position|{_token('lrm', 'tpi')}", "signed"),
     (r"remanent|induced", "signed"),
-    (rf"elevation|terrain|{_token('dtm', 'dsm', 'dem')}", "elevation"),
     (r"analytic_signal|horizontal_gradient|amplitude|susceptibility", "magnitude"),
     (rf"slope|roughness|{_token('tri')}", "magnitude"),
+    (rf"elevation|terrain|{_token('dtm', 'dsm', 'dem')}", "elevation"),
 )
 
 #: Percentile stretch. A magnetic grid has outliers by construction - a pick is an outlier -
@@ -231,6 +231,7 @@ def render_rgb(
         profile = reader.profile
         transform, crs = reader.transform, reader.crs
         native_cell = float(abs(reader.res[0]))
+        source_unit = reader.units[band - 1]
 
     render_cell = native_cell
     if target_cell_m is not None and 0 < float(target_cell_m) < native_cell:
@@ -317,6 +318,8 @@ def render_rgb(
             RENDERED_FROM=source.name,
             RENDER_ROLE=role,
             RENDER_RAMP=ramp,
+            RENDER_SOURCE_BAND=band,
+            RENDER_SOURCE_UNIT=source_unit or "unknown",
             RENDER_MIN=f"{low:.6g}",
             RENDER_MAX=f"{high:.6g}",
             RENDER_STRETCH=(
