@@ -180,3 +180,111 @@ def test_explicit_detail_selection_limit_remains_intentional(tmp_path, detail_li
     )
     assert len(report.detail_sheets) == detail_limit
     assert report.bodies == 20
+
+
+@pytest.mark.parametrize("schedule", ["zones", "picks", "overlaps"])
+def test_public_wide_identifier_glyphs_fit_their_actual_schedule_column(tmp_path, schedule):
+    identifier = "W" * 17
+    records = {
+        "zones": [{"target_id": identifier, "line_id": "L1", "decision_use": "eligible"}],
+        "picks": [{"anomaly_id": identifier}],
+        "overlaps": [{"volume_target_id": identifier, "line_id": "L1"}],
+    }
+    report = target_report.write_target_report(
+        tmp_path / f"wide-{schedule}.pdf",
+        title="Wide glyphs",
+        subtitle="Column containment",
+        zones=records["zones"] if schedule == "zones" else [],
+        picks=records["picks"] if schedule == "picks" else [],
+        overlaps=records["overlaps"] if schedule == "overlaps" else [],
+    )
+    runs = [
+        item for _, positions in _pages(report.path) for item in positions if set(item[0]) == {"W"}
+    ]
+    assert sum(len(text) for text, *_ in runs) == len(identifier)
+    right = {"zones": 111, "picks": 115, "overlaps": 145}[schedule]
+    # Helvetica's primary AFM advances W by 944 units per 1000-em. No kerning is emitted.
+    assert all(x + len(text) * 0.944 * size <= right + 0.01 for text, x, _, size in runs)
+
+
+@pytest.mark.parametrize(("source_text", "rendered"), [("W" * 68, "W" * 68), ("Ж" * 68, "Zh" * 68)])
+def test_public_sampling_glyphs_and_transliteration_fit_without_truncation(
+    tmp_path, source_text, rendered
+):
+    source = tmp_path / "sites.gpkg"
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "rank": [1],
+            "easting": [600_000],
+            "northing": [5_000_000],
+            "nearest_sample_id": ["S01"],
+            "nearest_sample_elements": [source_text],
+        },
+        geometry=[Point(600_000, 5_000_000)],
+        crs=32649,
+    ).to_file(source, layer="rock_chip_target", driver="GPKG")
+    report = targeting_report.write_targeting_report(
+        tmp_path / "sampling-wide.pdf",
+        project_name="Wide glyphs",
+        run_id="glyph-bounds",
+        crs_label="EPSG:32649",
+        targets=source,
+    )
+    runs = [
+        item
+        for _, positions in _pages(report.path)
+        for item in positions
+        if item[1] == 386 and set(item[0]) <= set(rendered)
+    ]
+    assert "".join(text for text, *_ in runs) == rendered
+    # Independent primary Helvetica AFM advances for emitted ASCII glyphs.
+    advances = {"W": 944, "Z": 611, "h": 556}
+    assert all(
+        x + sum(advances[char] for char in text) * size / 1000 <= 695.01
+        for text, x, _, size in runs
+    )
+
+
+@pytest.mark.parametrize("where", ["basis", "labelled"])
+def test_public_wide_paragraph_glyphs_fit_the_printable_region(tmp_path, where):
+    paragraph = "W" * 200
+    report = target_report.write_target_report(
+        tmp_path / "wide-prose.pdf",
+        title="Wide prose",
+        subtitle="Bounded glyph advances",
+        basis=[paragraph] if where == "basis" else [],
+        bodies=[{"target_id": "B01-MVI-01", "level_basis": paragraph}]
+        if where == "labelled"
+        else [],
+    )
+    runs = [
+        item for _, positions in _pages(report.path) for item in positions if set(item[0]) == {"W"}
+    ]
+    assert sum(len(text) for text, *_ in runs) == len(paragraph)
+    assert all(x + len(text) * 0.944 * size <= 804.01 for text, x, _, size in runs)
+
+
+def test_long_intro_continues_without_repeating_it_or_losing_glyphs(tmp_path):
+    from mining_pipeline.products import pdf_map
+
+    paragraph = "W" * 5000
+    flow = target_report.PageFlow(
+        lambda number: [pdf_map.pdf_text(48, 560, f"Page {number}", 10)],
+        1,
+        "Intro flow",
+        columns=(("Identifier", 48), ("Value", 160)),
+        intro=paragraph,
+    )
+    flow.row(("FINAL-ROW", "VALUE"))
+    path = tmp_path / "intro.pdf"
+    pdf_map.write_pdf_document(path, flow.pages(), page_width=842, page_height=595)
+    pages = _pages(path)
+    assert len(pages) > 1
+    runs = [item for _, positions in pages for item in positions if set(item[0]) == {"W"}]
+    assert sum(len(text) for text, *_ in runs) == len(paragraph)
+    assert all(x + len(text) * 0.944 * size <= 804.01 for text, x, _, size in runs)
+    assert sum("FINAL-ROW" in text for text, _ in pages) == 1
+    assert all(70 <= y <= 515 for _, _, y, _ in runs)
+    assert all("Identifier" not in text for text, _ in pages[:-1])
+    assert pages[-1][0].index("Identifier") < pages[-1][0].index("FINAL-ROW")
+    assert all(70 <= y <= 515 for text, _, y, _ in pages[-1][1] if text == "Identifier")

@@ -839,6 +839,15 @@ def finite_section_model_cells(cells) -> np.ndarray:
     return np.isfinite(values).all(axis=1)
 
 
+def finite_section_threshold(value) -> float | None:
+    """A finite stored positive-assessment threshold, without replacing missing values."""
+    try:
+        threshold = float(value)
+    except (TypeError, ValueError):
+        return None
+    return threshold if math.isfinite(threshold) else None
+
+
 def section_model_geometry_complete(cells, finite: np.ndarray) -> bool:
     """Whether every finite section value has recorded world coordinates and cell size.
 
@@ -879,8 +888,7 @@ def section_model_coverage(
             continue
         for fact in line_facts:
             model = line_models.get(fact["line_id"])
-            if model is None:
-                continue
+            threshold = finite_section_threshold(fact.get("threshold_mv_v"))
             record = {
                 **fact,
                 "volume_target_id": body.target_id,
@@ -891,9 +899,16 @@ def section_model_coverage(
                 "supported_cells_inside_body": None,
                 "above_threshold_cells_inside_body": None,
                 "supported_above_threshold_cells_inside_body": None,
-                "qualifying_overlap_count": 0,
+                "qualifying_overlap_count": 0 if threshold is not None else None,
                 "basis": "Finite model-cell centres in the body voxel set; no section width or shared volume is assumed.",
             }
+            if model is None:
+                if fact.get("processing_status") == "ambiguous":
+                    record["spatial_assessment_basis"] = (
+                        "Ambiguous line identity prevents model/body association."
+                    )
+                    found.append(record)
+                continue
             finite = finite_section_model_cells(model)
             if (
                 fact.get("crs") is None
@@ -919,15 +934,21 @@ def section_model_coverage(
             supported = inside & np.asarray(
                 model.get("decision_supported", np.zeros(len(model))), dtype=bool
             )
-            positive = inside & (
-                np.asarray(model["chargeability_mv_v"], dtype=float) >= fact["threshold_mv_v"]
+            positive = (
+                inside & (np.asarray(model["chargeability_mv_v"], dtype=float) >= threshold)
+                if threshold is not None
+                else None
             )
             record.update(
                 spatial_assessment="assessed",
                 model_cells_inside_body=int(inside.sum()),
                 supported_cells_inside_body=int(supported.sum()),
-                above_threshold_cells_inside_body=int(positive.sum()),
-                supported_above_threshold_cells_inside_body=int((positive & supported).sum()),
+                above_threshold_cells_inside_body=int(positive.sum())
+                if positive is not None
+                else None,
+                supported_above_threshold_cells_inside_body=int((positive & supported).sum())
+                if positive is not None
+                else None,
             )
             found.append(record)
     return found

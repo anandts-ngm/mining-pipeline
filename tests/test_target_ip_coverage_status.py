@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -416,3 +417,127 @@ def test_loaded_unlocated_legacy_positive_values_are_not_reported_below_threshol
     assert line["positive_zone_count"] == 1
     assert line["supported_above_threshold_cells"] == 0
     assert line["model_geometry_status"] == "incomplete"
+
+
+@pytest.mark.parametrize("threshold", [np.nan, np.inf, -np.inf])
+def test_public_nonfinite_stored_threshold_keeps_positive_assessment_unknown(tmp_path, threshold):
+    import geopandas as gpd
+
+    from mining_pipeline.core.interpretation import target_table
+    from mining_pipeline.core.ip.workflow import load_ip_inversion
+    from mining_pipeline.products.target_report import write_target_report
+
+    inputs = tmp_path / "inputs"
+    prefix = _canonical_inputs(inputs)
+    package = inputs / f"{prefix}_Phase11_IP_Inversion_v01.gpkg"
+    layer = gpd.read_file(package, layer="ip_inversion_line")
+    layer.loc[layer["line_id"] == "L1", "chargeable_threshold_mv_v"] = threshold
+    layer.to_file(package, layer="ip_inversion_line", driver="GPKG")
+    originals = {
+        path: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in inputs.rglob("*")
+        if path.is_file()
+    }
+    assert load_ip_inversion(inputs, prefix) is not None
+    table = target_table.write_target_table(
+        inputs, tmp_path / "derived", data_prefix=prefix, epsg=32649
+    )
+    document = json.loads(table.document.read_text(encoding="utf8"))
+    processing = document["ip_processing"]
+    line = next(item for item in processing["lines"] if item["line_id"] == "L1")
+    assert line["above_threshold_cells"] is None
+    assert line["supported_above_threshold_cells"] is None
+    assert line["threshold_mv_v"] is None
+    assert line["threshold_bracket_mv_v"] is None
+    assert line["positive_status"] == "unassessed"
+    assert line["positive_zone_count"] is None
+    assert line["finite_model_cells"] == line["supported_model_cells"] == 4
+    body = next(item for item in processing["body_coverage"] if item["line_id"] == "L1")
+    assert body["model_cells_inside_body"] == body["supported_cells_inside_body"] == 4
+    assert body["above_threshold_cells_inside_body"] is None
+    assert body["supported_above_threshold_cells_inside_body"] is None
+    assert body["qualifying_overlap_count"] is None
+    assert any(item["line_id"] == "L2" for item in document["ip_zones"])
+    report = write_target_report(
+        tmp_path / "unknown-threshold.pdf",
+        title="Unknown positive threshold",
+        subtitle="Coverage still known",
+        bodies=document["bodies"],
+        ip_processing=processing,
+    )
+    text = _text(report.path)
+    assert "positive threshold is unrecorded or invalid" in text
+    assert "supported model cells are below the stored positive threshold" not in text
+    assert "covered model cells are below the stored positive threshold" not in text
+    assert originals == {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in originals}
+
+
+@pytest.mark.parametrize("duplicate_first", [False, True])
+def test_public_duplicate_legacy_exports_abstain_without_mixing_models_or_source_ids(
+    tmp_path, duplicate_first
+):
+    from mining_pipeline.core.interpretation import target_table
+    from mining_pipeline.core.ip.workflow import load_ip_inversion
+    from mining_pipeline.products.target_report import write_target_report
+
+    inputs = tmp_path / "inputs"
+    prefix = _canonical_inputs(inputs)
+    original = inputs / f"{prefix}_Phase11_IP_Inversion_L1"
+    duplicate = inputs / f"{prefix}_Phase11_IP_Inversion_{'A' if duplicate_first else 'Z'}_copy"
+    for suffix in ("_Model_v01.parquet", "_Data_v01.parquet", "_Metadata_v01.json"):
+        shutil.copy2(Path(f"{original}{suffix}"), Path(f"{duplicate}{suffix}"))
+    path = Path(f"{duplicate}_Model_v01.parquet")
+    copied = pd.read_parquet(path).iloc[:1].copy()
+    copied["chargeability_mv_v"] = 20.0
+    copied.to_parquet(path, index=False)
+    originals = {
+        item: hashlib.sha256(item.read_bytes()).hexdigest()
+        for item in inputs.rglob("*")
+        if item.is_file()
+    }
+    support = load_ip_inversion(inputs, prefix)
+    assert support is not None
+    assert sum(item.line_id == "L1" for item in support.lines) == 2
+    table = target_table.write_target_table(
+        inputs, tmp_path / "derived", data_prefix=prefix, epsg=32649
+    )
+    document = json.loads(table.document.read_text(encoding="utf8"))
+    processing = document["ip_processing"]
+    ambiguous = [item for item in processing["lines"] if item["line_id"] == "L1"]
+    assert len(ambiguous) == 1
+    line = ambiguous[0]
+    assert line["processing_status"] == "ambiguous"
+    assert line["positive_zone_count"] is None
+    assert line["finite_model_cells"] is None
+    assert line["positive_status"] == "unassessed"
+    assert line["decision_use"] == "not_assessed"
+    exports = line["source_exports"]
+    assert len(exports) == 2
+    models = [
+        item
+        for export in exports
+        for item in export["source_files"]
+        if item["path"].endswith("_Model_v01.parquet")
+    ]
+    assert {Path(item["path"]) for item in models} == {
+        Path(f"{original}_Model_v01.parquet"),
+        Path(f"{duplicate}_Model_v01.parquet"),
+    }
+    for export in exports:
+        for item in export["source_files"]:
+            assert item["sha256"] == originals[Path(item["path"])]
+    body = next(item for item in processing["body_coverage"] if item["line_id"] == "L1")
+    assert body["spatial_assessment"] == "unassessed"
+    assert body["model_cells_inside_body"] is None
+    assert body["qualifying_overlap_count"] is None
+    assert not any(item["line_id"] == "L1" for item in document["ip_zones"] + document["overlaps"])
+    assert any(item["line_id"] == "L2" for item in document["ip_zones"])
+    report = write_target_report(
+        tmp_path / "ambiguous.pdf",
+        title="Ambiguous exports",
+        subtitle="Independent valid lines retained",
+        bodies=document["bodies"],
+        ip_processing=processing,
+    )
+    assert "ambiguous line identity" in _text(report.path)
+    assert originals == {item: hashlib.sha256(item.read_bytes()).hexdigest() for item in originals}

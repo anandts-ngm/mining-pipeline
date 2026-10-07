@@ -7,16 +7,16 @@ rather than around the numbers: the first page states what a 3-D inversion gives
 single 2.5-D section cannot give, and that the whole table is interpretation - and every sheet
 after it repeats the band beside the value, because the band is the estimate.
 
-Written with the repository's own PDF writer, like the magnetic atlas it sits beside, so it
-needs neither matplotlib nor ReportLab and its bytes depend only on its content.
+Written with the repository's own PDF writer, with ReportLab's base-font metrics used
+to keep emitted text within its printable region.
 """
 
 from __future__ import annotations
 
 import math
-import textwrap
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -163,8 +163,47 @@ def _rule(content: list[str], y: float, *, x0: float = 48.0, x1: float = 794.0) 
     content.extend(["0.6 0.6 0.6 RG", "0.6 w", f"{x0:.1f} {y:.1f} m {x1:.1f} {y:.1f} l S"])
 
 
-def _wrapped(content: list[str], x: float, y: float, text: str, *, width: int, size: float):
-    for line in textwrap.wrap(str(text), width):
+@lru_cache(maxsize=1)
+def _helvetica_advances() -> tuple[float, ...]:
+    from reportlab.pdfbase import pdfmetrics
+
+    # pdf_map emits Latin-1 bytes with base Helvetica's implicit StandardEncoding.
+    # Measure those emitted glyphs rather than the untransliterated Unicode input.
+    encoding = pdfmetrics.getEncoding("StandardEncoding")
+    widths = pdfmetrics.getTypeFace("Helvetica").glyphWidths
+    return tuple(float(widths.get(encoding[code], 0)) / 1000 for code in range(256))
+
+
+def _glyph_lines(text: str, *, width: float, size: float) -> list[str]:
+    """Wrap emitted glyph advances, retaining every character and internal space."""
+    if not math.isfinite(width) or width <= 0 or not math.isfinite(size) or size <= 0:
+        raise ValueError("Text width and font size must be finite and positive")
+    text = pdf_map.latin_text(text)
+    advances = _helvetica_advances()
+    lines = []
+    while text:
+        occupied = 0.0
+        stop = 0
+        word_break = 0
+        for index, character in enumerate(text):
+            advance = advances[ord(character)] * size
+            if occupied + advance > width:
+                break
+            occupied += advance
+            stop = index + 1
+            if character.isspace():
+                word_break = stop
+        if not stop:
+            raise ValueError("The text region is narrower than one emitted glyph")
+        if stop < len(text) and word_break:
+            stop = word_break
+        lines.append(text[:stop])
+        text = text[stop:]
+    return lines or [""]
+
+
+def _wrapped(content: list[str], x: float, y: float, text: str, *, width: float, size: float):
+    for line in _glyph_lines(str(text), width=min(width, 804 - x), size=size):
         content.append(pdf_map.pdf_text(x, y, line, size))
         y -= size * 1.45
     return y
@@ -192,7 +231,12 @@ class PageFlow:
         self.completed: list[pdf_map.PdfPage] = []
         self.content: list[str] = []
         self.y = 494.0
+        self._rendering_intro = bool(self.intro)
         self._start()
+        if self.intro:
+            self.text(self.intro, size=7.5, gap=6)
+            self._rendering_intro = False
+            self._column_headings()
         if content is not None:
             self.content = content
         if y is not None:
@@ -203,13 +247,32 @@ class PageFlow:
         if self.heading:
             self.content.append(pdf_map.pdf_text(48, 516, self.heading, 11))
         self.y = 494.0
-        if self.intro:
-            self.text(self.intro, size=7.5, gap=6)
+        if not self._rendering_intro:
+            self._column_headings()
+
+    def _column_headings(self) -> None:
         if self.columns:
-            for heading, x in self.columns:
-                self.content.append(pdf_map.pdf_text(x, self.y, heading, 7.5))
+            headings = [
+                _glyph_lines(heading, width=self._column_width(index), size=7.5)
+                for index, (heading, _x) in enumerate(self.columns)
+            ]
+            height = max(map(len, headings)) * 11
+            if 494 - height < 100:
+                raise ValueError("Repeated table headings leave no printable body region")
+            if self.y - height < 100:
+                self.completed.append(pdf_map.PdfPage(content="\n".join(self.content)))
+                self._start()
+                return
+            for (_heading, x), lines in zip(self.columns, headings, strict=True):
+                for index, line in enumerate(lines):
+                    self.content.append(pdf_map.pdf_text(x, self.y - index * 11, line, 7.5))
+            self.y -= height - 11
             _rule(self.content, self.y - 5)
             self.y -= 18
+
+    def _column_width(self, index: int) -> float:
+        right = self.columns[index + 1][1] if index + 1 < len(self.columns) else 804
+        return right - self.columns[index][1] - 5
 
     def ensure(self, height: float) -> None:
         if self.y - height < 70:
@@ -217,10 +280,17 @@ class PageFlow:
             self._start()
 
     def text(
-        self, text: str, *, x: float = 48, width: int = 150, size: float = 8, gap: float = 4
+        self,
+        text: str,
+        *,
+        x: float = 48,
+        width: float | None = None,
+        size: float = 8,
+        gap: float = 4,
     ) -> None:
+        available = 804 - x if width is None else min(width, 804 - x)
         for paragraph in str(text).splitlines() or [""]:
-            for line in textwrap.wrap(paragraph, width) or [""]:
+            for line in _glyph_lines(paragraph, width=available, size=size):
                 self.ensure(size * 1.45)
                 self.content.append(pdf_map.pdf_text(x, self.y, line, size))
                 self.y -= size * 1.45
@@ -229,14 +299,14 @@ class PageFlow:
     def labelled(self, label: str, text: str) -> None:
         self.ensure(18)
         self.content.append(pdf_map.pdf_text(48, self.y, label, 9))
-        self.text(text, x=190, width=104, size=7.5, gap=6)
+        self.text(text, x=190, size=7.5, gap=6)
 
     def row(self, values: Sequence[str], *, size: float = 6.8) -> None:
+        if len(values) != len(self.columns) or not self.columns:
+            raise ValueError("A table row must supply one value for each declared column")
         wrapped = []
-        for index, ((_heading, x), value) in enumerate(zip(self.columns, values, strict=True)):
-            right = self.columns[index + 1][1] if index + 1 < len(self.columns) else 804
-            width = max(1, int((right - x - 5) / (size * 0.56)))
-            wrapped.append(textwrap.wrap(str(value), width) or [""])
+        for index, value in enumerate(values):
+            wrapped.append(_glyph_lines(str(value), width=self._column_width(index), size=size))
         for line_number in range(max(map(len, wrapped))):
             self.ensure(15)
             for (_heading, x), lines in zip(self.columns, wrapped, strict=True):
@@ -266,6 +336,12 @@ def ip_coverage_lines(processing: Mapping[str, Any] | None) -> list[str]:
 
 def _ip_line_statement(line: Mapping[str, Any]) -> str:
     identifier = str(line.get("line_id") or "IP")
+    if line.get("processing_status") == "ambiguous":
+        return (
+            f"IP line {identifier}: ambiguous line identity; source exports are retained, "
+            "but model statistics, positive zones and spatial coverage are unassessed. "
+            f"{line.get('decision_basis') or ''}"
+        )
     if line.get("processing_status") != "loaded":
         status = "unrecorded" if line.get("processing_status") == "unrecorded" else "unavailable"
         return (
@@ -274,8 +350,17 @@ def _ip_line_statement(line: Mapping[str, Any]) -> str:
         )
     finite = int(line.get("finite_model_cells") or 0)
     supported = int(line.get("supported_model_cells") or 0)
+    unknown_positive = line.get("positive_status") == "unassessed" or not math.isfinite(
+        _as_float(line.get("threshold_mv_v"))
+    )
     if line.get("decision_use") == "diagnostic_only":
         outcome = "diagnostic only; no decision corroboration"
+        if unknown_positive:
+            outcome += (
+                "; positive threshold is unrecorded or invalid; positive zones are unassessed"
+            )
+    elif unknown_positive:
+        outcome = "positive threshold is unrecorded or invalid; positive zones are unassessed"
     elif not supported:
         outcome = "local IP depth support is unassessed or unsupported; no decision corroboration"
     elif line.get("positive_status") == "below_threshold":
@@ -378,12 +463,12 @@ def _cover_pages(title: str, subtitle: str, summary: Sequence[str]) -> list[pdf_
     content.append(pdf_map.pdf_text(430, 516, "From a single 2.5-D section you can get", 11))
     y2 = 498.0
     for item in FROM_2D:
-        y2 = _wrapped(content, 438, y2, f"-  {item}", width=52, size=8.5) - 3
+        y2 = _wrapped(content, 438, y2, f"-  {item}", width=356, size=8.5) - 3
     y2 -= 8
     content.append(pdf_map.pdf_text(430, y2, "and you cannot get", 11))
     y2 -= 18
     for item in NOT_FROM_2D:
-        y2 = _wrapped(content, 438, y2, f"-  {item}", width=52, size=8.5) - 3
+        y2 = _wrapped(content, 438, y2, f"-  {item}", width=356, size=8.5) - 3
 
     boxed = min(y, y2) - 16
     height = 96.0
@@ -398,7 +483,7 @@ def _cover_pages(title: str, subtitle: str, summary: Sequence[str]) -> list[pdf_
             pdf_map.pdf_text(60, boxed - 20, "The key point", 11),
         ]
     )
-    _wrapped(content, 60, boxed - 38, KEY_POINT, width=140, size=8.5)
+    _wrapped(content, 60, boxed - 38, KEY_POINT, width=722, size=8.5)
 
     flow = PageFlow(
         lambda number: _header(title, subtitle, number),
@@ -487,13 +572,13 @@ def _register_pages(
             "Dip and strike are read from the shape of the recovered volume. Where the shape "
             "class is not tabular they are arithmetic on a body that does not support them, "
             "and the detail sheets say so per target.",
-            width=150,
+            width=746,
             size=7.5,
         )
         if any(_diagnostic(row) for row in chunk):
-            y = _wrapped(content, 48, y - 4, DIAGNOSTIC_NOTE, width=150, size=7.5)
+            y = _wrapped(content, 48, y - 4, DIAGNOSTIC_NOTE, width=746, size=7.5)
         if any(row.get("decision_use") != "eligible" and not _diagnostic(row) for row in chunk):
-            _wrapped(content, 48, y - 4, UNASSESSED_NOTE, width=150, size=7.5)
+            _wrapped(content, 48, y - 4, UNASSESSED_NOTE, width=746, size=7.5)
         pages.append(pdf_map.PdfPage(content="\n".join(content)))
     return pages
 
@@ -634,8 +719,17 @@ def _body_coverage_statement(item: Mapping[str, Any]) -> str:
         )
     count = int(item.get("model_cells_inside_body") or 0)
     supported = int(item.get("supported_cells_inside_body") or 0)
+    unknown_positive = item.get("positive_status") == "unassessed" or not math.isfinite(
+        _as_float(item.get("threshold_mv_v"))
+    )
     if item.get("decision_use") == "diagnostic_only":
         outcome = "diagnostic only; no decision corroboration"
+        if unknown_positive:
+            outcome += (
+                "; positive threshold is unrecorded or invalid; positive coincidence is unassessed"
+            )
+    elif unknown_positive:
+        outcome = "positive threshold is unrecorded or invalid; positive coincidence is unassessed"
     elif not count:
         outcome = "no finite model-cell centre intersects this body's voxel set"
     elif not supported:

@@ -489,7 +489,9 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
         if support is None or support.geopackage is None:
             log.info("no IP inversion package under %s; no section targets", deliverables)
             return _SectionProcessing(targets, cells, geometry, models, document)
-        lines = gpd.read_file(support.geopackage, layer=LINE_LAYER).set_index("line_id")
+        lines = gpd.read_file(support.geopackage, layer=LINE_LAYER)
+        lines["line_id"] = lines["line_id"].astype(str)
+        lines = lines.set_index("line_id")
         identities = {
             str(path): {
                 "path": str(path),
@@ -501,10 +503,10 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
         metadata_paths = [
             path for path in support.outputs if path.name.endswith("_Metadata_v01.json")
         ]
-        sources = {}
+        exports = {}
         for line, path in zip(support.lines, metadata_paths, strict=True):
             stem = str(path).removesuffix("_Metadata_v01.json")
-            sources[line.line_id] = [
+            source_files = [
                 identities[str(support.geopackage)],
                 identities[str(path)],
                 identities[f"{stem}_Data_v01.parquet"],
@@ -512,12 +514,53 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
             ]
             qc = identities.get(f"{stem}_QC_v01.parquet")
             if qc is not None:
-                sources[line.line_id].append(qc)
+                source_files.append(qc)
+            exports.setdefault(line.line_id, []).append(
+                {
+                    "metadata_path": str(path),
+                    "line_id": line.line_id,
+                    "array": line.array,
+                    "source_files": source_files,
+                }
+            )
+        ambiguous = {
+            line_id
+            for line_id, group in exports.items()
+            if len(group) != 1 or int((lines.index == line_id).sum()) != 1
+        }
+        for line_id in sorted(ambiguous):
+            document["lines"].append(
+                {
+                    "line_id": line_id,
+                    "processing_status": "ambiguous",
+                    "source_exports": exports[line_id],
+                    "source_files": [
+                        item for export in exports[line_id] for item in export["source_files"]
+                    ],
+                    "dimensionality": "2.5-D model plane",
+                    "decision_use": "not_assessed",
+                    "decision_basis": "Ambiguous line identity: numerical and spatial assessments are withheld; every source export is retained.",
+                    "finite_model_cells": None,
+                    "supported_model_cells": None,
+                    "above_threshold_cells": None,
+                    "supported_above_threshold_cells": None,
+                    "threshold_mv_v": None,
+                    "threshold_bracket_mv_v": None,
+                    "threshold_status": "unassessed",
+                    "positive_zone_count": None,
+                    "positive_status": "unassessed",
+                    "model_geometry_status": "unassessed",
+                    "model_domain": None,
+                    "acquisition_ids": [],
+                }
+            )
         document["status"] = "loaded"
     for line in support.lines:
         line_id = line.line_id
+        if line_id in ambiguous:
+            continue
         model = line.cells
-        threshold = float(lines.loc[line_id, "chargeable_threshold_mv_v"])
+        threshold = tg.finite_section_threshold(lines.loc[line_id].get("chargeable_threshold_mv_v"))
         state = electrical_model_support(line.metadata)
         held_threshold = recorded_doi_threshold(line.metadata)
         doi_threshold = (
@@ -525,28 +568,36 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
             if state.doi_state == "computed" and held_threshold is not None
             else float("nan")
         )
-        found = tg.section_targets(
-            model,
-            line_id=line_id,
-            level=threshold,
-            quantity="chargeability_mv_v",
-            unit="mV/V",
-            source=f"{line_id} 2.5-D DC/IP inversion",
-            level_basis=(
-                f"{threshold:.2f} mV/V, the line's own chargeable threshold from the "
-                "inversion; bracketed +/-20 % because the zone boundary is a choice"
-            ),
-            bracket=(threshold * 0.8, threshold * 1.2),
-            min_area_m2=MIN_SECTION_AREA_M2,
-            doi_threshold=doi_threshold,
-            prefix=f"{line_id}-IP",
+        found = (
+            []
+            if threshold is None
+            else tg.section_targets(
+                model,
+                line_id=line_id,
+                level=threshold,
+                quantity="chargeability_mv_v",
+                unit="mV/V",
+                source=f"{line_id} 2.5-D DC/IP inversion",
+                level_basis=(
+                    f"{threshold:.2f} mV/V, the line's own chargeable threshold from the "
+                    "inversion; bracketed +/-20 % because the zone boundary is a choice"
+                ),
+                bracket=(threshold * 0.8, threshold * 1.2),
+                min_area_m2=MIN_SECTION_AREA_M2,
+                doi_threshold=doi_threshold,
+                prefix=f"{line_id}-IP",
+            )
         )
         held_model = model.copy()
         held_model["decision_supported"] = electrical_cell_support(model, line.metadata)
         models[line_id] = held_model
         finite = tg.finite_section_model_cells(model)
         supported = np.asarray(held_model["decision_supported"], dtype=bool) & finite
-        positive = finite & (np.asarray(model["chargeability_mv_v"], dtype=float) >= threshold)
+        positive = (
+            finite & (np.asarray(model["chargeability_mv_v"], dtype=float) >= threshold)
+            if threshold is not None
+            else None
+        )
         domain = {}
         for name in ("easting", "northing", "elevation_m", "along_m", "cell_m"):
             values = model.loc[finite, name].to_numpy(float) if name in model else np.array([])
@@ -558,13 +609,16 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
                 "array": line.array,
                 "dimensionality": "2.5-D model plane",
                 "processing_status": "loaded",
-                "source_files": sources[line_id],
+                "source_files": exports[line_id][0]["source_files"],
                 "crs": lines.crs.to_string() if lines.crs is not None else None,
                 "vertical_datum": line.metadata.get("vertical_datum", "unrecorded"),
                 "quantity": "chargeability_mv_v",
                 "unit": "mV/V",
                 "threshold_mv_v": threshold,
-                "threshold_bracket_mv_v": [threshold * 0.8, threshold * 1.2],
+                "threshold_bracket_mv_v": [threshold * 0.8, threshold * 1.2]
+                if threshold is not None
+                else None,
+                "threshold_status": "recorded" if threshold is not None else "unassessed",
                 "doi_threshold": held_threshold,
                 "finite_model_cells": int(finite.sum()),
                 "finite_model_basis": "Finite along_m, elevation_m and chargeability values in the section plane.",
@@ -573,16 +627,22 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
                 else "incomplete",
                 "model_domain": domain,
                 "supported_model_cells": int(supported.sum()),
-                "above_threshold_cells": int(positive.sum()),
-                "supported_above_threshold_cells": int((positive & supported).sum()),
-                "positive_zone_count": len(found),
+                "above_threshold_cells": int(positive.sum()) if positive is not None else None,
+                "supported_above_threshold_cells": int((positive & supported).sum())
+                if positive is not None
+                else None,
+                "positive_zone_count": len(found) if threshold is not None else None,
                 "positive_status": (
-                    "no_finite_values"
-                    if not finite.any()
+                    "unassessed"
+                    if positive is None
                     else (
-                        "below_threshold"
-                        if not positive.any()
-                        else ("zones_extracted" if found else "no_qualifying_zone")
+                        "no_finite_values"
+                        if not finite.any()
+                        else (
+                            "below_threshold"
+                            if not positive.any()
+                            else ("zones_extracted" if found else "no_qualifying_zone")
+                        )
                     )
                 ),
                 "acquisition_ids": [f"IP:{line_id}"],
@@ -603,13 +663,18 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
             replace(target, acquisition_ids=(f"IP:{line_id}",), **state.fields())
             for target in found
         )
-        log.info(
-            "%s: %d chargeable zones at >= %.2f mV/V (%s)",
-            line_id,
-            len(found),
-            threshold,
-            state.decision_use,
-        )
+        if threshold is None:
+            log.info(
+                "%s: positive threshold is unrecorded or invalid; model coverage retained", line_id
+            )
+        else:
+            log.info(
+                "%s: %d chargeable zones at >= %.2f mV/V (%s)",
+                line_id,
+                len(found),
+                threshold,
+                state.decision_use,
+            )
     return _SectionProcessing(targets, cells, geometry, models, document)
 
 
@@ -765,11 +830,15 @@ def write_target_table(
             )
         )
     for record in body_coverage:
-        record["qualifying_overlap_count"] = sum(
-            item.volume_target_id == record["volume_target_id"]
-            and item.line_id == record["line_id"]
-            and item.decision_use == "eligible"
-            for item in found_overlaps
+        record["qualifying_overlap_count"] = (
+            None
+            if record.get("positive_status") == "unassessed"
+            else sum(
+                item.volume_target_id == record["volume_target_id"]
+                and item.line_id == record["line_id"]
+                and item.decision_use == "eligible"
+                for item in found_overlaps
+            )
         )
     section_processing.document["body_coverage"] = body_coverage
 
