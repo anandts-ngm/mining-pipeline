@@ -15,6 +15,8 @@ accuracy of that approximation depends on the extent and the CRS transformation.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
+from math import isfinite
 from pathlib import Path
 
 #: Segments per source edge for approximating nonlinear CRS transformations.
@@ -47,23 +49,41 @@ def _densified_outline(corners, count: int = _EDGE_SEGMENTS):
     return Polygon(ring)
 
 
+def _validate_outline(outline, entry: CoverageEntry, *, stage: str) -> None:
+    if (
+        not all(isfinite(value) for point in outline.exterior.coords for value in point)
+        or outline.is_empty
+        or not isfinite(outline.area)
+        or outline.area <= 0
+        or not outline.is_valid
+    ):
+        raise ValueError(
+            f"Raster {entry.dataset_id!r} ({entry.path}) has an invalid {stage} footprint"
+        )
+
+
 def raster_coverage(entry: CoverageEntry, *, target_epsg: int) -> dict[str, object] | None:
-    """Footprint and provenance for one raster, or ``None`` when it cannot be read.
+    """Footprint and provenance, ``None`` for unreadable data, or an invalid-geometry error.
 
     A raster that will not open is not an error here - Phase 01 exists partly to find those, and
     the file still gets an audit row. It simply has no footprint to draw.
+    Readable rasters with invalid georeferencing raise an error identifying the source rather
+    than appearing as valid coverage or an empty successful audit.
     """
 
     import rasterio
     from pyproj import CRS, Transformer
+    from pyproj.exceptions import ProjError
+    from shapely.errors import GEOSException
     from shapely.ops import transform as shapely_transform
 
     try:
         with rasterio.open(entry.path) as reader:
             crs = reader.crs
             width, height = reader.width, reader.height
+            affine = reader.transform
             corners = tuple(
-                reader.transform * pixel_corner
+                affine * pixel_corner
                 for pixel_corner in ((0, 0), (width, 0), (width, height), (0, height))
             )
             resolution = abs(float(reader.res[0]))
@@ -73,12 +93,36 @@ def raster_coverage(entry: CoverageEntry, *, target_epsg: int) -> dict[str, obje
     if crs is None:
         return None
 
-    outline = _densified_outline(corners)
     native = CRS.from_user_input(crs)
     target = CRS.from_epsg(target_epsg)
+    determinant = affine.a * affine.e - affine.b * affine.d
+    if (
+        not all(isfinite(value) for value in tuple(affine)[:6])
+        or not isfinite(determinant)
+        or determinant == 0
+        or not all(isfinite(value) for corner in corners for value in corner)
+    ):
+        raise ValueError(
+            f"Raster {entry.dataset_id!r} ({entry.path}) has an invalid affine footprint"
+        )
+    try:
+        outline = _densified_outline(corners)
+    except GEOSException as exc:
+        raise ValueError(
+            f"Raster {entry.dataset_id!r} ({entry.path}) has an invalid source footprint: {exc}"
+        ) from exc
+    _validate_outline(outline, entry, stage="source")
     if native != target:
-        project = Transformer.from_crs(native, target, always_xy=True).transform
-        outline = shapely_transform(project, outline)
+        try:
+            project = partial(
+                Transformer.from_crs(native, target, always_xy=True).transform, errcheck=True
+            )
+            outline = shapely_transform(project, outline)
+        except (ProjError, GEOSException) as exc:
+            raise ValueError(
+                f"Raster {entry.dataset_id!r} ({entry.path}) footprint projection failed: {exc}"
+            ) from exc
+        _validate_outline(outline, entry, stage="projected")
 
     native_epsg = native.to_epsg()
     # Metres per pixel is only meaningful once the resolution is in a projected unit; a degree

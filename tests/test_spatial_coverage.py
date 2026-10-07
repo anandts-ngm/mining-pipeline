@@ -161,3 +161,33 @@ def test_invalid_target_crs_is_reported_instead_of_empty_coverage(tmp_path):
 
     with pytest.raises(CRSError):
         coverage_index([CoverageEntry("survey", "dem", path)], target_epsg=-1)
+
+
+@pytest.mark.parametrize(
+    "transform, epsg",
+    [
+        (Affine(2, 4, 500_000, 3, 6, 5_500_000), 32649),
+        (Affine(2, 0, float("nan"), 0, -3, 5_500_000), 32649),
+        (Affine(float("inf"), 0, 500_000, 0, -3, 5_500_000), 32649),
+        (Affine(1, 0, 1e20, 0, -1, 1e20), 32649),
+        (Affine(0.01, 0, 110, 0, -0.01, 100), 4326),
+    ],
+    ids=["singular", "nan-coordinate", "infinite-scale", "collapsed-precision", "invalid-latitude"],
+)
+def test_readable_raster_with_invalid_georeferencing_reports_source_instead_of_coverage(
+    tmp_path, transform, epsg
+):
+    path = _write_raster(tmp_path / "source.tif", transform, epsg=epsg)
+    entry = CoverageEntry("survey", "dem", path)
+
+    with pytest.raises(ValueError, match=r"survey.*source\.tif") as caught:
+        raster_coverage(entry, target_epsg=32649)
+
+    if epsg == 4326:
+        from pyproj.exceptions import ProjError
+
+        assert isinstance(caught.value.__cause__, ProjError)
+        assert str(caught.value.__cause__) in str(caught.value)
+
+    with pytest.raises(ValueError, match=r"survey.*source\.tif"):
+        coverage_index([entry], target_epsg=32649)
