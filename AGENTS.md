@@ -23,6 +23,19 @@ Don't use comments to narrate code, but do use them to explain invariants and wh
 
 Keep generated data, provider responses, secrets, logs, databases and production outputs out of Git, except intentional small test fixtures. Do not create additional Markdown files unless explicitly requested.
 
+## Canonical scientific layer and exploration factory
+
+The target architecture is **one canonical scientific data layer feeding a modular exploration factory**. The "crucible" means source adapters establish common scientific meaning and traceable contracts before domain processing. It preserves original observations rather than melting away their differences.
+
+Follow this flow: immutable source snapshot → source adapter → canonical payload and scientific contract → domain processing → qualified evidence → interpretation, ranking and drill/trench design → shared products and verified delivery. Dependencies follow the executable phase/workflow registry, including independent workflows.
+
+- Reuse `core/datasets/normalized_data.py` and `core/datasets/scientific_contract.py`. Keep suitable typed representations for tables, vectors, rasters, images and meshes; one contract does not require one file format or one numerical algorithm. Domain adapters own source schemas; consumers must not independently reinterpret raw files or count copied exports as new observations.
+- Preserve source identity and original record locators, hashes, quantities and units, CRS and axis conventions, vertical datum, spatial/interval support, resolution, detection limits, censoring, QA/QC and uncertainty. For imagery preserve band identity, wavelength and radiometric processing. Process only capabilities the sensor actually provides; VNIR, SWIR, TIR and SAR are distinct measurements. Record dataset access and applicable use terms.
+- Keep observations, derived results, model predictions, interpretations and design assumptions distinct. Unknown declarations remain explicit. Permit supported local or diagnostic inspection while enforcing physical prerequisites at consuming methods; assumed coordinates, north references or depths must not become surveyed measurements. Screening concentrations are not validated interval grades, and model scores are not calibrated discovery probabilities.
+- Keep domain transforms in cohesive core modules, render the same canonical results through shared products, and let configuration plus phase/CLI orchestration connect the modules. Preserve uncertainty and qualification through ranking, geometry generation, native viewers, web viewers and reports. Record automated decisions and their basis without inventing approvals.
+- Bind caches and outputs to source hashes, adapter/algorithm code, parameters, contracts and software versions. Publish consistent artifacts atomically and invalidate affected descendants when dependencies change. Preserve frozen predictions separately from subsequent drilling observations so validation cannot silently use revised targets as its baseline.
+- Migrate existing consumers in tested stages. A normalization class or contract declaration alone does not establish repository-wide adoption: demonstrate the public consumer path, original-record lineage, physical invariants and representative real outputs before claiming a subsystem migrated.
+
 ## Verification and delivery
 
 All significant changes must be tested. Add or update focused tests for semantic changes when existing coverage does not already establish the intended behavior.
