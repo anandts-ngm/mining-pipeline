@@ -576,14 +576,11 @@ def read_screening_workbook(path: str | Path, *, projected_epsg: int | None = No
 
     path = Path(path)
     frame = _read_frame(path)
-    if frame.empty:
-        raise PXRFError(f"pXRF workbook {path.name} holds no readings")
-
     columns = _ppm_columns(frame)
     # Campaign QA/QC workbooks commonly open on a narrative ``Summary`` sheet and carry the
     # actual classified readings on ``All_classified``. Find the data sheet by schema rather than
     # assuming the first visible tab is the dataset.
-    if not columns:
+    if path.suffix.casefold() != ".csv" and (not columns or frame.empty):
         import pandas as pd
 
         try:
@@ -613,6 +610,8 @@ def read_screening_workbook(path: str | Path, *, projected_epsg: int | None = No
                     break
         finally:
             workbook.close()
+    if frame.empty:
+        raise PXRFError(f"pXRF workbook {path.name} holds no readings")
     if not columns:
         raise PXRFError(f"pXRF workbook {path.name} carries no '<element>_ppm' columns")
 
