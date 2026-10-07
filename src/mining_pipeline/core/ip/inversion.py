@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 from dataclasses import dataclass
 from typing import Any
 
@@ -100,6 +101,9 @@ def solve_models(
         )
         del low, high
     del run_dc, sim, dc_data
+    # SimPEG inversion cycles retain the DC Jacobian and native factorization.
+    # Release completed DC graphs before IP allocates its own solver state.
+    gc.collect()
 
     eta_obs = ip_frame["m_mv_v"].to_numpy(float) / 1000.0
     eta_std = _ip_standard_deviation(ip_frame, eta_obs, settings)
