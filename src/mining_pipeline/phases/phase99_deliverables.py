@@ -509,11 +509,48 @@ class Phase99Deliverables(Phase):
         import pandas as pd
 
         files = [*self._collected, *self._generated_records(root, generated)]
-        from mining_pipeline.phases.delivery_sources import raw_inputs_by_phase
+        from mining_pipeline.phases.delivery_sources import (
+            lineage_tables,
+            preserved_file_lineage,
+            producing_source_lineage,
+        )
 
-        raw_inputs = raw_inputs_by_phase({item.source_phase for item in files if item.source_phase})
+        lineages = producing_source_lineage(ctx, {item.source_phase for item in files})
+        origins, refresh_lineage = preserved_file_lineage(ctx, root)
+        all_lineages = [*lineages.values(), *([refresh_lineage] if refresh_lineage else [])]
+        lineage_ids = {id(item): item.identity for item in all_lineages}
+        source_hashes: dict[Path, str] = {}
         rows = []
         for index, item in enumerate(files, start=1):
+            lineage = lineages[item.source_phase]
+            origin = origins.get(item.source_path.resolve(), {})
+            if origin.get("source_origin") == "imagery-refresh":
+                assert refresh_lineage is not None
+                lineage = refresh_lineage
+            source_run_id = origin.get("source_run_id", lineage.source_run_id)
+            source_path = item.source_path.resolve()
+            if source_path not in source_hashes:
+                source_hashes[source_path] = origin.get(
+                    "packaged_source_sha256"
+                ) or deliverables.sha256_of(item.source_path)
+            source_hash = source_hashes[source_path]
+            artifact_path = str(item.source_path)
+            if lineage.source_manifest_state in {"completed", "in_progress_snapshot"}:
+                artifact_path = item.source_path.relative_to(
+                    ctx.config.runs_root / lineage.source_run_id
+                ).as_posix()
+            processor = (
+                f"mining-pipeline producing run {source_run_id}"
+                if lineage.source_manifest_state in {"completed", "in_progress_snapshot"}
+                or item.source_phase == "99"
+                else f"declared producing run {source_run_id}; run evidence unavailable"
+            )
+            if origin.get("source_origin") == "imagery-refresh":
+                processor = (
+                    "verified imagery refresh archive"
+                    if origin["source_archive_verification"] == "verified_refresh_archive"
+                    else "verified imagery refresh view; archive bytes unavailable"
+                )
             path = item.packaged_path or item.source_path
             assert path is not None
             crs = (
@@ -521,7 +558,7 @@ class Phase99Deliverables(Phase):
                 if path.suffix.casefold() in deliverables.SPATIAL_SUFFIXES
                 else "not applicable"
             )
-            processed = datetime.fromtimestamp(
+            modified = datetime.fromtimestamp(
                 os.stat(deliverables.long_path(item.source_path)).st_mtime, tz=UTC
             )
             rows.append(
@@ -530,14 +567,39 @@ class Phase99Deliverables(Phase):
                     "folder_name": item.target_folder,
                     "file_name": item.name,
                     "file_type": path.suffix.casefold().lstrip("."),
-                    "source_input": raw_inputs.get(
-                        item.source_phase, "derived product with no raw-input mapping"
-                    ),
+                    "source_input": lineage.summary,
                     "processing_phase": item.source_phase,
                     "source_location": str(item.source_path),
                     "crs": crs or "unreadable",
-                    "processing_date": processed.date().isoformat(),
-                    "processor": f"mining-pipeline run {ctx.run_id}",
+                    "processing_date": "",
+                    "source_file_modified_at": modified.isoformat(),
+                    "source_run_started_at": lineage.source_run_started_at,
+                    "source_run_finished_at": lineage.source_run_finished_at,
+                    "processor": processor,
+                    "source_run_id": source_run_id,
+                    "packaging_run_id": ctx.run_id,
+                    "source_lineage_id": lineage_ids[id(lineage)],
+                    "source_lineage_status": lineage.status,
+                    "source_manifest_sha256": lineage.source_manifest_sha256,
+                    "source_phase_record_sha256": lineage.source_phase_record_sha256,
+                    "source_manifest_state": lineage.source_manifest_state,
+                    "source_manifest_snapshot_sha256": lineage.source_manifest_snapshot_sha256,
+                    "source_origin": origin.get(
+                        "source_origin",
+                        "package-control" if item.source_phase == "99" else "phase-output",
+                    ),
+                    "source_artifact_path": origin.get("source_artifact_path", artifact_path),
+                    "source_sha256": origin.get("source_sha256", source_hash),
+                    "source_location_sha256": source_hash,
+                    "source_location_size_bytes": origin.get(
+                        "packaged_source_size_bytes", item.size_bytes
+                    ),
+                    "source_size_bytes": origin.get("source_size_bytes", item.size_bytes),
+                    "source_archive_identity": origin.get("source_archive_identity", ""),
+                    "source_archive_path": origin.get("source_archive_path", ""),
+                    "source_archive_verification": origin.get("source_archive_verification", ""),
+                    "results_view_id": origin.get("results_view_id", ""),
+                    "results_view_manifest_sha256": origin.get("results_view_manifest_sha256", ""),
                     "included_as": item.included_as,
                     # Pass/Review/Fail is the guide's vocabulary. Review is the only status a
                     # computation may assign: Pass and Fail belong to the person who signs, and
@@ -550,7 +612,77 @@ class Phase99Deliverables(Phase):
                 }
             )
         path = root / (f"{ctx.config.register_prefix}_Final_Metadata_Register.xlsx")
-        pd.DataFrame(rows).to_excel(path, sheet_name="metadata_register", index=False)
+        tables = lineage_tables(all_lineages)
+        columns = {
+            "source_lineage": (
+                "source_lineage_id",
+                "phase_id",
+                "source_run_id",
+                "source_lineage_status",
+                "source_manifest_sha256",
+                "source_phase_record_sha256",
+                "source_manifest_state",
+                "source_manifest_snapshot_sha256",
+                "source_run_started_at",
+                "source_run_finished_at",
+                "qualification",
+            ),
+            "input_inventory": (
+                "source_lineage_id",
+                "phase_id",
+                "source_run_id",
+                "source_keys",
+                "configured_path",
+                "resolved_path",
+                "sha256",
+                "size_bytes",
+                "disposition",
+                "consumption_status",
+                "reason",
+                "snapshot_sha256",
+                "source_manifest_sha256",
+                "source_phase_record_sha256",
+            ),
+            "source_records": (
+                "source_lineage_id",
+                "phase_id",
+                "source_run_id",
+                "source_phase_id",
+                "declared_source_phase",
+                "predecessor_run_id",
+                "source_file",
+                "role",
+                "record_status",
+                "input_no",
+                "source_artifact_path",
+                "source_sha256",
+                "source_size_bytes",
+                "original_inventory_path",
+                "original_inventory_sha256",
+                "original_inventory_locator",
+                "original_raw_path",
+                "original_raw_sha256",
+                "original_raw_size_bytes",
+                "original_raw_verification",
+                "provider_identity_status",
+                "provider_size_status",
+                "provider_identity",
+                "source_archive_identity",
+                "source_archive_path",
+                "record_path",
+                "record_sha256",
+                "record_locator",
+                "predecessor_manifest_sha256",
+                "predecessor_phase_record_sha256",
+            ),
+            "lineage_gaps": ("source_lineage_id", "phase_id", "source_run_id", "reason"),
+        }
+        with pd.ExcelWriter(path) as writer:
+            pd.DataFrame(rows).to_excel(writer, sheet_name="metadata_register", index=False)
+            for name, entries in tables.items():
+                pd.DataFrame(entries, columns=columns[name]).to_excel(
+                    writer, sheet_name=name, index=False
+                )
         return path
 
     def _write_inventory(self, ctx: RunContext, root: Path, generated: list[Path]) -> Path:

@@ -5,6 +5,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 import geopandas as gpd
+import pytest
 from shapely.geometry import Point
 
 from mining_pipeline.core.datasets.run_artifacts import RunOutputArtifact
@@ -15,7 +16,12 @@ from mining_pipeline.phases.phase99_deliverables import Phase99Deliverables
 from mining_pipeline.products import qgis_project
 
 
-def test_phase99_packages_refreshed_previews_with_original_terrain(project, monkeypatch):
+@pytest.mark.parametrize(
+    "archive_available", [True, False], ids=["verified-archive", "unavailable-archive"]
+)
+def test_phase99_packages_refreshed_previews_with_original_terrain(
+    project, monkeypatch, archive_available
+):
     from mining_pipeline.core.datasets.fingerprints import sha256_file
     from mining_pipeline.engine.publication import results_imagery
     from tests.test_results_imagery import RUN, _fixture, _image
@@ -28,6 +34,8 @@ def test_phase99_packages_refreshed_previews_with_original_terrain(project, monk
     refreshed = results_imagery.prepare_refresh(
         original, work / "refresh", sources, target_epsg=32647
     )
+    if not archive_available:
+        (work / "refresh/new_files").rename(work / "temporarily_unavailable_archive")
     phase_dirs = _predecessor_products(work / "predecessors", epsg=config.target_epsg)
     phase_dirs["05"] = original / "05_drone_lidar"
     artifacts = _artifact_map(phase_dirs)
@@ -60,6 +68,29 @@ def test_phase99_packages_refreshed_previews_with_original_terrain(project, monk
 
     inventory = next(path for path in result.outputs if "Final_File_Inventory" in path.name)
     assert "Preserved_Drone_View_v01.json" in set(pd.read_excel(inventory).file_name)
+    metadata = next(path for path in result.outputs if "Final_Metadata_Register" in path.name)
+    sheets = pd.read_excel(metadata, sheet_name=None)
+    rows = sheets["metadata_register"]
+    refresh_row = rows.loc[rows.file_name.eq(source_ortho.name)].iloc[0]
+    dtm_row = rows.loc[rows.source_location.str.endswith("DTM.tif")].iloc[0]
+    assert refresh_row.source_origin == "imagery-refresh"
+    assert pd.isna(refresh_row.source_run_id)
+    assert refresh_row.processor == (
+        "verified imagery refresh archive"
+        if archive_available
+        else "verified imagery refresh view; archive bytes unavailable"
+    )
+    assert refresh_row.source_lineage_status == (
+        "verified_refresh_archive" if archive_available else "verified_refresh_view"
+    )
+    assert refresh_row.source_archive_verification == refresh_row.source_lineage_status
+    assert "/new_files/" in refresh_row.source_artifact_path
+    assert refresh_row.source_archive_identity == "refresh"
+    assert refresh_row.source_sha256 == sha256_file(source_ortho)
+    assert dtm_row.source_origin == "pipeline-output"
+    assert dtm_row.source_run_id == RUN
+    assert dtm_row.source_lineage_id != refresh_row.source_lineage_id
+    assert not rows.source_input.str.startswith("raw inputs ").any()
     archive_path = next(path for path in result.outputs if path.suffix == ".zip")
     with zipfile.ZipFile(archive_path) as archive:
         assert archive.testzip() is None
@@ -185,7 +216,7 @@ def test_phase99_builds_self_contained_master_and_archive(project, monkeypatch):
     metadata = pd.read_excel(metadata_path, sheet_name="metadata_register")
     for phase_id in (10, 11):
         lineage = metadata.loc[metadata["processing_phase"] == phase_id, "source_input"]
-        assert len(lineage) and lineage.str.startswith("raw inputs ").all()
+        assert len(lineage) and lineage.str.contains("unavailable").all()
     controls = metadata.loc[metadata["processing_phase"] == 99, "source_input"]
     assert len(controls) and controls.eq("derived package control from sealed phase products").all()
 
