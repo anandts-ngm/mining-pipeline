@@ -19,6 +19,7 @@ registers the phases and campaigns already sealed.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 from collections.abc import Sequence
@@ -27,7 +28,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from mining_pipeline.core.datasets.directory_transaction import _journal_path, install_directory
+from mining_pipeline.core.datasets import directory_transaction
+from mining_pipeline.core.datasets.directory_transaction import (
+    _journal_path,
+    destination_lock,
+    install_directory,
+)
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.run_artifacts import has_symlink_component
 from mining_pipeline.products.report_docx import (
@@ -45,6 +51,8 @@ __all__ = [
     "LicenceDeliveryError",
     "build_licence_view",
 ]
+
+log = logging.getLogger(__name__)
 
 #: Folder each area occupies in the delivery, numbered so the order is the reading order.
 _AREA_DIRECTORY = "{index:02d}_{slug}"
@@ -112,6 +120,8 @@ class LicenceView:
     #: Complete deliveries have no uncarried files; failed attempts raise instead of returning.
     uncarried: tuple[str, ...] = field(default_factory=tuple)
     delivery_manifest: Path | None = None
+    cleanup_pending: bool = False
+    cleanup_manifest: Path | None = None
 
 
 class LicenceDeliveryError(ValueError):
@@ -129,13 +139,7 @@ class LicenceDeliveryError(ValueError):
 _MARKER = ".licence-view"
 
 
-def _refuse_unsafe_destination(root: Path, sources: Sequence[Path]) -> None:
-    """Refuse to build into anything but an empty folder or a previous delivery.
-
-    A marker distinguishes owned generations from unrelated archives. The previous
-    generation is replaced only after a separately staged generation has been verified.
-    """
-
+def _check_destination_location(root: Path, sources: Sequence[Path]) -> None:
     if has_symlink_component(root) or root.is_junction():
         raise ValueError(f"delivery root contains a linked path: {root}")
     resolved = root.expanduser().resolve(strict=False)
@@ -145,6 +149,12 @@ def _refuse_unsafe_destination(root: Path, sources: Sequence[Path]) -> None:
             raise ValueError(
                 f"delivery root overlaps a source it is being built from: {resolved} ; {other}"
             )
+
+
+def _refuse_unsafe_destination(root: Path, sources: Sequence[Path]) -> None:
+    """Accept an empty folder or an owned delivery at a safe source-independent location."""
+    _check_destination_location(root, sources)
+    resolved = root.expanduser().resolve(strict=False)
     if not resolved.exists():
         return
     if not resolved.is_dir():
@@ -562,6 +572,81 @@ def _publication_failure(root: Path, previous: dict, *, install_attempted: bool)
     return {"status": "failed", "publication_status": "unknown"}
 
 
+def _validate_recovery_ownership(root: Path, sources: Sequence[Path]) -> None:
+    journal = _journal_path(root)
+    if not journal.exists():
+        return
+    if has_symlink_component(journal) or journal.is_junction():
+        raise ValueError("licence recovery journal contains a linked path")
+    document = json.loads(journal.read_text(encoding="utf-8"))
+    name = document.get("backup")
+    if (
+        document.get("version") != 1
+        or document.get("destination") != root.name
+        or not isinstance(name, str)
+        or Path(name).name != name
+        or not name.startswith(".tx-backup-")
+        or "/" in name
+        or "\\" in name
+    ):
+        raise ValueError("licence recovery journal has no valid local backup")
+    backup = root.parent / name
+    _check_destination_location(backup, sources)
+    for generation in (root, backup):
+        marker = generation / _MARKER
+        if marker.is_symlink() or marker.is_junction():
+            raise ValueError("licence recovery ownership marker is linked")
+        if marker.is_file():
+            return
+    if any(
+        generation.exists() and (not generation.is_dir() or any(generation.iterdir()))
+        for generation in (root, backup)
+    ):
+        raise ValueError("pending transaction was not written by the licence delivery product")
+
+
+def _destination_inventory(root: Path, sources: Sequence[Path]) -> dict[str, str]:
+    with destination_lock(root):
+        _validate_recovery_ownership(root, sources)
+        journal = _journal_path(root)
+        if journal.exists():
+            # Recovery and its resulting snapshot must observe the same locked generation.
+            directory_transaction._recover(root, journal)
+        _refuse_unsafe_destination(root, sources)
+        return _inventory(root)
+
+
+def _cleanup_stage(
+    temporary: TemporaryDirectory, root: Path, publication_status: str
+) -> tuple[bool, Path | None]:
+    try:
+        temporary.cleanup()
+    except OSError as error:
+        manifest = root.parent / f".{root.name}.cleanup-{uuid4().hex}.json"
+        payload = {
+            "schema": "LicenceDeliveryCleanup1.0",
+            "status": "cleanup_pending",
+            "publication_status": publication_status,
+            "destination": str(root),
+            "staging_directory": str(temporary.name),
+            "error_type": type(error).__name__,
+            "error_reason": str(error),
+        }
+        try:
+            manifest.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError as manifest_error:
+            log.warning(
+                "Staging cleanup remains pending at %s: %s; cleanup inventory could not be written: %s",
+                temporary.name,
+                error,
+                manifest_error,
+            )
+            return True, None
+        log.warning("Staging cleanup remains pending; inventory: %s", manifest)
+        return True, manifest
+    return False, None
+
+
 def build_licence_view(
     *,
     licence_name: str,
@@ -589,7 +674,9 @@ def build_licence_view(
     sources.extend(Path(path) for _label, path in licence_interpretation)
     if licence_magnetics is not None:
         sources.append(Path(licence_magnetics))
-    _refuse_unsafe_destination(root, sources)
+    _check_destination_location(root, sources)
+    if not _journal_path(root).exists():
+        _refuse_unsafe_destination(root, sources)
     root = root.resolve()
     _relative_slot(project_code)
     if len(Path(project_code).parts) != 1:
@@ -602,14 +689,20 @@ def build_licence_view(
             _relative_slot(label)
     for label, _source in licence_interpretation:
         _relative_slot(label)
-    previous = _inventory(root)
+    previous: dict[str, str] = {}
     root.parent.mkdir(parents=True, exist_ok=True)
     entries: list[dict] = []
     staged = None
     install_attempted = False
-    with TemporaryDirectory(dir=root.parent, prefix=".licence-stage-") as temporary:
-        staging = Path(temporary) / "products"
+    recovery_attempted = False
+    publication_status = "not_published"
+    temporary = TemporaryDirectory(dir=root.parent, prefix=".licence-stage-")
+    staging = Path(temporary.name) / "products"
+    try:
         try:
+            recovery_attempted = True
+            previous = _destination_inventory(root, sources)
+            recovery_attempted = False
             staged = _build_staged(
                 licence_name=licence_name,
                 project_code=project_code,
@@ -647,19 +740,23 @@ def build_licence_view(
 
             install_attempted = True
             install_directory(staging, root, _verify_delivery, validate_destination=unchanged)
+            publication_status = "published"
         except Exception as error:
             attempt = root.parent / f".{root.name}.failed-{uuid4().hex}"
             failure_manifest = Path(f"{attempt}.json")
             report_path = None
             failure = {
                 "schema": "LicenceDeliveryAttempt1.0",
-                **_publication_failure(root, previous, install_attempted=install_attempted),
+                **_publication_failure(
+                    root, previous, install_attempted=install_attempted or recovery_attempted
+                ),
                 "destination": str(root),
                 "source_files": entries,
                 "error_type": type(error).__name__,
                 "error_reason": str(error),
                 "report": str(report_path) if report_path else None,
             }
+            publication_status = failure["publication_status"]
             failure_manifest.write_text(
                 json.dumps(failure, ensure_ascii=False, indent=2), encoding="utf-8"
             )
@@ -678,6 +775,8 @@ def build_licence_view(
             raise LicenceDeliveryError(
                 "Licence delivery attempt failed", failure_manifest, report_path
             ) from error
+    finally:
+        cleanup_pending, cleanup_manifest = _cleanup_stage(temporary, root, publication_status)
     files = [path for path in root.rglob("*") if path.is_file()]
     assert staged is not None
     return LicenceView(
@@ -689,6 +788,8 @@ def build_licence_view(
         qgis_projects=tuple(root / path.relative_to(staging) for path in staged.qgis_projects),
         scenes=tuple(root / path.relative_to(staging) for path in staged.scenes),
         delivery_manifest=root / "Delivery_Manifest.json",
+        cleanup_pending=cleanup_pending,
+        cleanup_manifest=cleanup_manifest,
     )
 
 

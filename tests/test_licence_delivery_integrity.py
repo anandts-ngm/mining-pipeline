@@ -284,6 +284,116 @@ def test_interrupted_recovery_records_unknown_publication_and_existing_journal(
     assert payload["transaction_journal"]["sha256"] == _digest(journal)
 
 
+@pytest.mark.parametrize("partial_install", [False, True])
+def test_first_healthy_retry_completes_after_pending_recovery(
+    source, tmp_path, monkeypatch, partial_install
+):
+    from mining_pipeline.core.datasets import directory_transaction
+
+    destination = tmp_path / "delivery"
+    _build(source, destination)
+    (source / "kept.csv").write_bytes(b"sample_id,Cu_ppm\nS01,30\n")
+    original_verify = licence_view._verify_delivery
+
+    def reject_installed(root):
+        original_verify(root)
+        if root == destination:
+            raise ValueError("fixture rejects installed generation")
+
+    def deny_recovery(*args, **kwargs):
+        raise PermissionError(13, "fixture blocks recovery")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(licence_view, "_verify_delivery", reject_installed)
+        patch.setattr(directory_transaction, "_recover", deny_recovery)
+        with pytest.raises(licence_view.LicenceDeliveryError):
+            _build(source, destination)
+    assert list(tmp_path.glob(".tx-*.json"))
+    if partial_install:
+        (destination / ".licence-view").unlink()
+
+    view = _build(source, destination)
+
+    original_verify(view.root)
+    assert next(view.root.rglob("kept.csv")).read_bytes() == (source / "kept.csv").read_bytes()
+    assert not list(tmp_path.glob(".tx-*.json"))
+
+
+def test_pending_unrelated_transaction_is_not_recovered_by_licence_delivery(
+    source, tmp_path, monkeypatch
+):
+    from mining_pipeline.core.datasets import directory_transaction
+
+    destination = tmp_path / "unrelated"
+    destination.mkdir()
+    (destination / "original.bin").write_bytes(b"unrelated original bytes")
+    staged = tmp_path / "other-workflow-stage"
+    staged.mkdir()
+    (staged / "replacement.bin").write_bytes(b"unrelated unverified replacement")
+
+    def reject_installed(root):
+        if root == destination:
+            raise ValueError("fixture rejects other workflow's replacement")
+
+    def deny_recovery(*args, **kwargs):
+        raise PermissionError(13, "fixture blocks other workflow recovery")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(directory_transaction, "_recover", deny_recovery)
+        with pytest.raises(directory_transaction.DirectoryTransactionError):
+            directory_transaction.install_directory(staged, destination, reject_installed)
+    before = _inventory(tmp_path)
+
+    with pytest.raises(ValueError):
+        _build(source, destination)
+
+    for name, value in before.items():
+        assert (tmp_path / name).read_bytes() == value
+    assert (destination / "replacement.bin").read_bytes() == b"unrelated unverified replacement"
+
+
+def test_locked_stage_cleanup_does_not_turn_committed_delivery_into_failure(
+    source, tmp_path, monkeypatch
+):
+    from mining_pipeline.core.datasets import directory_transaction
+
+    destination = tmp_path / "delivery"
+    _build(source, destination)
+    original_replace = directory_transaction.os.replace
+    original_verify = licence_view._verify_delivery
+    held = []
+
+    def contents_fallback(source_path, target_path):
+        if Path(source_path) == destination:
+            raise PermissionError(13, "fixture locks delivery directory")
+        return original_replace(source_path, target_path)
+
+    def hold_staged_file(root):
+        original_verify(root)
+        if root != destination:
+            held.append(next(root.rglob("kept.csv")).open("rb"))
+
+    monkeypatch.setattr(directory_transaction.os, "replace", contents_fallback)
+    monkeypatch.setattr(licence_view, "_verify_delivery", hold_staged_file)
+    try:
+        view = _build(source, destination)
+    finally:
+        for stream in held:
+            stream.close()
+
+    original_verify(view.root)
+    assert next(view.root.rglob("kept.csv")).read_bytes() == (source / "kept.csv").read_bytes()
+    assert not list(tmp_path.glob(".delivery.failed-*.json"))
+    if view.cleanup_manifest is not None:
+        payload = json.loads(view.cleanup_manifest.read_text(encoding="utf-8"))
+        assert payload["publication_status"] == "published"
+        assert payload["status"] == "cleanup_pending"
+        assert payload["error_type"] == "PermissionError"
+        assert Path(payload["staging_directory"]).exists()
+    else:
+        assert not list(tmp_path.glob(".licence-stage-*"))
+
+
 @pytest.mark.parametrize("scope", ["area", "licence"])
 def test_report_metrics_are_read_from_delivered_manifest_bytes(
     source, tmp_path, monkeypatch, scope
