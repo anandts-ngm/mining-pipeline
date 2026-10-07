@@ -240,15 +240,26 @@ def build_hydrology(
     workdir = Path(workdir).resolve()
     workdir.mkdir(parents=True, exist_ok=True)
     with _isolated_whitebox(wbt, workdir) as (tool, execution):
-        frames = _build_hydrology(dem_path, workdir, wbt=tool, params=params)
+        execution["tool_attempts"] = []
+        execution["execution_outcome"] = "failed"
+        try:
+            frames = _build_hydrology(
+                dem_path,
+                workdir,
+                wbt=tool,
+                params=params,
+                tool_attempts=execution["tool_attempts"],
+            )
+            execution["execution_outcome"] = "completed"
+        finally:
+            (workdir / "hydrology_execution.json").write_text(
+                json.dumps(execution, indent=2) + "\n", encoding="utf-8"
+            )
     for frame in frames:
         frame.attrs["hydrology_execution"] = execution
         frame["routing_max_procs"] = execution["max_procs"]
         frame["routing_binary_sha256"] = execution.get("binary_sha256")
         frame["routing_solver_version"] = execution.get("binary_version")
-    (workdir / "hydrology_execution.json").write_text(
-        json.dumps(execution, indent=2) + "\n", encoding="utf-8"
-    )
     return frames
 
 
@@ -258,6 +269,7 @@ def _build_hydrology(
     *,
     wbt,
     params: HydrologyParams = HydrologyParams(),
+    tool_attempts: list[dict] | None = None,
 ):
     """Contour lines, stream lines and watershed polygons from a (clipped) DEM.
 
@@ -289,29 +301,64 @@ def _build_hydrology(
     def _run(tool: str, call, out: Path) -> None:
         from collections import deque
 
-        messages = deque(maxlen=20)
-        restored = {}
-        for attribute, replacement in (
-            ("verbose", True),
-            ("default_callback", lambda message: messages.append(str(message)[-500:])),
-        ):
-            if hasattr(wbt, attribute):
-                restored[attribute] = getattr(wbt, attribute)
-                setattr(wbt, attribute, replacement)
-        try:
-            ret = call()
-        except Exception as exc:  # noqa: BLE001 - retain SDK diagnostics and restore its state
-            raise HydrologyError(
-                f"WhiteboxTools {tool} raised {type(exc).__name__}: {exc}; "
-                f"output_present={out.exists()}\n" + "\n".join(messages)
-            ) from exc
-        finally:
-            for attribute, original in restored.items():
-                setattr(wbt, attribute, original)
-        if ret != 0 or not out.exists():
+        diagnostics = []
+        for attempt in range(1, 4):
+            messages = deque(maxlen=20)
+            restored = {}
+            for attribute, replacement in (
+                ("verbose", True),
+                (
+                    "default_callback",
+                    lambda message, messages=messages: messages.append(str(message)[-500:]),
+                ),
+            ):
+                if hasattr(wbt, attribute):
+                    restored[attribute] = getattr(wbt, attribute)
+                    setattr(wbt, attribute, replacement)
+            ret = None
+            error = None
+            try:
+                ret = call()
+            except Exception as exc:  # noqa: BLE001 - retain SDK diagnostics and restore its state
+                error = f"{type(exc).__name__}: {exc}"
+                raise HydrologyError(
+                    f"WhiteboxTools {tool} raised {type(exc).__name__}: {exc}; "
+                    f"output_present={out.exists()}\n" + "\n".join([*diagnostics, *messages])
+                ) from exc
+            finally:
+                for attribute, original in restored.items():
+                    setattr(wbt, attribute, original)
+                if tool_attempts is not None:
+                    tool_attempts.append(
+                        {
+                            "tool": tool,
+                            "attempt": attempt,
+                            "exit_code": ret,
+                            "error": error,
+                            "output_present": out.exists(),
+                            "diagnostics": list(messages),
+                        }
+                    )
+            if ret == 0 and out.exists():
+                return
+            diagnostics.append(f"Attempt {attempt}:\n" + "\n".join(messages))
+            # Whitebox 2.4.0 receives the worker's message before its Arc is always
+            # released. Repeat the identical fill only for that pre-output race.
+            worker_race = (
+                tool == "FillDepressions"
+                and ret == 101
+                and not out.exists()
+                and any(
+                    "thread 'main' panicked" in message and "fill_depressions.rs" in message
+                    for message in messages
+                )
+                and any(message.strip() == "Error unwrapping 'output'" for message in messages)
+            )
+            if worker_race and attempt < 3:
+                continue
             raise HydrologyError(
                 f"WhiteboxTools {tool} failed (ret={ret}, output_present={out.exists()}, {out.name})\n"
-                + "\n".join(messages)
+                + "\n".join(diagnostics)
             )
 
     # Every tool below reads the filled surface, so the nodata normalization has to happen before
