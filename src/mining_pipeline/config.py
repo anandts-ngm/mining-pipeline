@@ -209,6 +209,20 @@ class CRSConfig(BaseModel):
     target_name: str
     source_geographic_epsg: int = 4326
 
+    @field_validator("source_geographic_epsg")
+    @classmethod
+    def _geographic_source_crs(cls, value: int) -> int:
+        from pyproj import CRS
+        from pyproj.exceptions import CRSError
+
+        try:
+            source = CRS.from_epsg(value)
+        except CRSError as exc:
+            raise ValueError("source_geographic_epsg must identify a geographic CRS") from exc
+        if not source.is_geographic:
+            raise ValueError("source_geographic_epsg must identify a geographic CRS")
+        return value
+
     @property
     def target_authority(self) -> str:
         return f"EPSG:{self.target_epsg}"

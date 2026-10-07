@@ -10,7 +10,7 @@
   "crs": {
     "target_epsg": 32649,
     "target_name": "WGS 84 / UTM Zone 49N",
-    "source_geographic_epsg": 32649
+    "source_geographic_epsg": 4326
   },
   "paths": {
     "raw_root": "data/00_Raw_Files_Archive",
@@ -38,6 +38,7 @@
   },
   "boundary": {
     "input_no": 1,
+    "source_epsg": 32649,
     "buffers_m": [
       500,
       1000,
