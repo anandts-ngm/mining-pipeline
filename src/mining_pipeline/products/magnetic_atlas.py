@@ -326,7 +326,12 @@ def write_merged_raster(output_dir: Path, prefix: str, epsg: int, merged: dict) 
             dataset.write(array, 1)
             dataset.update_tags(
                 units="nT",
-                grid_method="Harmonica EquivalentSources, both systems in one fit",
+                grid_method="Harmonica EquivalentSources, merged residual-field fit",
+                # A source campaign's readiness does not qualify the combined interpolation.
+                campaign_status="PROVISIONAL_NON_SCORING",
+                target_scoring_allowed="false",
+                decision_use="diagnostic_only",
+                decision_basis="Merged equivalent-source context; decision support is not independently qualified.",
                 **{
                     key: str(value)
                     for key, value in merged.get("metrics", {}).items()
