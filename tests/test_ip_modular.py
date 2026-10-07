@@ -291,7 +291,16 @@ def test_numerical_forward_response_matches_homogeneous_halfspace(dimension):
     )
     mesh.finalize()
     simulation_class = dc.Simulation2DNodal if dimension == 2 else dc.Simulation3DNodal
-    sim = simulation_class(mesh, survey=survey, sigmaMap=maps.IdentityMap(nP=mesh.nC))
+    if dimension == 3:
+        from mining_pipeline.core.ip.simulations import simulation_classes
+
+        simulation_class = simulation_classes(3)[0]
+    sim = simulation_class(
+        mesh,
+        survey=survey,
+        sigmaMap=maps.IdentityMap(nP=mesh.nC),
+        storeJ=dimension == 3,
+    )
     predicted = sim.dpred(np.full(mesh.nC, 1 / 120.0))
     analytical = 120.0 / geometric_factor(frame.iloc[order])
     np.testing.assert_allclose(predicted, analytical, rtol=0.08)
@@ -306,11 +315,14 @@ def test_numerical_forward_response_matches_homogeneous_halfspace(dimension):
     from simpeg.electromagnetics.static import induced_polarization as ip
 
     ip_class = ip.Simulation2DNodal if dimension == 2 else ip.Simulation3DNodal
+    if dimension == 3:
+        ip_class = simulation_classes(3)[1]
     ip_sim = ip_class(
         mesh,
         survey=ip_survey_from(survey),
         sigma=np.full(mesh.nC, 1 / 120.0),
         etaMap=maps.IdentityMap(nP=mesh.nC),
+        storeJ=dimension == 3,
     )
     np.testing.assert_allclose(ip_sim.dpred(np.full(mesh.nC, 0.015)), 0.015, rtol=0.02)
 

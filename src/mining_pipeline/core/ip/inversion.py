@@ -10,6 +10,7 @@ import numpy as np
 
 from .depth_of_investigation import reference_pair
 from .quality import _ip_standard_deviation, dc_standard_deviation
+from .simulations import simulation_classes
 from .solvers import FitResult, solve
 
 
@@ -41,8 +42,6 @@ def solve_models(
     checkpoint_dir=None,
 ):
     from simpeg import data, maps
-    from simpeg.electromagnetics.static import induced_polarization as ip
-    from simpeg.electromagnetics.static import resistivity as dc
 
     from .checkpoints import cached_fit, fingerprint
     from .linear_solver import select_solver
@@ -65,8 +64,7 @@ def solve_models(
 
     count = int(active.sum())
     sigma_map = maps.InjectActiveCells(mesh, active, 1e-8)
-    dc_cls = dc.Simulation2DNodal if mesh.dim == 2 else dc.Simulation3DNodal
-    ip_cls = ip.Simulation2DNodal if mesh.dim == 2 else ip.Simulation3DNodal
+    dc_cls, ip_cls = simulation_classes(mesh.dim)
     solver = select_solver(settings.linear_solver)
     sim = dc_cls(
         mesh, survey=survey, sigmaMap=sigma_map * maps.ExpMap(nP=count), storeJ=True, solver=solver
