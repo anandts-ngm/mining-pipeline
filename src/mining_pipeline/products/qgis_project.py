@@ -20,7 +20,7 @@ import os
 import uuid
 import zipfile
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree as ET
@@ -261,7 +261,9 @@ class QgzLayer:
     before a PointZ layer will appear in a 3D map, and ``polygon_3d_style`` does the same for
     a MultiPolygon Z surface layer. ``subset_string``
     provides an ordinary QGIS layer filter, ``epsg`` may override the project CRS for a
-    source layer such as a georeferenced review preview, and ``read_only`` prevents ordinary
+    source layer such as a georeferenced review preview. ``crs_wkt`` retains custom source CRS
+    definitions, while ``crs_unknown`` prevents an undeclared source from inheriting the
+    project CRS. ``read_only`` prevents ordinary
     edits through the generated project. Read-only project metadata remains defense in depth;
     callers must still validate source bytes before consuming them.
     """
@@ -297,16 +299,23 @@ class QgzLayer:
     #: Complete QML for a value-graduated vector renderer, also usable outside this project.
     renderer_qml: str | None = None
     label_field: str | None = None
+    crs_wkt: str | None = None
+    crs_unknown: bool = False
 
 
 @dataclass(frozen=True)
 class QgzExtent:
-    """Finite project-canvas bounds in the project CRS."""
+    """Finite canvas bounds, optionally bound to the CRS they were read in.
+
+    Legacy four-coordinate constructors declare project coordinates. Source adapters attach
+    their CRS so the project writer can transform them before setting the canvas.
+    """
 
     xmin: float
     ymin: float
     xmax: float
     ymax: float
+    crs_wkt: str | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         values = (self.xmin, self.ymin, self.xmax, self.ymax)
@@ -634,12 +643,21 @@ def write_geopackage_styles(path: Path, styles: Mapping[str, str]) -> int:
 def layers_from_geopackages(
     project_path: Path,
     packages: Iterable[tuple[Path, str]],
+    *,
+    project_epsg: int | None = None,
 ) -> tuple[list[QgzLayer], QgzExtent | None]:
-    """Create portable QGIS layer entries and a combined extent from GeoPackages."""
+    """Portable native-CRS layers and a CRS-bound combined extent.
+
+    Without an explicit project CRS, the extent uses the first known spatial CRS and the
+    project writer transforms it to its requested CRS. Unknown-CRS layers remain inspectable
+    without contributing coordinates to a georeferenced extent.
+    """
 
     import fiona
+    from pyproj import CRS, Transformer
 
     project_path = Path(project_path)
+    extent_crs = CRS.from_epsg(project_epsg) if project_epsg is not None else None
     layers: list[QgzLayer] = []
     bounds: list[tuple[float, float, float, float]] = []
     used_names: set[str] = set()
@@ -659,7 +677,14 @@ def layers_from_geopackages(
                 continue
             with fiona.open(package, layer=layer_name) as source:
                 geometry = _qgis_geometry(source.schema.get("geometry", ""))
-                if len(source) > 0 and geometry != "None":
+                native_crs = (
+                    CRS.from_user_input(source.crs_wkt or source.crs)
+                    if source.crs_wkt or source.crs
+                    else None
+                )
+                if native_crs is not None and "undefined" in native_crs.name.casefold():
+                    native_crs = None
+                if len(source) > 0 and geometry != "None" and native_crs is not None:
                     try:
                         source_bounds = source.bounds
                     except fiona.errors.DriverError:
@@ -672,6 +697,12 @@ def layers_from_geopackages(
                             and layer_bounds[2] > layer_bounds[0]
                             and layer_bounds[3] > layer_bounds[1]
                         ):
+                            if extent_crs is None:
+                                extent_crs = native_crs
+                            if not native_crs.equals(extent_crs):
+                                layer_bounds = Transformer.from_crs(
+                                    native_crs, extent_crs, always_xy=True
+                                ).transform_bounds(*layer_bounds, densify_pts=21, errcheck=True)
                             bounds.append(layer_bounds)
             display_name = layer_name.replace("_", " ").title()
             if display_name in used_names:
@@ -694,6 +725,9 @@ def layers_from_geopackages(
                     geometry,
                     symbol=symbol,
                     group=group,
+                    epsg=native_crs.to_epsg() if native_crs is not None else None,
+                    crs_wkt=native_crs.to_wkt() if native_crs is not None else None,
+                    crs_unknown=native_crs is None,
                 )
             )
     extent = None
@@ -703,6 +737,7 @@ def layers_from_geopackages(
             min(item[1] for item in bounds),
             max(item[2] for item in bounds),
             max(item[3] for item in bounds),
+            crs_wkt=extent_crs.to_wkt() if extent_crs is not None else None,
         )
     return layers, extent
 
@@ -729,17 +764,19 @@ def _layer_id(name: str) -> str:
     return f"{name}_{_LAYER_ID_SUFFIX}"
 
 
-def _srs_element(epsg: int) -> ET.Element:
+def _srs_element(definition: int | str) -> ET.Element:
     """Full spatialrefsys block - QGIS needs the WKT/proj4 definition to reconstruct
     the CRS on load (authid alone reads back as an invalid/empty CRS)."""
     from pyproj import CRS as PyCRS
 
-    crs = PyCRS.from_epsg(epsg)
+    crs = PyCRS.from_user_input(definition)
+    authority = crs.to_authority()
+    epsg = crs.to_epsg()
     srs = ET.Element("spatialrefsys", {"nativeFormat": "Wkt"})
     ET.SubElement(srs, "wkt").text = crs.to_wkt()
     ET.SubElement(srs, "proj4").text = crs.to_proj4()
-    ET.SubElement(srs, "srid").text = str(epsg)
-    ET.SubElement(srs, "authid").text = f"EPSG:{epsg}"
+    ET.SubElement(srs, "srid").text = str(epsg or 0)
+    ET.SubElement(srs, "authid").text = ":".join(authority) if authority else ""
     ET.SubElement(srs, "description").text = crs.name
     ET.SubElement(srs, "geographicflag").text = "true" if crs.is_geographic else "false"
     return srs
@@ -1245,6 +1282,21 @@ def write_layered_qgz(
     """
     if not math.isfinite(terrain_offset_m):
         raise ValueError("QGIS 3D terrain offset must be finite")
+    from pyproj import CRS, Transformer
+
+    target_crs = CRS.from_epsg(epsg)
+    if initial_extent is not None and initial_extent.crs_wkt:
+        source_crs = CRS.from_wkt(initial_extent.crs_wkt)
+        if not source_crs.equals(target_crs):
+            bounds = Transformer.from_crs(source_crs, target_crs, always_xy=True).transform_bounds(
+                initial_extent.xmin,
+                initial_extent.ymin,
+                initial_extent.xmax,
+                initial_extent.ymax,
+                densify_pts=21,
+                errcheck=True,
+            )
+            initial_extent = QgzExtent(*bounds, crs_wkt=target_crs.to_wkt())
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1264,7 +1316,22 @@ def write_layered_qgz(
             "mapcanvas",
             {"name": "theMapCanvas", "annotationsVisible": "1"},
         )
-        ET.SubElement(map_canvas, "units").text = "meters"
+        canvas_units = {
+            "metre": "meters",
+            "kilometre": "km",
+            "foot": "feet",
+            "us survey foot": "feet",
+            "degree": "degrees",
+            "yard": "yd",
+            "mile": "mi",
+            "nautical mile": "nautical miles",
+            "centimetre": "cm",
+            "millimetre": "mm",
+            "inch": "in",
+        }
+        ET.SubElement(map_canvas, "units").text = canvas_units.get(
+            target_crs.axis_info[0].unit_name.casefold(), "<unknown>"
+        )
         extent = ET.SubElement(map_canvas, "extent")
         ET.SubElement(extent, "xmin").text = str(initial_extent.xmin)
         ET.SubElement(extent, "ymin").text = str(initial_extent.ymin)
@@ -1384,7 +1451,10 @@ def write_layered_qgz(
             ET.SubElement(maplayer, "subsetString").text = lyr.subset_string
         ET.SubElement(maplayer, "readOnly").text = "1" if lyr.read_only else "0"
         srs = ET.SubElement(maplayer, "srs")
-        srs.append(_srs_element(lyr.epsg or epsg))
+        if lyr.crs_unknown:
+            srs.append(ET.Element("spatialrefsys", {"nativeFormat": "Wkt"}))
+        else:
+            srs.append(_srs_element(lyr.epsg or lyr.crs_wkt or epsg))
         ET.SubElement(maplayer, "provider", {"encoding": "UTF-8"}).text = lyr.provider
         if lyr.point_3d_style is not None:
             if lyr.provider in RASTER_PROVIDERS or geometry_attr != "Point":

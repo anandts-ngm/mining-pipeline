@@ -25,6 +25,7 @@ from mining_pipeline.core.spatial.vector_io import to_target_crs
 
 __all__ = [
     "TargetScene",
+    "PreviewExtent",
     "preview_drape",
     "terrain_sampler",
     "write_preview_mosaic",
@@ -85,11 +86,30 @@ def _master_for(preview: Path, masters: dict[str, Path]) -> Path | None:
     return masters.get(stem)
 
 
-def preview_drape(preview_dir: Path, master_dir: Path, *, long_edge: int = DRAPE_LONG_EDGE):
+class PreviewExtent(tuple):
+    """Four coordinates with their master CRS, retaining ordinary tuple compatibility."""
+
+    crs_wkt: str
+
+    def __new__(cls, bounds, *, crs_wkt: str):
+        value = super().__new__(cls, bounds)
+        value.crs_wkt = crs_wkt
+        return value
+
+
+def preview_drape(
+    preview_dir: Path,
+    master_dir: Path,
+    *,
+    long_edge: int = DRAPE_LONG_EDGE,
+    target_epsg: int | None = None,
+):
     """One RGB drape over every block, built from the lightweight previews.
 
     Returns ``(rgb, extent, skipped)`` ready for the scene, or ``None`` when nothing could be
-    placed. A
+    placed. The extent retains its native CRS. A requested target must match the masters;
+    reprojection and rotated-grid placement require the georeferenced source imagery instead
+    of an axis-aligned JPEG placement. A
     preview whose aspect ratio disagrees with its master is skipped rather than stretched onto
     ground it does not cover.
     """
@@ -98,6 +118,9 @@ def preview_drape(preview_dir: Path, master_dir: Path, *, long_edge: int = DRAPE
     import rasterio
     from PIL import Image
 
+    if long_edge < 1:
+        raise ValueError("preview long_edge must be positive")
+    requested_crs = rasterio.crs.CRS.from_epsg(target_epsg) if target_epsg is not None else None
     previews = sorted(Path(preview_dir).glob("*_preview.jpg"))
     masters = {
         path.stem.replace("_ORTHO_MASTER", ""): path
@@ -108,12 +131,33 @@ def preview_drape(preview_dir: Path, master_dir: Path, *, long_edge: int = DRAPE
 
     placements: list[tuple[Path, tuple[float, ...]]] = []
     skipped: list[str] = []
+    native_crs = None
     for preview in previews:
         master = _master_for(preview, masters)
         if master is None:
             skipped.append(preview.name)
             continue
         with rasterio.open(master) as source:
+            if source.crs is None:
+                raise ValueError(f"preview master has unknown CRS: {master}")
+            if requested_crs is not None and source.crs != requested_crs:
+                raise ValueError(
+                    f"preview master CRS {source.crs} differs from requested {requested_crs}: {master}"
+                )
+            if native_crs is not None and source.crs != native_crs:
+                raise ValueError(
+                    f"preview masters have mixed CRS; explicit reprojection is required: {master}"
+                )
+            native_crs = source.crs
+            if (
+                source.transform.b != 0
+                or source.transform.d != 0
+                or source.transform.a <= 0
+                or source.transform.e >= 0
+            ):
+                raise ValueError(
+                    f"preview placement requires north-up georeferencing; rotated or flipped master: {master}"
+                )
             bounds = tuple(float(v) for v in source.bounds)
             master_aspect = source.width / source.height
         with Image.open(preview) as image:
@@ -158,7 +202,9 @@ def preview_drape(preview_dir: Path, master_dir: Path, *, long_edge: int = DRAPE
         paintable = (window.sum(axis=2) == 0) & ~_is_background(source)
         window[paintable] = source[paintable]
 
-    return canvas, (xmin, ymin, xmax, ymax), tuple(sorted(skipped))
+    assert native_crs is not None
+    extent = PreviewExtent((xmin, ymin, xmax, ymax), crs_wkt=native_crs.to_wkt())
+    return canvas, extent, tuple(sorted(skipped))
 
 
 class DisplayTerrainSampler:
@@ -377,17 +423,25 @@ def write_preview_mosaic(
 
     import numpy as np
     import rasterio
+    from pyproj import CRS
     from rasterio.enums import Resampling
     from rasterio.transform import from_origin
 
+    target_crs = CRS.from_epsg(target_epsg)
+    if not target_crs.is_projected or any(
+        axis.unit_conversion_factor != 1 for axis in target_crs.axis_info[:2]
+    ):
+        raise ValueError("preview mosaic cell_m requires a projected CRS with metre axes")
+    if not np.isfinite(cell_m) or cell_m <= 0:
+        raise ValueError("preview mosaic cell_m must be finite and positive")
     preview_dir, master_dir = Path(preview_dir), Path(master_dir)
     # One pixel per cell across the longest side, so the drape is built at the asked resolution.
-    probe = preview_drape(preview_dir, master_dir, long_edge=2)
+    probe = preview_drape(preview_dir, master_dir, long_edge=2, target_epsg=target_epsg)
     if probe is None:
         raise ValueError(f"no preview could be placed from {preview_dir}")
     _probe_rgb, extent, _skipped = probe
     long_edge = max(2, int(round(max(extent[2] - extent[0], extent[3] - extent[1]) / cell_m)))
-    built = preview_drape(preview_dir, master_dir, long_edge=long_edge)
+    built = preview_drape(preview_dir, master_dir, long_edge=long_edge, target_epsg=target_epsg)
     if built is None:
         raise ValueError(f"no preview could be placed from {preview_dir}")
     rgb, extent, _skipped = built
@@ -633,7 +687,6 @@ def write_target_scene(
     from mining_pipeline.core.magnetics import bodies as body_module
 
     output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
 
     body_records = []
     if inversion_dir is not None and Path(inversion_dir).is_dir():
@@ -742,7 +795,7 @@ def write_target_scene(
     drape = None
     skipped: tuple[str, ...] = ()
     if preview_dir is not None and master_dir is not None:
-        built = preview_drape(Path(preview_dir), Path(master_dir))
+        built = preview_drape(Path(preview_dir), Path(master_dir), target_epsg=target_epsg)
         if built is not None:
             rgb, extent, skipped = built
             drape = (rgb, extent)
@@ -789,6 +842,7 @@ def write_target_scene(
     if not np.isfinite(elevation):
         elevation = 0.0
 
+    output_dir.mkdir(parents=True, exist_ok=True)
     path = body_module.write_scene_html(
         output_dir,
         prefix,
