@@ -30,6 +30,7 @@ import numpy as np
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.directory_transaction import destination_lock
+from mining_pipeline.core.datasets.fingerprints import sha256_bytes, sha256_file
 
 __all__ = ["FilledBands", "bands_from_grid", "write_filled_bands"]
 
@@ -150,6 +151,20 @@ def bands_from_grid(
     )
 
 
+def _reject_sqlite_journals(path: Path) -> None:
+    journals = [
+        str(member)
+        for database in dict.fromkeys((path.absolute(), path.resolve()))
+        for suffix in ("-wal", "-shm", "-journal")
+        if (member := database.with_name(database.name + suffix)).exists()
+    ]
+    if journals:
+        raise ValueError(
+            "SQLite journal sidecars prevent filled-band publication; close database clients "
+            f"and resolve their journals first: {', '.join(journals)}"
+        )
+
+
 def write_filled_bands(
     bands: FilledBands,
     gpkg: Path,
@@ -217,14 +232,17 @@ def write_filled_bands(
         TemporaryDirectory(dir=gpkg.parent, prefix=".filled-bands-") as temporary,
     ):
         staged = Path(temporary) / gpkg.name
+        _reject_sqlite_journals(gpkg)
+        source_hash = None
         if gpkg.exists():
-            original = sqlite3.connect(gpkg.resolve().as_uri() + "?mode=ro", uri=True)
-            replacement = sqlite3.connect(staged)
-            try:
-                original.backup(replacement)
-            finally:
-                replacement.close()
-                original.close()
+            source_hash = sha256_file(gpkg)
+            original = gpkg.read_bytes()
+            _reject_sqlite_journals(gpkg)
+            if sha256_bytes(original) != source_hash or sha256_file(gpkg) != source_hash:
+                raise ValueError("filled-band destination changed during snapshot capture")
+            # Opening a WAL-mode source can create sidecars even for a read-only connection.
+            atomic_bytes(staged, original)
+            del original
         frame.to_file(staged, layer=layer, driver="GPKG")
         qgis_project.write_geopackage_styles(staged, {layer: document})
         import geopandas as gpd
@@ -249,5 +267,10 @@ def write_filled_bands(
                 raise ValueError("staged filled bands have no matching default style")
         finally:
             connection.close()
+        _reject_sqlite_journals(staged)
+        current_hash = sha256_file(gpkg) if gpkg.exists() else None
+        _reject_sqlite_journals(gpkg)
+        if current_hash != source_hash:
+            raise ValueError("filled-band destination changed before publication")
         atomic_bytes(gpkg, staged.read_bytes())
     return gpkg
