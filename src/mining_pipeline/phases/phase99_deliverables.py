@@ -509,6 +509,7 @@ class Phase99Deliverables(Phase):
         import pandas as pd
 
         files = [*self._collected, *self._generated_records(root, generated)]
+        from mining_pipeline.engine.storage.run_storage import RunStorageError
         from mining_pipeline.phases.delivery_sources import (
             lineage_tables,
             preserved_file_lineage,
@@ -528,6 +529,25 @@ class Phase99Deliverables(Phase):
                 assert refresh_lineage is not None
                 lineage = refresh_lineage
             source_run_id = origin.get("source_run_id", lineage.source_run_id)
+            if origin.get(
+                "source_origin"
+            ) == "pipeline-output" and lineage.source_manifest_state in {
+                "completed",
+                "in_progress_snapshot",
+            }:
+                matches = [
+                    artifact
+                    for artifact in ctx.output_artifacts_for(item.source_phase)
+                    if f"{source_run_id}/{artifact.path}" == origin["source_artifact_path"]
+                ]
+                if (
+                    len(matches) != 1
+                    or matches[0].sha256 != origin["source_sha256"]
+                    or matches[0].size_bytes != origin["source_size_bytes"]
+                ):
+                    raise RunStorageError(
+                        "preserved source origin contradicts its verified producing artifact"
+                    )
             source_path = item.source_path.resolve()
             if source_path not in source_hashes:
                 source_hashes[source_path] = origin.get(
@@ -535,7 +555,10 @@ class Phase99Deliverables(Phase):
                 ) or deliverables.sha256_of(item.source_path)
             source_hash = source_hashes[source_path]
             artifact_path = str(item.source_path)
-            if lineage.source_manifest_state in {"completed", "in_progress_snapshot"}:
+            if not origin and lineage.source_manifest_state in {
+                "completed",
+                "in_progress_snapshot",
+            }:
                 artifact_path = item.source_path.relative_to(
                     ctx.config.runs_root / lineage.source_run_id
                 ).as_posix()

@@ -5,6 +5,7 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -215,6 +216,13 @@ class _LineageResolver:
                     )
                 manifest_state = "completed"
             else:
+                if data.get("finished_at") != "":
+                    raise ValueError(
+                        "current producing run completion declaration must be an explicit empty string"
+                    )
+                started = datetime.fromisoformat(data["started_at"])
+                if started.tzinfo is None or started.utcoffset() is None:
+                    raise ValueError("current producing run chronology must be timezone-aware")
                 if (
                     data.get("manifest_format_version") != "3.0.0"
                     or data.get("run_layout_version") != RUN_LAYOUT_VERSION

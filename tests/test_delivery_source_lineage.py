@@ -267,6 +267,114 @@ def test_phase99_missing_manifest_keeps_selected_run_as_declared_only(project, m
     assert pd.isna(row.source_manifest_sha256)
 
 
+@pytest.mark.parametrize("finished_at", [None, "absent"])
+def test_phase99_rejects_missing_or_null_current_completion_declaration(
+    project, monkeypatch, finished_at
+):
+    config, register, _ = project
+    root, artifacts, manifest, _ = _producer(config, "packaging-run", "10")
+    data = json.loads(manifest.read_text(encoding="utf8"))
+    if finished_at == "absent":
+        data.pop("finished_at")
+    else:
+        data["finished_at"] = finished_at
+    manifest.write_text(json.dumps(data), encoding="utf8")
+    with pytest.raises(RunStorageError, match="completion|chronology"):
+        _package(
+            config, register, {"10": root}, {"10": artifacts}, {"10": "packaging-run"}, monkeypatch
+        )
+
+
+def test_phase99_preserved_drone_paths_do_not_claim_to_live_inside_the_terrain_run(
+    project, monkeypatch
+):
+    from datetime import datetime
+
+    from mining_pipeline.engine.publication import results_imagery
+    from mining_pipeline.engine.publication.results_view import (
+        RESULTS_SUMMARY_NAME,
+        ResultsFile,
+        ResultsPhase,
+        ResultsViewManifest,
+    )
+    from tests.test_results_imagery import RUN, _fixture, _image
+
+    config, register, work = project
+    original = work / "original-view"
+    view = _fixture(original)
+    extra = {
+        path.relative_to(original / "05_drone_lidar").as_posix(): path.read_bytes()
+        for path in (original / "05_drone_lidar").rglob("*")
+        if path.is_file()
+    }
+    root, artifacts, manifest, _ = _producer(config, RUN, "05", extra_files=extra)
+    product = root / "Products/Evidence_v01.gpkg"
+    view_product = original / "05_drone_lidar/Products/Evidence_v01.gpkg"
+    view_product.parent.mkdir()
+    view_product.write_bytes(product.read_bytes())
+    retained = tuple(
+        ResultsFile.model_validate(
+            {
+                **file.model_dump(),
+                "source_path": f"{RUN}/phases/05/{Path(file.path).relative_to('05_drone_lidar').as_posix()}",
+            }
+        )
+        for file in view.files
+    )
+    files = tuple(
+        sorted(
+            (
+                *retained,
+                ResultsFile(
+                    phase_id="05",
+                    origin="pipeline-output",
+                    source_run_id=RUN,
+                    path="05_drone_lidar/Products/Evidence_v01.gpkg",
+                    sha256=sha256_file(product),
+                    size_bytes=product.stat().st_size,
+                    source_path=f"{RUN}/phases/05/Products/Evidence_v01.gpkg",
+                    source_sha256=sha256_file(product),
+                    source_size_bytes=product.stat().st_size,
+                ),
+            ),
+            key=lambda file: file.path,
+        )
+    )
+    values = view.model_dump(mode="python", exclude={"view_id"})
+    values.update(
+        files=files,
+        source_run_manifest_sha256=sha256_file(manifest),
+        source_finished_at=datetime.fromisoformat("2026-10-07T00:00:00+00:00"),
+        phases=(
+            ResultsPhase.model_validate(
+                {**view.phases[0].model_dump(), "output_count": len(files)}
+            ),
+        ),
+    )
+    (original / RESULTS_SUMMARY_NAME).write_text(
+        ResultsViewManifest.create(**values).model_dump_json(), encoding="utf8"
+    )
+    refreshed = results_imagery.prepare_refresh(
+        original,
+        work / "refresh-archive",
+        {"L": _image(work / "preview.tif", resolution=0.5)},
+        target_epsg=32647,
+    )
+    config.paths.phase99_drone_results_source = refreshed
+    sheets, _ = _package(
+        config, register, {"05": root}, {"05": artifacts}, {"05": RUN}, monkeypatch
+    )
+    rows = sheets["metadata_register"]
+    dtm = rows.loc[rows.source_location.str.endswith("DTM.tif")].iloc[0]
+    assert not Path(dtm.source_location).is_relative_to(config.runs_root / RUN)
+    assert dtm.source_run_id == RUN
+    assert dtm.source_manifest_sha256 == sha256_file(manifest)
+    assert dtm.source_artifact_path == f"{RUN}/phases/05/data/DTM.tif"
+    assert dtm.processor == f"mining-pipeline producing run {RUN}"
+    refresh_rows = rows.loc[rows.source_origin.eq("imagery-refresh")]
+    assert refresh_rows.source_run_id.isna().all()
+
+
 @pytest.mark.parametrize("contradiction", ["suffix", "source-hash", "unsupported-transform"])
 def test_phase99_rejects_contradictory_refresh_origin(project, monkeypatch, contradiction):
     from mining_pipeline.engine.publication import results_imagery
