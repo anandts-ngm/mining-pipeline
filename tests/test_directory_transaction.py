@@ -76,3 +76,68 @@ def test_a_second_writer_cannot_replace_a_locked_destination(tmp_path):
     assert (destination / "a").read_text() == "old a"
     transaction.install_directory(staging, destination, lambda path: None)
     assert (destination / "a").read_text() == "new a"
+
+
+@pytest.mark.parametrize("allow_recovery", [False, True])
+def test_recovery_validation_holds_lock_and_precedes_mutation(
+    tmp_path, monkeypatch, allow_recovery
+):
+    destination, staging = _directories(tmp_path)
+
+    def reject_installed(path):
+        if path == destination:
+            raise ValueError("leave an interrupted replacement")
+
+    def interrupted_recovery(*_args):
+        raise PermissionError("recovery unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(transaction, "_recover", interrupted_recovery)
+        with pytest.raises(transaction.DirectoryTransactionError, match="recoverable"):
+            transaction.install_directory(staging, destination, reject_installed)
+    journal = transaction._journal_path(destination)
+    held = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    (fresh / "result").write_text("verified new result")
+    events = []
+
+    def validate_recovery(path):
+        assert path == destination and journal.exists()
+        with (
+            pytest.raises(transaction.DirectoryTransactionError, match="another writer"),
+            transaction.destination_lock(path),
+        ):
+            pytest.fail("recovery validation must run while the destination is locked")
+        events.append("recovery validation")
+        if not allow_recovery:
+            raise ValueError("unowned pending transaction")
+
+    def validate_destination(path):
+        assert not journal.exists()
+        assert (path / "a").read_text() == "old a"
+        events.append("destination validation")
+
+    if allow_recovery:
+        transaction.install_directory(
+            fresh,
+            destination,
+            lambda _path: None,
+            validate_recovery=validate_recovery,
+            validate_destination=validate_destination,
+        )
+        assert events == ["recovery validation", "destination validation"]
+        assert (destination / "result").read_text() == "verified new result"
+    else:
+        with pytest.raises(ValueError, match="unowned"):
+            transaction.install_directory(
+                fresh,
+                destination,
+                lambda _path: None,
+                validate_recovery=validate_recovery,
+                validate_destination=validate_destination,
+            )
+        assert events == ["recovery validation"]
+        for path, original in held.items():
+            assert path.is_file() and path.read_bytes() == original
+        assert (fresh / "result").read_text() == "verified new result"

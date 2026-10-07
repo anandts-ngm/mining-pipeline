@@ -596,8 +596,19 @@ def _validate_recovery_ownership(root: Path, sources: Sequence[Path]) -> None:
         marker = generation / _MARKER
         if marker.is_symlink() or marker.is_junction():
             raise ValueError("licence recovery ownership marker is linked")
-        if marker.is_file():
+    if backup.exists():
+        if not backup.is_dir():
+            raise ValueError("licence recovery backup is not a directory")
+        if any(backup.iterdir()):
+            # The current generation cannot establish ownership of a different backup.
+            # An early interrupted move without a marker stays recoverable for inspection.
+            if not (backup / _MARKER).is_file():
+                raise ValueError(
+                    "licence recovery backup ownership is unproved; preserve it for review"
+                )
             return
+    if (root / _MARKER).is_file():
+        return
     if any(
         generation.exists() and (not generation.is_dir() or any(generation.iterdir()))
         for generation in (root, backup)
@@ -739,7 +750,15 @@ def build_licence_view(
                     raise ValueError("licence delivery changed while replacement was staged")
 
             install_attempted = True
-            install_directory(staging, root, _verify_delivery, validate_destination=unchanged)
+            install_directory(
+                staging,
+                root,
+                _verify_delivery,
+                validate_destination=unchanged,
+                validate_recovery=lambda destination: _validate_recovery_ownership(
+                    destination, sources
+                ),
+            )
             publication_status = "published"
         except Exception as error:
             attempt = root.parent / f".{root.name}.failed-{uuid4().hex}"

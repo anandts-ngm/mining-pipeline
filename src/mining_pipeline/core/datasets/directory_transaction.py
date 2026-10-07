@@ -181,11 +181,14 @@ def install_directory(
     *,
     contents_only: bool = False,
     validate_destination: Callable[[Path], object] | None = None,
+    validate_recovery: Callable[[Path], object] | None = None,
 ) -> None:
     """Verify, install, verify again, then retire the previous version.
 
     The journal precedes each destructive transition. Recovery preserves partial replacements
     separately because another application may have written to them before a failure.
+    A product's recovery validator runs under the destination lock before an existing
+    journal can move or retire any generation.
     """
     staging, destination = _safe(staging), _safe(destination)
     if (
@@ -199,6 +202,8 @@ def install_directory(
     with destination_lock(destination):
         journal = _journal_path(destination)
         if journal.exists():
+            if validate_recovery is not None:
+                validate_recovery(destination)
             _recover(destination, journal)
         if validate_destination is not None:
             validate_destination(destination)

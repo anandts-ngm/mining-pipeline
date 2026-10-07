@@ -319,6 +319,40 @@ def test_first_healthy_retry_completes_after_pending_recovery(
     assert not list(tmp_path.glob(".tx-*.json"))
 
 
+def test_healthy_retry_recovers_owned_first_install_into_empty_destination(
+    source, tmp_path, monkeypatch
+):
+    from mining_pipeline.core.datasets import directory_transaction
+
+    destination = tmp_path / "delivery"
+    destination.mkdir()
+    original_verify = licence_view._verify_delivery
+
+    def reject_installed(root):
+        original_verify(root)
+        if root == destination:
+            raise ValueError("fixture interrupts the first owned installation")
+
+    def deny_recovery(*_args):
+        raise PermissionError("fixture leaves the first owned recovery pending")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(licence_view, "_verify_delivery", reject_installed)
+        patch.setattr(directory_transaction, "_recover", deny_recovery)
+        with pytest.raises(licence_view.LicenceDeliveryError):
+            _build(source, destination)
+    journal = directory_transaction._journal_path(destination)
+    backup = tmp_path / json.loads(journal.read_text())["backup"]
+    assert backup.is_dir() and not list(backup.iterdir())
+    assert (destination / ".licence-view").is_file()
+
+    view = _build(source, destination)
+
+    original_verify(view.root)
+    assert next(view.root.rglob("kept.csv")).read_bytes() == (source / "kept.csv").read_bytes()
+    assert not journal.exists()
+
+
 def test_pending_unrelated_transaction_is_not_recovered_by_licence_delivery(
     source, tmp_path, monkeypatch
 ):
@@ -392,6 +426,93 @@ def test_locked_stage_cleanup_does_not_turn_committed_delivery_into_failure(
         assert Path(payload["staging_directory"]).exists()
     else:
         assert not list(tmp_path.glob(".licence-stage-*"))
+
+
+def test_foreign_pending_transaction_created_during_staging_is_preserved(
+    source, tmp_path, monkeypatch
+):
+    from mining_pipeline.core.datasets import directory_transaction
+
+    destination = tmp_path / "delivery"
+    original_build = licence_view._build_staged
+    held = {}
+
+    def create_foreign_transaction(**kwargs):
+        product = original_build(**kwargs)
+        destination.mkdir()
+        (destination / "original.bin").write_bytes(b"other workflow original")
+        foreign_stage = tmp_path / "other-workflow-stage"
+        foreign_stage.mkdir()
+        (foreign_stage / "replacement.bin").write_bytes(b"other workflow replacement")
+
+        def reject_installed(root):
+            if root == destination:
+                raise ValueError("fixture rejects foreign replacement during licence staging")
+
+        def deny_recovery(*args, **kwargs):
+            raise PermissionError(13, "fixture leaves foreign recovery pending")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(directory_transaction, "_recover", deny_recovery)
+            with pytest.raises(directory_transaction.DirectoryTransactionError):
+                directory_transaction.install_directory(
+                    foreign_stage, destination, reject_installed
+                )
+        journal = directory_transaction._journal_path(destination)
+        backup = tmp_path / json.loads(journal.read_text())["backup"]
+        held.update({path: path.read_bytes() for path in destination.rglob("*") if path.is_file()})
+        held.update({path: path.read_bytes() for path in backup.rglob("*") if path.is_file()})
+        held[journal] = journal.read_bytes()
+        return product
+
+    monkeypatch.setattr(licence_view, "_build_staged", create_foreign_transaction)
+    with pytest.raises(licence_view.LicenceDeliveryError):
+        _build(source, destination)
+
+    assert held
+    for path, original in held.items():
+        assert path.is_file(), f"Foreign transaction member was moved or removed: {path}"
+        assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("state", ["prepared", "committed"])
+def test_owned_destination_does_not_authorize_unowned_recovery_backup(source, tmp_path, state):
+    from mining_pipeline.core.datasets import directory_transaction
+
+    destination = tmp_path / "delivery"
+    destination.mkdir()
+    (destination / ".licence-view").write_text("owned current generation")
+    (destination / "current.bin").write_bytes(b"preserve current generation")
+    backup = tmp_path / ".tx-backup-other-workflow"
+    backup.mkdir()
+    (backup / "foreign.bin").write_bytes(b"preserve foreign generation")
+    journal = directory_transaction._journal_path(destination)
+    journal.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "destination": destination.name,
+                "backup": backup.name,
+                "mode": "swap",
+                "state": state,
+                "had_destination": True,
+                "install_started": True,
+                "install_entries": [],
+            }
+        )
+    )
+    held = {
+        path: path.read_bytes()
+        for generation in (destination, backup)
+        for path in generation.rglob("*")
+        if path.is_file()
+    }
+    held[journal] = journal.read_bytes()
+    with pytest.raises(licence_view.LicenceDeliveryError):
+        _build(source, destination)
+    for path, original in held.items():
+        assert path.is_file(), f"Unowned recovery moved or removed: {path}"
+        assert path.read_bytes() == original
 
 
 @pytest.mark.parametrize("scope", ["area", "licence"])
