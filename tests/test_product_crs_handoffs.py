@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import sqlite3
 import zipfile
 from xml.etree import ElementTree as ET
 
@@ -12,6 +13,7 @@ import pytest
 import rasterio
 from PIL import Image
 from pyproj import CRS
+from pyproj.exceptions import ProjError
 from rasterio.transform import Affine, from_origin
 
 from mining_pipeline.products import qgis_project, target_scene
@@ -148,9 +150,66 @@ def test_public_custom_crs_is_preserved_as_wkt(tmp_path):
     assert document.findtext("projectlayers/maplayer/srs/spatialrefsys/authid") != "EPSG:32646"
 
 
+@pytest.mark.parametrize("name", ["Undefined Mine Grid", "Mine Undefined Local Grid"])
+def test_public_defined_crs_with_undefined_name_retains_native_definition(tmp_path, name):
+    custom = CRS.from_proj4(
+        "+proj=tmerc +lat_0=0 +lon_0=93.123 +k=0.9996 +x_0=500000 +y_0=0 +ellps=WGS84 +units=m +no_defs"
+    )
+    custom = CRS.from_wkt(custom.to_wkt().replace('PROJCRS["unknown"', f'PROJCRS["{name}"', 1))
+    assert custom.name == name and custom.to_epsg() is None
+    source = tmp_path / "defined.gpkg"
+    _polygon_package(
+        source,
+        crs=custom,
+        coordinates=[(500000, 5094000), (500100, 5094000), (500100, 5094100), (500000, 5094100)],
+    )
+    connection = sqlite3.connect(source)
+    try:
+        declaration = connection.execute(
+            "SELECT s.srs_id, s.definition FROM gpkg_geometry_columns g "
+            "JOIN gpkg_spatial_ref_sys s ON s.srs_id=g.srs_id WHERE g.table_name='boundary'"
+        ).fetchone()
+    finally:
+        connection.close()
+    assert declaration is not None and declaration[0] not in (0, -1)
+    assert CRS.from_wkt(declaration[1]).equals(custom)
+
+    project = tmp_path / "defined.qgz"
+    layers, extent = qgis_project.layers_from_geopackages(project, ((source, "Observed"),))
+    assert len(layers) == 1 and not layers[0].crs_unknown
+    assert layers[0].crs_wkt is not None and CRS.from_wkt(layers[0].crs_wkt).equals(custom)
+    assert extent is not None
+    assert (extent.xmin, extent.ymin, extent.xmax, extent.ymax) == (
+        500000,
+        5094000,
+        500100,
+        5094100,
+    )
+    qgis_project.write_layered_qgz(
+        project,
+        epsg=32646,
+        title="Defined custom coordinates",
+        layers=layers,
+        initial_extent=extent,
+    )
+    native = _xml(project).findtext("projectlayers/maplayer/srs/spatialrefsys/wkt")
+    assert native is not None and CRS.from_wkt(native).equals(custom)
+
+
 def test_unknown_geopackage_crs_is_not_fabricated_from_project_crs(tmp_path):
     source = tmp_path / "unknown.gpkg"
     _polygon_package(source, crs=None, coordinates=[(0, 0), (10, 0), (10, 10), (0, 10)])
+    connection = sqlite3.connect(source)
+    try:
+        connection.execute("UPDATE gpkg_geometry_columns SET srs_id=0 WHERE table_name='boundary'")
+        connection.execute("UPDATE gpkg_contents SET srs_id=0 WHERE table_name='boundary'")
+        connection.execute(
+            "UPDATE gpkg_spatial_ref_sys SET srs_name='Local coordinates without a georeference' "
+            "WHERE srs_id IN (0, -1)"
+        )
+        connection.commit()
+    finally:
+        connection.close()
     project = tmp_path / "unknown.qgz"
     layers, extent = qgis_project.layers_from_geopackages(project, ((source, "Unknown"),))
     qgis_project.write_layered_qgz(
@@ -159,6 +218,69 @@ def test_unknown_geopackage_crs_is_not_fabricated_from_project_crs(tmp_path):
     document = _xml(project)
     assert not document.findtext("projectlayers/maplayer/srs/spatialrefsys/authid")
     assert extent is None
+
+
+@pytest.mark.parametrize("name", ["Undefined SRS", "Local coordinates without a georeference"])
+def test_public_placeholder_local_crs_is_unknown_without_name_heuristics(tmp_path, name):
+    source = tmp_path / "local_unknown.gpkg"
+    _polygon_package(source, crs=None, coordinates=[(0, 0), (10, 0), (10, 10), (0, 10)])
+    connection = sqlite3.connect(source)
+    try:
+        declaration = connection.execute(
+            "SELECT s.srs_id, s.definition FROM gpkg_geometry_columns g "
+            "JOIN gpkg_spatial_ref_sys s ON s.srs_id=g.srs_id WHERE g.table_name='boundary'"
+        ).fetchone()
+        assert declaration is not None
+        assert 'UNIT["unknown",0]' in declaration[1]
+        connection.execute(
+            "UPDATE gpkg_spatial_ref_sys SET srs_name=?, definition=? WHERE srs_id=?",
+            (
+                name,
+                declaration[1].replace('LOCAL_CS["Undefined SRS"', f'LOCAL_CS["{name}"'),
+                declaration[0],
+            ),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    project = tmp_path / "local_unknown.qgz"
+    layers, extent = qgis_project.layers_from_geopackages(project, ((source, "Unknown"),))
+    assert len(layers) == 1 and layers[0].crs_unknown and layers[0].crs_wkt is None
+    assert extent is None
+    qgis_project.write_layered_qgz(
+        project, epsg=32646, title="Unknown local coordinates", layers=layers, initial_extent=extent
+    )
+    assert not _xml(project).findtext("projectlayers/maplayer/srs/spatialrefsys/authid")
+
+
+def test_public_defined_engineering_crs_retains_metres_and_rejects_unknown_transform(tmp_path):
+    custom = CRS.from_wkt(
+        'LOCAL_CS["Undefined Mine Grid",LOCAL_DATUM["Mine survey datum",32767],'
+        'UNIT["metre",1],AXIS["Easting",EAST],AXIS["Northing",NORTH]]'
+    )
+    source = tmp_path / "engineering.gpkg"
+    _polygon_package(
+        source, crs=custom, coordinates=[(100, 200), (110, 200), (110, 210), (100, 210)]
+    )
+    project = tmp_path / "engineering.qgz"
+    original = b"previous delivery must survive an undefined transform"
+    project.write_bytes(original)
+
+    layers, extent = qgis_project.layers_from_geopackages(project, ((source, "Local survey"),))
+    assert len(layers) == 1 and not layers[0].crs_unknown
+    assert layers[0].crs_wkt is not None and CRS.from_wkt(layers[0].crs_wkt).equals(custom)
+    assert extent is not None
+    assert (extent.xmin, extent.ymin, extent.xmax, extent.ymax) == (100, 200, 110, 210)
+    with pytest.raises(ProjError):
+        qgis_project.write_layered_qgz(
+            project,
+            epsg=32646,
+            title="Unregistered local survey",
+            layers=layers,
+            initial_extent=extent,
+        )
+    assert project.read_bytes() == original
 
 
 def _preview_pair(root, block="block", *, crs="EPSG:32646", transform=None):
@@ -183,7 +305,9 @@ def _preview_pair(root, block="block", *, crs="EPSG:32646", transform=None):
     return previews, masters
 
 
-@pytest.mark.parametrize("mode", ["different_crs", "missing_crs", "rotated", "mixed_crs"])
+@pytest.mark.parametrize(
+    "mode", ["different_crs", "missing_crs", "rotated", "flipped", "mixed_crs"]
+)
 def test_public_preview_mosaic_rejects_unplaceable_master_before_output(tmp_path, mode):
     kwargs = {}
     if mode == "different_crs":
@@ -192,6 +316,8 @@ def test_public_preview_mosaic_rejects_unplaceable_master_before_output(tmp_path
         kwargs = {"crs": None}
     elif mode == "rotated":
         kwargs = {"transform": from_origin(500000, 5094000, 4, 4) * Affine.rotation(17)}
+    elif mode == "flipped":
+        kwargs = {"transform": Affine(-4, 0, 500128, 0, -4, 5094000)}
     previews, masters = _preview_pair(tmp_path, **kwargs)
     if mode == "mixed_crs":
         _preview_pair(tmp_path, "other", crs="EPSG:32647")
@@ -204,6 +330,34 @@ def test_public_preview_mosaic_rejects_unplaceable_master_before_output(tmp_path
             previews, masters, destination, target_epsg=32646, cell_m=4
         )
     assert destination.read_bytes() == original
+
+
+@pytest.mark.parametrize("target_epsg", [None, 32646])
+@pytest.mark.parametrize("bad_kind", ["different_crs", "missing_crs", "rotated", "flipped"])
+def test_public_preview_aspect_mismatch_cannot_bind_retained_crs(tmp_path, target_epsg, bad_kind):
+    kwargs = {}
+    if bad_kind == "different_crs":
+        kwargs = {"crs": "EPSG:4326", "transform": from_origin(92.99, 46.01, 0.000625, 0.000625)}
+    elif bad_kind == "missing_crs":
+        kwargs = {"crs": None}
+    elif bad_kind == "rotated":
+        kwargs = {"transform": from_origin(500000, 5094000, 4, 4) * Affine.rotation(17)}
+    elif bad_kind == "flipped":
+        kwargs = {"transform": Affine(-4, 0, 500128, 0, -4, 5094000)}
+    previews, masters = _preview_pair(tmp_path, "A_bad", **kwargs)
+    Image.new("RGB", (16, 32), (190, 130, 70)).save(previews / "A_bad_preview.jpg")
+    _preview_pair(tmp_path, "B_good")
+    original_sources = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+
+    built = target_scene.preview_drape(previews, masters, long_edge=32, target_epsg=target_epsg)
+
+    assert isinstance(built, tuple) and len(built) == 3
+    rgb, extent, skipped = built
+    assert rgb.shape == (32, 32, 3)
+    assert extent == (500000, 5093872, 500128, 5094000)
+    assert CRS.from_wkt(extent.crs_wkt).to_epsg() == 32646
+    assert skipped == ("A_bad_preview.jpg",)
+    assert all(path.read_bytes() == original for path, original in original_sources.items())
 
 
 def test_public_scene_rejects_degree_drape_before_html_output(tmp_path, monkeypatch):

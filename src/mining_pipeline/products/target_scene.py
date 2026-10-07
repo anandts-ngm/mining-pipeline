@@ -138,6 +138,12 @@ def preview_drape(
             skipped.append(preview.name)
             continue
         with rasterio.open(master) as source:
+            master_aspect = source.width / source.height
+            with Image.open(preview) as image:
+                preview_aspect = image.width / image.height
+            if abs(preview_aspect - master_aspect) / master_aspect > ASPECT_TOLERANCE:
+                skipped.append(preview.name)
+                continue
             if source.crs is None:
                 raise ValueError(f"preview master has unknown CRS: {master}")
             if requested_crs is not None and source.crs != requested_crs:
@@ -148,7 +154,6 @@ def preview_drape(
                 raise ValueError(
                     f"preview masters have mixed CRS; explicit reprojection is required: {master}"
                 )
-            native_crs = source.crs
             if (
                 source.transform.b != 0
                 or source.transform.d != 0
@@ -159,12 +164,7 @@ def preview_drape(
                     f"preview placement requires north-up georeferencing; rotated or flipped master: {master}"
                 )
             bounds = tuple(float(v) for v in source.bounds)
-            master_aspect = source.width / source.height
-        with Image.open(preview) as image:
-            preview_aspect = image.width / image.height
-        if abs(preview_aspect - master_aspect) / master_aspect > ASPECT_TOLERANCE:
-            skipped.append(preview.name)
-            continue
+            native_crs = source.crs
         placements.append((preview, bounds))
     if not placements:
         return None

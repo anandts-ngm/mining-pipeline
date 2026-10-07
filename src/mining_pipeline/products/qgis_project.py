@@ -653,6 +653,8 @@ def layers_from_geopackages(
     without contributing coordinates to a georeferenced extent.
     """
 
+    import sqlite3
+
     import fiona
     from pyproj import CRS, Transformer
 
@@ -672,6 +674,17 @@ def layers_from_geopackages(
     for package_index, (package, group) in enumerate(packages):
         package = Path(package).resolve(strict=True)
         relative = os.path.relpath(package, project_path.parent.resolve()).replace("\\", "/")
+        connection = sqlite3.connect(package.as_uri() + "?mode=ro", uri=True)
+        try:
+            # GeoPackage reserves these identifiers for undefined CRS, regardless of names.
+            undefined_layers = {
+                row[0]
+                for row in connection.execute(
+                    "SELECT table_name FROM gpkg_contents WHERE srs_id IN (0, -1)"
+                )
+            }
+        finally:
+            connection.close()
         for layer_name in fiona.listlayers(package):
             if layer_name == "layer_styles":
                 continue
@@ -679,10 +692,17 @@ def layers_from_geopackages(
                 geometry = _qgis_geometry(source.schema.get("geometry", ""))
                 native_crs = (
                     CRS.from_user_input(source.crs_wkt or source.crs)
-                    if source.crs_wkt or source.crs
+                    if (source.crs_wkt or source.crs) and layer_name not in undefined_layers
                     else None
                 )
-                if native_crs is not None and "undefined" in native_crs.name.casefold():
+                if native_crs is not None and (
+                    not native_crs.axis_info
+                    or any(
+                        not math.isfinite(axis.unit_conversion_factor)
+                        or axis.unit_conversion_factor <= 0
+                        for axis in native_crs.axis_info
+                    )
+                ):
                     native_crs = None
                 if len(source) > 0 and geometry != "None" and native_crs is not None:
                     try:
