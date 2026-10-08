@@ -17,9 +17,17 @@ from mining_pipeline.products.drill_report import (
 )
 
 
+def _model_asset_stem(index, volume):
+    stem = bodies._safe_token(volume.name)[:64] or "Model"
+    return f"{index:02d}_{stem}"
+
+
 def _qualified_model_name(index, volume):
-    stem = bodies._safe_token(volume.name) or "Model"
-    return f"{index:02d}_{stem}_Qualified_Model.vtu"
+    return f"{_model_asset_stem(index, volume)}_Qualified_Model.vtu"
+
+
+def _supported_surface_name(index, volume):
+    return f"{_model_asset_stem(index, volume)}_Supported_Target.ply"
 
 
 def _write_qualified_model(path, volume):
@@ -172,7 +180,7 @@ def write_delivery(
 
     epsg = metadata["epsg"]
     crs = f"EPSG:{epsg}"
-    expected_surfaces = {f"{v.name}_Supported_Target.ply" for v in volumes}
+    expected_surfaces = {_supported_surface_name(index, v) for index, v in enumerate(volumes, 1)}
     for stale in output.glob("*_Supported_Target.ply"):
         if stale.name not in expected_surfaces:
             stale.unlink()
@@ -449,7 +457,7 @@ def write_delivery(
         from mining_pipeline.core.drilling.surfaces import supported_surface
 
         surface = supported_surface(volume)
-        path = output / f"{volume.name}_Supported_Target.ply"
+        path = output / _supported_surface_name(volume_index, volume)
         surface.save(path)
         authority = _write_qualified_model(
             output / _qualified_model_name(volume_index, volume), volume
@@ -513,7 +521,7 @@ def write_delivery(
     import shutil
 
     for index, (name, source_path) in enumerate(context_rasters):
-        target = output / source_path.name
+        target = output / f"Context_Raster_{index + 1:02d}{source_path.suffix}"
         shutil.copy2(source_path, target)
         with rasterio.open(target) as dataset:
             if dataset.crs.to_epsg() != epsg:

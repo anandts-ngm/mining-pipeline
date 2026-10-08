@@ -1,7 +1,9 @@
 import hashlib
 import json
 import math
-from dataclasses import asdict
+from dataclasses import asdict, replace
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
 
 import geopandas as gpd
 import numpy as np
@@ -210,25 +212,133 @@ def delivery(tmp_path):
     output = tmp_path / "output"
     output.mkdir()
 
-    def render(*, previous_profile_artifacts=(), **updates):
+    def render(*, previous_profile_artifacts=(), context_rasters=(), volume_names=(), **updates):
         metadata.update(updates)
+        selected_volumes = [replace(volume, name=name) for name in volume_names] or [volume]
+        selected_profiles = {
+            key: frame.assign(
+                **{
+                    f"{model.name}_{suffix}": frame[f"IP_{suffix}"]
+                    for model in selected_volumes
+                    for suffix in ("value", "supported", "high")
+                }
+            )
+            for key, frame in profiles.items()
+        }
         write_delivery(
             output,
             holes=holes,
             chemistry=chemistry,
-            volumes=[volume],
-            profiles=profiles,
+            volumes=selected_volumes,
+            profiles=selected_profiles,
             metadata=metadata,
             terrain=lambda e, n: np.full_like(e, 900.0),
             terrain_path=terrain_path,
             boundary=boundary,
             ip_lines=lines,
             magnetic_lines=lines,
+            context_rasters=context_rasters,
             previous_profile_artifacts=previous_profile_artifacts,
         )
         return output
 
     return render, chemistry, holes, terrain_path
+
+
+def test_same_basename_context_rasters_keep_their_own_qgis_sources(delivery, tmp_path):
+    render, _, _, _ = delivery
+    inputs = []
+    for index, year in enumerate((2005, 2001, 2004), 1):
+        folder = tmp_path / str(year)
+        folder.mkdir()
+        source_path = folder / "SWIR_AlOH_Proxy.tif"
+        with (
+            rasterio.Env(GDAL_TIFF_INTERNAL_MASK=True),
+            rasterio.open(
+                source_path,
+                "w",
+                driver="GTiff",
+                height=4,
+                width=4,
+                count=2,
+                dtype="float32",
+                crs=32649,
+                transform=from_origin(500000, 5400200, 50, 50),
+                nodata=-9999,
+            ) as source,
+        ):
+            values = np.arange(32, dtype="float32").reshape(2, 4, 4) + index * 100
+            values[0, 0, 0] = 0
+            source.write(values)
+            mask = np.full((4, 4), 255, dtype="uint8")
+            mask[3, 3] = 0
+            source.write_mask(mask)
+            source.scales = (0.1, 0.2)
+            source.offsets = (-0.01, 0.02)
+            source.set_band_description(1, "SWIR AlOH proxy")
+            source.set_band_description(2, "Supporting reflectance")
+            source.set_band_unit(1, "unitless")
+            source.set_band_unit(2, "reflectance")
+            source.update_tags(acquisition_year=str(year), evidence_role="context")
+        inputs.append((f"ASTER {year}", source_path))
+    hashes = {path: hashlib.sha256(path.read_bytes()).hexdigest() for _, path in inputs}
+    output = render(context_rasters=inputs)
+    with ZipFile(output / "Drill_Programme.qgz") as archive:
+        root = ET.fromstring(
+            archive.read(next(n for n in archive.namelist() if n.endswith(".qgs")))
+        )
+    sources = {
+        layer.findtext("layername"): layer.findtext("datasource")
+        for layer in root.findall(".//projectlayers/maplayer")
+    }
+    delivered = [output / str(sources[name]) for name, _ in inputs]
+    assert len(set(delivered)) == len(inputs)
+    for (name, source_path), target in zip(inputs, delivered, strict=True):
+        assert target.parent == output
+        assert target.is_file(), name
+        assert hashlib.sha256(target.read_bytes()).hexdigest() == hashes[source_path]
+        assert hashlib.sha256(source_path.read_bytes()).hexdigest() == hashes[source_path]
+        with rasterio.open(source_path) as source, rasterio.open(target) as result:
+            np.testing.assert_array_equal(result.read(), source.read())
+            np.testing.assert_array_equal(result.read_masks(), source.read_masks())
+            assert result.tags() == source.tags()
+            assert (result.crs, result.transform, result.nodata) == (
+                source.crs,
+                source.transform,
+                source.nodata,
+            )
+            assert (result.scales, result.offsets, result.units, result.descriptions) == (
+                source.scales,
+                source.offsets,
+                source.units,
+                source.descriptions,
+            )
+
+
+def test_model_labels_produce_distinct_windows_safe_surface_and_volume_paths(delivery):
+    import pyvista as pv
+
+    render, _, _, _ = delivery
+    names = ("IP | one", "IP / one")
+    output = render(volume_names=names)
+    document = SceneDocument((output / "Drill_Programme_3D.html").read_text(encoding="utf8"))
+    scene = json.loads(document.text[document.start : document.end])
+    assert len(scene["bodies"]) == len(names)
+    surface_paths = list(output.glob("*_Supported_Target.ply"))
+    assert len(set(surface_paths)) == len(names)
+    native_paths = [output / body["authoritative_vtu"]["path"] for body in scene["bodies"]]
+    assert len(set(native_paths)) == len(names)
+    for path in surface_paths + native_paths:
+        assert path.parent == output
+        assert not any(character in path.name for character in '<>:"/\\|?*')
+        assert path.is_file()
+    for path in native_paths:
+        native = pv.read(path)
+        np.testing.assert_array_equal(native["chargeability_mv_v"], np.full(8, 20.0))
+        assert (
+            json.loads(str(native.field_data["scientific_metadata_json"][0]))["vertical_datum"]
+            == "unknown"
+        )
 
 
 def test_delivered_terrain_crop_keeps_clipped_pixel_origin(delivery):
