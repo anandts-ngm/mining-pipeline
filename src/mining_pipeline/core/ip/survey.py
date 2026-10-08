@@ -491,14 +491,14 @@ def read_readings(delivery: IpLineDelivery) -> pd.DataFrame:
 
     if delivery.readings is None:
         return pd.DataFrame(
-            columns=[
-                "line_id",
-                "x_m",
-                "plot_elevation_m",
-                "resistivity_ohm_m",
-                "conductivity_s_m",
-                "chargeability_mv_v",
-            ]
+            {
+                "line_id": pd.Series(dtype="object"),
+                "x_m": pd.Series(dtype="float64"),
+                "plot_elevation_m": pd.Series(dtype="float64"),
+                "resistivity_ohm_m": pd.Series(dtype="float64"),
+                "conductivity_s_m": pd.Series(dtype="float64"),
+                "chargeability_mv_v": pd.Series(dtype="float64"),
+            }
         )
     table = pd.read_excel(delivery.readings, header=0)
     columns = {str(c).strip().casefold(): c for c in table.columns}
