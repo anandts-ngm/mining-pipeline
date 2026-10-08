@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
-from dataclasses import asdict, replace
+from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
@@ -20,6 +20,16 @@ from mining_pipeline.engine.workflows import magnetic_inversion as inversion
 
 def equivalent_prepared(left, right):
     """Allow only floating-point cancellation, far below sensor/coordinate precision."""
+    if left.get("removed_median_nt") != right.get("removed_median_nt"):
+        return False
+    for key in ("original_observation_sha256", "field_metadata"):
+        if left.get(key) != right.get(key):
+            return False
+    for key in ("source_row_to_observation", "source_weights"):
+        if (key in left) != (key in right):
+            return False
+        if key in left and not np.array_equal(left[key], right[key]):
+            return False
     for key in (
         "locations",
         "topography",
@@ -149,7 +159,7 @@ def refresh(campaign: Path, *, previous: Path | None, dem: Path, maximum_observa
         old_settings = CampaignSettings(**old_document["settings"])
         old_scopes = {s[0]: s for s in _scopes(old_frames, old_settings, dem)[0]}
     constraint_paths = discover_constraints(document.get("source_roots", ()))
-    identity = cache.solver_identity(dem, constraint_paths=constraint_paths)
+    identity = cache.solver_identity(dem, constraint_paths=constraint_paths, settings=settings)
     decisions = []
     selected = []
     numerical_settings = (
@@ -160,6 +170,20 @@ def refresh(campaign: Path, *, previous: Path | None, dem: Path, maximum_observa
         "inversion_irls_iterations",
         "inversion_regularization_scale",
         "inversion_sensitivity_ensemble",
+        "inversion_sensitivity_memory_gib",
+        "inversion_sensitivity_storage",
+        "inversion_sensitivity_directory",
+        "inversion_sensitivity_disk_reserve_gib",
+        "inversion_scalar_cg_max_iterations",
+        "inversion_vector_cg_max_iterations",
+        "inversion_cg_relative_tolerance",
+        "inversion_line_search_max_iterations",
+        "inversion_gradient_tolerance",
+        "inversion_function_tolerance",
+        "inversion_step_tolerance",
+        "inversion_numba_threads",
+        "inversion_validate_original_response",
+        "inversion_validation_batch_size",
         "depth_of_investigation",
         "doi_reference_susceptibility_si",
         "doi_threshold",
@@ -285,7 +309,7 @@ def refresh(campaign: Path, *, previous: Path | None, dem: Path, maximum_observa
         inversion_scopes=completed_count,
         inversion_skipped_blocks=",".join(skipped_blocks),
     )
-    document["settings"] = asdict(settings)
+    document["settings"] = settings.to_dict()
     document["data_gaps"] = [
         gap
         for gap in document.get("data_gaps", [])

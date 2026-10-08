@@ -16,15 +16,38 @@ def _get_j_without_source_cache(simulation: Any, get_j, model, fields):
     return get_j(model, f=fields)
 
 
-def simulation_classes(dimension: int):
+def simulation_classes(dimension: int, *, sensitivity_mode="dense"):
+    if sensitivity_mode not in ("dense", "bounded"):
+        raise ValueError("sensitivity_mode must be dense or bounded")
     if dimension == 2:
+        if sensitivity_mode != "dense":
+            raise ValueError("Bounded sensitivities require a 3-D DC/IP simulation")
         from simpeg.electromagnetics.static import induced_polarization as ip
         from simpeg.electromagnetics.static import resistivity as dc
 
         return dc.Simulation2DNodal, ip.Simulation2DNodal
     if dimension != 3:
         raise ValueError("DC/IP simulation requires a 2-D or 3-D mesh")
-    return _three_dimensional_classes()
+    return _bounded_classes() if sensitivity_mode == "bounded" else _three_dimensional_classes()
+
+
+@cache
+def _bounded_classes():
+    from simpeg.electromagnetics.static import induced_polarization as ip
+    from simpeg.electromagnetics.static import resistivity as dc
+
+    from .sensitivities import BoundedSensitivityMixin
+
+    class BoundedConductivitySimulation(BoundedSensitivityMixin, dc.Simulation3DNodal):
+        pass
+
+    # SimPEG's IP fields narrows its DC signature; this adapter inherits it unchanged.
+    class BoundedChargeabilitySimulation(  # ty: ignore[invalid-method-override]
+        BoundedSensitivityMixin, ip.Simulation3DNodal
+    ):
+        _is_ip = True
+
+    return BoundedConductivitySimulation, BoundedChargeabilitySimulation
 
 
 @cache

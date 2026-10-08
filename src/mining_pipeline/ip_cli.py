@@ -51,6 +51,19 @@ def process(
     ),
     data_loss: Literal["l2", "huber"] = typer.Option("l2", "--data-loss"),
     linear_solver: Literal["auto", "scipy", "pardiso"] = typer.Option("auto", "--linear-solver"),
+    sensitivity_mode: Literal["dense", "bounded"] = typer.Option(
+        "dense", "--sensitivity-mode", help="3-D Jacobian in RAM, or exact disk-backed row blocks."
+    ),
+    sensitivity_batch_rows: int = typer.Option(
+        64, "--sensitivity-batch-rows", min=1, help="Maximum 3-D sensitivity rows per disk block."
+    ),
+    sensitivity_directory: Path | None = typer.Option(
+        None,
+        "--sensitivity-directory",
+        exists=True,
+        file_okay=False,
+        help="Parent for owned temporary 3-D sensitivity blocks.",
+    ),
     max_iterations: int = typer.Option(40, "--max-iterations", min=1),
     cell_fraction: float = typer.Option(0.5, "--cell-fraction", min=0.1, max=2),
     section_cell_fraction: float = typer.Option(0.25, "--section-cell-fraction", min=0.1, max=2),
@@ -98,7 +111,16 @@ def process(
             )
             if sections
             else None,
-            volume_settings=replace(Settings3D(), cell_fraction=cell_fraction, **common)
+            volume_settings=replace(
+                Settings3D(),
+                cell_fraction=cell_fraction,
+                sensitivity_mode=sensitivity_mode,
+                sensitivity_batch_rows=sensitivity_batch_rows,
+                sensitivity_directory=str(sensitivity_directory)
+                if sensitivity_directory is not None
+                else None,
+                **common,
+            )
             if three_d
             else None,
             line_ids=tuple(line) if line else None,

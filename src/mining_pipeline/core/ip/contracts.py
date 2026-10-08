@@ -150,6 +150,9 @@ class Settings3D:
     max_cg_iterations: int = 20
     data_loss: str = "l2"
     linear_solver: str = "auto"
+    sensitivity_mode: str = "dense"
+    sensitivity_batch_rows: int = 64
+    sensitivity_directory: str | Path | None = None
     huber_threshold: float = 1.5
     decay_warning_error_factor: float = 3.0
     maximum_nrms: float = 1.2
@@ -175,6 +178,15 @@ class Settings3D:
 
     def __post_init__(self):
         _validate(self, 3)
+        if self.sensitivity_mode not in ("dense", "bounded"):
+            raise ValueError("sensitivity_mode must be dense or bounded")
+        if type(self.sensitivity_batch_rows) is not int or self.sensitivity_batch_rows < 1:
+            raise ValueError("sensitivity_batch_rows must be a positive integer")
+        if self.sensitivity_directory is not None:
+            directory = Path(self.sensitivity_directory).resolve()
+            if not directory.is_dir():
+                raise ValueError("sensitivity_directory must be an existing directory")
+            object.__setattr__(self, "sensitivity_directory", str(directory))
 
 
 @dataclass(frozen=True)

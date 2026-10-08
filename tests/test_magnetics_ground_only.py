@@ -279,7 +279,11 @@ def test_ground_only_campaign_runs_end_to_end_as_non_scoring(ground_only_root, b
         boundary=boundary,
         dem_path=None,
         run_id="ground-only",
-        settings=CampaignSettings(target_epsg=EPSG, inversion_mode="off"),
+        settings=CampaignSettings(
+            target_epsg=EPSG,
+            inversion_mode="off",
+            inversion_sensitivity_directory=tmp_path / "sensitivity",
+        ),
     )
 
     assert result.status is CampaignStatus.PROVISIONAL_NON_SCORING
@@ -313,6 +317,7 @@ def test_ground_only_campaign_runs_end_to_end_as_non_scoring(ground_only_root, b
     assert {"tmi_anomaly_nt", "diurnal_corrected_nt", "igrf_total_nt"} <= set(observations.columns)
 
     manifest = json.loads(result.manifest.read_text(encoding="utf-8"))
+    assert manifest["settings"]["inversion_sensitivity_directory"] == str(tmp_path / "sensitivity")
     ground_metrics = manifest["ground_campaign"]["metrics"]
     assert ground_metrics["reconstructed_lines"] == 3
     assert ground_metrics["grid_blocks"] == 1

@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
-from numbers import Integral
+from numbers import Integral, Real
 from pathlib import Path
 from typing import Any
 
@@ -72,6 +72,9 @@ class CampaignSettings:
     #: Memory, in GiB, the dense sensitivity kernel may occupy. Unset, it is 60% of the installed
     #: physical memory; a larger kernel is applied without being stored.
     inversion_sensitivity_memory_gib: float | None = None
+    inversion_sensitivity_storage: str = "auto"
+    inversion_sensitivity_directory: Path | str | None = None
+    inversion_sensitivity_disk_reserve_gib: float = 1.0
     inversion_min_lines_per_scope: int = 4
     inversion_slice_depths_m: tuple[float, ...] = (25.0, 50.0, 100.0, 150.0, 200.0, 250.0)
     dem_vertical_offset_m: float | None = None
@@ -101,6 +104,16 @@ class CampaignSettings:
     #: Gauss-Newton iteration budget per inversion stage and IRLS (sparse-norm) iterations.
     inversion_max_iterations: int = 40
     inversion_irls_iterations: int = 10
+    inversion_scalar_cg_max_iterations: int = 12
+    inversion_vector_cg_max_iterations: int = 15
+    inversion_cg_relative_tolerance: float = 1e-3
+    inversion_line_search_max_iterations: int = 12
+    inversion_gradient_tolerance: float | None = None
+    inversion_function_tolerance: float | None = None
+    inversion_step_tolerance: float | None = None
+    inversion_numba_threads: int | None = None
+    inversion_validate_original_response: bool = False
+    inversion_validation_batch_size: int = 256
     inversion_regularization_scale: float = 1.0
     inversion_sensitivity_ensemble: bool = False
     #: Invert the walking-magnetometer blocks beside the flown ones, each as its own scope. The
@@ -161,10 +174,80 @@ class CampaignSettings:
                 "max_inversion_observations must be an integer allowing at least 40 observations"
             )
         if self.inversion_sensitivity_memory_gib is not None and not (
-            math.isfinite(self.inversion_sensitivity_memory_gib)
+            not isinstance(self.inversion_sensitivity_memory_gib, bool)
+            and isinstance(self.inversion_sensitivity_memory_gib, Real)
+            and math.isfinite(self.inversion_sensitivity_memory_gib)
             and self.inversion_sensitivity_memory_gib > 0
         ):
             raise MagneticCampaignError("the sensitivity memory budget must be positive and finite")
+        for name in (
+            "inversion_scalar_cg_max_iterations",
+            "inversion_vector_cg_max_iterations",
+            "inversion_line_search_max_iterations",
+            "inversion_validation_batch_size",
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, Integral) or value <= 0:
+                raise MagneticCampaignError(f"{name} must be a positive integer")
+        if self.inversion_numba_threads is not None and (
+            isinstance(self.inversion_numba_threads, bool)
+            or not isinstance(self.inversion_numba_threads, Integral)
+            or self.inversion_numba_threads <= 0
+        ):
+            raise MagneticCampaignError("inversion_numba_threads must be a positive integer")
+        for name in (
+            "inversion_cg_relative_tolerance",
+            "inversion_gradient_tolerance",
+            "inversion_function_tolerance",
+            "inversion_step_tolerance",
+        ):
+            value = getattr(self, name)
+            if value is None and name != "inversion_cg_relative_tolerance":
+                continue
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, Real)
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise MagneticCampaignError(f"{name} must be positive and finite")
+        if self.inversion_sensitivity_storage not in {"auto", "ram", "disk", "forward_only"}:
+            raise MagneticCampaignError("unsupported sensitivity storage mode")
+        if (
+            self.inversion_sensitivity_storage == "disk"
+            and not self.inversion_sensitivity_directory
+        ):
+            raise MagneticCampaignError("disk sensitivities require an explicit owned directory")
+        if self.inversion_sensitivity_directory is not None:
+            if (
+                not isinstance(self.inversion_sensitivity_directory, (str, Path))
+                or not str(self.inversion_sensitivity_directory).strip()
+            ):
+                raise MagneticCampaignError("sensitivity directory must be an explicit path")
+            object.__setattr__(
+                self, "inversion_sensitivity_directory", Path(self.inversion_sensitivity_directory)
+            )
+        reserve = self.inversion_sensitivity_disk_reserve_gib
+        if (
+            isinstance(reserve, bool)
+            or not isinstance(reserve, Real)
+            or not math.isfinite(reserve)
+            or reserve < 0
+        ):
+            raise MagneticCampaignError(
+                "the sensitivity disk reserve must be finite and non-negative"
+            )
+        if not isinstance(self.inversion_validate_original_response, bool):
+            raise MagneticCampaignError("inversion_validate_original_response must be boolean")
+
+    def to_dict(self):
+        document = {
+            key: list(value) if isinstance(value, tuple) else value
+            for key, value in asdict(self).items()
+        }
+        if self.inversion_sensitivity_directory is not None:
+            document["inversion_sensitivity_directory"] = str(self.inversion_sensitivity_directory)
+        return document
 
 
 @dataclass(frozen=True)

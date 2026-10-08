@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -847,7 +847,7 @@ def process_campaign(
             "run_id": run_id,
             "status": state.status.value,
             "stage": state.stage.value,
-            "settings": asdict(settings),
+            "settings": settings.to_dict(),
             "checks": state.checks,
             "metrics": state.metrics,
             "data_gaps": state.gaps,
@@ -1234,7 +1234,7 @@ def _process_ground_only_campaign(
             "run_id": run_id,
             "status": state.status.value,
             "stage": state.stage.value,
-            "settings": asdict(settings),
+            "settings": settings.to_dict(),
             "checks": state.checks,
             "metrics": state.metrics,
             "data_gaps": state.gaps,

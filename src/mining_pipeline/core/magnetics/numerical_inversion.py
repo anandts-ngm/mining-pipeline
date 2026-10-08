@@ -29,6 +29,11 @@ from mining_pipeline.core.magnetics.depth_of_investigation import (
 )
 from mining_pipeline.core.magnetics.field_basis import uniform_grid_field
 from mining_pipeline.core.magnetics.model_quality import fit_quality
+from mining_pipeline.core.magnetics.response_validation import (
+    original_observation_identity,
+    validate_original_response,
+    write_response_validation,
+)
 from mining_pipeline.core.magnetics.solvers import (
     _history as _history,
 )
@@ -123,7 +128,7 @@ def run_inversions(
         "inversion_skipped_blocks": ",".join(skipped_blocks),
     }
     identity = (
-        cache.solver_identity(dem_path, constraint_paths=constraint_paths)
+        cache.solver_identity(dem_path, constraint_paths=constraint_paths, settings=settings)
         if mode in {"auto", "both"}
         else None
     )
@@ -200,6 +205,27 @@ def run_inversions(
             prepared=prepared,
         )
         outputs.extend((scalar_path, residual_path))
+        response_validation = {}
+        if settings.inversion_validate_original_response:
+            checked = validate_original_response(
+                mesh,
+                active,
+                scalar_model,
+                frame,
+                prepared,
+                model_type="scalar",
+                batch_size=settings.inversion_validation_batch_size,
+                centroid_predicted=scalar_predicted,
+                cell_size_m=cell,
+                numba_threads=settings.inversion_numba_threads,
+            )
+            checked_paths, response_validation["scalar"] = write_response_validation(
+                checked,
+                scope_dir / f"{scope}_Scalar",
+                model_path=scalar_path,
+                prepared_sha256=prepared_hash,
+            )
+            outputs.extend(checked_paths)
         scalar_rmse = float(np.sqrt(np.mean(np.square(prepared["observed"] - scalar_predicted))))
         scalar_nrms = float(
             np.sqrt(
@@ -271,6 +297,26 @@ def run_inversions(
                 prepared=prepared,
             )
             outputs.extend((vector_path, vector_residual))
+            if settings.inversion_validate_original_response:
+                checked = validate_original_response(
+                    mesh,
+                    active,
+                    vector,
+                    frame,
+                    prepared,
+                    model_type="vector",
+                    batch_size=settings.inversion_validation_batch_size,
+                    centroid_predicted=vector_predicted,
+                    cell_size_m=cell,
+                    numba_threads=settings.inversion_numba_threads,
+                )
+                checked_paths, response_validation["mvi"] = write_response_validation(
+                    checked,
+                    scope_dir / f"{scope}_MVI",
+                    model_path=vector_path,
+                    prepared_sha256=prepared_hash,
+                )
+                outputs.extend(checked_paths)
             vector_rmse = float(
                 np.sqrt(np.mean(np.square(prepared["observed"] - vector_predicted)))
             )
@@ -374,6 +420,12 @@ def run_inversions(
                     "source_production_lines": int(frame["line_id"].nunique()),
                     "observations": len(prepared["observed"]),
                     "observation_selection": prepared["selection"],
+                    "original_observation_sha256": prepared["original_observation_sha256"],
+                    "original_response_validation": response_validation
+                    or {
+                        "status": "NOT_EXECUTED",
+                        "reason": "Original-receiver validation is not enabled; compressed fits do not establish original-data agreement.",
+                    },
                     "observed_field": "levelled_nt with the selected median removed",
                     "inducing_field": {
                         **prepared.get("field_metadata", {}),
@@ -683,6 +735,10 @@ def _prepare(frame, settings: CampaignSettings):
             selected["terrain_m"].to_numpy(float),
         )
     )
+    membership = np.full(len(frame), -1, dtype=np.int64)
+    membership[indices] = np.arange(len(indices))
+    weights = np.zeros(len(frame), dtype=float)
+    weights[indices] = 1.0
     return {
         "indices": indices,
         "locations": locations,
@@ -692,6 +748,11 @@ def _prepare(frame, settings: CampaignSettings):
         "uncertainty": uncertainty,
         **uniform_grid_field(selected, settings.target_epsg),
         "selection": "evenly indexed across the ordered survey records",
+        "source_row_to_observation": membership,
+        "source_weights": weights,
+        "source_observation_count": len(frame),
+        "original_observation_sha256": original_observation_identity(frame),
+        "noise_floor_nt": settings.inversion_noise_floor_nt,
     }
 
 
@@ -742,6 +803,11 @@ def _prepare_block_averaged(frame, settings: CampaignSettings):
         uncertainty = np.maximum(uncertainty, float(settings.inversion_noise_floor_nt))
     bin_x = np.array([float(np.mean(x[members])) for members in groups.values()])
     bin_y = np.array([float(np.mean(y[members])) for members in groups.values()])
+    membership = np.empty(len(frame), dtype=np.int64)
+    weights = np.empty(len(frame), dtype=float)
+    for ordinal, members in enumerate(groups.values()):
+        membership[members] = ordinal
+        weights[members] = 1.0 / len(members)
     return {
         "indices": representative,
         "locations": np.column_stack((bin_x, bin_y, altitude)),
@@ -759,6 +825,11 @@ def _prepare_block_averaged(frame, settings: CampaignSettings):
         "bin_size_m": float(bin_size),
         "mesh_cell_m": float(cell),
         "readings_per_bin_median": float(np.median(counts)),
+        "source_row_to_observation": membership,
+        "source_weights": weights,
+        "source_observation_count": len(frame),
+        "original_observation_sha256": original_observation_identity(frame),
+        "noise_floor_nt": settings.inversion_noise_floor_nt,
     }
 
 

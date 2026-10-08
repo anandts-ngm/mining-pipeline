@@ -137,7 +137,11 @@ def solve(
         ],
     )
     start = reference.copy() if initial is None else np.asarray(initial, dtype=float).copy()
-    model = runner.run(np.clip(start, lower, upper))
+    start = np.clip(start, lower, upper)
+    # SimPEG initializes sensitivity weights before it evaluates the new fit's
+    # fields. Reset model-dependent caches before those initialization directives.
+    simulation.model = start
+    model = runner.run(start)
     predicted = simulation.dpred(model)
     if hasattr(simulation, "getJtJdiag"):
         diagonal = simulation.getJtJdiag(model, W=misfit.W)

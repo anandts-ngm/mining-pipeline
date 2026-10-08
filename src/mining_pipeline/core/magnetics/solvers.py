@@ -8,6 +8,7 @@ from collections.abc import Sequence
 import numpy as np
 
 from mining_pipeline.core.magnetics.contracts import CampaignSettings
+from mining_pipeline.core.magnetics.solver_resources import solver_resources
 
 
 def _iterations(settings: CampaignSettings | None, default: int) -> int:
@@ -49,8 +50,17 @@ def sensitivity_storage(observations: int, parameters: int, settings=None) -> di
         budget, basis = float(configured) * 2**30, "configured sensitivity memory budget"
     else:
         budget, basis = 0.6 * total_memory_bytes(), "60% of the installed physical memory"
+    requested = getattr(settings, "inversion_sensitivity_storage", "auto")
+    if requested not in {"auto", "ram", "disk", "forward_only"}:
+        raise ValueError("unsupported sensitivity storage mode")
+    storage = ("ram" if kernel <= budget else "forward_only") if requested == "auto" else requested
+    if requested == "ram" and kernel > budget:
+        raise ValueError("explicit RAM sensitivity kernel exceeds the configured memory budget")
     return {
-        "sensitivity_storage": "ram" if kernel <= budget else "forward_only",
+        "sensitivity_storage": storage,
+        "sensitivity_storage_requested": requested,
+        "sensitivity_dtype": "float64" if storage == "forward_only" else "float32",
+        "sensitivity_kernel_bytes": kernel,
         "sensitivity_kernel_gib": kernel / 2**30,
         "sensitivity_memory_budget_gib": budget / 2**30,
         "sensitivity_memory_basis": basis,
@@ -61,6 +71,29 @@ def sensitivity_storage(observations: int, parameters: int, settings=None) -> di
             "optimizer, temporary arrays and other process memory."
         ),
     }
+
+
+def _optimizer_options(settings, *, vector: bool):
+    options = {
+        "maxIterLS": getattr(settings, "inversion_line_search_max_iterations", 12),
+        "cg_maxiter": getattr(
+            settings,
+            "inversion_vector_cg_max_iterations"
+            if vector
+            else "inversion_scalar_cg_max_iterations",
+            15 if vector else 12,
+        ),
+        "cg_rtol": getattr(settings, "inversion_cg_relative_tolerance", 1e-3),
+    }
+    for name, setting in (
+        ("tolG", "inversion_gradient_tolerance"),
+        ("tolF", "inversion_function_tolerance"),
+        ("tolX", "inversion_step_tolerance"),
+    ):
+        value = getattr(settings, setting, None)
+        if value is not None:
+            options[name] = value
+    return options
 
 
 def _survey(prepared):
@@ -98,6 +131,44 @@ def _scalar_inversion(
     lower=0.0,
     upper=1.0,
 ):
+    storage = sensitivity_storage(len(prepared["observed"]), int(active.sum()), settings)
+    with solver_resources(storage, settings) as resources:
+        result = _scalar_fit(
+            mesh,
+            active,
+            prepared,
+            resources=resources,
+            diagnostics=diagnostics,
+            settings=settings,
+            reference_model=reference_model,
+            initial_model=initial_model,
+            norms=norms,
+            irls_iterations=irls_iterations,
+            max_iterations=max_iterations,
+            lower=lower,
+            upper=upper,
+        )
+    if diagnostics is not None:
+        diagnostics.update(storage)
+    return result
+
+
+def _scalar_fit(
+    mesh,
+    active,
+    prepared,
+    *,
+    resources,
+    diagnostics,
+    settings,
+    reference_model,
+    initial_model,
+    norms,
+    irls_iterations,
+    max_iterations,
+    lower,
+    upper,
+):
     """Scalar susceptibility inversion.
 
     ``norms`` of 1 (default) give the focused production model; ``norms`` of 2 with
@@ -123,15 +194,17 @@ def _scalar_inversion(
     gc.collect()
     survey, observed = _survey(prepared)
     count = int(active.sum())
-    storage = sensitivity_storage(len(prepared["observed"]), count, settings)
+    storage = resources.storage
     mapping = maps.IdentityMap(nP=count)
-    simulation = magnetics.simulation.Simulation3DIntegral(
-        survey=survey,
-        mesh=mesh,
-        chiMap=mapping,
-        active_cells=active,
-        engine="choclo",
-        store_sensitivities=storage["sensitivity_storage"],
+    simulation = resources.track(
+        magnetics.simulation.Simulation3DIntegral(
+            survey=survey,
+            mesh=mesh,
+            chiMap=mapping,
+            active_cells=active,
+            engine="choclo",
+            **resources.parameters,
+        )
     )
     misfit = data_misfit.L2DataMisfit(simulation=simulation, data=observed)
     regularizer = regularization.Sparse(
@@ -146,9 +219,7 @@ def _scalar_inversion(
         maxIter=max_iterations or _iterations(settings, 8),
         lower=lower,
         upper=upper,
-        maxIterLS=12,
-        cg_maxiter=12,
-        cg_rtol=1e-3,
+        **_optimizer_options(settings, vector=False),
     )
     problem = inverse_problem.BaseInvProblem(misfit, regularizer, optimizer)
     irls = _irls_iterations(settings, 2) if irls_iterations is None else int(irls_iterations)
@@ -199,6 +270,23 @@ def _history(directive) -> dict[str, list[float]]:
 def _vector_inversion(
     mesh, active, prepared, *, diagnostics: dict | None = None, settings=None, amplitude_upper=None
 ):
+    storage = sensitivity_storage(len(prepared["observed"]), 3 * int(active.sum()), settings)
+    with solver_resources(storage, settings) as resources:
+        result = _vector_fit(
+            mesh,
+            active,
+            prepared,
+            resources=resources,
+            diagnostics=diagnostics,
+            settings=settings,
+            amplitude_upper=amplitude_upper,
+        )
+    if diagnostics is not None:
+        diagnostics.update(storage)
+    return result
+
+
+def _vector_fit(mesh, active, prepared, *, resources, diagnostics, settings, amplitude_upper):
     from simpeg import (
         data_misfit,
         directives,
@@ -216,16 +304,18 @@ def _vector_inversion(
     gc.collect()
     survey, observed = _survey(prepared)
     count = int(active.sum())
-    storage = sensitivity_storage(len(prepared["observed"]), 3 * count, settings)
+    storage = resources.storage
     identity = maps.IdentityMap(nP=3 * count)
-    simulation = magnetics.simulation.Simulation3DIntegral(
-        survey=survey,
-        mesh=mesh,
-        chiMap=identity,
-        active_cells=active,
-        model_type="vector",
-        engine="choclo",
-        store_sensitivities=storage["sensitivity_storage"],
+    simulation = resources.track(
+        magnetics.simulation.Simulation3DIntegral(
+            survey=survey,
+            mesh=mesh,
+            chiMap=identity,
+            active_cells=active,
+            model_type="vector",
+            engine="choclo",
+            **resources.parameters,
+        )
     )
     misfit = data_misfit.L2DataMisfit(simulation=simulation, data=observed)
     wires = maps.Wires(("x", count), ("y", count), ("z", count))
@@ -253,9 +343,7 @@ def _vector_inversion(
         maxIter=_iterations(settings, 8),
         lower=-10.0,
         upper=10.0,
-        maxIterLS=12,
-        cg_maxiter=15,
-        cg_rtol=1e-3,
+        **_optimizer_options(settings, vector=True),
     )
     problem = inverse_problem.BaseInvProblem(misfit, regularizer, optimizer)
     runner = inversion.BaseInversion(
@@ -328,9 +416,7 @@ def _vector_inversion(
         maxIter=_iterations(settings, 8),
         lower=lower,
         upper=upper,
-        maxIterLS=12,
-        cg_maxiter=15,
-        cg_rtol=1e-3,
+        **_optimizer_options(settings, vector=True),
         active_set_grad_scale=1e-3,
     )
     optimizer.approxHinv = None
@@ -413,6 +499,9 @@ def _optimizer_diagnostics(optimizer, problem) -> dict[str, float | int | bool |
         and projected_gradient_norm <= gradient_tolerance
     )
     return {
+        "cg_max_iterations": int(getattr(optimizer, "cg_maxiter", 0)),
+        "cg_relative_tolerance": finite_value(getattr(optimizer, "cg_rtol", None)),
+        "line_search_max_iterations": int(getattr(optimizer, "maxIterLS", 0)),
         "iterations": iterations,
         "maximum_iterations": maximum,
         "iteration_limit_reached": bool(maximum and iterations >= maximum),

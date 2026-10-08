@@ -550,6 +550,33 @@ def magnetics_process(
         help="Memory the dense sensitivity kernel may occupy; larger kernels are not stored. "
         "Default: 60% of the installed physical memory.",
     ),
+    inversion_storage: Literal["auto", "ram", "disk", "forward_only"] = typer.Option(
+        "auto",
+        "--inversion-storage",
+        help="Magnetic sensitivity storage. auto preserves the RAM budget selection; disk stores the exact kernel in an owned temporary file.",
+    ),
+    inversion_disk_directory: Path | None = typer.Option(
+        None,
+        "--inversion-disk-directory",
+        file_okay=False,
+        help="Parent for temporary magnetic sensitivity files.",
+    ),
+    scalar_cg_iterations: int = typer.Option(12, "--scalar-cg-iterations", min=1),
+    vector_cg_iterations: int = typer.Option(15, "--vector-cg-iterations", min=1),
+    cg_relative_tolerance: float = typer.Option(
+        1e-3, "--cg-relative-tolerance", min=1e-12, max=1.0
+    ),
+    line_search_iterations: int = typer.Option(12, "--line-search-iterations", min=1),
+    gradient_tolerance: float | None = typer.Option(None, "--gradient-tolerance", min=1e-12),
+    function_tolerance: float | None = typer.Option(None, "--function-tolerance", min=1e-12),
+    step_tolerance: float | None = typer.Option(None, "--step-tolerance", min=1e-12),
+    inversion_numba_threads: int | None = typer.Option(None, "--inversion-numba-threads", min=1),
+    validate_original_response: bool = typer.Option(
+        False,
+        "--validate-original-response",
+        help="Evaluate the fitted model at original receiver positions in bounded batches, including block-average fidelity.",
+    ),
+    validation_batch_size: int = typer.Option(256, "--validation-batch-size", min=1),
     inversion_depth: float = typer.Option(
         250.0,
         "--inversion-depth",
@@ -744,6 +771,18 @@ def magnetics_process(
                 target_depth_m=inversion_depth,
                 max_inversion_observations=max_inversion_observations,
                 inversion_sensitivity_memory_gib=inversion_memory_gib,
+                inversion_sensitivity_storage=inversion_storage,
+                inversion_sensitivity_directory=inversion_disk_directory,
+                inversion_scalar_cg_max_iterations=scalar_cg_iterations,
+                inversion_vector_cg_max_iterations=vector_cg_iterations,
+                inversion_cg_relative_tolerance=cg_relative_tolerance,
+                inversion_line_search_max_iterations=line_search_iterations,
+                inversion_gradient_tolerance=gradient_tolerance,
+                inversion_function_tolerance=function_tolerance,
+                inversion_step_tolerance=step_tolerance,
+                inversion_numba_threads=inversion_numba_threads,
+                inversion_validate_original_response=validate_original_response,
+                inversion_validation_batch_size=validation_batch_size,
                 dem_vertical_offset_m=dem_vertical_offset,
                 dem_vertical_offset_basis=(
                     "explicit command-line offset"
@@ -1213,6 +1252,13 @@ def magnetics_ip(
         None, "--line", help="Restrict both inversion modes to these line ids (repeatable)."
     ),
     max_iterations: int = typer.Option(40, "--max-iterations", min=1),
+    sensitivity_mode: Literal["dense", "bounded"] = typer.Option(
+        "dense", "--sensitivity-mode", help="3-D Jacobian in RAM, or exact disk-backed row blocks."
+    ),
+    sensitivity_batch_rows: int = typer.Option(64, "--sensitivity-batch-rows", min=1),
+    sensitivity_directory: Path | None = typer.Option(
+        None, "--sensitivity-directory", exists=True, file_okay=False
+    ),
     cell_fraction: float = typer.Option(
         0.5,
         "--cell-fraction",
@@ -1252,6 +1298,11 @@ def magnetics_ip(
                 max_iterations=max_iterations,
                 cell_fraction=cell_fraction,
                 padding_m=padding_m,
+                sensitivity_mode=sensitivity_mode,
+                sensitivity_batch_rows=sensitivity_batch_rows,
+                sensitivity_directory=str(sensitivity_directory)
+                if sensitivity_directory is not None
+                else None,
             )
             if three_d
             else None,

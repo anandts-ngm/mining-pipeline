@@ -168,7 +168,7 @@ def test_all_reused_refresh_recomputes_current_campaign_summary(tmp_path, monkey
     monkeypatch.setattr(incremental.inversion, "_prepare", lambda *args: prepared)
     dem = tmp_path / "dem.tif"
     dem.write_bytes(b"terrain fixture")
-    identity = incremental.cache.solver_identity(dem)
+    identity = incremental.cache.solver_identity(dem, settings=CampaignSettings(**settings))
     sealed = incremental.cache.seal_scope(
         source,
         prepared_sha256=incremental.prepared_digest(
@@ -202,7 +202,7 @@ def test_all_reused_refresh_recomputes_current_campaign_summary(tmp_path, monkey
             prepared_sha256=incremental.prepared_digest(
                 prepared, (25, 50, 30), 250, box(0, 0, 100, 100)
             ),
-            identity=incremental.cache.solver_identity(dem),
+            identity=incremental.cache.solver_identity(dem, settings=args[3]),
         )
         return (seal,), {"block_B02_scalar_rmse_nt": 2.0}
 
@@ -391,7 +391,7 @@ def test_refresh_requires_returned_verified_products_to_claim_completion(
             incremental.cache.seal_scope(
                 scope,
                 prepared_sha256=incremental.prepared_digest(prepared, (25, 50, 30), 250, geometry),
-                identity=incremental.cache.solver_identity(dem),
+                identity=incremental.cache.solver_identity(dem, settings=args[3]),
             )
         outputs = tuple(scope.glob("*")) if products in {"verified", "unsealed"} else ()
         return outputs, {}

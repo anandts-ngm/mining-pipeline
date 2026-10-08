@@ -19,7 +19,7 @@ from mining_pipeline.core.spatial.sidecars import find_sidecars
 _MANIFEST = "Numerical_Reuse.json"
 
 
-def solver_identity(dem: Path | None, *, constraint_paths=()):
+def solver_identity(dem: Path | None, *, constraint_paths=(), settings=None):
     # Overlapping constraints are applied in order; sorting or deduplicating changes precedence.
     constraints = [
         {
@@ -28,11 +28,29 @@ def solver_identity(dem: Path | None, *, constraint_paths=()):
         }
         for path in constraint_paths
     ]
-    return {
+    identity = {
         **computation_identity(("mining_pipeline.core.magnetics.numerical_inversion",)),
         "terrain_sha256": sha256_file(dem) if dem is not None and dem.is_file() else None,
         "constraint_sha256": constraints,
     }
+    if settings is not None:
+        identity["solver_settings"] = {
+            key: str(value) if isinstance(value, Path) else value
+            for key, value in settings.to_dict().items()
+            if key.startswith("inversion_")
+            or key
+            in {
+                "depth_of_investigation",
+                "doi_reference_susceptibility_si",
+                "doi_threshold",
+                "max_inversion_observations",
+                "target_epsg",
+                "target_depth_m",
+                "dem_vertical_offset_m",
+                "ground_sensor_height_m",
+            }
+        }
+    return identity
 
 
 def _validate_models(directory):
@@ -82,6 +100,8 @@ def seal_scope(directory: Path, *, prepared_sha256: str, identity: dict) -> Path
             and "Residuals" in p.name
             or "Inversion_Metadata" in p.name
             and p.suffix == ".json"
+            or "Response_Validation" in p.name
+            and p.suffix in {".json", ".parquet"}
         )
     ]
     document = {
@@ -135,6 +155,15 @@ def prepared_digest(prepared, resolution, depth, geometry):
         digest.update(values.tobytes())
     digest.update(np.asarray([*resolution, depth], dtype="<f8").tobytes())
     digest.update(json.dumps(prepared.get("field_metadata", {}), sort_keys=True).encode())
+    if "removed_median_nt" in prepared:
+        digest.update(np.asarray(prepared["removed_median_nt"], dtype="<f8").tobytes())
+    for name in ("source_row_to_observation", "source_weights"):
+        if name in prepared:
+            values = np.ascontiguousarray(prepared[name], dtype="<f8")
+            digest.update(name.encode())
+            digest.update(str(values.shape).encode())
+            digest.update(values.tobytes())
+    digest.update(prepared.get("original_observation_sha256", "").encode())
     if geometry is not None:
         digest.update(geometry.normalize().wkb)
     return digest.hexdigest()

@@ -31,6 +31,7 @@ def test_installed_wheel_loads_packaged_methodology(tmp_path: Path, color: bool)
         {
             "PIP_DISABLE_PIP_VERSION_CHECK": "1",
             "PIP_NO_INDEX": "1",
+            "PYTHONUTF8": "1",
         }
     )
     with zipfile.ZipFile(wheel) as archive:
@@ -41,6 +42,9 @@ def test_installed_wheel_loads_packaged_methodology(tmp_path: Path, color: bool)
         "mining_pipeline/engine/storage/evidence_manifest.py",
         "mining_pipeline/core/spatial/georeference.py",
         "mining_pipeline/core/magnetics/normalization.py",
+        "mining_pipeline/core/magnetics/response_validation.py",
+        "mining_pipeline/core/magnetics/solver_resources.py",
+        "mining_pipeline/core/ip/sensitivities.py",
         "mining_pipeline/core/drilling/core_images/inventory.py",
         "mining_pipeline/products/core_photo_review.html",
         "mining_pipeline/products/core_photo_review.js",
@@ -88,6 +92,7 @@ def test_installed_wheel_loads_packaged_methodology(tmp_path: Path, color: bool)
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     smoke_env = env | {"PYTHONPATH": str(target)}
     target_repr = repr(str(target))
@@ -177,6 +182,35 @@ assert '--source' in unstyle(normalization_help.output), normalization_help.outp
 domain_help = CliRunner().invoke(entry.load(), ['normalize', '--help'], color={color!r})
 assert domain_help.exit_code == 0, domain_help.output
 assert 'ground-magnetics' in unstyle(domain_help.output), domain_help.output
+ip_help = CliRunner().invoke(entry.load(), ['ip', 'process', '--help'], color={color!r})
+mag_help = CliRunner().invoke(entry.load(), ['magnetics', 'process', '--help'], color={color!r})
+assert ip_help.exit_code == mag_help.exit_code == 0
+from typer.main import get_command
+installed_cli = get_command(entry.load())
+ip_options = {{option for parameter in installed_cli.commands['ip'].commands['process'].params for option in parameter.opts}}
+mag_options = {{option for parameter in installed_cli.commands['magnetics'].commands['process'].params for option in parameter.opts}}
+assert '--sensitivity-mode' in ip_options, ip_options
+assert '--validate-original-response' in mag_options, mag_options
+from dataclasses import asdict
+import json
+import numpy as np
+from mining_pipeline.core.ip.contracts import Settings3D
+from mining_pipeline.core.ip.sensitivities import DiskSensitivity
+from mining_pipeline.core.magnetics.contracts import CampaignSettings
+ip_settings = Settings3D(sensitivity_mode='bounded', sensitivity_directory=str(Path.cwd()))
+assert json.loads(json.dumps(asdict(ip_settings)))['sensitivity_mode'] == 'bounded'
+mag_settings = CampaignSettings(target_epsg=32649, inversion_sensitivity_storage='disk', inversion_sensitivity_directory=Path.cwd())
+assert json.loads(json.dumps(mag_settings.to_dict()))['inversion_sensitivity_directory'] == str(Path.cwd())
+matrix = DiskSensitivity((2, 2), 1, directory=Path.cwd())
+try:
+    matrix.append(np.array([[1., 2.]]))
+    matrix.append(np.array([[3., 4.]]))
+    matrix.finish()
+    np.testing.assert_allclose(matrix @ np.array([1., -1.]), [-1., -1.])
+    np.testing.assert_allclose(matrix.T @ np.array([2., 3.]), [11., 16.])
+    np.testing.assert_allclose(matrix.weighted_diagonal(np.array([4., 9.])), [85., 160.])
+finally:
+    matrix.close()
 from mining_pipeline.core.geochemistry.normalization import normalize_sampling, sampling_scientific_contract
 from mining_pipeline.core.datasets.scientific_contract import ScientificPrerequisiteError
 sample_source = Path('sampling.csv')
@@ -248,6 +282,7 @@ print(methodology_identity)
         check=False,
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     # Not check=True. This test only runs in CI, so its failure output is all anyone gets; a bare
     # CalledProcessError reports the whole 90-line script and hides the one assertion that broke.

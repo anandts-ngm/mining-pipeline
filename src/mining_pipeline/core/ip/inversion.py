@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import gc
+import weakref
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,6 +31,12 @@ class ElectricalModels:
     ensemble_metadata: dict | None = None
 
 
+def _close_sensitivities(reference):
+    simulation = reference()
+    if simulation is not None:
+        simulation.close_sensitivities()
+
+
 def solve_models(
     mesh,
     active,
@@ -40,6 +48,34 @@ def solve_models(
     background_rho,
     *,
     checkpoint_dir=None,
+):
+    with ExitStack() as resources:
+        return _solve_models(
+            mesh,
+            active,
+            survey,
+            ip_survey,
+            frame,
+            ip_frame,
+            settings,
+            background_rho,
+            checkpoint_dir=checkpoint_dir,
+            resources=resources,
+        )
+
+
+def _solve_models(
+    mesh,
+    active,
+    survey,
+    ip_survey,
+    frame,
+    ip_frame,
+    settings,
+    background_rho,
+    *,
+    checkpoint_dir,
+    resources,
 ):
     from simpeg import data, maps
 
@@ -64,11 +100,31 @@ def solve_models(
 
     count = int(active.sum())
     sigma_map = maps.InjectActiveCells(mesh, active, 1e-8)
-    dc_cls, ip_cls = simulation_classes(mesh.dim)
+    mode = getattr(settings, "sensitivity_mode", "dense")
+    dc_cls, ip_cls = (
+        simulation_classes(mesh.dim)
+        if mode == "dense"
+        else simulation_classes(mesh.dim, sensitivity_mode=mode)
+    )
+    bounded = (
+        {
+            "sensitivity_batch_rows": settings.sensitivity_batch_rows,
+            "sensitivity_directory": settings.sensitivity_directory,
+        }
+        if mode == "bounded"
+        else {}
+    )
     solver = select_solver(settings.linear_solver)
     sim = dc_cls(
-        mesh, survey=survey, sigmaMap=sigma_map * maps.ExpMap(nP=count), storeJ=True, solver=solver
+        mesh,
+        survey=survey,
+        sigmaMap=sigma_map * maps.ExpMap(nP=count),
+        storeJ=True,
+        solver=solver,
+        **bounded,
     )
+    if bounded:
+        resources.callback(_close_sensitivities, weakref.ref(sim))
     dc_std, floor = dc_standard_deviation(frame, settings)
     dc_std = dc_std * settings.uncertainty_scale
     dc_data = data.Data(survey, dobs=frame["r_ohm"].to_numpy(float), standard_deviation=dc_std)
@@ -98,6 +154,8 @@ def solve_models(
             low, high, low_ref, high_ref, quantity="log_conductivity"
         )
         del low, high
+    if bounded:
+        sim.close_sensitivities()
     del run_dc, sim, dc_data
     # SimPEG inversion cycles retain the DC Jacobian and native factorization.
     # Release completed DC graphs before IP allocates its own solver state.
@@ -133,7 +191,10 @@ def solve_models(
         etaMap=maps.InjectActiveCells(mesh, active, 0.0),
         storeJ=True,
         solver=solver,
+        **bounded,
     )
+    if bounded:
+        resources.callback(_close_sensitivities, weakref.ref(simulation))
     ip_data = data.Data(ip_survey, dobs=eta_obs, standard_deviation=eta_std)
 
     def run_ip(reference, stage, *, sparse=False, initial=None):
