@@ -10,34 +10,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.core.geochemistry import pxrf
-
-
-def _write_export(path, *, cu, cu_error, extra=None):
-    """A minimal Vanta-shaped workbook: reading metadata plus element septets."""
-
-    frame = pd.DataFrame(
-        {
-            "Instrument Serial Num": [840502] * len(cu),
-            "Reading #": range(1, len(cu) + 1),
-            "Method Name": ["Geochem(3-Beam)"] * len(cu),
-            "Test Label": range(1, len(cu) + 1),
-            " Units": ["PPM"] * len(cu),
-            "Latitude": [46.5] * len(cu),
-            "Longitude": [107.5] * len(cu),
-            "Cu Concentration": cu,
-            "Cu Error1s": cu_error,
-        }
-    )
-    for name, values in (extra or {}).items():
-        frame[name] = values
-    frame.to_excel(path, index=False)
-    return path
+from mining_pipeline.core.geochemistry import geochem, pxrf, pxrf_readers
+from tests.helpers.geochemistry import write_vanta_export
 
 
 def test_zero_concentration_is_censored_not_measured(tmp_path):
-    path = _write_export(tmp_path / "vanta.xlsx", cu=[0, 120, 0, 340], cu_error=[3, 5, 4, 8])
-    export = pxrf.read_vanta_export(path)
+    path = write_vanta_export(tmp_path / "vanta.xlsx", cu=[0, 120, 0, 340], cu_error=[3, 5, 4, 8])
+    export = pxrf_readers.read_vanta_export(path)
     copper = export.results[export.results["element"] == "Cu"].reset_index(drop=True)
 
     assert copper["censored"].tolist() == [True, False, True, False]
@@ -51,7 +30,7 @@ def test_zero_concentration_is_censored_not_measured(tmp_path):
 
 @pytest.mark.parametrize("preamble", ["", "sep=,\n"])
 def test_vanta_csv_uses_the_same_readings_and_detection_limits_as_workbook(tmp_path, preamble):
-    workbook = _write_export(tmp_path / "vanta.xlsx", cu=[0, 120], cu_error=[3, 5])
+    workbook = write_vanta_export(tmp_path / "vanta.xlsx", cu=[0, 120], cu_error=[3, 5])
     csv = tmp_path / "chemistry.csv"
     csv.write_text(preamble + pd.read_excel(workbook).to_csv(index=False), encoding="utf-8-sig")
     expected = pxrf.read_pxrf(workbook)
@@ -69,8 +48,8 @@ def test_vanta_csv_uses_the_same_readings_and_detection_limits_as_workbook(tmp_p
 
 
 def test_reading_metadata_and_georeferencing(tmp_path):
-    path = _write_export(tmp_path / "vanta.xlsx", cu=[10, 20], cu_error=[1, 1])
-    export = pxrf.read_vanta_export(path)
+    path = write_vanta_export(tmp_path / "vanta.xlsx", cu=[10, 20], cu_error=[1, 1])
+    export = pxrf_readers.read_vanta_export(path)
 
     assert len(export.readings) == 2
     assert export.readings["reading_index"].tolist() == [1, 2]
@@ -79,7 +58,7 @@ def test_reading_metadata_and_georeferencing(tmp_path):
 
 
 def test_vanta_named_samples_dates_and_text_nondetects(tmp_path):
-    path = _write_export(
+    path = write_vanta_export(
         tmp_path / "vanta.xlsx",
         cu=["<LOD", "< LOD", None, 80],
         cu_error=[2, 3, 4, 5],
@@ -106,18 +85,18 @@ def test_vanta_named_samples_dates_and_text_nondetects(tmp_path):
 
 
 def test_readings_without_a_position_are_counted_separately(tmp_path):
-    path = _write_export(tmp_path / "vanta.xlsx", cu=[10, 20, 30], cu_error=[1, 1, 1])
+    path = write_vanta_export(tmp_path / "vanta.xlsx", cu=[10, 20, 30], cu_error=[1, 1, 1])
     frame = pd.read_excel(path)
     frame.loc[1:, "Latitude"] = np.nan
     frame.to_excel(path, index=False)
 
-    export = pxrf.read_vanta_export(path)
+    export = pxrf_readers.read_vanta_export(path)
     assert len(export.readings) == 3
     assert export.georeferenced == 1
 
 
 def test_vanta_respects_explicit_control_classification(tmp_path):
-    path = _write_export(
+    path = write_vanta_export(
         tmp_path / "classified.xlsx",
         cu=[5000, 10, 100],
         cu_error=[1, 1, 1],
@@ -135,19 +114,19 @@ def test_a_summary_sheet_is_rejected_rather_than_read_as_empty(tmp_path):
     path = tmp_path / "summary.xlsx"
     pd.DataFrame({"Target": ["A"], "Comment": ["looks good"]}).to_excel(path, index=False)
     with pytest.raises(pxrf.PXRFError, match="concentration/error column pairs"):
-        pxrf.read_vanta_export(path)
+        pxrf_readers.read_vanta_export(path)
 
 
 def test_tukey_fence_declines_when_the_population_cannot_support_one():
-    assert pxrf.tukey_upper_fence([10, 20, 30]) is None  # too few
-    assert pxrf.tukey_upper_fence([50.0] * 20) is None  # no spread
-    assert pxrf.tukey_upper_fence([0, -5, float("nan")]) is None  # nothing positive
+    assert geochem.background_fence([10, 20, 30])[0] is None  # too few
+    assert geochem.background_fence([50.0] * 20)[0] is None  # no spread
+    assert geochem.background_fence([0, -5, float("nan")])[0] is None  # nothing positive
 
 
 def test_tukey_fence_stays_proportionate_on_a_background_only_population():
     rng = np.random.default_rng(7)
     background = 10 ** rng.normal(2.0, 0.05, size=2000)  # ~100 ppm, very tight
-    fence = pxrf.tukey_upper_fence(background)
+    fence, _ = geochem.background_fence(background)
     assert fence is not None
     flagged = (background > fence).sum() / background.size
     # Tukey is not a zero-false-positive rule - 1.5 IQR keeps roughly 0.3% of a clean lognormal.
@@ -159,44 +138,20 @@ def test_tukey_fence_stays_proportionate_on_a_background_only_population():
 def test_tukey_fence_finds_a_genuine_outlier_population():
     rng = np.random.default_rng(11)
     values = np.concatenate([10 ** rng.normal(2.0, 0.15, size=200), [50_000.0, 80_000.0]])
-    fence = pxrf.tukey_upper_fence(values)
+    fence, _ = geochem.background_fence(values)
     assert fence is not None
     assert (values > fence).sum() >= 2
 
 
-def test_screening_separates_unmeasured_from_unanomalous(tmp_path):
-    path = _write_export(
-        tmp_path / "vanta.xlsx",
-        cu=[100, 110, 105, 98, 102, 99, 101, 103, 40_000],
-        cu_error=[2] * 9,
-    )
-    export = pxrf.read_vanta_export(path)
-    screened = pxrf.screen_anomalies(export, elements=("Cu", "W")).set_index("element")
-
-    assert bool(screened.loc["Cu", "measured"]) is True
-    assert screened.loc["Cu", "anomalies"] == 1
-    # W was never on the method: reported, with a null threshold, rather than silently dropped.
-    assert bool(screened.loc["W", "measured"]) is False
-    assert pd.isna(screened.loc["W", "threshold_ppm"])
-    assert screened.loc["W", "anomalies"] == 0
-
-
 def test_detection_summary_reports_how_much_of_a_column_is_real(tmp_path):
-    path = _write_export(tmp_path / "vanta.xlsx", cu=[0, 0, 0, 400], cu_error=[5, 5, 5, 9])
-    export = pxrf.read_vanta_export(path)
+    path = write_vanta_export(tmp_path / "vanta.xlsx", cu=[0, 0, 0, 400], cu_error=[5, 5, 5, 9])
+    export = pxrf_readers.read_vanta_export(path)
     row = export.detection_summary().set_index("element").loc["Cu"]
 
     assert row["readings"] == 4
     assert row["censored"] == 3
     assert row["detected_fraction"] == pytest.approx(0.25)
     assert row["median_detection_limit_ppm"] == pytest.approx(15.0)
-
-
-def test_deposit_index_suites_cover_the_screening_elements():
-    # Every element named by a deposit model must be one the screening list can supply a
-    # threshold for, or the index would silently rest on an unscreened column.
-    for suite in pxrf.DEPOSIT_INDICES.values():
-        assert suite, "a deposit index with no elements is a configuration error"
 
 
 def _write_processed(path, *, cu, qa_type, easting=None):
@@ -219,7 +174,7 @@ def _write_processed(path, *, cu, qa_type, easting=None):
 
 
 def test_both_dialects_are_readable(tmp_path):
-    raw = _write_export(tmp_path / "raw.xlsx", cu=[10, 20], cu_error=[1, 1])
+    raw = write_vanta_export(tmp_path / "raw.xlsx", cu=[10, 20], cu_error=[1, 1])
     processed = _write_processed(
         tmp_path / "processed.xlsx", cu=[10, 20], qa_type=["Primary", "Blank"]
     )
@@ -327,7 +282,7 @@ def test_native_scale_element_table_is_retained_without_inventing_ppm(tmp_path):
 
 
 def test_classified_aggregate_without_acquisition_identity_cannot_overwrite_raw_readings(tmp_path):
-    raw = _write_export(
+    raw = write_vanta_export(
         tmp_path / "raw.xlsx",
         cu=[100.0, 0.0],
         cu_error=[2.0, 1.0],
@@ -367,30 +322,6 @@ def test_classified_aggregate_without_acquisition_identity_cannot_overwrite_raw_
     assert combined.results["error_1s_ppm"].notna().any()
 
 
-def test_explicitly_superseded_workbook_is_not_a_current_candidate(tmp_path):
-    current = tmp_path / "Vanta_Negdsen data.xlsx"
-    superseded = tmp_path / "Vanta_Negdsen data_SUPERSEDED_snapshot.xlsx"
-
-    assert pxrf.is_pxrf_workbook_candidate(current)
-    assert not pxrf.is_pxrf_workbook_candidate(superseded)
-
-
-@pytest.mark.parametrize(
-    "columns",
-    [("Sample No", "Sample Type", "QA/QC Type"), ("Sample ID", "Код", "Элемент", "Хэмжил.\n(ppm)")],
-)
-def test_support_workbook_is_preserved_without_becoming_an_instrument_export(tmp_path, columns):
-    path = tmp_path / "support.xlsx"
-    pd.DataFrame([["source value"] * len(columns)], columns=columns).to_excel(path, index=False)
-    support = pxrf.read_support_workbook(path)
-    assert support is not None
-    assert support["Sheet1"].iloc[1].tolist() == ["source value"] * len(columns)
-    with pytest.raises(pxrf.PXRFError):
-        pxrf.read_pxrf(path)
-    pd.DataFrame({"unrecognized": [1]}).to_excel(path, index=False)
-    assert pxrf.read_support_workbook(path) is None
-
-
 def test_declared_controls_are_excluded_from_the_background(tmp_path):
     """A check standard must not set the background nor count as an anomaly.
 
@@ -405,35 +336,41 @@ def test_declared_controls_are_excluded_from_the_background(tmp_path):
         qa_type=["Primary"] * 9 + ["Calibration", "Calibration"],
     )
     export = pxrf.read_pxrf(path)
+    copper = export.results[export.results["element"].eq("Cu")]
+    every = copper["concentration_ppm"]
+    ground = copper.loc[
+        copper["reading_key"].isin(export.screenable_readings["reading_key"]), "concentration_ppm"
+    ]
+    with_controls, _ = geochem.background_fence(every)
+    without, _ = geochem.background_fence(ground)
 
-    with_controls = pxrf.screen_anomalies(export, elements=("Cu",), exclude_controls=False).iloc[0]
-    without = pxrf.screen_anomalies(export, elements=("Cu",)).iloc[0]
-
-    assert with_controls["screened_readings"] == 11
-    assert without["screened_readings"] == 9
-
+    assert len(every) == 11
+    assert len(ground) == 9
     # Left in, the standards raise the background far enough to hide the real anomaly, and the
     # readings left above the line are the standards themselves.
-    assert with_controls["threshold_ppm"] > without["threshold_ppm"]
-    assert with_controls["anomalies"] == 2
-    assert without["anomalies"] == 1
+    assert with_controls is not None and without is not None
+    assert with_controls > without
+    assert int((every > with_controls).sum()) == 2
+    assert int((ground > without).sum()) == 1
 
 
 def test_a_threshold_nothing_can_reach_is_rejected_with_a_reason():
     # A fence above 100 wt% is an extrapolation artefact, not a background level.
-    fence, reason = pxrf.background_fence([4e5, 4.2e5, 4.1e5, 4.3e5, 3.9e5, 4.05e5, 4.15e5, 4.25e5])
+    fence, reason = geochem.background_fence(
+        [4e5, 4.2e5, 4.1e5, 4.3e5, 3.9e5, 4.05e5, 4.15e5, 4.25e5]
+    )
     assert fence is None
     assert "observed maximum" in reason or "wt%" in reason
 
     # And one inside the population is returned with no complaint.
     values = [100, 105, 98, 102, 99, 101, 103, 97, 40_000]
-    ok, why = pxrf.background_fence(values)
+    ok, why = geochem.background_fence(values)
     assert ok is not None and why == ""
     assert ok < max(values)
 
 
 def test_unreported_channel_is_missing_not_below_detection(tmp_path):
-    path = _write_export(tmp_path / "v.xlsx", cu=[0, 120, None, 340], cu_error=[3, 5, None, 8])
+    path = write_vanta_export(tmp_path / "v.xlsx", cu=[0, 120, None, 340], cu_error=[3, 5, None, 8])
     copper = pxrf.read_pxrf(path).results.reset_index(drop=True)
 
     assert copper["censored"].tolist() == [True, False, False, False]
@@ -446,8 +383,8 @@ def test_unreported_channel_is_missing_not_below_detection(tmp_path):
 
 
 def test_reading_keys_are_namespaced_so_two_exports_cannot_collide(tmp_path):
-    first = pxrf.read_pxrf(_write_export(tmp_path / "day1.xlsx", cu=[10], cu_error=[1]))
-    second = pxrf.read_pxrf(_write_export(tmp_path / "day2.xlsx", cu=[20], cu_error=[1]))
+    first = pxrf.read_pxrf(write_vanta_export(tmp_path / "day1.xlsx", cu=[10], cu_error=[1]))
+    second = pxrf.read_pxrf(write_vanta_export(tmp_path / "day2.xlsx", cu=[20], cu_error=[1]))
     keys = set(first.readings["reading_key"]) | set(second.readings["reading_key"])
     assert len(keys) == 2, "two exports numbered from 1 must not share a join key"
 
@@ -455,7 +392,7 @@ def test_reading_keys_are_namespaced_so_two_exports_cannot_collide(tmp_path):
 def test_reading_identity_survives_copy_and_rename_without_double_counting(tmp_path):
     import shutil
 
-    source = _write_export(tmp_path / "source.xlsx", cu=[10, 20], cu_error=[1, 1])
+    source = write_vanta_export(tmp_path / "source.xlsx", cu=[10, 20], cu_error=[1, 1])
     copy = tmp_path / "another_mount" / "renamed.xlsx"
     copy.parent.mkdir()
     shutil.copy2(source, copy)
@@ -472,7 +409,7 @@ def test_same_named_workbooks_without_full_acquisition_keys_preserve_equal_spect
         folder.mkdir()
     paths = [folder / "readings.xlsx" for folder in folders]
     for path, copper in zip(paths, ([10, 20], [10, 30]), strict=True):
-        _write_export(path, cu=copper, cu_error=[1, 1])
+        write_vanta_export(path, cu=copper, cu_error=[1, 1])
         frame = pd.read_excel(path)
         for element, value in (("Zn", 40), ("Fe", 50), ("Mn", 60), ("As", 70)):
             frame[f"{element} Concentration"] = value
@@ -488,7 +425,7 @@ def test_same_named_workbooks_without_full_acquisition_keys_preserve_equal_spect
 
 
 def test_projected_coordinates_are_preferred_over_the_instrument_fix(tmp_path):
-    path = _write_export(tmp_path / "v.xlsx", cu=[10, 20], cu_error=[1, 1])
+    path = write_vanta_export(tmp_path / "v.xlsx", cu=[10, 20], cu_error=[1, 1])
     frame = pd.read_excel(path)
     frame["easting"] = [323561.0, np.nan]
     frame["northing"] = [5094174.0, np.nan]
@@ -503,7 +440,7 @@ def test_projected_coordinates_are_preferred_over_the_instrument_fix(tmp_path):
 
 
 def test_mislabeled_vanta_utm_coordinates_are_not_projected_as_wgs84(tmp_path):
-    path = _write_export(tmp_path / "v.xlsx", cu=[10], cu_error=[1])
+    path = write_vanta_export(tmp_path / "v.xlsx", cu=[10], cu_error=[1])
     frame = pd.read_excel(path)
     frame["Latitude"] = [5_114_637.766]
     frame["Longitude"] = [459_118.220]
@@ -718,19 +655,3 @@ def test_a_csv_that_is_not_a_backup_is_refused_by_name(tmp_path):
 
     with pytest.raises(pxrf.PXRFError, match="no reading under a 'File #' header"):
         pxrf.read_pxrf(path)
-
-
-def test_the_instrument_backup_is_discoverable_not_only_readable():
-    """Recognising the dialect but not its extension leaves the readings undiscovered.
-
-    Kheseg Uul's phase 06 ingested nothing and blocked its gate for exactly this: the reader
-    handled the backup CSV and the candidate test still only admitted `.xlsx`, so the file was
-    never offered to it.
-    """
-
-    assert pxrf.is_pxrf_workbook_candidate("Results.csv")
-    assert pxrf.is_pxrf_workbook_candidate("NU26_XRF_Sant_20260804.xlsx")
-    # The existing exclusions still hold, whatever the extension.
-    assert not pxrf.is_pxrf_workbook_candidate("~$Results.csv")
-    assert not pxrf.is_pxrf_workbook_candidate("pXRF_summary.csv")
-    assert not pxrf.is_pxrf_workbook_candidate("readme.txt")

@@ -8,6 +8,7 @@ import rasterio
 from rasterio.transform import from_origin
 
 from mining_pipeline.products import target_scene as ts
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 EPSG = 32646
 LEFT, TOP = 450_000.0, 5_100_000.0
@@ -62,10 +63,8 @@ def _dem(path, *, cell, value_of, width, height, nodata=-9999.0, hole=None):
     if hole is not None:
         r0, r1, c0, c1 = hole
         values[r0:r1, c0:c1] = nodata
-    with rasterio.open(
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
         width=width,
         height=height,
         count=1,
@@ -73,8 +72,9 @@ def _dem(path, *, cell, value_of, width, height, nodata=-9999.0, hole=None):
         crs=f"EPSG:{EPSG}",
         transform=from_origin(LEFT, TOP, cell, cell),
         nodata=nodata,
-    ) as sink:
-        sink.write(values, 1)
+        values=values,
+        indexes=1,
+    )
     return path
 
 
@@ -287,7 +287,7 @@ def test_assay_markers_do_not_invent_locations_for_an_unlocated_table():
 def test_written_scene_distinguishes_located_markers_from_unlocated_assay_records(
     tmp_path, monkeypatch
 ):
-    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.products import magnetic_scene
 
     frame = _assay_frame()
     frame.loc[1, "geometry"] = None
@@ -301,7 +301,7 @@ def test_written_scene_distinguishes_located_markers_from_unlocated_assay_record
         path.write_text("<html></html>", encoding="utf8")
         return path
 
-    monkeypatch.setattr(bodies, "write_scene_html", capture_scene)
+    monkeypatch.setattr(magnetic_scene, "write_scene_html", capture_scene)
     ts.write_target_scene(
         tmp_path / "scene",
         "Assay",
@@ -365,25 +365,22 @@ def _preview_pair(tmp_path, block, bounds, *, fill, size=64, margin=8):
     """A master carrying bounds, and a preview of it with a painted-in white margin."""
 
     import numpy as np
-    import rasterio
     from PIL import Image
     from rasterio.transform import from_origin
 
     master = tmp_path / f"{block}_ORTHO_MASTER.tif"
     width = height = size
     cell = (bounds[2] - bounds[0]) / width
-    with rasterio.open(
+    _write_test_raster(
         master,
-        "w",
-        driver="GTiff",
         width=width,
         height=height,
         count=3,
         dtype="uint8",
         crs=f"EPSG:{EPSG}",
         transform=from_origin(bounds[0], bounds[3], cell, (bounds[3] - bounds[1]) / height),
-    ) as sink:
-        sink.write(np.full((3, height, width), 128, dtype="uint8"))
+        values=np.full((3, height, width), 128, dtype="uint8"),
+    )
 
     tile = np.full((size, size, 3), 255, dtype="uint8")
     tile[margin:-margin, margin:-margin] = fill
@@ -435,7 +432,6 @@ def test_the_gis_mosaic_writes_background_as_nodata_not_white(tmp_path):
     """A white rectangle in a GIS hides whatever is beneath it; nodata shows through."""
 
     import numpy as np
-    import rasterio
 
     bounds = (LEFT, TOP - 400.0, LEFT + 400.0, TOP)
     previews = _preview_pair(tmp_path, "blk_B001", bounds, fill=(200, 150, 90))

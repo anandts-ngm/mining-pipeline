@@ -152,9 +152,9 @@ def test_source_changed_during_parse_is_not_published(tmp_path, monkeypatch):
 
 def test_pxrf_preserves_controls_replicates_censoring_and_unknown_positions(tmp_path):
     from mining_pipeline.core.geochemistry.normalization import normalize_pxrf
-    from tests.test_pxrf import _write_export
+    from tests.helpers.geochemistry import write_vanta_export
 
-    source = _write_export(
+    source = write_vanta_export(
         tmp_path / "vanta.xlsx",
         cu=[0, 120, 120],
         cu_error=[3, 5, 5],
@@ -190,9 +190,9 @@ def test_native_unit_declaration_changes_normalized_values_and_identity(tmp_path
 
 def test_pxrf_mixed_labels_survive_normalization_and_cache(tmp_path):
     from mining_pipeline.core.geochemistry.normalization import normalize_pxrf
-    from tests.test_pxrf import _write_export
+    from tests.helpers.geochemistry import write_vanta_export
 
-    source = _write_export(
+    source = write_vanta_export(
         tmp_path / "mixed.xlsx",
         cu=[10.125, 20.25],
         cu_error=[1, 2],
@@ -267,10 +267,10 @@ def test_normalize_cli_reports_domain_input_errors(tmp_path, domain):
 def test_lab_annotations_limits_methods_and_repeats_survive(tmp_path):
     from mining_pipeline.core.geochemistry.assay_lab import read_sgs_certificate
     from mining_pipeline.core.geochemistry.normalization import normalize_assays
-    from tests.test_assay_lab import _CERTIFICATE
+    from tests.helpers.geochemistry import SGS_CERTIFICATE
 
     source = tmp_path / "certificate.csv"
-    source.write_bytes(_CERTIFICATE.encode("cp1252"))
+    source.write_bytes(SGS_CERTIFICATE.encode("cp1252"))
     data = normalize_assays(source, cache_root=tmp_path / "cache")
     certificate = read_sgs_certificate(data.directory)
     results = certificate.results.set_index(["sample_id", "analyte"])
@@ -287,10 +287,10 @@ def test_lab_annotations_limits_methods_and_repeats_survive(tmp_path):
 def test_unlocated_drilling_intervals_and_assays_are_not_discarded(tmp_path):
     from mining_pipeline.core.drilling.historical_workings import read_register
     from mining_pipeline.core.drilling.normalization import normalize_drilling
-    from tests.test_historical_workings import _register
+    from tests.helpers.historical import write_register_workbook
 
     source = tmp_path / "register.xlsx"
-    _register(source)
+    write_register_workbook(source)
     data = normalize_drilling(source, cache_root=tmp_path / "cache")
     before = read_register(source)
     after = read_register(data.directory)
@@ -304,13 +304,13 @@ def test_unlocated_drilling_intervals_and_assays_are_not_discarded(tmp_path):
 def test_ground_keeps_measurements_quality_and_rejected_source_lines(tmp_path):
     from mining_pipeline.core.magnetics.ground import _parse_gsm_walking_file
     from mining_pipeline.core.magnetics.ground_normalization import normalize_ground
-    from tests.test_magnetics_ground_only import MALFORMED_ROWS, V9_HEADER
+    from tests.helpers.magnetics import GSM19W_V9_HEADER, GSM_MALFORMED_ROWS
 
     source = tmp_path / "ground.txt"
     source.write_text(
-        V9_HEADER.format(zone="47T")
+        GSM19W_V9_HEADER.format(zone="47T")
         + "560100 4945500 1700 58394.45 99 0 10 1 120000.0 0 0\n"
-        + MALFORMED_ROWS[0]
+        + GSM_MALFORMED_ROWS[0]
         + "\n"
     )
     data = normalize_ground(source, cache_root=tmp_path / "cache")
@@ -319,7 +319,7 @@ def test_ground_keeps_measurements_quality_and_rejected_source_lines(tmp_path):
     assert frame.iloc[0].declared_utm_zone == "47T"
     assert frame.iloc[0].signal_quality_code == 99
     assert str(frame.timestamp_utc.dt.tz) == "UTC"
-    assert data.tables["rejected_records"].iloc[0].raw_text == MALFORMED_ROWS[0]
+    assert data.tables["rejected_records"].iloc[0].raw_text == GSM_MALFORMED_ROWS[0]
     assert frame.attrs["malformed_rows"] == 1
 
 

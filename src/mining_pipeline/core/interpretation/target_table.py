@@ -27,6 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
+from mining_pipeline.core.datasets.scientific_contract import SpatialDeclaration
 from mining_pipeline.core.interpretation import target_geometry as tg
 from mining_pipeline.core.magnetics.bodies import build_regular_grid
 from mining_pipeline.core.magnetics.model_quality import magnetic_model_support
@@ -130,6 +131,7 @@ def _targets_for_model(
     prefix: str,
     depth_caveat: str,
     core_mask: np.ndarray | None = None,
+    spatial: SpatialDeclaration | None = None,
 ) -> tuple[list, dict, tuple | None, dict | None]:
     """Mask one voxel model to its interpretable core, grid it, and contour its bodies.
 
@@ -180,9 +182,17 @@ def _targets_for_model(
         centres, widths, np.where(keep, values, np.nan), cell=CELL_M
     )
     lattice = (origin, grid.shape)
-    depth_cube = build_regular_grid(
-        centres, widths, np.where(keep, depth, np.nan), cell=CELL_M, lattice=lattice
+    # A native centre depth changes when its voxel is painted at a different Z. The
+    # source's local ground reference is invariant; refine that and derive each new depth.
+    ground_cube = build_regular_grid(
+        centres,
+        widths,
+        np.where(keep, centres[:, 2] + depth, np.nan),
+        cell=CELL_M,
+        lattice=lattice,
     )[0]
+    z_centres = origin[2] + (np.arange(grid.shape[0]) + 0.5) * cell
+    depth_cube = ground_cube - z_centres[:, None, None]
     doi_cube = (
         build_regular_grid(
             centres, widths, np.where(keep, doi, np.nan), cell=CELL_M, lattice=lattice
@@ -215,7 +225,18 @@ def _targets_for_model(
         min_cells=MIN_BODY_CELLS,
         prefix=prefix,
         depth_caveat=depth_caveat,
+        spatial=spatial,
     )
+    found = [
+        replace(
+            target,
+            geometry_basis=(
+                f"common-grid approximation at {cell:g} m: summed painted voxel volumes and "
+                "volume-weighted voxel centroid; original variable-cell mesh support retained in model facts"
+            ),
+        )
+        for target in found
+    ]
     # volume_targets returns one target per connected body, in the same order
     # connected_bodies produced them, so the masks pair up positionally.
     bodies = tg.connected_bodies(grid, level, min_cells=MIN_BODY_CELLS)
@@ -233,6 +254,12 @@ def _targets_for_model(
         "level": level,
         "bracket": bracket,
         "body_count": len(found),
+        "geometry_basis": "common-grid approximation; centre sampling of native cells",
+        "native_cell_volume_above_level_m3": float(
+            np.prod(widths[keep & (values >= level)], axis=1).sum()
+        ),
+        "painted_cell_volume_above_level_m3": float(np.count_nonzero(grid >= level) * cell**3),
+        "ground_resampling_basis": "paint native centre elevation plus depth, then subtract each common-grid centre elevation",
         "minimum_body_cells": MIN_BODY_CELLS,
         "population_percentiles": {
             f"p{q:g}": float(np.percentile(population, q)) for q in (50, 80, 90, 95, 99)
@@ -317,8 +344,23 @@ def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dic
                 facts[f"{block}:{tag}"] = found_facts
             continue
         support = magnetic_model_support(meta, tag.casefold()).fields()
+        qualification: tuple[str, ...] = ()
+        if tag == "SCALAR":
+            assumption = meta.get("scalar_assumption") or (
+                "induced magnetisation along the inducing field (not recorded in the metadata)"
+            )
+            qualification = (
+                f"The scalar model assumes {assumption}: induced magnetisation only; where "
+                "remanence matters trust the MVI body.",
+            )
         targets.extend(
-            replace(target, acquisition_ids=(f"MAG:{block}",), **support) for target in found
+            replace(
+                target,
+                acquisition_ids=(f"MAG:{block}",),
+                qualification=(*target.qualification, *qualification),
+                **support,
+            )
+            for target in found
         )
         masks.update(found_masks)
         lattices[f"{block}:{tag}"] = lattice
@@ -423,6 +465,91 @@ def ip3d_targets(deliverables: Path) -> tuple[list, dict, dict, dict]:
         {key: lattice} if lattice is not None else {},
         {key: facts},
     )
+
+
+def ip3d_line_geometry(deliverables: Path, data_prefix: str) -> tuple[dict, float, str]:
+    """The measured lines of the joint 3-D IP inversion and how far each one senses sideways.
+
+    Lines come from the stations the inversion itself recorded; a model written without them
+    falls back to the campaign's IP line support. Returns ``(lines, reach_m, reach_basis)``.
+    """
+
+    from shapely.geometry import LineString
+
+    meta_path = (
+        deliverables / "inversion" / IP3D_SCOPE / f"{IP3D_SCOPE}_Inversion_Metadata_v01.json"
+    )
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+    lines: dict[str, object] = {}
+    for record in meta.get("lines", ()):
+        stations = sorted(
+            (
+                (float(item["station_m"]), float(item["easting"]), float(item["northing"]))
+                for item in (record.get("stations") or ())
+                if all(key in item for key in ("station_m", "easting", "northing"))
+            ),
+        )
+        points = [(east, north) for _station, east, north in stations]
+        if record.get("line_id") and len(points) >= 2:
+            lines[str(record["line_id"])] = LineString(points)
+    if not lines:
+        from mining_pipeline.core.ip.survey import load_ip_support
+
+        support = load_ip_support(deliverables, data_prefix)
+        if support is not None and len(support.lines):
+            lines = {
+                str(row["line_id"]): row["geometry"]
+                for row in support.lines.to_dict("records")
+                if row.get("geometry") is not None
+            }
+    spacing = meta.get("electrode_spacing_m")
+    if isinstance(spacing, int | float) and np.isfinite(spacing) and spacing > 0:
+        reach = tg.IP_LINE_REACH_SPACINGS * float(spacing)
+        basis = (
+            f"{tg.IP_LINE_REACH_SPACINGS:g} x the recorded {float(spacing):g} m electrode spacing"
+        )
+    else:
+        reach = tg.IP_LINE_REACH_FALLBACK_M
+        basis = "no electrode spacing recorded; three spacings of a 50 m array assumed"
+    return lines, reach, basis
+
+
+def with_ip_line_relations(volume, overlaps, *, lines: dict, reach_m: float, reach_basis: str):
+    """Joint 3-D IP bodies with the measured line each rests on, or the gap to the nearest one."""
+
+    agreeing: dict[str, set[str]] = {}
+    for item in overlaps:
+        if item.volume_target_id and item.line_id:
+            agreeing.setdefault(item.volume_target_id, set()).add(item.line_id)
+    placed = []
+    for target in volume:
+        if not target.target_id.startswith(f"{IP3D_TAG}-"):
+            placed.append(target)
+            continue
+        relation, distance, note = tg.ip_line_relation(
+            (target.centroid_easting_m, target.centroid_northing_m),
+            agreeing_lines=agreeing.get(target.target_id, ()),
+            lines=lines,
+            reach_m=reach_m,
+        )
+        qualification = target.qualification
+        if relation == "between_lines":
+            qualification = (
+                *qualification,
+                f"Between IP lines the joint inversion is regularisation: {note} ({reach_basis}).",
+            )
+        elif not relation:
+            qualification = (*qualification, f"Line support unassessed: {note}.")
+        placed.append(
+            replace(
+                target,
+                ip_line_relation=relation,
+                ip_line_distance_m=distance,
+                ip_line_relation_note=note,
+                qualification=qualification,
+            )
+        )
+    return placed
 
 
 @dataclass(frozen=True)
@@ -747,7 +874,10 @@ def target_row(target) -> dict:
         record[f"{name}_low"] = low
         record[f"{name}_high"] = high
     record.pop("not_estimable", None)
-    return record
+    return {
+        key: None if isinstance(value, (float, np.floating)) and not np.isfinite(value) else value
+        for key, value in record.items()
+    }
 
 
 def write_target_table(
@@ -771,76 +901,16 @@ def write_target_table(
     deliverables = Path(deliverables)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    chosen = tuple(blocks) if blocks else discover_blocks(deliverables)
-    if not chosen:
-        raise ValueError(f"no inverted blocks under {deliverables / 'inversion'}")
-
-    volume: list[tg.VolumeTarget] = []
-    masks: dict[str, np.ndarray] = {}
-    lattices: dict[str, tuple] = {}
-    facts: dict[str, dict] = {}
-    for block in chosen:
-        found, block_masks, block_lattices, block_facts = _volume_targets_for(deliverables, block)
-        volume.extend(found)
-        masks.update(block_masks)
-        lattices.update(block_lattices)
-        facts.update(block_facts)
-
-    ip3d, ip3d_masks, ip3d_lattices, ip3d_facts = ip3d_targets(deliverables)
-    volume.extend(ip3d)
-    masks.update(ip3d_masks)
-    lattices.update(ip3d_lattices)
-    facts.update(ip3d_facts)
-
-    section_processing = _section_processing_for(deliverables, data_prefix)
-    sections, section_cells, line_geometry = (
-        section_processing.targets,
-        section_processing.cells,
-        section_processing.geometry,
+    interpreted = interpret_campaign(
+        deliverables, data_prefix=data_prefix, epsg=epsg, blocks=blocks
     )
-
-    found_overlaps: list[tg.TargetOverlap] = []
-    body_coverage: list[dict] = []
-    for key, (origin, cell, shape) in lattices.items():
-        scope, tag = key.split(":")
-        prefix = f"{IP3D_TAG}-" if scope == IP3D_SCOPE else f"{block_prefix(scope)}-{tag}-"
-        subset = [target for target in volume if target.target_id.startswith(prefix)]
-        found_overlaps.extend(
-            tg.overlaps_with_sections(
-                subset,
-                sections,
-                masks=masks,
-                origin=origin,
-                cell=cell,
-                shape=shape,
-                section_cells=section_cells,
-                line_geometry=line_geometry,
-            )
-        )
-        body_coverage.extend(
-            tg.section_model_coverage(
-                subset,
-                masks=masks,
-                origin=origin,
-                cell=cell,
-                shape=shape,
-                line_models=section_processing.models,
-                line_facts=section_processing.document["lines"],
-                comparison_crs=f"EPSG:{epsg}",
-            )
-        )
-    for record in body_coverage:
-        record["qualifying_overlap_count"] = (
-            None
-            if record.get("positive_status") == "unassessed"
-            else sum(
-                item.volume_target_id == record["volume_target_id"]
-                and item.line_id == record["line_id"]
-                and item.decision_use == "eligible"
-                for item in found_overlaps
-            )
-        )
-    section_processing.document["body_coverage"] = body_coverage
+    chosen = interpreted.blocks
+    volume = interpreted.volume
+    masks, lattices, facts = interpreted.masks, interpreted.lattices, interpreted.facts
+    ip3d = [target for target in volume if target.target_id.startswith(f"{IP3D_TAG}-")]
+    section_processing = interpreted.section_processing
+    sections = section_processing.targets
+    found_overlaps = interpreted.overlaps
 
     volume_table = pd.DataFrame([target_row(target) for target in volume])
     section_table = pd.DataFrame([target_row(target) for target in sections])
@@ -850,7 +920,7 @@ def write_target_table(
     )
     for table in (volume_table, section_table, overlap_table):
         for column in table.columns:
-            if column.endswith("acquisition_ids"):
+            if column.endswith("acquisition_ids") or column == "qualification":
                 table[column] = table[column].map(json.dumps)
 
     stem = f"{data_prefix}_Target_Geometry"
@@ -935,11 +1005,12 @@ def write_target_table(
                 "why": tg.SECTION_BLIND,
                 "magnetic_depth_caveat": tg.MAGNETIC_DEPTH_CAVEAT,
                 "electrical_depth_caveat": tg.ELECTRICAL_DEPTH_CAVEAT,
-                "ip_3d_note": (
-                    "IP3D-* bodies are chargeability from the joint 3-D DC/IP inversion, masked "
-                    "the same way as the magnetic bodies; their overlaps with the 2.5-D zones are "
-                    "where the two inversions of the same readings agree"
-                ),
+                "depth_to_top_meaning": tg.DEPTH_TO_TOP_MEANING,
+                "ip_3d_note": IP3D_NOTE,
+                "ip_3d_line_reach": {
+                    "reach_m": interpreted.ip_line_reach_m,
+                    "basis": interpreted.ip_line_reach_basis,
+                },
                 "bodies": [target_row(target) for target in volume],
                 "ip_zones": [target_row(target) for target in sections],
                 "overlaps": [asdict(item) for item in found_overlaps],
@@ -956,4 +1027,149 @@ def write_target_table(
         zones=len(section_table),
         overlaps=len(overlap_table),
         blocks=chosen,
+    )
+
+
+IP3D_NOTE = (
+    "IP3D-* bodies are chargeability from the joint 3-D DC/IP inversion, masked the same way as "
+    "the magnetic bodies. Each carries ip_line_relation: on_line where a 2.5-D zone of the same "
+    "readings agrees, beside_line within three electrode spacings of a measured line but with no "
+    "agreeing zone, and between_lines beyond that, where the joint model is regularisation "
+    "rather than measurement. Overlaps with the 2.5-D zones are consistency between two "
+    "inversions of the same readings, not independent corroboration."
+)
+
+
+@dataclass(frozen=True)
+class CampaignTargets:
+    """Every interpreted body and zone of one campaign folder, before anything is written."""
+
+    blocks: tuple[str, ...]
+    volume: list
+    masks: dict
+    lattices: dict
+    facts: dict
+    section_processing: _SectionProcessing
+    overlaps: list
+    ip_line_reach_m: float
+    ip_line_reach_basis: str
+
+    def body_cells(self) -> dict[str, BodyCells]:
+        """Each body's cells as centre coordinates, exactly as the tables measured them."""
+
+        cells: dict[str, BodyCells] = {}
+        for key, (origin, cell, _shape) in self.lattices.items():
+            scope, tag = key.split(":")
+            prefix = f"{IP3D_TAG}-" if scope == IP3D_SCOPE else f"{block_prefix(scope)}-{tag}-"
+            for target in self.volume:
+                mask = self.masks.get(target.target_id)
+                if not target.target_id.startswith(prefix) or mask is None:
+                    continue
+                ijk = np.argwhere(mask)
+                points = np.column_stack(
+                    (
+                        origin[0] + (ijk[:, 2] + 0.5) * cell,
+                        origin[1] + (ijk[:, 1] + 0.5) * cell,
+                        origin[2] + (ijk[:, 0] + 0.5) * cell,
+                    )
+                )
+                cells[target.target_id] = BodyCells(target.target_id, points, float(cell))
+        return cells
+
+
+def interpret_campaign(
+    deliverables: Path,
+    *,
+    data_prefix: str,
+    epsg: int,
+    blocks: tuple[str, ...] | None = None,
+) -> CampaignTargets:
+    """Contour every inverted block and the joint IP model, and relate them to the IP lines."""
+
+    deliverables = Path(deliverables)
+    chosen = tuple(blocks) if blocks else discover_blocks(deliverables)
+    if not chosen:
+        raise ValueError(f"no inverted blocks under {deliverables / 'inversion'}")
+
+    volume: list[tg.VolumeTarget] = []
+    masks: dict[str, np.ndarray] = {}
+    lattices: dict[str, tuple] = {}
+    facts: dict[str, dict] = {}
+    for block in chosen:
+        found, block_masks, block_lattices, block_facts = _volume_targets_for(deliverables, block)
+        volume.extend(found)
+        masks.update(block_masks)
+        lattices.update(block_lattices)
+        facts.update(block_facts)
+
+    ip3d, ip3d_masks, ip3d_lattices, ip3d_facts = ip3d_targets(deliverables)
+    volume.extend(ip3d)
+    masks.update(ip3d_masks)
+    lattices.update(ip3d_lattices)
+    facts.update(ip3d_facts)
+
+    section_processing = _section_processing_for(deliverables, data_prefix)
+    sections, section_cells, line_geometry = (
+        section_processing.targets,
+        section_processing.cells,
+        section_processing.geometry,
+    )
+
+    found_overlaps: list[tg.TargetOverlap] = []
+    body_coverage: list[dict] = []
+    for key, (origin, cell, shape) in lattices.items():
+        scope, tag = key.split(":")
+        prefix = f"{IP3D_TAG}-" if scope == IP3D_SCOPE else f"{block_prefix(scope)}-{tag}-"
+        subset = [target for target in volume if target.target_id.startswith(prefix)]
+        found_overlaps.extend(
+            tg.overlaps_with_sections(
+                subset,
+                sections,
+                masks=masks,
+                origin=origin,
+                cell=cell,
+                shape=shape,
+                section_cells=section_cells,
+                line_geometry=line_geometry,
+            )
+        )
+        body_coverage.extend(
+            tg.section_model_coverage(
+                subset,
+                masks=masks,
+                origin=origin,
+                cell=cell,
+                shape=shape,
+                line_models=section_processing.models,
+                line_facts=section_processing.document["lines"],
+                comparison_crs=f"EPSG:{epsg}",
+            )
+        )
+    for record in body_coverage:
+        record["qualifying_overlap_count"] = (
+            None
+            if record.get("positive_status") == "unassessed"
+            else sum(
+                item.volume_target_id == record["volume_target_id"]
+                and item.line_id == record["line_id"]
+                and item.decision_use == "eligible"
+                for item in found_overlaps
+            )
+        )
+    section_processing.document["body_coverage"] = body_coverage
+
+    lines, reach, reach_basis = ip3d_line_geometry(deliverables, data_prefix)
+    volume = with_ip_line_relations(
+        volume, found_overlaps, lines=lines, reach_m=reach, reach_basis=reach_basis
+    )
+    return CampaignTargets(
+        blocks=chosen,
+        volume=volume,
+        masks=masks,
+        lattices=lattices,
+        facts=facts,
+        section_processing=section_processing,
+        overlaps=found_overlaps,
+        ip_line_reach_m=reach,
+        ip_line_reach_basis=reach_basis,
     )

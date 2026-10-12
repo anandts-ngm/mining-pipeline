@@ -9,29 +9,14 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.geochemistry import assay_lab
-
-#: The delivered shape: job line, dates, analyte header, METHOD/LDETECTION/UDETECTION/UNITS,
-#: then samples. Values censored with their limit, over-range with their ceiling, "-" not run.
-_CERTIFICATE = """\
-"UB999999      3              42"
-Received 17-Jun-26,
-Reported 05-Jul-26,
-"260617-9","-75um","Au","Au(R)","Fe","Cu"
-"METHOD","SCR34","FAA505","FAA505","IC40A","IC40A"
-"LDETECTION","0.01","0.01","0.01","0.01","0.5"
-"UDETECTION","100","1000","1000","15","10000"
-"UNITS","%","PPM","PPM","%","PPM"
-"BK26-227SS","-",<0.01,"-",4.51,67.9
-"BK26-228SS",98.21,0.51,0.49,>15,I.S.
-"BK26-229SS","-",0.02,"-",3.66,<0.5
-"""
+from tests.helpers.geochemistry import SGS_CERTIFICATE
 
 
 @pytest.fixture
 def certificate(tmp_path):
     path = tmp_path / "UB999999.CSV"
     # The lab exports cp1252; the reader must not assume utf-8.
-    path.write_bytes(_CERTIFICATE.encode("cp1252"))
+    path.write_bytes(SGS_CERTIFICATE.encode("cp1252"))
     return assay_lab.read_sgs_certificate(path)
 
 
@@ -101,7 +86,7 @@ def test_project_prefixed_sgs_certificate_name_is_discovered():
 
 def test_sgs_csv_wrapped_in_an_excel_workbook_is_read(tmp_path):
     path = tmp_path / "Project_SGS_UB999999_Final.csv.xlsx"
-    rows = list(csv.reader(io.StringIO(_CERTIFICATE)))
+    rows = list(csv.reader(io.StringIO(SGS_CERTIFICATE)))
     width = max(len(row) for row in rows)
     pd.DataFrame([row + [""] * (width - len(row)) for row in rows]).to_excel(
         path, index=False, header=False
@@ -120,7 +105,7 @@ def test_sgs_csv_wrapped_in_an_excel_workbook_is_read(tmp_path):
 
 def test_blank_spacer_rows_in_export_are_ignored(tmp_path):
     path = tmp_path / "UB999999.CSV"
-    path.write_bytes(_CERTIFICATE.replace("\n", "\n\n").encode("cp1252"))
+    path.write_bytes(SGS_CERTIFICATE.replace("\n", "\n\n").encode("cp1252"))
 
     certificate = assay_lab.read_sgs_certificate(path)
 
@@ -137,7 +122,7 @@ def test_numbered_archive_copy_is_reconciled_by_sgs_job(tmp_path):
         b'"BK26-229SS",0.3\n'
     )
     complete = tmp_path / "UB999999 (1).CSV"
-    complete.write_bytes(_CERTIFICATE.encode("cp1252"))
+    complete.write_bytes(SGS_CERTIFICATE.encode("cp1252"))
 
     selected, findings = assay_lab.reconcile_certificate_copies([stripped, complete])
 

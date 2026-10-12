@@ -54,17 +54,6 @@ WEIGHTS: dict[str, int] = {
     "regional_context": 5,
 }
 
-#: Phase 04's per-criterion maxima, used to rescale its desktop scores onto Phase 10 weights.
-PHASE04_MAXIMA: dict[str, int] = {
-    "score_geology": 20,
-    "score_occurrence": 15,
-    "score_geochem": 20,
-    "score_rs": 15,
-    "score_structure": 10,
-    "score_access": 5,
-    "score_confidence": 5,
-}
-
 #: Fraction of the geochemistry weight earned by the best soil anomaly class inside a target.
 SOIL_CLASS_FRACTIONS: dict[str, float] = {
     "very_strong": 1.0,
@@ -74,11 +63,12 @@ SOIL_CLASS_FRACTIONS: dict[str, float] = {
     "background": 0.0,
 }
 
-REMOTE_SUPPORT_FRACTIONS: dict[str, float] = {
-    "low": 0.4,
-    "moderate": 0.7,
-    "high": 1.0,
-}
+#: The remote-sensing criterion keeps its weight so totals stay comparable under the schema, but
+#: no current product can earn it: the only producer of a target-specific support class was the
+#: retired raw-DN ASTER chain, and calibrated spectral candidates are machine drafts, not support
+#: classes. Until a qualified support-class product exists the criterion is reported as
+#: unavailable and contributes exactly zero, so no ranking or class depends on it.
+REMOTE_SENSING_UNAVAILABLE = "unavailable — no support-class product"
 
 _LICENCE_CONTAINMENT_INSET_M = 0.001
 
@@ -159,17 +149,6 @@ def source_supports_target(item: dict[str, str], target) -> bool:
     if support_kind == "remote_sensing_support":
         return count("remote_support_anomalies") > 0
     return False
-
-
-def rescaled(value: object, source_max: int, weight: int) -> float:
-    """One Phase 04 criterion moved onto a Phase 10 weight, clamped to the weight."""
-
-    import pandas as pd
-
-    numeric = pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
-    if pd.isna(numeric) or source_max <= 0:
-        return 0.0
-    return float(min(max(numeric, 0.0) / source_max, 1.0) * weight)
 
 
 def points_within(targets: gpd.GeoDataFrame, points: gpd.GeoDataFrame) -> list:
@@ -312,17 +291,15 @@ def presence_score(count: int, weight: int) -> float:
     return 0.0
 
 
-def remote_support_score(inside: gpd.GeoDataFrame | None) -> tuple[float, str | None]:
-    """Limited SUPPORT merit from the strongest target-specific spectral support class."""
+def remote_support_score(inside: gpd.GeoDataFrame | None) -> tuple[float, str]:
+    """Remote-sensing merit for the candidate polygons intersecting one target: none available.
 
-    if inside is None or not len(inside) or "aster_support_class" not in inside.columns:
-        return 0.0, None
-    classes = inside["aster_support_class"].dropna().astype(str).str.strip().str.casefold()
-    if classes.empty:
-        return 0.0, None
-    best = max(classes, key=lambda value: REMOTE_SUPPORT_FRACTIONS.get(value, 0.0))
-    fraction = REMOTE_SUPPORT_FRACTIONS.get(best, 0.0)
-    return WEIGHTS["remote_sensing"] * fraction, best.title() if fraction else None
+    A support-class column left in an older package came from the retired raw-DN chain, so it is
+    deliberately not read; see ``REMOTE_SENSING_UNAVAILABLE``.
+    """
+
+    del inside
+    return 0.0, REMOTE_SENSING_UNAVAILABLE
 
 
 def classify(total: float) -> str:
@@ -467,18 +444,10 @@ def risk_rows(row: pd.Series) -> tuple[dict[str, str], ...]:
         add(
             "remote_sensing_unverified",
             "LOW",
-            "no validated remote-sensing alteration anomaly covers the target (preprocessed "
-            "scenes alone are support, not evidence)",
-            "derive ASTER/Sentinel alteration anomalies from the preprocessed products and "
-            "field-check them",
-        )
-    elif not bool(row.get("remote_sensing_qualified", False)):
-        add(
-            "remote_sensing_support_only",
-            "LOW",
-            "target-specific ASTER support is technically usable but remains a machine-derived "
-            "surface indication, not qualified alteration decision evidence",
-            "field-check the mapped ASTER support polygons and record the validation result",
+            f"remote-sensing merit is {REMOTE_SENSING_UNAVAILABLE}; preprocessed scenes and "
+            "machine-draft spectral candidates are support, not evidence",
+            "field-check the spectral candidate polygons over the target and record the "
+            "validation result",
         )
     if not float(row.get("alteration_score", 0.0)):
         add(

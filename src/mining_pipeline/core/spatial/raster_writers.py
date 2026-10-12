@@ -98,6 +98,9 @@ def elevation_unit_factor(dataset):
 
 
 def read_elevation(dataset, **kwargs):
+    from mining_pipeline.core.terrain.global_dem import validate_terrain_source
+
+    validate_terrain_source(dataset)
     return read_physical(dataset, **kwargs) * elevation_unit_factor(dataset)
 
 
@@ -436,6 +439,60 @@ def write_cog(
             ET.SubElement(metadata, "MDI", key=METADATA_TAG).text = metadata_archive(source)
         document.write(proxy, encoding="utf-8")
         rio_shutil.copy(proxy, dst, **opts)
+    return dst
+
+
+#: NoData for single-band uint8 class/score rasters, outside the valid 0-254 class range.
+UINT8_NODATA = 255
+FLOAT_NODATA = -9999.0
+
+
+def write_index_raster(
+    array,
+    profile,
+    dst: Path,
+    *,
+    compress: str = "DEFLATE",
+    unit: str | None = None,
+    description: str | None = None,
+    metadata: dict[str, str] | None = None,
+) -> Path:
+    """Write a float32 index (NaN -> -9999 NoData) or a uint8 class raster as one-band COG."""
+    import numpy as np
+    import rasterio
+
+    dst = Path(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    prof = {
+        "driver": "GTiff",
+        "height": array.shape[0],
+        "width": array.shape[1],
+        "count": 1,
+        "crs": profile["crs"],
+        "transform": profile["transform"],
+    }
+    if array.dtype == np.uint8:
+        prof.update(dtype="uint8", nodata=UINT8_NODATA)
+        data = array
+        predictor = None
+    else:
+        prof.update(dtype="float32", nodata=FLOAT_NODATA)
+        data = np.where(np.isnan(array), FLOAT_NODATA, array).astype("float32")
+        predictor = "3"
+    tmp = dst.with_suffix(".tmp.tif")
+    with rasterio.open(tmp, "w", **prof) as out:
+        out.write(data, 1)
+        if unit is not None:
+            out.set_band_unit(1, unit)
+        if description is not None:
+            out.set_band_description(1, description)
+        if metadata:
+            out.update_tags(**metadata)
+            out.update_tags(1, **metadata)
+    try:
+        write_cog(tmp, dst, compress=compress, predictor=predictor)
+    finally:
+        tmp.unlink(missing_ok=True)
     return dst
 
 

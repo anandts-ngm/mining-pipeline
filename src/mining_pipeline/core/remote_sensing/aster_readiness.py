@@ -2,30 +2,47 @@
 
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 from collections.abc import Iterable
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Any, Literal, Self
+from typing import Any, Literal, Self, cast
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import Field, model_validator
 
-from mining_pipeline.core.datasets.fingerprints import sha256_value
-from mining_pipeline.core.datasets.run_artifacts import (
-    ArtifactSealError,
-    canonical_relative_path,
-    require_regular_file_under,
-    sha256_file,
+from mining_pipeline.core.datasets.run_artifacts import ArtifactSealError
+from mining_pipeline.core.datasets.sealed_records import (
+    FileIdentity,
+    NonEmpty,
+    SealedRecord,
+    Sha256,
+    StrictRecord,
+    capture_file_identity,
+    load_record,
+    verify_file_identity,
+    write_record,
 )
-from mining_pipeline.core.remote_sensing.aster import BAND_SUBDATASETS
+from mining_pipeline.strict_json import parse_json
+
+#: ASTER L1B swath subdatasets the readiness record requires: band name -> (swath, subdataset).
+BAND_SUBDATASETS: dict[str, tuple[str, str]] = {
+    "B01": ("VNIR_Swath", "ImageData1"),
+    "B02": ("VNIR_Swath", "ImageData2"),
+    "B3N": ("VNIR_Swath", "ImageData3N"),
+    "B04": ("SWIR_Swath", "ImageData4"),
+    "B05": ("SWIR_Swath", "ImageData5"),
+    "B06": ("SWIR_Swath", "ImageData6"),
+    "B07": ("SWIR_Swath", "ImageData7"),
+    "B08": ("SWIR_Swath", "ImageData8"),
+    "B12": ("TIR_Swath", "ImageData12"),
+    "B13": ("TIR_Swath", "ImageData13"),
+    "B14": ("TIR_Swath", "ImageData14"),
+}
 
 ASTER_READINESS_FORMAT_VERSION = "1.1.0"
 ASTER_READINESS_COMPONENT = "buduunkhad.phase02.aster-readiness-v1"
-
-Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
-NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+_ARTIFACT = "ASTER readiness artifact"
 
 
 class AsterReadinessError(RuntimeError):
@@ -37,36 +54,7 @@ class AsterReadinessStatus(StrEnum):
     UNAVAILABLE = "unavailable"
 
 
-class _StrictModel(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-        revalidate_instances="always",
-        allow_inf_nan=False,
-    )
-
-    @classmethod
-    def model_construct(
-        cls,
-        _fields_set: set[str] | None = None,
-        **values: object,
-    ) -> Self:
-        del _fields_set, values
-        raise TypeError("model_construct is unsupported; use validated construction")
-
-
-class AsterFileIdentity(_StrictModel):
-    path: str
-    sha256: Sha256
-    size_bytes: int = Field(ge=0)
-
-    @model_validator(mode="after")
-    def _portable_path(self) -> AsterFileIdentity:
-        canonical_relative_path(self.path)
-        return self
-
-
-class AsterSubdatasetInspection(_StrictModel):
+class AsterSubdatasetInspection(StrictRecord):
     """Portable inspection of one HDF subdataset; source paths are never persisted."""
 
     logical_name: NonEmpty
@@ -85,8 +73,8 @@ class AsterSubdatasetInspection(_StrictModel):
         return self
 
 
-class AsterRasterValidation(_StrictModel):
-    artifact: AsterFileIdentity
+class AsterRasterValidation(StrictRecord):
+    artifact: FileIdentity
     epsg: int = Field(gt=0)
     width: int = Field(gt=0)
     height: int = Field(gt=0)
@@ -101,12 +89,12 @@ class AsterRasterValidation(_StrictModel):
         return self
 
 
-class _AsterReadinessIdentity(_StrictModel):
+class _AsterReadinessIdentity(StrictRecord):
     format_version: Literal["1.0.0", "1.1.0"] = "1.1.0"
     source_run_id: NonEmpty
     processing_run_id: NonEmpty
     source_input_no: int = Field(default=73, ge=1)
-    source: AsterFileIdentity
+    source: FileIdentity
     target_epsg: int = Field(gt=0)
     gdal_version: NonEmpty | None = None
     source_opened: bool
@@ -166,40 +154,29 @@ class _AsterReadinessIdentity(_StrictModel):
         return self
 
 
-class AsterReadinessRecord(_AsterReadinessIdentity):
+class AsterReadinessRecord(SealedRecord, _AsterReadinessIdentity):
+    identity_model = _AsterReadinessIdentity
+    identity_field = "readiness_id"
+    identity_error = "ASTER readiness identity is invalid"
+
     readiness_id: Sha256
 
-    @model_validator(mode="after")
-    def _sealed_identity(self) -> AsterReadinessRecord:
-        identity = _AsterReadinessIdentity.model_validate(
-            self.model_dump(mode="python", exclude={"readiness_id"})
-        )
-        identity_value = (
-            identity
-            if identity.format_version == "1.1.0"
-            else identity.model_dump(mode="python", exclude={"expected_output_count"})
-        )
-        if self.readiness_id != sha256_value(identity_value):
-            raise ValueError("ASTER readiness identity is invalid")
-        return self
+    @classmethod
+    def identity_value(cls, identity: StrictRecord) -> object:
+        # Format 1.0.0 records were sealed before ``expected_output_count`` existed, so their
+        # identity is the hash of every other field.
+        if cast(_AsterReadinessIdentity, identity).format_version == "1.1.0":
+            return identity
+        return identity.model_dump(mode="python", exclude={"expected_output_count"})
 
     @classmethod
-    def create(cls, **values: object) -> AsterReadinessRecord:
+    def create(cls, **values: object) -> Self:
         if "expected_output_count" not in values:
             output_values = values.get("outputs", ())
             if not isinstance(output_values, (tuple, list)):
                 raise ValueError("ASTER readiness outputs must be a sequence")
             values["expected_output_count"] = len(output_values)
-        identity = _AsterReadinessIdentity.model_validate(values)
-        identity_value = (
-            identity
-            if identity.format_version == "1.1.0"
-            else identity.model_dump(mode="python", exclude={"expected_output_count"})
-        )
-        return cls(
-            **identity.model_dump(mode="python"),
-            readiness_id=sha256_value(identity_value),
-        )
+        return super().create(**values)
 
 
 def validate_aster_readiness(
@@ -218,7 +195,9 @@ def validate_aster_readiness(
 ) -> AsterReadinessRecord:
     """Inspect one exact HDF and its produced rasters without changing either."""
 
-    source = _file_identity(source_phase_root, source_path)
+    source = capture_file_identity(
+        source_phase_root, source_path, FileIdentity, description=_ARTIFACT
+    )
     required = (
         tuple(sorted(set(required_logical_subdatasets)))
         if required_logical_subdatasets is not None
@@ -314,18 +293,16 @@ def validate_aster_readiness(
 
 
 def write_aster_readiness_record(record: AsterReadinessRecord, path: Path) -> Path:
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(record.model_dump_json(indent=2) + "\n", encoding="utf-8", newline="\n")
-    return target
+    return write_record(record, path)
 
 
 def load_aster_readiness_record(path: Path) -> AsterReadinessRecord:
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
-        return AsterReadinessRecord.model_validate(data)
-    except (OSError, UnicodeError, ValueError) as exc:
-        raise AsterReadinessError("ASTER readiness record is invalid") from exc
+    return load_record(
+        path,
+        AsterReadinessRecord,
+        error=AsterReadinessError,
+        message="ASTER readiness record is invalid",
+    )
 
 
 def verify_aster_readiness_files(
@@ -335,9 +312,11 @@ def verify_aster_readiness_files(
     phase_root: Path,
 ) -> None:
     try:
-        _verify_file_identity(source_phase_root, record.source)
-        for output in record.outputs:
-            _verify_file_identity(phase_root, output.artifact)
+        for root, identity in (
+            (source_phase_root, record.source),
+            *((phase_root, output.artifact) for output in record.outputs),
+        ):
+            verify_file_identity(root, identity, description=_ARTIFACT, error=AsterReadinessError)
     except (ArtifactSealError, OSError) as exc:
         raise AsterReadinessError("ASTER readiness file identity is invalid") from exc
 
@@ -427,10 +406,10 @@ def _gdalinfo_json(gdalinfo: Path, dataset: str) -> dict[str, Any]:
         timeout=60,
         check=True,
     )
-    value = json.loads(result.stdout, object_pairs_hook=_unique_object)
+    value = parse_json(result.stdout, label="gdalinfo JSON")
     if not isinstance(value, dict):
         raise ValueError("gdalinfo JSON root is invalid")
-    return value
+    return cast(dict[str, Any], value)
 
 
 def _logical_subdataset_name(value: str) -> str:
@@ -448,7 +427,7 @@ def _validate_output(root: Path, path: Path) -> AsterRasterValidation:
     import numpy as np
     import rasterio
 
-    artifact = _file_identity(root, path)
+    artifact = capture_file_identity(root, path, FileIdentity, description=_ARTIFACT)
     with rasterio.open(Path(path)) as dataset:
         epsg = dataset.crs.to_epsg() if dataset.crs is not None else None
         if epsg is None:
@@ -466,32 +445,3 @@ def _validate_output(root: Path, path: Path) -> AsterRasterValidation:
             nodata_values=tuple(dataset.nodatavals),
             finite_pixel_count=finite_count,
         )
-
-
-def _file_identity(root: Path, path: Path) -> AsterFileIdentity:
-    safe = require_regular_file_under(root, path, description="ASTER readiness artifact")
-    relative = safe.relative_to(Path(root).absolute().resolve()).as_posix()
-    return AsterFileIdentity(
-        path=relative,
-        sha256=sha256_file(safe),
-        size_bytes=safe.stat().st_size,
-    )
-
-
-def _verify_file_identity(root: Path, identity: AsterFileIdentity) -> None:
-    safe = require_regular_file_under(
-        root,
-        Path(root) / identity.path,
-        description="ASTER readiness artifact",
-    )
-    if safe.stat().st_size != identity.size_bytes or sha256_file(safe) != identity.sha256:
-        raise AsterReadinessError(f"ASTER readiness artifact bytes changed: {identity.path}")
-
-
-def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate JSON key: {key}")
-        result[key] = value
-    return result

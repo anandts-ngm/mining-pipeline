@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+import hashlib
+import os
+from collections import Counter
 from pathlib import Path
+
+import pytest
 
 from mining_pipeline.core.datasets.code_identity import (
     CODE_IDENTITY_ALGORITHM,
+    CodeIdentityError,
     scoped_code_digest,
     static_dependency_records,
 )
@@ -50,6 +56,136 @@ def test_static_dependency_records_include_selected_and_shared_code_only(tmp_pat
     assert "example_pkg.shared" in modules
     assert "example_pkg.phases.unselected" not in modules
     assert {"example_pkg", "example_pkg.phases"} <= modules
+
+
+def test_dependency_scan_parses_each_source_once(tmp_path: Path, monkeypatch) -> None:
+    from mining_pipeline.core.datasets import code_identity
+
+    root = _write_package(tmp_path)
+    (root / "__init__.py").write_text(
+        "_LAZY_EXPORTS = {'render': 'example_pkg.rendering', 'annotate': 'example_pkg.rendering'}\n"
+    )
+    (root / "rendering.py").write_text("def render(): return 1\nannotate = render\n")
+    (root / "runner.py").write_text(
+        "from example_pkg import shared, render, annotate\n"
+        "import example_pkg as pkg\npkg.render()\npkg.annotate()\n"
+    )
+    parsed: Counter[Path] = Counter()
+    original_parse = code_identity.ast.parse
+
+    def count_parse(source, filename="<unknown>", *args, **kwargs):
+        parsed[Path(filename)] += 1
+        return original_parse(source, filename, *args, **kwargs)
+
+    monkeypatch.setattr(code_identity.ast, "parse", count_parse)
+
+    records = static_dependency_records(_seeds(), package_name="example_pkg", package_root=root)
+
+    assert "example_pkg.rendering" in {record.module for record in records}
+    assert parsed and all(count == 1 for count in parsed.values()), parsed
+
+
+def test_dependency_records_preserve_original_bytes_and_encoding(tmp_path: Path) -> None:
+    root = _write_package(tmp_path)
+    (root / "shared.py").write_bytes(b"# coding: cp1252\nshared_value = 'caf\xe9'\r\n")
+    expected = {
+        "example_pkg": "__init__.py",
+        "example_pkg.base": "base.py",
+        "example_pkg.phases": "phases/__init__.py",
+        "example_pkg.phases.selected": "phases/selected.py",
+        "example_pkg.runner": "runner.py",
+        "example_pkg.shared": "shared.py",
+    }
+
+    records = static_dependency_records(_seeds(), package_name="example_pkg", package_root=root)
+
+    assert [(record.module, record.path, record.sha256) for record in records] == [
+        (
+            module,
+            f"example_pkg/{relative}",
+            hashlib.sha256((root / relative).read_bytes()).hexdigest(),
+        )
+        for module, relative in sorted(expected.items())
+    ]
+
+
+@pytest.mark.parametrize("kind", ["import", "lazy-export"])
+def test_dependency_scan_reloads_changed_source_without_stat_changes(tmp_path: Path, kind) -> None:
+    root = _write_package(tmp_path)
+    (root / "first.py").write_text("value = 1\n")
+    (root / "other.py").write_text("value = 2\n")
+    if kind == "import":
+        source = root / "runner.py"
+        source.write_text("import example_pkg.first\n")
+    else:
+        source = root / "__init__.py"
+        source.write_text("_LAZY_EXPORTS = {'render': 'example_pkg.first'}\n")
+        (root / "runner.py").write_text("from example_pkg import render\n")
+    seeds = ("example_pkg.runner",)
+    before = scoped_code_digest(seeds, package_name="example_pkg", package_root=root)
+    before_modules = {
+        record.module
+        for record in static_dependency_records(
+            seeds, package_name="example_pkg", package_root=root
+        )
+    }
+    stat = source.stat()
+    source.write_text(source.read_text().replace("example_pkg.first", "example_pkg.other"))
+    os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+    after = scoped_code_digest(seeds, package_name="example_pkg", package_root=root)
+    after_modules = {
+        record.module
+        for record in static_dependency_records(
+            seeds, package_name="example_pkg", package_root=root
+        )
+    }
+
+    assert source.stat().st_size == stat.st_size
+    assert source.stat().st_mtime_ns == stat.st_mtime_ns
+    assert "example_pkg.first" in before_modules and "example_pkg.other" not in before_modules
+    assert "example_pkg.other" in after_modules and "example_pkg.first" not in after_modules
+    assert before != after
+
+
+@pytest.mark.parametrize(
+    ("content", "error", "message"),
+    [
+        ("def invalid(\n", CodeIdentityError, "cannot parse Python provenance source"),
+        ("_LAZY_EXPORTS = {'render': 1}\n", CodeIdentityError, "invalid lazy export map"),
+    ],
+)
+def test_dependency_scan_preserves_parse_and_export_errors(tmp_path: Path, content, error, message):
+    root = _write_package(tmp_path)
+    if message.startswith("cannot parse"):
+        (root / "runner.py").write_text(content)
+    else:
+        (root / "__init__.py").write_text(content)
+        (root / "runner.py").write_text("from example_pkg import render\n")
+
+    with pytest.raises(error, match=message):
+        static_dependency_records(
+            ("example_pkg.runner",), package_name="example_pkg", package_root=root
+        )
+
+
+def test_dependency_scan_rejects_resolved_source_outside_package(tmp_path: Path, monkeypatch):
+    from mining_pipeline.core.datasets import code_identity
+
+    root = _write_package(tmp_path)
+    outside = tmp_path / "outside.py"
+    outside.write_text("value = 1\n")
+    original_path = code_identity._module_path
+
+    def redirected_path(module, **kwargs):
+        return outside if module == "example_pkg.runner" else original_path(module, **kwargs)
+
+    monkeypatch.setattr(code_identity, "_module_path", redirected_path)
+
+    with pytest.raises(CodeIdentityError, match="Python provenance source escapes package root"):
+        static_dependency_records(
+            ("example_pkg.runner",), package_name="example_pkg", package_root=root
+        )
 
 
 def test_scoped_digest_ignores_unselected_phase_but_tracks_dependency_bytes(
@@ -106,6 +242,29 @@ def test_numerical_dependencies_exclude_presentation_but_include_solvers():
         modules = {r.module for r in static_dependency_records((seed,))}
         assert not any(".products." in m or m.endswith(".bodies") for m in modules)
         assert seed.rsplit(".", 1)[0] + ".solvers" in modules
+
+
+@pytest.mark.parametrize("capability", ["drill_planner", "aster_static_evidence"])
+def test_scientific_cache_identity_is_independent_of_presentation(capability, monkeypatch):
+    from mining_pipeline.core.drilling.inputs import planner_identity
+    from mining_pipeline.core.ip.evidence_cache import numerical_identity
+
+    identity_of = planner_identity if capability == "drill_planner" else numerical_identity
+    baseline = identity_of()
+    ramp = (Path(__file__).parents[1] / "src/mining_pipeline/products/color_ramps.py").resolve()
+    read_bytes = Path.read_bytes
+
+    def presentation_comment(path):
+        content = read_bytes(path)
+        return (
+            content + b"\n# Presentation-only cache isolation probe.\n"
+            if path.resolve() == ramp
+            else content
+        )
+
+    monkeypatch.setattr(Path, "read_bytes", presentation_comment)
+
+    assert identity_of() == baseline
 
 
 def test_magnetic_fit_dependencies_exclude_electrical_mapping():

@@ -3,19 +3,18 @@
 from __future__ import annotations
 
 import dataclasses
-from datetime import date
 from pathlib import Path
 
 from shapely.geometry.base import BaseGeometry
 
 from mining_pipeline.core.datasets import naming, registers
+from mining_pipeline.core.datasets.evidence import EvidenceExecutionMode, EvidenceRole
 from mining_pipeline.core.datasets.run_artifacts import sha256_file
 from mining_pipeline.core.geochemistry import geochem_grid
 from mining_pipeline.core.interpretation import score_stability
 from mining_pipeline.core.interpretation.deposit_models import DEPOSIT_MODELS
-from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
+from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport
 from mining_pipeline.core.spatial import vector_io
-from mining_pipeline.engine.storage.evidence_manifest import EvidenceExecutionMode, EvidenceRole
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
 from mining_pipeline.products import prospect_maps
 
@@ -49,14 +48,19 @@ PROSPECT_CRITERIA: list[tuple[str, int, bool]] = [
 ]
 _CRIT_WEIGHT = {k: w for k, w, _ in PROSPECT_CRITERIA}
 
+# Frozen A/B/C automated-ranking class floors (Phase-4 guide §6), highest first; anything below
+# the last floor is D. classify(), the delineation threshold, the map legend and the reported
+# method parameters all read this one table.
+CLASS_BANDS: tuple[tuple[str, int], ...] = (("A", 75), ("B", 55), ("C", 35))
+
 # Grid + proximity tuning (module constants, like Phase 03's CMCS_RINGS_M).
 GRID_CELL_M = 250.0
 CONTEXT_BUFFER_M = 1000.0  # grid the licence boundary + this context margin
-SCORE_THRESHOLD = 35  # the C floor: only A/B/C-band cells become prospect polygons (D excluded)
+SCORE_THRESHOLD = CLASS_BANDS[-1][1]  # the C floor: only A/B/C cells become prospect polygons
 OCCURRENCE_NEAR_M = 750.0  # "near a known occurrence" proximity (human-ref threshold)
 ACCESS_NEAR_M = 1500.0  # frozen comparator threshold; inactive until exact-role access evidence
 
-# Every score surface, PDF or QGIS, is drawn by products.prospect_maps on one fixed 0-100 ramp.
+# Every QGIS score surface is drawn by products.prospect_maps on one fixed 0-100 ramp.
 _LOCAL_EVIDENCE_CRITERIA = ("geology", "occurrence", "geochem", "rs", "structure", "access")
 _CRITERION_MAXIMA_PAIRS: tuple[tuple[str, int], ...] = tuple(
     (key, weight) for key, weight, _ in PROSPECT_CRITERIA
@@ -75,15 +79,8 @@ _GRID_LAYER = "evidence_score_grid"
 _FEATURE_PREFIX = "BUD-PSP"  # Appendix-A style id for preliminary prospects
 
 
-# Frozen A/B/C/D automated-ranking class bands (Phase-4 guide §6).
 def classify(score: float) -> str:
-    if score >= 75:
-        return "A"
-    if score >= 55:
-        return "B"
-    if score >= 35:
-        return "C"
-    return "D"
+    return next((label for label, floor in CLASS_BANDS if score >= floor), "D")
 
 
 _CLASS_VALIDATION_PRIORITY = {"A": "High", "B": "High", "C": "Medium", "D": "Low"}
@@ -93,6 +90,42 @@ _CLASS_DECISION = {
     "C": "Retain with explicit data gaps",
     "D": "Deprioritize; monitor for new evidence",
 }
+
+#: Evidence-completeness points (§6.9): (minimum available evidence criteria, points), highest
+#: first. Counted over the seven evidence criteria; confidence itself is excluded.
+CONFIDENCE_POINT_STEPS: tuple[tuple[int, int], ...] = ((6, 5), (4, 3), (2, 1))
+
+
+def method_parameters() -> dict[str, object]:
+    """The frozen scoring method, stated from the same constants the computation reads."""
+
+    floors = [*CLASS_BANDS, ("D", 0)]
+    return {
+        "criterion_weights": dict(_CRIT_WEIGHT),
+        "weight_basis": (
+            "expert-assigned heuristic weights (Phase-4 guide §6), not calibrated against "
+            "outcomes; a score is a relative ranking, not a probability"
+        ),
+        "grid_cell_m": GRID_CELL_M,
+        "context_buffer_m": CONTEXT_BUFFER_M,
+        "score_threshold": SCORE_THRESHOLD,
+        "occurrence_near_m": OCCURRENCE_NEAR_M,
+        "access_near_m": ACCESS_NEAR_M,
+        "geology_and_structure_near_m": GRID_CELL_M,
+        "confidence_points": [
+            {"minimum_available_criteria": count, "points": points}
+            for count, points in CONFIDENCE_POINT_STEPS
+        ],
+        "class_bands": [
+            {"class": label, "minimum_score": floor, "maximum_score": upper}
+            for (label, floor), upper in zip(
+                floors, [100, *(floor - 1 for _label, floor in floors[:-1])], strict=True
+            )
+        ],
+        "class_decisions": dict(_CLASS_DECISION),
+        "class_validation_priority": dict(_CLASS_VALIDATION_PRIORITY),
+    }
+
 
 # ---- register / gpkg schemas ---------------------------------------------- #
 
@@ -220,8 +253,6 @@ class Phase04ProspectRanking(Phase):
         RequiredProduct("Evidence score grid", "03_Scoring_Matrix/*.gpkg"),
         RequiredProduct("Prospectivity score heatmap", "03_Scoring_Matrix/*Score_Heatmap*.tif"),
         RequiredProduct("Prospect ranking table", "03_Scoring_Matrix/*Ranking_Table*.xlsx"),
-        RequiredProduct("Field-priority map", "05_A_B_C_D_Field_Priority/*.pdf"),
-        RequiredProduct("Prospect evidence sheets", "05_A_B_C_D_Field_Priority/*.docx"),
         RequiredProduct("Prospect-ranking QGIS project", "05_A_B_C_D_Field_Priority/*.qgz"),
     )
     gate_condition = (
@@ -229,38 +260,27 @@ class Phase04ProspectRanking(Phase):
         "targeted validation planning, while C/D retain explicit data gaps. A run that resolves "
         "evidence and still ranks nothing does not pass."
     )
-    custom_subfolders = [
-        "01_Evidence_Overlay",
-        "02_Prospect_Polygon_Delineation",
-        "03_Scoring_Matrix",
-        "04_Confidence_DataGap_NextAction",
-        "05_A_B_C_D_Field_Priority",
-    ]
-
     # run-state (set in run(), read in qaqc())
     _n_candidates: int
     _class_counts: dict[str, int]
     _grid_cells: int
     _data_gaps: list[str]
     _criteria_available: dict[str, bool]
-    _notes: list[str]
     _model_wired: bool
     _model_fit: dict[str, object]
     _boundary_geometries: tuple[BaseGeometry, ...]
-    _field_context: dict[str, list[BaseGeometry]]
     _handover_task_count: int
     _scoring_source_count: int
 
     def __init__(self) -> None:
+        super().__init__()
         self._n_candidates = 0
         self._class_counts = {}
         self._grid_cells = 0
-        self._field_context = {}
         self._handover_task_count = 0
         self._scoring_source_count = 0
         self._data_gaps = [k for k, _, avail in PROSPECT_CRITERIA if not avail]
         self._criteria_available = {k: avail for k, _, avail in PROSPECT_CRITERIA}
-        self._notes = []
         self._model_wired = False
         self._model_fit = {
             "score": 0,
@@ -272,46 +292,34 @@ class Phase04ProspectRanking(Phase):
 
     # ------------------------------------------------------------------ #
 
-    def run(self, ctx: RunContext) -> PhaseResult:
+    def execute(self, ctx: RunContext, result: PhaseResult) -> None:
         pdir = ctx.phase_dir(self.id)
-        result = PhaseResult(self.id, status="dry-run" if ctx.dry_run else "ok")
-
-        if ctx.dry_run:
-            self._emit_prospect_schema(ctx, pdir, result)
-            self._emit_registers(ctx, pdir, result, prospects=[])
-            self._write_ranking_map(ctx, pdir, result, prospects=[])
-            self._write_method_note(ctx, pdir, result)
-            project_layers = self._write_ranking_project(
-                ctx, pdir, result, prospect_path=self._prospect_path(ctx, pdir)
-            )
-            self._notes.append(
-                "dry-run: 5 folders + prospect schema + empty ranking/GoNoGo templates"
-            )
-            result.log(
-                "dry-run: Phase 04 scaffold + templates (no grid/scoring); "
-                f"ranking project {project_layers} layer(s)"
-            )
-            self._write_technical_log(ctx, pdir, result)
-            return result
-
         prospects = self._delineate_and_rank(ctx, pdir, result)
         self._emit_registers(ctx, pdir, result, prospects=prospects)
-        self._write_ranking_map(ctx, pdir, result, prospects=prospects)
-        self._write_field_priority_map(ctx, pdir, result, prospects=prospects)
-        sheets = self._write_prospect_evidence_sheets(ctx, pdir, result, prospects=prospects)
         self._write_field_registers(ctx, pdir, result, prospects=prospects)
-        self._write_method_note(ctx, pdir, result)
         project_layers = self._write_ranking_project(
             ctx, pdir, result, prospect_path=self._prospect_path(ctx, pdir)
         )
-        self._write_technical_log(ctx, pdir, result)
         result.log(
             f"grid cells={self._grid_cells}; candidate prospects={self._n_candidates} "
             f"(classes {self._class_counts}); data-gap criteria={self._data_gaps}; "
-            f"ranking project={project_layers} layer(s); evidence sheets={sheets}; "
+            f"ranking project={project_layers} layer(s); "
             f"phase 05 tasks={self._handover_task_count}"
         )
-        return result
+        result.facts.update(
+            {
+                "prospect_count": self._n_candidates,
+                "grid_cells": self._grid_cells,
+                "class_counts": dict(self._class_counts),
+                "data_gaps": list(self._data_gaps),
+                "criteria_available": dict(self._criteria_available),
+                "model_fit": dict(self._model_fit),
+                "score_method": PHASE04_DESKTOP_MATRIX_LABEL,
+                "method_parameters": method_parameters(),
+                "limitations": [PROSPECT_VALIDATION, PROSPECT_LIMITATION],
+                "notes": list(self._notes),
+            }
+        )
 
     def _write_field_registers(
         self, ctx: RunContext, pdir: Path, result: PhaseResult, *, prospects: list[dict]
@@ -1070,7 +1078,7 @@ class Phase04ProspectRanking(Phase):
         # banded dissolve yields the discrete, per-priority cores the methodology's A/B/C/D
         # comparator review signal acts on (A/B -> expert review; C retained with data gaps).
         prospects: list[dict] = []
-        for cls in ("A", "B", "C"):
+        for cls, _floor in CLASS_BANDS:
             sub = cells[cells["priority"] == cls].copy()
             if not len(sub):
                 continue
@@ -1078,7 +1086,6 @@ class Phase04ProspectRanking(Phase):
             assert clusters is not None
             joined = gpd.sjoin(sub, clusters, predicate="within", how="left")
             prospects.extend(self._build_prospects(clusters, joined, ev, attr, epsg, licence_area))
-        self._retain_field_context(ev, licence_area, epsg)
         # global rank + ids across all bands (score first, then size)
         prospects.sort(key=lambda r: (r["max_score"], r["area_ha"]), reverse=True)
         for i, r in enumerate(prospects, start=1):
@@ -1209,7 +1216,9 @@ class Phase04ProspectRanking(Phase):
         )
         # §6.9 confidence points = evidence completeness across the 7 evidence criteria.
         n_avail = sum(1 for k, v in self._criteria_available.items() if k != "confidence" and v)
-        confidence_pts = 5 if n_avail >= 6 else 3 if n_avail >= 4 else 1 if n_avail >= 2 else 0
+        confidence_pts = next(
+            (points for minimum, points in CONFIDENCE_POINT_STEPS if n_avail >= minimum), 0
+        )
         self._data_gaps = [k for k in self._criteria_available if not self._criteria_available[k]]
 
         trues = ~falses
@@ -1288,21 +1297,6 @@ class Phase04ProspectRanking(Phase):
         ("mineralized_points_point", "occurrences"),
         ("source_material_route_line", "routes"),
     )
-
-    def _retain_field_context(self, ev: dict, licence_area, epsg: int) -> None:
-        """Keep the context geometries the field-priority map draws, once, as they are seen."""
-
-        for layer, bucket in self._FIELD_CONTEXT_LAYERS:
-            frame = ev.get(layer)
-            if frame is None or not len(frame):
-                continue
-            frame = self._clip_frame_to_licence(frame, licence_area, epsg)
-            existing = self._field_context.setdefault(bucket, [])
-            existing.extend(
-                geometry
-                for geometry in frame.geometry
-                if isinstance(geometry, BaseGeometry) and not geometry.is_empty
-            )
 
     def _build_prospects(
         self, clusters, joined, ev: dict, attr: dict, epsg: int, licence_area
@@ -1450,50 +1444,6 @@ class Phase04ProspectRanking(Phase):
         "drainage_network": "06_TERRAIN",
         "watersheds": "06_TERRAIN",
     }
-
-    #: Phase 02 support: (filename marker, display name, ramp or "rgb"/None for a grey stretch).
-    _RS_SUPPORT: tuple[tuple[str, str, str, str | None], ...] = (
-        (
-            "ASTER_Alteration_Support_Class",
-            "ASTER alteration support class",
-            "11_RASTER_REMOTE_SENSING",
-            "spectral",
-        ),
-        (
-            "Sentinel2_Geology_RGB",
-            "Sentinel-2 geological composite",
-            "11_RASTER_REMOTE_SENSING",
-            "rgb",
-        ),
-        (
-            "KOMPSAT2_Pansharpened_Orthobasemap",
-            "KOMPSAT-2 pansharpened basemap",
-            "11_RASTER_REMOTE_SENSING",
-            "rgb",
-        ),
-        (
-            "ALOS-PALSAR_DEM_12p5m_UTM47N_Clip5km",
-            "Terrain (ALOS-PALSAR DEM)",
-            "12_RASTER_TERRAIN",
-            "terrain",
-        ),
-        (
-            "ALOS-PALSAR_DEM_12p5m_UTM47N_Hillshade_Az315",
-            "Hillshade 315 deg",
-            "12_RASTER_TERRAIN",
-            None,
-        ),
-        (
-            "ALOS-PALSAR_DEM_12p5m_UTM47N_SlopeDeg",
-            "Slope (degrees)",
-            "12_RASTER_TERRAIN",
-            "spectral",
-        ),
-    )
-
-    #: The raster switched on under the score surface. A greyscale hillshade keeps the relief
-    #: without shifting the score hues; colour imagery over a colour surface reads brown.
-    _DEFAULT_BASE_MARKER = "ALOS-PALSAR_DEM_12p5m_UTM47N_Hillshade_Az315"
 
     #: Class -> (display name, outline colour, width, dashed). The score heatmap carries colour;
     #: candidate polygons remain outline-only so they identify discrete work areas without hiding
@@ -1721,6 +1671,7 @@ class Phase04ProspectRanking(Phase):
 
         from mining_pipeline.core.terrain.drone_survey import display_range
         from mining_pipeline.products import qgis_project
+        from mining_pipeline.products.geology_synthesis import phase02_raster_support
 
         phase02 = ctx.optional_phase_dir("02")
         if phase02 is None or not phase02.is_dir():
@@ -1730,10 +1681,12 @@ class Phase04ProspectRanking(Phase):
         clipped_dir = pdir / "01_Evidence_Overlay" / "Phase02_Licence_Clipped_Rasters"
         appended: list[qgis_project.QgzLayer] = []
 
-        for marker, display, group, ramp in self._RS_SUPPORT:
-            source = next((p for name, p in sorted(rasters.items()) if marker in name), None)
-            if source is None:
-                continue
+        for source, display, ramp, quantity in phase02_raster_support(rasters.values()):
+            group = (
+                "11_RASTER_REMOTE_SENSING"
+                if quantity == "spectral_composite"
+                else "12_RASTER_TERRAIN"
+            )
             path = self._write_licence_clipped_raster(
                 source,
                 clipped_dir / source.name,
@@ -1752,14 +1705,14 @@ class Phase04ProspectRanking(Phase):
                 style = qgis_project.gray_style(*display_range(path))
             else:
                 style = qgis_project.pseudocolor_style(*display_range(path), ramp=ramp)
-            if terrain_name is None and "DEM" in marker and "Clip" in marker:
+            if quantity == "elevation":
                 terrain_name = display
             layer = qgis_project.QgzLayer(
                 name=display,
                 source=rel(path),
                 geometry="Raster",
                 provider="gdal",
-                visible=marker == self._DEFAULT_BASE_MARKER,
+                visible=quantity == "hillshade_intensity",
                 group=group,
                 raster_style=style,
             )
@@ -1881,23 +1834,6 @@ class Phase04ProspectRanking(Phase):
                 version=1,
                 ext="tif",
             )
-        )
-
-    def _scored_grid(self, ctx: RunContext, pdir: Path):
-        """The written score grid, or None before Phase 04 has scored anything."""
-
-        grid_path = self._grid_path(ctx, pdir)
-        if grid_path is None or not grid_path.is_file():
-            return None
-        return vector_io.read_layer(grid_path, _GRID_LAYER)
-
-    @staticmethod
-    def _map_identity(ctx: RunContext) -> prospect_maps.MapIdentity:
-        return prospect_maps.MapIdentity(
-            project_code=ctx.config.project.project_code,
-            project_name=ctx.config.project.name,
-            crs_label=ctx.config.crs.target_authority,
-            run_id=ctx.run_id,
         )
 
     #: A layer reaching more than this many times the licence's width is regional context: it is
@@ -2102,35 +2038,6 @@ class Phase04ProspectRanking(Phase):
         "terrain_risk",
     ]
 
-    def _write_field_priority_map(
-        self, ctx: RunContext, pdir: Path, result: PhaseResult, *, prospects: list[dict]
-    ) -> None:
-        """The practical bridge into Phase 05: where to go, past what, and in what order."""
-
-        path = (
-            pdir
-            / "05_A_B_C_D_Field_Priority"
-            / f"{ctx.config.data_prefix}_Phase4_Field_Priority_Map.pdf"
-        )
-        counts = {code: 0 for code, *_ in self._CLASS_LAYERS}
-        for prospect in prospects:
-            code = str(prospect.get("prospect_class", ""))
-            if code in counts:
-                counts[code] += 1
-        prospect_maps.write_field_priority_map(
-            path,
-            identity=self._map_identity(ctx),
-            grid=self._scored_grid(ctx, pdir),
-            prospects=prospects,
-            class_counts=counts,
-            label_classes=self._EVIDENCE_SHEET_CLASSES,
-            structures=tuple(self._field_context.get("structures", ())),
-            occurrences=tuple(self._field_context.get("occurrences", ())),
-            routes=tuple(self._field_context.get("routes", ())),
-            boundary=self._boundary_geometries,
-        )
-        result.add_output(path)
-
     def _access_safety_rows(self, ctx: RunContext, prospects: list[dict]) -> list[dict]:
         """Access and terrain-risk read from distance-to-route and the Phase 02 slope raster.
 
@@ -2186,7 +2093,13 @@ class Phase04ProspectRanking(Phase):
         phase02 = ctx.optional_phase_dir("02")
         if phase02 is None or not phase02.is_dir():
             return {}
-        candidates = sorted(phase02.rglob("*SlopeDeg*.tif"))
+        from mining_pipeline.products.geology_synthesis import phase02_raster_support
+
+        candidates = [
+            path
+            for path, _, _, quantity in phase02_raster_support(phase02.rglob("*.tif"))
+            if quantity == "slope_angle"
+        ]
         if not candidates:
             return {}
 
@@ -2261,231 +2174,9 @@ class Phase04ProspectRanking(Phase):
             return "Is the remote-sensing alteration real on the ground, and what mineral is it?"
         return "Close the stated data gap."
 
-    def _write_prospect_evidence_sheets(
-        self, ctx: RunContext, pdir: Path, result: PhaseResult, *, prospects: list[dict]
-    ) -> int:
-        """A one-page summary per A/B prospect: the score, its evidence, its gaps, its next step.
-
-        A ranking table sorts prospects; it does not explain them. A geologist about to argue for
-        or against a prospect needs the score decomposed into the evidence that produced it, on
-        one page, next to what is missing. That is the artefact a review meeting runs on.
-        """
-
-        from docx import Document
-
-        selected = [
-            prospect
-            for prospect in prospects
-            if prospect.get("prospect_class") in self._EVIDENCE_SHEET_CLASSES
-        ]
-        path = (
-            pdir
-            / "05_A_B_C_D_Field_Priority"
-            / f"{ctx.config.data_prefix}_Phase4_Prospect_Evidence_Sheets_v01.docx"
-        )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        document = Document()
-        document.add_heading("Phase 4 Prospect Evidence Sheets", level=1)
-        document.add_paragraph(
-            f"Project: {ctx.config.project.project_code} / {ctx.config.project.name}  |  "
-            f"Licence: {ctx.config.project.license_code}  |  CRS: {ctx.config.crs.target_authority}"
-        )
-        document.add_paragraph(
-            f"One sheet per class A and B prospect ({len(selected)} of {len(prospects)} ranked). "
-            f"{PROSPECT_VALIDATION}."
-        )
-        if not selected:
-            document.add_paragraph("No class A or B prospect was delineated in this run.")
-
-        for prospect in selected:
-            document.add_page_break()
-            document.add_heading(
-                f"{prospect.get('candidate_id', '')} - class {prospect.get('prospect_class', '')}",
-                level=2,
-            )
-            document.add_paragraph(
-                f"Score {prospect.get('max_score', '')}/100 (mean "
-                f"{prospect.get('mean_score', '')})  |  area "
-                f"{prospect.get('area_ha', '')} ha  |  validation priority "
-                f"{prospect.get('validation_priority', '')}"
-            )
-            document.add_paragraph(
-                f"Dominant model: {prospect.get('dominant_deposit_model', 'not assigned')} "
-                f"(confidence {prospect.get('model_confidence', 'unstated')})"
-            )
-
-            peak_cell = prospect.get("peak_grid_id") or "the peak cell"
-            document.add_heading(f"Score by evidence group, at {peak_cell}", level=3)
-            table = document.add_table(rows=1, cols=4)
-            table.style = "Light Grid Accent 1"
-            header = table.rows[0].cells
-            for index, title in enumerate(("Criterion", "Score", "Max", "Scored on")):
-                header[index].text = title
-            elsewhere = set(str(prospect.get("cluster_criteria") or "").split(","))
-            for criterion, weight, _default in PROSPECT_CRITERIA:
-                cells = table.add_row().cells
-                scored = prospect.get(f"score_{criterion}", 0)
-                cells[0].text = criterion
-                cells[1].text = str(scored)
-                cells[2].text = str(weight)
-                cells[3].text = (
-                    f"evidence present at {peak_cell}"
-                    if scored
-                    else (
-                        "present elsewhere in the prospect, not at its peak cell"
-                        if criterion in elsewhere
-                        else (
-                            "no evidence at this prospect"
-                            if self._criteria_available.get(criterion)
-                            else "criterion has no evidence source in this run"
-                        )
-                    )
-                )
-
-            document.add_heading("Proximity", level=3)
-            for label, key in (
-                ("Nearest fault", "dist_fault_m"),
-                ("Nearest dyke/vein", "dist_dyke_m"),
-                ("Nearest occurrence", "dist_occ_m"),
-                ("Nearest mineralized point", "dist_min_point_m"),
-                ("Nearest mapped route", "dist_road_m"),
-            ):
-                value = prospect.get(key)
-                document.add_paragraph(
-                    f"{label}: {'not measured' if value in (None, '') else f'{float(value):,.0f} m'}",
-                    style="List Bullet",
-                )
-            if prospect.get("elements"):
-                document.add_paragraph(f"Elements indicated: {prospect['elements']}")
-
-            document.add_heading("Data gaps", level=3)
-            gaps = [
-                f"{criterion} ({_CRIT_WEIGHT[criterion]} points) has no evidence source in this run"
-                for criterion in self._data_gaps
-            ]
-            if prospect.get("missing_model_evidence"):
-                gaps.append(f"model evidence: {prospect['missing_model_evidence']}")
-            for gap in gaps or ["None recorded beyond the standing desktop limitation."]:
-                document.add_paragraph(gap, style="List Bullet")
-
-            document.add_heading("Recommended next action", level=3)
-            for task in self._FIELD_PROGRAMME.get(str(prospect.get("prospect_class")), ()):
-                document.add_paragraph(task, style="List Bullet")
-            document.add_paragraph(f"Limitation: {PROSPECT_LIMITATION}")
-
-        document.save(str(path))
-        result.add_output(path)
-        return len(selected)
-
-    def _write_ranking_map(
-        self,
-        ctx: RunContext,
-        pdir: Path,
-        result: PhaseResult,
-        *,
-        prospects: list[dict],
-    ) -> None:
-        path = (
-            pdir
-            / "05_A_B_C_D_Field_Priority"
-            / f"{ctx.config.register_prefix}_Preliminary_Prospect_Ranking_Map.pdf"
-        )
-        prospect_maps.write_ranking_map(
-            path,
-            identity=self._map_identity(ctx),
-            grid=self._scored_grid(ctx, pdir),
-            prospects=prospects,
-            structures=tuple(self._field_context.get("structures", ())),
-            occurrences=tuple(self._field_context.get("occurrences", ())),
-            boundary=self._boundary_geometries,
-            data_gaps=tuple(self._data_gaps),
-            dry_run=ctx.dry_run,
-        )
-        result.add_output(path)
-
-    def _write_method_note(self, ctx: RunContext, pdir: Path, result: PhaseResult) -> None:
-        cfg = ctx.config
-        note = (
-            pdir
-            / "05_A_B_C_D_Field_Priority"
-            / (f"{cfg.project.project_code}_{cfg.project.name}_Phase04_Method_Note.md")
-        )
-        note.parent.mkdir(parents=True, exist_ok=True)
-        weights = ", ".join(f"{k} {w}" for k, w, _ in PROSPECT_CRITERIA)
-        note.write_text(
-            f"# Phase 04 — Preliminary Prospect Delineation & Ranking (method note)\n\n"
-            f"Created {date.today().isoformat()}. All outputs are **{PROSPECT_VALIDATION}**.\n\n"
-            f"## Scoring ({PHASE04_DESKTOP_MATRIX_LABEL}, weights sum 100)\n"
-            f"{weights}\n\n"
-            f"This fixed-grid binary/full-weight method is the default **automated candidate "
-            f"ranking**. It uses the configured weights and class bands, "
-            f"while the separately reviewed ranged-judgment workflow remains optional. The "
-            f"legacy-comparator execution mode is retained only for regression compatibility.\n\n"
-            f"Phase 10 final ranking also incorporates field/pXRF and drone evidence.\n\n"
-            f"Grid {int(GRID_CELL_M)} m clipped to the licence; each cell "
-            f"scores a criterion's full weight when its evidence is present (occurrence proximity "
-            f"{int(OCCURRENCE_NEAR_M)} m). Access remains a zero-scored data gap until a separately "
-            f"reviewed exact-role adapter admits authoritative road evidence. Geology scores near unit "
-            f"**contacts** (polygon boundaries + intrusive contacts), not blanket interiors, and CMCS "
-            f"scores **localized** nearest-deposit/metallogenic context, not the whole filled buffer — "
-            f"so scores discriminate rather than saturate. Cells are dissolved into candidate "
-            f"polygons PER CLASS BAND (contiguous A cells -> discrete A prospects, likewise B and C; "
-            f"D = below the {SCORE_THRESHOLD} C-floor, not a prospect); class bands A>=75, B 55-74, "
-            f"C 35-54, D<35.\n\n"
-            f"## Attribute-aware evidence\n"
-            f"Only selected, immutable evidence manifests and their exact catalog-admitted roles "
-            f"can supply attribute-bearing evidence. Focused alteration "
-            f"(argillic/porphyry/sericite/silica or reviewed hand-digitized evidence) activates "
-            f"`rs`; geochem-anomaly polygons drive `geochem` + populate `elements`. Filenames, "
-            f"layer-name keywords, copied files and directory proximity have no authority. "
-            f"Regional chlorite-epidote propylitic halo is excluded as context (it blankets the "
-            f"district).\n\n"
-            f"## Data gaps (scored 0)\n"
-            f"`rs` without fed focused alteration; `model_fit` until an exact reviewed 03A "
-            f"adapter is selected; `access` until a separately reviewed exact-role adapter admits "
-            f"authoritative road evidence. `confidence` (5) grades evidence completeness. "
-            f"Field/pXRF/drone evidence enters at Phases 05-06 and is scored by the v9 §5 "
-            f"lifecycle matrix at Phase 10.\n\n"
-            f"## Ranking map\n`..._Preliminary_Prospect_Ranking_Map.pdf` carries the fixed 0-100 "
-            f"score chroma (blue low to red high), candidate boundaries and mapped context. The "
-            f"GeoTIFF uses exact scored-cell values without spatial smoothing; the QGIS project "
-            f"keeps the score surface translucent over a greyscale hillshade and offers evidence "
-            f"breadth, a per-licence relative stretch and one band per criterion as alternative "
-            f"views. The polygons, ranking table, compatibility decision matrix and data-gap "
-            f"register remain queryable controls. Legacy names are retained for compatibility; "
-            f"their values are evidence-based automated rankings, not proof of mineralization.\n",
-            encoding="utf-8",
-        )
-        result.add_output(note)
-
-    def _write_technical_log(self, ctx: RunContext, pdir: Path, result: PhaseResult) -> None:
-        report = self.qaqc(ctx)
-        path = (
-            pdir
-            / "05_A_B_C_D_Field_Priority"
-            / naming.register_name(
-                ctx.config.register_prefix,
-                "Phase4_Legacy_Comparator_Technical_Log",
-                ext="xlsx",
-                version=1,
-            )
-        )
-        report.write_xlsx(path)
-        result.add_output(path)
-
     # ------------------------------------------------------------------ #
 
-    def qaqc(self, ctx: RunContext) -> QAQCReport:
-        report = new_report(self.id, self.name)
-        if ctx.dry_run:
-            report.add(
-                "Phase 4 scaffolding created",
-                "5 folders, prospect schema + ranking/Go-NoGo/data-gap templates present (dry-run).",
-                decision=Decision.PASS,
-                note="Dry-run: no evidence scored.",
-            )
-            return report
-
+    def assess(self, ctx: RunContext, report: QAQCReport) -> None:
         report.add(
             "100-point ranking matrix calculated over the evidence grid",
             RECORDED_ACCEPTANCE,
@@ -2553,7 +2244,6 @@ class Phase04ProspectRanking(Phase):
                 else "All 8 criteria have evidence sources."
             ),
         )
-        return report
 
 
 PHASE = Phase04ProspectRanking

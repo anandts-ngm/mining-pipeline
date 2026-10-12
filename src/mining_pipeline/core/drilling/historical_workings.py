@@ -18,7 +18,6 @@ import dataclasses
 import json
 import math
 import re
-import warnings
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -27,24 +26,8 @@ from typing import Any
 
 import numpy as np
 
-from mining_pipeline.core.drilling.register_readers import (
-    _has_token as _has_token,
-)
-from mining_pipeline.core.drilling.register_readers import (
-    _header_row as _header_row,
-)
-from mining_pipeline.core.drilling.register_readers import (
-    _read_register as _read_register,
-)
-from mining_pipeline.core.drilling.register_readers import (
-    _rename_by_position as _rename_by_position,
-)
-from mining_pipeline.core.drilling.register_readers import (
-    _sheet_named as _sheet_named,
-)
-from mining_pipeline.core.drilling.register_readers import (
-    hole_number as hole_number,
-)
+from mining_pipeline.core.drilling.register_readers import _has_token, hole_number
+from mining_pipeline.core.spatial.vector_io import line_rings
 
 HISTORICAL_SUFFIX = "_Phase11_Historical_Workings_v01"
 MAP_SUFFIX = "_Phase11_Historical_Map_{slug}_v01"
@@ -78,7 +61,6 @@ PIT_TOKENS = ("shurf", "шурф", "pit")
 SECTION_TOKENS = ("section",)
 WAYPOINT_TOKENS = ("old_well", "waypoint", "field_point")
 REGISTER_TOKENS = ("burtgel", "register", "tsoonog")
-REGISTER_SHEET_TOKENS = ("цооног", "hole", "collar")
 #: Maximum map/GPS disagreement accepted after the source-qualified hole identity is proven.
 WAYPOINT_SUPERSEDES_M = 100.0
 CAVEAT = (
@@ -350,18 +332,6 @@ def configured_historical_sources(config) -> ConfiguredHistoricalSources:
     if legacy.is_dir():
         roots.add(legacy)
     return ConfiguredHistoricalSources(tuple(sorted(roots)), tuple(records), tuple(diagnostics))
-
-
-def configured_historical_roots(
-    config, *, diagnostics: list[str] | None = None
-) -> tuple[Path, ...]:
-    """Compatibility view of resolved source roots with visible resolution diagnostics."""
-    selection = configured_historical_sources(config)
-    if diagnostics is not None:
-        diagnostics.extend(selection.diagnostics)
-    elif selection.diagnostics:
-        warnings.warn("; ".join(selection.diagnostics), RuntimeWarning, stacklevel=2)
-    return selection.roots
 
 
 def _classify_package(path: Path, found: dict[str, list]) -> None:
@@ -700,106 +670,25 @@ def _build_historical_workings(
 
     report_label = ""
     collar_rows: list[dict[str, Any]] = []
-    for path, layer in found["waypoints"]:
-        frame = read_vector(path, layer)
-        if frame is None:
-            continue
-        digest = _file_digest(path)
-        for row_number, record in enumerate(frame.to_dict("records"), start=1):
-            geometry = record["geometry"]
-            if geometry is None or geometry.is_empty:
+    for collar_source in _COLLAR_SOURCES:
+        for path, layer in found[collar_source.found_key]:
+            frame = read_vector(path, layer)
+            if frame is None:
                 continue
-            label = str(record.get("Name") or record.get("name") or record.get("SAMPLE_ID") or "")
-            number = hole_number(label)
-            if number is None:
-                continue
-            depth = _first_number(record.get("Descript"), record.get("Depth"), record.get("depth"))
-            elevation = geometry.z if geometry.has_z else _first_number(record.get("Elevation"))
-            year = _first_number(record.get("Year"), record.get("year"))
-            collar_rows.append(
+            rows = _collar_rows(frame, path, layer, collar_source)
+            collar_rows.extend(rows)
+            if not collar_source.waypoint and not report_label:
+                report_label = next(
+                    (f"{row['report_id']:.0f}" for row in rows if row["report_id"]), ""
+                )
+            sources.append(
                 {
-                    "hole_number": number,
-                    "hole_id": record.get("hole_id") or label,
-                    "report_id": _first_number(record.get("report"), record.get("REPORT")),
-                    "label": label or f"C-{number}",
-                    "easting": float(geometry.x),
-                    "northing": float(geometry.y),
-                    "elevation_m": elevation,
-                    "depth_map_m": depth,
-                    "area_map": str(record.get("Area") or ""),
-                    "year": int(year) if year and year.is_integer() and year > 0 else None,
-                    "position_basis": (
-                        f"{year:.0f} " if year and year.is_integer() and year > 0 else ""
-                    )
-                    + "GPS waypoint at the historical collar",
-                    "position_source": f"{path.name}" + (f":{layer}" if layer else ""),
-                    "source_path": str(path.resolve()),
-                    "source_layer": layer or "",
-                    "source_record": row_number,
-                    "source_sha256": digest,
-                    **_spatial_provenance(record),
-                    "field_comment": str(record.get("Comment") or ""),
-                    "precedence": 0,
+                    "file": path.name,
+                    "layer": layer,
+                    "kind": collar_source.kind,
+                    "features": int(len(frame)),
                 }
             )
-        sources.append(
-            {
-                "file": path.name,
-                "layer": layer,
-                "kind": "GPS waypoints",
-                "features": int(len(frame)),
-            }
-        )
-    for path, layer in found["wells"]:
-        frame = read_vector(path, layer)
-        if frame is None:
-            continue
-        digest = _file_digest(path)
-        for row_number, record in enumerate(frame.to_dict("records"), start=1):
-            geometry = record["geometry"]
-            if geometry is None or geometry.is_empty:
-                continue
-            label = str(
-                record.get("SAMPLE_ID") or record.get("hole_id") or record.get("Name") or ""
-            )
-            number = hole_number(label)
-            if number is None:
-                continue
-            report = _first_number(record.get("report"), record.get("REPORT"))
-            if report and not report_label:
-                report_label = f"{report:.0f}"
-            year = _first_number(record.get("Year"))
-            collar_rows.append(
-                {
-                    "hole_number": number,
-                    "hole_id": record.get("hole_id") or label,
-                    "report_id": report,
-                    "label": label,
-                    "easting": float(geometry.x),
-                    "northing": float(geometry.y),
-                    "elevation_m": geometry.z if geometry.has_z else None,
-                    "depth_map_m": _first_number(record.get("Depth")),
-                    "area_map": str(record.get("Area") or ""),
-                    "year": int(year) if year and year > 0 else None,
-                    "position_basis": "digitised from the georeferenced report map",
-                    "position_source": f"{path.name}" + (f":{layer}" if layer else ""),
-                    "source_path": str(path.resolve()),
-                    "source_layer": layer or "",
-                    "source_record": row_number,
-                    "source_sha256": digest,
-                    **_spatial_provenance(record),
-                    "field_comment": "",
-                    "precedence": 1,
-                }
-            )
-        sources.append(
-            {
-                "file": path.name,
-                "layer": layer,
-                "kind": "digitised collars",
-                "features": int(len(frame)),
-            }
-        )
     collars = _resolve_collars(collar_rows, notes)
     reports = {
         match[1]
@@ -1049,6 +938,103 @@ def _build_historical_workings(
         encoding="utf-8",
     )
     return dataclasses.replace(support, manifest=manifest)
+
+
+@dataclass(frozen=True)
+class _CollarSource:
+    """Where one kind of collar record keeps its fields, and what its position rests on."""
+
+    found_key: str
+    kind: str
+    precedence: int
+    waypoint: bool
+    basis: str
+    label_fields: tuple[str, ...]
+    depth_fields: tuple[str, ...]
+    year_fields: tuple[str, ...]
+    elevation_fields: tuple[str, ...] = ()
+    comment_field: str | None = None
+
+
+#: A GPS waypoint taken at found casing outranks a position digitised from the report map, so
+#: waypoints carry the lower precedence. A waypoint's year dates its survey and appears in the
+#: position basis only when it is a whole year.
+_COLLAR_SOURCES = (
+    _CollarSource(
+        found_key="waypoints",
+        kind="GPS waypoints",
+        precedence=0,
+        waypoint=True,
+        basis="GPS waypoint at the historical collar",
+        label_fields=("Name", "name", "SAMPLE_ID"),
+        depth_fields=("Descript", "Depth", "depth"),
+        year_fields=("Year", "year"),
+        elevation_fields=("Elevation",),
+        comment_field="Comment",
+    ),
+    _CollarSource(
+        found_key="wells",
+        kind="digitised collars",
+        precedence=1,
+        waypoint=False,
+        basis="digitised from the georeferenced report map",
+        label_fields=("SAMPLE_ID", "hole_id", "Name"),
+        depth_fields=("Depth",),
+        year_fields=("Year",),
+    ),
+)
+
+
+def _collar_rows(frame, path: Path, layer, source: _CollarSource) -> list[dict[str, Any]]:
+    """One row per located, numbered collar in a waypoint or digitised-collar layer."""
+
+    digest = _file_digest(path)
+    rows: list[dict[str, Any]] = []
+    for row_number, record in enumerate(frame.to_dict("records"), start=1):
+        geometry = record["geometry"]
+        if geometry is None or geometry.is_empty:
+            continue
+        label = str(
+            next((value for name in source.label_fields if (value := record.get(name))), "")
+        )
+        number = hole_number(label)
+        if number is None:
+            continue
+        year = _first_number(*(record.get(name) for name in source.year_fields))
+        dated = year is not None and year > 0 and (year.is_integer() or not source.waypoint)
+        year_value = int(year) if dated and year is not None else None
+        rows.append(
+            {
+                "hole_number": number,
+                "hole_id": record.get("hole_id") or label,
+                "report_id": _first_number(record.get("report"), record.get("REPORT")),
+                "label": label,
+                "easting": float(geometry.x),
+                "northing": float(geometry.y),
+                "elevation_m": geometry.z
+                if geometry.has_z
+                else _first_number(*(record.get(name) for name in source.elevation_fields)),
+                "depth_map_m": _first_number(*(record.get(name) for name in source.depth_fields)),
+                "area_map": str(record.get("Area") or ""),
+                "year": year_value,
+                "position_basis": (
+                    f"{year_value} {source.basis}"
+                    if source.waypoint and year_value is not None
+                    else source.basis
+                ),
+                "position_source": f"{path.name}" + (f":{layer}" if layer else ""),
+                "source_path": str(path.resolve()),
+                "source_layer": layer or "",
+                "source_record": row_number,
+                "source_sha256": digest,
+                **_spatial_provenance(record),
+                "field_comment": str(record.get(source.comment_field) or "")
+                if source.comment_field
+                else "",
+                "precedence": source.precedence,
+            }
+        )
+    return rows
 
 
 def _first_number(*values):
@@ -1923,7 +1909,7 @@ def scene_overlays(
         "section",
         "Historical drill profile",
         (0.55, 0.55, 0.55),
-        _line_rings,
+        line_rings,
     )
     if not rings:
         return []
@@ -1939,17 +1925,7 @@ def _polygon_rings(geometry):
         return [list(geometry.exterior.coords)]
     if geometry.geom_type == "MultiPolygon":
         return [list(part.exterior.coords) for part in geometry.geoms]
-    return _line_rings(geometry)
-
-
-def _line_rings(geometry):
-    if geometry is None or geometry.is_empty:
-        return []
-    if geometry.geom_type == "LineString":
-        return [[(x, y) for x, y, *_z in geometry.coords]]
-    if geometry.geom_type == "MultiLineString":
-        return [[(x, y) for x, y, *_z in part.coords] for part in geometry.geoms]
-    return []
+    return line_rings(geometry)
 
 
 def _square(geometry, half: float):

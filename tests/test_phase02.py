@@ -7,13 +7,12 @@ real-run test runs Phase 00 (working copies) and Phase 01 (buffers + boundary) f
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
+from typing import cast
 
 import rasterio
 
 from mining_pipeline.core.datasets import paths
 from mining_pipeline.core.gates import GateStatus
-from mining_pipeline.core.remote_sensing import kompsat
 from mining_pipeline.core.remote_sensing.aster_readiness import (
     AsterReadinessStatus,
     load_aster_readiness_record,
@@ -23,25 +22,15 @@ from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase00_archive import Phase00Archive
 from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit
 from mining_pipeline.phases.phase02_remote_sensing import Phase02RemoteSensing
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def _ctx(config, register, *, dry_run=False):
     return RunContext(config=config, register=register, run_id="test02", dry_run=dry_run)
 
 
-def test_primary_phase_register_without_kompsat_skips_legacy_number_lookup(tmp_path):
-    phase = Phase02RemoteSensing()
-    ctx = SimpleNamespace(
-        config=SimpleNamespace(input_register=SimpleNamespace(phase_binding="primary_phase")),
-        records_for_phase=lambda _phase_id: [],
-    )
-
-    phase._do_kompsat_inventory(ctx, tmp_path)  # ty: ignore[invalid-argument-type]
-
-    assert phase._kompsat_inventory_note == "not registered for this area"
-
-
-def test_phase02_real_run(raw_archive):
+def test_phase02_real_run(raw_archive, monkeypatch):
+    monkeypatch.setenv("MINING_PIPELINE_GDAL_BIN", "")
     config, register, _raw = raw_archive
     ctx = _ctx(config, register)
     Phase00Archive().run(ctx)  # materialise working copies
@@ -57,7 +46,7 @@ def test_phase02_real_run(raw_archive):
     pdir = paths.phase_dir(config.output_root, "02")
 
     # DEM terrain derivatives (multi-azimuth hillshade, slope, aspect, TRI, curvature, flow)
-    deriv_dir = pdir / "04_ALOS_ASTERGDEM_GlobalMapper_QGIS" / "04_Terrain_Derivatives"
+    deriv_dir = pdir / "04_Terrain" / "04_Terrain_Derivatives"
     names = " ".join(p.name for p in deriv_dir.glob("*.tif"))
     for kind in (
         "Hillshade_Az315",
@@ -82,54 +71,59 @@ def test_phase02_real_run(raw_archive):
         with rasterio.open(num_obs[0]) as ds:
             assert ds.nodata == 255, f"{num_obs[0].name} missing nodata=255"
 
-    # QA/QC log + the master-named QA/QC report + terrain index + method notes
+    # Scientific processing log and terrain index carry the common qualifications.
     assert (
         pdir / "06_RemoteSensing_QAQC" / f"{config.register_prefix}_RemoteSensing_QAQC_Log.xlsx"
     ).exists()
-    assert list((pdir / "06_RemoteSensing_QAQC").glob("*RemoteSensing_QAQC_Report*.docx"))
+    assert not list(pdir.rglob("*.docx"))
     assert list(
-        (pdir / "04_ALOS_ASTERGDEM_GlobalMapper_QGIS" / "04_Terrain_Derivatives").glob(
-            "*Terrain_Derivatives_Index*.xlsx"
-        )
+        (pdir / "04_Terrain" / "04_Terrain_Derivatives").glob("*Terrain_Derivatives_Index*.xlsx")
     )
-    assert list((pdir / "01_Sentinel2_SNAP13" / "04_Indices").glob("*.md"))
-    aster_notes = list((pdir / "02_ASTER_Workflow_v5" / "04_Index_Calculation").glob("*.md"))
-    assert aster_notes
-    aster_note = aster_notes[0].read_text(encoding="utf-8")
-    assert "implemented processing sequence" in aster_note
-    assert "DN-to-radiance calibration" in aster_note
-    assert "Post-March-2008 SWIR is excluded" in aster_note
-    assert "independent probabilities" in aster_note
-    assert "geologist's QGIS SOP" not in aster_note
-    assert "reference `ASTER_Project` outputs" not in aster_note
-    assert list((pdir / "03_KOMPSAT2_ILWIS368_QGIS" / "04_Orthorectification").glob("*.md"))
-    kompsat_records = list(
-        (pdir / "03_KOMPSAT2_ILWIS368_QGIS" / "02_Metadata_RPC_EPH_Check").glob("*.json")
-    )
-    assert len(kompsat_records) == 1
-    kompsat_record = kompsat.load_inventory_record(kompsat_records[0])
-    assert kompsat_record.inventory_complete
-    assert not kompsat_record.image_content_opened
-    assert kompsat_record.processing_status == "excluded-meth-ready-002"
+    limitations = cast(list[str], result.facts["limitations"])
+    assert limitations[:2] == [
+        "Support evidence only",
+        "Not ore proof; requires field/lab validation",
+    ]
+    assert not list(pdir.rglob("*.md"))
 
-    # KOMPSAT bands + ASTER HDF are method-note rows (not processed in-pipeline)
+    # Registered KOMPSAT imagery has no adapter any more; it is reported, never silently dropped.
+    assert not (pdir / "03_KOMPSAT2_ILWIS368_QGIS").exists()
+    retired = cast(list[dict[str, object]], result.facts["unsupported_inputs"])
+    assert sorted(cast(int, item["no"]) for item in retired) == [*range(11, 23), 24, 28, 32, 36, 40]
+    assert all(
+        item["reason"] == "KOMPSAT adapter retired; registered imagery not processed"
+        for item in retired
+        if cast(int, item["no"]) >= 24
+    )
+    assert all(
+        "PALSAR excluded" in str(item["reason"]) for item in retired if cast(int, item["no"]) < 24
+    )
+    assert any("KOMPSAT adapter retired" in item for item in limitations[2:])
+
+    # Unavailable sensor workflows retain source-specific qualifications.
     decisions = {r["no"]: r["decision"] for r in phase._rows}
-    assert decisions[73] == "Method-note"
-    assert decisions[24] == "Method-note"
+    assert decisions[73] == "Unavailable"
+    assert decisions[24] == "Unsupported"
     # support-evidence flag stamped on every row
     assert all(r["validation_status"] == "Support evidence only" for r in phase._rows)
 
     report = phase.qaqc(ctx)
-    kompsat_item = next(item for item in report.items if "exact bundle" in item.item)
-    assert kompsat_item.decision.value == "Pass"
+    unsupported = next(item for item in report.items if "without a supported adapter" in item.item)
+    assert unsupported.decision.value == "N/A"
+    assert "KOMPSAT adapter retired" in unsupported.note
+    assert "MSC_111127030410_28454_08621344PN00_1G.tif" in unsupported.note
     decision = phase.gate(report, ctx)
-    assert decision.status is GateStatus.BLOCKED
-    assert "Integrated remote-sensing anomalies" in decision.reason
+    anomaly = next(item for item in report.items if "Spectral anomaly acquisition" in item.item)
+    assert anomaly.decision.value == "Pending"
+    assert "no qualified candidate acquisition" in anomaly.note
+    assert decision.status is GateStatus.GO
+    assert decision.provisional
+    support = cast(dict[str, object], result.facts["spectral_anomaly_support"])
+    assert support["candidate_count"] is None
 
 
-def test_phase02_aster_falls_back_to_method_note_without_gdal(raw_archive, monkeypatch):
-    """With no HDF4-capable gdalwarp (MINING_PIPELINE_GDAL_BIN=''), #73 degrades to the method-note
-    row and its QA/QC item reads N/A; the empty integrated anomaly product still blocks."""
+def test_phase02_unavailable_aster_keeps_supported_terrain_qualified(raw_archive, monkeypatch):
+    """Missing optional HDF4 support cannot turn valid terrain into a scientific failure."""
     monkeypatch.setenv("MINING_PIPELINE_GDAL_BIN", "")
     config, register, _raw = raw_archive
     ctx = _ctx(config, register)
@@ -143,7 +137,7 @@ def test_phase02_aster_falls_back_to_method_note_without_gdal(raw_archive, monke
     result = phase.run(ctx)
     assert result.status == "ok"
     row = next(r for r in phase._rows if r["no"] == 73)
-    assert row["decision"] == "Method-note"
+    assert row["decision"] == "Unavailable"
     assert "No HDF4-capable GDAL" in str(row["note"])
     assert not phase._aster_processed
     readiness_path = (
@@ -165,8 +159,27 @@ def test_phase02_aster_falls_back_to_method_note_without_gdal(raw_archive, monke
     assert readiness_item.decision.value == "Pass"
     assert "unavailable" in readiness_item.note
     decision = phase.gate(report, ctx)
-    assert decision.status is GateStatus.BLOCKED
-    assert "Integrated remote-sensing anomalies" in decision.reason
+    assert decision.status is GateStatus.GO
+    assert decision.provisional
+    assert phase._outputs and all(path.is_file() for path in phase._outputs)
+
+
+def test_phase02_corrupt_selected_raster_still_blocks_supported_independent_outputs(raw_archive):
+    config, register, _raw = raw_archive
+    ctx = _ctx(config, register)
+    Phase00Archive().run(ctx)
+    Phase01DataAudit().run(ctx)
+    selected = ctx.record_by_no(9)
+    ctx.phase00_input_path(selected).write_bytes(b"corrupt registered elevation raster")
+    phase = Phase02RemoteSensing()
+    phase.prepare(ctx)
+    phase.run(ctx)
+
+    report = phase.qaqc(ctx)
+    assert phase._outputs, "Supported independent rasters should still be computed."
+    assert phase._failed > 0
+    assert phase.gate(report, ctx).status is GateStatus.BLOCKED
+    assert any(row["no"] == 9 and row["decision"] == "Fail" for row in phase._rows)
 
 
 def test_phase02_sentinel_clip_margins_flagged_nodata(raw_archive):
@@ -231,25 +244,15 @@ def test_phase02_qaqc_rows_use_configured_target_crs(project):
     assert row["output_crs"] == "EPSG:32648"
 
 
-def test_phase02_dry_run(project):
+def test_phase02_dry_run_has_no_derived_or_blank_products(project):
     config, register, _tmp = project
     ctx = _ctx(config, register, dry_run=True)
     phase = Phase02RemoteSensing()
     phase.prepare(ctx)
     result = phase.run(ctx)
     assert result.status == "dry-run"
-
-    pdir = paths.phase_dir(config.output_root, "02")
-    assert (
-        pdir / "06_RemoteSensing_QAQC" / f"{config.register_prefix}_RemoteSensing_QAQC_Log.xlsx"
-    ).exists()
-    # no derivatives produced without data
-    assert not list(
-        (pdir / "04_ALOS_ASTERGDEM_GlobalMapper_QGIS" / "04_Terrain_Derivatives").glob("*.tif")
-    )
-    # method notes + handover artifacts still scaffolded
-    assert list((pdir / "01_Sentinel2_SNAP13" / "04_Indices").glob("*.md"))
-    assert list((pdir / "06_RemoteSensing_QAQC").glob("*RemoteSensing_QAQC_Report*.docx"))
+    assert result.outputs == []
+    assert not any(path.is_file() for path in ctx.phase_dir("02").rglob("*"))
 
 
 def test_raster_routing_follows_the_declared_role_not_another_area_numbering():
@@ -270,6 +273,8 @@ def test_raster_routing_follows_the_declared_role_not_another_area_numbering():
         _DEM_ELEV,
         _DEM_SUPPORT,
         _KOMPSAT_BANDS,
+        _RETIRED_KOMPSAT_ROLE,
+        _RETIRED_PALSAR_ROLE,
         _SENTINEL,
         _processing_role,
     )
@@ -281,13 +286,14 @@ def test_raster_routing_follows_the_declared_role_not_another_area_numbering():
         "basemap-full": _BASEMAP_NOCLIP,
         "basemap-clip": _BASEMAP_CLIP,
         "aster-granule": _ASTER_HDF,
-        "kompsat-band": _KOMPSAT_BANDS,
+        # Still recognised so the retired imagery is reported as unsupported, not ignored.
+        _RETIRED_KOMPSAT_ROLE: _KOMPSAT_BANDS,
     }
 
-    # Buduunkhad's declared roles must reproduce its legacy sets exactly; the refactor changes
-    # where the answer comes from, not what it is.
     for record in load_register(Path("config/input_register.csv")):
         expected = next((name for name, nums in legacy.items() if record.no in nums), "")
+        if "palsar" in record.filename.casefold():
+            expected = _RETIRED_PALSAR_ROLE
         assert _processing_role(record, legacy_numbering=True) == expected, record.filename
 
     # An area binding by its own register gets no role from a colliding number.
@@ -346,11 +352,8 @@ def test_artsat_routes_every_registered_phase02_raster():
     assert len(records) == 10
     assert all(record.processing_role for record in records)
     assert {record.processing_role for record in records} == {
-        "dem-elevation",
-        "dem-support",
+        "retired-palsar",
         "remote-sensing-composite",
-        "sar-mask",
-        "sar-support",
         "sentinel-composite",
         "sentinel-lithology",
     }
@@ -396,7 +399,6 @@ def test_plain_remote_sensing_project_preserves_crs_terrain_and_portable_sources
 
     import geopandas as gpd
     import numpy as np
-    import rasterio
     from rasterio.transform import from_origin
     from shapely.geometry import box
 
@@ -405,19 +407,18 @@ def test_plain_remote_sensing_project_preserves_crs_terrain_and_portable_sources
     inputs = tmp_path / "derived"
     inputs.mkdir()
     terrain = inputs / "Artsat_DEM_Clip5km.tif"
-    with rasterio.open(
+    _write_test_raster(
         terrain,
-        "w",
-        driver="GTiff",
         width=4,
         height=4,
         count=1,
         dtype="float32",
         crs="EPSG:32646",
         transform=from_origin(500000, 5100040, 10, 10),
-    ) as destination:
-        destination.write(np.arange(16, dtype="float32").reshape(4, 4) + 1200, 1)
-        destination.set_band_unit(1, "m")
+        values=np.arange(16, dtype="float32").reshape(4, 4) + 1200,
+        indexes=1,
+        units="m",
+    )
     boundary = inputs / "LicenseBoundary.gpkg"
     gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"licence": ["Artsat"]}, geometry=[box(500000, 5100000, 500040, 5100040)], crs=32646
@@ -452,26 +453,3 @@ def test_plain_remote_sensing_project_preserves_crs_terrain_and_portable_sources
     terrain_reference = document.find("mapViewDocks3D/view/qgis3d/terrain")
     assert terrain_reference is not None
     assert terrain_reference.get("layer") == terrain_layer.findtext("id")
-
-
-def test_plain_operator_notes_use_declared_crs_resolution_and_current_qa(tmp_path):
-    from mining_pipeline.products.remote_sensing_project import write_method_notes
-
-    paths = write_method_notes(
-        tmp_path, project_prefix="Artsat", epsg=32646, sentinel_resolution_m=20
-    )
-    sentinel_note = next(path for path in paths if "Sentinel2" in path.name).read_text(
-        encoding="utf8"
-    )
-
-    assert "EPSG:32646" in sentinel_note and "(20 m)" in sentinel_note
-    assert "{{" not in sentinel_note and "EPSG:32647" not in sentinel_note
-    assert "per-band contributor QA" in sentinel_note
-    assert "CloudShadowMask" in sentinel_note
-    assert "no mineral identity, ore, grade" in sentinel_note
-
-    basemap_note = next(path for path in paths if "Basemap" in path.name).read_text(encoding="utf8")
-    assert "EPSG:32646" in basemap_note
-    assert "native CRS and resolution" in " ".join(basemap_note.split())
-    assert "#75" not in basemap_note and "#76" not in basemap_note
-    assert "0.15 m" not in basemap_note and "2.4 m" not in basemap_note

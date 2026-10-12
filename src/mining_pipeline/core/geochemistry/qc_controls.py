@@ -24,21 +24,23 @@ from collections.abc import Mapping, Set
 from dataclasses import dataclass
 from pathlib import Path
 
+from mining_pipeline.core.datasets.ingestion import IngestFailure
 from mining_pipeline.core.geochemistry.pxrf_readers import CRM_ROLE_LABELS, ControlKind
+from mining_pipeline.core.geochemistry.units import PPM_PER_UNIT
 
 __all__ = [
     "CertifiedValue",
+    "CertifiedValueSource",
     "control_counts",
     "control_key",
     "crm_assessment",
     "duplicate_rpd",
     "insertion_rate",
+    "journal_certified_values",
+    "laboratory_crm_assessment",
     "read_certified_values",
     "routine_mask",
 ]
-
-#: Concentration units the certificates use, as multiples of one ppm.
-_PPM_PER_UNIT: dict[str, float] = {"ppm": 1.0, "ppb": 0.001, "wt.%": 10_000.0, "%": 10_000.0}
 
 #: ``"Au 0.499 ppm"`` / ``"Au <1 ppb"`` / ``"Cu 0.776 wt.%"`` inside a semicolon-separated list.
 _CERTIFIED_TERM = re.compile(
@@ -206,7 +208,7 @@ def read_certified_values(
             if (code, element) in seen:
                 continue  # the register repeats a standard once per insertion; one truth each
             seen.add((code, element))
-            factor = _PPM_PER_UNIT.get((matched["unit"] or "ppm").replace("wt%", "wt.%"), 1.0)
+            factor = PPM_PER_UNIT[(matched["unit"] or "ppm").casefold()]
             quantity = float(matched["value"]) * factor
             low, high = tolerances.get(element, (None, None))
             records.append(
@@ -382,3 +384,136 @@ def insertion_rate(primaries: int, controls: dict[str, int], *, one_in: int = 20
             }
         )
     return pd.DataFrame(rows)
+
+
+@dataclass(frozen=True)
+class CertifiedValueSource:
+    """The certified CRM values a sampling journal declares, or why it declares none."""
+
+    values: tuple[CertifiedValue, ...] = ()
+    gap: str | None = None
+    failure: IngestFailure | None = None
+
+    @property
+    def ingest_failures(self) -> tuple[IngestFailure, ...]:
+        return (self.failure,) if self.failure is not None else ()
+
+    def notes(self) -> list[str]:
+        """What a phase records about this source beyond the values it read."""
+
+        if self.gap:
+            return [self.gap]
+        return [f"configured input failed: {failure.note()}" for failure in self.ingest_failures]
+
+
+def journal_certified_values(
+    path: str | Path | None, *, sheet: str = "03_QAQC_Эталон"
+) -> CertifiedValueSource:
+    """Read a sampling journal's certified values without letting their absence stop a phase.
+
+    A compiled CSV journal, or a workbook without the certified-value sheet, states no
+    certificate: that is a gap to report. A sheet that exists but cannot be read is an ingest
+    failure, recorded like any other configured input that failed.
+    """
+
+    import pandas as pd
+
+    if path is None:
+        return CertifiedValueSource(
+            gap="no sampling journal is configured, so no certified CRM value is available"
+        )
+    path = Path(path)
+    if path.suffix.casefold() not in {".xls", ".xlsm", ".xlsx"}:
+        return CertifiedValueSource(
+            gap="certified CRM values were not supplied in the compiled CSV journal"
+        )
+    try:
+        if sheet not in pd.ExcelFile(path).sheet_names:
+            return CertifiedValueSource(
+                gap=f"the sampling journal has no {sheet!r} certified-value sheet; laboratory "
+                "CRM verdicts cannot be computed"
+            )
+        values = read_certified_values(path, sheet=sheet)
+    except Exception as exc:  # noqa: BLE001 - a configured input that fails is recorded
+        return CertifiedValueSource(
+            failure=IngestFailure.from_exception(
+                path, input_kind="certified_values", stage="parse", error=exc
+            )
+        )
+    if not values:
+        return CertifiedValueSource(
+            gap="the certified-value sheet declares no certified element; laboratory CRM "
+            "verdicts cannot be computed"
+        )
+    return CertifiedValueSource(values=values)
+
+
+def resolve_crm_code(code, certified_codes) -> object:
+    """A journal's shorthand code resolved to the one certified code that ends with it.
+
+    Journals write ``24d`` where the certificate says ``Oreas 24d``. The code is left as written
+    when it already names a certified code, and when no certified code, or more than one, ends
+    with it - a guess between two standards is not a resolution.
+    """
+
+    folded = str(code).casefold()
+    if any(folded == known.casefold() for known in certified_codes):
+        return code
+    matches = [known for known in certified_codes if known.casefold().endswith(f" {folded}")]
+    return matches[0] if len(matches) == 1 else code
+
+
+def laboratory_crm_assessment(controls, results, certified: tuple[CertifiedValue, ...]):
+    """CRM recovery at laboratory grade: declared standards, measured by the laboratory.
+
+    ``controls`` has one row per CRM insertion with ``sample_id`` and the declared ``code``
+    (other columns are carried into the assessment); ``results`` is a tidy laboratory table.
+    Returns ``None`` when there is nothing to judge: no certified value, no declared standard,
+    or no declared standard the laboratory measured.
+    """
+
+    from mining_pipeline.core.geochemistry import sample_ids
+
+    if not certified or controls.empty:
+        return None
+    tidy = results[results["element"].notna()].copy()
+    tidy["sample_id"] = tidy["sample_id"].map(lambda value: sample_ids.normalise(str(value)))
+    measured = controls.merge(tidy, on="sample_id")
+    if measured.empty:
+        return None
+    codes = sorted({item.code for item in certified})
+    measured["code"] = measured["code"].map(lambda code: resolve_crm_code(code, codes))
+    return crm_assessment(measured, certified)
+
+
+def crm_decision(assessment):
+    """The QA/QC decision for laboratory CRM verdicts.
+
+    Any FAIL fails. Anything short of an all-PASS table - warnings, unassessable readings,
+    standards measured for an uncertified element, or no assessment at all - awaits a person,
+    because an adverse laboratory verdict is never passable by computation.
+    """
+
+    from mining_pipeline.core.qaqc import Decision
+
+    if assessment is None or not len(assessment):
+        return Decision.PENDING
+    verdicts = assessment["verdict"]
+    if verdicts.eq("FAIL").any():
+        return Decision.FAIL
+    return Decision.PASS if verdicts.eq("PASS").all() else Decision.PENDING
+
+
+def crm_note(
+    assessment, failures=(), *, absent: str = "no laboratory-measured standard resolved."
+) -> str:
+    """Per-insertion CRM verdicts, preceded by any certified-value source that failed to read."""
+
+    parts = [f"DATA GAP: {failure.note()}" for failure in failures]
+    if assessment is not None and len(assessment):
+        parts.append(
+            ", ".join(f"{row.code}/{row.element}: {row.verdict}" for row in assessment.itertuples())
+        )
+    else:
+        parts.append(absent)
+    return "; ".join(parts)

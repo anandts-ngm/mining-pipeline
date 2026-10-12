@@ -96,17 +96,6 @@ def fill_between_lines(values, transform, coverage, *, max_gap_m=120.0, smoothin
     return MapSurface(filled, smoothed, support)
 
 
-def colour_limits(values, *, signed=False):
-    finite = np.asarray(values)[np.isfinite(values)]
-    if not finite.size:
-        raise ValueError("cannot style an empty magnetic field")
-    lower, upper = np.percentile(finite, (2, 98))
-    if signed:
-        limit = max(abs(lower), abs(upper), 1e-6)
-        return -float(limit), float(limit)
-    return float(lower), float(max(upper, lower + 1e-6))
-
-
 def contour_layers(values, transform, crs, lower, upper, *, interval_nt=50.0, bands=28):
     """Shared contour vertices give adjacent filled bands identical boundaries, without overlap."""
     import contourpy

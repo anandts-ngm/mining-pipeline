@@ -79,26 +79,21 @@ class FractionationScreen:
 def _pivot(results: pd.DataFrame) -> pd.DataFrame:
     """One row per sample, one column per element, keeping the censoring flags beside it.
 
-    Where an element was measured by more than one analyte - gold by fire assay and by AAS, the
-    lab's own replicates - the first non-censored measurement wins, because a replicate is there
-    to be compared, not averaged into the thing it checks.
+    The value is the one :func:`core.geochemistry.assay_lab.assay_selection` selects: a
+    replicate is there to be compared, not to stand in for the thing it checks, and two methods
+    without a declared preference leave the element unresolved (missing) for that sample.
     """
 
     import numpy as np
     import pandas as pd
 
-    frame = results[results["element"].notna()].copy()
-    frame["value_ppm"] = pd.to_numeric(frame["value_ppm"], errors="coerce")
-    if "over_limit" not in frame:
-        frame["over_limit"] = False
-    frame["not_analysed"] = frame["not_analysed"] | ~np.isfinite(frame["value_ppm"])
-    frame["rank"] = frame["not_analysed"].astype(int) * 2 + (
-        frame["censored"] | frame["over_limit"]
-    ).astype(int)
-    frame = frame.sort_values(["sample_id", "element", "rank"], kind="stable")
-    # Keep one complete analytical row: groupby.first can combine one row's value with
-    # another row's qualifier when any of its fields is missing.
-    first = frame.drop_duplicates(["sample_id", "element"])
+    from mining_pipeline.core.geochemistry import assay_lab
+
+    if "over_limit" not in results:
+        results = results.assign(over_limit=False)
+    first = assay_lab.selected_assays(results)
+    first["value_ppm"] = pd.to_numeric(first["value_ppm"], errors="coerce")
+    first["not_analysed"] = first["not_analysed"] | ~np.isfinite(first["value_ppm"])
     values = first.pivot(index="sample_id", columns="element", values="value_ppm")
     censored = first.pivot(index="sample_id", columns="element", values="censored")
     over_limit = first.pivot(index="sample_id", columns="element", values="over_limit")

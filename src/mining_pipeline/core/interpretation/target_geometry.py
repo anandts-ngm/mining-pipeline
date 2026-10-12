@@ -31,11 +31,13 @@ kind it is, on what threshold, over how much data-constrained ground, and within
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
 import numpy as np
+
+from mining_pipeline.core.datasets.scientific_contract import SpatialDeclaration
 
 __all__ = [
     "Orientation",
@@ -43,6 +45,7 @@ __all__ = [
     "TargetOverlap",
     "VolumeTarget",
     "connected_bodies",
+    "ip_line_relation",
     "orientation_of",
     "overlaps_with_sections",
     "principal_frame",
@@ -65,6 +68,25 @@ SECTION_BLIND = (
     "a single 2.5-D line resolves nothing perpendicular to itself, so length, strike and "
     "volume are not estimable from it - they need a second line or a 3-D inversion"
 )
+#: What a depth to top is, carried on every record because the number reads like a contact depth.
+DEPTH_TO_TOP_MEANING = (
+    "Depth to top is where the smoothed model value first crosses the threshold below ground, "
+    "not a lithological contact; a 0 m top means the body reaches the model's top cell, not "
+    "that rock crops out."
+)
+#: Beyond this many electrode spacings from every measured line, a joint 3-D DC/IP model is
+#: carried by its regularisation rather than by the readings; within it a line still senses the
+#: ground beside it. Used with the array's own spacing, never as a fixed distance.
+IP_LINE_REACH_SPACINGS = 3.0
+#: The reach when no electrode spacing is recorded: three spacings of a typical 50 m array.
+IP_LINE_REACH_FALLBACK_M = 150.0
+THRESHOLD_VOLUME_RATIO_LIMIT = 10.0
+THRESHOLD_EXTENT_WARNING = (
+    "Not separable at this threshold. Across the bracketing levels this body's volume spans "
+    "{ratio:,.0f}x, which means that at the looser level it merges with the ground around it. "
+    "Its centroid and peak are still where the model puts them; its extent, and therefore its "
+    "length, width, thickness and volume, should be read as unresolved rather than as a range."
+)
 
 
 @dataclass(frozen=True)
@@ -85,7 +107,9 @@ class Orientation:
     long_axis_plunge_deg: float
     length_to_width: float
     width_to_thickness: float
-    basis: str = "principal axes of the thresholded voxel set, volume-weighted"
+    basis: str = "geometric principal axes of the thresholded voxel set, volume-weighted"
+    azimuth_reference: str = "coordinate north axis; no surveyed north reference is inferred"
+    strike_status: str = "geometric plane bearing; geological strike requires independent support"
 
     @property
     def shape_class(self) -> str:
@@ -94,7 +118,7 @@ class Orientation:
         if not math.isfinite(self.length_to_width) or not math.isfinite(self.width_to_thickness):
             return "indeterminate"
         if self.width_to_thickness >= 3.0:
-            return "tabular (dip and strike meaningful)"
+            return "tabular (geometric plane orientation; geological support separate)"
         if self.length_to_width >= 3.0:
             return "rod-like (plunge meaningful, strike weak)"
         return "blob-like (no reliable attitude)"
@@ -128,7 +152,12 @@ class VolumeTarget:
 
     length_m: float = float("nan")
     width_m: float = float("nan")
-    true_thickness_m: float = float("nan")
+    geometric_minor_axis_extent_m: float = float("nan")
+    true_thickness_m: float | None = None
+    thickness_basis: str = "not estimable: no independent interpreted-plane support supplied"
+    plane_fit_rms_m: float = float("nan")
+    plane_fit_in_plane_rms_m: float = float("nan")
+    plane_fit_status: str = "not assessed"
     vertical_extent_m: float = float("nan")
     volume_m3: float = float("nan")
     cell_count: int = 0
@@ -143,6 +172,9 @@ class VolumeTarget:
     #: Per-quantity ``(low, high)`` across the bracketing thresholds. The band is the estimate.
     bands: dict[str, tuple[float, float]] = field(default_factory=dict)
     band_basis: str = ""
+    threshold_volume_ratio: float | None = None
+    threshold_extent_status: str = "unassessed"
+    threshold_extent_qualification: str = "not assessed: no bracketing threshold was supplied"
     #: Whether a decision product may use the body, judged from the source model's own fit and
     #: depth-of-investigation record; see :mod:`mining_pipeline.core.ip.model_support`.
     fit_status: str = ""
@@ -150,6 +182,31 @@ class VolumeTarget:
     decision_use: str = ""
     decision_basis: str = ""
     acquisition_ids: tuple[str, ...] = ()
+    geometry_basis: str = "summed regular-grid voxel volumes; volume-weighted voxel centroid"
+    horizontal_crs: str | None = None
+    vertical_datum: str | None = None
+    ground_elevation_basis: str = "unavailable"
+    depth_basis: str = "unavailable"
+    depth_reference_status: str = "coordinate and vertical references not declared"
+    terrain_supported_fraction: float = 0.0
+    depth_to_top_easting_m: float = float("nan")
+    depth_to_top_northing_m: float = float("nan")
+    depth_to_top_elevation_m: float = float("nan")
+    depth_to_top_ground_elevation_m: float = float("nan")
+    depth_to_bottom_easting_m: float = float("nan")
+    depth_to_bottom_northing_m: float = float("nan")
+    depth_to_bottom_elevation_m: float = float("nan")
+    depth_to_bottom_ground_elevation_m: float = float("nan")
+    model_extent_status: str = "model boundary contact not assessed"
+    base_status: str = "interpreted lower extent; geological base not independently resolved"
+    depth_to_top_meaning: str = DEPTH_TO_TOP_MEANING
+    #: For a joint 3-D IP body: ``on_line`` where a 2.5-D zone of the same readings agrees,
+    #: ``beside_line`` within reach of a measured line with no agreeing zone, ``between_lines``
+    #: beyond that reach, where the model is regularisation. Empty for magnetic bodies.
+    ip_line_relation: str = ""
+    ip_line_distance_m: float | None = None
+    ip_line_relation_note: str = ""
+    qualification: tuple[str, ...] = ()
 
     def band(self, name: str) -> tuple[float, float] | None:
         return self.bands.get(name)
@@ -208,6 +265,24 @@ class SectionTarget:
     decision_use: str = ""
     decision_basis: str = ""
     acquisition_ids: tuple[str, ...] = ()
+    geometry_basis: str = "summed painted section-cell areas; area-weighted section centroid"
+    horizontal_crs: str | None = None
+    vertical_datum: str | None = None
+    ground_elevation_basis: str = "unavailable"
+    depth_basis: str = "unavailable"
+    depth_reference_status: str = "coordinate and vertical references not declared"
+    terrain_supported_fraction: float = 0.0
+    depth_to_top_easting_m: float = float("nan")
+    depth_to_top_northing_m: float = float("nan")
+    depth_to_top_elevation_m: float = float("nan")
+    depth_to_top_ground_elevation_m: float = float("nan")
+    depth_to_bottom_easting_m: float = float("nan")
+    depth_to_bottom_northing_m: float = float("nan")
+    depth_to_bottom_elevation_m: float = float("nan")
+    depth_to_bottom_ground_elevation_m: float = float("nan")
+    model_extent_status: str = "model boundary contact not assessed"
+    base_status: str = "interpreted lower extent; geological base not independently resolved"
+    depth_to_top_meaning: str = DEPTH_TO_TOP_MEANING
 
 
 @dataclass(frozen=True)
@@ -251,6 +326,7 @@ class TargetOverlap:
     independent_corroboration: bool = False
     decision_use: str = "not_assessed"
     decision_basis: str = "Source qualification and acquisition independence were not assessed."
+    depth_basis: str = "local terrain/depth reference not assessed"
 
 
 def _axis_centres(origin, cell: float, shape) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -302,14 +378,16 @@ def principal_frame(
         raise ValueError("principal axes need an (n, 3) array of points")
     if len(cloud) == 0:
         raise ValueError("principal axes need at least one point")
+    if not np.isfinite(cloud).all():
+        raise ValueError("principal axes need finite point coordinates")
     mass = (
         np.ones(len(cloud))
         if weights is None
         else np.asarray(weights, dtype=float).reshape(len(cloud))
     )
     total = float(mass.sum())
-    if total <= 0:
-        raise ValueError("principal axes need positive weights")
+    if not np.isfinite(mass).all() or (mass < 0).any() or not math.isfinite(total) or total <= 0:
+        raise ValueError("principal axes need finite non-negative weights with positive total")
     centroid = (cloud * mass[:, None]).sum(axis=0) / total
     centred = cloud - centroid
     if len(cloud) == 1:
@@ -352,7 +430,8 @@ def orientation_of(axes: np.ndarray, extents: np.ndarray, *, cell: float = 0.0) 
     horizontal = math.hypot(float(long_axis[0]), float(long_axis[1]))
     plunge = math.degrees(math.atan2(float(long_axis[2]), horizontal))
     long_azimuth = math.degrees(math.atan2(float(long_axis[0]), float(long_axis[1]))) % 360.0
-    spans = np.asarray(extents, dtype=float) + float(cell)
+    # A rotated axis sees the projection of all three cube edges, not one edge length.
+    spans = np.asarray(extents, dtype=float) + float(cell) * np.abs(axes).sum(axis=1)
     return Orientation(
         strike_deg=strike,
         dip_deg=dip,
@@ -361,7 +440,147 @@ def orientation_of(axes: np.ndarray, extents: np.ndarray, *, cell: float = 0.0) 
         long_axis_plunge_deg=abs(plunge),
         length_to_width=float(spans[0] / spans[1]) if spans[1] > 0 else float("inf"),
         width_to_thickness=float(spans[1] / spans[2]) if spans[2] > 0 else float("inf"),
+        strike_status=(
+            "undefined for a horizontal geometric plane"
+            if dip < 1e-6
+            else "geometric plane bearing with axial ambiguity; geological strike requires independent support"
+        ),
     )
+
+
+def _depth_geometry(
+    points: np.ndarray,
+    cell: float,
+    *,
+    depths: np.ndarray | None,
+    terrain_of: Callable | None,
+    weighting: str,
+    reference_problem: str | None = None,
+) -> dict:
+    """Depth extrema paired with their own XY, using centre-supported local terrain."""
+
+    result = {
+        "ground_elevation_m": float("nan"),
+        "ground_elevation_basis": "unavailable",
+        "depth_to_top_m": float("nan"),
+        "depth_to_bottom_m": float("nan"),
+        "depth_basis": "unavailable: no complete local terrain or model-relative depth support",
+        "terrain_supported_fraction": 0.0,
+        **{
+            f"depth_to_{face}_{axis}_m": float("nan")
+            for face in ("top", "bottom")
+            for axis in ("easting", "northing", "elevation", "ground_elevation")
+        },
+    }
+    local_ground = None
+    if depths is not None:
+        local_ground = points[:, 2] + np.asarray(depths, dtype=float)
+        basis = "model cell-centre elevation plus recorded cell-centre depth"
+    elif terrain_of is not None:
+        if reference_problem:
+            result["depth_basis"] = f"unavailable: {reference_problem}"
+            result["depth_reference_status"] = reference_problem
+            return result
+        local_ground = np.asarray(terrain_of(points[:, 0], points[:, 1]), dtype=float)
+        local_ground = np.broadcast_to(local_ground, (len(points),)).copy()
+        basis = "terrain sampled at each body-cell XY; local top/bottom voxel faces"
+    else:
+        return result
+    supported = np.isfinite(local_ground) & np.isfinite(points[:, 2])
+    result["terrain_supported_fraction"] = float(np.count_nonzero(supported) / len(points))
+    if not supported.all():
+        result["depth_basis"] = "unavailable: local terrain/depth support is incomplete"
+        return result
+    # Ground is a declared summary, not a fictitious surface paired with global Z extrema.
+    result["ground_elevation_m"] = float(np.mean(local_ground))
+    result["ground_elevation_basis"] = f"{weighting}-weighted mean of local ground at cell XY"
+    result["depth_basis"] = (
+        f"body-wide local depth extrema; {basis}; surface-reaching top clamped to zero"
+    )
+    for face, sign, select in (("top", 1, np.argmin), ("bottom", -1, np.argmax)):
+        face_elevation = points[:, 2] + sign * cell / 2.0
+        local_depth = local_ground - face_elevation
+        index = int(select(local_depth))
+        result[f"depth_to_{face}_m"] = max(0.0, float(local_depth[index]))
+        result[f"depth_to_{face}_ground_elevation_m"] = float(local_ground[index])
+        for axis, value in zip(
+            ("easting", "northing", "elevation"),
+            (*points[index, :2], face_elevation[index]),
+            strict=True,
+        ):
+            result[f"depth_to_{face}_{axis}_m"] = float(value)
+    return result
+
+
+def _spatial_fields(spatial: SpatialDeclaration | None) -> dict:
+    if spatial is None:
+        return {}
+    for unit in (spatial.horizontal_unit, spatial.vertical_unit):
+        if unit is not None and unit not in {"m", "metre", "meter", "metres", "meters"}:
+            raise ValueError("target geometry requires coordinates and cell dimensions in metres")
+    crs = spatial.processing_crs or spatial.source_crs
+    if crs is not None:
+        from pyproj import CRS
+
+        declared_crs = CRS.from_user_input(crs)
+        if not declared_crs.is_projected or any(
+            axis.unit_conversion_factor != 1.0 for axis in declared_crs.axis_info[:2]
+        ):
+            raise ValueError("target geometry requires a projected CRS with metre axes")
+    return {
+        "horizontal_crs": crs,
+        "vertical_datum": spatial.processing_vertical_datum or spatial.source_vertical_datum,
+        "depth_reference_status": (
+            "caller-declared model/terrain coordinate reference; datum compatibility required"
+            if spatial.processing_vertical_datum or spatial.source_vertical_datum
+            else "model-relative depths; vertical datum not declared"
+        ),
+    }
+
+
+def _extent_status(mask: np.ndarray, axis_names: Sequence[str]) -> dict[str, str]:
+    contacts = [
+        f"{axis}_{side}"
+        for index, axis in enumerate(axis_names)
+        for side, edge in (("min", 0), ("max", -1))
+        if np.take(mask, edge, axis=index).any()
+    ]
+    return {
+        "model_extent_status": (
+            f"truncated or touching evaluated-grid boundary: {', '.join(contacts)}"
+            if contacts
+            else "no contact with evaluated-grid outer boundary; support-mask clipping not assessed"
+        ),
+        "base_status": (
+            "unresolved: extracted body reaches the evaluated-grid lower boundary"
+            if "elevation_min" in contacts
+            else "interpreted lower extent; geological base not independently resolved"
+        ),
+    }
+
+
+def _terrain_reference_problem(
+    spatial: SpatialDeclaration | None, terrain_spatial: SpatialDeclaration | None
+) -> str | None:
+    if spatial is None or terrain_spatial is None:
+        return None
+    _spatial_fields(terrain_spatial)
+    model_crs = spatial.processing_crs or spatial.source_crs
+    terrain_crs = terrain_spatial.processing_crs or terrain_spatial.source_crs
+    if model_crs and terrain_crs:
+        from pyproj import CRS
+
+        if not CRS.from_user_input(model_crs).equals(CRS.from_user_input(terrain_crs)):
+            return (
+                "model and terrain horizontal references differ; reproject before depth calculation"
+            )
+    model_datum = spatial.processing_vertical_datum or spatial.source_vertical_datum
+    terrain_datum = (
+        terrain_spatial.processing_vertical_datum or terrain_spatial.source_vertical_datum
+    )
+    if model_datum and terrain_datum and model_datum.casefold() != terrain_datum.casefold():
+        return "model and terrain vertical datums differ; transform before depth calculation"
+    return None
 
 
 def _measure(
@@ -374,6 +593,9 @@ def _measure(
     doi: np.ndarray | None,
     doi_threshold: float,
     depth_below_surface: np.ndarray | None = None,
+    interpreted_plane_normal: np.ndarray | None = None,
+    interpreted_plane_basis: str = "",
+    terrain_reference_problem: str | None = None,
 ) -> dict:
     """Every geometric quantity for one connected body, on one threshold."""
 
@@ -381,37 +603,44 @@ def _measure(
     iz, iy, ix = np.nonzero(mask)
     points = np.column_stack((xs[ix], ys[iy], zs[iz]))
     values = np.asarray(grid, dtype=float)[iz, iy, ix]
-    axes, extents, centroid = principal_frame(points)
+    volumes = np.full(len(points), cell**3)
+    axes, extents, centroid = principal_frame(points, weights=volumes)
     orientation = orientation_of(axes, extents, cell=cell)
+    spans = extents + cell * np.abs(axes).sum(axis=1)
+    projected = (points - centroid) @ axes.T
+    rms = np.sqrt(np.average(projected**2, axis=0, weights=volumes))
+    planar = orientation.shape_class.startswith("tabular") and rms[1] > 0 and rms[1] >= 3 * rms[2]
+    true_thickness = None
+    thickness_basis = "not estimable: no independent interpreted-plane support supplied; PCA minor-axis extent is geometric"
+    if interpreted_plane_normal is not None:
+        normal = interpreted_plane_normal
+        normal_residual = float(
+            np.sqrt(np.average(((points - centroid) @ normal) ** 2, weights=volumes))
+        )
+        if planar and rms[1] >= 3 * normal_residual:
+            normal_projection = points @ normal
+            true_thickness = float(np.ptp(normal_projection) + cell * np.abs(normal).sum())
+            thickness_basis = f"true interpreted thickness normal to independently supported plane: {interpreted_plane_basis}; thresholded voxel envelope, not a measured geological contact"
+        else:
+            thickness_basis = f"not estimable: segmented shape does not support the supplied plane; {interpreted_plane_basis}"
 
     top = float(points[:, 2].max()) + cell / 2.0
     bottom = float(points[:, 2].min()) - cell / 2.0
     peak = int(np.argmax(values))
 
-    # Depth below ground, in order of preference. The inversion's own per-cell depth is the
-    # best answer: it was measured against the surface the mesh was actually built on, datum
-    # offset included, so it cannot disagree with the model the way a re-sampled DEM can.
-    # Failing that, a DEM. Failing both, no depth - the top of a padded mesh is air, and
-    # using it as ground is how a body 600 m underground reports as outcropping.
-    ground = float("nan")
-    depth_top = depth_bottom = float("nan")
-    if depth_below_surface is not None:
-        depths = np.asarray(depth_below_surface, dtype=float)[iz, iy, ix]
-        if np.isfinite(depths).any():
-            # The shallowest cell's top face, floored at the ground: a cell centred less than
-            # half a cell down has its top face in the air, which the mesh allows and a depth
-            # column must not report as a negative depth. Zero means it reaches the surface.
-            depth_top = max(0.0, float(np.nanmin(depths)) - cell / 2.0)
-            depth_bottom = float(np.nanmax(depths)) + cell / 2.0
-            ground = top + float(np.nanmin(depths))
-    if not math.isfinite(depth_top) and terrain_of is not None:
-        sampled = np.asarray(
-            terrain_of(np.array([centroid[0]]), np.array([centroid[1]])), dtype=float
-        )
-        ground = float(sampled.reshape(-1)[0])
-        if math.isfinite(ground):
-            depth_top = ground - top
-            depth_bottom = ground - bottom
+    depths = (
+        np.asarray(depth_below_surface, dtype=float)[iz, iy, ix]
+        if depth_below_surface is not None
+        else None
+    )
+    depth_geometry = _depth_geometry(
+        points,
+        cell,
+        depths=depths,
+        terrain_of=terrain_of,
+        weighting="volume",
+        reference_problem=terrain_reference_problem,
+    )
 
     constrained = float("nan")
     if doi is not None:
@@ -429,21 +658,27 @@ def _measure(
         "peak_easting_m": float(points[peak, 0]),
         "peak_northing_m": float(points[peak, 1]),
         "peak_elevation_m": float(points[peak, 2]),
-        "ground_elevation_m": ground,
         "elevation_top_m": top,
         "elevation_bottom_m": bottom,
-        "depth_to_top_m": depth_top,
-        "depth_to_bottom_m": depth_bottom,
-        "length_m": float(extents[0]) + cell,
-        "width_m": float(extents[1]) + cell,
-        "true_thickness_m": float(extents[2]) + cell,
+        **depth_geometry,
+        "length_m": float(spans[0]),
+        "width_m": float(spans[1]),
+        "geometric_minor_axis_extent_m": float(spans[2]),
+        "true_thickness_m": true_thickness,
+        "thickness_basis": thickness_basis,
+        "plane_fit_rms_m": float(rms[2]),
+        "plane_fit_in_plane_rms_m": float(rms[1]),
+        "plane_fit_status": "tabular geometric fit; geological support remains separate"
+        if planar
+        else "non-tabular or degenerate geometric fit",
         "vertical_extent_m": top - bottom,
-        "volume_m3": float(mask.sum()) * cell**3,
+        "volume_m3": float(volumes.sum()),
         "cell_count": int(mask.sum()),
         "orientation": orientation,
         "value_max": float(np.nanmax(values)),
         "value_mean": float(np.nanmean(values)),
         "doi_constrained_fraction": constrained,
+        **_extent_status(mask, ("elevation", "northing", "easting")),
     }
 
 
@@ -454,6 +689,7 @@ _BANDED = (
     "depth_to_bottom_m",
     "length_m",
     "width_m",
+    "geometric_minor_axis_extent_m",
     "true_thickness_m",
     "vertical_extent_m",
     "volume_m3",
@@ -489,7 +725,11 @@ def volume_targets(
     bracket: Sequence[float] = (),
     min_cells: int = 8,
     prefix: str = "T",
-    depth_caveat: str = MAGNETIC_DEPTH_CAVEAT,
+    depth_caveat: str | None = None,
+    spatial: SpatialDeclaration | None = None,
+    interpreted_plane_normal: Sequence[float] | None = None,
+    interpreted_plane_basis: str = "",
+    terrain_spatial: SpatialDeclaration | None = None,
 ) -> list[VolumeTarget]:
     """Interpreted bodies from a 3-D voxel model, each with its threshold-sensitivity band.
 
@@ -500,8 +740,53 @@ def volume_targets(
 
     One target is returned per connected body, in the order :func:`connected_bodies` produced
     them, so a caller that needs the voxel masks can pair the two lists positionally.
+
+    Geometry uses the supplied regular-grid voxels, whose actual volume is ``cell**3``.
+    If these were resampled from a variable-cell mesh, their summed volume and centroid are
+    common-grid approximations, not exact statistics of the original mesh. PCA provides
+    geometric axes; ``true_thickness_m`` additionally needs an independently supported
+    ``interpreted_plane_normal`` and its recorded basis. Coordinate/datum declarations are
+    preserved from ``spatial``; an absent declaration remains absent.
     """
 
+    grid = np.asarray(grid, dtype=float)
+    if grid.ndim != 3 or any(size == 0 for size in grid.shape):
+        raise ValueError("volume targets require a non-empty three-dimensional grid")
+    if not math.isfinite(cell) or cell <= 0:
+        raise ValueError("volume targets require a finite positive cell size in metres")
+    if np.asarray(origin).shape != (3,) or not np.isfinite(origin).all():
+        raise ValueError("volume targets require a finite three-coordinate origin")
+    for name, cube in (("depth_below_surface", depth_below_surface), ("doi", doi)):
+        if cube is not None and np.asarray(cube).shape != grid.shape:
+            raise ValueError(f"{name} must share the model grid shape")
+    spatial_fields = _spatial_fields(spatial)
+    terrain_reference_problem = _terrain_reference_problem(spatial, terrain_spatial)
+    if depth_caveat is None:
+        name = quantity.casefold()
+        depth_caveat = (
+            ELECTRICAL_DEPTH_CAVEAT
+            if any(word in name for word in ("chargeability", "resistivity", "conductivity"))
+            else MAGNETIC_DEPTH_CAVEAT
+            if any(word in name for word in ("susceptibility", "magnetisation", "magnetization"))
+            else "interpreted model extent: depth resolution and geological uniqueness are not established"
+        )
+    plane_normal = None
+    if interpreted_plane_normal is not None:
+        plane_normal = np.asarray(interpreted_plane_normal, dtype=float)
+        if (
+            plane_normal.shape != (3,)
+            or not np.isfinite(plane_normal).all()
+            or np.linalg.norm(plane_normal) == 0
+        ):
+            raise ValueError(
+                "an interpreted plane requires a finite non-zero three-coordinate normal"
+            )
+        if not interpreted_plane_basis.strip():
+            raise ValueError(
+                "an interpreted plane requires its independent geological support basis"
+            )
+        plane_normal = plane_normal / np.max(np.abs(plane_normal))
+        plane_normal = plane_normal / np.linalg.norm(plane_normal)
     bodies = connected_bodies(grid, level, min_cells=min_cells)
     if not bodies:
         return []
@@ -517,6 +802,9 @@ def volume_targets(
             doi=doi,
             doi_threshold=doi_threshold,
             depth_below_surface=depth_below_surface,
+            interpreted_plane_normal=plane_normal,
+            interpreted_plane_basis=interpreted_plane_basis,
+            terrain_reference_problem=terrain_reference_problem,
         )
         bands: dict[str, tuple[float, float]] = {}
         if brackets:
@@ -537,14 +825,20 @@ def volume_targets(
                                 doi=doi,
                                 doi_threshold=doi_threshold,
                                 depth_below_surface=depth_below_surface,
+                                interpreted_plane_normal=plane_normal,
+                                interpreted_plane_basis=interpreted_plane_basis,
+                                terrain_reference_problem=terrain_reference_problem,
                             )
                         )
                         break
             for name in _BANDED:
                 spread = [measured[name]] + [item[name] for item in alternates]
-                finite = [value for value in spread if math.isfinite(value)]
+                finite = [value for value in spread if value is not None and math.isfinite(value)]
+                if name == "true_thickness_m" and len(finite) != len(spread):
+                    continue
                 if finite:
                     bands[name] = (min(finite), max(finite))
+        threshold_extent = _threshold_extent_qualification(bands)
         targets.append(
             VolumeTarget(
                 target_id=f"{prefix}{rank:02d}",
@@ -561,10 +855,28 @@ def volume_targets(
                     if brackets
                     else "not measured: no bracketing threshold was supplied"
                 ),
-                **measured,
+                **threshold_extent,
+                **(spatial_fields | measured),
             )
         )
     return targets
+
+
+def _threshold_extent_qualification(bands: dict[str, tuple[float, float]]) -> dict[str, Any]:
+    volume = bands.get("volume_m3")
+    if volume is None or not all(math.isfinite(value) for value in volume) or volume[0] <= 0:
+        return {}
+    ratio = volume[1] / volume[0]
+    unresolved = ratio >= THRESHOLD_VOLUME_RATIO_LIMIT
+    return {
+        "threshold_volume_ratio": ratio,
+        "threshold_extent_status": "unresolved" if unresolved else "below_large_change_criterion",
+        "threshold_extent_qualification": (
+            THRESHOLD_EXTENT_WARNING.format(ratio=ratio)
+            if unresolved
+            else "Threshold volume span is below the large-change criterion; this does not establish geological resolution."
+        ),
+    }
 
 
 def _contains(mask: np.ndarray, grid: np.ndarray, origin, cell: float, measured: dict) -> bool:
@@ -617,7 +929,13 @@ def _paint_section(frame, columns: Sequence[str]) -> tuple[dict, np.ndarray, np.
         i0, i1 = max(starts_i[index], 0), max(stops_i[index], starts_i[index] + 1)
         j0, j1 = max(starts_j[index], 0), max(stops_j[index], starts_j[index] + 1)
         for name, array in painted.items():
-            array[i0:i1, j0:j1] = values[name][index]
+            if name == "depth_m":
+                # Depth is attached to the native centre, not a scalar property that can
+                # be copied to a different Z. Preserve local ground while refining it.
+                ground = elevation[index] + values[name][index]
+                array[i0:i1, j0:j1] = ground - elevation_axis[i0:i1, None]
+            else:
+                array[i0:i1, j0:j1] = values[name][index]
     return painted, along_axis, elevation_axis, cell
 
 
@@ -644,6 +962,7 @@ def _measure_section(
     cell: float,
     quantity: str,
     terrain_of: Callable | None,
+    terrain_reference_problem: str | None = None,
 ) -> dict:
     rows, columns = np.nonzero(mask)
     along = along_axis[columns]
@@ -657,22 +976,22 @@ def _measure_section(
         east = float(np.nanmean(painted["easting"][rows, columns]))
         north = float(np.nanmean(painted["northing"][rows, columns]))
 
-    # Depth below ground, preferring the inversion's own per-cell depth over a DEM for the
-    # same reason the volume path does: it is measured against the surface the mesh was built
-    # on and cannot disagree with the model.
-    depth_top = depth_bottom = ground = float("nan")
-    if "depth_m" in painted:
-        depths = painted["depth_m"][rows, columns]
-        if np.isfinite(depths).any():
-            depth_top = max(0.0, float(np.nanmin(depths)) - cell / 2.0)
-            depth_bottom = float(np.nanmax(depths)) + cell / 2.0
-            ground = top + float(np.nanmin(depths))
-    if not math.isfinite(depth_top) and terrain_of is not None and math.isfinite(east):
-        sampled = np.asarray(terrain_of(np.array([east]), np.array([north])), dtype=float)
-        ground = float(sampled.reshape(-1)[0])
-        if math.isfinite(ground):
-            depth_top = ground - top
-            depth_bottom = ground - bottom
+    east_cells = (
+        painted["easting"][rows, columns] if "easting" in painted else np.full(len(rows), np.nan)
+    )
+    north_cells = (
+        painted["northing"][rows, columns] if "northing" in painted else np.full(len(rows), np.nan)
+    )
+    points = np.column_stack((east_cells, north_cells, elevation))
+    depths = painted["depth_m"][rows, columns] if "depth_m" in painted else None
+    depth_geometry = _depth_geometry(
+        points,
+        cell,
+        depths=depths,
+        terrain_of=terrain_of if np.isfinite(points[:, :2]).all() else None,
+        weighting="area",
+        reference_problem=terrain_reference_problem,
+    )
 
     # Apparent dip in the section plane only: the long principal axis of the (along,
     # elevation) cloud. Apparent because the plane need not be perpendicular to strike.
@@ -689,19 +1008,18 @@ def _measure_section(
         "centroid_elevation_m": float(np.nanmean(elevation)),
         "along_from_m": float(along.min()) - cell / 2.0,
         "along_to_m": float(along.max()) + cell / 2.0,
-        "ground_elevation_m": ground,
+        **depth_geometry,
         "elevation_top_m": top,
         "elevation_bottom_m": bottom,
-        "depth_to_top_m": depth_top,
-        "depth_to_bottom_m": depth_bottom,
         "apparent_width_m": float(along.max() - along.min()) + cell,
         "vertical_extent_m": top - bottom,
-        "apparent_thickness_m": float(extents[1]) + cell,
+        "apparent_thickness_m": float(extents[1]) + cell * float(np.abs(axes[1, :2]).sum()),
         "apparent_dip_deg": apparent_dip,
         "cross_section_area_m2": float(mask.sum()) * cell**2,
         "cell_count": int(mask.sum()),
         "value_max": float(np.nanmax(values)),
         "value_mean": float(np.nanmean(values)),
+        **_extent_status(mask, ("elevation", "along")),
     }
 
 
@@ -719,6 +1037,8 @@ def section_targets(
     bracket: Sequence[float] = (),
     min_area_m2: float = 2500.0,
     prefix: str = "S",
+    spatial: SpatialDeclaration | None = None,
+    terrain_spatial: SpatialDeclaration | None = None,
 ) -> list[SectionTarget]:
     """Interpreted zones from a 2.5-D inversion section, with the 3-D fields left unset.
 
@@ -731,6 +1051,8 @@ def section_targets(
 
     import pandas as pd
 
+    spatial_fields = _spatial_fields(spatial)
+    terrain_reference_problem = _terrain_reference_problem(spatial, terrain_spatial)
     frame = pd.DataFrame(model)
     if "doi_ip_index" in frame:
         frame = frame.copy()
@@ -754,7 +1076,14 @@ def section_targets(
     records: list[tuple[dict, dict]] = []
     for mask in _section_regions(painted[quantity], float(level), min_cells):
         measured = _measure_section(
-            mask, painted, along_axis, elevation_axis, cell, quantity, terrain_of
+            mask,
+            painted,
+            along_axis,
+            elevation_axis,
+            cell,
+            quantity,
+            terrain_of,
+            terrain_reference_problem,
         )
         # The same zone at another threshold is whichever region still holds this zone's
         # strongest cell; matching by rank would compare one zone against a different one.
@@ -774,6 +1103,7 @@ def section_targets(
                             cell,
                             quantity,
                             terrain_of,
+                            terrain_reference_problem,
                         )
                     )
                     break
@@ -822,7 +1152,7 @@ def section_targets(
             level=float(level),
             level_basis=level_basis,
             band_basis=band_basis,
-            **measured,
+            **(spatial_fields | measured),
             **extra,
         )
         for rank, (measured, extra) in enumerate(records, start=1)
@@ -1010,12 +1340,12 @@ def overlaps_with_sections(
                 distance = float(
                     geometry.distance(Point(body.centroid_easting_m, body.centroid_northing_m))
                 )
-            ground = zone.ground_elevation_m
-            depths = (
-                (ground - elevation[inside])
-                if math.isfinite(ground)
-                else np.full(int(inside.sum()), np.nan)
-            )
+            if "depth_m" in cells:
+                depths = np.asarray(cells["depth_m"], dtype=float)[inside]
+                depth_basis = "recorded model-relative depths at original section-cell centres; not contact depths"
+            else:
+                depths = np.full(int(inside.sum()), np.nan)
+                depth_basis = "unavailable: section-cell local depths are not recorded; body mean ground is not local terrain"
             volume_use = body.decision_use or "not_assessed"
             section_use = zone.decision_use or "not_assessed"
             from mining_pipeline.core.model_support import ModelSupport
@@ -1082,6 +1412,59 @@ def overlaps_with_sections(
                     ),
                     decision_use=use,
                     decision_basis=basis,
+                    depth_basis=depth_basis,
                 )
             )
     return found
+
+
+def ip_line_relation(
+    centroid_xy: tuple[float, float],
+    *,
+    agreeing_lines,
+    lines: Mapping[str, Any],
+    reach_m: float,
+) -> tuple[str, float | None, str]:
+    """Whether a joint 3-D IP body rests on a measured line, and how far it sits from one.
+
+    A joint inversion puts model everywhere between its lines; between them the values come
+    from regularisation, not readings. ``agreeing_lines`` are the lines whose 2.5-D zones
+    overlap the body, ``lines`` the measured line geometries by id, and ``reach_m`` how far a
+    line's own sensitivity extends sideways. Returns ``(relation, distance_m, note)``.
+    """
+
+    from shapely.geometry import Point
+
+    point = Point(float(centroid_xy[0]), float(centroid_xy[1]))
+    distances = {
+        str(line_id): float(geometry.distance(point))
+        for line_id, geometry in lines.items()
+        if geometry is not None and not geometry.is_empty
+    }
+    shared = sorted(str(line_id) for line_id in agreeing_lines)
+    if shared:
+        nearest = min(
+            (distances[line_id] for line_id in shared if line_id in distances), default=None
+        )
+        return (
+            "on_line",
+            nearest,
+            "on " + " and ".join(shared) + " (the 2.5-D zones of the same readings agree there)",
+        )
+    if not distances:
+        return "", None, "no measured IP line geometry was available to place this body"
+    line_id = min(distances, key=distances.__getitem__)
+    offset = distances[line_id]
+    if offset <= reach_m:
+        return (
+            "beside_line",
+            offset,
+            f"beside {line_id}, {offset:,.0f} m off the line (within {reach_m:,.0f} m), but no "
+            "2.5-D zone there agrees",
+        )
+    return (
+        "between_lines",
+        offset,
+        f"between lines: nearest {line_id} at {offset:,.0f} m, beyond {reach_m:,.0f} m, so the "
+        "joint model there is regularisation rather than measurement",
+    )

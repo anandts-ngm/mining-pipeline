@@ -1,5 +1,6 @@
 import hashlib
 import json
+import shutil
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -7,6 +8,9 @@ import pytest
 from typer.testing import CliRunner
 
 from mining_pipeline.cli import app
+from mining_pipeline.core.datasets.run_artifacts import sha256_file
+from mining_pipeline.engine.publication.deliverables import verify_delivery
+from mining_pipeline.engine.storage.run_manifest import load_run_manifest
 from mining_pipeline.products.qgis_profile import ProjectProfile, write_project_profile
 from mining_pipeline.products.qgis_project import (
     QgzLayer,
@@ -14,6 +18,7 @@ from mining_pipeline.products.qgis_project import (
     read_qgz_layers,
     write_layered_qgz,
 )
+from tests.helpers.delivery import scientific_run as scientific_run
 
 
 def root(path):
@@ -142,30 +147,123 @@ def test_profile_can_select_a_renderer_and_explicitly_combine_its_subset(tmp_pat
     assert row["datasource"].endswith("|subset=id IN (1,2)")
 
 
-def test_qgis_profile_cli_writes_a_project_from_a_portable_specification(tmp_path):
-    project = full_project(tmp_path)
+def test_export_cli_writes_a_profile_from_a_sealed_run(scientific_run, project, tmp_path):
+    _config, source, _values, layout = scientific_run
+    _config, _register, work = project
+    before = {path: sha256_file(path) for path in layout.run_dir.rglob("*") if path.is_file()}
+    source_hash = sha256_file(source)
     spec = tmp_path / "profile.json"
-    spec.write_text(profile().model_dump_json(), encoding="utf8")
-    target = tmp_path / "essentials.qgz"
+    spec.write_text(
+        json.dumps(
+            {
+                "project": "phases/06/project.qgz",
+                "profile": {
+                    "title": "Measured evidence",
+                    "layers": [
+                        {
+                            "source": "observations.gpkg|layername=observations",
+                            "name": "Measured locations",
+                            "group": "Coverage",
+                            "visible": True,
+                        }
+                    ],
+                },
+            },
+            indent=3,
+        ),
+        encoding="utf8",
+    )
+    target = tmp_path / "delivery"
     result = CliRunner().invoke(
         app,
         [
-            "interpret",
-            "qgis-profile",
-            "--project",
-            str(project),
-            "--spec",
-            str(spec),
-            "--output",
+            "export",
+            layout.run_id,
+            "--config",
+            str(work / "config/areas/buduunkhad.json"),
+            "--destination",
             str(target),
+            "--profile",
+            str(spec),
         ],
     )
     assert result.exit_code == 0, result.output
-    assert "3 essential layers from 4" in result.output
-    assert target.is_file()
-    metadata = json.loads(target.with_suffix(".json").read_text(encoding="utf8"))
-    assert metadata["source_project_sha256"] == hashlib.sha256(project.read_bytes()).hexdigest()
-    assert metadata["profile_project_sha256"] == hashlib.sha256(target.read_bytes()).hexdigest()
+    document = verify_delivery(target)
+    recorded = document["profile"]
+    metadata = recorded["writer_metadata"]
+    native = target / "profile.qgz"
+    assert recorded["project"] == "phases/06/project.qgz"
+    assert recorded["source_project"] == "data/06/project.qgz"
+    assert recorded["specification_sha256"] == hashlib.sha256(spec.read_bytes()).hexdigest()
+    assert (target / recorded["specification_path"]).read_bytes() == spec.read_bytes()
+    assert metadata["source_project_sha256"] == sha256_file(target / "data/06/project.qgz")
+    assert metadata["profile_project_sha256"] == sha256_file(native)
+    assert metadata["source_layers"] == metadata["profile_layers"] == 1
+    assert metadata["layers"] == ["Measured locations"]
+    assert len(list(target.rglob("*.pdf"))) == 1
+    assert not list(target.rglob("*.docx"))
+    assert {row["path"] for row in document["files"]} >= {
+        "profile.qgz",
+        "profile_specification.json",
+    }
+    assert read_qgz_layers(native)[0]["datasource"] == (
+        "data/06/observations.gpkg|layername=observations"
+    )
+    assert before == {path: sha256_file(path) for path in before}
+    assert sha256_file(source) == source_hash
+    load_run_manifest(layout)
+    moved = tmp_path / "portable"
+    shutil.move(target, moved)
+    verify_delivery(moved)
+
+
+@pytest.mark.parametrize(
+    ("project_path", "source"),
+    [
+        ("../outside.qgz", "observations.gpkg|layername=observations"),
+        ("data/06/project.qgz", "observations.gpkg|layername=observations"),
+        ("phases/06/missing.qgz", "observations.gpkg|layername=observations"),
+        ("phases/06/project.qgz", "unrecorded.gpkg|layername=observations"),
+    ],
+)
+def test_export_rejects_invalid_profiles_before_publication(
+    scientific_run, project, tmp_path, project_path, source
+):
+    _config, _source, _values, layout = scientific_run
+    _config, _register, work = project
+    original = layout.manifest_path.read_bytes()
+    spec = tmp_path / "profile.json"
+    spec.write_text(
+        json.dumps(
+            {
+                "project": project_path,
+                "profile": {
+                    "title": "Selected evidence",
+                    "layers": [{"source": source, "name": "Observed", "group": "Coverage"}],
+                },
+            }
+        ),
+        encoding="utf8",
+    )
+    target = tmp_path / "delivery"
+    result = CliRunner().invoke(
+        app,
+        [
+            "export",
+            layout.run_id,
+            "--config",
+            str(work / "config/areas/buduunkhad.json"),
+            "--destination",
+            str(target),
+            "--profile",
+            str(spec),
+        ],
+    )
+    assert result.exit_code == 2, result.output
+    assert not target.exists()
+    assert not list(target.parent.glob(".delivery-*"))
+    assert layout.manifest_path.read_bytes() == original
+    load_run_manifest(layout)
 
 
 def test_replacing_a_subset_preserves_pipe_characters_inside_the_old_sql(tmp_path):

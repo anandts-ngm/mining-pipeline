@@ -13,6 +13,7 @@ import geopandas as gpd
 from pyproj import CRS
 
 from mining_pipeline.core import toolchain
+from mining_pipeline.core.datasets import normalized_data, scientific_contract
 from mining_pipeline.core.datasets.directory_transaction import install_directory
 from mining_pipeline.core.datasets.fingerprints import sha256_file, sha256_value
 from mining_pipeline.core.datasets.run_artifacts import (
@@ -20,7 +21,12 @@ from mining_pipeline.core.datasets.run_artifacts import (
     has_symlink_component,
     require_regular_file_under,
 )
-from mining_pipeline.core.remote_sensing import aster, aster_products, aster_spectral
+from mining_pipeline.core.remote_sensing import (
+    aster_products,
+    aster_spectral,
+    gpu,
+    spectral_contract,
+)
 from mining_pipeline.core.spatial import raster_writers, vector_io
 from mining_pipeline.strict_json import load_json
 
@@ -97,6 +103,11 @@ def _load(
         )
         if sha256_file(path) != item["sha256"]:
             raise ValueError("ASTER support payload changed")
+    if "canonical_source_manifest" not in metadata["scene"]:
+        raise ValueError(
+            "Legacy ASTER products require regeneration through the canonical spectral adapter"
+        )
+    aster_spectral.verify_scientific_contracts(output, metadata["scene"])
     return AsterSupportResult(
         tuple(output / item["path"] for item in metadata["products"]),
         output / metadata["polygon_path"],
@@ -132,6 +143,25 @@ def verify_result(result: AsterSupportResult) -> AsterSupportResult:
     return loaded
 
 
+def process_configured_scene(
+    source, output, aoi, *, configuration, source_run_id: str, processing_run_id: str
+) -> AsterSupportResult:
+    """Resolve the typed project options at the existing source-bound adapter boundary."""
+    from mining_pipeline.config import AsterProcessingConfig
+
+    settings = getattr(configuration, "aster_processing", AsterProcessingConfig())
+    return process_support_scene(
+        source,
+        output,
+        aoi,
+        target_epsg=configuration.target_epsg,
+        data_prefix=configuration.data_prefix,
+        source_run_id=source_run_id,
+        processing_run_id=processing_run_id,
+        **settings.model_dump(),
+    )
+
+
 def process_support_scene(
     source: Path,
     output: Path,
@@ -144,6 +174,9 @@ def process_support_scene(
     percentile: float = 95.0,
     min_area_m2: float = 20000.0,
     corrected_products: tuple[dict[str, Any], ...] = (),
+    spectral_backend: str = "auto",
+    gpu_memory_budget_bytes: int = 64 * 1024**2,
+    gpu_device_ordinal: int = 0,
 ) -> AsterSupportResult:
     """Reuse the calibrated native-telescope method and install its verified outputs together."""
     if has_symlink_component(Path(output)):
@@ -207,12 +240,27 @@ def process_support_scene(
         "min_area_m2": min_area_m2,
         "corrected_products": corrected_products,
         "corrected_files": corrected_files,
+        "spectral_backend": spectral_backend,
+        "gpu_memory_budget_bytes": gpu_memory_budget_bytes,
+        "gpu_device_ordinal": gpu_device_ordinal,
+        "execution_policy": gpu.execution_policy(
+            spectral_backend, device_ordinal=gpu_device_ordinal
+        ),
         "software": {
             package: version(package) for package in ("numpy", "rasterio", "geopandas", "pyproj")
         },
         "reader_code": {
             Path(module.__file__).name: sha256_file(Path(module.__file__))
-            for module in (aster, aster_spectral, aster_products, raster_writers, vector_io)
+            for module in (
+                aster_spectral,
+                aster_products,
+                raster_writers,
+                vector_io,
+                normalized_data,
+                scientific_contract,
+                gpu,
+                spectral_contract,
+            )
         },
         "adapter_code_sha256": sha256_file(Path(__file__)),
         "executables": [{"path": str(path), "sha256": sha256_file(path)} for path in executables],
@@ -236,6 +284,9 @@ def process_support_scene(
             percentile=percentile,
             min_area_m2=min_area_m2,
             corrected_products=corrected_products,
+            spectral_backend=spectral_backend,
+            gpu_memory_budget_bytes=gpu_memory_budget_bytes,
+            gpu_device_ordinal=gpu_device_ordinal,
         )
         polygon_path = (
             staging
@@ -248,16 +299,6 @@ def process_support_scene(
                 staging, Path(item["path"]), description="ASTER calibrated raster"
             )
             portable_products.append(dict(item, path=path.relative_to(staging).as_posix()))
-        qa = staging / "ASTER_VNIR_QA_Bits.tif"
-        if qa.is_file() and qa.name not in {item["path"] for item in portable_products}:
-            portable_products.append(
-                {
-                    "path": qa.name,
-                    "name": "ASTER VNIR QA bits",
-                    "units": "bit flags",
-                    "pixel_m": 15.0,
-                }
-            )
         payloads = [
             {"path": path.relative_to(staging).as_posix(), "sha256": sha256_file(path)}
             for path in sorted(staging.rglob("*"))

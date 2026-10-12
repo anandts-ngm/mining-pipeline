@@ -13,7 +13,7 @@ from mining_pipeline.core.datasets.directory_transaction import (
     install_directory,
     recover_directory,
 )
-from mining_pipeline.core.datasets.fingerprints import sha256_file
+from mining_pipeline.core.datasets.run_artifacts import sha256_file
 
 MANIFEST = "IP_Collection.json"
 _READS: ContextVar[frozenset[str]] = ContextVar("ip_collection_reads", default=frozenset())

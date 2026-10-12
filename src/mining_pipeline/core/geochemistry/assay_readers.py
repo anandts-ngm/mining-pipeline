@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from mining_pipeline.core.geochemistry.units import ppm_per_unit
+
 if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
     import pandas as pd
 
@@ -28,7 +30,8 @@ class NotAnSgsCertificate(AssayLabError):
     """
 
 
-_PPM_PER_UNIT: dict[str, float] = {"PPM": 1.0, "PPB": 0.001, "%": 10_000.0, "PCT": 10_000.0}
+#: The unit spellings an SGS certificate writes. Any other unit keeps its native value only.
+_SGS_UNITS = frozenset({"ppm", "ppb", "%", "pct"})
 
 
 _ANALYTE = re.compile(r"^(?P<element>[A-Z][a-z]?)(?:\((?P<variant>\w+)\))?$")
@@ -51,7 +54,7 @@ class Analyte:
 
     @property
     def is_concentration(self) -> bool:
-        return self.element is not None and self.unit.upper() in _PPM_PER_UNIT
+        return self.element is not None and ppm_per_unit(self.unit, accepted=_SGS_UNITS) is not None
 
 
 @dataclass(frozen=True)
@@ -146,7 +149,7 @@ def _read_sgs_certificate(path: str | Path) -> SgsCertificate:
             continue
         matched = _ANALYTE.match(name)
         unit = units[column].strip()
-        factor = _PPM_PER_UNIT.get(unit.upper()) if matched else None
+        factor = ppm_per_unit(unit, accepted=_SGS_UNITS) if matched else None
         analyte = Analyte(
             name=name,
             element=matched["element"] if matched else None,
@@ -190,7 +193,7 @@ def _read_sgs_certificate(path: str | Path) -> SgsCertificate:
 
 
 def _result(sample_id: str, analyte: Analyte, cell: str) -> dict[str, object]:
-    factor = _PPM_PER_UNIT.get(analyte.unit.upper()) if analyte.is_concentration else None
+    factor = ppm_per_unit(analyte.unit, accepted=_SGS_UNITS) if analyte.is_concentration else None
     record: dict[str, object] = {
         "sample_id": sample_id,
         "analyte": analyte.name,

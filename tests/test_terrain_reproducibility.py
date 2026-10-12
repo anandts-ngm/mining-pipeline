@@ -21,13 +21,12 @@ from mining_pipeline.core.terrain.hydrology import (
     build_hydrology,
     find_whitebox,
 )
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def _raster(path, values):
-    with rasterio.open(
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
         count=1,
         height=values.shape[0],
         width=values.shape[1],
@@ -35,8 +34,9 @@ def _raster(path, values):
         nodata=-9999 if values.dtype.kind == "f" else None,
         crs="EPSG:32647",
         transform=from_origin(300000, 5100000, 12.5, 12.5),
-    ) as dataset:
-        dataset.write(values, 1)
+        values=values,
+        indexes=1,
+    )
     return path
 
 

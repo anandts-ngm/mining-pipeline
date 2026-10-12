@@ -23,7 +23,7 @@ def test_phase02_numerical_parameters_are_preserved() -> None:
 
     contract = load_phase02_processing_contract()
     assert contract.scientific_use == "support-evidence-only"
-    assert contract.format_version == "1.5.0"
+    assert contract.format_version == "1.7.0"
     sentinel = contract.sentinel_profile
     assert sentinel.input_numbers == (74, 77, 78)
     assert sentinel.operation == "reproject-and-clip"
@@ -33,30 +33,24 @@ def test_phase02_numerical_parameters_are_preserved() -> None:
     assert safe.source_size_bytes == 1098751535
     assert safe.target_resolution_m == 10
     assert safe.clip_buffer_m == 1000
-    kompsat = contract.kompsat_profile
-    assert kompsat.input_numbers == (24, 28, 32, 36, 40)
-    assert kompsat.rpc_dem_input_number == 12
-    assert kompsat.clip_buffer_m == 1000
-    assert kompsat.pan_resolution_m == 1.0
-    assert kompsat.multispectral_resolution_m == 4.0
-    assert kompsat.multispectral_band_order == ("BLUE", "GREEN", "RED", "NIR")
-    assert kompsat.pansharpen_method == "Brovey-RGB"
-    assert not kompsat.external_egress_allowed
-    assert not kompsat.external_publication_allowed
     basemaps = {item.input_number: item for item in contract.basemap_assets}
     assert basemaps[75].operation == "reproject-full-extent"
     assert basemaps[75].clip_buffer_m is None
     assert basemaps[76].operation == "reproject-and-clip"
     assert basemaps[76].clip_buffer_m == 1000
-    profiles = {item.input_number: item for item in contract.dem_profiles}
-    primary = profiles[12]
+    profiles = {item.profile_id: item for item in contract.dem_profiles}
+    primary = profiles["copernicus-glo30-support-v1"]
     assert primary.clip_buffer_m == 5000
     assert primary.contour_interval_m == 20
     assert primary.stream_threshold_cells == 1000
     assert primary.minimum_basin_area_ha == 25
     assert primary.sink_treatment == "fill-depressions"
-    assert profiles[9].vector_hydrology is False
-    assert profiles[9].contour_interval_m is None
+    assert profiles["aster-gdem-30m-support-v1"].vector_hydrology is False
+    assert profiles["aster-gdem-30m-support-v1"].contour_interval_m is None
+    assert not any("palsar" in key for key in profiles)
+    assert primary.product_id == "COPERNICUS_GLO30" and primary.surface_type == "DSM"
+    assert profiles["gedtm30-support-v1"].surface_type == "estimated_DTM"
+    assert profiles["alos-aw3d30-support-v1"].vertical_datum == "EGM96"
 
     # The versioned contract freezes the current support-only implementation rather than
     # creating a second, drifting parameter source.

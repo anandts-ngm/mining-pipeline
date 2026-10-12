@@ -5,13 +5,14 @@ from __future__ import annotations
 import gc
 import weakref
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
 
 from .depth_of_investigation import reference_pair
 from .quality import _ip_standard_deviation, dc_standard_deviation
+from .resources import admit_sensitivities
 from .simulations import simulation_classes
 from .solvers import FitResult, solve
 
@@ -29,6 +30,7 @@ class ElectricalModels:
     dc_floor: float
     ensemble_fields: dict[str, np.ndarray] | None = None
     ensemble_metadata: dict | None = None
+    resources: dict = field(default_factory=dict)
 
 
 def _close_sensitivities(reference):
@@ -49,19 +51,23 @@ def solve_models(
     *,
     checkpoint_dir=None,
 ):
+    resolved_settings, storage = admit_sensitivities(mesh, active, survey, ip_survey, settings)
     with ExitStack() as resources:
-        return _solve_models(
+        fitted = _solve_models(
             mesh,
             active,
             survey,
             ip_survey,
             frame,
             ip_frame,
-            settings,
+            resolved_settings,
             background_rho,
             checkpoint_dir=checkpoint_dir,
             resources=resources,
+            requested_settings=settings,
+            storage=storage,
         )
+    return replace(fitted, resources=storage)
 
 
 def _solve_models(
@@ -76,6 +82,8 @@ def _solve_models(
     *,
     checkpoint_dir,
     resources,
+    requested_settings,
+    storage,
 ):
     from simpeg import data, maps
 
@@ -236,11 +244,18 @@ def _solve_models(
                 "Conductivity background did not achieve the configured fit target."
             )
     result = ElectricalModels(
-        dc_result, ip_result, sparse_result, dc_doi, ip_doi, doi_meta, dc_std, eta_std, floor
+        dc_result,
+        ip_result,
+        sparse_result,
+        dc_doi,
+        ip_doi,
+        doi_meta,
+        dc_std,
+        eta_std,
+        floor,
+        resources=storage,
     )
     if settings.sensitivity_ensemble:
-        from dataclasses import replace
-
         from .ensemble import run
 
         del run_ip, simulation, ip_data
@@ -251,7 +266,7 @@ def _solve_models(
             ip_survey,
             frame,
             ip_frame,
-            settings,
+            requested_settings,
             background_rho,
             baseline=result,
             checkpoint_dir=checkpoint_dir,

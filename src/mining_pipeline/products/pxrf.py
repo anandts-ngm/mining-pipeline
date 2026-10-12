@@ -7,7 +7,6 @@ import pandas as pd
 
 from mining_pipeline.core.datasets.fingerprints import sha256_file as sha256_of
 from mining_pipeline.core.geochemistry.pxrf_campaign.workflow import CampaignData
-from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.products import qgis_project
 from mining_pipeline.strict_json import dump_json
 
@@ -84,7 +83,6 @@ def geochemistry_specs(data: CampaignData, output: Path) -> list[dict]:
 
 
 def write_delivery(data: CampaignData, output: Path) -> dict:
-    from mining_pipeline.products.pxrf_report import write_report
 
     output = output.resolve()
     if output.exists() and any(output.iterdir()):
@@ -166,13 +164,13 @@ def write_delivery(data: CampaignData, output: Path) -> dict:
                     None,
                 )
                 if value_column:
-                    qml = vector_io.value_style(
+                    qml = qgis_project.value_style(
                         subset,
                         value_column,
                         minimum=float(subset[value_column].min()),
                         maximum=float(subset[value_column].max()),
                     )
-            vector_io.write_layer(subset, gpkg, layer=name, style=qml)
+            qgis_project.write_styled_layer(subset, gpkg, layer=name, style=qml)
             loaded = gpd.read_file(gpkg, layer=name)
             if len(loaded) != len(subset) or loaded.crs.to_epsg() != data.spec.epsg:
                 raise ValueError(f"pXRF layer verification failed: {name}")
@@ -200,7 +198,6 @@ def write_delivery(data: CampaignData, output: Path) -> dict:
                 x0 - padding, y0 - padding, x1 + padding, y1 + padding
             ),
         )
-    write_report(data, output / "pXRF_Report.pdf", points=points)
     (output / "pXRF_Provenance.json").write_text(dump_json(data.provenance), encoding="utf8")
     spec = data.spec.model_dump(mode="json")
     spec["input_root"] = "."

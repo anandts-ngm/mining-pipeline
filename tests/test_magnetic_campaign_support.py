@@ -157,8 +157,9 @@ def test_body_rendering_preserves_current_campaign_context(
 def test_real_body_exports_and_public_followup_keep_campaign_exclusion(tmp_path, monkeypatch):
     from shapely.geometry import box
 
+    from mining_pipeline.core.interpretation import magnetic_followup
     from mining_pipeline.core.magnetics import bodies
-    from mining_pipeline.products import magnetic_followup, magnetic_inversion
+    from mining_pipeline.products import magnetic_inversion
 
     axis = np.arange(10.0, 110.0, 20.0)
     x, y, z = np.meshgrid(axis, axis, -axis, indexing="ij")

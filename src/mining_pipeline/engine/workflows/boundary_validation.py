@@ -1,94 +1,55 @@
-"""Deterministic licence-boundary measurement and separate human review contracts.
+"""Deterministic licence-boundary measurements.
 
 The Phase 01 record proves which exact source and derivative bytes were measured and records
 mechanical CRS, geometry, topology, area, perimeter, and buffer findings.  It never represents
-scientific acceptance.  Human acceptance, when it occurs, is a separate immutable attestation
-that references the sealed validation bytes.
+scientific acceptance.
 """
 
 from __future__ import annotations
 
-import json
-from datetime import UTC, datetime
-from enum import StrEnum
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Any, Literal, Self
+from typing import Any, Literal
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    StringConstraints,
-    field_validator,
-    model_validator,
-)
+from pydantic import Field, field_validator, model_validator
 
 from mining_pipeline.core.datasets import paths, raw_guard
-from mining_pipeline.core.datasets.fingerprints import sha256_value
 from mining_pipeline.core.datasets.run_artifacts import (
     ArtifactSealError,
     canonical_relative_path,
     has_symlink_component,
     require_regular_file_under,
-    sha256_file,
+)
+from mining_pipeline.core.datasets.run_records import RunStorageError, validate_run_id
+from mining_pipeline.core.datasets.sealed_records import (
+    FileIdentity,
+    NonEmpty,
+    SealedRecord,
+    Sha256,
+    StrictRecord,
+    capture_file_identity,
+    load_record,
+    verify_file_identity,
+    write_record,
 )
 from mining_pipeline.core.spatial.vector_io import BoundaryReadResult
-from mining_pipeline.engine.storage.run_storage import RunStorageError, validate_run_id
 
 BOUNDARY_VALIDATION_FORMAT_VERSION = "1.0.0"
-BOUNDARY_REVIEW_FORMAT_VERSION = "1.0.0"
-BOUNDARY_ACCEPTANCE_FORMAT_VERSION = "1.0.0"
 BOUNDARY_VALIDATOR_COMPONENT = "buduunkhad.phase01.boundary-validation-v1"
-BOUNDARY_ACCEPTANCE_RESOLVER = "buduunkhad.phase01.boundary-acceptance-resolver-v1"
-
-Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
-NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+_ARTIFACT = "boundary validation artifact"
 
 
 class BoundaryValidationError(RuntimeError):
     """A boundary record or one of its bound files cannot be trusted."""
 
 
-class _StrictModel(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-        revalidate_instances="always",
-        allow_inf_nan=False,
-    )
-
-    @classmethod
-    def model_construct(
-        cls,
-        _fields_set: set[str] | None = None,
-        **values: object,
-    ) -> Self:
-        del _fields_set, values
-        raise TypeError("model_construct is unsupported; use validated construction")
-
-    @classmethod
-    def construct(
-        cls,
-        _fields_set: set[str] | None = None,
-        **values: object,
-    ) -> Self:
-        del _fields_set, values
-        raise TypeError("construct is unsupported; use validated construction")
-
-
-class BoundFileIdentity(_StrictModel):
+class BoundFileIdentity(FileIdentity):
     """One regular file or directory-backed dataset under its declared phase root."""
 
-    path: str
-    sha256: Sha256
-    size_bytes: int = Field(ge=0)
     layer_name: NonEmpty | None = None
 
-    _portable_path = field_validator("path")(canonical_relative_path)
 
-
-class RegisteredBoundarySource(_StrictModel):
+class RegisteredBoundarySource(StrictRecord):
     input_no: int = Field(ge=1)
     evidence_group: NonEmpty
     filename: NonEmpty
@@ -96,7 +57,7 @@ class RegisteredBoundarySource(_StrictModel):
     registered_external_size_bytes: int = Field(ge=0)
 
 
-class BoundaryCrsValidation(_StrictModel):
+class BoundaryCrsValidation(StrictRecord):
     source_epsg: int = Field(gt=0)
     configured_source_epsg: int = Field(gt=0)
     source_crs_evidence: Literal["reader-reported", "configured-assumption"]
@@ -121,7 +82,7 @@ class BoundaryCrsValidation(_StrictModel):
         return self
 
 
-class BoundaryTopologyValidation(_StrictModel):
+class BoundaryTopologyValidation(StrictRecord):
     source_feature_count: int = Field(ge=0)
     derivative_feature_count: int = Field(ge=0)
     source_geometry_types: tuple[NonEmpty, ...]
@@ -143,7 +104,7 @@ class BoundaryTopologyValidation(_StrictModel):
         return self
 
 
-class BufferValidation(_StrictModel):
+class BufferValidation(StrictRecord):
     distance_metres: int = Field(gt=0)
     feature_count: int = Field(ge=0)
     empty_feature_count: int = Field(ge=0)
@@ -153,7 +114,7 @@ class BufferValidation(_StrictModel):
     perimeter_metres: float = Field(ge=0)
 
 
-class _BoundaryValidationIdentity(_StrictModel):
+class _BoundaryValidationIdentity(StrictRecord):
     format_version: Literal["1.0.0"] = BOUNDARY_VALIDATION_FORMAT_VERSION
     processing_run_id: NonEmpty
     source_phase_id: Literal["00"] = "00"
@@ -228,40 +189,9 @@ class _BoundaryValidationIdentity(_StrictModel):
             raise ValueError("boundary buffer distances must be positive, unique, and ordered")
         if tuple(item.distance_metres for item in self.buffers) != distances:
             raise ValueError("boundary buffer results must exactly match requested distances")
-        areas = tuple(item.area_square_metres for item in self.buffers)
-        mechanically_complete = all(
-            (
-                self.crs.source_crs_matches_configuration,
-                self.crs.source_coordinates_finite,
-                self.crs.source_coordinate_domain_valid,
-                self.crs.target_crs_matches_configuration,
-                self.topology.source_feature_count > 0,
-                self.topology.derivative_feature_count > 0,
-                self.topology.source_feature_count == self.topology.derivative_feature_count,
-                self.topology.source_empty_feature_count == 0,
-                self.topology.derivative_empty_feature_count == 0,
-                self.topology.source_invalid_feature_count == 0,
-                self.topology.derivative_invalid_feature_count == 0,
-                self.topology.source_overlapping_feature_pair_count == 0,
-                self.topology.derivative_overlapping_feature_pair_count == 0,
-                self.topology.total_area_square_metres > 0,
-                self.topology.total_perimeter_metres > 0,
-                set(self.topology.source_geometry_types) <= {"Polygon", "MultiPolygon"},
-                set(self.topology.derivative_geometry_types) == {"MultiPolygon"},
-                all(
-                    item.feature_count == 1
-                    and item.empty_feature_count == 0
-                    and item.invalid_feature_count == 0
-                    and item.contains_boundary
-                    and item.area_square_metres > 0
-                    and item.perimeter_metres > 0
-                    for item in self.buffers
-                ),
-                all(right > left for left, right in zip(areas, areas[1:], strict=False)),
-            )
-        )
-        expected = "complete" if mechanically_complete else "failed"
-        if self.deterministic_status != expected:
+        if self.deterministic_status != _deterministic_status(
+            self.crs, self.topology, self.buffers
+        ):
             raise ValueError("boundary deterministic status does not match its measurements")
         if len(set(self.limitations)) != len(self.limitations):
             raise ValueError("boundary limitations must be unique")
@@ -272,136 +202,54 @@ class _BoundaryValidationIdentity(_StrictModel):
         return self
 
 
-class BoundaryValidationRecord(_BoundaryValidationIdentity):
+class BoundaryValidationRecord(SealedRecord, _BoundaryValidationIdentity):
     """Self-consistent deterministic record; never a human acceptance decision."""
 
+    identity_model = _BoundaryValidationIdentity
+    identity_field = "validation_id"
+    identity_error = "boundary validation identity is invalid"
+
     validation_id: Sha256
 
-    @model_validator(mode="after")
-    def _sealed_identity(self) -> BoundaryValidationRecord:
-        identity = _BoundaryValidationIdentity.model_validate(
-            self.model_dump(mode="python", exclude={"validation_id"})
+
+def _deterministic_status(
+    crs: BoundaryCrsValidation,
+    topology: BoundaryTopologyValidation,
+    buffers: tuple[BufferValidation, ...],
+) -> Literal["complete", "failed"]:
+    areas = tuple(item.area_square_metres for item in buffers)
+    complete = all(
+        (
+            crs.source_crs_matches_configuration,
+            crs.source_coordinates_finite,
+            crs.source_coordinate_domain_valid,
+            crs.target_crs_matches_configuration,
+            topology.source_feature_count > 0,
+            topology.derivative_feature_count > 0,
+            topology.source_feature_count == topology.derivative_feature_count,
+            topology.source_empty_feature_count == 0,
+            topology.derivative_empty_feature_count == 0,
+            topology.source_invalid_feature_count == 0,
+            topology.derivative_invalid_feature_count == 0,
+            topology.source_overlapping_feature_pair_count == 0,
+            topology.derivative_overlapping_feature_pair_count == 0,
+            topology.total_area_square_metres > 0,
+            topology.total_perimeter_metres > 0,
+            set(topology.source_geometry_types) <= {"Polygon", "MultiPolygon"},
+            set(topology.derivative_geometry_types) == {"MultiPolygon"},
+            all(
+                item.feature_count == 1
+                and item.empty_feature_count == 0
+                and item.invalid_feature_count == 0
+                and item.contains_boundary
+                and item.area_square_metres > 0
+                and item.perimeter_metres > 0
+                for item in buffers
+            ),
+            all(right > left for left, right in zip(areas, areas[1:], strict=False)),
         )
-        if self.validation_id != sha256_value(identity):
-            raise ValueError("boundary validation identity is invalid")
-        return self
-
-    @classmethod
-    def create(cls, **values: object) -> BoundaryValidationRecord:
-        identity = _BoundaryValidationIdentity.model_validate(values)
-        return cls(
-            **identity.model_dump(mode="python"),
-            validation_id=sha256_value(identity),
-        )
-
-
-class BoundaryReviewerRole(StrEnum):
-    DATA_CUSTODIAN = "geospatial-data-custodian"
-    QUALIFIED_REVIEWER = "qualified-geospatial-reviewer"
-
-
-class BoundaryReviewDecision(StrEnum):
-    ACCEPTED = "accepted"
-    REJECTED = "rejected"
-
-
-class _BoundaryReviewIdentity(_StrictModel):
-    format_version: Literal["1.0.0"] = BOUNDARY_REVIEW_FORMAT_VERSION
-    validation_id: Sha256
-    validation_file_sha256: Sha256
-    processing_run_id: NonEmpty
-    reviewer: NonEmpty
-    reviewer_role: BoundaryReviewerRole
-    reviewer_authorization_id: NonEmpty
-    reviewed_at: datetime
-    decision: BoundaryReviewDecision
-    rationale: NonEmpty
-    limitations: tuple[NonEmpty, ...] = ()
-
-    @model_validator(mode="after")
-    def _truthful_review(self) -> _BoundaryReviewIdentity:
-        try:
-            validate_run_id(self.processing_run_id)
-        except RunStorageError as exc:
-            raise ValueError(str(exc)) from exc
-        if self.reviewed_at.tzinfo is None or self.reviewed_at.utcoffset() is None:
-            raise ValueError("boundary review time must be timezone-aware")
-        if self.reviewed_at.utcoffset() != UTC.utcoffset(None):
-            raise ValueError("boundary review time must be recorded in UTC")
-        if len(set(self.limitations)) != len(self.limitations):
-            raise ValueError("boundary review limitations must be unique")
-        return self
-
-
-class BoundaryReviewAttestation(_BoundaryReviewIdentity):
-    """One named role's review; authoritative use still requires a trusted resolver."""
-
-    attestation_id: Sha256
-
-    @model_validator(mode="after")
-    def _sealed_identity(self) -> BoundaryReviewAttestation:
-        identity = _BoundaryReviewIdentity.model_validate(
-            self.model_dump(mode="python", exclude={"attestation_id"})
-        )
-        if self.attestation_id != sha256_value(identity):
-            raise ValueError("boundary review attestation identity is invalid")
-        return self
-
-    @classmethod
-    def create(cls, **values: object) -> BoundaryReviewAttestation:
-        identity = _BoundaryReviewIdentity.model_validate(values)
-        return cls(
-            **identity.model_dump(mode="python"),
-            attestation_id=sha256_value(identity),
-        )
-
-
-class _BoundaryAcceptanceIdentity(_StrictModel):
-    format_version: Literal["1.0.0"] = BOUNDARY_ACCEPTANCE_FORMAT_VERSION
-    validation_id: Sha256
-    validation_file_sha256: Sha256
-    processing_run_id: NonEmpty
-    source_artifact: BoundFileIdentity
-    boundary_derivative: BoundFileIdentity
-    buffer_derivative: BoundFileIdentity
-    accepted_attestation_ids: tuple[Sha256, Sha256]
-    accepted_at: datetime
-    resolver_component: Literal["buduunkhad.phase01.boundary-acceptance-resolver-v1"] = (
-        BOUNDARY_ACCEPTANCE_RESOLVER
     )
-
-    @model_validator(mode="after")
-    def _coherent_acceptance(self) -> _BoundaryAcceptanceIdentity:
-        if tuple(sorted(set(self.accepted_attestation_ids))) != self.accepted_attestation_ids:
-            raise ValueError("boundary acceptance attestations must be unique and ordered")
-        if self.accepted_at.tzinfo is None or self.accepted_at.utcoffset() is None:
-            raise ValueError("boundary acceptance time must be timezone-aware")
-        if self.accepted_at.utcoffset() != UTC.utcoffset(None):
-            raise ValueError("boundary acceptance time must be recorded in UTC")
-        return self
-
-
-class BoundaryAcceptanceRecord(_BoundaryAcceptanceIdentity):
-    """Resolved acceptance by both required roles; not geological evidence."""
-
-    acceptance_id: Sha256
-
-    @model_validator(mode="after")
-    def _sealed_identity(self) -> BoundaryAcceptanceRecord:
-        identity = _BoundaryAcceptanceIdentity.model_validate(
-            self.model_dump(mode="python", exclude={"acceptance_id"})
-        )
-        if self.acceptance_id != sha256_value(identity):
-            raise ValueError("boundary acceptance identity is invalid")
-        return self
-
-    @classmethod
-    def create(cls, **values: object) -> BoundaryAcceptanceRecord:
-        identity = _BoundaryAcceptanceIdentity.model_validate(values)
-        return cls(
-            **identity.model_dump(mode="python"),
-            acceptance_id=sha256_value(identity),
-        )
+    return "complete" if complete else "failed"
 
 
 def create_boundary_validation_record(
@@ -426,19 +274,21 @@ def create_boundary_validation_record(
 ) -> BoundaryValidationRecord:
     """Measure one successfully parsed boundary and bind all input/output bytes."""
 
-    source_identity = _file_identity(source_phase_root, source_artifact)
+    source_identity = capture_bound_file_identity(source_phase_root, source_artifact)
     sidecars = tuple(
         sorted(
-            (_file_identity(source_phase_root, path) for path in source_sidecars),
+            (capture_bound_file_identity(source_phase_root, path) for path in source_sidecars),
             key=lambda item: item.path,
         )
     )
     if source_identity != source_artifact_before or sidecars != source_sidecars_before:
         raise BoundaryValidationError("boundary source changed while it was being validated")
-    boundary_identity = _file_identity(
+    boundary_identity = capture_bound_file_identity(
         phase_root, boundary_derivative, layer_name="license_boundary"
     )
-    buffer_identity = _file_identity(phase_root, buffer_derivative, layer_name="project_buffers")
+    buffer_identity = capture_bound_file_identity(
+        phase_root, buffer_derivative, layer_name="project_buffers"
+    )
 
     source_gdf = read_result.gdf
     source_types = _geometry_types(source_gdf)
@@ -493,38 +343,6 @@ def create_boundary_validation_record(
         target_crs_matches_configuration=derivative_epsg == target_epsg,
         reprojection_applied=read_result.source_epsg != derivative_epsg,
     )
-    areas = tuple(item.area_square_metres for item in buffer_rows)
-    mechanically_complete = all(
-        (
-            crs.source_crs_matches_configuration,
-            crs.source_coordinates_finite,
-            crs.source_coordinate_domain_valid,
-            crs.target_crs_matches_configuration,
-            topology.source_feature_count > 0,
-            topology.derivative_feature_count > 0,
-            topology.source_feature_count == topology.derivative_feature_count,
-            topology.source_empty_feature_count == 0,
-            topology.derivative_empty_feature_count == 0,
-            topology.source_invalid_feature_count == 0,
-            topology.derivative_invalid_feature_count == 0,
-            topology.source_overlapping_feature_pair_count == 0,
-            topology.derivative_overlapping_feature_pair_count == 0,
-            topology.total_area_square_metres > 0,
-            topology.total_perimeter_metres > 0,
-            set(topology.source_geometry_types) <= {"Polygon", "MultiPolygon"},
-            set(topology.derivative_geometry_types) == {"MultiPolygon"},
-            all(
-                item.feature_count == 1
-                and item.empty_feature_count == 0
-                and item.invalid_feature_count == 0
-                and item.contains_boundary
-                and item.area_square_metres > 0
-                and item.perimeter_metres > 0
-                for item in buffer_rows
-            ),
-            all(right > left for left, right in zip(areas, areas[1:], strict=False)),
-        )
-    )
     return BoundaryValidationRecord.create(
         processing_run_id=processing_run_id,
         source_run_id=source_run_id,
@@ -540,7 +358,7 @@ def create_boundary_validation_record(
         requested_buffer_distances_metres=requested_buffer_distances_metres,
         buffers=buffer_rows,
         software_versions=_software_versions(),
-        deterministic_status="complete" if mechanically_complete else "failed",
+        deterministic_status=_deterministic_status(crs, topology, buffer_rows),
         limitations=(
             "Deterministic measurements do not constitute scientific or administrative acceptance.",
             "The licence boundary is administrative context and is not mineral evidence.",
@@ -550,114 +368,16 @@ def create_boundary_validation_record(
 
 
 def write_boundary_validation_record(record: BoundaryValidationRecord, path: Path) -> Path:
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(record.model_dump_json(indent=2) + "\n", encoding="utf-8", newline="\n")
-    return path
-
-
-def create_boundary_review(
-    record_path: Path,
-    *,
-    reviewer: str,
-    reviewer_role: BoundaryReviewerRole,
-    reviewer_authorization_id: str,
-    reviewed_at: datetime,
-    decision: BoundaryReviewDecision,
-    rationale: str,
-    limitations: tuple[str, ...] = (),
-) -> BoundaryReviewAttestation:
-    """Create one named review bound to the exact persisted validation record."""
-
-    record = load_boundary_validation_record(record_path)
-    return BoundaryReviewAttestation.create(
-        validation_id=record.validation_id,
-        validation_file_sha256=sha256_file(Path(record_path)),
-        processing_run_id=record.processing_run_id,
-        reviewer=reviewer,
-        reviewer_role=reviewer_role,
-        reviewer_authorization_id=reviewer_authorization_id,
-        reviewed_at=reviewed_at,
-        decision=decision,
-        rationale=rationale,
-        limitations=tuple(sorted(set(limitations))),
-    )
-
-
-def resolve_boundary_acceptance(
-    record_path: Path,
-    *,
-    source_phase_root: Path,
-    phase_root: Path,
-    attestation_paths: tuple[Path, ...],
-) -> BoundaryAcceptanceRecord:
-    """Resolve exactly one accepted review from each required boundary role."""
-
-    record = load_boundary_validation_record(record_path)
-    if record.deterministic_status != "complete":
-        raise BoundaryValidationError("failed deterministic boundary validation cannot be accepted")
-    verify_boundary_validation_files(
-        record,
-        source_phase_root=source_phase_root,
-        phase_root=phase_root,
-    )
-    validation_hash = sha256_file(Path(record_path))
-    attestations = tuple(load_boundary_review(path) for path in attestation_paths)
-    if len(attestations) != 2:
-        raise BoundaryValidationError("boundary acceptance requires exactly two attestations")
-    expected_roles = {
-        BoundaryReviewerRole.DATA_CUSTODIAN,
-        BoundaryReviewerRole.QUALIFIED_REVIEWER,
-    }
-    if {item.reviewer_role for item in attestations} != expected_roles:
-        raise BoundaryValidationError("boundary acceptance requires both exact reviewer roles")
-    if any(
-        item.validation_id != record.validation_id
-        or item.validation_file_sha256 != validation_hash
-        or item.processing_run_id != record.processing_run_id
-        for item in attestations
-    ):
-        raise BoundaryValidationError("boundary review does not bind the exact validation record")
-    if any(item.decision is not BoundaryReviewDecision.ACCEPTED for item in attestations):
-        raise BoundaryValidationError("boundary acceptance requires two accepted decisions")
-    return BoundaryAcceptanceRecord.create(
-        validation_id=record.validation_id,
-        validation_file_sha256=validation_hash,
-        processing_run_id=record.processing_run_id,
-        source_artifact=record.source_artifact,
-        boundary_derivative=record.boundary_derivative,
-        buffer_derivative=record.buffer_derivative,
-        accepted_attestation_ids=tuple(sorted(item.attestation_id for item in attestations)),
-        accepted_at=max(item.reviewed_at for item in attestations),
-    )
-
-
-def write_boundary_authority_record(
-    record: BoundaryReviewAttestation | BoundaryAcceptanceRecord,
-    path: Path,
-) -> Path:
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(record.model_dump_json(indent=2) + "\n", encoding="utf-8", newline="\n")
-    return target
+    return write_record(record, path)
 
 
 def load_boundary_validation_record(path: Path) -> BoundaryValidationRecord:
-    """Load a record while rejecting duplicate JSON keys."""
-
-    try:
-        value = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
-        return BoundaryValidationRecord.model_validate(value)
-    except (OSError, UnicodeError, ValueError) as exc:
-        raise BoundaryValidationError("boundary validation record is invalid") from exc
-
-
-def load_boundary_review(path: Path) -> BoundaryReviewAttestation:
-    return _load_boundary_record(path, BoundaryReviewAttestation, "boundary review")
-
-
-def load_boundary_acceptance(path: Path) -> BoundaryAcceptanceRecord:
-    return _load_boundary_record(path, BoundaryAcceptanceRecord, "boundary acceptance")
+    return load_record(
+        path,
+        BoundaryValidationRecord,
+        error=BoundaryValidationError,
+        message="boundary validation record is invalid",
+    )
 
 
 def verify_boundary_validation_files(
@@ -669,78 +389,67 @@ def verify_boundary_validation_files(
     """Revalidate every byte claim before a record is reused or reviewed."""
 
     try:
-        for identity in (record.source_artifact, *record.source_sidecars):
-            _verify_file_identity(source_phase_root, identity)
-        _verify_file_identity(phase_root, record.boundary_derivative)
-        _verify_file_identity(phase_root, record.buffer_derivative)
+        for root, identity in (
+            *(
+                (source_phase_root, item)
+                for item in (record.source_artifact, *record.source_sidecars)
+            ),
+            (phase_root, record.boundary_derivative),
+            (phase_root, record.buffer_derivative),
+        ):
+            verify_file_identity(
+                root,
+                identity,
+                description=_ARTIFACT,
+                error=BoundaryValidationError,
+                require=_require_boundary_source_under,
+                measure=_dataset_measure,
+            )
     except (ArtifactSealError, OSError) as exc:
         raise BoundaryValidationError("boundary validation file identity is invalid") from exc
 
 
-def capture_bound_file_identity(root: Path, path: Path) -> BoundFileIdentity:
-    """Capture a source identity for a later before/after mutation check."""
+def capture_bound_file_identity(
+    root: Path, path: Path, *, layer_name: str | None = None
+) -> BoundFileIdentity:
+    """Capture a file or File Geodatabase identity for a later before/after mutation check."""
 
-    return _file_identity(root, path)
-
-
-def _file_identity(root: Path, path: Path, *, layer_name: str | None = None) -> BoundFileIdentity:
-    safe = _require_boundary_source_under(root, path)
-    relative = safe.relative_to(Path(root).absolute().resolve()).as_posix()
-    return BoundFileIdentity(
-        path=relative,
-        sha256=raw_guard.compute_dataset_sha256(safe),
-        size_bytes=raw_guard.dataset_size_bytes(safe),
+    return capture_file_identity(
+        root,
+        path,
+        BoundFileIdentity,
+        description=_ARTIFACT,
+        require=_require_boundary_source_under,
+        measure=_dataset_measure,
         layer_name=layer_name,
     )
 
 
-def _verify_file_identity(root: Path, identity: BoundFileIdentity) -> None:
-    path = Path(root) / identity.path
-    safe = _require_boundary_source_under(root, path)
-    if (
-        raw_guard.dataset_size_bytes(safe) != identity.size_bytes
-        or raw_guard.compute_dataset_sha256(safe) != identity.sha256
-    ):
-        raise BoundaryValidationError(
-            f"boundary validation artifact bytes changed: {identity.path}"
-        )
+def _dataset_measure(path: Path) -> tuple[str, int]:
+    # A File Geodatabase is a directory, so its identity is the dataset hash raw_guard uses for
+    # registered raw inputs rather than the bytes of one file.
+    return raw_guard.compute_dataset_sha256(path), raw_guard.dataset_size_bytes(path)
 
 
-def _require_boundary_source_under(root: Path, path: Path) -> Path:
+def _require_boundary_source_under(root: Path, path: Path, *, description: str) -> Path:
     """Confine a boundary source while allowing an ArcGIS File Geodatabase directory."""
 
     candidate = Path(path)
-    if candidate.is_file():
-        return require_regular_file_under(
-            root, candidate, description="boundary validation artifact"
-        )
-    if candidate.suffix.casefold() != ".gdb":
-        return require_regular_file_under(
-            root, candidate, description="boundary validation artifact"
-        )
+    if candidate.is_file() or candidate.suffix.casefold() != ".gdb":
+        return require_regular_file_under(root, candidate, description=description)
     root_path = Path(root).absolute()
     candidate_path = candidate.absolute()
     if has_symlink_component(root_path) or has_symlink_component(candidate_path):
-        raise ArtifactSealError(f"boundary validation artifact must not use a symlink: {path}")
+        raise ArtifactSealError(f"{description} must not use a symlink: {path}")
     resolved_root = paths.accessible_path(root_path).resolve(strict=True)
     resolved_candidate = paths.accessible_path(candidate_path).resolve(strict=True)
     try:
         relative = resolved_candidate.relative_to(resolved_root)
     except ValueError as exc:
-        raise ArtifactSealError(
-            f"boundary validation artifact escapes its expected root: {path}"
-        ) from exc
+        raise ArtifactSealError(f"{description} escapes its expected root: {path}") from exc
     if not resolved_candidate.is_dir():
-        raise ArtifactSealError(f"boundary validation artifact is missing or unsupported: {path}")
+        raise ArtifactSealError(f"{description} is missing or unsupported: {path}")
     return root_path.resolve() / relative
-
-
-def _load_boundary_record(path: Path, model: type[_StrictModel], description: str):
-    try:
-        value = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
-        return model.model_validate(value)
-    except (OSError, UnicodeError, ValueError) as exc:
-        raise BoundaryValidationError(f"{description} record is invalid") from exc
 
 
 def _geometry_types(gdf: Any) -> tuple[str, ...]:
@@ -815,12 +524,3 @@ def _software_versions() -> tuple[str, ...]:
             package_version = "source-tree"
         values.append(f"{distribution}=={package_version}")
     return tuple(sorted(values))
-
-
-def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    value: dict[str, object] = {}
-    for key, item in pairs:
-        if key in value:
-            raise ValueError(f"duplicate JSON key: {key}")
-        value[key] = item
-    return value

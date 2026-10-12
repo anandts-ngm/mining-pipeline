@@ -80,6 +80,33 @@ class DiskSensitivity(LinearOperator):
             result += block.T @ np.asarray(x).reshape(-1)[rows]
         return result
 
+    def weighted_normal_product(self, vector, weights, *, curvature=None, row_scale=None):
+        vector = np.asarray(vector, dtype=np.float64).reshape(-1)
+        weights = np.asarray(weights, dtype=np.float64)
+        if vector.shape != (self.shape[1],) or weights.shape != (self.shape[0],):
+            raise ValueError("Normal-product vector and weights must match sensitivity dimensions")
+        if not np.isfinite(vector).all() or not np.isfinite(weights).all():
+            raise ValueError("Normal-product vector and weights must be finite")
+        factors = [weights]
+        if curvature is not None:
+            factors.append(np.asarray(curvature, dtype=np.float64))
+        factors.append(weights)
+        if row_scale is not None:
+            factors.insert(0, np.asarray(row_scale, dtype=np.float64))
+            factors.append(factors[0])
+        if any(
+            factor.shape != weights.shape or not np.isfinite(factor).all() for factor in factors
+        ):
+            raise ValueError("Normal-product scaling must be finite and match every observation")
+        result = np.zeros(self.shape[1], dtype=np.float64)
+        for rows, block in self.blocks():
+            projected = block @ vector
+            # Truncated CG is sensitive to rounding; retain the original multiplication order.
+            for factor in factors:
+                projected = factor[rows] * projected
+            result += block.T @ projected
+        return result
+
     def weighted_diagonal(self, weights):
         weights = np.asarray(weights, dtype=np.float64)
         if weights.shape != (self.shape[0],) or not np.isfinite(weights).all():
@@ -273,6 +300,13 @@ class BoundedSensitivityMixin:
             self._gtgdiag = matrix.weighted_diagonal(weights)
             self._bounded_diagonal_identity = identity
         return self._gtgdiag
+
+    def JtWJvec(self, m, vector, weights, f=None, *, curvature=None):
+        matrix = self.getJ(m, f=f)
+        # IP stores the unscaled DC derivative; both sides require voltage normalization.
+        return matrix.weighted_normal_product(
+            vector, weights, curvature=curvature, row_scale=self._scale if self._is_ip else None
+        )
 
     def close_sensitivities(self):
         matrix = self._bounded_matrix

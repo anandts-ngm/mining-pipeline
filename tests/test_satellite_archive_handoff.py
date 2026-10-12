@@ -15,6 +15,7 @@ from mining_pipeline.core.remote_sensing import landsat
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase00_archive import Phase00Archive
 from mining_pipeline.phases.phase02_remote_sensing import Phase02RemoteSensing
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def _local_scene(project):
@@ -61,10 +62,8 @@ def _local_scene(project):
     for band, (key, values, dtype, nodata) in assets.items():
         filename = f"{product}_{band}.TIF"
         contents[key] = filename
-        with rasterio.open(
+        _write_test_raster(
             source / filename,
-            "w",
-            driver="GTiff",
             width=2,
             height=2,
             count=1,
@@ -72,8 +71,9 @@ def _local_scene(project):
             crs=32649,
             transform=from_origin(600000, 5100000, 30, 30),
             nodata=nodata,
-        ) as output:
-            output.write(np.asarray(values, dtype=dtype), 1)
+            values=np.asarray(values, dtype=dtype),
+            indexes=1,
+        )
     browse = f"{product}_thumb.jpg"
     contents["FILE_NAME_BROWSE"] = browse
     (source / browse).write_bytes(b"provider browse transport asset; not a science band")
@@ -124,15 +124,12 @@ def _run_phase02(ctx, monkeypatch):
     phase = Phase02RemoteSensing()
     monkeypatch.setattr(phase, "_load_buffer_aoi", lambda *a: None)
     for name in (
-        "_do_kompsat_inventory",
-        "_do_kompsat_processing",
         "_do_hydrology",
         "_do_lineaments",
         "_do_anomaly_stack",
         "_write_handover",
     ):
         monkeypatch.setattr(phase, name, lambda *a: None)
-    monkeypatch.setattr(phase, "_write_method_notes", lambda *a: ())
     monkeypatch.setattr(phase, "_write_geology_project", lambda *a: 0)
     result = phase.run(ctx)
     return phase, result

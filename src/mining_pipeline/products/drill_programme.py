@@ -10,8 +10,8 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.magnetics import bodies
-from mining_pipeline.products import qgis_project
-from mining_pipeline.products.drill_report import (
+from mining_pipeline.products import color_ramps, magnetic_scene, qgis_project
+from mining_pipeline.products.scientific_report import (
     pxrf_scoring_description,
     surface_chemistry_description,
 )
@@ -168,11 +168,14 @@ def write_delivery(
     ip_lines,
     magnetic_lines,
     context_rasters=(),
+    context_vectors=(),
+    model_scenes=(),
+    context_tables=(),
+    native_models=(),
     planning_boundary=None,
     previous_profile_artifacts=(),
 ):
     import geopandas as gpd
-    import rasterio
     from shapely.geometry import LineString, Point
 
     from mining_pipeline.core.drilling.drillholes import downhole_position
@@ -180,6 +183,21 @@ def write_delivery(
 
     epsg = metadata["epsg"]
     crs = f"EPSG:{epsg}"
+    conceptual = metadata.get("planning_mode") == "conceptual_surface"
+    if conceptual and volumes:
+        raise ValueError("conceptual surface proposals cannot contain subsurface model forecasts")
+    if conceptual and (
+        metadata.get("readiness") != "HOLD"
+        or not holes.readiness.eq("HOLD").all()
+        or not holes.decision_use.eq("diagnostic_only").all()
+        or holes.rl_m.notna().any()
+        or holes.end_elevation_m.notna().any()
+    ):
+        raise ValueError(
+            "conceptual surface proposals require HOLD, diagnostic use and unknown actual RL"
+        )
+    collar_z = "display_rl_m" if conceptual else "rl_m"
+    end_z = "display_end_elevation_m" if conceptual else "end_elevation_m"
     expected_surfaces = {_supported_surface_name(index, v) for index, v in enumerate(volumes, 1)}
     for stale in output.glob("*_Supported_Target.ply"):
         if stale.name not in expected_surfaces:
@@ -188,10 +206,11 @@ def write_delivery(
     for stale in output.glob("*_Qualified_Model.vtu"):
         if stale.name not in expected_models:
             stale.unlink()
+    profile_suffixes = (
+        ("Model_Profile.csv",) if conceptual else ("Model_Profile.csv", "Profile.png")
+    )
     expected_profiles = {
-        f"{hole}_{suffix}"
-        for hole in holes.drill_hole_id
-        for suffix in ("Model_Profile.csv", "Profile.png")
+        f"{hole}_{suffix}" for hole in holes.drill_hole_id for suffix in profile_suffixes
     }
     from mining_pipeline.core.datasets.fingerprints import sha256_file
     from mining_pipeline.core.datasets.run_artifacts import require_regular_file_under
@@ -206,15 +225,22 @@ def write_delivery(
     if package.exists():
         package.unlink()
     collars = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        holes, geometry=[Point(r.easting, r.northing, r.rl_m) for r in holes.itertuples()], crs=crs
+        holes,
+        geometry=[
+            Point(r.easting, r.northing) if conceptual else Point(r.easting, r.northing, r.rl_m)
+            for r in holes.itertuples()
+        ],
+        crs=crs,
     )
     traces = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         holes,
         geometry=[
             LineString(
                 [
-                    (r.easting, r.northing, r.rl_m),
-                    (r.end_easting, r.end_northing, r.end_elevation_m),
+                    (r.easting, r.northing) if conceptual else (r.easting, r.northing, r.rl_m),
+                    (r.end_easting, r.end_northing)
+                    if conceptual
+                    else (r.end_easting, r.end_northing, r.end_elevation_m),
                 ]
             )
             for r in holes.itertuples()
@@ -223,6 +249,30 @@ def write_delivery(
     )
     collars.to_file(package, layer="planned_collar", driver="GPKG")
     traces.to_file(package, layer="planned_trace", driver="GPKG")
+    if conceptual:
+        # Unknown survey elevations stay absent from authoritative proposal geometry.
+        # A separately named layer supplies finite terrain-relative display coordinates.
+        for name, geometry in (
+            (
+                "conceptual_display_collar",
+                [Point(r.easting, r.northing, r.display_rl_m) for r in holes.itertuples()],
+            ),
+            (
+                "conceptual_display_trace",
+                [
+                    LineString(
+                        [
+                            (r.easting, r.northing, r.display_rl_m),
+                            (r.end_easting, r.end_northing, r.display_end_elevation_m),
+                        ]
+                    )
+                    for r in holes.itertuples()
+                ],
+            ),
+        ):
+            gpd.GeoDataFrame(holes, geometry=geometry, crs=crs).to_file(  # ty: ignore[no-matching-overload]
+                package, layer=name, driver="GPKG"
+            )
     boundary.to_file(package, layer="licence_boundary", driver="GPKG")
     if planning_boundary is not None:
         planning_boundary.to_file(package, layer="drill_search_boundary", driver="GPKG")
@@ -285,6 +335,7 @@ def write_delivery(
         color,
         *,
         visible=True,
+        visible_in_3d=None,
         group="Drill programme",
         subset=None,
         three_d=False,
@@ -310,15 +361,27 @@ def write_delivery(
                 symbol=(kind, props),
                 group=group,
                 visible=visible,
+                visible_in_3d=visible_in_3d,
                 subset_string=subset,
                 epsg=epsg,
                 point_3d_style=qgis_project.Point3DStyle(
-                    shape="sphere", size_x_m=5, size_y_m=5, size_z_m=5, diffuse_color=color
+                    shape="sphere",
+                    size_x_m=5,
+                    size_y_m=5,
+                    size_z_m=5,
+                    ambient_color=color,
+                    diffuse_color=color,
                 )
                 if three_d
                 else None,
                 line_3d_style=qgis_project.Line3DStyle(color=color)
-                if layer in {"planned_trace", "modelled_intersections", "committed_trace"}
+                if layer
+                in {
+                    "conceptual_display_trace",
+                    "modelled_intersections",
+                    "committed_trace",
+                    *([] if conceptual else ["planned_trace"]),
+                }
                 else None,
                 label_field=labels,
             )
@@ -326,20 +389,45 @@ def write_delivery(
 
     for stage, color in [("INITIAL", "215,35,45,255"), ("RESERVE", "240,145,25,255")]:
         vector(
-            f"{stage.title()} collars (grid azimuth, dip, depth in attributes)",
+            f"{stage.title()} conditional scout collars | HOLD; actual RL unknown"
+            if conceptual
+            else f"{stage.title()} collars (grid azimuth, dip, depth in attributes)",
             "planned_collar",
             "Point",
             color,
             subset=f"\"stage\" = '{stage}'",
-            three_d=True,
+            three_d=not conceptual,
             labels="drill_hole_id",
         )
         vector(
-            f"{stage.title()} hole paths",
+            f"{stage.title()} conditional scout paths | design assumption; HOLD"
+            if conceptual
+            else f"{stage.title()} hole paths",
             "planned_trace",
             "LineString",
             color,
             subset=f"\"stage\" = '{stage}'",
+        )
+    if conceptual:
+        vector(
+            "Terrain-relative display collars | scenario only; HOLD; actual RL unknown",
+            "conceptual_display_collar",
+            "Point",
+            "215,35,45,255",
+            group="Conditional scout display",
+            three_d=True,
+            labels="drill_hole_id",
+            visible=False,
+            visible_in_3d=True,
+        )
+        vector(
+            "Terrain-relative display paths | design assumption; HOLD",
+            "conceptual_display_trace",
+            "LineString",
+            "215,35,45,255",
+            group="Conditional scout display",
+            visible=False,
+            visible_in_3d=True,
         )
     if metadata.get("committed_hole_ids"):
         vector(
@@ -399,16 +487,36 @@ def write_delivery(
                         ),
                     }
                 )
-    interval_frame = gpd.GeoDataFrame(pd.DataFrame(model_intervals), geometry="geometry", crs=crs)  # ty: ignore[no-matching-overload]
-    interval_frame.drop(columns="geometry").to_csv(output / "Model_Intersections.csv", index=False)
-    interval_frame.to_file(package, layer="modelled_intersections", driver="GPKG")
-    vector(
-        "Modelled high-response intersections (downhole)",
-        "modelled_intersections",
-        "LineString",
-        "20,185,210,255",
-        visible=False,
+    interval_frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        pd.DataFrame(
+            model_intervals,
+            columns=[
+                "drill_hole_id",
+                "model",
+                "family",
+                "from_m",
+                "to_m",
+                "downhole_length_m",
+                "quantity",
+                "mean_value",
+                "threshold",
+                "doi_available",
+                "geometry",
+            ],
+        ),
+        geometry="geometry",
+        crs=crs,
     )
+    interval_frame.drop(columns="geometry").to_csv(output / "Model_Intersections.csv", index=False)
+    if not conceptual:
+        interval_frame.to_file(package, layer="modelled_intersections", driver="GPKG")
+        vector(
+            "Modelled high-response intersections (downhole)",
+            "modelled_intersections",
+            "LineString",
+            "20,185,210,255",
+            visible=False,
+        )
     profile = pd.concat(profile_frames, ignore_index=True)
     gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         profile,
@@ -416,7 +524,9 @@ def write_delivery(
         crs=crs,
     ).to_file(package, layer="trajectory_samples_3d", driver="GPKG")
     vector(
-        "Drill trajectories in 3D (5 m stations)",
+        "Terrain-relative trajectory stations | design assumption; HOLD"
+        if conceptual
+        else "Drill trajectories in 3D (5 m stations)",
         "trajectory_samples_3d",
         "Point",
         "230,40,45,255",
@@ -513,35 +623,61 @@ def write_delivery(
                 **(volume.qualification or {}),
             }
         )
-    all_bounds = np.vstack([v.centres[v.valid, :2] for v in volumes])
+    all_bounds = (
+        np.vstack([v.centres[v.valid, :2] for v in volumes])
+        if volumes
+        else np.vstack((holes[["easting", "northing"]], holes[["end_easting", "end_northing"]]))
+    )
     lower, upper = all_bounds.min(0) - 150, all_bounds.max(0) + 150
     extent = (*lower, *upper)
     terrain_copy = output / "Terrain.tif"
     arr = _write_terrain_crop(terrain_copy, terrain_path, extent, epsg=epsg)
-    import shutil
+    from mining_pipeline.products import scene_surfaces
 
-    for index, (name, source_path) in enumerate(context_rasters):
-        target = output / f"Context_Raster_{index + 1:02d}{source_path.suffix}"
-        shutil.copy2(source_path, target)
-        with rasterio.open(target) as dataset:
-            if dataset.crs.to_epsg() != epsg:
-                raise ValueError(f"context raster {source_path} has a different CRS")
-            values = dataset.read(1, masked=True).compressed()
-        lower_value, upper_value = np.percentile(values, [2, 98])
-        layers.append(
-            qgis_project.QgzLayer(
-                name=name,
-                source=target.name,
-                geometry="Raster",
-                provider="gdal",
-                group="Geophysical maps",
-                visible=index == 0,
-                raster_style=qgis_project.pseudocolor_style(
-                    float(lower_value), float(upper_value), ramp="spectral"
-                ),
-            )
-        )
-    lo, hi = np.percentile(arr.compressed(), [2, 98])
+    context_layers, context_surfaces, raster_evidence = scene_surfaces.context_rasters(
+        output, context_rasters, epsg=epsg
+    )
+    vector_package = output / "Context_Vectors.gpkg"
+    if vector_package.is_file():
+        vector_package.unlink()
+    vector_layers, context_overlays, vector_evidence = scene_surfaces.context_vectors(
+        output, context_vectors, epsg=epsg
+    )
+    context_models, model_evidence = scene_surfaces.context_models(output, model_scenes, epsg=epsg)
+    from mining_pipeline.products.context_tables import (
+        deliver_context_tables,
+        deliver_native_models,
+        evidence_registry,
+    )
+
+    table_layers, table_evidence = deliver_context_tables(output, context_tables)
+    native_layers, native_evidence = deliver_native_models(output, native_models)
+    layers.extend([*context_layers, *vector_layers, *table_layers, *native_layers])
+    from mining_pipeline.core.datasets.atomic import atomic_bytes
+
+    atomic_bytes(
+        output / "Context_Evidence.json",
+        json.dumps(
+            {
+                "rasters": raster_evidence,
+                "vectors": vector_evidence,
+                "model_scenes": model_evidence,
+                "context_tables": table_evidence,
+                "native_models": native_evidence,
+            },
+            ensure_ascii=False,
+            allow_nan=False,
+            indent=2,
+        ).encode("utf8"),
+    )
+    registry = evidence_registry(output)
+    if registry is not None:
+        layers.append(registry)
+    lo, hi = color_ramps.stretch_limits(arr.compressed(), "elevation")
+    import rasterio
+
+    with rasterio.open(terrain_copy) as reference:
+        display_center_z_m = float((lo + hi) / 2 * reference.scales[0] + reference.offsets[0])
     layers.append(
         qgis_project.QgzLayer(
             name="Terrain",
@@ -550,6 +686,7 @@ def write_delivery(
             provider="gdal",
             group="Context",
             visible=False,
+            visible_in_3d=True,
             raster_style=qgis_project.gray_style(float(lo), float(hi)),
         )
     )
@@ -564,21 +701,28 @@ def write_delivery(
         initial_extent=qgis_project.QgzExtent(*low, *high),
         terrain_layer_name="Terrain",
         terrain_exaggeration=1,
-        terrain_view_name="Planned holes and model cells",
+        terrain_view_center_z_m=display_center_z_m,
+        terrain_view_name="Conditional scouts | terrain-relative scenario; HOLD"
+        if conceptual
+        else "Planned holes and model cells",
     )
+    if context_models:
+        from mining_pipeline.products.qgis_merge import add_group
+
+        add_group(project, output / "Model_Surfaces.qgz")
     holes_scene = []
     for r in holes.itertuples():
         holes_scene.append(
             {
                 "id": r.drill_hole_id,
-                "label": f"{r.drill_hole_id} {r.stage} {r.planned_depth_m:.0f}m / {r.dip_deg:.0f}deg",
+                "label": f"{r.drill_hole_id} {'HOLD ' if conceptual else ''}{r.stage} {r.planned_depth_m:.0f}m / {r.dip_deg:.0f}deg",
                 "title": f"E {r.easting:.0f}, N {r.northing:.0f}; grid az {r.azimuth_deg:.0f}; dip {r.dip_deg:.0f}; {r.rig} {r.core_size}; {r.target_rationale}. {surface_chemistry_description(r)}",
                 "e": r.easting,
                 "n": r.northing,
-                "z": r.rl_m,
+                "z": getattr(r, collar_z),
                 "e1": r.end_easting,
                 "n1": r.end_northing,
-                "z1": r.end_elevation_m,
+                "z1": getattr(r, end_z),
                 "depth_m": r.planned_depth_m,
                 "kind": "proposed",
                 "stage": r.stage,
@@ -587,13 +731,43 @@ def write_delivery(
                 "rig": r.rig,
                 "core_size": r.core_size,
                 "source_model": r.source_model,
-                "target_intercept_from_m": r.target_intercept_from_m,
-                "target_intercept_to_m": r.target_intercept_to_m,
+                "target_intercept_from_m": None if conceptual else r.target_intercept_from_m,
+                "target_intercept_to_m": None if conceptual else r.target_intercept_to_m,
                 "path_basis": "Straight planned trajectory; downhole deviation not measured",
-                "elevation_basis": "Common input DEM; proposed collar, not surveyed RL",
+                "elevation_basis": getattr(r, "terrain_basis", "Terrain-relative display scenario")
+                + "; actual collar RL and vertical datum unknown"
+                if conceptual
+                else "Common input DEM; proposed collar, not surveyed RL",
                 "surface_contribution": getattr(r, "surface_contribution", None),
                 "local_pxrf_samples": r.local_pxrf_samples,
                 "anomalous_pxrf_samples": r.anomalous_pxrf_samples,
+                **(
+                    {
+                        "planning_mode": "conceptual_surface",
+                        "readiness": "HOLD",
+                        "role": "design_assumption",
+                        "decision_use": "diagnostic_only",
+                        "evidence_status": "FIELD_SCREENING_ONLY",
+                        "actual_rl_m": None,
+                        "display_rl_m": r.display_rl_m,
+                        "display_end_elevation_m": r.display_end_elevation_m,
+                        "qualification": {
+                            "readiness": "HOLD",
+                            "decision_use": "diagnostic_only",
+                            "prerequisites": metadata.get("readiness_gates", []),
+                            "design_assumptions": getattr(r, "design_assumptions", None),
+                            "subsurface_intercepts": "unavailable; no qualified subsurface model",
+                        },
+                        "scientific_metadata": {
+                            "elevation_role": "design_assumption",
+                            "vertical_datum": "unknown",
+                            "surveyed_rl_m": None,
+                            "terrain_basis": getattr(r, "terrain_basis", "unrecorded"),
+                        },
+                    }
+                    if conceptual
+                    else {}
+                ),
             }
         )
     overlay = {
@@ -616,13 +790,27 @@ def write_delivery(
     # A muted terrain image keeps the drill paths legible above the evidence volumes.
     rgb = np.tile(np.array([210, 221, 207], dtype=np.uint8), (192, 192, 1))
     notes = [
-        f"{metadata['settings']['initial_holes']} initial holes: {metadata['initial_metres']:.0f} m; reserves: {metadata['reserve_metres']:.0f} m. Grid bearings; negative dip below horizontal.",
+        f"{int(holes.stage.eq('INITIAL').sum())} initial holes: {metadata['initial_metres']:.0f} m; reserves: {metadata['reserve_metres']:.0f} m. Grid bearings; negative dip below horizontal.",
         f"These are selected high model cells after support filters, not ore shells. IP requires both DOI indices <= {metadata['settings']['doi_threshold']:g} and proximity to an acquired line. MVI has no vector DOI.",
-        "Magnetic elevations were shifted into the IP/DEM reference. Proposed trajectories are straight; downhole deviation and field collar elevations remain unmeasured.",
+        "Elevation convention: "
+        + str(
+            metadata.get(
+                "elevation_convention", "Source transforms retained; vertical datum unverified"
+            )
+        )
+        + ". Proposed trajectories are straight; downhole deviation and field collar elevations remain unmeasured.",
     ]
+    if conceptual:
+        notes = [
+            f"HOLD: {len(holes)} conditional surface scout concepts; {metadata['initial_metres']:.0f} m initial scenario and {metadata['reserve_metres']:.0f} m reserve scenario. No drill execution is authorized by this calculation.",
+            "Surface field screening supports diagnostic site selection. No qualified subsurface model, predicted mineralized interval, target interception or assay grade is available.",
+            "Actual collar RL, vertical datum and measured downhole path are unknown. The displayed finite elevations, bearings, dips and lengths are design assumptions; terrain-relative geometry is a display scenario.",
+            *metadata.get("readiness_gates", []),
+        ]
     no_lab = int((holes.local_lab_samples == 0).sum())
     notes.append(
-        f"{no_lab} of {len(holes)} proposed holes have no local laboratory sample within the configured radius. These are geophysical exploration tests."
+        f"{no_lab} of {len(holes)} proposed holes have no local laboratory sample within the configured radius. "
+        + ("Readiness remains HOLD." if conceptual else "These are geophysical exploration tests.")
     )
     with_pxrf = int((holes.local_pxrf_samples > 0).sum())
     pxrf_policy = pxrf_scoring_description(metadata)
@@ -631,14 +819,9 @@ def write_delivery(
         notes.append(
             f"{with_pxrf} of {len(holes)} proposed holes have pXRF field-screening samples within that radius. Counts and pXRF field-fence anomalies are reported separately from the recorded utility contribution."
         )
-    from mining_pipeline.products.magnetic_atlas import raster_drape
     from mining_pipeline.products.target_scene import _marker_rings
 
-    drapes = [
-        (name, *raster_drape(source_path))
-        for name, source_path in context_rasters
-        if "magnetic" in name.casefold()
-    ]
+    drapes = []
     analytical_extent = samples.total_bounds
     overview_extent = (
         min(extent[0], analytical_extent[0]) - 100,
@@ -660,7 +843,7 @@ def write_delivery(
         ],
         "rings": _marker_rings(samples, key="geochem", label_column=None, title_column=None),
     }
-    bodies.write_scene_html(
+    scene_path = magnetic_scene.write_scene_html(
         output,
         "Drill",
         project_name=metadata["project"],
@@ -671,11 +854,15 @@ def write_delivery(
         surface_extent=extent,
         surface_elevation_m=float(np.nanmedian(terrain(focus[:, 0], focus[:, 1]))),
         boundary=boundary,
-        status="EXPLORATION PROPOSAL",
-        overlays=[overlay, chemistry_overlay],
+        status="HOLD | CONDITIONAL SURFACE SCOUT CONCEPTS"
+        if conceptual
+        else "EXPLORATION PROPOSAL",
+        overlays=[overlay, chemistry_overlay, *context_overlays],
         drillholes=holes_scene,
         terrain_of=terrain,
-        terrain_name="common DEM reference",
+        terrain_name="Terrain-relative display scenario | sensor and vertical datum unknown"
+        if conceptual
+        else "registered terrain reference | datum as declared",
         filename="Drill_Programme_3D.html",
         method="integrated",
         scene_notes=notes,
@@ -684,12 +871,58 @@ def write_delivery(
         terrain_cells=384,
         initial_focus=np.vstack(
             (
-                holes[["easting", "northing", "rl_m"]].to_numpy(float),
-                holes[["end_easting", "end_northing", "end_elevation_m"]].to_numpy(float),
+                holes[["easting", "northing", collar_z]].to_numpy(float),
+                holes[["end_easting", "end_northing", end_z]].to_numpy(float),
             )
         ),
     )
-    images = _sections(output, holes, profiles, volumes)
+    if context_surfaces or context_models:
+        from mining_pipeline.core.datasets.scientific_scene import ScientificScene
+
+        scene = ScientificScene.read(scene_path).payload
+        scene["surfaces"].extend(context_surfaces)
+        scene["bodies"].extend(context_models)
+        local_terrain = scene.get("terrain")
+        if local_terrain is not None:
+            xmin, ymin, xmax, ymax = local_terrain["extent"]
+            # Remote image footprints add context, never terrain observations.
+            # Resampling their union would coarsen the local planning-area grid.
+            local_terrain.setdefault("scientific_metadata", {})["display_support"] = {
+                "extent": local_terrain["extent"],
+                "grid_spacing_m": [
+                    (xmax - xmin) / (local_terrain["nx"] - 1),
+                    (ymax - ymin) / (local_terrain["ny"] - 1),
+                ],
+                "grid_spacing_role": "Display sampling interval; original terrain source resolution and valid-cell support remain authoritative",
+                "regional_ground_support": "unavailable outside the retained local terrain grid",
+                "basis": "Original local terrain grid retained unchanged when adding diagnostic raster or model context",
+            }
+        if context_surfaces:
+            scene["scene_notes"].append(
+                "Remote imagery retains its full native footprint and bands in QGIS. The 3D drape is restricted to the original local terrain support; regional ground elevation is unavailable."
+            )
+        if context_models:
+            from mining_pipeline.core.datasets.scientific_scene import decode_display_surface
+
+            coordinates = np.vstack([decode_display_surface(item)[0] for item in context_models])
+            for axis, low, high in (
+                (0, "emin", "emax"),
+                (1, "nmin", "nmax"),
+                (2, "zmin", "zmax"),
+            ):
+                scene["bounds"][low] = min(scene["bounds"][low], float(coordinates[:, axis].min()))
+                scene["bounds"][high] = max(
+                    scene["bounds"][high], float(coordinates[:, axis].max())
+                )
+        scene["scene_notes"].extend(
+            "Diagnostic 3D context: " + item["name"] + "; excluded from local scout calculations."
+            for item in model_evidence
+        )
+        scene = ScientificScene.from_portable(scene).payload
+        from mining_pipeline.products.scene_assets import write_scene_document
+
+        write_scene_document(scene_path, scene)
+    images = [None] * len(holes) if conceptual else _sections(output, holes, profiles, volumes)
     columns = [
         "drill_hole_id",
         "stage",
@@ -703,6 +936,8 @@ def write_delivery(
         "rig",
         "core_size",
     ]
+    if conceptual:
+        columns += ["readiness", "decision_use"]
     table = (
         holes[columns]
         .round(1)
@@ -750,6 +985,16 @@ def write_delivery(
         f'<section><h2>{html.escape(row.drill_hole_id)} - {row.stage}</h2><p>{html.escape(row.target_rationale)}</p><p>Nearest located analytical sample: {html.escape(row.nearest_sample_id)}, {row.nearest_sample_distance_m:,.0f} m from the aim point. Local laboratory samples: {row.local_lab_samples}. Local pXRF screening samples: {row.local_pxrf_samples} ({row.anomalous_pxrf_samples} above the pXRF field fence). {html.escape(surface_chemistry_description(row))} Modelled primary interval: {row.target_intercept_from_m:.0f}-{row.target_intercept_to_m:.0f} m downhole.</p><p>Inclination basis: {html.escape(row.inclination_basis)}. Sensitivity check: {row.perturbation_hits}/{row.perturbation_cases} tested trajectories still intersect the supported target; shortest tested intersection {row.perturbation_min_intersection_m:.0f} m. Tests vary one factor at a time: collar +/-25 m, bearing +/-10 degrees, inclination +/-5 degrees. This fraction is not a probability.</p><img src="{image}" alt="Model profile along proposed hole"></section>'
         for row, image in zip(holes.itertuples(), images, strict=True)
     )
+    if conceptual:
+        sections = "".join(
+            f"<section><h2>{html.escape(row.drill_hole_id)} - HOLD | {row.stage}</h2>"
+            f"<p>{html.escape(row.target_rationale)}</p>"
+            f"<p>Actual collar RL: unavailable; vertical datum unknown. Terrain-relative display collar: {row.display_rl_m:.1f} m, a design scenario only. "
+            f"Inclination basis: {html.escape(row.inclination_basis)}. No subsurface interception, mineralized interval or model prognosis is available.</p>"
+            f"<p>Local laboratory samples: {row.local_lab_samples}. Local pXRF screening samples: {row.local_pxrf_samples}. "
+            f"{html.escape(surface_chemistry_description(row))}</p></section>"
+            for row in holes.itertuples()
+        )
     model_table = (
         pd.DataFrame(metadata["model_thresholds"])
         .rename(
@@ -776,7 +1021,17 @@ def write_delivery(
 <h2>Evidence used</h2><p>{chemistry.sample_id.nunique()} located analytical samples, including {chemistry.loc[chemistry.method == "laboratory", "sample_id"].nunique()} with laboratory results and {chemistry.loc[chemistry.method == "pxrf", "sample_id"].nunique()} with pXRF field-screening results. {metadata.get("verified_magnetic_sources", 0)} magnetic campaign source files and {metadata.get("verified_ip_sources", 0)} IP campaign source files verified against their processing records. Target thresholds are the configured {metadata["settings"]["target_percentile"]:g}th physical-volume-weighted percentile of supported model cells; they are geophysical thresholds, not assay cutoffs.</p>{model_table}
 {sections}{context_table}<h2>Model and operational limits</h2><ul>{"".join("<li>" + html.escape(t) + "</li>" for t in limits)}</ul>
 <p>Planning reference: <a href="https://www.seequent.com/drillhole-planning-tips-for-determining-collar-elevation-and-target-depth-of-large-scale-drilling-campaigns/">Seequent collar elevation and target-depth workflow</a>. Reporting conventions: <a href="https://www.jorc.org/docs/JORC_code_2012.pdf">JORC 2012 Table 1</a>; this programme is not a Mineral Resource statement.</p></html>"""
+    if conceptual:
+        readiness = "".join(
+            "<li>" + html.escape(str(gate)) + "</li>"
+            for gate in metadata.get("readiness_gates", [])
+        )
+        document = f"""<!doctype html><html lang="en"><meta charset="utf-8"><title>{html.escape(metadata["project"])} conditional scout concepts</title>
+<style>body{{font:16px/1.5 system-ui;margin:40px auto;max-width:1250px;color:#213142;padding:0 25px}}table{{border-collapse:collapse;width:100%;font-size:13px}}th,td{{padding:9px;border-bottom:1px solid #ccd7df;text-align:left}}th{{background:#eaf1f6}}section{{margin:38px 0}}.note{{padding:18px;background:#fff2cf}}</style>
+<h1>{html.escape(metadata["project"])}: conditional surface scout concepts</h1><div class="note"><b>HOLD - diagnostic design assumptions.</b> No qualified subsurface model or predicted target interception supports these concepts. Actual collar RL and vertical datum are unavailable. Finite 3D elevations are a separate terrain-relative display scenario. Bearings, dips and planned lengths require field design review.</div>
+<p>{metadata["initial_metres"]:.0f} m initial scenario; {metadata["reserve_metres"]:.0f} m reserve scenario. Coordinates EPSG:{epsg}; azimuth clockwise from grid north, dip negative below horizontal, depth measured downhole.</p>
+<p><a href="Drill_Programme_3D.html">Interactive WebGL view</a> · <a href="Drill_Programme.qgz">QGIS project</a> · <a href="Drill_Collars.csv">Conditional collar table</a> · <a href="Context_Evidence.json">Source, band and qualification inventory</a></p>{table}
+<h2>Readiness prerequisites</h2><ul>{readiness}</ul><h2>Available surface evidence</h2><p>{chemistry.sample_id.nunique()} located analytical stations; {with_pxrf} concepts have nearby pXRF field-screening samples. {no_lab} concepts have no local laboratory sample within the configured radius. Screening concentrations and relative utility are not interval grades or discovery probabilities. Remote sensing, geological maps and field observations are surface context.</p><p>{html.escape(pxrf_policy)}</p>
+{sections}{context_table}<h2>Scientific and operational limits</h2><ul>{"".join("<li>" + html.escape(t) + "</li>" for t in limits)}</ul></html>"""
     (output / "Drill_Programme.html").write_text(document, encoding="utf-8")
-    from mining_pipeline.products.drill_report import write_report
-
-    write_report(output, holes=holes, metadata=metadata, images=images)
+    return scene_path

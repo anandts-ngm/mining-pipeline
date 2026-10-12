@@ -1,0 +1,169 @@
+"""Publish bounded offline scene assets without changing their scientific payloads."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.fingerprints import sha256_file
+from mining_pipeline.core.datasets.scene_transport import (
+    _FIELDS,
+    _PREFIX,
+    _SUFFIX,
+    MAX_SCENE_ASSET_PAYLOAD_BYTES,
+    _parts,
+    _read_part,
+    _validate_payload,
+)
+
+MAX_SCENE_MANIFEST_BYTES = 64 * 1024 * 1024
+DEFAULT_ASSET_THRESHOLD_BYTES = 64 * 1024 * 1024
+
+
+def _write_part(text, directory):
+    identity = hashlib.sha256(text.encode("utf8")).hexdigest()
+    arguments = json.dumps([identity, text], ensure_ascii=True, separators=(",", ":"))[1:-1]
+    content = (_PREFIX + arguments + _SUFFIX).encode("ascii")
+    digest = hashlib.sha256(content).hexdigest()
+    path = directory / f"{digest}.js"
+    if path.exists():
+        if sha256_file(path) != digest:
+            raise ValueError("existing content-addressed scene asset differs from its identity")
+    else:
+        atomic_bytes(path, content)
+    return {"path": f"Scene_Assets/{path.name}", "sha256": digest, "payload_sha256": identity}
+
+
+def _encoded(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def _exceeds_manifest_budget(scene, limit):
+    size = 0
+    for text in json.JSONEncoder(ensure_ascii=True, allow_nan=False).iterencode(scene):
+        size += len(text)
+        if size > limit:
+            return True
+    return False
+
+
+def _copy_part(part, parent, directory, kind):
+    source, _ = _read_part(part, parent, kind)
+    content = source.read_bytes()
+    if hashlib.sha256(content).hexdigest() != part["sha256"]:
+        raise ValueError("scene asset changed during copying")
+    target = directory / f"{part['sha256']}.js"
+    if target.exists():
+        if sha256_file(target) != part["sha256"]:
+            raise ValueError("existing content-addressed scene asset differs from its identity")
+    else:
+        atomic_bytes(target, content)
+    if sha256_file(source) != part["sha256"] or sha256_file(target) != part["sha256"]:
+        raise ValueError("scene asset changed during copying")
+    return {**part, "path": f"Scene_Assets/{target.name}"}
+
+
+def _pack_field(value, kind, directory):
+    _validate_payload(value, kind)
+    if kind == "raster_image":
+        text = _encoded(value)
+        if len(text.encode("utf8")) > MAX_SCENE_ASSET_PAYLOAD_BYTES:
+            raise ValueError(
+                "raster preview exceeds scene asset byte budget; reduce display maximum_size"
+            )
+        return {"scene_asset": {"kind": kind, **_write_part(text, directory)}}
+    parts, records, size = [], [], 2
+    for index, record in enumerate(value):
+        text = _encoded(record)
+        length = len(text.encode("utf8"))
+        if length + 2 > MAX_SCENE_ASSET_PAYLOAD_BYTES:
+            raise ValueError(
+                f"vector ring {index} exceeds scene asset byte budget "
+                f"{MAX_SCENE_ASSET_PAYLOAD_BYTES} bytes; source geometry is not simplified"
+            )
+        if records and size + length + 1 > MAX_SCENE_ASSET_PAYLOAD_BYTES:
+            parts.append(_write_part("[" + ",".join(records) + "]", directory))
+            records, size = [], 2
+        size += length + bool(records)
+        records.append(text)
+    if records:
+        parts.append(_write_part("[" + ",".join(records) + "]", directory))
+    if len(parts) == 1:
+        return {"scene_asset": {"kind": kind, **parts[0]}}
+    return {"scene_asset": {"kind": kind, "parts": parts}} if parts else []
+
+
+def package_scene_assets(
+    scene: dict,
+    path: Path,
+    *,
+    source_parent: Path | None = None,
+    asset_threshold_bytes: int = DEFAULT_ASSET_THRESHOLD_BYTES,
+) -> dict:
+    """Prepare a compact manifest while publishing immutable display assets first."""
+    from mining_pipeline.products.scene_browser import _json_safe
+
+    if not isinstance(asset_threshold_bytes, int) or asset_threshold_bytes < 0:
+        raise ValueError("scene asset threshold must be a nonnegative byte count")
+    path = Path(path)
+    result = _json_safe(scene)
+    directory = path.parent / "Scene_Assets"
+    packed = False
+    for collection, field, kind in _FIELDS:
+        for record in result.get(collection, []):
+            parts = _parts(record.get(field), kind)
+            if parts:
+                packed = True
+                copied = [
+                    _copy_part(part, source_parent or path.parent, directory, kind)
+                    for part in parts
+                ]
+                record[field] = (
+                    {"scene_asset": {"kind": kind, **copied[0]}}
+                    if len(copied) == 1
+                    else {"scene_asset": {"kind": kind, "parts": copied}}
+                )
+    if not packed and not _exceeds_manifest_budget(result, asset_threshold_bytes):
+        return result
+    for collection, field, kind in _FIELDS:
+        for record in result.get(collection, []):
+            value = record.get(field)
+            if _parts(value, kind):
+                continue
+            if (
+                kind == "raster_image"
+                and isinstance(value, str)
+                and value.startswith("data:image/")
+            ) or (kind == "vector_rings" and record.get("visible_default") is False and value):
+                record[field] = _pack_field(value, kind, directory)
+    return result
+
+
+def write_scene_document(
+    path: Path,
+    scene: dict,
+    *,
+    source_parent: Path | None = None,
+    asset_threshold_bytes: int = DEFAULT_ASSET_THRESHOLD_BYTES,
+) -> Path:
+    """Publish one complete browser scene after its bounded asset closure is available."""
+    from mining_pipeline.products.scene_browser import render_scene_html
+
+    path = Path(path)
+    transported = package_scene_assets(
+        scene, path, source_parent=source_parent, asset_threshold_bytes=asset_threshold_bytes
+    )
+    if _exceeds_manifest_budget(transported, MAX_SCENE_MANIFEST_BYTES):
+        raise ValueError(
+            f"scene manifest exceeds byte budget {MAX_SCENE_MANIFEST_BYTES}; "
+            "source metadata and visible geometry are not simplified"
+        )
+    content = (
+        render_scene_html(transported)
+        if path.suffix.casefold() == ".html"
+        else _encoded(transported)
+    )
+    atomic_bytes(path, content.encode("utf8"))
+    return path

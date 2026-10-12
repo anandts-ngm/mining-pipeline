@@ -9,7 +9,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.products import magnetic_followup as followup
+from mining_pipeline.core.interpretation import magnetic_followup as followup
+from mining_pipeline.products import magnetic_followup as followup_products
 
 
 def _parts(**overrides):
@@ -72,14 +73,6 @@ def test_disconnected_solids_do_not_bridge_empty_space(tmp_path):
     result = followup.hole_intercepts(path, (0, 0, 0), (0, 0, -300))
     assert result.status == "HIT"
     np.testing.assert_allclose(result.intervals, [(50, 100), (200, 250)], atol=1e-5)
-
-
-def test_long_interval_labels_point_to_complete_data_without_overflowing_atlas_columns():
-    record = SimpleNamespace(
-        intercept_status="HIT", target_intervals_m="[[100, 120], [180, 220], [250, 290]]"
-    )
-    assert followup.interval_label(record) == "3 spans (CSV)"
-    assert json.loads(record.target_intervals_m) == [[100, 120], [180, 220], [250, 290]]
 
 
 def test_ray_along_a_mesh_edge_does_not_claim_a_volume_intersection(tmp_path):
@@ -230,12 +223,11 @@ def test_disconnected_intervals_survive_proposal_serialization_and_rendering(tmp
         followup.drill_traces(collars),
         notes,
     )
-    followup._write_proposal_files(tmp_path, "T", proposal)
-    loaded = followup.load_proposal(tmp_path, "T")
+    followup_products.write_proposal(tmp_path, "T", proposal)
+    loaded = followup_products.load_proposal(tmp_path, "T")
     assert loaded is not None
     reloaded = next(loaded.collars.itertuples())
     assert json.loads(reloaded.target_intervals_m) == intervals
-    assert followup.interval_label(reloaded) == "54-66; 154-166"
     assert (
         "target_intervals_m"
         in (tmp_path / "T_Phase11_Magnetic_Proposed_Collars_v01.csv").read_text()
@@ -243,11 +235,10 @@ def test_disconnected_intervals_survive_proposal_serialization_and_rendering(tmp
     # An older row with no typed status cannot establish whether its span was a mesh hit.
     legacy = collars.drop(columns=["intercept_status", "target_intervals_m"])
     vector_io.write_layer(
-        legacy, followup.proposal_path(tmp_path, "L"), layer=followup.COLLAR_LAYER
+        legacy, followup_products.proposal_path(tmp_path, "L"), layer=followup.COLLAR_LAYER
     )
-    old = followup.load_proposal(tmp_path, "L")
+    old = followup_products.load_proposal(tmp_path, "L")
     assert old is not None and old.collars.iloc[0].intercept_status == "LEGACY_UNVERIFIED"
-    assert followup.interval_label(next(old.collars.itertuples())) == "unverified"
 
 
 @pytest.mark.parametrize("mutation", ["partial", "unknown_version", "invalid_dip", "malformed"])
@@ -258,7 +249,7 @@ def test_invalid_serialized_settings_are_not_silently_defaulted(tmp_path, mutati
         collars,
         followup.drill_traces(collars),
     )
-    followup._write_proposal_files(tmp_path, "T", proposal)
+    followup_products.write_proposal(tmp_path, "T", proposal)
     path = tmp_path / f"T{followup.PROPOSAL_SUFFIX}.json"
     document = json.loads(path.read_text())
     if mutation == "partial":
@@ -268,7 +259,7 @@ def test_invalid_serialized_settings_are_not_silently_defaulted(tmp_path, mutati
     elif mutation == "invalid_dip":
         document["settings"]["dip_deg"] = 0
     path.write_text("not JSON" if mutation == "malformed" else json.dumps(document))
-    loaded = followup.load_proposal(tmp_path, "T")
+    loaded = followup_products.load_proposal(tmp_path, "T")
     assert loaded is not None and loaded.settings is None
 
 
@@ -341,14 +332,14 @@ def test_all_proposal_settings_round_trip_and_missing_metadata_is_unavailable(tm
         notes,
         settings,
     )
-    followup._write_proposal_files(tmp_path, "T", proposal)
-    loaded = followup.load_proposal(tmp_path, "T")
+    followup_products.write_proposal(tmp_path, "T", proposal)
+    loaded = followup_products.load_proposal(tmp_path, "T")
     assert loaded is not None and loaded.settings is not None
     assert asdict(loaded.settings) == asdict(settings)
     assert loaded.collars.iloc[0].intercept_status == "UNAVAILABLE"
     summary = tmp_path / f"T{followup.PROPOSAL_SUFFIX}.json"
     summary.unlink()
-    legacy = followup.load_proposal(tmp_path, "T")
+    legacy = followup_products.load_proposal(tmp_path, "T")
     assert legacy is not None and legacy.settings is None
     assert any(
         "settings" in note.lower() and "unavailable" in note.lower() for note in legacy.notes

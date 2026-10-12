@@ -6,10 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.core.magnetics.interpretation import (
-    _overlap_difference,
-    overlap_agreement,
-)
+from mining_pipeline.core.magnetics.interpretation import overlap_agreement
 
 
 def _pair(gain: float, intercept: float, *, noise: float = 0.0, count: int = 400):
@@ -53,15 +50,9 @@ def test_metrics_keep_the_name_the_campaign_already_published():
     assert metrics["merged_overlap_pairs"] > 0
 
 
-def test_legacy_helper_still_returns_the_median_alone():
-    airborne, ground = _pair(1.0, -75.0)
-    assert _overlap_difference(airborne, ground) == pytest.approx(-75.0, abs=1.0)
-
-
 def test_too_few_pairs_reports_nothing_rather_than_a_number():
     airborne, ground = _pair(1.1, 0.0, count=5)
     assert overlap_agreement(airborne, ground) is None
-    assert _overlap_difference(airborne, ground) is None
 
 
 def test_surveys_that_never_meet_report_nothing():

@@ -20,6 +20,7 @@ from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.core.terrain import drone_survey
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase05_drone_lidar import Phase05DroneLidar
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def _raster(
@@ -141,10 +142,8 @@ def test_jpeg_mosaic_preserves_validity_mask(tmp_path):
     data = np.full((4, 64, 64), 180, dtype="uint8")
     data[3] = 255
     data[3, :16, :16] = 0
-    with rasterio.open(
+    _write_test_raster(
         source,
-        "w",
-        driver="GTiff",
         width=64,
         height=64,
         count=4,
@@ -153,9 +152,9 @@ def test_jpeg_mosaic_preserves_validity_mask(tmp_path):
         transform=from_origin(314_000, 5_096_000, 1, 1),
         photometric="RGB",
         alpha="YES",
-    ) as writer:
-        writer.write(data)
-        writer.colorinterp = tuple(ColorInterp(i) for i in (3, 4, 5, 6))
+        values=data,
+        colorinterp=tuple(ColorInterp(i) for i in (3, 4, 5, 6)),
+    )
     destination = tmp_path / "jpeg.tif"
     raster_writers.write_cog(source, destination, compress="JPEG", quality=90)
     with rasterio.open(source) as original, rasterio.open(destination) as compressed:
@@ -771,10 +770,8 @@ def test_the_terrain_stack_is_the_same_however_many_processes_derive_it(tmp_path
     )
     elevation = (1200.0 + relief + rng.normal(0, 0.4, (size, size))).astype("float32")
     source = tmp_path / "dem.tif"
-    with rasterio.open(
+    _write_test_raster(
         source,
-        "w",
-        driver="GTiff",
         height=size,
         width=size,
         count=1,
@@ -784,8 +781,9 @@ def test_the_terrain_stack_is_the_same_however_many_processes_derive_it(tmp_path
         tiled=True,
         blockxsize=512,
         blockysize=512,
-    ) as writer:
-        writer.write(elevation, 1)
+        values=elevation,
+        indexes=1,
+    )
 
     keys = drone_survey.terrain_stack_keys()
     written = {

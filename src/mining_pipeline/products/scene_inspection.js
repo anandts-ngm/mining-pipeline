@@ -46,10 +46,24 @@ const SceneInspection = (() => {
             .filter(([key])=>hole[key]!=null&&hole[key]!=='').map(([key,label])=>[label,value(hole[key])]);
     }
 
+    function evidenceSections(record, attributes = {}) {
+        const rows = [];
+        for (const [key, item] of Object.entries(attributes)) {
+            if (item == null || item === '' || !/source|locator|record|qa_|note|unit|wavelength|uncertainty|confidence|datum|resolution/i.test(key)) continue;
+            rows.push([key.replaceAll('_', ' '), typeof item === 'object' ? JSON.stringify(item) : String(item)]);
+        }
+        for (const [key, label] of [['role', 'Evidence role'], ['qualification', 'Qualification'], ['dataset_manifest', 'Canonical scientific contract'], ['scientific_metadata', 'Source and scientific metadata']]) {
+            if (record[key] != null) rows.push([label, typeof record[key] === 'object' ? JSON.stringify(record[key], null, 2) : String(record[key])]);
+        }
+        return rows.length ? [{title: 'Source and qualification', rows}] : [];
+    }
+
     function drillDetails(hole, epsg) {
         const proposed=hole.kind==="proposed", history=proposed?null:historicalDetails(hole.historical);
+        const conceptual=hole.planning_mode==='conceptual_surface';
         const local=hole.coordinate_mode==='local_hole';
         const rows=[[local?'Logged display extent':'Depth',number(local?(hole.display_extent_m??hole.depth_m):hole.depth_m,1,"m")],[local?'Local X':'Easting',number(hole.e,2)],[local?'Local Y':'Northing',number(hole.n,2)]];
+        if(conceptual)rows.unshift(['Readiness','HOLD — conditional surface scout concept'],['Actual collar RL','Unavailable; vertical datum unknown'],['Evidence use','Diagnostic only; no subsurface interception forecast']);
         if(local)rows.push(['Spatial basis','Illustrative local metres; no authoritative collar or licence alignment'],['Display extent basis',hole.depth_extent_basis||'Recorded log coverage, not an end-of-hole declaration']);
         rows.push(...drillBasis(hole));
         if(proposed) rows.push(["Azimuth",number(hole.azimuth_deg,1,"°")],["Dip",number(hole.dip_deg,1,"°")]);
@@ -63,25 +77,26 @@ const SceneInspection = (() => {
         if(proposed && hole.historical_elements) rows.push(["Historical enrichment",value(hole.historical_elements)]);
         if(proposed && hole.nearby_historical_holes) rows.push(["Nearby old holes",value(hole.nearby_historical_holes)]);
         if(proposed && hole.inclination_basis) rows.push(["Angle basis",value(hole.inclination_basis)]);
-        const collar=[["CRS",local?'LOCAL metres — CRS unknown':`EPSG:${epsg}`],[local?'Relative Z (not RL)':'Elevation',number(hole.z,2,"m")]];
+        const collar=[["CRS",local?'LOCAL metres — CRS unknown':`EPSG:${epsg}`],[conceptual?'Terrain-relative display elevation (design scenario)':local?'Relative Z (not RL)':'Elevation',number(hole.z,2,"m")]];
         if(local)collar.push(['Elevation basis',hole.elevation_basis||'Relative origin; RL and vertical datum unknown']);
         if(!proposed) collar.push(["Azimuth",number(hole.azimuth_deg,1,"°")],["Dip",number(hole.dip_deg,1,"°")]);
         if(proposed && finite(hole.z) && finite(hole.z1)) collar.push(["Vertical depth",number(hole.z-hole.z1,1,"m")]);
         const register=hole.historical?.register || {};
         for(const [key,label] of [["year","Year"],["area","Area"],["occurrence","Occurrence"],["profile","Line"],["picket","Station"]]) if(register[key]!=null&&register[key]!=="") collar.push([label,value(register[key])]);
         const models=updated?[hole.model_intervals.length?{title:"Updated model intervals",open:true,table:{columns:[["model","Model"],["interval","Downhole depth"]],records:hole.model_intervals.map(r=>({model:value(r.model).replaceAll("_"," "),interval:interval(r)}))}}:{title:"Updated model intervals",rows:[["Above selected threshold","None"]]}]:[];
-        return {title:hole.id || "Drill hole",subtitle:proposed?(hole.stage==='COMMITTED'?'Committed design · Retained drill path':`${hole.stage || "Proposed"} · Planned drill hole`):hole.kind==='current'?'Current drill hole':"Historical drill hole",rows,
+        return {title:hole.id || "Drill hole",subtitle:conceptual?'HOLD · Conditional surface scout concept':proposed?(hole.stage==='COMMITTED'?'Committed design · Retained drill path':`${hole.stage || "Proposed"} · Planned drill hole`):hole.kind==='current'?'Current drill hole':"Historical drill hole",rows,
             links:hole.core_photos?[{label:'Core photographs and logging',url:hole.core_photos}]:[],
-            sections:[...models,...(history?.sections || []),{title:"Collar details",rows:collar}]};
+            sections:[...models,...(history?.sections || []),{title:"Collar details",rows:collar},...evidenceSections(hole)]};
     }
 
     function partRows(part) {
         const rows=[];
         for(const [key,label,unit] of [["volume_m3","Volume","m³"],["strike_length_m","Length","m"],["across_strike_width_m","Width","m"],
             ["vertical_extent_m","Height","m"],["depth_to_top_m","Top depth","m"],["depth_to_base_m","Base depth","m"],
-            ["strike_azimuth_deg","Strike","°"],["dip_deg","Dip","°"],["mean_inclination_deg","Magnetic inclination","°"],["mean_declination_deg","Magnetic declination","°"]]) {
+            ["strike_azimuth_deg","Geometric long-axis bearing","°"],["dip_deg","Geometric axis inclination","°"],["mean_inclination_deg","Magnetic inclination","°"],["mean_declination_deg","Magnetic declination","°"]]) {
             if(finite(part[key])) rows.push([label,number(part[key],1,unit)]);
         }
+        for(const key of ["centroid_basis","orientation_basis","orientation_basis_description"])if(part[key])rows.push([key.replaceAll('_',' '),String(part[key])]);
         return rows;
     }
     function vertexBounds(vertices) {
@@ -115,7 +130,7 @@ const SceneInspection = (() => {
         const location=[["CRS",`EPSG:${epsg}`],["DOI coverage",finite(body.doi_constrained_fraction)?number(body.doi_constrained_fraction*100,1,"%"):"Unknown"]];
         if(bounds)for(let a=0;a<3;a++)location.push([["Easting","Northing","Elevation"][a],`${number(bounds[a],1)}–${number(bounds[a+3],1)} m`]);
         return {title:(body.name || "Model body")+(part?` · Part ${part.part}`:""),subtitle:"Inversion body",rows,
-            sections:[{title:"Location and model",rows:location},...(part?[]:(body.parts || []).map(p=>({title:`Part ${p.part}`,rows:partRows(p)})))]};
+            sections:[{title:"Location and model",rows:location},...(part?[]:(body.parts || []).map(p=>({title:`Part ${p.part}`,rows:partRows(p)}))),...evidenceSections(body)]};
     }
     function featureDetails(overlay,feature,epsg) {
         if(feature.historical_hole)return drillDetails(feature.historical_hole,epsg);
@@ -150,7 +165,7 @@ const SceneInspection = (() => {
             location.push(["Easting",`${number(b[0])}–${number(b[2])} m`],["Northing",`${number(b[1])}–${number(b[3])} m`]);
         }
         return {title:feature.label || feature.attributes?.hole_id || overlay.name || "Mapped feature",subtitle:overlay.name || "Mapped feature",rows:rows.slice(0,8),
-            sections:[...(rows.length>8?[{title:"More values",rows:rows.slice(8)}]:[]),{title:"Location",rows:location}]};
+            sections:[...(rows.length>8?[{title:"More values",rows:rows.slice(8)}]:[]),{title:"Location",rows:location},...evidenceSections(overlay,attributes)]};
     }
 
     function decodeId(pixel) { return pixel[0] + pixel[1] * 256 + pixel[2] * 65536; }
@@ -172,14 +187,26 @@ const SceneInspection = (() => {
                 columns:[['sample_id','Sample'],['from_m','From m'],['to_m','To m'],['value',`Source value${channel.unit?' ('+channel.unit+')':''}`],['qualifier','Qualifier'],['method','Method'],['source','Source'],['source_sha256','Source SHA256'],['source_locator','Source locator'],['notes','Notes']],records:channel.intervals||[]}});
             return details;
         }, true));
-        overlayBufs.forEach(mesh => add(`overlay:${mesh.ov}:${mesh.ri}`, mesh, () => state().overlayVisible[mesh.ov], () => featureDetails(scene.overlays[mesh.ov], mesh.feature, scene.epsg), true));
         options.parts.forEach((part, i) => keys.set(`part:${i}`, {key: `part:${i}`, shown: () => state().visible[part.body], details: () => bodyDetails(scene.bodies[part.body], scene.epsg, part.p)}));
-        const intervalStart=entries.length;
+        const staticEntries=entries.slice(1),staticKeys=new Map(keys);
+        let overlayMeshes=overlayBufs.slice(),intervalItems=[];
+        function refreshEntries(){
+            // Overlay and log geometry have independent lifetimes. Rebuilding their
+            // registrations keeps picking IDs compact without discarding the other
+            // collection or taking ownership of buffers held by the scene renderer.
+            entries.length=1;entries[0]=null;for(const entry of staticEntries)entries.push(entry);
+            keys.clear();for(const [key,entry] of staticKeys)keys.set(key,entry);
+            for(const mesh of overlayMeshes)add(`overlay:${mesh.ov}:${mesh.ri}`,mesh,()=>state().overlayVisible[mesh.ov],()=>featureDetails(scene.overlays[mesh.ov],mesh.feature,scene.epsg),true);
+            for(const item of intervalItems)add(item.key,item.mesh,()=>state().showHoles,item.details,true);
+            revision=-1;
+            if(pinned){const replacement=keys.get(pinned.key);if(!replacement?.shown())clear();else{pinned=replacement;displayed=null;show(replacement);}}
+        }
+        function setOverlays(items){
+            overlayMeshes=items.slice();refreshEntries();
+        }
         function setIntervals(items){
-            for(const entry of entries.slice(intervalStart))keys.delete(entry.key);
-            entries.splice(intervalStart);
-            for(const item of items)add(item.key,item.mesh,()=>state().showHoles,item.details,true);
-            revision=-1;if(pinned?.key.startsWith('interval:')||pinned?.key.startsWith('point:'))clear();
+            if(pinned?.key.startsWith('interval:')||pinned?.key.startsWith('point:'))clear();
+            intervalItems=items.slice();refreshEntries();
         }
 
         function shader(type, source) {
@@ -330,7 +357,7 @@ const SceneInspection = (() => {
         window.addEventListener("keydown", event => { if (event.key === "Escape") clear(); });
         window.addEventListener("blur", () => { press = null; moved = false; });
         setIntervals(options.intervals || []);
-        return {inspect: key => { const entry = keys.get(key); if (entry?.shown()) show(entry); }, changed: () => { if (pinned && !pinned.shown()) clear(); }, pick, setIntervals};
+        return {inspect: key => { const entry = keys.get(key); if (entry?.shown()) show(entry); }, changed: () => { if (pinned && !pinned.shown()) clear(); }, pick, setIntervals, setOverlays};
     }
     function safeLink(value){
         if(typeof value!=='string'||!value.trim()||/[\x00-\x20\\]/.test(value))return null;

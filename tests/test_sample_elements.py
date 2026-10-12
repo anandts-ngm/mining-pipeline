@@ -28,8 +28,8 @@ def _results(rows):
     )
 
 
-def test_a_saturated_screen_gives_way_to_the_ore_grade_reassay():
-    """Copper that saturates the ICP is measured by the AAS, and that is the value to keep."""
+def test_a_saturated_screen_and_its_reassay_need_a_declared_method():
+    """Two methods are two measurands; which one a map shows is a declared choice, not a guess."""
 
     frame = _results(
         [
@@ -42,22 +42,24 @@ def test_a_saturated_screen_gives_way_to_the_ore_grade_reassay():
         ]
     )
     chosen = se.resolve_methods(frame).set_index(["sample_id", "element"])
-    assert chosen.loc[("A", "Cu"), "value_ppm"] == pytest.approx(10_100.0)
-    assert chosen.loc[("A", "Cu"), "method"] == "AAS43B"
+    assert ("A", "Cu") not in chosen.index
     assert chosen.loc[("B", "Cu"), "value_ppm"] == pytest.approx(37.4)
     assert chosen.loc[("B", "Cu"), "method"] == "IC40A"
 
+    declared = se.resolve_methods(frame, method_by_element={"Cu": "AAS43B"})
+    declared = declared.set_index(["sample_id", "element"])
+    assert declared.loc[("A", "Cu"), "value_ppm"] == pytest.approx(10_100.0)
+    assert ("B", "Cu") not in declared.index
 
-def test_a_censored_reading_never_wins_over_a_measured_one():
+
+def test_a_censored_reading_and_a_measured_one_by_another_method_are_unresolved():
     frame = _results(
         [
             ("A", "Au", "FAE303", 0.005, True, False, False),
             ("A", "Au", "FAA303", 12.5, False, False, False),
         ]
     )
-    chosen = se.resolve_methods(frame).set_index(["sample_id", "element"])
-    assert chosen.loc[("A", "Au"), "value_ppm"] == pytest.approx(12.5)
-    assert not bool(chosen.loc[("A", "Au"), "censored"])
+    assert se.resolve_methods(frame).empty
 
 
 def _population(element: str, background: float, spike: float, spiked: str):

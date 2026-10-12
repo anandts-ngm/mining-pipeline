@@ -5,13 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from mining_pipeline.core.datasets import raw_guard
+from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.ingestion import IngestFailure
-from mining_pipeline.core.geochemistry import assay_lab, qc_controls, rock_sampling
-from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
+from mining_pipeline.core.geochemistry import assay_lab, qc_controls, rock_sampling, sample_ids
+from mining_pipeline.core.qaqc import Decision, QAQCReport
 from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
-from mining_pipeline.products import pdf_map, qgis_project, report_docx
 
 if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
     import pandas as pd
@@ -43,17 +42,6 @@ class Phase07RockChipSampling(Phase):
     mode = "orchestrate"
     consumes_raw_archive = False
     input_numbers = [55, 60, 63, 64, 66, 67, 68]
-    software = "QField/QGIS, GPS/GNSS, SGS laboratory"
-    output_summary = "Sample register, QA/QC insertion log, lab submission, assay import"
-    custom_subfolders = [
-        "00_QGIS_QField_Master",
-        "01_Sample_Planning",
-        "02_RockChip_Channel_Float_Registers",
-        "03_QAQC_Insertion",
-        "04_Chain_of_Custody",
-        "05_Lab_Submission",
-        "06_Assay_Import_Preparation",
-    ]
     gate_condition = (
         "The sampling journal is registered with unique identifiers and coordinates, QA/QC "
         "insertion is accounted against the one-in-twenty rule, the laboratory submission "
@@ -63,17 +51,15 @@ class Phase07RockChipSampling(Phase):
     )
     required_products = (
         RequiredProduct("Sampling QGIS project", "00_QGIS_QField_Master/*.qgz"),
-        RequiredProduct("Sampling location map", "01_Sample_Planning/*.pdf"),
         RequiredProduct("Master sample register", "02_RockChip_Channel_Float_Registers/*.xlsx"),
         RequiredProduct("Sampling database", "02_RockChip_Channel_Float_Registers/*.gpkg"),
         RequiredProduct("QA/QC insertion log", "03_QAQC_Insertion/*.xlsx"),
-        RequiredProduct("Chain-of-custody register", "04_Chain_of_Custody/*.xlsx"),
         RequiredProduct("Laboratory submission register", "05_Lab_Submission/*.xlsx"),
         RequiredProduct("Assay import", "06_Assay_Import_Preparation/*.xlsx"),
     )
 
     def __init__(self) -> None:
-        self._notes: list[str] = []
+        super().__init__()
         self._journal_rows = 0
         self._georeferenced = 0
         self._duplicate_conflicts: list[str] = []
@@ -89,31 +75,26 @@ class Phase07RockChipSampling(Phase):
         self._foreign_certificates: list[str] = []
         self._channel_executed = False
         self._mode_counts: dict[str, int] = {}
-        self._submission_failures: list[IngestFailure] = []
         self._submission_candidates = 0
         self._submissions_parsed = 0
-        self._certificate_failures: list[IngestFailure] = []
         self._certificate_candidates = 0
         self._certificates_parsed = 0
+        self._certified: tuple[qc_controls.CertifiedValue, ...] = ()
+        self._crm: pd.DataFrame | None = None
 
-    def ingest_failures(self) -> tuple[IngestFailure, ...]:
-        return (*self._submission_failures, *self._certificate_failures)
+    def _failures(self, input_kind: str) -> list[IngestFailure]:
+        return [failure for failure in self._ingest_failures if failure.input_kind == input_kind]
 
     # -- run ------------------------------------------------------------------------------
 
-    def run(self, ctx: RunContext) -> PhaseResult:
-        result = PhaseResult(self.id, status="dry-run" if ctx.dry_run else "ok")
+    def execute(self, ctx: RunContext, result: PhaseResult) -> None:
         root = ctx.phase_dir(self.id)
-        if ctx.dry_run:
-            self._notes.append("dry run: no sampling record was opened.")
-            result.add_output(self._write_report(ctx, root))
-            result.log("dry-run Phase 07 paths and report shape created")
-            return result
 
         journal = self._read_journal(ctx)
         submission = self._read_submission(ctx, journal_ids=set(journal["sample_id"]))
         certificates = self._read_certificates(ctx, journal)
         photos = self._read_photos(ctx, journal)
+        self._crm = self._crm_assessment(ctx, journal, certificates)
 
         certificate_ids = {sample for cert in certificates for sample in cert.sample_ids}
         per_sample, extra, self._summary = rock_sampling.reconcile(
@@ -124,32 +105,37 @@ class Phase07RockChipSampling(Phase):
         points_path = self._write_sampling_gpkg(ctx, root, journal, per_sample)
         if points_path is not None:
             result.add_output(points_path)
-            result.add_output(self._write_qgis_project(ctx, root, points_path))
-        map_path = self._write_location_map(ctx, root, journal)
-        if map_path is not None:
-            result.add_output(map_path)
+            result.add_output(
+                self.write_geopackage_project(
+                    ctx,
+                    root
+                    / "00_QGIS_QField_Master"
+                    / f"{ctx.config.data_prefix}_Phase07_Verification_Sampling_Master.qgz",
+                    "Phase 07 Verification Sampling",
+                    ((points_path, "Sampling and QAQC"),),
+                )
+            )
         result.add_output(self._write_qaqc_workbook(ctx, root, journal, submission))
         result.add_output(self._write_submission_register(ctx, root, submission))
-        result.add_output(self._write_custody_register(ctx, root, submission))
         result.add_output(self._write_assay_import(ctx, root, certificates, per_sample, extra))
-        result.add_output(self._write_report(ctx, root))
-        return result
-
-    def _write_qgis_project(self, ctx: RunContext, root: Path, package: Path) -> Path:
-        path = (
-            root
-            / "00_QGIS_QField_Master"
-            / f"{ctx.config.data_prefix}_Phase07_Verification_Sampling_Master.qgz"
-        )
-        layers, extent = qgis_project.layers_from_geopackages(
-            path, ((package, "Sampling and QAQC"),)
-        )
-        return qgis_project.write_layered_qgz(
-            path,
-            epsg=ctx.config.target_epsg,
-            title=f"{ctx.config.project.name} Phase 07 Verification Sampling",
-            layers=layers,
-            initial_extent=extent,
+        result.facts.update(
+            {
+                "journal_samples": self._journal_rows,
+                "georeferenced_samples": self._georeferenced,
+                "reconciliation": dict(self._summary),
+                "sampling_modes": dict(self._mode_counts),
+                "journal_controls": dict(self._journal_controls),
+                "submission_controls": dict(self._submission_controls),
+                "photographs": self._photos_total,
+                "matched_photographs": self._photos_matched,
+                "samples_with_photos": self._samples_with_photos,
+                "certificates": list(self._certificates),
+                "foreign_certificates": list(self._foreign_certificates),
+                "notes": list(self._notes),
+                "limitations": [
+                    "Certificate coverage describes imported records and matched identifiers. Signed custody authority is not assessed; no generated approval or blank handover form establishes it."
+                ],
+            }
         )
 
     # -- readers --------------------------------------------------------------------------
@@ -203,7 +189,7 @@ class Phase07RockChipSampling(Phase):
         )
         unique_candidates: dict[str, Path] = {}
         for path in candidates:
-            digest = raw_guard.compute_sha256(path)
+            digest = sha256_file(path)
             if digest in unique_candidates:
                 self._notes.append(
                     f"laboratory submission copy collapsed: {path} is byte-identical to "
@@ -230,7 +216,7 @@ class Phase07RockChipSampling(Phase):
                     stage="parse",
                     error=exc,
                 )
-                self._submission_failures.append(failure)
+                self._ingest_failures.append(failure)
                 self._notes.append(f"configured input failed: {failure.note()}")
                 continue
             frame["source_workbook"] = path.name
@@ -240,7 +226,7 @@ class Phase07RockChipSampling(Phase):
             raise Phase07DataError(
                 f"none of {len(candidates)} configured laboratory submission workbook(s) "
                 "could be parsed: "
-                + "; ".join(failure.note() for failure in self._submission_failures[:6])
+                + "; ".join(failure.note() for failure in self._failures("lab_submission")[:6])
             )
         submission = pd.concat(frames, ignore_index=True, sort=False)
         if journal_ids is not None:
@@ -278,59 +264,43 @@ class Phase07RockChipSampling(Phase):
         return submission
 
     def _read_certificates(self, ctx: RunContext, journal) -> list:
-        roots = [
-            root
-            for root in (ctx.config.phase07_geochem_root, *ctx.config.phase07_lab_roots)
-            if root is not None and Path(root).is_dir()
-        ]
-        if not roots:
-            return []
-        journal_ids = set(journal["sample_id"])
-        kept = []
-        # The same certificate may be archived under more than one root; byte-different copies
-        # of one name are a laboratory revision and resolve to the latest-reported copy, with
-        # every superseded copy recorded rather than silently ordered away.
-        found = [
-            path
-            for root in roots
-            for path in sorted(Path(root).rglob("*"))
-            if path.is_file() and assay_lab.is_sgs_certificate_path(path)
-        ]
-        candidates, superseded = assay_lab.reconcile_certificate_copies(found)
-        self._superseded_certificates.extend(superseded)
-        for finding in superseded:
-            self._notes.append(f"certificate copy superseded: {finding}")
-        self._certificate_candidates = len(candidates)
-        for path in candidates:
-            try:
-                certificate = assay_lab.read_sgs_certificate(path)
-            except Exception as exc:  # noqa: BLE001 - account for the bad file and keep good ones
-                failure = IngestFailure.from_exception(
-                    path,
-                    input_kind="sgs_certificate",
-                    stage="parse",
-                    error=exc,
-                )
-                self._certificate_failures.append(failure)
-                self._notes.append(f"configured input failed: {failure.note()}")
-                continue
-            self._certificates_parsed += 1
-            matched = sum(
-                1 for sample in certificate.sample_ids if _normalised(sample) in journal_ids
-            )
-            if matched:
-                kept.append(certificate)
-                self._certificates.append(f"{certificate.job} ({matched} sample(s))")
-            else:
-                # A certificate whose samples belong to another campaign (the SS soil series
-                # shares the folder) is not this phase's assay data.
-                self._foreign_certificates.append(certificate.job)
-        if candidates and not self._certificates_parsed:
-            raise Phase07DataError(
-                f"none of {len(candidates)} configured SGS certificate candidate(s) could be "
-                "parsed: " + "; ".join(failure.note() for failure in self._certificate_failures[:6])
-            )
-        return kept
+        survey = assay_lab.survey_certificates(
+            (ctx.config.phase07_geochem_root, *ctx.config.phase07_lab_roots),
+            set(journal["sample_id"]),
+        )
+        harvest = survey.harvest
+        self._superseded_certificates.extend(harvest.superseded)
+        self._notes.extend(harvest.notes())
+        self._ingest_failures.extend(harvest.ingest_failures)
+        self._certificate_candidates = len(harvest.candidates)
+        self._certificates_parsed = len(harvest.certificates)
+        try:
+            survey.require_parsed()
+        except assay_lab.AssayLabError as exc:
+            raise Phase07DataError(str(exc)) from exc
+        # A certificate whose samples belong to another campaign (the SS soil series shares the
+        # folder) is not this phase's assay data. Every matched job is imported as delivered,
+        # including a job that only revisits a few rock samples.
+        self._foreign_certificates.extend(certificate.job for certificate in survey.foreign)
+        self._certificates.extend(f"{c.job} ({count} sample(s))" for c, count in survey.matched)
+        return [certificate for certificate, _count in survey.matched]
+
+    def _crm_assessment(self, ctx: RunContext, journal, certificates):
+        """Laboratory CRM recovery for the journal's declared standards."""
+
+        import pandas as pd
+
+        source = qc_controls.journal_certified_values(ctx.config.phase07_journal_root)
+        self._notes.extend(source.notes())
+        self._ingest_failures.extend(source.ingest_failures)
+        self._certified = source.values
+        if not certificates:
+            return None
+        controls = journal.loc[journal["control_kind"].eq("crm"), ["sample_id", "qa_qc"]]
+        results = pd.concat([c.results for c in certificates], ignore_index=True, sort=False)
+        return qc_controls.laboratory_crm_assessment(
+            controls.rename(columns={"qa_qc": "code"}), results, source.values
+        )
 
     def _read_photos(self, ctx: RunContext, journal):
         import pandas as pd
@@ -417,46 +387,11 @@ class Phase07RockChipSampling(Phase):
             vector_io.write_layer(frame[controls], path, layer="qaqc_sample_point", mode="a")
         return path
 
-    def _write_location_map(self, ctx: RunContext, root: Path, journal) -> Path | None:
-        from shapely.geometry import Point
-
-        located = journal[journal["easting"].notna() & journal["northing"].notna()]
-        if located.empty:
-            return None
-        points = tuple(
-            Point(float(x), float(y))
-            for x, y in zip(located["easting"], located["northing"], strict=True)
-        )
-        return pdf_map.write_map_pdf(
-            root / "01_Sample_Planning" / f"{ctx.config.register_prefix}_Sample_Location_Map.pdf",
-            title="Phase 7 Sample Locations",
-            subtitle=(
-                f"{len(points)} georeferenced sample(s) of {self._journal_rows} registered; "
-                "configured sampling journal"
-            ),
-            crs_label=ctx.config.crs.target_authority,
-            run_id=ctx.run_id,
-            layers=(
-                pdf_map.MapLayer(
-                    name="Registered journal samples",
-                    geometries=points,
-                    stroke=(0.75, 0.15, 0.1),
-                    line_width=1.2,
-                ),
-            ),
-            notes=(
-                "Machine plot of the registered sampling journal. The plot does not establish "
-                "the completeness of channel intervals or other field acquisitions.",
-            ),
-            footer=f"{ctx.config.project.project_code} {ctx.config.project.name}",
-        )
-
     def _write_qaqc_workbook(self, ctx: RunContext, root: Path, journal, submission) -> Path:
         import pandas as pd
 
         path = root / "03_QAQC_Insertion" / f"{ctx.config.register_prefix}_QAQC_Insertion_Log.xlsx"
         path.parent.mkdir(parents=True, exist_ok=True)
-        certified = self._certified_values(ctx)
         with pd.ExcelWriter(path) as workbook:
             if self._insertion is not None:
                 self._insertion.to_excel(workbook, sheet_name="insertion_rates", index=False)
@@ -465,23 +400,12 @@ class Phase07RockChipSampling(Phase):
             journal[~qc_controls.routine_mask(journal["control_kind"])].to_excel(
                 workbook, sheet_name="journal_controls", index=False
             )
-            pd.DataFrame([record.__dict__ for record in certified]).to_excel(
+            pd.DataFrame([record.__dict__ for record in self._certified]).to_excel(
                 workbook, sheet_name="certified_values", index=False
             )
+            if self._crm is not None:
+                self._crm.to_excel(workbook, sheet_name="lab_crm_recovery", index=False)
         return path
-
-    def _certified_values(self, ctx: RunContext):
-        source = ctx.config.phase07_journal_root
-        if source is None:
-            return ()
-        if Path(source).suffix.casefold() not in {".xls", ".xlsm", ".xlsx"}:
-            self._notes.append("certified CRM values were not supplied in the compiled CSV journal")
-            return ()
-        try:
-            return qc_controls.read_certified_values(source)
-        except Exception as exc:  # noqa: BLE001 - certificates absent is a reportable gap
-            self._notes.append(f"certified values unavailable: {exc}")
-            return ()
 
     def _write_submission_register(self, ctx: RunContext, root: Path, submission) -> Path:
         import pandas as pd
@@ -509,43 +433,6 @@ class Phase07RockChipSampling(Phase):
                 batches.to_excel(workbook, sheet_name="batches", index=False)
         return path
 
-    def _write_custody_register(self, ctx: RunContext, root: Path, submission) -> Path:
-        import pandas as pd
-
-        path = (
-            root
-            / "04_Chain_of_Custody"
-            / f"{ctx.config.register_prefix}_Chain_of_Custody_Register.xlsx"
-        )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        columns = [
-            "batch_id",
-            "sample_count",
-            "collector",
-            "packed_by",
-            "checked_by",
-            "delivered_by",
-            "received_by",
-            "handover_date_time",
-            "seal_number",
-        ]
-        rows = []
-        if len(submission) and "batch" in submission.columns:
-            for batch, group in submission.groupby(submission["batch"].fillna("unbatched")):
-                rows.append(
-                    {
-                        "batch_id": batch,
-                        "sample_count": len(group),
-                        **dict.fromkeys(columns[2:], None),
-                    }
-                )
-        pd.DataFrame(rows, columns=columns).to_excel(path, sheet_name="custody", index=False)
-        self._notes.append(
-            "The generated custody register lists imported submission batches with unverified "
-            "handover fields. Signed source custody records are not assessed by this phase."
-        )
-        return path
-
     def _write_assay_import(
         self, ctx: RunContext, root: Path, certificates, per_sample, extra
     ) -> Path:
@@ -562,7 +449,7 @@ class Phase07RockChipSampling(Phase):
             for record in tidy.itertuples():
                 rows.append(
                     {
-                        "sample_id": _normalised(str(record.sample_id)),
+                        "sample_id": sample_ids.normalise(str(record.sample_id)),
                         "batch_id": certificate.batch,
                         "lab_certificate": certificate.job,
                         "analyte": record.analyte,
@@ -587,90 +474,9 @@ class Phase07RockChipSampling(Phase):
             ).to_excel(workbook, sheet_name="ingest_failures", index=False)
         return path
 
-    def _write_report(self, ctx: RunContext, root: Path) -> Path:
-        summary = self._summary or {}
-        traceability = report_docx.Bullets(
-            (
-                f"journal samples registered: {self._journal_rows}",
-                f"georeferenced: {self._georeferenced}",
-                f"declared to the laboratory: {summary.get('submitted', 0)}",
-                f"with a delivered certificate: {summary.get('with_certificate', 0)}",
-                f"submission rows not exactly matched to the rock/channel journal: "
-                f"{summary.get('extra_in_submission', 0)}",
-                f"photographs on disk: {self._photos_total}, matched to a sample: "
-                f"{self._photos_matched} ({self._samples_with_photos} sample(s))",
-            )
-        )
-        gaps = report_docx.Bullets(
-            (
-                "Sampling modes in the imported journal: "
-                + (
-                    ", ".join(
-                        f"{mode}: {count}" for mode, count in sorted(self._mode_counts.items())
-                    )
-                    or "not assessed in this run"
-                )
-                + ". The source register retains the mode of every record.",
-                "Channel interval rows are retained where recorded. An empty interval worksheet "
-                "is a schema, not evidence of archive-wide acquisition absence.",
-                "Signed chain-of-custody records are not assessed by this phase. The generated "
-                "custody register has unverified handover fields; it does not establish "
-                "whether authoritative records exist elsewhere.",
-                "Certificate coverage reflects successfully imported files and matched sample "
-                "identifiers above. Unmatched or failed configured inputs remain in the notes "
-                "and ingest-failure register; no unprovided certificate is presumed missing.",
-            )
-        )
-        controls = report_docx.Paragraph(
-            "QA/QC insertion, declared to the laboratory: "
-            + (
-                ", ".join(
-                    f"{kind} {count}" for kind, count in sorted(self._submission_controls.items())
-                )
-                or "none"
-            )
-            + ". Inline journal controls: "
-            + (
-                ", ".join(
-                    f"{kind} {count}" for kind, count in sorted(self._journal_controls.items())
-                )
-                or "none"
-            )
-            + "."
-        )
-        certificates = report_docx.Paragraph(
-            "Certificates imported: "
-            + (", ".join(self._certificates) or "none")
-            + (
-                f". Certificates in the folder belonging to another campaign: "
-                f"{', '.join(self._foreign_certificates)}."
-                if self._foreign_certificates
-                else "."
-            )
-        )
-        report = report_docx.Report(
-            title="Phase 7 Sampling QA/QC Report",
-            subtitle=(
-                f"Project: {ctx.config.project.project_code} / {ctx.config.project.name}  |  "
-                f"Licence: {ctx.config.project.license_code}  |  run {ctx.run_id}",
-            ),
-            sections=(
-                report_docx.Section("Traceability", (traceability,)),
-                report_docx.Section("QA/QC controls", (controls,)),
-                report_docx.Section("Laboratory certificates", (certificates,)),
-                report_docx.Section("Acquisition scope and limitations", (gaps,)),
-                report_docx.Section("Notes", (report_docx.Bullets(tuple(self._notes)),)),
-            ),
-        )
-        return report_docx.write_report(
-            report,
-            root / "03_QAQC_Insertion" / f"{ctx.config.data_prefix}_Sampling_QAQC_Report_v01.docx",
-        )
-
     # -- qaqc -----------------------------------------------------------------------------
 
-    def qaqc(self, ctx: RunContext) -> QAQCReport:
-        report = new_report(self.id, self.name)
+    def assess(self, ctx: RunContext, report: QAQCReport) -> None:
         summary = self._summary or {}
         report.add(
             "Sampling journal registered",
@@ -747,7 +553,7 @@ class Phase07RockChipSampling(Phase):
                 or not (submitted or extra_in_submission or self._certificates)
                 else (
                     Decision.FAIL
-                    if self._submission_failures or extra_in_submission or not submitted
+                    if self._failures("lab_submission") or extra_in_submission or not submitted
                     else Decision.PASS
                     if submitted == self._journal_rows
                     else Decision.PENDING
@@ -775,11 +581,11 @@ class Phase07RockChipSampling(Phase):
         report.add(
             "Configured submission workbooks accounted",
             "Every selected laboratory submission workbook is parsed into the combined register.",
-            decision=Decision.PENDING if self._submission_failures else Decision.PASS,
+            decision=Decision.PENDING if self._failures("lab_submission") else Decision.PASS,
             note=(
                 f"DATA GAP: {self._submissions_parsed} of {self._submission_candidates} parsed; "
-                + "; ".join(failure.note() for failure in self._submission_failures[:6])
-                if self._submission_failures
+                + "; ".join(failure.note() for failure in self._failures("lab_submission")[:6])
+                if self._failures("lab_submission")
                 else (
                     f"{self._submissions_parsed} of {self._submission_candidates} parsed."
                     if self._submission_candidates
@@ -790,12 +596,12 @@ class Phase07RockChipSampling(Phase):
         report.add(
             "Configured SGS certificate failures accounted",
             "Every SGS certificate parses or is retained as a data gap before campaign matching.",
-            decision=Decision.PENDING if self._certificate_failures else Decision.PASS,
+            decision=Decision.PENDING if self._failures("sgs_certificate") else Decision.PASS,
             note=(
                 f"DATA GAP: {self._certificates_parsed} of "
                 f"{self._certificate_candidates} parsed; "
-                + "; ".join(failure.note() for failure in self._certificate_failures[:6])
-                if self._certificate_failures
+                + "; ".join(failure.note() for failure in self._failures("sgs_certificate")[:6])
+                if self._failures("sgs_certificate")
                 else (
                     f"{self._certificates_parsed} of {self._certificate_candidates} parsed."
                     if self._certificate_candidates
@@ -803,13 +609,12 @@ class Phase07RockChipSampling(Phase):
                 )
             ),
         )
-        return report
-
-
-def _normalised(value: str) -> str:
-    from mining_pipeline.core.geochemistry import sample_ids
-
-    return sample_ids.normalise(value)
+        report.add(
+            "Laboratory CRM recovery assessed",
+            "Certified standards measured by the laboratory are judged against certificates.",
+            decision=qc_controls.crm_decision(self._crm),
+            note=qc_controls.crm_note(self._crm, self._failures("certified_values")),
+        )
 
 
 def _duplicate_ids_at_distinct_places(journal) -> list[str]:

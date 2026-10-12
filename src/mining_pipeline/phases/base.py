@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,18 +12,18 @@ from typing import Literal
 
 from mining_pipeline.config import InputRecord, ProjectConfig
 from mining_pipeline.core.datasets import naming, paths
-from mining_pipeline.core.datasets.ingestion import IngestFailure
-from mining_pipeline.core.datasets.run_artifacts import RunOutputArtifact
-from mining_pipeline.core.execution_policy import ExecutionMode
-from mining_pipeline.core.gates import GateDecision, evaluate_gate
-from mining_pipeline.core.qaqc import Decision, QAQCReport
-from mining_pipeline.engine.storage.evidence_manifest import (
+from mining_pipeline.core.datasets.evidence import (
     EvidenceExecutionMode,
     EvidenceRole,
     PhaseEvidenceProduct,
     ResolvedEvidence,
 )
-from mining_pipeline.engine.storage.run_storage import RunStorageError
+from mining_pipeline.core.datasets.ingestion import IngestFailure
+from mining_pipeline.core.datasets.run_artifacts import RunOutputArtifact
+from mining_pipeline.core.datasets.run_records import RunStorageError
+from mining_pipeline.core.execution_policy import ExecutionMode
+from mining_pipeline.core.gates import GateDecision, evaluate_gate
+from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
 
 Mode = Literal["build", "orchestrate"]
 
@@ -59,6 +58,10 @@ class RunContext:
     )
     execution_modes: dict[str, ExecutionMode] = field(default_factory=dict)
     step_seconds: dict[str, float] = field(default_factory=dict)
+    phase_records: dict[str, dict[str, object]] = field(default_factory=dict)
+    #: Registered raw filenames a scoped DataGapAcknowledgement declares absent, mapped to the
+    #: authorization that is the recorded basis for treating each absence as a known gap.
+    acknowledged_raw_gaps: dict[str, str] = field(default_factory=dict)
 
     # ---- profiling -------------------------------------------------------- #
 
@@ -253,6 +256,7 @@ class PhaseResult:
     #: Outputs to register as evidence once the phase seals. Declared here rather than as a class
     #: attribute because output filenames carry the area's prefix and are only known at run time.
     evidence_products: list[PhaseEvidenceProduct] = field(default_factory=list)
+    facts: dict[str, object] = field(default_factory=dict)
 
     def add_output(self, path: Path) -> None:
         self.outputs.append(Path(path))
@@ -261,12 +265,12 @@ class PhaseResult:
         self.messages.append(message)
 
 
-class Phase(ABC):
+class Phase:
     """Base class for every workflow phase.
 
-    Subclasses set the class attributes and implement :meth:`run` and
-    :meth:`qaqc`. ``prepare`` (folder creation) and ``gate`` have sensible
-    defaults but may be overridden.
+    Subclasses set the class attributes and implement :meth:`execute` (the real run) and
+    :meth:`assess` (its QA/QC items); :meth:`run` and :meth:`qaqc` own the dry-run plan that is
+    the same for every phase. A phase may still override ``run``/``qaqc`` whole.
     """
 
     id: str = ""
@@ -280,20 +284,15 @@ class Phase(ABC):
     consumes_raw_archive: bool = True
     #: Methodology decision-gate / next-phase condition text.
     gate_condition: str = ""
-    #: Override the standard subfolder set if the methodology specifies a custom tree.
-    custom_subfolders: list[str] | None = None
     required_products: tuple[RequiredProduct, ...] = ()
-    non_overridable_qaqc_items: frozenset[str] = frozenset()
+
+    def __init__(self) -> None:
+        self._notes: list[str] = []
+        self._gaps: list[str] = []
+        self._ingest_failures: list[IngestFailure] = []
+        self._sources: list[dict[str, str]] = []
 
     # ---- lifecycle -------------------------------------------------------- #
-
-    @property
-    def subfolders(self) -> list[str]:
-        return (
-            self.custom_subfolders
-            if self.custom_subfolders is not None
-            else paths.subfolders_for(self.id)
-        )
 
     def pending_notes(self) -> tuple[str, ...]:
         """Notes a phase collected in ``self._notes`` during :meth:`run`.
@@ -318,36 +317,54 @@ class Phase(ABC):
         )
 
     def prepare(self, ctx: RunContext) -> None:
-        """Create the phase's folder tree. Safe to call repeatedly."""
-        phase_root = ctx.phase_dir(self.id)
-        phase_root.mkdir(parents=True, exist_ok=True)
-        for subfolder in self.subfolders:
-            (phase_root / subfolder).mkdir(parents=True, exist_ok=True)
+        """Create the phase's own directory. Safe to call repeatedly.
 
-    @abstractmethod
+        Subfolders are not pre-created: every writer creates the parent of the file it writes,
+        so a delivered phase holds only folders that carry a product.
+        """
+
+        ctx.phase_dir(self.id).mkdir(parents=True, exist_ok=True)
+
     def run(self, ctx: RunContext) -> PhaseResult:
-        """Do the phase's work (or emit templates/empties in dry-run)."""
-        raise NotImplementedError
+        """Process scientific inputs, or describe the plan without producing data in dry-run."""
 
-    @abstractmethod
+        result = PhaseResult(self.id, status="dry-run" if ctx.dry_run else "ok")
+        if ctx.dry_run:
+            result.log(
+                f"Planned Phase {self.id}; no inputs processed or scientific products written."
+            )
+            return result
+        self.execute(ctx, result)
+        return result
+
+    def execute(self, ctx: RunContext, result: PhaseResult) -> None:
+        """Process the scientific inputs of a real (not dry) run into ``result``."""
+
+        raise NotImplementedError(f"Phase {self.id} does not implement execute()")
+
     def qaqc(self, ctx: RunContext) -> QAQCReport:
         """Run/record acceptance checks and return the QA/QC report."""
-        raise NotImplementedError
+
+        report = new_report(self.id, self.name)
+        if ctx.dry_run:
+            report.add(
+                "Dry-run plan",
+                "No scientific inputs processed or outputs generated.",
+                decision=Decision.NA,
+            )
+            return report
+        self.assess(ctx, report)
+        return report
+
+    def assess(self, ctx: RunContext, report: QAQCReport) -> None:
+        """Add the acceptance checks of a real (not dry) run to ``report``."""
+
+        raise NotImplementedError(f"Phase {self.id} does not implement assess()")
 
     def gate(self, qaqc: QAQCReport, ctx: RunContext) -> GateDecision:
         """Evaluate the decision gate from the QA/QC report."""
         self.apply_product_contract(qaqc, ctx)
-        protected = self.non_overridable_qaqc_items | {
-            f"Required product: {requirement.label}" for requirement in self.required_products
-        }
-        protected_failure = any(
-            item.item in protected and item.decision is Decision.FAIL for item in qaqc.items
-        )
-        return evaluate_gate(
-            qaqc,
-            condition=self.gate_condition,
-            override=ctx.override and not protected_failure,
-        )
+        return evaluate_gate(qaqc, condition=self.gate_condition)
 
     def apply_product_contract(self, report: QAQCReport, ctx: RunContext) -> QAQCReport:
         """Add or refresh checks for required phase files."""
@@ -458,7 +475,23 @@ class Phase(ABC):
     def ingest_failures(self) -> tuple[IngestFailure, ...]:
         """Return configured input candidates that the phase could not consume."""
 
-        return ()
+        return tuple(getattr(self, "_ingest_failures", ()))
+
+    def write_geopackage_project(
+        self, ctx: RunContext, path: Path, title: str, packages: Iterable[tuple[Path, str]]
+    ) -> Path:
+        """A QGIS project over the phase's GeoPackages, each package under its own label."""
+
+        from mining_pipeline.products import qgis_project
+
+        layers, extent = qgis_project.layers_from_geopackages(path, tuple(packages))
+        return qgis_project.write_layered_qgz(
+            path,
+            epsg=ctx.config.target_epsg,
+            title=f"{ctx.config.project.name} {title}",
+            layers=layers,
+            initial_extent=extent,
+        )
 
     def finalize_after_qaqc(
         self,
@@ -490,67 +523,28 @@ class Phase(ABC):
         return f"<Phase {self.id} {self.name!r} mode={self.mode}>"
 
 
-class StubPhase(Phase):
-    """A not-yet-built phase.
+#: The layer name a phase project gives the drone terrain model. Phase 11 finds the terrain
+#: Phase 10 used by this name, and QGIS drapes its 3D view on the layer it names.
+DRONE_DTM_LAYER = "Drone DTM"
 
-    Participates in ``--dry-run`` (creates its folders and a method/status note)
-    but raises a clear ``NotImplementedError`` on a real run. Subclasses set the
-    class attributes; they need not implement :meth:`run` / :meth:`qaqc`.
-    """
 
-    consumes_raw_archive = False
-    #: Main software/equipment referenced by the methodology for this phase.
-    software: str = ""
-    #: One-line summary of the phase's main output package.
-    output_summary: str = ""
+def drone_dtm_layer(
+    project_path: Path, terrain: Path, *, group: str = "Terrain and 3D", visible: bool = True
+):
+    """The drone terrain model as a layer of the project at ``project_path``."""
 
-    def run(self, ctx: RunContext) -> PhaseResult:
-        if not ctx.dry_run:
-            raise NotImplementedError(f"Phase {self.id} — build pending ({self.mode})")
-        result = PhaseResult(self.id, status="dry-run")
-        note = self._write_method_note(ctx)
-        result.add_output(note)
-        result.log(f"stub ({self.mode}): folders + method note created (dry-run)")
-        return result
+    import os
 
-    def qaqc(self, ctx: RunContext) -> QAQCReport:
-        from mining_pipeline.core.qaqc import Decision, new_report
+    from mining_pipeline.core.terrain import drone_survey
+    from mining_pipeline.products import qgis_project
 
-        report = new_report(self.id, self.name)
-        report.add(
-            "Phase scaffolding created",
-            "Folders and method/status note present (dry-run).",
-            decision=Decision.PASS if ctx.dry_run else Decision.PENDING,
-            note=f"Phase {self.id} is a {self.mode} stub — implementation pending.",
-        )
-        return report
-
-    def _write_method_note(self, ctx: RunContext) -> Path:
-        admin = self.subfolders[0] if self.subfolders else "00_Admin_and_Method"
-        target = ctx.phase_dir(self.id) / admin
-        target.mkdir(parents=True, exist_ok=True)
-        path = (
-            target
-            / f"{ctx.config.project.project_code}_{ctx.config.project.name}_Phase{self.id}_Method_and_Status.md"
-        )
-        nums = ", ".join(map(str, self.input_numbers)) if self.input_numbers else "(derived/none)"
-        path.write_text(
-            "\n".join(
-                [
-                    f"# Phase {self.id} — {self.name}",
-                    "",
-                    f"- **Mode:** {self.mode}",
-                    "- **Status:** build pending (stub)",
-                    f"- **Raw input numbers:** {nums}",
-                    f"- **Main software / equipment:** {self.software or 'TBD'}",
-                    f"- **Main output package:** {self.output_summary or 'TBD'}",
-                    f"- **Decision gate / next-phase condition:** {self.gate_condition or 'TBD'}",
-                    "",
-                    "This phase is registered but not yet implemented. Running it outside "
-                    "`--dry-run` raises `NotImplementedError`.",
-                    "",
-                ]
-            ),
-            encoding="utf-8",
-        )
-        return path
+    minimum, maximum = drone_survey.display_range(terrain)
+    return qgis_project.QgzLayer(
+        DRONE_DTM_LAYER,
+        os.path.relpath(terrain, project_path.parent).replace("\\", "/"),
+        "Raster",
+        visible=visible,
+        group=group,
+        provider="gdal",
+        raster_style=qgis_project.pseudocolor_style(minimum, maximum, ramp="terrain"),
+    )

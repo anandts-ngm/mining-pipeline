@@ -3,7 +3,7 @@
   "epsg": 32649,
   "equipment": "../equipment/bright_core.json",
   "boundary": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/01_Boundary/01_Nergui_Undur_License/Nergui_undur.shp",
-  "terrain": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/02_Topography/01_ALOS_PALSAR_DEM_12_5m/Alos_Palsar_DEM_12.5m.tif",
+  "terrain": "C:/MINING_PIPELINE_OUTPUTS/nergui_undur/terrain_defaults_20261012/02_Phase_2_Remote_Sensing_Preprocessing/04_Terrain/03_Reproject_Clip/XV023099_Nergui_Undur_gedtm_rf_m_Nergui_licence_plus_5km_v1.1_Input90_Clip5km_EPSG32649_v01.tif",
   "source_roots": [
     "C:\\MINING_PIPELINE_INPUTS\\nergui_undur\\1. Geological Data Acquisition\\4. Geochemistry",
     "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.2 IP & Resistivity/01. Raw Data Collection",
@@ -353,7 +353,6 @@
     "Zuun proposals use exploration geophysics. Local geochemical support is evaluated within 200 m, not extrapolated from other licence areas.",
     "IP selection requires DC and conditional IP DOI <=0.4, upper 75% sensitivity and proximity within 100 m of an acquired line. DOI measures reference-model dependence, not spatial resolution.",
     "Magnetic MVI has no vector DOI; sensitivity and acquisition-footprint filters constrain its use. Scalar and vector models are alternative views, not independent confirmations.",
-    "Magnetic elevations shifted -26 m to undo the magnetic campaign GPS/DEM alignment and share the new IP DEM reference. This is an empirical reference alignment, not a surveyed vertical datum.",
     "IP 3D core cells are 50 m. Model-cell discretisation, line gaps, assumed remote electrodes and non-uniqueness limit collar/target precision. Metre-rounded collars are design coordinates only.",
     "L5 section DC reference fits did not establish section DC DOI; the joint 3D DOI comparisons did converge. The joint volume is used for planning.",
     "Sparse IP is a separate comparison, not an independent survey; profiles retain its values for review. Sparse-model DOI is not estimated.",
@@ -363,7 +362,9 @@
     "No grade, ore tonnage, true mineralised width or economic viability is inferred. Use initial core logging, assays and downhole surveys to revise reserve holes.",
     "The isolated two-line MAG-B03 acquisition is mapped but has too few lines for a 3-D magnetic inversion. No subsurface target is inferred there from unmodelled space.",
     "The refreshed merged magnetic block uses 95.4 m observation averages with 25 m mesh cells. Mesh cell size is not resolving power or collar accuracy.",
-    "The refreshed magnetic MVI fits well below the assumed 2 nT error floor (normalized RMS 0.146). This can reflect conservative error estimates or overfitting; it is not evidence of a uniquely resolved body. The scalar comparison has normalized RMS 0.536."
+    "The refreshed magnetic MVI fits well below the assumed 2 nT error floor (normalized RMS 0.146). This can reflect conservative error estimates or overfitting; it is not evidence of a uniquely resolved body. The scalar comparison has normalized RMS 0.536.",
+    "Terrain uses declared GEDTM30 v1.1 estimated ground in EGM2008, with Copernicus GLO-30 DSM retained separately. Nominal 30 m support is not surveyed collar elevation accuracy.",
+    "Legacy IP/magnetic volumes and their empirical elevation shifts were built against a different terrain reference. Reprocess and reconcile their vertical support against the new declared terrain before issuing new drill proposals; archived numerical results are not automatically promoted."
   ],
   "magnetic_campaign_manifest": "C:/MINING_PIPELINE_WORK/nergui_undur/trials/phase11_magnetics/zuun_20260921/deliverables/XV023099_Nergui_Undur_Phase11_Magnetic_Campaign_Manifest_v01.json",
   "context_rasters": [

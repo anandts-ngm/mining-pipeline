@@ -11,7 +11,7 @@ import pytest
 from shapely.geometry import LineString, Point, Polygon
 
 from mining_pipeline.core.spatial import vector_io
-from mining_pipeline.products import color_ramps
+from mining_pipeline.products import color_ramps, qgis_project
 
 
 def _attr(element, name: str) -> str:
@@ -50,11 +50,11 @@ def test_a_layer_written_without_a_style_carries_none(tmp_path):
 
 def test_a_style_travels_with_the_layer(tmp_path):
     frame = _lines()
-    path = vector_io.write_layer(
+    path = qgis_project.write_styled_layer(
         frame,
         tmp_path / "styled.gpkg",
         "contours",
-        style=vector_io.value_style(frame, "anomaly_nt"),
+        style=qgis_project.value_style(frame, "anomaly_nt"),
     )
     with sqlite3.connect(path) as connection:
         row = connection.execute(
@@ -66,8 +66,8 @@ def test_a_style_travels_with_the_layer(tmp_path):
 
 
 def test_geometry_decides_the_symbol_kind(tmp_path):
-    line_doc = vector_io.value_style(_lines(), "anomaly_nt")
-    point_doc = vector_io.value_style(_points(), "residual_nt")
+    line_doc = qgis_project.value_style(_lines(), "anomaly_nt")
+    point_doc = qgis_project.value_style(_points(), "residual_nt")
     assert "SimpleLine" in line_doc and "SimpleMarker" not in line_doc
     assert "SimpleMarker" in point_doc and "SimpleLine" not in point_doc
     assert "<layerGeometryType>1</layerGeometryType>" in line_doc
@@ -78,7 +78,7 @@ def test_a_signed_quantity_gets_a_diverging_ramp_centred_on_zero():
     """A polarity map with its break off zero invents a boundary that is not there."""
 
     frame = _points()
-    document = vector_io.value_style(frame, "residual_nt", role="signed")
+    document = qgis_project.value_style(frame, "residual_nt", role="signed")
     root = ET.fromstring(document.split("\n", 1)[-1])
     renderer = root.find("renderer-v2")
     assert renderer is not None
@@ -96,7 +96,7 @@ def test_a_signed_quantity_gets_a_diverging_ramp_centred_on_zero():
 
 def test_an_explicit_stretch_wins_so_vector_and_raster_agree():
     frame = _lines()
-    document = vector_io.value_style(frame, "anomaly_nt", minimum=-214.0, maximum=951.0)
+    document = qgis_project.value_style(frame, "anomaly_nt", minimum=-214.0, maximum=951.0)
     root = ET.fromstring(document.split("\n", 1)[-1])
     renderer = root.find("renderer-v2")
     assert renderer is not None
@@ -117,14 +117,14 @@ def test_an_explicit_stretch_wins_so_vector_and_raster_agree():
 
 def test_a_missing_column_is_named(tmp_path):
     with pytest.raises(KeyError):
-        vector_io.value_style(_lines(), "not_a_column")
+        qgis_project.value_style(_lines(), "not_a_column")
 
 
 def test_a_column_with_no_finite_values_is_refused():
     frame = _lines()
     frame["anomaly_nt"] = np.nan
     with pytest.raises(ValueError):
-        vector_io.value_style(frame, "anomaly_nt")
+        qgis_project.value_style(frame, "anomaly_nt")
 
 
 def test_mixed_geometry_is_refused_rather_than_guessed():
@@ -134,4 +134,4 @@ def test_mixed_geometry_is_refused_rather_than_guessed():
         crs="EPSG:32649",
     )  # ty: ignore[no-matching-overload]
     with pytest.raises(ValueError):
-        vector_io.value_style(frame, "v")
+        qgis_project.value_style(frame, "v")

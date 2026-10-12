@@ -1,14 +1,11 @@
 """Portable comparison of geological drill hypotheses and native model support."""
 
-import html
 import json
 
 import geopandas as gpd
-import numpy as np
 from shapely.geometry import LineString, Point
 
-from mining_pipeline.core.magnetics import bodies
-from mining_pipeline.products import qgis_project
+from mining_pipeline.products import qgis_project, scene_browser
 
 
 def write_comparison(
@@ -115,8 +112,6 @@ def write_comparison(
         ),
         encoding="utf8",
     )
-    if render:
-        _report(output, rows, models, totals, metadata, method, notes)
 
 
 def render_comparison_scene(scene, rows, metadata):
@@ -163,174 +158,4 @@ def render_comparison_scene(scene, rows, metadata):
         values = rows[[first, last]].to_numpy()
         scene["bounds"][low] = min(scene["bounds"][low], float(values.min()))
         scene["bounds"][high] = max(scene["bounds"][high], float(values.max()))
-    return bodies.render_scene_html(scene)
-
-
-def _report(output, rows, models, totals, metadata, method, notes):
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4, landscape
-    from reportlab.lib.styles import getSampleStyleSheet
-    from reportlab.platypus import (
-        KeepTogether,
-        Paragraph,
-        SimpleDocTemplate,
-        Spacer,
-        Table,
-        TableStyle,
-    )
-
-    styles = getSampleStyleSheet()
-    styles["BodyText"].fontSize = 9
-    styles["BodyText"].leading = 12
-    story = [
-        Paragraph("Drill design comparison", styles["Title"]),
-        Paragraph(html.escape(metadata["project"]), styles["BodyText"]),
-        Spacer(1, 10),
-    ]
-
-    def paragraph(text):
-        return Paragraph(html.escape(str(text)), styles["BodyText"])
-
-    def table(frame, widths):
-        data = [[paragraph(str(c).replace("_", " ")) for c in frame.columns]]
-        data.extend(
-            [
-                [
-                    paragraph(
-                        f"{v:.1f}"
-                        if isinstance(v, (float, np.floating)) and np.isfinite(v)
-                        else "Unknown"
-                        if isinstance(v, (float, np.floating))
-                        else v
-                    )
-                    for v in row
-                ]
-                for row in frame.itertuples(index=False, name=None)
-            ]
-        )
-        t = Table(data, colWidths=widths, repeatRows=1, hAlign="LEFT")
-        t.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eaf1f6")),
-                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-                    ("LINEBELOW", (0, 0), (-1, -1), 0.3, colors.lightgrey),
-                ]
-            )
-        )
-        return t
-
-    story.extend([paragraph(method), paragraph(metadata["coordinate_convention"]), Spacer(1, 10)])
-    for note in notes:
-        story.extend([paragraph(note), Spacer(1, 5)])
-    story.extend(
-        [
-            Paragraph("Programme metre budgets", styles["Heading2"]),
-            table(totals, [760 / len(totals.columns)] * len(totals.columns)),
-        ]
-    )
-    story.extend(
-        [
-            Paragraph("Collars and trajectories", styles["Heading2"]),
-            table(
-                rows[
-                    [
-                        "design_id",
-                        "easting",
-                        "northing",
-                        "azimuth_deg",
-                        "dip_deg",
-                        "planned_depth_m",
-                        "vertical_drop_m",
-                        "geometry_status",
-                    ]
-                ],
-                [120, 90, 90, 65, 60, 70, 80, 185],
-            ),
-        ]
-    )
-    for r in rows.itertuples():
-        section_start = len(story)
-        story.extend(
-            [
-                Paragraph(html.escape(r.design_id + " | " + r.group), styles["Heading2"]),
-                paragraph(r.hypothesis),
-                paragraph("Source: " + r.source),
-            ]
-        )
-        distance = getattr(r, "nearest_historical_collar_m", None)
-        if distance is not None and np.isfinite(distance):
-            story.append(
-                paragraph(
-                    f"Nearest historical collar: {distance:.0f} m. Collar proximity alone does not establish a repeated subsurface test."
-                )
-            )
-        subset = models[(models.design_id == r.design_id) & (models.family == "ip")]
-        if len(subset):
-            quantities = ", ".join(
-                sorted(
-                    {
-                        {"chargeability_mv_v": "Chargeability (mV/V)"}.get(q, q)
-                        for q in subset.quantity.astype(str)
-                    }
-                )
-            )
-            story.append(
-                paragraph(
-                    "Response field and units: "
-                    + quantities
-                    + ". Length columns are downhole metres."
-                )
-            )
-            story.append(
-                table(
-                    subset[
-                        [
-                            "model",
-                            "supported_m",
-                            "unsupported_m",
-                            "supported_high_m",
-                            "target_supported_m",
-                            "target_unsupported_m",
-                            "target_supported_mean",
-                        ]
-                    ],
-                    [130, 100, 100, 100, 110, 110, 110],
-                )
-            )
-            reason_names = {
-                "failed_finite_value_m": "no finite model value",
-                "failed_below_surface_m": "cell at or above DEM",
-                "failed_within_depth_limit_m": "beyond comparison depth",
-                "failed_within_model_core_m": "outside model core",
-                "failed_within_planning_area_m": "outside planning area",
-                "failed_within_footprint_m": "outside measured footprint",
-                "failed_doi_dc_index_passes_m": "DC DOI above limit or unavailable",
-                "failed_doi_ip_index_passes_m": "IP DOI above limit or unavailable",
-                "failed_sensitivity_passes_m": "low or missing sensitivity",
-                "failed_near_ip_line_m": "beyond profile-distance limit",
-            }
-            for model_row in subset.to_dict("records"):
-                failures = [
-                    f"{reason_names.get(key, key)}: {value:.0f} m"
-                    for key, value in model_row.items()
-                    if key.startswith("failed_") and isinstance(value, (int, float)) and value > 0
-                ]
-                if failures:
-                    story.append(
-                        paragraph(
-                            model_row["model"]
-                            + " | Failed support checks (may overlap): "
-                            + "; ".join(failures)
-                        )
-                    )
-        story[section_start:] = [KeepTogether(story[section_start:])]
-    SimpleDocTemplate(
-        str(output / "Drill_Design_Comparison.pdf"),
-        pagesize=landscape(A4),
-        leftMargin=40,
-        rightMargin=40,
-        topMargin=35,
-        bottomMargin=35,
-    ).build(story)
+    return scene_browser.render_scene_html(scene)

@@ -25,44 +25,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from mining_pipeline.core.datasets.ingestion import IngestFailure
 from mining_pipeline.core.geochemistry.assay_readers import (
-    _ANALYTE as _ANALYTE,
-)
-from mining_pipeline.core.geochemistry.assay_readers import (
-    _NUMBER as _NUMBER,
-)
-from mining_pipeline.core.geochemistry.assay_readers import (
-    _PPM_PER_UNIT as _PPM_PER_UNIT,
-)
-from mining_pipeline.core.geochemistry.assay_readers import (
-    Analyte as Analyte,
-)
-from mining_pipeline.core.geochemistry.assay_readers import (
-    AssayLabError as AssayLabError,
-)
-from mining_pipeline.core.geochemistry.assay_readers import (
-    NotAnSgsCertificate as NotAnSgsCertificate,
-)
-from mining_pipeline.core.geochemistry.assay_readers import (
-    SgsCertificate as SgsCertificate,
-)
-from mining_pipeline.core.geochemistry.assay_readers import (
-    _dated as _dated,
-)
-from mining_pipeline.core.geochemistry.assay_readers import (
-    _labelled as _labelled,
-)
-from mining_pipeline.core.geochemistry.assay_readers import (
-    _limit as _limit,
-)
-from mining_pipeline.core.geochemistry.assay_readers import (
-    _read_sgs_certificate as _read_sgs_certificate,
-)
-from mining_pipeline.core.geochemistry.assay_readers import (
-    _result as _result,
-)
-from mining_pipeline.core.geochemistry.assay_readers import (
-    _row_starting as _row_starting,
+    Analyte,
+    AssayLabError,
+    NotAnSgsCertificate,
+    SgsCertificate,
 )
 
 if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
@@ -77,10 +45,6 @@ __all__ = [
     "read_sgs_certificate",
 ]
 
-
-#: Concentration units the lab reports, as multiples of one ppm.
-
-#: ``Au`` -> (Au, ""); ``Au(R)`` -> (Au, R). Anything else is not an element column.
 
 _SGS_JOB_IN_NAME = re.compile(r"(?<![A-Z0-9])UB\d{6}(?!\d)", re.IGNORECASE)
 
@@ -103,30 +67,56 @@ def is_sgs_certificate_path(path: str | Path) -> bool:
 
 @dataclass(frozen=True)
 class CertificateHarvest:
-    """Every certificate under one root, with the two ways a candidate can fail to be one.
+    """Every certificate under the configured roots, and every candidate that is not one.
 
-    ``candidates`` are the files whose names carry a job token. ``not_certificates`` were
-    never certificates - a merge of several jobs, a submission list - and are reported, not
-    repaired. ``unreadable`` are the ones that look like certificates and could not be read,
-    which is the failure a caller should refuse to proceed past.
+    ``candidates`` are the files whose names carry a job token, after repeated copies of one
+    job have been reconciled to a single file (``superseded`` names the others). Of the
+    candidates, ``not_certificates`` were never certificates - a merge of several jobs, a
+    submission list - and ``unreadable`` look like certificates but could not be read. Both are
+    ingest failures: the certificates beside them are still read, and neither disappears.
     """
 
     candidates: tuple[Path, ...]
     certificates: tuple[SgsCertificate, ...]
     not_certificates: tuple[tuple[Path, NotAnSgsCertificate], ...]
     unreadable: tuple[tuple[Path, Exception], ...]
+    superseded: tuple[str, ...] = ()
+
+    @property
+    def ingest_failures(self) -> tuple[IngestFailure, ...]:
+        failed: dict[Path, Exception] = dict((*self.not_certificates, *self.unreadable))
+        return tuple(
+            IngestFailure.from_exception(
+                path, input_kind="sgs_certificate", stage="parse", error=failed[path]
+            )
+            for path in self.candidates
+            if path in failed
+        )
+
+    def notes(self) -> list[str]:
+        """What a phase records about this harvest beyond the certificates it read."""
+
+        return [
+            *(f"certificate copy superseded: {finding}" for finding in self.superseded),
+            *(f"configured input failed: {failure.note()}" for failure in self.ingest_failures),
+        ]
 
 
-def read_certificates_under(root: str | Path) -> CertificateHarvest:
-    """Read every SGS certificate beneath ``root``, sorting out what was never one."""
+def read_certificates_under(*roots: str | Path | None) -> CertificateHarvest:
+    """Read every SGS certificate beneath the roots, reconciling copies of one job first."""
 
-    candidates = tuple(
-        sorted(
+    found = sorted(
+        {
             path
+            for root in roots
+            if root is not None and Path(root).is_dir()
             for path in Path(root).rglob("*")
             if path.is_file() and is_sgs_certificate_path(path)
-        )
+        }
     )
+    kept, superseded = reconcile_certificate_copies(found)
+    chosen = set(kept)
+    candidates = tuple(path for path in found if path in chosen)
     certificates: list[SgsCertificate] = []
     not_certificates: list[tuple[Path, NotAnSgsCertificate]] = []
     unreadable: list[tuple[Path, Exception]] = []
@@ -142,6 +132,66 @@ def read_certificates_under(root: str | Path) -> CertificateHarvest:
         certificates=tuple(certificates),
         not_certificates=tuple(not_certificates),
         unreadable=tuple(unreadable),
+        superseded=tuple(superseded),
+    )
+
+
+@dataclass(frozen=True)
+class SurveyCertificates:
+    """The laboratory jobs that cover one survey, split the way the geochemistry phases use them.
+
+    ``matched`` pairs each parsed certificate carrying at least one survey sample with how many
+    it carries; ``foreign`` holds the parsed jobs of other campaigns filed beside them. Matched
+    jobs mostly made of survey samples are ``primaries``; a job that revisits a few survey
+    samples inside another campaign's batch is a ``repeat`` - QA/QC evidence, never database
+    rows (see :func:`soil_grid.split_primary_and_repeat_jobs`).
+    """
+
+    harvest: CertificateHarvest
+    matched: tuple[tuple[SgsCertificate, int], ...]
+    foreign: tuple[SgsCertificate, ...]
+    primaries: tuple[SgsCertificate, ...]
+    repeats: tuple[SgsCertificate, ...]
+
+    def require_parsed(self) -> None:
+        """Refuse a configured laboratory source of which no candidate could be read."""
+
+        if self.harvest.candidates and not self.harvest.certificates:
+            raise AssayLabError(
+                f"none of {len(self.harvest.candidates)} configured SGS certificate candidate(s) "
+                "could be parsed: "
+                + "; ".join(failure.note() for failure in self.harvest.ingest_failures[:6])
+            )
+
+    def combined(self) -> SgsCertificate | None:
+        """The primary jobs merged into one assay table, or ``None`` when none cover the survey."""
+
+        return combine_certificates(self.primaries) if self.primaries else None
+
+
+def survey_certificates(roots, survey_ids) -> SurveyCertificates:
+    """Read the certificates under ``roots`` and select those carrying ``survey_ids``."""
+
+    from mining_pipeline.core.geochemistry import sample_ids, soil_grid
+
+    harvest = read_certificates_under(*roots)
+    survey = set(survey_ids)
+    matched: list[tuple[SgsCertificate, int]] = []
+    foreign: list[SgsCertificate] = []
+    for certificate in harvest.certificates:
+        count = sum(1 for value in certificate.sample_ids if sample_ids.normalise(value) in survey)
+        if count:
+            matched.append((certificate, count))
+        else:
+            foreign.append(certificate)
+    matched.sort(key=lambda item: item[0].source.name.casefold())
+    primaries, repeats = soil_grid.split_primary_and_repeat_jobs(matched)
+    return SurveyCertificates(
+        harvest=harvest,
+        matched=tuple(matched),
+        foreign=tuple(foreign),
+        primaries=tuple(primaries),
+        repeats=tuple(repeats),
     )
 
 
@@ -270,6 +320,17 @@ def assay_selection(results: pd.DataFrame, *, method_by_element=None) -> pd.Data
     return frame
 
 
+def selected_assays(results: pd.DataFrame, *, method_by_element=None) -> pd.DataFrame:
+    """One complete assay row per sample and element, chosen by :func:`assay_selection`.
+
+    Unresolved choices are absent rather than guessed, and each row keeps its own censoring and
+    range flags: a value is never paired with another row's qualifier.
+    """
+
+    frame = assay_selection(results, method_by_element=method_by_element)
+    return frame[frame["selection_status"].eq("selected")].reset_index(drop=True)
+
+
 def reconcile_certificate_copies(
     paths: list[Path],
 ) -> tuple[list[Path], list[str]]:
@@ -310,8 +371,9 @@ def reconcile_certificate_copies(
 
     by_job: dict[str, list[Path]] = {}
     for path in paths:
-        matched = _SGS_JOB_IN_NAME.search(path.name)
-        identity = matched.group(0).upper() if matched else path.name.casefold()
+        # A name carrying several job tokens (a merge of jobs) is not a copy of any one of them.
+        jobs = {token.upper() for token in _SGS_JOB_IN_NAME.findall(path.name)}
+        identity = jobs.pop() if len(jobs) == 1 else path.name.casefold()
         by_job.setdefault(identity, []).append(path)
     candidates: list[Path] = []
     superseded: list[str] = []

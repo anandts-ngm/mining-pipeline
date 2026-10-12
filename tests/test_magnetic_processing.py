@@ -15,7 +15,6 @@ from mining_pipeline.core.magnetics import (
     CampaignResult,
     CampaignStage,
     CampaignStatus,
-    process_campaign,
 )
 from mining_pipeline.core.magnetics.acquisition import build_export_cache, discover_campaign
 from mining_pipeline.core.magnetics.contracts import CampaignSettings
@@ -50,10 +49,12 @@ from mining_pipeline.engine.input_snapshot import InputStatus
 from mining_pipeline.engine.workflows.magnetics import (
     _inversion_execution_allowed,
     apply_readiness_coverage,
+    process_campaign,
 )
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase10_integration import Phase10Integration
 from mining_pipeline.phases.phase11_followup import Phase11Followup
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 @pytest.mark.parametrize("selection", ["user_tools", "environment", "explicit"])
@@ -845,7 +846,6 @@ def test_campaign_discovers_gsm_base_from_content_without_base_filename(tmp_path
 
 def test_ground_gps_estimates_stable_dem_vertical_alignment(tmp_path):
     import geopandas as gpd
-    import rasterio
     from affine import Affine
     from shapely.geometry import box
 
@@ -862,18 +862,17 @@ def test_ground_gps_estimates_stable_dem_vertical_alignment(tmp_path):
         encoding="utf-8",
     )
     dem = tmp_path / "dem.tif"
-    with rasterio.open(
+    _write_test_raster(
         dem,
-        "w",
-        driver="GTiff",
         width=20,
         height=10,
         count=1,
         dtype="float32",
         crs="EPSG:32649",
         transform=Affine(10, 0, 499_990, 0, -10, 5_500_050),
-    ) as dataset:
-        dataset.write(np.full((10, 20), 100.0, dtype="float32"), 1)
+        values=np.full((10, 20), 100.0, dtype="float32"),
+        indexes=1,
+    )
     boundary = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         geometry=[box(499_900, 5_499_900, 500_200, 5_500_100)], crs="EPSG:32649"
     )
@@ -1041,7 +1040,6 @@ def test_noncontemporaneous_base_does_not_empty_provisional_interpretation(tmp_p
 
 def test_corrected_normalized_campaign_reaches_interpretation_ready(tmp_path):
     import geopandas as gpd
-    import rasterio
     from affine import Affine
     from shapely.geometry import box
 
@@ -1108,18 +1106,17 @@ def test_corrected_normalized_campaign_reaches_interpretation_ready(tmp_path):
         source / "compensation" / "heading.csv", index=False
     )
     dem = tmp_path / "dem.tif"
-    with rasterio.open(
+    _write_test_raster(
         dem,
-        "w",
-        driver="GTiff",
         width=40,
         height=60,
         count=1,
         dtype="float32",
         crs="EPSG:32649",
         transform=Affine(10, 0, 499_900, 0, -10, 5_500_500),
-    ) as dataset:
-        dataset.write(np.full((60, 40), 1500.0, dtype="float32"), 1)
+        values=np.full((60, 40), 1500.0, dtype="float32"),
+        indexes=1,
+    )
     boundary = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"name": ["licence"]},
         geometry=[box(499_900, 5_499_900, 500_250, 5_500_500)],
@@ -1343,11 +1340,11 @@ def test_simpeg_scalar_and_remanence_aware_inversions_run_on_synthetic_block(tmp
     from simpeg import maps
     from simpeg.potential_fields import magnetics
 
-    from mining_pipeline.engine.workflows.magnetic_inversion import (
+    from mining_pipeline.core.magnetics.numerical_inversion import _write_model
+    from mining_pipeline.core.magnetics.solvers import (
         _scalar_inversion,
         _survey,
         _vector_inversion,
-        _write_model,
     )
 
     mesh = TensorMesh([[(20.0, 6)], [(20.0, 6)], [(20.0, 5)]], x0=(-60, -60, -100))
@@ -1403,7 +1400,7 @@ def test_simpeg_scalar_and_remanence_aware_inversions_run_on_synthetic_block(tmp
 def test_inversion_preparation_centres_read_only_dataframe_values():
     import geopandas as gpd
 
-    from mining_pipeline.engine.workflows.magnetic_inversion import _prepare
+    from mining_pipeline.core.magnetics.numerical_inversion import _prepare
 
     frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {
@@ -1428,7 +1425,7 @@ def test_inversion_preparation_centres_read_only_dataframe_values():
 def test_inversion_mesh_resolution_uses_parallel_line_spacing_and_agl():
     import geopandas as gpd
 
-    from mining_pipeline.engine.workflows.magnetic_inversion import _mesh_resolution
+    from mining_pipeline.core.magnetics.numerical_inversion import _mesh_resolution
 
     records = []
     geometry = []
@@ -1457,7 +1454,7 @@ def test_inversion_mesh_resolution_uses_parallel_line_spacing_and_agl():
 def test_inversion_scopes_disconnected_blocks_and_skips_underconstrained_ones():
     import geopandas as gpd
 
-    from mining_pipeline.engine.workflows.magnetic_inversion import _regional_inversion_scopes
+    from mining_pipeline.core.magnetics.numerical_inversion import _regional_inversion_scopes
 
     records = []
     geometry = []
@@ -1494,7 +1491,7 @@ def test_inversion_scopes_disconnected_blocks_and_skips_underconstrained_ones():
 
 
 def test_inversion_optimizer_diagnostics_distinguish_tolerance_and_iteration_limit():
-    from mining_pipeline.engine.workflows.magnetic_inversion import _optimizer_diagnostics
+    from mining_pipeline.core.magnetics.solvers import _optimizer_diagnostics
 
     optimizer = SimpleNamespace(
         iter=8,
@@ -1529,7 +1526,7 @@ def test_inversion_exports_qgis_depth_slices_and_point_z_voxels(tmp_path):
     from shapely.geometry import box
 
     from mining_pipeline.core.spatial.raster_writers import is_cog
-    from mining_pipeline.engine.workflows.magnetic_inversion import _write_qgis_products
+    from mining_pipeline.products.magnetic_inversion import _write_qgis_products
     from mining_pipeline.products.magnetics import _voxel_qgis_display
 
     mesh = TreeMesh(
@@ -1679,10 +1676,9 @@ def test_walked_readings_are_inverted_from_the_terrain_at_the_carried_sensor_hei
     sensor height. Either way the metadata says which.
     """
 
-    import rasterio
     from rasterio.transform import from_origin
 
-    from mining_pipeline.engine.workflows.magnetic_inversion import (
+    from mining_pipeline.core.magnetics.numerical_inversion import (
         _ground_inversion_scopes,
         ground_inversion_frame,
     )
@@ -1710,10 +1706,8 @@ def test_walked_readings_are_inverted_from_the_terrain_at_the_carried_sensor_hei
     assert "no DEM" in without_dem.attrs["observation_elevation_basis"]
 
     dem_path = tmp_path / "dem.tif"
-    with rasterio.open(
+    _write_test_raster(
         dem_path,
-        "w",
-        driver="GTiff",
         width=20,
         height=100,
         count=1,
@@ -1721,8 +1715,8 @@ def test_walked_readings_are_inverted_from_the_terrain_at_the_carried_sensor_hei
         crs="EPSG:32649",
         transform=from_origin(499_900.0, 5_502_200.0, 25.0, 25.0),
         nodata=-9999.0,
-    ) as dataset:
-        dataset.write(np.full((1, 100, 20), 950.0, dtype="float32"))
+        values=np.full((1, 100, 20), 950.0, dtype="float32"),
+    )
     with_dem = ground_inversion_frame(observations, dem_path=dem_path, settings=settings)
     # DEM 950 m + 26 m datum offset = terrain; the sensor rides 2 m over it, noise gone.
     assert np.allclose(with_dem["terrain_m"], 976.0)
@@ -1740,7 +1734,7 @@ def test_walked_readings_are_inverted_from_the_terrain_at_the_carried_sensor_hei
 
 def test_an_inversion_with_no_qualifying_block_on_either_platform_says_so(tmp_path):
     from mining_pipeline.core.magnetics import MagneticCampaignError
-    from mining_pipeline.engine.workflows.magnetic_inversion import run_inversions
+    from mining_pipeline.engine.workflows.magnetics import run_inversions
 
     observations = _walked_observations((("GROUND-B01", 3, 5_500_000.0),))
     with pytest.raises(MagneticCampaignError, match="no survey block has enough production lines"):
@@ -1882,10 +1876,12 @@ def test_gsm_base_still_rejects_invalid_or_ambiguous_times(tmp_path, token):
         parse_base_files((path,))
 
 
-def test_the_sensitivity_kernel_is_stored_only_within_the_memory_budget():
+def test_the_sensitivity_kernel_is_stored_only_within_the_memory_budget(monkeypatch):
+    from mining_pipeline.core import resource_budget
     from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
     from mining_pipeline.core.magnetics.solvers import sensitivity_storage
 
+    monkeypatch.setattr(resource_budget, "available_memory_bytes", lambda: 16 * 2**30)
     budget = CampaignSettings(target_epsg=32649, inversion_sensitivity_memory_gib=8.0)
     scalar = sensitivity_storage(12_000, 100_000, budget)
     vector = sensitivity_storage(12_000, 3 * 100_000, budget)
@@ -1906,7 +1902,7 @@ def test_an_inversion_without_a_stored_kernel_recovers_the_same_model(solver):
     from simpeg import maps
     from simpeg.potential_fields import magnetics
 
-    from mining_pipeline.engine.workflows.magnetic_inversion import (
+    from mining_pipeline.core.magnetics.solvers import (
         _scalar_inversion,
         _survey,
         _vector_inversion,

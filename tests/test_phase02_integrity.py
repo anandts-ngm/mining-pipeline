@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import json
-import logging
 import shutil
-from contextlib import nullcontext
 from types import SimpleNamespace
 
 import geopandas as gpd
@@ -15,10 +13,9 @@ import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import LineString, box
 
-from mining_pipeline.core import lineaments
+from mining_pipeline.core import lineaments, toolchain
 from mining_pipeline.core.methodology import load_phase02_processing_contract
 from mining_pipeline.core.remote_sensing import (
-    aster,
     aster_readiness,
     aster_spectral,
     aster_support,
@@ -31,41 +28,16 @@ from mining_pipeline.engine.storage.run_storage import (
 )
 from mining_pipeline.phases import phase02_remote_sensing as module
 from mining_pipeline.phases.base import PhaseResult
-
-
-def _context(tmp_path, *, binding="pinned"):
-    return SimpleNamespace(
-        config=SimpleNamespace(
-            input_register=SimpleNamespace(phase_binding=binding),
-            data_prefix="Survey",
-            register_prefix="Survey",
-            target_epsg=32647,
-        ),
-        logger=logging.getLogger(__name__),
-        phase_dir=lambda phase_id: tmp_path / phase_id,
-        phase00_input_path=lambda record: tmp_path / "source" / record.filename,
-    )
-
-
-def _record(no, filename, *, role="dem-elevation", profile_id=""):
-    return SimpleNamespace(
-        no=no,
-        filename=filename,
-        evidence_group="terrain",
-        processing_role=role,
-        processing_profile_id=profile_id,
-        file_type="raster",
-    )
+from tests.helpers.phase02 import _context, _record, _run_routing_only
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def _plane(path, rise_per_m):
     path.parent.mkdir(parents=True, exist_ok=True)
     rr, cc = np.mgrid[:96, :96]
     values = (1000 + cc * 12.5 * rise_per_m + rr * 0).astype("float32")
-    with rasterio.open(
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
         width=96,
         height=96,
         count=1,
@@ -73,9 +45,10 @@ def _plane(path, rise_per_m):
         crs=32647,
         transform=from_origin(300000, 5100000, 12.5, 12.5),
         nodata=-9999,
-    ) as ds:
-        ds.write(values, 1)
-        ds.update_tags(vertical_datum="unknown", source_role="received elevation support")
+        values=values,
+        indexes=1,
+        tags={"vertical_datum": "unknown", "source_role": "received elevation support"},
+    )
     return path
 
 
@@ -83,6 +56,11 @@ def _produce_dems(tmp_path, monkeypatch, *, records=None, profiles=None):
     ctx = _context(tmp_path)
     phase = module.Phase02RemoteSensing()
     records = records or [_record(9, "ASTER_DEM.tif"), _record(12, "ALOS_DEM.tif")]
+    for record in records:
+        record.processing_profile_id = (
+            "aster-gdem-30m-support-v1" if record.no == 9 else "generic-dem-support-v1"
+        )
+        _plane(tmp_path / "source" / record.filename, 0.0 if record.no == 9 else 1.0)
     if profiles is not None:
         monkeypatch.setattr(
             module,
@@ -151,7 +129,7 @@ def test_hydrology_uses_the_selected_profile_parameters_and_records_its_source(
                 "minimum_basin_area_ha": 0.2,
             }
         )
-        if profile.input_number == 12
+        if profile.profile_id == "generic-dem-support-v1"
         else profile
         for profile in contract.dem_profiles
     )
@@ -183,7 +161,7 @@ def test_hydrology_uses_the_selected_profile_parameters_and_records_its_source(
     contours = gpd.read_file(phase._vector_outputs[0])
     assert contours["dem_source_no"].tolist() == [12]
     assert contours["dem_source_file"].tolist() == ["ALOS_DEM.tif"]
-    assert contours["processing_profile_id"].tolist() == [profiles[0].profile_id]
+    assert contours["processing_profile_id"].tolist() == ["generic-dem-support-v1"]
 
 
 def test_dem_profile_can_disable_raster_derivatives(tmp_path, monkeypatch):
@@ -217,28 +195,13 @@ def test_arbitrary_hdf_container_is_not_an_aster_sensor_identity():
     assert module._is_aster_primary_source(record) is False
 
 
-def test_role_driven_kompsat_bundle_never_looks_up_legacy_input_numbers(tmp_path):
-    phase = module.Phase02RemoteSensing()
-    record = _record(120, "customPAN.tif", role="kompsat-band")
-    ctx = _context(tmp_path, binding="primary_phase")
-    ctx.records_for_phase = lambda _: [record]
-    called = []
-
-    def forbidden_lookup(number):
-        called.append(number)
-        raise AssertionError("unrelated legacy input was accessed")
-
-    ctx.record_by_no = forbidden_lookup
-    phase._do_kompsat_inventory(ctx, tmp_path)
-    assert called == []
-    assert "unresolved" in phase._kompsat_inventory_note
-
-
 def test_each_dem_profile_supplies_its_own_clip_boundary(tmp_path, monkeypatch):
     phase = module.Phase02RemoteSensing()
     ctx = _context(tmp_path)
     profile = next(
-        p for p in load_phase02_processing_contract().dem_profiles if p.input_number == 12
+        p
+        for p in load_phase02_processing_contract().dem_profiles
+        if p.profile_id == "generic-dem-support-v1"
     )
     profile = profile.model_copy(update={"clip_buffer_m": 1300, "raster_derivatives": False})
     monkeypatch.setattr(
@@ -255,7 +218,10 @@ def test_each_dem_profile_supplies_its_own_clip_boundary(tmp_path, monkeypatch):
         "_do_passthrough",
         lambda ctx, rec, **kwargs: captured.append(kwargs) or {"decision": "Skip"},
     )
-    phase._do_dem_elev(ctx, _record(12, "elevation.tif"), None, tmp_path, tmp_path, 32647)
+    record = _record(12, "elevation.tif")
+    record.processing_profile_id = profile.profile_id
+    _plane(tmp_path / "source" / record.filename, 1.0)
+    phase._do_dem_elev(ctx, record, None, tmp_path, tmp_path, 32647)
     assert requested == [1300]
     assert captured[0]["aoi"] is specific
     assert captured[0]["clip_label"] == "1300m"
@@ -296,7 +262,7 @@ def test_phase02_aster_uses_calibrated_band_availability_contract(tmp_path, monk
     raster, metadata = tmp_path / "calibrated.tif", tmp_path / "processing.json"
     raster.write_bytes(b"sentinel")
     metadata.write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(aster, "find_hdf4_gdalwarp", lambda: tmp_path / "gdalwarp.exe")
+    monkeypatch.setattr(toolchain, "find_gdalwarp", lambda: tmp_path / "gdalwarp.exe")
     monkeypatch.setattr(
         phase,
         "_write_aster_readiness",
@@ -328,9 +294,6 @@ def test_phase02_aster_uses_calibrated_band_availability_contract(tmp_path, monk
         )
 
     monkeypatch.setattr(aster_support, "process_support_scene", process)
-    monkeypatch.setattr(
-        aster, "extract_bands", lambda *a, **k: pytest.fail("raw-DN chain must not run")
-    )
     aoi = gpd.GeoDataFrame(geometry=[box(300000, 5099000, 300500, 5100000)], crs=32647)  # ty: ignore[no-matching-overload]
     row = phase._do_aster(ctx, record, tmp_path / "02", aoi)
     assert called == [source]
@@ -345,22 +308,25 @@ def test_phase02_aster_uses_calibrated_band_availability_contract(tmp_path, monk
     "calibration_name", ["ASTER_Processing.json", "calibration/band_scales.json"]
 )
 def test_phase02_publishes_owned_aster_calibration_records(tmp_path, monkeypatch, calibration_name):
+    from tests.helpers.aster import synthetic_scene
+
     layout = RunLayout(tmp_path / "runs", generate_run_id())
     stage = layout.staging_phase("02")
     stage.mkdir(parents=True)
-    source = tmp_path / "source.hdf"
-    source.write_bytes(b"captured native ASTER fixture")
+    source, _ = synthetic_scene(tmp_path, monkeypatch, origin=(300000, 5100000), crs=32647)
     aoi = gpd.GeoDataFrame(geometry=[box(300000, 5099000, 300500, 5100000)], crs=32647)  # ty: ignore[no-matching-overload]
     calibration = {"source_band": "1", "radiance_units": "W m-2 sr-1 um-1", "gain": 1.2345}
 
+    process_scene = aster_spectral.process_scene
+
     def spectral_result(_source, output, _aoi, **_kwargs):
+        products, polygons, scene = process_scene(_source, output, _aoi, **_kwargs)
         calibration_path = output / calibration_name
         calibration_path.parent.mkdir(parents=True, exist_ok=True)
         calibration_path.write_text(json.dumps(calibration), encoding="utf-8")
-        return [], aoi.copy(), {"statistics": []}
+        return products, polygons, scene
 
     monkeypatch.setattr(aster_spectral, "process_scene", spectral_result)
-    monkeypatch.setattr(aster, "find_hdf4_gdalwarp", lambda: None)
     ctx = _context(tmp_path, binding="primary_phase")
     ctx.run_id = layout.run_id
     ctx.source_run_id_for = lambda _phase: "native-source-fixture"
@@ -404,28 +370,10 @@ def test_all_qualified_aster_acquisitions_retain_their_distinct_evidence_paths(t
     }
 
 
-def _run_routing_only(phase, ctx, record, tmp_path, monkeypatch, *, aoi=None):
-    ctx.dry_run = False
-    ctx.run_id = "route"
-    ctx.source_run_id_for = lambda _: "source"
-    ctx.step = lambda _: nullcontext()
-    ctx.records_for_phase = lambda _: [record]
-    ctx.config.phase02_geological_deliverables_root = None
-    ctx.config.project = SimpleNamespace(name="Survey", project_code="Survey")
-    monkeypatch.setattr(phase, "_load_buffer_aoi", lambda *a: aoi)
-    monkeypatch.setattr(phase, "_write_method_notes", lambda *a: ())
-    monkeypatch.setattr(phase, "_write_handover", lambda *a: None)
-    monkeypatch.setattr(phase, "_write_geology_project", lambda *a: 0)
-    monkeypatch.setattr(phase, "_do_kompsat_inventory", lambda *a: None)
-    monkeypatch.setattr(phase, "_do_kompsat_processing", lambda *a: None)
-    monkeypatch.setattr(phase, "_do_anomaly_stack", lambda *a: None)
-    return phase.run(ctx)
-
-
 def test_phase02_routes_registered_landsat_metadata_without_altering_its_native_grid(
     tmp_path, monkeypatch
 ):
-    from tests.test_landsat import _scene
+    from tests.helpers.landsat import _scene
 
     phase = module.Phase02RemoteSensing()
     ctx = _context(tmp_path, binding="primary_phase")
@@ -447,7 +395,7 @@ def test_phase02_routes_registered_landsat_metadata_without_altering_its_native_
 
 
 def test_phase02_routes_registered_safe_for_a_role_driven_area(tmp_path, monkeypatch):
-    from tests.test_sentinel import _safe_zip
+    from tests.helpers.sentinel import _safe_zip
 
     phase = module.Phase02RemoteSensing()
     ctx = _context(tmp_path, binding="primary_phase")
@@ -490,7 +438,11 @@ def test_registered_safe_failure_is_recorded_and_cannot_hide_behind_other_output
 
 @pytest.mark.parametrize("paired", [True, False])
 def test_spectral_candidates_use_only_their_own_source_quality_mask(tmp_path, monkeypatch, paired):
+    import hashlib
+
     from mining_pipeline.core.interpretation import anomaly_stack
+    from mining_pipeline.core.remote_sensing import sentinel
+    from tests.helpers.sentinel import _safe_zip
 
     phase = module.Phase02RemoteSensing()
     ctx = _context(tmp_path, binding="primary_phase")
@@ -498,7 +450,28 @@ def test_spectral_candidates_use_only_their_own_source_quality_mask(tmp_path, mo
     unrelated_mask = tmp_path / "Unrelated_Sentinel2_UsablePixelMask.tif"
     own_source = tmp_path / "Input99_Sentinel2_LithologyIndex.tif"
     own_mask = tmp_path / "Input99_Sentinel2_UsablePixelMask.tif"
-    phase._outputs.extend((received, unrelated_mask))
+    outputs = {key: tmp_path / f"Input99_{key}.tif" for key in sentinel.PRODUCT_KEYS}
+    outputs["LithologyIndex_B11B12_B08B11_B04B03"] = own_source
+    outputs["UsablePixelMask"] = own_mask
+    acquisition = sentinel.process_safe_archive(
+        _safe_zip(tmp_path),
+        gpd.GeoDataFrame(geometry=[box(300000, 5099880, 300120, 5100000)], crs=32647),  # ty: ignore[no-matching-overload]
+        outputs,
+        tmp_path / "processing.json",
+        source_run_id="fixture-source",
+        processing_run_id="fixture-processing",
+        target_epsg=32647,
+    )
+    phase._sentinel_scene_products[own_source] = sentinel.SentinelSceneProducts(
+        products=outputs,
+        record_path=acquisition.record_path,
+        source_sha256=acquisition.record.source_sha256,
+        metadata_member=acquisition.record.metadata_member,
+        band_members=acquisition.record.band_members,
+        record_sha256=hashlib.sha256(acquisition.record_path.read_bytes()).hexdigest(),
+    )
+    shutil.copyfile(own_mask, unrelated_mask)
+    phase._outputs.extend((received, unrelated_mask, own_source))
     if paired:
         phase._sentinel_usable_masks[own_source] = own_mask
     captured = []
@@ -509,9 +482,15 @@ def test_spectral_candidates_use_only_their_own_source_quality_mask(tmp_path, mo
 
     monkeypatch.setattr(anomaly_stack, "spectral_contrast_candidates", candidates)
     phase._do_anomaly_stack(ctx, tmp_path)
-    assert captured[0][0] == (own_source if paired else received)
-    assert captured[0][1]["usable_mask"] == (own_mask if paired else None)
-    assert captured[0][1]["require_usable_support"] is True
+    if paired:
+        assert len(captured) == 1
+        assert captured[0][0] == own_source
+        assert captured[0][1]["usable_mask"] == own_mask
+        assert captured[0][1]["require_usable_support"] is True
+    else:
+        assert captured == []
+        assert "UsablePixelMask is not bound" in phase._anomaly_note
+    assert unrelated_mask.is_file()
 
 
 def test_role_driven_dem_number_never_inherits_aster_profile(tmp_path):

@@ -1,5 +1,5 @@
 {
-  "format_version": "1.5.0",
+  "format_version": "1.7.0",
   "phase_id": "02",
   "policy_status": "adopted-support-evidence-contract",
   "scientific_use": "support-evidence-only",
@@ -24,32 +24,6 @@
     "clip_buffer_m": 1000,
     "rationale": "Preserve the 79-input registered baseline while using the exact later-supplied L2A SAFE archive as a Phase-00-checksummed supplementary source for deterministic raw-band support products."
   },
-  "kompsat_profile": {
-    "profile_id": "kompsat2-rpc-dem-local-support-v1",
-    "input_numbers": [
-      24,
-      28,
-      32,
-      36,
-      40
-    ],
-    "rpc_dem_input_number": 12,
-    "operation": "rpc-dem-ortho-stack-derive",
-    "target_epsg": 32647,
-    "clip_buffer_m": 1000,
-    "pan_resolution_m": 1.0,
-    "multispectral_resolution_m": 4.0,
-    "multispectral_band_order": [
-      "BLUE",
-      "GREEN",
-      "RED",
-      "NIR"
-    ],
-    "pansharpen_method": "Brovey-RGB",
-    "external_egress_allowed": false,
-    "external_publication_allowed": false,
-    "rationale": "The exact local L1G/RPC bundle is complete and the repository owner directed local deterministic processing on 2026-08-05. Use input 12 as the RPC terrain model, retain support-evidence labels, and keep external distribution disabled while the registered EULA remains absent."
-  },
   "basemap_assets": [
     {
       "input_number": 75,
@@ -68,12 +42,12 @@
   ],
   "dem_profiles": [
     {
-      "profile_id": "alos-palsar-12p5m-support-v1",
-      "input_number": 12,
-      "nominal_resolution_m": 12.5,
-      "native_resolution_m": null,
-      "vertical_datum": "unknown",
-      "source_qualification": "12.5 m is delivered raster spacing, not established native terrain resolution. An ASF RTC auxiliary DEM may be resampled SRTM/NED and ellipsoidal; the actual supplied DEM source and vertical datum require their own metadata.",
+      "profile_id": "copernicus-glo30-support-v1",
+      "input_number": null,
+      "nominal_resolution_m": 30.0,
+      "native_resolution_m": 30.0,
+      "vertical_datum": "EGM2008",
+      "source_qualification": "Copernicus GLO-30 digital surface model; canopy/buildings can affect elevation; nominal 30 m support, not surveyed ground.",
       "clip_buffer_m": 5000,
       "raster_derivatives": true,
       "vector_hydrology": true,
@@ -81,7 +55,45 @@
       "contour_interval_m": 20.0,
       "stream_threshold_cells": 1000,
       "minimum_basin_area_ha": 25.0,
-      "rationale": "Freeze the existing deterministic legacy-support implementation so reruns are reproducible; these parameters are not a mineralization threshold or scientific approval."
+      "rationale": "Separate declared global elevation product; derive supported terrain from its own calibrated raster and preserve source identity, masks and datum.",
+      "product_id": "COPERNICUS_GLO30",
+      "surface_type": "DSM"
+    },
+    {
+      "profile_id": "gedtm30-support-v1",
+      "input_number": null,
+      "nominal_resolution_m": 30.0,
+      "native_resolution_m": 30.0,
+      "vertical_datum": "EGM2008",
+      "source_qualification": "GEDTM30 modelled ground estimate; prediction standard deviation is model spread, not independently validated elevation error.",
+      "clip_buffer_m": 5000,
+      "raster_derivatives": true,
+      "vector_hydrology": true,
+      "sink_treatment": "fill-depressions",
+      "contour_interval_m": 20.0,
+      "stream_threshold_cells": 1000,
+      "minimum_basin_area_ha": 25.0,
+      "rationale": "Separate declared global elevation product; derive supported terrain from its own calibrated raster and preserve source identity, masks and datum.",
+      "product_id": "GEDTM30",
+      "surface_type": "estimated_DTM"
+    },
+    {
+      "profile_id": "alos-aw3d30-support-v1",
+      "input_number": null,
+      "nominal_resolution_m": 30.0,
+      "native_resolution_m": 30.0,
+      "vertical_datum": "EGM96",
+      "source_qualification": "ALOS AW3D30 optical stereo digital surface model; separate EGM96 datum retained without conversion or cross-product averaging.",
+      "clip_buffer_m": 5000,
+      "raster_derivatives": true,
+      "vector_hydrology": true,
+      "sink_treatment": "fill-depressions",
+      "contour_interval_m": 20.0,
+      "stream_threshold_cells": 1000,
+      "minimum_basin_area_ha": 25.0,
+      "rationale": "Separate declared global elevation product; derive supported terrain from its own calibrated raster and preserve source identity, masks and datum.",
+      "product_id": "ALOS_AW3D30",
+      "surface_type": "DSM"
     },
     {
       "profile_id": "aster-gdem-30m-support-v1",
@@ -97,7 +109,9 @@
       "contour_interval_m": null,
       "stream_threshold_cells": null,
       "minimum_basin_area_ha": null,
-      "rationale": "Retain ASTER GDEM as a secondary raster-terrain comparison; the current pipeline does not derive the authoritative vector hydrology package from it."
+      "rationale": "Retain ASTER GDEM as a secondary raster-terrain comparison; the current pipeline does not derive the authoritative vector hydrology package from it.",
+      "product_id": "ASTER_GDEM",
+      "surface_type": "unknown"
     },
     {
       "profile_id": "generic-dem-support-v1",
@@ -113,13 +127,15 @@
       "contour_interval_m": 20.0,
       "stream_threshold_cells": 1000,
       "minimum_basin_area_ha": 25.0,
-      "rationale": "Explicit support-only processing defaults for role-driven elevation inputs without a declared sensor-specific profile; derived products retain each source separately."
+      "rationale": "Explicit support-only processing defaults for role-driven elevation inputs without a declared sensor-specific profile; derived products retain each source separately.",
+      "product_id": "unknown",
+      "surface_type": "unknown"
     }
   ],
   "parameter_policy": [
     "Processing profiles record reproducible parameters; spectral responses do not establish ore or grade.",
     "Received Sentinel derivatives use the licence boundary plus 1 km; the raw L2A SAFE is a separate hashed input.",
-    "KOMPSAT processing binds the source imagery, RPC and DEM. External distribution remains disabled while the source EULA is unavailable.",
-    "Version and validate parameter changes; retain source identities and invalidate affected cached products."
+    "Version and validate parameter changes; retain source identities and invalidate affected cached products.",
+    "GLO30, GEDTM30 and AW3D30 retain their own surface model and EGM2008/EGM96 vertical datum. Do not average products or silently transform vertical datums. PALSAR support is retired from active terrain processing; source snapshots remain preserved."
   ]
 }

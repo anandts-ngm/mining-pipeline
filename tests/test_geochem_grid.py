@@ -5,11 +5,11 @@ from types import SimpleNamespace
 import geopandas as gpd
 import numpy as np
 import pytest
-import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
 from mining_pipeline.core.geochemistry import geochem_grid
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 EPSG = 32646
 
@@ -19,10 +19,8 @@ def test_geochemical_grid_polygonises_numeric_high_tail(tmp_path):
     values = rng.normal(20, 2, size=(100, 100)).astype("float32")
     values[30:60, 35:65] = 100.0
     path = tmp_path / "Artsat_Cu_PPM_Grid.tif"
-    with rasterio.open(
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
         width=100,
         height=100,
         count=1,
@@ -30,8 +28,9 @@ def test_geochemical_grid_polygonises_numeric_high_tail(tmp_path):
         crs=f"EPSG:{EPSG}",
         transform=from_origin(450_000, 5_110_000, 10, 10),
         nodata=-9999.0,
-    ) as dataset:
-        dataset.write(values, 1)
+        values=values,
+        indexes=1,
+    )
     aoi = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         geometry=[box(450_000, 5_109_000, 451_000, 5_110_000)], crs=f"EPSG:{EPSG}"
     )

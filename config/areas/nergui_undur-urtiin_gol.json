@@ -1,16 +1,18 @@
 {
-  "schema_version": "2.0.0",
+  "schema_version": "3.0.0",
   "extends": "nergui_undur",
   "survey_area": {
     "name": "Urtiin Gol",
     "slug": "urtiin_gol"
   },
+  "known_gaps": [
+    "The area has no sampling journal of its own; phases 07-09 read the licence-wide journal and scope this area by its NU26-UT grid series.",
+    "No magnetic campaign is reported separately; its lines are in the licence campaign."
+  ],
   "paths": {
     "raw_archive": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition",
     "phase06_capture_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/3. Field Geology & Surface Sampling/01. Raw Data Collection/2026/01. QField Source Packages/02. Field Returns/Urtiin Gol",
-    "phase06_pxrf_sources": [
-      "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/04. Validation Workspace/Urtiin Gol/Legacy integrated geochemistry package/2. Processed_Data/SGS Result/2. Urtiin Gol/UT_FINAL_GEOCHEMISTRY/01_Master_Database/01_UT_Master_Analytical_Database.xlsx"
-    ],
+    "phase06_pxrf_campaign": null,
     "phase07_geochem_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/04. Validation Workspace/Urtiin Gol/Legacy integrated geochemistry package",
     "phase07_lab_sources": [
       "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/04. Validation Workspace/Urtiin Gol/Legacy integrated geochemistry package/1. Raw_Data/SGS result",

@@ -80,39 +80,15 @@ class SupplementarySentinelSafeProfile(BaseModel):
         return value
 
 
-class KompsatProcessingProfile(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    profile_id: Literal["kompsat2-rpc-dem-local-support-v1"]
-    input_numbers: tuple[Literal[24, 28, 32, 36, 40], ...]
-    rpc_dem_input_number: Literal[12]
-    operation: Literal["rpc-dem-ortho-stack-derive"]
-    target_epsg: Literal[32647]
-    clip_buffer_m: Literal[1000]
-    pan_resolution_m: float = Field(gt=0)
-    multispectral_resolution_m: float = Field(gt=0)
-    multispectral_band_order: tuple[Literal["BLUE", "GREEN", "RED", "NIR"], ...]
-    pansharpen_method: Literal["Brovey-RGB"]
-    external_egress_allowed: Literal[False]
-    external_publication_allowed: Literal[False]
-    rationale: str
-
-    @model_validator(mode="after")
-    def _exact_bundle_and_grid(self) -> KompsatProcessingProfile:
-        if self.input_numbers != (24, 28, 32, 36, 40):
-            raise ValueError("KOMPSAT profile must bind PAN/GREEN/BLUE/NIR/RED inputs")
-        if self.multispectral_band_order != ("BLUE", "GREEN", "RED", "NIR"):
-            raise ValueError("KOMPSAT profile band order must be BLUE/GREEN/RED/NIR")
-        if self.pan_resolution_m != 1.0 or self.multispectral_resolution_m != 4.0:
-            raise ValueError("KOMPSAT profile must retain the source 1 m PAN and 4 m MS grids")
-        return self
-
-
 class DemProcessingProfile(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
     profile_id: str
     input_number: int | None = Field(default=None, ge=1)
+    product_id: Literal["COPERNICUS_GLO30", "GEDTM30", "ALOS_AW3D30", "ASTER_GDEM", "unknown"] = (
+        "unknown"
+    )
+    surface_type: Literal["DSM", "estimated_DTM", "unknown"] = "unknown"
     nominal_resolution_m: float | None = Field(default=None, gt=0)
     native_resolution_m: float | None = Field(default=None, gt=0)
     vertical_datum: str = "unknown"
@@ -128,6 +104,21 @@ class DemProcessingProfile(BaseModel):
 
     @model_validator(mode="after")
     def _hydrology_parameters_are_complete(self) -> DemProcessingProfile:
+        if "palsar" in self.profile_id.casefold():
+            raise ValueError(
+                "PALSAR terrain profiles are retired; preserve source snapshots and select a supported elevation product"
+            )
+        expected = {
+            "COPERNICUS_GLO30": ("DSM", "EGM2008"),
+            "GEDTM30": ("estimated_DTM", "EGM2008"),
+            "ALOS_AW3D30": ("DSM", "EGM96"),
+        }.get(self.product_id)
+        if expected and (
+            (self.surface_type, self.vertical_datum) != expected or self.native_resolution_m != 30.0
+        ):
+            raise ValueError(
+                "global terrain product requires its declared surface model, datum and 30 m nominal native support"
+            )
         parameters = (
             self.contour_interval_m,
             self.stream_threshold_cells,
@@ -146,13 +137,12 @@ class DemProcessingProfile(BaseModel):
 class Phase02ProcessingContract(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    format_version: Literal["1.4.0", "1.5.0"]
+    format_version: Literal["1.7.0"]
     phase_id: Literal["02"]
     policy_status: Literal["adopted-support-evidence-contract"]
     scientific_use: Literal["support-evidence-only"]
     sentinel_profile: SentinelProcessingProfile
     supplementary_sentinel_safe: SupplementarySentinelSafeProfile
-    kompsat_profile: KompsatProcessingProfile
     basemap_assets: tuple[BasemapAssetPolicy, ...]
     dem_profiles: tuple[DemProcessingProfile, ...]
     parameter_policy: tuple[str, ...] = Field(min_length=1)
@@ -161,8 +151,6 @@ class Phase02ProcessingContract(BaseModel):
     def _covers_the_exact_registered_assets(self) -> Phase02ProcessingContract:
         if tuple(item.input_number for item in self.basemap_assets) != (75, 76):
             raise ValueError("Phase 02 basemap contract must cover inputs 75 and 76 in order")
-        if tuple(item.input_number for item in self.dem_profiles[:2]) != (12, 9):
-            raise ValueError("Phase 02 DEM contract must cover primary input 12 then input 9")
         profile_ids = tuple(item.profile_id for item in self.dem_profiles)
         declared_inputs = tuple(
             item.input_number for item in self.dem_profiles if item.input_number is not None
@@ -171,11 +159,15 @@ class Phase02ProcessingContract(BaseModel):
             declared_inputs
         ):
             raise ValueError("DEM profile IDs and explicit input bindings must be unique")
-        generic = tuple(item for item in self.dem_profiles if item.input_number is None)
-        if self.format_version == "1.5.0" and (
-            len(generic) != 1 or generic[0].profile_id != "generic-dem-support-v1"
+        generic = tuple(
+            item for item in self.dem_profiles if item.profile_id == "generic-dem-support-v1"
+        )
+        if (
+            len(generic) != 1
+            or generic[0].input_number is not None
+            or generic[0].product_id != "unknown"
         ):
-            raise ValueError("Phase 02 v1.5 requires one generic DEM support profile")
+            raise ValueError("Phase 02 contract requires one generic DEM support profile")
         return self
 
 

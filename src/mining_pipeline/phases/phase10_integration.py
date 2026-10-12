@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -10,11 +9,19 @@ from mining_pipeline.core.interpretation import processed_geophysics, target_int
 from mining_pipeline.core.magnetics import processing as magnetic_processing
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 from mining_pipeline.core.magnetics.support import CampaignSupport
-from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
+from mining_pipeline.core.qaqc import Decision, QAQCReport
 from mining_pipeline.core.spatial import decision_boundary, vector_io
-from mining_pipeline.core.terrain import drone_survey
-from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
-from mining_pipeline.products import pdf_map, qgis_project, report_docx
+from mining_pipeline.engine.workflows import magnetics as magnetic_workflow
+from mining_pipeline.phases.base import (
+    DRONE_DTM_LAYER,
+    Phase,
+    PhaseResult,
+    RequiredProduct,
+    RunContext,
+    drone_dtm_layer,
+)
+from mining_pipeline.products import magnetics as magnetic_products
+from mining_pipeline.products import qgis_project
 
 if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
     import geopandas as gpd
@@ -34,33 +41,10 @@ class Phase10Integration(Phase):
     mode = "build"
     consumes_raw_archive = False
     input_numbers: list[int] = []
-    software = "QGIS, Harmonica/WMM magnetic processing, statistical validation, Excel, Word"
-    output_summary = (
-        "Final integrated evidence database, hundred-point target ranking, target description "
-        "sheets, Go/No-Go decision log, recommended-work package"
-    )
-    custom_subfolders = [
-        "00_QGIS_Master",
-        "01_Integrated_Evidence",
-        "02_Final_Targets",
-        "03_Target_Sheets",
-        "04_Decision_Log",
-        "05_Recommended_Work",
-        "06_Analytical_Confidence",
-        "07_Final_Maps",
-        "08_Final_Report",
-        "09_Magnetics_Trial",
-    ]
     required_products = (
-        RequiredProduct("Integrated interpretation report", "08_Final_Report/*.docx"),
-        RequiredProduct("Integrated geology-geochemistry map", "07_Final_Maps/*.pdf"),
         RequiredProduct("Final target polygons", "02_Final_Targets/*.gpkg"),
         RequiredProduct("Final target ranking table", "02_Final_Targets/*Ranking*.xlsx"),
-        RequiredProduct("Target description sheets", "03_Target_Sheets/*.docx"),
         RequiredProduct("Final integrated QGIS project", "00_QGIS_Master/*.qgz"),
-    )
-    non_overridable_qaqc_items = frozenset(
-        {"Licence boundary containment", "Decision area containment"}
     )
     gate_condition = (
         "Final targets exist only where the Phase 04 polygons meet verified evidence: the "
@@ -71,10 +55,7 @@ class Phase10Integration(Phase):
     )
 
     def __init__(self) -> None:
-        self._notes: list[str] = []
-        self._gaps: list[str] = []
-        self._ingest_failures: list[IngestFailure] = []
-        self._sources: list[dict[str, str]] = []
+        super().__init__()
         self._targets: gpd.GeoDataFrame | None = None
         self._risks: pd.DataFrame | None = None
         self._assay_rows = 0
@@ -95,17 +76,8 @@ class Phase10Integration(Phase):
         ) = None
         self._ddip_support: processed_geophysics.DdipSupportResult | None = None
 
-    def ingest_failures(self) -> tuple[IngestFailure, ...]:
-        return tuple(self._ingest_failures)
-
-    def run(self, ctx: RunContext) -> PhaseResult:
-        result = PhaseResult(self.id, status="dry-run" if ctx.dry_run else "ok")
+    def execute(self, ctx: RunContext, result: PhaseResult) -> None:
         root = ctx.phase_dir(self.id)
-        if ctx.dry_run:
-            self._notes.append("dry run: no predecessor product was opened.")
-            result.add_output(self._write_report(ctx, root))
-            result.log("dry-run Phase 10 paths and report shape created")
-            return result
 
         self._decision_boundary = None
         prospects = self._read_targets(ctx)
@@ -125,7 +97,7 @@ class Phase10Integration(Phase):
             raise Phase10DataError(str(exc)) from exc
         boundary = cast("gpd.GeoDataFrame", boundary)
         try:
-            self._magnetic_trial = magnetic_processing.attach_configured_phase10_trial(
+            self._magnetic_trial = magnetic_workflow.attach_configured_phase10_trial(
                 ctx, root, boundary, result, self._sources, self._notes, self._gaps
             )
             if isinstance(
@@ -185,20 +157,68 @@ class Phase10Integration(Phase):
         result.add_output(self._write_evidence_gpkg(ctx, root, evidence, targets))
         for path in self._write_targets(ctx, root, targets):
             result.add_output(path)
-        for path in self._write_sheets(ctx, root, targets, evidence):
-            result.add_output(path)
         result.add_output(self._write_decision_log(ctx, root, targets))
         recommended = self._write_recommended_work(ctx, root, targets, evidence)
         if recommended is not None:
             result.add_output(recommended)
         for path in self._write_analytical_confidence(ctx, root, evidence):
             result.add_output(path)
-        result.add_output(self._write_map(ctx, root, evidence, targets))
-        result.add_output(self._write_report(ctx, root))
         result.add_output(self._write_source_register(ctx, root))
         self._project_path = self._write_qgis_project(ctx, root)
         result.add_output(self._project_path)
-        return result
+        result.facts.update(
+            {
+                "target_count": len(targets),
+                "class_counts": {
+                    str(key): int(value)
+                    for key, value in targets["target_class"].value_counts().items()
+                },
+                "decision_counts": {
+                    str(key): int(value)
+                    for key, value in targets["decision"].value_counts().items()
+                },
+                "score_schema_id": target_integration.SCORE_SCHEMA_ID,
+                "assay_rows": self._assay_rows,
+                "assay_samples": self._assay_samples,
+                "soil_points": self._soil_points,
+                "mineralized_observations": self._mineralized_observations,
+                "sources": list(self._sources),
+                "gaps": list(dict.fromkeys(self._gaps)),
+                "notes": list(self._notes),
+                "remote_sensing": {
+                    "status": "unavailable",
+                    "basis": "no support-class product",
+                    "contribution": 0.0,
+                    "weight_retained_in_schema": target_integration.WEIGHTS["remote_sensing"],
+                },
+                "limitations": [
+                    "Targets are independently rescored; prior desktop points are not added to final merit. Geological score, evidence qualification and operational readiness remain distinct.",
+                    f"Remote-sensing merit is {target_integration.REMOTE_SENSING_UNAVAILABLE}: "
+                    "the criterion contributes 0 points to every target, so no ranking, class or "
+                    "decision depends on remote sensing; spectral candidate polygons remain "
+                    "machine-draft support.",
+                    self._pxrf_reliability(),
+                ],
+            }
+        )
+
+    def _pxrf_reliability(self) -> str:
+        if self._pxrf_verdicts is None:
+            return (
+                "The Phase 08 pXRF-laboratory comparison is not bound; the handheld's "
+                "per-element reliability is unquantified in this package and absolute grades "
+                "remain the laboratory's."
+            )
+        if not len(self._pxrf_verdicts):
+            return (
+                "The Phase 08 pXRF-laboratory comparison is bound, but no sample has both pXRF "
+                "and laboratory measurements; the handheld's per-element reliability is "
+                "untested and unquantified, and absolute grades remain the laboratory's."
+            )
+        return (
+            "pXRF-laboratory verdicts are Phase 08's and apply only to paired measurements: rank "
+            "correlation decides field usability; absolute grades remain the laboratory's."
+        )
 
     def _write_qgis_project(self, ctx: RunContext, root: Path) -> Path:
         path = (
@@ -219,21 +239,9 @@ class Phase10Integration(Phase):
             else None
         )
         if terrain is not None:
-            minimum, maximum = drone_survey.display_range(terrain)
-            source = os.path.relpath(terrain, path.parent).replace("\\", "/")
-            terrain_name = "Drone DTM"
-            layers.insert(
-                0,
-                qgis_project.QgzLayer(
-                    terrain_name,
-                    source,
-                    "Raster",
-                    provider="gdal",
-                    raster_style=qgis_project.pseudocolor_style(minimum, maximum, ramp="terrain"),
-                    group="Terrain and 3D",
-                ),
-            )
-        layers[:0] = magnetic_processing.qgis_raster_layers(path, root / "09_Magnetics_Trial")
+            terrain_name = DRONE_DTM_LAYER
+            layers.insert(0, drone_dtm_layer(path, terrain))
+        layers[:0] = magnetic_products.qgis_trial_raster_layers(path, root / "09_Magnetics_Trial")
         return qgis_project.write_layered_qgz(
             path,
             epsg=ctx.config.target_epsg,
@@ -322,8 +330,8 @@ class Phase10Integration(Phase):
         The preprocessing phase delivers reprojected scenes, indices and footprint vectors -
         support products the interpretation overlays, not validated alteration decision
         evidence. They must appear in the source register (a resolved input is used, never
-        ignored); target-specific support may earn only the limited remote-support criterion and
-        never an independent decision-family count.
+        ignored); they never earn an independent decision-family count, and the remote-sensing
+        criterion is unavailable until a qualified support-class product exists.
         """
 
         directory = ctx.optional_phase_dir("02")
@@ -418,7 +426,7 @@ class Phase10Integration(Phase):
             "02",
             "*RemoteSensing_Anomalies*.gpkg",
             "remote_sensing_anomaly_polygon",
-            "target-specific ASTER alteration support",
+            "remote-sensing spectral candidate polygons (machine draft; not scored)",
             "remote_sensing_support",
         )
         evidence["drone_structures"] = self._read_layer(
@@ -634,14 +642,14 @@ class Phase10Integration(Phase):
                 if remote_anomalies is not None
                 else None
             )
-            remote, remote_class = target_integration.remote_support_score(remote_inside)
+            remote, remote_status = target_integration.remote_support_score(remote_inside)
             remote_count = int(len(remote_inside)) if remote_inside is not None else 0
             remote_qualified = _remote_sensing_qualified(remote_inside)
-            remote_basis = (
-                f"{remote_count} target-specific ASTER support polygon(s); strongest class "
-                f"{remote_class}; limited SUPPORT merit only"
-                if remote_class
-                else "no target-specific remote-sensing support"
+            remote_basis = f"remote sensing {remote_status}; " + (
+                f"{remote_count} spectral candidate polygon(s) intersect the target, retained "
+                "as machine-draft support only"
+                if remote_count
+                else "no spectral candidate polygon intersects the target"
             )
             regional_occurrences = _feature_count(occurrences, target.geometry)
             regional = target_integration.presence_score(
@@ -718,73 +726,77 @@ class Phase10Integration(Phase):
                 and len(trench)
                 and trench.geometry.intersects(target.geometry).any()
             )
-            rows.append(
-                {
-                    "target_id": str(target.candidate_id).replace("-PSP-", "-TGT-"),
-                    "previous_rank": target.rank,
-                    "previous_score": target.max_score,
-                    "score_schema_id": target_integration.SCORE_SCHEMA_ID,
-                    "geology_score": round(geology, 1),
-                    "structure_score": round(structure, 1),
-                    "alteration_score": round(alteration, 1),
-                    "geochem_score": round(geochem_score, 1),
-                    "assay_score": round(assay, 1),
-                    "field_score": round(field_min, 1),
-                    "geophysics_score": round(geophysics, 1),
-                    "remote_sensing_score": round(remote, 1),
-                    "regional_context_score": round(regional, 1),
-                    "total_score": total,
-                    "target_class": target_integration.classify(total),
-                    "criterion_count": criterion_count,
-                    "independent_family_count": independent_family_count,
-                    "evidence_count": independent_family_count,
-                    "confidence": target_integration.confidence(
-                        independent_family_count,
-                        critical_qaqc_passed=critical_qaqc_passed,
-                    ),
-                    "minimum_evaluation_coverage": minimum_coverage,
-                    "confirmed_on_ground": confirmed,
-                    "analytical_or_production_geophysics": analytical_or_geophysical,
-                    "decision": decision,
-                    "decision_condition": target_integration.decision_condition(
-                        decision,
-                        evidence_count=independent_family_count,
-                        confirmed=confirmed,
-                        analytical_or_geophysical=analytical_or_geophysical,
-                    ),
-                    "best_soil_class": best_class,
-                    "geology_basis": geology_basis,
-                    "structure_basis": structure_basis,
-                    "geochem_basis": geochem_basis,
-                    "assay_basis": assay_basis,
-                    "geophysics_basis": geophysics_basis,
-                    "remote_sensing_basis": remote_basis,
-                    "regional_context_basis": (
-                        f"{regional_occurrences} qualified occurrence(s) inside target"
-                        if regional_occurrences
-                        else "no qualified regional occurrence intersects the target"
-                    ),
-                    "samples_inside": int(len(rocks)) if rocks is not None else 0,
-                    "assayed_samples_inside": (
-                        int(rocks["assay_standing"].notna().sum())
-                        if rocks is not None and "assay_standing" in rocks.columns
-                        else 0
-                    ),
-                    "mineralized_observations": mineralized,
-                    "alteration_observations": altered,
-                    "drone_structure_lines": drone_lines,
-                    "geology_units_inside": geology_units_inside,
-                    "structure_features_inside": structure_features,
-                    "field_structure_observations": field_structures,
-                    "regional_occurrences_inside": regional_occurrences,
-                    "tmi_support_points": tmi_points,
-                    "ddip_support_cells": ddip_cells,
-                    "remote_support_anomalies": remote_count,
-                    "remote_sensing_qualified": remote_qualified,
-                    "corridor_open_inside": corridor_open,
-                    "trench_candidate_inside": trench_inside,
-                }
+            row = {
+                "target_id": str(target.candidate_id).replace("-PSP-", "-TGT-"),
+                "previous_rank": target.rank,
+                "previous_score": target.max_score,
+                "score_schema_id": target_integration.SCORE_SCHEMA_ID,
+                "geology_score": round(geology, 1),
+                "structure_score": round(structure, 1),
+                "alteration_score": round(alteration, 1),
+                "geochem_score": round(geochem_score, 1),
+                "assay_score": round(assay, 1),
+                "field_score": round(field_min, 1),
+                "geophysics_score": round(geophysics, 1),
+                "remote_sensing_score": round(remote, 1),
+                "regional_context_score": round(regional, 1),
+                "total_score": total,
+                "target_class": target_integration.classify(total),
+                "criterion_count": criterion_count,
+                "independent_family_count": independent_family_count,
+                "evidence_count": independent_family_count,
+                "confidence": target_integration.confidence(
+                    independent_family_count,
+                    critical_qaqc_passed=critical_qaqc_passed,
+                ),
+                "minimum_evaluation_coverage": minimum_coverage,
+                "confirmed_on_ground": confirmed,
+                "analytical_or_production_geophysics": analytical_or_geophysical,
+                "decision": decision,
+                "decision_condition": target_integration.decision_condition(
+                    decision,
+                    evidence_count=independent_family_count,
+                    confirmed=confirmed,
+                    analytical_or_geophysical=analytical_or_geophysical,
+                ),
+                "best_soil_class": best_class,
+                "geology_basis": geology_basis,
+                "structure_basis": structure_basis,
+                "geochem_basis": geochem_basis,
+                "assay_basis": assay_basis,
+                "geophysics_basis": geophysics_basis,
+                "remote_sensing_basis": remote_basis,
+                "regional_context_basis": (
+                    f"{regional_occurrences} qualified occurrence(s) inside target"
+                    if regional_occurrences
+                    else "no qualified regional occurrence intersects the target"
+                ),
+                "samples_inside": int(len(rocks)) if rocks is not None else 0,
+                "assayed_samples_inside": (
+                    int(rocks["assay_standing"].notna().sum())
+                    if rocks is not None and "assay_standing" in rocks.columns
+                    else 0
+                ),
+                "mineralized_observations": mineralized,
+                "alteration_observations": altered,
+                "drone_structure_lines": drone_lines,
+                "geology_units_inside": geology_units_inside,
+                "structure_features_inside": structure_features,
+                "field_structure_observations": field_structures,
+                "regional_occurrences_inside": regional_occurrences,
+                "tmi_support_points": tmi_points,
+                "ddip_support_cells": ddip_cells,
+                "remote_support_anomalies": remote_count,
+                "remote_sensing_qualified": remote_qualified,
+                "corridor_open_inside": corridor_open,
+                "trench_candidate_inside": trench_inside,
+            }
+            row["supporting_sources"] = " | ".join(
+                f"phase {item['source_phase']}: {item['role']} [{item['source_file']}]"
+                for item in self._sources
+                if target_integration.source_supports_target(item, row)
             )
+            rows.append(row)
             self._mineralized_observations += mineralized
         scored = pd.DataFrame(rows, index=targets.index)
         for column in scored.columns:
@@ -885,152 +897,6 @@ class Phase10Integration(Phase):
             vector_io.write_layer(risk_frame, risks_path, layer="target_risk", mode="w")
             return [polygons, ranking, risks_path]
         return [polygons, ranking]
-
-    def _write_sheets(
-        self, ctx: RunContext, root: Path, targets: gpd.GeoDataFrame, evidence: dict
-    ) -> list[Path]:
-        directory = root / "03_Target_Sheets"
-        directory.mkdir(parents=True, exist_ok=True)
-        outputs = []
-        assays = evidence.get("assays")
-        rock = evidence.get("rock")
-        for _, target in targets.iterrows():
-            outputs.append(self._write_one_sheet(ctx, directory, target, assays, rock))
-        return outputs
-
-    def _write_one_sheet(self, ctx: RunContext, directory: Path, target, assays, rock) -> Path:
-        import pandas as pd
-
-        criterion_rows = tuple(
-            (name.replace("_score", "").replace("_", " "), f"{target[name]:.1f}", str(weight))
-            for name, weight in (
-                ("geology_score", target_integration.WEIGHTS["geology"]),
-                ("structure_score", target_integration.WEIGHTS["structure"]),
-                ("alteration_score", target_integration.WEIGHTS["alteration"]),
-                ("geochem_score", target_integration.WEIGHTS["geochemistry"]),
-                ("assay_score", target_integration.WEIGHTS["assay"]),
-                ("field_score", target_integration.WEIGHTS["field_mineralization"]),
-                ("geophysics_score", target_integration.WEIGHTS["geophysics"]),
-                ("remote_sensing_score", target_integration.WEIGHTS["remote_sensing"]),
-                ("regional_context_score", target_integration.WEIGHTS["regional_context"]),
-            )
-        )
-        evidence_rows = tuple(
-            (item["role"], item["source_file"], f"phase {item['source_phase']}")
-            for item in self._sources
-            if target_integration.source_supports_target(item, target)
-        )
-        assay_blocks: tuple[report_docx.Block, ...] = (
-            report_docx.Paragraph("No laboratory-assayed sample falls inside this target."),
-        )
-        if (
-            assays is not None
-            and rock is not None
-            and len(rock)
-            and int(target["assayed_samples_inside"])
-        ):
-            inside_ids = set(rock[rock.geometry.within(target.geometry)]["sample_id"].astype(str))
-            table = assays[
-                assays["sample_id"].astype(str).isin(inside_ids)
-                & assays["element"].isin(("Cu", "Au", "Ag", "Pb", "Zn", "Mo", "As"))
-                & ~assays["censored"]
-            ]
-            if len(table):
-                assay_blocks = (
-                    report_docx.Table(
-                        header=("Sample", "Element", "Value ppm", "Method", "Certificate"),
-                        rows=tuple(
-                            (
-                                str(r.sample_id),
-                                str(r.element),
-                                f"{r.value_ppm:,.2f}" + (" (over limit)" if r.over_limit else ""),
-                                str(r.method),
-                                str(r.lab_certificate),
-                            )
-                            for r in table.itertuples()
-                        ),
-                    ),
-                )
-        risk_rows = (
-            self._risks[self._risks["target_id"] == target["target_id"]]
-            if self._risks is not None
-            else pd.DataFrame()
-        )
-        report = report_docx.Report(
-            title=f"Target sheet {target['target_id']}",
-            subtitle=(_subtitle(ctx),),
-            sections=(
-                report_docx.Section(
-                    "Identification",
-                    (
-                        report_docx.Table(
-                            header=("Field", "Value"),
-                            rows=(
-                                ("Target", str(target["target_id"])),
-                                ("Class", str(target["target_class"])),
-                                ("Decision", str(target["decision"])),
-                                ("Decision condition", str(target["decision_condition"])),
-                                ("Score schema", str(target["score_schema_id"])),
-                                ("Total score", f"{target['total_score']:.1f} / 100"),
-                                ("Final rank", str(target["final_rank"])),
-                                (
-                                    "Previous (Phase 04)",
-                                    f"rank {target['previous_rank']}, "
-                                    f"score {target['previous_score']}",
-                                ),
-                                ("Positive criteria", str(target["criterion_count"])),
-                                (
-                                    "Independent decision families",
-                                    str(target["independent_family_count"]),
-                                ),
-                                ("Confidence", str(target["confidence"])),
-                                ("Area (ha)", f"{target.get('area_ha', float('nan')):.1f}"),
-                            ),
-                        ),
-                    ),
-                ),
-                report_docx.Section(
-                    "Hundred-point criteria",
-                    (
-                        report_docx.Table(
-                            header=("Criterion", "Score", "Weight"), rows=criterion_rows
-                        ),
-                        report_docx.Paragraph(
-                            f"Geology: {target['geology_basis']}. Structure: "
-                            f"{target['structure_basis']}. Geochemistry: "
-                            f"{target['geochem_basis']}. Assay: {target['assay_basis']}. "
-                            f"Geophysics: {target['geophysics_basis']}. Remote sensing: "
-                            f"{target['remote_sensing_basis']}."
-                        ),
-                    ),
-                ),
-                report_docx.Section("Laboratory results inside the target", assay_blocks),
-                report_docx.Section(
-                    "Evidence sources (exact files)",
-                    (
-                        report_docx.Table(
-                            header=("Evidence", "Source file", "Phase"), rows=evidence_rows
-                        ),
-                    ),
-                ),
-                report_docx.Section(
-                    "Risks and data gaps",
-                    (
-                        report_docx.Bullets(
-                            tuple(
-                                f"{r.risk_type} ({r.risk_level}): {r.description} - "
-                                f"{r.required_action}"
-                                for r in risk_rows.itertuples()
-                            )
-                            or ("none recorded",)
-                        ),
-                    ),
-                ),
-            ),
-        )
-        return report_docx.write_report(
-            report, directory / (f"{ctx.config.data_prefix}_{target['target_id']}_Sheet_v01.docx")
-        )
 
     def _write_decision_log(self, ctx: RunContext, root: Path, targets: gpd.GeoDataFrame) -> Path:
         import pandas as pd
@@ -1151,248 +1017,10 @@ class Phase10Integration(Phase):
             (thresholds if thresholds is not None else pd.DataFrame()).to_excel(
                 workbook, sheet_name="rock_assay_percentiles", index=False
             )
-        correlation: tuple[report_docx.Block, ...]
-        if self._pxrf_verdicts is None or not len(self._pxrf_verdicts):
-            statement = (
-                "The Phase 08 comparison product is not bound; the handheld's per-element "
-                "reliability stands unquantified in this package."
-                if self._pxrf_verdicts is None
-                else "Phase 08 is bound, but no soil samples have both pXRF and laboratory "
-                "measurements; per-element reliability is therefore untested."
-            )
-            correlation = (report_docx.Paragraph(statement),)
-        else:
-            frame = self._pxrf_verdicts.fillna("-")
-            correlation = (
-                report_docx.Table(
-                    header=tuple(str(column) for column in frame.columns[:6]),
-                    rows=tuple(
-                        tuple(str(value)[:24] for value in row[:6])
-                        for row in frame.itertuples(index=False)
-                    ),
-                ),
-                report_docx.Paragraph(
-                    "Verdicts are Phase 08's: rank correlation decides field usability; "
-                    "absolute grades remain the laboratory's."
-                ),
-            )
-        report = report_docx.Report(
-            title="Phase 10 pXRF-Laboratory Correlation Summary",
-            subtitle=(_subtitle(ctx),),
-            sections=(report_docx.Section("Per-element verdicts", correlation),),
-        )
-        correlation_path = report_docx.write_report(
-            report, directory / (f"{ctx.config.data_prefix}_pXRF_Lab_Correlation_v01.docx")
-        )
-        return [log, correlation_path]
-
-    def _write_map(
-        self, ctx: RunContext, root: Path, evidence: dict, targets: gpd.GeoDataFrame
-    ) -> Path:
-        directory = root / "07_Final_Maps"
-        directory.mkdir(parents=True, exist_ok=True)
-        layers = []
-
-        def layer(key: str, name: str, stroke, fill=None, width=1.0, dashed=False) -> None:
-            frame = evidence.get(key)
-            if frame is not None and len(frame):
-                layers.append(
-                    pdf_map.MapLayer(
-                        name=name,
-                        geometries=tuple(frame.geometry),
-                        stroke=stroke,
-                        fill=fill,
-                        line_width=width,
-                        dashed=dashed,
-                    )
-                )
-
-        layer("geology", "Geology (1:50k)", (0.55, 0.55, 0.55), width=0.5)
-        layer("faults", "Faults / structures", (0.35, 0.2, 0.05), width=0.8)
-        observations = evidence.get("observations")
-        if observations is not None and len(observations):
-            observed = observations[
-                ~observations["alteration"].astype(str).str.strip().str.casefold().isin(_BLANK_TEXT)
-                | ~observations["mineralization"]
-                .astype(str)
-                .str.strip()
-                .str.casefold()
-                .isin(_BLANK_TEXT)
-            ]
-            if len(observed):
-                layers.append(
-                    pdf_map.MapLayer(
-                        name="Field alteration / mineralization observations",
-                        geometries=tuple(observed.geometry.buffer(25)),
-                        stroke=(0.0, 0.35, 0.12),
-                        fill=(0.0, 0.65, 0.2),
-                        line_width=0.8,
-                    )
-                )
-        soil = evidence.get("soil")
-        if soil is not None and len(soil):
-            class_columns = [c for c in soil.columns if c.endswith("_class")]
-            if class_columns:
-                ranks = soil[class_columns].map(soil_grid.class_rank).max(axis=1)
-                hot = soil[ranks >= soil_grid.class_rank("strong")]
-                if len(hot):
-                    layers.append(
-                        pdf_map.MapLayer(
-                            name="Soil anomaly (strong+)",
-                            geometries=tuple(hot.geometry.buffer(40)),
-                            stroke=(0.65, 0.18, 0.0),
-                            fill=(1.0, 0.42, 0.0),
-                            line_width=0.8,
-                        )
-                    )
-        rock = evidence.get("rock")
-        if rock is not None and len(rock) and "assay_standing" in rock.columns:
-            anomalous = rock[rock["assay_standing"].isin(("p90", "p95"))]
-            if len(anomalous):
-                layers.append(
-                    pdf_map.MapLayer(
-                        name="Anomalous rock assays",
-                        geometries=tuple(anomalous.geometry.buffer(30)),
-                        stroke=(0.5, 0.0, 0.05),
-                        fill=(0.88, 0.02, 0.12),
-                        line_width=0.8,
-                    )
-                )
-        layers.append(
-            pdf_map.MapLayer(
-                name="Final targets",
-                geometries=tuple(targets.geometry),
-                stroke=(0.1, 0.25, 0.65),
-                line_width=1.6,
-            )
-        )
-        boundary = evidence.get("boundary")
-        if boundary is not None and len(boundary):
-            layers.append(
-                pdf_map.MapLayer(
-                    name="Licence boundary",
-                    geometries=tuple(boundary.geometry),
-                    stroke=(0.75, 0.05, 0.05),
-                    line_width=1.4,
-                    dashed=True,
-                )
-            )
-        if ctx.config.decision_boundary is not None and self._decision_boundary is not None:
-            layers.append(pdf_map.decision_area_layer(self._decision_boundary.geometry))
-        labels = tuple(
-            pdf_map.MapLabel(
-                x=float(target.geometry.centroid.x),
-                y=float(target.geometry.centroid.y),
-                text=f"{target['target_id'][-4:]} {target['target_class']} "
-                f"({target['total_score']:.0f})",
-            )
-            for _, target in targets.iterrows()
-        )
-        return pdf_map.write_map_pdf(
-            directory
-            / (f"{ctx.config.data_prefix}_Integrated_Geology_Geochemistry_Alteration_Map_v01.pdf"),
-            title="Phase 10 Integrated Geology - Geochemistry - Alteration Map",
-            subtitle=_subtitle(ctx),
-            crs_label=f"EPSG:{ctx.config.target_epsg}",
-            run_id=ctx.run_id,
-            layers=tuple(layers),
-            labels=labels,
-            notes=(
-                "Targets labelled class and hundred-point score; full evidence per target in "
-                "its description sheet.",
-                "Alteration merit is field-observation evidence only: processed remote-sensing "
-                "support is retained, but no qualified target anomaly is accepted for scoring.",
-            ),
-            footer="Final integrated interpretation - decisions live in the Go/No-Go log.",
-            clip_boundary=self._boundary_union,
-        )
-
-    def _write_report(self, ctx: RunContext, root: Path) -> Path:
-        targets = self._targets
-        if targets is None:
-            body: tuple[report_docx.Block, ...] = (
-                report_docx.Paragraph("dry run: no target was scored."),
-            )
-            ranking: tuple[report_docx.Block, ...] = body
-        else:
-            counts = targets["decision"].value_counts()
-            classes = targets["target_class"].value_counts()
-            body = (
-                report_docx.Paragraph(
-                    f"{len(targets)} final target(s) scored under the hundred-point matrix: "
-                    + ", ".join(f"{k} {v}" for k, v in classes.items())
-                    + "; decisions: "
-                    + ", ".join(f"{k} {v}" for k, v in counts.items())
-                    + "."
-                ),
-                report_docx.Paragraph(
-                    f"Verified evidence behind the matrix: {self._assay_rows} laboratory assay "
-                    f"row(s) over {self._assay_samples} rock sample(s), {self._soil_points} "
-                    f"classified soil station(s), {self._mineralized_observations} mineralized "
-                    "field observation(s) inside targets."
-                ),
-                report_docx.Paragraph(
-                    f"Score schema {target_integration.SCORE_SCHEMA_ID} is used throughout. "
-                    "Phase 04 supplies target geometry and prior rank for comparison; none of "
-                    "its desktop points are carried into final merit. Confidence and readiness "
-                    "remain separate from the geological score."
-                ),
-            )
-            ranking = (
-                report_docx.Table(
-                    header=(
-                        "Rank",
-                        "Target",
-                        "Score",
-                        "Class",
-                        "Decision",
-                        "Independent families",
-                    ),
-                    rows=tuple(
-                        (
-                            str(int(t["final_rank"])),
-                            str(t["target_id"]),
-                            f"{t['total_score']:.1f}",
-                            str(t["target_class"]),
-                            str(t["decision"]),
-                            str(int(t["evidence_count"])),
-                        )
-                        for _, t in targets.iterrows()
-                    ),
-                ),
-            )
-        gaps = report_docx.Bullets(
-            tuple(dict.fromkeys(self._gaps)) or ("every declared predecessor product resolved.",)
-        )
-        report = report_docx.Report(
-            title="Phase 10 Integrated Interpretation Report",
-            subtitle=(_subtitle(ctx),),
-            sections=(
-                report_docx.Section("Integrated result", body),
-                report_docx.Section("Final target ranking", ranking),
-                report_docx.Section(
-                    "Data sources",
-                    (
-                        report_docx.Table(
-                            header=("Phase", "File", "Role"),
-                            rows=tuple(
-                                (item["source_phase"], item["source_file"], item["role"])
-                                for item in self._sources
-                            )
-                            or (("-", "-", "no source resolved"),),
-                        ),
-                    ),
-                ),
-                report_docx.Section("Unresolved inputs and gaps", (gaps,)),
-                report_docx.Section("Notes", (report_docx.Bullets(tuple(self._notes)),)),
-            ),
-        )
-        return report_docx.write_report(
-            report,
-            root
-            / "08_Final_Report"
-            / (f"{ctx.config.data_prefix}_Integrated_Interpretation_Report_v01.docx"),
-        )
+            verdicts = self._pxrf_verdicts
+            if verdicts is not None:
+                verdicts.to_excel(workbook, sheet_name="pxrf_lab_verdicts", index=False)
+        return [log]
 
     def _write_source_register(self, ctx: RunContext, root: Path) -> Path:
         import pandas as pd
@@ -1414,8 +1042,7 @@ class Phase10Integration(Phase):
 
     # -- qaqc -----------------------------------------------------------------------------
 
-    def qaqc(self, ctx: RunContext) -> QAQCReport:
-        report = new_report(self.id, self.name)
+    def assess(self, ctx: RunContext, report: QAQCReport) -> None:
         targets = self._targets
         report.add(
             "Final targets scored",
@@ -1504,14 +1131,14 @@ class Phase10Integration(Phase):
         )
         report.add(
             "Alteration and remote sensing stated honestly",
-            "Alteration merit comes from field observations; target-specific ASTER polygons "
-            "may earn only the limited SUPPORT criterion and never independent confirmation.",
+            "Alteration merit comes from field observations; remote-sensing merit is "
+            f"{target_integration.REMOTE_SENSING_UNAVAILABLE} and contributes 0 points.",
             decision=Decision.PENDING,
             note=(
                 (
                     f"preprocessed remote-sensing support is bound ({self._rs_support[0]} "
-                    f"raster(s), {self._rs_support[1]} GeoPackage(s)); machine-derived ASTER "
-                    "support remains pending field qualification as alteration evidence."
+                    f"raster(s), {self._rs_support[1]} GeoPackage(s)); spectral candidates "
+                    "remain machine drafts pending field qualification as alteration evidence."
                 )
                 if self._rs_support
                 else "DATA GAP: no remote-sensing product is bound; the criterion scores zero."
@@ -1532,7 +1159,6 @@ class Phase10Integration(Phase):
                     "acceptance remains PENDING."
                 ),
             )
-        return report
 
 
 def _text_count(frame, column: str) -> int:
@@ -1611,13 +1237,6 @@ def _remote_sensing_qualified(frame) -> bool:
     }
     statuses = frame["validation_status"].dropna().astype(str).str.strip().str.casefold()
     return bool(statuses.isin(accepted).any())
-
-
-def _subtitle(ctx: RunContext) -> str:
-    return (
-        f"Project: {ctx.config.project.project_code} / {ctx.config.project.name}  |  "
-        f"Licence: {ctx.config.project.license_code}  |  run {ctx.run_id}"
-    )
 
 
 PHASE = Phase10Integration

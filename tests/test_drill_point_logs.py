@@ -1,19 +1,18 @@
 """Point observations retain depth support without inventing assay intervals."""
 
 import copy
-import html
 import json
 import math
 import os
 import re
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 
 from mining_pipeline.core.drilling.interval_logs import build_scene_logs
 from mining_pipeline.products.scene_browser import render_scene_html
+from tests.helpers.browser import browser_result, run_node
 
 
 def scene(points, **hole_changes):
@@ -187,8 +186,9 @@ def test_point_details_show_raw_lod_error_unknown_units_and_all_repeats(tmp_path
     if node is None:
         pytest.fail("Node is required to verify point-log detail contract")
     source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_drill_logs.js"
-    script = tmp_path / "point-details.cjs"
-    script.write_text(
+    run_node(
+        node,
+        tmp_path,
         source.read_text(encoding="utf8")
         + r"""
 const assert=require('node:assert/strict');
@@ -202,10 +202,9 @@ const records=details.sections[0].table.records;
 assert.equal(records.length,2);assert.equal(records[0].raw_value,'<LOD');assert.equal(records[0].reported_error,'raw error');assert.equal(records[0].source_locator,'Sheet!M2');assert.equal(records[0].source_sha256,'a'.repeat(64));assert.equal(records[0].lod,4.2);
 assert.ok(!('from_m' in records[0])&&!('to_m' in records[0]));
 """,
-        encoding="utf8",
+        name="point-details.cjs",
+        timeout=20,
     )
-    result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=20)
-    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_point_channels_do_not_merge_instruments_or_incompatible_units():
@@ -336,27 +335,15 @@ const out=document.createElement('pre');out.id='point-result';out.textContent=JS
     )
     path = tmp_path / "point-view.html"
     path.write_text(page, encoding="utf8")
-    result = subprocess.run(
-        [
-            browser,
-            "--headless",
-            "--no-sandbox",
-            "--no-first-run",
-            "--enable-unsafe-swiftshader",
-            "--use-angle=swiftshader",
-            f"--user-data-dir={tmp_path / 'browser'}",
-            "--window-size=1200,900",
-            "--virtual-time-budget=3000",
-            "--dump-dom",
-            path.as_uri(),
-        ],
-        capture_output=True,
+    report = browser_result(
+        browser,
+        tmp_path,
+        path.read_text(encoding="utf8"),
+        "point-result",
+        path=path,
+        window="1200,900",
+        budget_ms=3000,
         timeout=50,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        headless="--headless",
     )
-    match = re.search(
-        r'<pre id="point-result">(.*?)</pre>', result.stdout.decode("utf8", errors="replace")
-    )
-    assert match, result.stderr.decode("utf8", errors="replace")[-2000:]
-    report = json.loads(html.unescape(match.group(1)))
     assert report == {"passed": True}, report

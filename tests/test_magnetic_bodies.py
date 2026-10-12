@@ -12,7 +12,7 @@ import pytest
 from affine import Affine
 
 from mining_pipeline.core.magnetics import anomalies, bodies
-from mining_pipeline.products import magnetic_atlas, qgis_project
+from mining_pipeline.products import magnetic_maps, magnetic_scene, qgis_project
 
 EPSG = 32649
 CELL = 20.0
@@ -221,7 +221,7 @@ def test_resampling_uses_cell_containment_not_input_order():
 
 def test_scope_bodies_scene_and_atlas_pages(tmp_path):
     import geopandas as gpd
-    from shapely.geometry import LineString, box
+    from shapely.geometry import box
 
     centres, widths, amplitude = _voxel_model()
     scope_dir = tmp_path / "inversion" / "block_MAG_B01"
@@ -283,15 +283,15 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
     eastings, northings = anomalies.grid_axes((30, 30), transform)
     xx, yy = np.meshgrid(eastings, northings)
     residual = 60.0 * np.exp(-((xx - BODY_CENTRE[0]) ** 2 + (yy - BODY_CENTRE[1]) ** 2) / 20_000.0)
-    scene = bodies.write_scene_html(
+    scene = magnetic_scene.write_scene_html(
         tmp_path,
         "XV023099_Test",
         project_name="Nergui Undur",
         run_id="bodies-test",
         epsg=EPSG,
         bodies=records,
-        surface_rgb=magnetic_atlas.residual_rgb(residual),
-        surface_extent=magnetic_atlas.grid_extent(residual.shape, transform),
+        surface_rgb=magnetic_maps.residual_rgb(residual),
+        surface_extent=magnetic_maps.grid_extent(residual.shape, transform),
         surface_elevation_m=GROUND,
         boundary=boundary,
         status="PROVISIONAL_NON_SCORING",
@@ -299,7 +299,7 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
             (
                 "Satellite composite",
                 np.full((10, 10, 4), 200, dtype=np.uint8),
-                magnetic_atlas.grid_extent(residual.shape, transform),
+                magnetic_maps.grid_extent(residual.shape, transform),
             ),
         ),
     )
@@ -314,7 +314,7 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
     scene_json = json.loads(payload, parse_constant=_reject_non_finite)
     assert len(scene_json["bodies"]) == 4 and scene_json["epsg"] == EPSG
 
-    from mining_pipeline.products.scientific_scene import decode_display_surface
+    from mining_pipeline.core.datasets.scientific_scene import decode_display_surface
 
     rendered, _ = decode_display_surface(scene_json["bodies"][0])
     original, _ = bodies.read_surface(records[0]["path"])
@@ -335,7 +335,7 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
         "Satellite composite",
     ]
     assert {tuple(surface["extent"]) for surface in scene_json["surfaces"]} == {
-        magnetic_atlas.grid_extent(residual.shape, transform)
+        magnetic_maps.grid_extent(residual.shape, transform)
     }
     assert scene_json["surface_elevation_m"] == GROUND
     assert 'id="drape"' in html
@@ -361,37 +361,6 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
     styles = [layer.polygon_3d_style for layer in body_layers]
     assert all(style is not None for style in styles)
     assert [style.opacity for style in styles if style is not None] == [0.45, 1.0, 0.45, 1.0]
-
-    lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"line_id": ["L1"], "block_id": ["MAG-B01"]},
-        geometry=[LineString([(683_100.0, 5_452_000.0), (683_100.0, 5_452_600.0)])],
-        crs=f"EPSG:{EPSG}",
-    )
-    grids = {"residual_tmi": residual, "analytic_signal": np.hypot(*np.gradient(residual, CELL))}
-    picks = anomalies.pick_anomalies(grids, transform, boundary, epsg=EPSG)
-    atlas, *side_reports = magnetic_atlas.write_anomaly_atlas(
-        tmp_path,
-        "XV023099_Test",
-        project_name="Nergui Undur",
-        run_id="bodies-test",
-        epsg=EPSG,
-        grids=grids,
-        transform=transform,
-        boundary=boundary,
-        lines=lines,
-        anomalies=picks,
-        status="PROVISIONAL_NON_SCORING",
-        stage="INVERSION_READY",
-        grid_spacing_m=CELL,
-        bodies=records,
-        surface_elevation_m=GROUND,
-    )
-    data = atlas.read_bytes()
-    # summary + residual + analytic signal + oblique + footprints + table
-    assert b"/Count 5" in data
-    assert b"(Oblique 3-D view: inversion bodies beneath the residual field)" in data
-    assert b"(Inversion body footprints and depth to top \\(m below ground\\))" in data
-    assert b"vertical exaggeration" in data.lower()
 
 
 def test_bodies_from_saved_models_round_trip(tmp_path):
@@ -600,15 +569,15 @@ def test_scene_carries_part_measurements_a_ground_grid_and_coordinate_labels(tmp
     )
     transform = Affine(CELL, 0.0, 683_000.0, 0.0, -CELL, 5_452_600.0)
     residual = np.zeros((30, 30))
-    scene = bodies.write_scene_html(
+    scene = magnetic_scene.write_scene_html(
         tmp_path,
         "XV023099_Test",
         project_name="Nergui Undur",
         run_id="parts-test",
         epsg=EPSG,
         bodies=records,
-        surface_rgb=magnetic_atlas.residual_rgba(residual),
-        surface_extent=magnetic_atlas.grid_extent(residual.shape, transform),
+        surface_rgb=magnetic_maps.residual_rgba(residual),
+        surface_extent=magnetic_maps.grid_extent(residual.shape, transform),
         surface_elevation_m=GROUND,
         boundary=boundary,
         status="PROVISIONAL_NON_SCORING",
@@ -621,12 +590,14 @@ def test_scene_carries_part_measurements_a_ground_grid_and_coordinate_labels(tmp
     for body in data["bodies"]:
         assert body["parts"] and "strike_length_m" in body["parts"][0]
         assert "top_easting_m" in body["parts"][0] and "ground_elevation_m" in body["parts"][0]
+        assert body["centroid_basis"] == "surface_vertex_mean"
+        assert body["parts"][0]["orientation_basis"] == "horizontal_surface_vertex_pca"
     # The page draws a ground grid with coordinate ticks and a dropper per part.
     assert 'id="labels"' in html and 'id="panel"' in html
     assert "groundGrid" in html and "droppers" in html and "Model bodies" in html
     assert "Ground grid and coordinates" in html and "Depth-to-top droppers" in html
-    # Strike is known per part, so the scene draws a bar along it and labels the azimuth.
-    assert "strikeVerts" in html and "Strike bars and azimuth" in html
+    # The bearing describes surface geometry; geological strike is not established by PCA.
+    assert "strikeVerts" in html and "Geometric long-axis bars and bearing" in html
     assert "strike_azimuth_deg" in payload and "&deg;" in html
     # One button clears both panels away, and it stays on screen so they can come back.
     assert 'id="toggle"' in html and "Hide panels" in html and "Show panels" in html
@@ -795,7 +766,7 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
     assert holes[0]["kind"] == "proposed" and holes[0]["body"] == stem
     assert holes[0]["part"] == part_number and holes[0]["z1"] < GROUND
 
-    scene = bodies.write_scene_html(
+    scene = magnetic_scene.write_scene_html(
         tmp_path,
         "XV023099_Test",
         project_name="Nergui Undur",
@@ -928,7 +899,7 @@ def test_the_scene_drapes_its_ground_on_the_terrain_so_depth_below_surface_is_wh
 
     def build(folder: str, terrain_of=None):
         (tmp_path / folder).mkdir()
-        return bodies.write_scene_html(
+        return magnetic_scene.write_scene_html(
             tmp_path / folder,
             "XV_T",
             project_name="Nergui Undur",

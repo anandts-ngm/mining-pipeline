@@ -15,9 +15,9 @@ import pyvista as pv
 from matplotlib.colors import ListedColormap
 
 from mining_pipeline.core.datasets.fingerprints import sha256_file
+from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+from mining_pipeline.core.datasets.scientific_scene import ScientificScene
 from mining_pipeline.products.drill_style import drillhole_path, drillhole_style
-from mining_pipeline.products.scene_update import SceneDocument
-from mining_pipeline.products.scientific_scene import ScientificScene
 
 
 class NativeDrillLogView:
@@ -48,9 +48,7 @@ class NativeDrillLogView:
         expected_html = self.manifest.get("source_html_sha256")
         if expected_html is not None:
             self._check_hash(self.html_path, expected_html)
-            text = self.html_path.read_text(encoding="utf8")
-            document = SceneDocument(text)
-            source_scene = json.loads(text[document.start : document.end])
+            source_scene = read_scene_payload(self.html_path)
             self._check_hash(self.html_path, expected_html)
             if scene is not None and any(
                 self._source_support(scene.get(key), key)

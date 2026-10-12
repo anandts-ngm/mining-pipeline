@@ -1,33 +1,31 @@
-"""Structured Phase 03 model evidence and exact scientific handoff resolution."""
+"""Deposit-model scoring and attributed historical scientific review records."""
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Literal, NamedTuple, Protocol, Self
+from typing import Literal, NamedTuple, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import Field, model_validator
 
-from mining_pipeline.core.datasets.fingerprints import sha256_value
-from mining_pipeline.core.datasets.run_artifacts import sha256_file
-from mining_pipeline.core.execution_policy import ExecutionMode
-from mining_pipeline.core.spatial.georeference import load_georeference_acceptance
-from mining_pipeline.engine.storage.evidence_manifest import (
-    EvidenceAuthorityResolver,
+from mining_pipeline.core.datasets.evidence import (
     EvidenceManifestBinding,
     EvidenceRole,
     ResolvedEvidence,
     evidence_bindings,
 )
-from mining_pipeline.engine.storage.run_storage import (
-    SourcePhaseBinding,
-    resolve_source_phase,
-    validate_run_id,
+from mining_pipeline.core.datasets.run_artifacts import sha256_file
+from mining_pipeline.core.datasets.run_records import SourcePhaseBinding, validate_run_id
+from mining_pipeline.core.datasets.sealed_records import (
+    NonEmpty,
+    SealedRecord,
+    Sha256,
+    StrictRecord,
+    load_record,
+    write_record,
 )
-from mining_pipeline.engine.workflows.boundary_validation import load_boundary_acceptance
 
 DEPOSIT_MODEL_ASSESSMENT_FORMAT_VERSION = "1.1.0"
 DEPOSIT_MODEL_CRITIQUE_FORMAT_VERSION = "1.0.0"
@@ -236,10 +234,6 @@ def deposit_model_total(scores: Sequence[DepositModelCriterionScore]) -> float:
     return round(sum(item.proposed_points for item in scores), 1)
 
 
-Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
-NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-
-
 class Phase03ScienceError(RuntimeError):
     """A Phase 03 scientific record or one of its authorities cannot be trusted."""
 
@@ -253,30 +247,12 @@ class EvidenceResolver(Protocol):
     ) -> tuple[ResolvedEvidence, ...]: ...
 
 
-class _StrictModel(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-        revalidate_instances="always",
-        allow_inf_nan=False,
-    )
-
-    @classmethod
-    def model_construct(
-        cls,
-        _fields_set: set[str] | None = None,
-        **values: object,
-    ) -> Self:
-        del _fields_set, values
-        raise TypeError("model_construct is unsupported; use validated construction")
-
-
 class EvidenceRelationship(StrEnum):
     SUPPORTING = "supporting"
     CONTRADICTING = "contradicting"
 
 
-class DepositModelEvidenceGroup(_StrictModel):
+class DepositModelEvidenceGroup(StrictRecord):
     """Correlated evidence is grouped so one derivative family is counted once."""
 
     group_id: NonEmpty
@@ -298,7 +274,7 @@ class DepositModelEvidenceGroup(_StrictModel):
         return self
 
 
-class DepositModelCriterionScore(_StrictModel):
+class DepositModelCriterionScore(StrictRecord):
     """One explicit row of the adopted 100-point 03A rubric."""
 
     criterion_id: NonEmpty
@@ -322,7 +298,7 @@ class DepositModelCriterionScore(_StrictModel):
         return self
 
 
-class _DepositModelAssessmentIdentity(_StrictModel):
+class _DepositModelAssessmentIdentity(StrictRecord):
     format_version: Literal["1.0.0", "1.1.0"] = DEPOSIT_MODEL_ASSESSMENT_FORMAT_VERSION
     phase03_run_id: NonEmpty
     candidate_model: NonEmpty
@@ -400,27 +376,14 @@ class _DepositModelAssessmentIdentity(_StrictModel):
         return self
 
 
-class DepositModelAssessment(_DepositModelAssessmentIdentity):
+class DepositModelAssessment(SealedRecord, _DepositModelAssessmentIdentity):
     """A structured proposal; it contains no geologist acceptance."""
 
+    identity_model = _DepositModelAssessmentIdentity
+    identity_field = "assessment_id"
+    identity_error = "deposit-model assessment identity is invalid"
+
     assessment_id: Sha256
-
-    @model_validator(mode="after")
-    def _sealed_identity(self) -> DepositModelAssessment:
-        identity = _DepositModelAssessmentIdentity.model_validate(
-            self.model_dump(mode="python", exclude={"assessment_id"})
-        )
-        if self.assessment_id != sha256_value(identity):
-            raise ValueError("deposit-model assessment identity is invalid")
-        return self
-
-    @classmethod
-    def create(cls, **values: object) -> DepositModelAssessment:
-        identity = _DepositModelAssessmentIdentity.model_validate(values)
-        return cls(
-            **identity.model_dump(mode="python"),
-            assessment_id=sha256_value(identity),
-        )
 
 
 class CritiqueOrigin(StrEnum):
@@ -432,7 +395,7 @@ class CritiqueConclusion(StrEnum):
     CHALLENGED = "challenged"
 
 
-class _DepositModelCritiqueIdentity(_StrictModel):
+class _DepositModelCritiqueIdentity(StrictRecord):
     format_version: Literal["1.0.0"] = DEPOSIT_MODEL_CRITIQUE_FORMAT_VERSION
     assessment_id: Sha256
     assessment_file_sha256: Sha256
@@ -461,25 +424,12 @@ class _DepositModelCritiqueIdentity(_StrictModel):
         return self
 
 
-class DepositModelCritique(_DepositModelCritiqueIdentity):
+class DepositModelCritique(SealedRecord, _DepositModelCritiqueIdentity):
+    identity_model = _DepositModelCritiqueIdentity
+    identity_field = "critique_id"
+    identity_error = "deposit-model critique identity is invalid"
+
     critique_id: Sha256
-
-    @model_validator(mode="after")
-    def _sealed_identity(self) -> DepositModelCritique:
-        identity = _DepositModelCritiqueIdentity.model_validate(
-            self.model_dump(mode="python", exclude={"critique_id"})
-        )
-        if self.critique_id != sha256_value(identity):
-            raise ValueError("deposit-model critique identity is invalid")
-        return self
-
-    @classmethod
-    def create(cls, **values: object) -> DepositModelCritique:
-        identity = _DepositModelCritiqueIdentity.model_validate(values)
-        return cls(
-            **identity.model_dump(mode="python"),
-            critique_id=sha256_value(identity),
-        )
 
 
 class ScientificReviewDecision(StrEnum):
@@ -487,7 +437,7 @@ class ScientificReviewDecision(StrEnum):
     REJECTED = "rejected"
 
 
-class _DepositModelReviewIdentity(_StrictModel):
+class _DepositModelReviewIdentity(StrictRecord):
     format_version: Literal["1.0.0"] = DEPOSIT_MODEL_REVIEW_FORMAT_VERSION
     assessment_id: Sha256
     assessment_file_sha256: Sha256
@@ -519,37 +469,27 @@ class _DepositModelReviewIdentity(_StrictModel):
         return self
 
 
-class DepositModelReview(_DepositModelReviewIdentity):
+class DepositModelReview(SealedRecord, _DepositModelReviewIdentity):
+    identity_model = _DepositModelReviewIdentity
+    identity_field = "review_id"
+    identity_error = "deposit-model review identity is invalid"
+
     review_id: Sha256
 
-    @model_validator(mode="after")
-    def _sealed_identity(self) -> DepositModelReview:
-        identity = _DepositModelReviewIdentity.model_validate(
-            self.model_dump(mode="python", exclude={"review_id"})
-        )
-        if self.review_id != sha256_value(identity):
-            raise ValueError("deposit-model review identity is invalid")
-        return self
 
-    @classmethod
-    def create(cls, **values: object) -> DepositModelReview:
-        identity = _DepositModelReviewIdentity.model_validate(values)
-        return cls(**identity.model_dump(mode="python"), review_id=sha256_value(identity))
-
-
-class GeoreferenceAcceptanceBinding(_StrictModel):
+class GeoreferenceAcceptanceBinding(StrictRecord):
     acceptance_id: Sha256
     acceptance_file_sha256: Sha256
     source_sha256: Sha256
     derivative_sha256: Sha256
 
 
-class ScientificRecordBinding(_StrictModel):
+class ScientificRecordBinding(StrictRecord):
     record_id: Sha256
     file_sha256: Sha256
 
 
-class _Phase03ScientificHandoffIdentity(_StrictModel):
+class _Phase03ScientificHandoffIdentity(StrictRecord):
     format_version: Literal["1.0.0"] = PHASE03_HANDOFF_FORMAT_VERSION
     phase03_source: SourcePhaseBinding
     boundary_acceptance: ScientificRecordBinding
@@ -604,22 +544,12 @@ class _Phase03ScientificHandoffIdentity(_StrictModel):
         return self
 
 
-class Phase03ScientificHandoff(_Phase03ScientificHandoffIdentity):
+class Phase03ScientificHandoff(SealedRecord, _Phase03ScientificHandoffIdentity):
+    identity_model = _Phase03ScientificHandoffIdentity
+    identity_field = "handoff_id"
+    identity_error = "Phase 03 scientific handoff identity is invalid"
+
     handoff_id: Sha256
-
-    @model_validator(mode="after")
-    def _sealed_identity(self) -> Phase03ScientificHandoff:
-        identity = _Phase03ScientificHandoffIdentity.model_validate(
-            self.model_dump(mode="python", exclude={"handoff_id"})
-        )
-        if self.handoff_id != sha256_value(identity):
-            raise ValueError("Phase 03 scientific handoff identity is invalid")
-        return self
-
-    @classmethod
-    def create(cls, **values: object) -> Phase03ScientificHandoff:
-        identity = _Phase03ScientificHandoffIdentity.model_validate(values)
-        return cls(**identity.model_dump(mode="python"), handoff_id=sha256_value(identity))
 
 
 def create_deposit_model_assessment(
@@ -670,203 +600,6 @@ def create_deposit_model_assessment(
     )
 
 
-def create_deposit_model_critique(
-    assessment_path: Path,
-    *,
-    critic: str,
-    origin: CritiqueOrigin,
-    critiqued_at: datetime,
-    conclusion: CritiqueConclusion,
-    findings: tuple[str, ...],
-    critic_authorization_id: str | None = None,
-    limitations: tuple[str, ...] = (),
-) -> DepositModelCritique:
-    assessment = load_deposit_model_assessment(assessment_path)
-    return DepositModelCritique.create(
-        assessment_id=assessment.assessment_id,
-        assessment_file_sha256=sha256_file(Path(assessment_path)),
-        phase03_run_id=assessment.phase03_run_id,
-        critic=critic,
-        origin=origin,
-        critic_authorization_id=critic_authorization_id,
-        critiqued_at=critiqued_at,
-        conclusion=conclusion,
-        findings=tuple(sorted(set(findings))),
-        limitations=tuple(sorted(set(limitations))),
-    )
-
-
-def create_deposit_model_review(
-    assessment_path: Path,
-    critique_path: Path,
-    *,
-    reviewer: str,
-    reviewer_authorization_id: str,
-    reviewed_at: datetime,
-    decision: ScientificReviewDecision,
-    accepted_model: str | None,
-    accepted_confidence: str | None,
-    rationale: str,
-    limitations: tuple[str, ...] = (),
-) -> DepositModelReview:
-    assessment = load_deposit_model_assessment(assessment_path)
-    critique = load_deposit_model_critique(critique_path)
-    if (
-        critique.assessment_id != assessment.assessment_id
-        or critique.assessment_file_sha256 != sha256_file(Path(assessment_path))
-        or critique.phase03_run_id != assessment.phase03_run_id
-    ):
-        raise Phase03ScienceError("deposit-model critique does not bind the exact assessment")
-    return DepositModelReview.create(
-        assessment_id=assessment.assessment_id,
-        assessment_file_sha256=sha256_file(Path(assessment_path)),
-        critique_id=critique.critique_id,
-        critique_file_sha256=sha256_file(Path(critique_path)),
-        phase03_run_id=assessment.phase03_run_id,
-        reviewer=reviewer,
-        reviewer_authorization_id=reviewer_authorization_id,
-        reviewed_at=reviewed_at,
-        decision=decision,
-        accepted_model=accepted_model,
-        accepted_confidence=accepted_confidence,
-        rationale=rationale,
-        limitations=tuple(sorted(set(limitations))),
-    )
-
-
-def resolve_phase03_scientific_handoff(
-    *,
-    runs_root: Path,
-    evidence_root: Path,
-    target_epsg: int,
-    phase03_run_id: str,
-    boundary_acceptance_path: Path,
-    georeference_acceptance_paths: tuple[Path, ...],
-    evidence_manifest_ids: tuple[str, ...],
-    assessment_path: Path,
-    critique_path: Path,
-    review_path: Path,
-    unresolved_gaps: tuple[str, ...],
-    limitations: tuple[str, ...],
-) -> Phase03ScientificHandoff:
-    """Resolve real reviews over one sealed support-evidence Phase 03 run."""
-
-    source = resolve_source_phase(
-        runs_root,
-        "03",
-        phase03_run_id,
-        require_advance=False,
-        require_qaqc_passed=True,
-    )
-    if source.execution_mode is not ExecutionMode.SUPPORT_EVIDENCE:
-        raise Phase03ScienceError("scientific handoff requires a support-evidence Phase 03 run")
-
-    boundary = load_boundary_acceptance(boundary_acceptance_path)
-    georeferences = tuple(
-        load_georeference_acceptance(path) for path in georeference_acceptance_paths
-    )
-    if not georeferences or any(item.processing_run_id != phase03_run_id for item in georeferences):
-        raise Phase03ScienceError(
-            "georeference acceptances must bind the exact Phase 03 processing run"
-        )
-
-    resolver = EvidenceAuthorityResolver(
-        runs_root=runs_root,
-        evidence_root=evidence_root,
-        target_epsg=target_epsg,
-    )
-    resolved = resolver.resolve_selected(evidence_manifest_ids)
-    if not resolved:
-        raise Phase03ScienceError("scientific handoff requires accepted evidence")
-    for item in resolved:
-        item.verify_current_artifact()
-        if "03" not in item.record.eligible_phases:
-            raise Phase03ScienceError(
-                f"scientific handoff evidence is not eligible for Phase 03: "
-                f"{item.record.evidence_id}"
-            )
-    roles = tuple(
-        sorted({item.record.evidence_role for item in resolved}, key=lambda item: item.value)
-    )
-    if not set(roles) >= PHASE03_REQUIRED_EVIDENCE_ROLES:
-        missing = sorted(item.value for item in PHASE03_REQUIRED_EVIDENCE_ROLES - set(roles))
-        raise Phase03ScienceError(f"scientific handoff lacks required evidence roles: {missing}")
-
-    assessment = load_deposit_model_assessment(assessment_path)
-    critique = load_deposit_model_critique(critique_path)
-    review = load_deposit_model_review(review_path)
-    assessment_hash = sha256_file(Path(assessment_path))
-    critique_hash = sha256_file(Path(critique_path))
-    selected_bindings = evidence_bindings(resolved)
-    if (
-        assessment.phase03_run_id != phase03_run_id
-        or assessment.evidence_manifest_bindings != selected_bindings
-        or not set(assessment.selected_evidence_ids)
-        <= {item.record.evidence_id for item in resolved}
-    ):
-        raise Phase03ScienceError("deposit-model assessment does not bind the selected evidence")
-    if (
-        critique.assessment_id != assessment.assessment_id
-        or critique.assessment_file_sha256 != assessment_hash
-        or review.assessment_id != assessment.assessment_id
-        or review.assessment_file_sha256 != assessment_hash
-        or review.critique_id != critique.critique_id
-        or review.critique_file_sha256 != critique_hash
-        or review.phase03_run_id != phase03_run_id
-    ):
-        raise Phase03ScienceError("deposit-model review chain is inconsistent")
-    if review.decision is not ScientificReviewDecision.ACCEPTED:
-        raise Phase03ScienceError("scientific handoff requires an accepted deposit-model review")
-
-    georef_bindings = tuple(
-        sorted(
-            (
-                GeoreferenceAcceptanceBinding(
-                    acceptance_id=item.acceptance_id,
-                    acceptance_file_sha256=sha256_file(path),
-                    source_sha256=item.source.sha256,
-                    derivative_sha256=item.derivative.sha256,
-                )
-                for path, item in zip(
-                    georeference_acceptance_paths,
-                    georeferences,
-                    strict=True,
-                )
-            ),
-            key=lambda item: item.acceptance_id,
-        )
-    )
-    return Phase03ScientificHandoff.create(
-        phase03_source=source.binding,
-        boundary_acceptance=ScientificRecordBinding(
-            record_id=boundary.acceptance_id,
-            file_sha256=sha256_file(Path(boundary_acceptance_path)),
-        ),
-        georeference_acceptances=georef_bindings,
-        evidence_manifest_bindings=selected_bindings,
-        accepted_evidence_ids=tuple(sorted(item.record.evidence_id for item in resolved)),
-        accepted_evidence_roles=roles,
-        deposit_model_assessment=ScientificRecordBinding(
-            record_id=assessment.assessment_id,
-            file_sha256=assessment_hash,
-        ),
-        deposit_model_critique=ScientificRecordBinding(
-            record_id=critique.critique_id,
-            file_sha256=critique_hash,
-        ),
-        deposit_model_review=ScientificRecordBinding(
-            record_id=review.review_id,
-            file_sha256=sha256_file(Path(review_path)),
-        ),
-        unresolved_gaps=tuple(sorted(set(unresolved_gaps))),
-        limitations=tuple(sorted(set(limitations))),
-        handed_off_by=review.reviewer,
-        handoff_authorization_id=review.reviewer_authorization_id,
-        handed_off_at=review.reviewed_at,
-        decision="accepted-for-phase04-input",
-    )
-
-
 def write_phase03_science_record(
     record: (
         DepositModelAssessment
@@ -876,117 +609,11 @@ def write_phase03_science_record(
     ),
     path: Path,
 ) -> Path:
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    payload = record.model_dump_json(indent=2) + "\n"
-    if target.exists():
-        if target.read_text(encoding="utf-8") != payload:
-            raise Phase03ScienceError("Phase 03 science record already exists and differs")
-        return target
-    target.write_text(payload, encoding="utf-8", newline="\n")
-    return target
-
-
-def write_deposit_model_assessment_workbook(
-    assessment: DepositModelAssessment,
-    path: Path,
-) -> Path:
-    """Render the sealed assessment into the guide-aligned review workbook."""
-
-    from openpyxl import Workbook
-    from openpyxl.styles import Font
-
-    target = Path(path)
-    if target.exists():
-        raise Phase03ScienceError("deposit-model workbook output already exists")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    workbook = Workbook()
-    summary = workbook.active
-    assert summary is not None
-    summary.title = "Assessment"
-    summary_rows = (
-        ("assessment_id", assessment.assessment_id),
-        ("phase03_run_id", assessment.phase03_run_id),
-        ("candidate_model", assessment.candidate_model),
-        ("draft_score", assessment.draft_score),
-        ("confidence_basis", assessment.confidence_basis),
+    return write_record(
+        record,
+        path,
+        immutable=Phase03ScienceError("Phase 03 science record already exists and differs"),
     )
-    summary.append(("field", "value"))
-    for row in summary_rows:
-        summary.append(row)
-
-    scores = workbook.create_sheet("Criterion Scores")
-    score_columns = (
-        "criterion_id",
-        "criterion",
-        "max_points",
-        "proposed_points",
-        "evidence_ids",
-        "missing",
-        "rationale",
-    )
-    scores.append(score_columns)
-    for item in assessment.criterion_scores:
-        scores.append(
-            (
-                item.criterion_id,
-                item.criterion,
-                item.max_points,
-                item.proposed_points,
-                "; ".join(item.evidence_ids),
-                item.missing,
-                item.rationale,
-            )
-        )
-    scores.append(("total", "Total", 100, assessment.draft_score, "", "", ""))
-
-    groups = workbook.create_sheet("Evidence Groups")
-    group_columns = (
-        "group_id",
-        "relationship",
-        "evidence_ids",
-        "source_scale",
-        "source_date",
-        "correlation_basis",
-        "counted_once",
-        "confidence_basis",
-        "limitations",
-    )
-    groups.append(group_columns)
-    for item in assessment.evidence_groups:
-        groups.append(
-            (
-                item.group_id,
-                item.relationship.value,
-                "; ".join(item.evidence_ids),
-                item.source_scale,
-                item.source_date,
-                item.correlation_basis,
-                item.counted_once,
-                item.confidence_basis,
-                "; ".join(item.limitations),
-            )
-        )
-
-    gaps = workbook.create_sheet("Gaps and Validation")
-    gaps.append(("category", "value"))
-    for category, values in (
-        ("missing_evidence", assessment.missing_evidence),
-        ("limitation", assessment.limitations),
-        ("recommended_validation", assessment.recommended_validation),
-    ):
-        for value in values:
-            gaps.append((category, value))
-
-    for sheet in workbook.worksheets:
-        for cell in sheet[1]:
-            cell.font = Font(bold=True)
-        sheet.freeze_panes = "A2"
-        for column in sheet.columns:
-            values = (len(str(cell.value or "")) for cell in column)
-            sheet.column_dimensions[column[0].column_letter].width = min(max(values) + 2, 60)
-    workbook.save(target)
-    return target
 
 
 def load_deposit_model_assessment(path: Path) -> DepositModelAssessment:
@@ -1005,98 +632,26 @@ def load_phase03_scientific_handoff(path: Path) -> Phase03ScientificHandoff:
     return _load(path, Phase03ScientificHandoff, "Phase 03 scientific handoff")
 
 
-def verify_phase03_handoff_inputs(
-    handoff: Phase03ScientificHandoff,
+def load_supporting_record(
+    path: Path,
     *,
-    handoff_path: Path,
-    runs_root: Path,
-    boundary_acceptance_path: Path,
-    georeference_acceptance_paths: tuple[Path, ...],
-    assessment_path: Path,
-    critique_path: Path,
-    review_path: Path,
-) -> None:
-    """Recheck exact files and the sealed Phase 03 source before Phase 04 uses a handoff."""
+    kind: Literal["assessment", "critique", "review", "handoff"],
+) -> ScientificRecordBinding:
+    """Bind an explicitly typed historical record without issuing a new approval."""
 
-    loaded = load_phase03_scientific_handoff(handoff_path)
-    if loaded != handoff:
-        raise Phase03ScienceError("Phase 03 handoff file differs from the supplied record")
-    source = resolve_source_phase(
-        runs_root,
-        "03",
-        handoff.phase03_source.source_run_id,
-        require_advance=False,
-        require_qaqc_passed=True,
+    loaders = {
+        "assessment": (load_deposit_model_assessment, "assessment_id"),
+        "critique": (load_deposit_model_critique, "critique_id"),
+        "review": (load_deposit_model_review, "review_id"),
+        "handoff": (load_phase03_scientific_handoff, "handoff_id"),
+    }
+    loader, identity_field = loaders[kind]
+    record = loader(path)
+    return ScientificRecordBinding(
+        record_id=getattr(record, identity_field),
+        file_sha256=sha256_file(path),
     )
-    if source.binding != handoff.phase03_source:
-        raise Phase03ScienceError("Phase 03 source run changed after scientific handoff")
-    boundary = load_boundary_acceptance(boundary_acceptance_path)
-    if (
-        boundary.acceptance_id != handoff.boundary_acceptance.record_id
-        or sha256_file(Path(boundary_acceptance_path)) != handoff.boundary_acceptance.file_sha256
-    ):
-        raise Phase03ScienceError("boundary acceptance changed after scientific handoff")
-    georeferences = tuple(
-        load_georeference_acceptance(path) for path in georeference_acceptance_paths
-    )
-    current_georef = tuple(
-        sorted(
-            (
-                GeoreferenceAcceptanceBinding(
-                    acceptance_id=item.acceptance_id,
-                    acceptance_file_sha256=sha256_file(path),
-                    source_sha256=item.source.sha256,
-                    derivative_sha256=item.derivative.sha256,
-                )
-                for path, item in zip(
-                    georeference_acceptance_paths,
-                    georeferences,
-                    strict=True,
-                )
-            ),
-            key=lambda item: item.acceptance_id,
-        )
-    )
-    if current_georef != handoff.georeference_acceptances:
-        raise Phase03ScienceError("georeference acceptance changed after scientific handoff")
-    for path, binding, loader, identity_field in (
-        (
-            assessment_path,
-            handoff.deposit_model_assessment,
-            load_deposit_model_assessment,
-            "assessment_id",
-        ),
-        (
-            critique_path,
-            handoff.deposit_model_critique,
-            load_deposit_model_critique,
-            "critique_id",
-        ),
-        (
-            review_path,
-            handoff.deposit_model_review,
-            load_deposit_model_review,
-            "review_id",
-        ),
-    ):
-        record = loader(path)
-        record_id = getattr(record, identity_field)
-        if record_id != binding.record_id or sha256_file(path) != binding.file_sha256:
-            raise Phase03ScienceError("deposit-model record changed after scientific handoff")
 
 
-def _load(path: Path, model: type[_StrictModel], description: str):
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
-        return model.model_validate(data)
-    except (OSError, UnicodeError, ValueError) as exc:
-        raise Phase03ScienceError(f"{description} is invalid") from exc
-
-
-def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate JSON key: {key}")
-        result[key] = value
-    return result
+def _load[Record: StrictRecord](path: Path, model: type[Record], description: str) -> Record:
+    return load_record(path, model, error=Phase03ScienceError, message=f"{description} is invalid")

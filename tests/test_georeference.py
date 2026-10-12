@@ -57,6 +57,7 @@ def _record(tmp_path):
         gcps=(_gcp("GCP-001", 1.0, 2.0), _gcp("GCP-002", 2.0, 2.0)),
         spatial_distribution_findings=("GCPs cover opposite map quadrants.",),
         limitations=("No acceptance threshold was inferred by software.",),
+        recorded_by="Synthetic fixture operator",
     )
     record_path = write_georeference_record(record, tmp_path / "record.json")
     return source_root, derivative_root, derivative, record, record_path
@@ -156,5 +157,6 @@ def test_missing_crs_or_gcps_remains_incomplete(tmp_path) -> None:
         gcps=(),
         spatial_distribution_findings=("No GCP distribution can be measured.",),
         limitations=("Source CRS and GCPs remain unresolved.",),
+        recorded_by="Synthetic fixture operator",
     )
     assert record.status is GeoreferenceMeasurementStatus.INCOMPLETE

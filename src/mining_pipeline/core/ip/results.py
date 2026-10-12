@@ -55,6 +55,7 @@ def inversion_metadata(models, settings, background_rho, core, volumes):
         "sensitivity_ensemble": models.ensemble_metadata,
         "software_versions": versions,
         "settings": asdict(settings),
+        "computational_resources": models.resources,
         "dc": {
             **models.dc.metadata,
             "background_resistivity_ohm_m": background_rho,

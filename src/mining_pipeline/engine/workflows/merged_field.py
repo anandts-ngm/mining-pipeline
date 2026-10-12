@@ -208,12 +208,35 @@ def write_merged_field_derivatives(
         coords={"northing": northing[::-1], "easting": easting},
         dims=("northing", "easting"),
     )
-    # A Fourier derivative cannot cross a NaN. The merge reports no gap cells, so the only
-    # NaNs are outside the surveyed outline; they are filled with the field mean for the
-    # transform and masked out again afterwards.
+    # A Fourier derivative cannot cross a NaN, so blank cells are filled with the field mean for
+    # the transform and masked out again afterwards. The fill still leaks into the derivatives
+    # within a few cells of every blank edge, so it is recorded rather than left implicit; blank
+    # cells inside the merged outline (the merge's own gap cells) are named separately because
+    # there the derivative edge effect lies inside surveyed ground.
     finite = np.isfinite(data.values)
     filled = data.copy()
-    filled.values = np.where(finite, data.values, float(np.nanmean(data.values)))
+    fill_value = float(np.nanmean(data.values))
+    filled.values = np.where(finite, data.values, fill_value)
+    transform_fill = {
+        "method": "blank cells set to the field mean for the Fourier transform, then re-masked",
+        "fill_value_nt": fill_value,
+        "cells_filled": int((~finite).sum()),
+        "effect": "derivatives within a few cells of a blank edge are influenced by the fill",
+    }
+    interior_gaps = metrics.get("merged_gap_cells")
+    qualifications = [
+        str(item)
+        for item in (
+            metrics.get("merged_inferred_note"),
+            metrics.get("merged_prediction_surface_caveat"),
+        )
+        if item
+    ]
+    if isinstance(interior_gaps, int | float) and interior_gaps > 0:
+        qualifications.append(
+            f"{int(interior_gaps)} cell(s) inside the merged outline had no predicted value and "
+            "were mean-filled for the transform; derivatives around them are edge artefacts."
+        )
 
     products = derivative_products(
         filled,
@@ -235,6 +258,9 @@ def write_merged_field_derivatives(
             "MERGE_OVERLAP_MEDIAN_DIFFERENCE_NT": f"{overlap:.3f}" if overlap is not None else "",
             "MERGE_BINS_AIRBORNE": str(metrics.get("merged_bins_airborne")),
             "MERGE_BINS_GROUND": str(metrics.get("merged_bins_ground")),
+            "MERGE_INFERRED_FRACTION": str(metrics.get("merged_inferred_fraction", "unrecorded")),
+            "TRANSFORM_FILL": transform_fill["method"]
+            + f"; {transform_fill['cells_filled']} cell(s); {transform_fill['effect']}",
             "DERIVED_BY": "core.magnetics.interpretation.derivative_products",
         }
         if name == "reduced_to_pole" and not rtp_supported:
@@ -279,9 +305,9 @@ def write_merged_field_derivatives(
                 "source": merged.name,
                 "instruments": "MagArrow UAV + GEM GSM-19W ground, merged",
                 "why_merged": (
-                    "the two instruments agree to the recorded median difference where they "
-                    "overlap with no gap cells, so the join is a merge rather than a step; "
-                    "per-instrument sheets do not join and each carries its own stretch"
+                    "one equivalent-source model fits both instruments' readings, so the join is "
+                    "a merge rather than a step; how well they agree where they overlap is the "
+                    "recorded median difference, and per-instrument sheets do not join"
                 ),
                 "grid_spacing_m": spacing,
                 "upward_continuations_m": list(upward_heights_m),
@@ -292,6 +318,8 @@ def write_merged_field_derivatives(
                 "rtp_unavailable_reason": unavailable_reason,
                 "rtp_assumption_supported": rtp_supported,
                 "reduced_to_pole": "reduced_to_pole" in products,
+                "transform_fill": transform_fill,
+                "qualifications": qualifications,
                 "merge_metrics": {k: v for k, v in metrics.items() if k.startswith("merged_")},
                 "grids": [{"name": n, "file": p.name, "finite_cells": c} for n, p, c in written],
             },

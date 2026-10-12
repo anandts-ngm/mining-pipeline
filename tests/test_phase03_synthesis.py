@@ -24,8 +24,17 @@ from mining_pipeline.phases.phase03_geology_synthesis import (
     EVIDENCE_LAYERS,
     Phase03GeologySynthesis,
 )
+from mining_pipeline.strict_json import dump_json
 
 _MANDATORY = set(EVIDENCE_FIELDS)  # 13 provenance fields + feature_id = 14 columns
+
+
+def _prepare_source_phases(ctx):
+    Phase00Archive().run(ctx)
+    phase = Phase01DataAudit()
+    phase.prepare(ctx)
+    phase.run(ctx)
+    return phase
 
 
 def test_phase02_support_ramps_render_with_current_palette():
@@ -80,13 +89,11 @@ def test_field_source_preserves_registered_geology_package(project, monkeypatch,
 
 def _run_real(config, register):
     ctx = _ctx(config, register)
-    Phase00Archive().run(ctx)
-    p1 = Phase01DataAudit()
-    p1.prepare(ctx)
-    p1.run(ctx)
+    _prepare_source_phases(ctx)
     phase = Phase03GeologySynthesis()
     phase.prepare(ctx)
     result = phase.run(ctx)
+    dump_json(result.facts)
     return ctx, phase, result
 
 
@@ -97,31 +104,25 @@ def _evidence_gpkg(config):
     return gpkgs[0]
 
 
-def test_phase03_scaffolds_twelve_folders(project):
+def test_phase03_prepare_creates_no_empty_subfolders(project):
     config, register, _tmp = project
     ctx = _ctx(config, register, dry_run=True)
     phase = Phase03GeologySynthesis()
     phase.prepare(ctx)
     pdir = paths.phase_dir(config.output_root, "03")
-    subs = phase.custom_subfolders
-    assert subs is not None
-    for sub in subs:
-        assert (pdir / sub).is_dir(), f"missing folder {sub}"
-    assert len(subs) == 12
+    assert pdir.is_dir()
+    assert list(pdir.iterdir()) == []
 
 
-def test_phase03_evidence_schema_fields_and_geometry(project):
-    config, register, _tmp = project
-    ctx = _ctx(config, register, dry_run=True)
-    phase = Phase03GeologySynthesis()
-    phase.prepare(ctx)
-    phase.run(ctx)
+def test_phase03_evidence_schema_fields_and_geometry(raw_archive):
+    config, register, _tmp = raw_archive
+    _run_real(config, register)
 
     gpkg = _evidence_gpkg(config)
     layers = vector_io.list_gpkg_layers(gpkg)
     expected = {name for name, _g, _p in EVIDENCE_LAYERS}
-    assert set(layers) == expected
-    assert len(layers) == 17
+    assert set(layers) == expected | {"source_material_attributes"}
+    assert len(expected) == 17
 
     import fiona
 
@@ -143,49 +144,20 @@ def test_phase03_feature_id_generation():
     assert fid("BUD-STR", 12345) == "BUD-STR-12345"
 
 
-def test_phase03_dry_run_templates_only(project):
+def test_phase03_dry_run_does_not_issue_blank_authoring_or_scientific_products(project):
     config, register, _tmp = project
     ctx = _ctx(config, register, dry_run=True)
     phase = Phase03GeologySynthesis()
     phase.prepare(ctx)
     result = phase.run(ctx)
     assert result.status == "dry-run"
-
-    pdir = paths.phase_dir(config.output_root, "03")
-    # deposit model template + score matrix + registers present
-    assert list(
-        (pdir / "10_Preliminary_Deposit_Model_03A").glob("*Preliminary_Deposit_Model*.docx")
-    )
-    assert list((pdir / "10_Preliminary_Deposit_Model_03A").glob("*score_matrix*.xlsx"))
-    assert list(
-        (pdir / "02_Tectonic_Terrane_Context").glob("*Tectonic_Terrane_Context_Register*.xlsx")
-    )
-    assert list(
-        (pdir / "12_Phase3_QAQC_and_Handover").glob("*Phase3_Technical_Processing_Log*.xlsx")
-    )
-    regional_map = next(
-        (pdir / "03_Regional_Metallogenic_1M500K").glob("*RegionalMetallogenic_Context_Map*.pdf")
-    )
-    cmcs_map = next(
-        (pdir / "08_CMCS_MRPAM_Buffer_Check_5km_10km_20km_25km").glob("*CMCS_Context_Map*.pdf")
-    )
-    assert regional_map.read_bytes().startswith(b"%PDF-1.4")
-    assert cmcs_map.read_bytes().startswith(b"%PDF-1.4")
-    # schema present but empty (no ingested points, no CMCS buffer built)
-    gpkg = _evidence_gpkg(config)
-    assert len(vector_io.list_gpkg_layers(gpkg)) == 17
-    # no CMCS buffer gpkg in dry-run
-    assert not list(
-        (pdir / "08_CMCS_MRPAM_Buffer_Check_5km_10km_20km").glob("*CMCS_MRPAM_Buffer*.gpkg")
-    )
+    assert result.outputs == []
+    assert not any(path.is_file() for path in ctx.phase_dir("03").rglob("*"))
 
 
-def test_phase03_score_matrix_shape(project):
-    config, register, _tmp = project
-    ctx = _ctx(config, register, dry_run=True)
-    phase = Phase03GeologySynthesis()
-    phase.prepare(ctx)
-    phase.run(ctx)
+def test_phase03_score_matrix_shape(raw_archive):
+    config, register, _tmp = raw_archive
+    _run_real(config, register)
     pdir = paths.phase_dir(config.output_root, "03")
     matrix = next((pdir / "10_Preliminary_Deposit_Model_03A").glob("*score_matrix*.xlsx"))
     wb = openpyxl.load_workbook(matrix)
@@ -235,10 +207,7 @@ def test_phase03_cmcs_buffer_four_rings(raw_archive):
     assert len(gdf) == 4
     assert sorted(gdf["distance_m"]) == [5000, 10000, 20000, 25000]
     assert (gdf["validation_status"] == "Historical only").all()
-    context_map = next(
-        (pdir / "08_CMCS_MRPAM_Buffer_Check_5km_10km_20km_25km").glob("*CMCS_Context_Map*.pdf")
-    )
-    assert b"CMCS/MRPAM Context Map" in context_map.read_bytes()
+    assert not list(pdir.rglob("*.pdf"))
 
 
 def test_phase03_step7a_standalone_25km_buffer(raw_archive):
@@ -254,9 +223,8 @@ def test_phase03_step7a_standalone_25km_buffer(raw_archive):
     assert b25, "standalone 25 km coverage buffer not written"
     g = vector_io.read_layer(b25[0], "license_boundary_buffer_25km")
     assert len(g) == 1
-    assert list(cmcs.glob("*25km_Near_Occurrence_Coverage_Check_Register*.xlsx")), (
-        "25 km coverage-check register not emitted"
-    )
+    assert not list(cmcs.glob("*25km_Near_Occurrence_Coverage_Check_Register*.xlsx"))
+    assert any("no qualifying records" in note for note in result.facts["notes"])
 
 
 def test_phase03_step7a_coverage_from_68(raw_archive):
@@ -266,10 +234,7 @@ def test_phase03_step7a_coverage_from_68(raw_archive):
 
     config, register, _raw = raw_archive
     ctx = _ctx(config, register)
-    Phase00Archive().run(ctx)
-    p1 = Phase01DataAudit()
-    p1.prepare(ctx)
-    p1.run(ctx)
+    _prepare_source_phases(ctx)
 
     rec = ctx.record_by_no(68)
     wc = paths.phase_dir(config.output_root, "00") / rec.evidence_group / rec.filename
@@ -324,10 +289,7 @@ def test_phase03_xlsx_ingest_real_workbook(raw_archive):
 
     config, register, _raw = raw_archive
     ctx = _ctx(config, register)
-    Phase00Archive().run(ctx)
-    p1 = Phase01DataAudit()
-    p1.prepare(ctx)
-    p1.run(ctx)
+    _prepare_source_phases(ctx)
 
     # overwrite the #68 working copy with a real workbook (lon/lat over the AOI)
     rec = ctx.record_by_no(68)
@@ -381,10 +343,7 @@ def test_phase03_xlsx_ingest_mongolian_dms(raw_archive):
 
     config, register, _raw = raw_archive
     ctx = _ctx(config, register)
-    Phase00Archive().run(ctx)
-    p1 = Phase01DataAudit()
-    p1.prepare(ctx)
-    p1.run(ctx)
+    _prepare_source_phases(ctx)
 
     rec = ctx.record_by_no(68)
     wc = paths.phase_dir(config.output_root, "00") / rec.evidence_group / rec.filename
@@ -420,10 +379,7 @@ def test_phase03_occurrence_register_populated_from_68(raw_archive):
 
     config, register, _raw = raw_archive
     ctx = _ctx(config, register)
-    Phase00Archive().run(ctx)
-    p1 = Phase01DataAudit()
-    p1.prepare(ctx)
-    p1.run(ctx)
+    _prepare_source_phases(ctx)
 
     rec = ctx.record_by_no(68)
     wc = paths.phase_dir(config.output_root, "00") / rec.evidence_group / rec.filename
@@ -474,24 +430,14 @@ def test_phase03_occurrence_register_populated_from_68(raw_archive):
     assert all(r[xheader.index("in_68_xlsx")] == "yes" for r in xdata)
 
 
-def test_phase03_method_note_published_location(raw_archive):
-    """The Phase 3 method note is written into the handover folder (not the publish-excluded
-    01_Input_Working_Copy) so it ships in the deliverable package."""
-    from mining_pipeline.engine.publication.publish import collect_deliverables
-
+def test_phase03_canonical_facts_retain_scientific_qualification(raw_archive):
     config, register, _raw = raw_archive
-    _ctx_, _phase, _result = _run_real(config, register)
-    pdir = paths.phase_dir(config.output_root, "03")
-    note_name = f"{config.register_prefix}_Phase3_Method_Note.md"
-    note = pdir / "12_Phase3_QAQC_and_Handover" / note_name
-    assert note.exists()
-    note_text = note.read_text(encoding="utf-8")
-    assert "17-layer support-evidence schema/package" in note_text
-    assert "authoritative 17-layer" not in note_text
-    assert "Layer presence is not evidence completeness" in note_text
-    assert "unavailable observations empty rather than fabricating them" in note_text
-    assert not (pdir / "01_Input_Working_Copy" / note_name).exists()
-    assert note_name in {p.name for p in collect_deliverables(config.output_root)}
+    ctx, phase, result = _run_real(config, register)
+    assert "Historical only" in result.facts["limitations"]
+    assert any("not decision-grade" in value for value in result.facts["limitations"])
+    assert result.facts["deposit_model_scores"] == phase._score_matrix_rows()
+    assert result.facts["evidence_feature_counts"] == phase._layer_feature_counts
+    assert not list(ctx.phase_dir("03").rglob("*.md"))
 
 
 def test_phase03_ingests_only_manifest_selected_human_layer(raw_archive):
@@ -499,8 +445,7 @@ def test_phase03_ingests_only_manifest_selected_human_layer(raw_archive):
     import geopandas as gpd
     from shapely.geometry import LineString
 
-    from mining_pipeline.core.datasets.run_artifacts import sha256_file
-    from mining_pipeline.engine.storage.evidence_manifest import (
+    from mining_pipeline.core.datasets.evidence import (
         EvidenceExecutionMode,
         EvidenceLifecycleState,
         EvidenceOrigin,
@@ -509,13 +454,11 @@ def test_phase03_ingests_only_manifest_selected_human_layer(raw_archive):
         EvidenceSourceKind,
         ResolvedEvidence,
     )
+    from mining_pipeline.core.datasets.run_artifacts import sha256_file
 
     config, register, _raw = raw_archive
     ctx = _ctx(config, register)
-    Phase00Archive().run(ctx)
-    p1 = Phase01DataAudit()
-    p1.prepare(ctx)
-    p1.run(ctx)
+    _prepare_source_phases(ctx)
 
     phase = Phase03GeologySynthesis()
     phase.prepare(ctx)
@@ -578,8 +521,7 @@ def test_phase03_merges_multiple_exact_sources_into_one_canonical_layer(raw_arch
     import geopandas as gpd
     from shapely.geometry import Point
 
-    from mining_pipeline.core.datasets.run_artifacts import sha256_file
-    from mining_pipeline.engine.storage.evidence_manifest import (
+    from mining_pipeline.core.datasets.evidence import (
         EvidenceExecutionMode,
         EvidenceLifecycleState,
         EvidenceOrigin,
@@ -588,13 +530,11 @@ def test_phase03_merges_multiple_exact_sources_into_one_canonical_layer(raw_arch
         EvidenceSourceKind,
         ResolvedEvidence,
     )
+    from mining_pipeline.core.datasets.run_artifacts import sha256_file
 
     config, register, _raw = raw_archive
     ctx = _ctx(config, register)
-    Phase00Archive().run(ctx)
-    phase1 = Phase01DataAudit()
-    phase1.prepare(ctx)
-    phase1.run(ctx)
+    _prepare_source_phases(ctx)
     phase = Phase03GeologySynthesis()
     phase.prepare(ctx)
     source_root = paths.phase_dir(config.output_root, "03") / "exact-occurrence-sources"
@@ -645,8 +585,7 @@ def test_phase03_merges_multiple_exact_sources_into_one_canonical_layer(raw_arch
 
 
 def _resolved_layer(ctx, frame, *, name, target, role, manifest_character):
-    from mining_pipeline.core.datasets.run_artifacts import sha256_file
-    from mining_pipeline.engine.storage.evidence_manifest import (
+    from mining_pipeline.core.datasets.evidence import (
         EvidenceExecutionMode,
         EvidenceLifecycleState,
         EvidenceOrigin,
@@ -654,6 +593,7 @@ def _resolved_layer(ctx, frame, *, name, target, role, manifest_character):
         EvidenceSourceKind,
         ResolvedEvidence,
     )
+    from mining_pipeline.core.datasets.run_artifacts import sha256_file
 
     root = paths.phase_dir(ctx.config.output_root, "03") / "exact-geology-sources"
     root.mkdir(parents=True, exist_ok=True)
@@ -715,17 +655,14 @@ def _three_overlapping_fault_sources(config):
 def _run_with_sources(raw_archive, order):
     import dataclasses as _dataclasses
 
-    from mining_pipeline.engine.storage.evidence_manifest import EvidenceRole
+    from mining_pipeline.core.datasets.evidence import EvidenceRole
 
     config, register, _raw = raw_archive
     config = config.model_copy(
         update={"project": config.project.model_copy(update={"slug": "testarea"})}
     )
     ctx = _ctx(config, register)
-    Phase00Archive().run(ctx)
-    phase1 = Phase01DataAudit()
-    phase1.prepare(ctx)
-    phase1.run(ctx)
+    _prepare_source_phases(ctx)
     phase = Phase03GeologySynthesis()
     phase.prepare(ctx)
     sources = _three_overlapping_fault_sources(config)
@@ -793,10 +730,7 @@ def test_phase03_never_discovers_nearby_unregistered_evidence(raw_archive):
 
     config, register, _raw = raw_archive
     ctx = _ctx(config, register)
-    Phase00Archive().run(ctx)
-    phase1 = Phase01DataAudit()
-    phase1.prepare(ctx)
-    phase1.run(ctx)
+    _prepare_source_phases(ctx)
     phase = Phase03GeologySynthesis()
     phase.prepare(ctx)
     source = paths.phase_dir(config.output_root, "03") / "01_Input_Working_Copy"
@@ -818,8 +752,7 @@ def test_phase03_never_discovers_nearby_unregistered_evidence(raw_archive):
 
 
 def test_phase03_records_standalone_alteration_and_geochemical_evidence(raw_archive):
-    from mining_pipeline.core.datasets.run_artifacts import sha256_file
-    from mining_pipeline.engine.storage.evidence_manifest import (
+    from mining_pipeline.core.datasets.evidence import (
         EvidenceExecutionMode,
         EvidenceLifecycleState,
         EvidenceOrigin,
@@ -828,13 +761,11 @@ def test_phase03_records_standalone_alteration_and_geochemical_evidence(raw_arch
         EvidenceSourceKind,
         ResolvedEvidence,
     )
+    from mining_pipeline.core.datasets.run_artifacts import sha256_file
 
     config, register, _raw = raw_archive
     ctx = _ctx(config, register)
-    Phase00Archive().run(ctx)
-    phase1 = Phase01DataAudit()
-    phase1.prepare(ctx)
-    phase1.run(ctx)
+    _prepare_source_phases(ctx)
     source_root = paths.phase_dir(config.output_root, "03") / "standalone"
     source_root.mkdir(parents=True, exist_ok=True)
     definitions = (
@@ -895,8 +826,7 @@ def test_phase03_detects_evidence_mutation_during_layer_read(raw_archive, monkey
     import geopandas as gpd
     from shapely.geometry import LineString
 
-    from mining_pipeline.core.datasets.run_artifacts import sha256_file
-    from mining_pipeline.engine.storage.evidence_manifest import (
+    from mining_pipeline.core.datasets.evidence import (
         EvidenceExecutionMode,
         EvidenceLifecycleState,
         EvidenceManifestError,
@@ -906,13 +836,11 @@ def test_phase03_detects_evidence_mutation_during_layer_read(raw_archive, monkey
         EvidenceSourceKind,
         ResolvedEvidence,
     )
+    from mining_pipeline.core.datasets.run_artifacts import sha256_file
 
     config, register, _raw = raw_archive
     ctx = _ctx(config, register)
-    Phase00Archive().run(ctx)
-    phase1 = Phase01DataAudit()
-    phase1.prepare(ctx)
-    phase1.run(ctx)
+    _prepare_source_phases(ctx)
     phase = Phase03GeologySynthesis()
     phase.prepare(ctx)
     human = paths.phase_dir(config.output_root, "03") / "mutation-window.gpkg"
@@ -962,15 +890,15 @@ def test_phase03_detects_evidence_mutation_during_layer_read(raw_archive, monkey
         phase.run(ctx)
 
 
-def test_phase03_pending_human_evidence_blocks_master_handoff(raw_archive):
+def test_phase03_gaps_qualify_supported_processing(raw_archive):
     config, register, _raw = raw_archive
     ctx, phase, _result = _run_real(config, register)
     report = phase.qaqc(ctx)
     items = [i.item for i in report.items]
     assert any("Master GIS" in i for i in items)
     assert any("coordinate ingest provenance" in i for i in items)
-    assert any("CMCS/MRPAM 5/10/20/25 km buffer" in i for i in items)
-    assert any("Preliminary Deposit Model and score-matrix templates emitted" in i for i in items)
+    assert any("CMCS/MRPAM 5/10/20/25 km context buffers" in i for i in items)
+    assert any("Preliminary deposit-model scoring recorded" in i for i in items)
     assert any("Geology-scan georeferencing acceptance evidence complete" in i for i in items)
     assert any(
         "Licence-boundary identity, CRS and topology acceptance complete" in i for i in items
@@ -993,24 +921,14 @@ def test_phase03_pending_human_evidence_blocks_master_handoff(raw_archive):
     assert not report.has_failures
 
     decision = phase.gate(report, ctx)
-    assert decision.status is GateStatus.BLOCKED, decision.reason
-    assert "PENDING human completion" in decision.reason
-    assert not decision.can_advance
-
-    override_ctx = RunContext(
-        config=config,
-        register=register,
-        run_id="test03-override",
-        override=True,
-    )
-    overridden = phase.gate(report, override_ctx)
-    assert overridden.status is GateStatus.BLOCKED
-    assert not overridden.overridden
-
-    report.add("Synthetic scientific handoff failure", "must fail", decision=Decision.FAIL)
-    failed_with_override = phase.gate(report, override_ctx)
-    assert failed_with_override.status is GateStatus.BLOCKED
-    assert not failed_with_override.overridden
+    assert decision.status is GateStatus.GO, decision.reason
+    assert decision.provisional
+    assert "PENDING" in decision.reason
+    assert decision.can_advance
+    report.add("Synthetic physical-prerequisite failure", "must fail", decision=Decision.FAIL)
+    failed = phase.gate(report, ctx)
+    assert failed.status is GateStatus.BLOCKED
+    assert not failed.can_advance
 
 
 def test_phase03_human_layer_reprojected_from_4326(raw_archive):
@@ -1018,8 +936,7 @@ def test_phase03_human_layer_reprojected_from_4326(raw_archive):
     import geopandas as gpd
     from shapely.geometry import LineString
 
-    from mining_pipeline.core.datasets.run_artifacts import sha256_file
-    from mining_pipeline.engine.storage.evidence_manifest import (
+    from mining_pipeline.core.datasets.evidence import (
         EvidenceExecutionMode,
         EvidenceLifecycleState,
         EvidenceOrigin,
@@ -1028,13 +945,11 @@ def test_phase03_human_layer_reprojected_from_4326(raw_archive):
         EvidenceSourceKind,
         ResolvedEvidence,
     )
+    from mining_pipeline.core.datasets.run_artifacts import sha256_file
 
     config, register, _raw = raw_archive
     ctx = _ctx(config, register)
-    Phase00Archive().run(ctx)
-    p1 = Phase01DataAudit()
-    p1.prepare(ctx)
-    p1.run(ctx)
+    _prepare_source_phases(ctx)
 
     phase = Phase03GeologySynthesis()
     phase.prepare(ctx)
@@ -1111,10 +1026,7 @@ def test_phase03_xlsx_ingest_utm_easting_northing(raw_archive):
 
     config, register, _raw = raw_archive
     ctx = _ctx(config, register)
-    Phase00Archive().run(ctx)
-    p1 = Phase01DataAudit()
-    p1.prepare(ctx)
-    p1.run(ctx)
+    _prepare_source_phases(ctx)
 
     rec = ctx.record_by_no(68)
     wc = paths.phase_dir(config.output_root, "00") / rec.evidence_group / rec.filename

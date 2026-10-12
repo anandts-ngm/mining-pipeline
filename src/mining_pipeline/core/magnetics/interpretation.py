@@ -6,11 +6,23 @@ import json
 import logging
 import math
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
 from mining_pipeline.core.magnetics.field_basis import grid_declination
+
+if TYPE_CHECKING:
+    from mining_pipeline.core.magnetics.processing import MagneticTrialSettings, _WmmField
+
+#: Every gridded field here is an equivalent-source prediction at one constant elevation at or
+#: above the highest reading, so the readings taken lower down are in effect upward-continued.
+PREDICTION_SURFACE_CAVEAT = (
+    "Gridded by equivalent sources onto one constant-elevation surface above every reading, "
+    "so the field is upward-continued relative to the lower readings and the shortest "
+    "wavelengths they recorded are smoothed; the grid is not the field at each reading's height."
+)
 
 
 def derivative_products(
@@ -107,18 +119,24 @@ def build_interpretation_grids(
     settings: CampaignSettings,
     *,
     induced_magnetization_supported: bool,
+    diagnostic_settings: MagneticTrialSettings | None = None,
+    wmm: _WmmField | None = None,
 ):
     import rasterio.features
     import xarray as xr
     from affine import Affine
     from shapely.geometry import mapping
 
-    spacing = settings.grid_spacing_m
+    diagnostic = diagnostic_settings is not None
+    if diagnostic and wmm is None:
+        raise MagneticCampaignError("diagnostic magnetic gridding requires its WMM field")
+    grid_settings = diagnostic_settings if diagnostic_settings is not None else settings
+    spacing = grid_settings.grid_spacing_m
     xmin, ymin, xmax, ymax = lines.total_bounds
-    xmin = math.floor((xmin - settings.line_buffer_m) / spacing) * spacing
-    ymin = math.floor((ymin - settings.line_buffer_m) / spacing) * spacing
-    xmax = math.ceil((xmax + settings.line_buffer_m) / spacing) * spacing
-    ymax = math.ceil((ymax + settings.line_buffer_m) / spacing) * spacing
+    xmin = math.floor((xmin - grid_settings.line_buffer_m) / spacing) * spacing
+    ymin = math.floor((ymin - grid_settings.line_buffer_m) / spacing) * spacing
+    xmax = math.ceil((xmax + grid_settings.line_buffer_m) / spacing) * spacing
+    ymax = math.ceil((ymax + grid_settings.line_buffer_m) / spacing) * spacing
     eastings = np.arange(xmin + spacing / 2, xmax, spacing)
     northings = np.arange(ymin + spacing / 2, ymax, spacing)
     if not eastings.size or not northings.size:
@@ -134,10 +152,26 @@ def build_interpretation_grids(
     # Reduction to the pole is a standard sheet wherever the field is steep enough for the
     # operator to be stable; whether the induced assumption holds is recorded, not enforced,
     # and the sheet carries the caveat.
-    inclination_median = float(np.nanmedian(observations["igrf_inclination_deg"].to_numpy(float)))
-    rtp_computed = abs(inclination_median) >= float(settings.reduced_to_pole_min_inclination_deg)
-    if rtp_computed:
-        names.append("reduced_to_pole")
+    if diagnostic and wmm is not None:
+        # The diagnostic contract uses a single declared WMM field and retains its original
+        # RTP assumption. Campaign gridding retains the per-observation IGRF qualification.
+        inclination_median = wmm.inclination_deg
+        rtp_computed = True
+        names = [
+            "tmi_residual",
+            "reduced_to_pole",
+            "total_gradient_amplitude",
+            "tilt_angle",
+        ]
+    else:
+        inclination_median = float(
+            np.nanmedian(observations["igrf_inclination_deg"].to_numpy(float))
+        )
+        rtp_computed = abs(inclination_median) >= float(
+            settings.reduced_to_pole_min_inclination_deg
+        )
+        if rtp_computed:
+            names.append("reduced_to_pole")
     grids = {name: np.full((len(northings), len(eastings)), np.nan, dtype=float) for name in names}
     prediction_height = _prediction_height(observations)
     cv_rows: list[dict[str, float | str | int]] = []
@@ -146,33 +180,60 @@ def build_interpretation_grids(
     skipped_blocks: list[str] = []
     gridded_blocks = 0
     for block_id, block_lines in lines.groupby("block_id"):
+        if diagnostic and coverage.loc[coverage["block_id"].eq(block_id)].empty:
+            continue
         block = observations[observations["block_id"].eq(block_id)].copy()
-        value_column = "levelled_nt" if "levelled_nt" in block else "tmi_anomaly_nt"
-        reduced = _block_reduce(block, value_column, spacing)
-        if len(reduced) < MIN_REDUCED_READINGS_FOR_GRID:
+        value_column = (
+            "tmi_residual_nt"
+            if diagnostic
+            else "levelled_nt"
+            if "levelled_nt" in block
+            else "tmi_anomaly_nt"
+        )
+        reduction_spacing = (
+            diagnostic_settings.block_reduce_m if diagnostic_settings is not None else spacing
+        )
+        reduced = _block_reduce(block, value_column, reduction_spacing)
+        minimum_readings = 30 if diagnostic else MIN_REDUCED_READINGS_FOR_GRID
+        if len(reduced) < minimum_readings:
+            if diagnostic:
+                from mining_pipeline.core.magnetics.processing import MagneticProcessingError
+
+                raise MagneticProcessingError(
+                    f"{block_id} has too few binned readings for gridding"
+                )
             # A survey is not one tidy rectangle. Separate areas, an aborted flight, a strip flown
             # to tie two blocks together - any of these leaves a block too thin to grid, and
             # failing the campaign over one of them discards every block that was fine. The block
             # is recorded as ungridded, which is a different statement from "gridded and empty".
             skipped_blocks.append(str(block_id))
             continue
-        parameters, diagnostics, validation = select_equivalent_source_parameters(
-            block, value_column, settings
-        )
-        parameter_selection.append({"block_id": str(block_id), **diagnostics})
-        cv_rows.extend(validation)
+        if diagnostic_settings is not None:
+            import harmonica as hm
+
+            gridder = hm.EquivalentSources(
+                depth=diagnostic_settings.equivalent_source_depth_m,
+                damping=diagnostic_settings.equivalent_source_damping,
+                parallel=False,
+            )
+        else:
+            parameters, diagnostics, validation = select_equivalent_source_parameters(
+                block, value_column, settings
+            )
+            parameter_selection.append({"block_id": str(block_id), **diagnostics})
+            cv_rows.extend(validation)
+            gridder = _gridder(len(reduced), settings, **parameters)
         bounds = block_lines.total_bounds
         x_index = np.flatnonzero(
-            (eastings >= bounds[0] - settings.line_buffer_m)
-            & (eastings <= bounds[2] + settings.line_buffer_m)
+            (eastings >= bounds[0] - grid_settings.line_buffer_m)
+            & (eastings <= bounds[2] + grid_settings.line_buffer_m)
         )
         y_index = np.flatnonzero(
-            (northings >= bounds[1] - settings.line_buffer_m)
-            & (northings <= bounds[3] + settings.line_buffer_m)
+            (northings >= bounds[1] - grid_settings.line_buffer_m)
+            & (northings <= bounds[3] + grid_settings.line_buffer_m)
         )
         block_x, block_y = eastings[x_index], northings[y_index]
         xx, yy = np.meshgrid(block_x, block_y)
-        gridder = _gridder(len(reduced), settings, **parameters)
         gridder.fit(
             (
                 reduced["easting_m"].to_numpy(),
@@ -187,17 +248,39 @@ def build_interpretation_grids(
             coords={"northing": block_y, "easting": block_x},
             dims=("northing", "easting"),
         )
-        field = grid_declination(block, settings.target_epsg) if rtp_computed else None
+        field = (
+            grid_declination(
+                block,
+                grid_settings.target_epsg,
+                true_declination=wmm.declination_deg,
+                source_model="WMM",
+            )
+            if diagnostic and wmm is not None
+            else grid_declination(block, settings.target_epsg)
+            if rtp_computed
+            else None
+        )
         if field is not None:
             field_basis.append({"block_id": str(block_id), **field["field_metadata"]})
         products = derivative_products(
             data,
-            upward_heights_m=settings.upward_continuations_m,
+            upward_heights_m=() if diagnostic else settings.upward_continuations_m,
             inclination_deg=(
-                float(block["igrf_inclination_deg"].median()) if rtp_computed else None
+                wmm.inclination_deg
+                if diagnostic and wmm is not None
+                else float(block["igrf_inclination_deg"].median())
+                if rtp_computed
+                else None
             ),
             declination_deg=field["declination"] if field is not None else None,
         )
+        if diagnostic:
+            products = {
+                "tmi_residual": products["residual_tmi"],
+                "reduced_to_pole": products["reduced_to_pole"],
+                "total_gradient_amplitude": products["analytic_signal"],
+                "tilt_angle": products["tilt_derivative"],
+            }
         geometry = block_outline(coverage, block_id)
         block_transform = Affine(
             spacing,
@@ -223,7 +306,7 @@ def build_interpretation_grids(
             target[mask] = array[mask]
             grids[name][selection] = target
         gridded_blocks += 1
-    if not gridded_blocks:
+    if not gridded_blocks and not diagnostic:
         raise MagneticCampaignError(
             "no survey block carried enough readings to grid (minimum "
             f"{MIN_REDUCED_READINGS_FOR_GRID} after block reduction); "
@@ -235,6 +318,7 @@ def build_interpretation_grids(
         parameter_selection, sort_keys=True
     )
     metrics["prediction_height_m"] = prediction_height
+    metrics["prediction_surface_caveat"] = PREDICTION_SURFACE_CAVEAT
     metrics["grid_spacing_m"] = spacing
     metrics["rtp_computed"] = bool(rtp_computed)
     metrics["rtp_inclination_deg"] = inclination_median
@@ -346,8 +430,12 @@ def build_merged_field(
     inferred = _drop_slivers(beyond, spacing)
 
     counts = reduced["source"].value_counts() if "source" in reduced else {}
+    rendered = int(mask.sum())
+    cell_ha = spacing * spacing / 1e4
+    inferred_fraction = float(beyond.sum() / rendered) if rendered else float("nan")
     metrics: dict[str, float | int | str] = {
         "merged_prediction_height_m": prediction_height,
+        "merged_prediction_surface_caveat": PREDICTION_SURFACE_CAVEAT,
         "merged_grid_spacing_m": spacing,
         "merged_bins_total": int(len(reduced)),
         "merged_bins_airborne": int(counts.get("airborne", 0)),
@@ -357,8 +445,18 @@ def build_merged_field(
         "merged_gap_cells": int(mask.sum() - np.isfinite(field).sum()),
         "merged_inferred_beyond_m": reach,
         "merged_support_distance_basis": support_basis,
-        "merged_inferred_area_ha": float(beyond.sum() * spacing * spacing / 1e4),
-        "merged_inferred_marked_area_ha": float(inferred.sum() * spacing * spacing / 1e4),
+        "merged_inferred_area_ha": float(beyond.sum() * cell_ha),
+        "merged_inferred_marked_area_ha": float(inferred.sum() * cell_ha),
+        "merged_inferred_fraction": inferred_fraction,
+        "merged_inferred_marked_fraction": (
+            float(inferred.sum() / rendered) if rendered else float("nan")
+        ),
+        "merged_inferred_note": (
+            f"{beyond.sum() * cell_ha:,.1f} ha of {rendered * cell_ha:,.1f} ha "
+            f"({inferred_fraction:.0%}) lies further than {reach:,.0f} m from any reading and is "
+            "interpolated rather than measured; patches broader than the sliver limit are "
+            f"marked ({inferred.sum() * cell_ha:,.1f} ha)."
+        ),
         "merged_max_distance_to_reading_m": (
             float(np.nanmax(distance_m)) if np.isfinite(distance_m).any() else float("nan")
         ),
@@ -556,13 +654,6 @@ def overlap_agreement(airborne, ground, *, radius_m: float = 25.0, min_pairs: in
         residual_sigma_gain_nt=gain_sigma,
         residual_sigma_offset_nt=offset_sigma,
     )
-
-
-def _overlap_difference(airborne, ground) -> float | None:
-    """Median field difference where both systems flew the same ground, as a levelling check."""
-
-    agreement = overlap_agreement(airborne, ground)
-    return None if agreement is None else agreement.median_difference_nt
 
 
 log = logging.getLogger(__name__)

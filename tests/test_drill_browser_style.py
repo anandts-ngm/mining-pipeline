@@ -1,24 +1,18 @@
 """Drill symbols preserve source geometry and support in the browser renderer."""
 
-import html
 import json
 import os
 import re
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 
 from mining_pipeline.products.scene_browser import render_scene_html
+from tests.helpers.browser import browser_result, require_node, run_node
 
 
 def test_smooth_drill_symbols_preserve_centreline_and_have_valid_normals(tmp_path):
-    node = shutil.which("node")
-    if node is None:
-        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
-            pytest.fail("CI requires Node to verify drill symbol geometry")
-        pytest.skip("Node is needed to execute drill symbol geometry")
+    node = require_node("smooth drill symbols preserve centreline and have valid normals")
     source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_drill_logs.js"
     checks = r"""
 const assert=require('node:assert/strict');
@@ -70,10 +64,13 @@ for(const pick of sourceOnly.picks){
 }
 assert.equal(JSON.stringify(unsupported),before,'missing positions do not modify original depths, values or provenance');
 """
-    script = tmp_path / "drill_geometry.cjs"
-    script.write_text(source.read_text(encoding="utf8") + checks, encoding="utf8")
-    result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=20)
-    assert result.returncode == 0, result.stdout + result.stderr
+    run_node(
+        node,
+        tmp_path,
+        source.read_text(encoding="utf8") + checks,
+        name="drill_geometry.cjs",
+        timeout=20,
+    )
 
 
 def _local_scene() -> dict:
@@ -214,27 +211,15 @@ window.addEventListener('load',()=>setTimeout(()=>{
     )
     path = tmp_path / "drill-style.html"
     path.write_text(page, encoding="utf8")
-    result = subprocess.run(
-        [
-            browser,
-            "--headless",
-            "--no-sandbox",
-            "--no-first-run",
-            "--enable-unsafe-swiftshader",
-            "--use-angle=swiftshader",
-            f"--user-data-dir={tmp_path / 'browser'}",
-            "--window-size=1200,900",
-            "--virtual-time-budget=3000",
-            "--dump-dom",
-            path.as_uri(),
-        ],
-        capture_output=True,
+    report = browser_result(
+        browser,
+        tmp_path,
+        path.read_text(encoding="utf8"),
+        "drill-style-result",
+        path=path,
+        window="1200,900",
+        budget_ms=3000,
         timeout=50,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        headless="--headless",
     )
-    match = re.search(
-        r'<pre id="drill-style-result">(.*?)</pre>', result.stdout.decode("utf8", errors="replace")
-    )
-    assert match, result.stderr.decode("utf8", errors="replace")[-2000:]
-    report = json.loads(html.unescape(match.group(1)))
     assert report == {"passed": True}, report

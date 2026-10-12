@@ -501,6 +501,9 @@ def execute(spec_path: Path, output: Path, *, input_root: Path, work_root: Path,
         terrain=terrain,
         settings=settings,
     )
+    boundary_limited = sorted(lines.loc[lines.boundary_limited.astype(bool), "line_id"])
+    aperture_limited = sorted(lines.loc[~lines.deep_aperture_at_target.astype(bool), "line_id"])
+    terrain_fraction = float(np.isfinite(stations.elevation_m).mean())
     metadata = {
         "project": spec["project"],
         "epsg": epsg,
@@ -519,7 +522,27 @@ def execute(spec_path: Path, output: Path, *, input_root: Path, work_root: Path,
         "located_lab_samples": len(samples),
         "selected_magnetic_footprints": len(magnetic),
         "input_magnetic_footprints": magnetic_input_count,
-        "terrain_station_coverage_fraction": float(np.isfinite(stations.elevation_m).mean()),
+        "terrain_station_coverage_fraction": terrain_fraction,
+        "boundary_limited_lines": boundary_limited,
+        "deep_aperture_limited_lines": aperture_limited,
+        "qualifications": [
+            "Loke's homogeneous-earth median sensitivity depths (Loke, Table 2) for the "
+            "scheduled dipole lengths and n levels are scale indicators, not a depth of "
+            "investigation for this ground; pilot signal levels and inversion sensitivity "
+            "determine the usable depth.",
+            "The ABMN schedule is an acquisition plan, not an instrument upload file. Record "
+            "measured electrode XYZ, injected current, primary voltage, stacking errors, complete "
+            "decay windows and timings, contact resistance and repeats; no voltage or "
+            "chargeability is fabricated.",
+            f"{len(boundary_limited)} line(s) are boundary-limited and {len(aperture_limited)} "
+            "lack the full deep aperture at their target (flags in IP_Lines.csv); do not "
+            "extrapolate full depth beneath their edges.",
+            "Traverses cross a supplied geological trend or the target polygon's long axis; the "
+            "long axis is a geometry proxy, not measured strike.",
+            f"Ground DEM elevations exist at {terrain_fraction:.1%} of electrode stations; blank "
+            "elevations remain unknown, and DEM heights, slopes, access and cable routes require "
+            "field surveying.",
+        ],
         "sources": inventory,
         "notes": spec.get("notes", []),
         "references": spec.get("references", []),

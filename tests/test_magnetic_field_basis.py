@@ -258,19 +258,25 @@ def test_rtp_filter_receives_grid_direction_and_preserves_geographic_source(monk
             induced_magnetization_supported=False,
         )
     else:
-        from types import SimpleNamespace
-
-        wmm = SimpleNamespace(inclination_deg=69.0, declination_deg=-8.8)
+        wmm = processing._WmmField(
+            total_nt=59200.0,
+            inclination_deg=69.0,
+            declination_deg=-8.8,
+            latitude=49.0,
+            longitude=108.0,
+            altitude_m=1000.0,
+            date="2026-10-05",
+        )
         frame["tmi_residual_nt"] = frame["levelled_nt"]
         monkeypatch.setattr(hm, "EquivalentSources", lambda **_kw: AnalyticalGrid())
-        basis = []
-        grids, _transform = processing._grid_products(
+        grids, _transform, _cv, metrics = interpretation.build_interpretation_grids(
             frame,
             lines,
             coverage,
-            wmm,
-            processing.MagneticTrialSettings(target_epsg=32649),
-            field_basis=basis,
+            CampaignSettings(target_epsg=32649),
+            induced_magnetization_supported=False,
+            diagnostic_settings=processing.MagneticTrialSettings(target_epsg=32649),
+            wmm=wmm,
         )
         assert wmm.declination_deg == -8.8
     assert np.isfinite(grids["reduced_to_pole"]).any()
@@ -278,7 +284,7 @@ def test_rtp_filter_receives_grid_direction_and_preserves_geographic_source(monk
     assert frame["igrf_declination_deg"].eq(-8.8).all()
     if workflow == "campaign":
         assert metrics["rtp_assumption_supported"] is False
-        basis = json.loads(metrics["rtp_field_basis"])
+    basis = json.loads(metrics["rtp_field_basis"])
     assert basis[0]["block_id"] == "B1"
     assert basis[0]["declination_reference"] == "projected grid north"
 
@@ -291,7 +297,7 @@ def test_rtp_cogs_preserve_true_and_grid_field_references(tmp_path, workflow):
     import rasterio
     from affine import Affine
 
-    from mining_pipeline.products import magnetic_trial, magnetics
+    from mining_pipeline.products import magnetics
 
     frame = _frame()
     basis = [
@@ -327,6 +333,8 @@ def test_rtp_cogs_preserve_true_and_grid_field_references(tmp_path, workflow):
         )
         outputs = magnetics.write_ground_rasters(tmp_path, "test", 32649, ground, settings)
     else:
+        trial_settings = CampaignSettings(target_epsg=32649, grid_spacing_m=25)
+        transform = Affine(25, 0, 685_500, 0, -25, 5_452_400)
         wmm = SimpleNamespace(
             date="2026-10-05", total_nt=59200, inclination_deg=69, declination_deg=-8.8
         )
@@ -334,15 +342,25 @@ def test_rtp_cogs_preserve_true_and_grid_field_references(tmp_path, workflow):
             ("tmi_residual", "reduced_to_pole", "total_gradient_amplitude", "tilt_angle"),
             grids["reduced_to_pole"],
         )
-        outputs = magnetic_trial.write_rasters(
+        outputs = magnetics.write_rasters(
             tmp_path,
             "test",
             32649,
             trial_grids,
             transform,
+            SimpleNamespace(),
             settings,
-            wmm,
-            rtp_field_basis=basis,
+            trial=magnetics.TrialProducts(
+                observations=None,
+                lines=None,
+                readiness=None,
+                grids=trial_grids,
+                wmm=wmm,
+                settings=trial_settings,
+                gaps=None,
+                crossovers=None,
+                rtp_field_basis=basis,
+            ),
         )
         outputs = [path for path in outputs if "RTP_" in path.name]
     with rasterio.open(outputs[0]) as dataset:
@@ -352,6 +370,8 @@ def test_rtp_cogs_preserve_true_and_grid_field_references(tmp_path, workflow):
         assert json.loads(tags["rtp_field_basis"]) == basis
         np.testing.assert_array_equal(dataset.read(1), np.flipud(grids["reduced_to_pole"]))
         if workflow == "trial":
+            assert float(tags["grid_spacing_m"]) == 25
+            assert dataset.res == (25, 25)
             assert float(tags["wmm_declination_deg"]) == -8.8
             assert tags["wmm_declination_reference"] == "geographic north"
         else:

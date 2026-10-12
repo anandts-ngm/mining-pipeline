@@ -9,8 +9,8 @@ from PIL import Image
 from pyproj import CRS
 from shapely.geometry import Point
 
-from mining_pipeline.core import ip_survey
 from mining_pipeline.core.datasets.files import dataset_files
+from mining_pipeline.core.ip import survey as ip_survey
 from mining_pipeline.core.magnetics import acquisition, constraints
 from mining_pipeline.engine.input_discovery import phase_input_candidates
 from mining_pipeline.engine.input_snapshot import InputHashCache, InputStatus, build_input_snapshot

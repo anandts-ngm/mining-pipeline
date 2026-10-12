@@ -16,9 +16,10 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from mining_pipeline.products.target_report import ip_coverage_lines, write_target_report
+from mining_pipeline.core.magnetics.anomalies import INTERPRETATION_CAVEAT
+from mining_pipeline.products.scientific_report import ip_coverage_lines
 
-__all__ = ["AreaFacts", "TargetReportsResult", "write_target_reports"]
+__all__ = ["AreaFacts", "write_target_facts"]
 
 log = logging.getLogger(__name__)
 
@@ -49,17 +50,6 @@ class AreaFacts:
     #: A pick sits on a line, and a line's buffered coverage polygon is a corridor; this is the
     #: slack that lets a pick just outside one still be claimed by it.
     pick_tolerance_m: float = 300.0
-
-
-@dataclass(frozen=True)
-class TargetReportsResult:
-    output_dir: Path
-    licence: Path
-    per_area: dict[str, Path]
-    bodies: int
-    zones: int
-    overlaps: int
-    picks: int
 
 
 def body_area(row: dict, facts: AreaFacts) -> str | None:
@@ -249,7 +239,7 @@ def _basis(document: dict) -> list[str]:
     return [line for line in basis if line]
 
 
-def write_target_reports(
+def write_target_facts(
     geometry_document: Path,
     deliverables: Path,
     output_dir: Path,
@@ -258,113 +248,70 @@ def write_target_reports(
     data_prefix: str,
     project_title: str,
     licence_name: str,
-) -> TargetReportsResult:
-    """Render the licence report and one report per area from one geometry document.
+) -> Path:
+    """Write qualified area summaries from one existing target-geometry result."""
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
 
-    Every body must land in exactly one area, or the area reports quietly lose it; a body
-    whose block ``facts`` does not name is an error, not a silent omission.
-    """
-
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
     document = json.loads(Path(geometry_document).read_text(encoding="utf-8"))
     bodies = list(document.get("bodies", []))
     zones = list(document.get("ip_zones", []))
     overlaps = list(document.get("overlaps", []))
-
     unassigned = [row.get("target_id") for row in bodies if body_area(row, facts) is None]
     if unassigned:
-        raise ValueError(
-            f"{len(unassigned)} body(ies) belong to no known block ({unassigned[:5]}); extend "
-            "target_reports.block_area in the project config rather than letting them fall "
-            "out of every area report"
+        raise ValueError(f"Bodies belong to no configured inversion-block area: {unassigned}")
+    picks = _pick_areas(Path(deliverables), facts, data_prefix=data_prefix)
+    records = []
+    for slug, name in ((None, licence_name), *facts.areas):
+        selected = (
+            bodies if slug is None else [row for row in bodies if body_area(row, facts) == slug]
         )
-    basis = _basis(document)
-    licence_processing = _ip_processing_scope(document, facts)
-    unassigned_lines = [
-        record.get("line_id")
-        for record in (licence_processing or {}).get("lines", [])
-        if record.get("processing_status") == "loaded"
-        and record.get("line_id") not in facts.line_area
-    ]
-    if unassigned_lines:
-        basis.append(
-            f"Loaded IP lines without a configured report-area attribution: {unassigned_lines}. "
-            "Their processing records remain in the licence report; local body assessments retain their line identity."
+        ids = {row.get("target_id") for row in selected}
+        selected_zones = (
+            zones if slug is None else [row for row in zones if zone_area(row, facts) == slug]
         )
-    picks_by_area = _pick_areas(Path(deliverables), facts, data_prefix=data_prefix)
-    licence_slug = licence_name.replace(" ", "_")
-
-    licence = write_target_report(
-        output_dir / f"{data_prefix.split('_')[0]}_{licence_slug}_Drill_Target_Report_v01.pdf",
-        title=f"{project_title} - drill targets",
-        subtitle="Whole licence - all areas, one register. Interpreted from 3-D magnetic "
-        "inversion and 2.5-D DC/IP inversion.",
-        bodies=bodies,
-        zones=zones,
-        overlaps=overlaps,
-        picks=[row for rows in picks_by_area.values() for row in rows],
-        summary=summary_lines(
-            bodies, zones, overlaps, scope="Across the licence", ip_processing=licence_processing
-        ),
-        basis=basis + _ip_source_basis(licence_processing),
-        detail_limit=12,
-        ip_processing=licence_processing,
+        selected_overlaps = [row for row in overlaps if row.get("volume_target_id") in ids]
+        processing = _ip_processing_scope(document, facts, slug=slug, body_ids=ids)
+        area_picks = (
+            [row for values in picks.values() for row in values]
+            if slug is None
+            else picks.get(slug, [])
+        )
+        records.append(
+            {
+                "area": name,
+                "body_ids": sorted(ids),
+                "ip_zone_ids": [row.get("target_id") for row in selected_zones],
+                "overlaps": selected_overlaps,
+                "anomaly_picks": area_picks,
+                "qualifications": [INTERPRETATION_CAVEAT] if area_picks else [],
+                "summary": summary_lines(
+                    selected,
+                    selected_zones,
+                    selected_overlaps,
+                    scope=name,
+                    ip_processing=processing,
+                ),
+                "ip_processing": processing,
+                "basis": _basis(document) + _ip_source_basis(processing),
+            }
+        )
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    destination = output_dir / "Qualified_Target_Facts.json"
+    destination.write_text(
+        json.dumps(
+            {
+                "title": f"{project_title} | Qualified target summaries",
+                "evidence_kind": "derived_result",
+                "source_path": Path(geometry_document).name,
+                "source_sha256": sha256_file(Path(geometry_document)),
+                "qualification": "Source acquisition identities and qualifications are retained; area summaries do not create new observations or independent corroboration.",
+                "areas": records,
+            },
+            indent=2,
+            allow_nan=False,
+        )
+        + "\n",
+        encoding="utf-8",
     )
-    log.info(
-        "licence: %d pages, %d bodies, %d zones, %d overlaps, %d picks -> %s",
-        licence.pages,
-        licence.bodies,
-        licence.zones,
-        licence.overlaps,
-        licence.picks,
-        licence.path.name,
-    )
-
-    per_area: dict[str, Path] = {}
-    code = data_prefix.split("_")[0]
-    for slug, name in facts.areas:
-        area_bodies = [row for row in bodies if body_area(row, facts) == slug]
-        ids = {row.get("target_id") for row in area_bodies}
-        area_overlaps = [row for row in overlaps if row.get("volume_target_id") in ids]
-        area_zones = [row for row in zones if zone_area(row, facts) == slug]
-        area_processing = _ip_processing_scope(document, facts, slug=slug, body_ids=ids)
-        result = write_target_report(
-            output_dir / f"{code}_{name.replace(' ', '_')}_Drill_Target_Report_v01.pdf",
-            title=f"{project_title} - {name} - drill targets",
-            subtitle=(
-                f"{name} only. Bodies assigned by the configured inversion-block area; the licence "
-                "report carries every area in one register."
-            ),
-            bodies=area_bodies,
-            zones=area_zones,
-            overlaps=area_overlaps,
-            picks=picks_by_area.get(slug, []),
-            summary=summary_lines(
-                area_bodies, area_zones, area_overlaps, scope=name, ip_processing=area_processing
-            ),
-            basis=basis + _ip_source_basis(area_processing),
-            detail_limit=8,
-            ip_processing=area_processing,
-        )
-        per_area[slug] = result.path
-        log.info(
-            "%s: %d pages, %d bodies, %d zones, %d overlaps, %d picks -> %s",
-            slug,
-            result.pages,
-            result.bodies,
-            result.zones,
-            result.overlaps,
-            result.picks,
-            result.path.name,
-        )
-
-    return TargetReportsResult(
-        output_dir=output_dir,
-        licence=licence.path,
-        per_area=per_area,
-        bodies=licence.bodies,
-        zones=licence.zones,
-        overlaps=licence.overlaps,
-        picks=licence.picks,
-    )
+    return destination

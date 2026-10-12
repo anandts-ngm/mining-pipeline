@@ -1,11 +1,9 @@
-"""Delivered sampling reports distinguish current evidence from unassessed acquisitions."""
+"""Scientific tables and QA/QC preserve observed assays and unassessed acquisitions."""
 
 from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
-from xml.etree import ElementTree
-from zipfile import ZipFile
 
 import pandas as pd
 import pytest
@@ -33,10 +31,8 @@ def _context() -> Any:
     )
 
 
-def _document_text(path):
-    with ZipFile(path) as archive:
-        root = ElementTree.fromstring(archive.read("word/document.xml"))
-    return " ".join(root.itertext())
+def _qaqc_text(phase):
+    return " ".join(f"{item.acceptance} {item.note}" for item in phase.qaqc(_context()).items)
 
 
 @pytest.mark.parametrize("job", ["UB123381", "UB777777"])
@@ -48,7 +44,7 @@ def test_sampling_report_uses_the_imported_certificate_without_inventing_archive
     phase._channel_executed = True
     phase._certificates = [f"{job} (3 sample(s))"]
     phase._summary = {"submitted": 3, "with_certificate": 3, "extra_in_submission": 0}
-    text = _document_text(phase._write_report(_context(), tmp_path))
+    text = _qaqc_text(phase)
     assert f"{job} (3 sample(s))" in text
     assert "not in the archive" not in text
     assert "not executed" not in text
@@ -80,7 +76,7 @@ def test_master_register_preserves_observed_channel_rows_in_its_channel_sheet(tm
 
 def test_orientation_report_does_not_invent_uniform_horizons_or_absent_profiles(tmp_path):
     phase = Phase08OrientationGeochem()
-    text = _document_text(phase._write_method_report(_context(), tmp_path))
+    text = _qaqc_text(phase)
     assert "B throughout" not in text
     assert "never within a station" not in text
     assert "no fraction splits exist" not in text
@@ -128,7 +124,7 @@ def test_soil_blank_products_report_current_counts_and_count_criterion(tmp_path,
     report = phase.qaqc(ctx)
     item = next(item for item in report.items if item.item == "Blank coverage")
     assert item.decision is (Decision.PASS if count == 2 else Decision.PENDING)
-    text = _document_text(phase._write_qaqc_report(ctx, tmp_path))
+    text = _qaqc_text(phase)
     if count:
         assert "No blank was inserted" not in text
     assert "contamination" in text
@@ -159,14 +155,13 @@ def test_soil_reports_preserve_actual_gold_measurements_and_censored_bounds(tmp_
     phase = Phase09SoilGrid()
     grid = pd.DataFrame({"sample_id": ["T-001S", "T-002S"], "control_kind": ["field", "field"]})
     phase._validate(grid, lab)
-    for path in [
-        phase._write_qaqc_report(_context(), tmp_path),
-        phase._write_summary_report(_context(), tmp_path),
-    ]:
-        text = _document_text(path)
-        assert "Gold was not assayed" not in text
-        assert "not assayed by laboratory strategy" not in text
-        assert "1 uncensored" in text and "1 censored" in text
+    path = phase._write_qaqc_workbook(_context(), tmp_path, pd.DataFrame())
+    support = pd.read_excel(path, sheet_name="gold_support").iloc[0]
+    assert support["uncensored"] == support["censored"] == 1
+    text = _qaqc_text(phase)
+    assert "Gold was not assayed" not in text
+    assert "not assayed by laboratory strategy" not in text
+    assert "1 uncensored" in text and "1 censored" in text
     gold = next(item for item in phase.qaqc(_context()).items if item.item.startswith("Gold"))
     assert gold.decision is Decision.PASS
     assert "exclude Au" not in gold.note
@@ -176,7 +171,7 @@ def test_missing_soil_lab_support_is_not_reported_as_a_known_laboratory_strategy
     phase = Phase09SoilGrid()
     grid = pd.DataFrame(columns=["sample_id", "control_kind"])
     phase._validate(grid, None)
-    text = _document_text(phase._write_qaqc_report(_context(), tmp_path))
+    text = phase._gold_note()
     assert "laboratory strategy" not in text
     assert "no results on disk" not in text
     assert "not assessed" in text.lower()
@@ -191,13 +186,6 @@ def test_missing_screening_and_dispatch_sources_do_not_invent_drive_only_raw_dat
     assert "proposed in the dispatch workbook" not in text
     assert "no laboratory job" not in text
     assert "not ingested" in text.lower() or "not assessed" in text.lower()
-
-
-def test_generated_custody_template_does_not_append_a_false_archive_absence(tmp_path):
-    phase = Phase07RockChipSampling()
-    phase._write_custody_register(_context(), tmp_path, pd.DataFrame({"batch": ["Current"]}))
-    text = _document_text(phase._write_report(_context(), tmp_path))
-    assert "No chain-of-custody record exists" not in text
 
 
 def test_gold_reporting_keeps_an_upper_limit_as_a_bound(tmp_path):
@@ -215,7 +203,7 @@ def test_gold_reporting_keeps_an_upper_limit_as_a_bound(tmp_path):
     _wide, tidy = phase._validate(
         pd.DataFrame({"sample_id": ["T-001S"], "control_kind": ["field"]}), lab
     )
-    text = _document_text(phase._write_qaqc_report(_context(), tmp_path))
+    text = _qaqc_text(phase)
     assert "1 right-censored" in text
     assert "0 uncensored" in text
     assert bool(tidy.iloc[0]["over_limit"])
@@ -233,7 +221,7 @@ def test_submission_reconciliation_does_not_claim_unexamined_custody_authority(t
         ).to_excel(tmp_path / "soil_sample_lab_submit.xlsx", index=False)
     phase = Phase09SoilGrid()
     submitted = phase._read_submission_register(ctx, {"T-001S"}, {"T-001S"})
-    text = _document_text(phase._write_qaqc_report(ctx, tmp_path))
+    text = " ".join(phase._notes)
     assert "remain unsigned" not in text
     assert "No soil submission workbook is held" not in text
     if provided:
@@ -246,7 +234,7 @@ def test_submission_reconciliation_does_not_claim_unexamined_custody_authority(t
 
 def test_empty_stream_register_does_not_claim_archive_wide_sampling_absence(tmp_path):
     phase = Phase08OrientationGeochem()
-    text = _document_text(phase._write_stream_plan(_context(), tmp_path, pd.DataFrame()))
+    text = _qaqc_text(phase)
     assert "No stream-sediment sampling has been executed" not in text
     assert "unfilled template" not in text
     assert "1987" not in text

@@ -165,6 +165,9 @@ class InputHashCache:
         ):
             raise InputSnapshotError(f"input changed while it was being hashed: {candidate}")
         value = digest.hexdigest()
+        if not _SAFE_METADATA_CACHE_REUSE:
+            # A row that can never be reused would only add a committed write per verified file.
+            return value, before.st_size
         with self._connection:
             self._connection.execute(
                 """

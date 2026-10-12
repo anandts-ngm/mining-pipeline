@@ -15,6 +15,8 @@ from pathlib import Path
 # Sidecar suffixes recognised by the methodology. Order matters for matching the
 # longest (compound) suffix first.
 SIDECAR_SUFFIXES: tuple[str, ...] = (
+    ".terrain-source.json",
+    ".terrain.json",
     ".tif.aux.xml",
     ".tif.ovr",
     ".aux.xml",
@@ -85,6 +87,9 @@ def parent_filename(sidecar: str | Path) -> str | None:
         return name[: -len(".aux.xml")]
     if low.endswith(".ovr"):
         return name[: -len(".ovr")]
+    for suffix in (".terrain-source.json", ".terrain.json"):
+        if low.endswith(suffix):
+            return name[: -len(suffix)]
     return None
 
 

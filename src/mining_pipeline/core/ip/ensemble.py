@@ -86,6 +86,7 @@ def run(
                     "settings": asdict(scenario),
                     "dc_fit": fit.dc.metadata,
                     "ip_fit": fit.ip.metadata,
+                    "computational_resources": fit.resources,
                     "elapsed_seconds": perf_counter() - start,
                 }
             )

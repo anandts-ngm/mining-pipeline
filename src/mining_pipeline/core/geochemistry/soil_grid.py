@@ -85,19 +85,15 @@ def grid_series(
     return soil[mask].copy()
 
 
-def mean_axial_azimuth(azimuths: Iterable[float]) -> float | None:
+def _mean_axial_azimuth(
+    azimuths: Iterable[float], *, numerical_resultant_error: float = 0.0
+) -> float | None:
     """Mean undirected bearing in degrees clockwise from north, in [0, 180).
 
     Doubling the bearings makes opposite ends of one axis coincide on the circle. Empty or
     numerically balanced directions have no preferred axis; nonfinite observations are invalid.
     """
 
-    return _mean_axial_azimuth(azimuths)
-
-
-def _mean_axial_azimuth(
-    azimuths: Iterable[float], *, numerical_resultant_error: float = 0.0
-) -> float | None:
     import math
 
     angles = [float(value) for value in azimuths]

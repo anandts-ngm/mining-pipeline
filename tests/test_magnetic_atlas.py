@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 import numpy as np
@@ -12,7 +11,8 @@ import rasterio
 from affine import Affine
 
 from mining_pipeline.core.magnetics import anomalies
-from mining_pipeline.products import magnetic_atlas, pdf_map
+from mining_pipeline.engine.workflows.magnetics import derive_campaign_results
+from mining_pipeline.products import magnetic_maps, pdf_map
 
 EPSG = 32647
 SPACING = 10.0
@@ -20,94 +20,6 @@ SPACING = 10.0
 TRANSFORM = Affine(SPACING, 0.0, 559_800.0, 0.0, -SPACING, 4_946_200.0)
 SHAPE = (140, 60)  # rows (northings), columns (eastings)
 BODY = (560_100.0, 4_945_500.0)
-
-
-def test_summary_slices_include_every_inversion_scope():
-    paths = [
-        Path(f"block_{scope}_{quantity}_Depth_{depth:03}m_v01.tif")
-        for scope in ("MAG_B01", "MAG_B02", "GROUND_B01")
-        for quantity in ("Scalar_Susceptibility", "MVI_Amplitude")
-        for depth in (25, 50, 100, 150)
-    ]
-    selected = magnetic_atlas._lean_slices(paths)
-    assert len(selected) == 12
-    for scope in ("MAG_B01", "MAG_B02", "GROUND_B01"):
-        assert sum(f"block_{scope}_" in path.name for path in selected) == 4
-    assert all("_Depth_050m" in path.name or "_Depth_100m" in path.name for path in selected)
-
-
-@pytest.mark.parametrize("airborne,ground", [(True, False), (False, True), (True, True)])
-def test_merged_sheet_labels_only_present_platforms(boundary, lines, airborne, ground):
-    extent = (559_800.0, 4_944_800.0, 560_400.0, 4_946_200.0)
-    page = magnetic_atlas._merged_field_page(
-        pdf_map.map_frame(extent),
-        np.ones((20, 20)),
-        extent,
-        subtitle="Date-specific campaign",
-        boundary=boundary,
-        lines=lines,
-        anomalies=lines.iloc[:0],
-        airborne_coverage=boundary if airborne else None,
-        ground_coverage=boundary if ground else None,
-        inferred_top_first=None,
-        summary=[],
-        page_number=1,
-    )
-    assert ("UAV flight coverage" in page.content) is airborne
-    assert ("Ground walking coverage" in page.content) is ground
-    if not ground:
-        assert "UAV survey" in page.content and "ground survey" not in page.content
-    if not airborne:
-        assert "ground survey" in page.content and "UAV" not in page.content
-
-
-def test_merged_overlap_caption_survives_a_long_legend(tmp_path, boundary, lines, monkeypatch):
-    from pypdf import PdfReader
-
-    overlays = [
-        magnetic_atlas.VectorOverlay(name=f"Historical reference {i}", frame=lines.iloc[:0])
-        for i in range(6)
-    ]
-    monkeypatch.setattr(magnetic_atlas, "delivered_overlay_vectors", lambda *args: overlays)
-    field = _synthetic_grids()["residual_tmi"]
-    paths = magnetic_atlas.write_anomaly_atlas(
-        tmp_path,
-        "Long_Legend",
-        project_name="Measured overlap",
-        run_id="fixture",
-        epsg=EPSG,
-        grids={"residual_tmi": field},
-        transform=TRANSFORM,
-        boundary=boundary,
-        lines=lines,
-        anomalies=lines.iloc[:0],
-        status="PROVISIONAL_NON_SCORING",
-        stage="INTERPRETATION_READY",
-        grid_spacing_m=SPACING,
-        airborne_coverage=boundary,
-        ground_coverage=boundary,
-        merged={
-            "field": field,
-            "transform": TRANSFORM,
-            "metrics": {
-                "merged_overlap_median_difference_nt": 6.0,
-                "merged_overlap_gain": 1.41,
-                "merged_overlap_prefers_gain": True,
-            },
-        },
-    )
-    page = PdfReader(paths[0]).pages[0]
-    chunks = []
-    text = page.extract_text(
-        visitor_text=lambda text, cm, tm, font, size: chunks.append((text, tm))
-    )
-    text = " ".join(text.split()).lower()
-    assert "1.41x the uav" in text and "+6 nt" in text
-    assert "cause" in text and "inversion fit" in text
-    caption_chunks = [(text, matrix) for text, matrix in chunks if "cause" in text.lower()]
-    assert caption_chunks
-    assert all(40 <= matrix[5] <= 275 for _, matrix in caption_chunks)
-    assert all(0 <= matrix[4] < float(page.mediabox.width) for _, matrix in caption_chunks)
 
 
 def _synthetic_grids() -> dict[str, np.ndarray]:
@@ -238,7 +150,7 @@ def context_layers(tmp_path):
     }
 
 
-def test_pdf_document_embeds_images_and_keeps_the_single_page_writer(tmp_path):
+def test_pdf_document_embeds_images_and_soft_masks(tmp_path):
     image = pdf_map.PdfImage(width=2, height=2, rgb=bytes(range(12)))
     masked = pdf_map.PdfImage(
         width=2, height=2, rgb=bytes(range(12)), alpha=bytes([0, 128, 255, 64])
@@ -259,10 +171,6 @@ def test_pdf_document_embeds_images_and_keeps_the_single_page_writer(tmp_path):
     assert data.count(b"/SMask ") == 1 and b"/ColorSpace /DeviceGray" in data
     assert data.rstrip().endswith(b"%%EOF")
 
-    single = pdf_map.write_pdf_stream(
-        tmp_path / "one.pdf", b"0 0 m 1 1 l S", page_width=100, page_height=100
-    )
-    assert b"/Count 1" in single.read_bytes()
     with pytest.raises(ValueError):
         pdf_map.PdfImage(width=2, height=2, rgb=b"short")
     with pytest.raises(ValueError):
@@ -300,40 +208,15 @@ def test_pick_anomalies_finds_the_synthetic_body_with_coordinates(boundary, line
     )
 
 
-def test_write_anomaly_atlas_renders_one_page_per_grid_plus_the_table(tmp_path, boundary, lines):
+def test_anomaly_csv_preserves_identifiers_and_coordinates(tmp_path, boundary, lines):
     grids = _synthetic_grids()
     picks = anomalies.pick_anomalies(grids, TRANSFORM, boundary, epsg=EPSG)
-    atlas, *side_reports = magnetic_atlas.write_anomaly_atlas(
-        tmp_path,
-        "XV022954_Test",
-        project_name="Darhan Suujiin Hudag",
-        run_id="atlas-test",
-        epsg=EPSG,
-        grids=grids,
-        transform=TRANSFORM,
-        boundary=boundary,
-        lines=lines,
-        anomalies=picks,
-        status="PROVISIONAL_NON_SCORING",
-        stage="INTERPRETATION_READY",
-        grid_spacing_m=SPACING,
-    )
-    data = atlas.read_bytes()
-    assert atlas.name == "XV022954_Test_Phase11_Magnetic_Anomaly_Atlas_v01.pdf"
-    # The summary sheet, four grid sheets (the horizontal gradient and the upward continuation
-    # stay in the QGIS project only) and the table.
-    assert b"/Count 5" in data
-    assert data.count(b"/Subtype /Image") == 4  # one image per grid sheet
-    assert b"/SMask" not in data  # no underlay, so the grids are opaque
-    assert b"(AN-001)" in data and b"(Anomaly picks with coordinates)" in data
-    assert b"(Tilt derivative \\(degrees\\))" in data
-
-    csv_path = magnetic_atlas.write_anomaly_csv(tmp_path, "XV022954_Test", picks)
+    csv_path = magnetic_maps.write_anomaly_csv(tmp_path, "XV022954_Test", picks)
     header = csv_path.read_text(encoding="utf-8").splitlines()[0]
     assert header.startswith("anomaly_id,rank,easting_m,northing_m,longitude,latitude,")
 
 
-def test_atlas_with_registered_context_adds_imagery_ratio_and_geology_pages(
+def test_registered_context_retains_imagery_ratio_geology_and_source_identity(
     tmp_path, boundary, lines, context_layers
 ):
     from types import SimpleNamespace
@@ -401,7 +284,7 @@ def test_atlas_with_registered_context_adds_imagery_ratio_and_geology_pages(
         ),
         "Nergui_undur_2026.gpkg": context_layers["geology"],
     }
-    context = magnetic_atlas.resolve_atlas_context(records, index, epsg=EPSG)
+    context = magnetic_maps.resolve_atlas_context(records, index, epsg=EPSG)
 
     assert context.dem == context_layers["dem"] and context.basemap == context_layers["basemap"]
     # The same ratio is registered clipped two ways; the working-area clip covers the survey
@@ -417,45 +300,9 @@ def test_atlas_with_registered_context_adds_imagery_ratio_and_geology_pages(
         "Nergui_undur_2026: Nergui_undur_line",
     ]
     assert context.vectors[0].label_field == "utga_code"
-    assert context.vectors[1].stroke == magnetic_atlas.FAULT_STROKE
+    assert context.vectors[1].stroke == magnetic_maps.FAULT_STROKE
     assert any(source.startswith("Basemap: T49UFQ") for source in context.sources)
     assert any("register #13" in source for source in context.sources)
-
-    grids = _synthetic_grids()
-    picks = anomalies.pick_anomalies(grids, TRANSFORM, boundary, epsg=EPSG)
-    atlas, *side_reports = magnetic_atlas.write_anomaly_atlas(
-        tmp_path,
-        "XV023099_Test",
-        project_name="Nergui Undur",
-        run_id="context-test",
-        epsg=EPSG,
-        grids=grids,
-        transform=TRANSFORM,
-        boundary=boundary,
-        lines=lines,
-        anomalies=picks,
-        status="PROVISIONAL_NON_SCORING",
-        stage="INTERPRETATION_READY",
-        grid_spacing_m=SPACING,
-        context=context,
-    )
-    data = atlas.read_bytes()
-    # 6 grids + basemap + 1 further composite + residual-over-imagery + 1 ASTER + table + sources
-    # Four grid sheets, the one location sheet on the satellite basemap, and the table: the
-    # band-combination composites and the ASTER ratio stay in the QGIS project only.
-    # Summary, four grid sheets, the location sheet on the satellite basemap, the sources sheet
-    # and the table: composites and ASTER ratios stay in the QGIS project only.
-    assert re.findall(rb"/Count (\d+)", data) == [b"7"]
-    assert data.count(b"/SMask ") == 4  # the four hillshaded grid sheets
-    assert (
-        b"(Satellite composite T49UFQ_20250527_True with survey lines, geology and anomaly picks)"
-        in data
-    )
-    # The other band combinations and the alteration ratios are QGIS-only context now.
-    assert b"T49UFQ_20250527_Lith with survey lines" not in data
-    assert b"(ASTER Silica ratio with geology and magnetic anomaly picks)" not in data
-    assert b"(Context layers and their sources)" in data
-    assert b"(P1gd)" in data and b"(Mapped structure)" in data and b"(Geology unit outline)" in data
 
 
 def test_build_atlas_from_an_existing_deliverables_folder(tmp_path, boundary, lines):
@@ -487,17 +334,16 @@ def test_build_atlas_from_an_existing_deliverables_folder(tmp_path, boundary, li
         encoding="utf-8",
     )
 
-    outputs = magnetic_atlas.build_atlas_from_deliverables(
+    outputs = derive_campaign_results(
         tmp_path, boundary=boundary, epsg=EPSG, project_name="Darhan Suujiin Hudag"
     )
 
     assert [path.name for path in outputs] == [
-        f"{prefix}_Phase11_Magnetic_Anomaly_Atlas_v01.pdf",
+        f"{prefix}_Phase11_Magnetic_Campaign_Data_v01.gpkg",
         f"{prefix}_Phase11_Magnetic_Anomaly_Picks_v01.csv",
-        f"{prefix}_Phase11_Magnetic_Anomaly_Atlas_Manifest_v01.json",
+        f"{prefix}_Phase11_Magnetic_Derived_Results_Manifest_v01.json",
     ]
     assert all(path.is_file() and path.stat().st_size for path in outputs)
-    assert b"Terrain reference: assumed flat" in outputs[0].read_bytes()
     picks = gpd.read_file(gpkg, layer="magnetic_anomaly_picks")
     assert len(picks) >= 1 and picks.iloc[0]["block_id"] == "B01"
     sidecar = json.loads(outputs[2].read_text(encoding="utf-8"))
@@ -518,11 +364,11 @@ def test_residual_raster_prefers_the_airborne_grid_over_the_ground_grid(tmp_path
     prefix = "XV023099_Nergui_Undur"
     ground = tmp_path / f"{prefix}_Phase11_Ground_Magnetic_residual_tmi_v01.tif"
     airborne = tmp_path / f"{prefix}_Phase11_Magnetic_residual_tmi_v01.tif"
-    assert magnetic_atlas.residual_raster(tmp_path, prefix) is None
+    assert magnetic_maps.residual_raster(tmp_path, prefix) is None
     ground.touch()
-    assert magnetic_atlas.residual_raster(tmp_path, prefix) == ground
+    assert magnetic_maps.residual_raster(tmp_path, prefix) == ground
     airborne.touch()
-    assert magnetic_atlas.residual_raster(tmp_path, prefix) == airborne
+    assert magnetic_maps.residual_raster(tmp_path, prefix) == airborne
 
 
 def test_residual_rgba_makes_unsurveyed_ground_transparent():
@@ -530,12 +376,38 @@ def test_residual_rgba_makes_unsurveyed_ground_transparent():
 
     grid = np.full((4, 3), 20.0)
     grid[0, 0] = np.nan  # south-west corner has no data
-    rgba = magnetic_atlas.residual_rgba(grid)
-    rgb = magnetic_atlas.residual_rgb(grid)
+    rgba = magnetic_maps.residual_rgba(grid)
+    rgb = magnetic_maps.residual_rgb(grid)
     assert rgba.shape == (4, 3, 4) and rgba.dtype == np.uint8
     assert (rgba[..., :3] == rgb).all()  # colours are unchanged
     assert rgba[-1, 0, 3] == 0  # top-first: the NaN cell is the last row
     assert (np.delete(rgba[..., 3].ravel(), -3) == 255).all()
+
+
+def test_magnetic_drape_preserves_measured_zero_under_explicit_validity_mask(tmp_path):
+    import rasterio
+
+    path = tmp_path / "magnetic.tif"
+    values = np.array([[0.0, -50.0, 50.0, 0.0]], dtype="float32")
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        width=4,
+        height=1,
+        count=1,
+        dtype="float32",
+        crs=32649,
+        transform=Affine(10, 0, 0, 0, -10, 10),
+        nodata=0,
+    ) as dataset:
+        dataset.write(values, 1)
+        dataset.write_mask(np.array([[255, 255, 255, 0]], dtype="uint8"))
+    image, extent = magnetic_maps.raster_drape(path)
+    assert extent == (0, 0, 40, 10)
+    np.testing.assert_array_equal(image[0, :, 3], [255, 255, 255, 0])
+    assert image[0, 1, 2] > image[0, 1, 0]
+    assert image[0, 2, 0] > image[0, 2, 2]
 
 
 def _write_context_raster(path, *, bands, values, epsg=EPSG):
@@ -573,7 +445,7 @@ def test_context_drapes_render_every_registered_image_on_one_extent(tmp_path):
     lithology = _write_context_raster(
         tmp_path / "T49UFQ_Lith.tif", bands=3, values=np.stack([ramp * 0.2, ramp, ramp * 0.5])
     )
-    context = magnetic_atlas.AtlasContext(
+    context = magnetic_maps.AtlasContext(
         dem=dem,
         basemap=truecolour,
         basemap_title="Satellite composite",
@@ -581,7 +453,7 @@ def test_context_drapes_render_every_registered_image_on_one_extent(tmp_path):
         rasters=(("ASTER Clay AlOH", ratio),),
     )
     extent = (559_800.0, 4_945_600.0, 560_600.0, 4_946_200.0)
-    drapes = magnetic_atlas.context_drapes(context, extent, epsg=EPSG, pixels=64)
+    drapes = magnetic_maps.context_drapes(context, extent, epsg=EPSG, pixels=64)
 
     assert [name for name, _rgb, _extent in drapes] == [
         "Satellite composite",
@@ -596,9 +468,9 @@ def test_context_drapes_render_every_registered_image_on_one_extent(tmp_path):
 
     # Ground with no source data is transparent, so it cannot hide a body beneath it.
     off_extent = (600_000.0, 4_945_600.0, 600_800.0, 4_946_200.0)
-    off = magnetic_atlas.context_drapes(context, off_extent, epsg=EPSG, pixels=32)
+    off = magnetic_maps.context_drapes(context, off_extent, epsg=EPSG, pixels=32)
     assert all(rgb[..., 3].max() == 0 for _name, rgb, _extent in off)
-    assert magnetic_atlas.context_drapes(magnetic_atlas.AtlasContext(), extent, epsg=EPSG) == ()
+    assert magnetic_maps.context_drapes(magnetic_maps.AtlasContext(), extent, epsg=EPSG) == ()
 
 
 def test_context_qgis_layers_add_imagery_and_geology_without_stacking_them(tmp_path):
@@ -627,19 +499,19 @@ def test_context_qgis_layers_add_imagery_and_geology_without_stacking_them(tmp_p
     lithology = _write_context_raster(
         tmp_path / "T49UFQ_Lith.tif", bands=3, values=np.stack([ramp, ramp, ramp])
     )
-    context = magnetic_atlas.AtlasContext(
+    context = magnetic_maps.AtlasContext(
         basemap=truecolour,
         basemap_title="Satellite composite T49UFQ",
         composites=(("Satellite composite lithology", lithology),),
         rasters=(("ASTER Silica", ratio),),
         vectors=(
-            magnetic_atlas.VectorOverlay(
+            magnetic_maps.VectorOverlay(
                 name="geology: units", frame=units, path=geology, layer="units"
             ),
-            magnetic_atlas.VectorOverlay(
+            magnetic_maps.VectorOverlay(
                 name="faults",
                 frame=faults,
-                stroke=magnetic_atlas.FAULT_STROKE,
+                stroke=magnetic_maps.FAULT_STROKE,
                 line_width=0.9,
                 path=tmp_path / "faults.shp",
             ),
@@ -695,7 +567,7 @@ def test_deliverable_projects_never_link_the_raw_archive(tmp_path):
         archive / "T49UFQ_True.tif", bands=3, values=np.stack([ramp, ramp, ramp])
     )
     dem = _write_context_raster(archive / "dem.tif", bands=1, values=ramp * 100.0 + 900.0)
-    context = magnetic_atlas.AtlasContext(
+    context = magnetic_maps.AtlasContext(
         dem=dem, basemap=truecolour, basemap_title="Satellite composite"
     )
 
@@ -752,14 +624,14 @@ def test_composite_title_admits_when_the_drawn_bands_are_a_guess(tmp_path):
     eight = _write_context_raster(
         tmp_path / "T49UFQ_20250527_Lith.tif", bands=8, values=np.stack([ramp] * 8)
     )
-    assert magnetic_atlas._composite_title("T49UFQ_20250527_True.tif", three) == (
+    assert magnetic_maps._composite_title("T49UFQ_20250527_True.tif", three) == (
         "Satellite composite T49UFQ_20250527_True"
     )
-    assert magnetic_atlas._composite_title("T49UFQ_20250527_Lith.tif", eight) == (
+    assert magnetic_maps._composite_title("T49UFQ_20250527_Lith.tif", eight) == (
         "Satellite composite T49UFQ_20250527_Lith (bands 1-3 of 8, combination undocumented)"
     )
     # An unreadable file still gets a name rather than sinking the context.
-    assert magnetic_atlas._composite_title("gone.tif", tmp_path / "gone.tif") == (
+    assert magnetic_maps._composite_title("gone.tif", tmp_path / "gone.tif") == (
         "Satellite composite gone"
     )
 
@@ -773,8 +645,8 @@ def test_raster_to_frame_keeps_north_up_and_east_right(tmp_path):
     source = _write_context_raster(tmp_path / "corner.tif", bands=1, values=values)
     with rasterio.open(source) as dataset:
         west, south, east, north = dataset.bounds
-    bounds = magnetic_atlas._Bounds(west, south, east, north)
-    stack, _cell = magnetic_atlas._raster_to_frame(source, bounds, EPSG, bands=[1], pixels=40)
+    bounds = magnetic_maps._Bounds(west, south, east, north)
+    stack, _cell = magnetic_maps._raster_to_frame(source, bounds, EPSG, bands=[1], pixels=40)
     warped = stack[0]
     rows, columns = warped.shape
     north_west = float(np.nanmean(warped[: rows // 4, : columns // 4]))
@@ -947,26 +819,6 @@ def test_drop_slivers_keeps_patches_and_discards_inter_line_strips():
     assert not interpretation._drop_slivers(np.zeros((5, 5), dtype=bool), 10.0).any()
 
 
-def test_coverage_outline_collapses_a_comb_of_flight_line_buffers():
-    """150 parallel line buffers must read as one boundary, not a tooth per gap."""
-
-    import geopandas as gpd
-    from shapely.geometry import box
-
-    strips = [box(0.0, y, 3_000.0, y + 35.0) for y in np.arange(0.0, 3_000.0, 60.0)]
-    coverage = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"line_id": [f"L{index:03d}" for index in range(len(strips))]},
-        geometry=strips,
-        crs=f"EPSG:{EPSG}",
-    )
-    raw_coordinates = sum(len(strip.exterior.coords) for strip in strips)
-    outlines = magnetic_atlas._coverage_outline(coverage)
-    assert len(outlines) == 1
-    assert sum(len(outline.exterior.coords) for outline in outlines) < raw_coordinates / 10
-    # Sealing the gaps grows the area, and it must stay inside the flown envelope.
-    assert coverage.geometry.union_all().area < outlines[0].area <= 3_000.0 * 3_000.0
-
-
 def test_merged_raster_is_skipped_by_the_grid_loader_but_leads_the_scene(tmp_path):
     """The merged field is a product of the grids, not one of them.
 
@@ -978,21 +830,19 @@ def test_merged_raster_is_skipped_by_the_grid_loader_but_leads_the_scene(tmp_pat
     prefix = "XV023099_Nergui_Undur"
     airborne = tmp_path / f"{prefix}_Phase11_Magnetic_residual_tmi_v01.tif"
     ground = tmp_path / f"{prefix}_Phase11_Ground_Magnetic_residual_tmi_v01.tif"
-    merged = (
-        tmp_path / f"{prefix}_Phase11_Magnetic_{magnetic_atlas.MERGED_TAG}_residual_tmi_v01.tif"
-    )
+    merged = tmp_path / f"{prefix}_Phase11_Magnetic_{magnetic_maps.MERGED_TAG}_residual_tmi_v01.tif"
     for path in (airborne, ground, merged):
         path.touch()
     # The scene drape prefers the merged field, then UAV, then ground.
-    assert magnetic_atlas.residual_raster(tmp_path, prefix) == merged
+    assert magnetic_maps.residual_raster(tmp_path, prefix) == merged
     merged.unlink()
-    assert magnetic_atlas.residual_raster(tmp_path, prefix) == airborne
+    assert magnetic_maps.residual_raster(tmp_path, prefix) == airborne
     # Names tell the reader which survey a drape came from.
-    assert magnetic_atlas.field_drape_name(merged) == "Merged residual field"
-    assert magnetic_atlas.field_drape_name(airborne) == "Residual field, UAV survey only"
-    assert magnetic_atlas.field_drape_name(ground) == "Residual field, ground walking survey only"
+    assert magnetic_maps.field_drape_name(merged) == "Merged residual field"
+    assert magnetic_maps.field_drape_name(airborne) == "Residual field, UAV survey only"
+    assert magnetic_maps.field_drape_name(ground) == "Residual field, ground walking survey only"
     # And the family name used everywhere is a single constant.
-    assert f"Magnetic_{magnetic_atlas.MERGED_TAG}" == magnetic_atlas.RASTER_FAMILIES[0]
+    assert f"Magnetic_{magnetic_maps.MERGED_TAG}" == magnetic_maps.RASTER_FAMILIES[0]
 
 
 def test_only_the_merged_field_opens_ticked_in_the_qgis_project(tmp_path):
@@ -1001,7 +851,7 @@ def test_only_the_merged_field_opens_ticked_in_the_qgis_project(tmp_path):
     prefix = "X_Phase11"
     airborne = tmp_path / f"{prefix}_Magnetic_residual_tmi_v01.tif"
     ground = tmp_path / f"{prefix}_Ground_Magnetic_residual_tmi_v01.tif"
-    merged = tmp_path / f"{prefix}_Magnetic_{magnetic_atlas.MERGED_TAG}_residual_tmi_v01.tif"
+    merged = tmp_path / f"{prefix}_Magnetic_{magnetic_maps.MERGED_TAG}_residual_tmi_v01.tif"
     gradient = tmp_path / f"{prefix}_Magnetic_horizontal_gradient_v01.tif"
     visible = magnetic_products._field_layer_visible
     with_merged = (airborne, ground, merged, gradient)
@@ -1040,7 +890,7 @@ def test_composite_layers_get_a_finite_per_band_stretch_despite_undeclared_nan(t
         for index, scale in enumerate((1.0, 0.5, 0.25), start=1):
             dataset.write(band * scale, index)
     with rasterio.open(path) as dataset:
-        limits = [magnetic_products._percentile_limits(dataset, b) for b in (1, 2, 3)]
+        limits = [magnetic_products._band_limits(dataset, b) for b in (1, 2, 3)]
     for (low, high), scale in zip(limits, (1.0, 0.5, 0.25), strict=True):
         assert np.isfinite(low) and np.isfinite(high) and high > low
         assert 0.0 < low < high <= 0.36 * scale + 1e-6
@@ -1140,55 +990,6 @@ def test_ground_picks_are_added_only_where_the_walk_went_and_no_flight_did(bound
         _synthetic_grids(), TRANSFORM, boundary, epsg=EPSG, coverage=flown
     )
     assert not (without["block_id"] == anomalies.GROUND_BLOCK_ID).any()
-
-
-def test_ground_survey_support_measures_the_ground_no_flight_covered(lines):
-    """The walking survey earns its sheets by the hectares the aircraft never saw."""
-
-    grids = _ground_grids([(WALKED_ONLY, 900.0)])
-    walked = _polygon(559_900.0, 4_945_000.0, 560_100.0, 4_945_400.0)  # 200 x 400 m = 8 ha
-    flown = _polygon(560_000.0, 4_945_000.0, 560_300.0, 4_945_400.0)  # overlaps the eastern half
-    metrics = {"reconstructed_lines": 7, "retained_line_observations": 4_321}
-
-    support = magnetic_atlas.ground_survey_support(
-        grids,
-        TRANSFORM,
-        walked,
-        flown,
-        manifest={"ground_campaign": {"metrics": metrics}},
-        lines=lines,
-    )
-
-    assert support is not None
-    assert support["grids"] is grids and support["transform"] is TRANSFORM
-    assert support["metrics"] == metrics
-    assert support["outside_flight_ha"] == pytest.approx(4.0)
-    assert len(support["blocks"]) == 1
-    assert support["blocks"][0]["title"].startswith("Walking block B01")
-
-    assert magnetic_atlas.ground_survey_support({}, TRANSFORM, walked, flown) is None
-    assert magnetic_atlas.ground_survey_support(grids, None, walked, flown) is None
-    # No flight to compare against: the walking survey still reports, without the comparison.
-    alone = magnetic_atlas.ground_survey_support(grids, TRANSFORM, walked, None)
-    assert alone is not None and alone["outside_flight_ha"] is None and alone["metrics"] == {}
-
-
-def test_crop_grid_frames_the_walking_block_and_declines_when_it_is_elsewhere():
-    """A walking block is a fraction of the licence, so its sheet is cut to its own ground."""
-
-    grid = _ground_grids([(WALKED_ONLY, 900.0)])["residual_tmi"]
-    bounds = (560_000.0, 4_945_300.0, 560_200.0, 4_945_600.0)
-
-    cropped = magnetic_atlas._crop_grid(grid, TRANSFORM, bounds, margin_m=50.0)
-
-    assert cropped is not None
-    sub, extent = cropped
-    assert sub.shape == (40, 30)  # (300 + 2 * 50) / 10 rows by (200 + 2 * 50) / 10 columns
-    assert extent[0] <= bounds[0] - 50.0 and extent[2] >= bounds[2] + 50.0
-    assert extent[1] <= bounds[1] - 50.0 and extent[3] >= bounds[3] + 50.0
-    assert sub.size < grid.size
-
-    assert magnetic_atlas._crop_grid(grid, TRANSFORM, (0.0, 0.0, 100.0, 100.0)) is None
 
 
 def test_the_regional_plane_is_fitted_inside_each_block_not_across_the_gap_between_them():
@@ -1331,7 +1132,7 @@ def test_a_decimated_image_still_covers_the_ground_it_is_drawn_over():
 
     # 7 columns in blocks of 3 is the ragged case: 3 + 3 + 1.
     array = np.arange(35, dtype=float).reshape(5, 7)
-    reduced = magnetic_atlas._block_mean(array, 3)
+    reduced = magnetic_maps._block_mean(array, 3)
 
     assert reduced.shape == (2, 3)
     # Top-left block is the mean of rows 0-2 and columns 0-2 of the original.
@@ -1343,9 +1144,9 @@ def test_a_decimated_image_still_covers_the_ground_it_is_drawn_over():
     # Cells with no data are ignored rather than poisoning their block.
     holed = array.copy()
     holed[0, 0] = np.nan
-    assert magnetic_atlas._block_mean(holed, 3)[0, 0] == pytest.approx(
+    assert magnetic_maps._block_mean(holed, 3)[0, 0] == pytest.approx(
         (array[0:3, 0:3].sum() - array[0, 0]) / 8.0
     )
     # A block with nothing in it stays empty.
     empty = np.full((3, 3), np.nan)
-    assert np.isnan(magnetic_atlas._block_mean(empty, 3)[0, 0])
+    assert np.isnan(magnetic_maps._block_mean(empty, 3)[0, 0])

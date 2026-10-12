@@ -5,6 +5,7 @@ import geopandas as gpd
 import pytest
 from shapely.geometry import Point
 
+from mining_pipeline.core.datasets.run_artifacts import sha256_file
 from mining_pipeline.core.ip import evidence_cache
 
 
@@ -26,7 +27,7 @@ def cache(tmp_path):
     frame = gpd.GeoDataFrame({"value": [7]}, geometry=[Point(450000, 5100000)], crs=32646)  # ty: ignore[no-matching-overload]
     result = {"rasters": [], "frames": {"geology": frame}, "metadata": {"aster": {"date": "2002"}}}
     sources = [
-        {"path": p, "sha256": evidence_cache.digest(p), "role": "static input"}
+        {"path": p, "sha256": sha256_file(Path(p)), "role": "static input"}
         for p in evidence_cache.input_selection(spec, Path)
     ]
     path = evidence_cache.save(tmp_path / "old", result, spec, sources, resolve=Path)

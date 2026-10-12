@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.ip.model_support import electrical_model_support
+from tests.helpers.ip import _write_ip3d_scope
 
 EPSG = 32649
 PREFIX = "XV_Test"
@@ -103,41 +104,6 @@ def test_a_refused_reference_pair_names_the_reference_that_failed():
     support = electrical_model_support(metadata)
     assert support.decision_use == "diagnostic_only"
     assert "high reference ITERATION_LIMIT" in support.decision_basis
-
-
-def _write_ip3d_scope(root: Path, metadata: dict, *, doi_value: float) -> Path:
-    import pyvista as pv
-
-    scope = root / "inversion" / "IP_3D"
-    scope.mkdir(parents=True)
-    grid = pv.ImageData(
-        dimensions=(9, 9, 5), spacing=(25.0, 25.0, 25.0), origin=(600_000.0, 5_000_000.0, 600.0)
-    )
-    centres = np.asarray(grid.cell_centers().points, dtype=float)
-    i, j, k = (np.floor((centres[:, a] - grid.origin[a]) / 25.0).astype(int) for a in range(3))
-    # One chargeable block of 32 cells, an eighth of the model, so the 90th-percentile level
-    # falls inside it and the table contours one body.
-    hot = (i >= 2) & (i < 6) & (j >= 2) & (j < 6) & (k >= 1) & (k < 3)
-    values = 1.0 + 0.01 * np.arange(len(centres))
-    values[hot] = 10.0 + 0.01 * np.arange(int(hot.sum()))
-    grid.cell_data["chargeability_mv_v"] = values
-    grid.cell_data["depth_below_surface_m"] = 700.0 - centres[:, 2]
-    grid.cell_data["sensitivity"] = np.ones(len(centres))
-    grid.cell_data["doi_index"] = np.full(len(centres), doi_value)
-    grid.cell_data["in_core"] = np.ones(len(centres))
-    grid.cast_to_unstructured_grid().save(str(scope / "IP_3D_Chargeability_Model_v01.vtu"))
-    (scope / "IP_3D_Inversion_Metadata_v01.json").write_text(
-        json.dumps(
-            {
-                **metadata,
-                "depth_core_m": 300.0,
-                "lines": [{"line_id": "T1"}],
-                "chargeable_threshold_mv_v": 5.0,
-            }
-        ),
-        encoding="utf-8",
-    )
-    return root
 
 
 def test_a_3d_model_that_missed_its_fit_keeps_its_bodies_but_not_their_decision_use(tmp_path):
@@ -287,8 +253,8 @@ def test_followup_proposals_cite_only_decision_eligible_ip_zones():
     import geopandas as gpd
     from shapely.geometry import Point
 
+    from mining_pipeline.core.interpretation import magnetic_followup
     from mining_pipeline.core.ip.contracts import IpInversionSupport
-    from mining_pipeline.products import magnetic_followup
 
     model = IpInversionSupport(
         lines=(

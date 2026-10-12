@@ -6,13 +6,12 @@ the station coordinates, the topography, and the inverted sections as pictures. 
 the contractor's model, not measured data: its rows sit at the block depths of a Res2DInv
 layering, so the pipeline places each block on the map along the surveyed line at its depth
 below ground and carries it, with the images, as delivered support. The measurable record is
-the raw receiver file, which :mod:`mining_pipeline.core.ip_inversion` reads and inverts.
+the raw receiver file, which :mod:`mining_pipeline.core.ip.workflow` reads and inverts.
 Nothing here is production-accepted geophysics.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import re
@@ -23,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from mining_pipeline.core.datasets.files import dataset_files, dataset_sha256
+from mining_pipeline.core.datasets.run_artifacts import sha256_file
 from mining_pipeline.core.spatial import vector_io
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -179,7 +179,7 @@ def scene_overlays(
         label = f"{line_id} - {how}" + (f" ({facts})" if facts else "")
         geometry = record["geometry"]
         count = 0
-        for ring in _line_rings(geometry):
+        for ring in vector_io.line_rings(geometry):
             if len(ring) < 2:
                 continue
             rings.append(
@@ -210,16 +210,6 @@ def scene_overlays(
             "rings": rings,
         }
     ]
-
-
-def _line_rings(geometry):
-    if geometry is None or geometry.is_empty:
-        return []
-    if geometry.geom_type == "LineString":
-        return [[(x, y) for x, y, *_z in geometry.coords]]
-    if geometry.geom_type == "MultiLineString":
-        return [[(x, y) for x, y, *_z in part.coords] for part in geometry.geoms]
-    return []
 
 
 # --------------------------------------------------------------------------- discovery
@@ -285,9 +275,9 @@ def discover_ip_lines(root) -> tuple[IpLineDelivery, ...]:
         if raw is not None and raw in used_raw:
             raise ValueError(f"Ambiguous station assignment for receiver file {raw}")
         identity = (
-            _sha256(raw) if raw is not None else None,
+            sha256_file(raw) if raw is not None else None,
             dataset_sha256(stations),
-            _sha256(table) if table is not None else None,
+            sha256_file(table) if table is not None else None,
         )
         previous = seen.get(line_id.casefold())
         if previous is not None:
@@ -323,18 +313,6 @@ def discover_ip_lines(root) -> tuple[IpLineDelivery, ...]:
                 f"Unassigned IP acquisition {raw}: missing or ambiguous station coordinates"
             )
     return tuple(deliveries)
-
-
-def _station_file(folder: Path, line_id: str) -> Path | None:
-    for candidate in (
-        folder / f"{line_id}_point.xls",
-        folder / f"{line_id}_point.xlsx",
-        folder / f"{line_id}_shape" / f"{line_id}_point.shp",
-        folder / f"{line_id}_point.shp",
-    ):
-        if candidate.is_file():
-            return candidate
-    return next(iter(sorted(folder.rglob(f"{line_id}_point.shp"))), None)
 
 
 def _is_reading_table(path: Path) -> bool:
@@ -707,7 +685,7 @@ def build_ip_line_support(
                     "path": str(path),
                     "role": _source_role(path, delivery),
                     "bytes": path.stat().st_size,
-                    "sha256": _sha256(path),
+                    "sha256": sha256_file(path),
                 }
             )
     lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
@@ -815,15 +793,16 @@ def _raw_facts(delivery: IpLineDelivery) -> dict[str, Any]:
 
     if delivery.raw_binary is None or not delivery.raw_binary.is_file():
         return {}
-    try:
-        from mining_pipeline.core import ip_inversion
+    from .geometry import classify_array
+    from .readers import read_elrec_bin
 
-        _metadata, readings = ip_inversion.read_elrec_bin(delivery.raw_binary)
+    try:
+        _metadata, readings = read_elrec_bin(delivery.raw_binary)
     except Exception:  # noqa: BLE001 - an unreadable raw file leaves the facts blank
         return {}
     return {
         "raw_readings": int(len(readings)),
-        "array": f"{ip_inversion.classify_array(readings)} (receiver file)",
+        "array": f"{classify_array(readings)} (receiver file)",
     }
 
 
@@ -864,11 +843,3 @@ def _json_safe(value: Any) -> Any:
     if isinstance(value, np.generic):
         return _json_safe(value.item())
     return value
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()

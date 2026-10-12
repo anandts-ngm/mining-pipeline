@@ -1,10 +1,10 @@
 """Figures for the body-dimension sheet: each body drawn with its dimensions, and the data it fits.
 
-A table of depth, thickness, length and width asks the reader to picture the body; these pages
+A table of depth and geometric extents asks the reader to picture the body; these pages
 draw it. The body is the same cell set the table row was measured on (the target table archives
-it), shown three ways - oblique 3-D over the ground surface, plan, and a section across its own
-dip - with the four dimensions drawn as measured lines through the body's principal axes, so
-"length" is visibly the long axis and "thickness" visibly the short one. Below it sit the data
+it), shown three ways - oblique 3-D, plan, and a vertical projection through its geometric
+minor axis. Dimension lines span the actual voxel envelope along principal axes; the short
+axis is a geometric extent, without establishing geological true thickness. Below it sit the data
 graphs of the inversion the body came from: observed and predicted data, the residuals, and the
 convergence, so the reader can weigh the fit before weighing the body.
 """
@@ -20,12 +20,14 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from matplotlib.collections import PolyCollection
+from matplotlib.colors import to_rgb
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 
 from mining_pipeline.core.interpretation import target_geometry as tg
 from mining_pipeline.core.interpretation.target_table import BodyCells
-from mining_pipeline.products import pdf_map
+from mining_pipeline.products import color_ramps, pdf_map
 
 __all__ = [
     "FigureSources",
@@ -42,7 +44,7 @@ BODY_COLOURS = {"MVI": "#b03a2e", "SCALAR": "#ca6f1e", "IP3D": "#6c3483"}
 #: One colour per dimension, kept the same in every panel and in the caption.
 DIMENSION_COLOURS = {
     "depth": "#1f618d",
-    "thickness": "#117a65",
+    "minor_axis": "#117a65",
     "length": "#b9770e",
     "width": "#7b241c",
 }
@@ -98,24 +100,65 @@ def _surface(cells: BodyCells) -> tuple[np.ndarray, np.ndarray]:
 @dataclass(frozen=True)
 class _Frame:
     axes: np.ndarray
-    extents: np.ndarray
     centroid: np.ndarray
-    cell: float
+    lower: np.ndarray
+    upper: np.ndarray
+    qualification: str
 
     def segment(self, index: int) -> tuple[np.ndarray, np.ndarray]:
-        """End points of the dimension line along principal axis ``index`` through the centroid."""
+        """Centroid-axis endpoints on the two enclosing voxel support planes."""
 
-        half = (float(self.extents[index]) + self.cell) / 2.0
         direction = np.asarray(self.axes[index], dtype=float)
-        return self.centroid - direction * half, self.centroid + direction * half
+        return (
+            self.centroid + direction * self.lower[index],
+            self.centroid + direction * self.upper[index],
+        )
 
     def span(self, index: int) -> float:
-        return float(self.extents[index]) + self.cell
+        return float(self.upper[index] - self.lower[index])
 
 
 def _frame(cells: BodyCells) -> _Frame:
-    axes, extents, centroid = tg.principal_frame(cells.points)
-    return _Frame(axes=axes, extents=extents, centroid=centroid, cell=cells.cell)
+    if not math.isfinite(cells.cell) or cells.cell <= 0:
+        raise ValueError("body figures require a finite positive lattice cell size")
+    # The archive contains uniformly sized lattice cubes, so equal weights are volume weights.
+    axes, _extents, centroid = tg.principal_frame(cells.points)
+    projected = (cells.points - centroid) @ axes.T
+    support = cells.cell / 2.0 * np.abs(axes).sum(axis=1)
+    lower = projected.min(axis=0) - support
+    upper = projected.max(axis=0) + support
+    variances = np.mean(projected**2, axis=0)
+    ambiguous = np.isclose(
+        variances[:-1], variances[1:], rtol=1e-6, atol=cells.cell**2 * 1e-12
+    ).any()
+    qualification = (
+        "geometric axes unresolved: repeated principal variances; displayed directions are arbitrary"
+        if ambiguous
+        else "geometric principal-axis envelopes; equal cell-volume weighting"
+    )
+    return _Frame(axes, centroid, lower, upper, qualification)
+
+
+def _number(row: Mapping[str, Any], key: str, fallback: float = float("nan")) -> float:
+    value = row.get(key)
+    return fallback if value is None else float(value)
+
+
+def _depth_segment(row: Mapping[str, Any], face: str) -> tuple[np.ndarray, np.ndarray] | None:
+    depth = _number(row, f"depth_to_{face}_m")
+    point = np.asarray(
+        [_number(row, f"depth_to_{face}_{axis}_m") for axis in ("easting", "northing", "elevation")]
+    )
+    if not math.isfinite(depth) or depth < 0 or not np.isfinite(point).all():
+        return None
+    ground = point.copy()
+    ground[2] = _number(row, f"depth_to_{face}_ground_elevation_m", point[2] + depth)
+    if not math.isfinite(ground[2]):
+        return None
+    # A surface-reaching voxel face can extend into air; zero depth is anchored at local ground.
+    if face == "top" and depth == 0:
+        point[2] = min(point[2], ground[2])
+    return ground, point
 
 
 def _horizontal(vector: np.ndarray, fallback: np.ndarray) -> np.ndarray:
@@ -190,30 +233,36 @@ def _oblique_panel(ax, row: Mapping[str, Any], cells: BodyCells, frame: _Frame, 
     )
     xmin, ymin, zmin = cells.points.min(axis=0) - cells.cell
     xmax, ymax, zmax = cells.points.max(axis=0) + cells.cell
-    ground = float(row.get("ground_elevation_m") or float("nan"))
-    top = float(row.get("elevation_top_m") or zmax)
-    depth = float(row.get("depth_to_top_m") or 0.0)
+    ground = _number(row, "ground_elevation_m")
+    depth = _number(row, "depth_to_top_m")
     pad = 0.25 * max(xmax - xmin, ymax - ymin, 1.0)
     if math.isfinite(ground):
         gx, gy = np.meshgrid((xmin - pad, xmax + pad), (ymin - pad, ymax + pad))
         ax.plot_surface(gx, gy, np.full_like(gx, ground), color="#7f8c8d", alpha=0.18, linewidth=0)
-        ax.text(xmin - pad, ymin - pad, ground, "ground", fontsize=6.5, color="#566573")
-        # Depth to top: dropped over the shallowest cell, from the ground down to the body's top.
-        shallowest = cells.points[np.argmax(cells.points[:, 2])]
+        ground_label = (
+            "mean ground reference"
+            if "mean" in str(row.get("ground_elevation_basis", ""))
+            else "ground reference"
+        )
+    local_depth = _depth_segment(row, "top")
+    if local_depth is not None:
+        # Local depth extrema carry their own XY and surface, separate from the mean reference.
         _dimension_3d(
             ax,
-            (shallowest[0], shallowest[1], ground),
-            (shallowest[0], shallowest[1], top),
+            *local_depth,
             "",
             DIMENSION_COLOURS["depth"],
         )
     entries: list[tuple[str, str]] = []
-    if math.isfinite(ground):
-        entries.append((f"depth to top {_metres(depth)}", DIMENSION_COLOURS["depth"]))
-    for index, name in ((0, "length"), (1, "width"), (2, "thickness")):
+    if math.isfinite(depth):
+        entries.append((f"recorded local top depth {_metres(depth)}", DIMENSION_COLOURS["depth"]))
+    for index, name in ((0, "length"), (1, "width"), (2, "minor_axis")):
         p0, p1 = frame.segment(index)
         _dimension_3d(ax, p0, p1, "", DIMENSION_COLOURS[name])
-        entries.append((f"{name} {_metres(frame.span(index))}", DIMENSION_COLOURS[name]))
+        label = "geometric minor axis" if name == "minor_axis" else name
+        entries.append((f"{label} {_metres(frame.span(index))}", DIMENSION_COLOURS[name]))
+    if math.isfinite(ground):
+        entries.append((ground_label, "#7f8c8d"))
     ax.legend(
         handles=[Line2D([0], [0], color=colour_, lw=2.2, label=text) for text, colour_ in entries],
         loc="upper left",
@@ -221,19 +270,22 @@ def _oblique_panel(ax, row: Mapping[str, Any], cells: BodyCells, frame: _Frame, 
         frameon=False,
         bbox_to_anchor=(-0.05, 1.02),
     )
-    zlow = min(zmin, float(row.get("elevation_bottom_m") or zmin))
-    zhigh = max(zmax, ground if math.isfinite(ground) else zmax) + 0.05 * (zmax - zmin + 1.0)
+    zlow = min(zmin, _number(row, "elevation_bottom_m", zmin))
+    local_ground = local_depth[0][2] if local_depth is not None else zmax
+    zhigh = max(zmax, ground if math.isfinite(ground) else zmax, local_ground)
+    zhigh += 0.05 * (zmax - zmin + 1.0)
     ax.set_xlim(xmin - pad, xmax + pad)
     ax.set_ylim(ymin - pad, ymax + pad)
     ax.set_zlim(zlow, zhigh)
-    # Vertical exaggeration keeps a wide, thin body readable; the title says so.
     exaggeration = 2.0
+    horizontal_box = (xmax - xmin + 2 * pad, ymax - ymin + 2 * pad)
+    vertical_box = max(zhigh - zlow, 1.0) * exaggeration
+    aspect_cap = 2.0 * max(horizontal_box)
+    schematic = vertical_box > aspect_cap
+    # A ground-to-body depth much larger than the footprint otherwise collapses both XY axes.
+    # Bounding the display aspect preserves every coordinate and is declared as schematic.
     ax.set_box_aspect(
-        (
-            xmax - xmin + 2 * pad,
-            ymax - ymin + 2 * pad,
-            max(zhigh - zlow, 1.0) * exaggeration,
-        ),
+        (*horizontal_box, min(vertical_box, aspect_cap)),
         zoom=0.95,
     )
     ax.view_init(elev=24, azim=-62)
@@ -245,7 +297,13 @@ def _oblique_panel(ax, row: Mapping[str, Any], cells: BodyCells, frame: _Frame, 
         axis.get_major_formatter().set_useOffset(False)
         axis.get_major_formatter().set_scientific(False)
     ax.tick_params(labelsize=5.2, pad=0)
-    ax.set_title(f"Oblique view, vertical x{exaggeration:g}", fontsize=8)
+    ax.set_title(
+        "Oblique view, schematic aspect"
+        if schematic
+        else f"Oblique view, vertical x{exaggeration:g}",
+        fontsize=8,
+    )
+    return "oblique display aspect is schematic" if schematic else ""
 
 
 def _plan_panel(ax, cells: BodyCells, frame: _Frame, colour: str):
@@ -317,12 +375,10 @@ def _plan_panel(ax, cells: BodyCells, frame: _Frame, colour: str):
 
 
 def _section_panel(ax, row: Mapping[str, Any], cells: BodyCells, frame: _Frame, colour: str):
-    """Vertical section through the centroid, across the body's own dip.
+    """Vertical projection along the horizontal bearing of the geometric minor axis.
 
-    The plane contains the horizontal projection of the short (normal) axis, so the true
-    thickness appears in it as the across-body extent, and the vertical extent and depths read
-    directly. A near-vertical normal (a flat sheet) has no horizontal direction of its own, so the
-    intermediate axis stands in.
+    A vertical minor axis has no horizontal bearing, so the intermediate axis supplies the
+    display direction. Neither direction establishes a geological dip or true thickness.
     """
 
     across = _horizontal(frame.axes[2], frame.axes[1])
@@ -330,56 +386,51 @@ def _section_panel(ax, row: Mapping[str, Any], cells: BodyCells, frame: _Frame, 
     s = centred[:, 0] * across[0] + centred[:, 1] * across[1]
     z = cells.points[:, 2]
     cell = cells.cell
-    s_edges = np.arange(s.min() - cell, s.max() + 2 * cell, cell)
-    z_edges = np.arange(z.min() - cell, z.max() + 2 * cell, cell)
-    counts, _s, _z = np.histogram2d(s, z, bins=(s_edges, z_edges))
-    filled = counts.T > 0
-    ax.imshow(
-        np.where(filled, 1.0, np.nan),
-        extent=(s_edges[0], s_edges[-1], z_edges[0], z_edges[-1]),
-        origin="lower",
-        cmap=_solid_cmap(colour),
-        vmin=0,
-        vmax=1,
-        alpha=0.7,
-        interpolation="nearest",
-        aspect="auto",
+    half_s = cell / 2.0 * np.abs(across).sum()
+    projected_centres = np.unique(np.column_stack((s, z)), axis=0)
+    offsets = np.asarray(
+        [(-half_s, -cell / 2), (half_s, -cell / 2), (half_s, cell / 2), (-half_s, cell / 2)]
     )
-    ground = float(row.get("ground_elevation_m") or float("nan"))
-    top = float(row.get("elevation_top_m") or z.max() + cell / 2.0)
-    bottom = float(row.get("elevation_bottom_m") or z.min() - cell / 2.0)
-    s_pad = 0.3 * max(s_edges[-1] - s_edges[0], cell)
-    s_lo, s_hi = s_edges[0] - s_pad, s_edges[-1] + s_pad
+    # A vertical projection of an axis-aligned cube is this exact rectangle. Centre-bin
+    # histograms shifted the body by half a cell and lost its rotated horizontal support.
+    vertices = projected_centres[:, None, :] + offsets[None, :, :]
+    fill = 0.7 * np.asarray(to_rgb(colour)) + 0.3
+    ax.add_collection(PolyCollection(vertices, facecolors=[fill], edgecolors="none"))
+    ground = _number(row, "ground_elevation_m")
+    top = _number(row, "elevation_top_m", float(z.max() + cell / 2.0))
+    bottom = _number(row, "elevation_bottom_m", float(z.min() - cell / 2.0))
+    s_min, s_max = float(s.min() - half_s), float(s.max() + half_s)
+    s_pad = 0.3 * max(s_max - s_min, cell)
+    s_lo, s_hi = s_min - s_pad, s_max + s_pad
+    entries: list[tuple[str, str]] = []
     if math.isfinite(ground):
         ax.plot([s_lo, s_hi], [ground, ground], color="#566573", lw=1.0)
-        ax.text(s_hi, ground, "ground ", fontsize=6.5, color="#566573", va="bottom", ha="right")
-        depth = float(row.get("depth_to_top_m") or max(ground - top, 0.0))
-        x_depth = s_lo + 0.1 * (s_hi - s_lo)
+        ground_label = (
+            "mean ground reference"
+            if "mean" in str(row.get("ground_elevation_basis", ""))
+            else "ground reference"
+        )
+        entries.append((ground_label, "#566573"))
+    local_surfaces = []
+    for face, colour_ in (
+        ("top", DIMENSION_COLOURS["depth"]),
+        ("bottom", "#2e4053"),
+    ):
+        segment = _depth_segment(row, face)
+        if segment is None:
+            continue
+        local_ground, face_point = segment
+        local_surfaces.append(local_ground[2])
+        distance = float((face_point[:2] - frame.centroid[:2]) @ across)
         _dimension_2d(
             ax,
-            (x_depth, ground),
-            (x_depth, top),
-            f"depth to top {_metres(depth)}",
-            DIMENSION_COLOURS["depth"],
-            at="end",
-            ha="left",
-            va="top",
-            offset=(0.02 * (s_hi - s_lo), 0.0),
+            (distance, local_ground[2]),
+            (distance, face_point[2]),
+            "",
+            colour_,
         )
-        depth_bottom = float(row.get("depth_to_bottom_m") or max(ground - bottom, 0.0))
-        x_bottom = s_hi - 0.1 * (s_hi - s_lo)
-        _dimension_2d(
-            ax,
-            (x_bottom, ground),
-            (x_bottom, bottom),
-            f"depth to bottom {_metres(depth_bottom)}",
-            "#2e4053",
-            at="end",
-            ha="right",
-            va="bottom",
-            offset=(-0.02 * (s_hi - s_lo), 0.0),
-        )
-    # True thickness along the normal axis, projected into this plane.
+        entries.append((f"{face} depth {_metres(_number(row, f'depth_to_{face}_m'))}", colour_))
+    # This envelope span remains geometric even when another product supplies a geological plane.
     p0, p1 = frame.segment(2)
     normal_plane = np.array(
         [
@@ -391,35 +442,37 @@ def _section_panel(ax, row: Mapping[str, Any], cells: BodyCells, frame: _Frame, 
         ax,
         (normal_plane[0], p0[2]),
         (normal_plane[1], p1[2]),
-        f"thickness {_metres(frame.span(2))}",
-        DIMENSION_COLOURS["thickness"],
-        at="end",
-        ha="left" if normal_plane[1] >= normal_plane[0] else "right",
-        va="bottom",
+        "",
+        DIMENSION_COLOURS["minor_axis"],
     )
-    vertical = float(row.get("vertical_extent_m") or (top - bottom))
+    entries.append(
+        (f"geometric minor axis {_metres(frame.span(2))}", DIMENSION_COLOURS["minor_axis"])
+    )
+    vertical = _number(row, "vertical_extent_m", top - bottom)
     x_vert = s_lo + 0.28 * (s_hi - s_lo)
     _dimension_2d(
         ax,
         (x_vert, top),
         (x_vert, bottom),
-        f"vertical extent {_metres(vertical)}",
+        "",
         "#4d5656",
-        at="end",
-        ha="left",
-        va="top",
-        offset=(0.02 * (s_hi - s_lo), 0.0),
+    )
+    entries.append((f"vertical extent {_metres(vertical)}", "#4d5656"))
+    ax.legend(
+        handles=[Line2D([0], [0], color=colour_, lw=1.5, label=text) for text, colour_ in entries],
+        loc="upper right",
+        fontsize=6.5,
+        framealpha=0.95,
     )
     ax.set_xlim(s_lo, s_hi)
     zmin = min(bottom, z.min() - cell, float(min(p0[2], p1[2]))) - 0.1 * max(top - bottom, cell)
-    zmax = max(ground if math.isfinite(ground) else top, float(max(p0[2], p1[2]))) + 0.15 * max(
-        top - bottom, cell
-    )
+    zmax = max(ground if math.isfinite(ground) else top, float(max(p0[2], p1[2])), *local_surfaces)
+    zmax += 0.15 * max(top - bottom, cell)
     ax.set_ylim(zmin, zmax)
-    ax.set_xlabel("distance across dip from centroid (m)", fontsize=6.5)
+    ax.set_xlabel("projected distance from centroid (m)", fontsize=6.5)
     ax.set_ylabel("elevation (m)", fontsize=6.5)
     ax.tick_params(labelsize=5.5)
-    ax.set_title("Section across dip: depth and thickness", fontsize=8)
+    ax.set_title("Vertical projection: geometric minor axis", fontsize=8)
 
 
 @lru_cache(maxsize=8)
@@ -430,16 +483,18 @@ def _solid_cmap(colour: str):
 
 
 def body_figure(row: Mapping[str, Any], cells: BodyCells, *, method: str) -> pdf_map.PdfImage:
-    """The body three ways with its four dimensions drawn as measured lines."""
+    """The same archived voxel body in three views, with qualified geometric envelope spans."""
 
     colour = BODY_COLOURS.get(method, "#555555")
     frame = _frame(cells)
     fig = _figure(10.0, 3.8)
     grid = fig.add_gridspec(1, 3, width_ratios=(1.35, 1.0, 1.0), wspace=0.42)
     oblique = fig.add_subplot(grid[0, 0], projection="3d")
-    _oblique_panel(oblique, row, cells, frame, colour)
+    aspect_note = _oblique_panel(oblique, row, cells, frame, colour)
     _plan_panel(fig.add_subplot(grid[0, 1]), cells, frame, colour)
     _section_panel(fig.add_subplot(grid[0, 2]), row, cells, frame, colour)
+    qualification = "; ".join(value for value in (frame.qualification, aspect_note) if value)
+    fig.text(0.02, 0.02, qualification, fontsize=6.5, color="#566573")
     fig.subplots_adjust(left=0.02, right=0.98, bottom=0.14, top=0.9)
     return figure_to_image(fig)
 
@@ -514,7 +569,7 @@ def magnetic_data_graphs(
     predicted = residuals["predicted_nt"].to_numpy(float)
     x = residuals["easting_m"].to_numpy(float)
     y = residuals["northing_m"].to_numpy(float)
-    limit = float(np.nanpercentile(np.abs(np.concatenate((observed, predicted))), 98)) or 1.0
+    _low, limit = color_ramps.stretch_limits(np.concatenate((observed, predicted)), "signed")
     _plan_scatter(
         axes[0], x, y, observed, title="Observed (nT)", vmin=-limit, vmax=limit, unit="nT"
     )

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Collection, Iterable
 from pathlib import Path, PurePosixPath
 from typing import Final
@@ -10,6 +9,7 @@ from typing import Final
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from mining_pipeline.core.datasets import paths
+from mining_pipeline.core.datasets.fingerprints import sha256_file
 
 DELIVERABLE_SUFFIXES: Final[frozenset[str]] = frozenset(
     {
@@ -132,16 +132,6 @@ def reconcile_declared_output_artifacts(
     return tuple(sorted(reconciled.values(), key=lambda artifact: artifact.path))
 
 
-def sha256_file(path: Path) -> str:
-    """Hash a file without loading it all into memory."""
-
-    digest = hashlib.sha256()
-    with paths.accessible_path(path).open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def is_working_copy(relative: Path, *, extra: Collection[str] = ()) -> bool:
     known = WORKING_COPY_DIRS if not extra else WORKING_COPY_DIRS | {str(name) for name in extra}
     return any(part in known for part in relative.parts)
@@ -187,7 +177,7 @@ def require_regular_file_under(root: Path, path: Path, *, description: str) -> P
 def seal_output_artifacts(
     output_root: Path, outputs: Iterable[Path]
 ) -> tuple[RunOutputArtifact, ...]:
-    """Seal each publishable output after successful phase completion."""
+    """Seal every explicitly declared output after successful phase completion."""
 
     root = Path(output_root).absolute()
     artifacts: list[RunOutputArtifact] = []
@@ -195,8 +185,6 @@ def seal_output_artifacts(
     for output in outputs:
         candidate = require_regular_file_under(root, Path(output), description="phase output")
         relative = candidate.relative_to(root.resolve())
-        if not is_publishable_relative(relative):
-            continue
         portable = relative.as_posix()
         if portable in seen:
             raise ArtifactSealError(f"phase output path is duplicated: {portable}")

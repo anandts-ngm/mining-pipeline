@@ -4,10 +4,10 @@ import json
 
 import pytest
 
+from mining_pipeline.core.datasets.run_records import RunStorageError
 from mining_pipeline.core.gates import GateDecision, GateStatus
 from mining_pipeline.core.qaqc import Decision, new_report
 from mining_pipeline.engine.storage.run_storage import (
-    RunStorageError,
     resolve_source_phase,
     validate_v3_phase_outcome_record,
 )
@@ -66,16 +66,6 @@ def _run_with_failure(raw_archive, monkeypatch, failure):
         return original_seal(layout, phase_id, *args, **kwargs)
 
     monkeypatch.setattr(pipeline, "seal_and_finalize_phase", seal)
-    original_promotion = pipeline._promote_phase_compatibility
-
-    def promote(layout, phase_id, *args, **kwargs):
-        if phase_id == "02" and failure.startswith("post_seal"):
-            if failure == "post_seal_not_implemented":
-                raise NotImplementedError("literal post-seal compatibility unavailable")
-            raise RuntimeError("literal post-seal bookkeeping failure")
-        return original_promotion(layout, phase_id, *args, **kwargs)
-
-    monkeypatch.setattr(pipeline, "_promote_phase_compatibility", promote)
     result = pipeline.run_pipeline(config, register, only=["00", "01", "02"], dry_run=False)
     stored = json.loads((config.runs_root / result.run_id / "run_manifest.json").read_text())
     assert stored == result.as_dict()
@@ -109,27 +99,3 @@ def test_failed_phase_keeps_completed_predecessors_resolvable(raw_archive, monke
         assert (config.runs_root / result.run_id / "staging" / "02" / "literal.csv").is_file()
     with pytest.raises(RunStorageError, match="Phase 02 did not complete successfully"):
         resolve_source_phase(config.runs_root, "02", result.run_id, require_advance=False)
-
-
-@pytest.mark.parametrize("failure", ["post_seal_error", "post_seal_not_implemented"])
-def test_post_seal_problem_is_a_warning_and_preserves_evidence_authority(
-    raw_archive, monkeypatch, failure
-):
-    config, result, stored = _run_with_failure(raw_archive, monkeypatch, failure)
-    assert result.error == "" and result.stopped_at == ""
-    assert any("02" in warning and "post-seal" in warning for warning in result.warnings)
-    for phase in stored["phases"]:
-        validate_v3_phase_outcome_record(phase)
-    completed = stored["phases"][-1]
-    assert completed["status"] == "ok" and completed["execution_status"] == "complete"
-    assert completed["evidence_status"] == "complete" and completed["advance_allowed"] is True
-    assert completed["error"] == ""
-    assert completed["gate"]["status"] == "go"
-    assert completed["outputs"] and completed["output_artifacts"] and completed["sealed_files"]
-    for phase_id in ("01", "02"):
-        resolved = resolve_source_phase(
-            config.runs_root, phase_id, result.run_id, require_advance=True
-        )
-        assert resolved.binding.phase_id == phase_id
-        assert resolved.binding.source_run_id == result.run_id
-    assert not (config.runs_root / result.run_id / "staging" / "02").exists()

@@ -3,8 +3,8 @@ import json
 
 import pytest
 
+from mining_pipeline.core.datasets.scene_transport import SceneDocument
 from mining_pipeline.engine.workflows.drill_logs import execute
-from mining_pipeline.products.scene_update import SceneDocument
 
 
 def write_scene(tmp_path, *, local=False):

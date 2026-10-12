@@ -1,7 +1,8 @@
 Deferred review findings
 ========================
 Recorded 2026-09-29. All four findings were reproduced and deferred at the user's
-request. The fixes and regression tests below remain pending.
+request. The core-photo prediction finding was closed on 2026-10-12 when that
+capability was retired; the fixes and regression tests below remain pending.
 
 P1: Missing assay values can abort scene generation
 -------------------------------------------------
@@ -12,17 +13,6 @@ Fix: normalize missing values and make diagnostics JSON-safe while preserving th
 missing-value and QA information.
 Regression: a scene with valid intervals plus missing/nonfinite assays must render
 and retain explicit missing-value diagnostics.
-
-P2: Selected photo regions with no usable tiles disappear from the results
-------------------------------------------------------------------------
-Location: src/mining_pipeline/engine/workflows/core_prediction.py, tile collection.
-Narrow or low-coverage regions can yield no tiles. When another region succeeds,
-the run reports completion without accounting for those omitted selections. A
-three-region fixture retained two regions with no exclusion diagnostic for the third.
-Fix: record selected, retained and rejected tiles per region, with rejection reasons;
-explicitly account for unsupported reference regions and depth intervals.
-Regression: a rejected region beside a usable region must remain in the processing
-accounting without receiving a fabricated prediction.
 
 P2: Section interval colours cut across curved drill trajectories
 ---------------------------------------------------------------

@@ -1,12 +1,11 @@
-"""Independent local delivery updates with a manifest sealed after verification."""
+"""Independent source-tree copies with checked bytes and confined paths."""
 
 import shutil
 from pathlib import Path
 from typing import Any, cast
 
-from mining_pipeline.core.datasets.atomic import atomic_bytes as atomic_bytes
 from mining_pipeline.core.datasets.fingerprints import sha256_file as sha256_of
-from mining_pipeline.strict_json import dump_json, load_json
+from mining_pipeline.strict_json import load_json
 
 
 def contained(root: Path, relative: str | Path) -> Path:
@@ -34,7 +33,13 @@ def inventory(root: Path, *, exclude: tuple[str, ...] = ()) -> list[dict]:
     return rows
 
 
-def clone_delivery(base: Path, output: Path) -> list[dict]:
+def clone_delivery(base: Path, output: Path, *, exclude: tuple[str, ...] = ()) -> list[dict]:
+    """Copy a delivery after checking it against its manifest; return the copied records.
+
+    ``exclude`` names top-level folders that are verified but not copied, such as numerical
+    checkpoints a report rebuild does not read.
+    """
+
     base, output = base.resolve(strict=True), output.resolve()
     if output.exists() or output.is_relative_to(base) or base.is_relative_to(output):
         raise ValueError("delivery output must be a new directory outside the source tree")
@@ -51,6 +56,7 @@ def clone_delivery(base: Path, output: Path) -> list[dict]:
                 or by_path[record["path"]]["sha256"] != record["sha256"]
             ):
                 raise ValueError(f"source delivery checksum mismatch: {record['path']}")
+    records = [row for row in records if row["path"].split("/", 1)[0] not in exclude]
     output.mkdir(parents=True)
     for row in records:
         source, target = contained(base, row["path"]), contained(output, row["path"])
@@ -61,38 +67,3 @@ def clone_delivery(base: Path, output: Path) -> list[dict]:
     # A failed update must never retain a manifest claiming to describe the finished output.
     (output / "Delivery_Manifest.json").unlink(missing_ok=True)
     return records
-
-
-def seal_refresh(
-    base: Path, output: Path, previous: list[dict], *, changed: set[str], details: dict
-) -> dict:
-    original = {r["path"]: r for r in previous}
-    current = inventory(output, exclude=("Delivery_Manifest.json", "Refresh_Verification.json"))
-    lookup = {r["path"]: r for r in current}
-    for name, row in original.items():
-        if sha256_of(contained(base, name)) != row["sha256"]:
-            raise ValueError(f"source delivery was modified: {name}")
-        if name not in changed | {"Delivery_Manifest.json", "Refresh_Verification.json"} and (
-            name not in lookup or lookup[name]["sha256"] != row["sha256"]
-        ):
-            raise ValueError(f"unintended delivery change: {name}")
-    verification = {
-        **details,
-        "source_files_verified": len(previous),
-        "changed_files": sorted(changed),
-        "preserved_files": len(
-            original.keys() - changed - {"Delivery_Manifest.json", "Refresh_Verification.json"}
-        ),
-        "live_ai_provider_used": False,
-        "external_delivery_used": False,
-    }
-    path = output / "Refresh_Verification.json"
-    atomic_bytes(path, dump_json(verification).encode("utf8"))
-    current.append({"path": path.name, "bytes": path.stat().st_size, "sha256": sha256_of(path)})
-    manifest = {
-        "files": sorted(current, key=lambda row: row["path"]),
-        "total_files": len(current),
-        "total_bytes": sum(r["bytes"] for r in current),
-    }
-    atomic_bytes(output / "Delivery_Manifest.json", dump_json(manifest).encode("utf8"))
-    return verification

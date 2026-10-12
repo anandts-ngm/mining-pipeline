@@ -131,19 +131,3 @@ def test_deposit_index_requires_the_whole_suite():
     partial = geochem.deposit_index(wide2, ("Cu", "Mo"))
     assert partial is not None
     assert np.isnan(partial.iloc[0]) and not np.isnan(partial.iloc[1])
-
-
-def test_log_spearman_uses_detected_values_and_element_names():
-    rng = np.random.default_rng(7)
-    base = 10 ** rng.normal(2, 0.4, 200)
-    wide = pd.DataFrame(
-        {
-            "Cu_ppm": base,
-            "Mo_ppm": base * (1 + rng.normal(0, 0.05, 200)),  # strongly co-varying
-            "Pb_ppm": 10 ** rng.normal(1, 0.4, 200),  # independent
-        }
-    )
-    matrix = geochem.log_spearman_matrix(wide)
-    assert list(matrix.columns) == ["Cu", "Mo", "Pb"]
-    assert matrix.loc["Cu", "Mo"] > 0.9
-    assert abs(matrix.loc["Cu", "Pb"]) < 0.3

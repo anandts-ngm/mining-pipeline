@@ -26,6 +26,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 import numpy as np
@@ -108,15 +109,13 @@ def downhole_position(
     ``dip_deg`` is measured downwards from horizontal, so 90 is vertical - the convention the
     register would use if it recorded one. ``azimuth_deg`` is a compass bearing.
     """
+    from mining_pipeline.core.drilling.planning import directions
 
-    dip = math.radians(abs(float(dip_deg)))
-    azimuth = math.radians(float(azimuth_deg))
-    run = float(depth) * math.cos(dip)
-    drop = float(depth) * math.sin(dip)
+    east, north, up = float(depth) * directions(float(azimuth_deg), abs(float(dip_deg)))
     return (
-        float(easting) + run * math.sin(azimuth),
-        float(northing) + run * math.cos(azimuth),
-        float(collar_elevation) - drop,
+        float(easting) + float(east),
+        float(northing) + float(north),
+        float(collar_elevation) + float(up),
     )
 
 
@@ -297,6 +296,17 @@ def intercepts(
         depths_to = pd.to_numeric(ordered[to_column], errors="coerce").to_numpy(float)
         values = pd.to_numeric(ordered[element], errors="coerce").to_numpy(float)
 
+        close = partial(
+            _close,
+            hole,
+            element,
+            unit,
+            cutoff,
+            depths_from=depths_from,
+            depths_to=depths_to,
+            values=values,
+            min_length_m=min_length_m,
+        )
         run: list[int] = []
         waste: list[int] = []
         bridged: list[int] = []
@@ -305,21 +315,7 @@ def intercepts(
             usable = ordered.iloc[position]["interval_status"] == "valid"
             gap = previous_end is not None and depths_from[position] != previous_end
             if not usable or gap:
-                if run:
-                    found.append(
-                        _close(
-                            hole,
-                            element,
-                            unit,
-                            cutoff,
-                            run,
-                            bridged,
-                            depths_from,
-                            depths_to,
-                            values,
-                            min_length_m,
-                        )
-                    )
+                found.append(close(run, bridged))
                 run, waste, bridged = [], [], []
             previous_end = depths_to[position] if usable else None
             if not usable:
@@ -337,55 +333,15 @@ def intercepts(
                 continue
             # Not analysed is not barren; it ends the run rather than bridging it.
             if not np.isfinite(values[position]):
-                found.append(
-                    _close(
-                        hole,
-                        element,
-                        unit,
-                        cutoff,
-                        run,
-                        bridged,
-                        depths_from,
-                        depths_to,
-                        values,
-                        min_length_m,
-                    )
-                )
+                found.append(close(run, bridged))
                 run, waste, bridged = [], [], []
                 continue
             waste.append(position)
             spanned = sum(depths_to[index] - depths_from[index] for index in waste)
             if spanned > float(max_internal_waste_m):
-                found.append(
-                    _close(
-                        hole,
-                        element,
-                        unit,
-                        cutoff,
-                        run,
-                        bridged,
-                        depths_from,
-                        depths_to,
-                        values,
-                        min_length_m,
-                    )
-                )
+                found.append(close(run, bridged))
                 run, waste, bridged = [], [], []
-        if run:
-            found.append(
-                _close(
-                    hole,
-                    element,
-                    unit,
-                    cutoff,
-                    run,
-                    bridged,
-                    depths_from,
-                    depths_to,
-                    values,
-                    min_length_m,
-                )
-            )
+        found.append(close(run, bridged))
     return [item for item in found if item is not None]
 
 

@@ -208,7 +208,7 @@ def test_build_hydrology_valley_dem(tmp_path):
 
 
 def test_phase02_vector_products_degrade_gracefully(raw_archive, monkeypatch):
-    """Optional vector tools remain N/A; an empty integrated anomaly layer still blocks."""
+    """Optional vector and unsupported spectral methods retain qualifications."""
     monkeypatch.setenv("MINING_PIPELINE_GDAL_BIN", "")  # keep ASTER on its fallback too
     monkeypatch.setattr(hydrology, "find_whitebox", lambda: None)
 
@@ -236,8 +236,8 @@ def test_phase02_vector_products_degrade_gracefully(raw_archive, monkeypatch):
     assert hydro.decision.value == "N/A"
     assert lin.decision.value == "N/A"
     decision = phase.gate(report, ctx)
-    assert decision.status is GateStatus.BLOCKED
-    assert "Integrated remote-sensing anomalies" in decision.reason
+    assert decision.status is GateStatus.GO
+    assert decision.provisional
 
 
 def test_illumination_family_folds_reciprocal_azimuths():

@@ -42,8 +42,6 @@ _DISTRIBUTIONS = (
     "scipy",
     "shapely",
     "simpeg",
-    "torch",
-    "transformers",
     "verde",
     "vtk",
     "whitebox",

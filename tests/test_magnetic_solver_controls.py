@@ -9,6 +9,13 @@ from mining_pipeline.core.magnetics import cache, solvers
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
 
 
+def test_exact_vector_sensitivity_code_is_bound_into_public_solver_identity():
+    from mining_pipeline.core.datasets.code_identity import static_dependency_records
+
+    records = static_dependency_records(("mining_pipeline.core.magnetics.numerical_inversion",))
+    assert "mining_pipeline.core.magnetics.sensitivity" in {record.module for record in records}
+
+
 @pytest.mark.parametrize("kind,expected", [("scalar", 12), ("vector", 15)])
 def test_default_and_configured_cg_controls_reach_actual_optimizer(monkeypatch, kind, expected):
     from discretize import TensorMesh

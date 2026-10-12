@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from mining_pipeline.core.magnetics import bodies, constraints, units
+from mining_pipeline.products import magnetic_scene
 
 EPSG = 32649
 CELL = 20.0
@@ -273,7 +274,7 @@ def test_absolute_shells_sensitivity_cutoff_and_vector_direction_reach_the_bodie
         == "0.02 SI shell"
     )
 
-    scene = bodies.write_scene_html(
+    scene = magnetic_scene.write_scene_html(
         tmp_path,
         "XV_Test",
         project_name="Test",
@@ -299,11 +300,13 @@ def test_smooth_pair_history_and_constraints_on_the_synthetic_block(tmp_path):
     from simpeg import maps
     from simpeg.potential_fields import magnetics
 
-    from mining_pipeline.engine.workflows.magnetic_inversion import (
+    from mining_pipeline.core.magnetics.depth_of_investigation import (
+        depth_of_investigation_index,
+    )
+    from mining_pipeline.core.magnetics.solvers import (
         _scalar_inversion,
         _survey,
         _vector_inversion,
-        depth_of_investigation_index,
     )
 
     mesh = TensorMesh([[(20.0, 6)], [(20.0, 6)], [(20.0, 5)]], x0=(-60, -60, -100))

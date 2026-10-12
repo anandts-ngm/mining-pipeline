@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.core.geochemistry import normalization, pxrf
+from mining_pipeline.core.geochemistry import normalization, pxrf, pxrf_readers
 
 
 @pytest.mark.parametrize("dialect", ["csv", "csv_preamble", "xlsx"])
@@ -27,7 +27,7 @@ def test_blank_source_rows_are_not_acquisitions_and_partial_records_survive(tmp_
         )
         source_rows = [3, 5, 7, 8] if prefix else [2, 4, 6, 7]
 
-    export = pxrf.read_vanta_export(source)
+    export = pxrf_readers.read_vanta_export(source)
     assert export.readings.source_record.tolist() == source_rows
     assert export.results.source_record.tolist() == source_rows
     assert export.readings.reading_index.tolist() == [1, 2, 3, 4]
@@ -50,7 +50,7 @@ def test_all_blank_acquisition_table_is_rejected(tmp_path, suffix):
     else:
         frame.to_excel(source, index=False)
     with pytest.raises(pxrf.PXRFError, match="holds no readings"):
-        pxrf.read_vanta_export(source)
+        pxrf_readers.read_vanta_export(source)
 
 
 @pytest.mark.parametrize("cover", ["empty", "null", "whitespace", "schema_only"])
@@ -74,7 +74,7 @@ def test_screening_workbook_searches_past_empty_cover_and_preserves_partial_read
             }
         ).to_excel(writer, sheet_name="All_classified", startrow=3, index=False)
 
-    export = pxrf.read_screening_workbook(source)
+    export = pxrf_readers.read_screening_workbook(source)
     assert export.readings.sample_code.tolist() == ["A", "PARTIAL", "B"]
     assert export.readings.source_record.tolist() == [5, 7, 8]
     assert export.results.source_record.tolist() == [5, 7, 8]
@@ -99,4 +99,4 @@ def test_empty_screening_source_is_rejected_after_candidate_search(tmp_path, suf
             pd.DataFrame({"Notes": [None]}).to_excel(writer, sheet_name="Cover", index=False)
             frame.to_excel(writer, sheet_name="Readings", index=False)
     with pytest.raises(pxrf.PXRFError, match="holds no readings"):
-        pxrf.read_screening_workbook(source)
+        pxrf_readers.read_screening_workbook(source)

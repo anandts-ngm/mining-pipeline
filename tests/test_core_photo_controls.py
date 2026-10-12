@@ -1,23 +1,17 @@
 """Execute offline review controls without substituting a browser for geological validation."""
 
 import json
-import os
-import shutil
-import subprocess
 from pathlib import Path
 
-import pytest
+from tests.helpers.browser import require_node, run_node
 
 
 def test_row_selection_depth_validation_and_export_roundtrip(tmp_path):
-    node = shutil.which("node")
-    if node is None:
-        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
-            pytest.fail("CI requires Node for review control tests")
-        pytest.skip("Node is needed for review control tests")
+    node = require_node("row selection depth validation and export roundtrip")
     source = Path(__file__).parents[1] / "src/mining_pipeline/products/core_photo_review.js"
-    script = tmp_path / "controls.cjs"
-    script.write_text(
+    run_node(
+        node,
+        tmp_path,
         r"""
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
@@ -72,13 +66,6 @@ async function check(){
 }
 check().catch(error=>{console.error(error);process.exitCode=1;});
 """,
-        encoding="utf8",
-    )
-    result = subprocess.run(
-        [node, str(script)],
-        capture_output=True,
-        text=True,
+        name="controls.cjs",
         timeout=20,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
     )
-    assert result.returncode == 0, result.stdout + result.stderr

@@ -193,14 +193,21 @@ def test_phase07_discovery_accounts_for_selected_and_rejected_geochemistry(proje
     }
 
 
-def test_phase00_inventory_covers_full_raw_tree_and_manifest(raw_archive):
+def test_phase00_inventory_covers_registered_sources_documents_and_manifest(raw_archive):
     config, register, raw_root = raw_archive
+    config = config.model_copy(
+        update={
+            "input_register": config.input_register.model_copy(
+                update={"phase_binding": "primary_phase"}
+            )
+        }
+    )
     supplement = raw_root / "unregistered" / "field-note.txt"
     supplement.parent.mkdir()
     supplement.write_bytes(b"supplement")
-    raw_index = raw_guard.unique_basename_index(
-        raw_root, required={record.filename for record in register}
-    )
+    unregistered = supplement.parent / "processed_export.tif"
+    unregistered.write_bytes(b"unregistered processed raster")
+    raw_index = raw_guard.registered_input_index(raw_root, register)
 
     candidates = phase_input_candidates(
         config,
@@ -213,14 +220,45 @@ def test_phase00_inventory_covers_full_raw_tree_and_manifest(raw_archive):
 
     assert supplement.resolve() in consumed
     assert config.manifest_path.resolve() in consumed
-    assert {path.resolve() for path in raw_guard.iter_files(raw_root)} <= consumed
+    assert {f"raw:{record.no:03d}" for record in register} <= {
+        candidate.source_key for candidate in candidates
+    }
+    assert unregistered.resolve() not in consumed
+    assert {
+        path.resolve() for path in raw_guard.iter_files(raw_root) if path != unregistered
+    } <= consumed
+
+
+def test_phase00_snapshot_ignores_processed_exports_but_binds_registered_rasters(raw_archive):
+    config, register, raw_root = raw_archive
+    exported = raw_root / "unregistered_export.tif"
+    exported.write_bytes(b"derived raster")
+
+    def snapshot(cache):
+        return build_input_snapshot(
+            "00",
+            phase_input_candidates(
+                config,
+                register,
+                Phase00Archive(),
+                raw_index=raw_guard.registered_input_index(raw_root, register),
+                dry_run=False,
+            ),
+            cache=cache,
+        )
+
+    with InputHashCache(config.output_root / "test_hashes.sqlite3") as cache:
+        original = snapshot(cache)
+        exported.write_bytes(b"changed unregistered export")
+        assert snapshot(cache) == original
+        raster = next(path for path in raw_guard.iter_files(raw_root) if path.suffix == ".tif")
+        raster.write_bytes(raster.read_bytes() + b"changed registered raster")
+        assert snapshot(cache).snapshot_sha256 != original.snapshot_sha256
 
 
 def test_sealed_phase_consumers_snapshot_only_direct_configured_inputs(raw_archive):
     config, register, raw_root = raw_archive
-    raw_index = raw_guard.unique_basename_index(
-        raw_root, required={record.filename for record in register}
-    )
+    raw_index = raw_guard.registered_input_index(raw_root, register)
     candidates = phase_input_candidates(
         config,
         register,

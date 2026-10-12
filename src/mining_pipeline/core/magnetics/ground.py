@@ -13,18 +13,7 @@ import numpy as np
 
 from mining_pipeline.core.magnetics import corrections, interpretation
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
-from mining_pipeline.core.magnetics.ground_readers import (
-    _UTM_ZONE_LINE as _UTM_ZONE_LINE,
-)
-from mining_pipeline.core.magnetics.ground_readers import (
-    _locate_measurement as _locate_measurement,
-)
-from mining_pipeline.core.magnetics.ground_readers import (
-    _read_gsm_walking_file as _read_gsm_walking_file,
-)
-from mining_pipeline.core.magnetics.ground_readers import (
-    _timestamp as _timestamp,
-)
+from mining_pipeline.core.magnetics.ground_readers import _locate_measurement
 from mining_pipeline.core.magnetics.processing import (
     MagneticTrialSettings,
     _coverage_layers,
@@ -32,21 +21,6 @@ from mining_pipeline.core.magnetics.processing import (
     _fourth_difference_noise,
     _survey_axis,
 )
-
-_ROMAN_MONTHS = {
-    "I": 1,
-    "II": 2,
-    "III": 3,
-    "IV": 4,
-    "V": 5,
-    "VI": 6,
-    "VII": 7,
-    "VIII": 8,
-    "IX": 9,
-    "X": 10,
-    "XI": 11,
-    "XII": 12,
-}
 
 
 @dataclass(frozen=True)
@@ -210,7 +184,8 @@ def estimate_dem_vertical_alignment(
 
     import geopandas as gpd
     import pandas as pd
-    import rasterio
+
+    from mining_pipeline.core.terrain.terrain_sampling import RasterTerrain
 
     frames = [_parse_gsm_walking_file(path) for path in paths]
     frame = pd.concat(frames, ignore_index=True)
@@ -233,20 +208,10 @@ def estimate_dem_vertical_alignment(
         metrics["dem_ground_alignment_observations"] = len(points)
         return 0.0, metrics
 
-    with rasterio.open(dem_path) as dataset:
-        coordinates = np.column_stack((points.geometry.x, points.geometry.y))
-        if dataset.crs is not None and dataset.crs != points.crs:
-            from pyproj import Transformer
-
-            transformer = Transformer.from_crs(points.crs, dataset.crs, always_xy=True)
-            x, y = transformer.transform(coordinates[:, 0], coordinates[:, 1])
-            coordinates = np.column_stack((x, y))
-        terrain = np.asarray([sample[0] for sample in dataset.sample(coordinates)], dtype=float)
-        invalid = ~np.isfinite(terrain)
-        if dataset.nodata is not None:
-            invalid |= np.isclose(terrain, dataset.nodata)
+    terrain_of = RasterTerrain(dem_path, epsg=settings.target_epsg, fallback=np.nan)
+    terrain = terrain_of(points.geometry.x.to_numpy(float), points.geometry.y.to_numpy(float))
     delta = points["gps_altitude_m"].to_numpy(float) - terrain
-    delta = delta[~invalid & np.isfinite(delta)]
+    delta = delta[np.isfinite(terrain) & np.isfinite(delta)]
     if delta.size < 100:
         metrics["dem_ground_alignment_observations"] = int(delta.size)
         return 0.0, metrics

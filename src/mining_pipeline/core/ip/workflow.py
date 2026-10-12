@@ -125,7 +125,7 @@ def _invert_delivered_lines(
             checkpoint_dir=checkpoint_root / _token(line_id),
         )
         result.metadata["instrument"] = metadata
-        from mining_pipeline.core.datasets.fingerprints import sha256_file
+        from mining_pipeline.core.datasets.run_artifacts import sha256_file
 
         result.metadata["source_file"] = str(raw_file.resolve())
         result.metadata["source_sha256"] = sha256_file(raw_file)

@@ -336,7 +336,7 @@ def _scope_with_model(inversion_dir, scope: str = "regional"):
 
 
 def test_section_prefers_its_source_model_when_ground_and_airborne_grids_overlap():
-    from mining_pipeline.products import magnetic_atlas_qc as qc
+    from mining_pipeline.products import inversion_figures as qc
 
     parts = pd.DataFrame(
         {
@@ -381,7 +381,7 @@ def test_qc_section_and_euler_sheets_render_from_a_campaign_folder(tmp_path):
     from affine import Affine
     from shapely.geometry import Point
 
-    from mining_pipeline.products import magnetic_atlas_qc as qc
+    from mining_pipeline.products import inversion_figures as qc
     from mining_pipeline.products import pdf_map
 
     inversion_dir = tmp_path / "inversion"
@@ -429,22 +429,39 @@ def test_qc_section_and_euler_sheets_render_from_a_campaign_folder(tmp_path):
     )
     residual = np.zeros((60, 80))
     transform = Affine(10.0, 0.0, 684_000.0, 0.0, -10.0, 5_450_600.0)
-    pages, written = qc.section_pages(
-        tmp_path,
-        "XV_Test",
-        epsg=EPSG,
-        grids={"residual_tmi": residual},
-        transform=transform,
-        terrain_of=lambda e, n: np.full(len(np.asarray(e)), 1_000.0),
-        parts=parts,
-        ip_lines=None,
-        collars=collars,
-        boundary=boundary,
-        subtitle=subtitle,
-        first_page=4,
-        count=4,
-        cutoff_percentile=25.0,
+    from mining_pipeline.core.magnetics import sections
+
+    def terrain(e, n):
+        return np.full(len(np.asarray(e)), 1_000.0)
+
+    planned = sections.plan_sections(parts, count=4)
+    written = sections.write_sections(tmp_path, "XV_Test", EPSG, planned)
+    loaded = sections.load_scope_grids(
+        inversion_dir / "regional", epsg=EPSG, terrain_of=terrain, cutoff_percentile=25.0
     )
+    residuals = pd.read_parquet(
+        inversion_dir / "regional/regional_Scalar_Data_Residuals_v01.parquet"
+    )
+    pages = [
+        qc._section_page(
+            line,
+            planned,
+            loaded,
+            "regional",
+            residual_grid=residual,
+            transform=transform,
+            residuals=residuals,
+            terrain_of=terrain,
+            collars=collars,
+            boundary=boundary,
+            field_nt=FIELD[0],
+            cutoff_percentile=25.0,
+            core_depth_m=250.0,
+            subtitle=subtitle,
+            page_number=4 + index,
+        )
+        for index, line in enumerate(planned)
+    ]
     assert len(pages) == 1 and written is not None and written.is_file()
     section = pages[0]
     assert "Model section S01: across the strike of regional-SUS-p97-1" in section.content
@@ -455,21 +472,8 @@ def test_qc_section_and_euler_sheets_render_from_a_campaign_folder(tmp_path):
     assert "DOI above 0.4" in text
     assert "Vector DOI is not estimated" in text
     assert (tmp_path / "XV_Test_Phase11_Magnetic_Model_Sections_v01.json").is_file()
-    none_pages, none_path = qc.section_pages(
-        tmp_path / "empty",
-        "x",
-        epsg=EPSG,
-        grids={},
-        transform=None,
-        terrain_of=None,
-        parts=None,
-        ip_lines=None,
-        collars=None,
-        boundary=None,
-        subtitle="",
-        first_page=1,
-    )
-    assert none_pages == [] and none_path is None
+    assert sections.plan_sections(None, None) == []
+    assert sections.write_sections(tmp_path / "empty", "x", EPSG, []) is None
 
     field, derivative_up, eastings, northings = _dipole_grid(60.0)
     solutions = euler.solutions_for_grids(
@@ -515,6 +519,26 @@ def test_qc_section_and_euler_sheets_render_from_a_campaign_folder(tmp_path):
     assert "model is wrong" not in wording
     assert qc.core_tops_near_picks(parts, picks) == {"AN-001": 60.0}
     assert qc.core_tops_near_picks(parts.iloc[:0], picks) == {}
+
+    figures = qc.write_campaign_figures(
+        tmp_path,
+        "XV_Test",
+        epsg=EPSG,
+        grids={"residual_tmi": residual},
+        transform=transform,
+        section_lines=planned,
+        terrain_of=terrain,
+        boundary=boundary,
+        lines=lines,
+        anomalies=picks,
+        euler_solutions=solutions,
+        cutoff_percentile=25.0,
+    )
+    rendered, qualifications = pdf_map.read_figure_bundle(figures[0])
+    assert len(rendered) == 3
+    assert "DOI above 0.4" in " ".join(re.findall(r"\(([^()]*)\) Tj", rendered[1].content))
+    assert "Euler deconvolution depths" in rendered[2].content
+    assert qualifications and "do not establish unique geology" in qualifications[0]
 
     pdf = pdf_map.write_pdf_document(
         tmp_path / "sheets.pdf", [*qc_pages, *pages, page], page_width=842.0, page_height=595.0

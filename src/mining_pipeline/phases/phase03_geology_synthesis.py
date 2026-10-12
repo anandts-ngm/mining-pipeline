@@ -1,17 +1,7 @@
-"""Phase 03 / 03A — Geological, Metallogenic & CMCS Synthesis + Preliminary Deposit Model.
+"""Assemble historical geology, occurrence context and preliminary deposit-model scores.
 
-ORCHESTRATE. This module binds the exact Phase 00 source set, scaffolds the 12-folder tree,
-emits the registers and schemas, ingests machine-tractable inputs and exact
-manifest-authorized evidence, builds the CMCS 5/10/20/25 km context, assembles the preliminary
-17-layer support-evidence package, and runs content-aware QA/QC. Separate typed workflows handle
-georeference acceptance, source interpretation, the 03A assessment and scientific
-handoff; those workflows do not invent the qualified human decisions required by the methodology.
-
-Every Phase 03 output is **historical / contextual / preliminary support only — not
-decision-grade, not ore proof**:
-each feature records ``validation_status = "Historical only"`` and a ``limitation`` note;
-CMCS/MRPAM buffer hits are stamped "Context only — not proof of mineralization inside
-license".
+Source identities, geometry, original attributes and scientific qualifications remain bound to
+exact archived inputs. Historical context and automated interpretations never become ore proof.
 """
 
 from __future__ import annotations
@@ -20,6 +10,12 @@ import re
 from pathlib import Path
 
 from mining_pipeline.core.datasets import naming, registers
+from mining_pipeline.core.datasets.evidence import (
+    EvidenceExecutionMode,
+    EvidenceRole,
+    ResolvedEvidence,
+    phase03_target_accepts,
+)
 from mining_pipeline.core.datasets.fingerprints import sha256_value
 from mining_pipeline.core.datasets.source_traceability import (
     Phase03SourceTraceability,
@@ -27,8 +23,6 @@ from mining_pipeline.core.datasets.source_traceability import (
     phase03_source_trace_component,
     write_phase03_source_traceability,
 )
-from mining_pipeline.core.execution_policy import ExecutionMode
-from mining_pipeline.core.gates import GateDecision, evaluate_gate
 from mining_pipeline.core.geology.evidence_ledger import EvidenceLedger, source_attributes
 from mining_pipeline.core.interpretation import field_deliveries
 from mining_pipeline.core.interpretation.deposit_models import (
@@ -39,14 +33,8 @@ from mining_pipeline.core.interpretation.deposit_models import (
     score_deposit_models,
 )
 from mining_pipeline.core.interpretation.score_stability import deposit_model_stability
-from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
+from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport
 from mining_pipeline.core.spatial import vector_io
-from mining_pipeline.engine.storage.evidence_manifest import (
-    EvidenceExecutionMode,
-    EvidenceRole,
-    ResolvedEvidence,
-    phase03_target_accepts,
-)
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
 from mining_pipeline.products import geology_synthesis
 
@@ -173,37 +161,6 @@ SCORING_CRITERIA: list[tuple[str, int]] = [
 
 # ---- register column schemas ----------------------------------------------- #
 
-_TECTONIC_COLUMNS = [
-    "terrane",
-    "source_raw_input_no",
-    "source_raw_filename",
-    "evidence_type",
-    "regional_relevance",
-    "confidence",
-    "validation_status",
-    "limitation",
-    "reviewer",
-]
-_LEGEND_COLUMNS = [
-    "legend_code",
-    "description",
-    "map_scale",
-    "source_raw_input_no",
-    "source_raw_filename",
-    "notes",
-]
-_METALLOGENIC_EVIDENCE_COLUMNS = [
-    "feature_id",
-    "metallogenic_zone",
-    "commodity",
-    "source_raw_input_no",
-    "source_raw_filename",
-    "distance_to_license",
-    "validation_status",
-    "limitation",
-    "confidence",
-    "reviewer",
-]
 _OCCURRENCE_REGISTER_COLUMNS = [
     "feature_id",
     "occurrence_name",
@@ -237,17 +194,6 @@ _COORDINATE_QAQC_COLUMNS = [
     "in_license_or_buffer",
     "duplicate_check",
     "decision",
-    "note",
-]
-_CMCS_NEAREST_COLUMNS = [
-    "deposit_name",
-    "commodity",
-    "distance_km",
-    "ring",
-    "rank",
-    "source",
-    "validation_status",
-    "limitation",
     "note",
 ]
 # Step 7A (methodology v8/v9) — 25 km near-occurrence coverage check register.
@@ -361,7 +307,6 @@ class Phase03GeologySynthesis(Phase):
             "Geological evidence database", "09_Geological_Evidence_Layers_GPKG/*.gpkg"
         ),
         RequiredProduct("Geological synthesis QGIS project", "12_Phase3_QAQC_and_Handover/*.qgz"),
-        RequiredProduct("Preliminary deposit model", "10_Preliminary_Deposit_Model_03A/*.docx"),
         RequiredProduct(
             "Source traceability register", "12_Phase3_QAQC_and_Handover/*Traceability*.xlsx"
         ),
@@ -369,46 +314,17 @@ class Phase03GeologySynthesis(Phase):
     gate_condition = (
         "Geology/structure/occurrence/prospectivity/metallogenic context from #1-8,#53-72 in "
         "Master GIS; occurrence coordinate QA/QC done; CMCS 5/10/20/25 km buffer register ready; "
-        "Preliminary Deposit Model and score-matrix templates emitted; all evidence stamped "
+        "Deposit-model evidence and criterion scores recorded; all evidence stamped "
         "'Historical only'; 17-layer support-evidence schema emitted. Completed digitizing, "
-        "georeferencing evidence, deposit-model scoring and qualified review are required before "
-        "the Phase 03 handoff can advance."
+        "georeferencing evidence and deposit-model scoring retain their support and uncertainty qualifications."
     )
-    custom_subfolders = [
-        "01_Input_Working_Copy",
-        "02_Tectonic_Terrane_Context",
-        "03_Regional_Metallogenic_1M500K",
-        "04_Regional_Geology_Mineral_1M200K",
-        "05_Local_Geology_Occurrence_1M50K",
-        "06_Source_Materials_and_Prospectivity",
-        "07_Occurrence_Register_and_Coordinate_QAQC",
-        _CMCS_FOLDER,
-        "09_Geological_Evidence_Layers_GPKG",
-        "10_Preliminary_Deposit_Model_03A",
-        "11_Evidence_Scoring_and_DataGap",
-        "12_Phase3_QAQC_and_Handover",
-    ]
-
-    def gate(self, qaqc: QAQCReport, ctx: RunContext) -> GateDecision:
-        """Require the master's human/scientific Phase 03 handoff items to be complete."""
-
-        self.apply_product_contract(qaqc, ctx)
-        return evaluate_gate(
-            qaqc,
-            condition=self.gate_condition,
-            override=False,
-            pending_blocks=ctx.execution_mode_for(self.id) is not ExecutionMode.AUTOMATED,
-            pending_override_allowed=False,
-        )
-
     # populated during run() for qaqc()
     _evidence_layers: list[str]
     _cmcs_rings: int
     _mineralized_points: int
     _ingested_layers: list[str]
-    _notes: list[str]
     _buffer_ok: bool
-    _templates: list[Path]
+    _tables: list[Path]
     _occurrence_rows: list[dict[str, object]]
     _coord_qaqc_rows: list[dict[str, object]]
     _xref_rows: list[dict[str, object]]
@@ -423,13 +339,13 @@ class Phase03GeologySynthesis(Phase):
     _layer_feature_counts: dict[str, int]
 
     def __init__(self) -> None:
+        super().__init__()
         self._evidence_layers = []
         self._cmcs_rings = 0
         self._mineralized_points = 0
         self._ingested_layers = []
-        self._notes = []
         self._buffer_ok = False
-        self._templates = []
+        self._tables = []
         self._occurrence_rows = []
         self._coord_qaqc_rows = []
         self._xref_rows = []
@@ -446,13 +362,11 @@ class Phase03GeologySynthesis(Phase):
 
     # ------------------------------------------------------------------ #
 
-    def run(self, ctx: RunContext) -> PhaseResult:
+    def execute(self, ctx: RunContext, result: PhaseResult) -> None:
         pdir = ctx.phase_dir(self.id)
-        result = PhaseResult(self.id, status="dry-run" if ctx.dry_run else "ok")
-
-        # The evidence GPKG schema is created first (the #68 ingest appends into it). On a real run
-        # we ingest #68 BEFORE emitting the registers so the occurrence registers are populated
-        # from the ingested points rather than shipped as empty templates (dry-run keeps them empty).
+        # The evidence GPKG schema is created first (the #68 ingest appends into it), and #68 is
+        # ingested BEFORE the registers are emitted so the occurrence registers are populated
+        # from the ingested points rather than shipped as empty templates.
         evidence_path = self._emit_evidence_schema(ctx, pdir, result)
         # Buduunkhad's IDs predate the other areas and keep its BUD prefix.
         self._ledger = EvidenceLedger(
@@ -462,40 +376,27 @@ class Phase03GeologySynthesis(Phase):
             _ID_TOKENS,
         )
 
-        if not ctx.dry_run:
-            self._emit_source_traceability(ctx, pdir, result)
-            self._build_cmcs_buffer(ctx, pdir, evidence_path, result)
-            self._ingest_mineralized_points(ctx, pdir, evidence_path, result)
-            self._ingest_registered_layers(ctx, pdir, evidence_path, result)
-            for output in self._ingest_configured_field_source(ctx, evidence_path):
-                if output not in result.outputs:
-                    result.add_output(output)
-            self._ingest_human_layers(ctx, evidence_path)
-            self._validate_feature_ids(evidence_path)
-            sidecar = self._write_source_attributes(evidence_path)
-            if sidecar is not None:
-                self._notes.append(
-                    f"{len(self._ledger.attributes_for(evidence_path))} source attribute record(s) kept in "
-                    f"{sidecar}; join to a geometry layer on (evidence_layer, feature_id)"
-                )
-            self._refresh_layer_feature_counts(evidence_path)
+        self._emit_source_traceability(ctx, pdir, result)
+        self._build_cmcs_buffer(ctx, pdir, evidence_path, result)
+        self._ingest_mineralized_points(ctx, pdir, evidence_path, result)
+        self._ingest_registered_layers(ctx, pdir, evidence_path, result)
+        for output in self._ingest_configured_field_source(ctx, evidence_path):
+            if output not in result.outputs:
+                result.add_output(output)
+        self._ingest_human_layers(ctx, evidence_path)
+        self._validate_feature_ids(evidence_path)
+        sidecar = self._write_source_attributes(evidence_path)
+        if sidecar is not None:
+            self._notes.append(
+                f"{len(self._ledger.attributes_for(evidence_path))} source attribute record(s) kept in "
+                f"{sidecar}; join to a geometry layer on (evidence_layer, feature_id)"
+            )
+        self._refresh_layer_feature_counts(evidence_path)
 
-        # ---- templates / registers (dry-run AND real run; occurrence registers now populated) ----
-        self._emit_templates(ctx, pdir, result)
-        self._write_context_maps(ctx, pdir, evidence_path, result)
+        # Record only processed evidence; blank authoring forms are not scientific outputs.
+        self._write_scientific_tables(ctx, pdir, result)
         project_layers = self._write_synthesis_project(ctx, pdir, evidence_path, result)
 
-        if ctx.dry_run:
-            self._notes.append("dry-run: templates + empty 17-layer evidence GPKG schema only")
-            result.log(
-                "dry-run: 12 folders + all templates + Preliminary_Deposit_Model.docx "
-                f"+ empty {len(self._evidence_layers)}-layer evidence GPKG schema "
-                f"+ synthesis project ({project_layers} layer(s))"
-            )
-            self._write_technical_log(ctx, pdir, result)
-            return result
-
-        self._write_technical_log(ctx, pdir, result)
         populated = sum(1 for count in self._layer_feature_counts.values() if count)
         result.log(
             f"CMCS rings={self._cmcs_rings}; mineralized points ingested={self._mineralized_points}; "
@@ -503,7 +404,15 @@ class Phase03GeologySynthesis(Phase):
             f"evidence layers={len(self._evidence_layers)} ({populated} populated); "
             f"synthesis project={project_layers} layer(s)"
         )
-        return result
+        result.facts.update(
+            {
+                "evidence_feature_counts": dict(self._layer_feature_counts),
+                "deposit_model_evidence": self._deposit_model_rows(),
+                "deposit_model_scores": self._score_matrix_rows(),
+                "limitations": [HISTORICAL_VALIDATION, HISTORICAL_LIMITATION, CMCS_LIMITATION],
+                "notes": list(self._notes),
+            }
+        )
 
     # ------------------------------------------------------------------ #
     # feature IDs (Appendix-A BUD- scheme)
@@ -1552,167 +1461,79 @@ class Phase03GeologySynthesis(Phase):
         result.add_output(path)
         return path
 
-    def _emit_templates(self, ctx: RunContext, pdir: Path, result: PhaseResult) -> None:
-        cfg = ctx.config
-        rp = cfg.register_prefix
-
-        def reg(desc: str) -> str:
-            return naming.register_name(rp, desc, ext="xlsx", version=1)
-
-        def dat(desc: str) -> str:
-            return naming.data_name(cfg.data_prefix, desc, version=1, ext="xlsx")
-
-        tables: list[tuple[Path, list[str], list[dict[str, object]], str]] = [
+    def _write_scientific_tables(self, ctx: RunContext, pdir: Path, result: PhaseResult) -> None:
+        tables = (
             (
-                pdir / "02_Tectonic_Terrane_Context" / reg("Tectonic_Terrane_Context_Register"),
-                _TECTONIC_COLUMNS,
-                [],
-                "Tectonic Terrane",
-            ),
-            (
-                pdir
-                / "03_Regional_Metallogenic_1M500K"
-                / reg("L47B_RegionalMetallogenic_Legend_Dictionary"),
-                _LEGEND_COLUMNS,
-                [],
-                "Metallogenic Legend",
-            ),
-            (
-                pdir
-                / "03_Regional_Metallogenic_1M500K"
-                / reg("RegionalMetallogenic_Evidence_Register"),
-                _METALLOGENIC_EVIDENCE_COLUMNS,
-                [],
-                "Metallogenic Evidence",
-            ),
-            (
-                pdir
-                / "04_Regional_Geology_Mineral_1M200K"
-                / reg("Regional_Geology_Mineral_Legend_Dictionary"),
-                _LEGEND_COLUMNS,
-                [],
-                "Geology Legend",
-            ),
-            (
-                pdir / "05_Local_Geology_Occurrence_1M50K" / reg("Mineral_Occurrences_Register"),
+                "05_Local_Geology_Occurrence_1M50K",
+                "Mineral_Occurrences_Register",
                 _OCCURRENCE_REGISTER_COLUMNS,
                 self._occurrence_rows,
-                "Mineral Occurrences",
             ),
             (
-                pdir
-                / "07_Occurrence_Register_and_Coordinate_QAQC"
-                / reg("Occurrence_CrossReference"),
+                "07_Occurrence_Register_and_Coordinate_QAQC",
+                "Occurrence_CrossReference",
                 _OCCURRENCE_XREF_COLUMNS,
                 self._xref_rows,
-                "Occurrence XRef",
             ),
             (
-                pdir
-                / "07_Occurrence_Register_and_Coordinate_QAQC"
-                / reg("Occurrence_Coordinate_QAQC_Log"),
+                "07_Occurrence_Register_and_Coordinate_QAQC",
+                "Occurrence_Coordinate_QAQC_Log",
                 _COORDINATE_QAQC_COLUMNS,
                 self._coord_qaqc_rows,
-                "Coordinate QAQC",
             ),
             (
-                pdir / _CMCS_FOLDER / reg("CMCS_Nearest_Deposit_Register"),
-                _CMCS_NEAREST_COLUMNS,
-                [],
-                "CMCS Nearest Deposit",
-            ),
-            (
-                pdir / _CMCS_FOLDER / reg("25km_Near_Occurrence_Coverage_Check_Register"),
+                _CMCS_FOLDER,
+                "25km_Near_Occurrence_Coverage_Check_Register",
                 _STEP7A_COVERAGE_COLUMNS,
                 self._coverage_rows,
-                "25km Coverage Check",
             ),
             (
-                pdir
-                / "10_Preliminary_Deposit_Model_03A"
-                / dat("preliminary_deposit_model_evidence_table"),
-                _EVIDENCE_TABLE_COLUMNS,
-                self._deposit_model_rows(),
-                "Deposit Model Evidence",
-            ),
-            (
-                pdir
-                / "10_Preliminary_Deposit_Model_03A"
-                / dat("deposit_model_candidate_score_matrix"),
-                _SCORE_MATRIX_COLUMNS,
-                self._score_matrix_rows(),
-                "Score Matrix",
-            ),
-            (
-                pdir
-                / "11_Evidence_Scoring_and_DataGap"
-                / reg("Phase3_DataGap_and_Validation_Priority"),
+                "11_Evidence_Scoring_and_DataGap",
+                "Phase3_DataGap_and_Validation_Priority",
                 _DATA_GAP_COLUMNS,
                 self._data_gap_rows(),
-                "Data Gap",
             ),
             (
-                pdir
-                / "11_Evidence_Scoring_and_DataGap"
-                / reg("Phase3_Selected_Support_Evidence_Availability"),
+                "11_Evidence_Scoring_and_DataGap",
+                "Phase3_Selected_Support_Evidence_Availability",
                 _SUPPORT_AVAILABILITY_COLUMNS,
                 self._support_availability_rows(ctx),
-                "Support Evidence",
             ),
-        ]
-        for path, columns, rows, title in tables:
-            registers.write_table_xlsx(rows, columns, path, sheet_title=title)
+        )
+        for directory, description, columns, rows in tables:
+            if not rows:
+                self._notes.append(f"{description}: processing found no qualifying records.")
+                continue
+            path = (
+                pdir
+                / directory
+                / naming.register_name(
+                    ctx.config.register_prefix, description, ext="xlsx", version=1
+                )
+            )
+            registers.write_table_xlsx(rows, columns, path, sheet_title=description[:31])
             result.add_output(path)
-            self._templates.append(path)
-
-        # Preliminary Deposit Model .docx template
-        docx_path = (
-            pdir
-            / "10_Preliminary_Deposit_Model_03A"
-            / naming.data_name(cfg.data_prefix, "Preliminary_Deposit_Model", version=1, ext="docx")
-        )
-        _write_deposit_model_docx(docx_path, ctx)
-        result.add_output(docx_path)
-        self._templates.append(docx_path)
-
-        # method note (guide framing + BUD- scheme + evidence rule). Written into the handover
-        # folder (NOT 01_Input_Working_Copy, which publish excludes as a working-copy dir) so the
-        # note ships in the published deliverable package.
-        note_path = (
-            pdir / "12_Phase3_QAQC_and_Handover" / f"{cfg.register_prefix}_Phase3_Method_Note.md"
-        )
-        note_path.parent.mkdir(parents=True, exist_ok=True)
-        note_path.write_text(_PHASE3_NOTE, encoding="utf-8")
-        result.add_output(note_path)
-        self._templates.append(note_path)
-
-    def _write_context_maps(
-        self,
-        ctx: RunContext,
-        pdir: Path,
-        evidence_path: Path,
-        result: PhaseResult,
-    ) -> None:
-        cfg = ctx.config
-        boundary = ()
-        if not ctx.dry_run:
-            boundary_gdf = self._load_boundary_aoi(ctx)
-            if boundary_gdf is not None:
-                boundary = tuple(boundary_gdf.geometry)
-        for path in geology_synthesis.write_context_maps(
-            pdir,
-            evidence_path,
-            self._evidence_layers,
-            boundary,
-            target_epsg=cfg.target_epsg,
-            data_prefix=cfg.data_prefix,
-            project_code=cfg.project.project_code,
-            project_name=cfg.project.name,
-            crs_label=cfg.crs.target_authority,
-            run_id=ctx.run_id,
-            dry_run=ctx.dry_run,
+            self._tables.append(path)
+        for description, columns, rows in (
+            (
+                "preliminary_deposit_model_evidence_table",
+                _EVIDENCE_TABLE_COLUMNS,
+                self._deposit_model_rows(),
+            ),
+            (
+                "deposit_model_candidate_score_matrix",
+                _SCORE_MATRIX_COLUMNS,
+                self._score_matrix_rows(),
+            ),
         ):
+            path = (
+                pdir
+                / "10_Preliminary_Deposit_Model_03A"
+                / naming.data_name(ctx.config.data_prefix, description, ext="xlsx", version=1)
+            )
+            registers.write_table_xlsx(rows, columns, path, sheet_title="Deposit Model Scores")
             result.add_output(path)
+            self._tables.append(path)
 
     def _write_synthesis_project(
         self,
@@ -1803,10 +1624,9 @@ class Phase03GeologySynthesis(Phase):
         vectors = {p.name: p for p in phase02.rglob("*.gpkg")}
         terrain_name: str | None = None
 
-        for marker, display, ramp in geology_synthesis.PHASE02_SUPPORT:
-            path = next((p for name, p in sorted(rasters.items()) if marker in name), None)
-            if path is None:
-                continue
+        for path, display, ramp, quantity in geology_synthesis.phase02_raster_support(
+            rasters.values()
+        ):
             if ramp == "rgb":
                 low, high = display_range(path, bands=(1, 2, 3))
                 style = qgis_project.rgb_style(minimum=low, maximum=high)
@@ -1814,7 +1634,7 @@ class Phase03GeologySynthesis(Phase):
                 style = qgis_project.gray_style(*display_range(path))
             else:
                 style = qgis_project.pseudocolor_style(*display_range(path), ramp=ramp)
-            if terrain_name is None and "DEM" in marker and "Clip" in marker:
+            if quantity == "elevation":
                 terrain_name = display
             layers.append(
                 qgis_project.QgzLayer(
@@ -1864,14 +1684,26 @@ class Phase03GeologySynthesis(Phase):
         return None
 
     def _deposit_model_rows(self) -> list[dict[str, object]]:
+        scored = self._deposit_model_scores()
         return [
             {
                 "candidate_model": model,
-                "preliminary_confidence": conf,
-                "supporting_evidence": "",
-                "missing_evidence": "",
-                "validation_work": "",
-                "reviewer": "",
+                "rubric_prior_confidence": conf,
+                "total_score": deposit_model_total(scored[model]),
+                "supporting_evidence": "; ".join(
+                    sorted({identity for score in scored[model] for identity in score.evidence_ids})
+                )
+                or None,
+                "missing_criteria": "; ".join(
+                    score.criterion for score in scored[model] if score.missing
+                )
+                or None,
+                "criterion_rationales": "; ".join(score.rationale for score in scored[model]),
+                "qualification": (
+                    "Automated candidate from assembled historical evidence and expert rubric "
+                    "priors. Score and prior confidence are not calibrated probabilities. "
+                    + HISTORICAL_LIMITATION
+                ),
             }
             for model, conf in DEPOSIT_MODELS
         ]
@@ -2127,33 +1959,9 @@ class Phase03GeologySynthesis(Phase):
             )
         return rows
 
-    def _write_technical_log(self, ctx: RunContext, pdir: Path, result: PhaseResult) -> None:
-        cfg = ctx.config
-        report = self.qaqc(ctx)
-        log_path = (
-            pdir
-            / "12_Phase3_QAQC_and_Handover"
-            / naming.register_name(
-                cfg.register_prefix, "Phase3_Technical_Processing_Log", ext="xlsx", version=1
-            )
-        )
-        report.write_xlsx(log_path)
-        result.add_output(log_path)
-
     # ------------------------------------------------------------------ #
 
-    def qaqc(self, ctx: RunContext) -> QAQCReport:
-        report = new_report(self.id, self.name)
-        if ctx.dry_run:
-            report.add(
-                "Phase 3 scaffolding created",
-                "12 folders, all templates, deposit-model .docx and empty 17-layer evidence "
-                "GPKG schema present (dry-run).",
-                decision=Decision.PASS,
-                note="Dry-run: no raw data ingested.",
-            )
-            return report
-
+    def assess(self, ctx: RunContext, report: QAQCReport) -> None:
         layers_ok = len(self._evidence_layers) == len(EVIDENCE_LAYERS)
         populated_domains, empty_domains = self._content_domain_status()
         # Against the sources this phase actually selected, not against Buduunkhad's pinned count:
@@ -2205,11 +2013,11 @@ class Phase03GeologySynthesis(Phase):
             ),
         )
         report.add(
-            "CMCS/MRPAM 5/10/20/25 km buffer register ready",
+            "CMCS/MRPAM 5/10/20/25 km context buffers built",
             RECORDED_ACCEPTANCE,
             decision=Decision.PASS if self._buffer_ok else Decision.FAIL,
             note=(
-                f"{self._cmcs_rings}-ring CMCS buffer built + nearest-deposit register template."
+                f"{self._cmcs_rings}-ring CMCS context buffer built."
                 if self._buffer_ok
                 else "CMCS buffer NOT built: Phase 01 licence boundary missing (run Phase 01 first)."
             ),
@@ -2222,15 +2030,14 @@ class Phase03GeologySynthesis(Phase):
                 f"{len(self._coverage_rows)} occurrence(s) checked vs 20/25 km; standalone 25 km "
                 "buffer + within-25 km selection + coverage register emitted."
                 if self._coverage_rows
-                else "25 km coverage register emitted as template (regional near-occurrence layer "
-                "is a human/CMCS input)."
+                else "No qualifying regional near-occurrence records were processed; coverage remains a data gap."
             ),
         )
         report.add(
-            "Preliminary Deposit Model and score-matrix templates emitted",
+            "Preliminary deposit-model scoring recorded",
             RECORDED_ACCEPTANCE,
             decision=Decision.PENDING,
-            note="Template + 6-model evidence table + 8x6 score matrix emitted; missing values remain explicit data gaps until source evidence completes them.",
+            note="Six-model evidence table and eight-criterion score matrix recorded; missing values remain explicit data gaps until source evidence completes them.",
         )
         report.add(
             "Geology-scan georeferencing acceptance evidence complete",
@@ -2247,8 +2054,8 @@ class Phase03GeologySynthesis(Phase):
             decision=Decision.PENDING,
             note=(
                 "Exact bundle/derivative identity, parse, CRS, topology, measurements and buffers "
-                "must pass deterministic validation; a separate reviewer attestation is optional "
-                "for automated execution."
+                "are checked directly when available; missing source controls remain explicit "
+                "identity or accuracy gaps."
             ),
         )
         report.add(
@@ -2302,96 +2109,16 @@ class Phase03GeologySynthesis(Phase):
             ),
         )
         report.add(
-            "Legend dictionaries + evidence/occurrence registers emitted",
+            "Scientific evidence and occurrence tables recorded",
             RECORDED_ACCEPTANCE,
-            decision=Decision.PASS if self._templates else Decision.FAIL,
-            note=f"{len(self._templates)} template/register artifact(s) written.",
+            decision=Decision.PASS if self._tables else Decision.FAIL,
+            note=f"{len(self._tables)} scientific table artifact(s) written.",
         )
-        return report
 
 
 # --------------------------------------------------------------------------- #
 # module-level helpers
 # --------------------------------------------------------------------------- #
-
-
-def _write_deposit_model_docx(path: Path, ctx: RunContext) -> Path:
-    from docx import Document
-
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    doc = Document()
-    doc.add_heading("Preliminary Deposit Model (03A)", level=1)
-    doc.add_paragraph(f"Project: {ctx.config.project.project_code} / {ctx.config.project.name}")
-    doc.add_paragraph(f"License: {ctx.config.project.license_code}")
-    doc.add_paragraph(f"Target CRS: {ctx.config.crs.target_authority}")
-    doc.add_paragraph(
-        "PRELIMINARY / HISTORICAL support only — not decision-grade, not ore proof. "
-        "Remote sensing enters as support evidence (worth 10/100 in scoring)."
-    )
-
-    doc.add_heading("Candidate deposit models", level=2)
-    table = doc.add_table(rows=1, cols=4)
-    table.style = "Light Grid Accent 1"
-    hdr = table.rows[0].cells
-    for i, label in enumerate(
-        ["Candidate model", "Preliminary confidence", "Supporting evidence", "Missing evidence"]
-    ):
-        hdr[i].text = label
-    for model, conf in DEPOSIT_MODELS:
-        cells = table.add_row().cells
-        cells[0].text = model
-        cells[1].text = conf
-        cells[2].text = ""
-        cells[3].text = ""
-
-    doc.add_heading("100-point scoring rubric", level=2)
-    stable = doc.add_table(rows=1, cols=2)
-    stable.style = "Light Grid Accent 1"
-    stable.rows[0].cells[0].text = "Criterion"
-    stable.rows[0].cells[1].text = "Points"
-    for criterion, pts in SCORING_CRITERIA:
-        cells = stable.add_row().cells
-        cells[0].text = criterion
-        cells[1].text = str(pts)
-    total = stable.add_row().cells
-    total[0].text = "Total"
-    total[1].text = "100"
-
-    doc.add_heading("Confidence class", level=2)
-    for line in [
-        ">=70 High priority",
-        "50-69 Moderate priority",
-        "30-49 Low / conceptual",
-        "<30 Insufficient evidence",
-    ]:
-        doc.add_paragraph(line, style="List Bullet")
-
-    doc.save(str(path))
-    return path
-
-
-_PHASE3_NOTE = (
-    "# Phase 03 / 03A — Geological, Metallogenic & CMCS Synthesis (orchestrated)\n\n"
-    "The pipeline scaffolds the 12-folder tree, emits every register/template/schema, builds\n"
-    "the CMCS 5/10/20/25 km context buffer off the Phase 01 licence boundary, ingests the #68\n"
-    "mineralized-point XLSX (4326->32647) and exact manifest-authorized reviewed layers, and\n"
-    "assembles the\n"
-    "17-layer support-evidence schema/package in "
-    "`Geological_Evidence_Layers_v01.gpkg`. Layer presence is not evidence completeness, "
-    "evidence completeness; missing content is recorded as a data gap.\n\n"
-    "**Evidence rule (non-negotiable):** every Phase 03 output is historical / contextual /\n"
-    "preliminary support only — not decision-grade, not ore proof. Every feature records\n"
-    '`validation_status = "Historical only"` and a `limitation` note; CMCS/MRPAM buffer hits\n'
-    'are stamped "Context only — not proof of mineralization inside license".\n\n'
-    "Optional specialist work in QGIS/Excel/Word may correct georeferencing, digitized features\n"
-    "or the deposit-model matrix. Automated outputs retain exact source provenance and leave\n"
-    "unavailable observations empty rather than fabricating them.\n\n"
-    "**Feature IDs (Appendix A):** `BUD-<PREFIX>-0001` via `concat('BUD-MIN-', lpad(@row_number,\n"
-    "4,'0'))`. Prefixes: BUD-MET / BUD-GEO200 / BUD-GEO50 / BUD-STR / BUD-MIN / BUD-TGT /\n"
-    "BUD-OBS / BUD-RTE. (BUD-HM-AN / BUD-SS-AN are reserved for Phase 8/9 anomaly layers; the\n"
-    "BUD-RC/CH/SOIL/STR sample IDs elsewhere are a different Phase-7/8 namespace.)\n"
-)
 
 
 PHASE = Phase03GeologySynthesis

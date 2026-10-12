@@ -1,8 +1,7 @@
 """QA/QC log model and writers.
 
 Invariant #6: every phase writes a QA/QC log with item / acceptance / reviewer /
-date / decision, and ends at a decision gate. The log is written as .xlsx (and
-optionally .docx) so it slots into the methodology's handover package.
+date / decision, and ends at a decision gate. The log is written as .xlsx and its recorded decisions accompany the shared report.
 """
 
 from __future__ import annotations
@@ -84,7 +83,7 @@ class QAQCReport:
 
     @property
     def passed(self) -> bool:
-        """True if there are items and none failed. **PENDING is allowed** — an
+        """True if there are items and none failed. **PENDING is allowed** - an
         orchestrate phase legitimately ends with human-completion items still open.
 
         So ``passed`` means "nothing failed", *not* "all work complete". A consumer
@@ -118,35 +117,6 @@ class QAQCReport:
         for idx, w in enumerate(widths, start=1):
             ws.column_dimensions[chr(64 + idx)].width = w
         wb.save(path)
-        return path
-
-    def write_docx(self, path: Path) -> Path:
-        from docx import Document
-
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        doc = Document()
-        doc.add_heading(f"Phase {self.phase_id} — {self.phase_name}", level=1)
-        doc.add_heading("QA/QC Log", level=2)
-        if self.created_on:
-            doc.add_paragraph(f"Created: {self.created_on}")
-        table = doc.add_table(rows=1, cols=6)
-        table.style = "Light Grid Accent 1"
-        hdr = table.rows[0].cells
-        for i, label in enumerate(
-            ["QA/QC item", "Acceptance", "Decision", "Reviewer", "Date", "Note"]
-        ):
-            hdr[i].text = label
-        for it in self.items:
-            r = it.as_row()
-            cells = table.add_row().cells
-            cells[0].text = r["item"]
-            cells[1].text = r["acceptance"]
-            cells[2].text = r["decision"]
-            cells[3].text = r["reviewer"]
-            cells[4].text = r["date"]
-            cells[5].text = r["note"]
-        doc.save(str(path))
         return path
 
 

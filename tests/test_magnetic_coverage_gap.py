@@ -1,25 +1,27 @@
 """A flight block flown wholly outside the licence must become a recorded gap, not an IndexError.
 
 Regression for the 2026-08-27 finding at Khetsuu Khutul: MAG-B02 (0928 flight) lay entirely outside
-XV-022905. ``_coverage_layers`` emitted no coverage row for it while ``_grid_products`` still indexed
-``coverage.loc[...].iloc[0]`` for every block and died on a bare positional indexer.
+XV-022905. Coverage emitted no row for it while gridding still indexed the first coverage row
+for every block and died on a bare positional indexer.
 """
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import numpy as np
 import pandas as pd
+import pytest
 from pyproj import Transformer
 from shapely.geometry import box
 
+from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
+from mining_pipeline.core.magnetics.interpretation import build_interpretation_grids
 from mining_pipeline.core.magnetics.processing import (
+    MagneticProcessingError,
     MagneticTrialSettings,
     _coverage_layers,
     _detect_production_lines,
-    _grid_products,
     _survey_axis,
+    _WmmField,
 )
 
 
@@ -91,8 +93,16 @@ def test_block_outside_licence_is_a_gap_and_gridding_skips_it():
     # gap ids stay unique across both gap kinds
     assert gaps["gap_id"].is_unique
 
-    wmm = SimpleNamespace(inclination_deg=64.0, declination_deg=1.5)
-    grids, transform = _grid_products(observations, lines, coverage, wmm, settings)
+    wmm = _WmmField(50_000, 1.5, 64, 49, 113, 60, "2026-08-24")
+    grids, transform, _cv_rows, _metrics = build_interpretation_grids(
+        observations,
+        lines,
+        coverage,
+        CampaignSettings(target_epsg=epsg),
+        induced_magnetization_supported=False,
+        diagnostic_settings=settings,
+        wmm=wmm,
+    )
 
     tmi = grids["tmi_residual"]
     assert np.isfinite(tmi).any(), "block 1 must still be gridded"
@@ -100,3 +110,36 @@ def test_block_outside_licence_is_a_gap_and_gridding_skips_it():
     cols = np.arange(tmi.shape[1])
     east_of_licence = transform.c + (cols + 0.5) * transform.a > 500_200
     assert not np.isfinite(tmi[:, east_of_licence]).any()
+
+
+def test_diagnostic_gridding_requires_its_declared_background_field():
+    with pytest.raises(MagneticCampaignError, match="requires its WMM field"):
+        build_interpretation_grids(
+            None,
+            None,
+            None,
+            CampaignSettings(target_epsg=32649),
+            induced_magnetization_supported=False,
+            diagnostic_settings=MagneticTrialSettings(target_epsg=32649),
+        )
+
+
+def test_diagnostic_gridding_rejects_insufficient_spatial_support():
+    epsg = 32649
+    gps, observations = _two_block_survey(epsg)
+    settings = MagneticTrialSettings(target_epsg=epsg, block_reduce_m=25, grid_spacing_m=25)
+    axis = _survey_axis(gps, epsg, settings)
+    lines = _detect_production_lines(gps, axis, epsg, settings)
+    coverage, _gaps = _coverage_layers(lines, box(499_900, 5_499_900, 500_500, 5_501_300), settings)
+    observations = observations.head(20).copy()
+    observations["block_id"] = lines.iloc[0].block_id
+    with pytest.raises(MagneticProcessingError, match="too few binned readings"):
+        build_interpretation_grids(
+            observations,
+            lines,
+            coverage,
+            CampaignSettings(target_epsg=epsg),
+            induced_magnetization_supported=False,
+            diagnostic_settings=settings,
+            wmm=_WmmField(50_000, 1.5, 64, 49, 113, 60, "2026-08-24"),
+        )

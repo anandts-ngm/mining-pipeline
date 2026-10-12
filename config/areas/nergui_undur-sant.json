@@ -1,10 +1,17 @@
 {
-  "schema_version": "2.0.0",
+  "schema_version": "3.0.0",
   "extends": "nergui_undur",
   "survey_area": {
     "name": "Sant",
     "slug": "sant"
   },
+  "known_gaps": [
+    "No channel sampling has been executed; the channel journal is an unfilled template.",
+    "No chain-of-custody record exists in the archive.",
+    "No sample photographs are held, so the Phase 07 photo index is empty.",
+    "The raw handheld XRF export for the grid series is on Drive only.",
+    "Historical IP profile 2(30) is reconstructed from a digitised 1984 report figure; its electrode geometry, current, primary voltage and time windows were never recovered, so no inversion or pseudo-depth is defensible and none was attempted."
+  ],
   "paths": {
     "raw_archive": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition",
     "phase05_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.2 UAV Surveys/2.2.3 LiDAR — Zenmuse L3/02. Processing & QA-QC/2026/Sant Uul/N1-N9/06. Working Outputs",
@@ -15,10 +22,7 @@
       "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II/01. Raw Data Collection/Sant_Uul/260805"
     ],
     "phase06_capture_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/3. Field Geology & Surface Sampling/01. Raw Data Collection/2026/01. QField Source Packages/02. Field Returns/Sant Uul",
-    "phase06_pxrf_sources": [
-      "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/3. Field Geology & Surface Sampling/01. Raw Data Collection/2026/05. Field pXRF Data/01. Instrument Exports/Sant Uul/Bruker",
-      "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/04_Geochemistry/02_pXRF/NU26_XRF_нэгдсэн_үр_дүн20260804.xlsx"
-    ],
+    "phase06_pxrf_campaign": null,
     "phase07_journal_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/04_Geochemistry/01_Sample_Master/NU26_all_sampling.xlsx",
     "phase07_geochem_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/04_Geochemistry",
     "phase07_lab_sources": [

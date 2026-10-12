@@ -97,7 +97,7 @@ def test_a_block_without_a_doi_measurement_claims_nothing_about_it():
 def test_a_proposed_hole_carries_the_constrained_share_of_what_it_targets():
     """A collar listed without it invites the reader to assume the whole target was measured."""
 
-    from mining_pipeline.products.magnetic_followup import _doi_of
+    from mining_pipeline.core.interpretation.magnetic_followup import _doi_of
 
     assert _doi_of({"doi_constrained_fraction": 0.0956}) == 0.096
     assert _doi_of({"doi_constrained_fraction": 0.85}) == 0.85
@@ -110,7 +110,7 @@ def test_a_proposed_hole_carries_the_constrained_share_of_what_it_targets():
 def test_the_collar_schema_carries_the_doi_column():
     """The column has to exist in the contract, or the value is dropped on write."""
 
-    from mining_pipeline.products.magnetic_followup import _COLLAR_COLUMNS
+    from mining_pipeline.core.interpretation.magnetic_followup import _COLLAR_COLUMNS
 
     assert "target_doi_constrained_fraction" in _COLLAR_COLUMNS
 

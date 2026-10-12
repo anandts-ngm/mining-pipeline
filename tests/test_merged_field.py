@@ -5,6 +5,7 @@ import rasterio
 from rasterio.transform import from_origin
 
 from mining_pipeline.engine.workflows.merged_field import write_merged_field_derivatives
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def test_merged_derivatives_preserve_asymmetric_survey_mask_and_coordinates(tmp_path):
@@ -15,10 +16,8 @@ def test_merged_derivatives_preserve_asymmetric_survey_mask_and_coordinates(tmp_
     values = (xx**2 + yy**2).astype("float32")
     values[:3, :5] = -9999
     valid = values != -9999
-    with rasterio.open(
+    _write_test_raster(
         source / "Test_Phase11_Magnetic_Merged_residual_tmi_v01.tif",
-        "w",
-        driver="GTiff",
         width=16,
         height=16,
         count=1,
@@ -26,8 +25,9 @@ def test_merged_derivatives_preserve_asymmetric_survey_mask_and_coordinates(tmp_
         crs="EPSG:32649",
         transform=transform,
         nodata=-9999,
-    ) as dst:
-        dst.write(values, 1)
+        values=values,
+        indexes=1,
+    )
     (source / "Test_Phase11_Magnetic_Campaign_Manifest_v01.json").write_text(
         json.dumps({"metrics": {}})
     )

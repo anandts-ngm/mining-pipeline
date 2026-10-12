@@ -1,6 +1,7 @@
 """Scientific image outputs retain their byte identities through managed delivery."""
 
 import hashlib
+import io
 import json
 from pathlib import Path
 
@@ -11,10 +12,11 @@ from mining_pipeline.core.datasets.run_artifacts import (
     RunOutputArtifact,
     is_publishable_relative,
     reconcile_declared_output_artifacts,
+    sha256_file,
 )
+from mining_pipeline.core.datasets.run_records import RunStorageError
 from mining_pipeline.engine.storage.run_storage import (
     RunLayout,
-    RunStorageError,
     resolve_source_phase,
     seal_and_finalize_phase,
 )
@@ -26,7 +28,11 @@ def _image_run(tmp_path, suffix):
     stage = layout.staging_phase("11")
     stage.mkdir()
     image = stage / ("contractor-section" + suffix)
-    payload = b"literal captured contractor image bytes"
+    from PIL import Image
+
+    stream = io.BytesIO()
+    Image.new("RGB", (3, 2), color=(12, 34, 56)).save(stream, format="PNG")
+    payload = stream.getvalue()
     image.write_bytes(payload)
     final, outputs, sealed = seal_and_finalize_phase(layout, "11", [image])
     phase = {
@@ -120,60 +126,53 @@ def test_working_copy_images_remain_inputs_and_undeclared_images_cannot_be_publi
     assert stage.is_dir() and not layout.sealed_phase("11").exists()
 
 
-@pytest.mark.parametrize("suffix", [".jpg", ".jpeg", ".png", ".vrt"])
-def test_publication_recovers_historical_sealed_outputs_and_verifies_copied_source(
+@pytest.mark.parametrize("suffix", [".jpg", ".jpeg", ".png"])
+def test_export_recovers_historical_sealed_images_without_rewriting_the_source(
     tmp_path, project, suffix
 ):
-    from mining_pipeline.engine.publication.publish import (
-        PublishError,
-        publish,
-        verify_publication_package,
+    from mining_pipeline.engine.publication.deliverables import (
+        DeliverablesError,
+        export_run,
+        verify_delivery,
     )
 
     config, _register, _base = project
-    layout, image, payload, manifest = _image_run(tmp_path, suffix)
+    layout, image, payload, manifest = _image_run(config.runs_root.parent, suffix)
     manifest["phases"][0]["output_artifacts"] = []
     layout.manifest_path.write_text(json.dumps(manifest), encoding="utf8")
     original_manifest = layout.manifest_path.read_bytes()
-    output_root = tmp_path / "current-outputs"
-    output_root.mkdir()
-    result = publish(
-        output_root,
-        tmp_path / "publication",
-        "scientific-images",
-        runs_root=layout.runs_root,
-        run_id=layout.run_id,
-        project_config_path=config.base_dir / "config/areas/buduunkhad.json",
-    )
-    publication = verify_publication_package(result.dest)
-    assert publication.included_phase_ids == ("11",)
-    assert publication.phases[0].source_binding_mode == "SHA256_BOUND"
-    published = publication.phases[0].outputs[0]
-    assert published.source_sha256 == hashlib.sha256(payload).hexdigest()
-    assert (result.dest / published.path).read_bytes() == payload
+    destination = export_run(config, layout.run_id, tmp_path / "delivery")
+    document = verify_delivery(destination)
+    record = next(row for row in document["files"] if row.get("phase_id") == "11")
+    assert record["source_sha256"] == hashlib.sha256(payload).hexdigest()
+    assert (destination / record["path"]).read_bytes() == payload
     assert image.read_bytes() == payload
     assert layout.manifest_path.read_bytes() == original_manifest
-    (result.dest / published.path).write_bytes(b"changed delivered bytes")
-    with pytest.raises(PublishError, match="changed|mismatch"):
-        verify_publication_package(result.dest)
+    (destination / record["path"]).write_bytes(b"changed delivered bytes")
+    with pytest.raises(DeliverablesError, match="changed"):
+        verify_delivery(destination)
 
 
-def test_publication_cannot_recover_image_without_its_historical_seal(tmp_path, project):
-    from mining_pipeline.engine.publication.publish import PublishError, publish
+def test_export_cannot_recover_an_image_without_its_historical_seal(tmp_path, project):
+    from mining_pipeline.engine.publication.deliverables import export_run
 
     config, _register, _base = project
-    layout, _image, _payload, manifest = _image_run(tmp_path, ".jpg")
+    layout, _image, _payload, manifest = _image_run(config.runs_root.parent, ".jpg")
     manifest["phases"][0]["output_artifacts"] = []
     manifest["phases"][0]["sealed_files"] = []
     layout.manifest_path.write_text(json.dumps(manifest), encoding="utf8")
-    output_root = tmp_path / "current-outputs"
-    output_root.mkdir()
-    with pytest.raises(PublishError, match="output_artifacts is invalid"):
-        publish(
-            output_root,
-            tmp_path / "publication",
-            "unsealed-image",
-            runs_root=layout.runs_root,
-            run_id=layout.run_id,
-            project_config_path=config.base_dir / "config/areas/buduunkhad.json",
-        )
+    with pytest.raises(RunStorageError, match="inventory is inconsistent"):
+        export_run(config, layout.run_id, tmp_path / "delivery")
+
+
+@pytest.mark.parametrize("suffix", [".html", ".js", ".npz", ".ply", ".obj"])
+def test_explicit_native_scientific_outputs_are_all_sealed(tmp_path, suffix):
+    layout = RunLayout(tmp_path / "runs", "native-science")
+    layout.initialize()
+    stage = layout.staging_phase("11")
+    stage.mkdir()
+    native = stage / ("scientific" + suffix)
+    native.write_bytes(b"native scientific payload")
+    final, artifacts, sealed = seal_and_finalize_phase(layout, "11", [native])
+    assert len(artifacts) == len(sealed) == 1
+    assert artifacts[0].sha256 == sha256_file(final[0])

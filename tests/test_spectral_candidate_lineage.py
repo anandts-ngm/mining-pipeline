@@ -23,24 +23,23 @@ from mining_pipeline.core.interpretation import anomaly_stack
 from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase02_remote_sensing import Phase02RemoteSensing
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 _NAMES = ("Index-A", "Index-B", "Index-C")
 _INDEX = "LithologyIndex_B11B12_B08B11_B04B03"
 
 
 def _indices(path, values):
-    with rasterio.open(
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
         width=32,
         height=32,
         count=values.shape[0],
         dtype=values.dtype,
         crs=32649,
         transform=from_origin(600000, 5100000, 30, 30),
-    ) as output:
-        output.write(values)
+        values=values,
+    )
 
 
 @pytest.mark.parametrize("case", ["constant", "screened", "below_area", "candidate"])
@@ -69,6 +68,9 @@ def test_every_evaluated_result_retains_literal_method_and_thresholds(tmp_path, 
         "percentile_method": "linear",
         "minimum_indices": 2,
         "min_area_m2": 10000.0,
+        "requested_min_area_m2": 10000.0,
+        "effective_support_m": None,
+        "effective_pixel_area_m2": None,
         "require_usable_support": True,
         "usable_mask_supplied": True,
     }
@@ -135,10 +137,8 @@ def _safe(folder, number):
                     80 // resolution : 200 // resolution, 80 // resolution : 200 // resolution
                 ] = 4000 if band == "B11" else 6000
             path = folder / f"{band}.tif"
-            with rasterio.open(
+            _write_test_raster(
                 path,
-                "w",
-                driver="GTiff",
                 count=1,
                 width=size,
                 height=size,
@@ -146,8 +146,9 @@ def _safe(folder, number):
                 crs=32649,
                 transform=from_origin(600000 + 400 * (number - 1), 5100000, resolution, resolution),
                 nodata=0,
-            ) as output:
-                output.write(values, 1)
+                values=values,
+                indexes=1,
+            )
             bundle.write(
                 path,
                 f"SOURCE{number}.SAFE/GRANULE/G/IMG_DATA/R{resolution}m/BAND_{band}_{resolution}m.tif",
@@ -249,26 +250,15 @@ def test_known_native_identity_is_rechecked_after_sampling(tmp_path, monkeypatch
     assert len(summary["unavailable"]) == 1
 
 
-def test_written_operator_note_describes_actual_masks_and_native_support(tmp_path):
-    ctx = SimpleNamespace(
-        config=SimpleNamespace(
-            target_epsg=32649, project=SimpleNamespace(project_code="Test", name="Area")
-        )
-    )
-    notes = Phase02RemoteSensing()._write_method_notes(cast(RunContext, ctx), tmp_path)
-    note = next(path for path in notes if "Sentinel2_Method_Note" in path.name).read_text()
-    assert "B04 < 0.05" not in note and "WaterShadowMask" not in note
-    for required in (
-        "CloudShadowMask",
-        "WaterMask",
-        "BOA_ADD_OFFSET",
-        "BOA_QUANTIFICATION_VALUE",
-        "native",
-        "10 m",
-        "20 m",
-        "NoData",
-        "per-band",
-        "unknown",
-        "EPSG:32649",
-    ):
-        assert required in note
+def test_canonical_anomaly_metadata_preserves_native_processing_and_mask_qualification(tmp_path):
+    phase, ctx, directory = _processed_phase(tmp_path)
+    phase._do_anomaly_stack(ctx, directory)
+    metadata_path = phase._vector_outputs[-1].with_suffix(".json")
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    assert len(metadata["acquisitions"]) == 2
+    for acquisition in metadata["acquisitions"]:
+        assert acquisition["source_sha256"]
+        assert acquisition["processing"]["parameters"]["require_usable_support"]
+        assert acquisition["processing"]["parameters"]["usable_mask_supplied"]
+        assert acquisition["processing"]["parameters"]["target_epsg"] == 32649
+    assert not list(directory.rglob("*.md"))

@@ -1,60 +1,16 @@
 from __future__ import annotations
 
 import json
-import subprocess
-from pathlib import Path
 
 import numpy as np
 import pytest
 import rasterio
 from rasterio.transform import from_origin
-from shapely.geometry import box
 
 from mining_pipeline.core.datasets.fingerprints import sha256_file
-from mining_pipeline.core.remote_sensing import aster, aster_spectral
-from mining_pipeline.core.spatial.raster_writers import is_cog
-
-
-@pytest.fixture
-def spectral_scene(tmp_path, monkeypatch):
-    source = tmp_path / "scene.hdf"
-    source.write_bytes(b"independent analytical ASTER radiometry fixture")
-    metadata = {"CALENDARDATE": "2003-01-04", "SOLARDIRECTION": "100,90"}
-    for band in ("1", "2", "3N", "4", "5", "6", "7", "8", "9"):
-        metadata["INCL" + band] = "5"
-        metadata["OFFSET" + band] = "-5"
-    for band in ("10", "11", "12", "13", "14"):
-        metadata["INCL" + band] = "0.1"
-        metadata["OFFSET" + band] = "-0.1"
-    monkeypatch.setattr(aster_spectral.toolchain, "find_gdalinfo", lambda: Path("gdalinfo.exe"))
-    monkeypatch.setattr(aster_spectral.toolchain, "find_gdalwarp", lambda: Path("gdalwarp.exe"))
-
-    def supplied_gdal_output(command, **kwargs):
-        if command[1] == "-json":
-            return subprocess.CompletedProcess(
-                command, 0, stdout=json.dumps({"metadata": {"": metadata}})
-            )
-        resolution = int(command[command.index("-tr") + 1])
-        height = width = 360 // resolution
-        values = np.full((height, width), 21, dtype="uint16")
-        values[0, 0] = 0
-        with rasterio.open(
-            command[-1],
-            "w",
-            driver="GTiff",
-            height=height,
-            width=width,
-            count=1,
-            dtype="uint16",
-            crs="EPSG:32649",
-            transform=from_origin(600030, 5100030, resolution, resolution),
-            nodata=0,
-        ) as output:
-            output.write(values, 1)
-        return subprocess.CompletedProcess(command, 0, stdout="")
-
-    monkeypatch.setattr(aster_spectral.subprocess, "run", supplied_gdal_output)
-    return source, box(600030, 5099670, 600390, 5100030)
+from mining_pipeline.core.remote_sensing import aster_spectral
+from mining_pipeline.core.spatial.raster_writers import is_cog, write_index_raster
+from tests.helpers.aster import spectral_scene as spectral_scene
 
 
 def test_process_scene_embeds_radiance_and_reflectance_units_without_double_calibration(
@@ -132,7 +88,7 @@ def test_scene_scalar_indices_qa_and_rgb_preserve_distinct_scientific_meanings(
 def test_optional_writer_metadata_survives_actual_cog_creation(tmp_path):
     values = np.array([[1.2, np.nan], [0.0, 0.7]], dtype="float32")
     profile = {"crs": "EPSG:32649", "transform": from_origin(600000, 5100000, 30, 30)}
-    output = aster.write_index_raster(
+    output = write_index_raster(
         values,
         profile,
         tmp_path / "index.tif",
@@ -193,9 +149,18 @@ def test_corrected_products_keep_provider_scaling_and_do_not_change_radiance_bas
             }
         )
     output = tmp_path / "products"
-    aster_spectral.process_scene(
+    products, _, _ = aster_spectral.process_scene(
         source, output, geometry, epsg=32649, corrected_products=surface_products
     )
+    for product in products:
+        if product["path"].endswith("ASTER_B2_Surface_Reflectance.tif"):
+            contract = product["scientific_contract"]
+            assert contract["spatial"]["native_resolution"] == [30.0, 30.0]
+            processing = json.loads(contract["provenance"]["parameters_json"])[
+                "spectral_processing"
+            ]
+            assert processing["bands"][0]["native_resolution_m"] == 15.0
+            assert processing["bands"][0]["source_resolution_m"] == [30.0, 30.0]
     with rasterio.open(output / "ASTER_B2_Surface_Reflectance.tif") as dataset:
         assert dataset.units == ("1",)
         assert dataset.tags(1)["quantity"] == "surface_reflectance"

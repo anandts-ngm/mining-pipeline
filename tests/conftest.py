@@ -233,31 +233,6 @@ def _cleanup_test_base() -> Iterator[None]:
 # --------------------------------------------------------------------------- #
 
 
-def make_geotiff(path: Path, epsg: int = 4326, size: int = 10) -> Path:
-    """Write a tiny valid single-band GeoTIFF."""
-    import numpy as np
-    import rasterio
-    from rasterio.transform import from_origin
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    data = np.arange(size * size, dtype="uint8").reshape(size, size)
-    # place it roughly over the Buduunkhad area (~96.5E, 45.5N) for EPSG:4326
-    transform = from_origin(96.5, 45.6, 0.01, 0.01)
-    profile = {
-        "driver": "GTiff",
-        "height": size,
-        "width": size,
-        "count": 1,
-        "dtype": "uint8",
-        "crs": f"EPSG:{epsg}",
-        "transform": transform,
-        "nodata": 0,
-    }
-    with rasterio.open(path, "w", **profile) as ds:
-        ds.write(data, 1)
-    return path
-
-
 def make_boundary_kmz(path: Path) -> Path:
     """Write a KMZ containing a single WGS84 polygon (a small square)."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -297,9 +272,7 @@ _MACHINE_SPECIFIC_PATH_KEYS = (
     "phase05_source",
     "phase05_processed_ortho_root",
     "phase05_ortho_preview_sources",
-    "phase06_source",
     "phase06_capture_source",
-    "phase06_pxrf_sources",
     "phase06_pxrf_campaign",
     "phase06_pxrf_input_root",
     "phase07_journal_source",
@@ -386,6 +359,11 @@ def project():
 @pytest.fixture
 def raw_archive(project):
     """Populate raw_root with synthetic files for all 79 register entries."""
+    import numpy as np
+    from rasterio.transform import from_origin
+
+    from tests.helpers.rasters import write_raster
+
     config, register, _tmp = project
     raw_root = config.raw_root
     for rec in register:
@@ -394,9 +372,15 @@ def raw_archive(project):
         if rec.no == config.boundary.input_no:
             make_boundary_kmz(dest)
         elif rec.file_type == "raster":
-            # alternate native CRS so the audit sees both reproject/no-reproject
-            epsg = config.target_epsg if rec.no % 2 == 0 else 4326
-            make_geotiff(dest, epsg=epsg)
+            # alternate native CRS so the audit sees both reproject/no-reproject; the origin sits
+            # roughly over the Buduunkhad area (~96.5E, 45.5N) in EPSG:4326
+            write_raster(
+                dest,
+                np.arange(100, dtype="uint8").reshape(10, 10),
+                crs=config.target_epsg if rec.no % 2 == 0 else 4326,
+                transform=from_origin(96.5, 45.6, 0.01, 0.01),
+                nodata=0,
+            )
         else:
             dest.write_bytes(f"synthetic placeholder for #{rec.no} {rec.filename}".encode())
     return config, register, raw_root

@@ -2,19 +2,12 @@
 
 from __future__ import annotations
 
-import math
-
 import numpy as np
 
 from .contracts import InversionSettings, LineInversion
-from .geometry import (
-    build_dc_survey,
-    classify_array,
-    geometric_factor,
-    ip_survey_from,
-    pseudo_positions,
-)
+from .geometry import classify_array, drape_readings, next_power_of_two, pseudo_positions
 from .inversion import solve_models
+from .iris_binary import REMOTE_M
 from .model_support import electrical_model_support
 from .quality import assess_readings, qc_summary
 from .results import attach_fit, inversion_metadata
@@ -23,18 +16,11 @@ IP_INVERSION_SUFFIX = "_Phase11_IP_Inversion"
 LINE_LAYER = "ip_inversion_line"
 ZONE_LAYER = "ip_chargeable_zone"
 CELL_LAYER = "ip_model_cell"
-REMOTE_M = 9.0e4
-POLE_POLE_DEPTH_FRACTION = 0.35
-DOI_DISPLAY_THRESHOLD = 0.4
 CAVEAT = (
     "2.5-D DC conductivity followed by linearized IP chargeability with fixed conductivity. "
     "DC and IP have separate reference-model DOI indices. IP DOI is conditional on conductivity; "
     "neither index measures resolution or proves continuity between lines. Pseudodepth is schematic."
 )
-
-
-def _next_power_of_two(value: float) -> int:
-    return int(2 ** math.ceil(math.log2(max(value, 2.0))))
 
 
 def invert_line(
@@ -93,8 +79,8 @@ def invert_line(
     x_min, x_max = float(electrodes.min()), float(electrodes.max())
     z_top = float(ground_of(electrodes).max()) + 2 * cell
     z_bottom = float(ground_of(electrodes).min()) - depth - settings.padding_m
-    nx = _next_power_of_two((x_max - x_min + 2 * settings.padding_m) / cell)
-    nz = _next_power_of_two((z_top - z_bottom) / cell)
+    nx = next_power_of_two((x_max - x_min + 2 * settings.padding_m) / cell, minimum=2.0)
+    nz = next_power_of_two((z_top - z_bottom) / cell, minimum=2.0)
     origin = [
         x_min - settings.padding_m - ((nx * cell) - (x_max - x_min + 2 * settings.padding_m)) / 2.0,
         z_top - nz * cell,
@@ -116,41 +102,28 @@ def invert_line(
     active = active_from_xyz(mesh, topo_full)
     n_active = int(active.sum())
 
-    locations = {end: np.c_[frame[f"x_{end}"], ground_of(frame[f"x_{end}"])] for end in "abmn"}
-    survey, order = build_dc_survey(frame, locations)
-    survey.drape_electrodes_on_topography(mesh, active, option="top")
-    frame = frame.iloc[order].reset_index(drop=True)
-    ip_indices = np.flatnonzero(frame["use_ip"].to_numpy(bool))
-    ip_frame = frame.iloc[ip_indices].reset_index(drop=True)
-    ip_locations = {end: locations[end][order][ip_indices] for end in "abmn"}
-    ip_dc_survey, ip_order = build_dc_survey(ip_frame, ip_locations)
-    if len(ip_frame):
-        ip_dc_survey.drape_electrodes_on_topography(mesh, active, option="top")
-    ip_frame = ip_frame.iloc[ip_order].reset_index(drop=True)
-    ip_indices = ip_indices[ip_order]
-    dobs = frame["r_ohm"].to_numpy(float)
-    k = geometric_factor(frame)
-    rho_a = k * dobs
-    positive = rho_a > 0
-    if not positive.all():
-        notes.append(
-            f"{int((~positive).sum())} reading(s) with a negative apparent resistivity kept as measured"
-        )
-    background_rho = float(np.median(rho_a[positive])) if positive.any() else 100.0
+    draped = drape_readings(
+        frame,
+        lambda rows: {end: np.c_[rows[f"x_{end}"], ground_of(rows[f"x_{end}"])] for end in "abmn"},
+        mesh,
+        active,
+    )
+    frame, order, background_rho = draped.readings, draped.order, draped.background_rho
+    notes.extend(draped.notes)
 
     fitted = solve_models(
         mesh,
         active,
-        survey,
-        ip_survey_from(ip_dc_survey),
+        draped.survey,
+        draped.ip_survey,
         frame,
-        ip_frame,
+        draped.ip_readings,
         settings,
         background_rho,
         checkpoint_dir=checkpoint_dir,
     )
     sigma, eta = np.exp(fitted.dc.model), fitted.ip.model
-    attach_fit(frame, fitted, ip_indices, k)
+    attach_fit(frame, fitted, draped.ip_indices, draped.geometric_factors)
     pseudo_x, pseudo_depth = pseudo_positions(frame)
     frame["pseudo_x_m"] = pseudo_x
     frame["pseudo_depth_m"] = pseudo_depth
@@ -230,17 +203,6 @@ def invert_line(
         notes=tuple(notes),
         qc_readings=qc,
     )
-
-
-def _history(directive) -> dict[str, list[float]]:
-    out: dict[str, list[float]] = {}
-    for name in ("beta", "phi_d", "phi_m"):
-        values = getattr(directive, name, None)
-        try:
-            out[name] = [float(v) for v in (values or [])]
-        except (TypeError, ValueError):
-            out[name] = []
-    return out
 
 
 def chargeable_zones(cells, settings: InversionSettings = InversionSettings()):

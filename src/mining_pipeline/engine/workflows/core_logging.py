@@ -3,8 +3,6 @@
 import json
 from pathlib import Path
 
-import pandas as pd
-
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.normalized_data import normalize
@@ -13,6 +11,23 @@ from mining_pipeline.core.drilling.core_images import inventory as inventory_mod
 from mining_pipeline.core.drilling.core_images.annotations import row_frame, validate_annotations
 from mining_pipeline.core.drilling.core_images.inventory import inventory
 from mining_pipeline.core.drilling.core_images.logs import photo_logs
+
+QUALIFICATIONS = (
+    "Photographs can overlap and may show the same core in adjacent views; they are not "
+    "independent geological samples.",
+    "Row depth bounds are recorded interval bounds only; they do not imply uniform depth spacing "
+    "through fragments, rubble or missing core, and missing core remains a recorded gap.",
+    "Collar coordinates must state their coordinate system, elevation and vertical datum, and "
+    "the setup azimuth its north reference (true, grid or magnetic); proposed and measured "
+    "positions are kept separate.",
+    "Recovery (%) = 100 x recovered length / (run end depth - run start depth); the drilled "
+    "interval and the recovered length are recorded separately.",
+)
+
+REFERENCES = (
+    "USBR Engineering Geology Field Manual, Volume I, Chapter 10 (Core Logging)",
+    "British Geological Survey, Core photographs / borehole materials database",
+)
 
 
 def execute(
@@ -75,6 +90,8 @@ def execute(
             "depth_mapping": "recorded interval bounds only; no interpolation across photographed rubble or missing core",
             "geology_status": "not_classified",
             "spatial_status": "awaiting_actual_collar_and_survey",
+            "north_reference": "not_supplied",
+            "vertical_datum": "not_supplied",
         }
 
     def validate(data):
@@ -111,76 +128,6 @@ def execute(
         ).encode("utf8"),
     )
     files.append(interval_file)
-    for name, columns in {
-        "Drilling_Run_Log_Template.csv": [
-            "hole_id",
-            "run_id",
-            "box_id",
-            "from_m",
-            "to_m",
-            "recovered_length_m",
-            "depth_record",
-            "date_time",
-            "photo_files",
-            "core_diameter_mm",
-            "recorded_by",
-            "notes",
-        ],
-        "Actual_Collar_Template.csv": [
-            "hole_id",
-            "easting_m",
-            "northing_m",
-            "elevation_m",
-            "epsg",
-            "vertical_datum",
-            "azimuth_deg",
-            "dip_deg_below_horizontal",
-            "survey_record",
-            "survey_date",
-            "position_method",
-            "horizontal_accuracy_m",
-            "azimuth_reference_true_grid_or_magnetic",
-            "recorded_by",
-        ],
-        "Downhole_Survey_Template.csv": [
-            "hole_id",
-            "depth_m",
-            "azimuth_deg",
-            "dip_deg_below_horizontal",
-            "survey_record",
-            "instrument",
-            "azimuth_reference_true_grid_or_magnetic",
-        ],
-        "Core_Box_Log_Template.csv": [
-            "hole_id",
-            "box_id",
-            "from_m",
-            "to_m",
-            "row_reading_order",
-            "photo_files",
-            "photo_date_time",
-            "wet_or_dry",
-            "depth_record",
-            "recorded_by",
-        ],
-        "Geological_Log_Template.csv": [
-            "hole_id",
-            "from_m",
-            "to_m",
-            "lithology",
-            "weathering",
-            "alteration",
-            "veins",
-            "visible_minerals",
-            "fractures",
-            "sample_ids",
-            "logged_by",
-            "record_reference",
-        ],
-    }.items():
-        target = output / name
-        if not target.exists():
-            atomic_bytes(target, pd.DataFrame(columns=columns).to_csv(index=False).encode("utf8"))
     for relative, identity in zip(sources.relative_path, sources.photo_id, strict=True):
         if sha256_file(photo_root / relative) != identity:
             raise ValueError(f"photo changed during publication: {relative}")
@@ -207,6 +154,10 @@ def execute(
         ],
         "classification": "not_run",
         "spatial_placement": "not_run",
+        "north_reference": "not_supplied",
+        "vertical_datum": "not_supplied",
+        "qualifications": list(QUALIFICATIONS),
+        "references": list(REFERENCES),
         "files": {path.relative_to(output).as_posix(): sha256_file(path) for path in files},
     }
     atomic_bytes(output / "Core_Photo_Manifest.json", json.dumps(manifest, indent=2).encode("utf8"))

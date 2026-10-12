@@ -7,7 +7,7 @@ import json
 import math
 import tempfile
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any, Literal
@@ -15,10 +15,30 @@ from zipfile import BadZipFile, ZipFile
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from mining_pipeline.core.datasets import scientific_contract
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.run_artifacts import (
     has_symlink_component,
     require_regular_file_under,
+)
+from mining_pipeline.core.datasets.scientific_contract import (
+    HashedAsset,
+    OriginalRecordLocator,
+    QualityDeclaration,
+    QuantityDeclaration,
+    ScientificDatasetContract,
+    ScientificProvenance,
+    SoftwareVersion,
+    SpatialDeclaration,
+    canonical_parameters,
+)
+from mining_pipeline.core.remote_sensing import spectral_contract
+from mining_pipeline.core.remote_sensing.spectral_contract import (
+    SpectralBand,
+    SpectralProcessing,
+    SpectralStage,
+    bind_spectral_processing,
+    require_spectral_processing,
 )
 from mining_pipeline.core.spatial import raster_writers
 
@@ -108,6 +128,19 @@ class SentinelOutputIdentity(BaseModel):
     band_count: int = Field(ge=1)
     dtype: str
     finite_pixels: int = Field(ge=0)
+    scientific_contract: ScientificDatasetContract
+    scientific_contract_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def _bound_contract(self):
+        if self.scientific_contract.fingerprint() != self.scientific_contract_sha256:
+            raise ValueError("Sentinel scientific contract fingerprint changed")
+        if not any(
+            asset.path == self.path and asset.sha256 == self.sha256
+            for asset in self.scientific_contract.provenance.payloads
+        ):
+            raise ValueError("Sentinel scientific contract does not bind its raster payload")
+        return self
 
 
 class SentinelProcessingRecord(BaseModel):
@@ -115,7 +148,7 @@ class SentinelProcessingRecord(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    format_version: Literal["1.0.0"] = "1.0.0"
+    format_version: Literal["2.0.0"] = "2.0.0"
     source_run_id: str
     processing_run_id: str
     source_path: str
@@ -134,6 +167,7 @@ class SentinelProcessingRecord(BaseModel):
     spacecraft_name: str = "unrecorded"
     source_product_id: str = "unrecorded"
     processing_baseline: str = "unrecorded"
+    source_wavelength_ranges_um: dict[str, tuple[float, float]] = Field(default_factory=dict)
     source_grid_metadata: dict[str, dict] = Field(default_factory=dict)
     software_versions: dict[str, str] = Field(default_factory=dict)
     processing_code_sha256: dict[str, str] = Field(default_factory=dict)
@@ -172,6 +206,7 @@ class SentinelSafeSource:
     spacecraft_name: str = "unrecorded"
     source_product_id: str = "unrecorded"
     processing_baseline: str = "unrecorded"
+    wavelength_ranges_um: Mapping[str, tuple[float, float]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -226,6 +261,7 @@ class SentinelSceneProducts:
                 raise ValueError(
                     f"Sentinel {product} changed or differs from its processing record"
                 )
+            _verify_output_contract(expected, record)
         return record
 
 
@@ -259,6 +295,43 @@ def _select_member(names: Sequence[str], band: str) -> str:
     return chosen[0]
 
 
+def _source_wavelengths(root) -> dict[str, tuple[float, float]]:
+    ranges = {}
+    by_id = {value: key for key, value in _BAND_METADATA_IDS.items()}
+    for element in root.iter():
+        if _tag_name(element.tag) != "Spectral_Information":
+            continue
+        band = by_id.get(element.attrib.get("bandId"))
+        if band is None:
+            continue
+        for wavelengths in element:
+            if _tag_name(wavelengths.tag) != "Wavelength":
+                continue
+            limits = {}
+            for item in wavelengths:
+                key = _tag_name(item.tag)
+                if key in {"MIN", "MAX"}:
+                    if item.attrib.get("unit") != "nm":
+                        raise SentinelProcessingError(
+                            "SAFE wavelength limits require explicit nm units"
+                        )
+                    limits[key] = float(item.text or "nan") / 1000.0
+            if limits:
+                if set(limits) != {"MIN", "MAX"} or not (
+                    math.isfinite(limits["MIN"])
+                    and math.isfinite(limits["MAX"])
+                    and 0 < limits["MIN"] < limits["MAX"]
+                ):
+                    raise SentinelProcessingError(
+                        "SAFE wavelength limits are incomplete or invalid"
+                    )
+                value = (limits["MIN"], limits["MAX"])
+                if band in ranges and ranges[band] != value:
+                    raise SentinelProcessingError("SAFE wavelength declarations disagree")
+                ranges[band] = value
+    return ranges
+
+
 def inspect_safe_archive(path: Path) -> SentinelSafeSource:
     """Resolve exact L2A band members and radiometric scale/offset metadata."""
 
@@ -276,6 +349,7 @@ def inspect_safe_archive(path: Path) -> SentinelSafeSource:
                     f"SAFE archive must contain one MTD_MSIL2A.xml; found {len(metadata)}"
                 )
             root = ET.fromstring(bundle.read(metadata[0]))
+            wavelengths = _source_wavelengths(root)
             quantification: float | None = None
             offsets_by_id: dict[str, float] = {}
             identity = {}
@@ -342,6 +416,7 @@ def inspect_safe_archive(path: Path) -> SentinelSafeSource:
         spacecraft_name=identity.get("SPACECRAFT_NAME", "unrecorded"),
         source_product_id=identity.get("PRODUCT_URI", "unrecorded"),
         processing_baseline=identity.get("PROCESSING_BASELINE", "unrecorded"),
+        wavelength_ranges_um=wavelengths,
     )
 
 
@@ -668,6 +743,251 @@ def _write_product(
         )
 
 
+def _product_inputs(product: str) -> tuple[str, ...]:
+    inputs = _PRODUCT_INPUTS[product]
+    if product in GEOLOGICAL_INDEX_PRODUCTS or product == "UsablePixelMask":
+        inputs = tuple(dict.fromkeys((*inputs, *REQUIRED_BANDS)))
+    return inputs
+
+
+def _product_quantity(
+    product: str,
+) -> Literal["quality_flags", "surface_reflectance", "spectral_index"]:
+    if product.endswith("Mask"):
+        return "quality_flags"
+    if product in {
+        "NaturalRGB",
+        "Geology_RGB_B12_B08_B03",
+        "FalseColor_B08_B04_B03",
+        "BrightnessIndex",
+    }:
+        return "surface_reflectance"
+    return "spectral_index"
+
+
+def _metric_source_resolution(grid) -> tuple[float, float]:
+    from pyproj import CRS
+
+    crs = CRS.from_user_input(grid.get("crs_wkt")) if grid.get("crs_wkt") else None
+    if (
+        crs is None
+        or not crs.is_projected
+        or any(axis.unit_conversion_factor != 1 for axis in crs.axis_info[:2])
+    ):
+        raise SentinelProcessingError("SAFE source grid must use projected metres")
+    spacing = grid.get("delivered_resolution", ())
+    if len(spacing) != 2 or any(not math.isfinite(value) or value <= 0 for value in spacing):
+        raise SentinelProcessingError(
+            "SAFE source grid requires two finite positive pixel spacings"
+        )
+    return float(spacing[0]), float(spacing[1])
+
+
+def _spectral_processing(source: SentinelSafeSource, source_hash: str, product: str, source_grids):
+    screened = product in GEOLOGICAL_INDEX_PRODUCTS or product == "UsablePixelMask"
+    return SpectralProcessing(
+        sensor=source.spacecraft_name
+        if source.spacecraft_name != "unrecorded"
+        else "Sentinel-2 MSI",
+        source_product="Sentinel-2 L2A SAFE",
+        acquisition_time=None
+        if source.acquisition_time == "unrecorded"
+        else source.acquisition_time,
+        processing_version=None
+        if source.processing_baseline == "unrecorded"
+        else source.processing_baseline,
+        output_quantity=_product_quantity(product),
+        bands=tuple(
+            SpectralBand(
+                band_id=band,
+                region=None if band == "SCL" else "SWIR" if band in {"B11", "B12"} else "VNIR",
+                role="quality" if band == "SCL" else "science",
+                radiometric_quantity="quality_flags" if band == "SCL" else "surface_reflectance",
+                source_asset_sha256=source_hash,
+                source_record_locator=f"{source.band_members[band]}#band=1;row,column=zero-based original pixel indices",
+                wavelength_range_um=source.wavelength_ranges_um.get(band),
+                wavelength_basis=(
+                    f"{source.metadata_member}:Spectral_Information/Wavelength MIN,MAX; nm converted to um"
+                    if band in source.wavelength_ranges_um
+                    else None
+                ),
+                native_resolution_m=float(_PREFERRED_RESOLUTION[band][:-1]),
+                source_resolution_m=_metric_source_resolution(source_grids[band]),
+                source_resolution_basis="Original source raster affine pixel spacing in projected metres; nominal MSI sensor sampling is recorded separately",
+            )
+            for band in _product_inputs(product)
+        ),
+        stages=(
+            SpectralStage(
+                name="calibration",
+                status="applied",
+                basis="(DN + source band BOA_ADD_OFFSET) / BOA_QUANTIFICATION_VALUE; DN=0 excluded before calibration",
+            ),
+            SpectralStage(
+                name="quality_mask",
+                status="applied" if screened else "not_applied",
+                basis=(
+                    "SCL classes 5/7 support; reject NDVI >0.3, NDWI >0.2, invalid source pixels and any rejected bilinear contributor; output usable flag"
+                    if screened
+                    else "Unscreened diagnostic reflectance/index or individual classification flag; not qualified exposed-ground support"
+                ),
+            ),
+            SpectralStage(
+                name="alignment",
+                status="applied",
+                basis="Bilinear reflectance, nearest SCL; nominal native support retained separately from delivered grid",
+            ),
+            SpectralStage(
+                name="atmospheric_correction",
+                status="provider_applied",
+                basis="SAFE Level-2A surface reflectance; https://sentiwiki.copernicus.eu/web/s2-products",
+            ),
+            SpectralStage(
+                name="terrain_illumination_correction",
+                status="unrecorded",
+                basis="No local terrain correction; provider terrain-illumination processing is not independently declared by this adapter",
+            ),
+            SpectralStage(
+                name="emissivity_retrieval",
+                status="not_applicable",
+                basis="Sentinel-2 MSI has no TIR bands",
+            ),
+        ),
+        method=product,
+        limitations=(
+            "Broad-band surface support only; not mineral identity, subsurface mineralisation or ore proof",
+            "Radiometric uncertainty is not quantified; finer delivered grids do not improve native spectral support",
+            "Source wavelength ranges remain unknown when absent from metadata",
+        ),
+    )
+
+
+def _product_contract(
+    source: SentinelSafeSource,
+    source_hash: str,
+    product: str,
+    path: Path,
+    output_hash: str,
+    *,
+    source_grids: dict,
+    target_epsg: int,
+    target_resolution_m: float,
+    code_hashes: dict[str, str],
+    software: dict[str, str],
+) -> ScientificDatasetContract:
+    inputs = _product_inputs(product)
+    grids = {band: source_grids[band] for band in inputs}
+    source_crs = {grid.get("crs_wkt") for grid in grids.values()}
+    processing = _spectral_processing(source, source_hash, product, source_grids)
+    effective_support = max(
+        max(float(_PREFERRED_RESOLUTION[band][:-1]), *_metric_source_resolution(grids[band]))
+        for band in inputs
+    )
+    contract = ScientificDatasetContract(
+        family="sentinel_l2a_support",
+        representation="raster",
+        evidence_kind="derived",
+        quantities=(QuantityDeclaration(name=_product_quantity(product), unit="1"),),
+        spatial=SpatialDeclaration(
+            source_crs=next(iter(source_crs)) if len(source_crs) == 1 else None,
+            processing_crs=f"EPSG:{target_epsg}",
+            coordinate_convention="projected x,y; raster affine; source pixels retained by ZIP member and zero-based row,column",
+            horizontal_unit="m",
+            native_resolution=(effective_support,) * 2,
+            support_kind="grid",
+        ),
+        quality=QualityDeclaration(
+            validity_fields=("raster_nodata",),
+            support_fields=("nominal_native_resolution_m", "delivered_resolution_m"),
+            support_status="recorded",
+            decision_qualification="diagnostic_only",
+            data_validation="conditional",
+            limitations=processing.limitations,
+        ),
+        original_record_locators=(
+            OriginalRecordLocator(
+                table="SAFE raster members",
+                fields=("source_archive_sha256", "source_band_member", "row", "column"),
+                basis="Original ZIP member, raster band 1 and zero-based source row,column; warped output pixels are derived support, not new source observations",
+            ),
+        ),
+        acquisition_ids=(f"Sentinel-2:{source_hash}:{source.acquisition_time}",),
+        provenance=ScientificProvenance(
+            source_id=source_hash,
+            source_components=(
+                HashedAsset(name="SAFE archive", sha256=source_hash, path=source.archive.name),
+            ),
+            payloads=(HashedAsset(name=product, sha256=output_hash, path=path.name),),
+            reader_code=tuple(
+                HashedAsset(name=name, sha256=digest) for name, digest in code_hashes.items()
+            ),
+            software=tuple(
+                SoftwareVersion(name=name, version=value) for name, value in software.items()
+            ),
+            parameters_json=canonical_parameters(
+                {
+                    "source_metadata_member": source.metadata_member,
+                    "source_product_id": source.source_product_id,
+                    "source_band_members": {band: source.band_members[band] for band in inputs},
+                    "source_grid_metadata": grids,
+                    "source_quantification_value": float(source.quantification_value),
+                    "source_band_offsets": {
+                        band: float(source.additive_offsets[band])
+                        for band in inputs
+                        if band != "SCL"
+                    },
+                    "delivered_resolution_m": float(target_resolution_m),
+                    "access_use_terms": {
+                        "status": "unrecorded",
+                        "basis": "No source access/use declaration supplied in the selected SAFE metadata",
+                    },
+                }
+            ),
+        ),
+    )
+    return bind_spectral_processing(contract, processing)
+
+
+def _verify_output_contract(output: SentinelOutputIdentity, record: SentinelProcessingRecord):
+    contract = output.scientific_contract
+    source = SentinelSafeSource(
+        archive=Path(record.source_path),
+        metadata_member=record.metadata_member,
+        band_members=record.band_members,
+        quantification_value=record.quantification_value,
+        additive_offsets=record.additive_offsets,
+        acquisition_time=record.acquisition_time,
+        spacecraft_name=record.spacecraft_name,
+        source_product_id=record.source_product_id,
+        processing_baseline=record.processing_baseline,
+        wavelength_ranges_um=record.source_wavelength_ranges_um,
+    )
+    declared = require_spectral_processing(
+        contract,
+        output_quantities=(_product_quantity(output.product),),
+        input_quantities=("surface_reflectance",),
+        screened=output.product in GEOLOGICAL_INDEX_PRODUCTS or output.product == "UsablePixelMask",
+    )
+    if declared != _spectral_processing(
+        source, record.source_sha256, output.product, record.source_grid_metadata
+    ):
+        raise ValueError("Sentinel spectral declaration differs from its acquisition or processing")
+    expected = _product_contract(
+        source,
+        record.source_sha256,
+        output.product,
+        Path(output.path),
+        output.sha256,
+        source_grids=record.source_grid_metadata,
+        target_epsg=record.target_epsg,
+        target_resolution_m=record.target_resolution_m,
+        code_hashes=record.processing_code_sha256,
+        software=record.software_versions,
+    )
+    if contract != expected:
+        raise ValueError("Sentinel scientific contract differs from its processing record")
+
+
 def process_safe_archive(
     source_path: Path,
     aoi,
@@ -712,11 +1032,14 @@ def process_safe_archive(
                 "height": dataset.height,
                 "nominal_sensor_support_m": int(_PREFERRED_RESOLUTION[band][:-1]),
             }
+            _metric_source_resolution(source_grids[band])
     software = {name: version(name) for name in ("numpy", "rasterio", "pyproj", "shapely")}
     software["GDAL"] = rasterio.__gdal_version__
     code_hashes = {
         "sentinel.py": _sha256(Path(__file__)),
         "raster_writers.py": _sha256(Path(raster_writers.__file__)),
+        "scientific_contract.py": _sha256(Path(scientific_contract.__file__)),
+        "spectral_contract.py": _sha256(Path(spectral_contract.__file__)),
     }
     arrays, transform, inside = _read_aligned(
         source, aoi, target_epsg=target_epsg, resolution_m=target_resolution_m
@@ -737,22 +1060,8 @@ def process_safe_archive(
     identities: list[SentinelOutputIdentity] = []
     for product, (array, descriptions, binary) in products.items():
         path = Path(output_paths[product])
-        inputs = _PRODUCT_INPUTS[product]
-        if product in GEOLOGICAL_INDEX_PRODUCTS or product == "UsablePixelMask":
-            inputs = tuple(dict.fromkeys((*inputs, *REQUIRED_BANDS)))
-        quantity = (
-            "quality_flags"
-            if binary
-            else "surface_reflectance"
-            if product
-            in {
-                "NaturalRGB",
-                "Geology_RGB_B12_B08_B03",
-                "FalseColor_B08_B04_B03",
-                "BrightnessIndex",
-            }
-            else "spectral_index"
-        )
+        inputs = _product_inputs(product)
+        quantity = _product_quantity(product)
         metadata = {
             "quantity": quantity,
             "source_archive_sha256": source_hash,
@@ -779,6 +1088,7 @@ def process_safe_archive(
             "native_sensor_resolution_m": str(
                 max(int(_PREFERRED_RESOLUTION[band][:-1]) for band in inputs)
             ),
+            "effective_support_resolution_m": f"{max(max(float(_PREFERRED_RESOLUTION[band][:-1]), *_metric_source_resolution(source_grids[band])) for band in inputs):g}",
             "native_support_basis": "Nominal sensor band sampling and contributing source QA; delivered grid is not independent finer support",
             "delivered_resolution_m": f"{target_resolution_m:g}",
             "processing_code_sha256": json.dumps(code_hashes, sort_keys=True),
@@ -796,6 +1106,19 @@ def process_safe_archive(
             metadata=metadata,
         )
         written.append(path)
+        output_hash = _sha256(path)
+        contract = _product_contract(
+            source,
+            source_hash,
+            product,
+            path,
+            output_hash,
+            source_grids=source_grids,
+            target_epsg=target_epsg,
+            target_resolution_m=target_resolution_m,
+            code_hashes=code_hashes,
+            software=software,
+        )
         with rasterio.open(path) as dataset:
             finite_pixels = int(
                 np.count_nonzero(dataset.read(1) != dataset.nodata)
@@ -806,11 +1129,13 @@ def process_safe_archive(
                 SentinelOutputIdentity(
                     product=product,
                     path=path.name,
-                    sha256=_sha256(path),
+                    sha256=output_hash,
                     size_bytes=path.stat().st_size,
                     band_count=dataset.count,
                     dtype=dataset.dtypes[0],
                     finite_pixels=finite_pixels,
+                    scientific_contract=contract,
+                    scientific_contract_sha256=contract.fingerprint(),
                 )
             )
     if raw_path.stat().st_size != source_size or _sha256(raw_path) != source_hash:
@@ -834,6 +1159,7 @@ def process_safe_archive(
         spacecraft_name=source.spacecraft_name,
         source_product_id=source.source_product_id,
         processing_baseline=source.processing_baseline,
+        source_wavelength_ranges_um=dict(source.wavelength_ranges_um),
         source_grid_metadata=source_grids,
         software_versions=software,
         processing_code_sha256=code_hashes,

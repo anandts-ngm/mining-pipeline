@@ -1,13 +1,11 @@
 import json
-import os
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 
+from mining_pipeline.core.datasets.scene_transport import SceneDocument
 from mining_pipeline.engine.workflows.drill_logs import execute
-from mining_pipeline.products.scene_update import SceneDocument
+from tests.helpers.browser import require_node, run_node
 
 
 def _source(tmp_path, *, explicit_path=False):
@@ -82,11 +80,7 @@ def test_log_workflow_preserves_source_trajectory_authority_and_plan(
 
 
 def test_browser_drill_and_log_picks_expose_source_spatial_authority(tmp_path):
-    node = shutil.which("node")
-    if node is None:
-        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
-            pytest.fail("CI requires Node for public source-detail checks")
-        pytest.skip("Node is unavailable")
+    node = require_node("browser drill and log picks expose source spatial authority")
     products = Path(__file__).parents[1] / "src/mining_pipeline/products"
     _, _, original, hole = _source(tmp_path)
     hole.update(kind="current", path_basis="Conditional display; no deviation survey")
@@ -106,15 +100,15 @@ const planned=SceneInspection.drillDetails(plan,32649);
 assert.ok(planned.subtitle.includes('Planned drill hole'));
 assert.equal(JSON.stringify(hole),{json.dumps(json.dumps(hole, separators=(",", ":")))});
 """
-    script = tmp_path / "details.cjs"
-    script.write_text(
+    run_node(
+        node,
+        tmp_path,
         (products / "scene_inspection.js").read_text(encoding="utf8")
         + (products / "scene_drill_logs.js").read_text(encoding="utf8")
         + checks,
-        encoding="utf8",
+        name="details.cjs",
+        timeout=20,
     )
-    result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=20)
-    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_native_projected_drill_pick_displays_source_spatial_authority(tmp_path, monkeypatch):

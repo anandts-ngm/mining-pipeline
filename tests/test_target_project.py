@@ -8,11 +8,11 @@ import zipfile
 import geopandas as gpd
 import numpy as np
 import pytest
-import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import LineString, Point, Polygon
 
 from mining_pipeline.products import target_project as tp
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 EPSG = 32646
 LEFT, TOP = 450_000.0, 5_100_000.0
@@ -44,10 +44,8 @@ def _raster(path, *, spread=True):
         if spread
         else np.zeros((40, 40), dtype="float32")
     )
-    with rasterio.open(
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
         width=40,
         height=40,
         count=1,
@@ -55,8 +53,9 @@ def _raster(path, *, spread=True):
         crs=f"EPSG:{EPSG}",
         transform=from_origin(LEFT, TOP, 25.0, 25.0),
         nodata=-9999.0,
-    ) as sink:
-        sink.write(values, 1)
+        values=values,
+        indexes=1,
+    )
     return path
 
 

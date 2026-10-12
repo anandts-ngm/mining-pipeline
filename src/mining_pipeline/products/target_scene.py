@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from mining_pipeline.core.spatial.vector_io import to_target_crs
+from mining_pipeline.products import magnetic_scene
 
 __all__ = [
     "TargetScene",
@@ -603,7 +604,7 @@ def _polygon_rings(frame, key: str, *, label_of=None):
     Source Z values are omitted because the viewer drapes overlays on its terrain surface.
     """
 
-    from mining_pipeline.core.magnetics.bodies import _rings
+    from mining_pipeline.products.magnetic_scene import _rings
 
     rings = []
     for row in frame.itertuples():
@@ -713,7 +714,8 @@ def write_target_scene(
         overlays.append(
             {
                 "name": "Rock-chip targets",
-                "title": "Where independent evidence lines agree, numbered by rank",
+                "title": "Where evidence lines agree by a heuristic, numbered by rank; "
+                "places to sample, not results",
                 "classes": [
                     {
                         "key": "target",
@@ -843,7 +845,7 @@ def write_target_scene(
         elevation = 0.0
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    path = body_module.write_scene_html(
+    path = magnetic_scene.write_scene_html(
         output_dir,
         prefix,
         project_name=project_name,

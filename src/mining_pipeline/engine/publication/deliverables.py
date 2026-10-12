@@ -1,37 +1,42 @@
-"""Final-package collection, verification, and integrity registers."""
+"""Verified portable local delivery from exact sealed scientific results."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import os
-import re
+import shutil
 import zipfile
+from collections.abc import Mapping, Sequence
 from csv import reader as csv_reader
 from dataclasses import dataclass
-from datetime import UTC
-from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any, cast
 from xml.etree import ElementTree as ET
 
+from mining_pipeline.config import ProjectConfig
+from mining_pipeline.core.datasets import paths
+from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.run_artifacts import (
     RunOutputArtifact,
+    canonical_relative_path,
+    has_symlink_component,
     require_regular_file_under,
+    sha256_file,
 )
-
-if TYPE_CHECKING:  # pragma: no cover - typing only
-    import pandas as pd
-
-#: Large products use hard links when possible and stream directly into the archive otherwise.
-COPY_LIMIT_BYTES: int = 100 * 1024 * 1024
-
-#: Vague words the naming rule bans outright.
-FORBIDDEN_NAME_WORDS: tuple[str, ...] = ("final_final", "new", "copy", "last")
-
-#: Spatial suffixes the CRS check applies to.
-SPATIAL_SUFFIXES: frozenset[str] = frozenset(
-    {".gpkg", ".tif", ".tiff", ".vrt", ".laz", ".las", ".parquet", ".vtk", ".vtu"}
+from mining_pipeline.core.datasets.run_records import RunStorageError, validate_run_id
+from mining_pipeline.core.datasets.scene_transport import (
+    read_scene_payload,
+    scene_asset_dependencies,
 )
+from mining_pipeline.engine.input_snapshot import InputStatus
+from mining_pipeline.engine.storage.run_manifest import RunManifest, load_run_manifest
+from mining_pipeline.engine.storage.run_storage import RunLayout
+from mining_pipeline.products.pdf_map import figure_bundle_dependencies
+from mining_pipeline.products.qgis_project import copy_qgz_rebased, read_qgz_layers
+from mining_pipeline.products.scientific_report import write_run_report
+from mining_pipeline.strict_json import dump_json, load_json, parse_json
 
 
 def long_path(path: Path) -> str:
@@ -50,217 +55,14 @@ def long_path(path: Path) -> str:
 
 @dataclass(frozen=True)
 class CollectedFile:
-    """One file admitted to the package by copy, hard link, or archive streaming."""
+    """A delivered file and its location for readability findings."""
 
-    source_phase: str
     target_folder: str
-    source_path: Path
-    packaged_path: Path | None
-    size_bytes: int
-    copied: bool
-    role: str
-    package_name: str | None = None
-
-    @property
-    def name(self) -> str:
-        return self.package_name or self.source_path.name
-
-    @property
-    def included_as(self) -> str:
-        if self.copied:
-            return "copy"
-        if self.packaged_path is not None:
-            return "hardlink (oversize)"
-        return "archive stream (oversize)"
-
-
-_PREDECESSOR_PHASES: tuple[str, ...] = tuple(f"{value:02d}" for value in range(1, 12))
+    path: Path
 
 
 class DeliverablesError(RuntimeError):
     """A sealed predecessor inventory cannot be collected exactly."""
-
-
-def _collection_route(phase_id: str, relative: PurePosixPath) -> tuple[str, str]:
-    """Map one declared phase artifact into the guide's nine-folder package."""
-
-    suffix = relative.suffix.casefold()
-    gis = "02_GIS_GPKG_QGIS_QField"
-    reports = "01_Reports"
-    if phase_id == "02":
-        return "03_Remote_Sensing_Products", "remote-sensing products"
-    if phase_id in {"01", "03", "04"}:
-        return (
-            (gis, "phase GIS evidence")
-            if suffix in {".gpkg", ".qgz", ".tif", ".tiff", ".vrt"}
-            else (reports, "phase reports and registers")
-        )
-    if phase_id == "05":
-        return (
-            (reports, "drone processing reports and registers")
-            if suffix in {".docx", ".xlsx"}
-            else ("04_Drone_LiDAR_Orthomosaic_PointCloud", "drone and LiDAR products")
-        )
-    if phase_id == "06":
-        return (
-            (reports, "recon reports")
-            if suffix == ".docx"
-            else ("05_Field_Forms_and_pXRF_Registers", "field capture and pXRF screening")
-        )
-    if phase_id in {"07", "09"}:
-        if suffix in {".gpkg", ".qgz"}:
-            return gis, "sampling and geochemistry GIS"
-        if suffix in {".docx", ".pdf"}:
-            return reports, "sampling and geochemistry reports"
-        return "06_Assay_and_QAQC_Tables", "assay and QA/QC tables"
-    if phase_id == "08":
-        if suffix in {".gpkg", ".qgz"}:
-            return gis, "orientation GIS"
-        if suffix in {".docx", ".pdf"}:
-            return reports, "orientation method reports"
-        return "05_Field_Forms_and_pXRF_Registers", "orientation field registers"
-    if phase_id == "10":
-        first = relative.parts[0] if relative.parts else ""
-        if first.startswith(("00_", "01_")):
-            return gis, "final integrated GIS environment"
-        if first.startswith(("02_", "04_", "05_")):
-            return "07_Target_Ranking_and_Decision_Matrix", "targets and decisions"
-        if first.startswith(("03_", "06_")):
-            return reports, "target sheets and analytical confidence"
-        return "09_Final_Report_Package", "integrated maps, reports and controls"
-    if phase_id == "11":
-        return "08_Follow_Up_Work_Plans", "follow-up execution package"
-    raise DeliverablesError(f"unsupported predecessor phase: {phase_id}")
-
-
-def _versioned_package_name(name: str) -> str:
-    if re.search(r"v\d{2}", name.casefold()):
-        return name
-    path = Path(name)
-    return f"{path.stem}_v01{path.suffix}"
-
-
-def collect(
-    phase_dirs: dict[str, Path],
-    phase_artifacts: dict[str, tuple[RunOutputArtifact, ...]],
-    package_root: Path,
-    *,
-    copy_limit_bytes: int = COPY_LIMIT_BYTES,
-) -> tuple[list[CollectedFile], list[str], list[str]]:
-    """Collect the exact sealed artifact inventory from every bound predecessor.
-
-    Returns the admitted files, unavailable predecessor phases, and collision findings.
-    Colliding basenames are retained with deterministic phase prefixes.
-    """
-
-    import shutil
-
-    collected: list[CollectedFile] = []
-    missing_phases: list[str] = []
-    duplicates: list[str] = []
-    claimed: dict[str, str] = {}
-    for phase_id in _PREDECESSOR_PHASES:
-        source_dir = phase_dirs.get(phase_id)
-        if source_dir is None or not source_dir.is_dir():
-            missing_phases.append(phase_id)
-            continue
-        try:
-            artifacts = phase_artifacts[phase_id]
-        except KeyError as exc:
-            raise DeliverablesError(
-                f"phase {phase_id} is bound without an exact output-artifact inventory"
-            ) from exc
-        prefix = PurePosixPath("phases") / phase_id
-        for artifact in sorted(artifacts, key=lambda item: item.path):
-            declared = PurePosixPath(artifact.path)
-            try:
-                relative = declared.relative_to(prefix)
-            except ValueError as exc:
-                raise DeliverablesError(
-                    f"phase {phase_id} declared an artifact outside its phase: {artifact.path}"
-                ) from exc
-            path = require_regular_file_under(
-                source_dir,
-                source_dir / Path(*relative.parts),
-                description="declared predecessor artifact",
-            )
-            size = path.stat().st_size
-            if size != artifact.size_bytes or sha256_of(path) != artifact.sha256:
-                raise DeliverablesError(
-                    f"phase {phase_id} artifact bytes differ from the seal: {artifact.path}"
-                )
-            target_folder, role = _collection_route(phase_id, relative)
-            package_name = _versioned_package_name(path.name)
-            key = package_name.casefold()
-            if key in claimed:
-                duplicates.append(
-                    f"{path.name}: phase {phase_id} duplicates {claimed[key]}; "
-                    "both retained with a phase prefix"
-                )
-                package_name = f"P{phase_id}_{path.name}"
-                key = package_name.casefold()
-                suffix = 2
-                while key in claimed:
-                    package_name = f"P{phase_id}_{suffix}_{path.name}"
-                    key = package_name.casefold()
-                    suffix += 1
-            claimed[key] = str(path)
-            destination = package_root / target_folder / package_name
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.unlink(missing_ok=True)
-            if size <= copy_limit_bytes or path.suffix.casefold() in {".qgz", ".vrt"}:
-                shutil.copy2(long_path(path), long_path(destination))
-                collected.append(
-                    CollectedFile(
-                        phase_id,
-                        target_folder,
-                        path,
-                        destination,
-                        size,
-                        True,
-                        role,
-                        package_name,
-                    )
-                )
-            else:
-                packaged_path: Path | None = None
-                try:
-                    os.link(long_path(path), long_path(destination))
-                    packaged_path = destination
-                except OSError:
-                    destination.unlink(missing_ok=True)
-                collected.append(
-                    CollectedFile(
-                        phase_id,
-                        target_folder,
-                        path,
-                        packaged_path,
-                        size,
-                        False,
-                        role,
-                        package_name,
-                    )
-                )
-    return collected, missing_phases, duplicates
-
-
-def naming_findings(names: list[str]) -> list[str]:
-    """Names that break the guide's rules: spaces, vague words, or no version tag."""
-
-    findings = []
-    for name in names:
-        problems = []
-        if " " in name:
-            problems.append("contains spaces")
-        lowered = name.casefold()
-        for word in FORBIDDEN_NAME_WORDS:
-            if re.search(rf"(?:^|[_\-.]){re.escape(word)}(?:[_\-.]|$)", lowered):
-                problems.append(f"vague word '{word}'")
-        if not re.search(r"v\d{2}", lowered):
-            problems.append("no version tag (vNN)")
-        if problems:
-            findings.append(f"{name}: {', '.join(problems)}")
-    return findings
 
 
 def crs_of(path: Path) -> str | None:
@@ -352,9 +154,7 @@ def readability_findings(files: list[CollectedFile]) -> list[str]:
 
     findings = []
     for item in files:
-        path = item.packaged_path or item.source_path
-        if path is None:
-            continue
+        path = item.path
         suffix = path.suffix.casefold()
         try:
             if suffix == ".gpkg":
@@ -374,9 +174,8 @@ def readability_findings(files: list[CollectedFile]) -> list[str]:
                     raise OSError("workbook has no sheets")
                 workbook.close()
             elif suffix == ".docx":
-                from docx import Document
-
-                Document(long_path(path))
+                with zipfile.ZipFile(long_path(path)) as archive:
+                    ET.fromstring(archive.read("word/document.xml"))
             elif suffix in {".qgz", ".zip"}:
                 with zipfile.ZipFile(long_path(path)) as archive:
                     if archive.testzip() is not None:
@@ -410,9 +209,7 @@ def readability_findings(files: list[CollectedFile]) -> list[str]:
                 import pyarrow.parquet as parquet
 
                 table = parquet.ParquetFile(long_path(path))
-                if table.metadata.num_rows < 1:
-                    raise OSError("Parquet file has no rows")
-                next(table.iter_batches(batch_size=1))
+                next(table.iter_batches(batch_size=1), None)
             elif suffix in {".vtk", ".vtu"}:
                 import pyvista as pv
 
@@ -471,326 +268,527 @@ def validate_vrt_sources(path: Path, *, required_root: Path | None = None) -> No
             raise OSError(f"VRT source is outside the package: {value}")
 
 
-def sha256_of(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(long_path(path), "rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-def checksum_rows(
-    files: list[CollectedFile], *, extra_paths: tuple[tuple[Path, str], ...] = ()
-) -> list[dict[str, str]]:
-    rows = []
-    for item in files:
-        source = item.packaged_path or item.source_path
-        rows.append(
-            {
-                "file_path": f"{item.target_folder}/{item.name}",
-                "algorithm": "sha256",
-                "hash": sha256_of(source),
-            }
+def _references(path: Path) -> tuple[Path, ...]:
+    if path.name.endswith("_Scientific_Figures.json"):
+        return figure_bundle_dependencies(path)
+    if path.suffix.lower() == ".qgz":
+        return tuple(
+            (path.parent / item["datasource"].partition("|")[0]).resolve()
+            for item in read_qgz_layers(path)
         )
-    rows.extend(
-        {"file_path": relative, "algorithm": "sha256", "hash": sha256_of(path)}
-        for path, relative in extra_paths
-    )
-    return rows
-
-
-def build_inventory(files: list[CollectedFile]) -> pd.DataFrame:
-    from datetime import datetime
-
-    import pandas as pd
-
-    rows = []
-    for item in files:
-        path = item.packaged_path or item.source_path
-        assert path is not None
-        import os
-
-        stat = os.stat(long_path(path))
-        rows.append(
-            {
-                "folder_path": item.target_folder,
-                "file_name": item.name,
-                "file_extension": path.suffix.casefold().lstrip("."),
-                "file_size_bytes": stat.st_size,
-                "date_modified": datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat(
-                    timespec="seconds"
-                ),
-                "included_as": item.included_as,
-                "source_location": str(item.source_path),
-                "status": "final",
-                "include_decision": "include",
-                "remarks": item.role,
-            }
+    if path.suffix.lower() == ".vrt":
+        return tuple(
+            (path.parent / (node.text or "")).resolve()
+            for node in ET.parse(long_path(path)).getroot().iter("SourceFilename")
         )
-    return pd.DataFrame(rows)
+    if path.suffix.lower() in {".html", ".json"}:
+        if path.suffix.lower() == ".html" and 'id="scene"' not in path.read_text(encoding="utf8"):
+            return ()
+        if path.suffix.lower() == ".json":
+            document = load_json(path)
+            if not isinstance(document, dict) or "bodies" not in document or "epsg" not in document:
+                return ()
+        scene = read_scene_payload(path, hydrate=False)
+        return tuple(scene_asset_dependencies(scene, path.parent))
+    return ()
 
 
-def write_metadata_register(
-    path: Path,
-    *,
-    metadata_rows: list[dict[str, Any]],
-    lineage_rows: dict[str, list[dict[str, Any]]],
-) -> Path:
-    """Render source-bound metadata and lineage rows with stable workbook columns."""
+def run_gaps(manifest: RunManifest) -> list[str]:
+    """Gaps a run record states: failed or unexecuted phases and inputs that were not consumed."""
 
-    import pandas as pd
-
-    columns = {
-        "source_lineage": (
-            "source_lineage_id",
-            "phase_id",
-            "source_run_id",
-            "source_lineage_status",
-            "source_manifest_sha256",
-            "source_phase_record_sha256",
-            "source_manifest_state",
-            "source_manifest_snapshot_sha256",
-            "source_run_started_at",
-            "source_run_finished_at",
-            "qualification",
-        ),
-        "input_inventory": (
-            "source_lineage_id",
-            "phase_id",
-            "source_run_id",
-            "source_keys",
-            "configured_path",
-            "resolved_path",
-            "sha256",
-            "size_bytes",
-            "disposition",
-            "consumption_status",
-            "reason",
-            "snapshot_sha256",
-            "source_manifest_sha256",
-            "source_phase_record_sha256",
-        ),
-        "source_records": (
-            "source_lineage_id",
-            "phase_id",
-            "source_run_id",
-            "source_phase_id",
-            "declared_source_phase",
-            "predecessor_run_id",
-            "source_file",
-            "role",
-            "record_status",
-            "input_no",
-            "source_artifact_path",
-            "source_sha256",
-            "source_size_bytes",
-            "original_inventory_path",
-            "original_inventory_sha256",
-            "original_inventory_locator",
-            "original_raw_path",
-            "original_raw_sha256",
-            "original_raw_size_bytes",
-            "original_raw_verification",
-            "provider_identity_status",
-            "provider_size_status",
-            "provider_identity",
-            "source_archive_identity",
-            "source_archive_path",
-            "record_path",
-            "record_sha256",
-            "record_locator",
-            "predecessor_manifest_sha256",
-            "predecessor_phase_record_sha256",
-        ),
-        "lineage_gaps": ("source_lineage_id", "phase_id", "source_run_id", "reason"),
-    }
-    with pd.ExcelWriter(path) as workbook:
-        pd.DataFrame(metadata_rows).to_excel(workbook, sheet_name="metadata_register", index=False)
-        for name, entries in lineage_rows.items():
-            pd.DataFrame(entries, columns=columns[name]).to_excel(
-                workbook, sheet_name=name, index=False
+    gaps = list(manifest.warnings)
+    if manifest.error:
+        gaps.append(f"Run error: {manifest.error}")
+    recorded = {item.phase_id: item for item in manifest.phases}
+    for phase_id in manifest.selected_phases:
+        outcome = recorded.get(phase_id)
+        if outcome is None:
+            gaps.append(f"Phase {phase_id} was selected but not executed; it supplies no evidence.")
+        elif outcome.status not in {"ok", "dry-run"}:
+            gaps.append(
+                f"Phase {phase_id} {outcome.status}: "
+                f"{outcome.error or 'failure reason unrecorded'}; it supplies no evidence."
             )
-    return path
+    for snapshot in manifest.input_snapshots:
+        for entry in snapshot.entries:
+            if entry.status in {InputStatus.MISSING, InputStatus.FAILED}:
+                gaps.append(
+                    f"Phase {snapshot.phase_id} input {entry.status.value}: "
+                    f"{entry.configured_path}: {entry.reason or 'reason unrecorded'}"
+                )
+    return gaps
 
 
-def write_final_qaqc_log(
-    path: Path,
+def assemble_delivery(
+    destination: Path,
     *,
-    target_epsg: int,
-    qgis_available: bool,
-    qgis_checks: int,
-    qgis_invalid: int,
-    naming: list[str],
-    crs_findings: list[str],
-    unreadable: list[str],
-    duplicates: list[str],
-    missing_phases: list[str],
-) -> Path:
-    import pandas as pd
+    config: ProjectConfig,
+    run_id: str,
+    phase_sources: Mapping[str, tuple[Path, tuple[RunOutputArtifact, ...]]],
+    phases: Sequence[Mapping[str, object]] = (),
+    gaps: Sequence[str] = (),
+    manifests: Mapping[str, RunManifest] | None = None,
+) -> tuple[Path, ...]:
+    """Collect only declared results and their verified native reference closure.
 
-    summary = [
-        {
-            "check": "Predecessor completeness",
-            "status": "PASS" if not missing_phases else "FINDING",
-            "count": len(missing_phases),
-            "note": (
-                "named conditional absence(s): " + ", ".join(missing_phases)
-                if missing_phases
-                else "all predecessor phases bound"
-            ),
-        },
-        {
-            "check": "Readability",
-            "status": "PASS" if not unreadable else "FAIL",
-            "count": len(unreadable),
-            "note": "; ".join(unreadable[:5]) or "all collected products open",
-        },
-        {
-            "check": "CRS consistency",
-            "status": "PASS" if not crs_findings else "FAIL",
-            "count": len(crs_findings),
-            "note": "; ".join(crs_findings[:5]) or f"EPSG:{target_epsg}",
-        },
-        {
-            "check": "QGIS geometry validation",
-            "status": (
-                "PASS"
-                if qgis_available and qgis_checks and not qgis_invalid
-                else "FAIL"
-                if qgis_available
-                else "NA"
-            ),
-            "count": qgis_invalid,
-            "note": f"{qgis_checks} priority layer(s) checked",
-        },
-        {
-            "check": "Naming",
-            "status": "PASS" if not naming else "FINDING",
-            "count": len(naming),
-            "note": "; ".join(naming[:5]) or "all names conform",
-        },
-        {
-            "check": "Name collisions",
-            "status": "PASS" if not duplicates else "FINDING",
-            "count": len(duplicates),
-            "note": "; ".join(duplicates[:5]) or "none",
-        },
-    ]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with pd.ExcelWriter(path) as workbook:
-        pd.DataFrame(summary).to_excel(workbook, sheet_name="summary", index=False)
-        for sheet, values in (
-            ("naming_findings", naming),
-            ("crs_findings", crs_findings),
-            ("unreadable_files", unreadable),
-            ("name_collisions", duplicates),
-            ("missing_phases", missing_phases),
-        ):
-            pd.DataFrame({"finding": values}).to_excel(workbook, sheet_name=sheet, index=False)
-    return path
+    Native payloads keep their phase-relative layout so scene asset identities survive copying.
+    QGIS and VRT reference rebasing changes presentation paths only; their source and delivered
+    hashes are both recorded. Unsealed files cannot enter through a project reference.
+    ``manifests`` holds run records the caller already verified, keyed by run ID, so they are
+    not verified again here; every copied payload is still checked against its seal.
+    """
+    run_id = validate_run_id(run_id)
+    destination = Path(destination).absolute()
+    if has_symlink_component(destination):
+        raise DeliverablesError("delivery must not use a symlink")
+    if destination.exists() and any(item.is_file() for item in destination.rglob("*")):
+        raise DeliverablesError("delivery destination already contains files")
+    destination.mkdir(parents=True, exist_ok=True)
+    admitted: dict[Path, tuple[RunOutputArtifact, str, Path]] = {}
+    selected: set[Path] = set()
+    provenance: list[dict[str, object]] = []
+    manifest_snapshots: dict[str, bytes] = {}
+    phase_records = {str(item.get("phase_id")): dict(item) for item in phases}
+    loaded = dict(manifests or {})
+    record_locations: dict[str, str] = {}
+    retired_reports: list[str] = []
 
+    def verified_manifest(layout: RunLayout) -> RunManifest:
+        if layout.run_id not in loaded:
+            loaded[layout.run_id] = load_run_manifest(layout)
+        return loaded[layout.run_id]
 
-def write_master_geopackage(
-    files: list[CollectedFile], destination: Path, *, target_epsg: int
-) -> list[dict[str, str]]:
-    """Consolidate every non-empty packaged GeoPackage layer into one traced database."""
+    def capture_manifest(layout: RunLayout, expected_sha256: str | None = None) -> tuple[str, str]:
+        relative = f"provenance/{layout.run_id}/run_manifest.json"
+        if relative not in manifest_snapshots:
+            snapshot = layout.manifest_path.read_bytes()
+            if expected_sha256 is not None and hashlib.sha256(snapshot).hexdigest() != (
+                expected_sha256
+            ):
+                raise DeliverablesError(f"bound predecessor manifest changed: {layout.run_id}")
+            # A predecessor's record is bound by its manifest hash; the package's provenance
+            # check re-verifies the whole closure from these frozen bytes.
+            source_manifest = loaded.get(layout.run_id) or load_run_manifest(layout, verify=False)
+            manifest_snapshots[relative] = snapshot
+            for binding in source_manifest.source_phases:
+                capture_manifest(
+                    RunLayout(layout.runs_root, binding.source_run_id),
+                    binding.source_manifest_sha256,
+                )
+        return relative, hashlib.sha256(manifest_snapshots[relative]).hexdigest()
 
-    import fiona
-
-    from mining_pipeline.core.spatial import vector_io
-
-    destination = Path(destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.unlink(missing_ok=True)
-    used: set[str] = set()
-    sources: list[dict[str, str]] = []
-    wrote = False
-    for item in files:
-        path = item.packaged_path or item.source_path
-        if path.suffix.casefold() != ".gpkg":
-            continue
-        for source_layer in fiona.listlayers(long_path(path)):
-            with fiona.open(long_path(path), layer=source_layer) as source:
-                geometry_type = source.schema.get("geometry")
-            frame = vector_io.read_layer(path, source_layer)
-            if frame.empty:
-                continue
-            spatial = geometry_type not in {None, "", "None", "Unknown"}
-            if spatial:
-                if frame.crs is None:
-                    raise ValueError(f"{path.name}/{source_layer} has no CRS")
-                if frame.crs.to_epsg() != target_epsg:
-                    frame = frame.to_crs(epsg=target_epsg)
-            frame = frame.copy()
-            frame["_package_phase"] = item.source_phase
-            frame["_package_file"] = item.name
-            frame["_package_layer"] = source_layer
-            layer = _unique_layer_name(f"p{item.source_phase}_{source_layer}", used)
-            if spatial:
-                vector_io.write_layer(frame, destination, layer=layer, mode="a" if wrote else "w")
+    all_gaps = list(gaps)
+    for phase_id, (directory, artifacts) in sorted(phase_sources.items()):
+        directory = Path(directory).resolve(strict=True)
+        if directory.name != phase_id or directory.parent.name != "phases":
+            raise DeliverablesError("phase sources must be exact sealed run directories")
+        layout = RunLayout(directory.parent.parent.parent, directory.parent.parent.name)
+        manifest = verified_manifest(layout)
+        outcome = next((item for item in manifest.phases if item.phase_id == phase_id), None)
+        if outcome is None or outcome.status != "ok" or not outcome.qaqc_passed or manifest.dry_run:
+            raise DeliverablesError(
+                f"Phase {phase_id} does not supply completed scientific evidence"
+            )
+        if tuple(outcome.output_artifacts) != artifacts:
+            raise DeliverablesError(f"Phase {phase_id} artifact selection differs from its seal")
+        phase_records[phase_id] = outcome.as_dict()
+        source_inventory = {item.path: item for item in outcome.sealed_files}
+        for artifact in outcome.sealed_files:
+            source = require_regular_file_under(
+                layout.run_dir, layout.run_dir / artifact.path, description="delivery source"
+            )
+            relative = source.relative_to(directory)
+            admitted[source] = (artifact, phase_id, Path("data") / phase_id / relative)
+        for artifact in artifacts:
+            if artifact.path not in source_inventory:
+                raise DeliverablesError("declared artifact lacks a seal")
+            # Historical generated reports are retired; canonical facts remain attributed.
+            if Path(artifact.path).suffix.lower() not in {".pdf", ".docx"}:
+                selected.add((layout.run_dir / artifact.path).resolve())
             else:
-                vector_io.write_attribute_table(frame, destination, layer=layer)
-            wrote = True
-            sources.append(
-                {
-                    "master_layer": layer,
-                    "source_phase": item.source_phase,
-                    "source_file": item.name,
-                    "source_layer": source_layer,
-                }
+                retired_reports.append(artifact.path)
+        for snapshot in manifest.input_snapshots:
+            for entry in snapshot.entries:
+                if (
+                    entry.status is InputStatus.CONSUMED
+                    and entry.resolved_path
+                    and entry.sha256 is not None
+                    and entry.size_bytes is not None
+                ):
+                    path = paths.logical_path(Path(entry.resolved_path))
+                    identity = RunOutputArtifact(
+                        path=f"sources/{entry.sha256}/{path.name}",
+                        sha256=entry.sha256,
+                        size_bytes=entry.size_bytes,
+                    )
+                    admitted.setdefault(path, (identity, phase_id, Path(identity.path)))
+        snapshot_path, snapshot_hash = capture_manifest(layout)
+        record_locations[phase_id] = f"{snapshot_path} (Phase {phase_id} facts)"
+        provenance.append(
+            {
+                "phase_id": phase_id,
+                "run_id": manifest.run_id,
+                "source_manifest": snapshot_path,
+                "source_manifest_state": "finished" if manifest.finished_at else "in_progress",
+                "source_manifest_sha256": snapshot_hash,
+                "source_phase_sha256": outcome.source_record_sha256,
+                "execution_identity": manifest.execution_identity,
+            }
+        )
+        if outcome.evidence_status != "complete":
+            all_gaps.append(
+                f"Phase {phase_id}: {outcome.evidence_status}; recorded qualifications apply."
             )
-    if not wrote:
-        raise ValueError("no non-empty GeoPackage layer was available for the final master")
-    return sources
+    if retired_reports:
+        all_gaps.append(
+            "Retired generated reports were sealed but are not delivered; report.pdf replaces "
+            "them and their facts stay attributed: " + ", ".join(sorted(retired_reports))
+        )
+    all_gaps.extend(f"Known gap: {gap}" for gap in config.known_gaps)
+    if not selected:
+        raise DeliverablesError("no verified scientific artifacts are available for delivery")
+    pending = list(selected)
+    while pending:
+        for reference in _references(pending.pop()):
+            if reference not in admitted:
+                raise DeliverablesError(
+                    f"referenced payload has no sealed or snapshot identity: {reference}"
+                )
+            if reference not in selected:
+                selected.add(reference)
+                pending.append(reference)
+    copied = {source: destination / admitted[source][2] for source in selected}
+    records: list[dict[str, Any]] = []
+    for relative, snapshot in sorted(manifest_snapshots.items()):
+        atomic_bytes(destination / relative, snapshot)
+        records.append(
+            {
+                "path": relative,
+                "sha256": hashlib.sha256(snapshot).hexdigest(),
+                "size_bytes": len(snapshot),
+                "role": "execution_record",
+            }
+        )
+    for source, target in sorted(copied.items(), key=lambda item: item[1].as_posix()):
+        artifact, phase_id, relative = admitted[source]
+        require_regular_file_under(source.parent, source, description="delivery payload")
+        if source.stat().st_size != artifact.size_bytes or sha256_file(source) != artifact.sha256:
+            raise DeliverablesError(f"source payload changed: {source}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if source.suffix.lower() == ".qgz":
+            copy_qgz_rebased(source, target, copied_sources=copied, require_mapped_sources=True)
+        elif source.suffix.lower() == ".vrt":
+            root = ET.parse(long_path(source)).getroot()
+            for node in root.iter("SourceFilename"):
+                reference = (source.parent / (node.text or "")).resolve()
+                node.text = os.path.relpath(copied[reference], target.parent).replace("\\", "/")
+                node.set("relativeToVRT", "1")
+            atomic_bytes(target, ET.tostring(root, encoding="utf8", xml_declaration=True))
+        else:
+            shutil.copy2(long_path(source), long_path(target))
+            if sha256_file(target) != artifact.sha256:
+                raise DeliverablesError(f"copied payload differs from source: {source}")
+        if sha256_file(source) != artifact.sha256:
+            raise DeliverablesError(f"source payload changed during copying: {source}")
+        role = (
+            "scientific_figures"
+            if target.name.endswith("_Scientific_Figures.json")
+            else "figure"
+            if target.suffix.lower() in {".png", ".jpg", ".jpeg"}
+            and "thumbnail" not in relative.as_posix().lower()
+            else "scientific_payload"
+        )
+        records.append(
+            {
+                "path": relative.as_posix(),
+                "sha256": sha256_file(target),
+                "size_bytes": target.stat().st_size,
+                "phase_id": phase_id,
+                "role": role,
+                "source_path": artifact.path,
+                "source_sha256": artifact.sha256,
+                "crs": crs_of(target),
+            }
+        )
+    phases = tuple(phase_records[key] for key in sorted(phase_records))
+    facts = [
+        {
+            "title": f"Phase {item.get('phase_id', '')}: {item.get('name', '')}",
+            "record_location": record_locations.get(
+                str(item.get("phase_id")), "the producing run manifest"
+            ),
+            **dict(cast(Mapping[str, object], item["facts"])),
+        }
+        for item in phases
+        if isinstance(item.get("facts"), Mapping)
+    ]
+    report_path = write_run_report(
+        destination / "report.pdf",
+        project_name=config.project.name,
+        run_id=run_id,
+        epsg=config.target_epsg,
+        phases=phases,
+        artifacts=records,
+        facts=facts,
+        gaps=tuple(dict.fromkeys(all_gaps)),
+    )
+    records.append(
+        {
+            "path": "report.pdf",
+            "sha256": sha256_file(report_path),
+            "size_bytes": report_path.stat().st_size,
+            "role": "run_report",
+        }
+    )
+    document = {
+        "format_version": "1.0.0",
+        "run_id": run_id,
+        "project": config.project.name,
+        "source_phases": provenance,
+        "phases": list(phases),
+        "gaps": list(dict.fromkeys(all_gaps)),
+        "files": records,
+        "live_ai_provider_used": False,
+        "external_delivery_used": False,
+    }
+    atomic_bytes(destination / "manifest.json", dump_json(document).encode("utf8"))
+    verify_delivery(destination)
+    return tuple([destination / item["path"] for item in records] + [destination / "manifest.json"])
 
 
-def _unique_layer_name(value: str, used: set[str]) -> str:
-    base = re.sub(r"[^A-Za-z0-9_]+", "_", value).strip("_")[:58] or "layer"
-    candidate = base
-    number = 2
-    while candidate.casefold() in used:
-        suffix = f"_{number}"
-        candidate = f"{base[: 63 - len(suffix)]}{suffix}"
-        number += 1
-    used.add(candidate.casefold())
-    return candidate
+def verify_delivery(root: Path) -> dict[str, Any]:
+    root = Path(root).absolute()
+    document = load_json(
+        require_regular_file_under(root, root / "manifest.json", description="delivery manifest")
+    )
+    if (
+        not isinstance(document, dict)
+        or document.get("format_version") != "1.0.0"
+        or not isinstance(document.get("files"), list)
+    ):
+        raise DeliverablesError("unsupported delivery manifest")
+    document = cast(dict[str, Any], document)
+    expected = {"manifest.json"}
+    collected = []
+    for row in document["files"]:
+        relative = canonical_relative_path(row["path"])
+        if relative in expected:
+            raise DeliverablesError("delivery inventory has duplicate paths")
+        expected.add(relative)
+        path = require_regular_file_under(root, root / relative, description="delivery file")
+        if sha256_file(path) != row["sha256"] or path.stat().st_size != row["size_bytes"]:
+            raise DeliverablesError(f"delivery file changed: {relative}")
+        for reference in _references(path):
+            require_regular_file_under(root, reference, description="portable delivery reference")
+        collected.append(CollectedFile(str(path.parent.relative_to(root)), path))
+    observed = {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
+    if any(path.is_symlink() for path in root.rglob("*")):
+        raise DeliverablesError("delivery must not contain symlinks")
+    if observed != expected:
+        raise DeliverablesError("delivery inventory differs from the files on disk")
+    _verify_provenance(root, document)
+    findings = readability_findings(collected)
+    if findings:
+        raise DeliverablesError("delivery readability failed: " + "; ".join(findings))
+    return document
 
 
-def write_archive(
-    package_root: Path, archive_path: Path, *, files: tuple[CollectedFile, ...] = ()
-) -> int:
-    """Write a self-contained ZIP64 archive, streaming fallback oversize sources in place."""
-
-    count = 0
-    names: set[str] = set()
-    with zipfile.ZipFile(
-        archive_path, "w", zipfile.ZIP_DEFLATED, allowZip64=True, compresslevel=6
-    ) as archive:
-        for path in sorted(package_root.rglob("*")):
-            if path.is_file() and path != archive_path:
-                name = path.relative_to(package_root).as_posix()
-                archive.write(long_path(path), name, compress_type=_archive_compression(path))
-                names.add(name.casefold())
-                count += 1
-        for item in files:
-            name = f"{item.target_folder}/{item.name}"
-            if name.casefold() in names:
+def _verify_provenance(root: Path, document: Mapping[str, Any]) -> None:
+    # The original records are checked without requiring the producer's directories. This
+    # keeps the same scientific contract available after a portable package is relocated.
+    records: dict[str, tuple[str, RunManifest]] = {}
+    try:
+        for row in document["files"]:
+            if row.get("role") != "execution_record":
                 continue
-            archive.write(
-                long_path(item.source_path),
-                name,
-                compress_type=_archive_compression(item.source_path),
+            relative = Path(row["path"])
+            if (
+                len(relative.parts) != 3
+                or relative.parts[0] != "provenance"
+                or relative.name != "run_manifest.json"
+            ):
+                raise ValueError("invalid execution record location")
+            run_id = validate_run_id(relative.parts[1])
+            if run_id in records:
+                raise ValueError("duplicate execution record")
+            record = load_run_manifest(RunLayout(root / "provenance", run_id), verify=False)
+            records[run_id] = (row["sha256"], record)
+        visited: set[str] = set()
+
+        def visit(run_id: str, active: frozenset[str] = frozenset()) -> None:
+            if run_id in active:
+                raise ValueError("execution record cycle")
+            if run_id in visited:
+                return
+            _, record = records[run_id]
+            for binding in record.source_phases:
+                digest, predecessor = records[binding.source_run_id]
+                outcome = next(
+                    (item for item in predecessor.phases if item.phase_id == binding.phase_id),
+                    None,
+                )
+                if (
+                    digest != binding.source_manifest_sha256
+                    or predecessor.dry_run
+                    or not predecessor.finished_at
+                    or outcome is None
+                    or outcome.status != "ok"
+                    or not outcome.qaqc_passed
+                    or outcome.source_record_sha256 != binding.source_phase_sha256
+                ):
+                    raise ValueError("predecessor record identity differs")
+                visit(binding.source_run_id, active | {run_id})
+            visited.add(run_id)
+
+        phases = {item["phase_id"]: item for item in document["phases"]}
+        source_ids: set[str] = set()
+        for source in document["source_phases"]:
+            digest, record = records[source["run_id"]]
+            outcome = next(item for item in record.phases if item.phase_id == source["phase_id"])
+            if (
+                source["phase_id"] in source_ids
+                or source["source_manifest"] != f"provenance/{record.run_id}/run_manifest.json"
+                or source["source_manifest_sha256"] != digest
+                or source["source_phase_sha256"] != outcome.source_record_sha256
+                or source["source_manifest_state"]
+                != ("finished" if record.finished_at else "in_progress")
+                or source["execution_identity"] != record.execution_identity
+                or record.dry_run
+                or outcome.status != "ok"
+                or not outcome.qaqc_passed
+                or phases[source["phase_id"]] != outcome.as_dict()
+            ):
+                raise ValueError("producer phase claims differ from the frozen record")
+            source_ids.add(source["phase_id"])
+            visit(record.run_id)
+        if not source_ids or visited != set(records):
+            raise ValueError("execution records differ from the producer closure")
+    except (KeyError, StopIteration, TypeError, ValueError, RunStorageError) as exc:
+        raise DeliverablesError(f"delivery provenance is inconsistent: {exc}") from exc
+
+
+def _write_export_profile(staged: Path, profile_path: Path) -> None:
+    from mining_pipeline.products.qgis_profile import ProjectProfile, write_project_profile
+
+    specification_path = require_regular_file_under(
+        profile_path.parent, profile_path, description="QGIS profile specification"
+    )
+    payload = specification_path.read_bytes()
+    specification = parse_json(payload, label="QGIS export profile")
+    if not isinstance(specification, dict) or set(specification) != {"project", "profile"}:
+        raise DeliverablesError("QGIS export profile requires project and profile fields")
+    specification = cast(dict[str, object], specification)
+    project_value = specification["project"]
+    if not isinstance(project_value, str):
+        raise DeliverablesError("QGIS export profile project must be a string")
+    project = Path(canonical_relative_path(project_value))
+    if (
+        len(project.parts) < 3
+        or project.parts[0] != "phases"
+        or len(project.parts[1]) != 2
+        or not project.parts[1].isdigit()
+        or project.suffix.lower() != ".qgz"
+    ):
+        raise DeliverablesError("profile project must name phases/NN/path.qgz")
+    source_relative = Path("data", *project.parts[1:]).as_posix()
+    document = cast(dict[str, Any], load_json(staged / "manifest.json"))
+    if not any(item["path"] == source_relative for item in document["files"]):
+        raise DeliverablesError("profile project is absent from the verified delivery")
+    source = require_regular_file_under(
+        staged, staged / source_relative, description="profile source project"
+    )
+    target = staged / "profile.qgz"
+    metadata = write_project_profile(
+        source, target, ProjectProfile.model_validate(specification["profile"])
+    )
+    recorded_specification = staged / "profile_specification.json"
+    atomic_bytes(recorded_specification, payload)
+    for path, role in (
+        (target, "native_project_profile"),
+        (recorded_specification, "presentation_specification"),
+    ):
+        document["files"].append(
+            {
+                "path": path.relative_to(staged).as_posix(),
+                "sha256": sha256_file(path),
+                "size_bytes": path.stat().st_size,
+                "role": role,
+            }
+        )
+    document["profile"] = {
+        "project": project.as_posix(),
+        "source_project": source_relative,
+        "output": target.name,
+        "specification_path": recorded_specification.name,
+        "specification_sha256": hashlib.sha256(payload).hexdigest(),
+        "writer_metadata": metadata,
+    }
+    atomic_bytes(staged / "manifest.json", dump_json(document).encode("utf8"))
+
+
+def export_run(
+    config: ProjectConfig,
+    run_id: str,
+    destination: Path,
+    *,
+    profile_path: Path | None = None,
+) -> Path:
+    """Atomically publish a local copy; sealed run bytes are never edited."""
+    layout = RunLayout(config.runs_root, validate_run_id(run_id))
+    manifest = load_run_manifest(layout)
+    manifest_sha256 = sha256_file(layout.manifest_path)
+    if manifest.dry_run or not manifest.finished_at:
+        raise DeliverablesError("export requires a completed execution record")
+    sources = {
+        item.phase_id: (layout.sealed_phase(item.phase_id), tuple(item.output_artifacts))
+        for item in manifest.phases
+        if item.status == "ok" and item.phase_id not in {"00", "99"}
+    }
+    phase_records = {item.phase_id: item.as_dict() for item in manifest.phases}
+    verified = {manifest.run_id: manifest}
+    for binding in manifest.source_phases:
+        source_layout = RunLayout(config.runs_root, binding.source_run_id)
+        if sha256_file(source_layout.manifest_path) != binding.source_manifest_sha256:
+            raise DeliverablesError("bound predecessor manifest changed")
+        # Loading the exported run already checked this binding; the predecessor's payloads are
+        # verified against their seals as they are copied, so the record is not re-hashed here.
+        source_manifest = verified.get(binding.source_run_id) or load_run_manifest(
+            source_layout, verify=False
+        )
+        verified[binding.source_run_id] = source_manifest
+        outcome = next(item for item in source_manifest.phases if item.phase_id == binding.phase_id)
+        if binding.phase_id not in sources and binding.phase_id not in {"00", "99"}:
+            sources[binding.phase_id] = (
+                source_layout.sealed_phase(binding.phase_id),
+                tuple(outcome.output_artifacts),
             )
-            names.add(name.casefold())
-            count += 1
-    with zipfile.ZipFile(archive_path) as archive:
-        corrupt = archive.testzip()
-        if corrupt is not None:
-            raise OSError(f"final archive has a corrupt member: {corrupt}")
-    return count
-
-
-def _archive_compression(path: Path) -> int:
-    if path.suffix.casefold() in {".zip", ".7z", ".jpg", ".jpeg", ".png", ".laz", ".qgz"}:
-        return zipfile.ZIP_STORED
-    return zipfile.ZIP_DEFLATED
+            phase_records.setdefault(binding.phase_id, outcome.as_dict())
+    destination = Path(destination).absolute()
+    if has_symlink_component(destination) or destination.exists():
+        raise DeliverablesError("export destination must be a new local directory without symlinks")
+    for protected in (config.raw_root, config.runs_root):
+        resolved = protected.resolve()
+        if destination.resolve().is_relative_to(resolved) or resolved.is_relative_to(
+            destination.resolve()
+        ):
+            raise DeliverablesError("export destination overlaps source or execution storage")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".delivery-", dir=destination.parent) as temporary:
+        staged = Path(temporary) / "package"
+        assemble_delivery(
+            staged,
+            config=config,
+            run_id=run_id,
+            phase_sources=sources,
+            phases=tuple(phase_records.values()),
+            gaps=tuple(run_gaps(manifest)),
+            manifests=verified,
+        )
+        if profile_path is not None:
+            _write_export_profile(staged, Path(profile_path))
+            verify_delivery(staged)
+        if sha256_file(layout.manifest_path) != manifest_sha256:
+            raise DeliverablesError("the exported run record changed during export")
+        staged.replace(destination)
+    verify_delivery(destination)
+    return destination

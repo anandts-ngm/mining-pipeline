@@ -14,6 +14,7 @@ import rasterio
 from rasterio.transform import from_origin
 
 from mining_pipeline.core.terrain import hydrology
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 @pytest.fixture
@@ -21,18 +22,17 @@ def valley(tmp_path):
     rows, cols = np.mgrid[:100, :100]
     values = (abs(cols - 50) * 2 + rows * 0.5).astype("float32")
     path = tmp_path / "valley.tif"
-    with rasterio.open(
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
         height=100,
         width=100,
         count=1,
         dtype="float32",
         crs="EPSG:32647",
         transform=from_origin(300000, 5100000, 12.5, 12.5),
-    ) as target:
-        target.write(values, 1)
+        values=values,
+        indexes=1,
+    )
     return path, values
 
 

@@ -19,8 +19,10 @@ from mining_pipeline.core.magnetics.contracts import (
 from mining_pipeline.core.magnetics.processing import (
     MagneticTrialSettings,
     _coverage_layers,
+    _crossover_qa,
     _detect_production_lines,
     _fourth_difference_noise,
+    _line_noise_metrics,
     _production_observations,
     _sample_raster,
     _survey_axis,
@@ -63,6 +65,7 @@ def prepare_survey(
     dem_path,
     settings: CampaignSettings,
     normalized=None,
+    diagnostic_settings: MagneticTrialSettings | None = None,
 ):
     point_records = []
     selection_metrics = {}
@@ -70,11 +73,53 @@ def prepare_survey(
         from mining_pipeline.core.magnetics.normalization import normalize_campaign
 
         normalized = normalize_campaign(inputs, exports)
-    has_acquisition = (
-        bool(normalized.acquisition_sources)
-        if normalized is not None
-        else bool(exports or inputs.point_survey)
-    )
+    if diagnostic_settings is not None:
+        # Diagnostic geometry retains the acquisition outside the licence as model support.
+        # It uses the recorded trial filters, without the campaign's relaxed line selection.
+        labels = source_labels([s.source for s in normalized.sources])
+        frames = {labels[source.source]: source.navigation_frame() for source in normalized.sources}
+        for label, frame in frames.items():
+            frame["source_stem"] = label
+        gps = {
+            label: frame.loc[frame.LocationSource.eq("G")].copy() for label, frame in frames.items()
+        }
+        axis = _survey_axis(gps, settings.target_epsg, diagnostic_settings)
+        lines = _detect_production_lines(gps, axis, settings.target_epsg, diagnostic_settings)
+        if lines.empty:
+            raise MagneticCampaignError("no production flight lines passed geometry and speed QA")
+        observations = _production_observations(
+            frames, gps, lines, settings.target_epsg, settings=diagnostic_settings
+        )
+        if observations.empty:
+            raise MagneticCampaignError("production lines were found but carried no valid readings")
+        if dem_path is not None and Path(dem_path).is_file():
+            observations["terrain_m"] = _sample_raster(Path(dem_path), observations)
+            observations["agl_m"] = observations.gps_altitude_m - observations.terrain_m
+        else:
+            observations["terrain_m"] = np.nan
+            observations["agl_m"] = np.nan
+        labels = source_labels([item.source for item in exports])
+        lines = _line_noise_metrics(
+            lines, observations, {labels[item.source]: item.parquet_100hz for item in exports}
+        )
+        ties, crossovers = _crossover_qa(
+            frames, gps, lines, observations, settings.target_epsg, diagnostic_settings
+        )
+        coverage, gaps = _coverage_layers(lines, boundary.geometry.union_all(), diagnostic_settings)
+        return (
+            observations,
+            lines,
+            coverage,
+            gaps,
+            ties,
+            crossovers,
+            {
+                "invalid_10hz_records": sum(
+                    int(frame.MagValid.ne(1).sum()) for frame in frames.values()
+                )
+            },
+        )
+    has_acquisition = bool(normalized.acquisition_sources)
     if has_acquisition:
         observations, lines, source_frames, gps_frames, source_axes = _native_geometry(
             exports,
@@ -97,7 +142,7 @@ def prepare_survey(
         )
         source_frames, gps_frames = {}, {}
         axis = float(lines["azimuth_deg"].median() % 180.0)
-    if has_acquisition and normalized is not None and normalized.assigned_sources:
+    if has_acquisition and normalized.assigned_sources:
         import pandas as pd
 
         assigned, assigned_lines, normalized_tie_points = _normalized_geometry(
@@ -112,19 +157,16 @@ def prepare_survey(
         observations = pd.concat([observations, assigned], ignore_index=True)
         lines = pd.concat([lines, assigned_lines], ignore_index=True)
         axis = _dominant_axis(lines)
-    if normalized is not None:
-        from mining_pipeline.core.magnetics.normalization import SCHEMA_VERSION
+    from mining_pipeline.core.magnetics.normalization import SCHEMA_VERSION
 
-        point_records[:] = [
-            r for r in normalized.records if Path(r["source"]) in inputs.point_survey
-        ]
-        selection_metrics.update(
-            normalized_schema_version=SCHEMA_VERSION,
-            normalized_input_rows=sum(r["rows"] for r in normalized.records),
-            normalized_unique_rows=sum(r["new_rows"] for r in normalized.records),
-            normalized_cache_hits=sum(r["cache_reused"] for r in normalized.records),
-            normalized_sources=json.dumps(normalized.records),
-        )
+    point_records[:] = [r for r in normalized.records if Path(r["source"]) in inputs.point_survey]
+    selection_metrics.update(
+        normalized_schema_version=SCHEMA_VERSION,
+        normalized_input_rows=sum(r["rows"] for r in normalized.records),
+        normalized_unique_rows=sum(r["new_rows"] for r in normalized.records),
+        normalized_cache_hits=sum(r["cache_reused"] for r in normalized.records),
+        normalized_sources=json.dumps(normalized.records),
+    )
     if observations.empty or lines.empty:
         raise MagneticCampaignError("no valid production readings survived flight-geometry QA")
     navigation_metrics = {}
@@ -246,9 +288,9 @@ def _native_geometry(
     exports: tuple[ExportSet, ...],
     settings: CampaignSettings,
     *,
+    normalized,
     point_paths=(),
     point_records=None,
-    normalized=None,
     selection_metrics=None,
     dem_path=None,
 ):
@@ -256,17 +298,7 @@ def _native_geometry(
     import pandas as pd
 
     from mining_pipeline.core.magnetics import points
-    from mining_pipeline.core.magnetics.normalization import normalize_campaign
 
-    if normalized is None:
-        normalized = normalize_campaign(
-            CampaignInputs(
-                root=Path("."),
-                survey=tuple(item.source for item in exports),
-                point_survey=tuple(point_paths),
-            ),
-            exports,
-        )
     labels = source_labels([s.source for s in normalized.sources])
     frames, extra = {}, {}
     native_paths = {item.source for item in exports}
@@ -520,7 +552,7 @@ def _normalized_geometry(
     inputs: CampaignInputs,
     settings: CampaignSettings,
     *,
-    normalized=None,
+    normalized,
     reserved_lines=(),
     reserved_blocks=(),
     dem_path=None,
@@ -531,9 +563,7 @@ def _normalized_geometry(
     from shapely.geometry import LineString, Point
 
     from mining_pipeline.core.magnetics.measurements import usable_readings
-    from mining_pipeline.core.magnetics.normalization import normalize_campaign
 
-    normalized = normalized or normalize_campaign(inputs, ())
     labels = source_labels([s.source for s in normalized.sources])
     frames = []
     if settings.survey_selection == "all_valid":

@@ -9,7 +9,6 @@ project and in the 3-D scene so the new magnetics can be read against the old in
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import re
@@ -19,6 +18,7 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.datasets.run_artifacts import sha256_file
 from mining_pipeline.core.spatial import vector_io
 
 DELIVERED_SUFFIX = "_Phase11_Delivered_Interpretation_v01"
@@ -164,7 +164,7 @@ def discover_delivered_vectors(root) -> tuple[Path, ...]:
             # as anonymous delivered outlines.
             if historical_workings.is_workings_package(path):
                 continue
-            digest = _sha256(path)
+            digest = sha256_file(path)
             if digest in digests:
                 continue
             digests.add(digest)
@@ -289,7 +289,7 @@ def build_delivered_vector_support(
     notes: list[str] = []
     taken: set[str] = set()
     for source in sources:
-        digest = _sha256(source)
+        digest = sha256_file(source)
         for layer in read_delivered_layers(source, epsg=target_epsg):
             layer = _uniquely_named(layer, source, taken)
             taken.add(layer.name)
@@ -537,11 +537,3 @@ def _attribute_provenance(frame) -> dict[str, str]:
             continue
         result[name] = str(series.iloc[0])[:500]
     return result
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()

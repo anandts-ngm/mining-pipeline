@@ -17,13 +17,9 @@ means here exactly what it means in every other register.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from mining_pipeline.core.geochemistry import sample_ids
-from mining_pipeline.core.geochemistry.pxrf import classify_reading
-
-if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
-    pass
+from mining_pipeline.core.geochemistry.pxrf_readers import classify_reading
 
 __all__ = [
     "OrientationGeochemError",
@@ -193,38 +189,13 @@ _CSV_JOURNAL_COLUMNS: dict[str, str] = {
 }
 
 
-def _csv_journal_records(content: bytes, row_count: int) -> list[int | None]:
-    """Locate logical records in the same byte snapshot parsed by pandas."""
-
-    import csv
-    from io import BytesIO, TextIOWrapper
-
-    records: list[int | None] = []
-    header_seen = False
-    with TextIOWrapper(BytesIO(content), encoding="utf-8-sig", newline="") as source:
-        for number, row in enumerate(csv.reader(source), start=1):
-            if not row or (len(row) == 1 and not row[0].strip()):
-                continue
-            if not header_seen:
-                header_seen = True
-            else:
-                records.append(number)
-    return records if len(records) == row_count else [None] * row_count
-
-
 def _read_csv_journal(path: Path, *, media: str, columns: dict[str, str]):
-    from io import BytesIO
-
-    import pandas as pd
-
     from mining_pipeline.core.datasets.fingerprints import sha256_bytes
+    from mining_pipeline.core.geochemistry.sampling_readers import read_csv_journal
 
-    try:
-        source_path = path.resolve()
-        content = source_path.read_bytes()
-        raw = pd.read_csv(BytesIO(content), low_memory=False)
-    except (OSError, UnicodeError, pd.errors.ParserError) as exc:
-        raise OrientationGeochemError(f"{path.name} is not a readable CSV journal") from exc
+    raw, frame, content = read_csv_journal(
+        path, _CSV_JOURNAL_COLUMNS, error=OrientationGeochemError
+    )
     available = {str(column).strip().casefold(): column for column in raw.columns}
     required = {"sample_id", "easting", "northing", "sample_type"}
     if not required <= set(available):
@@ -240,17 +211,9 @@ def _read_csv_journal(path: Path, *, media: str, columns: dict[str, str]):
         )
     else:
         selected = sample_type.str.contains(r"heavy|concentrate|pan|(?:^|[^a-z])hm(?:[^a-z]|$)")
-    source_columns = {
-        available[source]: target
-        for source, target in _CSV_JOURNAL_COLUMNS.items()
-        if source in available
-    }
-    frame = raw.loc[selected, list(source_columns)].rename(columns=source_columns).copy()
-    frame["source_record"] = pd.Series(
-        _csv_journal_records(content, len(raw)), index=raw.index
-    ).loc[frame.index]
+    frame = frame[selected].copy()
     frame["source_sheet"] = "CSV"
-    frame["source_path"] = str(source_path)
+    frame["source_path"] = str(path.resolve())
     frame["source_sha256"] = sha256_bytes(content)
     for column in columns.values():
         if column not in frame.columns:
@@ -271,11 +234,8 @@ def is_stream_support_workbook(path: str | Path) -> bool:
     }
 
 
-def _header_row(frame, marker: str) -> int:
-    for index in range(min(8, len(frame))):
-        if any(str(value).strip() == marker for value in frame.iloc[index]):
-            return index
-    raise OrientationGeochemError(f"no header row carries {marker!r} in the first eight rows")
+#: Depth headers that state their unit. A depth read from any other header carries no unit.
+_CENTIMETRE_DEPTH_HEADERS = frozenset({"depth from cm", "depth to cm"})
 
 
 def _read_sheet(
@@ -290,7 +250,7 @@ def _read_sheet(
     import pandas as pd
 
     from mining_pipeline.core.datasets.fingerprints import sha256_bytes
-    from mining_pipeline.core.geochemistry.pxrf_readers import _SOURCE_ROW, _source_frame
+    from mining_pipeline.core.geochemistry.sampling_readers import read_journal_sheet
 
     candidates = (sheets,) if isinstance(sheets, str) else sheets
     try:
@@ -308,32 +268,21 @@ def _read_sheet(
                 return pd.DataFrame(columns=tidy_columns)
             expected = ", ".join(repr(candidate) for candidate in candidates)
             raise OrientationGeochemError(f"{path.name} has none of the sheets {expected}")
-        raw = pd.read_excel(workbook, sheet_name=sheet, header=None)
-        header = _header_row(raw, "Master Sample ID")
-        frame = _source_frame(
-            pd.read_excel(workbook, sheet_name=sheet, header=header), sheet, header
-        )
-    source_records = frame[_SOURCE_ROW]
-    frame = frame[[c for c in frame.columns if str(c) in columns]]
-    depth_headers = {
-        columns[str(column)]: str(column)
-        for column in frame.columns
-        if columns[str(column)] in {"depth_from", "depth_to"}
-    }
-    frame = frame.rename(columns={c: columns[str(c)] for c in frame.columns})
-    for field, native_header in depth_headers.items():
-        frame[f"source_{field}_header"] = native_header
-        frame[f"source_{field}_unit"] = (
-            "cm" if native_header in {"Depth from cm", "Depth to cm"} else None
-        )
-    frame["source_record"] = source_records
+        frame, headers = read_journal_sheet(workbook, sheet, columns, error=OrientationGeochemError)
+    position = frame.columns.get_loc("source_record")
+    for field, native_header in headers.items():
+        if field not in {"depth_from", "depth_to"}:
+            continue
+        unit = "cm" if native_header.strip().casefold() in _CENTIMETRE_DEPTH_HEADERS else None
+        frame.insert(position, f"source_{field}_header", native_header)
+        frame.insert(position + 1, f"source_{field}_unit", unit)
+        position += 2
     frame["source_sheet"] = sheet
     frame["source_path"] = str(source_path)
     frame["source_sha256"] = sha256_bytes(content)
     for column in columns.values():
         if column not in frame.columns:
             frame[column] = None
-    frame = frame.dropna(subset=["sample_id_raw"])
     frame["sample_id"] = frame["sample_id_raw"].map(lambda v: sample_ids.normalise(str(v)))
     return frame
 

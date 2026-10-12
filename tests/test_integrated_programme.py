@@ -417,8 +417,6 @@ def test_uniform_supported_volume_uses_exact_cell_boundary():
 def test_drill_products_complete_when_no_trench_is_supported(tmp_path, committed_ids):
     import json
 
-    from pypdf import PdfReader
-
     from mining_pipeline.products.exploration_programme import write_programme
     from mining_pipeline.products.qgis_project import write_layered_qgz
 
@@ -487,7 +485,8 @@ def test_drill_products_complete_when_no_trench_is_supported(tmp_path, committed
     assert gpd.read_file(tmp_path / "Exploration_Programme.gpkg", layer="planned_trench").empty
     assert (tmp_path / "Drill_Programme.qgz").exists()
     assert "DDH-01" in (tmp_path / "Drill_Programme.html").read_text()
-    text = "\n".join(p.extract_text() for p in PdfReader(tmp_path / "Drill_Programme.pdf").pages)
+    assert not (tmp_path / "Drill_Programme.pdf").exists()
+    text = (tmp_path / "Drill_Programme.html").read_text(encoding="utf8")
     assert "No trench proposed" in text and "DDH-01" in text
     if committed_ids:
         assert "ACTIVE-01" in text and "remaining proposals" in text

@@ -10,13 +10,13 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pytest
-import rasterio
 from affine import Affine
 from shapely.geometry import Point, box
 
 from mining_pipeline.core.magnetics import cartography
-from mining_pipeline.products import magnetic_maps, qgis_project
+from mining_pipeline.products import color_ramps, magnetic_maps, qgis_project
 from mining_pipeline.products import magnetics as magnetic_products
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def _survey():
@@ -53,7 +53,7 @@ def test_interpolation_is_bounded_by_block_distance_and_preserves_original_cells
 
 def test_contour_bands_cover_surface_without_overlap_and_rtp_zero_is_central():
     values = np.add.outer(np.arange(20), np.arange(20)) * 20.0 - 100
-    lower, upper = cartography.colour_limits(values, signed=True)
+    lower, upper = color_ramps.stretch_limits(values, "signed")
     assert lower == -upper
     bands, contours, _edges, interval = cartography.contour_layers(
         values, Affine(10, 0, 0, 0, -10, 200), 32649, lower, upper
@@ -129,10 +129,8 @@ def test_detailed_maps_are_portable_and_embed_matching_vector_styles(tmp_path):
     rasters = []
     for name in ("residual_tmi", "reduced_to_pole"):
         path = tmp_path / f"test_Magnetic_{name}_v01.tif"
-        with rasterio.open(
+        _write_test_raster(
             path,
-            "w",
-            driver="GTiff",
             height=12,
             width=30,
             count=1,
@@ -140,8 +138,9 @@ def test_detailed_maps_are_portable_and_embed_matching_vector_styles(tmp_path):
             crs=32649,
             transform=transform,
             nodata=-9999,
-        ) as dst:
-            dst.write(np.nan_to_num(values, nan=-9999).astype("float32"), 1)
+            values=np.nan_to_num(values, nan=-9999).astype("float32"),
+            indexes=1,
+        )
         rasters.append(path)
     layers = magnetic_maps.write_maps(tmp_path, "test", campaign, rasters)
     assert sum(layer.visible for layer in layers) == 1
@@ -164,6 +163,18 @@ def test_detailed_maps_are_portable_and_embed_matching_vector_styles(tmp_path):
     methods = json.loads((root / "Map_Methods.json").read_text())
     rtp = next(field for field in methods["fields"] if field["field"] == "airborne_rtp")
     assert rtp["colour_limits_nt"][0] == -rtp["colour_limits_nt"][1]
+    for field in methods["fields"]:
+        assert field["colour_limits_nt"][0] == -field["colour_limits_nt"][1]
+        assert field["color_scale"]["palette"] == "diverging"
+        assert field["color_scale"]["normalization"] == "symmetric"
+        assert field["color_scale"]["center"] == 0
+    observed = next(
+        field for field in methods["fields"] if field["field"] == "airborne_observed_tmi"
+    )
+    traverses = next(
+        field for field in methods["fields"] if field["field"] == "airborne_measured_lines"
+    )
+    assert traverses["color_scale"] == observed["color_scale"]
     assert methods["fields"][0]["readings_binned"] == 6
 
 

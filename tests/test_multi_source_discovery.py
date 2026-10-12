@@ -10,6 +10,7 @@ import pytest
 from mining_pipeline.core.drilling import historical_workings
 from mining_pipeline.core.interpretation import delivered_vectors
 from mining_pipeline.core.magnetics import acquisition
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def _write(path, payload: bytes):
@@ -31,22 +32,20 @@ def _gpkg(path, offset=0.0):
 
 
 def _tif(path, value):
-    import rasterio
     from rasterio.transform import from_origin
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    with rasterio.open(
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
         width=4,
         height=4,
         count=1,
         dtype="uint8",
         crs="EPSG:32649",
         transform=from_origin(600_000.0, 5_000_000.0, 10.0, 10.0),
-    ) as dataset:
-        dataset.write(np.full((4, 4), value, dtype="uint8"), 1)
+        values=np.full((4, 4), value, dtype="uint8"),
+        indexes=1,
+    )
     return path
 
 

@@ -2,30 +2,28 @@
 
 from __future__ import annotations
 
-import json
 import re
 from datetime import UTC, datetime
 from enum import StrEnum
 from functools import lru_cache
 from importlib import resources
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Literal, Self
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    StringConstraints,
     model_validator,
 )
 
 from mining_pipeline.core.datasets.fingerprints import sha256_bytes, sha256_value
 from mining_pipeline.core.datasets.run_artifacts import has_symlink_component
-from mining_pipeline.strict_json import StrictJSONError, parse_json
+from mining_pipeline.core.datasets.sealed_records import Sha256
+from mining_pipeline.strict_json import StrictJSONError, load_json, parse_json
 
 _PHASE_IDS = tuple(f"{value:02d}" for value in range(12)) + ("99",)
 _AUTH_PREFIX = "exec-auth-"
-Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
 
 class ExecutionPolicyError(RuntimeError):
@@ -429,7 +427,7 @@ def load_execution_authorizations(paths: list[Path] | None) -> tuple[ExecutionAu
                 f"execution authorization must be a regular link-free file: {source}"
             )
         try:
-            value = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
+            value = load_json(path, label="execution authorization")
             records.append(ExecutionAuthorization.model_validate(value))
         except (OSError, UnicodeError, ValueError) as exc:
             raise ExecutionPolicyError(f"execution authorization is invalid: {source}") from exc
@@ -506,12 +504,3 @@ def legacy_execution_mode(phase_id: str, *, dry_run: bool = False) -> ExecutionM
         "04": ExecutionMode.LEGACY_COMPARATOR,
     }
     return defaults.get(phase_id, ExecutionMode.SCAFFOLD)
-
-
-def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate JSON key: {key}")
-        result[key] = value
-    return result

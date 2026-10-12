@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.core.geochemistry import pxrf, qc_controls
+from mining_pipeline.core.geochemistry import geochem, qc_controls
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import CampaignSpec
 from mining_pipeline.core.geochemistry.pxrf_campaign.ingest import (
     PopulationReadings,
@@ -15,6 +15,7 @@ from mining_pipeline.core.geochemistry.pxrf_campaign.ingest import (
     source_record,
     table,
 )
+from mining_pipeline.core.geochemistry.pxrf_readers import CONTROL_KINDS
 
 
 @dataclass
@@ -94,7 +95,7 @@ def screen_samples(samples, elements, population):
             samples.get(f"{element}_ppm", pd.Series(dtype=float)), errors="coerce"
         )
         detected = values.dropna()
-        fence, reason = pxrf.background_fence(detected)
+        fence, reason = geochem.background_fence(detected)
         samples[f"{element}_anomalous"] = pd.array(
             (values > fence).where(values.notna()) if fence is not None else [pd.NA] * len(samples),
             dtype="boolean",
@@ -181,7 +182,7 @@ def _quality(pop: PopulationReadings, spec: CampaignSpec, certified):
     for row in readings[readings.control_kind == "field_duplicate"].itertuples():
         parent = readings[
             (readings.canonical_sample_id == row.duplicate_of)
-            & ~readings.control_kind.isin(pxrf.CONTROL_KINDS)
+            & ~readings.control_kind.isin(CONTROL_KINDS)
         ]
         for element in spec.elements:
             a = measured[
@@ -209,7 +210,7 @@ def _quality(pop: PopulationReadings, spec: CampaignSpec, certified):
     )
     counts = {
         str(kind): int(count)
-        for kind, count in readings[readings.control_kind.isin(pxrf.CONTROL_KINDS)]
+        for kind, count in readings[readings.control_kind.isin(CONTROL_KINDS)]
         .control_kind.value_counts()
         .items()
     }

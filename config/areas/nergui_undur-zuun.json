@@ -1,10 +1,16 @@
 {
-  "schema_version": "2.0.0",
+  "schema_version": "3.0.0",
   "extends": "nergui_undur",
   "survey_area": {
     "name": "Zuun",
     "slug": "zuun"
   },
+  "known_gaps": [
+    "Zuun surface pXRF and field sampling records are available; returned laboratory assays matching the 269-sample Zuun submission were not identified in the local certificate review.",
+    "Default terrain: GEDTM30 v1.1 modelled ground and Copernicus GLO-30 DSM are registered separately in EGM2008. PALSAR is retired; dependent historical models require regenerated terrain alignment.",
+    "GEDTM30 v1.2 is archived for calibration review; its GeoTIFF scale conflicts with current provider documentation.",
+    "ALOS AW3D30 v3.2 EGM96 is archived pending confirmation of applicable JAXA commercial-use notification. No notification has been sent; no cross-datum averaging is allowed."
+  ],
   "ip_survey": {
     "source_crs": 32649
   },

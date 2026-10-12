@@ -6,7 +6,7 @@ from mining_pipeline.core.datasets import environment_identity
 from mining_pipeline.pipeline import ResumeError, run_pipeline
 
 
-@pytest.mark.parametrize("package", ["scipy", "pandas", "simpeg", "harmonica", "gempy", "torch"])
+@pytest.mark.parametrize("package", ["scipy", "pandas", "simpeg", "harmonica", "gempy"])
 def test_numerical_dependency_change_changes_execution_identity(monkeypatch, package):
     original = environment_identity.version
     before = environment_identity.execution_environment()

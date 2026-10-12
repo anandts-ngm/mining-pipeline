@@ -412,6 +412,18 @@ def nearest_distance(gdf, target_gdf):
     return gdf.geometry.distance(merged)
 
 
+def line_rings(geometry) -> list[list[tuple[float, float]]]:
+    """The XY vertex lists of a LineString or each part of a MultiLineString; ``[]`` otherwise."""
+
+    if geometry is None or geometry.is_empty:
+        return []
+    if geometry.geom_type == "LineString":
+        return [[(x, y) for x, y, *_z in geometry.coords]]
+    if geometry.geom_type == "MultiLineString":
+        return [[(x, y) for x, y, *_z in part.coords] for part in geometry.geoms]
+    return []
+
+
 # Degrees-minutes-seconds like 96°41'16" or 45°59'26.8"N (seconds/hemisphere optional).
 _DMS_RE = re.compile(
     r"(?P<deg>-?\d+(?:\.\d+)?)\s*[°ºd]\s*"
@@ -584,90 +596,12 @@ def read_layer(path: Path, layer: str):
     return gpd.read_file(Path(path), layer=layer)
 
 
-def write_layer(gdf, path: Path, layer: str, mode: str = "w", *, style: str | None = None) -> Path:
-    """Write (``mode='w'``) or append (``mode='a'``) a GeoDataFrame as a GPKG layer.
-
-    Appending targets an existing layer and leaves the rest of the GeoPackage's
-    layers intact - used to populate a layer created empty in the master schema.
-
-    ``style`` is a ``.qml`` document stored with the layer, so the GeoPackage opens looking
-    like itself instead of in whatever fill QGIS assigns. Build one with
-    :func:`value_style` for a layer that carries a value, or with
-    :func:`mining_pipeline.products.qgis_project.single_symbol_qml` for one that does not.
-    """
+def write_layer(gdf, path: Path, layer: str, mode: str = "w") -> Path:
+    """Write or append a GeoPackage layer without presentation dependencies."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     gdf.to_file(path, layer=layer, driver="GPKG", mode=mode)
-    if style is not None:
-        from mining_pipeline.products.qgis_project import write_geopackage_styles
-
-        write_geopackage_styles(path, {layer: style})
     return path
-
-
-#: GeoPandas geometry names -> the ``layerGeometryType`` QGIS writes in a .qml.
-_QML_GEOMETRY = {
-    "Point": 0,
-    "MultiPoint": 0,
-    "LineString": 1,
-    "MultiLineString": 1,
-    "Polygon": 2,
-    "MultiPolygon": 2,
-}
-#: ...and -> the symbol kind a graduated renderer needs for it.
-_QML_SYMBOL = {0: "marker", 1: "line", 2: "fill"}
-
-
-def value_style(
-    gdf,
-    column: str,
-    *,
-    role: str = "magnitude",
-    minimum: float | None = None,
-    maximum: float | None = None,
-    classes: int = 14,
-    outline: bool = True,
-) -> str:
-    """A graduated ``.qml`` colouring ``column`` with the project ramp for ``role``.
-
-    ``minimum``/``maximum`` should be the display stretch this quantity is shown on elsewhere -
-    the raster's stretch, typically - so the vector and the raster agree. They default to the
-    column's own 2nd and 98th percentiles, which is right for a layer standing on its own and
-    wrong for one drawn over a raster of the same quantity.
-    """
-
-    import numpy as np
-
-    from mining_pipeline.products import color_ramps, qgis_project
-
-    if column not in gdf:
-        raise KeyError(f"{column!r} is not a column of this layer")
-    geometry_names = set(gdf.geom_type.dropna().unique())
-    kinds = {_QML_GEOMETRY[name] for name in geometry_names if name in _QML_GEOMETRY}
-    if len(kinds) != 1:
-        raise ValueError(f"cannot style a layer of mixed geometry: {sorted(geometry_names)}")
-    geometry_type = kinds.pop()
-    values = np.asarray(gdf[column], dtype=float)
-    finite = values[np.isfinite(values)]
-    if finite.size == 0:
-        raise ValueError(f"{column!r} holds no finite values to colour")
-    low = float(np.percentile(finite, 2)) if minimum is None else float(minimum)
-    high = float(np.percentile(finite, 98)) if maximum is None else float(maximum)
-    if role == "signed" and minimum is None and maximum is None:
-        # a diverging ramp reads as polarity, so its midpoint has to be zero
-        bound = max(abs(low), abs(high)) or 1.0
-        low, high = -bound, bound
-    if high <= low:
-        high = low + (abs(low) or 1.0) * 1e-6
-    edges, symbols = qgis_project.graduated_symbols(
-        color_ramps.ROLES.get(role, "spectral"),
-        low,
-        high,
-        geometry=_QML_SYMBOL[geometry_type],
-        classes=classes,
-        outline=outline,
-    )
-    return qgis_project.graduated_qml(column, edges, symbols, geometry_type=geometry_type)
 
 
 def write_attribute_table(frame, path: Path, layer: str, mode: str = "w") -> Path:

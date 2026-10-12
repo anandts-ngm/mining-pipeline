@@ -8,7 +8,6 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pytest
-from pypdf import PdfReader
 from shapely import affinity
 from shapely.geometry import Point, box
 
@@ -212,7 +211,9 @@ def test_real_delivery_uses_every_resolved_target_and_adds_uncovered_anomalies(
         assessed = pd.read_csv(output / "IP_Target_Assessment.csv").set_index("target_id")
         assert assessed.loc["MAG-01", "tier"] == 2
         assert assessed.loc["MAG-01", "magnetic_bodies"] == 2
-    assert len(PdfReader(output / "IP_Survey_Plan.pdf").pages) >= 5
+    assert not (output / "IP_Survey_Plan.pdf").exists()
     assert (output / "IP_Survey_Plan.qgz").is_file()
-    assert "ip_metal_anomaly" in (output / "IP_Survey_Plan.html").read_text(encoding="utf-8")
+    page = (output / "IP_Survey_Plan.html").read_text(encoding="utf-8")
+    assert "ip_metal_anomaly" in page
+    assert all(json.dumps(line)[1:-1] in page for line in result["qualifications"])
     assert "original_target_hypothesis" in set(gpd.list_layers(output / "IP_Survey_Plan.gpkg").name)

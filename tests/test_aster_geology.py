@@ -9,9 +9,20 @@ import numpy as np
 import pandas as pd
 import pytest
 import rasterio
+from pypdf import PdfReader
 from rasterio.transform import from_origin
 from shapely.geometry import Point, box
 
+from mining_pipeline.core.datasets.fingerprints import sha256_file
+from mining_pipeline.core.datasets.scientific_contract import (
+    HashedAsset,
+    QualityDeclaration,
+    QuantityDeclaration,
+    ScientificDatasetContract,
+    ScientificPrerequisiteError,
+    ScientificProvenance,
+    SpatialDeclaration,
+)
 from mining_pipeline.core.geology.geology_inputs import read_observations, stratigraphic_context
 from mining_pipeline.core.remote_sensing.aster_geology import (
     LITHOLOGY,
@@ -22,8 +33,15 @@ from mining_pipeline.core.remote_sensing.aster_geology import (
     response_classes,
     spectral_structures,
 )
-from mining_pipeline.products.geological_mapping import interactive_layers, stratigraphy_pages
+from mining_pipeline.core.remote_sensing.spectral_contract import (
+    SpectralBand,
+    SpectralProcessing,
+    SpectralStage,
+    bind_spectral_processing,
+)
+from mining_pipeline.products.geological_mapping import interactive_layers
 from mining_pipeline.products.qgis_project import categorized_qml
+from mining_pipeline.products.scientific_report import write_run_report
 
 
 def frame(records):
@@ -122,9 +140,19 @@ def test_stratigraphy_requires_a_real_source_and_does_not_invent_thickness(tmp_p
         ],
     }
     context = stratigraphic_context(spec, resolve=Path, fingerprint=lambda *a: None)
-    pages = stratigraphy_pages({"stratigraphy": context})
-    assert "Devonian" in pages[0].content
-    assert "no measured thickness" in pages[0].content
+    report = write_run_report(
+        tmp_path / "report.pdf",
+        project_name="Geological context",
+        run_id="stratigraphy",
+        epsg=32646,
+        phases=[],
+        artifacts=[],
+        facts=[{"stratigraphy": context}],
+    )
+    text = " ".join(page.extract_text() for page in PdfReader(report).pages)
+    assert "Devonian" in text
+    assert "not measured thickness" in text
+    assert "ages are not assigned to ASTER domains" in text
     spec["units"][0]["source_id"] = "unresolved"
     with pytest.raises(ValueError, match="resolvable source"):
         stratigraphic_context(spec, resolve=Path, fingerprint=lambda *a: None)
@@ -156,7 +184,8 @@ def test_categorical_geological_renderer_and_interactive_attributes_are_preserve
     json.dumps(layers, allow_nan=False)
 
 
-def test_general_mapping_runs_without_ip_or_stratigraphic_sources(tmp_path):
+@pytest.fixture
+def mapping_rasters(tmp_path):
     profile = {
         "driver": "GTiff",
         "width": 40,
@@ -185,9 +214,82 @@ def test_general_mapping_runs_without_ip_or_stratigraphic_sources(tmp_path):
         values[10:13, 10:13] = -9999
         with rasterio.open(source, "w", **profile) as ds:
             ds.write(values, 1)
-        rasters.append({"path": str(source)})
+        region = (
+            "TIR"
+            if name.startswith("TIR")
+            else "SWIR"
+            if name.startswith("SWIR") or name.startswith(("ASTER_B4_", "ASTER_B6_"))
+            else "VNIR"
+        )
+        quantity = "toa_reflectance" if name.endswith("TOA_Reflectance") else "spectral_index"
+        digest = sha256_file(source)
+        contract = ScientificDatasetContract(
+            family="analytical_spectral_fixture",
+            representation="raster",
+            evidence_kind="derived",
+            quantities=(QuantityDeclaration(name=quantity, unit="1"),),
+            spatial=SpatialDeclaration(
+                processing_crs="EPSG:32646",
+                coordinate_convention="projected easting,northing",
+                horizontal_unit="m",
+                native_resolution=(90.0, 90.0),
+                support_kind="grid",
+            ),
+            quality=QualityDeclaration(
+                validity_fields=("raster_nodata",), support_status="recorded"
+            ),
+            provenance=ScientificProvenance(
+                source_id=digest,
+                source_components=(HashedAsset(name="analytical input", sha256=digest),),
+                payloads=(HashedAsset(name=name, sha256=digest, path=source.name),),
+            ),
+        )
+        contract = bind_spectral_processing(
+            contract,
+            SpectralProcessing(
+                sensor="ASTER analytical fixture",
+                source_product="Constructed physical test fields",
+                output_quantity=quantity,
+                bands=(
+                    SpectralBand(
+                        band_id=name,
+                        region=region,
+                        radiometric_quantity="at_sensor_radiance"
+                        if region == "TIR"
+                        else "toa_reflectance",
+                        source_asset_sha256=digest,
+                        source_record_locator="band:1",
+                        native_resolution_m=90.0,
+                    ),
+                ),
+                stages=(
+                    SpectralStage(
+                        name="calibration",
+                        status="applied",
+                        basis="Explicit independently constructed physical values",
+                    ),
+                    SpectralStage(
+                        name="quality_mask",
+                        status="applied",
+                        basis="Explicit screened gap in fixture",
+                    ),
+                ),
+                method="Analytical geological-mapping fixture",
+            ),
+        )
+        rasters.append(
+            {
+                "path": str(source),
+                "scientific_contract": contract.model_dump(mode="json"),
+                "scientific_contract_sha256": contract.fingerprint(),
+            }
+        )
+    return rasters
+
+
+def test_general_mapping_runs_without_ip_or_stratigraphic_sources(tmp_path, mapping_rasters):
     products, frames, metadata = build_mapping(
-        rasters,
+        mapping_rasters,
         tmp_path / "output",
         aoi=box(500000, 5096400, 503600, 5100000),
         epsg=32646,
@@ -203,3 +305,41 @@ def test_general_mapping_runs_without_ip_or_stratigraphic_sources(tmp_path):
     assert metadata["stratigraphy"]["units"] == []
     with rasterio.open(products[0]["class_path"]) as ds:
         assert ds.read(1, masked=True).mask[10:13, 10:13].all()
+
+
+@pytest.mark.parametrize("mutation", ["legacy", "payload", "quantity", "screening"])
+def test_geological_mapping_requires_verified_shared_spectral_inputs(
+    tmp_path, mapping_rasters, mutation
+):
+    product = mapping_rasters[0]
+    if mutation == "legacy":
+        product.pop("scientific_contract")
+    elif mutation == "payload":
+        path = Path(product["path"])
+        path.write_bytes(path.read_bytes() + b"changed")
+    else:
+        contract = product["scientific_contract"]
+        parameters = json.loads(contract["provenance"]["parameters_json"])
+        processing = parameters["spectral_processing"]
+        if mutation == "quantity":
+            processing["bands"][0]["radiometric_quantity"] = "surface_emissivity"
+        else:
+            next(stage for stage in processing["stages"] if stage["name"] == "quality_mask")[
+                "status"
+            ] = "not_applied"
+        contract["provenance"]["parameters_json"] = json.dumps(parameters)
+        product["scientific_contract_sha256"] = ScientificDatasetContract.model_validate_json(
+            json.dumps(contract)
+        ).fingerprint()
+    with pytest.raises(
+        (ValueError, ScientificPrerequisiteError), match="canonical|spectral|quality"
+    ):
+        build_mapping(
+            mapping_rasters,
+            tmp_path / "out",
+            aoi=box(500000, 5096400, 503600, 5100000),
+            epsg=32646,
+            spec={},
+            resolve=Path,
+            fingerprint=lambda *args: None,
+        )

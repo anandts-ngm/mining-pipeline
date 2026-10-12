@@ -8,7 +8,10 @@ from collections.abc import Sequence
 import numpy as np
 
 from mining_pipeline.core.magnetics.contracts import CampaignSettings
-from mining_pipeline.core.magnetics.solver_resources import solver_resources
+from mining_pipeline.core.magnetics.solver_resources import (
+    admit_sensitivity_memory,
+    solver_resources,
+)
 
 
 def _iterations(settings: CampaignSettings | None, default: int) -> int:
@@ -28,7 +31,7 @@ def _length_scales(settings):
 
 
 def sensitivity_storage(observations: int, parameters: int, settings=None) -> dict:
-    """Keep the sensitivity kernel in memory when it fits the budget, else never store it.
+    """Choose numerical precision from the stable cap, then admit live RAM or disk storage.
 
     SimPEG holds the dense kernel as float32, ``observations x parameters x 4`` bytes, which for
     a vector inversion is three parameters per cell. Its ``forward_only`` storage computes the
@@ -36,10 +39,10 @@ def sensitivity_storage(observations: int, parameters: int, settings=None) -> di
     iteration costs more, but the dense kernel is not retained. Mesh, regularization, optimizer
     and temporary arrays still require memory and are not bounded by this kernel budget.
 
-    The default budget is a share of the installed memory, not of what happens to be free,
-    because the choice must not change between runs: the vector inversion's spherical stage
-    follows a different iteration path when its kernel changes precision, and the same data
-    would otherwise give a slightly different magnetisation model on a busier day.
+    The stable cap determines whether auto retains a float32 kernel or evaluates float64
+    kernels on demand. Live pressure may move a retained kernel from RAM to disk without
+    changing precision; the spherical solver can follow a different iteration path if a
+    change in available memory instead changes its numerical representation.
     """
     from mining_pipeline.core.resource_budget import available_memory_bytes, total_memory_bytes
 
@@ -56,7 +59,7 @@ def sensitivity_storage(observations: int, parameters: int, settings=None) -> di
     storage = ("ram" if kernel <= budget else "forward_only") if requested == "auto" else requested
     if requested == "ram" and kernel > budget:
         raise ValueError("explicit RAM sensitivity kernel exceeds the configured memory budget")
-    return {
+    storage_record = {
         "sensitivity_storage": storage,
         "sensitivity_storage_requested": requested,
         "sensitivity_dtype": "float64" if storage == "forward_only" else "float32",
@@ -71,6 +74,8 @@ def sensitivity_storage(observations: int, parameters: int, settings=None) -> di
             "optimizer, temporary arrays and other process memory."
         ),
     }
+    admit_sensitivity_memory(storage_record, available=available)
+    return storage_record
 
 
 def _optimizer_options(settings, *, vector: bool):
@@ -297,9 +302,9 @@ def _vector_fit(mesh, active, prepared, *, resources, diagnostics, settings, amp
         regularization,
         utils,
     )
-    from simpeg.potential_fields import magnetics
 
     from mining_pipeline.core.magnetics.regularization import TargetMisfitIRLS
+    from mining_pipeline.core.magnetics.sensitivity import TmiVectorSimulation
 
     gc.collect()
     survey, observed = _survey(prepared)
@@ -307,7 +312,7 @@ def _vector_fit(mesh, active, prepared, *, resources, diagnostics, settings, amp
     storage = resources.storage
     identity = maps.IdentityMap(nP=3 * count)
     simulation = resources.track(
-        magnetics.simulation.Simulation3DIntegral(
+        TmiVectorSimulation(
             survey=survey,
             mesh=mesh,
             chiMap=identity,
@@ -452,6 +457,7 @@ def _vector_fit(mesh, active, prepared, *, resources, diagnostics, settings, amp
                     **_optimizer_diagnostics(optimizer, spherical_problem),
                     "history": _history(history),
                 },
+                "sensitivity_diagonal": simulation.sensitivity_diagonal_metadata,
             }
         )
     return vector, predicted, sensitivity

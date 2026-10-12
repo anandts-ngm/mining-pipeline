@@ -43,14 +43,6 @@ def test_normalise_collapses_the_prefix_hyphen_and_nothing_else():
     assert sample_ids.normalise("BK-10RC") == "BK-10RC"
 
 
-def test_combined_register_cells_inherit_the_campaign_prefix():
-    assert sample_ids.split_combined("BK26-280, 280-1SS") == ("BK26-280", "BK26-280-1SS")
-    assert sample_ids.split_combined("BK26-220S; 220-1S") == ("BK26-220S", "BK26-220-1S")
-    # A bare fragment with nothing to inherit from is returned as written, for the caller
-    # to report - not guessed into an id.
-    assert sample_ids.split_combined("280-1SS") == ("280-1SS",)
-
-
 def test_match_status_grades_how_two_ids_relate():
     assert sample_ids.match_status("BK26-180", "BK26-180") == "exact"
     assert sample_ids.match_status("Bk-26-180", "BK26-180") == "normalised"
@@ -60,10 +52,3 @@ def test_match_status_grades_how_two_ids_relate():
     )
     # Without a person-verified alias, a typo stays unmatched - never repaired by loosening.
     assert sample_ids.match_status("BAK26-205RC", "BK26-205RC") == "unmatched"
-
-
-def test_missing_numbers_reports_gaps_over_parseable_ids_only():
-    ids = ["BK26-1SS", "BK26-2SS", "BK26-5SS", "BK26-", "granite"]
-    assert sample_ids.missing_numbers(ids) == (3, 4)
-    assert sample_ids.missing_numbers(["BK26-7SS"]) == ()
-    assert sample_ids.missing_numbers([]) == ()

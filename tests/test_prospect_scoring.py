@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import csv
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -9,30 +8,7 @@ import geopandas as gpd
 import pytest
 from shapely.geometry import LineString, Point, box
 
-from mining_pipeline.core.datasets.fingerprints import sha256_file
-from mining_pipeline.core.execution_policy import ExecutionMode
-from mining_pipeline.core.interpretation.deposit_models import (
-    GeoreferenceAcceptanceBinding,
-    Phase03ScientificHandoff,
-    ScientificRecordBinding,
-    write_phase03_science_record,
-)
-from mining_pipeline.core.interpretation.prospect_scoring import (
-    CriterionScore,
-    Phase04ActivationDecision,
-    Phase04ActivationRole,
-    Phase04AuthoritativeError,
-    ProspectScore,
-    create_phase04_activation_candidate,
-    create_phase04_activation_review,
-    create_phase04_scorecard,
-    load_phase04_result,
-    resolve_phase04_activation,
-    run_phase04_authoritative,
-    verify_phase04_result,
-    write_phase04_record,
-)
-from mining_pipeline.engine.storage.evidence_manifest import (
+from mining_pipeline.core.datasets.evidence import (
     EvidenceExecutionMode,
     EvidenceLifecycleState,
     EvidenceManifestBinding,
@@ -42,26 +18,24 @@ from mining_pipeline.engine.storage.evidence_manifest import (
     EvidenceSourceKind,
     ResolvedEvidence,
 )
-from mining_pipeline.engine.storage.run_storage import ResolvedSourcePhase, SourcePhaseBinding
-from mining_pipeline.engine.storage.storage_roots import StorageRoots
+from mining_pipeline.core.datasets.fingerprints import sha256_file
+from mining_pipeline.core.datasets.run_records import SourcePhaseBinding
+from mining_pipeline.core.interpretation.deposit_models import (
+    GeoreferenceAcceptanceBinding,
+    Phase03ScientificHandoff,
+    ScientificRecordBinding,
+    write_phase03_science_record,
+)
+from mining_pipeline.core.interpretation.prospect_scoring import (
+    CriterionScore,
+    Phase04AuthoritativeError,
+    ProspectScore,
+    create_phase04_scorecard,
+    measure_and_rank_prospects,
+    write_phase04_record,
+)
 
 TARGET_EPSG = 32647
-
-
-def _roots(tmp_path: Path) -> StorageRoots:
-    paths = {
-        name: tmp_path / name for name in ("raw", "workflow", "snapshot", "work", "eval", "publish")
-    }
-    for path in paths.values():
-        path.mkdir()
-    return StorageRoots(
-        raw_root=paths["raw"],
-        workflow_docs_root=paths["workflow"],
-        snapshot_root=paths["snapshot"],
-        work_root=paths["work"],
-        eval_root=paths["eval"],
-        publish_root=paths["publish"],
-    )
 
 
 def _evidence(tmp_path: Path) -> tuple[ResolvedEvidence, ...]:
@@ -252,80 +226,11 @@ def test_positive_score_requires_exact_evidence_identity() -> None:
         )
 
 
-@pytest.mark.parametrize("authority_identity", ["current", "legacy", "unknown"])
-def test_phase04_activation_and_output_path_are_review_bound(
-    tmp_path: Path,
-    monkeypatch,
-    authority_identity: str,
-) -> None:
-    roots = _roots(tmp_path)
-    run_id = "phase04-run"
-    run = roots.run_directory(run_id, create=True)
-    evidence = _evidence(tmp_path / "accepted-evidence")
-    handoff_path = run / "phase03-handoff.json"
-    handoff = _handoff(handoff_path, evidence)
-
-    reference_root = roots.require_eval_root()
-    reference_set = reference_root / "reference.gpkg"
-    calibration = reference_root / "calibration.json"
-    reference_set.write_bytes(b"owner-approved reference bytes")
-    calibration.write_text('{"calibrated":true}\n', encoding="utf-8")
-    candidate = create_phase04_activation_candidate(
-        handoff_path,
-        reference_root=reference_root,
-        reference_set_path=reference_set,
-        calibration_report_path=calibration,
-        limitations=("Calibration applies only to the bound reference set.",),
-    )
-    candidate_path = run / "phase04-activation-candidate.json"
-    if authority_identity != "current":
-        from mining_pipeline.core.methodology import load_phase04_migration_contract
-
-        contract = load_phase04_migration_contract()
-        values = candidate.model_dump(mode="python", exclude={"candidate_id"})
-        values["methodology_authority_sha256"] = (
-            contract.compatible_authority_sha256s[0] if authority_identity == "legacy" else "f" * 64
-        )
-        candidate = type(candidate).create(**values)
-    write_phase04_record(candidate, candidate_path)
-    if authority_identity == "unknown":
-        with pytest.raises(Phase04AuthoritativeError, match="methodology authority changed"):
-            resolve_phase04_activation(
-                candidate_path,
-                handoff_path=handoff_path,
-                reference_root=reference_root,
-                review_paths=(),
-            )
-        return
-    review_paths = []
-    for role, reviewer in (
-        (Phase04ActivationRole.METHODOLOGY_OWNER, "Methodology Owner"),
-        (Phase04ActivationRole.PROJECT_GEOLOGIST, "Project Geologist"),
-    ):
-        review = create_phase04_activation_review(
-            candidate_path,
-            reviewer=reviewer,
-            reviewer_role=role,
-            reviewer_authorization_id=f"authorization-{role.value}",
-            reviewed_at=datetime(2026, 7, 27, 9, 0, tzinfo=UTC),
-            decision=Phase04ActivationDecision.ACCEPTED,
-            rationale="Accepted the exact implementation calibration.",
-        )
-        review_path = run / f"activation-{role.value}.json"
-        write_phase04_record(review, review_path)
-        review_paths.append(review_path)
-    activation = resolve_phase04_activation(
-        candidate_path,
-        handoff_path=handoff_path,
-        reference_root=reference_root,
-        review_paths=tuple(review_paths),
-    )
-    activation_path = run / "phase04-activation.json"
-    write_phase04_record(activation, activation_path)
-
-    prospects_path = run / "reviewed-prospects.gpkg"
-    geo_frame = cast(Any, gpd.GeoDataFrame)
-    geo_frame(
+def _ranking_inputs(tmp_path):
+    evidence = _evidence(tmp_path / "evidence")
+    handoff = _handoff(tmp_path / "historical-handoff.json", evidence)
+    prospects_path = tmp_path / "reviewed-prospects.gpkg"
+    cast(Any, gpd.GeoDataFrame)(
         {"prospect_id": ["P-001", "P-002"]},
         geometry=[box(0, 0, 100, 100), box(110, 0, 210, 100)],
         crs=f"EPSG:{TARGET_EPSG}",
@@ -333,92 +238,63 @@ def test_phase04_activation_and_output_path_are_review_bound(
     scorecard = create_phase04_scorecard(
         prospects_path,
         prospect_layer="reviewed_prospects",
-        reviewer="Project Geologist",
-        reviewer_authorization_id="geologist-authorization",
+        reviewer="Recorded Project Geologist",
+        reviewer_authorization_id="recorded-source-authorization",
         reviewed_at=datetime(2026, 7, 27, 10, 0, tzinfo=UTC),
-        scores=(
-            _score("P-001", handoff, strong=True),
-            _score("P-002", handoff, strong=False),
-        ),
-        limitations=("Scores are human judgments over exact reviewed geometry.",),
+        scores=(_score("P-001", handoff, strong=True), _score("P-002", handoff, strong=False)),
+        limitations=("Scores are attributed judgments over exact reviewed geometry.",),
     )
-    scorecard_path = run / "phase04-scorecard.json"
+    scorecard_path = tmp_path / "scorecard.json"
     write_phase04_record(scorecard, scorecard_path)
+    return {
+        "prospect_path": prospects_path,
+        "prospect_layer": "reviewed_prospects",
+        "scorecard_path": scorecard_path,
+        "evidence": evidence,
+        "target_epsg": TARGET_EPSG,
+        "supporting_record_ids": (handoff.handoff_id, handoff.deposit_model_assessment.record_id),
+    }
 
-    source = ResolvedSourcePhase(
-        binding=handoff.phase03_source,
-        phase_dir=tmp_path / "source-phase03",
-        output_artifacts=(),
-        sealed_files=(),
-        gate_status="blocked",
-        gate_provisional=False,
-        execution_mode=ExecutionMode.SUPPORT_EVIDENCE,
-    )
-    monkeypatch.setattr(
-        "mining_pipeline.core.interpretation.prospect_scoring.resolve_source_phase",
-        lambda *args, **kwargs: source,
-    )
-    monkeypatch.setattr(
-        "mining_pipeline.core.interpretation.prospect_scoring.EvidenceAuthorityResolver.resolve_selected",
-        lambda self, manifest_ids: evidence,
-    )
-    runs_root = tmp_path / "pipeline-runs"
-    evidence_root = tmp_path / "evidence-authority"
-    runs_root.mkdir()
-    evidence_root.mkdir()
 
-    output, result = run_phase04_authoritative(
-        roots=roots,
-        run_id=run_id,
-        runs_root=runs_root,
-        evidence_root=evidence_root,
-        target_epsg=TARGET_EPSG,
-        handoff_path=handoff_path,
-        activation_path=activation_path,
-        activation_candidate_path=candidate_path,
-        activation_reference_root=reference_root,
-        prospect_path=prospects_path,
-        prospect_layer="reviewed_prospects",
-        scorecard_path=scorecard_path,
-        evidence_manifest_ids=("a" * 64,),
-    )
+def test_reviewed_scoring_preserves_measurements_and_attributed_judgments_without_activation(
+    tmp_path,
+):
+    inputs = _ranking_inputs(tmp_path)
+    result = measure_and_rank_prospects(**inputs)
+    assert list(result.ranked.prospect_id) == ["P-001", "P-002"]
+    assert list(result.ranked.total_score) == [75, 55]
+    assert list(result.ranked.prospect_class) == ["A", "B"]
+    first = result.measurements.iloc[0]
+    assert first.area_m2 == pytest.approx(10_000)
+    assert first.perimeter_m == pytest.approx(400)
+    assert first.geology_overlap_area_m2 == pytest.approx(10_000)
+    assert first.structure_overlap_length_m == pytest.approx(100)
+    assert first.occurrence_point_count == 1
+    assert not first["geochemical-anomaly_available"]
+    assert set(result.ranked.reviewer) == {"Recorded Project Geologist"}
+    assert "not proof of mineralization" in result.ranked.iloc[0].limitations
+    assert result.evidence_manifest_bindings[0].manifest_id == "a" * 64
+    assert not list(tmp_path.glob("*activation*"))
 
-    assert result.prospect_count == 2
-    assert dict(result.class_counts) == {"A": 1, "B": 1, "C": 0, "D": 0}
-    with (output / "prospect_measurements.csv").open(encoding="utf-8", newline="") as stream:
-        measurements = list(csv.DictReader(stream))
-    assert measurements[0]["geology_feature_count"] == "1"
-    assert measurements[0]["occurrence_point_count"] == "1"
-    ranked = gpd.read_file(output / "ranked_prospects.gpkg", layer="authoritative_prospects")
-    assert list(ranked["prospect_id"]) == ["P-001", "P-002"]
-    assert list(ranked["total_score"]) == [75, 55]
-    assert load_phase04_result(output / "phase04_authoritative_result.json") == result
 
-    second_output, second = run_phase04_authoritative(
-        roots=roots,
-        run_id=run_id,
-        runs_root=runs_root,
-        evidence_root=evidence_root,
-        target_epsg=TARGET_EPSG,
-        handoff_path=handoff_path,
-        activation_path=activation_path,
-        activation_candidate_path=candidate_path,
-        activation_reference_root=reference_root,
-        prospect_path=prospects_path,
-        prospect_layer="reviewed_prospects",
-        scorecard_path=scorecard_path,
-        evidence_manifest_ids=("a" * 64,),
-    )
-    assert (second_output, second) == (output, result)
+@pytest.mark.parametrize("changed", ["prospect_path", "scorecard_path", "evidence"])
+def test_reviewed_scoring_rejects_changed_selected_bytes(tmp_path, changed):
+    inputs = _ranking_inputs(tmp_path)
+    path = inputs[changed][0].artifact if changed == "evidence" else inputs[changed]
+    path.write_bytes(path.read_bytes() + b"changed")
+    with pytest.raises((Phase04AuthoritativeError, ValueError)):
+        measure_and_rank_prospects(**inputs)
 
-    ranked_path = output / "ranked_prospects.gpkg"
-    ranked_path.write_bytes(ranked_path.read_bytes() + b"changed")
-    with pytest.raises(Phase04AuthoritativeError, match="file bytes changed"):
-        verify_phase04_result(
-            result,
-            result_directory=output,
-            handoff_path=handoff_path,
-            activation_path=activation_path,
-            prospect_path=prospects_path,
-            scorecard_path=scorecard_path,
-        )
+
+def test_reviewed_scoring_requires_explicit_verified_support_records(tmp_path):
+    inputs = _ranking_inputs(tmp_path)
+    inputs["supporting_record_ids"] = ()
+    with pytest.raises(Phase04AuthoritativeError, match="outside the selected inputs"):
+        measure_and_rank_prospects(**inputs)
+
+
+def test_reviewed_scoring_rejects_nonmetric_geographic_measurements(tmp_path):
+    inputs = _ranking_inputs(tmp_path)
+    inputs["target_epsg"] = 4326
+    with pytest.raises(Phase04AuthoritativeError, match="projected metre CRS"):
+        measure_and_rank_prospects(**inputs)

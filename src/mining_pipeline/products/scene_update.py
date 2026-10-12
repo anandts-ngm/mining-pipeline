@@ -3,7 +3,6 @@
 import copy
 import json
 import os
-from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
@@ -55,36 +54,23 @@ def rebase_scene_links(scene: dict, source_parent: Path, output_parent: Path) ->
     for collection in ("bodies", "geology", "nodes", "surfaces", "overlays", "drillholes"):
         for record in result.get(collection, []):
             scene_assets(record)
+            for field in ("image", "rings"):
+                value = record.get(field)
+                if isinstance(value, dict) and isinstance(value.get("scene_asset"), dict):
+                    asset = value["scene_asset"]
+                    for part in asset.get("parts", [asset]):
+                        rebase(part, "path")
     return result
-
-
-class SceneDocument(HTMLParser):
-    def __init__(self, text):
-        super().__init__(convert_charrefs=False)
-        self.text = text
-        self.start = self.end = None
-        self.feed(text)
-        if self.start is None or self.end is None:
-            raise ValueError("page has no embedded scene JSON")
-
-    def character_offset(self):
-        line, column = self.getpos()
-        return sum(len(s) for s in self.text.splitlines(keepends=True)[: line - 1]) + column
-
-    def handle_starttag(self, tag, attrs):
-        if tag == "script" and dict(attrs).get("id") == "scene":
-            if self.start is not None:
-                raise ValueError("multiple scene documents in one page")
-            self.start = self.character_offset() + len(self.get_starttag_text() or "")
-
-    def handle_endtag(self, tag):
-        if tag == "script" and self.start is not None and self.end is None:
-            self.end = self.character_offset()
 
 
 def update_overlays(
     path: Path, overlays: list[dict], *, epsg: int, replace_prefixes: tuple[str, ...] = ()
 ) -> dict:
+    from mining_pipeline.core.datasets.scene_transport import (
+        SceneDocument,
+        scene_asset_dependencies,
+    )
+
     text = path.read_text(encoding="utf8")
     document = SceneDocument(text)
     scene = json.loads(text[document.start : document.end])
@@ -97,6 +83,7 @@ def update_overlays(
         if o.get("source_family") != "pxrf_campaign"
         and not any(o.get("name", "").startswith(p) for p in replace_prefixes)
     ] + overlays
+    scene_asset_dependencies(scene, path.parent)
     content = json.dumps(scene, ensure_ascii=False, allow_nan=False).replace("<", "\\u003c")
     atomic_bytes(path, (text[: document.start] + content + text[document.end :]).encode("utf8"))
     return {

@@ -5,32 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from mining_pipeline.core.datasets.fingerprints import sha256_file
-from mining_pipeline.core.execution_policy import ExecutionMode
-from mining_pipeline.core.interpretation.deposit_models import (
-    DEPOSIT_MODEL_SCORING_CRITERIA,
-    CritiqueConclusion,
-    CritiqueOrigin,
-    DepositModelAssessment,
-    DepositModelCriterionScore,
-    DepositModelEvidenceGroup,
-    EvidenceRelationship,
-    ScientificReviewDecision,
-    create_deposit_model_assessment,
-    create_deposit_model_critique,
-    create_deposit_model_review,
-    load_deposit_model_assessment,
-    load_phase03_scientific_handoff,
-    resolve_phase03_scientific_handoff,
-    write_deposit_model_assessment_workbook,
-    write_phase03_science_record,
-)
-from mining_pipeline.core.spatial.georeference import (
-    GeoreferenceAcceptanceRecord,
-    GeoreferenceFileIdentity,
-    write_georeference_record,
-)
-from mining_pipeline.engine.storage.evidence_manifest import (
+from mining_pipeline.core.datasets.evidence import (
     EvidenceExecutionMode,
     EvidenceLifecycleState,
     EvidenceOrigin,
@@ -39,11 +14,23 @@ from mining_pipeline.engine.storage.evidence_manifest import (
     EvidenceSourceKind,
     ResolvedEvidence,
 )
-from mining_pipeline.engine.storage.run_storage import ResolvedSourcePhase, SourcePhaseBinding
-from mining_pipeline.engine.workflows.boundary_validation import (
-    BoundaryAcceptanceRecord,
-    BoundFileIdentity,
-    write_boundary_authority_record,
+from mining_pipeline.core.datasets.fingerprints import sha256_file
+from mining_pipeline.core.interpretation.deposit_models import (
+    DEPOSIT_MODEL_SCORING_CRITERIA,
+    CritiqueConclusion,
+    CritiqueOrigin,
+    DepositModelAssessment,
+    DepositModelCriterionScore,
+    DepositModelCritique,
+    DepositModelEvidenceGroup,
+    DepositModelReview,
+    EvidenceRelationship,
+    Phase03ScienceError,
+    ScientificReviewDecision,
+    create_deposit_model_assessment,
+    load_deposit_model_assessment,
+    load_supporting_record,
+    write_phase03_science_record,
 )
 
 
@@ -184,8 +171,10 @@ def _model_chain(tmp_path: Path, resolved: tuple[ResolvedEvidence, ...]):
     )
     assessment_path = tmp_path / "assessment.json"
     write_phase03_science_record(assessment, assessment_path)
-    critique = create_deposit_model_critique(
-        assessment_path,
+    critique = DepositModelCritique.create(
+        assessment_id=assessment.assessment_id,
+        assessment_file_sha256=sha256_file(assessment_path),
+        phase03_run_id=assessment.phase03_run_id,
         critic="Independent Critic",
         origin=CritiqueOrigin.HUMAN_INDEPENDENT,
         critic_authorization_id="independent-critic-authorization",
@@ -195,9 +184,12 @@ def _model_chain(tmp_path: Path, resolved: tuple[ResolvedEvidence, ...]):
     )
     critique_path = tmp_path / "critique.json"
     write_phase03_science_record(critique, critique_path)
-    review = create_deposit_model_review(
-        assessment_path,
-        critique_path,
+    review = DepositModelReview.create(
+        assessment_id=assessment.assessment_id,
+        assessment_file_sha256=sha256_file(assessment_path),
+        critique_id=critique.critique_id,
+        critique_file_sha256=sha256_file(critique_path),
+        phase03_run_id=assessment.phase03_run_id,
         reviewer="Project Geologist",
         reviewer_authorization_id="geologist-authorization",
         reviewed_at=datetime(2026, 7, 27, 7, 0, tzinfo=UTC),
@@ -222,28 +214,11 @@ def test_model_chain_separates_proposal_critique_and_geologist_decision(tmp_path
     assert assessment.format_version == "1.1.0"
     assert len(assessment.criterion_scores) == 8
     assert assessment.draft_score == 45
-    workbook_path = tmp_path / "assessment.xlsx"
-    write_deposit_model_assessment_workbook(assessment, workbook_path)
-    import openpyxl
-
-    workbook = openpyxl.load_workbook(workbook_path, read_only=True)
-    assert workbook.sheetnames == [
-        "Assessment",
-        "Criterion Scores",
-        "Evidence Groups",
-        "Gaps and Validation",
-    ]
-    score_sheet = workbook["Criterion Scores"]
-    assert score_sheet.max_row == 10
-    with pytest.raises(ValueError, match="authorization identity"):
-        create_deposit_model_critique(
-            assessment_path,
-            critic="Critic",
-            origin=CritiqueOrigin.HUMAN_INDEPENDENT,
-            critiqued_at=datetime(2026, 7, 27, 6, 0, tzinfo=UTC),
-            conclusion=CritiqueConclusion.SUPPORTED,
-            findings=("No new finding.",),
-        )
+    review_binding = load_supporting_record(review_path, kind="review")
+    assert review_binding.file_sha256 == sha256_file(review_path)
+    assert len(review_binding.record_id) == 64
+    with pytest.raises(Phase03ScienceError, match="invalid"):
+        load_supporting_record(review_path, kind="assessment")
 
 
 def test_legacy_deposit_model_assessment_remains_readable(tmp_path: Path) -> None:
@@ -262,111 +237,6 @@ def test_legacy_deposit_model_assessment_remains_readable(tmp_path: Path) -> Non
     loaded = load_deposit_model_assessment(legacy_path)
     assert loaded.format_version == "1.0.0"
     assert loaded.criterion_scores == ()
-
-
-def test_phase03_handoff_resolves_exact_reviews_and_required_roles(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    resolved = _resolved_evidence(tmp_path)
-    assessment_path, critique_path, review_path = _model_chain(tmp_path, resolved)
-
-    boundary = BoundaryAcceptanceRecord.create(
-        validation_id="1" * 64,
-        validation_file_sha256="2" * 64,
-        processing_run_id="phase01-run",
-        source_artifact=BoundFileIdentity(path="source.kmz", sha256="3" * 64, size_bytes=1),
-        boundary_derivative=BoundFileIdentity(
-            path="boundary.gpkg",
-            sha256="4" * 64,
-            size_bytes=1,
-            layer_name="license_boundary",
-        ),
-        buffer_derivative=BoundFileIdentity(
-            path="buffers.gpkg",
-            sha256="5" * 64,
-            size_bytes=1,
-            layer_name="project_buffers",
-        ),
-        accepted_attestation_ids=("6" * 64, "7" * 64),
-        accepted_at=datetime(2026, 7, 27, 5, 0, tzinfo=UTC),
-    )
-    boundary_path = tmp_path / "boundary-acceptance.json"
-    write_boundary_authority_record(boundary, boundary_path)
-
-    georef = GeoreferenceAcceptanceRecord.create(
-        record_id="8" * 64,
-        record_file_sha256="9" * 64,
-        processing_run_id="phase03-run",
-        source=GeoreferenceFileIdentity(path="scan.tif", sha256="a" * 64, size_bytes=1),
-        derivative=GeoreferenceFileIdentity(
-            path="scan-georef.tif",
-            sha256="b" * 64,
-            size_bytes=1,
-        ),
-        accepted_attestation_ids=("c" * 64, "d" * 64),
-        accepted_at=datetime(2026, 7, 27, 5, 0, tzinfo=UTC),
-    )
-    georef_path = tmp_path / "georef-acceptance.json"
-    write_georeference_record(georef, georef_path)
-
-    binding = SourcePhaseBinding(
-        phase_id="03",
-        source_run_id="phase03-run",
-        source_manifest_sha256="e" * 64,
-        source_phase_sha256="f" * 64,
-    )
-    source = ResolvedSourcePhase(
-        binding=binding,
-        phase_dir=tmp_path / "phase03",
-        output_artifacts=(),
-        sealed_files=(),
-        gate_status="blocked",
-        gate_provisional=False,
-        execution_mode=ExecutionMode.SUPPORT_EVIDENCE,
-    )
-    monkeypatch.setattr(
-        "mining_pipeline.core.interpretation.deposit_models.resolve_source_phase",
-        lambda *args, **kwargs: source,
-    )
-    monkeypatch.setattr(
-        "mining_pipeline.core.interpretation.deposit_models.EvidenceAuthorityResolver.resolve_selected",
-        lambda self, manifest_ids: resolved,
-    )
-    runs_root = tmp_path / "runs"
-    evidence_root = tmp_path / "evidence"
-    runs_root.mkdir()
-    evidence_root.mkdir()
-
-    handoff = resolve_phase03_scientific_handoff(
-        runs_root=runs_root,
-        evidence_root=evidence_root,
-        target_epsg=32647,
-        phase03_run_id="phase03-run",
-        boundary_acceptance_path=boundary_path,
-        georeference_acceptance_paths=(georef_path,),
-        evidence_manifest_ids=("a" * 64,),
-        assessment_path=assessment_path,
-        critique_path=critique_path,
-        review_path=review_path,
-        unresolved_gaps=("Field confirmation",),
-        limitations=("Desktop evidence remains support evidence.",),
-    )
-    output = tmp_path / "phase03-handoff.json"
-    write_phase03_science_record(handoff, output)
-
-    assert load_phase03_scientific_handoff(output) == handoff
-    assert handoff.readiness_ids_resolved == (
-        "METH-READY-004",
-        "METH-READY-005",
-        "METH-READY-006",
-    )
-    assert set(handoff.accepted_evidence_roles) >= {
-        EvidenceRole.GEOLOGY,
-        EvidenceRole.STRUCTURE,
-        EvidenceRole.OCCURRENCE,
-        EvidenceRole.ALTERATION_SUPPORT,
-    }
 
 
 def test_model_assessment_rejects_double_counted_evidence(tmp_path: Path) -> None:

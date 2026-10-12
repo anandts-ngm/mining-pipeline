@@ -4,57 +4,37 @@ from __future__ import annotations
 
 import re
 
+import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.core.ip.contracts import IpInversionSupport, LineInversion
-from mining_pipeline.products.magnetic_atlas_qc import ip_inversion_pages
+from mining_pipeline.products.inversion_figures import ip_inversion_pages
+from tests.helpers.ip import _section
 
 
-def _section(*, slope: float = 0.0, recorded_depth: bool = True):
-    cells = pd.DataFrame(
-        {
-            "along_m": [0.0, 0.0, 100.0, 100.0],
-            "elevation_m": [95.0, 75.0, 95.0 + slope, 75.0 + slope],
-            "depth_m": [5.0, 25.0, 5.0, 25.0],
-            "cell_m": [10.0] * 4,
-            "resistivity_ohm_m": [100.0, 200.0, 100.0, 200.0],
-            "chargeability_mv_v": [1.0, 10.0, 1.0, 10.0],
-        }
-    )
-    if not recorded_depth:
-        cells = cells.drop(columns="depth_m")
-    readings = pd.DataFrame(
-        {
-            "pseudo_x_m": [25.0, 75.0],
-            "pseudo_depth_m": [10.0, 10.0],
-            "rho_a_ohm_m": [100.0, 200.0],
-            "rho_a_predicted_ohm_m": [100.0, 200.0],
-            "dc_normalised_residual": [0.0, 0.0],
-            "m_mv_v": [1.0, 10.0],
-            "m_predicted_mv_v": [1.0, 10.0],
-            "ip_normalised_residual": [0.0, 0.0],
-        }
-    )
-    zones = pd.DataFrame(
-        {
-            "along_from_m": [0.0],
-            "along_to_m": [100.0],
-            "depth_from_m": [10.0],
-            "depth_to_m": [20.0],
-        }
-    )
-    line = LineInversion("L1", "pole-pole", readings, cells, zones, {})
-    stations = pd.DataFrame(
-        {
-            "line_id": ["L1", "L1"],
-            "station_m": [0.0, 100.0],
-            "easting": [500_000.0, 500_100.0],
-            "northing": [5_000_000.0, 5_000_000.0],
-            "elevation_m": [120.0, 120.0 + slope],
-        }
-    )
-    return IpInversionSupport((line,)), stations
+def test_ip_comparison_masks_nonpositive_resistivity_without_changing_measurements(monkeypatch):
+    from mining_pipeline.products import inversion_figures
+
+    support, stations = _section()
+    line = support.lines[0]
+    line.readings["rho_a_ohm_m"] = [-100.0, 100.0]
+    line.readings["rho_a_predicted_ohm_m"] = [0.0, 1000.0]
+    original = line.readings.copy(deep=True)
+    captured = []
+    render = inversion_figures._pseudo_image
+
+    def capture(x, depth, values, ramp, vmin, vmax, dx, dz):
+        captured.append((values.copy(), ramp, vmin, vmax))
+        return render(x, depth, values, ramp, vmin, vmax, dx, dz)
+
+    monkeypatch.setattr(inversion_figures, "_pseudo_image", capture)
+    page = ip_inversion_pages(support, "literal electrical measurements", 1, stations=stations)[0]
+    assert np.isnan(captured[0][0][0]) and np.isnan(captured[1][0][0])
+    assert captured[0][0][1] == 2.0 and captured[1][0][1] == 3.0
+    assert captured[0][1:] == captured[1][1:]
+    assert captured[2][2:] == (-3.0, 3.0)
+    assert "Nonpositive apparent resistivity" in page.content
+    pd.testing.assert_frame_equal(original, line.readings)
 
 
 def _zone_vertices(content: str):

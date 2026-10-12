@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 
 from mining_pipeline.core.interpretation import processed_geophysics
-from mining_pipeline.core.magnetics import corrections
+from mining_pipeline.core.magnetics import base_readers, corrections
 from mining_pipeline.core.magnetics.acquisition import _is_gsm_base_station, discover_campaign
 from mining_pipeline.core.magnetics.contracts import (
     CampaignSettings,
@@ -32,39 +32,11 @@ from mining_pipeline.core.magnetics.ground import (
     utm_zone_epsg,
 )
 from mining_pipeline.engine.workflows.magnetics import process_campaign
+from tests.helpers.magnetics import GSM19W_V7_HEADER, GSM19W_V9_HEADER, GSM_MALFORMED_ROWS
 
 EPSG = 32647
 BASE_FIELD = 58_400.0
 DAY = datetime(2025, 11, 2, tzinfo=UTC)
-
-V7_HEADER = (
-    "\n\n/Gem Systems GSM-19W 1124847 v7.0 12 IX 2011 M ew3fl.v7o\n"
-    "/ID 1 file 01survey.wm  02 XI 25\n"
-    "/\n"
-    "/X Y elevation nT sq cor-nT sat time picket-x picket-y \n"
-    "line  000000\n"
-)
-V9_HEADER = (
-    "\n\n/Gem Systems GSM-19W 5091715 v9.0 3 IV 2024 A ew3fl.v9o\n"
-    "/ID 2 file 01survey.wm  02 XI 25\n"
-    "/UTC\n"
-    "/{zone}\n"
-    "/00000000 0018\n"
-    "/GPS version 2018/Aug/24\n"
-    "/50Hz AC filter\n"
-    "/12.5V\n"
-    "/tune initialize N auto-tune Y 059.1uT\n"
-    "/115200bps\n"
-    "/Easting Northing elevation nT sq cor-nT sat position-type time picket-x picket-y \n"
-    "/line  000004\n"
-)
-# Verbatim shapes seen in the field: a truncated final line, and two records fused by a serial
-# glitch with control bytes between them.
-MALFORMED_ROWS = (
-    " 0567218.89  4938917.10  001781  58394.45 99  000000.0",
-    " 0561699.80  4948536.64  001702  58403.27 99  000000.00`10`R\x02R\x02~C? 0561708.09  "
-    "4947776.23  001706  58391.33 99  000000.0",
-)
 
 
 def _hhmmss(moment: datetime) -> str:
@@ -111,7 +83,7 @@ def _write_walking_file(
         if index == 200:
             rows.extend(malformed)
     path.parent.mkdir(parents=True, exist_ok=True)
-    header = V7_HEADER if firmware == "v7" else V9_HEADER.format(zone=zone)
+    header = GSM19W_V7_HEADER if firmware == "v7" else GSM19W_V9_HEADER.format(zone=zone)
     path.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
     return moment
 
@@ -168,7 +140,7 @@ def ground_only_root(tmp_path: Path) -> Path:
             start=moment,
             northbound=index % 2 == 1,
             firmware="v9" if index == 2 else "v7",
-            malformed=MALFORMED_ROWS if index == 1 else (),
+            malformed=GSM_MALFORMED_ROWS if index == 1 else (),
         )
         ends.append(end)
         moment = end + timedelta(seconds=90)
@@ -219,23 +191,24 @@ def test_both_firmware_headers_and_a_truncated_base_are_recognised(ground_only_r
 
     corrupted = _parse_gsm_walking_file(v7)
     assert corrupted["declared_utm_zone"].eq("").all()
-    assert corrupted.attrs["malformed_rows"] == len(MALFORMED_ROWS)
+    assert corrupted.attrs["malformed_rows"] == len(GSM_MALFORMED_ROWS)
     assert corrupted["timestamp_utc"].is_monotonic_increasing
 
     parsed_base = corrections.parse_base_files((base,))
     assert len(parsed_base) > 100
     assert parsed_base["timestamp_utc"].dt.date.astype(str).eq("2025-11-02").all()
 
-    assert corrections.gsm_header_date("/ID 1 file 01survey.wm  02 XI 25") == DAY
-    assert corrections.gsm_header_date(" file 15survey.b   10 XI 25") == DAY.replace(day=10)
+    assert base_readers.gsm_header_date("/ID 1 file 01survey.wm  02 XI 25") == DAY
+    assert base_readers.gsm_header_date(" file 15survey.b   10 XI 25") == DAY.replace(day=10)
     # Nergui Undur's 2026-09-02 base file: padded survey name, no /ID prefix.
-    assert corrections.gsm_header_date(" file 08      .b   02 IX 26") == datetime(
+    assert base_readers.gsm_header_date(" file 08      .b   02 IX 26") == datetime(
         2026, 9, 2, tzinfo=UTC
     )
     assert (
-        corrections.gsm_header_date("004       .b   0019898 30 VIII 2026 024048.0 000002BC") is None
+        base_readers.gsm_header_date("004       .b   0019898 30 VIII 2026 024048.0 000002BC")
+        is None
     )
-    assert corrections.gsm_header_date("/datum  58545.00") is None
+    assert base_readers.gsm_header_date("/datum  58545.00") is None
     assert (utm_zone_epsg("47T"), utm_zone_epsg("48T"), utm_zone_epsg("33H")) == (
         32647,
         32648,
@@ -268,6 +241,9 @@ def test_discovery_still_rejects_a_root_with_no_survey_at_all(tmp_path):
 
 def test_ground_only_campaign_runs_end_to_end_as_non_scoring(ground_only_root, boundary, tmp_path):
     import geopandas as gpd
+    from pypdf import PdfReader
+
+    from mining_pipeline.products.scientific_report import write_run_report
 
     result = process_campaign(
         source_root=ground_only_root / "01_RAW DATA",
@@ -304,8 +280,7 @@ def test_ground_only_campaign_runs_end_to_end_as_non_scoring(ground_only_root, b
     # 100 m line spacing must stay one grid block, as at Darkhan Suujiin Khudag.
     assert set(lines["block_id"]) == {"GROUND-B01"}
 
-    atlas = next(path for path in result.outputs if path.name.endswith("_Anomaly_Atlas_v01.pdf"))
-    assert atlas.read_bytes().startswith(b"%PDF-1.4") and b"/Subtype /Image" in atlas.read_bytes()
+    assert not any(path.suffix.lower() in {".pdf", ".docx"} for path in result.outputs)
     assert any(path.name.endswith("_Anomaly_Picks_v01.csv") for path in result.outputs)
     picks = gpd.read_file(result.geopackage, layer="magnetic_anomaly_picks")
     assert result.metrics["anomaly_picks"] == len(picks) >= 1
@@ -334,6 +309,21 @@ def test_ground_only_campaign_runs_end_to_end_as_non_scoring(ground_only_root, b
         "ground walking magnetic survey",
         "ground walking magnetic survey",
     ]
+    report = write_run_report(
+        tmp_path / "report.pdf",
+        project_name="Darhan Suujiin Hudag",
+        run_id="ground-only",
+        epsg=EPSG,
+        phases=[],
+        artifacts=[],
+        facts=[manifest],
+        gaps=result.gaps,
+    )
+    text = " ".join(" ".join(page.extract_text() for page in PdfReader(report).pages).split())
+    assert CampaignStatus.PROVISIONAL_NON_SCORING.value in text
+    assert CampaignStage.BASE_CORRECTED.value in text
+    assert "Ground-only campaign" in text
+    assert "2 malformed GSM-19W row(s)" in text
 
 
 def test_identical_rover_export_does_not_reweight_the_field(ground_only_root, boundary, tmp_path):

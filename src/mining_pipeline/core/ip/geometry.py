@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
+from typing import Any, NamedTuple
 
 import numpy as np
 
 POLE_POLE_DEPTH_FRACTION = 0.35
+
+
+def next_power_of_two(value: float, *, minimum: float) -> int:
+    """Cell count for a mesh axis: ``value`` cells rounded up to a power of two."""
+
+    return int(2 ** math.ceil(math.log2(max(value, minimum))))
 
 
 def classify_array(frame) -> str:
@@ -167,3 +175,64 @@ def ip_survey_from(survey):
         else:
             sources.append(ip.sources.Pole(receivers, src.location))
     return ip.Survey(sources)
+
+
+class DrapedReadings(NamedTuple):
+    """Readings and their IP subset as surveys draped on one mesh's active topography."""
+
+    readings: Any
+    survey: Any
+    #: Row of each survey datum in the readings that were supplied.
+    order: np.ndarray
+    ip_readings: Any
+    ip_survey: Any
+    #: Row of each IP datum in ``readings``.
+    ip_indices: np.ndarray
+    geometric_factors: np.ndarray
+    background_rho: float
+    notes: tuple[str, ...]
+
+
+def drape_readings(
+    frame,
+    locations_of: Callable[[Any], dict[str, np.ndarray]],
+    mesh,
+    active,
+    *,
+    factors_of: Callable[[Any], np.ndarray] = geometric_factor,
+) -> DrapedReadings:
+    """Build the DC and IP surveys in simulator row order and the background resistivity.
+
+    ``locations_of`` maps a readings frame to each electrode's model coordinates row by row, so
+    the IP subset is located exactly as its DC rows were.
+    """
+
+    survey, order = build_dc_survey(frame, locations_of(frame))
+    survey.drape_electrodes_on_topography(mesh, active, option="top")
+    frame = frame.iloc[order].reset_index(drop=True)
+    ip_indices = np.flatnonzero(frame["use_ip"].to_numpy(bool))
+    ip_frame = frame.iloc[ip_indices].reset_index(drop=True)
+    ip_dc_survey, ip_order = build_dc_survey(ip_frame, locations_of(ip_frame))
+    if len(ip_frame):
+        ip_dc_survey.drape_electrodes_on_topography(mesh, active, option="top")
+    k = factors_of(frame)
+    rho_a = k * frame["r_ohm"].to_numpy(float)
+    positive = rho_a > 0
+    notes = (
+        ()
+        if positive.all()
+        else (
+            f"{int((~positive).sum())} reading(s) with a negative apparent resistivity kept as measured",
+        )
+    )
+    return DrapedReadings(
+        readings=frame,
+        survey=survey,
+        order=order,
+        ip_readings=ip_frame.iloc[ip_order].reset_index(drop=True),
+        ip_survey=ip_survey_from(ip_dc_survey),
+        ip_indices=ip_indices[ip_order],
+        geometric_factors=k,
+        background_rho=float(np.median(rho_a[positive])) if positive.any() else 100.0,
+        notes=notes,
+    )

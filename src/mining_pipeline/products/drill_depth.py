@@ -8,9 +8,7 @@ import numpy as np
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 
 
-def write_section(
-    output, hole, profile, *, reported_depth_m=None, intersections=(), photo_intervals=(), notes=()
-):
+def write_section(output, hole, profile, *, reported_depth_m=None, intersections=(), notes=()):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
@@ -56,15 +54,6 @@ def write_section(
             zorder=5,
             label=f"Reported {reported_depth_m:g} m on planned path",
         )
-    for row in photo_intervals:
-        md = [row["from_m"], row["to_m"]]
-        ax.plot(
-            np.interp(md, profile.downhole_m, x),
-            np.interp(md, profile.downhole_m, z),
-            color="#edb644",
-            linewidth=7,
-            label=f"Photo draft {md[0]:g}–{md[1]:g} m MD",
-        )
     ax.set_aspect("equal", adjustable="datalim")
     ax.set_xlabel("Horizontal distance from collar (m)")
     ax.set_ylabel("Elevation in planning reference (m)")
@@ -96,7 +85,6 @@ def write_section(
         panel.legend(fontsize=7, loc="best")
     fig.suptitle(f"{hole['id']} · terrain and trajectory inspection", fontsize=14)
     fig.savefig(output / "Drill_Depth_Section.png", dpi=160)
-    fig.savefig(output / "Drill_Depth_Section.pdf")
     plt.close(fig)
     note_html = "".join(f"<p>{escape(str(note))}</p>" for note in notes)
     atomic_bytes(
@@ -105,5 +93,5 @@ def write_section(
 <style>body{{font:16px/1.6 system-ui;background:#101820;color:#e6edf3;max-width:1200px;margin:25px auto;padding:20px}}img{{width:100%}}a{{color:#7dc5ed}}</style>
 <h1>{escape(hole["id"])} · terrain and depth</h1>{note_html}<img src="Drill_Depth_Section.png" alt="True-scale drill section and depth comparison">
 <p>Model response intervals are existing predictions along the trajectory; the figure does not show the full body cross-section or measured mineral grades.</p>
-<p><a href="Drill_Depth_Profile.csv">Depth calculations</a> · <a href="Drill_Depth_Audit.json">Elevation and source record</a> · <a href="Drill_Depth_Section.pdf">Printable section</a></p></html>""".encode(),
+<p><a href="Drill_Depth_Profile.csv">Depth calculations</a> · <a href="Drill_Depth_Audit.json">Elevation and source record</a></p></html>""".encode(),
     )

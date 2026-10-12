@@ -7,132 +7,175 @@ import math
 import os
 import tempfile
 import warnings
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
 from mining_pipeline.core.magnetics.contracts import TARGET_COVERAGE_FIELDS
+from mining_pipeline.core.magnetics.interpretation import PREDICTION_SURFACE_CAVEAT
 from mining_pipeline.core.spatial import raster_writers, vector_io
-from mining_pipeline.products import magnetic_maps, pdf_map, qgis_project, report_docx
+from mining_pipeline.products import color_ramps, magnetic_maps, qgis_project
 
 
-def write_rasters(output_dir, prefix, epsg, grids, transform, state, settings):
+@dataclass(frozen=True)
+class TrialProducts:
+    """Diagnostic trial data retain their WMM basis and original delivery schemas."""
+
+    observations: Any
+    lines: Any
+    readiness: Any
+    grids: Any
+    wmm: Any
+    settings: Any
+    gaps: Any
+    crossovers: Any
+    dem_note: str = ""
+    rtp_field_basis: Any = ()
+
+
+_TRIAL_RASTER_NAMES = {
+    "tmi_residual": "TMI_Residual_WMM_Removed_10m",
+    "reduced_to_pole": "RTP_Induced_Magnetization_Assumption_10m",
+    "total_gradient_amplitude": "TMI_Total_Gradient_Amplitude_10m",
+    "tilt_angle": "TMI_Tilt_Angle_Degrees_10m",
+}
+
+
+def _write_grid(destination, epsg, values, transform, tags):
     import rasterio
 
+    array = np.flipud(np.asarray(values)).astype("float32")
+    array[~np.isfinite(array)] = -9999.0
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
+        plain = Path(temporary) / "plain.tif"
+        with rasterio.open(
+            plain,
+            "w",
+            driver="GTiff",
+            width=array.shape[1],
+            height=array.shape[0],
+            count=1,
+            dtype="float32",
+            crs=f"EPSG:{epsg}",
+            transform=transform,
+            nodata=-9999.0,
+        ) as dataset:
+            dataset.write(array, 1)
+            dataset.update_tags(**tags)
+        destination.unlink(missing_ok=True)
+        raster_writers.write_cog(
+            plain,
+            destination,
+            compress="DEFLATE",
+            predictor="3",
+            overview_resampling="AVERAGE",
+        )
+    return destination
+
+
+def write_rasters(output_dir, prefix, epsg, grids, transform, state, settings, *, trial=None):
     outputs = []
-    for name, values in grids.items():
-        destination = output_dir / f"{prefix}_Phase11_Magnetic_{name}_v01.tif"
-        array = np.flipud(np.asarray(values)).astype("float32")
-        array[~np.isfinite(array)] = -9999.0
-        with tempfile.TemporaryDirectory(dir=output_dir) as temporary:
-            plain = Path(temporary) / "plain.tif"
-            with rasterio.open(
-                plain,
-                "w",
-                driver="GTiff",
-                width=array.shape[1],
-                height=array.shape[0],
-                count=1,
-                dtype="float32",
-                crs=f"EPSG:{epsg}",
-                transform=transform,
-                nodata=-9999.0,
-            ) as dataset:
-                dataset.write(array, 1)
-                units = _magnetic_grid_units(name)
-                dataset.update_tags(
-                    campaign_status=state.status.value,
-                    processing_stage=state.stage.value,
-                    target_scoring_allowed=str(state.status.value == "PRODUCTION").lower(),
-                    grid_method="Harmonica EquivalentSources",
-                    grid_spacing_m=str(settings.grid_spacing_m),
-                    igrf_model="IGRF-14",
-                    units=units,
-                    prediction_surface="constant elevation",
-                    prediction_height_m=str(state.metrics.get("prediction_height_m", "")),
-                    vertical_derivative_direction=(
-                        "upward-positive" if name == "first_vertical_derivative" else ""
-                    ),
-                    dem_vertical_offset_m=str(state.metrics.get("dem_vertical_offset_m", 0.0)),
+    for name in _TRIAL_RASTER_NAMES if trial is not None else grids:
+        if trial is not None:
+            wmm = trial.wmm
+            tags = {
+                "status": "PROVISIONAL_NON_SCORING",
+                "target_scoring_allowed": "false",
+                "diurnal_corrected": "false",
+                "heading_compensated": "false",
+                "levelled": "false",
+                "grid_method": "Harmonica EquivalentSources",
+                "grid_spacing_m": str(trial.settings.grid_spacing_m),
+                "prediction_surface_caveat": PREDICTION_SURFACE_CAVEAT,
+                "wmm_date": wmm.date,
+                "wmm_total_nt": f"{wmm.total_nt:.6f}",
+                "wmm_declination_deg": f"{wmm.declination_deg:.8f}",
+                "wmm_declination_reference": "geographic north",
+                "wmm_inclination_deg": f"{wmm.inclination_deg:.8f}",
+            }
+            family, raster_name = "Phase10_Magnetic_Trial", _TRIAL_RASTER_NAMES[name]
+            if name == "reduced_to_pole" and trial.rtp_field_basis:
+                tags.update(
+                    declination_reference="projected grid north",
+                    rtp_field_basis=json.dumps(trial.rtp_field_basis, sort_keys=True),
                 )
-                if name == "reduced_to_pole" and state.metrics.get("rtp_field_basis"):
-                    dataset.update_tags(
-                        declination_reference="projected grid north",
-                        rtp_field_basis=state.metrics["rtp_field_basis"],
-                        induced_magnetization_supported=str(
-                            state.metrics.get("rtp_assumption_supported", False)
-                        ).lower(),
-                    )
-            destination.unlink(missing_ok=True)
-            raster_writers.write_cog(
-                plain,
-                destination,
-                compress="DEFLATE",
-                predictor="3",
-                overview_resampling="AVERAGE",
+        else:
+            family, raster_name = "Phase11_Magnetic", name
+            tags = {
+                "campaign_status": state.status.value,
+                "processing_stage": state.stage.value,
+                "target_scoring_allowed": str(state.status.value == "PRODUCTION").lower(),
+                "grid_method": "Harmonica EquivalentSources",
+                "grid_spacing_m": str(settings.grid_spacing_m),
+                "igrf_model": "IGRF-14",
+                "units": _magnetic_grid_units(name),
+                "prediction_surface": "constant elevation",
+                "prediction_height_m": str(state.metrics.get("prediction_height_m", "")),
+                "prediction_surface_caveat": PREDICTION_SURFACE_CAVEAT,
+                "vertical_derivative_direction": "upward-positive"
+                if name == "first_vertical_derivative"
+                else "",
+                "dem_vertical_offset_m": str(state.metrics.get("dem_vertical_offset_m", 0.0)),
+            }
+            if name == "reduced_to_pole" and state.metrics.get("rtp_field_basis"):
+                tags.update(
+                    declination_reference="projected grid north",
+                    rtp_field_basis=state.metrics["rtp_field_basis"],
+                    induced_magnetization_supported=str(
+                        state.metrics.get("rtp_assumption_supported", False)
+                    ).lower(),
+                )
+        outputs.append(
+            _write_grid(
+                output_dir / f"{prefix}_{family}_{raster_name}_v01.tif",
+                epsg,
+                grids[name],
+                transform,
+                tags,
             )
-        outputs.append(destination)
+        )
     return tuple(outputs)
 
 
 def write_ground_rasters(output_dir, prefix, epsg, ground, settings):
-    import rasterio
-
     outputs = []
     for name, values in ground.grids.items():
-        destination = output_dir / f"{prefix}_Phase11_Ground_Magnetic_{name}_v01.tif"
-        array = np.flipud(np.asarray(values)).astype("float32")
-        array[~np.isfinite(array)] = -9999.0
-        with tempfile.TemporaryDirectory(dir=output_dir) as temporary:
-            plain = Path(temporary) / "plain.tif"
-            with rasterio.open(
-                plain,
-                "w",
-                driver="GTiff",
-                width=array.shape[1],
-                height=array.shape[0],
-                count=1,
-                dtype="float32",
-                crs=f"EPSG:{epsg}",
-                transform=ground.transform,
-                nodata=-9999.0,
-            ) as dataset:
-                dataset.write(array, 1)
-                units = _magnetic_grid_units(name)
-                dataset.update_tags(
-                    campaign_status="PROVISIONAL_NON_SCORING",
-                    processing_stage=str(ground.metrics["stage"]),
-                    base_coverage_fraction=str(ground.metrics["base_coverage_fraction"]),
-                    target_scoring_allowed="false",
-                    evidence_family="ground_gsm19w_campaign",
-                    grid_method="Harmonica EquivalentSources",
-                    grid_spacing_m=str(settings.grid_spacing_m),
-                    igrf_model="IGRF-14",
-                    units=units,
-                    prediction_surface="constant elevation",
-                    prediction_height_m=str(ground.metrics.get("grid_prediction_height_m", "")),
-                    vertical_derivative_direction=(
-                        "upward-positive" if name == "first_vertical_derivative" else ""
-                    ),
-                )
-                if name == "reduced_to_pole" and ground.metrics.get("grid_rtp_field_basis"):
-                    dataset.update_tags(
-                        declination_reference="projected grid north",
-                        rtp_field_basis=ground.metrics["grid_rtp_field_basis"],
-                        induced_magnetization_supported=str(
-                            ground.metrics.get("grid_rtp_assumption_supported", False)
-                        ).lower(),
-                    )
-            destination.unlink(missing_ok=True)
-            raster_writers.write_cog(
-                plain,
-                destination,
-                compress="DEFLATE",
-                predictor="3",
-                overview_resampling="AVERAGE",
+        tags = {
+            "campaign_status": "PROVISIONAL_NON_SCORING",
+            "processing_stage": str(ground.metrics["stage"]),
+            "base_coverage_fraction": str(ground.metrics["base_coverage_fraction"]),
+            "target_scoring_allowed": "false",
+            "evidence_family": "ground_gsm19w_campaign",
+            "grid_method": "Harmonica EquivalentSources",
+            "grid_spacing_m": str(settings.grid_spacing_m),
+            "igrf_model": "IGRF-14",
+            "units": _magnetic_grid_units(name),
+            "prediction_surface": "constant elevation",
+            "prediction_height_m": str(ground.metrics.get("grid_prediction_height_m", "")),
+            "prediction_surface_caveat": PREDICTION_SURFACE_CAVEAT,
+            "vertical_derivative_direction": "upward-positive"
+            if name == "first_vertical_derivative"
+            else "",
+        }
+        if name == "reduced_to_pole" and ground.metrics.get("grid_rtp_field_basis"):
+            tags.update(
+                declination_reference="projected grid north",
+                rtp_field_basis=ground.metrics["grid_rtp_field_basis"],
+                induced_magnetization_supported=str(
+                    ground.metrics.get("grid_rtp_assumption_supported", False)
+                ).lower(),
             )
-        outputs.append(destination)
+        outputs.append(
+            _write_grid(
+                output_dir / f"{prefix}_Phase11_Ground_Magnetic_{name}_v01.tif",
+                epsg,
+                values,
+                ground.transform,
+                tags,
+            )
+        )
     return tuple(outputs)
 
 
@@ -159,10 +202,13 @@ def write_geopackage(
     ground=None,
     anomalies=None,
     target_coverage_evidence=None,
+    *,
+    trial=None,
 ):
     import pandas as pd
 
-    path = output_dir / f"{prefix}_Phase11_Magnetic_Campaign_Data_v01.gpkg"
+    family = "Phase10_Magnetic_Trial" if trial is not None else "Phase11_Magnetic_Campaign"
+    path = output_dir / f"{prefix}_{family}_Data_v01.gpkg"
     path.unlink(missing_ok=True)
     with warnings.catch_warnings():
         warnings.filterwarnings(
@@ -170,40 +216,59 @@ def write_geopackage(
             message="You will likely lose important projection information.*",
             category=UserWarning,
         )
+        names = (
+            (
+                "production_observations",
+                "production_lines",
+                "qualitative_coverage",
+                "qa_tie_flight",
+                "crossover_qa",
+            )
+            if trial is not None
+            else (
+                "magnetic_observations_10hz",
+                "flight_lines",
+                "survey_coverage",
+                "tie_lines",
+                "crossovers",
+            )
+        )
         vector_io.write_layer(
-            _case_insensitive_unique(observations),
+            observations if trial is not None else _case_insensitive_unique(observations),
             path,
-            "magnetic_observations_10hz",
+            names[0],
         )
-        vector_io.write_layer(lines, path, "flight_lines")
-        vector_io.write_layer(coverage, path, "survey_coverage")
-        if not gaps.empty:
-            vector_io.write_layer(gaps, path, "coverage_gaps")
-        if not ties.empty:
-            vector_io.write_layer(ties, path, "tie_lines")
-        if not crossovers.empty:
-            vector_io.write_layer(crossovers, path, "crossovers")
+        vector_io.write_layer(lines, path, names[1])
+        vector_io.write_layer(coverage, path, names[2])
+        for frame, name in ((gaps, "coverage_gaps"), (ties, names[3]), (crossovers, names[4])):
+            if not frame.empty:
+                vector_io.write_layer(frame, path, name)
         vector_io.write_attribute_table(pd.DataFrame(provenance), path, "source_provenance")
-        vector_io.write_attribute_table(
-            pd.DataFrame([{"check": key, "passed": value} for key, value in state.checks.items()]),
-            path,
-            "processing_checks",
-        )
-        vector_io.write_attribute_table(
-            pd.DataFrame(
-                [
-                    {
-                        "target_id": target_id,
-                        **(target_coverage_evidence or {}).get(target_id, {}),
-                        "interpreted_coverage": covered,
-                    }
-                    for target_id, covered in target_coverage.items()
-                ],
-                columns=["target_id", *TARGET_COVERAGE_FIELDS],
-            ),
-            path,
-            "target_coverage",
-        )
+        if trial is not None:
+            vector_io.write_attribute_table(trial.readiness, path, "inversion_readiness")
+        else:
+            vector_io.write_attribute_table(
+                pd.DataFrame(
+                    [{"check": key, "passed": value} for key, value in state.checks.items()]
+                ),
+                path,
+                "processing_checks",
+            )
+            vector_io.write_attribute_table(
+                pd.DataFrame(
+                    [
+                        {
+                            "target_id": target_id,
+                            **(target_coverage_evidence or {}).get(target_id, {}),
+                            "interpreted_coverage": covered,
+                        }
+                        for target_id, covered in target_coverage.items()
+                    ],
+                    columns=["target_id", *TARGET_COVERAGE_FIELDS],
+                ),
+                path,
+                "target_coverage",
+            )
         if ground is not None:
             vector_io.write_layer(
                 _case_insensitive_unique(ground.observations),
@@ -339,10 +404,13 @@ def _case_insensitive_unique(frame):
     return frame.drop(columns=dropped)
 
 
-def write_workbook(output_dir, prefix, state, lines, crossovers, cv_rows, provenance, ground=None):
+def write_workbook(
+    output_dir, prefix, state, lines, crossovers, cv_rows, provenance, ground=None, *, trial=None
+):
     import pandas as pd
 
-    path = output_dir / f"{prefix}_Phase11_Magnetic_QAQC_v01.xlsx"
+    family = "Phase10_Magnetic_Trial" if trial is not None else "Phase11_Magnetic"
+    path = output_dir / f"{prefix}_{family}_QAQC_v01.xlsx"
     summary = [
         {"metric": "campaign_status", "value": state.status.value},
         {"metric": "processing_stage", "value": state.stage.value},
@@ -359,7 +427,11 @@ def write_workbook(output_dir, prefix, state, lines, crossovers, cv_rows, proven
         "source_provenance": pd.DataFrame(provenance),
         "data_gaps": pd.DataFrame({"data_gap": state.gaps}),
     }
-    for column in (name for name in tables["crossovers"] if name.endswith("_utc")):
+    if trial is not None:
+        tables = _trial_workbook_tables(trial, lines, provenance)
+    for column in (
+        name for name in tables["crossovers"] if isinstance(name, str) and name.endswith("_utc")
+    ):
         tables["crossovers"][column] = tables["crossovers"][column].astype(str)
     if ground is not None:
         tables.update(
@@ -374,8 +446,59 @@ def write_workbook(output_dir, prefix, state, lines, crossovers, cv_rows, proven
     with pd.ExcelWriter(path, engine="openpyxl") as workbook:
         for sheet_name, frame in tables.items():
             frame.to_excel(workbook, sheet_name=sheet_name, index=False)
-        _style_qaqc_workbook(workbook, tables)
+        if trial is None:
+            _style_qaqc_workbook(workbook, tables)
     return path
+
+
+def _trial_workbook_tables(trial, lines, provenance):
+    import pandas as pd
+
+    observations, crossovers = trial.observations, trial.crossovers
+    wmm, settings, grids = trial.wmm, trial.settings, trial.grids
+    residuals = crossovers["residual_nt"] if not crossovers.empty else pd.Series(dtype=float)
+    summary = pd.DataFrame(
+        [
+            ("status", "PROVISIONAL_NON_SCORING"),
+            ("target_scoring_allowed", False),
+            ("inversion_ready", False),
+            ("production_lines", len(lines)),
+            ("production_observations_10hz", len(observations)),
+            ("invalid_production_observations", 0),
+            ("crossover_count", len(crossovers)),
+            (
+                "crossover_rmse_nt",
+                float(np.sqrt(np.mean(np.square(residuals)))) if len(residuals) else np.nan,
+            ),
+            ("crossover_max_abs_nt", float(residuals.abs().max()) if len(residuals) else np.nan),
+            ("median_agl_m", float(observations["agl_m"].median())),
+            ("wmm_total_nt", wmm.total_nt),
+            ("wmm_declination_deg", wmm.declination_deg),
+            ("wmm_inclination_deg", wmm.inclination_deg),
+            ("grid_spacing_m", settings.grid_spacing_m),
+        ],
+        columns=["metric", "value"],
+    )
+    raster_rows = []
+    for name, array in grids.items():
+        finite = array[np.isfinite(array)]
+        raster_rows.append(
+            {
+                "product": name,
+                "valid_cells": finite.size,
+                "minimum": float(finite.min()),
+                "median": float(np.median(finite)),
+                "maximum": float(finite.max()),
+            }
+        )
+    return {
+        "summary": summary,
+        "production_lines": lines.drop(columns="geometry"),
+        "crossovers": crossovers.drop(columns="geometry"),
+        "source_provenance": pd.DataFrame(provenance),
+        "inversion_readiness": trial.readiness,
+        "raster_statistics": pd.DataFrame(raster_rows),
+    }
 
 
 def _style_qaqc_workbook(workbook, tables):
@@ -490,194 +613,91 @@ def _style_qaqc_workbook(workbook, tables):
             )
 
 
-def write_report(output_dir, project_name, prefix, run_id, state, ground=None):
-    metrics = _report_metrics(
-        state.metrics,
-        (
-            "resolved_input_files",
-            "airborne_source_files",
-            "airborne_sources_with_production_lines",
-            "airborne_sources_without_production_lines",
-            "production_lines",
-            "acquisition_paths",
-            "survey_selection",
-            "observations_total",
-            "point_survey_retained_observations",
-            "survey_axes_deg",
-            "outside_licence_removed",
-            "below_minimum_terrain_clearance_removed",
-            "terrain_clearance_basis",
-            "merged_inferred_beyond_m",
-            "merged_support_distance_basis",
-            "median_agl_m",
-            "base_coverage_fraction",
-            "base_corrected_observations",
-            "base_uncorrected_observations",
-            "levelled",
-            "lolo_rmse_nt",
-            "prediction_height_m",
-            "grid_spacing_m",
-            "inversion_mode",
-            "regional_observations",
-            "regional_active_cells",
-            "regional_base_cell_m",
-            "regional_scalar_rmse_nt",
-            "regional_mvi_rmse_nt",
-            "provisional_inversion_uncertainty_floor_nt",
-        ),
-    )
-    checks = tuple((key, "PASS" if value else "OPEN") for key, value in state.checks.items())
-    sections = [
-        report_docx.Section(
-            "Airborne processing result",
-            (report_docx.Table(header=("Metric", "Value"), rows=metrics),),
-        ),
-        report_docx.Section(
-            "Gates",
-            (report_docx.Table(header=("Check", "Result"), rows=checks),),
-        ),
-        report_docx.Section(
-            "Open data gaps",
-            (
-                report_docx.Bullets(tuple(state.gaps))
-                if state.gaps
-                else report_docx.Paragraph("No processing data gaps remain."),
-            ),
-        ),
-    ]
-    if ground is not None:
-        ground_metrics = _report_metrics(
-            ground.metrics,
-            (
-                "source_records",
-                "signal_quality_99_records",
-                "satellite_quality_records",
-                "spike_free_records",
-                "retained_line_observations",
-                "reconstructed_lines",
-                "outside_licence_removed",
-                "coverage_area_ha",
-                "instrument_correction_offset_nt",
-                "instrument_correction_residual_rmse_nt",
-                "base_coverage_fraction",
-                "base_noise_nt",
-                "grid_lolo_rmse_nt",
-                "grid_prediction_height_m",
-                "grid_grid_spacing_m",
-            ),
-        )
-        sections.append(
-            report_docx.Section(
-                "Ground GSM-19W campaign",
-                (
-                    report_docx.Table(header=("Metric", "Value"), rows=ground_metrics),
-                    report_docx.Bullets(tuple(ground.gaps)),
-                ),
-            )
-        )
-    sections.append(
-        report_docx.Section(
-            "Interpretation boundary",
-            (
-                report_docx.Paragraph(
-                    "Magnetic products map magnetization contrasts, not grade or commodity. "
-                    "Depth and susceptibility models are non-unique and require geological, "
-                    "geochemical and petrophysical constraints."
-                ),
-            ),
-        )
-    )
-    report = report_docx.Report(
-        title="Phase 11 Magnetic Campaign",
-        subtitle=(
-            f"Project: {project_name}",
-            f"Run: {run_id}",
-            f"Status: {state.status.value} / stage {state.stage.value}",
-        ),
-        sections=tuple(sections),
-    )
-    return report_docx.write_report(
-        report,
-        output_dir / f"{prefix}_Phase11_Magnetic_Processing_Report_v01.docx",
+def _qgis_raster_layer(project_path, raster, *, role, group, visible):
+    """One grid in the ramp of its quantity's ``role``, on the shared display stretch."""
+
+    import rasterio
+
+    with rasterio.open(raster) as dataset:
+        lower, upper = _band_limits(dataset, 1, role)
+    return qgis_project.QgzLayer(
+        raster.stem.replace("_", " "),
+        os.path.relpath(raster, project_path.parent).replace("\\", "/"),
+        "Raster",
+        provider="gdal",
+        raster_style=qgis_project.pseudocolor_style(lower, upper, ramp=color_ramps.ROLES[role]),
+        group=group,
+        visible=visible,
+        read_only=True,
     )
 
 
-def _report_metrics(metrics, keys):
-    return tuple((str(key), _report_metric_value(metrics[key])) for key in keys if key in metrics)
+#: Campaign grids holding unsigned magnitudes. Every other field grid (residual, reduced to pole,
+#: derivatives, tilt, upward continuations) is a signed anomaly about zero.
+_MAGNITUDE_GRIDS = ("gradient", "analytic_signal")
 
 
-def _report_metric_value(value):
-    if isinstance(value, bool):
-        return "TRUE" if value else "FALSE"
-    if isinstance(value, int):
-        return f"{value:,}"
-    if isinstance(value, float):
-        if not np.isfinite(value):
-            return "N/A"
-        return f"{value:,.3f}".rstrip("0").rstrip(".")
-    return str(value)
+def _grid_role(raster: Path) -> str:
+    name = raster.name.casefold()
+    return "magnitude" if any(kind in name for kind in _MAGNITUDE_GRIDS) else "signed"
 
 
-def write_map(
-    output_dir,
-    project_name,
-    prefix,
-    run_id,
-    boundary,
-    lines,
-    coverage,
-    ties,
-    epsg,
-    status,
-    ground=None,
-):
-    layers = [
-        pdf_map.MapLayer(
-            "Licence boundary",
-            tuple(boundary.geometry),
-            stroke=(0.75, 0.05, 0.05),
-            dashed=True,
-        ),
-        pdf_map.MapLayer(
-            "Magnetic coverage",
-            tuple(coverage.geometry),
-            stroke=(0.0, 0.25, 0.85),
-            line_width=1.4,
-        ),
-        pdf_map.MapLayer("Production lines", tuple(lines.geometry), stroke=(0.05, 0.15, 0.45)),
-    ]
-    if not ties.empty:
+def _merged_support_qgis_layers(project_path: Path, output_dir, prefix: str) -> list:
+    """The merged field's interpolated-cell mask (ticked) and distance-to-reading grid."""
+
+    mask, distance = magnetic_maps.merged_support_paths(output_dir, prefix)
+    layers = []
+    if mask.is_file():
         layers.append(
-            pdf_map.MapLayer(
-                "Tie lines", tuple(ties.geometry), stroke=(0.55, 0.15, 0.65), dashed=True
+            qgis_project.QgzLayer(
+                "Merged field: interpolated, not measured",
+                os.path.relpath(mask, Path(project_path).parent).replace("\\", "/"),
+                "Raster",
+                provider="gdal",
+                raster_style=qgis_project.RasterStyle(
+                    kind="pseudocolor",
+                    minimum=0.0,
+                    maximum=1.0,
+                    ramp=((0.0, "#5d6d7e"), (1.0, "#5d6d7e")),
+                    opacity=0.45,
+                ),
+                group="Merged field support",
+                visible=True,
+                read_only=True,
             )
         )
-    if ground is not None:
-        layers.extend(
-            (
-                pdf_map.MapLayer(
-                    "Ground magnetic coverage",
-                    tuple(ground.coverage.geometry),
-                    stroke=(0.05, 0.50, 0.20),
-                    line_width=1.2,
+    if distance.is_file():
+        layers.append(
+            replace(
+                _qgis_raster_layer(
+                    Path(project_path),
+                    distance,
+                    role="magnitude",
+                    group="Merged field support",
+                    visible=False,
                 ),
-                pdf_map.MapLayer(
-                    "Ground magnetic lines",
-                    tuple(ground.lines.geometry),
-                    stroke=(0.05, 0.35, 0.15),
-                ),
+                name="Merged field: distance to nearest reading (m)",
             )
         )
-    return pdf_map.write_map_pdf(
-        output_dir / f"{prefix}_Phase11_Magnetic_Coverage_v01.pdf",
-        title="Phase 11 Magnetic Campaign",
-        subtitle=project_name,
-        crs_label=f"EPSG:{epsg}",
-        run_id=run_id,
-        layers=tuple(layers),
-        notes=(f"Campaign status: {status.value}.",),
-        footer="Interpret with geology, geochemistry and follow-up electrical methods.",
-        clip_boundary=tuple(boundary.geometry),
+    return layers
+
+
+def qgis_trial_raster_layers(project_path: Path, directory: Path) -> list[qgis_project.QgzLayer]:
+    return [
+        _trial_raster_layer(Path(project_path), raster, "Provisional magnetic trial")
+        for raster in sorted(Path(directory).glob("*.tif"), reverse=True)
+    ]
+
+
+def _trial_raster_layer(project_path: Path, raster: Path, group: str) -> qgis_project.QgzLayer:
+    """A trial grid, styled the same in the trial's own project and in the Phase 10 project."""
+
+    return _qgis_raster_layer(
+        project_path,
+        raster,
+        role="magnitude" if "Gradient" in raster.name else "signed",
+        group=group,
+        visible="TMI_Residual" in raster.name,
     )
 
 
@@ -694,6 +714,8 @@ def write_qgis(
     dem_path=None,
     dem_vertical_offset_m: float = 0.0,
     context=None,
+    *,
+    trial=None,
 ):
     """Write the layered QGIS project for a campaign folder.
 
@@ -703,6 +725,19 @@ def write_qgis(
     ``context`` is the registered imagery and geology the atlas already draws, added as layers
     beneath the magnetics so the anomalies can be read against satellite, alteration and mapping.
     """
+
+    if trial is not None:
+        path = output_dir / f"{prefix}_Phase10_Magnetic_Trial.qgz"
+        layers, extent = qgis_project.layers_from_geopackages(path, ((gpkg, "Magnetic QA"),))
+        for raster in reversed(rasters):
+            layers.insert(0, _trial_raster_layer(path, raster, "Provisional magnetic rasters"))
+        return qgis_project.write_layered_qgz(
+            path,
+            epsg=epsg,
+            title=f"{project_name} Phase 10 Magnetic Trial",
+            layers=layers,
+            initial_extent=extent,
+        )
 
     import rasterio
 
@@ -819,40 +854,22 @@ def write_qgis(
         layers.extend(_ip_3d_qgis_layers(path, output_dir, prefix))
     inversion_rasters = tuple(item for item in inversion_outputs if item.suffix == ".tif")
     for raster in reversed((*rasters, *inversion_rasters)):
-        with rasterio.open(raster) as dataset:
-            values = dataset.read(1, masked=True).compressed()
-        lower, upper = np.percentile(values, (2, 98)) if values.size else (0.0, 1.0)
-        if upper <= lower:
-            upper = lower + 1.0
-        if "reduced_to_pole" in raster.name.casefold():
-            upper = max(abs(float(lower)), abs(float(upper)))
-            lower = -upper
         layers.insert(
             0,
-            qgis_project.QgzLayer(
-                raster.stem.replace("_", " "),
-                os.path.relpath(raster, path.parent).replace("\\", "/"),
-                "Raster",
-                provider="gdal",
-                raster_style=qgis_project.pseudocolor_style(
-                    float(lower),
-                    float(upper),
-                    ramp=(
-                        "spectral"
-                        if raster in inversion_rasters or "gradient" in raster.name.casefold()
-                        else "diverging"
-                    ),
-                ),
-                group=(
-                    "3D inversion depth slices"
-                    if raster in inversion_rasters
-                    else f"{status.value.replace('_', ' ').title()} magnetic products"
-                ),
+            _qgis_raster_layer(
+                path,
+                raster,
+                role="magnitude" if raster in inversion_rasters else _grid_role(raster),
+                group="3D inversion depth slices"
+                if raster in inversion_rasters
+                else f"{status.value.replace('_', ' ').title()} magnetic products",
                 visible=(not technical or not detailed_layers)
                 and _field_layer_visible(raster, rasters),
-                read_only=True,
             ),
         )
+    # Inserted after the field rasters so the interpolated-cell mask draws over the merged field.
+    for layer in reversed(_merged_support_qgis_layers(path, output_dir, prefix)):
+        layers.insert(0, layer)
     if not technical:
         overlays = [layer for layer in layers if layer.provider != "gdal"]
         fields = [layer for layer in layers if layer.provider == "gdal"]
@@ -868,14 +885,7 @@ def write_qgis(
     if dem_path is not None and Path(dem_path).is_file():
         terrain_layer_name = "Terrain DEM"
         with rasterio.open(dem_path) as dataset:
-            preview = dataset.read(
-                1,
-                masked=True,
-                out_shape=(min(dataset.height, 512), min(dataset.width, 512)),
-            ).compressed()
-        lower, upper = np.percentile(preview, (2, 98)) if preview.size else (0.0, 1.0)
-        if upper <= lower:
-            upper = lower + 1.0
+            lower, upper = _band_limits(dataset, 1, "elevation")
         try:
             dem_source = os.path.relpath(dem_path, path.parent).replace("\\", "/")
         except ValueError:  # another drive: QGIS needs the absolute path
@@ -886,7 +896,7 @@ def write_qgis(
                 dem_source,
                 "Raster",
                 provider="gdal",
-                raster_style=qgis_project.gray_style(float(lower), float(upper)),
+                raster_style=qgis_project.gray_style(lower, upper),
                 group="Terrain",
                 visible=False,
                 read_only=True,
@@ -943,6 +953,60 @@ def _hex_colour(colour) -> str:
     return "#" + "".join(f"{int(round(float(v) * 255)):02x}" for v in colour)
 
 
+def _rgb_text(colour) -> str:
+    """A 0-1 RGB colour as the ``r,g,b`` integers QGIS symbols take."""
+
+    return ",".join(str(int(round(float(channel) * 255))) for channel in colour)
+
+
+def _package_entries(project_path: Path, package: Path, group: str, styles, *, default=None):
+    """Every layer of ``package`` as ``(layer name, project entries)``, in package order.
+
+    ``styles`` maps a GeoPackage layer name to its style: either the ``replace`` overrides for
+    the layer's single read-only entry, or a function of the entry and the number of entries
+    already produced from the package that returns the entries the layer expands into. A layer
+    without a style takes ``default``, and with no default passes through read-only.
+    """
+
+    layers, _extent = qgis_project.layers_from_geopackages(project_path, ((package, group),))
+    pairs = []
+    produced = 0
+    for entry in layers:
+        layer_name = entry.source.rpartition("layername=")[2]
+        style = styles.get(layer_name, default)
+        if callable(style):
+            entries = list(style(entry, produced))
+        else:
+            entries = [replace(entry, read_only=True, **(style or {}))]
+        pairs.append((layer_name, entries))
+        produced += len(entries)
+    return pairs
+
+
+def _entries(pairs) -> list:
+    return [entry for _layer_name, entries in pairs for entry in entries]
+
+
+def _by_line(pairs, kinds) -> tuple:
+    """The per-line ``kinds`` interleaved line by line, in ``kinds`` order, then the rest."""
+
+    found = dict(pairs)
+    others = [
+        entry for layer_name, entries in pairs if layer_name not in kinds for entry in entries
+    ]
+    return (*_line_major([found.get(kind, []) for kind in kinds]), *others)
+
+
+def _per_line_style(package: Path, name: str, **overrides):
+    """A style repeating a layer's entry once per IP line found in that layer."""
+
+    def style(entry, _produced):
+        layer_name = entry.source.rpartition("layername=")[2]
+        return _per_line(entry, _line_ids(package, layer_name), name, read_only=True, **overrides)
+
+    return style
+
+
 def _geomodel_qgis_layers(project_path: Path, output_dir, prefix: str):
     """The implicit geological model: bedrock raster, unit surfaces in 3-D, its inputs and the drill check."""
 
@@ -951,68 +1015,52 @@ def _geomodel_qgis_layers(project_path: Path, output_dir, prefix: str):
     model = geological_model.load_geological_model(Path(output_dir), prefix)
     if model is None or model.geopackage is None:
         return ()
-    entries, _extent = qgis_project.layers_from_geopackages(
-        project_path, ((model.geopackage, GEOMODEL_GROUP),)
-    )
-    styled = []
-    for entry in entries:
-        layer_name = entry.source.rpartition("layername=")[2]
-        if layer_name == geological_model.SURFACE_LAYER:
-            # The cover is a thickness layer (bedrock raster band 2), not a modelled surface.
-            for unit in (u for u in model.units if u.kind != "cover"):
-                rgb = ",".join(str(int(round(v * 255))) for v in unit.colour)
-                styled.append(
-                    replace(
-                        entry,
-                        name=f"Unit {unit.code} {unit.kind} surface (3D, GemPy)",
-                        subset_string=f"\"unit_key\" = '{unit.key}'",
-                        symbol=qgis_project.polygon_outline(f"{rgb},255", 0.3),
-                        polygon_3d_style=qgis_project.Polygon3DStyle(
-                            diffuse_color=f"{rgb},255", ambient_color=f"{rgb},255", opacity=0.55
-                        ),
-                        visible=unit.kind == "intrusive",
-                        read_only=True,
-                    )
-                )
-        elif layer_name == geological_model.CONTACT_LAYER:
-            styled.append(
+
+    def unit_surfaces(entry, _produced):
+        surfaces = []
+        # The cover is a thickness layer (bedrock raster band 2), not a modelled surface.
+        for unit in (u for u in model.units if u.kind != "cover"):
+            rgb = _rgb_text(unit.colour)
+            surfaces.append(
                 replace(
                     entry,
-                    name="Model contact point (mapped boundary / logged cover base)",
-                    symbol=qgis_project.point_symbol("60,60,60,200", 0.9),
-                    map_tip='[% "unit" %]: [% "basis" %]',
-                    visible=False,
-                    read_only=True,
-                )
-            )
-        elif layer_name == geological_model.ORIENTATION_LAYER:
-            styled.append(
-                replace(
-                    entry,
-                    name="Model orientation (derived)",
-                    symbol=qgis_project.point_symbol("20,20,120,220", 1.4),
-                    map_tip='[% "unit" %]: dip [% round("dip_deg") %] toward [% round("dip_azimuth_deg") %]; [% "basis" %]',
-                    visible=False,
-                    read_only=True,
-                )
-            )
-        elif layer_name == geological_model.UNIT_TABLE:
-            styled.append(replace(entry, name="Model units (table)", read_only=True))
-        elif layer_name == geological_model.DRILL_CHECK_TABLE:
-            styled.append(
-                replace(
-                    entry,
-                    name="Model vs historical log (agreement)",
-                    symbol=qgis_project.point_symbol("200,120,20,255", 2.4),
-                    map_tip=(
-                        '[% "label" %]: logged [% "logged_bedrock" %] under [% round("logged_cover_m") %] m cover; '
-                        'model [% "modelled_unit" %] ([% "modelled_kind" %]) under [% round("modelled_cover_m") %] m: [% "agreement" %]'
+                    name=f"Unit {unit.code} {unit.kind} surface (3D, GemPy)",
+                    subset_string=f"\"unit_key\" = '{unit.key}'",
+                    symbol=qgis_project.polygon_outline(f"{rgb},255", 0.3),
+                    polygon_3d_style=qgis_project.Polygon3DStyle(
+                        diffuse_color=f"{rgb},255", ambient_color=f"{rgb},255", opacity=0.55
                     ),
+                    visible=unit.kind == "intrusive",
                     read_only=True,
                 )
             )
-        else:
-            styled.append(replace(entry, read_only=True))
+        return surfaces
+
+    styles = {
+        geological_model.SURFACE_LAYER: unit_surfaces,
+        geological_model.CONTACT_LAYER: {
+            "name": "Model contact point (mapped boundary / logged cover base)",
+            "symbol": qgis_project.point_symbol("60,60,60,200", 0.9),
+            "map_tip": '[% "unit" %]: [% "basis" %]',
+            "visible": False,
+        },
+        geological_model.ORIENTATION_LAYER: {
+            "name": "Model orientation (derived)",
+            "symbol": qgis_project.point_symbol("20,20,120,220", 1.4),
+            "map_tip": '[% "unit" %]: dip [% round("dip_deg") %] toward [% round("dip_azimuth_deg") %]; [% "basis" %]',
+            "visible": False,
+        },
+        geological_model.UNIT_TABLE: {"name": "Model units (table)"},
+        geological_model.DRILL_CHECK_TABLE: {
+            "name": "Model vs historical log (agreement)",
+            "symbol": qgis_project.point_symbol("200,120,20,255", 2.4),
+            "map_tip": (
+                '[% "label" %]: logged [% "logged_bedrock" %] under [% round("logged_cover_m") %] m cover; '
+                'model [% "modelled_unit" %] ([% "modelled_kind" %]) under [% round("modelled_cover_m") %] m: [% "agreement" %]'
+            ),
+        },
+    }
+    styled = _entries(_package_entries(project_path, model.geopackage, GEOMODEL_GROUP, styles))
     if model.bedrock is not None and model.bedrock.is_file():
         styled.append(
             qgis_project.QgzLayer(
@@ -1093,61 +1141,44 @@ def _ip_inversion_qgis_layers(project_path: Path, output_dir, prefix: str):
 
 
 def _ip_inversion_qgis_layers_in_collection(project_path, scope, prefix):
-    from mining_pipeline.core import ip_inversion
+    from mining_pipeline.core.ip import inversion_2d as ip_inversion
 
     package = scope / f"{prefix}{ip_inversion.IP_INVERSION_SUFFIX}_v01.gpkg"
     if not package.is_file():
         return ()
-    layers, _extent = qgis_project.layers_from_geopackages(
-        project_path, ((package, IP_INVERSION_GROUP),)
-    )
-    lines: list = []
-    zones: list = []
-    cells: list = []
-    others: list = []
-    for layer in layers:
-        layer_name = layer.source.rpartition("layername=")[2]
-        if layer_name == ip_inversion.LINE_LAYER:
-            lines = _per_line(
-                layer,
-                _line_ids(package, layer_name),
-                "inverted IP line (fit)",
-                symbol=qgis_project.line_symbol("60,20,140,255", 1.0),
-                map_tip=(
-                    '[% "line_id" %] ([% "array" %], [% "readings" %] readings): resistivity nRMS '
-                    '[% round("dc_normalised_rms", 2) %], chargeability nRMS [% round("ip_normalised_rms", 2) %]; '
-                    '[% "chargeable_zones" %] chargeable zone(s) above [% round("chargeable_threshold_mv_v", 1) %] mV/V'
-                ),
-                read_only=True,
-            )
-        elif layer_name == ip_inversion.ZONE_LAYER:
-            zones = _per_line(
-                layer,
-                _line_ids(package, layer_name),
-                "chargeable zone (inverted; inspect DOI support)",
-                symbol=qgis_project.polygon_fill("250,200,40,110", "200,140,0,255", 0.5),
-                map_tip=(
-                    '[% "zone_id" %]: [% round("depth_from_m") %]-[% round("depth_to_m") %] m below ground, '
-                    'up to [% round("chargeability_max_mv_v", 1) %] mV/V, resistivity ~[% round("resistivity_median_ohm_m") %] ohm-m; DOI support [% "doi_support" %]'
-                ),
-                read_only=True,
-            )
-        elif layer_name == ip_inversion.CELL_LAYER:
-            cells = _per_line(
-                layer,
-                _line_ids(package, layer_name),
-                "IP model cell (resistivity, chargeability, DOI)",
-                symbol=qgis_project.point_symbol("60,20,140,160", 1.0),
-                map_tip=(
-                    '[% "line_id" %] chainage [% round("along_m") %] m, depth [% round("depth_m") %] m: '
-                    '[% round("resistivity_ohm_m") %] ohm-m, [% round("chargeability_mv_v", 1) %] mV/V, DOI [% round("doi_index", 2) %]'
-                ),
-                visible=False,
-                read_only=True,
-            )
-        else:
-            others.append(replace(layer, read_only=True))
-    return (*_line_major([lines, zones, cells]), *others)
+    styles = {
+        ip_inversion.LINE_LAYER: _per_line_style(
+            package,
+            "inverted IP line (fit)",
+            symbol=qgis_project.line_symbol("60,20,140,255", 1.0),
+            map_tip=(
+                '[% "line_id" %] ([% "array" %], [% "readings" %] readings): resistivity nRMS '
+                '[% round("dc_normalised_rms", 2) %], chargeability nRMS [% round("ip_normalised_rms", 2) %]; '
+                '[% "chargeable_zones" %] chargeable zone(s) above [% round("chargeable_threshold_mv_v", 1) %] mV/V'
+            ),
+        ),
+        ip_inversion.ZONE_LAYER: _per_line_style(
+            package,
+            "chargeable zone (inverted; inspect DOI support)",
+            symbol=qgis_project.polygon_fill("250,200,40,110", "200,140,0,255", 0.5),
+            map_tip=(
+                '[% "zone_id" %]: [% round("depth_from_m") %]-[% round("depth_to_m") %] m below ground, '
+                'up to [% round("chargeability_max_mv_v", 1) %] mV/V, resistivity ~[% round("resistivity_median_ohm_m") %] ohm-m; DOI support [% "doi_support" %]'
+            ),
+        ),
+        ip_inversion.CELL_LAYER: _per_line_style(
+            package,
+            "IP model cell (resistivity, chargeability, DOI)",
+            symbol=qgis_project.point_symbol("60,20,140,160", 1.0),
+            map_tip=(
+                '[% "line_id" %] chainage [% round("along_m") %] m, depth [% round("depth_m") %] m: '
+                '[% round("resistivity_ohm_m") %] ohm-m, [% round("chargeability_mv_v", 1) %] mV/V, DOI [% round("doi_index", 2) %]'
+            ),
+            visible=False,
+        ),
+    }
+    pairs = _package_entries(project_path, package, IP_INVERSION_GROUP, styles)
+    return _by_line(pairs, tuple(styles))
 
 
 IP_3D_GROUP = "IP inversion 3-D (SimPEG joint octree, pipeline)"
@@ -1168,48 +1199,34 @@ def _ip_3d_qgis_layers(project_path: Path, output_dir, prefix: str):
 
 
 def _ip_3d_qgis_layers_in_collection(project_path, base, prefix):
-    from mining_pipeline.core import ip_inversion_3d
+    from mining_pipeline.core.ip import inversion_3d as ip_inversion_3d
 
     package = base / f"{prefix}{ip_inversion_3d.IP3D_SUFFIX}_v01.gpkg"
     if not package.is_file():
         return ()
-    layers, _extent = qgis_project.layers_from_geopackages(project_path, ((package, IP_3D_GROUP),))
-    styled = []
-    for layer in layers:
-        layer_name = layer.source.rpartition("layername=")[2]
-        if layer_name == ip_inversion_3d.LINE_LAYER:
-            styled.extend(
-                _per_line(
-                    layer,
-                    _line_ids(package, layer_name),
-                    "IP line in the 3-D inversion (fit)",
-                    symbol=qgis_project.line_symbol("100,40,170,255", 1.4),
-                    map_tip=(
-                        '[% "line_id" %] ([% "readings" %] readings): resistivity nRMS '
-                        '[% round("dc_normalised_rms", 2) %], chargeability nRMS '
-                        '[% round("ip_normalised_rms", 2) %]; stations sit '
-                        '[% round("station_vs_dem_elevation_median_m", 1) %] m from the DEM'
-                    ),
-                    read_only=True,
-                )
-            )
-        elif layer_name == ip_inversion_3d.CELL_LAYER:
-            styled.append(
-                replace(
-                    layer,
-                    name="3-D IP model cell (resistivity, chargeability, DOI)",
-                    symbol=qgis_project.point_symbol("100,40,170,140", 1.0),
-                    map_tip=(
-                        'depth [% round("depth_m") %] m: [% round("resistivity_ohm_m") %] ohm-m, '
-                        '[% round("chargeability_mv_v", 1) %] mV/V, DOI [% round("doi_index", 2) %]'
-                    ),
-                    visible=False,
-                    read_only=True,
-                )
-            )
-        else:
-            styled.append(replace(layer, read_only=True))
-    return tuple(styled)
+    styles = {
+        ip_inversion_3d.LINE_LAYER: _per_line_style(
+            package,
+            "IP line in the 3-D inversion (fit)",
+            symbol=qgis_project.line_symbol("100,40,170,255", 1.4),
+            map_tip=(
+                '[% "line_id" %] ([% "readings" %] readings): resistivity nRMS '
+                '[% round("dc_normalised_rms", 2) %], chargeability nRMS '
+                '[% round("ip_normalised_rms", 2) %]; stations sit '
+                '[% round("station_vs_dem_elevation_median_m", 1) %] m from the DEM'
+            ),
+        ),
+        ip_inversion_3d.CELL_LAYER: {
+            "name": "3-D IP model cell (resistivity, chargeability, DOI)",
+            "symbol": qgis_project.point_symbol("100,40,170,140", 1.0),
+            "map_tip": (
+                'depth [% round("depth_m") %] m: [% round("resistivity_ohm_m") %] ohm-m, '
+                '[% round("chargeability_mv_v", 1) %] mV/V, DOI [% round("doi_index", 2) %]'
+            ),
+            "visible": False,
+        },
+    }
+    return tuple(_entries(_package_entries(project_path, package, IP_3D_GROUP, styles)))
 
 
 def _historical_qgis_layers(project_path: Path, output_dir, prefix: str):
@@ -1225,68 +1242,38 @@ def _historical_qgis_layers(project_path: Path, output_dir, prefix: str):
     if support is None or support.geopackage is None:
         return ()
     group = support.title
-    entries, _extent = qgis_project.layers_from_geopackages(
-        project_path, ((support.geopackage, group),)
-    )
-    styled = []
-    for entry in entries:
-        layer_name = entry.source.rpartition("layername=")[2]
-        if layer_name == historical_workings.COLLAR_LAYER:
-            styled.append(
-                replace(
-                    entry,
-                    name="Historical drill hole (collar)",
-                    symbol=qgis_project.point_symbol(HISTORICAL_COLOUR, 2.6),
-                    map_tip=(
-                        '[% "label" %] ([% "hole_id" %]): [% "depth_m" %] m, '
-                        '[% "year" %]; [% "profile" %] [% "picket" %]; '
-                        '[% "lithology_intervals" %] intervals, [% "samples" %] samples; '
-                        'peak [% "grade_summary" %]; position: [% "position_basis" %]'
-                    ),
-                    read_only=True,
-                )
-            )
-        elif layer_name == historical_workings.TRACE_LAYER:
-            styled.append(
-                replace(
-                    entry,
-                    name="Historical drill hole (trace, vertical)",
-                    symbol=qgis_project.line_symbol(HISTORICAL_COLOUR, 0.9),
-                    map_tip='[% "label" %]: [% "depth_m" %] m',
-                    read_only=True,
-                )
-            )
-        elif layer_name == historical_workings.TRENCH_LAYER:
-            styled.append(
-                replace(
-                    entry,
-                    name="Historical trench",
-                    symbol=qgis_project.polygon_outline("190,115,25,255", 0.7),
-                    map_tip='trench [% "trench_id" %], [% "length_m" %] m',
-                    read_only=True,
-                )
-            )
-        elif layer_name == historical_workings.PIT_LAYER:
-            styled.append(
-                replace(
-                    entry,
-                    name="Historical pit",
-                    symbol=qgis_project.point_symbol("230,190,50,255", 1.6),
-                    map_tip='pit [% "pit_id" %]',
-                    read_only=True,
-                )
-            )
-        elif layer_name == historical_workings.SECTION_LAYER:
-            styled.append(
-                replace(
-                    entry,
-                    name="Historical drill profile",
-                    symbol=qgis_project.line_symbol("90,90,90,255", 0.5, dash=True),
-                    read_only=True,
-                )
-            )
-        else:
-            styled.append(replace(entry, read_only=True))
+    styles = {
+        historical_workings.COLLAR_LAYER: {
+            "name": "Historical drill hole (collar)",
+            "symbol": qgis_project.point_symbol(HISTORICAL_COLOUR, 2.6),
+            "map_tip": (
+                '[% "label" %] ([% "hole_id" %]): [% "depth_m" %] m, '
+                '[% "year" %]; [% "profile" %] [% "picket" %]; '
+                '[% "lithology_intervals" %] intervals, [% "samples" %] samples; '
+                'peak [% "grade_summary" %]; position: [% "position_basis" %]'
+            ),
+        },
+        historical_workings.TRACE_LAYER: {
+            "name": "Historical drill hole (trace, vertical)",
+            "symbol": qgis_project.line_symbol(HISTORICAL_COLOUR, 0.9),
+            "map_tip": '[% "label" %]: [% "depth_m" %] m',
+        },
+        historical_workings.TRENCH_LAYER: {
+            "name": "Historical trench",
+            "symbol": qgis_project.polygon_outline("190,115,25,255", 0.7),
+            "map_tip": 'trench [% "trench_id" %], [% "length_m" %] m',
+        },
+        historical_workings.PIT_LAYER: {
+            "name": "Historical pit",
+            "symbol": qgis_project.point_symbol("230,190,50,255", 1.6),
+            "map_tip": 'pit [% "pit_id" %]',
+        },
+        historical_workings.SECTION_LAYER: {
+            "name": "Historical drill profile",
+            "symbol": qgis_project.line_symbol("90,90,90,255", 0.5, dash=True),
+        },
+    }
+    styled = _entries(_package_entries(project_path, support.geopackage, group, styles))
     for title, raster in support.maps:
         styled.append(
             qgis_project.QgzLayer(
@@ -1318,29 +1305,26 @@ def _euler_qgis_layers(project_path: Path, output_dir, prefix: str):
     package = Path(output_dir) / f"{prefix}{euler.EULER_SUFFIX}.gpkg"
     if not package.is_file():
         return ()
-    layers, _extent = qgis_project.layers_from_geopackages(project_path, ((package, EULER_GROUP),))
-    styled = []
-    for layer in layers:
-        if not layer.source.endswith(f"|layername={euler.SOLUTIONS_LAYER}"):
-            styled.append(replace(layer, read_only=True))
-            continue
-        for index in (3, 2, 1):
-            meaning = euler.STRUCTURAL_INDEX_MEANING.get(float(index), "")
-            styled.append(
-                replace(
-                    layer,
-                    name=f"Euler N={index} ({meaning})",
-                    symbol=qgis_project.point_symbol(EULER_COLOURS[index], 1.3),
-                    subset_string=f'"structural_index" = {index}',
-                    map_tip=(
-                        'N=[% "structural_index" %]: [% round("depth_below_ground_m") %] m below '
-                        'ground (+/- [% round("depth_error_m") %] m), window [% "window_m" %] m'
-                    ),
-                    visible=index == 3,
-                    read_only=True,
-                )
+
+    def per_index(entry, _produced):
+        return [
+            replace(
+                entry,
+                name=f"Euler N={index} ({euler.STRUCTURAL_INDEX_MEANING.get(float(index), '')})",
+                symbol=qgis_project.point_symbol(EULER_COLOURS[index], 1.3),
+                subset_string=f'"structural_index" = {index}',
+                map_tip=(
+                    'N=[% "structural_index" %]: [% round("depth_below_ground_m") %] m below '
+                    'ground (+/- [% round("depth_error_m") %] m), window [% "window_m" %] m'
+                ),
+                visible=index == 3,
+                read_only=True,
             )
-    return tuple(styled)
+            for index in (3, 2, 1)
+        ]
+
+    pairs = _package_entries(project_path, package, EULER_GROUP, {euler.SOLUTIONS_LAYER: per_index})
+    return tuple(_entries(pairs))
 
 
 def _sections_qgis_layers(project_path: Path, output_dir, prefix: str):
@@ -1351,19 +1335,13 @@ def _sections_qgis_layers(project_path: Path, output_dir, prefix: str):
     package = Path(output_dir) / f"{prefix}{sections.SECTIONS_SUFFIX}.gpkg"
     if not package.is_file():
         return ()
-    layers, _extent = qgis_project.layers_from_geopackages(
-        project_path, ((package, SECTIONS_GROUP),)
-    )
-    return tuple(
-        replace(
-            layer,
-            name="Model section line",
-            symbol=qgis_project.line_symbol("20,20,20,255", 0.7),
-            map_tip='[% "section_id" %]: [% "basis" %] ([% round("length_m") %] m, azimuth [% round("azimuth_deg") %])',
-            read_only=True,
-        )
-        for layer in layers
-    )
+    section_line = {
+        "name": "Model section line",
+        "symbol": qgis_project.line_symbol("20,20,20,255", 0.7),
+        "map_tip": '[% "section_id" %]: [% "basis" %] ([% round("length_m") %] m, azimuth [% round("azimuth_deg") %])',
+    }
+    pairs = _package_entries(project_path, package, SECTIONS_GROUP, {}, default=section_line)
+    return tuple(_entries(pairs))
 
 
 def _delivered_qgis_layers(project_path: Path, output_dir, prefix: str):
@@ -1378,116 +1356,101 @@ def _delivered_qgis_layers(project_path: Path, output_dir, prefix: str):
     support = delivered_vectors.load_delivered_vectors(Path(output_dir), prefix)
     if support is None or support.geopackage is None:
         return ()
-    entries, _extent = qgis_project.layers_from_geopackages(
-        project_path, ((support.geopackage, DELIVERED_GROUP),)
-    )
-    by_name = {layer.name: layer for layer in support.layers}
-    styled = []
-    for entry in entries:
-        layer_name = entry.source.rpartition("layername=")[2]
-        layer = by_name.get(layer_name)
-        if layer is None:
-            styled.append(replace(entry, read_only=True))
-            continue
-        colours = delivered_vectors.class_colours(layer, len(styled))
-        columns = [c for c in layer.frame.columns if c != "geometry"][:3]
-        tip = " | ".join(f'[% "{column}" %]' for column in columns)
-        for key, colour in colours.items():
-            rgba = ",".join(str(int(round(v * 255))) for v in colour) + ",255"
-            dashed = key.casefold() == "dashed"
-            if entry.geometry == "Point":
-                symbol = qgis_project.point_symbol(rgba, 1.8)
-            elif entry.geometry == "LineString":
-                symbol = qgis_project.line_symbol(rgba, 0.6, dash=dashed)
-            else:
-                symbol = qgis_project.polygon_outline(rgba, 0.6, dash=dashed)
-            label = delivered_vectors.class_label(key, layer.class_column)
-            styled.append(
-                replace(
-                    entry,
-                    name=(
-                        f"{layer.source_layer}: {label}"
-                        if layer.class_column
-                        else layer.source_layer
-                    ),
-                    symbol=symbol,
-                    subset_string=(
-                        f"\"{layer.class_column}\" = '{key}'"
-                        if layer.class_column and key != "all"
-                        else None
-                    ),
-                    map_tip=tip or None,
-                    read_only=True,
+
+    def per_class(layer):
+        def style(entry, produced):
+            # The palette index is the count of project entries before this layer, so layers
+            # without line-style codes take successive palette colours.
+            colours = delivered_vectors.class_colours(layer, produced)
+            columns = [c for c in layer.frame.columns if c != "geometry"][:3]
+            tip = " | ".join(f'[% "{column}" %]' for column in columns)
+            entries = []
+            for key, colour in colours.items():
+                rgba = _rgb_text(colour) + ",255"
+                dashed = key.casefold() == "dashed"
+                if entry.geometry == "Point":
+                    symbol = qgis_project.point_symbol(rgba, 1.8)
+                elif entry.geometry == "LineString":
+                    symbol = qgis_project.line_symbol(rgba, 0.6, dash=dashed)
+                else:
+                    symbol = qgis_project.polygon_outline(rgba, 0.6, dash=dashed)
+                label = delivered_vectors.class_label(key, layer.class_column)
+                entries.append(
+                    replace(
+                        entry,
+                        name=(
+                            f"{layer.source_layer}: {label}"
+                            if layer.class_column
+                            else layer.source_layer
+                        ),
+                        symbol=symbol,
+                        subset_string=(
+                            f"\"{layer.class_column}\" = '{key}'"
+                            if layer.class_column and key != "all"
+                            else None
+                        ),
+                        map_tip=tip or None,
+                        read_only=True,
+                    )
                 )
-            )
-    return tuple(styled)
+            return entries
+
+        return style
+
+    styles = {layer.name: per_class(layer) for layer in support.layers}
+    pairs = _package_entries(project_path, support.geopackage, DELIVERED_GROUP, styles)
+    return tuple(_entries(pairs))
 
 
 def _ip_qgis_layers(project_path: Path, output_dir, prefix: str, *, output_profile="technical"):
     """Acquired IP lines, stations and the delivered model blocks, when the folder holds them."""
 
-    from mining_pipeline.core import ip_survey
+    from mining_pipeline.core.ip import survey as ip_survey
+    from mining_pipeline.core.output_profile import OutputProfile
 
     package = Path(output_dir) / f"{prefix}{ip_survey.IP_SUPPORT_SUFFIX}.gpkg"
     if not package.is_file():
         return ()
-    layers, _extent = qgis_project.layers_from_geopackages(project_path, ((package, IP_GROUP),))
-    from mining_pipeline.core.output_profile import OutputProfile
-
     if OutputProfile(output_profile) == OutputProfile.ESSENTIALS:
+        line = {
+            "name": "Acquired IP lines",
+            "symbol": qgis_project.line_symbol("115,25,140,255", 0.5, dash=True),
+        }
+        pairs = _package_entries(project_path, package, IP_GROUP, {ip_survey.LINE_LAYER: line})
         return tuple(
-            replace(
-                layer,
-                name="Acquired IP lines",
-                read_only=True,
-                symbol=qgis_project.line_symbol("115,25,140,255", 0.5, dash=True),
-            )
-            for layer in layers
-            if layer.source.rpartition("layername=")[2] == ip_survey.LINE_LAYER
+            entry
+            for layer_name, entries in pairs
+            if layer_name == ip_survey.LINE_LAYER
+            for entry in entries
         )
-    lines: list = []
-    stations: list = []
-    blocks: list = []
-    others: list = []
-    for layer in layers:
-        layer_name = layer.source.rpartition("layername=")[2]
-        if layer_name == ip_survey.LINE_LAYER:
-            lines = _per_line(
-                layer,
-                _line_ids(package, layer_name),
-                "acquired IP line",
-                symbol=qgis_project.line_symbol("115,25,140,255", 0.8, dash=True),
-                map_tip=(
-                    '[% "line_id" %]: [% "raw_readings" %] readings ([% "array" %]), '
-                    '[% "model_block_count" %] delivered model blocks, [% "instrument" %]'
-                ),
-                read_only=True,
-            )
-        elif layer_name == ip_survey.STATION_LAYER:
-            stations = _per_line(
-                layer,
-                _line_ids(package, layer_name),
-                "IP station",
-                symbol=qgis_project.point_symbol("115,25,140,255", 1.6),
-                map_tip='[% "line_id" %] station [% "station_m" %] m',
-                read_only=True,
-            )
-        elif layer_name == ip_survey.READING_LAYER:
-            blocks = _per_line(
-                layer,
-                _line_ids(package, layer_name),
-                "IP delivered model block (contractor inversion)",
-                symbol=qgis_project.point_symbol("170,120,190,200", 1.0),
-                map_tip=(
-                    '[% "line_id" %] x [% "x_m" %] m, block depth [% "block_depth_m" %] m: '
-                    '[% "resistivity_ohm_m" %] ohm-m, [% "chargeability_mv_v" %] mV/V'
-                ),
-                visible=False,
-                read_only=True,
-            )
-        else:
-            others.append(replace(layer, read_only=True))
-    return (*_line_major([lines, stations, blocks]), *others)
+    styles = {
+        ip_survey.LINE_LAYER: _per_line_style(
+            package,
+            "acquired IP line",
+            symbol=qgis_project.line_symbol("115,25,140,255", 0.8, dash=True),
+            map_tip=(
+                '[% "line_id" %]: [% "raw_readings" %] readings ([% "array" %]), '
+                '[% "model_block_count" %] delivered model blocks, [% "instrument" %]'
+            ),
+        ),
+        ip_survey.STATION_LAYER: _per_line_style(
+            package,
+            "IP station",
+            symbol=qgis_project.point_symbol("115,25,140,255", 1.6),
+            map_tip='[% "line_id" %] station [% "station_m" %] m',
+        ),
+        ip_survey.READING_LAYER: _per_line_style(
+            package,
+            "IP delivered model block (contractor inversion)",
+            symbol=qgis_project.point_symbol("170,120,190,200", 1.0),
+            map_tip=(
+                '[% "line_id" %] x [% "x_m" %] m, block depth [% "block_depth_m" %] m: '
+                '[% "resistivity_ohm_m" %] ohm-m, [% "chargeability_mv_v" %] mV/V'
+            ),
+            visible=False,
+        ),
+    }
+    return _by_line(_package_entries(project_path, package, IP_GROUP, styles), tuple(styles))
 
 
 def _followup_qgis_layers(project_path: Path, output_dir, prefix: str):
@@ -1503,45 +1466,25 @@ def _followup_qgis_layers(project_path: Path, output_dir, prefix: str):
     package = magnetic_followup.proposal_path(Path(output_dir), prefix)
     if not package.is_file():
         return ()
-    layers, _extent = qgis_project.layers_from_geopackages(
-        project_path, ((package, FOLLOWUP_GROUP),)
-    )
-    styled = []
-    for layer in layers:
-        layer_name = layer.source.rpartition("layername=")[2]
-        if layer_name == magnetic_followup.TRENCH_LAYER:
-            styled.append(
-                replace(
-                    layer,
-                    name="Proposed trench (MT-nn)",
-                    symbol=qgis_project.line_symbol("217,115,13,255", 0.9),
-                    map_tip='[% "trench_id" %]: [% "reason_for_trench" %]',
-                    read_only=True,
-                )
-            )
-        elif layer_name == magnetic_followup.TRACE_LAYER:
-            styled.append(
-                replace(
-                    layer,
-                    name="Proposed scout hole trace",
-                    symbol=qgis_project.line_symbol("0,115,31,255", 0.6),
-                    map_tip='[% "drill_hole_id" %]: [% "planned_depth_m" %] m at [% "dip_deg" %] deg',
-                    read_only=True,
-                )
-            )
-        elif layer_name == magnetic_followup.COLLAR_LAYER:
-            styled.append(
-                replace(
-                    layer,
-                    name="Proposed scout collar (MSC-nn)",
-                    symbol=qgis_project.point_symbol("0,115,31,255", 3.0),
-                    map_tip='[% "drill_hole_id" %]: [% "target_rationale" %]',
-                    read_only=True,
-                )
-            )
-        else:
-            styled.append(replace(layer, read_only=True))
-    return tuple(styled)
+    styles = {
+        magnetic_followup.TRENCH_LAYER: {
+            "name": "Proposed trench (MT-nn)",
+            "symbol": qgis_project.line_symbol("217,115,13,255", 0.9),
+            "map_tip": '[% "trench_id" %]: [% "reason_for_trench" %]',
+        },
+        magnetic_followup.TRACE_LAYER: {
+            "name": "Proposed scout hole trace",
+            "symbol": qgis_project.line_symbol("0,115,31,255", 0.6),
+            "map_tip": '[% "drill_hole_id" %]: [% "planned_depth_m" %] m at [% "dip_deg" %] deg',
+        },
+        magnetic_followup.COLLAR_LAYER: {
+            "name": "Proposed scout collar (MSC-nn)",
+            "symbol": qgis_project.point_symbol("0,115,31,255", 3.0),
+            "map_tip": '[% "drill_hole_id" %]: [% "target_rationale" %]',
+        },
+    }
+    pairs = _package_entries(project_path, package, FOLLOWUP_GROUP, styles)
+    return tuple(_entries(pairs))
 
 
 def _body_qgis_layers(layer, package: Path, *, output_profile="technical"):
@@ -1633,19 +1576,13 @@ IMAGERY_GROUP = "Context imagery"
 GEOLOGY_GROUP = "Context geology"
 
 
-def _percentile_limits(dataset, band: int, *, lower: float = 2.0, upper: float = 98.0):
-    """The 2-98 percentile stretch of one band, from a decimated masked read."""
+def _band_limits(dataset, band: int, role: str = "magnitude") -> tuple[float, float]:
+    """The shared display stretch of one band, read decimated to at most 512 pixels a side."""
 
     values = dataset.read(
         band, masked=True, out_shape=(min(dataset.height, 512), min(dataset.width, 512))
     ).compressed()
-    # A float composite with no declared nodata still carries NaN outside its footprint; the mask
-    # does not catch that, and one NaN turns both percentiles into NaN.
-    values = values[np.isfinite(values)]
-    if not values.size:
-        return (0.0, 1.0)
-    low, high = (float(value) for value in np.percentile(values, (lower, upper)))
-    return (low, high) if high > low else (low, low + 1.0)
+    return color_ramps.stretch_limits(values, role)
 
 
 def _relative_source(target, project_path: Path) -> str:
@@ -1685,9 +1622,7 @@ def _context_qgis_layers(context, project_path: Path, *, output_profile="technic
                 bands = dataset.count
                 # A stretch from the data, band by band: these composites are float reflectance
                 # or ratios, and a shared 0-255 stretch renders them black in QGIS.
-                limits = tuple(
-                    _percentile_limits(dataset, band) for band in range(1, min(bands, 3) + 1)
-                )
+                limits = tuple(_band_limits(dataset, band) for band in range(1, min(bands, 3) + 1))
         except (OSError, ValueError):
             continue
         if not bands:
@@ -1713,25 +1648,16 @@ def _context_qgis_layers(context, project_path: Path, *, output_profile="technic
             continue
         try:
             with rasterio.open(raster) as dataset:
-                values = dataset.read(
-                    1,
-                    masked=True,
-                    out_shape=(min(dataset.height, 512), min(dataset.width, 512)),
-                ).compressed()
+                lower, upper = _band_limits(dataset, 1)
         except (OSError, ValueError):
             continue
-        lower, upper = np.percentile(values, (2, 98)) if values.size else (0.0, 1.0)
-        if upper <= lower:
-            upper = lower + 1.0
         layers.append(
             qgis_project.QgzLayer(
                 str(title),
                 _relative_source(raster, project_path),
                 "Raster",
                 provider="gdal",
-                raster_style=qgis_project.pseudocolor_style(
-                    float(lower), float(upper), ramp="spectral"
-                ),
+                raster_style=qgis_project.pseudocolor_style(lower, upper, ramp="spectral"),
                 group=IMAGERY_GROUP,
                 visible=False,
                 read_only=True,
@@ -1772,7 +1698,7 @@ def _field_layer_visible(raster: Path, rasters) -> bool:
     airborne and ground residual grids open ticked as before. Every other product stays off.
     """
 
-    from mining_pipeline.products.magnetic_atlas import MERGED_TAG
+    from mining_pipeline.products.magnetic_maps import MERGED_TAG
 
     name = raster.name.casefold()
     if "residual_tmi" not in name:
@@ -1987,12 +1913,15 @@ def _voxel_qgis_display(
     color_rules = ()
     if pairs:
         classes = (
-            (95.0, 97.5, "P95-97.5", "68,1,84,255"),
-            (97.5, 99.0, "P97.5-99", "59,82,139,255"),
-            (99.0, 99.5, "P99-99.5", "33,145,140,255"),
-            (99.5, 99.9, "P99.5-99.9", "94,201,98,255"),
-            (99.9, None, "P99.9-100", "253,231,37,255"),
+            (95.0, 97.5, "P95-97.5"),
+            (97.5, 99.0, "P97.5-99"),
+            (99.0, 99.5, "P99-99.5"),
+            (99.5, 99.9, "P99.5-99.9"),
+            (99.9, None, "P99.9-100"),
         )
+        # Model percentiles are magnitudes, so the classes step evenly along the standard
+        # magnitude ramp, from its low end to its peak colour.
+        ramp = color_ramps.ROLES["magnitude"]
         color_rules = tuple(
             qgis_project.Point3DColorRule(
                 description=description,
@@ -2001,9 +1930,9 @@ def _voxel_qgis_display(
                     if upper is not None
                     else at_least(lower)
                 ),
-                color=color,
+                color=_rgb_text(color_ramps.sample(ramp, index / (len(classes) - 1))) + ",255",
             )
-            for lower, upper, description, color in classes
+            for index, (lower, upper, description) in enumerate(classes)
         )
     size_x = min(dimensions["cell_dx_m"], default=20.0)
     size_y = min(dimensions["cell_dy_m"], default=20.0)

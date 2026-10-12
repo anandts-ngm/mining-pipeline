@@ -16,13 +16,14 @@ from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import (
     Source,
     TableSource,
 )
+from mining_pipeline.core.geochemistry.pxrf_readers import ControlKind, VantaExport
 
 
 @dataclass
 class PopulationReadings:
     spec: Population
-    primary: pxrf.VantaExport
-    qa: pxrf.VantaExport
+    primary: VantaExport
+    qa: VantaExport
     sources: list[dict]
 
 
@@ -53,13 +54,17 @@ def _bound(row, name, factor):
 
 
 def certificates(spec: CampaignSpec) -> tuple[qc_controls.CertifiedValue, ...]:
+    from mining_pipeline.core.geochemistry.units import ppm_per_unit
+
     if spec.certificates is None:
         return ()
     frame = table(spec, spec.certificates)
     records = []
     for row in frame.to_dict("records"):
         code = str(row["code"]).removeprefix(spec.certificate_code_prefix).strip().casefold()
-        factor = {"ppm": 1.0, "ppb": 0.001, "%": 10000.0, "wt.%": 10000.0}[str(row["unit"]).strip()]
+        factor = ppm_per_unit(str(row["unit"]).strip(), accepted={"ppm", "ppb", "%", "wt.%"})
+        if factor is None:
+            raise ValueError(f"unsupported certificate unit for {code}: {row['unit']!r}")
         value = float(row["value"]) * factor
         bound_flag = str(row.get("bounded", False)).strip().casefold()
         if bound_flag not in {"true", "false", "0", "1", "0.0", "1.0"}:
@@ -136,7 +141,7 @@ def _read(spec: CampaignSpec, pop: Population, source: Source, codes: dict[str, 
             ids.notna() & ~duplicate
         ]
         readings.loc[duplicate, "duplicate_of"] = ids[duplicate]
-        readings.loc[duplicate, "control_kind"] = pxrf.ControlKind.FIELD_DUPLICATE.value
+        readings.loc[duplicate, "control_kind"] = ControlKind.FIELD_DUPLICATE.value
     readings["code"] = readings.sample_code.map(
         lambda value: pop.control_aliases.get(
             str(value).strip().casefold(), str(value).strip().casefold()
@@ -145,7 +150,7 @@ def _read(spec: CampaignSpec, pop: Population, source: Source, codes: dict[str, 
     mapped = readings.code.map(codes)
     readings.loc[mapped.notna(), "control_kind"] = mapped[mapped.notna()]
     if pop.duplicate_parent_pattern:
-        duplicate = readings.control_kind == pxrf.ControlKind.FIELD_DUPLICATE.value
+        duplicate = readings.control_kind == ControlKind.FIELD_DUPLICATE.value
         for index, name in readings.loc[duplicate, "sample_code"].items():
             if re.search(pop.duplicate_parent_pattern, str(name)):
                 readings.loc[index, "duplicate_of"] = re.sub(
@@ -176,7 +181,7 @@ def _read(spec: CampaignSpec, pop: Population, source: Source, codes: dict[str, 
         ),
         axis=1,
     )
-    return pxrf.VantaExport(path, readings, results)
+    return VantaExport(path, readings, results)
 
 
 def _same_values(left, right) -> bool:
@@ -203,7 +208,7 @@ def _same_values(left, right) -> bool:
     )
 
 
-def _combine(exports: list[pxrf.VantaExport]) -> pxrf.VantaExport:
+def _combine(exports: list[VantaExport]) -> VantaExport:
     readings = pd.concat([e.readings for e in exports], ignore_index=True)
     results = pd.concat([e.results for e in exports], ignore_index=True)
     keep = []
@@ -227,7 +232,7 @@ def _combine(exports: list[pxrf.VantaExport]) -> pxrf.VantaExport:
         ):
             raise ValueError(f"conflicting re-export coordinates: {first.identity}")
         keep.append((located.iloc[0] if len(located) else first).reading_key)
-    return pxrf.VantaExport(
+    return VantaExport(
         exports[0].source,
         readings[readings.reading_key.isin(keep)].reset_index(drop=True),
         results[results.reading_key.isin(keep)].reset_index(drop=True),

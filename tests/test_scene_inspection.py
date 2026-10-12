@@ -2,9 +2,7 @@
 
 import base64
 import copy
-import html
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -13,35 +11,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from mining_pipeline.core.magnetics.bodies import _png_data_uri, render_scene_html
-
-
-def _browser_executable():
-    configured = os.environ.get("CHROME_BIN")
-    if configured:
-        if Path(configured).is_file():
-            return configured
-        resolved = shutil.which(configured)
-        if resolved and Path(resolved).is_file():
-            return resolved
-        pytest.fail(f"CHROME_BIN does not name an available browser executable: {configured}")
-    return next(
-        (
-            path
-            for path in (
-                shutil.which("google-chrome"),
-                shutil.which("google-chrome-stable"),
-                shutil.which("chromium"),
-                shutil.which("chromium-browser"),
-                "C:/Program Files/Google/Chrome/Application/chrome.exe",
-                "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
-                "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-                "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
-            )
-            if path and Path(path).is_file()
-        ),
-        None,
-    )
+from mining_pipeline.products.magnetic_scene import _png_data_uri
+from mining_pipeline.products.scene_browser import render_scene_html
+from tests.helpers.browser import browser_executable as _browser_executable
+from tests.helpers.browser import browser_result, require_browser, require_node, run_node
+from tests.helpers.scenes import _scene
 
 
 def test_browser_selection_prefers_stable_chrome(tmp_path, monkeypatch):
@@ -77,11 +51,7 @@ def test_missing_configured_browser_does_not_fall_back(tmp_path, monkeypatch):
 
 
 def test_camera_restores_horizon_stable_orbit_and_legacy_limits(tmp_path):
-    node = shutil.which("node")
-    if node is None:
-        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
-            pytest.fail("CI requires Node for camera tests")
-        pytest.skip("Node is needed to execute camera mathematics")
+    node = require_node("camera restores horizon stable orbit and legacy limits")
     source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_camera.js"
     checks = r"""
 const assert=require('node:assert/strict');
@@ -121,18 +91,13 @@ camera.reset();camera.zoom(18000);close([camera.distance],[100*1e4]);
 assert.ok(camera.view().every(Number.isFinite));
 camera.reset();close(camera.view(),initial);
 """
-    script = tmp_path / "camera.cjs"
-    script.write_text(source.read_text(encoding="utf8") + checks, encoding="utf8")
-    result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=20)
-    assert result.returncode == 0, result.stdout + result.stderr
+    run_node(
+        node, tmp_path, source.read_text(encoding="utf8") + checks, name="camera.cjs", timeout=20
+    )
 
 
 def test_camera_primary_drag_rotates_and_secondary_drag_pans(tmp_path):
-    node = shutil.which("node")
-    if node is None:
-        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
-            pytest.fail("CI requires Node for camera tests")
-        pytest.skip("Node is needed to execute camera controls")
+    node = require_node("camera primary drag rotates and secondary drag pans")
     source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_camera.js"
     checks = r"""
 const assert=require('node:assert/strict');
@@ -169,18 +134,17 @@ fire(labels,'pointerdown');fire(window,'pointermove',{clientX:102,clientY:101});
 assert.deepEqual(camera.view(),initial,'click jitter must not move the view');
 assert.equal(draws,beforeClick);
 """
-    script = tmp_path / "camera_controls.cjs"
-    script.write_text(source.read_text(encoding="utf8") + checks, encoding="utf8")
-    result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=20)
-    assert result.returncode == 0, result.stdout + result.stderr
+    run_node(
+        node,
+        tmp_path,
+        source.read_text(encoding="utf8") + checks,
+        name="camera_controls.cjs",
+        timeout=20,
+    )
 
 
 def test_inspection_distinguishes_recorded_values_from_display_assumptions(tmp_path):
-    node = shutil.which("node")
-    if node is None:
-        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
-            pytest.fail("CI requires Node for scene detail tests")
-        pytest.skip("Node is needed to execute scene detail formatting")
+    node = require_node("inspection distinguishes recorded values from display assumptions")
     source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_inspection.js"
     checks = r"""
 const assert=require('node:assert/strict');
@@ -226,18 +190,13 @@ SceneInspection.setTranslations({'Гранодиорит':'Granodiorite'});
 assert.equal(SceneInspection.translate('Гранодиорит'),'Granodiorite');
 assert.equal(SceneInspection.translate(0),'0');
 """
-    script = tmp_path / "details.cjs"
-    script.write_text(source.read_text(encoding="utf8") + checks, encoding="utf8")
-    result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=20)
-    assert result.returncode == 0, result.stdout + result.stderr
+    run_node(
+        node, tmp_path, source.read_text(encoding="utf8") + checks, name="details.cjs", timeout=20
+    )
 
 
 def test_feature_details_preserve_nondetects_and_detected_zero(tmp_path):
-    node = shutil.which("node")
-    if node is None:
-        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
-            pytest.fail("CI requires Node for scene detail tests")
-        pytest.skip("Node is needed to execute scene detail formatting")
+    node = require_node("feature details preserve nondetects and detected zero")
     source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_inspection.js"
     checks = r"""
 const assert=require('node:assert/strict');
@@ -255,74 +214,13 @@ for(const element of ['Mo','Sn','W','Cu','Zn','Pb'])assert.ok(!Object.hasOwn(row
 assert.equal(rows['unpaired raw'],'Source text');
 assert.ok(!JSON.stringify(details).includes('354'));
 """
-    script = tmp_path / "nondetects.cjs"
-    script.write_text(source.read_text(encoding="utf8") + checks, encoding="utf8")
-    result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=20)
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
-def _scene():
-    vertices = np.array(
-        [[-100, -100, 0], [100, -100, 0], [100, 100, 0], [-100, 100, 0]], dtype="<f4"
+    run_node(
+        node,
+        tmp_path,
+        source.read_text(encoding="utf8") + checks,
+        name="nondetects.cjs",
+        timeout=20,
     )
-    faces = np.array([[0, 1, 2], [0, 2, 3]], dtype="<u4")
-    return {
-        "project": "Inspection test",
-        "run_id": "fixture",
-        "status": "TEST",
-        "method": "integrated",
-        "epsg": 32649,
-        "origin": [0, 0, 0],
-        "bounds": {"emin": -100, "emax": 100, "nmin": -100, "nmax": 100, "zmin": -100, "zmax": 100},
-        "view_span_m": 350,
-        "surface_elevation_m": 0,
-        "min_strike_elongation": 2,
-        "surfaces": [],
-        "terrain": None,
-        "boundary": [],
-        "overlays": [],
-        "scene_notes": [],
-        "display_translations": {"Гранодиорит": "Granodiorite"},
-        "geology": [
-            {
-                "name": "Гранодиорит",
-                "colour": [0.5, 0.5, 0.5],
-                "visible_default": False,
-                "vertices": base64.b64encode(vertices.tobytes()).decode(),
-                "faces": base64.b64encode(faces.tobytes()).decode(),
-            }
-        ],
-        "blocks": [],
-        "bodies": [
-            {
-                "name": "Test IP body",
-                "quantity": "chargeability",
-                "level": 12.5,
-                "unit": "mV/V",
-                "colour": [0.6, 0.3, 0.9],
-                "parts": [],
-                "vertices": base64.b64encode(vertices.tobytes()).decode(),
-                "faces": base64.b64encode(faces.tobytes()).decode(),
-            }
-        ],
-        "drillholes": [
-            {
-                "id": "DDH-01",
-                "label": "DDH-01",
-                "title": "<img src=x onerror=alert(1)>",
-                "e": 0,
-                "n": 0,
-                "z": 100,
-                "e1": 0,
-                "n1": 0,
-                "z1": -100,
-                "depth_m": 200,
-                "azimuth_deg": 0,
-                "dip_deg": -90,
-                "kind": "proposed",
-            }
-        ],
-    }
 
 
 def test_reuse_existing_scene_escapes_payload_and_embeds_inspector():
@@ -341,11 +239,7 @@ def test_reuse_existing_scene_escapes_payload_and_embeds_inspector():
 def test_transparent_shells_are_order_independent_and_preserve_opaque_depth(
     tmp_path, opaque_fallback
 ):
-    browser = _browser_executable()
-    if browser is None:
-        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
-            pytest.fail("CI requires Chromium for surface compositing tests")
-        pytest.skip("Chromium is required for rendered pixel checks")
+    browser = require_browser("transparent shells are order independent and preserve opaque depth")
     scene = _scene()
     scene["drillholes"] = []
     scene["geology"] = []
@@ -394,29 +288,17 @@ window.addEventListener('load',()=>setTimeout(()=>{
     )
     path = tmp_path / "compositing.html"
     path.write_text(page, encoding="utf8")
-    result = subprocess.run(
-        [
-            browser,
-            "--headless",
-            "--no-sandbox",
-            "--no-first-run",
-            "--enable-unsafe-swiftshader",
-            "--use-angle=swiftshader",
-            f"--user-data-dir={tmp_path / 'browser'}",
-            "--window-size=900,700",
-            "--virtual-time-budget=3000",
-            "--dump-dom",
-            path.as_uri(),
-        ],
-        capture_output=True,
+    report = browser_result(
+        browser,
+        tmp_path,
+        path.read_text(encoding="utf8"),
+        "compositing-result",
+        path=path,
+        window="900,700",
+        budget_ms=3000,
         timeout=50,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        headless="--headless",
     )
-    match = re.search(
-        r'<pre id="compositing-result">(.*?)</pre>', result.stdout.decode("utf8", errors="replace")
-    )
-    assert match, result.stderr.decode("utf8", errors="replace")[-2000:]
-    report = json.loads(html.unescape(match.group(1)))
     assert report == {"passed": True}, report
 
 
@@ -447,11 +329,7 @@ def test_browser_checks_honor_configured_executable(tmp_path, monkeypatch, check
 
 
 def test_browser_picks_holes_and_bodies_and_respects_hidden_layers_and_drags(tmp_path):
-    browser = _browser_executable()
-    if browser is None:
-        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
-            pytest.fail("CI requires Chromium or Edge for WebGL picking tests")
-        pytest.skip("A local Chromium browser is needed for WebGL picking")
+    browser = require_browser("browser picks holes and bodies and respects hidden layers and drags")
     scene = _scene()
     attack = '<img src=x onerror="document.body.dataset.injected=1">'
     scene["drillholes"].append(
@@ -608,40 +486,24 @@ window.addEventListener('load',()=>setTimeout(()=>{
     )
     path = tmp_path / "inspection.html"
     path.write_text(page, encoding="utf8")
-    result = subprocess.run(
-        [
-            browser,
-            "--headless",
-            "--no-sandbox",
-            "--no-first-run",
-            "--enable-unsafe-swiftshader",
-            "--use-angle=swiftshader",
-            f"--user-data-dir={tmp_path / 'browser'}",
-            "--window-size=1200,900",
-            "--virtual-time-budget=3000",
-            "--dump-dom",
-            path.as_uri(),
-        ],
-        capture_output=True,
+    report = browser_result(
+        browser,
+        tmp_path,
+        path.read_text(encoding="utf8"),
+        "inspection-result",
+        path=path,
+        window="1200,900",
+        budget_ms=3000,
         timeout=50,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        headless="--headless",
     )
-    match = re.search(
-        r'<pre id="inspection-result">(.*?)</pre>', result.stdout.decode("utf8", errors="replace")
-    )
-    assert match, result.stderr.decode("utf8", errors="replace")[-2000:]
-    report = json.loads(html.unescape(match.group(1)))
     assert report == {"passed": True}, report
 
 
 def test_browser_world_origin_preserves_local_gpu_positions_and_picking(tmp_path):
-    from mining_pipeline.products.scientific_scene import encode_display_surface
+    from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 
-    browser = _browser_executable()
-    if browser is None:
-        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
-            pytest.fail("CI requires Chromium for scene coordinate precision checks")
-        pytest.skip("Chromium is required for scene coordinate precision checks")
+    browser = require_browser("browser world origin preserves local gpu positions and picking")
     scene = _scene()
     shift = np.array([450000.12, 5100000.24, 100.12])
     scene["origin"] = shift.tolist()
@@ -677,38 +539,23 @@ window.addEventListener('load',()=>setTimeout(()=>{
     )
     path = tmp_path / "precision.html"
     path.write_text(page, encoding="utf8")
-    result = subprocess.run(
-        [
-            browser,
-            "--headless",
-            "--no-sandbox",
-            "--no-first-run",
-            "--enable-unsafe-swiftshader",
-            "--use-angle=swiftshader",
-            f"--user-data-dir={tmp_path / 'browser'}",
-            "--window-size=900,700",
-            "--virtual-time-budget=3000",
-            "--dump-dom",
-            path.as_uri(),
-        ],
-        capture_output=True,
+    _browser_report = browser_result(
+        browser,
+        tmp_path,
+        path.read_text(encoding="utf8"),
+        "precision-result",
+        path=path,
+        window="900,700",
+        budget_ms=3000,
         timeout=50,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        headless="--headless",
     )
-    match = re.search(
-        r'<pre id="precision-result">(.*?)</pre>', result.stdout.decode("utf8", errors="replace")
-    )
-    assert match, result.stderr.decode("utf8", errors="replace")[-2000:]
-    assert json.loads(html.unescape(match.group(1))) == {"passed": True}
+    assert _browser_report == {"passed": True}
 
 
 @pytest.mark.parametrize("drape_extent", [[0, 0, 383, 383], [0.2, 0.4, 382.7, 382.8]])
 def test_browser_drape_triangles_do_not_span_unsupported_terrain(tmp_path, drape_extent):
-    node = shutil.which("node")
-    if node is None:
-        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
-            pytest.fail("CI requires Node for terrain geometry tests")
-        pytest.skip("Node is required to execute the browser terrain mesh")
+    node = require_node("browser drape triangles do not span unsupported terrain")
     scene = _scene()
     count = 384
     unsupported = np.zeros((count, count), dtype=bool)
@@ -745,18 +592,13 @@ for(let i=0;i<mesh.ib.length;i+=3){
         "class Image{};const buf=x=>x,positionBuffer=x=>x;"
         "function b64f(s){const b=Buffer.from(s,'base64');return new Float32Array(b.buffer,b.byteOffset,b.length/4);}"
     )
-    script = tmp_path / "terrain.js"
-    script.write_text(prefix + page[start:end] + checks, encoding="utf8")
-    result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=20)
-    assert result.returncode == 0, result.stderr
+    run_node(node, tmp_path, prefix + page[start:end] + checks, name="terrain.js", timeout=20)
 
 
 def test_browser_pending_calibration_reports_raw_threshold_and_intended_physical_unit(tmp_path):
-    node = shutil.which("node")
-    if node is None:
-        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
-            pytest.fail("CI requires Node for scene quantity details")
-        pytest.skip("Node is required for scene quantity details")
+    node = require_node(
+        "browser pending calibration reports raw threshold and intended physical unit"
+    )
     source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_inspection.js"
     checks = r"""
 const assert=require('node:assert/strict');
@@ -771,7 +613,10 @@ for(const sourceUnit of ['raw_code',null]){
  assert.ok(rows.Calibration.includes('0.5')&&rows.Calibration.includes('100'));
 }
 """
-    script = tmp_path / "calibration.js"
-    script.write_text(source.read_text(encoding="utf8") + checks, encoding="utf8")
-    result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=20)
-    assert result.returncode == 0, result.stderr
+    run_node(
+        node,
+        tmp_path,
+        source.read_text(encoding="utf8") + checks,
+        name="calibration.js",
+        timeout=20,
+    )

@@ -2,74 +2,40 @@
 
 from __future__ import annotations
 
-import json
 import math
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Literal
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    StringConstraints,
-    field_validator,
-    model_validator,
+from pydantic import Field, model_validator
+
+from mining_pipeline.core.datasets.run_artifacts import ArtifactSealError, sha256_file
+from mining_pipeline.core.datasets.sealed_records import (
+    FileIdentity,
+    NonEmpty,
+    SealedRecord,
+    Sha256,
+    StrictRecord,
+    capture_file_identity,
+    load_record,
+    verify_file_identity,
+    write_record,
 )
 
-from mining_pipeline.core.datasets.fingerprints import sha256_value
-from mining_pipeline.core.datasets.run_artifacts import (
-    ArtifactSealError,
-    canonical_relative_path,
-    require_regular_file_under,
-    sha256_file,
-)
-
-GEOREFERENCE_RECORD_FORMAT_VERSION = "1.0.0"
+GEOREFERENCE_RECORD_FORMAT_VERSION = "1.1.0"
 GEOREFERENCE_REVIEW_FORMAT_VERSION = "1.0.0"
 GEOREFERENCE_ACCEPTANCE_FORMAT_VERSION = "1.0.0"
 GEOREFERENCE_COMPONENT = "buduunkhad.phase03.georeference-evidence-v1"
 GEOREFERENCE_RESOLVER = "buduunkhad.phase03.georeference-acceptance-resolver-v1"
-
-Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
-NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+_ARTIFACT = "georeference artifact"
 
 
 class GeoreferenceError(RuntimeError):
     """A georeference record, review, or bound file cannot be trusted."""
 
 
-class _StrictModel(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-        revalidate_instances="always",
-        allow_inf_nan=False,
-    )
-
-    @classmethod
-    def model_construct(
-        cls,
-        _fields_set: set[str] | None = None,
-        **values: object,
-    ) -> Self:
-        del _fields_set, values
-        raise TypeError("model_construct is unsupported; use validated construction")
-
-
-class GeoreferenceFileIdentity(_StrictModel):
-    path: str
-    sha256: Sha256
-    size_bytes: int = Field(ge=0)
-
-    @field_validator("path")
-    @classmethod
-    def _portable_path(cls, value: str) -> str:
-        return canonical_relative_path(value)
-
-
-class GcpMeasurement(_StrictModel):
+class GcpMeasurement(StrictRecord):
     gcp_id: NonEmpty
     source_pixel_x: float
     source_pixel_y: float
@@ -88,7 +54,7 @@ class GcpMeasurement(_StrictModel):
         return self
 
 
-class ResidualSummary(_StrictModel):
+class ResidualSummary(StrictRecord):
     gcp_count: int = Field(gt=0)
     rmse_metres: float = Field(ge=0)
     mean_residual_metres: float = Field(ge=0)
@@ -100,12 +66,15 @@ class GeoreferenceMeasurementStatus(StrEnum):
     INCOMPLETE = "incomplete"
 
 
-class _GeoreferenceRecordIdentity(_StrictModel):
-    format_version: Literal["1.0.0"] = GEOREFERENCE_RECORD_FORMAT_VERSION
+class _GeoreferenceRecordIdentity(StrictRecord):
+    format_version: Literal["1.1.0"] = GEOREFERENCE_RECORD_FORMAT_VERSION
+    #: Who measured the control points, as stated by the caller. Recording it is attribution of
+    #: the measurement only; it is not a review or an acceptance of the georeference.
+    recorded_by: NonEmpty
     processing_run_id: NonEmpty
     source_run_id: NonEmpty
-    source: GeoreferenceFileIdentity
-    derivative: GeoreferenceFileIdentity
+    source: FileIdentity
+    derivative: FileIdentity
     proposed_source_crs: NonEmpty | None
     source_crs_evidence: tuple[NonEmpty, ...] = ()
     target_epsg: int = Field(gt=0)
@@ -176,22 +145,12 @@ class _GeoreferenceRecordIdentity(_StrictModel):
         return self
 
 
-class GeoreferenceRecord(_GeoreferenceRecordIdentity):
+class GeoreferenceRecord(SealedRecord, _GeoreferenceRecordIdentity):
+    identity_model = _GeoreferenceRecordIdentity
+    identity_field = "record_id"
+    identity_error = "georeference record identity is invalid"
+
     record_id: Sha256
-
-    @model_validator(mode="after")
-    def _sealed_identity(self) -> GeoreferenceRecord:
-        identity = _GeoreferenceRecordIdentity.model_validate(
-            self.model_dump(mode="python", exclude={"record_id"})
-        )
-        if self.record_id != sha256_value(identity):
-            raise ValueError("georeference record identity is invalid")
-        return self
-
-    @classmethod
-    def create(cls, **values: object) -> GeoreferenceRecord:
-        identity = _GeoreferenceRecordIdentity.model_validate(values)
-        return cls(**identity.model_dump(mode="python"), record_id=sha256_value(identity))
 
 
 class GeoreferenceReviewerRole(StrEnum):
@@ -204,7 +163,7 @@ class GeoreferenceReviewDecision(StrEnum):
     REJECTED = "rejected"
 
 
-class _GeoreferenceReviewIdentity(_StrictModel):
+class _GeoreferenceReviewIdentity(StrictRecord):
     format_version: Literal["1.0.0"] = GEOREFERENCE_REVIEW_FORMAT_VERSION
     record_id: Sha256
     record_file_sha256: Sha256
@@ -233,34 +192,21 @@ class _GeoreferenceReviewIdentity(_StrictModel):
         return self
 
 
-class GeoreferenceReviewAttestation(_GeoreferenceReviewIdentity):
+class GeoreferenceReviewAttestation(SealedRecord, _GeoreferenceReviewIdentity):
+    identity_model = _GeoreferenceReviewIdentity
+    identity_field = "attestation_id"
+    identity_error = "georeference review identity is invalid"
+
     attestation_id: Sha256
 
-    @model_validator(mode="after")
-    def _sealed_identity(self) -> GeoreferenceReviewAttestation:
-        identity = _GeoreferenceReviewIdentity.model_validate(
-            self.model_dump(mode="python", exclude={"attestation_id"})
-        )
-        if self.attestation_id != sha256_value(identity):
-            raise ValueError("georeference review identity is invalid")
-        return self
 
-    @classmethod
-    def create(cls, **values: object) -> GeoreferenceReviewAttestation:
-        identity = _GeoreferenceReviewIdentity.model_validate(values)
-        return cls(
-            **identity.model_dump(mode="python"),
-            attestation_id=sha256_value(identity),
-        )
-
-
-class _GeoreferenceAcceptanceIdentity(_StrictModel):
+class _GeoreferenceAcceptanceIdentity(StrictRecord):
     format_version: Literal["1.0.0"] = GEOREFERENCE_ACCEPTANCE_FORMAT_VERSION
     record_id: Sha256
     record_file_sha256: Sha256
     processing_run_id: NonEmpty
-    source: GeoreferenceFileIdentity
-    derivative: GeoreferenceFileIdentity
+    source: FileIdentity
+    derivative: FileIdentity
     accepted_attestation_ids: tuple[Sha256, Sha256]
     accepted_at: datetime
     resolver_component: Literal["buduunkhad.phase03.georeference-acceptance-resolver-v1"] = (
@@ -278,25 +224,12 @@ class _GeoreferenceAcceptanceIdentity(_StrictModel):
         return self
 
 
-class GeoreferenceAcceptanceRecord(_GeoreferenceAcceptanceIdentity):
+class GeoreferenceAcceptanceRecord(SealedRecord, _GeoreferenceAcceptanceIdentity):
+    identity_model = _GeoreferenceAcceptanceIdentity
+    identity_field = "acceptance_id"
+    identity_error = "georeference acceptance identity is invalid"
+
     acceptance_id: Sha256
-
-    @model_validator(mode="after")
-    def _sealed_identity(self) -> GeoreferenceAcceptanceRecord:
-        identity = _GeoreferenceAcceptanceIdentity.model_validate(
-            self.model_dump(mode="python", exclude={"acceptance_id"})
-        )
-        if self.acceptance_id != sha256_value(identity):
-            raise ValueError("georeference acceptance identity is invalid")
-        return self
-
-    @classmethod
-    def create(cls, **values: object) -> GeoreferenceAcceptanceRecord:
-        identity = _GeoreferenceAcceptanceIdentity.model_validate(values)
-        return cls(
-            **identity.model_dump(mode="python"),
-            acceptance_id=sha256_value(identity),
-        )
 
 
 def create_georeference_record(
@@ -315,6 +248,7 @@ def create_georeference_record(
     gcps: tuple[GcpMeasurement, ...],
     spatial_distribution_findings: tuple[str, ...],
     limitations: tuple[str, ...],
+    recorded_by: str,
 ) -> GeoreferenceRecord:
     residuals = tuple(item.residual_metres for item in gcps)
     summary = (
@@ -333,10 +267,13 @@ def create_georeference_record(
         else GeoreferenceMeasurementStatus.INCOMPLETE
     )
     return GeoreferenceRecord.create(
+        recorded_by=recorded_by,
         processing_run_id=processing_run_id,
         source_run_id=source_run_id,
-        source=_file_identity(source_root, source_path),
-        derivative=_file_identity(derivative_root, derivative_path),
+        source=capture_file_identity(source_root, source_path, FileIdentity, description=_ARTIFACT),
+        derivative=capture_file_identity(
+            derivative_root, derivative_path, FileIdentity, description=_ARTIFACT
+        ),
         proposed_source_crs=proposed_source_crs,
         source_crs_evidence=tuple(sorted(set(source_crs_evidence))),
         target_epsg=target_epsg,
@@ -434,10 +371,7 @@ def write_georeference_record(
     record: GeoreferenceRecord | GeoreferenceReviewAttestation | GeoreferenceAcceptanceRecord,
     path: Path,
 ) -> Path:
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(record.model_dump_json(indent=2) + "\n", encoding="utf-8", newline="\n")
-    return target
+    return write_record(record, path)
 
 
 def load_georeference_record(path: Path) -> GeoreferenceRecord:
@@ -452,6 +386,10 @@ def load_georeference_acceptance(path: Path) -> GeoreferenceAcceptanceRecord:
     return _load(path, GeoreferenceAcceptanceRecord, "georeference acceptance")
 
 
+def _load[Record: StrictRecord](path: Path, model: type[Record], description: str) -> Record:
+    return load_record(path, model, error=GeoreferenceError, message=f"{description} is invalid")
+
+
 def verify_georeference_files(
     record: GeoreferenceRecord,
     *,
@@ -459,44 +397,7 @@ def verify_georeference_files(
     derivative_root: Path,
 ) -> None:
     try:
-        _verify_file_identity(source_root, record.source)
-        _verify_file_identity(derivative_root, record.derivative)
+        for root, identity in ((source_root, record.source), (derivative_root, record.derivative)):
+            verify_file_identity(root, identity, description=_ARTIFACT, error=GeoreferenceError)
     except (ArtifactSealError, OSError) as exc:
         raise GeoreferenceError("georeference file identity is invalid") from exc
-
-
-def _load(path: Path, model: type[_StrictModel], description: str):
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
-        return model.model_validate(data)
-    except (OSError, UnicodeError, ValueError) as exc:
-        raise GeoreferenceError(f"{description} is invalid") from exc
-
-
-def _file_identity(root: Path, path: Path) -> GeoreferenceFileIdentity:
-    safe = require_regular_file_under(root, path, description="georeference artifact")
-    relative = safe.relative_to(Path(root).absolute().resolve()).as_posix()
-    return GeoreferenceFileIdentity(
-        path=relative,
-        sha256=sha256_file(safe),
-        size_bytes=safe.stat().st_size,
-    )
-
-
-def _verify_file_identity(root: Path, identity: GeoreferenceFileIdentity) -> None:
-    safe = require_regular_file_under(
-        root,
-        Path(root) / identity.path,
-        description="georeference artifact",
-    )
-    if safe.stat().st_size != identity.size_bytes or sha256_file(safe) != identity.sha256:
-        raise GeoreferenceError(f"georeference artifact bytes changed: {identity.path}")
-
-
-def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate JSON key: {key}")
-        result[key] = value
-    return result

@@ -7,7 +7,7 @@ from shapely.geometry import box
 from mining_pipeline.core.drilling import historical_workings
 from mining_pipeline.phases import phase11_followup
 from mining_pipeline.phases.base import RunContext
-from mining_pipeline.products import magnetic_atlas, magnetic_followup
+from mining_pipeline.products import magnetic_maps
 
 
 def test_phase11_forwards_all_registered_historical_sources_and_gaps(
@@ -53,7 +53,7 @@ def test_phase11_forwards_all_registered_historical_sources_and_gaps(
     monkeypatch.setattr(
         phase11_followup.magnetic_processing, "resolve_registered_support", lambda *_: (None, None)
     )
-    monkeypatch.setattr(magnetic_atlas, "resolve_atlas_context_for_config", lambda *_: None)
+    monkeypatch.setattr(magnetic_maps, "resolve_atlas_context_for_config", lambda *_: None)
     monkeypatch.setattr(historical_workings, "configured_historical_sources", lambda _: selection)
     received = {}
 
@@ -64,7 +64,7 @@ def test_phase11_forwards_all_registered_historical_sources_and_gaps(
         received.update(kwargs)
         raise FollowupReached
 
-    monkeypatch.setattr(magnetic_followup, "run_followup", followup)
+    monkeypatch.setattr(phase11_followup, "run_followup", followup)
     with pytest.raises(FollowupReached):
         phase.run(ctx)
     assert received.get("historical_source_selection") is selection

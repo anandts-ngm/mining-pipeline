@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import Field, StringConstraints, model_validator
 
 from mining_pipeline.config import InputRecord
-from mining_pipeline.core.datasets.fingerprints import sha256_value
 from mining_pipeline.core.datasets.run_artifacts import (
     ArtifactSealError,
     require_regular_file_under,
     sha256_file,
+)
+from mining_pipeline.core.datasets.sealed_records import (
+    NonEmpty,
+    SealedRecord,
+    Sha256,
+    StrictRecord,
+    load_record,
+    write_record,
 )
 
 PHASE03_SOURCE_TRACE_FORMAT_VERSION = "1.0.0"
@@ -35,28 +41,11 @@ def phase03_source_trace_component(storage_path: str) -> str:
     )
 
 
-Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
-NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-
-
 class Phase03SourceTraceError(RuntimeError):
     """The exact Phase 03 source set cannot be established safely."""
 
 
-class _StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, revalidate_instances="always")
-
-    @classmethod
-    def model_construct(
-        cls,
-        _fields_set: set[str] | None = None,
-        **values: object,
-    ) -> Self:
-        del _fields_set, values
-        raise TypeError("model_construct is unsupported; use validated construction")
-
-
-class Phase03SourceBinding(_StrictModel):
+class Phase03SourceBinding(StrictRecord):
     input_no: int = Field(ge=1)
     evidence_group: NonEmpty
     filename: NonEmpty
@@ -78,7 +67,7 @@ class Phase03SourceBinding(_StrictModel):
         return self
 
 
-class _Phase03SourceTraceIdentity(_StrictModel):
+class _Phase03SourceTraceIdentity(StrictRecord):
     format_version: Literal["1.0.0"] = PHASE03_SOURCE_TRACE_FORMAT_VERSION
     phase03_run_id: NonEmpty
     phase00_source_run_id: NonEmpty
@@ -103,25 +92,12 @@ class _Phase03SourceTraceIdentity(_StrictModel):
         return self
 
 
-class Phase03SourceTraceability(_Phase03SourceTraceIdentity):
+class Phase03SourceTraceability(SealedRecord, _Phase03SourceTraceIdentity):
+    identity_model = _Phase03SourceTraceIdentity
+    identity_field = "traceability_id"
+    identity_error = "Phase 03 source-traceability identity is invalid"
+
     traceability_id: Sha256
-
-    @model_validator(mode="after")
-    def _sealed_identity(self) -> Phase03SourceTraceability:
-        identity = _Phase03SourceTraceIdentity.model_validate(
-            self.model_dump(mode="python", exclude={"traceability_id"})
-        )
-        if self.traceability_id != sha256_value(identity):
-            raise ValueError("Phase 03 source-traceability identity is invalid")
-        return self
-
-    @classmethod
-    def create(cls, **values: object) -> Phase03SourceTraceability:
-        identity = _Phase03SourceTraceIdentity.model_validate(values)
-        return cls(
-            **identity.model_dump(mode="python"),
-            traceability_id=sha256_value(identity),
-        )
 
 
 def create_phase03_source_traceability(
@@ -185,27 +161,17 @@ def write_phase03_source_traceability(
     record: Phase03SourceTraceability,
     path: Path,
 ) -> Path:
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    payload = record.model_dump_json(indent=2) + "\n"
-    if target.exists() and target.read_text(encoding="utf-8") != payload:
-        raise Phase03SourceTraceError("Phase 03 source-traceability record already differs")
-    target.write_text(payload, encoding="utf-8", newline="\n")
-    return target
+    return write_record(
+        record,
+        path,
+        immutable=Phase03SourceTraceError("Phase 03 source-traceability record already differs"),
+    )
 
 
 def load_phase03_source_traceability(path: Path) -> Phase03SourceTraceability:
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
-        return Phase03SourceTraceability.model_validate(data)
-    except (OSError, UnicodeError, ValueError) as exc:
-        raise Phase03SourceTraceError("Phase 03 source-traceability record is invalid") from exc
-
-
-def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate JSON key: {key}")
-        result[key] = value
-    return result
+    return load_record(
+        path,
+        Phase03SourceTraceability,
+        error=Phase03SourceTraceError,
+        message="Phase 03 source-traceability record is invalid",
+    )

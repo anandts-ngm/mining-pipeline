@@ -9,8 +9,9 @@ from urllib.parse import unquote, urlsplit
 
 import numpy as np
 
+from mining_pipeline.core.datasets.scientific_scene import ScientificScene, decode_display_surface
+from mining_pipeline.products import color_ramps
 from mining_pipeline.products.drill_style import drillhole_path, drillhole_style
-from mining_pipeline.products.scientific_scene import ScientificScene, decode_display_surface
 
 
 class NativeScene:
@@ -19,6 +20,7 @@ class NativeScene:
         self.asset_root = Path(asset_root or ".").resolve()
         self.origin = np.asarray(scene.payload["frame"]["world_origin_m"], dtype=float)
         self.nodes = {node["id"]: node for node in scene.payload["nodes"]}
+        self.display_scales = {}
 
     @classmethod
     def read(cls, path: Path):
@@ -201,6 +203,7 @@ class NativeScene:
             "authoritative_vtu_sha256": actual,
             "identity_bound": bound,
             "geometry_authority": "native_model_cells",
+            "display_color_scale": copy.deepcopy(self.display_scales.get(node_id)),
         }
 
     def display_surface(self, node_id: str):
@@ -317,11 +320,51 @@ class NativeScene:
                 if scalars is None and node.get("quantity") in mesh.cell_data:
                     scalars = node["quantity"]
                 limits = None
+                color_options = {}
                 if scalars is not None:
+                    from matplotlib.colors import ListedColormap
+
                     values = np.asarray(mesh.cell_data[scalars], dtype=float)
                     if values.ndim != 1 or not np.isfinite(values).any():
                         raise ValueError("native scalar display requires finite scalar cell values")
-                    limits = (float(np.nanmin(values)), float(np.nanmax(values)))
+                    declared = (node.get("scientific_metadata") or {}).get("display_color_scale")
+                    policy = color_ramps.quantity_style(
+                        node.get("quantity") or scalars, unit=node.get("unit") or "unit unknown"
+                    )
+                    if declared is not None:
+                        scale = color_ramps.color_scale_from_dict(declared)
+                        if (
+                            scale.style.quantity != policy.quantity
+                            or scale.style.unit != policy.unit
+                        ):
+                            raise ValueError(
+                                "Native colour scale differs from its scientific quantity or unit"
+                            )
+                    else:
+                        eligible = values[
+                            np.isfinite(values)
+                            & ((values > 0) if policy.normalization == "log" else True)
+                        ]
+                        extent = (
+                            (float(eligible.min()), float(eligible.max()))
+                            if len(eligible) and np.ptp(eligible) > 0
+                            else None
+                        )
+                        if extent is not None and policy.normalization == "symmetric":
+                            bound = max(abs(extent[0]), abs(extent[1]))
+                            extent = (-bound, bound)
+                        scale = color_ramps.resolve_scale(policy, values, limits=extent)
+                    normalized = color_ramps.normalize(values, scale)
+                    mesh.cell_data[scalars] = np.where(
+                        np.ma.getmaskarray(normalized), np.nan, values
+                    )
+                    limits = (scale.minimum, scale.maximum)
+                    self.display_scales[node_id] = scale.as_dict()
+                    color_options = {
+                        "cmap": ListedColormap(color_ramps.lut(scale.palette) / 255),
+                        "log_scale": scale.normalization == "log",
+                        "nan_opacity": 0.0,
+                    }
                 add_model = plotter.add_volume if volume_rendering else plotter.add_mesh
                 if volume_rendering and scalars is None:
                     raise ValueError("volume rendering requires a declared quantity field")
@@ -347,6 +390,11 @@ class NativeScene:
                         "height": 0.08,
                     },
                     **options,
+                    **{
+                        key: value
+                        for key, value in color_options.items()
+                        if key != "nan_opacity" or not volume_rendering
+                    },
                 )
                 plotter.add_mesh_slice(
                     mesh,
@@ -357,6 +405,7 @@ class NativeScene:
                     preference="cell",
                     name=f"{node_id}:slice",
                     show_scalar_bar=False,
+                    **color_options,
                 )
                 plotter.add_mesh_clip_plane(
                     mesh,
@@ -369,6 +418,7 @@ class NativeScene:
                     name=f"{node_id}:clip",
                     opacity=0.25,
                     show_scalar_bar=False,
+                    **color_options,
                 )
                 candidates.append(node_id)
             else:

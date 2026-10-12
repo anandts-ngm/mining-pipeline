@@ -4,7 +4,7 @@ import numpy as np
 import rasterio
 from affine import Affine
 
-from mining_pipeline.products.magnetic_atlas import write_merged_raster
+from mining_pipeline.products.magnetic_maps import write_merged_raster
 
 
 def test_merged_cog_preserves_diagnostic_qualification_and_physical_values(tmp_path):

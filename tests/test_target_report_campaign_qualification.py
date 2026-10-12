@@ -7,7 +7,7 @@ from copy import deepcopy
 import pytest
 from pypdf import PdfReader
 
-from mining_pipeline.products.target_report import write_target_report
+from mining_pipeline.products.scientific_report import write_run_report
 
 
 @pytest.mark.parametrize("campaign_status", ["PROVISIONAL_NON_SCORING", "DATA_GAP"])
@@ -45,15 +45,22 @@ def test_public_report_preserves_successful_fit_and_depth_support_when_non_scori
         "body_coverage": [],
     }
     original = deepcopy((row, processing))
-    report = write_target_report(
+    report = write_run_report(
         tmp_path / "successful-fit-diagnostic.pdf",
-        title="Measured numerical support",
-        subtitle="Acquisition support is distinct",
-        bodies=[row] if representation == "body" else [],
-        zones=[row] if representation == "zone" else [],
-        ip_processing=processing if representation == "zone" else None,
+        project_name="Measured numerical support",
+        run_id="qualification",
+        epsg=32649,
+        phases=[],
+        artifacts=[],
+        facts=[
+            {
+                "bodies": [row] if representation == "body" else [],
+                "zones": [row] if representation == "zone" else [],
+                "ip_processing": processing if representation == "zone" else None,
+            }
+        ],
     )
-    text = " ".join(" ".join(page.extract_text().split()) for page in PdfReader(report.path).pages)
+    text = " ".join(" ".join(page.extract_text().split()) for page in PdfReader(report).pages)
 
     assert row["target_id"] in text
     assert decision_basis in text

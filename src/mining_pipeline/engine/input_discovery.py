@@ -7,7 +7,7 @@ from pathlib import Path
 
 from mining_pipeline.config import InputRecord, ProjectConfig
 from mining_pipeline.core.datasets import paths, raw_guard
-from mining_pipeline.core.geochemistry import assay_lab, orientation_geochem, pxrf, rock_sampling
+from mining_pipeline.core.geochemistry import assay_lab, orientation_geochem, rock_sampling
 from mining_pipeline.core.geology import field_mapping
 from mining_pipeline.core.interpretation import processed_geophysics
 from mining_pipeline.core.terrain import drone_survey
@@ -35,11 +35,12 @@ def phase_input_candidates(
         return tuple(candidates)
 
     if phase.id == "00":
-        candidates.extend(_registered_raw_candidates(config, register, phase, raw_index))
-        candidates.extend(_raw_tree_candidates(config.raw_root))
+        candidates.extend(_archive_candidates(config, register, raw_index))
     elif phase.consumes_raw_archive:
         candidates.extend(_registered_raw_candidates(config, register, phase, raw_index))
 
+    if phase.id == "01":
+        candidates.extend(_georeference_candidates(config))
     if phase.id == "02" and config.phase02_geological_deliverables_root is not None:
         from mining_pipeline.core.geology.geological_campaign import source_files
 
@@ -87,28 +88,10 @@ def phase_input_candidates(
                 selection_reason="attachment-only sidecar; Phase 06 reads QField database archives",
             )
         )
-        if config.paths.phase06_pxrf_campaign:
-            from mining_pipeline.core.geochemistry.pxrf_campaign import load_spec
-            from mining_pipeline.core.geochemistry.pxrf_campaign.ingest import resolve
+        from mining_pipeline.phases.phase06_recon_pxrf import pxrf_campaign_inputs
 
-            campaign_path = config._resolve(config.paths.phase06_pxrf_campaign)
-            input_root = config.paths.phase06_pxrf_input_root
-            spec = load_spec(
-                campaign_path, input_root=config._resolve(input_root) if input_root else None
-            )
-            selected = {campaign_path}
-            for population in spec.populations:
-                selected.update(resolve(spec, source.path) for source in population.sources)
-                for source in (population.control_register, population.reference_samples):
-                    if source:
-                        selected.add(resolve(spec, source.path))
-            if spec.certificates:
-                selected.add(resolve(spec, spec.certificates.path))
-            for path in sorted(selected):
-                candidates.extend(_exact_candidate("phase06_pxrf_campaign", path))
-        else:
-            for index, root in enumerate(config.phase06_pxrf_roots, start=1):
-                candidates.extend(_pxrf_candidates(f"phase06_pxrf:{index}", root))
+        for path in pxrf_campaign_inputs(config):
+            candidates.extend(_exact_candidate("phase06_pxrf_campaign", path))
     elif phase.id == "07":
         candidates.extend(_exact_candidate("phase07_journal", config.phase07_journal_root))
         candidates.extend(
@@ -217,15 +200,6 @@ def phase_input_candidates(
                 decision_path,
             )
         )
-    if phase.id == "99" and config.phase99_drone_results_root is not None:
-        from mining_pipeline.engine.publication.results_view import verify_results_view
-
-        root = config.phase99_drone_results_root
-        manifest = verify_results_view(root)
-        candidates.extend(_exact_candidate("phase99_drone_view", root / "run-summary.json"))
-        for record in manifest.files:
-            if record.phase_id == "05":
-                candidates.extend(_exact_candidate("phase99_drone_view", root / record.path))
     return tuple(candidates)
 
 
@@ -311,7 +285,7 @@ def _phase11_candidates(config: ProjectConfig, register: list[InputRecord]) -> l
 
 
 def _phase11_ip_candidates(roots: tuple[Path, ...], source_key: str) -> list[InputCandidate]:
-    from mining_pipeline.core import ip_survey
+    from mining_pipeline.core.ip import survey as ip_survey
 
     available = tuple(root for root in roots if root.is_dir())
     selected = {
@@ -340,7 +314,7 @@ def _phase11_ip_candidates(roots: tuple[Path, ...], source_key: str) -> list[Inp
 def _phase11_registered_candidates(
     config: ProjectConfig, register: list[InputRecord]
 ) -> list[InputCandidate]:
-    from mining_pipeline.products import magnetic_atlas
+    from mining_pipeline.products import magnetic_maps
 
     support = [record for record in register if record.no == config.boundary.input_no]
     dem = next(
@@ -373,15 +347,8 @@ def _phase11_registered_candidates(
             candidates.extend(_exact_candidate(source_key, configured))
         else:
             candidates.extend(_dependency_candidates(source_key, path))
-    context = magnetic_atlas.resolve_atlas_context_for_config(config, register)
-    for path in dict.fromkeys(
-        (
-            *([context.dem] if context.dem is not None else []),
-            *([context.basemap] if context.basemap is not None else []),
-            *(path for _, path in (*context.composites, *context.rasters)),
-            *(vector.path for vector in context.vectors if vector.path is not None),
-        )
-    ):
+    context = magnetic_maps.resolve_atlas_context_for_config(config, register)
+    for path in magnetic_maps.context_dependencies(context):
         candidates.extend(_dependency_candidates("phase11_atlas_context", path))
     return candidates
 
@@ -440,25 +407,40 @@ def _registered_raw_candidates(
     return candidates
 
 
-def _raw_tree_candidates(root: Path) -> list[InputCandidate]:
-    raw_root = Path(root)
-    if not raw_root.is_dir():
-        return [
+def _archive_candidates(
+    config: ProjectConfig, register: list[InputRecord], raw_index: Mapping[str, Path]
+) -> list[InputCandidate]:
+    candidates: list[InputCandidate] = []
+    for record in register:
+        source = raw_index.get(record.filename)
+        if source is None:
+            configured = config.raw_root / (record.relative_path or record.filename)
+            candidates.append(
+                InputCandidate(
+                    source_key=f"raw:{record.no:03d}",
+                    configured_path=str(configured),
+                    status=InputStatus.MISSING,
+                    reason="registered raw input is absent",
+                )
+            )
+        else:
+            for member in raw_guard.source_bundle_files(
+                source, processing_role=record.processing_role
+            ):
+                candidates.extend(_exact_candidate(f"raw:{record.no:03d}", member))
+    if not config.raw_root.is_dir():
+        candidates.append(
             InputCandidate(
-                source_key="raw-tree",
-                configured_path=str(raw_root),
+                source_key="raw-archive",
+                configured_path=str(config.raw_root),
                 status=InputStatus.MISSING,
                 reason="configured raw archive does not exist",
             )
-        ]
-    return [
-        InputCandidate(
-            source_key=f"raw-tree:{path.relative_to(raw_root).as_posix()}",
-            configured_path=str(path),
-            path=path,
         )
-        for path in raw_guard.iter_files(raw_root)
-    ]
+    for path in raw_guard.archive_input_files(config.raw_root, register, index=raw_index):
+        relative = path.relative_to(config.raw_root).as_posix()
+        candidates.extend(_exact_candidate(f"raw-archive:{relative}", path))
+    return candidates
 
 
 def _records_for_phase(
@@ -492,6 +474,31 @@ def _exact_candidate(source_key: str, value: Path | None) -> list[InputCandidate
     ]
 
 
+def _georeference_candidates(config: ProjectConfig) -> list[InputCandidate]:
+    """Bind the georeferenced maps and measurement records Phase 01 reads into its snapshot.
+
+    A map given relative to the project is an imported asset under the protected snapshot root
+    and is already frozen there; an absolute map path and every record are read from outside it,
+    so their bytes must be hashed into the run like any other source.
+    """
+
+    candidates: list[InputCandidate] = []
+    for source in config.georeferenced_maps:
+        declared = Path(source.path)
+        if declared.is_absolute():
+            candidates.extend(
+                _exact_candidate(f"phase01_georeferenced_map:{source.source_id}", declared)
+            )
+        if source.georeference_record is not None:
+            candidates.extend(
+                _exact_candidate(
+                    f"phase01_georeference_record:{source.source_id}",
+                    config._resolve(Path(source.georeference_record)),
+                )
+            )
+    return candidates
+
+
 def _campaign_candidates(root: Path | None, *, include_orthos: bool = True) -> list[InputCandidate]:
     return _directory_candidates(
         "phase05_campaign",
@@ -499,21 +506,6 @@ def _campaign_candidates(root: Path | None, *, include_orthos: bool = True) -> l
         selected=lambda path: path.name.casefold() not in _IGNORED_CAMPAIGN_NAMES,
         selection_reason="operating-system metadata is not a survey input",
         considered=lambda path: include_orthos or not drone_survey.is_campaign_ortho(path),
-    )
-
-
-def _pxrf_candidates(source_key: str, root: Path) -> list[InputCandidate]:
-    path = Path(root)
-    if path.is_file():
-        return _exact_candidate(source_key, path)
-    return _directory_candidates(
-        source_key,
-        path,
-        selected=pxrf.is_pxrf_workbook_candidate,
-        considered=lambda item: item.suffix.casefold() in {".xlsx", ".csv"},
-        selection_reason=(
-            "temporary, summary, template, or explicitly superseded workbook is not current pXRF"
-        ),
     )
 
 

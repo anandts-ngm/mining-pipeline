@@ -7,7 +7,7 @@ import geopandas as gpd
 import pandas as pd
 import pytest
 
-from mining_pipeline.core.geochemistry import assay_lab, pxrf, qc_controls
+from mining_pipeline.core.geochemistry import assay_lab, pxrf, pxrf_readers, qc_controls
 from mining_pipeline.core.interpretation import fractionation
 from mining_pipeline.core.qaqc import Decision
 from mining_pipeline.phases.phase07_rock_chip_sampling import Phase07RockChipSampling
@@ -24,7 +24,7 @@ def test_vanta_declared_units_scale_values_errors_and_limits(tmp_path):
             "Cu Error1s": [0.1, 0.1, 0.1, 0.1],
         }
     ).to_csv(source, index=False)
-    result = pxrf.read_vanta_export(source).results
+    result = pxrf_readers.read_vanta_export(source).results
     assert result.concentration_ppm.tolist() == pytest.approx([1.0, 10_000, 0.001, 10_000])
     assert result.error_1s_ppm.tolist() == pytest.approx([0.1, 1000, 0.0001, 1000])
     assert result.detection_limit_ppm.tolist() == pytest.approx([0.3, 3000, 0.0003, 3000])
@@ -36,7 +36,7 @@ def test_vanta_rejects_an_unknown_declared_concentration_unit(tmp_path):
         source, index=False
     )
     with pytest.raises(pxrf.PXRFError, match="unit"):
-        pxrf.read_vanta_export(source)
+        pxrf_readers.read_vanta_export(source)
 
 
 @pytest.mark.parametrize("dialect", ["raw", "processed"])
@@ -49,7 +49,9 @@ def test_numeric_nondetect_qualifier_preserves_the_reported_limit(tmp_path, dial
         else pd.DataFrame({"Sample_ID": [f"S{i}" for i in range(5)], "Cu_ppm": values})
     )
     frame.to_csv(source, index=False)
-    reader = pxrf.read_vanta_export if dialect == "raw" else pxrf.read_screening_workbook
+    reader = (
+        pxrf_readers.read_vanta_export if dialect == "raw" else pxrf_readers.read_screening_workbook
+    )
     results = reader(source).results
     assert results.censored.tolist() == [True, True, True, False, False]
     assert results.missing.tolist() == [False, False, False, True, False]
@@ -157,7 +159,9 @@ def test_fractionation_respects_both_censor_directions(numerator_state, denomina
         [
             {
                 "sample_id": "S1",
+                "analyte": element,
                 "element": element,
+                "method": "IC40A",
                 "value_ppm": value,
                 "censored": state == "left",
                 "over_limit": state == "right",
@@ -202,11 +206,13 @@ def test_missing_and_bounded_crm_insertions_remain_identifiable():
     assert assessment.verdict.tolist() == ["UNASSESSABLE"] * 3
 
 
-def test_fractionation_prefers_an_exact_reassay_to_an_overrange_result():
+def test_fractionation_needs_a_declared_method_between_a_screen_and_its_reassay():
     results = pd.DataFrame(
         {
             "sample_id": ["S1"] * 3,
+            "analyte": ["Nb", "Nb", "Ta"],
             "element": ["Nb", "Nb", "Ta"],
+            "method": ["IC40A", "XRF75", "IC40A"],
             "value_ppm": [5.0, 100.0, 1.0],
             "censored": [False] * 3,
             "over_limit": [True, False, False],
@@ -214,20 +220,21 @@ def test_fractionation_prefers_an_exact_reassay_to_an_overrange_result():
         }
     )
     screen = fractionation.screen_pegmatites(results)
-    assert screen.table.loc["S1", "Nb_Ta"] == 100.0
-    assert screen.table.loc["S1", "Nb_Ta_measured"]
-    assert screen.summary["Nb_Ta"]["fertile_count"] == 0
+    assert "Nb_Ta" not in screen.table
+    assert "Nb_Ta" not in screen.summary
 
 
 def test_fractionation_missing_analyte_cannot_borrow_a_qualifier_from_another_row():
     results = pd.DataFrame(
         {
             "sample_id": ["S1"] * 3,
+            "analyte": ["Nb", "Nb", "Ta"],
             "element": ["Nb", "Nb", "Ta"],
+            "method": ["IC40A"] * 3,
             "value_ppm": [None, 5.0, 1.0],
             "censored": [False, True, False],
             "over_limit": [False] * 3,
-            "not_analysed": [False] * 3,
+            "not_analysed": [True, False, False],
         }
     )
     screen = fractionation.screen_pegmatites(results)
@@ -240,7 +247,7 @@ def test_vanta_scales_a_reported_percent_detection_limit(tmp_path):
     pd.DataFrame({"Units": ["%"], "Cu Concentration": ["<1.5e-4"], "Cu Error1s": [0.01]}).to_csv(
         source, index=False
     )
-    result = pxrf.read_vanta_export(source).results.iloc[0]
+    result = pxrf_readers.read_vanta_export(source).results.iloc[0]
     assert result.detection_limit_ppm == pytest.approx(1.5)
     assert result.error_1s_ppm == 100.0
     assert result.censored and not result.missing
@@ -250,7 +257,7 @@ def test_vanta_scales_a_reported_percent_detection_limit(tmp_path):
 @pytest.mark.parametrize("verdict", ["PASS", "WARNING", "FAIL", "UNASSESSABLE", "NOT_CERTIFIED"])
 def test_crm_gate_requires_acceptable_individual_verdicts(phase_number, verdict):
     assessment = pd.DataFrame({"code": ["STD"], "element": ["Cu"], "verdict": [verdict]})
-    ctx: Any = SimpleNamespace()
+    ctx: Any = SimpleNamespace(dry_run=False)
     if phase_number == 8:
         phase = Phase08OrientationGeochem()
         phase._crm_lab = assessment

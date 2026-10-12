@@ -1,5 +1,6 @@
 """Public inversion controls reach their domain without changing observation errors."""
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,37 +13,58 @@ runner = CliRunner()
 
 
 @pytest.fixture
-def configured_commands(tmp_path, monkeypatch):
-    from mining_pipeline import cli, pipeline
+def configured_commands(project, monkeypatch):
+    import geopandas as gpd
+    from shapely.geometry import box
 
-    config = tmp_path / "config.json"
-    config.write_text("{}", encoding="utf-8")
-    cfg = SimpleNamespace(
-        phase11_ip_roots=(tmp_path,),
-        phase11_magnetic_roots=(tmp_path,),
-        phase10_magnetic_root=None,
-        project_root=tmp_path,
-        output_root=tmp_path,
-        data_prefix="Test",
-        target_epsg=32649,
-        project=SimpleNamespace(name="Test", storage_slug="test"),
-        ip_survey=SimpleNamespace(station_options=lambda: {}),
+    from mining_pipeline.core.magnetics import processing
+
+    cfg, _register, work = project
+    boundary = work / "boundary.gpkg"
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        geometry=[box(314000, 5096000, 314100, 5096100)], crs=cfg.target_epsg
+    ).to_file(boundary, layer="licence", driver="GPKG")
+    monkeypatch.setattr(processing, "resolve_registered_support_paths", lambda *a: (boundary, None))
+    return work / "config/areas/buduunkhad.json", work
+
+
+def _run(config, work, workflow, parameters):
+    inputs = {"source_roots": []}
+    if workflow == "magnetics.process":
+        inputs.update(boundary=str(work / "boundary.gpkg"), dem=None)
+    spec = work / "operation.json"
+    spec.write_text(json.dumps({"inputs": inputs, "parameters": parameters}), encoding="utf8")
+    return runner.invoke(
+        app,
+        [
+            "run",
+            "--config",
+            str(config),
+            "--workflow",
+            workflow,
+            "--spec",
+            str(spec),
+            "--run-id",
+            "inversion-controls",
+        ],
     )
-    monkeypatch.setattr(cli, "load_project", lambda _: (cfg, []))
-    monkeypatch.setattr(pipeline, "load_project", lambda _: (cfg, []))
-    return config, tmp_path
 
 
-@pytest.mark.parametrize("route", [("ip", "process"), ("magnetics", "ip")])
-def test_ip_bounded_controls_only_apply_to_volume(configured_commands, monkeypatch, route):
+@pytest.mark.parametrize("sensitivity_directory", [".", "relative-scratch"])
+def test_ip_bounded_controls_only_apply_to_volume(
+    configured_commands, monkeypatch, sensitivity_directory
+):
     from mining_pipeline.core.ip import campaign
     from mining_pipeline.products import ip
 
     config, output = configured_commands
+    (output / sensitivity_directory).mkdir(exist_ok=True)
     received = {}
 
     def process(*args, **kwargs):
         received.update(kwargs)
+        args[1].mkdir(parents=True)
+        (args[1] / "method.json").write_text('{"method":"IP control routing"}')
         return SimpleNamespace(
             support=None, sections=None, volume=None, dem_path=None, fit_status={}, outputs=()
         )
@@ -50,47 +72,48 @@ def test_ip_bounded_controls_only_apply_to_volume(configured_commands, monkeypat
     monkeypatch.setattr(campaign, "process", process)
     monkeypatch.setattr(campaign, "write_run_inventory", lambda *a, **kw: None)
     monkeypatch.setattr(ip, "write_delivery", lambda *a, **kw: ())
-    destination_flag = "--output" if route[0] == "ip" else "--deliverables"
-    result = runner.invoke(
-        app,
-        [
-            *route,
-            "--config",
-            str(config),
-            destination_flag,
-            str(output),
-            "--sensitivity-mode",
-            "bounded",
-            "--sensitivity-batch-rows",
-            "17",
-            "--sensitivity-directory",
-            str(output),
-        ],
+    result = _run(
+        config,
+        output,
+        "ip.process",
+        {
+            "volume_settings": {
+                "sensitivity_mode": "bounded",
+                "sensitivity_batch_rows": 17,
+                "sensitivity_directory": sensitivity_directory,
+            }
+        },
     )
     assert result.exit_code == 0, result.output
     volume = received["volume_settings"]
     section = received["section_settings"]
     assert volume.sensitivity_mode == "bounded"
     assert volume.sensitivity_batch_rows == 17
-    assert Path(volume.sensitivity_directory) == output
+    assert Path(volume.sensitivity_directory) == (output / sensitivity_directory).resolve()
     assert not hasattr(section, "sensitivity_mode")
     assert volume.doi and section.doi
     assert volume.dc_relative_error == section.dc_relative_error == 0.05
     assert volume.ip_relative_error == section.ip_relative_error == 0.03
     assert volume.ip_noise_floor_mv_v == section.ip_noise_floor_mv_v == 0.2
+    run_manifest = Path(json.loads(result.output)["manifest"])
+    recorded = json.loads(
+        (run_manifest.parent / "phases/11/scientific/Operation_Spec.json").read_text()
+    )
+    assert (
+        recorded["parameters"]["volume_settings"]["sensitivity_directory"] == sensitivity_directory
+    )
 
 
 def test_magnetic_controls_preserve_physical_settings(configured_commands, monkeypatch):
-    from mining_pipeline import cli
-    from mining_pipeline.core import magnetics
-    from mining_pipeline.core.magnetics import processing
-    from mining_pipeline.products import magnetic_atlas
+    from mining_pipeline.engine.workflows import magnetics
 
     config, output = configured_commands
     received = {}
 
     def process(**kwargs):
         received.update(kwargs)
+        kwargs["output_dir"].mkdir(parents=True)
+        (kwargs["output_dir"] / "method.json").write_text('{"method":"Magnetic control routing"}')
         return SimpleNamespace(
             output_dir=output,
             status=SimpleNamespace(value="PROVISIONAL_NON_SCORING"),
@@ -101,34 +124,23 @@ def test_magnetic_controls_preserve_physical_settings(configured_commands, monke
         )
 
     monkeypatch.setattr(magnetics, "process_campaign", process)
-    monkeypatch.setattr(processing, "resolve_registered_support", lambda *a: (None, None))
-    monkeypatch.setattr(magnetic_atlas, "resolve_atlas_context_for_config", lambda *a: None)
-    monkeypatch.setattr(cli, "_historical_sources", lambda *a: None)
-    result = runner.invoke(
-        app,
-        [
-            "magnetics",
-            "process",
-            "--config",
-            str(config),
-            "--inversion",
-            "both",
-            "--inversion-storage",
-            "disk",
-            "--inversion-disk-directory",
-            str(output),
-            "--scalar-cg-iterations",
-            "24",
-            "--vector-cg-iterations",
-            "35",
-            "--cg-relative-tolerance",
-            "0.0001",
-            "--inversion-numba-threads",
-            "4",
-            "--validate-original-response",
-            "--validation-batch-size",
-            "128",
-        ],
+    result = _run(
+        config,
+        output,
+        "magnetics.process",
+        {
+            "settings": {
+                "inversion_mode": "both",
+                "inversion_sensitivity_storage": "disk",
+                "inversion_sensitivity_directory": ".",
+                "inversion_scalar_cg_max_iterations": 24,
+                "inversion_vector_cg_max_iterations": 35,
+                "inversion_cg_relative_tolerance": 0.0001,
+                "inversion_numba_threads": 4,
+                "inversion_validate_original_response": True,
+                "inversion_validation_batch_size": 128,
+            }
+        },
     )
     assert result.exit_code == 0, result.output
     settings = received["settings"]
@@ -148,19 +160,35 @@ def test_magnetic_controls_preserve_physical_settings(configured_commands, monke
 
 
 @pytest.mark.parametrize(
-    "route,options",
+    "workflow,parameters,reason",
     [
-        (("ip", "process"), ["--sensitivity-mode", "approximate"]),
-        (("ip", "process"), ["--sensitivity-batch-rows", "0"]),
-        (("magnetics", "process"), ["--inversion-storage", "approximate"]),
-        (("magnetics", "process"), ["--cg-relative-tolerance", "0"]),
+        (
+            "ip.process",
+            {"volume_settings": {"sensitivity_mode": "approximate"}},
+            "sensitivity_mode",
+        ),
+        (
+            "ip.process",
+            {"volume_settings": {"sensitivity_batch_rows": 0}},
+            "sensitivity_batch_rows",
+        ),
+        (
+            "magnetics.process",
+            {"settings": {"inversion_sensitivity_storage": "approximate"}},
+            "unsupported sensitivity storage mode",
+        ),
+        (
+            "magnetics.process",
+            {"settings": {"inversion_cg_relative_tolerance": 0}},
+            "inversion_cg_relative_tolerance",
+        ),
     ],
 )
 def test_invalid_inversion_controls_do_not_start_processing(
-    configured_commands, monkeypatch, route, options
+    configured_commands, monkeypatch, workflow, parameters, reason
 ):
-    from mining_pipeline.core import magnetics
     from mining_pipeline.core.ip import campaign
+    from mining_pipeline.engine.workflows import magnetics
 
     config, output = configured_commands
 
@@ -169,10 +197,9 @@ def test_invalid_inversion_controls_do_not_start_processing(
 
     monkeypatch.setattr(campaign, "process", unexpected)
     monkeypatch.setattr(magnetics, "process_campaign", unexpected)
-    result = runner.invoke(
-        app, [*route, "--config", str(config), "--output", str(output), *options]
-    )
-    assert result.exit_code == 2
+    result = _run(config, output, workflow, parameters)
+    assert result.exit_code == 1, result.output
+    assert reason in result.output
 
 
 @pytest.mark.parametrize(

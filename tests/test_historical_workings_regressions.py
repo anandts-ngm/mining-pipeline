@@ -18,6 +18,7 @@ from mining_pipeline.core.datasets.scientific_contract import (
 )
 from mining_pipeline.core.drilling import historical_workings as hw
 from mining_pipeline.engine.workflows.drilling_3d import write_drilling_3d
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def _register(path, identity, *, depth=20.0, grade=0.5):
@@ -129,8 +130,9 @@ def test_configured_historical_roots_follow_exact_nested_register_paths(tmp_path
         ]
     ).to_csv(register, index=False)
     config = SimpleNamespace(raw_root=archive, register_path=register)
-    roots = hw.configured_historical_roots(config)
-    assert roots == (container.resolve(),)
+    selection = hw.configured_historical_sources(config)
+    roots = selection.roots
+    assert roots == (container.resolve(),) and selection.diagnostics == ()
     support = hw.build_historical_workings(
         [*roots, archive], tmp_path / "output", data_prefix="TEST", target_epsg=32649
     )
@@ -173,9 +175,9 @@ def test_missing_configured_historical_record_has_a_public_diagnostic(tmp_path):
         ]
     ).to_csv(register, index=False)
     config = SimpleNamespace(raw_root=archive, register_path=register)
-    with pytest.warns(RuntimeWarning, match="1982_register.xlsx.*missing"):
-        assert hw.configured_historical_roots(config) == ()
     selection = hw.configured_historical_sources(config)
+    assert selection.roots == ()
+    assert any("1982_register.xlsx" in item and "missing" in item for item in selection.diagnostics)
     assert selection.records[0]["resolution_status"] == "missing"
     assert selection.records[0]["input_record"]["relative_path"] == "historical/1982_register.xlsx"
     support = hw.build_historical_workings(
@@ -697,18 +699,17 @@ def test_failed_historical_writer_preserves_previous_complete_generation(tmp_pat
     raw.mkdir()
     _register(raw / "1982_register.xlsx", "DH-3694-1")
     _collars(raw / "1982_report.gpkg", ["DH-3694-1"])
-    with rasterio.open(
+    _write_test_raster(
         raw / "1982_scan.tif",
-        "w",
-        driver="GTiff",
         count=1,
         dtype="uint8",
         width=4,
         height=4,
         crs=32649,
         transform=from_origin(500000, 5400000, 10, 10),
-    ) as dataset:
-        dataset.write(np.arange(16, dtype=np.uint8).reshape(4, 4), 1)
+        values=np.arange(16, dtype=np.uint8).reshape(4, 4),
+        indexes=1,
+    )
     output = tmp_path / "output"
     first = hw.build_historical_workings([raw], output, data_prefix="TEST", target_epsg=32649)
     assert first is not None and first.geopackage is not None and first.manifest is not None

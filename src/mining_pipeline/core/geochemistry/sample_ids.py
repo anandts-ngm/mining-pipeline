@@ -22,10 +22,8 @@ from dataclasses import dataclass
 __all__ = [
     "SampleId",
     "match_status",
-    "missing_numbers",
     "normalise",
     "parse",
-    "split_combined",
 ]
 
 #: ``BK-26-180`` -> ``BK26-180``: a hyphen between the alpha prefix and the campaign number,
@@ -37,8 +35,6 @@ _PREFIX_HYPHEN = re.compile(r"^([A-Z]+)-(\d+)-")
 _ID = re.compile(
     r"^(?P<campaign>[A-Z]+\d*)-(?P<sequence>\d+)(?:[-/](?P<subsample>\d+))?(?P<kind>[A-Z]*)$"
 )
-
-_SEPARATORS = re.compile(r"[;,]")
 
 
 @dataclass(frozen=True)
@@ -90,29 +86,6 @@ def parse(raw: str) -> SampleId | None:
     )
 
 
-def split_combined(cell: str) -> tuple[str, ...]:
-    """A register cell holding several ids: ``"BK26-280, 280-1SS"`` -> both, fully spelled.
-
-    A part with no campaign prefix inherits it from the nearest complete id before it, which is
-    how the registers abbreviate; a leading bare part with nothing to inherit from is returned
-    as written, for the caller to report.
-    """
-
-    parts = [part.strip() for part in _SEPARATORS.split(cell) if part.strip()]
-    completed: list[str] = []
-    campaign: str | None = None
-    for part in parts:
-        candidate = normalise(part)
-        if _ID.match(candidate):
-            campaign = candidate.split("-", 1)[0]
-            completed.append(candidate)
-        elif campaign is not None and _ID.match(f"{campaign}-{candidate}"):
-            completed.append(f"{campaign}-{candidate}")
-        else:
-            completed.append(candidate)
-    return tuple(completed)
-
-
 def match_status(left: str, right: str, *, aliases: dict[str, str] | None = None) -> str:
     """How two identifiers relate: ``exact``, ``normalised``, ``alias`` or ``unmatched``.
 
@@ -129,18 +102,3 @@ def match_status(left: str, right: str, *, aliases: dict[str, str] | None = None
     if aliases and (aliases.get(a) == b or aliases.get(b) == a):
         return "alias"
     return "unmatched"
-
-
-def missing_numbers(ids: list[str] | tuple[str, ...]) -> tuple[int, ...]:
-    """Sequence numbers absent from an otherwise continuous campaign range.
-
-    The methodology's completeness check: ids run 1..N, so a gap is either a sample that was
-    never taken or one that was taken and lost from the register - both worth a row in a QA/QC
-    log. Computed over parseable ids only; stubs and foreign shapes cannot claim a number.
-    """
-
-    sequences = sorted({p.sequence for raw in ids if (p := parse(raw)) is not None})
-    if len(sequences) < 2:
-        return ()
-    full = set(range(sequences[0], sequences[-1] + 1))
-    return tuple(sorted(full - set(sequences)))

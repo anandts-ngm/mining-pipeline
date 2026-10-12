@@ -2,8 +2,6 @@
 
 from types import SimpleNamespace
 from typing import Any
-from xml.etree import ElementTree
-from zipfile import ZipFile
 
 import pandas as pd
 import pytest
@@ -16,7 +14,6 @@ from mining_pipeline.core.geochemistry import (
     soil_grid,
 )
 from mining_pipeline.phases.phase09_soil_grid import Phase09SoilGrid
-from mining_pipeline.products import soil_reporting
 
 
 @pytest.mark.parametrize(
@@ -226,13 +223,12 @@ def test_missing_team_workbook_is_scoped_to_the_configured_source(tmp_path):
     assert "workbook held" not in note
 
 
-def _document_text(path):
-    with ZipFile(path) as archive:
-        root = ElementTree.fromstring(archive.read("word/document.xml"))
-    return " ".join(
-        element.text or ""
-        for element in root.iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t")
-    )
+def _crm_workbook(tmp_path, frame):
+    phase = Phase09SoilGrid()
+    phase._crm = frame
+    ctx: Any = SimpleNamespace(config=SimpleNamespace(register_prefix="Criteria"))
+    path = phase._write_qaqc_workbook(ctx, tmp_path, pd.DataFrame())
+    return pd.read_excel(path, sheet_name="crm_register")
 
 
 @pytest.mark.parametrize(
@@ -243,57 +239,34 @@ def _document_text(path):
         "no certified value for this element on this standard",
     ],
 )
-def test_crm_report_uses_the_supplied_criterion(tmp_path, criterion):
-    path = soil_reporting.write_qaqc_report(
-        tmp_path / "report.docx",
-        subtitle="Literal criterion",
-        crm=pd.DataFrame([{"verdict": "NOT_CERTIFIED", "criterion": criterion}]),
-        duplicates=None,
-        lab_repeats=None,
-        blank_note="not assessed",
-        gold_note="not assessed",
-        untyped_inserts=(),
-        notes=(),
-    )
-    text = _document_text(path)
-    assert criterion in text
-    assert "inside 3SD warns" not in text
+def test_crm_table_preserves_the_supplied_criterion(tmp_path, criterion):
+    frame = pd.DataFrame([{"verdict": "NOT_CERTIFIED", "criterion": criterion}])
+    result = _crm_workbook(tmp_path, frame)
+    assert result.iloc[0]["criterion"] == criterion
+    assert result.iloc[0]["verdict"] == "NOT_CERTIFIED"
 
 
-def test_crm_report_marks_missing_criterion_metadata(tmp_path):
-    path = soil_reporting.write_qaqc_report(
-        tmp_path / "report.docx",
-        subtitle="Legacy result",
-        crm=pd.DataFrame([{"verdict": "PASS"}]),
-        duplicates=None,
-        lab_repeats=None,
-        blank_note="not assessed",
-        gold_note="not assessed",
-        untyped_inserts=(),
-        notes=(),
-    )
-    text = _document_text(path).lower()
-    assert "criterion" in text and "not supplied" in text
-    assert "inside 3sd" not in text
+def test_crm_table_does_not_invent_missing_criterion_metadata(tmp_path):
+    result = _crm_workbook(tmp_path, pd.DataFrame([{"verdict": "PASS"}]))
+    assert "criterion" not in result.columns
+    assert result.iloc[0]["verdict"] == "PASS"
 
 
-def test_crm_report_preserves_mixed_certification_and_missing_criteria(tmp_path):
+def test_crm_table_preserves_mixed_certification_and_missing_criteria(tmp_path):
     criteria = [
         "certificate 2SD window; 2-3SD warning, beyond 3SD failure",
         "±30% bias (campaign convention; certificate states no 2SD)",
         None,
     ]
-    path = soil_reporting.write_qaqc_report(
-        tmp_path / "mixed.docx",
-        subtitle="Mixed assessment rules",
-        crm=pd.DataFrame({"verdict": ["PASS", "FAIL", "NOT_CERTIFIED"], "criterion": criteria}),
-        duplicates=None,
-        lab_repeats=None,
-        blank_note="not assessed",
-        gold_note="not assessed",
-        untyped_inserts=(),
-        notes=(),
+    result = _crm_workbook(
+        tmp_path,
+        pd.DataFrame(
+            {
+                "verdict": ["PASS", "FAIL", "NOT_CERTIFIED"],
+                "criterion": criteria,
+            }
+        ),
     )
-    text = _document_text(path)
-    assert all(criterion in text for criterion in criteria if criterion is not None)
-    assert "not supplied" in text
+    assert result["criterion"].iloc[:2].tolist() == criteria[:2]
+    assert pd.isna(result.iloc[2]["criterion"])
+    assert result["verdict"].tolist() == ["PASS", "FAIL", "NOT_CERTIFIED"]

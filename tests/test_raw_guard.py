@@ -7,29 +7,8 @@ from pathlib import Path
 
 import pytest
 
-import mining_pipeline
 from mining_pipeline.core.datasets import paths, raw_guard, run_artifacts
 from mining_pipeline.core.datasets.raw_guard import RawReadOnlyError
-
-
-def test_open_raw_refuses_write_modes(tmp_path):
-    f = tmp_path / "raw.bin"
-    f.write_bytes(b"abc")
-    # read is fine
-    with raw_guard.open_raw(f, "rb") as fh:
-        assert fh.read() == b"abc"
-    for mode in ("w", "wb", "a", "r+", "x"):
-        with pytest.raises(RawReadOnlyError):
-            raw_guard.open_raw(f, mode)
-
-
-def test_open_raw_enforces_root(tmp_path):
-    raw_root = tmp_path / "raw"
-    raw_root.mkdir()
-    outside = tmp_path / "outside.bin"
-    outside.write_bytes(b"x")
-    with pytest.raises(RawReadOnlyError):
-        raw_guard.open_raw(outside, "rb", raw_root=raw_root)
 
 
 def test_assert_not_raw_write(tmp_path):
@@ -42,13 +21,13 @@ def test_assert_not_raw_write(tmp_path):
     raw_guard.assert_not_raw_write(tmp_path / "outputs" / "b.tif", raw_root)
 
 
-def test_compute_sha256_stable(tmp_path):
+def test_sha256_file_stable(tmp_path):
     f = tmp_path / "f.bin"
     f.write_bytes(b"hello world")
-    digest = raw_guard.compute_sha256(f)
+    digest = run_artifacts.sha256_file(f)
     # sha256("hello world")
     assert digest == "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
-    assert raw_guard.compute_sha256(f) == digest
+    assert run_artifacts.sha256_file(f) == digest
 
 
 @pytest.mark.parametrize("kind", ["file", "parent", "broken"])
@@ -117,6 +96,56 @@ def test_checksum_inventory_includes_extended_length_paths(tmp_path):
 
     assert [record.relative_path for record in records] == [source.relative_to(raw_root).as_posix()]
     assert records[0].size_bytes == len(b"complete archive member")
+
+
+def test_selected_source_integrity_does_not_hash_unprocessed_exports(tmp_path):
+    source = tmp_path / "registered.tif"
+    export = tmp_path / "unregistered_export.tif"
+    source.write_bytes(b"registered source")
+    export.write_bytes(b"derived export")
+    checksums = raw_guard.build_checksum_records(tmp_path, files=(source,))
+    expected = {record.relative_path: record.sha256 for record in checksums}
+    assert set(expected) == {source.name}
+    export.write_bytes(b"changed unregistered export")
+    assert raw_guard.verify_against(tmp_path, expected, files=(source,)).ok
+    source.unlink()
+    missing = raw_guard.verify_against(tmp_path, expected, files=(source,))
+    assert not missing.ok
+    assert missing.missing == [source.name]
+
+
+def test_archive_source_closure_keeps_registered_directory_and_raster_sidecars(tmp_path):
+    from mining_pipeline.config import InputRecord
+
+    raster = tmp_path / "surface.tif"
+    world_file = tmp_path / "surface.tfw"
+    geodatabase = tmp_path / "source.gdb"
+    geodatabase.mkdir()
+    table = geodatabase / "a00000001.gdbtable"
+    readme = tmp_path / "README.txt"
+    export = tmp_path / "unregistered_surface.tif"
+    for path in (raster, world_file, table, readme, export):
+        path.write_bytes(path.name.encode())
+    records = [
+        InputRecord(
+            no=number,
+            evidence_group="sources",
+            filename=source.name,
+            relative_path=source.name,
+            file_type=kind,
+            primary_phase="02",
+        )
+        for number, source, kind in (
+            (1, raster, "raster"),
+            (2, geodatabase, "file_geodatabase"),
+        )
+    ]
+    assert set(raw_guard.archive_input_files(tmp_path, records)) == {
+        raster,
+        world_file,
+        table,
+        readme,
+    }
 
 
 def test_registered_exact_path_resolves_amid_duplicate_basenames(tmp_path):
@@ -189,19 +218,6 @@ def test_registered_legacy_duplicates_must_be_content_identical(tmp_path):
         raw_guard.registered_input_index(tmp_path, [record])
 
 
-def test_required_basename_index_omits_unregistered_unique_files(tmp_path):
-    selected = tmp_path / "selected" / "license.gpkg"
-    supplementary = tmp_path / "notes" / "readme.txt"
-    selected.parent.mkdir()
-    supplementary.parent.mkdir()
-    selected.write_bytes(b"authoritative")
-    supplementary.write_bytes(b"supplementary")
-
-    assert raw_guard.unique_basename_index(tmp_path, required={selected.name}) == {
-        selected.name: selected
-    }
-
-
 def test_fixtures_refuse_to_write_outside_their_temp_workdir(tmp_path):
     """The synthetic fixtures must never resolve a write root onto a real archive.
 
@@ -245,32 +261,3 @@ def test_machine_specific_path_keys_cover_every_pinned_root():
             f"{area.name} pins an absolute path the fixtures do not strip: "
             f"{sorted(absolute - set(conftest._MACHINE_SPECIFIC_PATH_KEYS))}"
         )
-
-
-def test_every_basename_index_call_scopes_itself_to_the_register():
-    """An unscoped call refuses an archive because two folders share a README.
-
-    ``unique_basename_index`` exists to bind *registered* inputs unambiguously, but its default
-    demands uniqueness across every file in the tree. Nergui Undur ships a per-file passport beside
-    each input and a README in several subject folders, so one unscoped call site was enough to
-    refuse the whole archive - and it was missed twice because it sat below a truncated grep.
-    """
-
-    import re
-
-    package = Path(mining_pipeline.__file__).parent
-    unscoped: list[str] = []
-    for module in sorted(package.rglob("*.py")):
-        if module.name == "raw_guard.py":
-            continue  # the definition and its own docstring
-        text = module.read_text(encoding="utf-8")
-        for match in re.finditer(r"unique_basename_index\((.*?)\)\s*\)?", text, re.S):
-            args = match.group(1)
-            if "required" not in args:
-                line = text[: match.start()].count("\n") + 1
-                unscoped.append(f"{module.relative_to(package).as_posix()}:{line}")
-
-    assert not unscoped, (
-        "unique_basename_index called without required=; a shared README would refuse the "
-        f"archive at: {', '.join(unscoped)}"
-    )

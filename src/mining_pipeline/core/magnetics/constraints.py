@@ -11,7 +11,6 @@ such file the inversion is, and is labelled, unconstrained.
 from __future__ import annotations
 
 import math
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -350,7 +349,3 @@ def build_for_scope(
     return ConstraintModel(
         reference, lower, upper, int(touched.sum()), tuple(sources), tuple(notes)
     )
-
-
-def sanitize_name(text: str) -> str:
-    return re.sub(r"[^A-Za-z0-9]+", "_", text).strip("_")

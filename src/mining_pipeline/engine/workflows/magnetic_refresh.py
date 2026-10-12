@@ -12,10 +12,10 @@ import geopandas as gpd
 import numpy as np
 
 from mining_pipeline.core.magnetics import cache
+from mining_pipeline.core.magnetics import numerical_inversion as inversion
 from mining_pipeline.core.magnetics.cache import prepared_digest as prepared_digest
 from mining_pipeline.core.magnetics.constraints import discover_constraints
 from mining_pipeline.core.magnetics.contracts import CampaignSettings
-from mining_pipeline.engine.workflows import magnetic_inversion as inversion
 
 
 def equivalent_prepared(left, right):
@@ -264,6 +264,8 @@ def refresh(campaign: Path, *, previous: Path | None, dem: Path, maximum_observa
     document["inversion_refresh"] = decisions
     manifest_path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     if selected:
+        from mining_pipeline.products.magnetic_inversion import _write_qgis_products
+
         outputs, metrics = inversion.run_inversions(
             frames["magnetic_observations_10hz"],
             None,
@@ -276,6 +278,7 @@ def refresh(campaign: Path, *, previous: Path | None, dem: Path, maximum_observa
             ground_observations=frames["ground_magnetic_observations"],
             ground_coverage=frames["ground_magnetic_coverage"],
             scope_names=selected,
+            render_products=_write_qgis_products,
             context={
                 "campaign_status": document["status"],
                 "inversion_uncertainty_basis": "block-averaged observations; explicit error floor",

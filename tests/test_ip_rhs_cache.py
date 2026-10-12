@@ -9,62 +9,9 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import pandas as pd
 import pytest
 
-
-@pytest.fixture
-def toy_problem():
-    from discretize import TensorMesh
-    from pymatsolver import SolverLU
-    from simpeg import maps
-    from simpeg.electromagnetics.static import induced_polarization as ip
-    from simpeg.electromagnetics.static import resistivity as dc
-
-    from mining_pipeline.core.ip.contracts import Settings3D
-    from mining_pipeline.core.ip.geometry import ip_survey_from
-
-    mesh = TensorMesh([[(10.0, 3)]] * 3, origin="CCN")
-    receiver = dc.receivers.Pole(np.array([[-5.0, -5.0, 0.0], [5.0, -5.0, 0.0]]))
-    survey = dc.Survey(
-        [
-            dc.sources.Pole([receiver], np.array([-10.0, 5.0, 0.0])),
-            dc.sources.Pole(
-                [dc.receivers.Pole(np.array([[-5.0, -5.0, 0.0], [5.0, -5.0, 0.0]]))],
-                np.array([10.0, 5.0, 0.0]),
-            ),
-        ]
-    )
-    ip_survey = ip_survey_from(survey)
-    sigma = np.full(mesh.n_cells, 0.01)
-    sigma[13] *= 1.2
-    simulator = dc.Simulation3DNodal(
-        mesh, survey=survey, sigmaMap=maps.IdentityMap(mesh), solver=SolverLU
-    )
-    resistance = simulator.dpred(sigma)
-    assert simulator.Ainv is not None
-    simulator.Ainv.clean()
-    ip_simulator = ip.Simulation3DNodal(
-        mesh,
-        survey=ip_survey,
-        sigma=sigma,
-        etaMap=maps.IdentityMap(mesh),
-        solver=SolverLU,
-    )
-    eta = np.full(mesh.n_cells, 0.025)
-    eta[13] *= 1.5
-    chargeability = ip_simulator.dpred(eta)
-    assert ip_simulator.Ainv is not None
-    ip_simulator.Ainv.clean()
-    frame = pd.DataFrame({"r_ohm": resistance, "m_mv_v": chargeability * 1000})
-    settings = Settings3D(
-        linear_solver="scipy",
-        max_iterations=4,
-        max_cg_iterations=5,
-        data_loss="huber",
-        doi=True,
-    )
-    return mesh, np.ones(mesh.n_cells, dtype=bool), survey, ip_survey, frame, settings
+from tests.helpers.ip import toy_problem as toy_problem
 
 
 @pytest.mark.parametrize("kind", ["dc", "ip"])

@@ -5,7 +5,8 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from mining_pipeline.core.geochemistry.pxrf import SCREENING_ELEMENTS, ControlKind
+from mining_pipeline.core.geochemistry.pxrf import SCREENING_ELEMENTS
+from mining_pipeline.core.geochemistry.pxrf_readers import ControlKind
 from mining_pipeline.strict_json import load_json
 
 

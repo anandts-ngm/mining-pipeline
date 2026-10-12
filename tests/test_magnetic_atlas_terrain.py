@@ -12,8 +12,9 @@ from shapely.geometry import LineString, box
 
 from mining_pipeline.core.magnetics import euler
 from mining_pipeline.core.spatial import vector_io
-from mining_pipeline.products import magnetic_atlas
-from mining_pipeline.products.scene_terrain import SceneRasterTerrain
+from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
+from mining_pipeline.engine.workflows import magnetics as magnetic_workflow
+from mining_pipeline.products import magnetic_maps
 
 EPSG = 32649
 PREFIX = "Terrain_Test"
@@ -122,29 +123,34 @@ def _rebuild(campaign, monkeypatch, *, context_dem=True, **options):
     directory, dem, boundary, _manifest = campaign
     observed = {}
 
-    def render(*args, **kwargs):
-        observed["ground"] = kwargs["terrain_of"](EAST, NORTH)
-        observed["euler"] = kwargs["euler"]
-        observed["context"] = kwargs["context"]
-        return (directory / "intercepted-atlas.pdf",)
+    original = magnetic_workflow._rebuild_terrain
+
+    def terrain(*args, **kwargs):
+        result = original(*args, **kwargs)
+        observed["ground"] = result[0](EAST, NORTH)
+        return result
 
     def solve(*args, **kwargs):
         observed["euler_ground"] = kwargs["terrain_of"](EAST, NORTH)
         return pd.DataFrame()
 
-    monkeypatch.setattr(magnetic_atlas, "write_anomaly_atlas", render)
+    monkeypatch.setattr(magnetic_workflow, "_rebuild_terrain", terrain)
     monkeypatch.setattr(euler, "solutions_for_grids", solve)
-    magnetic_atlas.build_atlas_from_deliverables(
+    magnetic_workflow.derive_campaign_results(
         directory,
         boundary=boundary,
         epsg=EPSG,
         project_name="Analytic terrain",
-        context=magnetic_atlas.AtlasContext(dem=dem) if context_dem else None,
+        context=magnetic_maps.AtlasContext(dem=dem) if context_dem else None,
         **options,
     )
     observed["manifest"] = json.loads(
-        (directory / f"{PREFIX}_Phase11_Magnetic_Anomaly_Atlas_Manifest_v01.json").read_text()
+        (directory / f"{PREFIX}_Phase11_Magnetic_Derived_Results_Manifest_v01.json").read_text()
     )
+    from types import SimpleNamespace
+
+    observed["euler"] = euler.load_euler_solutions(directory, PREFIX)
+    observed["context"] = SimpleNamespace(sources=observed["manifest"]["context_sources"])
     return observed
 
 
@@ -255,7 +261,7 @@ def test_unknown_prediction_plane_does_not_invent_absolute_euler_depth(campaign,
 
 def test_magnetic_section_does_not_draw_model_top_as_observed_ground():
     from mining_pipeline.core.magnetics.sections import SectionLine
-    from mining_pipeline.products.magnetic_atlas_qc import _section_page
+    from mining_pipeline.products.inversion_figures import _section_page
 
     line = SectionLine("S", "test", 0, 5, 30, 5, 90, 30, "known cells")
     page = _section_page(
@@ -283,7 +289,7 @@ def test_geological_section_leaves_unknown_terrain_column_blank(tmp_path):
     import pyvista as pv
 
     from mining_pipeline.core.geology.geological_model import GeologicalModel, UnitSpec
-    from mining_pipeline.products.magnetic_atlas_qc import _geomodel_section_page
+    from mining_pipeline.products.inversion_figures import _geomodel_section_page
 
     native = pv.ImageData(dimensions=(5, 3, 3), spacing=(10, 10, 10), origin=(0, 0, 900))
     native.cell_data["unit_index"] = np.zeros(native.n_cells)

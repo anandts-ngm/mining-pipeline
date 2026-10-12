@@ -9,7 +9,6 @@ from mining_pipeline.core.interpretation.volume_stack import (
     EvidenceVolume,
     VoxelGrid,
     coincidence_summary,
-    section_layer,
     stack_evidence,
     surface_layer,
     volume_layer,
@@ -31,46 +30,6 @@ def test_a_soil_anomaly_is_not_carried_down_the_column():
     assert not layer.present[2, 2, :-1].any()
     assert not layer.support[:, :, :-1].any()
     assert layer.support[:, :, -1].all()
-
-
-def test_an_ip_section_supports_only_ground_near_its_own_line():
-    """A 2.5-D inversion has no width; the width it is given is a tolerance, not a finding."""
-
-    present = np.ones(GRID.shape, bool)
-    layer = section_layer(
-        "ip",
-        present,
-        grid=GRID,
-        line_easting=np.array([50.0, 550.0]),
-        line_northing=np.array([250.0, 250.0]),
-        half_width_m=120.0,
-    )
-
-    # The line runs east at N=250, so the two rows either side of it are in and the rest out.
-    _, northings, _ = GRID.centres()
-    near = np.abs(northings - 250.0) <= 120.0
-    assert layer.support[:, near, :].all()
-    assert not layer.support[:, ~near, :].any()
-    # present was everywhere; it is clipped to what the layer can support.
-    assert not layer.present[:, ~near, :].any()
-
-
-def test_an_ip_section_stops_supporting_below_the_depth_its_data_reach():
-    present = np.ones(GRID.shape, bool)
-    layer = section_layer(
-        "ip",
-        present,
-        grid=GRID,
-        line_easting=np.array([50.0, 550.0]),
-        line_northing=np.array([250.0, 250.0]),
-        half_width_m=1000.0,
-        min_elevation_m=200.0,
-    )
-
-    # Cell centres sit at 50, 150, 250, 350 m elevation; the inversion resolved to 200 m,
-    # so the two rows above that are supported and the two below are not.
-    assert layer.support[:, :, -1].all() and layer.support[:, :, -2].all()
-    assert not layer.support[:, :, 0].any() and not layer.support[:, :, 1].any()
 
 
 def test_evidence_asserted_outside_its_own_support_is_refused():
@@ -140,32 +99,6 @@ def test_the_summary_says_how_many_layers_could_ever_agree():
     assert isinstance(layers, list)
     assert "mvi (volume)" in layers
     assert "geochem (surface)" in layers
-
-
-def test_support_follows_the_line_not_its_stations():
-    """A survey line is recorded as a few stations; the ground between them is where it walked.
-
-    Measuring to the nearest station supports blobs around each and abandons the middle,
-    which would drop the very cells a line was run to look at.
-    """
-
-    present = np.ones(GRID.shape, bool)
-    # Two stations 500 m apart. The cell centre at easting 250 is 200 m from the nearer of
-    # them but sits directly on the line, so a 120 m corridor must include it.
-    layer = section_layer(
-        "ip",
-        present,
-        grid=GRID,
-        line_easting=np.array([50.0, 550.0]),
-        line_northing=np.array([250.0, 250.0]),
-        half_width_m=120.0,
-    )
-
-    eastings, northings, _ = GRID.centres()
-    mid_e = int(np.argmin(np.abs(eastings - 250.0)))
-    on_line = int(np.argmin(np.abs(northings - 250.0)))
-
-    assert layer.support[mid_e, on_line, :].all()
 
 
 def test_a_soil_sample_lands_on_the_terrain_not_the_top_of_the_grid():

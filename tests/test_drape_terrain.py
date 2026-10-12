@@ -8,6 +8,7 @@ import rasterio
 from rasterio.transform import from_origin
 
 from mining_pipeline.core.magnetics import drape_terrain
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 EPSG = 32646
 LEFT, TOP = 450_000.0, 5_100_000.0
@@ -29,10 +30,8 @@ def reference_dem(tmp_path):
     x = LEFT + (columns + 0.5) * CELL
     y = TOP - (rows + 0.5) * CELL
     path = tmp_path / "reference_dem.tif"
-    with rasterio.open(
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
         width=WIDTH // 2,
         height=HEIGHT,
         count=1,
@@ -40,8 +39,9 @@ def reference_dem(tmp_path):
         crs=f"EPSG:{EPSG}",
         transform=from_origin(LEFT, TOP, CELL, CELL),
         nodata=-9999.0,
-    ) as sink:
-        sink.write(_ground(x, y).astype("float32"), 1)
+        values=_ground(x, y).astype("float32"),
+        indexes=1,
+    )
     return path
 
 
@@ -74,6 +74,17 @@ def test_a_draped_flight_is_recognised_and_its_clearance_measured(reference_dem)
     assert measurement.spread_m < 10.0
     assert measurement.relief_m > 200.0
     assert abs(measurement.correlation) < 0.3
+
+
+def test_retired_palsar_reference_cannot_drive_drape_measurement(reference_dem):
+    with rasterio.open(reference_dem, "r+") as raster:
+        raster.update_tags(product_id="ALOS_PALSAR_auxiliary_DEM")
+    x, y, altitude = _flight(100.0)
+    with pytest.raises(ValueError, match="PALSAR.*retired"):
+        drape_terrain.measure_drape(
+            x, y, altitude, reference_dem_paths=[reference_dem], target_epsg=EPSG
+        )
+    assert reference_dem.is_file()
 
 
 def test_a_flight_at_constant_height_is_refused_as_a_terrain_source(reference_dem, tmp_path):
@@ -144,10 +155,8 @@ def test_a_compound_crs_dem_is_used_rather_than_skipped(tmp_path):
         'AXIS["Gravity-related height",UP],AUTHORITY["EPSG","5705"]]]'
     )
     path = tmp_path / "compound_dem.tif"
-    with rasterio.open(
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
         width=WIDTH // 2,
         height=HEIGHT,
         count=1,
@@ -155,8 +164,9 @@ def test_a_compound_crs_dem_is_used_rather_than_skipped(tmp_path):
         crs=compound,
         transform=from_origin(LEFT, TOP, CELL, CELL),
         nodata=-9999.0,
-    ) as sink:
-        sink.write(_ground(x, y).astype("float32"), 1)
+        values=_ground(x, y).astype("float32"),
+        indexes=1,
+    )
 
     with rasterio.open(path) as raster:
         assert raster.crs.to_epsg() is None, "this test is meaningless if the CRS resolves plainly"

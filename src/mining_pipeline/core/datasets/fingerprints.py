@@ -14,6 +14,8 @@ from typing import cast
 
 from pydantic import BaseModel
 
+from mining_pipeline.core.datasets import paths
+
 
 class CanonicalizationError(ValueError):
     """Raised when a value cannot be represented canonically and unambiguously."""
@@ -32,23 +34,6 @@ def canonical_json_bytes(value: object) -> bytes:
     return _node_bytes(_canonical_node(value, set()))
 
 
-def canonical_json_text(value: object) -> str:
-    return canonical_json_bytes(value).decode("utf-8")
-
-
-def canonical_value_from_text(text: str) -> object:
-    """Decode canonical text and prove that the supplied text itself is canonical."""
-
-    try:
-        node: object = json.loads(text, object_pairs_hook=_reject_duplicate_json_keys)
-    except (json.JSONDecodeError, CanonicalizationError) as exc:
-        raise CanonicalizationError(f"invalid canonical JSON: {exc}") from exc
-    value = _decode_node(node)
-    if canonical_json_text(value) != text:
-        raise CanonicalizationError("canonical JSON text is not in canonical form")
-    return value
-
-
 def sha256_bytes(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
@@ -57,10 +42,18 @@ def sha256_value(value: object) -> str:
     return sha256_bytes(canonical_json_bytes(value))
 
 
+def sha256_json(value: object) -> str:
+    """Hash compact, key-sorted JSON; run manifests and execution identities record this form."""
+
+    return sha256_bytes(json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+
+
 def sha256_file(path: Path) -> str:
+    """Hash a file in 1 MiB chunks without loading it all, past ``MAX_PATH`` on Windows."""
+
     digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+    with paths.accessible_path(Path(path)).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
 
@@ -164,74 +157,6 @@ def _mapping_entry_key(entry: list[object]) -> str:
     return key
 
 
-def _decode_node(node: object) -> object:
-    if not isinstance(node, list) or not node or not isinstance(node[0], str):
-        raise CanonicalizationError("invalid canonical node")
-    tag = node[0]
-    if tag == "null" and len(node) == 1:
-        return None
-    if tag == "bool" and len(node) == 2 and isinstance(node[1], bool):
-        return node[1]
-    if tag == "str" and len(node) == 2 and isinstance(node[1], str):
-        return node[1]
-    if tag == "int" and len(node) == 2 and isinstance(node[1], str):
-        try:
-            return int(node[1])
-        except ValueError as exc:
-            raise CanonicalizationError("invalid canonical integer") from exc
-    if tag == "decimal" and len(node) == 2 and isinstance(node[1], str):
-        try:
-            return Decimal(node[1])
-        except ArithmeticError as exc:
-            raise CanonicalizationError("invalid canonical Decimal") from exc
-    if tag == "float" and len(node) == 2 and isinstance(node[1], str):
-        try:
-            float_value = float(node[1])
-        except ValueError as exc:
-            raise CanonicalizationError("invalid canonical float") from exc
-        if not math.isfinite(float_value):
-            raise CanonicalizationError("canonical float must be finite")
-        return float_value
-    if tag == "datetime" and len(node) == 2 and isinstance(node[1], str):
-        try:
-            datetime_value = datetime.fromisoformat(node[1].replace("Z", "+00:00"))
-        except ValueError as exc:
-            raise CanonicalizationError("invalid canonical datetime") from exc
-        if datetime_value.tzinfo is None or datetime_value.utcoffset() is None:
-            raise NaiveDatetimeError("canonical datetime must be timezone-aware")
-        return datetime_value
-    if tag == "date" and len(node) == 2 and isinstance(node[1], str):
-        try:
-            return date.fromisoformat(node[1])
-        except ValueError as exc:
-            raise CanonicalizationError("invalid canonical date") from exc
-    if tag == "path" and len(node) == 2 and isinstance(node[1], str):
-        return Path(node[1])
-    if tag in {"tuple", "list", "set"} and len(node) == 2 and isinstance(node[1], list):
-        values = tuple(_decode_node(item) for item in node[1])
-        if tag == "tuple":
-            return values
-        if tag == "list":
-            return list(values)
-        try:
-            set_result = frozenset(values)
-        except TypeError as exc:
-            raise CanonicalizationError("canonical set contains an unhashable member") from exc
-        if len(set_result) != len(values):
-            raise CanonicalizationError("canonical set contains duplicate members")
-        return set_result
-    if tag == "mapping" and len(node) == 2 and isinstance(node[1], list):
-        mapping_result: dict[str, object] = {}
-        for entry in node[1]:
-            if not isinstance(entry, list) or len(entry) != 2 or not isinstance(entry[0], str):
-                raise CanonicalizationError("invalid canonical mapping entry")
-            if entry[0] in mapping_result:
-                raise CanonicalizationError(f"duplicate canonical mapping key: {entry[0]}")
-            mapping_result[entry[0]] = _decode_node(entry[1])
-        return mapping_result
-    raise CanonicalizationError(f"invalid canonical node tag or shape: {tag}")
-
-
 def _normalise_decimal(value: Decimal) -> str:
     sign, raw_digits, exponent = value.as_tuple()
     if not isinstance(exponent, int):
@@ -255,12 +180,3 @@ def _node_bytes(node: object) -> bytes:
         ensure_ascii=False,
         allow_nan=False,
     ).encode("utf-8")
-
-
-def _reject_duplicate_json_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise CanonicalizationError(f"duplicate JSON key: {key}")
-        result[key] = value
-    return result

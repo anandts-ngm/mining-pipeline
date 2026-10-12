@@ -42,8 +42,7 @@ def test_phase00_real_run(raw_archive):
     inv = archive / f"{prefix}_{len(register)}Input_Master_Inventory.xlsx"
     integ = archive / f"{prefix}_Raw_Data_Integrity_Log.xlsx"
     checksum = archive / "SHA-256_Checksum_Register.csv"
-    readme = archive / f"{prefix}_Source_Data_Readme.docx"
-    for p in (inv, integ, checksum, readme):
+    for p in (inv, integ, checksum):
         assert p.exists(), f"missing {p.name}"
 
     # checksum register has one row per raw file present in the synthetic archive
@@ -77,30 +76,24 @@ def test_phase00_raw_is_untouched(raw_archive):
     assert after.ok, after.summary()
 
 
-def test_phase00_dry_run_writes_empty_scaffolding(project):
-    config, register, _tmp = project  # no raw_archive -> no data on disk
+def test_phase00_dry_run_produces_a_plan_without_scientific_artifacts(project):
+    config, register, _tmp = project
     ctx = _ctx(config, register, dry_run=True)
     phase = Phase00Archive()
     phase.prepare(ctx)
     result = phase.run(ctx)
     assert result.status == "dry-run"
-
-    archive = paths.phase_dir(config.output_root, "00")
-    checksum = archive / "SHA-256_Checksum_Register.csv"
-    assert checksum.exists()
-    # header only, no rows
-    assert read_checksum_register_csv(checksum) == {}
-    # evidence-group subfolders created
-    for group in config.evidence_groups:
-        assert (archive / group.name).is_dir()
+    assert result.outputs == []
+    assert not any(path.is_file() for path in ctx.phase_dir("00").rglob("*"))
+    assert "no inputs processed" in result.messages[0]
 
 
-def test_phase00_archives_unregistered_supplementary_files(raw_archive):
-    # Raw files NOT in the register (e.g. DataRoom register/explanation docs, folder readmes) must
-    # still be archived, so the control archive mirrors the FULL checksummed raw set (not just the
-    # register-listed inputs). Regression for the archive-certifies-more-than-it-safeguards gap.
+@pytest.mark.parametrize(
+    "filename", ["MasterRegister_Explanation.docx", "Historical_Report.pdf", "README.txt"]
+)
+def test_phase00_archives_unregistered_supplementary_documents(raw_archive, filename):
     config, register, raw_root = raw_archive
-    supp = raw_root / "ZZ_DataRoom" / "MasterRegister_Explanation.docx"
+    supp = raw_root / "ZZ_DataRoom" / filename
     supp.parent.mkdir(parents=True, exist_ok=True)
     supp.write_bytes(b"supplementary register doc not present in input_register")
 
@@ -111,18 +104,13 @@ def test_phase00_archives_unregistered_supplementary_files(raw_archive):
     assert result.status == "ok"
 
     archive = paths.phase_dir(config.output_root, "00")
-    archived = (
-        archive
-        / Phase00Archive.SUPPLEMENTARY_DIR
-        / "ZZ_DataRoom"
-        / "MasterRegister_Explanation.docx"
-    )
+    archived = archive / Phase00Archive.SUPPLEMENTARY_DIR / "ZZ_DataRoom" / filename
     assert archived.exists(), "supplementary (unregistered) raw file was not archived"
     assert archived.read_bytes() == supp.read_bytes()  # byte-identical copy
     assert phase._supplementary == 1
 
 
-def test_phase00_reconciles_byte_identical_supplementary_duplicate(raw_archive):
+def test_phase00_archives_only_the_resolved_registered_duplicate(raw_archive):
     config, register, raw_root = raw_archive
     source = next(path for path in raw_root.rglob(register[0].filename))
     duplicate = raw_root / "duplicate-group" / source.name
@@ -136,8 +124,36 @@ def test_phase00_reconciles_byte_identical_supplementary_duplicate(raw_archive):
     result = phase.run(ctx)
 
     assert result.status == "ok"
-    assert phase._supplementary == 1
-    assert len(phase._checksums) == len(register) + 1
+    assert phase._supplementary == 0
+    assert len(phase._checksums) == len(register)
+
+
+def test_phase00_excludes_unregistered_processed_exports_but_keeps_registered_rasters(raw_archive):
+    config, register, raw_root = raw_archive
+    exports = raw_root / "Processed_Exports"
+    exports.mkdir()
+    ignored = [exports / name for name in ("merged.tif", "targets.gpkg", "assay_copy.csv")]
+    for path in ignored:
+        path.write_bytes(b"unregistered processed output")
+
+    ctx = _ctx(config, register)
+    phase = Phase00Archive()
+    phase.prepare(ctx)
+    result = phase.run(ctx)
+
+    archive = ctx.phase_dir("00")
+    checksummed = {record.relative_path for record in phase._checksums}
+    assert all(path.relative_to(raw_root).as_posix() not in checksummed for path in ignored)
+    assert not any(path.name in {item.name for item in ignored} for path in archive.rglob("*"))
+    rasters = [record for record in register if record.filename.casefold().endswith(".tif")]
+    assert rasters
+    for record in rasters:
+        copied = archive / record.evidence_group / record.filename
+        assert (
+            copied.read_bytes() == (raw_root / record.evidence_group / record.filename).read_bytes()
+        )
+    assert result.facts["supplementary_source_files"] == 0
+    assert result.facts["checksummed_files"] == len(register)
 
 
 def test_phase00_copies_file_geodatabase_once_as_registered_dataset(raw_archive):

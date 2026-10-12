@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import math
+from collections.abc import Mapping
+from dataclasses import fields, is_dataclass
 from pathlib import Path
+from typing import Any, cast
 
 
 class StrictJSONError(ValueError):
@@ -50,3 +54,53 @@ def dump_json(value: object) -> str:
     """Render deterministic, readable repository JSON."""
 
     return json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+
+
+#: Returned by :func:`json_facts` for a value with no JSON representation, so a caller can
+#: substitute its own summary instead of serialising something misleading.
+JSON_UNSUPPORTED = object()
+
+#: Tables are summarised rather than copied whole; the full table stays in its own artifact.
+_FACT_TABLE_ROWS = 200
+
+
+def json_facts(value: object) -> object:
+    """Convert a domain result into values that strict JSON can record.
+
+    A missing measurement is recorded as ``null`` rather than NaN, because the manifests are
+    written with ``allow_nan=False`` and one NaN would otherwise stop a run after its phase is
+    sealed. Members without a JSON form are dropped; a top-level value without one returns
+    :data:`JSON_UNSUPPORTED`.
+    """
+
+    if value is None or isinstance(value, str | bool | int):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, Path):
+        return str(value)
+    if is_dataclass(value) and not isinstance(value, type):
+        value = {field.name: getattr(value, field.name) for field in fields(value)}
+    if isinstance(value, Mapping):
+        return {
+            str(key): item
+            for key, source in value.items()
+            if (item := json_facts(source)) is not JSON_UNSUPPORTED
+        }
+    if isinstance(value, list | tuple | set | frozenset):
+        items = sorted(value, key=str) if isinstance(value, set | frozenset) else value
+        return [item for source in items if (item := json_facts(source)) is not JSON_UNSUPPORTED]
+    if hasattr(value, "columns") and hasattr(value, "__len__") and hasattr(value, "head"):
+        table = cast(Any, value)
+        return {
+            "total_rows": len(table),
+            "omitted_rows": max(0, len(table) - _FACT_TABLE_ROWS),
+            "columns": [str(column) for column in table.columns],
+            "rows": json_facts(table.head(_FACT_TABLE_ROWS).to_dict("records")),
+        }
+    if hasattr(value, "item"):
+        try:
+            return json_facts(cast(Any, value).item())
+        except (TypeError, ValueError):
+            pass
+    return JSON_UNSUPPORTED

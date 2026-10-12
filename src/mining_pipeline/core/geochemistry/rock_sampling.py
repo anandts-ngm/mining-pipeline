@@ -19,38 +19,11 @@ import re
 from collections import defaultdict
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING
 from zipfile import BadZipFile, ZipFile
 
 from mining_pipeline.core.geochemistry import sample_ids
-from mining_pipeline.core.geochemistry.pxrf import classify_reading
-from mining_pipeline.core.geochemistry.sampling_readers import (
-    _CSV_JOURNAL_COLUMNS as _CSV_JOURNAL_COLUMNS,
-)
-from mining_pipeline.core.geochemistry.sampling_readers import (
-    _JOURNAL_COLUMNS as _JOURNAL_COLUMNS,
-)
-from mining_pipeline.core.geochemistry.sampling_readers import (
-    _JOURNAL_SHEET_ALIASES as _JOURNAL_SHEET_ALIASES,
-)
-from mining_pipeline.core.geochemistry.sampling_readers import (
-    _JOURNAL_SHEETS as _JOURNAL_SHEETS,
-)
-from mining_pipeline.core.geochemistry.sampling_readers import (
-    _NUMERIC as _NUMERIC,
-)
-from mining_pipeline.core.geochemistry.sampling_readers import (
-    RockSamplingError as RockSamplingError,
-)
-from mining_pipeline.core.geochemistry.sampling_readers import (
-    _header_row as _header_row,
-)
-from mining_pipeline.core.geochemistry.sampling_readers import (
-    _read_sampling_journal as _read_sampling_journal,
-)
-
-if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
-    pass
+from mining_pipeline.core.geochemistry.pxrf_readers import classify_reading
+from mining_pipeline.core.geochemistry.sampling_readers import RockSamplingError
 
 __all__ = [
     "RockSamplingError",
@@ -61,8 +34,6 @@ __all__ = [
     "reconcile",
 ]
 
-
-#: Journal header -> tidy name. Both journal sheets share this schema verbatim.
 
 #: Submission header -> tidy name. The lab-facing list writes its headers in Mongolian.
 _SUBMISSION_COLUMNS: dict[str, str] = {
@@ -90,10 +61,6 @@ _SUBMISSION_COLUMNS: dict[str, str] = {
     "QA/QC remarks": "remarks",
     "Preparation / lab note": "remarks",
 }
-
-#: Journal sheets and the sampling mode a row gets when its own cell is blank - the sheet is
-#: the statement of mode; the cell repeats it.
-
 
 #: ``BK-11-RC`` and ``BK26-235-2RC`` are both photograph names for samples; the first hyphenates
 #: the type suffix the journal writes attached.

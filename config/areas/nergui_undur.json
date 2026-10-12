@@ -1,5 +1,5 @@
 {
-  "schema_version": "2.0.0",
+  "schema_version": "3.0.0",
   "project": {
     "name": "Nergui Undur",
     "project_code": "XV-023099",
@@ -17,6 +17,8 @@
     "output_root": "outputs",
     "runs_root": "runs",
     "raw_archive": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition",
+    "phase06_pxrf_campaign": "config/pxrf/nergui_undur.json",
+    "phase06_pxrf_input_root": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition",
     "phase10_magnetic_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II",
     "phase11_magnetic_source": [
       "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II/01. Raw Data Collection"
@@ -57,7 +59,7 @@
     {
       "group_no": 2,
       "name": "02_Topography",
-      "count": 1
+      "count": 5
     },
     {
       "group_no": 3,
@@ -201,79 +203,10 @@
     "susceptibility_si": 0.01,
     "soil_label": "soil copper"
   },
-  "licence_view": {
-    "areas": {
-      "sant": {
-        "name": "Sant",
-        "delivered_geophysics": "05_Geophysics/02_IP",
-        "supporting": {
-          "ip_information_gain_study": "09_IP_Information_Gain_Study",
-          "previous_exploration": "07_Previous_Exploration"
-        },
-        "gaps": [
-          "No channel sampling has been executed; the channel journal is an unfilled template.",
-          "No chain-of-custody record exists in the archive.",
-          "No sample photographs are held, so the Phase 07 photo index is empty.",
-          "The raw handheld XRF export for the grid series is on Drive only.",
-          "Historical IP profile 2(30) is reconstructed from a digitised 1984 report figure; its electrode geometry, current, primary voltage and time windows were never recovered, so no inversion or pseudo-depth is defensible and none was attempted."
-        ]
-      },
-      "urtiin_gol": {
-        "name": "Urtiin Gol",
-        "delivered": "3. Geochemistry/2. Processed_Data/SGS Result/2. Urtiin Gol/UT_FINAL_GEOCHEMISTRY",
-        "gaps": [
-          "The area has no sampling journal of its own; phases 07-09 read the licence-wide journal and scope this area by its NU26-UT grid series.",
-          "No magnetic campaign is reported separately; its lines are in the licence campaign."
-        ]
-      },
-      "kheseg_uul": {
-        "name": "Kheseg Uul",
-        "delivered": "3. Geochemistry/1. Raw_Data/SGS selection",
-        "gaps": [
-          "155 soil samples were submitted to SGS on 2026-09-10; no results have been issued, so the laboratory half of Phase 09 is a submission record.",
-          "The area's own sampling workbook has an empty Master Sample ID column on its soil sheet - 832 rows with no identifiers - so phases 08 and 09 read the licence-wide journal instead. The area workbook should be repaired or withdrawn.",
-          "Portable-XRF readings were recovered from three zipped instrument backups; their concentration scale is undocumented and is retained, not converted."
-        ]
-      },
-      "zuun": {
-        "name": "Zuun",
-        "gaps": [
-          "No geochemical sampling has been carried out over this area."
-        ]
-      }
-    },
-    "interpretation_products": [
-      [
-        "drill_target_reports",
-        "target_reports"
-      ],
-      [
-        "target_geometry",
-        "target_geometry"
-      ],
-      [
-        "historical_drilling_3d",
-        "historical_drilling"
-      ],
-      [
-        "evidence_stack",
-        "evidence_stack"
-      ],
-      [
-        "merged_field",
-        "merged_field"
-      ],
-      [
-        "drone_terrain",
-        "terrain"
-      ],
-      [
-        "kheseg_uul_pxrf",
-        "kheseg_pxrf"
-      ]
-    ],
-    "notes": [
-      "Magnetic campaign projects drape licence imagery, geology and terrain (Phase 02/03 products) that this delivery does not carry; those context layers resolve only from the working archive. All magnetic layers are present."
-    ]
-  }
+  "known_gaps": [
+    "Magnetic campaign projects drape licence imagery, geology and terrain (Phase 02/03 products) that this delivery does not carry; those context layers resolve only from the working archive. All magnetic layers are present.",
+    "Default terrain: GEDTM30 v1.1 modelled ground and Copernicus GLO-30 DSM are registered separately in EGM2008. PALSAR is retired; dependent historical models require regenerated terrain alignment.",
+    "GEDTM30 v1.2 is archived for calibration review; its GeoTIFF scale conflicts with current provider documentation.",
+    "ALOS AW3D30 v3.2 EGM96 is archived pending confirmation of applicable JAXA commercial-use notification. No notification has been sent; no cross-datum averaging is allowed."
+  ]
 }

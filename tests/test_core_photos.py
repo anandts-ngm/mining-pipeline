@@ -4,9 +4,9 @@ import json
 import shutil
 
 import numpy as np
+import pandas as pd
 import pytest
 from PIL import Image
-from pypdf import PdfReader
 from typer.testing import CliRunner
 
 from mining_pipeline.cli import app
@@ -123,6 +123,7 @@ def test_empty_and_corrupt_collections_do_not_publish_success(tmp_path):
 
 def test_unlocated_photos_stay_unlocated_and_review_is_portable(photo, tmp_path):
     output = tmp_path / "output"
+    source_bytes = photo.read_bytes()
     result = execute(photo.parent, output, hole_id="H1")
     dataset = load_dataset(output / result["normalized_dataset"])
     assert dataset.frame("photos").depth_status.tolist() == ["unassigned"]
@@ -131,20 +132,29 @@ def test_unlocated_photos_stay_unlocated_and_review_is_portable(photo, tmp_path)
     assert result["classification"] == result["spatial_placement"] == "not_run"
     for relative, digest in result["files"].items():
         assert sha256_file(output / relative) == digest
-    text = "\n".join(p.extract_text() for p in PdfReader(output / "Core_Photo_Register.pdf").pages)
-    assert "Depth: awaiting run/box record" in text
-    assert "H1" in text
-    guide = PdfReader(output / "Field_Recording_Guide.pdf")
-    guide_text = "\n".join(page.extract_text() for page in guide.pages)
-    assert "After every core run" in guide_text
-    assert "recovered core length" in guide_text
-    assert "Drilling run record" in guide_text
-    header = (output / "Actual_Collar_Template.csv").read_text().splitlines()[0]
-    assert "azimuth_reference_true_grid_or_magnetic" in header
-    assert "vertical_datum" in header
+    assert not list(output.glob("*.pdf"))
+    assert not list(output.glob("*_Template.csv"))
+    published_photos = pd.read_csv(output / "Core_Photos.csv")
+    published_sources = pd.read_csv(output / "Core_Sources.csv")
+    assert published_photos.photo_id.tolist() == [sha256_file(photo)]
+    assert published_sources.relative_path.tolist() == [photo.name]
+    assert published_sources.photo_id.tolist() == [sha256_file(photo)]
+    assert pd.read_csv(output / "Core_Rows.csv").empty
+    assert photo.read_bytes() == source_bytes
     page = (output / "Core_Photo_Review.html").read_text(encoding="utf8")
+    assert "Template.csv" not in page and '.pdf"' not in page
+    for name in (
+        "Core_Photos.csv",
+        "Core_Sources.csv",
+        "Core_Rows.csv",
+        "Core_Interval_Logs.json",
+        "Core_Row_Annotations.json",
+    ):
+        assert f'href="{name}"' in page
+        assert name in result["files"]
     assert str(photo.parent) not in page
     assert "previews/" in page
+    assert "H1" in page and '"depth_status": "unassigned"' in page
     assert execute(photo.parent, output, hole_id="H1")["cache_reused"]
 
 
@@ -165,11 +175,16 @@ def test_row_bounds_preserved_without_interpolating_missing_core(photo, tmp_path
     with Image.open(crop) as image:
         assert image.size == (40, 20)
     # A rerun retains entered annotations and field records instead of emptying them.
-    log = output / "Drilling_Run_Log_Template.csv"
-    log.write_text("field record supplied by operator")
+    legacy_log = output / "Drilling_Run_Log_Template.csv"
+    entered_log = output / "Field_Notes.csv"
+    for log in (legacy_log, entered_log):
+        log.write_text("hole_id,notes\nH1,field record supplied by operator\n")
+    photo_bytes = photo.read_bytes()
     repeat = execute(photo.parent, output, hole_id="H1")
     assert repeat["depth_referenced_rows"] == 1
-    assert log.read_text() == "field record supplied by operator"
+    for log in (legacy_log, entered_log):
+        assert log.read_text() == "hole_id,notes\nH1,field record supplied by operator\n"
+    assert photo.read_bytes() == photo_bytes
 
 
 def test_changed_photo_invalidates_its_old_row_annotation(photo, tmp_path):
@@ -194,24 +209,34 @@ def test_input_output_overlap_rejected(photo):
         execute(photo.parent, photo.parent / "review", hole_id="H1")
 
 
-def test_cli_and_script_data_escaping(photo, tmp_path):
+def test_cli_and_script_data_escaping(photo, tmp_path, project):
     hole_id = '</script><script>alert("x")</script>'
-    output = tmp_path / "output"
+    config, _register, work = project
+    invocation = tmp_path / "core-photos.json"
+    invocation.write_text(
+        json.dumps(
+            {"inputs": {"photo_root": str(photo.parent)}, "parameters": {"hole_id": hole_id}}
+        ),
+        encoding="utf8",
+    )
     result = CliRunner().invoke(
         app,
         [
-            "drilling",
-            "core-photos",
-            "--input",
-            str(photo.parent),
-            "--output",
-            str(output),
-            "--hole-id",
-            hole_id,
+            "run",
+            "--config",
+            str(work / "config/areas/buduunkhad.json"),
+            "--workflow",
+            "drilling.core-photos",
+            "--spec",
+            str(invocation),
+            "--run-id",
+            "core-photo-test",
         ],
     )
     assert result.exit_code == 0, result.output
-    assert "1 unique photos" in result.output
+    output = config.runs_root / "core-photo-test/phases/11/scientific"
+    manifest = json.loads((output / "Core_Photo_Manifest.json").read_text(encoding="utf8"))
+    assert manifest["unique_photos"] == 1
     page = (output / "Core_Photo_Review.html").read_text(encoding="utf8")
     assert hole_id not in page
     assert "\\u003c/script>" in page

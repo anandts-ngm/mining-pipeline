@@ -11,9 +11,7 @@ import pytest
 from pydantic import ValidationError
 from shapely.geometry import Polygon
 
-from mining_pipeline.core.datasets.run_artifacts import RunOutputArtifact, sha256_file
-from mining_pipeline.engine.storage.evidence_manifest import (
-    EvidenceAuthorityResolver,
+from mining_pipeline.core.datasets.evidence import (
     EvidenceCatalogEntry,
     EvidenceExecutionMode,
     EvidenceLifecycleState,
@@ -23,9 +21,19 @@ from mining_pipeline.engine.storage.evidence_manifest import (
     EvidenceRecord,
     EvidenceRole,
     EvidenceSourceKind,
+)
+from mining_pipeline.core.datasets.run_artifacts import RunOutputArtifact, sha256_file
+from mining_pipeline.engine.storage.evidence_manifest import (
+    EvidenceAuthorityResolver,
     register_pipeline_evidence,
 )
 from mining_pipeline.pipeline import run_pipeline
+
+
+def _resolver(tmp_path: Path, runs_root: Path) -> EvidenceAuthorityResolver:
+    return EvidenceAuthorityResolver(
+        runs_root=runs_root, evidence_root=tmp_path / "evidence", target_epsg=32647
+    )
 
 
 def _sealed_pipeline_source(tmp_path: Path) -> tuple[Path, Path, Path]:
@@ -125,11 +133,7 @@ def _write_manifest(
 
 def test_pipeline_evidence_resolves_exact_run_artifact_and_layer(tmp_path: Path) -> None:
     runs_root, authority, artifact = _sealed_pipeline_source(tmp_path)
-    resolver = EvidenceAuthorityResolver(
-        runs_root=runs_root,
-        evidence_root=tmp_path / "evidence",
-        target_epsg=32647,
-    )
+    resolver = _resolver(tmp_path, runs_root)
 
     manifest = register_pipeline_evidence(
         runs_root=runs_root,
@@ -166,7 +170,7 @@ def test_automatic_registration_records_its_component_without_human_approval(tmp
     import logging
     from types import SimpleNamespace
 
-    from mining_pipeline.engine.storage.evidence_manifest import PhaseEvidenceProduct
+    from mining_pipeline.core.datasets.evidence import PhaseEvidenceProduct
     from mining_pipeline.pipeline import _register_phase_evidence
 
     runs_root, _authority, _artifact = _sealed_pipeline_source(tmp_path)
@@ -199,11 +203,7 @@ def test_pipeline_evidence_keeps_run_manifest_v2_0_compatibility(tmp_path: Path)
     data.pop("evidence_manifests", None)
     data.pop("source_phases", None)
     authority.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    resolver = EvidenceAuthorityResolver(
-        runs_root=runs_root,
-        evidence_root=tmp_path / "evidence",
-        target_epsg=32647,
-    )
+    resolver = _resolver(tmp_path, runs_root)
     manifest = _manifest(_record(authority, artifact))
 
     _write_manifest(resolver, manifest)
@@ -216,11 +216,7 @@ def test_source_mutation_fails_even_when_manifest_identity_is_recomputed(tmp_pat
     runs_root, authority, artifact = _sealed_pipeline_source(tmp_path)
     record = _record(authority, artifact, artifact_sha256="f" * 64)
     recomputed = _manifest(record)
-    resolver = EvidenceAuthorityResolver(
-        runs_root=runs_root,
-        evidence_root=tmp_path / "evidence",
-        target_epsg=32647,
-    )
+    resolver = _resolver(tmp_path, runs_root)
 
     with pytest.raises(EvidenceManifestError, match="different seal|bytes changed"):
         _write_manifest(resolver, recomputed)
@@ -229,11 +225,7 @@ def test_source_mutation_fails_even_when_manifest_identity_is_recomputed(tmp_pat
 def test_post_registration_source_mutation_is_detected(tmp_path: Path) -> None:
     runs_root, authority, artifact = _sealed_pipeline_source(tmp_path)
     manifest = _manifest(_record(authority, artifact))
-    resolver = EvidenceAuthorityResolver(
-        runs_root=runs_root,
-        evidence_root=tmp_path / "evidence",
-        target_epsg=32647,
-    )
+    resolver = _resolver(tmp_path, runs_root)
     _write_manifest(resolver, manifest)
     artifact.write_bytes(artifact.read_bytes() + b"changed")
 
@@ -246,9 +238,9 @@ def test_post_registration_source_mutation_is_detected(tmp_path: Path) -> None:
     [
         ("manifest_format_version", "9.9.9", "format is unsupported"),
         ("run_layout_version", "unsafe-layout", "layout is unsupported"),
-        ("finished_at", "", "finished_at is missing"),
-        ("dry_run", True, "dry runs cannot provide"),
-        ("error", "interrupted", "failed or incomplete runs"),
+        ("finished_at", "", "unfinished or dry runs"),
+        ("dry_run", True, "dry runs cannot supply"),
+        ("error", "interrupted", "failed historical runs"),
     ],
 )
 def test_pipeline_evidence_rejects_malformed_source_run_contract(
@@ -262,11 +254,7 @@ def test_pipeline_evidence_rejects_malformed_source_run_contract(
     data[field] = value
     authority.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     manifest = _manifest(_record(authority, artifact))
-    resolver = EvidenceAuthorityResolver(
-        runs_root=runs_root,
-        evidence_root=tmp_path / "evidence",
-        target_epsg=32647,
-    )
+    resolver = _resolver(tmp_path, runs_root)
 
     with pytest.raises(EvidenceManifestError, match=message):
         _write_manifest(resolver, manifest)
@@ -278,24 +266,16 @@ def test_pipeline_evidence_rejects_duplicate_source_phase_records(tmp_path: Path
     data["phases"].append(dict(data["phases"][0]))
     authority.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     manifest = _manifest(_record(authority, artifact))
-    resolver = EvidenceAuthorityResolver(
-        runs_root=runs_root,
-        evidence_root=tmp_path / "evidence",
-        target_epsg=32647,
-    )
+    resolver = _resolver(tmp_path, runs_root)
 
-    with pytest.raises(EvidenceManifestError, match="duplicated or unselected"):
+    with pytest.raises(EvidenceManifestError, match="ordered prefix"):
         _write_manifest(resolver, manifest)
 
 
 def test_manifest_byte_tampering_fails_before_source_resolution(tmp_path: Path) -> None:
     runs_root, authority, artifact = _sealed_pipeline_source(tmp_path)
     manifest = _manifest(_record(authority, artifact))
-    resolver = EvidenceAuthorityResolver(
-        runs_root=runs_root,
-        evidence_root=tmp_path / "evidence",
-        target_epsg=32647,
-    )
+    resolver = _resolver(tmp_path, runs_root)
     path = _write_manifest(resolver, manifest)
     data = json.loads(path.read_text(encoding="utf-8"))
     data["records"][0]["evidence_role"] = "structure"
@@ -313,11 +293,7 @@ def test_unregistered_copied_manifest_never_becomes_authoritative(tmp_path: Path
     (package / "evidence_manifest.json").write_text(
         manifest.model_dump_json(indent=2) + "\n", encoding="utf-8"
     )
-    resolver = EvidenceAuthorityResolver(
-        runs_root=runs_root,
-        evidence_root=tmp_path / "evidence",
-        target_epsg=32647,
-    )
+    resolver = _resolver(tmp_path, runs_root)
 
     with pytest.raises(EvidenceManifestError, match="authority catalog"):
         resolver.resolve_selected([manifest.manifest_id])
@@ -326,11 +302,7 @@ def test_unregistered_copied_manifest_never_becomes_authoritative(tmp_path: Path
 def test_catalog_tampering_is_detected(tmp_path: Path) -> None:
     runs_root, authority, artifact = _sealed_pipeline_source(tmp_path)
     manifest = _manifest(_record(authority, artifact))
-    resolver = EvidenceAuthorityResolver(
-        runs_root=runs_root,
-        evidence_root=tmp_path / "evidence",
-        target_epsg=32647,
-    )
+    resolver = _resolver(tmp_path, runs_root)
     _write_manifest(resolver, manifest)
     catalog = tmp_path / "evidence" / "evidence_catalog.jsonl"
     value = json.loads(catalog.read_text(encoding="utf-8"))
@@ -357,11 +329,7 @@ def test_crsless_source_layer_fails_closed(tmp_path: Path) -> None:
     data["phases"][0]["sealed_files"] = [seal.model_dump(mode="json")]
     authority.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     manifest = _manifest(_record(authority, artifact))
-    resolver = EvidenceAuthorityResolver(
-        runs_root=runs_root,
-        evidence_root=tmp_path / "evidence",
-        target_epsg=32647,
-    )
+    resolver = _resolver(tmp_path, runs_root)
 
     with pytest.raises(EvidenceManifestError, match="lacks valid CRS"):
         _write_manifest(resolver, manifest)
@@ -380,11 +348,7 @@ def test_duplicate_layer_across_registered_manifests_fails_selection(tmp_path: P
     runs_root, authority, artifact = _sealed_pipeline_source(tmp_path)
     first = _manifest(_record(authority, artifact))
     second = _manifest(_record(authority, artifact, evidence_id="EV-second-claim"))
-    resolver = EvidenceAuthorityResolver(
-        runs_root=runs_root,
-        evidence_root=tmp_path / "evidence",
-        target_epsg=32647,
-    )
+    resolver = _resolver(tmp_path, runs_root)
     _write_manifest(resolver, first)
     _write_manifest(resolver, second)
 
@@ -402,11 +366,7 @@ def test_duplicate_evidence_identity_across_manifests_fails_selection(tmp_path: 
             limitations=("Different package metadata with the same forbidden evidence ID.",),
         )
     )
-    resolver = EvidenceAuthorityResolver(
-        runs_root=runs_root,
-        evidence_root=tmp_path / "evidence",
-        target_epsg=32647,
-    )
+    resolver = _resolver(tmp_path, runs_root)
     _write_manifest(resolver, first)
     _write_manifest(resolver, second)
 
@@ -550,7 +510,8 @@ def test_pipeline_records_selected_evidence_and_resume_revalidates_it(raw_archiv
 def test_pipeline_revalidates_selected_evidence_after_phase_execution(
     raw_archive, monkeypatch
 ) -> None:
-    from mining_pipeline.phases.phase03_geology_synthesis import Phase03GeologySynthesis
+    from mining_pipeline.core.qaqc import Decision, new_report
+    from mining_pipeline.phases.base import Phase, PhaseResult
 
     config, register, _raw = raw_archive
     _runs_root, authority, artifact = _sealed_pipeline_source(config.runs_root.parent)
@@ -561,19 +522,32 @@ def test_pipeline_revalidates_selected_evidence_after_phase_execution(
         target_epsg=config.target_epsg,
     )
     evidence_path = _write_manifest(resolver, manifest)
-    original_run = Phase03GeologySynthesis.run
 
-    def run_then_mutate(self, ctx):
-        result = original_run(self, ctx)
-        evidence_path.write_bytes(evidence_path.read_bytes() + b"\n")
-        return result
+    class EvidenceConsumer(Phase):
+        id = "03"
+        name = "Verified evidence consumer"
+        mode = "build"
+        consumes_raw_archive = False
+        required_predecessors = frozenset()
+        optional_predecessors = frozenset()
 
-    monkeypatch.setattr(Phase03GeologySynthesis, "run", run_then_mutate)
+        def run(self, ctx):
+            output = ctx.phase_dir(self.id) / "result.csv"
+            output.write_text("source_record,value\n1,2\n", encoding="utf8")
+            evidence_path.write_bytes(evidence_path.read_bytes() + b"\n")
+            return PhaseResult(self.id, outputs=[output])
+
+        def qaqc(self, ctx):
+            report = new_report(self.id, self.name)
+            report.add("Qualified evidence", "source identity is unchanged", decision=Decision.PASS)
+            return report
+
+    monkeypatch.setattr("mining_pipeline.pipeline.build_registry", lambda _: [EvidenceConsumer()])
     result = run_pipeline(
         config,
         register,
         only=["03"],
-        dry_run=True,
+        dry_run=False,
         evidence_manifest_ids=[manifest.manifest_id],
     )
 

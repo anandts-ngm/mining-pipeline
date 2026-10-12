@@ -9,10 +9,13 @@ import rasterio
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.fingerprints import sha256_file
+from mining_pipeline.core.datasets.scene_transport import (
+    read_scene_payload,
+    scene_asset_dependencies,
+)
 from mining_pipeline.core.drilling.depths import depth_profile
 from mining_pipeline.core.terrain.terrain_sampling import RasterTerrain
 from mining_pipeline.products.drill_depth import write_section
-from mining_pipeline.products.scene_update import SceneDocument
 
 
 def execute(
@@ -25,11 +28,8 @@ def execute(
     reported_depth_m=None,
     model_profile: Path | None = None,
     intersections: Path | None = None,
-    photo_predictions: Path | None = None,
 ):
-    text = scene_path.read_text(encoding="utf8")
-    document = SceneDocument(text)
-    scene = json.loads(text[document.start : document.end])
+    scene = read_scene_payload(scene_path)
     holes = [h for h in scene.get("drillholes", []) if h["id"] == hole_id and h.get("kind") == kind]
     if len(holes) != 1:
         raise ValueError("depth inspection requires one unambiguous hole and trajectory kind")
@@ -44,9 +44,15 @@ def execute(
         | ({reported_depth_m} if reported_depth_m is not None else set())
     )
     frame = depth_profile(hole, md, terrain)
-    inputs = {
+    inputs: dict[str, dict[str, object]] = {
         "scene": {"name": scene_path.name, "sha256": sha256_file(scene_path)},
         "dem": {"name": dem.name, "sha256": sha256_file(dem)},
+    }
+    inputs["scene"]["assets_sha256"] = {
+        str(path): sha256_file(path)
+        for path in scene_asset_dependencies(
+            read_scene_payload(scene_path, hydrate=False), scene_path.parent
+        )
     }
     alignment_error = None
     if model_profile:
@@ -75,18 +81,6 @@ def execute(
             if not (0 <= row["from_m"] < row["to_m"] <= hole["depth_m"]):
                 raise ValueError("model interval lies outside the selected trajectory")
         inputs["intersections"] = {"name": intersections.name, "sha256": sha256_file(intersections)}
-    photos = []
-    if photo_predictions:
-        prediction = json.loads(photo_predictions.read_text())
-        if prediction["hole_id"] != hole_id:
-            raise ValueError("photo predictions belong to a different hole")
-        photos = prediction["intervals"]
-        if any(not 0 <= r["from_m"] < r["to_m"] <= hole["depth_m"] for r in photos):
-            raise ValueError("photo intervals exceed the selected trajectory")
-        inputs["photo_predictions"] = {
-            "name": photo_predictions.name,
-            "sha256": sha256_file(photo_predictions),
-        }
     with rasterio.open(dem) as ds:
         raster = {
             "crs": ds.crs.to_string(),
@@ -139,7 +133,6 @@ def execute(
         frame,
         reported_depth_m=reported_depth_m,
         intersections=responses,
-        photo_intervals=photos,
         notes=notes,
     )
     return report

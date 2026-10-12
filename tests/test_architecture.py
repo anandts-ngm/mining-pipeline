@@ -84,8 +84,10 @@ def test_raw_acquisition_readers_do_not_import_normalization_or_workflows():
         assert not forbidden, f"{path}: raw parsing imports processing/storage: {forbidden}"
 
 
-def test_shared_datasets_do_not_depend_on_runs_or_rendering():
-    for path in (SRC / "core/datasets").rglob("*.py"):
+def test_domain_processing_does_not_depend_on_runs_or_rendering():
+    """``RunContext`` lives in ``phases``, so this also keeps core free of run orchestration."""
+
+    for path in (SRC / "core").rglob("*.py"):
         forbidden = {
             name
             for name in _imports(path)
@@ -93,23 +95,36 @@ def test_shared_datasets_do_not_depend_on_runs_or_rendering():
                 ("mining_pipeline.engine", "mining_pipeline.products", "mining_pipeline.phases")
             )
         }
-        assert not forbidden, f"{path}: dataset foundation imports orchestration: {forbidden}"
+        assert not forbidden, f"{path}: scientific processing imports delivery: {forbidden}"
+
+
+def test_no_phase_imports_another_phase() -> None:
+    """Phases are siblings, not a chain: anything two phases need belongs in core."""
+
+    offenders = {
+        path.name: reached
+        for path in sorted((SRC / "phases").glob("phase*.py"))
+        if (
+            reached := sorted(
+                name
+                for name in _imports(path)
+                if name.startswith("mining_pipeline.phases.phase")
+                and not name.startswith(f"mining_pipeline.phases.{path.stem}")
+            )
+        )
+    }
+    assert offenders == {}, f"a phase must not import another phase: {offenders}"
 
 
 def test_direct_docx_rendering_in_phases_only_ever_shrinks() -> None:
     """Phases declare reports through ``products.report_docx``; they do not render by hand.
 
-    Ratchet: these four predate the products layer and are migrated as each is next touched.
+    Ratchet: the remaining two exceptions predate the products layer; Phases 01 and 03 migrated.
     Removing a name here is progress; adding one reintroduces the copy-paste this layer removed.
     Phase 06 is the template for what the migration looks like.
     """
 
-    allowed = {
-        "phase01_data_audit.py",
-        "phase03_geology_synthesis.py",
-        "phase04_prospect_ranking.py",
-        "phase05_drone_lidar.py",
-    }
+    allowed = {"phase04_prospect_ranking.py", "phase05_drone_lidar.py"}
     offenders = {
         path.name
         for path in (SRC / "phases").glob("*.py")
@@ -136,7 +151,7 @@ def test_phase_modules_stop_growing() -> None:
         # Phase 03 grew its registered-layer ingest (2026-08-28); the ingest helpers are the
         # next candidates for core/local_evidence_intake.py.
         "phase03_geology_synthesis.py": 2450,
-        # Phase 04's score surfaces and map sheets render through products/prospect_maps.py;
+        # Phase 04's score surfaces render through products/prospect_maps.py;
         # the QGIS project assembly and evidence intake remain the next candidates to move.
         "phase04_prospect_ranking.py": 2560,
         "phase05_drone_lidar.py": 1300,
@@ -152,13 +167,13 @@ def test_phase_modules_stop_growing() -> None:
         # preserves the separate licence and carries that immutable domain into planning.
         # Spatial validation and shared map styling live outside the phase modules.
         "phase10_integration.py": 1640,
-        # Phase 11's geometry lives in core/followup_planning.py and its magnetics-only
-        # proposal in products/magnetic_followup.py; the module carries eight deliverable
-        # folders, the execution-planning QGIS project, the hand-over of that proposal and
-        # the delivered IP lines (core/ip_survey.py).
+        # Phase 11's geometry lives in core/interpretation/followup_planning.py and its
+        # magnetics-only proposal in core/interpretation/magnetic_followup.py; the module carries
+        # eight deliverable folders, the execution-planning QGIS project, the hand-over of that
+        # proposal and the delivered IP lines (core/ip/survey.py).
         "phase11_followup.py": 1150,
         # Phase 99 assembles, verifies and registers the package; collection and integrity
-        # logic lives in core/deliverables.py.
+        # logic lives in engine/publication/deliverables.py.
         "phase99_deliverables.py": 1000,
     }
     default_budget = 800

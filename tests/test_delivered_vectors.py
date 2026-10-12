@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from mining_pipeline.core.interpretation import delivered_vectors
+from mining_pipeline.products import magnetic_scene
 
 EPSG = 32649
 
@@ -173,7 +174,7 @@ def test_support_copy_scene_outlines_and_project_layers(tmp_path):
 
 
 def test_scene_html_carries_the_overlays_and_their_toggle(tmp_path):
-    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.core.datasets.scientific_scene import ScientificScene
 
     overlays = [
         {
@@ -192,7 +193,7 @@ def test_scene_html_carries_the_overlays_and_their_toggle(tmp_path):
             ],
         }
     ]
-    scene = bodies.write_scene_html(
+    scene = magnetic_scene.write_scene_html(
         tmp_path,
         "XV_Test",
         project_name="Test",
@@ -210,63 +211,14 @@ def test_scene_html_carries_the_overlays_and_their_toggle(tmp_path):
     assert '"overlays": [{"name": "anomaly"' in html
     # One toggle per outline set, named after the set rather than one switch for all of them.
     assert 'input type="checkbox" data-ov=' in html and 'id="ovl"' not in html
-    assert "Outlines on the ground" in html and "Delivered interpretation outlines" in html
+    assert '<details id="mapped-layer-controls"><summary>Mapped layers (' in html
+    assert '<details id="mapped-layer-controls" open' not in html
+    assert "Delivered interpretation outlines" in html
+    canonical = ScientificScene.read(scene).payload
+    delivered = canonical["overlays"][0]
+    assert {key: delivered[key] for key in overlays[0]} == overlays[0]
+    assert delivered["node_id"] in {node["id"] for node in canonical["nodes"]}
     assert "overlayBufs" in html and "overlayVisible" in html
-
-
-def test_atlas_sheets_carry_the_delivered_outlines(tmp_path):
-    import geopandas as gpd
-    from affine import Affine
-    from shapely.geometry import box
-
-    from mining_pipeline.products import magnetic_atlas
-
-    source = tmp_path / "source"
-    source.mkdir()
-    _write_anomaly_map(source / "HesegUul_magnetic_anomaly.gpkg")
-    out = tmp_path / "deliverables"
-    delivered = delivered_vectors.build_delivered_vector_support(
-        source, out, data_prefix="XV_Test", target_epsg=EPSG
-    )
-    extent = (800.0, 400.0, 2600.0, 2600.0)
-    overlays = magnetic_atlas.delivered_overlay_vectors(delivered, extent)
-    labels = [(o.legend_label, o.dashed, o.stroke) for o in overlays]
-    assert ("Delivered solid (positive)", False, (0.9, 0.2, 0.15)) in labels
-    assert ("Delivered dashed (negative)", True, (0.15, 0.4, 0.9)) in labels
-    assert all(len(o.frame) for o in overlays)
-    assert magnetic_atlas.delivered_overlay_vectors(None, extent) == []
-
-    grid = np.ones((40, 60)) * 10.0
-    grid[10:30, 20:40] = 80.0
-    transform = Affine(50.0, 0.0, 500.0, 0.0, -50.0, 2800.0)
-    boundary = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"name": ["licence"]}, geometry=[box(600.0, 900.0, 3400.0, 2700.0)], crs=f"EPSG:{EPSG}"
-    )
-    empty = gpd.GeoDataFrame({"line_id": []}, geometry=[], crs=f"EPSG:{EPSG}")  # ty: ignore[no-matching-overload]
-    picks = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"anomaly_id": [], "pick_basis": []}, geometry=[], crs=f"EPSG:{EPSG}"
-    )
-    atlas, *side_reports = magnetic_atlas.write_anomaly_atlas(
-        out,
-        "XV_Test",
-        project_name="Test",
-        run_id="delivered-test",
-        epsg=EPSG,
-        grids={"residual_tmi": grid},
-        transform=transform,
-        boundary=boundary,
-        lines=empty,
-        anomalies=picks,
-        status="PROVISIONAL_NON_SCORING",
-        stage="INTERPRETATION_READY",
-        grid_spacing_m=50.0,
-        delivered=delivered,
-    )
-    data = atlas.read_bytes()
-    assert b"/Count 3" in data  # residual sheet with the outlines, anomaly table, sources
-    assert b"(Delivered solid \\(positive\\))" in data
-    assert b"(Delivered dashed \\(negative\\))" in data
-    assert b"(Context layers and their sources)" in data
 
 
 def test_two_packages_with_the_same_layer_name_are_kept_apart(tmp_path):

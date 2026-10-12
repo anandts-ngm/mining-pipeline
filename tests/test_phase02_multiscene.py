@@ -22,10 +22,21 @@ from mining_pipeline.phases.phase02_remote_sensing import (
     Phase02RemoteSensing,
     _SentinelSceneProducts,
 )
+from tests.helpers.aster import synthetic_scene
+from tests.helpers.rasters import write_raster as _write_test_raster
+from tests.helpers.sentinel import declared_product
 
 
 def _context():
-    return SimpleNamespace(config=SimpleNamespace(target_epsg=32649, data_prefix="Test"))
+    return SimpleNamespace(
+        dry_run=False,
+        config=SimpleNamespace(
+            target_epsg=32649,
+            data_prefix="Test",
+            input_register=SimpleNamespace(phase_binding="primary_phase"),
+        ),
+        records_for_phase=lambda _: [],
+    )
 
 
 def test_core_assembly_accepts_source_bindings_without_phase_context(tmp_path, monkeypatch):
@@ -98,10 +109,8 @@ def test_core_assembly_dissolves_received_mapping_and_keeps_all_source_paths(tmp
 def _write(path, values, *, x=600000, nodata=None, crs=32649):
     if values.ndim == 2:
         values = values[None]
-    with rasterio.open(
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
         width=32,
         height=32,
         count=values.shape[0],
@@ -109,12 +118,22 @@ def _write(path, values, *, x=600000, nodata=None, crs=32649):
         crs=crs,
         transform=from_origin(x, 5100000, 30, 30),
         nodata=nodata,
-    ) as output:
-        output.write(values)
-        output.update_tags(native_sensor_resolution_m="20", acquisition_id=f"scene-{x}")
+        values=values,
+        tags={"native_sensor_resolution_m": "20", "acquisition_id": f"scene-{x}"},
+    )
 
 
-def _scene(phase, directory, monkeypatch, number, *, x=600000, peak=None, background=1):
+def _scene(
+    phase,
+    directory,
+    monkeypatch,
+    number,
+    *,
+    x=600000,
+    peak=None,
+    background=1,
+    source_resolution_m=30,
+):
     source = directory / f"Input{number}_Sentinel2_LithologyIndex.tif"
     mask = directory / f"Input{number}_Sentinel2_UsablePixelMask.tif"
     clay = directory / f"Input{number}_Sentinel2_ClaySWIRIndex.tif"
@@ -147,26 +166,33 @@ def _scene(phase, directory, monkeypatch, number, *, x=600000, peak=None, backgr
         record_sha256="",
     )
     monkeypatch.setattr(phase, "_sentinel_scene_products", scenes, raising=False)
-    _reseal_scene(phase, source)
+    _reseal_scene(phase, source, source_resolution_m=source_resolution_m)
     return source, mask, identity
 
 
-def _reseal_scene(phase, source):
+def _reseal_scene(phase, source, *, source_resolution_m=30):
     scene = phase._sentinel_scene_products[source]
-    identities = []
-    for product, path in scene.products.items():
-        with rasterio.open(path) as reader:
-            identities.append(
-                sentinel.SentinelOutputIdentity(
-                    product=product,
-                    path=path.name,
-                    sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
-                    size_bytes=path.stat().st_size,
-                    band_count=reader.count,
-                    dtype=reader.dtypes[0],
-                    finite_pixels=reader.width * reader.height,
-                )
-            )
+    with rasterio.open(source) as reader:
+        grids = {
+            band: {
+                "crs_wkt": reader.crs.to_wkt(),
+                "delivered_resolution": [float(source_resolution_m)] * 2,
+            }
+            for band in sentinel.REQUIRED_BANDS
+        }
+    acquisition = sentinel.SentinelSafeSource(
+        archive=scene.record_path.parent / "synthetic.SAFE.zip",
+        metadata_member=scene.metadata_member,
+        band_members=scene.band_members,
+        quantification_value=10000,
+        additive_offsets=dict.fromkeys(sentinel.SPECTRAL_BANDS, 0.0),
+    )
+    identities = tuple(
+        declared_product(
+            product, path, acquisition, scene.source_sha256, epsg=32649, resolution=30, grids=grids
+        )
+        for product, path in scene.products.items()
+    )
     record = sentinel.SentinelProcessingRecord(
         source_run_id="synthetic-source",
         processing_run_id="synthetic-processing",
@@ -181,12 +207,44 @@ def _reseal_scene(phase, source):
         target_resolution_m=30,
         clip_buffer_m=1000,
         valid_pixel_count=1024,
+        source_grid_metadata=grids,
         outputs=tuple(identities),
     )
     scene.record_path.write_text(record.model_dump_json(), encoding="utf8")
     phase._sentinel_scene_products[source] = replace(
         scene, record_sha256=hashlib.sha256(scene.record_path.read_bytes()).hexdigest()
     )
+
+
+def test_coarse_source_cannot_promote_sub_support_candidate_area(tmp_path, monkeypatch):
+    phase = Phase02RemoteSensing()
+    source, mask, _ = _scene(phase, tmp_path, monkeypatch, 1, peak=5, source_resolution_m=300)
+    diagnostic = anomaly_stack.spectral_contrast_candidates(
+        source,
+        target_epsg=32649,
+        band_names=("B11/B12", "B08/B11", "B04/B03"),
+        usable_mask=mask,
+        require_usable_support=True,
+    )
+    assert diagnostic.geometry.area.tolist() == [14400]
+    assembled = anomaly_stack.assemble_remote_sensing_anomalies(
+        tmp_path,
+        target_epsg=32649,
+        sentinel_masks=phase._sentinel_usable_masks,
+        sentinel_scenes=phase._sentinel_scene_products,
+    )
+    assert assembled.failures == []
+    assert assembled.frame.empty
+    acquisition = assembled.acquisitions[0]
+    assert acquisition["native_sensor_resolution_m"] == "20"
+    assert acquisition["effective_support_resolution_m"] == 300
+    assert acquisition["status"] == "empty_valid_result"
+    processing = acquisition["processing"]
+    assert isinstance(processing, dict)
+    parameters = cast(dict[str, dict], processing)["parameters"]
+    assert parameters["requested_min_area_m2"] == 10000
+    assert parameters["min_area_m2"] == 90000
+    assert parameters["effective_pixel_area_m2"] == 90000
 
 
 def _read(phase):
@@ -267,6 +325,26 @@ def test_sentinel_and_aster_spines_both_survive_without_cross_acquisition_values
 ):
     phase = Phase02RemoteSensing()
     sentinel, _, _ = _scene(phase, tmp_path, monkeypatch, 1, peak=5)
+    produced = _native_aster_scene(phase, tmp_path, monkeypatch)
+    aster = produced.polygon_file
+    aster_product = aster.relative_to(tmp_path).as_posix()
+    phase._do_anomaly_stack(_context(), tmp_path)
+    result = _read(phase)
+    assert set(result["source_product"]) == {aster_product, sentinel.name}
+    assert result["anomaly_id"].is_unique
+    aster_row = result[result["source_product"] == aster_product].iloc[0]
+    assert aster_row.geometry.equals(box(604000, 5099800, 604200, 5100000))
+    assert np.isnan(aster_row["sentinel_clay_index_mean"])
+    assert aster_row["evidence_line_count"] == 1
+    assert "source-specific" in aster_row["spectral_acquisition_qualification"]
+    assert aster_row["source_sha256"] == produced.metadata["dependencies"]["source_sha256"]
+    assert aster_row["source_acquisition_date"] == "2003-01-04"
+    assert produced.record_path.is_file()
+
+
+def test_legacy_aster_polygon_cannot_vote_but_qualified_sentinel_survives(tmp_path, monkeypatch):
+    phase = Phase02RemoteSensing()
+    sentinel, _, _ = _scene(phase, tmp_path, monkeypatch, 1, peak=5)
     aster = tmp_path / "ASTER_High_Alteration_Support_Polygons.gpkg"
     frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {
@@ -281,30 +359,29 @@ def test_sentinel_and_aster_spines_both_survive_without_cross_acquisition_values
     phase._qualified_aster_polygons = [aster]
     phase._do_anomaly_stack(_context(), tmp_path)
     result = _read(phase)
-    assert set(result["source_product"]) == {aster.name, sentinel.name}
-    assert result["anomaly_id"].is_unique
-    aster_row = result[result["source_product"] == aster.name].iloc[0]
-    assert np.isnan(aster_row["sentinel_clay_index_mean"])
-    assert aster_row["evidence_line_count"] == 1
-    assert "source-specific" in aster_row["spectral_acquisition_qualification"]
-    assert aster_row["source_ids"] == "delivered-aster-001"
-    assert aster_row["acquisition_date"] == "2003-06-01"
+    assert result["source_product"].tolist() == [sentinel.name]
+    assert result["sentinel_clay_index_mean"].tolist() == [5]
+    assert phase._anomaly_failed_qualified == (aster,)
+    assert "source-bound spectral contract" in phase._anomaly_note
+    assert aster.is_file()
     assert not (aster.parent / aster_support.RECORD).exists()
 
 
 def _native_aster_scene(phase, directory, monkeypatch):
-    source = directory / "synthetic-raw-scene.hdf"
-    source.write_bytes(b"synthetic raw source for adapter identity only")
+    source, _ = synthetic_scene(directory, monkeypatch, origin=(604000, 5100000))
     footprint = box(604000, 5099800, 604200, 5100000)
     aoi = gpd.GeoDataFrame(geometry=[footprint], crs=32649)  # ty: ignore[no-matching-overload]
 
+    process_scene = aster_spectral.process_scene
+
     def synthetic_spectral_result(*args, **kwargs):
+        products, _, scene = process_scene(*args, **kwargs)
         candidates = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
             {"candidate_basis": ["synthetic ASTER support"]},
             geometry=[footprint],
             crs=32649,
         )
-        return [], candidates, {"statistics": [], "acquisition_date": "2003-01-04"}
+        return products, candidates, scene
 
     monkeypatch.setattr(aster_spectral, "process_scene", synthetic_spectral_result)
     produced = aster_support.process_support_scene(
@@ -363,6 +440,10 @@ def test_native_aster_consumer_rechecks_captured_generation_and_preserves_other_
     record = json.loads(phase._vector_outputs[-1].with_suffix(".json").read_text())
     assert any(produced.polygon_file.name in failure for failure in record["unavailable"])
     assert len(record["acquisitions"]) == 1
+    assert phase._anomaly_failed_qualified == (produced.polygon_file,)
+    report = phase.qaqc(_context())
+    item = next(item for item in report.items if "Spectral anomaly acquisition" in item.item)
+    assert item.decision.value == "Fail"
 
 
 def test_native_aster_consumer_accepts_unchanged_captured_source(tmp_path, monkeypatch):
@@ -387,6 +468,14 @@ def test_no_actual_candidates_still_writes_an_inspectable_empty_result(tmp_path,
     assert {item["source_sha256"] for item in record["acquisitions"]} == {first_id, second_id}
     assert all(item["status"] == "empty_valid_result" for item in record["acquisitions"])
     assert all(item["source_usable_mask_sha256"] for item in record["acquisitions"])
+    assert phase._anomaly_candidate_count == 0
+    report = phase.qaqc(_context())
+    item = next(item for item in report.items if "Spectral anomaly acquisition" in item.item)
+    assert item.decision.value == "Pass"
+    assert not any(
+        product.label == "Integrated remote-sensing anomalies"
+        for product in phase.required_products
+    )
 
 
 def test_fully_screened_acquisition_records_a_processed_empty_result(tmp_path, monkeypatch):

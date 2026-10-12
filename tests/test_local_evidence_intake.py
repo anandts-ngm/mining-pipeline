@@ -10,13 +10,15 @@ import pytest
 from pydantic import ValidationError
 from shapely.geometry import LineString, Polygon
 
-from mining_pipeline.engine.storage.evidence_manifest import (
-    EvidenceAuthorityResolver,
+from mining_pipeline.core.datasets.evidence import (
     EvidenceExecutionMode,
-    EvidenceManifestError,
     EvidenceOrigin,
     EvidenceRole,
     EvidenceSourceKind,
+)
+from mining_pipeline.engine.storage.evidence_manifest import (
+    EvidenceAuthorityResolver,
+    EvidenceManifestError,
 )
 from mining_pipeline.engine.workflows.local_evidence_intake import register_local_evidence
 

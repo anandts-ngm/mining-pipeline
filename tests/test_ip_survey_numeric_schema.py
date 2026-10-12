@@ -15,7 +15,7 @@ from mining_pipeline.core.ip.survey import (
     load_ip_support,
     read_readings,
 )
-from tests.test_ip_survey import _write_line
+from tests.helpers.ip import _write_line
 
 QUANTITIES = (
     "x_m",

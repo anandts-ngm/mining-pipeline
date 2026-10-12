@@ -14,10 +14,6 @@ tidy frames; judgements about what a value *is* belong to the reader that produc
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
-    pass
 
 __all__ = [
     "PHYSICAL_CEILING_PPM",
@@ -26,7 +22,6 @@ __all__ = [
     "deposit_index",
     "element_thresholds",
     "flag_anomalies",
-    "log_spearman_matrix",
     "substitute_censored",
 ]
 
@@ -260,22 +255,3 @@ def deposit_index(wide, suite: tuple[str, ...], *, suffix: str = "_ppm"):
     index = stacked.mean(axis=1)
     index[stacked.isna().any(axis=1)] = np.nan
     return index
-
-
-def log_spearman_matrix(wide, *, suffix: str = "_ppm"):
-    """Rank correlation between element columns, on detected values only.
-
-    Spearman because it is invariant to the log transform and robust to the odd over-limit
-    value; detected-only because censored readings substituted at any convention manufacture
-    correlation between elements that merely share a detection limit.
-    """
-
-    import pandas as pd
-
-    columns = [c for c in wide.columns if str(c).endswith(suffix)]
-    values = wide[columns].apply(pd.to_numeric, errors="coerce")
-    values = values.where(values > 0)
-    matrix = values.corr(method="spearman")
-    matrix.index = [str(c).removesuffix(suffix) for c in matrix.index]
-    matrix.columns = [str(c).removesuffix(suffix) for c in matrix.columns]
-    return matrix

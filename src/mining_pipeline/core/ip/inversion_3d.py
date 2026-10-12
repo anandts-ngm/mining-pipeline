@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,15 +11,15 @@ from typing import Any
 
 import numpy as np
 
-from mining_pipeline.core.datasets.fingerprints import sha256_file
+from mining_pipeline.core.datasets.run_artifacts import sha256_file
 
 from .contracts import Ip3DResult, Settings3D
 from .geometry import (
-    build_dc_survey,
     chainage_mapper,
     classify_array,
+    drape_readings,
     geometric_factor,
-    ip_survey_from,
+    next_power_of_two,
 )
 from .inversion import solve_models
 from .model_support import electrical_model_support
@@ -38,16 +37,11 @@ IP3D_SCOPE = "IP_3D"
 IP3D_SUFFIX = "_Phase11_IP_Inversion_3D"
 LINE_LAYER = "ip3d_line"
 CELL_LAYER = "ip3d_model_cell"
-REMOTE_M = 9.0e4
 CAVEAT = (
     "3-D DC conductivity followed by linearized IP chargeability with fixed conductivity. "
     "Separate DC/IP reference-model comparisons measure regularization sensitivity, not resolution. "
     "Conditional IP DOI does not propagate conductivity uncertainty or establish inter-line continuity."
 )
-
-
-def _next_power_of_two(value: float) -> int:
-    return int(2 ** math.ceil(math.log2(max(value, 1.0))))
 
 
 def _line_readings(ip_support, terrain_of):
@@ -151,8 +145,8 @@ def _build_mesh(frame, electrodes, terrain_of, settings: Settings3D, spacing: fl
     x_min, y_min = electrodes[:, 0].min(), electrodes[:, 1].min()
     x_max, y_max = electrodes[:, 0].max(), electrodes[:, 1].max()
     pad = settings.padding_m
-    nx = _next_power_of_two((x_max - x_min + 2 * pad) / cell)
-    ny = _next_power_of_two((y_max - y_min + 2 * pad) / cell)
+    nx = next_power_of_two((x_max - x_min + 2 * pad) / cell, minimum=1.0)
+    ny = next_power_of_two((y_max - y_min + 2 * pad) / cell, minimum=1.0)
     origin_x = x_min - pad - ((nx * cell) - (x_max - x_min + 2 * pad)) / 2.0
     origin_y = y_min - pad - ((ny * cell) - (y_max - y_min + 2 * pad)) / 2.0
     # The topography over the whole padded footprint, sampled at two cells.
@@ -167,7 +161,7 @@ def _build_mesh(frame, electrodes, terrain_of, settings: Settings3D, spacing: fl
     topo = np.c_[xx.ravel(), yy.ravel(), zz]
     z_top = float(max(zz.max(), electrodes[:, 2].max())) + 2 * cell
     z_bottom = float(electrodes[:, 2].min()) - depth - pad
-    nz = _next_power_of_two((z_top - z_bottom) / cell)
+    nz = next_power_of_two((z_top - z_bottom) / cell, minimum=1.0)
     origin = [origin_x, origin_y, z_top - nz * cell]
     mesh = TreeMesh(
         [[(cell, nx)], [(cell, ny)], [(cell, nz)]], origin=origin, diagonal_balance=True
@@ -193,27 +187,22 @@ def _build_mesh(frame, electrodes, terrain_of, settings: Settings3D, spacing: fl
     return mesh, active, topo, cell, depth
 
 
-def _survey(frame):
-    locations = {
+def _locations(frame):
+    return {
         end: np.c_[frame[f"e_{end}"], frame[f"n_{end}"], frame[f"z_{end}_terrain"]].astype(float)
         for end in "abmn"
     }
-    return build_dc_survey(frame, locations)
 
 
-def _ip_survey_from(survey):
-    return ip_survey_from(survey)
+def _physical_factors(frame):
+    """Geometric factors from the mapped 3-D electrode positions, not the line chainages."""
 
-
-def _history(directive) -> dict[str, list[float]]:
-    out: dict[str, list[float]] = {}
-    for name in ("beta", "phi_d", "phi_m"):
-        values = getattr(directive, name, None)
-        try:
-            out[name] = [float(v) for v in (values or [])]
-        except (TypeError, ValueError):
-            out[name] = []
-    return out
+    physical_geometry = frame.copy()
+    for end in "abmn":
+        physical_geometry[f"x_{end}"] = frame[f"e_{end}"]
+        physical_geometry[f"y_{end}"] = frame[f"n_{end}"]
+        physical_geometry[f"z_{end}"] = frame[f"z_{end}_terrain"]
+    return geometric_factor(physical_geometry)
 
 
 def invert_lines_3d(
@@ -358,38 +347,17 @@ def _invert_lines_3d(
         len(frame),
     )
 
-    survey, order = _survey(frame)
-    survey.drape_electrodes_on_topography(mesh, active, option="top")
-    frame = frame.iloc[order].reset_index(drop=True)
-    ip_indices = np.flatnonzero(frame["use_ip"].to_numpy(bool))
-    ip_frame = frame.iloc[ip_indices].reset_index(drop=True)
-    ip_dc_survey, ip_order = _survey(ip_frame)
-    if len(ip_frame):
-        ip_dc_survey.drape_electrodes_on_topography(mesh, active, option="top")
-    ip_frame = ip_frame.iloc[ip_order].reset_index(drop=True)
-    ip_indices = ip_indices[ip_order]
-    dobs = frame["r_ohm"].to_numpy(float)
-    physical_geometry = frame.copy()
-    for end in "abmn":
-        physical_geometry[f"x_{end}"] = frame[f"e_{end}"]
-        physical_geometry[f"y_{end}"] = frame[f"n_{end}"]
-        physical_geometry[f"z_{end}"] = frame[f"z_{end}_terrain"]
-    k = geometric_factor(physical_geometry)
-    rho_a = k * dobs
-    positive = rho_a > 0
-    if not positive.all():
-        notes.append(
-            f"{int((~positive).sum())} reading(s) with a negative apparent resistivity kept as measured"
-        )
-    background_rho = float(np.median(rho_a[positive])) if positive.any() else 100.0
+    draped = drape_readings(frame, _locations, mesh, active, factors_of=_physical_factors)
+    frame, background_rho = draped.readings, draped.background_rho
+    notes.extend(draped.notes)
 
     fitted = solve_models(
         mesh,
         active,
-        survey,
-        ip_survey_from(ip_dc_survey),
+        draped.survey,
+        draped.ip_survey,
         frame,
-        ip_frame,
+        draped.ip_readings,
         settings,
         background_rho,
         checkpoint_dir=checkpoint_root / "IP_3D",
@@ -398,7 +366,7 @@ def _invert_lines_3d(
     eta_sparse = fitted.sparse_ip.model if fitted.sparse_ip is not None else None
     sensitivity_dc, sensitivity_ip = fitted.dc.sensitivity, fitted.ip.sensitivity
     doi = fitted.ip_doi
-    attach_fit(frame, fitted, ip_indices, k)
+    attach_fit(frame, fitted, draped.ip_indices, draped.geometric_factors)
     dc_rms = fitted.dc.metadata["normalised_rms"]
     ip_rms = fitted.ip.metadata["normalised_rms"]
     data_path = deliverables / f"{data_prefix}{IP3D_SUFFIX}_Data_v01.parquet"

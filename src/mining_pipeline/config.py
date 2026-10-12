@@ -7,39 +7,30 @@ import os
 import re
 from collections.abc import Mapping
 from copy import deepcopy
-from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from tempfile import NamedTemporaryFile
-from typing import Literal, Self, cast
+from typing import Annotated, Literal, Self, cast
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    SerializationInfo,
-    SerializerFunctionWrapHandler,
+    StringConstraints,
     field_validator,
-    model_serializer,
     model_validator,
 )
 
-from mining_pipeline.strict_json import dump_json, load_json
+from mining_pipeline.strict_json import load_json
 
-CURRENT_CONFIG_SCHEMA_VERSION = "2.0.0"
+CURRENT_CONFIG_SCHEMA_VERSION = "3.0.0"
 LOCAL_CONFIG_ENV = "MINING_PIPELINE_LOCAL_CONFIG"
 
 PROJECT_ROOT_ENV = "MINING_PIPELINE_PROJECT_ROOT"
 PIPELINE_WORK_ROOT_ENV = "MINING_PIPELINE_WORK_ROOT"
-PIPELINE_OUTPUTS_ROOT_ENV = "MINING_PIPELINE_OUTPUTS_ROOT"
-PIPELINE_DRIVE_ROOT_ENV = "MINING_PIPELINE_DRIVE_ROOT"
 RAW_ROOT_ENV = "MINING_PIPELINE_RAW_ROOT"
 OUTPUT_ROOT_ENV = "MINING_PIPELINE_OUTPUT_ROOT"
 WORK_ROOT_ENV = "MINING_PIPELINE_EXACT_WORK_ROOT"
 RESULTS_ROOT_ENV = "MINING_PIPELINE_RESULTS_ROOT"
-RESULTS_MIRROR_ROOT_ENV = "MINING_PIPELINE_RESULTS_MIRROR_ROOT"
-RESULTS_UPLOAD_ROOT_ENV = "MINING_PIPELINE_RESULTS_UPLOAD_ROOT"
 PHASE05_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE05_SOURCE_ROOT"
-PHASE06_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE06_SOURCE_ROOT"
 PHASE10_MAGNETIC_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE10_MAGNETIC_SOURCE_ROOT"
 PHASE11_MAGNETIC_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE11_MAGNETIC_SOURCE_ROOT"
 
@@ -260,17 +251,11 @@ class PathsConfig(BaseModel):
             raise ValueError("ortho preview sources must be distinct")
         return self
 
-    #: Deprecated single root for Phase 06. One root cannot serve both halves of the recon
-    #: campaign: pointed at the capture folder it hides the pXRF workbooks, and pointed at their
-    #: shared parent it sweeps in deleted archives and QField templates as though they were
-    #: deliveries. Kept so existing configs load; prefer the two keys below.
-    phase06_source: Path | None = None
     #: The QField sync archives, and nothing else.
     phase06_capture_source: Path | None = None
-    #: Where pXRF workbooks live. Directories are searched; individual files are taken as given.
-    #: A list because the instrument's raw exports and the processed QA/QC workbook are filed
-    #: apart, and the QA/QC classification only exists in the latter.
-    phase06_pxrf_sources: tuple[Path, ...] = ()
+    #: The pXRF campaign specification (``config/pxrf/*.json``) Phase 06 screens through the
+    #: campaign processor, and the root its relative source paths resolve against. Without one,
+    #: Phase 06 states pXRF screening as a data gap.
     phase06_pxrf_campaign: Path | None = None
     phase06_pxrf_input_root: Path | None = None
     #: The sampling journal workbook (one file: the project's "all sampling" register).
@@ -312,7 +297,6 @@ class PathsConfig(BaseModel):
     historical_geochemistry_source: Path | None = None
     #: A soil geochemistry GeoPackage for the evidence stack's surface layer.
     soil_geochemistry_source: Path | None = None
-    phase99_drone_results_source: Path | None = None
 
 
 class EvidenceStackConfig(BaseModel):
@@ -385,54 +369,6 @@ class TargetReportsConfig(BaseModel):
                     f"{sorted(unknown)}"
                 )
         return self
-
-
-class LicenceViewArea(BaseModel):
-    """What one area contributes to the licence delivery beyond its sealed phase outputs.
-
-    Paths are relative to that area's own ``raw_root`` unless absolute, so the section says
-    where a delivered package sits inside the archive rather than where the archive sits on
-    this machine. What the phases produced is not declared here: the area's geochemistry view
-    is its config's ``output_root`` and its own magnetic campaign is
-    ``target_reports.own_campaigns``.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    name: str
-    #: A contractor package carried across as received, for an area whose geochemistry was not
-    #: run through the phases.
-    delivered: Path | None = None
-    #: Geophysics that arrived already interpreted - a profile reconstructed from a figure.
-    delivered_geophysics: Path | None = None
-    #: Anything else, as ``folder name -> source``: prior exploration, decision studies.
-    supporting: dict[str, Path] = Field(default_factory=dict)
-    #: Stated in the area's section verbatim: what is outstanding and why.
-    gaps: list[str] = Field(default_factory=list)
-
-
-class LicenceViewConfig(BaseModel):
-    """The licence delivery: which areas, in what order, and which licence-wide products."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    #: Area slug -> contribution, in delivery order. Each slug is also expected as a sub-area
-    #: config ``<licence>-<slug>.json`` beside the licence config; one that is absent simply
-    #: contributes no phase outputs.
-    areas: dict[str, LicenceViewArea]
-    #: ``folder name -> subfolder of the interpretation root``, in the order they appear in
-    #: ``00_Licence``. A subfolder that does not exist yet is skipped, not an error.
-    interpretation_products: list[tuple[str, str]] = Field(
-        default_factory=lambda: [
-            ("drill_target_reports", "target_reports"),
-            ("target_geometry", "target_geometry"),
-            ("historical_drilling_3d", "historical_drilling"),
-            ("evidence_stack", "evidence_stack"),
-            ("merged_field", "merged_field"),
-        ]
-    )
-    #: Stated in the report rather than discovered by the reader.
-    notes: list[str] = Field(default_factory=list)
 
 
 class RegisterConfig(BaseModel):
@@ -512,6 +448,14 @@ class GeoreferencedMapConfig(BaseModel):
     source_id: str = Field(min_length=1)
     path: Path
     source_scale: int | None = Field(default=None, gt=0)
+    #: Horizontal positional uncertainty of features read from this map, in metres, as stated by
+    #: whoever assessed it (for example from the georeference RMSE and the source scale). Left
+    #: unset when nobody has assessed it; the pipeline never derives one.
+    positional_uncertainty_m: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    #: The measured ground-control record for this map, written by the
+    #: ``spatial.georeference-record`` operation. Phase 01 reports it only if it binds the exact
+    #: bytes of ``path``.
+    georeference_record: Path | None = None
 
     @field_validator("source_id")
     @classmethod
@@ -616,10 +560,6 @@ class Phase09SoilGridConfig(BaseModel):
     #: Regex matching a systematic-grid sample identifier, anchored at both ends.
     series_pattern: str = r"^[A-Za-z]+\d*-\d+(?:-\d+)?S$"
 
-    @property
-    def series_regex(self) -> re.Pattern[str]:
-        return re.compile(self.series_pattern)
-
 
 class VersioningConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -653,6 +593,16 @@ class IpSurveyConfig(BaseModel):
         return value
 
 
+class AsterProcessingConfig(BaseModel):
+    """Optional optical accelerator; sensor calibration and thermal arithmetic are unchanged."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    spectral_backend: Literal["cpu", "auto", "gpu"] = "auto"
+    gpu_memory_budget_bytes: int = Field(default=64 * 1024**2, gt=0, strict=True)
+    gpu_device_ordinal: int = Field(default=0, ge=0, strict=True)
+
+
 class ProjectConfig(BaseModel):
     """Fully-validated project configuration.
 
@@ -664,7 +614,7 @@ class ProjectConfig(BaseModel):
         extra="forbid", validate_assignment=True, revalidate_instances="always"
     )
 
-    schema_version: Literal["2.0.0"] = CURRENT_CONFIG_SCHEMA_VERSION
+    schema_version: Literal["3.0.0"] = CURRENT_CONFIG_SCHEMA_VERSION
     project: ProjectMeta
     crs: CRSConfig
     paths: PathsConfig
@@ -681,33 +631,18 @@ class ProjectConfig(BaseModel):
     phase09_soil_grid: Phase09SoilGridConfig = Field(default_factory=Phase09SoilGridConfig)
     target_reports: TargetReportsConfig | None = None
     evidence_stack: EvidenceStackConfig = Field(default_factory=EvidenceStackConfig)
-    licence_view: LicenceViewConfig | None = None
+    #: Gaps the data cannot reveal by themselves - work never done, records never delivered,
+    #: sources held elsewhere. Every export of this area lists them beside the run's own gaps.
+    #: A survey area states its own list; it does not inherit the licence's.
+    known_gaps: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]] = (
+        Field(default_factory=list)
+    )
     survey_area: SurveyArea | None = None
     ip_survey: IpSurveyConfig = Field(default_factory=IpSurveyConfig)
+    aster_processing: AsterProcessingConfig = Field(default_factory=AsterProcessingConfig)
 
     # Filled in by the loader; not part of the JSON document.
     base_dir: Path
-
-    @model_validator(mode="before")
-    @classmethod
-    def _relocate_legacy_ortho_paths(cls, value: object) -> object:
-        if not isinstance(value, dict) or not isinstance(value.get("phase05_survey"), dict):
-            return value
-        document = dict(value)
-        survey = dict(document["phase05_survey"])
-        paths = document.get("paths", {})
-        if not isinstance(paths, dict):
-            return value
-        paths = dict(paths)
-        for old in ("processed_ortho_root", "ortho_preview_sources"):
-            if old in survey:
-                new = f"phase05_{old}"
-                if new in paths and paths[new] != survey[old]:
-                    raise ValueError(f"conflicting imagery source paths: {new}")
-                paths[new] = survey.pop(old)
-        document["paths"] = paths
-        document["phase05_survey"] = survey
-        return document
 
     @property
     def storage_path(self) -> PurePosixPath:
@@ -767,71 +702,6 @@ class ProjectConfig(BaseModel):
             raise ValueError("copy include/exclude is unsupported for project configuration")
         return self.model_copy(update=update, deep=deep)
 
-    @model_serializer(mode="wrap")
-    def _versioned_serialization(
-        self,
-        handler: SerializerFunctionWrapHandler,
-        info: SerializationInfo,
-    ) -> dict[str, object]:
-        """Keep the original serialized shape unless callers request a versioned shape."""
-        data = handler(self)
-        project = data.get("project")
-        if isinstance(project, dict):
-            project.pop("slug", None)
-        context = info.context or {}
-        version = context.get("config_serialization_version", "legacy")
-        if version == "legacy":
-            data.pop("schema_version", None)
-            # Additive engine capability: a project that says nothing about its
-            # campaign layout or its own source locations gets the previous behaviour, and the
-            # legacy serialized shape is unchanged.
-            data.pop("phase05_survey", None)
-            data.pop("phase09_soil_grid", None)
-            data.pop("georeferenced_maps", None)
-            # Likewise additive: a licence config declares no survey area, so the legacy shape is
-            # unchanged for every project that existed before areas could nest.
-            data.pop("survey_area", None)
-            if self.decision_boundary is None:
-                data.pop("decision_boundary", None)
-            if self.ip_survey == IpSurveyConfig():
-                data.pop("ip_survey", None)
-            paths = data.get("paths")
-            if isinstance(paths, dict):
-                paths.pop("raw_archive", None)
-                paths.pop("phase03_field_source", None)
-                paths.pop("phase05_source", None)
-                paths.pop("phase05_processed_ortho_root", None)
-                paths.pop("phase05_ortho_preview_sources", None)
-                paths.pop("phase06_source", None)
-                paths.pop("phase06_capture_source", None)
-                paths.pop("phase06_pxrf_sources", None)
-                paths.pop("phase06_pxrf_campaign", None)
-                paths.pop("phase06_pxrf_input_root", None)
-                paths.pop("phase07_journal_source", None)
-                paths.pop("phase07_geochem_source", None)
-                paths.pop("phase07_photo_source", None)
-                paths.pop("phase07_lab_sources", None)
-                paths.pop("phase08_journal_source", None)
-                paths.pop("phase08_geochem_source", None)
-                paths.pop("phase08_pxrf_source", None)
-                paths.pop("phase09_journal_source", None)
-                paths.pop("phase09_lab_source", None)
-                paths.pop("phase09_geochem_source", None)
-                paths.pop("phase10_magnetic_source", None)
-                paths.pop("phase11_magnetic_source", None)
-                paths.pop("phase11_ip_source", None)
-                paths.pop("phase11_magnetic_deliverables", None)
-                paths.pop("interpretation_root", None)
-                paths.pop("historical_geochemistry_source", None)
-                paths.pop("soil_geochemistry_source", None)
-                paths.pop("phase99_drone_results_source", None)
-            boundary = data.get("boundary")
-            if isinstance(boundary, dict):
-                boundary.pop("source_epsg", None)
-        elif version != "v2":
-            raise ValueError(f"unsupported config serialization version: {version!r}")
-        return data
-
     # ---- convenience accessors ------------------------------------------- #
 
     @property
@@ -890,20 +760,6 @@ class ProjectConfig(BaseModel):
         return self.output_root.parent / "results"
 
     @property
-    def results_mirror_root(self) -> Path | None:
-        """Optional local base containing one verified directory per exploration area."""
-
-        value = os.environ.get(RESULTS_MIRROR_ROOT_ENV) or os.environ.get(PIPELINE_OUTPUTS_ROOT_ENV)
-        return Path(value).expanduser() if value else None
-
-    @property
-    def results_upload_root(self) -> Path | None:
-        """Explicit external destination for automatic curated-results upload."""
-
-        value = os.environ.get(RESULTS_UPLOAD_ROOT_ENV) or os.environ.get(PIPELINE_DRIVE_ROOT_ENV)
-        return Path(value).expanduser() if value else None
-
-    @property
     def phase05_source_root(self) -> Path | None:
         """Read-only acquired drone/LiDAR campaign selected for Phase 05."""
 
@@ -919,21 +775,12 @@ class ProjectConfig(BaseModel):
         return Path(self.paths.phase03_field_source).expanduser()
 
     @property
-    def phase06_source_root(self) -> Path | None:
-        """Read-only recon field capture set selected for Phase 06."""
-
-        if self.paths.phase06_source is not None:
-            return Path(self.paths.phase06_source).expanduser()
-        value = os.environ.get(PHASE06_SOURCE_ROOT_ENV)
-        return Path(value).expanduser() if value else None
-
-    @property
     def phase06_capture_root(self) -> Path | None:
-        """The QField archive set, falling back to the deprecated single root."""
+        """The QField archive set selected for Phase 06."""
 
-        if self.paths.phase06_capture_source is not None:
-            return Path(self.paths.phase06_capture_source).expanduser()
-        return self.phase06_source_root
+        if self.paths.phase06_capture_source is None:
+            return None
+        return Path(self.paths.phase06_capture_source).expanduser()
 
     @property
     def phase07_journal_root(self) -> Path | None:
@@ -960,11 +807,6 @@ class ProjectConfig(BaseModel):
     @property
     def phase05_processed_ortho_root(self) -> Path | None:
         path = self.paths.phase05_processed_ortho_root
-        return self._resolve(path.expanduser()) if path is not None else None
-
-    @property
-    def phase99_drone_results_root(self) -> Path | None:
-        path = self.paths.phase99_drone_results_source
         return self._resolve(path.expanduser()) if path is not None else None
 
     @property
@@ -1066,22 +908,6 @@ class ProjectConfig(BaseModel):
         if path is not None:
             return self._resolve(path.expanduser())
         return (self.project_root or self.output_root) / "interpretation"
-
-    @property
-    def phase11_magnetic_root(self) -> Path | None:
-        """The first Phase 11 magnetic source folder (see ``phase11_magnetic_roots``)."""
-
-        roots = self.phase11_magnetic_roots
-        return roots[0] if roots else None
-
-    @property
-    def phase06_pxrf_roots(self) -> tuple[Path, ...]:
-        """Every place a pXRF workbook may be found, in declaration order."""
-
-        if self.paths.phase06_pxrf_sources:
-            return tuple(Path(value).expanduser() for value in self.paths.phase06_pxrf_sources)
-        root = self.phase06_source_root
-        return (root,) if root is not None else ()
 
     @property
     def project_root(self) -> Path | None:
@@ -1258,17 +1084,6 @@ def _validate_register_groups(records: list[InputRecord], groups: list[EvidenceG
 _MAX_EXTENDS_DEPTH = 4
 
 
-@dataclass(frozen=True)
-class ConfigMigrationResult:
-    """One deterministic project-config migration."""
-
-    source: Path
-    destination: Path
-    source_schema_version: str
-    target_schema_version: str
-    changed: bool
-
-
 def _read_json_mapping(path: Path) -> dict[str, object]:
     loaded = load_json(path, label="project config")
     if not isinstance(loaded, dict) or any(not isinstance(key, str) for key in loaded):
@@ -1368,85 +1183,55 @@ def migrate_config_document(document: Mapping[str, object]) -> dict[str, object]
     if any(not isinstance(key, str) for key in document):
         raise ValueError("project config keys must be strings")
     source_version = document.get("schema_version")
-    if source_version not in {None, CURRENT_CONFIG_SCHEMA_VERSION}:
+    if source_version == CURRENT_CONFIG_SCHEMA_VERSION:
+        # A current document is validated as written. Retired fields fail loudly here rather
+        # than being dropped, because licence_view carried gap statements a delivery must keep.
+        if "licence_view" in document:
+            raise ValueError("licence_view is retired; move its gap statements into known_gaps")
+        return dict(document)
+    if source_version not in {None, "2.0.0"}:
         raise ValueError(f"unsupported project config schema version: {source_version!r}")
-    return {
+    result = {
         "schema_version": CURRENT_CONFIG_SCHEMA_VERSION,
-        **{key: value for key, value in document.items() if key != "schema_version"},
+        **{
+            key: value
+            for key, value in document.items()
+            if key not in {"schema_version", "licence_view"}
+        },
     }
+    view = document.get("licence_view")
+    if isinstance(view, Mapping):
+        result["known_gaps"] = [
+            *cast(list, result.get("known_gaps") or []),
+            *_view_gaps(cast(Mapping[str, object], view)),
+        ]
+    configured_paths = result.get("paths")
+    if isinstance(configured_paths, dict):
+        result["paths"] = {
+            key: value
+            for key, value in configured_paths.items()
+            if key != "phase99_drone_results_source"
+        }
+    return result
 
 
-def _dump_config_document(document: Mapping[str, object]) -> str:
-    return dump_json(dict(document))
+def _view_gaps(view: Mapping[str, object]) -> list[str]:
+    """The gap statements a legacy licence view carried, attributed to their area."""
 
-
-def _write_migrated_config(path: Path, content: str, *, overwrite: bool) -> None:
-    if not overwrite:
-        with path.open("x", encoding="utf-8", newline="\n") as handle:
-            handle.write(content)
-        return
-
-    temporary_name: str | None = None
-    try:
-        with NamedTemporaryFile(
-            "w",
-            encoding="utf-8",
-            newline="\n",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            temporary_name = handle.name
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary_name, path)
-    finally:
-        if temporary_name is not None:
-            Path(temporary_name).unlink(missing_ok=True)
-
-
-def migrate_config_file(
-    source: Path | str,
-    destination: Path | str | None = None,
-    *,
-    overwrite: bool = False,
-) -> ConfigMigrationResult:
-    """Write a validated, deterministic v2 config without implicit replacement.
-
-    The default destination is ``<source>.v2.json`` beside the source. In-place migration
-    therefore requires callers to pass the source as ``destination`` and set ``overwrite=True``.
-    """
-
-    source_path = Path(source)
-    if not source_path.is_file():
-        raise FileNotFoundError(f"Project config not found: {source_path}")
-    destination_path = (
-        Path(destination)
-        if destination is not None
-        else source_path.with_name(f"{source_path.stem}.v2{source_path.suffix}")
-    )
-    if destination_path.parent.resolve() != source_path.parent.resolve():
-        raise ValueError(
-            "migrated configs must stay beside their source so relative paths remain stable"
-        )
-    if destination_path.exists() and not overwrite:
-        raise FileExistsError(f"Refusing to overwrite existing config: {destination_path}")
-
-    load_config(source_path)
-    source_bytes = source_path.read_bytes()
-    source_document = _read_json_mapping(source_path)
-    source_version = str(source_document.get("schema_version") or "legacy")
-    content = _dump_config_document(migrate_config_document(source_document))
-    _write_migrated_config(destination_path, content, overwrite=overwrite)
-    return ConfigMigrationResult(
-        source=source_path,
-        destination=destination_path,
-        source_schema_version=source_version,
-        target_schema_version=CURRENT_CONFIG_SCHEMA_VERSION,
-        changed=source_bytes != content.encode("utf-8"),
-    )
+    gaps: list[str] = []
+    areas = view.get("areas")
+    if isinstance(areas, Mapping):
+        for slug, area in areas.items():
+            if not isinstance(area, Mapping):
+                continue
+            name = str(area.get("name") or slug)
+            recorded = area.get("gaps")
+            if isinstance(recorded, list):
+                gaps.extend(f"{name}: {gap}" for gap in recorded if isinstance(gap, str))
+    notes = view.get("notes")
+    if isinstance(notes, list):
+        gaps.extend(note for note in notes if isinstance(note, str))
+    return gaps
 
 
 def load_config(
@@ -1468,6 +1253,7 @@ def load_config(
         data = _merge_area_documents(data, _load_local_overlay(overlay_path))
 
     base_dir = _repository_base_dir(config_path)
+    data = migrate_config_document(data)
     data["base_dir"] = base_dir
     config = ProjectConfig.model_validate(data)
     # When the register is present, cross-check its group names/counts against project config so a

@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from tests.test_ip_rhs_cache import toy_problem as _toy_fixture
+from tests.helpers.ip import toy_problem as _toy_fixture
 
 toy_problem = _toy_fixture
 
@@ -496,7 +496,7 @@ def test_bounded_mixed_arrays_match_analytic_halfspace_and_constant_ip(tmp_path,
     from mining_pipeline.core.ip.geometry import build_dc_survey, ip_survey_from
     from mining_pipeline.core.ip.linear_solver import select_solver
     from mining_pipeline.core.ip.simulations import simulation_classes
-    from tests.test_ip_modular import mixed_readings
+    from tests.helpers.ip import mixed_readings
 
     frame = mixed_readings()
     mesh = TreeMesh([[(5.0, 256)]] * 3, origin=[-500.0, -600.0, -1280.0], diagonal_balance=True)

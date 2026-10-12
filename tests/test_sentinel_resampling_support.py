@@ -9,6 +9,7 @@ from rasterio.transform import from_origin
 from shapely.geometry import box
 
 from mining_pipeline.core.remote_sensing import sentinel
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def test_bilinear_cloud_contributors_cannot_vote_at_a_clear_target_pixel(tmp_path):
@@ -31,10 +32,8 @@ def test_bilinear_cloud_contributors_cannot_vote_at_a_clear_target_pixel(tmp_pat
             elif band == "B11":
                 values[:, 0] = 12000
             path = tmp_path / f"{band}.tif"
-            with rasterio.open(
+            _write_test_raster(
                 path,
-                "w",
-                driver="GTiff",
                 count=1,
                 height=size,
                 width=size,
@@ -42,8 +41,9 @@ def test_bilinear_cloud_contributors_cannot_vote_at_a_clear_target_pixel(tmp_pat
                 crs=32649,
                 transform=from_origin(600000, 5100000, resolution, resolution),
                 nodata=0,
-            ) as dataset:
-                dataset.write(values, 1)
+                values=values,
+                indexes=1,
+            )
             bundle.write(
                 path, f"SCENE.SAFE/GRANULE/G/IMG_DATA/R{resolution}m/SCENE_{band}_{resolution}m.tif"
             )
@@ -79,10 +79,8 @@ def test_coarsened_10m_spectra_cannot_bypass_20m_classification_support(tmp_path
             elif band == "B04":
                 values[:, :2] = 12000
             path = tmp_path / f"{band}.tif"
-            with rasterio.open(
+            _write_test_raster(
                 path,
-                "w",
-                driver="GTiff",
                 count=1,
                 height=size,
                 width=size,
@@ -90,8 +88,9 @@ def test_coarsened_10m_spectra_cannot_bypass_20m_classification_support(tmp_path
                 crs=32649,
                 transform=from_origin(600000, 5100000, resolution, resolution),
                 nodata=0,
-            ) as dataset:
-                dataset.write(values, 1)
+                values=values,
+                indexes=1,
+            )
             bundle.write(
                 path,
                 f"SCENE.SAFE/GRANULE/G/IMG_DATA/R{resolution}m/SCENE_{band}_{resolution}m.tif",

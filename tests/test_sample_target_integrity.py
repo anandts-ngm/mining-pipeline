@@ -166,22 +166,23 @@ def test_cli_does_not_publish_targets_without_its_configured_licence_boundary(pr
 
     _config, _register, work = project
     bodies, ferric = _sources(tmp_path)
-    output = tmp_path / "targets"
+    invocation = tmp_path / "operation.json"
+    invocation.write_text(
+        json.dumps({"inputs": {"magnetic_bodies": str(bodies), "ferric_polygons": str(ferric)}}),
+        encoding="utf8",
+    )
     result = CliRunner().invoke(
         app,
         [
-            "interpret",
-            "sample-targets",
+            "run",
             "--config",
             str(work / "config/areas/buduunkhad.json"),
-            "--magnetic-bodies",
-            str(bodies),
-            "--ferric",
-            str(ferric),
-            "--output",
-            str(output),
+            "--workflow",
+            "interpretation.sample-targets",
+            "--spec",
+            str(invocation),
         ],
     )
     assert result.exit_code == 2
     assert "registered boundary does not resolve" in result.output
-    assert not output.exists()
+    assert not list(_config.runs_root.glob("*/phases/10/scientific/*Rock_Chip_Targets*"))

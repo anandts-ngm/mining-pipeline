@@ -22,10 +22,6 @@ from pathlib import Path
 WINDOWS_MAX_PATH = 260
 
 
-def is_windows() -> bool:
-    return sys.platform.startswith("win")
-
-
 def long_paths_enabled() -> bool | None:
     """Whether Windows long-path support is enabled.
 
@@ -33,8 +29,8 @@ def long_paths_enabled() -> bool | None:
     cannot be determined. On non-Windows platforms there is no such limit, so this
     returns ``True``.
     """
-    # `sys.platform` (not is_windows()) so type-checkers statically treat the winreg
-    # block as unreachable off Windows and skip it (winreg is Windows-only).
+    # `sys.platform` so type-checkers statically treat the winreg block as unreachable off
+    # Windows and skip it (winreg is Windows-only).
     if sys.platform != "win32":
         return True
     try:
@@ -66,20 +62,3 @@ def overlength_paths(
             hits.append((s, len(s)))
     hits.sort(key=lambda t: t[1], reverse=True)
     return hits
-
-
-def extended_length_path(p: Path | str) -> str:
-    """Return the ``\\\\?\\``-prefixed extended-length form of an absolute Windows path.
-
-    This bypasses ``MAX_PATH`` per-call without any system change. No-op on
-    non-Windows or for already-prefixed paths.
-    """
-    if not is_windows():
-        return str(p)
-    resolved = Path(p).resolve()
-    s = str(resolved)
-    if s.startswith("\\\\?\\"):
-        return s
-    if s.startswith("\\\\"):  # UNC path -> \\?\UNC\server\share
-        return "\\\\?\\UNC\\" + s[2:]
-    return "\\\\?\\" + s

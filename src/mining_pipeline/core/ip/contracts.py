@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 DOI_DISPLAY_THRESHOLD = 0.4
 
@@ -66,6 +66,8 @@ def _validate(settings, dimension):
 
 @dataclass(frozen=True)
 class InversionSettings:
+    #: Spatial dimensions the regularization lengths and sparse norms describe.
+    dimension: ClassVar[int] = 2
     uncertainty_scale: float = 1.0
     sensitivity_ensemble: bool = False
     #: Core cell size as a fraction of the electrode spacing.
@@ -84,7 +86,9 @@ class InversionSettings:
     ip_noise_floor_mv_v: float = 0.2
     max_iterations: int = 40
     max_cg_iterations: int = 30
+    #: Depth of investigation from two reference models a factor apart; costs two more DC runs.
     doi: bool = True
+    #: Sparse-norm (IRLS) chargeability after the smooth model; compact bodies, same data.
     sparse_ip: bool = False
     sparse_norms: tuple[float, ...] = (0.0, 1.0, 1.0)
     data_loss: str = "l2"
@@ -104,7 +108,7 @@ class InversionSettings:
     chargeable_min_mv_v: float = 8.0
 
     def __post_init__(self):
-        _validate(self, 2)
+        _validate(self, self.dimension)
 
 
 @dataclass(frozen=True)
@@ -133,43 +137,18 @@ class IpInversionSupport:
 
 
 @dataclass(frozen=True)
-class Settings3D:
-    uncertainty_scale: float = 1.0
-    sensitivity_ensemble: bool = False
+class Settings3D(InversionSettings):
+    dimension: ClassVar[int] = 3
     #: Core cell as a fraction of the electrode spacing; 0.5 puts two cells between electrodes.
     cell_fraction: float = 0.5
-    #: Modelled depth below the lowest electrode as a fraction of the largest separation.
-    depth_fraction: float = 0.7
     min_depth_m: float = 300.0
-    padding_m: float = 1500.0
-    dc_relative_error: float = 0.05
-    dc_noise_floor_fraction: float = 0.02
-    ip_relative_error: float = 0.03
-    ip_noise_floor_mv_v: float = 0.2
-    max_iterations: int = 40
     max_cg_iterations: int = 20
-    data_loss: str = "l2"
-    linear_solver: str = "auto"
-    sensitivity_mode: str = "dense"
+    sparse_norms: tuple[float, ...] = (0.0, 1.0, 1.0, 1.0)
+    regularization_lengths: tuple[float, ...] = (1.0, 1.0, 1.0)
+    sensitivity_mode: str = "auto"
+    #: Maximum row block; live memory admission may reduce it without changing precision.
     sensitivity_batch_rows: int = 64
     sensitivity_directory: str | Path | None = None
-    huber_threshold: float = 1.5
-    decay_warning_error_factor: float = 3.0
-    maximum_nrms: float = 1.2
-    minimum_primary_voltage_mv: float = 0.0
-    eta_upper: float = 0.5
-    conductivity_min: float = 1e-5
-    conductivity_max: float = 10.0
-    regularization_alpha_s: float = 1e-2
-    regularization_lengths: tuple[float, ...] = (1.0, 1.0, 1.0)
-    #: Depth of investigation from two reference models a factor apart; costs two more DC runs.
-    doi: bool = True
-    doi_reference_factor: float = 3.0
-    doi_threshold: float = 0.4
-    #: Sparse-norm (IRLS) chargeability after the smooth model; compact bodies, same data.
-    sparse_ip: bool = False
-    sparse_norms: tuple[float, float, float, float] = (0.0, 1.0, 1.0, 1.0)
-    chargeable_min_mv_v: float = 8.0
     body_levels: tuple[float, ...] = (90.0, 97.0)
     #: Cells whose IP sensitivity falls below this percentile are blanked before a body is
     #: contoured - the same cutoff the magnetic bodies use.
@@ -177,9 +156,9 @@ class Settings3D:
     slice_depths_m: tuple[float, ...] = (25.0, 50.0, 100.0, 150.0, 200.0, 250.0)
 
     def __post_init__(self):
-        _validate(self, 3)
-        if self.sensitivity_mode not in ("dense", "bounded"):
-            raise ValueError("sensitivity_mode must be dense or bounded")
+        super().__post_init__()
+        if self.sensitivity_mode not in ("auto", "dense", "bounded"):
+            raise ValueError("sensitivity_mode must be auto, dense or bounded")
         if type(self.sensitivity_batch_rows) is not int or self.sensitivity_batch_rows < 1:
             raise ValueError("sensitivity_batch_rows must be a positive integer")
         if self.sensitivity_directory is not None:

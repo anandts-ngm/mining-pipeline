@@ -179,10 +179,6 @@ def test_aster_essentials_keep_themes_and_hide_intermediate_bands(tmp_path, monk
             }
         ],
     }
-    monkeypatch.setattr(geological_mapping, "report_pages", lambda *args: [])
-    monkeypatch.setattr(
-        geological_mapping.pdf_map, "write_pdf_document", lambda *args, **kwargs: None
-    )
     geological_mapping.write_delivery(
         tmp_path,
         evidence,

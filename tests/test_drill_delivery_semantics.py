@@ -1,7 +1,9 @@
 import hashlib
 import json
 import math
+import shutil
 from dataclasses import asdict, replace
+from typing import Any
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
@@ -14,13 +16,14 @@ from pypdf import PdfReader
 from rasterio.transform import from_origin
 from shapely.geometry import LineString, box
 
+from mining_pipeline.core.datasets.scene_transport import SceneDocument
 from mining_pipeline.core.drilling import drillholes
 from mining_pipeline.core.drilling.contracts import Settings
 from mining_pipeline.core.drilling.evidence import Volume
 from mining_pipeline.core.drilling.integrated_evidence import IntegratedEvidence
 from mining_pipeline.products.drill_programme import _write_terrain_crop, write_delivery
-from mining_pipeline.products.drill_report import pxrf_scoring_description
-from mining_pipeline.products.scene_update import SceneDocument
+from mining_pipeline.products.scientific_report import pxrf_scoring_description, write_run_report
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def test_inclined_interval_preserves_collar_and_separate_interval_coordinates():
@@ -169,10 +172,8 @@ def delivery(tmp_path):
     terrain_path = tmp_path / "source.tif"
     codes = np.arange(1, 37, dtype="int16").reshape(6, 6)
     codes[2, 2] = 0
-    with rasterio.open(
+    _write_test_raster(
         terrain_path,
-        "w",
-        driver="GTiff",
         height=6,
         width=6,
         count=1,
@@ -183,13 +184,14 @@ def delivery(tmp_path):
         tiled=True,
         blockxsize=16,
         blockysize=16,
-    ) as source:
-        source.write(codes, 1)
-        source.scales = (0.5,)
-        source.offsets = (900.0,)
-        source.set_band_unit(1, "m")
-        source.set_band_description(1, "Measured elevation codes")
-        source.update_tags(vertical_datum="declared-test-datum")
+        values=codes,
+        indexes=1,
+        scales=(0.5,),
+        offsets=(900.0,),
+        units="m",
+        descriptions=("Measured elevation codes",),
+        tags={"vertical_datum": "declared-test-datum"},
+    )
     boundary = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         geometry=[box(499900, 5399900, 500400, 5400400)], crs=32649
     )
@@ -198,7 +200,7 @@ def delivery(tmp_path):
         geometry=[LineString([(500000, 5400000), (500100, 5400000)])],
         crs=32649,
     )
-    metadata = {
+    metadata: dict[str, Any] = {
         "project": "Attributable delivery",
         "epsg": 32649,
         "settings": asdict(Settings(initial_holes=1, reserve_holes=0)),
@@ -212,9 +214,22 @@ def delivery(tmp_path):
     output = tmp_path / "output"
     output.mkdir()
 
-    def render(*, previous_profile_artifacts=(), context_rasters=(), volume_names=(), **updates):
+    def render(
+        *,
+        previous_profile_artifacts=(),
+        context_rasters=(),
+        context_vectors=(),
+        volume_names=(),
+        without_models=False,
+        model_scenes=(),
+        context_tables=(),
+        native_models=(),
+        **updates,
+    ):
         metadata.update(updates)
         selected_volumes = [replace(volume, name=name) for name in volume_names] or [volume]
+        if without_models:
+            selected_volumes = []
         selected_profiles = {
             key: frame.assign(
                 **{
@@ -238,11 +253,381 @@ def delivery(tmp_path):
             ip_lines=lines,
             magnetic_lines=lines,
             context_rasters=context_rasters,
+            context_vectors=context_vectors,
+            model_scenes=model_scenes,
+            context_tables=context_tables,
+            native_models=native_models,
             previous_profile_artifacts=previous_profile_artifacts,
+        )
+        figures = [
+            {
+                "path": path.name,
+                "role": "figure",
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "size_bytes": path.stat().st_size,
+            }
+            for path in output.glob("*_Profile.png")
+        ]
+        write_run_report(
+            output / "report.pdf",
+            project_name=metadata["project"],
+            run_id="delivery-test",
+            epsg=metadata["epsg"],
+            phases=[],
+            artifacts=figures,
+            facts=[
+                {
+                    "metadata": metadata,
+                    "collars": holes.to_dict("records"),
+                    "scoring_description": pxrf_scoring_description(metadata),
+                }
+            ],
         )
         return output
 
     return render, chemistry, holes, terrain_path
+
+
+@pytest.mark.parametrize("manifest_mapping", [False, True])
+def test_resolved_context_metadata_serializes_identically_in_all_delivery_products(
+    delivery, tmp_path, monkeypatch, manifest_mapping
+):
+    from shapely.geometry import Point
+
+    from mining_pipeline.products.scene_native import NativeScene
+
+    render, _, _, _ = delivery
+    original = render()
+    model_source = tmp_path / "model_source"
+    shutil.copytree(original, model_source)
+    source_scene = model_source / "Drill_Programme_3D.html"
+    source_body = NativeScene.read(source_scene).scene.payload["bodies"][0]
+    source_vtu = model_source / source_body["authoritative_vtu"]["path"]
+    qualification = tmp_path / "source_qualification.json"
+    qualification.write_text('{"vertical_datum":"unknown"}', encoding="utf8")
+    manifest = (
+        {"path": qualification, "sha256": hashlib.sha256(qualification.read_bytes()).hexdigest()}
+        if manifest_mapping
+        else qualification
+    )
+    metadata = {
+        "producer_metadata": qualification,
+        "parameters": {"band_identity": np.int64(1), "unknown_uncertainty": np.nan},
+    }
+    raster = tmp_path / "context.tif"
+    _write_test_raster(
+        raster,
+        width=4,
+        height=4,
+        count=1,
+        dtype="float32",
+        crs=32649,
+        transform=from_origin(500000, 5400200, 50, 50),
+        values=np.arange(16, dtype="float32").reshape(1, 4, 4),
+    )
+    vector = tmp_path / "context.gpkg"
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"source_record": [17], "unit": ["ppm"]},
+        geometry=[Point(500050, 5400100)],
+        crs=32649,
+    ).to_file(vector, layer="source")
+    table = tmp_path / "context.csv"
+    table.write_text("sample_id,reported_value,unit\n001,<2,ppm\n", encoding="utf8")
+    common = {
+        "scientific_metadata": metadata,
+        "qualification": {"decision_use": "diagnostic_only", "reference": qualification},
+    }
+    from mining_pipeline.products import context_tables, scene_surfaces
+
+    returned = {}
+
+    def inspect_collection(producer, key):
+        def inspect(*args, **kwargs):
+            result = producer(*args, **kwargs)
+            json.dumps(result[-1], allow_nan=False)
+            returned[key] = result[-1]
+            return result
+
+        return inspect
+
+    for module, name, key in (
+        (scene_surfaces, "context_rasters", "rasters"),
+        (scene_surfaces, "context_vectors", "vectors"),
+        (scene_surfaces, "context_models", "model_scenes"),
+        (context_tables, "deliver_context_tables", "context_tables"),
+        (context_tables, "deliver_native_models", "native_models"),
+    ):
+        monkeypatch.setattr(module, name, inspect_collection(getattr(module, name), key))
+    output = render(
+        context_rasters=[
+            {**common, "name": "Qualified band", "path": raster, "dataset_manifest": manifest}
+        ],
+        context_vectors=[
+            {
+                **common,
+                "name": "Qualified source site",
+                "path": vector,
+                "layer": "source",
+                "dataset_manifest": manifest,
+            }
+        ],
+        model_scenes=[{**common, "name": "Diagnostic model", "path": source_scene}],
+        context_tables=[{**common, "name": "Source table", "path": table}],
+        native_models=[{**common, "name": "Native model", "path": source_vtu}],
+    )
+    evidence = json.loads((output / "Context_Evidence.json").read_text("utf8"))
+    assert returned == evidence
+    assert set(evidence) == {
+        "rasters",
+        "vectors",
+        "model_scenes",
+        "context_tables",
+        "native_models",
+    }
+    for collection in evidence.values():
+        assert len(collection) == 1
+        json.dumps(collection, allow_nan=False)
+    for collection in ("rasters", "vectors", "context_tables", "native_models"):
+        record = evidence[collection][0]
+        assert record["scientific_metadata"]["producer_metadata"] == str(qualification)
+        assert record["scientific_metadata"]["parameters"] == {
+            "band_identity": 1,
+            "unknown_uncertainty": None,
+        }
+        assert record["qualification"]["reference"] == str(qualification)
+    expected_manifest = (
+        {**manifest, "path": str(qualification)} if manifest_mapping else str(qualification)
+    )
+    assert evidence["rasters"][0]["dataset_manifest"] == expected_manifest
+    assert evidence["vectors"][0]["dataset_manifest"] == expected_manifest
+    scene = NativeScene.read(output / "Drill_Programme_3D.html").scene.payload
+    json.dumps(scene, allow_nan=False)
+    contextual_body = next(body for body in scene["bodies"] if body.get("planning_excluded"))
+    declaration = contextual_body["scientific_metadata"]["context_declaration"]
+    assert declaration["scientific_metadata"]["parameters"]["unknown_uncertainty"] is None
+    assert declaration["qualification"]["reference"] == str(qualification)
+    assert "Qualified band" in (output / "Drill_Programme_3D.html").read_text("utf8")
+    assert "drill programme" in (output / "Drill_Programme.html").read_text("utf8").lower()
+    assert any(page.extract_text() for page in PdfReader(output / "report.pdf").pages)
+
+
+def test_context_delivery_rejects_unsupported_metadata_objects(delivery, tmp_path):
+    render, _, _, raster = delivery
+    with pytest.raises(TypeError, match="not JSON serializable"):
+        render(
+            context_rasters=[
+                {
+                    "name": "Unsupported declaration",
+                    "path": raster,
+                    "scientific_metadata": {"unsupported": object()},
+                }
+            ]
+        )
+    assert not (tmp_path / "output" / "Context_Evidence.json").exists()
+
+
+def test_native_3d_collar_material_preserves_the_declared_symbol_colour(delivery):
+    render, _, _, _ = delivery
+    output = render()
+    with ZipFile(output / "Drill_Programme.qgz") as archive:
+        xml = archive.read(next(name for name in archive.namelist() if name.endswith(".qgs")))
+    project = ET.fromstring(xml)
+    collar = next(
+        layer
+        for layer in project.findall("./projectlayers/maplayer")
+        if layer.findtext("layername", "").startswith("Initial collars")
+    )
+    material = collar.find("./renderer-3d/symbol/material")
+    assert material is not None
+    assert material.attrib["ambient"] == material.attrib["diffuse"]
+
+
+def test_conditional_surface_delivery_preserves_unknown_rl_and_has_no_model_forecasts(delivery):
+    render, _, holes, _ = delivery
+    holes["display_rl_m"] = holes.rl_m
+    holes["display_end_elevation_m"] = holes.end_elevation_m
+    holes["rl_m"] = np.nan
+    holes["end_elevation_m"] = np.nan
+    holes["target_intercept_from_m"] = np.nan
+    holes["target_intercept_to_m"] = np.nan
+    holes["perturbation_hits"] = np.nan
+    holes["perturbation_cases"] = np.nan
+    holes["perturbation_min_intersection_m"] = np.nan
+    holes["readiness"] = "HOLD"
+    holes["decision_use"] = "diagnostic_only"
+    holes["evidence_role"] = "design_assumption"
+    holes["terrain_basis"] = "Generic DEM; sensor and vertical datum unknown"
+    holes["source_model"] = "surface screening; no subsurface model"
+    output = render(
+        without_models=True,
+        planning_mode="conceptual_surface",
+        readiness="HOLD",
+        readiness_gates=["Obtain surveyed collars and validate local assays"],
+    )
+    collars = gpd.read_file(output / "Drill_Programme.gpkg", layer="planned_collar")
+    traces = gpd.read_file(output / "Drill_Programme.gpkg", layer="planned_trace")
+    assert collars.rl_m.isna().all()
+    assert traces.end_elevation_m.isna().all()
+    assert not collars.geometry.iloc[0].has_z
+    assert not traces.geometry.iloc[0].has_z
+    display = gpd.read_file(output / "Drill_Programme.gpkg", layer="conceptual_display_collar")
+    assert display.geometry.iloc[0].z == 900
+    assert display.rl_m.isna().all()
+    assert display.evidence_role.tolist() == ["design_assumption"]
+    assert display.readiness.tolist() == ["HOLD"]
+    assert pd.read_csv(output / "Model_Intersections.csv").empty
+    assert not list(output.glob("*_Supported_Target.ply"))
+    assert not list(output.glob("*_Qualified_Model.vtu"))
+    assert not list(output.glob("*_Profile.png"))
+    document = SceneDocument((output / "Drill_Programme_3D.html").read_text("utf8"))
+    scene = json.loads(document.text[document.start : document.end])
+    assert not scene["bodies"]
+    assert scene["status"].startswith("HOLD")
+    hole = scene["drillholes"][0]
+    assert hole["z"] == 900
+    assert hole["actual_rl_m"] is None
+    assert hole["target_intercept_from_m"] is None
+    assert hole["target_intercept_to_m"] is None
+    assert hole["qualification"]["decision_use"] == "diagnostic_only"
+    assert hole["scientific_metadata"]["elevation_role"] == "design_assumption"
+    assert "Generic DEM" in hole["elevation_basis"]
+    text = (output / "Drill_Programme.html").read_text("utf8")
+    pdf = " ".join(page.extract_text() for page in PdfReader(output / "report.pdf").pages)
+    assert "Actual collar RL" in text and "design scenario" in text
+    assert "rl_m" in pdf and "non-finite; unresolved" in pdf
+    for content in (text, pdf):
+        assert "HOLD" in content
+        assert "surveyed collars" in content
+        assert "Primary model interval:" not in content
+        assert "Modelled primary interval:" not in content
+        assert "nan" not in content.casefold()
+    with ZipFile(output / "Drill_Programme.qgz") as archive:
+        xml = archive.read(next(n for n in archive.namelist() if n.endswith(".qgs"))).decode()
+    assert "actual RL unknown" in xml
+    assert "Terrain-relative display" in xml
+    project_xml = ET.fromstring(xml)
+    scenario_ids = {
+        layer.findtext("id")
+        for layer in project_xml.findall("./projectlayers/maplayer")
+        if any(
+            f"layername={name}" in (layer.findtext("datasource") or "")
+            for name in ("conceptual_display_collar", "conceptual_display_trace")
+        )
+    }
+    assert len(scenario_ids) == 2
+    terrain_layer = next(
+        layer
+        for layer in project_xml.findall("./projectlayers/maplayer")
+        if layer.findtext("datasource") == "./Terrain.tif"
+        or layer.findtext("datasource") == "Terrain.tif"
+    )
+    terrain_id = terrain_layer.findtext("id")
+    saved_scene_ids = {
+        layer.get("id") for layer in project_xml.findall(".//qgis3d/terrain/layers/layer")
+    }
+    assert saved_scene_ids == scenario_ids | {terrain_id}
+    assert all(
+        layer.get("checked") == "Qt::Unchecked"
+        for layer in project_xml.findall(".//layer-tree-layer")
+        if layer.get("id") in scenario_ids | {terrain_id}
+    )
+    camera = project_xml.find(".//view/camera-pose")
+    assert camera is not None
+    assert 900 < float(camera.attrib["z"]) < 920
+    origin = project_xml.find(".//view/qgis3d/origin")
+    assert origin is not None and float(origin.attrib["z"]) == 0
+    scenario_symbol_types = set()
+    for layer in project_xml.findall("./projectlayers/maplayer"):
+        if layer.findtext("id") in scenario_ids:
+            symbol = layer.find("./renderer-3d/symbol")
+            assert symbol is not None
+            scenario_symbol_types.add(symbol.get("type"))
+            material = symbol.find("material")
+            assert material is not None
+            assert (material.get("ambient") or "").split(",rgb:")[0] == "215,35,45,255"
+            if symbol.get("type") == "point":
+                assert symbol.get("material_type") == "phong"
+                assert material.get("ambient") == material.get("diffuse")
+            else:
+                assert symbol.get("type") == "line"
+                assert symbol.get("material_type") == "simpleline"
+                assert material.get("diffuse") is None
+    assert scenario_symbol_types == {"point", "line"}
+    holes["rl_m"] = holes.display_rl_m
+    with pytest.raises(ValueError, match="unknown actual RL"):
+        render(without_models=True, planning_mode="conceptual_surface", readiness="HOLD")
+
+
+def test_diagnostic_models_reuse_native_geometry_without_surface_scout_forecasts(
+    delivery, tmp_path
+):
+    from mining_pipeline.core.datasets.scientific_scene import decode_display_surface
+    from mining_pipeline.products.scene_native import NativeScene
+    from mining_pipeline.products.scene_surfaces import model_scene_dependencies
+
+    render, _, holes, _ = delivery
+    original = render()
+    source = tmp_path / "regional_model"
+    shutil.copytree(original, source)
+    source_html = source / "Drill_Programme_3D.html"
+    source_scene = NativeScene.read(source_html)
+    source_body = source_scene.scene.payload["bodies"][0]
+    source_vtu = source / source_body["authoritative_vtu"]["path"]
+    original_hash = hashlib.sha256(source_vtu.read_bytes()).hexdigest()
+    record = {"path": source_html, "name": "Regional IP", "group": "Geophysics | regional IP"}
+    assert set(model_scene_dependencies([record])) == {source_html, source_vtu}
+    holes["display_rl_m"] = holes.rl_m
+    holes["display_end_elevation_m"] = holes.end_elevation_m
+    holes[["rl_m", "end_elevation_m", "target_intercept_from_m", "target_intercept_to_m"]] = np.nan
+    holes["readiness"] = "HOLD"
+    holes["decision_use"] = "diagnostic_only"
+    output = render(
+        without_models=True,
+        planning_mode="conceptual_surface",
+        readiness="HOLD",
+        model_scenes=[record, record],
+        previous_profile_artifacts=[
+            {
+                "path": "DDH-01_Profile.png",
+                "sha256": hashlib.sha256(
+                    (original / "DDH-01_Profile.png").read_bytes()
+                ).hexdigest(),
+            }
+        ],
+    )
+    delivered_scene = NativeScene.read(output / "Drill_Programme_3D.html")
+    assert len(delivered_scene.scene.payload["bodies"]) == 1
+    body = delivered_scene.scene.payload["bodies"][0]
+    assert body["planning_excluded"] is True
+    assert body["visible_default"] is False
+    assert body["decision_use"] == "diagnostic_only"
+    assert body["model_qualification"] == source_body["qualification"]
+    assert body["scientific_metadata"]["vertical_datum"] == "unknown"
+    assert body["elevation_shift_m"] == source_body["elevation_shift_m"]
+    assert body["vertices"] == source_body["vertices"]
+    assert body["faces"] == source_body["faces"]
+    native = output / body["authoritative_vtu"]["path"]
+    assert hashlib.sha256(native.read_bytes()).hexdigest() == original_hash
+    assert hashlib.sha256(source_vtu.read_bytes()).hexdigest() == original_hash
+    np.testing.assert_array_equal(
+        delivered_scene.volume(body["node_id"]).points,
+        source_scene.volume(source_body["node_id"]).points,
+    )
+    surfaces = gpd.read_file(output / "Model_Surfaces.gpkg", layer="model_surface")
+    assert surfaces.planning_excluded.tolist() == [True]
+    assert surfaces.decision_use.tolist() == ["diagnostic_only"]
+    from mining_pipeline.core.spatial.model_surfaces import surface_geometry
+
+    assert surfaces.geometry.iloc[0].equals_exact(
+        surface_geometry(*decode_display_surface(body)), tolerance=0
+    )
+    assert pd.read_csv(output / "Model_Intersections.csv").empty
+    assert not list(output.glob("*_Profile.png"))
+    evidence = json.loads((output / "Context_Evidence.json").read_text("utf8"))["model_scenes"]
+    assert evidence[0]["planning_excluded"] is True
+    with ZipFile(output / "Drill_Programme.qgz") as archive:
+        xml = archive.read(next(n for n in archive.namelist() if n.endswith(".qgs"))).decode()
+    assert "Geophysics | regional IP" in xml
 
 
 def test_same_basename_context_rasters_keep_their_own_qgis_sources(delivery, tmp_path):
@@ -315,6 +700,130 @@ def test_same_basename_context_rasters_keep_their_own_qgis_sources(delivery, tmp
             )
 
 
+def test_declared_remote_context_is_in_both_scene_and_qgis(delivery, tmp_path):
+    render, _, _, _ = delivery
+    raster = tmp_path / "SWIR.tif"
+    _write_test_raster(
+        raster,
+        count=3,
+        height=2,
+        width=3,
+        dtype="float32",
+        crs=32649,
+        transform=from_origin(500000, 5400200, 50, 50),
+        values=np.arange(18, dtype="float32").reshape(3, 2, 3) / 100,
+        descriptions=("SWIR 4", "SWIR 6", "SWIR 8"),
+    )
+    vector = tmp_path / "geology.gpkg"
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"unit": ["mapped rock"], "source_locator": ["map:unit17"]},
+        geometry=[box(500000, 5400000, 500100, 5400100)],
+        crs=32649,
+    ).to_file(vector, layer="geology")
+    output = render(
+        context_rasters=[
+            {
+                "name": "ASTER SWIR",
+                "path": raster,
+                "kind": "rgb",
+                "bands": [1, 2, 3],
+                "group": "Remote sensing | SWIR",
+                "role": "derived",
+                "qualification": {"decision_use": "diagnostic_only"},
+            }
+        ],
+        context_vectors=[
+            {
+                "name": "Mapped geology",
+                "path": vector,
+                "layer": "geology",
+                "role": "interpretation",
+                "group": "Geology",
+            }
+        ],
+    )
+    text = (output / "Drill_Programme_3D.html").read_text(encoding="utf8")
+    document = SceneDocument(text)
+    scene = json.loads(text[document.start : document.end])
+    surface = next(item for item in scene["surfaces"] if item["name"] == "ASTER SWIR")
+    assert surface["legend"]["bands"] == [1, 2, 3]
+    assert surface["qualification"]["decision_use"] == "diagnostic_only"
+    overlay = next(item for item in scene["overlays"] if item["name"] == "Mapped geology")
+    assert overlay["rings"][0]["attributes"]["source_locator"] == "map:unit17"
+    assert scene["drillholes"][0]["kind"] == "proposed"
+    assert "powerPreference:'high-performance'" in text
+    with ZipFile(output / "Drill_Programme.qgz") as archive:
+        root = ET.fromstring(
+            archive.read(next(name for name in archive.namelist() if name.endswith(".qgs")))
+        )
+    names = {item.findtext("layername") for item in root.findall(".//projectlayers/maplayer")}
+    assert {"ASTER SWIR", "Mapped geology"} <= names
+    context = json.loads((output / "Context_Evidence.json").read_text(encoding="utf8"))
+    assert context["rasters"][0]["role"] == "derived"
+    assert context["vectors"][0]["source_count"] == 1
+    import pyogrio
+
+    registry = pyogrio.read_dataframe(output / "Evidence_Registry.gpkg", layer="context_evidence")
+    assert set(registry.record_kind) == {"rasters", "vectors"}
+    for row in registry.itertuples():
+        assert json.loads(row.evidence_record_json) == context[row.record_kind][0]
+    assert "Shared evidence, source references and qualification" in names
+
+
+def test_regional_context_raster_keeps_local_conceptual_terrain_support(delivery, tmp_path):
+    from mining_pipeline.core.datasets.scientific_scene import ScientificScene
+
+    render, _, holes, _ = delivery
+    holes["display_rl_m"] = holes.rl_m
+    holes["display_end_elevation_m"] = holes.end_elevation_m
+    holes["rl_m"] = np.nan
+    holes["end_elevation_m"] = np.nan
+    holes["target_intercept_from_m"] = np.nan
+    holes["target_intercept_to_m"] = np.nan
+    holes["readiness"] = "HOLD"
+    holes["decision_use"] = "diagnostic_only"
+    holes["source_model"] = "surface screening; no subsurface model"
+    output = render(without_models=True, planning_mode="conceptual_surface", readiness="HOLD")
+    original = ScientificScene.read(output / "Drill_Programme_3D.html").payload["terrain"]
+    raster = tmp_path / "regional_context.tif"
+    _write_test_raster(
+        raster,
+        count=1,
+        height=2,
+        width=3,
+        dtype="float32",
+        crs=32649,
+        transform=from_origin(100000, 6000000, 200000, 200000),
+        values=np.ones((1, 2, 3), dtype="float32"),
+    )
+    output = render(
+        without_models=True,
+        context_rasters=[
+            {"name": "Regional optical context", "path": raster, "role": "diagnostic_only"}
+        ],
+    )
+    scene = ScientificScene.read(output / "Drill_Programme_3D.html").payload
+    for key in (
+        "extent",
+        "nx",
+        "ny",
+        "z",
+        "observed_valid",
+        "derived_interpolated",
+        "display_fallback",
+        "source_index",
+    ):
+        assert scene["terrain"][key] == original[key]
+    support = scene["terrain"]["scientific_metadata"]["display_support"]
+    assert support["extent"] == original["extent"]
+    assert (
+        support["regional_ground_support"] == "unavailable outside the retained local terrain grid"
+    )
+    assert any(item["name"] == "Regional optical context" for item in scene["surfaces"])
+    with rasterio.open(output / "Context_Raster_01.tif") as native:
+        assert tuple(native.bounds) == (100000, 5600000, 700000, 6000000)
+
+
 def test_model_labels_produce_distinct_windows_safe_surface_and_volume_paths(delivery):
     import pyvista as pv
 
@@ -369,7 +878,7 @@ def test_integrated_pxrf_scoring_is_described_consistently_in_all_views(delivery
     assert actual == holes.surface_contribution.iloc[0] == 10
     output = render()
     report = (output / "Drill_Programme.html").read_text(encoding="utf8")
-    pdf = " ".join(page.extract_text() for page in PdfReader(output / "Drill_Programme.pdf").pages)
+    pdf = " ".join(page.extract_text() for page in PdfReader(output / "report.pdf").pages)
     document = SceneDocument((output / "Drill_Programme_3D.html").read_text(encoding="utf8"))
     scene = json.loads(document.text[document.start : document.end])
     for text in (report, pdf, " ".join(scene["scene_notes"])):
@@ -392,7 +901,7 @@ def test_namespaced_drill_delivery_retains_ids_and_unrelated_profiles(delivery):
     assert (output / f"{hole_id}_Profile.png").is_file()
     assert hole_id in (output / "Drill_Programme.html").read_text(encoding="utf-8")
     assert hole_id in " ".join(
-        page.extract_text() for page in PdfReader(output / "Drill_Programme.pdf").pages
+        page.extract_text() for page in PdfReader(output / "report.pdf").pages
     )
     collars = gpd.read_file(output / "Drill_Programme.gpkg", layer="planned_collar")
     traces = gpd.read_file(output / "Drill_Programme.gpkg", layer="planned_trace")
@@ -435,35 +944,23 @@ def test_explicit_pxrf_exclusion_policy_overrides_legacy_integrated_flag(deliver
     assert "pXRF is screening context and does not enter the score" in report
 
 
-def test_long_hole_rationale_keeps_evidence_text_above_profile_image(delivery):
-    from pypdf.generic import ContentStream, DictionaryObject
-
+def test_shared_report_preserves_long_hole_rationale_and_existing_profile(delivery):
     render, _, holes, _ = delivery
-    holes.loc[0, "target_rationale"] = (
-        "Qualified model contrast at the aim, with unknown grade and field conditions. " * 12
-    )
+    sentence = "Qualified model contrast at the aim, with unknown grade and field conditions."
+    holes.loc[0, "target_rationale"] = (sentence + " ") * 12
     output = render()
-    reader = PdfReader(output / "Drill_Programme.pdf")
-    found_image = False
-    for page in reader.pages:
-        text_y = []
+    reader = PdfReader(output / "report.pdf")
+    text = " ".join(" ".join(page.extract_text() for page in reader.pages).split())
+    assert text.count(sentence) == 12
+    from pypdf.generic import DictionaryObject
 
-        def visit(text, _current_matrix, text_matrix, _font, _size, positions=text_y):
-            if text.strip():
-                positions.append(text_matrix[5])
-
-        page.extract_text(visitor_text=visit)
-        resources = page["/Resources"]
-        assert isinstance(resources, DictionaryObject)
-        if "/XObject" not in resources:
-            continue
-        found_image = True
-        operators = ContentStream(page.get_contents(), reader).operations
-        matrices = [arguments for arguments, operator in operators if operator == b"cm"]
-        for matrix in matrices:
-            image_top = float(matrix[3] + matrix[5])
-            assert min(text_y) > image_top + 15
-    assert found_image
+    resources = [page["/Resources"] for page in reader.pages]
+    assert all(isinstance(resource, DictionaryObject) for resource in resources)
+    assert any(
+        "/XObject" in resource for resource in resources if isinstance(resource, DictionaryObject)
+    )
+    assert (output / "DDH-01_Profile.png").is_file()
+    assert not (output / "Drill_Programme.pdf").exists()
 
 
 def test_unrecorded_pxrf_policy_stays_unknown():
@@ -474,8 +971,11 @@ def test_unrecorded_pxrf_policy_stays_unknown():
 def test_delivered_native_cells_keep_support_identity_and_processed_coordinates(delivery):
     import pyvista as pv
 
+    from mining_pipeline.core.datasets.scientific_scene import (
+        ScientificScene,
+        decode_display_surface,
+    )
     from mining_pipeline.products.scene_native import NativeScene
-    from mining_pipeline.products.scientific_scene import ScientificScene, decode_display_surface
 
     render, _, _, source_path = delivery
     input_vtu = source_path.parent / "input.vtu"
@@ -561,9 +1061,9 @@ def test_terrain_crop_retains_explicit_mask_valid_zero_and_datum(tmp_path, targe
 
 @pytest.mark.parametrize("local", [False, True])
 def test_programme_gis_surface_preserves_world_coordinates_and_qualification(tmp_path, local):
+    from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
     from mining_pipeline.core.spatial.model_surfaces import encode_surface
     from mining_pipeline.products.programme_delivery import _canonical_gis
-    from mining_pipeline.products.scientific_scene import encode_display_surface
 
     points = np.array(
         [[500000.125, 5400000.5, 874], [500001.125, 5400000.5, 874], [500000.125, 5400001.5, 875]]
@@ -607,11 +1107,11 @@ def test_programme_gis_surface_preserves_world_coordinates_and_qualification(tmp
 
 
 def test_programme_body_handoff_preserves_existing_exclusion_and_source_shift():
-    from mining_pipeline.products.programme_delivery import canonical_bodies
-    from mining_pipeline.products.scientific_scene import (
+    from mining_pipeline.core.datasets.scientific_scene import (
         decode_display_surface,
         encode_display_surface,
     )
+    from mining_pipeline.products.programme_delivery import canonical_bodies
 
     points = np.array(
         [[500000.125, 5400000.5, 900], [500001.125, 5400000.5, 900], [500000.125, 5400001.5, 901]]
@@ -662,13 +1162,13 @@ def test_programme_body_handoff_preserves_existing_exclusion_and_source_shift():
 def test_programme_processed_native_alignment_is_repeat_safe_and_preserves_source_pick(tmp_path):
     import pyvista as pv
 
-    from mining_pipeline.products.programme_delivery import canonical_bodies
-    from mining_pipeline.products.scene_native import NativeScene
-    from mining_pipeline.products.scientific_scene import (
+    from mining_pipeline.core.datasets.scientific_scene import (
         ScientificScene,
         decode_display_surface,
         encode_display_surface,
     )
+    from mining_pipeline.products.programme_delivery import canonical_bodies
+    from mining_pipeline.products.scene_native import NativeScene
 
     mesh = pv.ImageData(
         dimensions=(2, 2, 2), spacing=(10, 10, 10), origin=(500000, 5400000, 800)
@@ -749,124 +1249,3 @@ def test_programme_handoff_rejects_conflicting_model_qualification():
             {"bodies": [record]},
             {"input_spec": {"volumes": []}, "excluded_models": []},
         )
-
-
-@pytest.mark.parametrize("planning_scope", [False, True])
-@pytest.mark.parametrize("magnetic_model", [False, True])
-def test_combined_programme_bounds_are_world_coordinates_for_local_surfaces(
-    delivery, planning_scope, magnetic_model
-):
-    import copy
-
-    import pyvista as pv
-
-    from mining_pipeline.products.programme_delivery import read_scene, update_delivery
-    from mining_pipeline.products.qgis_project import write_layered_qgz
-    from mining_pipeline.products.scene_native import NativeScene
-
-    render, _, holes, _ = delivery
-    products = render()
-    base = products.parent
-    supported = read_scene(products / "Drill_Programme_3D.html")
-    original_node_id = supported["bodies"][0]["node_id"]
-    if planning_scope:
-        supported["origin"][0] += 1000
-        supported["frame"]["world_origin_m"] = list(supported["origin"])
-    magnetic = copy.deepcopy(supported)
-    magnetic["bodies"] = []
-    specifications = []
-    if magnetic_model:
-        body = copy.deepcopy(supported["bodies"][0])
-        magnetic_path = base / "magnetic.vtu"
-        grid = pv.read(products / body["authoritative_vtu"]["path"])
-        del grid.cell_data["chargeability_mv_v"]
-        grid.cell_data["mvi_amplitude"] = np.full(grid.n_cells, 0.05)
-        grid.save(magnetic_path)
-        body.update(
-            scope="block_B01",
-            quantity="mvi_amplitude",
-            quantity_field="mvi_amplitude",
-            unit="A/m",
-            name="Synthetic magnetic model",
-            authoritative_vtu={
-                "path": magnetic_path.name,
-                "sha256": hashlib.sha256(magnetic_path.read_bytes()).hexdigest(),
-                "coordinate_state": "processed",
-            },
-            scientific_metadata={"elevation_shift_m": 20, "uncertainty": {"state": "unknown"}},
-        )
-        magnetic["bodies"] = [body]
-        specifications = [{"scope": "B01", "elevation_shift_m": 20}]
-    for name, scene in (("combined.html", supported), ("magnetic.html", magnetic)):
-        (base / name).write_text(
-            '<script id="scene" type="application/json">' + json.dumps(scene) + "</script>",
-            encoding="utf8",
-        )
-    metadata = {
-        "input_spec": {
-            "volumes": specifications,
-            **({"planning_magnetic_blocks": ["B01"]} if planning_scope else {}),
-        },
-        "excluded_models": [],
-        "project": "Fixture",
-        "epsg": 32649,
-        "initial_metres": 100,
-        "reserve_metres": 0,
-    }
-    (products / "Drill_Programme.json").write_text(json.dumps(metadata), encoding="utf8")
-    holes.to_csv(products / "Drill_Collars.csv", index=False)
-    empty = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {
-            "trench_id": pd.Series(dtype=str),
-            **{
-                key: pd.Series(dtype=float)
-                for key in ("start_easting", "end_easting", "start_northing", "end_northing")
-            },
-        },
-        geometry=[],
-        crs=32649,
-    )
-    empty.to_file(products / "Exploration_Programme.gpkg", layer="planned_trench")
-    if planning_scope:
-        scope = gpd.GeoDataFrame(geometry=[box(500000, 5400000, 500100, 5400100)], crs=32649)  # ty: ignore[no-matching-overload]
-        scope.to_file(products / "Drill_Programme.gpkg", layer="drill_search_boundary")
-    write_layered_qgz(base / "complete.qgz", epsg=32649, title="Fixture", layers=[])
-    update_delivery(
-        base,
-        base,
-        products,
-        {
-            "combined_scene": "combined.html",
-            "magnetic_scene": "magnetic.html",
-            "combined_project": "complete.qgz",
-            "previous_programme": "previous/Drill_Programme.json",
-            "product_directory": "output",
-        },
-    )
-    result = read_scene(base / "combined.html")
-    assert result["bounds"]["emin"] > 400000
-    assert result["bounds"]["nmin"] > 5000000
-    assert result["frame"]["world_origin_m"] == result["origin"]
-    native = NativeScene.read(base / "combined.html")
-    ip_body = next(body for body in result["bodies"] if body["quantity"] == "chargeability")
-    picked = native.pick(ip_body["node_id"], [500025, 5400025, 805])
-    assert picked is not None
-    assert picked["original_cell_id"] == 100
-    assert picked["source_world_xyz_m"] == [500025, 5400025, 785]
-    assert picked["cell_data"]["planning_supported"] == 0
-    if magnetic_model:
-        magnetic_body = next(
-            body for body in result["bodies"] if body["quantity"] == "mvi_amplitude"
-        )
-        magnetic_pick = native.pick(magnetic_body["node_id"], [500025, 5400025, 805])
-        assert magnetic_pick is not None
-        assert magnetic_pick["cell_data"]["mvi_amplitude"] == pytest.approx(0.05)
-        assert magnetic_pick["unit"] == "A/m"
-        assert magnetic_body["source_node_id"] == ip_body["source_node_id"] == original_node_id
-        assert magnetic_body["node_id"] != ip_body["node_id"]
-        assert magnetic_body["source_scene_sha256"] != ip_body["source_scene_sha256"]
-    gis = gpd.read_file(products / "Model_Surfaces.gpkg", layer="model_surface")
-    reference = json.loads(gis.iloc[0].authoritative_vtu_json)
-    asset = products / reference["path"]
-    assert asset.is_file()
-    assert hashlib.sha256(asset.read_bytes()).hexdigest() == reference["sha256"]

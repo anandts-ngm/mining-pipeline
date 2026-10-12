@@ -858,7 +858,7 @@ def work_quantities(
     infill: gpd.GeoDataFrame,
     collars: gpd.GeoDataFrame,
 ) -> pd.DataFrame:
-    """Budget quantities from the proposed geometry; costs stay for the commercial contracts.
+    """Design quantities and dependencies derived from the proposed geometry.
 
     Execution order encodes the source's sequence: field verification precedes ground
     disturbance, trench and geophysics precede the drill decision, drilling comes last.
@@ -914,9 +914,4 @@ def work_quantities(
             "dependency": "trench_excavation; ip_resistivity; permits; budget approval",
         },
     ]
-    frame = pd.DataFrame(rows)
-    frame["unit_cost"] = None
-    frame["estimated_cost"] = None
-    frame["permit_status"] = PENDING_APPROVAL
-    frame["approval_status"] = PENDING_APPROVAL
-    return frame
+    return pd.DataFrame(rows)

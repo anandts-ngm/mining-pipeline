@@ -6,6 +6,7 @@ import rasterio
 from rasterio.transform import from_origin
 
 from mining_pipeline.core.spatial.vrt_mosaic import build_vrt_mosaic
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 @pytest.mark.parametrize("nodata", [None, 0, 255])
@@ -17,10 +18,8 @@ def test_explicit_mask_overrides_data_nodata_and_preserves_overlapping_pixels(tm
         path = tmp_path / f"{name}.tif"
         mask = np.zeros((32, 32), dtype="uint8")
         mask[:, start:stop] = 255
-        with rasterio.open(
+        _write_test_raster(
             path,
-            "w",
-            driver="GTiff",
             width=32,
             height=32,
             count=3,
@@ -28,9 +27,9 @@ def test_explicit_mask_overrides_data_nodata_and_preserves_overlapping_pixels(tm
             crs="EPSG:32647",
             transform=from_origin(314000, 5096000, 1, 1),
             nodata=nodata,
-        ) as writer:
-            writer.write(np.full((3, 32, 32), value, dtype="uint8"))
-            writer.write_mask(mask)
+            values=np.full((3, 32, 32), value, dtype="uint8"),
+            mask=mask,
+        )
         sources.append(path)
     destination = tmp_path / "mosaic.vrt"
     assert build_vrt_mosaic(tuple(sources), destination) is not None
@@ -43,10 +42,8 @@ def test_explicit_mask_preserves_holes_with_nodata_255(tmp_path):
     source = tmp_path / "source.tif"
     mask = np.full((16, 16), 255, dtype="uint8")
     mask[:8, :8] = 0
-    with rasterio.open(
+    _write_test_raster(
         source,
-        "w",
-        driver="GTiff",
         width=16,
         height=16,
         count=3,
@@ -54,9 +51,9 @@ def test_explicit_mask_preserves_holes_with_nodata_255(tmp_path):
         crs="EPSG:32647",
         transform=from_origin(314000, 5096000, 1, 1),
         nodata=255,
-    ) as writer:
-        writer.write(np.full((3, 16, 16), 180, dtype="uint8"))
-        writer.write_mask(mask)
+        values=np.full((3, 16, 16), 180, dtype="uint8"),
+        mask=mask,
+    )
     destination = tmp_path / "mosaic.vrt"
     build_vrt_mosaic((source,), destination)
     with rasterio.open(destination) as reader:

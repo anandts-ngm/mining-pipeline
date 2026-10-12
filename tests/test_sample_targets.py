@@ -5,11 +5,11 @@ from __future__ import annotations
 import geopandas as gpd
 import numpy as np
 import pytest
-import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import Polygon
 
 from mining_pipeline.core.interpretation import sample_targets as st
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 EPSG = 32646
 LEFT, BOTTOM = 450_000.0, 5_100_000.0
@@ -23,10 +23,8 @@ def _magnetic_raster(path, hot_cells):
     values = np.full((N, N), 1.0, dtype="float32")
     for row, column in hot_cells:
         values[row - 1 : row + 2, column - 1 : column + 2] = 50.0
-    with rasterio.open(
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
         width=N,
         height=N,
         count=1,
@@ -34,8 +32,9 @@ def _magnetic_raster(path, hot_cells):
         crs=f"EPSG:{EPSG}",
         transform=from_origin(LEFT, TOP, CELL, CELL),
         nodata=-9999.0,
-    ) as sink:
-        sink.write(values, 1)
+        values=values,
+        indexes=1,
+    )
     return path
 
 
@@ -99,7 +98,7 @@ def test_doi_screen_prefers_supported_bodies_over_regularization_dominated_bodie
 
 
 def test_three_agreeing_lines_outrank_one_loud_line(tmp_path):
-    """Independent methods failing independently is what makes agreement worth more than volume."""
+    """Methods that fail in different ways are why agreement outranks one loud line."""
 
     # Site A: all three lines. Site B: magnetics alone, and much stronger.
     magnetic = _magnetic_raster(tmp_path / "mag.tif", hot_cells=[(10, 10), (30, 30)])
@@ -236,10 +235,8 @@ def _noisy_magnetic_raster(path, hot_cells):
     values = np.random.default_rng(7).normal(1.0, 0.05, (N, N)).astype("float32")
     for row, column in hot_cells:
         values[row - 1 : row + 2, column - 1 : column + 2] = 50.0
-    with rasterio.open(
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
         width=N,
         height=N,
         count=1,
@@ -247,18 +244,17 @@ def _noisy_magnetic_raster(path, hot_cells):
         crs=f"EPSG:{EPSG}",
         transform=from_origin(LEFT, TOP, CELL, CELL),
         nodata=-9999.0,
-    ) as sink:
-        sink.write(values, 1)
+        values=values,
+        indexes=1,
+    )
     return path
 
 
 def _index_raster(path, value=0.3):
     """A ferric-index raster that saw the whole grid and found only background."""
 
-    with rasterio.open(
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
         width=N,
         height=N,
         count=1,
@@ -266,8 +262,9 @@ def _index_raster(path, value=0.3):
         crs=f"EPSG:{EPSG}",
         transform=from_origin(LEFT, TOP, CELL, CELL),
         nodata=-9999.0,
-    ) as sink:
-        sink.write(np.full((N, N), value, dtype="float32"), 1)
+        values=np.full((N, N), value, dtype="float32"),
+        indexes=1,
+    )
     return path
 
 

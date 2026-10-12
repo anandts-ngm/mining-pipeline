@@ -10,17 +10,23 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import rasterio
+from pyproj import CRS
 from rasterio.features import geometry_mask, rasterize, shapes
 from scipy.ndimage import binary_erosion, label, maximum_filter, median_filter
 from shapely import force_2d
 from shapely.geometry import LineString, shape
 
+from mining_pipeline.core.datasets.fingerprints import sha256_file
+from mining_pipeline.core.datasets.scientific_contract import (
+    ScientificDatasetContract,
+    ScientificPrerequisiteError,
+)
 from mining_pipeline.core.geology.geology_inputs import read_observations, stratigraphic_context
 from mining_pipeline.core.geology.geology_legend import ALTERATION, LITHOLOGY, MINERALIZATION
 from mining_pipeline.core.lineaments import _drop_small_blobs, _skeleton_polylines
-from mining_pipeline.core.remote_sensing.aster import write_index_raster
 from mining_pipeline.core.remote_sensing.aster_spectral import resample
-from mining_pipeline.core.spatial.raster_writers import write_cog
+from mining_pipeline.core.remote_sensing.spectral_contract import require_spectral_processing
+from mining_pipeline.core.spatial.raster_writers import write_cog, write_index_raster
 from mining_pipeline.core.spatial.vector_io import to_target_crs
 
 
@@ -215,10 +221,68 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     paths = {Path(item["path"]).stem: Path(item["path"]) for item in rasters}
+    declarations = {Path(item["path"]).stem: item for item in rasters}
+    native_grids = {}
 
     def read(name, target=None):
+        item = declarations[name]
+        if "scientific_contract" not in item:
+            raise ScientificPrerequisiteError(
+                "Geological mapping requires current canonical spectral products; regenerate legacy untyped rasters"
+            )
+        contract = ScientificDatasetContract.model_validate_json(
+            json.dumps(item["scientific_contract"])
+        )
+        if contract.fingerprint() != item.get("scientific_contract_sha256"):
+            raise ValueError("Geological mapping spectral contract changed")
+        quantity = (
+            "surface_reflectance"
+            if name.endswith("Surface_Reflectance")
+            else "toa_reflectance"
+            if name.endswith("TOA_Reflectance")
+            else "spectral_index"
+        )
+        region = (
+            "TIR"
+            if name.startswith("TIR_")
+            else "SWIR"
+            if name.startswith("SWIR_") or name.startswith(("ASTER_B4_", "ASTER_B6_"))
+            else "VNIR"
+        )
+        require_spectral_processing(
+            contract,
+            output_quantities=(quantity,),
+            regions=(region,),
+            input_quantities=("at_sensor_radiance",)
+            if region == "TIR"
+            else ("toa_reflectance", "surface_reflectance"),
+            screened=True,
+        )
+        path = paths[name]
+        digest = sha256_file(path)
+        if not any(
+            asset.path == path.name and asset.sha256 == digest
+            for asset in contract.provenance.payloads
+        ):
+            raise ValueError("Geological mapping raster differs from its canonical payload")
         with rasterio.open(paths[name]) as ds:
+            if (
+                ds.crs is None
+                or CRS(ds.crs) != CRS.from_user_input(contract.spatial.processing_crs)
+                or CRS(ds.crs) != CRS.from_epsg(epsg)
+            ):
+                raise ValueError(
+                    "Geological mapping raster CRS differs from the canonical processing CRS"
+                )
+            if target is None:
+                grid = (ds.crs, ds.transform, ds.width, ds.height)
+                if native_grids.setdefault(region, grid) != grid:
+                    raise ValueError(
+                        "Geological mapping native telescope products must share a grid"
+                    )
             values, profile = ds.read(1, masked=True).astype("float32").filled(np.nan), ds.profile
+        if sha256_file(path) != digest:
+            raise ValueError("Geological mapping canonical raster changed while reading")
         return (resample(values, profile, target), target) if target else (values, profile)
 
     percentile = float(spec.get("response_percentile", 90))

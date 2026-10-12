@@ -9,7 +9,6 @@ import os
 import shutil
 import subprocess
 import tempfile
-import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -17,7 +16,6 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from mining_pipeline.core.interpretation import processed_geophysics
-from mining_pipeline.core.magnetics.field_basis import grid_declination
 from mining_pipeline.core.spatial import vector_io
 
 if TYPE_CHECKING:
@@ -53,8 +51,6 @@ class MagneticTrialResult:
     geopackage: Path
     rasters: tuple[Path, ...]
     qaqc_workbook: Path
-    report: Path
-    map_pdf: Path
     qgis_project: Path
     manifest: Path
     production_line_count: int
@@ -65,6 +61,7 @@ class MagneticTrialResult:
     wmm_declination_deg: float
     wmm_inclination_deg: float
     inversion_ready: bool
+    normalization_manifest: Path | None = None
 
     @property
     def outputs(self) -> tuple[Path, ...]:
@@ -72,10 +69,9 @@ class MagneticTrialResult:
             self.geopackage,
             *self.rasters,
             self.qaqc_workbook,
-            self.report,
-            self.map_pdf,
             self.qgis_project,
             self.manifest,
+            *((self.normalization_manifest,) if self.normalization_manifest is not None else ()),
         )
 
 
@@ -119,8 +115,8 @@ _CSV_COLUMNS = (
 )
 
 
-def resolve_registered_support(config, register) -> tuple[Any, Path | None]:
-    """Resolve the registered boundary and terrain exactly as pipeline inputs bind them."""
+def resolve_registered_support_paths(config, register) -> tuple[Path, Path | None]:
+    """Resolve support paths once for both input snapshots and scientific consumers."""
 
     from mining_pipeline.core.datasets import raw_guard
 
@@ -149,11 +145,18 @@ def resolve_registered_support(config, register) -> tuple[Any, Path | None]:
             f"registered boundary does not resolve under {config.raw_root}: "
             f"{boundary_record.filename}"
         )
+    dem_path = index.get(dem_record.filename) if dem_record is not None else None
+    return boundary_path, dem_path
+
+
+def resolve_registered_support(config, register) -> tuple[Any, Path | None]:
+    """Resolve the registered boundary and terrain exactly as pipeline inputs bind them."""
+
+    boundary_path, dem_path = resolve_registered_support_paths(config, register)
     boundary_source_epsg = config.boundary.source_epsg or config.crs.source_geographic_epsg
     boundary = vector_io.read_boundary(boundary_path, assume_epsg=boundary_source_epsg).to_crs(
         epsg=config.target_epsg
     )
-    dem_path = index.get(dem_record.filename) if dem_record is not None else None
     return boundary, dem_path
 
 
@@ -257,22 +260,6 @@ def discover_magarrow_converter(explicit: Path | None = None) -> Path:
     raise MagneticProcessingError(
         "official MagArrowConverter was not found; set MINING_PIPELINE_MAGARROW_CONVERTER"
     )
-
-
-def export_magarrow_files(
-    native_files: tuple[Path, ...],
-    export_dir: Path,
-    converter: Path,
-    *,
-    reuse: bool,
-) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
-    """Return the shared 10 Hz CSV and 100 Hz Parquet exports, in source order."""
-    from mining_pipeline.core.magnetics.acquisition import build_export_cache
-    from mining_pipeline.core.magnetics.contracts import CampaignInputs
-
-    inputs = CampaignInputs(root=Path(export_dir), survey=native_files)
-    exports = build_export_cache(inputs, export_dir, converter_path=converter, refresh=not reuse)
-    return tuple(item.csv_10hz for item in exports), tuple(item.parquet_100hz for item in exports)
 
 
 def _run_converter(converter: Path, source: Path, output: Path, rate_hz: int) -> None:
@@ -900,7 +887,7 @@ def _coverage_layers(lines, boundary_union, settings):
         if geometry.is_empty:
             # A block flown wholly outside the licence contributes no in-licence coverage.
             # Record it as a gap so the field QA finding survives into the deliverables,
-            # instead of dropping the block and letting _grid_products index a row that
+            # instead of dropping the block and letting interpretation gridding index a row that
             # does not exist.
             gap_rows.append(
                 {
@@ -950,139 +937,6 @@ def _coverage_layers(lines, boundary_union, settings):
     return coverage, gaps
 
 
-def _grid_products(observations, lines, coverage, wmm, settings, *, field_basis=None):
-    import harmonica as hm
-    import rasterio.features
-    import xarray as xr
-    import xrft
-    from affine import Affine
-    from shapely.geometry import mapping
-
-    spacing = settings.grid_spacing_m
-    xmin, ymin, xmax, ymax = lines.total_bounds
-    xmin = math.floor((xmin - settings.line_buffer_m) / spacing) * spacing
-    ymin = math.floor((ymin - settings.line_buffer_m) / spacing) * spacing
-    xmax = math.ceil((xmax + settings.line_buffer_m) / spacing) * spacing
-    ymax = math.ceil((ymax + settings.line_buffer_m) / spacing) * spacing
-    eastings = np.arange(xmin + spacing / 2, xmax, spacing)
-    northings = np.arange(ymin + spacing / 2, ymax, spacing)
-    shape = (len(northings), len(eastings))
-    output = {
-        "tmi_residual": np.full(shape, np.nan, dtype=float),
-        "reduced_to_pole": np.full(shape, np.nan, dtype=float),
-        "total_gradient_amplitude": np.full(shape, np.nan, dtype=float),
-        "tilt_angle": np.full(shape, np.nan, dtype=float),
-    }
-    prediction_height = math.ceil(float(observations["gps_altitude_m"].max()) / 10.0) * 10.0
-    for block_id, block_lines in lines.groupby("block_id"):
-        coverage_rows = coverage.loc[coverage["block_id"].eq(block_id), "geometry"]
-        if coverage_rows.empty:
-            # No in-licence coverage for this block (recorded as a gap by _coverage_layers):
-            # every gridded cell would be masked away, so there is nothing to grid.
-            continue
-        block = observations[observations["block_id"].eq(block_id)].copy()
-        block["bin_x"] = (
-            np.floor(block["easting_m"] / settings.block_reduce_m) * settings.block_reduce_m
-        )
-        block["bin_y"] = (
-            np.floor(block["northing_m"] / settings.block_reduce_m) * settings.block_reduce_m
-        )
-        reduced = (
-            block.groupby(["bin_x", "bin_y"], as_index=False)
-            .agg(
-                easting_m=("easting_m", "median"),
-                northing_m=("northing_m", "median"),
-                altitude_m=("gps_altitude_m", "median"),
-                residual_nt=("tmi_residual_nt", "median"),
-            )
-            .dropna()
-        )
-        if len(reduced) < 30:
-            raise MagneticProcessingError(f"{block_id} has too few binned readings for gridding")
-        block_bounds = block_lines.total_bounds
-        x_indices = np.flatnonzero(
-            (eastings >= block_bounds[0] - settings.line_buffer_m)
-            & (eastings <= block_bounds[2] + settings.line_buffer_m)
-        )
-        y_indices = np.flatnonzero(
-            (northings >= block_bounds[1] - settings.line_buffer_m)
-            & (northings <= block_bounds[3] + settings.line_buffer_m)
-        )
-        block_x = eastings[x_indices]
-        block_y = northings[y_indices]
-        xx, yy = np.meshgrid(block_x, block_y)
-        gridder = hm.EquivalentSources(
-            depth=settings.equivalent_source_depth_m,
-            damping=settings.equivalent_source_damping,
-            parallel=False,
-        )
-        gridder.fit(
-            (
-                reduced["easting_m"].to_numpy(),
-                reduced["northing_m"].to_numpy(),
-                reduced["altitude_m"].to_numpy(),
-            ),
-            reduced["residual_nt"].to_numpy(),
-        )
-        predicted = gridder.predict((xx, yy, np.full_like(xx, prediction_height)))
-        data = xr.DataArray(
-            predicted,
-            coords={"northing": block_y, "easting": block_x},
-            dims=("northing", "easting"),
-        )
-        pad_width = {
-            "northing": max(8, min(64, len(block_y) // 2)),
-            "easting": max(8, min(64, len(block_x) // 2)),
-        }
-        block_mean = float(data.mean())
-        padded = xrft.pad(data - block_mean, pad_width=pad_width)
-        field = grid_declination(
-            block, settings.target_epsg, true_declination=wmm.declination_deg, source_model="WMM"
-        )
-        if field_basis is not None:
-            field_basis.append({"block_id": str(block_id), **field["field_metadata"]})
-        with warnings.catch_warnings():
-            warnings.filterwarnings("ignore", category=FutureWarning, module=r"harmonica|xrft")
-            rtp = (
-                xrft.unpad(
-                    hm.reduction_to_pole(
-                        padded,
-                        inclination=wmm.inclination_deg,
-                        declination=field["declination"],
-                    ),
-                    pad_width=pad_width,
-                )
-                + block_mean
-            )
-            gradient = xrft.unpad(hm.total_gradient_amplitude(padded), pad_width=pad_width)
-            tilt = xrft.unpad(hm.tilt_angle(padded), pad_width=pad_width)
-        coverage_geometry = coverage.loc[coverage["block_id"].eq(block_id), "geometry"].iloc[0]
-        block_transform = Affine(
-            spacing, 0, block_x[0] - spacing / 2, 0, -spacing, block_y[-1] + spacing / 2
-        )
-        mask_top_down = rasterio.features.rasterize(
-            [(mapping(coverage_geometry), 1)],
-            out_shape=predicted.shape,
-            transform=block_transform,
-            fill=0,
-            dtype="uint8",
-        ).astype(bool)
-        mask = np.flipud(mask_top_down)
-        values = {
-            "tmi_residual": np.asarray(data.values),
-            "reduced_to_pole": np.asarray(rtp.values),
-            "total_gradient_amplitude": np.asarray(gradient.values),
-            "tilt_angle": np.degrees(np.asarray(tilt.values)),
-        }
-        selection = np.ix_(y_indices, x_indices)
-        for name, array in values.items():
-            target = output[name][selection]
-            target[mask] = array[mask]
-            output[name][selection] = target
-    transform = Affine(spacing, 0, xmin, 0, -spacing, ymax)
-    return output, transform
-
-
 def _source_rows(native_files, exports_10hz, exports_100hz, converter):
     from mining_pipeline.core.magnetics.qaqc import source_labels
 
@@ -1128,74 +982,179 @@ def _native_header_metadata(path: Path) -> dict[str, str]:
     }
 
 
-def _inversion_readiness(dem_path: Path | None, crossovers):
+def _inversion_readiness(
+    dem_path: Path | None,
+    crossovers,
+    *,
+    available=None,
+    observations=None,
+    lines=None,
+    ties=None,
+    gaps=None,
+):
+    """What an inversion of this survey would still need, read from the data at hand.
+
+    ``available`` is the campaign's classified inputs (base, compensation and navigation files
+    found beside the survey), which the diagnostic mode lists but never applies. Requirements the
+    supplied data cannot speak to are ``NOT_ASSESSED`` rather than declared missing.
+    """
+
     import pandas as pd
 
-    max_crossover = (
-        float(crossovers["residual_nt"].abs().max()) if not crossovers.empty else float("nan")
-    )
-    simpeg_available = importlib.util.find_spec("simpeg") is not None
-    rows = [
+    def names(paths) -> str:
+        listed = sorted(Path(path).name for path in paths)
+        return ", ".join(listed[:5]) + (f" and {len(listed) - 5} more" if len(listed) > 5 else "")
+
+    base = tuple(getattr(available, "base", ()) or ())
+    compensation = tuple(getattr(available, "vendor_compensation", ()) or ())
+    navigation = tuple(getattr(available, "navigation", ()) or ())
+    rows: list[tuple[str, str, str]] = [
         (
             "same_day_base_station",
-            "MISSING",
-            "Acquire a synchronized base station record and apply diurnal correction.",
+            "SUPPLIED_NOT_APPLIED" if base else "NOT_SUPPLIED",
+            f"{len(base)} base record(s) beside the survey ({names(base)}); the diagnostic mode "
+            "does not apply diurnal correction, and same-day coverage was not checked."
+            if base
+            else "No base magnetometer record was supplied; diurnal correction is unavailable.",
         ),
         (
             "heading_compensation_calibration",
-            "MISSING",
-            "Fly and apply a valid compensation calibration for this aircraft/sensor configuration.",
-        ),
-        (
-            "continuous_lateral_coverage",
-            "MISSING",
-            "Fill the three missing 50 m lines across the approximately 199 m centreline gap and extend coverage around inversion targets.",
-        ),
-        (
-            "orthogonal_tie_lines",
-            "MISSING",
-            f"Acquire slow orthogonal ties; the QA-only fast crossing reaches {max_crossover:.2f} nT."
-            if math.isfinite(max_crossover)
-            else "Acquire slow orthogonal tie lines.",
+            "SUPPLIED_NOT_APPLIED" if compensation else "NOT_SUPPLIED",
+            f"Compensation file(s) supplied ({names(compensation)}) but not applied in the "
+            "diagnostic mode."
+            if compensation
+            else "No vendor heading/platform compensation was supplied.",
         ),
         (
             "sensor_position_and_lag",
-            "MISSING",
-            "Record antenna/sensor/tether offsets and estimate magnetic lag.",
-        ),
-        (
-            "terrain_surface",
-            "AVAILABLE" if dem_path and Path(dem_path).is_file() else "MISSING",
-            Path(dem_path).name
-            if dem_path and Path(dem_path).is_file()
-            else "Resolve a terrain raster.",
-        ),
-        (
-            "petrophysical_susceptibility",
-            "MISSING",
-            "Measure representative susceptibility and density by lithology/alteration.",
-        ),
-        (
-            "remanence_constraints",
-            "MISSING",
-            "Measure remanence where induced-only magnetization cannot be justified.",
-        ),
-        (
-            "geological_voxel_model",
-            "MISSING",
-            "Build units, contacts, structures, topography, bounds and active cells.",
-        ),
-        (
-            "uncertainty_model",
-            "MISSING",
-            "Estimate corrected repeatability and line/tie residual uncertainty.",
-        ),
-        (
-            "simpeg_runtime",
-            "AVAILABLE" if simpeg_available else "NOT_INSTALLED",
-            "Software is installable; acquisition and physical constraints are the blocking items.",
+            "NOT_ASSESSED",
+            (
+                f"Precision navigation supplied ({names(navigation)}) but not substituted; "
+                if navigation
+                else "No precision navigation was supplied; "
+            )
+            + "sensor offsets and magnetic lag were not assessed.",
         ),
     ]
+    if gaps is None:
+        rows.append(("continuous_lateral_coverage", "NOT_ASSESSED", "Coverage was not assessed."))
+    elif len(gaps):
+        areas = (
+            gaps.groupby(gaps["gap_type"].astype(str))["area_m2"].sum()
+            if {"gap_type", "area_m2"} <= set(gaps.columns)
+            else pd.Series(dtype=float)
+        )
+        rows.append(
+            (
+                "continuous_lateral_coverage",
+                "GAPS_RECORDED",
+                f"{len(gaps)} coverage gap(s) inside the licence: "
+                + "; ".join(f"{kind} {float(area):,.0f} m2" for kind, area in areas.items())
+                + ". Inversion support is absent there.",
+            )
+        )
+    else:
+        rows.append(
+            (
+                "continuous_lateral_coverage",
+                "NO_GAP_RECORDED",
+                "No coverage gap was recorded inside the licence at the configured line buffer.",
+            )
+        )
+    crossing = 0
+    if ties is not None and len(ties) and "production_lines_crossed" in ties:
+        crossing = int(ties["production_lines_crossed"].max())
+    residuals = (
+        crossovers["residual_nt"].abs()
+        if crossovers is not None and len(crossovers) and "residual_nt" in crossovers
+        else pd.Series(dtype=float)
+    )
+    residual_text = (
+        f"{len(residuals)} crossover(s), largest |residual| {float(residuals.max()):.2f} nT"
+        if len(residuals)
+        else "0 crossover(s)"
+    )
+    tie_statuses = (
+        sorted(set(ties["status"].astype(str)))
+        if ties is not None and len(ties) and "status" in ties
+        else []
+    )
+    rows.append(
+        (
+            "orthogonal_tie_lines",
+            ("DETECTED_" + "_".join(tie_statuses)) if tie_statuses else "NOT_DETECTED",
+            (
+                f"{len(ties)} tie traverse(s) crossing up to {crossing} production line(s); "
+                if tie_statuses and ties is not None
+                else "No tie traverse was detected; "
+            )
+            + residual_text
+            + "; no levelling was applied.",
+        )
+    )
+    if dem_path and Path(dem_path).is_file():
+        sampled = (
+            int(observations["agl_m"].notna().sum())
+            if observations is not None and "agl_m" in observations
+            else None
+        )
+        rows.append(
+            (
+                "terrain_surface",
+                "SUPPLIED",
+                f"{Path(dem_path).name}"
+                + (
+                    f"; terrain sampled under {sampled} of {len(observations)} readings"
+                    if sampled is not None and observations is not None
+                    else ""
+                )
+                + "; vertical datum not validated.",
+            )
+        )
+    else:
+        rows.append(("terrain_surface", "NOT_SUPPLIED", "No terrain raster was supplied."))
+    rows.extend(
+        (requirement, "NOT_ASSESSED", f"{what} The diagnostic mode reads none.")
+        for requirement, what in (
+            (
+                "petrophysical_susceptibility",
+                "Susceptibility and density measurements by lithology/alteration constrain an "
+                "inversion's bounds.",
+            ),
+            (
+                "remanence_constraints",
+                "Remanence measurements decide whether induced-only magnetisation is justified.",
+            ),
+            (
+                "geological_voxel_model",
+                "Units, contacts, structures, bounds and active cells guide an inversion.",
+            ),
+        )
+    )
+    noise = (
+        lines["noise_10hz_nt"].to_numpy(float)
+        if lines is not None and len(lines) and "noise_10hz_nt" in lines
+        else np.array([])
+    )
+    noise = noise[np.isfinite(noise)]
+    rows.append(
+        (
+            "uncertainty_model",
+            "DIAGNOSTIC_ONLY" if noise.size else "NOT_ASSESSED",
+            f"Line noise (fourth difference, 10 Hz) on {noise.size} line(s), 95th percentile "
+            f"{float(np.percentile(noise, 95)):.3f} nT; corrected repeatability and tie residual "
+            "uncertainty are not modelled."
+            if noise.size
+            else "No line noise estimate; corrected repeatability is not modelled.",
+        )
+    )
+    rows.append(
+        (
+            "simpeg_runtime",
+            "AVAILABLE" if importlib.util.find_spec("simpeg") is not None else "NOT_INSTALLED",
+            "Software availability only; it does not make the survey inversion-ready.",
+        )
+    )
     return pd.DataFrame(rows, columns=["requirement", "status", "required_action"])
 
 
@@ -1209,18 +1168,3 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def __getattr__(name):
-    # Preserve callable entry points used by existing campaigns without loading rendering
-    # when numerical processing or acquisition readers import this module.
-    if name not in [
-        "attach_configured_phase10_trial",
-        "qgis_raster_layers",
-        "run_configured_phase10_trial",
-        "run_magnetic_trial",
-    ]:
-        raise AttributeError(name)
-    from importlib import import_module
-
-    return getattr(import_module("mining_pipeline.engine.workflows.magnetic_trial"), name)

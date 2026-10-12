@@ -7,7 +7,7 @@ from xml.etree import ElementTree as ET
 import geopandas as gpd
 import pandas as pd
 import pytest
-from shapely.geometry import MultiPolygon, Point, box
+from shapely.geometry import LineString, MultiPolygon, Point, box
 
 from mining_pipeline.core.magnetics.acquisition import sha256
 from mining_pipeline.core.magnetics.coverage import audit_sources, gap_register
@@ -125,3 +125,51 @@ def test_field_delivery_preserves_red_geometry_and_portable_sources(tmp_path):
     assert "fill:#ff0000" in html and "Latitude, longitude" in html
     geojson = json.loads((tmp_path / "MagArrow_Flight_Gaps.geojson").read_text())
     assert geojson["features"][0]["geometry"]["coordinates"][0][0][0] < 180
+
+
+def test_registered_coverage_workflow_retains_scientific_gaps_and_source_hashes(tmp_path):
+    from mining_pipeline.engine.workflows.magnetic_coverage import execute
+
+    source_root = tmp_path / "sources"
+    source_root.mkdir()
+    source = source_root / "line.magdata"
+    source.write_bytes(b"Frozen acquisition bytes; coverage assessment does not decode readings.")
+    source_hash = sha256(source)
+    campaign = tmp_path / "campaign"
+    campaign.mkdir()
+    package = campaign / "Test_Campaign_Data.gpkg"
+    covered = box(500000, 5100000, 500100, 5100100)
+    gap = box(500100, 5100000, 500200, 5100100)
+    for layer, data, geometries in (
+        ("flight_lines", {"line_id": ["L1"]}, [LineString([(500050, 5100000), (500050, 5100100)])]),
+        ("survey_coverage", {"scope": ["airborne"]}, [covered]),
+        ("coverage_gaps", {"gap_type": ["unsurveyed_between_flight_blocks"]}, [gap]),
+    ):
+        gpd.GeoDataFrame(data, geometry=geometries, crs=32649).to_file(  # ty: ignore[no-matching-overload]
+            package, layer=layer, driver="GPKG"
+        )
+    (campaign / "Test_Campaign_Manifest.json").write_text(
+        json.dumps(
+            {
+                "project": "Analytical coverage fixture",
+                "generated_at": "2026-09-20T00:00:00Z",
+                "sources": [{"source_file": source.name, "sha256": source_hash}],
+                "settings": {"line_buffer_m": 35},
+                "metrics": {"observations_10hz": 20},
+            }
+        ),
+        encoding="utf8",
+    )
+    output = tmp_path / "delivery"
+
+    metadata = execute(campaign, source_root, output)
+
+    delivered = gpd.read_file(output / "MagArrow_Flight_Gaps.gpkg", layer="flight_gap")
+    assert delivered.crs.to_epsg() == 32649
+    assert delivered.geometry.iloc[0].equals(gap)
+    assert metadata["source_hashes_verified"] == 1
+    assert metadata["airborne_gap_km2"] == pytest.approx(gap.area / 1e6)
+    assert metadata["external_delivery_used"] is False
+    assert sha256(source) == source_hash
+    audit = pd.read_csv(output / "Source_Audit.csv")
+    assert audit.sha256.tolist() == [source_hash]

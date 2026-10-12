@@ -30,7 +30,7 @@ from tempfile import TemporaryDirectory
 from types import MethodType
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
-from mining_pipeline.core.datasets.raw_guard import compute_sha256
+from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.toolchain import command, subprocess_environment
 
 
@@ -121,7 +121,7 @@ def provision_whitebox(
         raise ValueError("WhiteboxTools provisioning requires a lowercase SHA-256 pin")
     executable = Path(directory).resolve() / "whitebox_tools.exe"
     if executable.is_file():
-        if compute_sha256(executable) != expected_sha256:
+        if sha256_file(executable) != expected_sha256:
             raise HydrologyError("Cached WhiteboxTools executable does not match the SHA-256 pin")
         return executable
     payload = None
@@ -306,7 +306,7 @@ def _isolated_whitebox(wbt, workdir: Path):
         metadata = {
             "status": "recorded",
             "solver": "WhiteboxTools FillDepressions+D8Pointer+D8FlowAccumulation+Subbasins",
-            "binary_sha256": compute_sha256(executable),
+            "binary_sha256": sha256_file(executable),
             "binary_version": version.splitlines()[0] if version else "unknown",
             "max_procs": 1,
             "fill_fix_flats": True,

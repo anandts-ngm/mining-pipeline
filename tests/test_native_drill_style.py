@@ -6,8 +6,8 @@ import math
 import numpy as np
 import pytest
 
+from mining_pipeline.core.datasets.scientific_scene import ScientificScene
 from mining_pipeline.products.scene_native import NativeScene
-from mining_pipeline.products.scientific_scene import ScientificScene
 
 
 def _scene(*holes):

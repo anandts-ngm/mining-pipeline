@@ -51,6 +51,7 @@ def render_scene_html(scene: dict) -> str:
     camera = (Path(__file__).parent / "scene_camera.js").read_text(encoding="utf-8")
     transparency = (Path(__file__).parent / "scene_transparency.js").read_text(encoding="utf-8")
     logs = (Path(__file__).parent / "scene_drill_logs.js").read_text(encoding="utf-8")
+    assets = (Path(__file__).parent / "scene_asset_loader.js").read_text(encoding="utf-8")
     logs_payload = build_scene_logs(scene)
     paths = {
         str(index): path
@@ -69,6 +70,7 @@ def render_scene_html(scene: dict) -> str:
         .replace("__CAMERA_JS__", camera)
         .replace("__TRANSPARENCY_JS__", transparency)
         .replace("__DRILL_LOG_JS__", logs)
+        .replace("__SCENE_ASSET_JS__", assets)
         .replace("__DRILL_LOG_DATA__", log_data)
         .replace("__DRILLHOLE_STYLE__", style_data)
         .replace("__SCENE_JSON__", payload)
@@ -80,14 +82,20 @@ _SCENE_TEMPLATE = r"""<!DOCTYPE html>
 <style>
 html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 system-ui,Segoe UI,Arial}
 #c{display:block;width:100vw;height:100vh}
-#hud{position:fixed;left:12px;top:12px;background:rgba(16,20,24,.86);padding:10px 12px;border-radius:6px;max-width:360px;max-height:calc(100vh - 24px);overflow-y:auto;box-sizing:border-box}
+#hud{position:fixed;left:12px;top:12px;background:rgba(16,20,24,.86);padding:10px 12px;border-radius:6px;max-width:360px;max-height:calc(100vh - 24px);overflow-y:auto;box-sizing:border-box;overflow-wrap:anywhere}
 #hud h1{font-size:14px;margin:0 0 6px}
 #hud label{display:block;margin:4px 0}
 #hud .row{display:flex;gap:8px;align-items:center}
+#hud .row>label{min-width:0;max-width:100%}
+#hud select{min-width:0;max-width:100%}
 #hud input[type=range]{width:150px}
 #hud .sw{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:6px;vertical-align:middle}
 #hud .grp{margin:10px 0 2px;font-weight:600;border-top:1px solid rgba(255,255,255,.2);padding-top:6px}
 #hud .grpnote{font-size:11px;opacity:.85;margin:0 0 4px}
+#hud details{margin-top:8px;border-top:1px solid rgba(255,255,255,.2);padding-top:6px}
+#hud summary{cursor:pointer;font-weight:600}
+#hud summary:focus-visible{outline:2px solid #8dd8ff;outline-offset:3px}
+#hud details .grpnote{margin-top:6px;overflow-wrap:anywhere}
 #coords{position:fixed;right:12px;bottom:12px;background:rgba(16,20,24,.86);padding:8px 10px;border-radius:6px;font-family:Consolas,monospace;font-size:12px}
 #labels{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:1}
 #labels div{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;font-family:Consolas,monospace;font-size:11px;text-shadow:0 0 3px #000,0 0 6px #000}
@@ -140,6 +148,7 @@ __INSPECTION_JS__
 __CAMERA_JS__
 __TRANSPARENCY_JS__
 __DRILL_LOG_JS__
+__SCENE_ASSET_JS__
 (function(){
 const S=JSON.parse(document.getElementById('scene').textContent);
 const drillLogData=JSON.parse(document.getElementById('drill-log-data').textContent);
@@ -147,14 +156,21 @@ const drillStyle=JSON.parse(document.getElementById('drillhole-style').textConte
 SceneInspection.setTranslations(S.display_translations);
 const localHole=S.coordinate_mode==='local_hole';
 const ipOnly=S.method==='ip', integrated=S.method==='integrated';document.title=localHole?'Illustrative local hole log':integrated?'Integrated drill programme':(ipOnly?'DC/IP':'Magnetic')+' inversion 3-D scene';
-const canvas=document.getElementById('c');const gl=canvas.getContext('webgl',{antialias:true});
+const canvas=document.getElementById('c');const gl=canvas.getContext('webgl',{antialias:true,powerPreference:'high-performance'});
 let inspector=null,sceneRevision=0;
 if(!gl){document.getElementById('warn').hidden=false;document.getElementById('warn').textContent='WebGL is not available in this viewer.';return;}
+let contextLost=false,applyingRestoredState=false,textureGeneration=0;
+const restoreKey='mining-pipeline.scene.restore:'+window.location.href;
+let restoredState=null;
+try{const saved=sessionStorage.getItem(restoreKey);sessionStorage.removeItem(restoreKey);if(saved){const state=JSON.parse(saved);if(state.run_id===S.run_id&&state.project===S.project)restoredState=state;}}catch{}
 function b64f(s){const b=atob(s);const u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return new Float32Array(u.buffer);}
 function b64u(s){const b=atob(s);const u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return new Uint32Array(u.buffer);}
 const O=S.origin;const B=S.bounds;
 const span=S.view_span_m||Math.max(B.emax-B.emin,B.nmax-B.nmin,1);
 const camera=SceneCamera.create(span);
+const cameraActions=[];
+for(const method of ['rotate','pan','zoom','reset']){const operation=camera[method];camera[method]=(...args)=>{if(method==='reset')cameraActions.length=0;else cameraActions.push([method,args]);return operation(...args);};}
+for(const [method,args] of restoredState?.cameraActions||[])if(['rotate','pan','zoom'].includes(method)&&Array.isArray(args)&&args.every(Number.isFinite))camera[method](...args);
 let vexag=1.0,surfaceAlpha=0.6,bodyAlpha=integrated?0.4:1.0;const visible={};
 let showGround=true,showDepths=true,showStrikes=true,labelAll=false;
 function shown(p,i){if(!visible[p.body])return false;if(selected>=0)return selected===i;
@@ -206,19 +222,22 @@ function terrainZ(x,y){if(!TER)return SZ;const e=TER.extent;
 // One terrain cell: the step anything drawn on the ground is densified to.
 const TSTEP=TER?Math.max((TER.extent[2]-TER.extent[0])/(TER.nx-1),(TER.extent[3]-TER.extent[1])/(TER.ny-1)):0;
 const DRAPE_N=TER?160:1;
-// Seventeen drapes over four or five distinct extents: the ground mesh is built once per
-// extent and shared, so the page does not sample the terrain seventeen times over.
+// Drapes with the same footprint share one terrain mesh; image pixels stay in their
+// embedded source until the user selects that drape.
 const drapeMeshes={};
 const surfaces=(S.surfaces||[]).map(sd=>{const ex=sd.extent;const n1=DRAPE_N+1;
+ const support=TER?[Math.max(ex[0],TER.extent[0]),Math.max(ex[1],TER.extent[1]),Math.min(ex[2],TER.extent[2]),Math.min(ex[3],TER.extent[3])]:ex;
+ if(support[2]<=support[0]||support[3]<=support[1])return {name:sd.name,count:0,tex:null,image:null,status:'unsupported'};
  const key=ex.join(',');const shared=drapeMeshes[key];
- if(shared){const o={name:sd.name,vb:shared.vb,nb:shared.nb,uvb:shared.uvb,ib:shared.ib,count:shared.count,tex:null};
-  const tx=gl.createTexture();const im=new Image();im.onload=function(){gl.bindTexture(gl.TEXTURE_2D,tx);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,0);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,im);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);o.tex=tx;draw();};im.src=sd.image;return o;}
+ if(shared)return {name:sd.name,vb:shared.vb,nb:shared.nb,uvb:shared.uvb,ib:shared.ib,count:shared.count,tex:null,image:null,status:shared.count?'idle':'unsupported'};
  const v=new Float64Array(n1*n1*3),uv=new Float32Array(n1*n1*2),nrm=new Float32Array(n1*n1*3);
  for(let j=0;j<n1;j++)for(let i=0;i<n1;i++){const u=i/DRAPE_N,w=j/DRAPE_N,k=j*n1+i;
-  const x=ex[0]+(ex[2]-ex[0])*u,y=ex[1]+(ex[3]-ex[1])*w;
-  v[k*3]=x;v[k*3+1]=y;v[k*3+2]=terrainZ(x,y);uv[k*2]=u;uv[k*2+1]=1-w;}
+  const x=support[0]+(support[2]-support[0])*u,y=support[1]+(support[3]-support[1])*w;
+  // Clipping changes only the supported mesh footprint. UV remains relative to
+  // the full source image, so a remote tile is never stretched over local terrain.
+  v[k*3]=x;v[k*3+1]=y;v[k*3+2]=terrainZ(x,y);uv[k*2]=(x-ex[0])/(ex[2]-ex[0]);uv[k*2+1]=1-(y-ex[1])/(ex[3]-ex[1]);}
  // Finite-difference normals, so the relief is shaded and the drape reads as ground.
- const dx=(ex[2]-ex[0])/DRAPE_N,dy=(ex[3]-ex[1])/DRAPE_N;
+ const dx=(support[2]-support[0])/DRAPE_N,dy=(support[3]-support[1])/DRAPE_N;
  for(let j=0;j<n1;j++)for(let i=0;i<n1;i++){const k=j*n1+i;
   const zl=v[(j*n1+Math.max(0,i-1))*3+2],zr=v[(j*n1+Math.min(n1-1,i+1))*3+2];
   const zd=v[(Math.max(0,j-1)*n1+i)*3+2],zu=v[(Math.min(n1-1,j+1)*n1+i)*3+2];
@@ -228,10 +247,33 @@ const surfaces=(S.surfaces||[]).map(sd=>{const ex=sd.extent;const n1=DRAPE_N+1;
  for(let j=0;j<DRAPE_N;j++)for(let i=0;i<DRAPE_N;i++){const a=j*n1+i,b=a+1,c=a+n1,d=c+1;
   if(terrainQuadSupported(v[a*3],v[a*3+1],v[d*3],v[d*3+1]))ids.push(a,b,d,a,d,c);}
  const idx=new Uint16Array(ids);
- const o={name:sd.name,vb:positionBuffer(v),nb:buf(nrm),uvb:buf(uv),ib:buf(idx,gl.ELEMENT_ARRAY_BUFFER),count:idx.length,tex:null};
+ const o={name:sd.name,vb:positionBuffer(v),nb:buf(nrm),uvb:buf(uv),ib:buf(idx,gl.ELEMENT_ARRAY_BUFFER),count:idx.length,tex:null,image:null,status:idx.length?'idle':'unsupported'};
  drapeMeshes[key]={vb:o.vb,nb:o.nb,uvb:o.uvb,ib:o.ib,count:o.count};
- const tex=gl.createTexture();const img=new Image();img.onload=function(){gl.bindTexture(gl.TEXTURE_2D,tex);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,0);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,img);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);o.tex=tex;draw();};img.src=sd.image;return o;});
-let surfaceIndex=surfaces.length?0:-1;
+ return o;});
+let surfaceIndex=surfaces.findIndex((_,i)=>S.surfaces[i].visible_default!==false);
+let requestedSurfaceIndex=-1;
+function surfaceTextureStatus(){const panel=document.getElementById('surface-status');if(!panel)return;const status=surfaces[surfaceIndex]?.status;panel.textContent=status==='unsupported'?'No supported local terrain overlaps this raster. Inspect its full native extent in QGIS or the native viewer.':status==='loading'?'Loading draped image…':status==='error'?'The selected draped image could not be displayed. Select it again to retry.':'';}
+function releaseSurfaceTexture(index){const surface=surfaces[index];if(!surface)return;surface.loadToken=null;if(surface.image){surface.image.onload=surface.image.onerror=null;surface.image.removeAttribute('src');surface.image=null;}if(surface.tex&&!contextLost)gl.deleteTexture(surface.tex);surface.tex=null;surface.status=surface.count?'idle':'unsupported';}
+function ensureSurfaceTexture(index){const surface=surfaces[index];if(!surface||!surface.count||surface.tex||surface.image||surface.status==='loading'||surface.status==='error'||contextLost)return;
+ const generation=textureGeneration,token={};surface.loadToken=token;surface.status='loading';surfaceTextureStatus();
+ const selected=()=>!contextLost&&!gl.isContextLost()&&generation===textureGeneration&&surface.loadToken===token&&surfaceIndex===index&&surfaceAlpha>0;
+ function loadImage(source){if(!selected())return;const image=new Image();surface.image=image;
+ image.onload=()=>{
+  // A cancelled load may finish after a selection change or context loss. It must
+  // never allocate a hidden texture or bind objects from the previous context.
+  if(contextLost||gl.isContextLost()||generation!==textureGeneration||surface.image!==image||surfaceIndex!==index||surfaceAlpha<=0)return;
+  let texture=null;try{texture=gl.createTexture();if(!texture)throw Error('Texture unavailable');gl.bindTexture(gl.TEXTURE_2D,texture);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,0);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);surface.tex=texture;surface.status='ready';}
+  catch{if(texture&&!gl.isContextLost())gl.deleteTexture(texture);surface.status='error';}
+  image.onload=image.onerror=null;image.removeAttribute('src');surface.image=null;surfaceTextureStatus();draw();
+ };
+ image.onerror=()=>{if(surface.image!==image)return;image.onload=image.onerror=null;image.removeAttribute('src');surface.image=null;surface.status='error';surfaceTextureStatus();};
+ image.src=source;
+ }
+ const source=S.surfaces[index].image;
+ if(source&&typeof source==='object')SceneAssets.load(source).then(loadImage).catch(()=>{if(!selected())return;surface.loadToken=null;surface.status='error';surfaceTextureStatus();});
+ else loadImage(source);
+}
+function syncSurfaceTexture(){const index=surfaceAlpha>0?surfaceIndex:-1;if(requestedSurfaceIndex!==index){releaseSurfaceTexture(requestedSurfaceIndex);requestedSurfaceIndex=index;}if(index>=0)ensureSurfaceTexture(index);surfaceTextureStatus();}
 // Ground elevation for anything drawn on the surface; without terrain or a drape, the model top.
 const GZ=(TER||surfaces.length)?terrainZ:function(){return B.zmax;};
 // A trace on the ground is densified to about one terrain cell, so it follows the relief
@@ -260,10 +302,20 @@ function ribbon(pts,lift){const d=densify(pts),v=[],half=RIBBON_M/2;
 // One set per source - the IP lines, the walked ground, a delivered interpretation, the
 // historical workings - each with its own toggle, because they answer different questions and
 // a reader wants one of them at a time.
-const overlayBufs=[];const overlayVisible=[];
-(S.overlays||[]).forEach((ov,oi)=>{const cols={};ov.classes.forEach(c=>{cols[c.key]=c.colour;});
- overlayVisible[oi]=ov.visible_default!==false;
- ov.rings.forEach((r,ri)=>{const o=ribbon(r.pts,LIFT);if(o){o.col=cols[r.cls]||[0.9,0.5,0.1];o.ov=oi;o.ri=ri;o.feature=r;overlayBufs.push(o);}});});
+const overlayBufs=[],overlayVisible=[],overlayRings=[],overlayLoads=[],overlayStatus=[];
+function overlayLoadStatus(oi){const label=document.getElementById('overlay-status-'+oi);if(!label)return;label.textContent=overlayStatus[oi]==='loading'?'Loading selected context…':overlayStatus[oi]==='error'?'The selected context could not be loaded or verified. Toggle it off and on to retry.':'';}
+function releaseOverlay(oi){overlayLoads[oi]=null;for(let i=overlayBufs.length-1;i>=0;i--){const mesh=overlayBufs[i];if(mesh.ov!==oi)continue;if(!contextLost)gl.deleteBuffer(mesh.vb);overlayBufs.splice(i,1);}overlayRings[oi]=null;overlayStatus[oi]='idle';overlayLoadStatus(oi);if(inspector)inspector.setOverlays(overlayBufs);}
+function ensureOverlay(oi){if(!overlayVisible[oi]||overlayRings[oi]||overlayLoads[oi]||overlayStatus[oi]==='error'||contextLost)return;
+ const ov=S.overlays[oi],token={},generation=textureGeneration;overlayLoads[oi]=token;overlayStatus[oi]='loading';overlayLoadStatus(oi);
+ const selected=()=>overlayVisible[oi]&&!contextLost&&generation===textureGeneration&&overlayLoads[oi]===token;
+ function installRings(rings){if(!selected())return;const cols={};ov.classes.forEach(c=>{cols[c.key]=c.colour;});
+  overlayRings[oi]=rings;rings.forEach((r,ri)=>{const o=ribbon(r.pts,LIFT);if(o){o.col=cols[r.cls]||[0.9,0.5,0.1];o.ov=oi;o.ri=ri;o.feature=r;overlayBufs.push(o);}});
+  overlayLoads[oi]=null;overlayStatus[oi]='ready';overlayLoadStatus(oi);if(inspector){inspector.setOverlays(overlayBufs);draw();}
+ }
+ if(Array.isArray(ov.rings))installRings(ov.rings);
+ else SceneAssets.load(ov.rings).then(installRings).catch(()=>{if(!selected())return;releaseOverlay(oi);overlayStatus[oi]='error';overlayLoadStatus(oi);});
+}
+(S.overlays||[]).forEach((ov,oi)=>{overlayVisible[oi]=ov.visible_default!==false;ensureOverlay(oi);});
 // Ground reference: a grid at the median ground elevation, so depth below surface is readable.
 const GEXT=(surfaces.length?surfaces[0]:null)?S.surfaces[0].extent:[B.emin,B.nmin,B.emax,B.nmax];
 function niceStep(span){const raw=span/6;const p=Math.pow(10,Math.floor(Math.log10(raw)));const n=raw/p;return (n>=5?5:n>=2?2:1)*p;}
@@ -321,8 +373,8 @@ function pointMesh(point,colour){
 }
 const histMesh=holeMesh(holes.filter(o=>o.kind!=='proposed'),drillStyle.actual_color);const propMesh=holeMesh(holes.filter(o=>o.kind==='proposed'),drillStyle.planned_color);const holeBuf=(histMesh||propMesh)?true:null;let showHoles=true;
 const drillLogs=SceneDrillLogs.create(drillLogData,S,holeMesh,gl,pointMesh,drillStyle);
-// Strike bar: a horizontal line through each part's centre along its own long axis, as long as the
-// part is. Azimuth is a strike, not a bearing, so the line runs both ways and carries no arrow.
+// The PCA long axis is an unoriented geometric axis. Its bar runs both ways;
+// it does not supply a measured geological strike or a directed bearing.
 const strikeVerts=[];
 parts.forEach(p=>{const q=p.p;const az=q.strike_azimuth_deg,len=q.strike_length_m;
  p.strikeOk=az!=null&&isFinite(az)&&len!=null&&len>0&&q.centroid_elevation_m!=null;
@@ -349,7 +401,7 @@ function fmt(v,d){return v==null||!isFinite(v)?'-':v.toFixed(d===undefined?0:d);
 function mat4(){return new Float32Array(16);}
 function persp(fov,asp,near,far){const f=1/Math.tan(fov/2),m=mat4();m[0]=f/asp;m[5]=f;m[10]=(far+near)/(near-far);m[11]=-1;m[14]=2*far*near/(near-far);return m;}
 function mul(a,b){const o=mat4();for(let i=0;i<4;i++)for(let j=0;j<4;j++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+j]*b[i*4+k];o[i*4+j]=s;}return o;}
-function draw(){sceneRevision++;if(inspector)inspector.changed();gl.useProgram(prog);gl.bindFramebuffer(gl.FRAMEBUFFER,null);const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}transparency.begin(w,h);
+function draw(){if(contextLost||applyingRestoredState||gl.isContextLost())return;syncSurfaceTexture();sceneRevision++;if(inspector)inspector.changed();gl.useProgram(prog);gl.bindFramebuffer(gl.FRAMEBUFFER,null);const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}transparency.begin(w,h);
  // Near and far follow the camera distance, so zooming to a metre or out to orbit both
  // still render instead of clipping the model away.
  const dist=camera.distance;const near=Math.max(span*1e-10,dist*1e-3),far=Math.max(span*40,dist*20);
@@ -402,7 +454,7 @@ function drawLabels(){const host=document.getElementById('labels');const out=[];
       project(q.centroid_easting_m+Math.sin(a)*r,q.centroid_northing_m+Math.cos(a)*r,q.centroid_elevation_m));});
  if(showHoles)holes.forEach((o,i)=>{if(o.path)put(o.kind==='proposed'?'hole proposed':'hole',o.h.label||o.h.id,project(o.h.e,o.h.n,o.z+6),o.h.title,`hole:${i}`);});
  // An outline that carries a label (an IP line) is named on the ground at its midpoint.
- (S.overlays||[]).forEach((ov,oi)=>{if(!overlayVisible[oi])return;ov.rings.forEach((r,ri)=>{if(!r.label)return;const m=r.pts[Math.floor(r.pts.length/2)];put('line',r.label,project(m[0],m[1],GZ(m[0],m[1])+LIFT),r.title,`overlay:${oi}:${ri}`);});});
+ (S.overlays||[]).forEach((ov,oi)=>{if(!overlayVisible[oi])return;(overlayRings[oi]||[]).forEach((r,ri)=>{if(!r.label)return;const m=r.pts[Math.floor(r.pts.length/2)];put('line',r.label,project(m[0],m[1],GZ(m[0],m[1])+LIFT),r.title,`overlay:${oi}:${ri}`);});});
  host.innerHTML=out.join('');}
 SceneCamera.install(camera,canvas,document.getElementById('labels'),draw);
 // Which proposed hole tests which part, so a surface and a row can say so.
@@ -414,48 +466,58 @@ function vol(v){return v==null||!isFinite(v)?'-':Math.round(v).toLocaleString('e
 // A base within one base cell of the extraction floor was cut by it rather than by geology.
 function onFloor(v){return FLOOR_M>0&&v!=null&&isFinite(v)&&v>=FLOOR_M-30;}
 function escapeHTML(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-const hud=document.getElementById('hud');let html=`<h1>${escapeHTML(S.project)} - ${localHole?'Illustrative local hole log':integrated?'drill programme':(ipOnly?'DC/IP':'magnetic')+' inversion bodies'}</h1><div>Run ${escapeHTML(S.run_id)} | ${escapeHTML(S.status)}</div><div>Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels</div>`;
-for(const note of S.scene_notes||[])html+=`<div class="grpnote">${escapeHTML(note)}</div>`;
-if(localHole)html+=`<div class="grpnote"><b>LOCAL metres; no licence or model alignment.</b> ${escapeHTML(S.coordinate_basis)}<br>Point pXRF observations are not interval grades; logged lengths are not true widths. Path and display extent are assumptions or recorded log coverage, not an end-of-hole declaration.</div>`;
+const conceptualSurface=(S.drillholes||[]).some(hole=>hole.planning_mode==='conceptual_surface');
+const hud=document.getElementById('hud');let html=`<h1>${escapeHTML(S.project)}</h1><div>${escapeHTML(S.status)}</div><div class="grpnote">Drag: rotate · Shift-drag: pan · Wheel: zoom<br>R: reset · H: panels · Click: inspect</div>`;
+let qualifications=`<div class="grpnote">${localHole?'Illustrative local hole log':integrated?'Drill programme':(ipOnly?'DC/IP':'Magnetic')+' inversion bodies'} · Run ${escapeHTML(S.run_id)}</div><div class="grpnote">Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels</div><div class="grpnote">Click a feature for details in the right sidebar. Esc returns to the overview.</div>`;
+for(const note of S.scene_notes||[])qualifications+=`<div class="grpnote" data-scene-note>${escapeHTML(note)}</div>`;
+if(conceptualSurface)html+='<div id="scene-status-cue" class="grpnote"><b>HOLD · diagnostic design only</b><br>Actual RL / datum unknown · no subsurface forecast</div>';
+else if(S.bodies.some(body=>body.planning_excluded))html+='<div id="scene-status-cue" class="grpnote">Diagnostic models excluded from planning</div>';
+if(localHole){html+='<div class="grpnote"><b>LOCAL metres · no geospatial alignment</b></div>';qualifications+=`<div class="grpnote"><b>LOCAL metres; no licence or model alignment.</b> ${escapeHTML(S.coordinate_basis)}<br>Point pXRF observations are not interval grades; logged lengths are not true widths. Path and display extent are assumptions or recorded log coverage, not an end-of-hole declaration.</div>`;}
 if(drillLogData.unlocated_hole_indices.length)html+=`<div class="grpnote">No display trajectory: collar or trajectory coordinates are incomplete. Inspect source records: ${drillLogData.unlocated_hole_indices.map(i=>`<button type="button" data-inspect="hole:${i}">${escapeHTML(S.drillholes[i].id)}</button>`).join(' ')}</div>`;
-html+='<div class="grpnote">Click a feature for details in the right sidebar. Esc returns to the overview.</div>';
-if(integrated){html+='<div class="grp"><a href="Drill_Programme.html" style="color:#8dd8ff">Open collar table and target sections</a></div>';}
+if(integrated){html+='<div class="grp"><a href="Drill_Programme.html" style="color:#8dd8ff">Collars and sections</a></div>';}
 html+=`<div class="row"><label>Vertical exaggeration <input id="vex" type="range" min="1" max="4" step="0.1" value="1"></label></div>`;
-html+=`<div class="row"><label>Surface image opacity <input id="alp" type="range" min="0" max="1" step="0.05" value="0.6"></label></div>`;
+html+=`<div class="row"><label>Image opacity <input id="alp" type="range" min="0" max="1" step="0.05" value="0.6"></label></div>`;
 html+=`<div class="row"><label>Body opacity <input id="body-alpha" type="range" min="0.05" max="1" step="0.05" value="${bodyAlpha}"></label></div>`;
-html+='<div class="grpnote">Shells show alternative thresholds of each model. Flat caps can mark the terrain or model limits.</div><div id="transparency-status" class="grpnote"></div>';
-if(S.surfaces&&S.surfaces.length){html+=`<div class="row"><label>Draped image <select id="drape">${S.surfaces.map((sd,i)=>`<option value="${i}">${escapeHTML(sd.name)}</option>`).join('')}<option value="-1">None</option></select></label></div>`;
- if(TER&&TER.display_fallback){const unsupported=TER.display_fallback.filter(Boolean).length,filled=(TER.derived_interpolated||[]).filter(Boolean).length;html+=`<div class="grpnote">Terrain support: ${TER.observed_valid.filter(Boolean).length}/${TER.nx*TER.ny} cells within source coverage; ${filled} nearest-value display fills; ${unsupported} unsupported cells omitted. Display terrain is not planning evidence.</div>`;}
+qualifications+='<div class="grpnote">Shells show alternative thresholds of each model. Flat caps can mark the terrain or model limits.</div>';
+html+='<div id="transparency-status" class="grpnote" role="status"></div>';
+if(S.surfaces&&S.surfaces.length){html+=`<div class="row"><label>Draped image <select id="drape">${S.surfaces.map((sd,i)=>`<option value="${i}">${escapeHTML(sd.name)}</option>`).join('')}<option value="-1">None</option></select></label></div><div id="surface-status" class="grpnote" role="status"></div>`;
+ if(TER&&TER.display_fallback){const unsupported=TER.display_fallback.filter(Boolean).length,filled=(TER.derived_interpolated||[]).filter(Boolean).length;qualifications+=`<div class="grpnote">Terrain support: ${TER.observed_valid.filter(Boolean).length}/${TER.nx*TER.ny} cells within source coverage; ${filled} nearest-value display fills; ${unsupported} unsupported cells omitted. Display terrain is not planning evidence.</div>`;}
  html+=`<div id="surface-legend" class="grpnote"></div><div class="grpnote">${TER?`Terrain: ${TER.min.toFixed(0)}–${TER.max.toFixed(0)} m elevation`:`Surface elevation: ${SZ.toFixed(0)} m`}</div>`;}
 // Bodies grouped by the flight block they were inverted from. Colour carries the quantity and
 // the threshold and repeats in every block by design, so the block heading is what tells two
 // identical-looking surfaces apart.
 const blockInfo={};(S.blocks||[]).forEach(b=>{blockInfo[b.scope]=b;});
 const byScope={};S.bodies.forEach((bd,i)=>{const k=bd.scope||'';(byScope[k]=byScope[k]||[]).push(i);});
+if(S.bodies.length)html+=`<details id="model-layer-controls"><summary>Model layers (${S.bodies.length})</summary>`;
 Object.keys(byScope).forEach(scope=>{const info=blockInfo[scope];
- if(info){html+=`<div class="grp">${escapeHTML(info.title)}</div><div class="grpnote">${escapeHTML(info.facts)}</div>`;}
+ if(info){html+=`<div class="grp">${escapeHTML(info.title)}</div>`;qualifications+=`<div class="grpnote"><b>${escapeHTML(info.title)}</b><br>${escapeHTML(info.facts)}</div>`;}
  else if(scope){html+=`<div class="grp">${escapeHTML(scope.replace(/_/g,' '))}</div>`;}
  byScope[scope].forEach(i=>{const bd=S.bodies[i];const c=bd.colour.map(v=>Math.round(v*255));
   const tested=targetsByBody[bd.stem||''];
-  html+=`<label><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(bd.name)}${bd.depth_to_top_m!=null&&isFinite(bd.depth_to_top_m)?` - top ${bd.depth_to_top_m.toFixed(0)} m below ground`:''}${bd.doi_constrained_fraction!=null&&isFinite(bd.doi_constrained_fraction)?` - within DOI ${(100*bd.doi_constrained_fraction).toFixed(0)}%`:''}${tested?` - proposed ${escapeHTML(tested.join(', '))}`:''}${bd.planning_excluded?'<strong style="display:block;color:#efba78">Excluded from planning — diagnostic model</strong>':''}</label>`;});});
-(S.blocks||[]).filter(b=>!byScope[b.scope]).forEach(b=>{html+=`<div class="grp">${escapeHTML(b.title)}</div><div class="grpnote">${escapeHTML(b.facts)} ${escapeHTML(b.note||'Too few lines to invert on their own, so this block has no bodies.')}</div>`;});
-if(targets.length){html+=`<div class="grp">Where this survey says to test (${targets.length})</div>`;
+  html+=`<label><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(bd.name)}${bd.depth_to_top_m!=null&&isFinite(bd.depth_to_top_m)?` · top ${bd.depth_to_top_m.toFixed(0)} m below ground`:''}${bd.doi_constrained_fraction!=null&&isFinite(bd.doi_constrained_fraction)?` · within DOI ${(100*bd.doi_constrained_fraction).toFixed(0)}%`:''}${tested?` · ${escapeHTML(tested.join(', '))}`:''}${bd.planning_excluded?'<strong style="display:block;color:#efba78">Excluded from planning — diagnostic model</strong>':''}</label>`;});});
+if(S.bodies.length)html+='</details>';
+(S.blocks||[]).filter(b=>!byScope[b.scope]).forEach(b=>{qualifications+=`<div class="grpnote"><b>${escapeHTML(b.title)}</b><br>${escapeHTML(b.facts)} ${escapeHTML(b.note||'Too few lines to invert on their own, so this block has no bodies.')}</div>`;});
+if(targets.length){qualifications+=`<div class="grp">Where this survey says to test (${targets.length})</div>`;
  targets.forEach(o=>{const idx=parts.findIndex(p=>(S.bodies[p.body].stem||'')===o.h.body&&p.p.part===o.h.part);
   const q=idx>=0?parts[idx].p:null;
-  html+=`<div class="grpnote"><b>${escapeHTML(o.h.id)}</b>${o.h.depth_m?` ${fmt(o.h.depth_m)} m planned`:''}${q?`, into ${parts[idx].label}: top ${fmt(q.depth_to_top_m)} m below ground, ${vol(q.volume_m3)} m3`:''}.</div>`;});}
+  qualifications+=`<div class="grpnote"><b>${escapeHTML(o.h.id)}</b>${o.h.depth_m?` ${fmt(o.h.depth_m)} m planned`:''}${q?`, into ${escapeHTML(parts[idx].label)}: top ${fmt(q.depth_to_top_m)} m below ground, ${vol(q.volume_m3)} m3`:''}.</div>`;});}
 html+=`<div class="row"><label><input id="grd" type="checkbox" checked> ${localHole?'Relative origin grid (not ground)':'Ground grid and coordinates'}</label></div>`;
 if(floorGrid){html+=`<div class="row"><label><input id="flr" type="checkbox" checked> Model floor: ${FLOOR_M.toFixed(0)} m below ground</label></div>`;}
-if(S.overlays&&S.overlays.length){html+=`<div class="grp">Outlines on the ground</div>`;
+if(S.overlays&&S.overlays.length){html+=`<details id="mapped-layer-controls"><summary>Mapped layers (${S.overlays.length})</summary>`;
  S.overlays.forEach((ov,oi)=>{
   html+=`<div class="row"><label><input type="checkbox" data-ov="${oi}" ${overlayVisible[oi]?'checked':''}> ${escapeHTML(ov.name||ov.title)}</label></div>`;
+  html+=`<div id="overlay-status-${oi}" class="grpnote" role="status"></div>`;
 
-  ov.classes.forEach(c=>{const k=c.colour.map(v=>Math.round(v*255));html+=`<div class="row" style="font-size:11px;padding-left:16px"><span class="sw" style="background:rgb(${k[0]},${k[1]},${k[2]})"></span>${escapeHTML(c.label)} (${escapeHTML(c.count)})</div>`;});});}
+  ov.classes.forEach(c=>{const k=c.colour.map(v=>Math.round(v*255));html+=`<div class="row" style="font-size:11px;padding-left:16px"><span class="sw" style="background:rgb(${k[0]},${k[1]},${k[2]})"></span>${escapeHTML(c.label)} (${escapeHTML(c.count)})</div>`;});});html+='</details>';}
 html+=`<div class="row"><label><input id="dep" type="checkbox" checked> Depth-to-top droppers</label></div>`;
-if(holeBuf){const nh=holes.filter(o=>o.kind!=='proposed').length,np=holes.filter(o=>o.kind==='proposed').length;html+=`<div class="row"><label><input id="hol" type="checkbox" checked> Drill holes: ${nh} historical / current${np?`, ${np} proposed`:''}; click for records</label></div>`;}
-if(geoMeshes.length){html+=`<div class="row" style="font-size:11px;opacity:0.85">Geological model unit surfaces (GemPy, translucent)</div>`;geoMeshes.forEach((m,i)=>{const c=m.colour.map(v=>Math.round(v*255));html+=`<label><input type="checkbox" data-g="${i}" ${geoVisible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(m.name)}</label>`;});}
-html+=`<div class="row"><label><input id="stk" type="checkbox" checked> Strike bars and azimuth</label></div>`;
-if(arrows){html+=`<div class="row"><label><input id="arw" type="checkbox"><span class="sw" style="background:rgb(26,242,255)"></span> Magnetisation direction (MVI): a ${ARROW_M} m cyan arrow from each part centroid along the part's mean magnetisation; a body magnetised by induction alone points along the Earth's field, remanent magnetisation may point along or across that field</label></div>`;}
-html+=`<div class="row"><label><input id="all" type="checkbox"> Label every part, not the largest ${LABELLED}</label></div>`;
+if(holeBuf){const nh=holes.filter(o=>o.kind!=='proposed').length,np=holes.filter(o=>o.kind==='proposed').length;html+=`<div class="row"><label><input id="hol" type="checkbox" checked> Drill holes: ${nh} recorded${np?` / ${np} proposed`:''}</label></div>`;}
+if(geoMeshes.length){html+=`<details><summary>Geology layers (${geoMeshes.length})</summary>`;geoMeshes.forEach((m,i)=>{const c=m.colour.map(v=>Math.round(v*255));html+=`<label><input type="checkbox" data-g="${i}" ${geoVisible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(m.name)}</label>`;});html+='</details>';qualifications+='<div class="grpnote">Geological model unit surfaces (GemPy, translucent).</div>';}
+html+=`<div class="row"><label><input id="stk" type="checkbox" checked> Geometric axes</label></div>`;
+qualifications+='<div class="grpnote">Geometric long-axis bars and bearing describe the extracted surface, not a measured geological strike.</div>';
+if(arrows){html+=`<div class="row"><label><input id="arw" type="checkbox"><span class="sw" style="background:rgb(26,242,255)"></span> MVI directions</label></div>`;qualifications+=`<div class="grpnote">Magnetisation direction (MVI): a ${ARROW_M} m cyan arrow from each part centroid along the part's mean magnetisation; a body magnetised by induction alone points along the Earth's field, remanent magnetisation may point along or across that field.</div>`;}
+html+=`<div class="row"><label><input id="all" type="checkbox"> Label all parts</label></div>`;
+qualifications+=`<div class="grpnote">By default, labels show the largest ${LABELLED} parts. Label every part to inspect the remaining extracted components.</div>`;
+html+=`<details id="scene-qualifications"><summary>Qualifications and notes${S.scene_notes?.length?` (${S.scene_notes.length})`:''}</summary>${qualifications}</details>`;
 hud.innerHTML=html;
 const drillControl=document.createElement('div');hud.querySelector('h1').insertAdjacentElement('afterend',drillControl);drillLogs.controls(drillControl,()=>{if(inspector)inspector.setIntervals(drillLogs.picks);draw();});
 const hudText=document.createTreeWalker(hud,NodeFilter.SHOW_TEXT);
@@ -467,13 +529,14 @@ function updateSurfaceLegend(){
  const legend=S.surfaces?.[surfaceIndex]?.legend;if(!legend)return;
  const colours=(legend.colours||[]).filter(c=>/^#[0-9a-f]{6}$/i.test(c));
  if(colours.length>1){const bar=document.createElement('div');bar.style.cssText='height:12px;margin:6px 0 2px;background:linear-gradient(to right,'+colours.join(',')+')';panel.append(bar);}
- const values=document.createElement('div');values.textContent=`${Number(legend.minimum).toLocaleString('en',{maximumFractionDigits:2})} to ${Number(legend.maximum).toLocaleString('en',{maximumFractionDigits:2})} ${legend.units||''}`;panel.append(values);
- if(legend.note){const note=document.createElement('div');note.textContent=legend.note;panel.append(note);}
+ const values=document.createElement('div');values.textContent=legend.kind==='rgb'?`RGB source bands ${legend.bands.join(', ')} | separate display stretches`: `${Number(legend.minimum).toLocaleString('en',{maximumFractionDigits:2})} to ${Number(legend.maximum).toLocaleString('en',{maximumFractionDigits:2})} ${legend.units||legend.unit||''} | ${legend.normalization||'linear'} scale${legend.center===0?' | centre 0':''}`;panel.append(values);
+ if(legend.palette){const policy=document.createElement('div');policy.textContent=`Palette: ${legend.palette}${legend.palette_version?' ('+legend.palette_version+')':''}`;panel.append(policy);}
+ const surface=S.surfaces[surfaceIndex];if(legend.note||surface.scientific_metadata||surface.qualification||surface.dataset_manifest){const details=document.createElement('details'),summary=document.createElement('summary');summary.textContent='Source, bands and qualification';details.append(summary);if(legend.note){const note=document.createElement('div');note.textContent=legend.note;details.append(note);}if(surface.scientific_metadata||surface.qualification||surface.dataset_manifest){const record=document.createElement('pre');record.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;font-size:10px';record.textContent=JSON.stringify({role:surface.role||'unrecorded',qualification:surface.qualification,dataset_manifest:surface.dataset_manifest,scientific_metadata:surface.scientific_metadata},null,2);details.append(record);}panel.append(details);}
 }
-const drape=document.getElementById('drape');if(drape){drape.addEventListener('change',e=>{surfaceIndex=parseInt(e.target.value,10);updateSurfaceLegend();draw();});updateSurfaceLegend();}
+const drape=document.getElementById('drape');if(drape){drape.value=String(surfaceIndex);drape.addEventListener('change',e=>{const index=parseInt(e.target.value,10);if(index===surfaceIndex&&surfaces[index]?.status==='error')releaseSurfaceTexture(index);surfaceIndex=index;updateSurfaceLegend();draw();});updateSurfaceLegend();}
 document.getElementById('grd').addEventListener('change',e=>{showGround=e.target.checked;draw();});
 const flr=document.getElementById('flr');if(flr){flr.addEventListener('change',e=>{showFloor=e.target.checked;draw();});}
-document.querySelectorAll('input[data-ov]').forEach(cb=>cb.addEventListener('change',e=>{overlayVisible[+e.target.dataset.ov]=e.target.checked;draw();}));
+document.querySelectorAll('input[data-ov]').forEach(cb=>cb.addEventListener('change',e=>{const oi=+e.target.dataset.ov;overlayVisible[oi]=e.target.checked;if(overlayVisible[oi])ensureOverlay(oi);else releaseOverlay(oi);draw();}));
 document.getElementById('dep').addEventListener('change',e=>{showDepths=e.target.checked;draw();});
 const hol=document.getElementById('hol');if(hol){hol.addEventListener('change',e=>{showHoles=e.target.checked;draw();});}
 
@@ -491,7 +554,7 @@ if(parts.length){
    +`<td>${q.mean_inclination_deg==null?'-':fmt(q.mean_inclination_deg)+'/'+fmt(q.mean_declination_deg)}</td><td>${q.transverse_ratio==null?'-':fmt(q.transverse_ratio,2)}</td>`
    +`<td>${fmt(q.centroid_easting_m)}</td><td>${fmt(q.centroid_northing_m)}</td></tr>`;}).join('');
  panel.innerHTML=`<h2>Model bodies (${parts.length} parts) — click for details</h2>`
-  +`<table><thead><tr><th class="l">Body / part</th><th>Test hole</th><th>Volume m3</th><th>Length m</th><th>Width m</th><th>Height m</th><th>Top m below ground</th><th>Base m below ground</th><th>Az deg</th><th>L:W</th><th>Mag dir</th><th>Transverse ratio</th><th>Easting</th><th>Northing</th></tr></thead><tbody>${rows}</tbody></table>`;
+  +`<table><thead><tr><th class="l">Body / part</th><th>Test hole</th><th>Volume m3</th><th>Length m</th><th>Width m</th><th>Height m</th><th>Top m below ground</th><th>Base m below ground</th><th>Geometric axis deg</th><th>L:W</th><th>Mag dir</th><th>Transverse ratio</th><th>Easting</th><th>Northing</th></tr></thead><tbody>${rows}</tbody></table>`;
  if(ipOnly)panel.querySelectorAll('tr').forEach(tr=>{[11,10].forEach(i=>tr.children[i].remove());});
  panel.querySelectorAll('tbody tr').forEach(tr=>tr.addEventListener('click',()=>{
   const i=parseInt(tr.dataset.i,10);selected=selected===i?-1:i;
@@ -510,6 +573,22 @@ window.addEventListener('keydown',e=>{if(e.key==='h'||e.key==='H'){panelsOn=!pan
 applyPanels();
 hud.querySelectorAll('input[data-i]').forEach(cb=>cb.addEventListener('change',e=>{visible[+e.target.dataset.i]=e.target.checked;draw();}));
 inspector=SceneInspection.install({canvas,gl,scene:S,meshes,geoMeshes,holes,holeMesh,overlayBufs,parts,intervals:drillLogs.picks,state:()=>({mvp:currentMvp,vexag,revision:sceneRevision,gpuLocal:true,visible,geoVisible,showHoles,overlayVisible}),sidebar:panel,onOpen:()=>{panelsOn=true;applyPanels();}});
+if(restoredState){
+ applyingRestoredState=true;
+ for(const item of restoredState.controls||[]){const control=document.querySelector(item.selector);if(!control)continue;if(control.type==='checkbox')control.checked=!!item.checked;else control.value=item.value;control.dispatchEvent(new Event(control.type==='range'?'input':'change'));}
+ if(Number.isInteger(restoredState.selected)&&restoredState.selected>=0&&restoredState.selected<parts.length){selected=restoredState.selected;panel.querySelector(`tbody tr[data-i="${selected}"]`)?.classList.add('sel');}
+ panelsOn=restoredState.panelsOn!==false;applyPanels();
+ applyingRestoredState=false;
+}
+canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();contextLost=true;textureGeneration++;surfaces.forEach((_,index)=>releaseSurfaceTexture(index));(S.overlays||[]).forEach((_,index)=>releaseOverlay(index));requestedSurfaceIndex=-1;const warning=document.getElementById('warn');warning.hidden=false;warning.textContent='The graphics context was lost. The view will recover when the device is available.';});
+canvas.addEventListener('webglcontextrestored',()=>{
+ // Shaders, picking targets and mesh buffers are invalid too. A fresh document
+ // rebuilds all GPU objects and event handlers from the unchanged shared payload.
+ const controls=Array.from(hud.querySelectorAll('input,select')).map(control=>({selector:control.id?'#'+control.id:['i','g','ov'].filter(key=>control.dataset[key]!=null).map(key=>`input[data-${key}="${control.dataset[key]}"]`)[0],value:control.value,checked:control.checked})).filter(item=>item.selector);
+ controls.sort((a,b)=>(b.selector==='#drape')-(a.selector==='#drape'));
+ try{sessionStorage.setItem(restoreKey,JSON.stringify({run_id:S.run_id,project:S.project,controls,cameraActions,selected,panelsOn}));}catch{}
+ window.location.reload();
+});
 window.addEventListener('resize',draw);draw();
 })();
 </script></body></html>

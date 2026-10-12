@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 import json
-import textwrap
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 
 from mining_pipeline.products import (
-    magnetic_atlas,
-    magnetic_atlas_qc,
+    color_ramps,
+    magnetic_scene,
     magnetics,
-    pdf_map,
     qgis_project,
 )
 
@@ -77,101 +75,6 @@ def _ensemble_summary(metadata, scope):
     return facts, rows
 
 
-def _summary_pages(title, paragraphs, page_number):
-    def header(number):
-        return [pdf_map.pdf_text(45, 552, title, 18), pdf_map.pdf_text(765, 552, str(number), 9)]
-
-    pages = []
-    content = header(page_number)
-    y = 517.0
-    for paragraph in paragraphs:
-        lines = textwrap.wrap(paragraph, 122)
-        if y < 517 and 517 - 13 * len(lines) >= 48 and y - 13 * len(lines) < 48:
-            pages.append(pdf_map.PdfPage("\n".join(content), {}))
-            content = header(page_number + len(pages))
-            y = 517
-        for line in lines:
-            if y < 48:
-                pages.append(pdf_map.PdfPage("\n".join(content), {}))
-                content = header(page_number + len(pages))
-                y = 517
-            content.append(pdf_map.pdf_text(45, y, line, 9))
-            y -= 13
-        y -= 7
-    pages.append(pdf_map.PdfPage("\n".join(content), {}))
-    return pages
-
-
-def _volume_pages(output, support, project_name, epsg, first_page):
-    import rasterio
-
-    scope = output / "inversion" / "IP_3D"
-    pages = []
-    for quantity, units in (
-        ("Chargeability", "mV/V"),
-        ("Resistivity", "ohm m"),
-        ("Chargeability_Sparse", "mV/V"),
-    ):
-        paths = sorted(scope.glob(f"IP_3D_{quantity}_Depth_*m_v01.tif"))
-        if not paths:
-            continue
-        selected = sorted(
-            {
-                min(
-                    paths, key=lambda p: abs(int(p.stem.split("_Depth_")[1].split("m_")[0]) - depth)
-                )
-                for depth in (50, 150)
-            }
-        )
-        rasters = []
-        for path in selected:
-            with rasterio.open(path) as ds:
-                rasters.append((path, ds.read(1, masked=True).filled(np.nan), tuple(ds.bounds)))
-        values = np.concatenate([array[np.isfinite(array)] for _, array, _ in rasters])
-        if not len(values):
-            continue
-        lo, hi = np.percentile(values, [2, 98])
-        hi = max(hi, lo + 1e-6)
-        for path, array, extent in rasters:
-            frame = pdf_map.map_frame(extent)
-            image = magnetic_atlas._render_image(array, magnetic_atlas.SEQUENTIAL, lo, hi)
-            content = frame.open_commands()
-            content.extend(frame.image_commands("Im1", *extent))
-            content.extend(frame.graticule_commands())
-            content.extend(("0 0 0 RG", "1.2 w"))
-            for row in support.lines.to_dict("records"):
-                content.extend(frame.geometry_commands(row["geometry"]))
-                point = row["geometry"].interpolate(0.5, normalized=True)
-                x, y = frame.transform(point.x, point.y)
-                content.append(pdf_map.pdf_text(x + 4, y + 4, str(row["line_id"]), 9))
-            content.extend(frame.close_commands())
-            depth = int(path.stem.split("_Depth_")[1].split("m_")[0])
-            content.extend(
-                (
-                    pdf_map.pdf_text(
-                        48, 560, f"3-D {quantity.replace('_', ' ')} at {depth} m below ground", 15
-                    ),
-                    pdf_map.pdf_text(48, 544, f"{project_name} | EPSG:{epsg}", 8),
-                    *magnetic_atlas._colour_bar(
-                        670, 335, 125, magnetic_atlas.SEQUENTIAL, lo, hi, units
-                    ),
-                    pdf_map.pdf_text(670, 305, "Black lines: measured survey", 8),
-                    pdf_map.pdf_text(670, 283, "Colours: recovered model", 8),
-                    pdf_map.pdf_text(670, 261, "Same scale across these depths", 8),
-                    pdf_map.pdf_text(670, 239, "Stretch: pooled P2 to P98", 8),
-                    pdf_map.pdf_text(
-                        48,
-                        30,
-                        "Model values between lines are interpolated; apparent continuity is not proof of resolution.",
-                        8,
-                    ),
-                    pdf_map.pdf_text(760, 30, f"Page {first_page + len(pages)}", 8),
-                )
-            )
-            pages.append(pdf_map.PdfPage("\n".join(content), {"Im1": image}))
-    return pages
-
-
 def _scene(output, prefix, project_name, epsg, support, sections, metadata):
     import pyvista as pv
     from scipy.interpolate import NearestNDInterpolator
@@ -197,7 +100,7 @@ def _scene(output, prefix, project_name, epsg, support, sections, metadata):
         if metadata["body_doi_support"] == "unknown"
         else "fraction within conditional IP DOI reported per body"
     )
-    return bodies.write_scene_html(
+    return magnetic_scene.write_scene_html(
         output,
         prefix,
         project_name=project_name,
@@ -379,6 +282,11 @@ def _write_delivery(
             f"{_fit_fact('IP', ip)} Loss: {dc.get('data_loss', 'l2')}."
         )
         facts.append(" ".join(_doi_facts(item.metadata)))
+        facts.append(
+            f"{item.line_id}: model terrain basis: {item.metadata.get('terrain_source') or 'unrecorded'}. "
+            "Model depths use this terrain assumption; it does not establish surveyed collar elevations."
+        )
+        facts.extend(item.metadata.get("interpretation_limits", []))
         scenario_facts, scenario_rows = _ensemble_summary(item.metadata, item.line_id)
         facts.extend(scenario_facts)
         ensemble_rows.extend(scenario_rows)
@@ -417,12 +325,13 @@ def _write_delivery(
             f"{abs(row['dc_normalised_residual']):.1f} uncertainty units; measured V/I {row['r_ohm']:.6g} ohm, predicted {row['r_predicted_ohm']:.6g} ohm. "
             "The observation is retained. Inspect its acquisition QC before interpreting a model feature at this location. Predictions, uncertainties and residuals are exported to the fit CSV."
         )
-    pages = _summary_pages("DC / IP inversion and quality report", facts, 1)
     if metadata:
         dc, ip = metadata["dc"], metadata["ip"]
         facts3d = [
             f"Jointly inverted lines: {', '.join(str(x['line_id']) for x in metadata['lines'])}; {metadata['readings']} DC observations; {metadata['mesh']['active_cells']:,} active octree cells.",
             f"Core cell: {metadata['mesh']['core_cell_m']:g} m; depth core: {metadata['depth_core_m']:g} m; padding: {metadata['mesh']['padding_m']:g} m.",
+            f"3D: model terrain basis: {metadata.get('terrain_source') or 'unrecorded'}. "
+            "Model depths use this terrain assumption; it does not establish surveyed collar elevations.",
             _fit_fact("DC", dc),
             _fit_fact("IP", ip),
             metadata["cross_line_statement"],
@@ -438,20 +347,36 @@ def _write_delivery(
                 f"Separate sparse IRLS model: nRMS {sparse['normalised_rms']:.3f}; objective nRMS {sparse['objective_normalised_rms']:.3f}; {sparse['status']}. Its predictions and residuals are stored separately. Sparse-model DOI is not estimated."
             )
         facts3d += metadata.get("interpretation_limits", [])
-        pages.extend(_summary_pages("Joint 3-D inversion", facts3d, len(pages) + 1))
-    pages.extend(
-        magnetic_atlas_qc.ip_inversion_pages(
-            sections, project_name, len(pages) + 1, stations=support.stations
-        )
-    )
-    if metadata:
-        pages.extend(_volume_pages(output, support, project_name, epsg, len(pages) + 1))
+        facts.extend(facts3d)
     if ensemble_rows:
         scenarios = output / f"{prefix}_IP_Sensitivity_Scenarios.csv"
         pd.DataFrame(ensemble_rows).to_csv(scenarios, index=False)
         diagnostic_outputs.append(scenarios)
-    report = output / f"{prefix}_IP_Report.pdf"
-    pdf_map.write_pdf_document(report, pages, page_width=842, page_height=595)
+    if sections is not None and not sections.is_empty:
+        from mining_pipeline.products import inversion_figures, pdf_map
+
+        pages = inversion_figures.ip_inversion_pages(
+            sections,
+            f"{project_name} | EPSG:{epsg}",
+            1,
+            stations=support.stations if support is not None else None,
+        )
+        diagnostic_outputs.extend(
+            pdf_map.write_figure_bundle(
+                output / f"{prefix}_Scientific_Figures.json",
+                pages,
+                qualifications=facts,
+            )
+        )
+    fact_path = output / f"{prefix}_IP_Interpretation_Facts.json"
+    fact_path.write_text(
+        json.dumps(
+            {"title": "DC/IP evidence and interpretation", "epsg": epsg, "facts": facts},
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
     project = output / f"{prefix}_IP_Interpretation.qgz"
     layers = [
@@ -482,7 +407,7 @@ def _write_delivery(
             values = ds.read(1, masked=True).compressed()
         if not len(values):
             continue
-        lo, hi = np.percentile(values, [2, 98])
+        lo, hi = color_ramps.stretch_limits(values)
         label = path.stem.replace("_v01", "").replace("_", " ")
         if "DOI" in label:
             lo, hi = 0, 1
@@ -530,4 +455,4 @@ def _write_delivery(
         diagnostic_outputs.append(
             _scene(output, prefix, project_name, epsg, support, sections, metadata)
         )
-    return report, project, *diagnostic_outputs
+    return fact_path, project, *diagnostic_outputs

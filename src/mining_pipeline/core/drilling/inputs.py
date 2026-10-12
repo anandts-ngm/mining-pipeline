@@ -35,6 +35,7 @@ def planner_identity():
             "mining_pipeline.core.drilling.integrated_evidence",
             "mining_pipeline.core.drilling.scope",
             "mining_pipeline.core.drilling.design_comparison",
+            "mining_pipeline.core.drilling.surface_scout",
             "mining_pipeline.core.terrain.terrain_sampling",
         )
     )
@@ -42,6 +43,8 @@ def planner_identity():
 
 def source_records(spec, *, resolve):
     selected = {}
+    expanded_rasters = set()
+    expanded_scenes = {}
 
     def add(value, role):
         path = resolve(value).resolve(strict=True)
@@ -49,13 +52,54 @@ def source_records(spec, *, resolve):
             raise ValueError(f"planning input is not a file: {path}")
         for item in (path, *find_sidecars(path)):
             selected.setdefault(item.resolve(), set()).add(role)
+        if path.suffix.casefold() == ".html" or (
+            path.suffix.casefold() == ".json" and role == "model_scenes"
+        ):
+            from mining_pipeline.core.datasets.scene_transport import (
+                read_scene_payload,
+                scene_asset_dependencies,
+            )
+
+            if path not in expanded_scenes:
+                try:
+                    scene = read_scene_payload(path, hydrate=False)
+                except ValueError as exc:
+                    if path.suffix.casefold() != ".html" or str(exc) != (
+                        "page has no embedded scene JSON"
+                    ):
+                        raise
+                    expanded_scenes[path] = []
+                else:
+                    # HTML identifies the transport manifest, while its referenced
+                    # scripts carry the original display values consumed by readers.
+                    expanded_scenes[path] = scene_asset_dependencies(scene, path.parent)
+            for dependency in expanded_scenes[path]:
+                add(dependency, role + " scene display asset")
+        if path.suffix.casefold() == ".vrt" and path not in expanded_rasters:
+            import rasterio
+
+            # A VRT's bytes do not identify its pixels. Bind the files that its
+            # actual GDAL reader resolves, including dependencies outside its folder.
+            expanded_rasters.add(path)
+            with rasterio.open(path) as source:
+                dependencies = source.files
+            for dependency in dependencies:
+                component = Path(dependency).resolve(strict=True)
+                if component != path:
+                    add(component, role + " raster component")
 
     def paths(value, role):
         if isinstance(value, list):
             for item in value:
                 paths(item, role)
         elif isinstance(value, dict):
-            for key in ("path", "metadata_path", "dataset_manifest", "scientific_manifest"):
+            for key in (
+                "path",
+                "metadata_path",
+                "dataset_manifest",
+                "scientific_manifest",
+                "canonical_dataset",
+            ):
                 if value.get(key):
                     reference = value[key]
                     if isinstance(reference, str | Path):
@@ -85,6 +129,10 @@ def source_records(spec, *, resolve):
         "geochemistry",
         "surface_context",
         "context_rasters",
+        "context_vectors",
+        "context_tables",
+        "native_models",
+        "model_scenes",
         "validation_observations",
         "committed_programme",
     ):
@@ -107,6 +155,8 @@ def source_records(spec, *, resolve):
         add(value, "selected magnetic acquisition")
     for value in spec.get("comparison_sources", []):
         add(value, "drill design comparison source")
+    for value in spec.get("context_asset_sources", []):
+        add(value, "context consumer dependency")
     manifests = [
         (value, "source_path") for value in spec.get("magnetic_campaign_manifests", {}).values()
     ]

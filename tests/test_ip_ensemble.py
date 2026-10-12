@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pytest
 
@@ -35,6 +37,7 @@ def test_ensemble_can_recover_a_homogeneous_halfspace(tmp_path, failed_scenario)
     from mining_pipeline.core.ip.inversion_2d import invert_line
     from mining_pipeline.core.ip.survey import IpLineSupport
     from mining_pipeline.products.ip import write_delivery
+    from mining_pipeline.products.scientific_report import write_run_report
 
     # The pole-pole half-space response is analytical and independent of the solver.
     rows = []
@@ -105,7 +108,22 @@ def test_ensemble_can_recover_a_homogeneous_halfspace(tmp_path, failed_scenario)
         support=support,
         sections=IpInversionSupport((result,)),
     )
-    text = " ".join(" ".join(page.extract_text() for page in PdfReader(outputs[0]).pages).split())
+    assert all(path.is_file() for path in outputs)
+    assert not any(path.suffix.lower() in {".pdf", ".docx"} for path in outputs)
+    facts = next(path for path in outputs if path.name.endswith("_IP_Interpretation_Facts.json"))
+    figures = next(path for path in outputs if path.name.endswith("_Scientific_Figures.json"))
+    report = write_run_report(
+        tmp_path / "report.pdf",
+        project_name="Analytical halfspace",
+        run_id="halfspace",
+        epsg=32649,
+        phases=[],
+        artifacts=[
+            {"path": figures.relative_to(tmp_path).as_posix(), "role": "scientific_figures"}
+        ],
+        facts=[json.loads(facts.read_text(encoding="utf-8"))],
+    )
+    text = " ".join(" ".join(page.extract_text() for page in PdfReader(report).pages).split())
     assert (
         "sensitivity scenarios 8/9 accepted" in text
         if failed_scenario
@@ -113,6 +131,8 @@ def test_ensemble_can_recover_a_homogeneous_halfspace(tmp_path, failed_scenario)
     )
     assert "not posterior uncertainty or probabilities" in text
     assert ("complete fit-qualified model range is unavailable" in text) == failed_scenario
+    assert "IP inversion QC: line SYN" in text
+    assert "IP inversion models: line SYN" in text
     diagnostics = next(path for path in outputs if path.name.endswith("_Sensitivity_Scenarios.csv"))
     table = pd.read_csv(diagnostics)
     assert len(table) == 9

@@ -30,14 +30,48 @@ from mining_pipeline.core.datasets.scientific_contract import (
     UncertaintyDeclaration,
     canonical_parameters,
 )
-from mining_pipeline.core.remote_sensing import satellite_catalog
+from mining_pipeline.core.remote_sensing.spectral_contract import (
+    Quantity,
+    SpectralBand,
+    SpectralProcessing,
+    SpectralStage,
+    bind_spectral_processing,
+    require_spectral_processing,
+)
 from mining_pipeline.core.spatial.raster_writers import is_cog, write_cog
 from mining_pipeline.core.spatial.sidecars import find_sidecars
 
 _MANIFEST = "Landsat_Scene.json"
-_VERSION = 1
+_VERSION = 2
 _GUIDE = "https://www.usgs.gov/media/files/landsat-8-9-collection-2-level-2-science-product-guide"
 _TERMS = "https://www.usgs.gov/faqs/are-there-any-restrictions-use-or-redistribution-landsat-data"
+_BAND_REFERENCE = "https://www.usgs.gov/faqs/what-are-band-designations-landsat-satellites"
+_WAVELENGTHS = {
+    "SR_B1": (0.43, 0.45),
+    "SR_B2": (0.45, 0.51),
+    "SR_B3": (0.53, 0.59),
+    "SR_B4": (0.64, 0.67),
+    "SR_B5": (0.85, 0.88),
+    "SR_B6": (1.57, 1.65),
+    "SR_B7": (2.11, 2.29),
+    "ST_B10": (10.6, 11.19),
+    "ST_TRAD": (10.6, 11.19),
+}
+_QUANTITIES: dict[str, Quantity] = {
+    **{f"SR_B{i}": "surface_reflectance" for i in range(1, 8)},
+    "QA_PIXEL": "quality_flags",
+    "QA_RADSAT": "quality_flags",
+    "SR_QA_AEROSOL": "quality_flags",
+    "ST_B10": "surface_temperature",
+    "ST_QA": "thermal_uncertainty",
+    "ST_TRAD": "at_sensor_radiance",
+    "ST_URAD": "atmospheric_radiance",
+    "ST_DRAD": "atmospheric_radiance",
+    "ST_ATRAN": "atmospheric_transmittance",
+    "ST_EMIS": "surface_emissivity",
+    "ST_EMSD": "emissivity_uncertainty",
+    "ST_CDIST": "cloud_distance",
+}
 _QA_KEYS = {
     "QA_PIXEL": "FILE_NAME_QUALITY_L1_PIXEL",
     "QA_RADSAT": "FILE_NAME_QUALITY_L1_RADIOMETRIC_SATURATION",
@@ -421,18 +455,118 @@ def _source_valid(dataset, window, *, zero_is_valid=False):
     return dataset.read_masks(1, window=window) != 0
 
 
+def _native_resolution(band):
+    if band in {"ST_B10", "ST_TRAD", "ST_EMIS", "ST_EMSD"}:
+        return 100.0
+    if not band.startswith("ST_") or band == "ST_CDIST":
+        return 30.0
+    return None
+
+
+def _spectral_band(band, source):
+    wavelength = _WAVELENGTHS.get(band)
+    return SpectralBand(
+        band_id=band,
+        region="SWIR"
+        if band in {"SR_B6", "SR_B7"}
+        else "VNIR"
+        if band.startswith("SR_B")
+        else "TIR"
+        if band.startswith("ST_") and band != "ST_CDIST"
+        else None,
+        radiometric_quantity=_QUANTITIES[band],
+        source_asset_sha256=source["sha256"],
+        source_record_locator=f"{Path(source['path']).name}:band=1;product_band={band}",
+        wavelength_range_um=wavelength,
+        wavelength_basis=f"Nominal Landsat 8/9 OLI/TIRS band range: {_BAND_REFERENCE}"
+        if wavelength is not None
+        else None,
+        native_resolution_m=_native_resolution(band),
+        role="quality" if band in _QA_KEYS else "science" if wavelength else "auxiliary",
+    )
+
+
+def _spectral_processing(band, record, *, metadata, sources):
+    attributes = _group(metadata, "IMAGE_ATTRIBUTES")
+    contents = _group(metadata, "PRODUCT_CONTENTS")
+    raw_qa = band in _QA_KEYS
+    reflectance = band.startswith("SR_B")
+    retrieved = reflectance or band == "ST_B10"
+    acquired = str(attributes["DATE_ACQUIRED"])
+    if attributes.get("SCENE_CENTER_TIME"):
+        acquired += "T" + str(attributes["SCENE_CENTER_TIME"])
+    return SpectralProcessing(
+        sensor=f"{attributes['SPACECRAFT_ID']} {attributes['SENSOR_ID']}",
+        source_product=contents["LANDSAT_PRODUCT_ID"],
+        acquisition_time=acquired,
+        processing_version=str(
+            metadata.get("LEVEL2_PROCESSING_RECORD", {}).get("PROCESSING_SOFTWARE_VERSION")
+            or "Collection 2"
+        ),
+        output_quantity=_QUANTITIES[band],
+        bands=(_spectral_band(band, sources[band]),),
+        stages=(
+            SpectralStage(
+                name="calibration",
+                status="not_applicable" if raw_qa else "applied",
+                basis="Provider bitfields are retained without radiometric scaling."
+                if raw_qa
+                else f"Decoded USGS Collection 2 Level-2 scale={record['calibration_scale']} and offset={record['calibration_offset']}; {_GUIDE}",
+            ),
+            SpectralStage(
+                name="quality_mask",
+                status="applied",
+                basis="Provider source masks and QA_PIXEL fill screening; quality flags remain available."
+                if raw_qa
+                else "Provider source masks, QA_PIXEL cloud/shadow/snow policy and QA_RADSAT band/terrain policy; optical aerosol screening only when its asset exists; ST_B10 also requires ST_QA. Exact policy is retained in contract parameters.",
+            ),
+            SpectralStage(
+                name="alignment",
+                status="provider_applied",
+                basis="All resolved assets must match the delivered 30 metre grid; no local resampling. Thermal 30 metre delivery retains 100 metre native sensor support where declared.",
+            ),
+            SpectralStage(
+                name="atmospheric_correction",
+                status="provider_applied" if retrieved else "not_applicable",
+                basis="USGS Collection 2 Level-2 LaSRC surface-reflectance retrieval."
+                if reflectance
+                else "USGS Collection 2 Level-2 surface-temperature retrieval using atmospheric and emissivity inputs."
+                if band == "ST_B10"
+                else "This product is a retained QA flag or retrieval component; no additional surface correction is claimed.",
+            ),
+            SpectralStage(
+                name="terrain_illumination_correction",
+                status="not_applied" if reflectance else "not_applicable",
+                basis="No local terrain-illumination correction; geometric terrain correction and terrain-occlusion QA do not establish a radiometric slope correction.",
+            ),
+            SpectralStage(
+                name="emissivity_retrieval",
+                status="provider_applied"
+                if band in {"ST_B10", "ST_EMIS", "ST_EMSD"}
+                else "not_applicable",
+                basis="USGS retrieval uses ASTER GED emissivity adjusted for vegetation; no local temperature-emissivity separation or multispectral mineral-emissivity retrieval."
+                if band in {"ST_B10", "ST_EMIS", "ST_EMSD"}
+                else "No emissivity retrieval is performed for this quantity.",
+            ),
+        ),
+        method="USGS Collection 2 Level-2 provider decoding and band-specific QA on the delivered grid",
+        formula=None
+        if raw_qa
+        else f"physical = DN * {record['calibration_scale']} + {record['calibration_offset']}",
+        limitations=(
+            record["support_basis"],
+            "Surface temperature and the single supplied emissivity field are not multispectral mineral-emissivity evidence; atmospheric and emissivity dependencies are not independent observations.",
+            "Recorded calibration and QA do not establish mineral identity or independent scientific validation.",
+        ),
+    )
+
+
 def _write_asset(
     staging, band, dataset, qa, saturation, aerosol, temperature_qa, calibration, policy
 ):
     thermal = band.startswith("ST_")
     raw_qa = band in _QA_KEYS
-    native_resolution = (
-        100
-        if band in {"ST_B10", "ST_TRAD", "ST_EMIS", "ST_EMSD"}
-        else 30
-        if not thermal or band == "ST_CDIST"
-        else None
-    )
+    native_resolution = _native_resolution(band)
     unit = (
         "bitfield"
         if raw_qa
@@ -568,6 +702,8 @@ def load_scene(directory: Path, *, expected_fingerprint=None) -> LandsatScene:
     bound = {key: value for key, value in manifest.items() if key != "generation_sha256"}
     if manifest.get("generation_sha256") != sha256_value(bound):
         raise ValueError("normalized Landsat manifest integrity differs")
+    if manifest.get("fingerprint") != sha256_value(manifest["dependency"]):
+        raise ValueError("normalized Landsat dependencies do not match their fingerprint")
     if expected_fingerprint is not None and manifest.get("fingerprint") != expected_fingerprint:
         raise ValueError("normalized Landsat dependencies changed")
     if not manifest.get("products"):
@@ -577,7 +713,9 @@ def load_scene(directory: Path, *, expected_fingerprint=None) -> LandsatScene:
         *(record["file"] for record in manifest["products"].values()),
     }:
         raise ValueError("normalized Landsat scene contains unrelated files")
-    for record in manifest["products"].values():
+    for band, record in manifest["products"].items():
+        if band not in _QUANTITIES:
+            raise ValueError(f"unsupported normalized Landsat band: {band}")
         name = record["file"]
         if not re.fullmatch(r"[A-Z][A-Z0-9_]*\.tif", name) or has_symlink_component(
             directory / name
@@ -586,11 +724,47 @@ def load_scene(directory: Path, *, expected_fingerprint=None) -> LandsatScene:
         path = directory / name
         if sha256_file(path) != record["sha256"] or not is_cog(path):
             raise ValueError("normalized Landsat payload integrity differs")
-        ScientificDatasetContract.model_validate_json(json.dumps(record["scientific_contract"]))
+        contract = ScientificDatasetContract.model_validate_json(
+            json.dumps(record["scientific_contract"])
+        )
+        expected_band = _spectral_band(band, manifest["dependency"]["sources"][band])
+        processing = require_spectral_processing(
+            contract,
+            output_quantities=(_QUANTITIES[band],),
+            calibrated=band not in _QA_KEYS,
+            screened=True,
+            support=expected_band.role == "science",
+        )
+        contract.require_spatial(
+            horizontal=True, support=expected_band.native_resolution_m is not None
+        )
+        if (
+            processing.bands != (expected_band,)
+            or processing.source_product != manifest["product_id"]
+        ):
+            raise ValueError("Landsat spectral declaration conflicts with the source band identity")
+        if record["native_resolution_m"] != expected_band.native_resolution_m:
+            raise ValueError("Landsat spectral support conflicts with native resolution")
+        with rasterio.open(path) as raster:
+            grid = _grid(raster)
+        _metadata_grid(manifest["metadata"], grid)
+        expected_contract = _scientific_contract(
+            band,
+            record,
+            manifest["products"],
+            metadata=manifest["metadata"],
+            grid=grid,
+            dependency=manifest["dependency"],
+            fingerprint=manifest["fingerprint"],
+        )
+        if contract.model_dump(mode="json") != expected_contract:
+            raise ValueError(
+                "normalized Landsat scientific contract conflicts with recorded processing"
+            )
     return LandsatScene(directory, manifest)
 
 
-def _scientific_contract(band, record, products, *, product_id, grid, dependency, fingerprint):
+def _scientific_contract(band, record, products, *, metadata, grid, dependency, fingerprint):
     uncertainty = UncertaintyDeclaration()
     if band == "ST_B10":
         uncertainty = UncertaintyDeclaration(
@@ -611,8 +785,9 @@ def _scientific_contract(band, record, products, *, product_id, grid, dependency
         record["calibration_scale"],
         record["calibration_offset"],
     )
+    product_id = metadata["PRODUCT_CONTENTS"]["LANDSAT_PRODUCT_ID"]
     acquisition = "_".join([product_id[:4], *product_id.split("_")[2:4]])
-    return ScientificDatasetContract(
+    contract = ScientificDatasetContract(
         family="landsat_collection2_l2",
         representation="raster",
         evidence_kind="derived",
@@ -678,6 +853,10 @@ def _scientific_contract(band, record, products, *, product_id, grid, dependency
             parameters_json=canonical_parameters(dependency["parameters"]),
             normalization_dependency_sha256=fingerprint,
         ),
+    )
+    return bind_spectral_processing(
+        contract,
+        _spectral_processing(band, record, metadata=metadata, sources=dependency["sources"]),
     ).model_dump(mode="json")
 
 
@@ -711,9 +890,9 @@ def normalize_scene(
         Path(write_cog.__code__.co_filename),
         Path(sha256_value.__code__.co_filename),
         Path(find_sidecars.__code__.co_filename),
+        Path(bind_spectral_processing.__code__.co_filename),
     ]
     code_files.append(Path(__file__).parents[1] / "datasets" / "scientific_contract.py")
-    code_files.append(Path(satellite_catalog.__file__))
     software = {
         name: version(name)
         for name in ("mining-pipeline", "numpy", "rasterio", "pyproj", "pydantic")
@@ -795,39 +974,11 @@ def normalize_scene(
                 band,
                 record,
                 products,
-                product_id=product_id,
+                metadata=metadata,
                 grid=grid,
                 dependency=dependency,
                 fingerprint=fingerprint,
             )
-            if band.startswith("SR_B") or band == "ST_B10":
-                contract = ScientificDatasetContract.model_validate_json(
-                    json.dumps(record["scientific_contract"])
-                )
-                attributes = _group(metadata, "IMAGE_ATTRIBUTES")
-                source = satellite_catalog.SatelliteSourceDescriptor(
-                    sensor=attributes["SPACECRAFT_ID"],
-                    product=f"C2_{level}",
-                    provider="USGS",
-                    platform=attributes["SPACECRAFT_ID"],
-                    product_version="Collection 2",
-                    acquisition_id=contract.acquisition_ids[0],
-                    acquired_on=date.fromisoformat(attributes["DATE_ACQUIRED"]),
-                    contract_source_id=contract.provenance.source_id,
-                    metadata_component="metadata",
-                    channels=(satellite_catalog.ChannelBinding(channel=band, quantity=band),),
-                )
-                request = satellite_catalog.RoutingRequest(
-                    channels=(band,),
-                    quantities=(satellite_catalog.QuantityRequirement(name=band, calibrated=True),),
-                    horizontal=True,
-                    support=True,
-                    validity_mask=True,
-                )
-                record["satellite_source"] = source.model_dump(mode="json")
-                record["scientific_routing"] = satellite_catalog.route_dataset(
-                    contract, source, request
-                ).model_dump(mode="json")
         science_valid = sum(
             item["valid_pixels"]
             for band, item in products.items()
@@ -860,7 +1011,7 @@ def normalize_scene(
                 "grid_resolution_m": [30, 30],
                 "thermal_support_resolution_m": 100,
             },
-            "references": [_GUIDE, _TERMS],
+            "references": [_GUIDE, _TERMS, _BAND_REFERENCE],
             "terms": {
                 "provider": "USGS",
                 "license": "public domain USGS Landsat data",

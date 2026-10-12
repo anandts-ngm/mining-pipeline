@@ -249,7 +249,7 @@ def test_base_model_caveat_reports_only_executed_validation(gap_model):
 
 @pytest.fixture(scope="module")
 def gap_pages(gap_model):
-    from mining_pipeline.products import magnetic_atlas_qc as qc
+    from mining_pipeline.products import inversion_figures as qc
 
     empty = gpd.GeoDataFrame(geometry=[], crs=32649)  # ty: ignore[no-matching-overload]
     return qc.geomodel_pages(
@@ -286,7 +286,7 @@ def test_geological_sections_do_not_restore_solver_filled_ground(gap_pages):
 
 
 def test_geological_pages_use_the_delivered_model_caveat_and_vertical_datum(gap_model):
-    from mining_pipeline.products import magnetic_atlas_qc as qc
+    from mining_pipeline.products import inversion_figures as qc
 
     model = dataclasses.replace(
         gap_model,

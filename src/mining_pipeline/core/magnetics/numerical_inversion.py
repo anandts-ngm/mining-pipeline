@@ -4,29 +4,17 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from dataclasses import dataclass
 from importlib.metadata import version as package_version
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
 from mining_pipeline.core.magnetics import cache, units
 from mining_pipeline.core.magnetics import constraints as constraint_models
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
-from mining_pipeline.core.magnetics.depth_of_investigation import (
-    _doi_reference as _doi_reference,
-)
-from mining_pipeline.core.magnetics.depth_of_investigation import (
-    _doi_smooth_run as _doi_smooth_run,
-)
-from mining_pipeline.core.magnetics.depth_of_investigation import (
-    depth_of_investigation_index as depth_of_investigation_index,
-)
-from mining_pipeline.core.magnetics.depth_of_investigation import (
-    doi_depth_summary as doi_depth_summary,
-)
-from mining_pipeline.core.magnetics.depth_of_investigation import (
-    estimate_scalar_doi,
-)
+from mining_pipeline.core.magnetics.depth_of_investigation import estimate_scalar_doi
 from mining_pipeline.core.magnetics.field_basis import uniform_grid_field
 from mining_pipeline.core.magnetics.model_quality import fit_quality
 from mining_pipeline.core.magnetics.response_validation import (
@@ -35,26 +23,69 @@ from mining_pipeline.core.magnetics.response_validation import (
     write_response_validation,
 )
 from mining_pipeline.core.magnetics.solvers import (
-    _history as _history,
+    _irls_iterations,
+    _iterations,
+    _scalar_inversion,
+    _vector_inversion,
 )
-from mining_pipeline.core.magnetics.solvers import (
-    _irls_iterations as _irls_iterations,
-)
-from mining_pipeline.core.magnetics.solvers import (
-    _iterations as _iterations,
-)
-from mining_pipeline.core.magnetics.solvers import (
-    _optimizer_diagnostics as _optimizer_diagnostics,
-)
-from mining_pipeline.core.magnetics.solvers import (
-    _scalar_inversion as _scalar_inversion,
-)
-from mining_pipeline.core.magnetics.solvers import (
-    _survey as _survey,
-)
-from mining_pipeline.core.magnetics.solvers import (
-    _vector_inversion as _vector_inversion,
-)
+
+
+@dataclass(frozen=True)
+class _FitDelivery:
+    """What every model of one scope shares when its fit is written out and checked."""
+
+    mesh: Any
+    active: Any
+    frame: Any
+    prepared: dict
+    cell: float
+    prepared_hash: str
+    settings: CampaignSettings
+    scope_dir: Path
+    scope: str
+
+    def deliver(self, kind, model, predicted, model_path, outputs, response_validation):
+        """Write the residuals, check the original response when enabled, return RMSE and nRMS.
+
+        ``kind`` is ``scalar`` or ``mvi``; ``outputs`` and ``response_validation`` collect the
+        written files and the validation record in the order the scope reports them.
+        """
+
+        label = "Scalar" if kind == "scalar" else "MVI"
+        prepared = self.prepared
+        residual_path = _write_residuals(
+            self.frame,
+            prepared["indices"],
+            prepared["observed"],
+            predicted,
+            self.scope_dir / f"{self.scope}_{label}_Data_Residuals_v01.parquet",
+            prepared=prepared,
+        )
+        outputs.extend((model_path, residual_path))
+        if self.settings.inversion_validate_original_response:
+            checked = validate_original_response(
+                self.mesh,
+                self.active,
+                model,
+                self.frame,
+                prepared,
+                model_type="scalar" if kind == "scalar" else "vector",
+                batch_size=self.settings.inversion_validation_batch_size,
+                centroid_predicted=predicted,
+                cell_size_m=self.cell,
+                numba_threads=self.settings.inversion_numba_threads,
+            )
+            checked_paths, response_validation[kind] = write_response_validation(
+                checked,
+                self.scope_dir / f"{self.scope}_{label}",
+                model_path=model_path,
+                prepared_sha256=self.prepared_hash,
+            )
+            outputs.extend(checked_paths)
+        misfit = prepared["observed"] - predicted
+        rmse = float(np.sqrt(np.mean(np.square(misfit))))
+        nrms = float(np.sqrt(np.mean(np.square(misfit / prepared["uncertainty"]))))
+        return rmse, nrms
 
 
 def run_inversions(
@@ -196,43 +227,12 @@ def run_inversions(
             scope_dir / f"{scope}_Scalar_Susceptibility_Model_v01.vtu",
             settings.target_epsg,
         )
-        residual_path = _write_residuals(
-            frame,
-            prepared["indices"],
-            prepared["observed"],
-            scalar_predicted,
-            scope_dir / f"{scope}_Scalar_Data_Residuals_v01.parquet",
-            prepared=prepared,
+        response_validation: dict[str, object] = {}
+        fit = _FitDelivery(
+            mesh, active, frame, prepared, cell, prepared_hash, settings, scope_dir, scope
         )
-        outputs.extend((scalar_path, residual_path))
-        response_validation = {}
-        if settings.inversion_validate_original_response:
-            checked = validate_original_response(
-                mesh,
-                active,
-                scalar_model,
-                frame,
-                prepared,
-                model_type="scalar",
-                batch_size=settings.inversion_validation_batch_size,
-                centroid_predicted=scalar_predicted,
-                cell_size_m=cell,
-                numba_threads=settings.inversion_numba_threads,
-            )
-            checked_paths, response_validation["scalar"] = write_response_validation(
-                checked,
-                scope_dir / f"{scope}_Scalar",
-                model_path=scalar_path,
-                prepared_sha256=prepared_hash,
-            )
-            outputs.extend(checked_paths)
-        scalar_rmse = float(np.sqrt(np.mean(np.square(prepared["observed"] - scalar_predicted))))
-        scalar_nrms = float(
-            np.sqrt(
-                np.mean(
-                    np.square((prepared["observed"] - scalar_predicted) / prepared["uncertainty"])
-                )
-            )
+        scalar_rmse, scalar_nrms = fit.deliver(
+            "scalar", scalar_model, scalar_predicted, scalar_path, outputs, response_validation
         )
         metrics[f"{scope}_scalar_rmse_nt"] = scalar_rmse
         metrics[f"{scope}_scalar_normalized_rmse"] = scalar_nrms
@@ -288,48 +288,10 @@ def run_inversions(
                 scope_dir / f"{scope}_MVI_Sparse_Spherical_Model_v01.vtu",
                 settings.target_epsg,
             )
-            vector_residual = _write_residuals(
-                frame,
-                prepared["indices"],
-                prepared["observed"],
-                vector_predicted,
-                scope_dir / f"{scope}_MVI_Data_Residuals_v01.parquet",
-                prepared=prepared,
-            )
-            outputs.extend((vector_path, vector_residual))
-            if settings.inversion_validate_original_response:
-                checked = validate_original_response(
-                    mesh,
-                    active,
-                    vector,
-                    frame,
-                    prepared,
-                    model_type="vector",
-                    batch_size=settings.inversion_validation_batch_size,
-                    centroid_predicted=vector_predicted,
-                    cell_size_m=cell,
-                    numba_threads=settings.inversion_numba_threads,
-                )
-                checked_paths, response_validation["mvi"] = write_response_validation(
-                    checked,
-                    scope_dir / f"{scope}_MVI",
-                    model_path=vector_path,
-                    prepared_sha256=prepared_hash,
-                )
-                outputs.extend(checked_paths)
-            vector_rmse = float(
-                np.sqrt(np.mean(np.square(prepared["observed"] - vector_predicted)))
+            vector_rmse, vector_nrms = fit.deliver(
+                "mvi", vector, vector_predicted, vector_path, outputs, response_validation
             )
             metrics[f"{scope}_mvi_rmse_nt"] = vector_rmse
-            vector_nrms = float(
-                np.sqrt(
-                    np.mean(
-                        np.square(
-                            (prepared["observed"] - vector_predicted) / prepared["uncertainty"]
-                        )
-                    )
-                )
-            )
             metrics[f"{scope}_mvi_normalized_rmse"] = vector_nrms
         inducing_field = (
             float(prepared["amplitude"]),

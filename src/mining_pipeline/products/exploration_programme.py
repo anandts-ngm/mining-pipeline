@@ -7,7 +7,6 @@ import json
 
 import geopandas as gpd
 import numpy as np
-import pandas as pd
 
 from mining_pipeline.core.magnetics import bodies
 from mining_pipeline.products import qgis_project
@@ -87,8 +86,7 @@ def write_programme(
 
     add_group(output / "Drill_Programme.qgz", output / "Trench_Programme.qgz")
     if render:
-        images = _maps(output, holes, trenches, evidence, volumes, terrain, boundary)
-        _report(output, holes, trenches, evidence, metadata, images)
+        _maps(output, holes, trenches, evidence, volumes, terrain, boundary)
     columns = [
         "drill_hole_id",
         "stage",
@@ -122,11 +120,11 @@ def write_programme(
     document = f"""<!doctype html><html lang="en"><meta charset="utf-8"><title>{html.escape(metadata["project"])}</title>
 <style>body{{font:16px/1.5 system-ui;color:#213142;max-width:1300px;margin:35px auto;padding:0 20px}}h1,h2{{color:#123b57}}table{{border-collapse:collapse;font-size:13px;width:100%}}th,td{{padding:8px;border-bottom:1px solid #ccd7df;text-align:left}}th{{background:#eaf1f6}}img{{max-width:100%}}a{{color:#0064aa}}</style>
 <h1>{html.escape(metadata["project"])}</h1><p>{metadata["initial_metres"]:.0f} m initial drilling; {metadata["reserve_metres"]:.0f} m reserves. {len(trenches)} trench lines, {trenches.length_m.sum():.0f} m in total.</p>
-<p><a href="Drill_Programme_3D.html">Interactive 3D</a> | <a href="Drill_Programme.qgz">QGIS</a> | <a href="Drill_Programme.pdf">PDF report</a> | <a href="Drill_Collars.csv">Drill schedule</a> | <a href="Trench_Schedule.csv">Trench schedule</a></p>
+<p><a href="Drill_Programme_3D.html">Interactive 3D</a> | <a href="Drill_Programme.qgz">QGIS</a> | <a href="Drill_Collars.csv">Drill schedule</a> | <a href="Trench_Schedule.csv">Trench schedule</a></p>
 {committed}<img src="Programme_Overview.png" alt="Trench and drill locations"><h2>Ranked drill holes</h2>{holes[columns].round(1).to_html(index=False, border=0)}
 <h2>Exploration trenches</h2><p>{html.escape(_trench_status(metadata, trenches))}</p>{trenches[trench_columns].round(1).to_html(index=False, border=0)}
 <p>Coordinates: EPSG:{metadata["epsg"]}. Grid azimuth clockwise from north; negative drill dip below horizontal. Hole length is downhole. Excavation depth remains unknown where cover has not been measured.</p>
-<h2>Evidence and sensitivity</h2><p>{html.escape(metadata["score"])}</p><p>Historical measurements and pXRF screening inform target ranking. Modelled intersections do not predict grades. Detailed comparisons: Historical_Evidence.csv, Ranking_Sensitivity.csv and Intersection_Scenarios.csv.</p></html>"""
+<h2>Evidence and sensitivity</h2><p>{html.escape(metadata["score"])}</p><p>Historical measurements and pXRF screening inform target ranking. Modelled intersections do not predict grades. Detailed comparisons: Historical_Evidence.csv, Ranking_Sensitivity.csv and Intersection_Scenarios.csv.</p>{"".join(f"<p>{html.escape(line)}</p>" for line in metadata.get("qualifications", []))}</html>"""
     (output / "Drill_Programme.html").write_text(document, encoding="utf8")
     (output / "Exploration_Programme.json").write_text(
         json.dumps(
@@ -143,7 +141,8 @@ def write_programme(
                 "excavation_depth_measured": False,
                 "historical_located_holes": len(evidence.collars),
                 "historical_element_records": len(evidence.historical),
-                "surface_rendering": "Native mesh contours with target-cell boundary fallback; planning uses original cells",
+                "surface_rendering": "Support-constrained model contours; adaptive voxel displays use a shared conforming lattice; target-support boundary fallback is identified explicitly; planning uses original cells",
+                "qualifications": list(metadata.get("qualifications", [])),
                 "live_ai_provider_used": False,
                 "external_delivery_used": False,
             },
@@ -382,216 +381,3 @@ def _trench_maps(output, trenches, evidence, anomalous):
         plt.close(fig)
         images[trench.trench_id] = filename
     return images
-
-
-def _report(output, holes, trenches, evidence, metadata, images):
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4, landscape
-    from reportlab.lib.styles import getSampleStyleSheet
-    from reportlab.platypus import (
-        Image,
-        PageBreak,
-        Paragraph,
-        SimpleDocTemplate,
-        Spacer,
-        Table,
-        TableStyle,
-    )
-
-    styles = getSampleStyleSheet()
-    styles["BodyText"].fontSize = 9
-    styles["BodyText"].leading = 13
-    story: list = []
-
-    def para(text, style="BodyText"):
-        story.append(Paragraph(html.escape(str(text)), styles[style]))
-        story.append(Spacer(1, 7))
-
-    def table(data, widths=None):
-        t = Table(
-            [[Paragraph(html.escape(str(x)), styles["BodyText"]) for x in row] for row in data],
-            colWidths=widths,
-            repeatRows=1,
-        )
-        t.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eaf1f6")),
-                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                    ("LINEBELOW", (0, 0), (-1, -1), 0.4, colors.HexColor("#ccd7df")),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-                ]
-            )
-        )
-        story.append(t)
-
-    para(metadata["project"], "Title")
-    para(
-        f"{int((holes.stage == 'INITIAL').sum())} initial holes: {metadata['initial_metres']:.0f} m. {int((holes.stage == 'RESERVE').sum())} reserves: {metadata['reserve_metres']:.0f} m. {len(trenches)} exploration trench lines: {trenches.length_m.sum():.0f} m."
-    )
-    story.append(Image(str(output / images["overview"]), width=550, height=412))
-    story.append(PageBreak())
-    para("Drill schedule", "Heading1")
-    if metadata.get("committed_hole_ids"):
-        para(
-            f"Committed drilling: {', '.join(metadata['committed_hole_ids'])}. "
-            "The recorded design is preserved in Committed_Drill_Collars.csv. "
-            "The rankings and metre totals here cover remaining proposals."
-        )
-    table(
-        [["Hole", "Stage", "Easting", "Northing", "Grid az.", "Dip", "Length m", "Vertical m"]]
-        + [
-            [
-                r.drill_hole_id,
-                r.stage,
-                f"{r.easting:.0f}",
-                f"{r.northing:.0f}",
-                f"{r.azimuth_deg:.0f}",
-                f"{r.dip_deg:.0f}",
-                f"{r.planned_depth_m:.0f}",
-                f"{r.vertical_drop_m:.0f}",
-            ]
-            for r in holes.itertuples()
-        ]
-    )
-    para(
-        f"EPSG:{metadata['epsg']}. Bearings are clockwise from grid north; dip is negative below horizontal. Drill_Collars.csv also includes true bearings and latitude/longitude. Model intersections are downhole lengths, not true geological widths."
-    )
-    para("What the designs test", "Heading2")
-    para(
-        "Trenches test shallow continuity across surface geochemical anomalies. The drill holes test supported geophysical responses at depth, with historical and surface chemistry influencing priority. Inspect trenches and channel assays before committing linked drill alternatives."
-    )
-    para("Depth and material forecasts", "Heading2")
-    para(
-        "Hole completion depths include a tail beyond the primary model interval. Exact grades are not forecast. Nearby historical measurements are analogues whose collar positions and missing downhole surveys limit spatial transfer. The physical cause of an IP or magnetic response remains a geological question."
-    )
-    for hole in holes.itertuples():
-        story.append(PageBreak())
-        para(
-            f"{hole.drill_hole_id} | {hole.stage.title()} | {hole.planned_depth_m:.0f} m",
-            "Heading1",
-        )
-        para(hole.expected_test)
-        para(
-            f"E {hole.easting:.0f}, N {hole.northing:.0f}; RL {hole.rl_m:.1f} m. Grid bearing {hole.azimuth_deg:.1f}; true bearing {hole.azimuth_true_deg:.1f}; dip {hole.dip_deg:.1f}. Rig: {hole.rig}, {hole.core_size}."
-        )
-        para(
-            f"Primary model interval {hole.target_intercept_from_m:.0f}-{hole.target_intercept_to_m:.0f} m downhole. {hole.inclination_basis}. Surface anomaly elements: {hole.surface_anomaly_elements or 'none within the local radius'}. Nearby historical holes: {hole.nearby_historical_holes or 'none within the local radius'}."
-        )
-        prognosis_path = output / "Model_Prognosis.csv"
-        if prognosis_path.exists():
-            forecast = pd.read_csv(prognosis_path)
-            forecast = forecast[
-                (forecast.drill_hole_id == hole.drill_hole_id)
-                & (forecast.source_model == hole.source_model)
-            ]
-            labels = {
-                "chargeability_mv_v": "Chargeability (mV/V)",
-                "chargeability_sparse_mv_v": "Sparse chargeability (mV/V)",
-                "resistivity_ohm_m": "Resistivity (ohm m)",
-            }
-            numbers = [
-                f"{labels.get(str(r.quantity), str(r.quantity).replace('_', ' '))}: median {r.median:.3g}, range {r.minimum:.3g}-{r.maximum:.3g}"
-                for r in forecast.itertuples()
-            ]
-            para("Modelled primary interval: " + "; ".join(numbers))
-        story.append(Image(str(output / images[hole.drill_hole_id]), width=730, height=304))
-        para(
-            f"Collar/bearing/dip checks intersected the primary target in {hole.perturbation_hits}/{hole.perturbation_cases} scenarios. Threshold and elevation scenarios are in Intersection_Scenarios.csv; this is sensitivity testing, not a discovery probability."
-        )
-        if len(evidence.historical):
-            h = evidence.historical[
-                np.hypot(
-                    evidence.historical.easting - hole.aim_easting,
-                    evidence.historical.northing - hole.aim_northing,
-                )
-                <= evidence.history_radius_m
-            ]
-            rows = []
-            for (hid, element, method), part in h.groupby(["hole_id", "element", "method"]):
-                peak = part.loc[part.value_ppm.idxmax()]
-                rows.append(
-                    [hid, element, method, f"{peak.value_ppm:g}", f"{peak.from_m:g}-{peak.to_m:g}"]
-                )
-            if rows:
-                story.append(PageBreak())
-                para(hole.drill_hole_id + " | nearby recorded assays", "Heading1")
-                para(
-                    "Recorded maxima by hole, element and analytical method. Units converted to ppm; these are measured historical values, not predicted grades in the proposed hole. Full intervals, transcription status and quality weights are in Historical_Evidence.csv."
-                )
-                table(
-                    [["Historical hole", "Element", "Method", "Peak ppm", "Recorded depth m"]]
-                    + rows
-                )
-    story.append(PageBreak())
-    para("Trench schedule", "Heading1")
-    para(_trench_status(metadata, trenches))
-    table(
-        [["Line", "Start E / N", "End E / N", "Length m", "Bearing", "Elements"]]
-        + [
-            [
-                r.trench_id,
-                f"{r.start_easting:.1f} / {r.start_northing:.1f}",
-                f"{r.end_easting:.1f} / {r.end_northing:.1f}",
-                f"{r.length_m:.0f}",
-                f"{r.azimuth_deg:.0f}",
-                r.elements,
-            ]
-            for r in trenches.itertuples()
-        ]
-    )
-    spacing = metadata["input_spec"].get("trenching", {})
-    para(
-        "Trench depth is not determined by the geophysical cell size. Where cover depth is unknown, use a pilot exposure to establish bedrock and excavation conditions. The schedule leaves depth, width and volume empty unless supplied as explicit design assumptions. "
-        f"Channel interval: {spacing.get('sampling_interval_m', 2):g} m design spacing, shortened at geological contacts; set-out stations: {spacing.get('station_interval_m', 10):g} m."
-    )
-    for trench in trenches.itertuples():
-        story.append(PageBreak())
-        para(trench.trench_id + " | trench plan and ground profile", "Heading1")
-        para(
-            f"Start E {trench.start_easting:.1f}, N {trench.start_northing:.1f}; end E {trench.end_easting:.1f}, N {trench.end_northing:.1f}. Length {trench.length_m:.0f} m; grid bearing {trench.azimuth_deg:.1f} degrees."
-        )
-        para(
-            f"{trench.orientation_basis}. Target elements: {trench.elements}. {trench.samples_within_25m} anomaly stations within 25 m of the line. {trench.expected_test}."
-        )
-        para(
-            f"Shallow model test range: 0-{trench.shallow_model_depth_m:g} m below DEM. IP target footprint covers {trench.ip_target_fraction:.0%} of line stations; magnetic target footprint {trench.magnetic_target_fraction:.0%}. Contributions: IP {trench.ip_contribution:.2f}, magnetics {trench.magnetic_contribution:.2f}. Models: {trench.geophysical_models or 'no shallow target response under this line'}. This depth range is model context, not an excavation depth."
-        )
-        story.append(Image(str(output / images[trench.trench_id]), width=730, height=243))
-        para(
-            f"Maximum sampled surface slope {trench.maximum_slope_deg:.1f} degrees. {trench.depth_basis}. Set-out stations are provided in Exploration_Programme.gpkg; channel sampling follows actual rock exposures and contacts."
-        )
-    story.append(PageBreak())
-    para("Ranking and model support", "Heading1")
-    para(metadata["score"])
-    para(
-        "IP uses DC and conditional IP depth-of-investigation filters and acquisition proximity. Magnetic scalar and vector alternatives count as one family. MVI has no vector DOI estimate. Broad full-model shells remain available for interpretation; the supported contours show the subset used for planning."
-    )
-    para(
-        "The historical register has no downhole surveys. Source-transcription checks are retained; historical values receive conservative quality weights. The magnetic vertical reference is aligned using the existing empirical offset. Surface terrain is the existing ALOS DEM, with drone imagery as a drape where available."
-    )
-    para(
-        metadata["input_spec"].get(
-            "processing_summary",
-            "Source processing is reused; only evidence integration, targeting and presentation are recalculated.",
-        )
-        + " Ranking_Sensitivity.csv reports leave-one-family-out ranks among searched candidates. Refining a display mesh does not improve the underlying measurement resolution."
-    )
-    para(
-        "Method references: CIM Mineral Exploration Best Practice Guidelines (2018); Seequent Leapfrog Geo drillhole planning and model evaluations. All source paths and hashes are recorded in Drill_Programme.json."
-    )
-
-    def footer(canvas, doc):
-        canvas.setFont("Helvetica", 8)
-        canvas.setFillColor(colors.HexColor("#526777"))
-        canvas.drawString(36, 20, metadata["project"])
-        canvas.drawRightString(805, 20, str(doc.page))
-
-    SimpleDocTemplate(
-        str(output / "Drill_Programme.pdf"),
-        pagesize=landscape(A4),
-        rightMargin=36,
-        leftMargin=36,
-        topMargin=30,
-        bottomMargin=34,
-    ).build(story, onFirstPage=footer, onLaterPages=footer)

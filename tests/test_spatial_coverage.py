@@ -6,7 +6,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-import rasterio
 from affine import Affine
 from pyproj import Transformer
 from shapely.geometry import Point, Polygon, box
@@ -18,21 +17,21 @@ from mining_pipeline.core.spatial.coverage import (
     coverage_index,
     raster_coverage,
 )
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def _write_raster(path: Path, transform: Affine, *, epsg: int | None = 32649) -> Path:
-    with rasterio.open(
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
         width=10,
         height=20,
         count=1,
         dtype="uint8",
         crs=f"EPSG:{epsg}" if epsg is not None else None,
         transform=transform,
-    ) as dataset:
-        dataset.write(np.ones((20, 10), dtype="uint8"), 1)
+        values=np.ones((20, 10), dtype="uint8"),
+        indexes=1,
+    )
     return path
 
 

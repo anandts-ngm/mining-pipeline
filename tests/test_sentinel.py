@@ -2,78 +2,15 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile
 
 import geopandas as gpd
-import numpy as np
 import pytest
 import rasterio
-from rasterio.transform import from_origin
 from shapely.geometry import box
 
 from mining_pipeline.core.remote_sensing import sentinel
 from mining_pipeline.core.spatial import raster_writers
-
-
-def _write_band(path: Path, value: int, *, scl: bool = False) -> Path:
-    data = np.full((12, 12), value, dtype="uint16" if not scl else "uint8")
-    if scl:
-        data[3, 3] = 9
-    with rasterio.open(
-        path,
-        "w",
-        driver="GTiff",
-        width=12,
-        height=12,
-        count=1,
-        dtype=data.dtype,
-        crs="EPSG:32647",
-        transform=from_origin(300000, 5100000, 10, 10),
-        nodata=0,
-    ) as dataset:
-        dataset.write(data, 1)
-    return path
-
-
-def _safe_zip(tmp_path: Path, *, omit: str | None = None) -> Path:
-    archive = tmp_path / "synthetic.SAFE.zip"
-    values = {
-        "B02": 2000,
-        "B03": 2500,
-        "B04": 2000,
-        "B05": 2400,
-        "B06": 2600,
-        "B07": 2800,
-        "B08": 4000,
-        "B8A": 3600,
-        "B11": 3000,
-        "B12": 2500,
-        "SCL": 4,
-    }
-    metadata = """<?xml version="1.0" encoding="UTF-8"?>
-    <Level2A_User_Product>
-      <BOA_QUANTIFICATION_VALUE>10000</BOA_QUANTIFICATION_VALUE>
-      <BOA_ADD_OFFSET_VALUES_LIST>
-        {offsets}
-      </BOA_ADD_OFFSET_VALUES_LIST>
-    </Level2A_User_Product>
-    """.format(
-        offsets="\n".join(
-            f'<BOA_ADD_OFFSET band_id="{band_id}">-1000</BOA_ADD_OFFSET>' for band_id in range(13)
-        )
-    )
-    with ZipFile(archive, "w", ZIP_DEFLATED) as bundle:
-        bundle.writestr("SYNTHETIC.SAFE/MTD_MSIL2A.xml", metadata)
-        for band, value in values.items():
-            if band == omit:
-                continue
-            resolution = "10m" if band in {"B02", "B03", "B04", "B08"} else "20m"
-            source = _write_band(tmp_path / f"{band}.tif", value, scl=band == "SCL")
-            bundle.write(
-                source,
-                f"SYNTHETIC.SAFE/GRANULE/G/IMG_DATA/R{resolution}/SYN_{band}_{resolution}.tif",
-            )
-    return archive
+from tests.helpers.sentinel import _safe_zip
 
 
 def test_safe_archive_requires_every_band(tmp_path: Path) -> None:

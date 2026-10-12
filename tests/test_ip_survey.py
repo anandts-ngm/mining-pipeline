@@ -4,53 +4,15 @@ from __future__ import annotations
 
 import json
 import math
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.core import ip_survey
+from mining_pipeline.core.ip import survey as ip_survey
+from tests.helpers.ip import _write_line
 
 EPSG = 32649
-
-
-def _write_line(folder: Path, line_id: str = "ZN-T1", *, with_image: bool = True) -> Path:
-    """A delivery in the contractor's shape: readings, stations, topography, receiver file, image."""
-
-    folder.mkdir(parents=True, exist_ok=True)
-    stations = pd.DataFrame(
-        {
-            "Station": np.arange(-100.0, 401.0, 50.0),
-            "X": 600_000.0 + np.arange(-100.0, 401.0, 50.0),  # the line runs due east
-            "Y": 5_000_000.0 + np.zeros(11),
-            "Z": 1000.0 + np.arange(11) * 2.0,  # ground rises 2 m per station eastward
-        }
-    )
-    stations.to_excel(folder / f"{line_id}_point.xlsx", index=False)
-    rows = []
-    for level, depth in enumerate((12.5, 25.0, 37.5, 50.0), start=1):
-        for x in np.arange(-75.0 + 25.0 * level, 376.0 - 25.0 * level, 50.0):
-            ground = 1000.0 + (x + 100.0) / 50.0 * 2.0
-            rows.append(
-                {
-                    "X": x,
-                    "Y": round(ground - depth, 2),
-                    "Resistivity": 100.0 + 10.0 * level + x / 10.0,
-                    "Conductivity": 1.0 / (100.0 + 10.0 * level + x / 10.0),
-                    "I.P.": 2.0 + 0.5 * level,
-                }
-            )
-    pd.DataFrame(rows).to_excel(folder / f"{line_id}_data.xlsx", index=False)
-    (folder / f"{line_id}_topo.txt").write_text("#,X,Y,Z\n1,-100.00,1.00,1000\n", encoding="utf-8")
-    (folder / f"{line_id}.bin").write_bytes(
-        b"\x02\x00\x00\x80\x08 Elrec Pro \x00at 9/6/2026 8:49:51 PM\x00" + bytes(64)
-    )
-    if with_image:
-        from PIL import Image
-
-        Image.new("RGB", (40, 20), (200, 30, 30)).save(folder / f"{line_id}_res2d.jpg")
-    return folder
 
 
 def test_discovery_needs_the_reading_header_and_a_station_file(tmp_path):
@@ -169,47 +131,6 @@ def test_support_products_are_written_read_back_and_carried_by_atlas_and_project
         ip_survey.build_ip_line_support(tmp_path / "empty", out, data_prefix="X", target_epsg=EPSG)
         is None
     )
-
-    # The atlas gives the line its own pseudo-section sheet and draws it on the proposal sheet.
-    from affine import Affine
-
-    from mining_pipeline.products import magnetic_atlas
-
-    grid = np.ones((40, 60)) * 10.0
-    grid[10:30, 20:40] = 80.0
-    transform = Affine(25.0, 0.0, 599_300.0, 0.0, -25.0, 5_000_600.0)
-    lines = gpd.GeoDataFrame({"line_id": []}, geometry=[], crs=f"EPSG:{EPSG}")  # ty: ignore[no-matching-overload]
-    picks = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"anomaly_id": [], "pick_basis": []}, geometry=[], crs=f"EPSG:{EPSG}"
-    )
-    atlas, *side_reports = magnetic_atlas.write_anomaly_atlas(
-        out,
-        "XV_Test",
-        project_name="Test",
-        run_id="ip-test",
-        epsg=EPSG,
-        grids={"residual_tmi": grid},
-        transform=transform,
-        boundary=boundary,
-        lines=lines,
-        anomalies=picks,
-        status="PROVISIONAL_NON_SCORING",
-        stage="INTERPRETATION_READY",
-        grid_spacing_m=25.0,
-        ip_support=loaded,
-    )
-    data = atlas.read_bytes()
-    assert b"/Count 2" in data  # residual grid, anomaly table
-    # IP has a report of its own now, so the field atlas does not carry its sheets.
-    assert b"(Delivered IP inversion on line ZN-T1" not in data
-    ip_report = next(p for p in side_reports if p.name.endswith("_Phase11_IP_Report_v01.pdf"))
-    report = ip_report.read_bytes()
-    assert b"/Count 1" in report
-    assert (
-        b"(Delivered IP inversion on line ZN-T1 \\(contractor\\): resistivity and chargeability)"
-        in report
-    )
-    assert b"(log10 ohm-m)" in report and b"(mV/V)" in report
 
     # The QGIS project lists the three layers in their own group, read-only.
     from mining_pipeline.products import magnetics as magnetic_products

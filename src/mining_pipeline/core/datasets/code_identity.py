@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import ast
-import hashlib
 import heapq
-import json
 import tokenize
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+
+from mining_pipeline.core.datasets.fingerprints import sha256_bytes, sha256_json
 
 CODE_IDENTITY_ALGORITHM = "python-static-import-closure-v2"
 
@@ -83,16 +83,24 @@ def _literal_dynamic_imports(tree: ast.AST, package_name: str) -> set[str]:
     return modules
 
 
+def _source_tree(source: Path, trees: dict[Path, ast.Module]) -> ast.Module:
+    key = source.resolve()
+    if key not in trees:
+        with tokenize.open(source) as stream:
+            trees[key] = ast.parse(stream.read(), filename=str(source))
+    return trees[key]
+
+
 def _internal_imports(
     module: str,
     source: Path,
     *,
     package_name: str,
     package_root: Path,
+    trees: dict[Path, ast.Module],
 ) -> set[str]:
     try:
-        with tokenize.open(source) as stream:
-            tree = ast.parse(stream.read(), filename=str(source))
+        tree = _source_tree(source, trees)
     except (OSError, SyntaxError, UnicodeError) as exc:
         raise CodeIdentityError(f"cannot parse Python provenance source {source}: {exc}") from exc
 
@@ -119,7 +127,7 @@ def _internal_imports(
                 source_path = _module_path(
                     base, package_name=package_name, package_root=package_root
                 )
-                exports = _lazy_exports(source_path) if source_path else {}
+                exports = _lazy_exports(source_path, trees) if source_path else {}
                 if alias.name == "*":
                     modules.update(exports.values())
                     continue
@@ -141,14 +149,13 @@ def _internal_imports(
             qualified = ".".join((aliases[value.id], *reversed(parts)))
             base, _, name = qualified.rpartition(".")
             source_path = _module_path(base, package_name=package_name, package_root=package_root)
-            if source_path and name in (exports := _lazy_exports(source_path)):
+            if source_path and name in (exports := _lazy_exports(source_path, trees)):
                 modules.add(exports[name])
     return modules
 
 
-def _lazy_exports(source: Path) -> dict[str, str]:
-    with tokenize.open(source) as stream:
-        tree = ast.parse(stream.read(), filename=str(source))
+def _lazy_exports(source: Path, trees: dict[Path, ast.Module]) -> dict[str, str]:
+    tree = _source_tree(source, trees)
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(
             isinstance(target, ast.Name) and target.id == "_LAZY_EXPORTS" for target in node.targets
@@ -200,6 +207,9 @@ def static_dependency_records(
     heapq.heapify(queue)
     queued = set(seeds)
     visited: dict[str, Path] = {}
+    # The same module can supply imports and lazy exports many times. Reuse its parse only
+    # within this scan so edits between calls still change the dependency closure and digest.
+    trees: dict[Path, ast.Module] = {}
     while queue:
         module = heapq.heappop(queue)
         source = _module_path(module, package_name=package_name, package_root=root)
@@ -221,6 +231,7 @@ def static_dependency_records(
             source,
             package_name=package_name,
             package_root=root,
+            trees=trees,
         )
         discovered.update(_package_ancestors(module, package_name))
         for dependency in sorted(discovered):
@@ -238,7 +249,7 @@ def static_dependency_records(
             PythonSourceRecord(
                 module=module,
                 path=(Path(package_name) / source.relative_to(root)).as_posix(),
-                sha256=hashlib.sha256(payload).hexdigest(),
+                sha256=sha256_bytes(payload),
             )
         )
     return tuple(records)
@@ -264,5 +275,4 @@ def scoped_code_digest(
         "seeds": seeds,
         "sources": [record.as_dict() for record in records],
     }
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
+    return sha256_json(payload)

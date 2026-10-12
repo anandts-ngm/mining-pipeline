@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from mining_pipeline.products.color_ramps import stops
+from mining_pipeline.products.color_ramps import ROLES, stops, stretch_limits
 from mining_pipeline.products.qgis_project import (
     Point3DStyle,
     Polygon3DStyle,
@@ -100,8 +100,8 @@ def _ramp(name: str, minimum: float, maximum: float) -> tuple[tuple[float, str],
     return tuple((minimum + position * span, colour) for position, colour in stops(name))
 
 
-def _raster_range(path: Path) -> tuple[float, float] | None:
-    """Robust 2nd-98th percentile stretch, so one outlier cell cannot flatten the image."""
+def _raster_range(path: Path, ramp: str) -> tuple[float, float] | None:
+    """The shared display stretch for a raster drawn with ``ramp``; None leaves QGIS defaults."""
 
     import numpy as np
     import rasterio
@@ -118,12 +118,9 @@ def _raster_range(path: Path) -> tuple[float, float] | None:
         return None
     values = np.asarray(band.compressed(), dtype="float64")
     values = values[np.isfinite(values)]
-    if values.size < 16:
+    if values.size < 16 or values.min() == values.max():
         return None
-    low, high = (float(v) for v in np.percentile(values, (2, 98)))
-    if not (high > low):
-        return None
-    return low, high
+    return stretch_limits(values, "signed" if ramp == ROLES["signed"] else "magnitude")
 
 
 def _source_epsg(path: Path, layer: str | None, project_epsg: int) -> int | None:
@@ -237,7 +234,7 @@ def write_combined_project(
         # An RGB layer needs no stretch, so its data is never read. That matters: an orthomosaic
         # VRT can be a hundred gigapixels across tens of gigabytes on a slow disk, and computing
         # percentiles it will not use would dominate the cost of writing the project.
-        bounds = None if kind == "rgb" else _raster_range(Path(path))
+        bounds = None if kind == "rgb" else _raster_range(Path(path), ramp)
         if kind == "rgb":
             style = RasterStyle(kind="rgb", opacity=opacity)
         elif bounds is not None:

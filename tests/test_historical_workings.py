@@ -9,6 +9,8 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.drilling import historical_workings as hw
+from tests.helpers.historical import write_register_workbook
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 EPSG = 32649
 
@@ -81,211 +83,8 @@ def test_scene_assays_preserve_species_methods_blanks_and_exact_hole_identity():
     assert details["B-1"]["assay_channels"][0]["maximum"] == 99.0
 
 
-def _register(path):
-    """A converted register workbook with the converter's layout: title row, blank row, headers."""
-
-    with pd.ExcelWriter(path, engine="openpyxl") as writer:
-        holes = pd.DataFrame(
-            [
-                ["F-3694 REGISTER - test", *[None] * 13],
-                [None] * 14,
-                [
-                    "№",
-                    "Цооногийн ID",
-                    "Участок",
-                    "Илрэл",
-                    "Профиль (ПР)",
-                    "Пикет (ПК)",
-                    "Гүн (м)",
-                    "Гүний тэмдэглэл",
-                    "Шинжилгээний төрөл",
-                    "OCR төлөв",
-                    "Солбицлын төлөв",
-                    "Эх файл",
-                    "Drive холбоос",
-                    "Тэмдэглэл",
-                ],
-                [
-                    1,
-                    "DH-3694-1",
-                    "Хэсэг Уул",
-                    "Уртын Гол",
-                    "ПР 51",
-                    "ПК 260",
-                    305.9,
-                    "",
-                    "спектральный",
-                    "OCR_OK",
-                    "СОЛБИЦОЛГҮЙ",
-                    "Цооног-1.jpg",
-                    "",
-                    "note one",
-                ],
-                [
-                    2,
-                    "DH-3694-7",
-                    "Сант уул",
-                    None,
-                    "ПР 2-3",
-                    "ПК 34",
-                    57.6,
-                    "",
-                    "",
-                    "OCR_OK",
-                    "СОЛБИЦОЛГҮЙ",
-                    "",
-                    "",
-                    "",
-                ],
-                [
-                    3,
-                    "DH-3694-9",
-                    "Хэсэг уул",
-                    None,
-                    "ПР 53",
-                    "ПК 261",
-                    100.6,
-                    "",
-                    "",
-                    "OCR_OK",
-                    "СОЛБИЦОЛГҮЙ",
-                    "",
-                    "",
-                    "",
-                ],
-            ]
-        )
-        holes.to_excel(writer, sheet_name="Цооног", header=False, index=False)
-        lithology = pd.DataFrame(
-            [
-                ["ЛИТОЛОГИЙН ИНТЕРВАЛ", *[None] * 7],
-                [None] * 8,
-                [
-                    "Цооногийн ID",
-                    "Дэс",
-                    "Аас (м)",
-                    "Хүртэл (м)",
-                    "Зузаан (м)",
-                    "Чулуулгийн тодорхойлолт (орос эх)",
-                    "QA тэмдэглэл",
-                    "Гараар тулгасан",
-                ],
-                ["DH-3694-1", 1, 0, 2, 2, "Песчано-дресвянистые отложения", None, None],
-                ["DH-3694-1", 2, 2, 12, 10, "Выветрелые гранодиориты", None, None],
-                ["DH-3694-7", 1, 0, 57.6, 57.6, "Риодацит", None, None],
-            ]
-        )
-        lithology.to_excel(writer, sheet_name="Литологи", header=False, index=False)
-        samples = pd.DataFrame(
-            [
-                ["СОРЬЦЫН ИНТЕРВАЛ", *[None] * 18],
-                [None] * 19,
-                [
-                    "Цооногийн ID",
-                    "Сорьцын дугаар",
-                    "Сорьцлолтын интервал, м",
-                    None,
-                    "Урт, м",
-                    "Ашигт бүрдвэрийн агуулга",
-                    *[None] * 8,
-                    "Шинжилгээний төрөл",
-                    "OCR түүхий утга",
-                    "Паспортын баганын дараалал",
-                    "QA тэмдэглэл",
-                    "Гараар шалгасан",
-                ],
-                [
-                    None,
-                    None,
-                    "аас",
-                    "хүртэл",
-                    None,
-                    "Cu, %",
-                    "Mo, %",
-                    "Pb, %",
-                    "Zn, %",
-                    "W, %",
-                    "Au, г/т",
-                    "Ag, г/т",
-                    "Mo(хими), %",
-                    "Cu(хими), %",
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                ],
-                [
-                    "DH-3694-1",
-                    "C-1935",
-                    12,
-                    13.5,
-                    1.5,
-                    0.007,
-                    None,
-                    0.0005,
-                    None,
-                    None,
-                    None,
-                    2e-05,
-                    None,
-                    None,
-                    "спектральный",
-                    "raw",
-                    "order",
-                    None,
-                    "checked",
-                ],
-                [
-                    "DH-3694-1",
-                    "C-1936",
-                    13.5,
-                    15,
-                    1.5,
-                    0.12,
-                    0.05,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    "спектральный",
-                    "raw",
-                    "order",
-                    None,
-                    "checked",
-                ],
-                [
-                    "DH-3694-7",
-                    "C-2000",
-                    0,
-                    1.5,
-                    1.5,
-                    0.08,
-                    None,
-                    0.07,
-                    0.08,
-                    0.2,
-                    None,
-                    None,
-                    None,
-                    None,
-                    "спектральный",
-                    "raw",
-                    "order",
-                    None,
-                    None,
-                ],
-            ]
-        )
-        samples.to_excel(writer, sheet_name="Сорьц", header=False, index=False)
-
-
 def _sources(tmp_path):
     import geopandas as gpd
-    import rasterio
     from rasterio.transform import from_origin
     from shapely.geometry import LineString, Point, Polygon
 
@@ -295,7 +94,7 @@ def _sources(tmp_path):
     previous = tmp_path / "raw" / "07_Previous_Exploration" / "02_Historical_Drilling"
     source.mkdir()
     previous.mkdir(parents=True)
-    _register(previous / "Register_v2" / "F3694_tsoonog_burtgel.xlsx") if (
+    write_register_workbook(previous / "Register_v2" / "F3694_tsoonog_burtgel.xlsx") if (
         previous / "Register_v2"
     ).mkdir() is None else None
     package = source / "3694_report.gpkg"
@@ -364,18 +163,16 @@ def _sources(tmp_path):
     # Pulkovo GK origin chosen so the sheet covers the synthetic workings in UTM 49N.
     transform = from_origin(684_000.0, 5_456_200.0, 25.0, 25.0)
     rgb = np.random.default_rng(1).integers(40, 220, size=(3, 40, 40), dtype=np.uint8)
-    with rasterio.open(
+    _write_test_raster(
         map_dir / "171.tif",
-        "w",
-        driver="GTiff",
         width=40,
         height=40,
         count=3,
         dtype="uint8",
         crs="EPSG:2613",
         transform=transform,
-    ) as dataset:
-        dataset.write(rgb)
+        values=rgb,
+    )
     return source, tmp_path / "raw" / "07_Previous_Exploration"
 
 
@@ -487,10 +284,10 @@ def test_sources_are_joined_on_the_declared_report_and_hole_identity(tmp_path):
         near[0][0] == "C01" and near[0][1] == pytest.approx(70.7, abs=0.1) and near[0][2] == 305.9
     )
     assert near[1] is None
+    from mining_pipeline.core.drilling.register_readers import hole_number
+
     assert (
-        hw.hole_number("DH-3694-24") == 24
-        and hw.hole_number("C-46") == 46
-        and hw.hole_number("x") is None
+        hole_number("DH-3694-24") == 24 and hole_number("C-46") == 46 and hole_number("x") is None
     )
 
     from mining_pipeline.core.interpretation import delivered_vectors
@@ -501,7 +298,7 @@ def test_sources_are_joined_on_the_declared_report_and_hole_identity(tmp_path):
 
 
 def test_products_draw_the_workings(tmp_path):
-    from mining_pipeline.products import magnetic_atlas, pdf_map
+    from mining_pipeline.products import magnetic_maps
     from mining_pipeline.products import magnetics as magnetic_products
 
     source, previous = _sources(tmp_path)
@@ -513,36 +310,12 @@ def test_products_draw_the_workings(tmp_path):
         target_epsg=EPSG,
         terrain_of=lambda e, n: np.full(len(np.asarray(e)), 1_000.0),
     )
-    extent = (683_000.0, 5_452_000.0, 686_000.0, 5_454_000.0)
-    overlays = magnetic_atlas.historical_overlay_vectors(support, extent)
-    assert [o.name for o in overlays] == [
-        "Historical drill holes",
-        "Historical trenches",
-        "Historical pits",
-    ]
-    assert (
-        overlays[0].marker == "square"
-        and overlays[0].legend_label == "Historical drill hole (report 3694)"
-    )
-    assert (
-        len(overlays[0].frame) == 2
-    )  # C01 and C9 lie on the sheet; the Sant and Khargant holes do not
-    frame = pdf_map.map_frame(extent)
-    commands = "\n".join(magnetic_atlas._vector_commands(frame, overlays))
-    assert (
-        " re f" in commands and "(C01)" in commands and " h f" in commands
-    )  # squares, labels, pit triangles
-    legend = "\n".join(magnetic_atlas._legend(400.0, [], overlays))
-    # PDF text escapes parentheses.
-    assert r"Historical drill hole \(report 3694\)" in legend
-    assert r"Historical pit \(report 3694\)" in legend
-    assert magnetic_atlas.historical_overlay_vectors(None, extent) == []
     import rasterio
 
     assert support is not None
     with rasterio.open(support.maps[0][1]) as dataset:
         map_extent = tuple(float(v) for v in dataset.bounds)
-    drapes = magnetic_atlas.historical_map_drapes(support, map_extent, epsg=EPSG)
+    drapes = magnetic_maps.historical_map_drapes(support, map_extent, epsg=EPSG)
     assert (
         len(drapes) == 1
         and drapes[0][0] == "Kheseg Uul fact map 1982"

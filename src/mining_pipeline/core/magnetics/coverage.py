@@ -199,10 +199,9 @@ def qa_only_locations(manifest, crs):
     return frame.to_crs(crs)
 
 
-def execute(campaign, source_root, output, *, min_area_m2=2500.0, min_width_m=20.0):
-    from mining_pipeline.products.magnetic_coverage import write_delivery
-
-    campaign, source_root, output = (Path(p).resolve() for p in (campaign, source_root, output))
+def assess_campaign(campaign, source_root, *, min_area_m2=2500.0, min_width_m=20.0):
+    """Derive qualified coverage gaps and their immutable source audit."""
+    campaign, source_root = (Path(p).resolve() for p in (campaign, source_root))
     manifests = list(campaign.glob("*Campaign_Manifest*.json"))
     packages = list(campaign.glob("*Campaign_Data*.gpkg"))
     if len(manifests) != 1 or len(packages) != 1:
@@ -305,17 +304,4 @@ def execute(campaign, source_root, output, *, min_area_m2=2500.0, min_width_m=20
         "live_ai_used": False,
         "external_delivery_used": False,
     }
-    output.mkdir(parents=True, exist_ok=True)
-    audit.to_csv(output / "Source_Audit.csv", index=False)
-    gaps.drop(columns="geometry").to_csv(
-        output / "All_Gap_Coordinates.csv", index=False, float_format="%.6f"
-    )
-    gaps[gaps.field_gap].drop(columns="geometry").to_csv(
-        output / "Field_Gap_Coordinates.csv", index=False, float_format="%.6f"
-    )
-    vertices.to_csv(output / "Gap_Boundary_Vertices.csv", index=False, float_format="%.6f")
-    (output / "Coverage_Summary.json").write_text(
-        json.dumps(metadata, indent=2, allow_nan=False), encoding="utf-8"
-    )
-    write_delivery(output, frames, metadata)
-    return metadata
+    return audit, gaps, vertices, frames, metadata

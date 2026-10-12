@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
-from mining_pipeline.engine.workflows.magnetic_inversion import (
+from mining_pipeline.core.magnetics.depth_of_investigation import (
     depth_of_investigation_index,
     doi_depth_summary,
 )
@@ -78,7 +78,7 @@ def test_the_doi_reference_tracks_the_model_it_is_testing():
 
     import numpy as np
 
-    from mining_pipeline.engine.workflows.magnetic_inversion import _doi_reference
+    from mining_pipeline.core.magnetics.depth_of_investigation import _doi_reference
 
     model = np.concatenate([np.full(900, 0.00075), np.linspace(0.001, 0.055, 100)])
     settings = CampaignSettings(target_epsg=32647)
@@ -108,7 +108,7 @@ def test_two_reference_models_give_a_doi_field_on_a_synthetic_block():
     from simpeg import maps
     from simpeg.potential_fields import magnetics
 
-    from mining_pipeline.engine.workflows.magnetic_inversion import _scalar_inversion, _survey
+    from mining_pipeline.core.magnetics.solvers import _scalar_inversion, _survey
 
     mesh = TensorMesh([[(20.0, 6)], [(20.0, 6)], [(20.0, 5)]], x0=(-60, -60, -100))
     active = mesh.cell_centers[:, 2] < 0
@@ -175,7 +175,7 @@ def test_auto_and_both_ask_the_inverter_for_the_same_two_models(tmp_path, monkey
 
     from mining_pipeline.core.magnetics import numerical_inversion as driver
     from mining_pipeline.core.magnetics.contracts import CampaignSettings
-    from mining_pipeline.engine.workflows import magnetic_inversion as inversion
+    from mining_pipeline.engine.workflows import magnetics as inversion
 
     mesh = TensorMesh([[10], [10], [10]])
     active = np.ones(mesh.nC, bool)

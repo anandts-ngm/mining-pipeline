@@ -34,7 +34,6 @@ __all__ = [
     "EvidenceVolume",
     "VoxelGrid",
     "coincidence_summary",
-    "section_layer",
     "stack_evidence",
     "surface_layer",
     "topmost_ground",
@@ -114,53 +113,6 @@ def volume_layer(name: str, present: np.ndarray, support: np.ndarray) -> Evidenc
         dimensionality="volume",
         present=np.asarray(present, bool),
         support=np.asarray(support, bool),
-    )
-
-
-def section_layer(
-    name: str,
-    present: np.ndarray,
-    *,
-    grid: VoxelGrid,
-    line_easting: np.ndarray,
-    line_northing: np.ndarray,
-    half_width_m: float,
-    min_elevation_m: float | None = None,
-) -> EvidenceVolume:
-    """Evidence on one vertical plane, supported only within ``half_width_m`` of its line.
-
-    A 2.5-D inversion has no width. Giving it one is unavoidable - a voxel model has to put
-    it somewhere - but the width is a declared tolerance, not a finding, and beyond it the
-    layer supports nothing. ``min_elevation_m`` cuts support off below the deepest ground
-    the line's own data reached, so a zone is not counted against ground the survey never
-    resolved. It is an elevation rather than a depth because the only surface a voxel grid
-    knows is its own top slice, and on a grid cut from an inversion mesh that is air.
-    """
-
-    from shapely.geometry import LineString, MultiPoint
-
-    eastings, northings, elevations = grid.centres()
-    mesh_e, mesh_n = np.meshgrid(eastings, northings, indexing="ij")
-    line = np.column_stack(
-        (np.asarray(line_easting, dtype=float), np.asarray(line_northing, dtype=float))
-    )
-    if len(line) < 2:
-        raise ValueError(f"{name}: a section needs at least two line vertices")
-    # Distance to the line itself, not to its vertices. A survey line is recorded as a
-    # handful of stations, and measuring to the nearest one would support blobs around each
-    # station and abandon the ground between them - which is exactly where it walked.
-    corridor = LineString(line).buffer(float(half_width_m))
-    points = MultiPoint(np.column_stack((mesh_e.ravel(), mesh_n.ravel())))
-    inside = np.array([corridor.covers(point) for point in points.geoms])
-    column = inside.reshape(mesh_e.shape)
-    support = np.repeat(column[:, :, None], grid.shape[2], axis=2)
-    if min_elevation_m is not None:
-        support[:, :, elevations < float(min_elevation_m)] = False
-    return EvidenceVolume(
-        name=name,
-        dimensionality="section",
-        present=np.asarray(present, bool) & support,
-        support=support,
     )
 
 

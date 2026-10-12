@@ -70,6 +70,10 @@ def test_public_measured_maps_project_only_selected_quantity(
     monkeypatch.setattr(pyogrio, "read_dataframe", selected_read)
     layers = magnetic_maps.write_essential_maps(tmp_path, "test", package, [source])
     assert len(layers) == 1 and calls == [layer]
+    style = layers[0].raster_style
+    assert style.minimum == -style.maximum
+    assert style.color_scale.palette == "diverging"
+    assert style.color_scale.normalization == "symmetric"
     directory = magnetic_maps.map_directory(tmp_path, "test")
     scope = "ground" if ground else "airborne"
     with rasterio.open(directory / f"{scope}_observed_residual_tmi_v01.tif") as raster:

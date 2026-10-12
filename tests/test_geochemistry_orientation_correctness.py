@@ -159,18 +159,18 @@ def test_isotropic_station_scatter_has_no_numerically_resolved_principal_axis(ro
     ],
 )
 def test_axial_mean_uses_undirected_north_clockwise_degrees(angles, expected):
-    assert soil_grid.mean_axial_azimuth(angles) == pytest.approx(expected, abs=1e-10)
+    assert soil_grid._mean_axial_azimuth(angles) == pytest.approx(expected, abs=1e-10)
 
 
 @pytest.mark.parametrize("angles", [(), (0.0, 90.0), (45.0, 135.0), (0.0, 60.0, 120.0)])
 def test_axial_mean_without_a_resultant_is_unknown(angles):
-    assert soil_grid.mean_axial_azimuth(angles) is None
+    assert soil_grid._mean_axial_azimuth(angles) is None
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
 def test_axial_mean_rejects_nonfinite_observed_angles(value):
     with pytest.raises(ValueError, match="finite"):
-        soil_grid.mean_axial_azimuth((0.0, value))
+        soil_grid._mean_axial_azimuth((0.0, value))
 
 
 def test_a_single_station_keeps_unknown_line_orientation_and_design():

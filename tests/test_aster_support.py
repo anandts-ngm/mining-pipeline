@@ -8,6 +8,7 @@ import pytest
 from shapely.geometry import box
 
 from mining_pipeline.core.remote_sensing import aster_spectral
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def test_scene_radiometry_and_tir_proxy_have_independent_analytical_values() -> None:
@@ -47,7 +48,6 @@ def test_support_adapter_preserves_method_outputs_and_detects_stale_cache(
 ) -> None:
     import json
 
-    import rasterio
     from rasterio.transform import from_origin
 
     from mining_pipeline.core.remote_sensing import aster_support
@@ -60,10 +60,8 @@ def test_support_adapter_preserves_method_outputs_and_detects_stale_cache(
     def process(hdf, output, geometry, **kwargs):
         calls.append(kwargs)
         raster = output / "TIR_Quartz_Index.tif"
-        with rasterio.open(
+        _write_test_raster(
             raster,
-            "w",
-            driver="GTiff",
             height=2,
             width=2,
             count=1,
@@ -71,8 +69,9 @@ def test_support_adapter_preserves_method_outputs_and_detects_stale_cache(
             crs="EPSG:32647",
             transform=from_origin(300000, 5100000, 90, 90),
             nodata=-9999,
-        ) as dataset:
-            dataset.write(np.full((2, 2), 6, dtype="float32"), 1)
+            values=np.full((2, 2), 6, dtype="float32"),
+            indexes=1,
+        )
         frame = gpd.GeoDataFrame(
             {
                 "area_ha": [3.24],
@@ -87,6 +86,7 @@ def test_support_adapter_preserves_method_outputs_and_detects_stale_cache(
             [{"path": str(raster), "name": "TIR Quartz Index", "units": "ratio", "pixel_m": 90.0}],
             frame,
             {
+                "canonical_source_manifest": "fixture-only",
                 "swir_available": False,
                 "statistics": [],
                 "calibration": {"10": {"slope": 0.1, "offset": -0.1}},
@@ -94,6 +94,7 @@ def test_support_adapter_preserves_method_outputs_and_detects_stale_cache(
         )
 
     monkeypatch.setattr(aster_spectral, "process_scene", process)
+    monkeypatch.setattr(aster_spectral, "verify_scientific_contracts", lambda *args: None)
     output = tmp_path / "support"
     first = aster_support.process_support_scene(
         source,

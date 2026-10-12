@@ -10,7 +10,7 @@ import rasterio
 from shapely.geometry import box
 
 from mining_pipeline.core.spatial import raster_writers
-from mining_pipeline.products import color_ramps, pdf_map, prospect_maps, qgis_project
+from mining_pipeline.products import color_ramps, prospect_maps, qgis_project
 
 CRITERIA = (("geology", 20), ("occurrence", 15), ("structure", 10))
 
@@ -42,34 +42,26 @@ def _cells(scores):
 def test_score_ramp_is_the_standard_spectral_ramp():
     assert prospect_maps.SCORE_RAMP == "spectral" == color_ramps.ROLES["magnitude"]
     stops = color_ramps.stops(prospect_maps.SCORE_RAMP)
-    # Indigo lows to magenta peaks, eight equally spaced stops: the geophysics rainbow.
-    assert stops[0] == (0.0, "#210d70")
-    assert stops[-1] == (1.0, "#b826a1")
-    assert [round(position * 7) for position, _ in stops] == list(range(8))
-    assert prospect_maps.score_colour(0) == pytest.approx(color_ramps.hex_to_rgb("#210d70"))
-    assert prospect_maps.score_colour(100) == pytest.approx(color_ramps.hex_to_rgb("#b826a1"))
+    assert stops[0] == (0.0, "#00224e")
+    assert stops[-1] == (1.0, "#fee838")
+    assert [round(position * 256) for position, _ in stops] == list(range(257))
+    ramp = prospect_maps.SCORE_RAMP
+    assert color_ramps.sample(ramp, 0.0) == pytest.approx(color_ramps.hex_to_rgb("#00224e"))
+    assert color_ramps.sample(ramp, 1.0) == pytest.approx(color_ramps.hex_to_rgb("#fee838"))
     # Between stops the colour interpolates linearly, exactly as the QGIS shader does.
-    mid = prospect_maps.score_colour(100 * (5 / 7 + 6 / 7) / 2)
-    lower, upper = color_ramps.hex_to_rgb("#f58c1c"), color_ramps.hex_to_rgb("#d92121")
+    mid = color_ramps.sample(ramp, (stops[100][0] + stops[101][0]) / 2)
+    lower, upper = color_ramps.hex_to_rgb(stops[100][1]), color_ramps.hex_to_rgb(stops[101][1])
     assert mid == pytest.approx(tuple((a + b) / 2 for a, b in zip(lower, upper, strict=True)))
 
 
-def test_every_ramp_named_in_the_code_is_a_standard_ramp():
+def test_raster_styles_accept_only_standard_ramps():
     """Products name a ramp from the standard; nobody hand-picks a colour table."""
 
-    import re
-    from pathlib import Path
-
-    src = Path(__file__).resolve().parents[1] / "src" / "mining_pipeline"
-    named = {
-        (path.relative_to(src).as_posix(), match)
-        for path in src.rglob("*.py")
-        for match in re.findall(r'ramp="([a-z_]+)"', path.read_text(encoding="utf-8"))
-    }
-    assert named, "expected ramp names in the products"
-    unknown = {(where, name) for where, name in named if name not in color_ramps.RAMPS}
-    assert not unknown, f"ramps outside the colour standard: {sorted(unknown)}"
     assert set(color_ramps.ROLES.values()) <= set(color_ramps.RAMPS)
+    style = qgis_project.pseudocolor_style(0.0, 1.0, ramp="terrain")
+    assert style.ramp == color_ramps.RAMPS["terrain"]
+    with pytest.raises(KeyError):
+        qgis_project.pseudocolor_style(0.0, 1.0, ramp="jet")
 
 
 def test_ramp_sample_clamps_and_rejects_nonfinite():
@@ -78,77 +70,10 @@ def test_ramp_sample_clamps_and_rejects_nonfinite():
     with pytest.raises(ValueError, match="finite"):
         color_ramps.sample("spectral", float("nan"))
     assert len(color_ramps.sample_colours("spectral", 64)) == 64
-    assert color_ramps.rgb_to_hex(color_ramps.hex_to_rgb("#f58c1c")) == "#f58c1c"
     table = color_ramps.lut("spectral", 256)
     assert table.shape == (256, 3) and table.dtype.name == "uint8"
-    assert tuple(int(v) for v in table[0]) == (0x21, 0x0D, 0x70)
-    assert tuple(int(v) for v in table[-1]) == (0xB8, 0x26, 0xA1)
-
-
-def test_pdf_heatmap_layers_draw_each_integer_score_in_its_own_colour():
-    layers = prospect_maps.score_heatmap_layers(_cells([37, 72, 72, 97]))
-    assert [layer.name for layer in layers] == ["Score 37", "Score 72", "Score 97"]
-    assert len(layers[1].geometries) == 2
-    for layer, score in zip(layers, (37, 72, 97), strict=True):
-        assert layer.fill == pytest.approx(prospect_maps.score_colour(score))
-        assert layer.stroke == layer.fill
-        assert not layer.show_in_legend
-    assert prospect_maps.score_heatmap_layers(_cells([])) == []
-
-
-def test_ramp_legend_carries_class_floors_and_where_this_licence_sits():
-    ramp = prospect_maps.score_ramp_legend([37, 72, 97])
-    assert [label for _, label in ramp.ticks] == ["0", "35 C", "55 B", "75 A", "100"]
-    assert ramp.marks == ((0.37, "min 37"), (0.97, "max 97"))
-    assert len(ramp.colours) == 29
-    narrow = prospect_maps.score_ramp_legend([40, 41])
-    assert narrow.marks == ((0.41, "cells 40-41"),)
-    assert prospect_maps.score_ramp_legend([]).marks == ()
-
-
-def test_ranking_and_field_maps_render_from_plain_data(tmp_path):
-    cells = _cells([37, 72, 72, 97])
-    prospects = [
-        {
-            "candidate_id": "XV-023222-P0001",
-            "prospect_class": "A",
-            "max_score": 97,
-            "_geometry": cells.geometry.iloc[3],
-        },
-        {
-            "candidate_id": "XV-023222-P0002",
-            "prospect_class": "B",
-            "max_score": 72,
-            "_geometry": cells.geometry.iloc[1],
-        },
-    ]
-    identity = prospect_maps.MapIdentity("XV-023222", "Test", "EPSG:32647", "run-1")
-    boundary = (cells.geometry.union_all(),)
-    ranking = prospect_maps.write_ranking_map(
-        tmp_path / "ranking.pdf",
-        identity=identity,
-        grid=cells,
-        prospects=prospects,
-        boundary=boundary,
-        data_gaps=("access",),
-    )
-    field = prospect_maps.write_field_priority_map(
-        tmp_path / "field.pdf",
-        identity=identity,
-        grid=cells,
-        prospects=prospects,
-        class_counts={"A": 1, "B": 1},
-        routes=(cells.geometry.iloc[0].exterior,),
-        boundary=boundary,
-    )
-    for path in (ranking, field):
-        text = path.read_bytes()
-        assert text.startswith(b"%PDF")
-        # PDF strings escape parentheses, so match the title in two pieces.
-        assert rb"Score 0-100 \(blue low, magenta peak\)" in text
-        assert b"min 37" in text and b"max 97" in text
-    assert b"Mapped routes/tracks" in field.read_bytes()
-    assert b"Mapped routes/tracks" not in ranking.read_bytes()
+    assert tuple(int(v) for v in table[0]) == (0, 34, 78)
+    assert tuple(int(v) for v in table[-1]) == (254, 232, 56)
 
 
 def test_cell_and_criterion_surfaces_keep_exact_values(tmp_path):
@@ -271,4 +196,3 @@ def test_products_layer_writes_a_qgis_project_with_continuous_legends(tmp_path):
     assert [entry["group"] for entry in entries] == [prospect_maps.SURFACE_GROUP] + [
         prospect_maps.CRITERIA_GROUP
     ] * 3
-    assert pdf_map is not None

@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 import json
-import textwrap
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from shapely.geometry import box
-
-from mining_pipeline.products import pdf_map, qgis_project
+from mining_pipeline.products import qgis_project
 
 
 def write_kmz(destination, gaps, points):
@@ -62,180 +59,6 @@ def write_kmz(destination, gaps, points):
         archive.writestr("doc.kml", ET.tostring(root, encoding="utf-8", xml_declaration=True))
 
 
-def _text(x, y, value, size=10):
-    return (
-        f"0.08 0.13 0.18 rg BT /F1 {size} Tf {x} {y} Td ({pdf_map._escape_text(str(value))}) Tj ET"
-    )
-
-
-def _paragraph(value, x, y, width=115, size=10):
-    return [
-        _text(x, y - i * (size + 4), s, size) for i, s in enumerate(textwrap.wrap(value, width))
-    ]
-
-
-def map_commands(frames, bounds, *, labels=True):
-    frame = pdf_map.map_frame(bounds, map_left=48, map_bottom=100, map_width=746, map_height=395)
-    commands = list(frame.open_commands())
-    extent = box(*bounds)
-    for name, colour, fill in [
-        ("flight_gap", "1 0.55 0.55", True),
-        ("ground_only_in_airborne_gap", "1 0.7 0.15", True),
-        ("accepted_flight_line", "0.2 0.4 0.7", False),
-        ("ground_survey_line", "0.1 0.6 0.5", False),
-        ("survey_envelope", "0.15 0.25 0.25", False),
-    ]:
-        commands += [f"{colour} RG {colour} rg 0.6 w"]
-        for geometry in frames[name].geometry:
-            if geometry.intersects(extent):
-                commands += frame.geometry_commands(geometry, fill=fill)
-    if labels:
-        occupied = []
-        for row in frames["gap_reference_point"].itertuples():
-            if not row.field_gap or not extent.covers(row.geometry):
-                continue
-            x, y = frame.transform(row.easting, row.northing)
-            x, y, rect = pdf_map._label_position(
-                x,
-                y,
-                row.gap_id,
-                map_left=frame.map_left,
-                map_bottom=frame.map_bottom,
-                map_width=frame.map_width,
-                map_height=frame.map_height,
-                occupied=occupied,
-            )
-            if any(pdf_map._boxes_overlap(rect, other) for other in occupied):
-                continue
-            occupied.append(rect)
-            commands += [
-                f"1 1 1 rg {rect[0]} {rect[1]} {rect[2] - rect[0]} {rect[3] - rect[1]} re f",
-                _text(x, y, row.gap_id, 8),
-            ]
-    return commands + frame.close_commands()
-
-
-def write_pdf(output, frames, metadata):
-    gaps = frames["flight_gap"]
-    bounds = frames["survey_envelope"].total_bounds
-    pages = []
-    commands = [
-        _text(48, 552, metadata["project"] + " | MagArrow gap-filling field map", 21),
-        _text(
-            48,
-            525,
-            f"Acquisitions through {metadata['source_dates'][-1]} | {metadata['field_gap_polygons']} field gaps | {metadata['airborne_gap_km2']:.2f} km2 without accepted airborne coverage",
-            11,
-        ),
-    ]
-    commands += map_commands(frames, bounds)
-    commands += _paragraph(
-        "Red: airborne gaps. Orange: ground-only coverage inside airborne gaps. Blue: accepted flights. Teal: ground survey. Labels identify interior reference coordinates, not flight waypoints. Outside the campaign envelope is not assessed.",
-        48,
-        67,
-        width=135,
-        size=9,
-    )
-    pages.append(pdf_map.PdfPage("\n".join(commands)))
-    x0, y0, x1, y1 = bounds
-    xm, ym = (x0 + x1) / 2, (y0 + y1) / 2
-    for label, tile in [
-        ("Northwest", (x0, ym, xm, y1)),
-        ("Northeast", (xm, ym, x1, y1)),
-        ("Southwest", (x0, y0, xm, ym)),
-        ("Southeast", (xm, y0, x1, ym)),
-    ]:
-        if not gaps.intersects(box(*tile)).any():
-            continue
-        commands = [
-            _text(48, 552, label + " | airborne gap detail", 21),
-            _text(48, 526, f"EPSG:{metadata['epsg']} | WGS84 coordinates in register and KMZ", 11),
-        ]
-        commands += map_commands(frames, tile)
-        commands += _paragraph(
-            "Red areas are outside the accepted flight-line buffers. Small residual slivers remain in the full GeoPackage; the field register uses the stated area and width thresholds. Use polygon boundaries to plan coverage.",
-            48,
-            67,
-            width=135,
-            size=9,
-        )
-        pages.append(pdf_map.PdfPage("\n".join(commands)))
-    field = gaps[gaps.field_gap]
-    for start in range(0, len(field), 26):
-        commands = [
-            _text(
-                48,
-                552,
-                "Field gap reference coordinates | WGS84 / UTM 49N"
-                if metadata["epsg"] == 32649
-                else f"Field gap reference coordinates | EPSG:{metadata['epsg']}",
-                20,
-            )
-        ]
-        columns = [
-            (48, "Gap"),
-            (127, "Area ha"),
-            (209, "Easting"),
-            (309, "Northing"),
-            (417, "Latitude"),
-            (518, "Longitude"),
-            (627, "Empty width m"),
-            (745, "Ground %"),
-        ]
-        commands += [_text(x, 517, label, 9) for x, label in columns]
-        for i, row in enumerate(field.iloc[start : start + 26].itertuples()):
-            values = [
-                row.gap_id,
-                f"{row.area_ha:.2f}",
-                f"{row.easting:.1f}",
-                f"{row.northing:.1f}",
-                f"{row.latitude:.6f}",
-                f"{row.longitude:.6f}",
-                f"{row.maximum_empty_width_m:.0f}",
-                f"{row.ground_coverage_fraction * 100:.0f}",
-            ]
-            commands += [
-                _text(x, 492 - i * 15, value, 9)
-                for (x, _), value in zip(columns, values, strict=True)
-            ]
-        commands += _paragraph(
-            "Reference points lie inside each gap. Empty width is the largest inscribed-circle diameter; it is not average line spacing. Ground % is buffered walking-survey overlap. CSVs retain precision; KMZ and vertex CSV retain holes and boundary rings.",
-            48,
-            65,
-            width=135,
-            size=9,
-        )
-        pages.append(pdf_map.PdfPage("\n".join(commands)))
-    commands = [_text(48, 552, "Coverage basis and source verification", 20)]
-    y = 516
-    notes = [
-        f"All {metadata['source_hashes_verified']} consumed files match the processed campaign by SHA-256. {metadata['source_counts'].get('survey', 0)} MagArrow files; {metadata['source_counts'].get('base', 0)} base logs; {metadata['source_counts'].get('ground_survey', 0)} walking survey. {metadata['duplicates']} duplicate files were verified without rerecording them.",
-        "Read but no accepted production line: " + ", ".join(metadata["airborne_qa_only_files"]),
-        f"Coverage uses the campaign's {metadata['airborne_buffer_m']:g} m flight-line buffer. Field register: area >= {metadata['min_field_area_m2'] / 10000:g} ha and largest empty width >= {metadata['min_field_width_m']:g} m. Every residual gap remains available in All_Gap_Coordinates.csv and the GeoPackage.",
-        *metadata["notes"],
-        "No new inversion, live AI provider or external upload was used. Source_Audit.csv records file-level processing and duplicate status.",
-    ]
-    for note in notes:
-        chunk = _paragraph(note, 48, y, width=121, size=10)
-        if y - len(chunk) * 14 < 45:
-            pages.append(pdf_map.PdfPage("\n".join(commands)))
-            commands = [_text(48, 552, "Coverage notes", 20)]
-            y = 516
-            chunk = _paragraph(note, 48, y, width=121, size=10)
-        commands += chunk
-        y -= len(chunk) * 14 + 12
-    pages.append(pdf_map.PdfPage("\n".join(commands)))
-    return pdf_map.write_pdf_document(
-        output / "MagArrow_Flight_Gaps.pdf",
-        [
-            pdf_map.PdfPage(p.content + "\n" + _text(740, 22, f"{i + 1} / {len(pages)}", 8))
-            for i, p in enumerate(pages)
-        ],
-        page_width=842,
-        page_height=595,
-    )
-
-
 def write_html(output, frames, metadata):
     data = {"metadata": metadata, "bounds": frames["survey_envelope"].total_bounds.tolist()}
     for name in (
@@ -251,7 +74,7 @@ def write_html(output, frames, metadata):
         data[name] = json.loads(frame.to_json(drop_id=True))["features"]
     template = r"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MagArrow flight gaps</title>
 <style>*{box-sizing:border-box}body{margin:0;background:#f3f5f7;color:#163340;font:15px system-ui}header{background:#173747;color:white;padding:20px 28px}h1{margin:0}header a{color:#b6eeff;margin-right:20px}main{display:grid;grid-template-columns:minmax(450px,1fr) 350px;gap:16px;padding:16px}section,aside{background:white;padding:18px;border-radius:8px}svg{width:100%;height:72vh;background:#f8faf7;touch-action:none}.gap{fill:#ff0000;fill-opacity:.4;stroke:#d90000;stroke-width:1;vector-effect:non-scaling-stroke;cursor:pointer}.gap:hover,.chosen{fill-opacity:.7;stroke:#4b0000;stroke-width:3}.flight{fill:none;stroke:#315f95;stroke-width:1;vector-effect:non-scaling-stroke}.ground{fill:none;stroke:#098d6c;stroke-width:1;vector-effect:non-scaling-stroke}.groundarea{fill:#f9ae32;fill-opacity:.7;stroke:none;pointer-events:none}.envelope{fill:none;stroke:#254b43;stroke-width:1.5;vector-effect:non-scaling-stroke;pointer-events:none}.label{font:11px system-ui;fill:#44201c;paint-order:stroke;stroke:white;stroke-width:3px;stroke-linejoin:round;pointer-events:none}select,button{padding:7px;margin:0 10px 12px 0}dt{font-weight:600;margin-top:9px}dd{margin:0}small{color:#58717b}#panel{line-height:1.5}@media(max-width:850px){main{grid-template-columns:1fr}svg{height:60vh}}</style>
-<header><h1 id="title"></h1><p id="summary"></p><a href="MagArrow_Flight_Gaps.pdf">Field maps PDF</a><a href="MagArrow_Flight_Gaps.qgz">QGIS project</a><a href="MagArrow_Flight_Gaps.kmz">Red gap polygons KMZ</a><a href="Field_Gap_Coordinates.csv">Field coordinates CSV</a></header>
+<header><h1 id="title"></h1><p id="summary"></p><a href="MagArrow_Flight_Gaps.qgz">QGIS project</a><a href="MagArrow_Flight_Gaps.kmz">Red gap polygons KMZ</a><a href="Field_Gap_Coordinates.csv">Field coordinates CSV</a></header>
 <main><section><button id="reset">Full extent</button><select id="gap"><option value="">Select a gap</option></select><label><input type="checkbox" id="labels" checked> Labels</label><label><input type="checkbox" id="qa"> Rejected-file GPS</label><p>Red: no accepted airborne coverage | Orange: ground-only coverage | Blue: accepted flight lines | Purple: rejected-file GPS</p><svg id="map"></svg><small>Scroll to zoom, drag to pan, click a red gap for coordinates. Coverage is assessed inside the displayed survey envelope.</small></section><aside><h2>Gap coordinates</h2><div id="panel">Select a red polygon or gap ID.</div><hr><p>Coordinates are interior reference points and polygon boundaries, not executable drone flight paths. The CSV includes WGS84 latitude/longitude and UTM eastings/northings.</p><p id="basis"></p></aside></main>
 <script id="data" type="application/json">__DATA__</script><script>
 const D=JSON.parse(document.querySelector('#data').textContent),svg=document.querySelector('#map'),NS='http://www.w3.org/2000/svg';const el=(t,a)=>{const e=document.createElementNS(NS,t);Object.entries(a).forEach(([k,v])=>e.setAttribute(k,v));return e};
@@ -380,5 +203,4 @@ def write_delivery(output, frames, metadata):
         layers=layers,
         initial_extent=qgis_project.QgzExtent(*frames["survey_envelope"].total_bounds),
     )
-    write_pdf(output, frames, metadata)
     write_html(output, frames, metadata)

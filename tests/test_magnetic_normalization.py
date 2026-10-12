@@ -1,7 +1,6 @@
 """Different file containers must preserve the same magnetic observations."""
 
 import json
-from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
@@ -11,6 +10,7 @@ from shapely.geometry import box
 
 from mining_pipeline.core.magnetics import acquisition, qaqc
 from mining_pipeline.core.magnetics.contracts import CampaignInputs, CampaignSettings, ExportSet
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def survey():
@@ -296,23 +296,37 @@ def test_supplied_lines_and_detected_paths_both_reach_preparation(tmp_path):
     assert result[-1]["normalized_unique_rows"] == 240
 
 
-def test_normalize_command_produces_inspectable_dataset_without_inversion(tmp_path):
+def test_normalize_command_produces_inspectable_dataset_without_inversion(project):
     from typer.testing import CliRunner
 
     from mining_pipeline.cli import app
 
-    source = tmp_path / "input"
+    cfg, _register, work = project
+    source = work / "input"
     source.mkdir()
     survey().to_csv(source / "survey.csv", index=False)
-    output = tmp_path / "output"
+    spec = work / "operation.json"
+    spec.write_text(json.dumps({"inputs": {"source_roots": [str(source)]}}), encoding="utf8")
     result = CliRunner().invoke(
-        app, ["magnetics", "normalize", "--source", str(source), "--output", str(output)]
+        app,
+        [
+            "run",
+            "--config",
+            str(work / "config/areas/buduunkhad.json"),
+            "--workflow",
+            "magnetics.normalize",
+            "--spec",
+            str(spec),
+            "--run-id",
+            "normalize-test",
+        ],
     )
     assert result.exit_code == 0, result.output
+    output = cfg.runs_root / "normalize-test/phases/11/scientific"
     manifest = json.loads((output / "Normalized_Magnetics.json").read_text())
     assert manifest["schema_version"] == 2
     assert manifest["sources"][0]["new_rows"] == 120
-    artifact = Path(manifest["sources"][0]["artifact"])
+    artifact = output / manifest["sources"][0]["artifact"]
     assert len(pd.read_parquet(artifact)) == 120
 
 
@@ -375,22 +389,20 @@ def _prepare_all(inputs, *, dem=None, settings=None):
 
 @pytest.mark.parametrize("assigned", [False, True])
 def test_review_clearance_and_height_rules_do_not_depend_on_supplied_line_ids(tmp_path, assigned):
-    import rasterio
     from rasterio.transform import from_origin
 
     dem = tmp_path / "terrain.tif"
-    with rasterio.open(
+    _write_test_raster(
         dem,
-        "w",
-        driver="GTiff",
         height=140,
         width=60,
         count=1,
         dtype="float32",
         crs=32646,
         transform=from_origin(449900, 5101100, 10, 10),
-    ) as dataset:
-        dataset.write(np.full((140, 60), 1095, dtype="float32"), 1)
+        values=np.full((140, 60), 1095, dtype="float32"),
+        indexes=1,
+    )
     raw = survey()
     raw.loc[60:, "Altitude"] = 1145
     raw.loc[119, "Altitude"] = np.nan

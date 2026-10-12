@@ -1,15 +1,13 @@
 """The original source fields must remain readable in a narrow scene sidebar."""
 
-import html
 import json
 import os
-import re
-import subprocess
 from pathlib import Path
 
 import pytest
 
 from mining_pipeline.products.scene_browser import render_scene_html
+from tests.helpers.browser import browser_result
 
 
 def test_point_source_table_keeps_headers_and_first_record_visible_with_horizontal_scroll(tmp_path):
@@ -136,29 +134,17 @@ const output=document.createElement('pre');output.id='layout-result';output.text
     )
     path = tmp_path / "legibility.html"
     path.write_text(page, encoding="utf8")
-    result = subprocess.run(
-        [
-            browser,
-            "--headless",
-            "--no-sandbox",
-            "--no-first-run",
-            "--enable-unsafe-swiftshader",
-            "--use-angle=swiftshader",
-            f"--user-data-dir={tmp_path / 'browser'}",
-            "--window-size=1200,900",
-            "--virtual-time-budget=3000",
-            "--dump-dom",
-            path.as_uri(),
-        ],
-        capture_output=True,
+    report = browser_result(
+        browser,
+        tmp_path,
+        path.read_text(encoding="utf8"),
+        "layout-result",
+        path=path,
+        window="1200,900",
+        budget_ms=3000,
         timeout=50,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        headless="--headless",
     )
-    match = re.search(
-        r'<pre id="layout-result">(.*?)</pre>', result.stdout.decode("utf8", errors="replace")
-    )
-    assert match, result.stderr.decode("utf8", errors="replace")[-2000:]
-    report = json.loads(html.unescape(match.group(1)))
     (tmp_path / "layout-metrics.json").write_text(
         json.dumps(report, indent=2) + "\n", encoding="utf8"
     )

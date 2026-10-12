@@ -477,6 +477,7 @@ def read_geochemistry(specs, *, target_epsg):
         SpatialDeclaration,
     )
     from mining_pipeline.core.datasets.tabular_normalization import table_frame
+    from mining_pipeline.core.geochemistry.units import PPM_PER_UNIT
 
     rows, contracts, diagnostics = [], [], []
     for spec in specs:
@@ -652,7 +653,11 @@ def read_geochemistry(specs, *, target_epsg):
                         unit=unit,
                         calibrated=declared_quantity.calibration_scale is not None,
                     )
-                    factor = {"ppm": 1, "ppb": 0.001, "%": 10000}[unit]
+                    factor = PPM_PER_UNIT.get(str(unit).strip().casefold())
+                    if factor is None:
+                        raise ValueError(
+                            f"{path}: {element} {method} unit {unit!r} has no declared ppm conversion"
+                        )
                     rows.append(
                         {
                             "sample_id": str(record[spec["sample_id"]]),

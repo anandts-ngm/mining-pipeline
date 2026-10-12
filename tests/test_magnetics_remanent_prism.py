@@ -66,7 +66,7 @@ def test_remanent_prism_forward_units_and_nonlinear_sensitivity_updates(monkeypa
         mesh,
         active,
         prepared,
-        settings=CampaignSettings(target_epsg=32649),
+        settings=CampaignSettings(target_epsg=32649, inversion_numba_threads=1),
     )
     assert np.isfinite(vector).all() and np.all(sensitivity > 0)
     assert np.sqrt(np.mean((prediction - observed) ** 2)) < 1.5

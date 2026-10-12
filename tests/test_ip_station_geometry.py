@@ -18,7 +18,7 @@ from mining_pipeline.core.ip.contracts import (
     Settings3D,
 )
 from mining_pipeline.core.ip.model_support import electrical_cell_support, electrical_model_support
-from tests.test_ip_inversion import REMOTE, _write_bin
+from tests.helpers.ip import REMOTE, _write_bin
 
 
 def _stations(*, conflict=True):
@@ -264,7 +264,7 @@ def test_qualified_2d_publication_preserves_all_local_numerical_values(tmp_path,
 
 
 def test_followup_keeps_diagnostic_target_but_does_not_cite_it_as_drill_support():
-    from mining_pipeline.products import magnetic_followup
+    from mining_pipeline.core.interpretation import magnetic_followup
 
     metadata = _metadata(_stations())
     zones = pd.DataFrame(
@@ -325,7 +325,7 @@ def test_diagnostic_3d_targets_remain_inspectable_but_withhold_decision_support(
     import json
 
     from mining_pipeline.core.interpretation.target_table import ip3d_targets
-    from tests.test_ip_decision_support import _write_ip3d_scope
+    from tests.helpers.ip import _write_ip3d_scope
 
     metadata = {**_metadata(), "scope": "IP_3D"}
     _write_ip3d_scope(tmp_path, metadata, doi_value=0.1)
@@ -343,8 +343,8 @@ def test_diagnostic_3d_targets_remain_inspectable_but_withhold_decision_support(
 
 
 def test_section_report_discloses_spatial_abstention_without_hiding_local_model():
-    from mining_pipeline.products.magnetic_atlas_qc import ip_inversion_pages
-    from tests.test_ip_report_topography import _section
+    from mining_pipeline.products.inversion_figures import ip_inversion_pages
+    from tests.helpers.ip import _section
 
     support, _station_frame = _section()
     line = replace(support.lines[0], metadata=_metadata(_stations()))
@@ -360,7 +360,7 @@ def test_drilling_reader_cannot_promote_source_station_conflict(tmp_path, optimi
 
     from mining_pipeline.core.drilling.contracts import Settings
     from mining_pipeline.core.drilling.evidence import UnsupportedVolumeError, read_volume
-    from tests.test_drilling_qualified_evidence import _literal_ip_source
+    from tests.helpers.ip import _literal_ip_source
 
     mesh, spec = _literal_ip_source(tmp_path)
     mesh.save(spec["path"])
@@ -383,7 +383,7 @@ def test_drilling_reader_accepts_remaining_explicitly_qualified_3d_geometry(tmp_
 
     from mining_pipeline.core.drilling.contracts import Settings
     from mining_pipeline.core.drilling.evidence import read_volume
-    from tests.test_drilling_qualified_evidence import _literal_ip_source
+    from tests.helpers.ip import _literal_ip_source
 
     mesh, spec = _literal_ip_source(tmp_path)
     mesh.save(spec["path"])
@@ -413,7 +413,7 @@ def test_drilling_reader_accepts_remaining_explicitly_qualified_3d_geometry(tmp_
 def test_drilling_reader_preserves_legacy_fit_only_metadata(tmp_path):
     from mining_pipeline.core.drilling.contracts import Settings
     from mining_pipeline.core.drilling.evidence import read_volume
-    from tests.test_drilling_qualified_evidence import _literal_ip_source
+    from tests.helpers.ip import _literal_ip_source
 
     mesh, spec = _literal_ip_source(tmp_path)
     mesh.save(spec["path"])
@@ -427,7 +427,7 @@ def test_drilling_reader_rejects_declared_but_invalid_ip_source_support(tmp_path
 
     from mining_pipeline.core.drilling.contracts import Settings
     from mining_pipeline.core.drilling.evidence import UnsupportedVolumeError, read_volume
-    from tests.test_drilling_qualified_evidence import _literal_ip_source
+    from tests.helpers.ip import _literal_ip_source
 
     mesh, spec = _literal_ip_source(tmp_path)
     mesh.save(spec["path"])
@@ -444,7 +444,7 @@ def test_drilling_reader_cannot_promote_explicit_diagnostic_magnetic_source(tmp_
 
     from mining_pipeline.core.drilling.contracts import Settings
     from mining_pipeline.core.drilling.evidence import UnsupportedVolumeError, read_volume
-    from tests.test_drilling_qualified_evidence import _literal_ip_source
+    from tests.helpers.ip import _literal_ip_source
 
     mesh, spec = _literal_ip_source(tmp_path)
     mesh.cell_data["susceptibility_si"] = [0.1, 0.01, 0.01]

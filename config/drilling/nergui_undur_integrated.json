@@ -1,13 +1,7 @@
 {
   "project": "Nergui Undur - Zuun | integrated trench and drill programme",
   "previous_programme": "06_Drill_Proposal/Drill_Programme.json",
-  "product_directory": "11_Trench_Drill_Planning",
-  "combined_scene": "NerguiUndur_Zuun_3D.html",
-  "combined_project": "NerguiUndur_Zuun_Complete.qgz",
-  "magnetic_scene": "04_Magnetics/XV023099_Nergui_Undur_Phase11_Magnetic_3D_Scene_v01.html",
-  "additional_model_scenes": ["05_IP/XV023099_Nergui_Undur_IP_3D_Scene.html"],
   "pxrf_specs": "02_Geochemistry/pXRF_Campaign/pXRF_Geochemistry_Specs.json",
-  "replace_project_groups": ["Drill programme", "3D target cells", "IP bodies - interpreted model", "Previous drill proposal | design comparison only"],
   "settings": {"initial_holes": 3, "reserve_holes": 3, "candidate_limit": 100, "seed_spacing_m": 125},
   "integrated_evidence": {"surface_radius_m": 200, "history_radius_m": 300, "elements": ["Cu", "Mo", "Pb", "Zn", "As", "Ag", "Sn"]},
   "surface_weights": {"aster_alteration": 3, "aster_mineralization": 3, "aster_structure": 2},

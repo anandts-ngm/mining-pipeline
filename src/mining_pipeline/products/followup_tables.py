@@ -1,4 +1,4 @@
-"""Phase 11 budget and readiness workbook rendering."""
+"""Phase 11 scientific readiness workbook rendering."""
 
 from __future__ import annotations
 
@@ -7,23 +7,6 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import pandas as pd
-
-
-def write_budget_schedule(path: Path, quantities: pd.DataFrame) -> Path:
-    import pandas as pd
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with pd.ExcelWriter(path) as workbook:
-        quantities.to_excel(workbook, sheet_name="work_quantities", index=False)
-        pd.DataFrame(
-            [
-                {
-                    "note": "quantities derive from the proposed geometry; unit costs and dates "
-                    "await commercial contracts and the management schedule"
-                }
-            ]
-        ).to_excel(workbook, sheet_name="basis", index=False)
-    return path
 
 
 def write_readiness(path: Path, readiness: pd.DataFrame) -> Path:

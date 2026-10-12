@@ -11,7 +11,7 @@ full relief; a survey flown at a constant barometric or ellipsoidal height does 
 its altitude says nothing about the ground. :func:`measure_drape` reports both so the caller can
 see which it has rather than assume.
 
-This mirrors what the walking path already does. :func:`core.magnetics.inversion.ground_inversion_frame`
+This mirrors what the walking path already does. :func:`core.magnetics.numerical_inversion.ground_inversion_frame`
 sets terrain to the GPS altitude less the carried sensor height when no DEM covers the walk; the
 airborne case is the same statement with the drape clearance in place of the sensor height, and
 the clearance measured from the overlap with a real DEM rather than taken on trust.
@@ -119,6 +119,8 @@ def measure_drape(
     import numpy as np
     import rasterio
 
+    from mining_pipeline.core.terrain.terrain_sampling import RasterTerrain
+
     x = np.asarray(easting, dtype=float)
     y = np.asarray(northing, dtype=float)
     z = np.asarray(altitude_m, dtype=float)
@@ -128,6 +130,9 @@ def measure_drape(
         if not path.is_file() or np.isfinite(ground).all():
             continue
         with rasterio.open(path) as raster:
+            from mining_pipeline.core.terrain.global_dem import validate_terrain_source
+
+            validate_terrain_source(raster)
             if raster.crs is not None and _horizontal_epsg(raster.crs) != target_epsg:
                 continue
             left, bottom, right, top = raster.bounds
@@ -136,14 +141,9 @@ def measure_drape(
             )[0]
             if inside.size == 0:
                 continue
-            sampled = np.array(
-                [v[0] for v in raster.sample(np.column_stack([x[inside], y[inside]]))],
-                dtype=float,
-            )
-            bad = ~np.isfinite(sampled) | (sampled < -500.0)
-            if raster.nodata is not None:
-                bad |= np.isclose(sampled, raster.nodata)
-            sampled[bad] = np.nan
+            terrain = RasterTerrain(path, epsg=target_epsg, fallback=np.nan)
+            sampled = terrain(x[inside], y[inside])
+            sampled[sampled < -500.0] = np.nan
             ground[inside] = sampled
 
     overlap = np.isfinite(ground) & np.isfinite(z)
@@ -322,6 +322,9 @@ def write_drape_terrain(
         if not path.is_file():
             continue
         with rasterio.open(path) as raster:
+            from mining_pipeline.core.terrain.global_dem import validate_terrain_source
+
+            validate_terrain_source(raster)
             if raster.crs is not None and _horizontal_epsg(raster.crs) != target_epsg:
                 continue
             block = np.full((height, width), np.nan, dtype=float)

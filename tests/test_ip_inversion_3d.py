@@ -14,11 +14,11 @@ import math
 import numpy as np
 import pytest
 
-from mining_pipeline.core import ip_inversion_3d
-from mining_pipeline.core.ip_inversion import REMOTE_M
+from mining_pipeline.core.ip import inversion_3d as ip_inversion_3d
+from mining_pipeline.core.ip.iris_binary import REMOTE_M
 
 # One writer for the receiver-file layout, shared with the 2.5-D test rather than copied.
-from tests.test_ip_inversion import _write_bin
+from tests.helpers.ip import _write_bin
 
 EPSG = 32647
 REMOTE = REMOTE_M * 1.1

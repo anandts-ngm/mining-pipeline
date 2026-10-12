@@ -12,19 +12,14 @@ from mining_pipeline.config import (
     CURRENT_CONFIG_SCHEMA_VERSION,
     LOCAL_CONFIG_ENV,
     OUTPUT_ROOT_ENV,
-    PIPELINE_DRIVE_ROOT_ENV,
-    PIPELINE_OUTPUTS_ROOT_ENV,
     PIPELINE_WORK_ROOT_ENV,
     PROJECT_ROOT_ENV,
     RAW_ROOT_ENV,
-    RESULTS_MIRROR_ROOT_ENV,
     RESULTS_ROOT_ENV,
-    RESULTS_UPLOAD_ROOT_ENV,
     WORK_ROOT_ENV,
     Phase05SurveyConfig,
     ProjectMeta,
     load_config,
-    migrate_config_file,
 )
 from mining_pipeline.core.datasets.paths import PHASE_DIRS
 
@@ -178,32 +173,6 @@ def test_explicit_local_overlay_env_remains_supported(project, monkeypatch):
     assert load_config(source).raw_root == machine_archive
 
 
-def test_config_migration_is_deterministic_and_never_overwrites_implicitly(project):
-    _config, _register, work = project
-    source = work / "config" / "areas" / "buduunkhad.json"
-    document = json.loads(source.read_text(encoding="utf-8"))
-    document.pop("schema_version")
-    first_source = source.with_name("legacy-first.json")
-    second_source = source.with_name("legacy-second.json")
-    legacy_text = json.dumps(document, indent=2) + "\n"
-    first_source.write_text(legacy_text, encoding="utf-8")
-    second_source.write_text(legacy_text, encoding="utf-8")
-
-    first = migrate_config_file(first_source)
-    second = migrate_config_file(second_source)
-    assert first.source_schema_version == second.source_schema_version == "legacy"
-    assert first.target_schema_version == CURRENT_CONFIG_SCHEMA_VERSION
-    assert first.destination.read_bytes() == second.destination.read_bytes()
-    migrated = json.loads(first.destination.read_text(encoding="utf-8"))
-    assert next(iter(migrated)) == "schema_version"
-    assert migrated["schema_version"] == CURRENT_CONFIG_SCHEMA_VERSION
-
-    before = first.destination.read_bytes()
-    with pytest.raises(FileExistsError, match="Refusing to overwrite"):
-        migrate_config_file(first_source)
-    assert first.destination.read_bytes() == before
-
-
 def test_config_rejects_unknown_top_level_and_nested_keys(project):
     config, _register, _tmp = project
     value = config.model_dump(mode="python")
@@ -351,32 +320,22 @@ def test_specific_roots_override_standard_project_layout(project, monkeypatch):
     monkeypatch.setenv(OUTPUT_ROOT_ENV, str(tmp_path / "specific-current"))
     monkeypatch.setenv(WORK_ROOT_ENV, str(tmp_path / "specific-work"))
     monkeypatch.setenv(RESULTS_ROOT_ENV, str(tmp_path / "specific-results"))
-    monkeypatch.setenv(RESULTS_MIRROR_ROOT_ENV, str(tmp_path / "local-results"))
-    monkeypatch.setenv(RESULTS_UPLOAD_ROOT_ENV, str(tmp_path / "drive-results"))
 
     assert config.raw_root == tmp_path / "specific-raw"
     assert config.output_root == tmp_path / "specific-current"
     assert config.runs_root == tmp_path / "specific-work" / "runs"
     assert config.evidence_root == tmp_path / "specific-work" / "evidence-authority"
     assert config.results_root == tmp_path / "specific-results"
-    assert config.results_mirror_root == tmp_path / "local-results"
-    assert config.results_upload_root == tmp_path / "drive-results"
 
 
 def test_generic_bases_namespace_storage_by_project(project, monkeypatch):
     config, _register, tmp_path = project
     work_base = tmp_path / "pipeline-work"
-    outputs_base = tmp_path / "pipeline-outputs"
-    drive_base = tmp_path / "drive"
     monkeypatch.setenv(PIPELINE_WORK_ROOT_ENV, str(work_base))
-    monkeypatch.setenv(PIPELINE_OUTPUTS_ROOT_ENV, str(outputs_base))
-    monkeypatch.setenv(PIPELINE_DRIVE_ROOT_ENV, str(drive_base))
 
     assert config.project_root == work_base / "buduunkhad"
     assert config.raw_root == work_base / "buduunkhad" / "raw"
     assert config.runs_root == work_base / "buduunkhad" / "work" / "runs"
-    assert config.results_mirror_root == outputs_base
-    assert config.results_upload_root == drive_base
 
 
 def test_generic_work_base_isolates_multiple_exploration_areas(project, monkeypatch):
@@ -404,18 +363,10 @@ def test_generic_work_base_isolates_multiple_exploration_areas(project, monkeypa
 def test_buduunkhad_specific_settings_win_over_generic_bases(project, monkeypatch):
     config, _register, tmp_path = project
     legacy_project = tmp_path / "legacy-project"
-    legacy_mirror = tmp_path / "legacy-mirror"
-    legacy_drive = tmp_path / "legacy-drive"
     monkeypatch.setenv(PIPELINE_WORK_ROOT_ENV, str(tmp_path / "generic-work"))
-    monkeypatch.setenv(PIPELINE_OUTPUTS_ROOT_ENV, str(tmp_path / "generic-outputs"))
-    monkeypatch.setenv(PIPELINE_DRIVE_ROOT_ENV, str(tmp_path / "generic-drive"))
     monkeypatch.setenv(PROJECT_ROOT_ENV, str(legacy_project))
-    monkeypatch.setenv(RESULTS_MIRROR_ROOT_ENV, str(legacy_mirror))
-    monkeypatch.setenv(RESULTS_UPLOAD_ROOT_ENV, str(legacy_drive))
 
     assert config.project_root == legacy_project
-    assert config.results_mirror_root == legacy_mirror
-    assert config.results_upload_root == legacy_drive
 
 
 def test_phase_dirs_cover_workflow():
@@ -502,15 +453,15 @@ def test_every_registered_input_is_claimed_by_the_phase_that_owns_it():
     """
 
     from mining_pipeline.config import load_config, load_register
-    from mining_pipeline.pipeline import PHASE_CLASSES
+    from mining_pipeline.engine.phase_registry import PHASE_SPECS
 
     repository_root = Path(__file__).resolve().parents[1]
     config = load_config(repository_root / "config" / "areas" / "buduunkhad.json")
     register = load_register(config.register_path)
 
     declared: dict[str, set[int]] = {}
-    for phase_class in PHASE_CLASSES:
-        phase = phase_class()
+    for spec in PHASE_SPECS:
+        phase = spec.instantiate()
         declared[phase.id] = set(phase.input_numbers)
 
     unclaimed = {
@@ -559,18 +510,65 @@ def test_block_range_must_be_ascending():
         Phase05SurveyConfig(block_range=(24, 10))
 
 
-def test_ortho_paths_resolve_from_project_base_and_legacy_settings_migrate(project):
-    from mining_pipeline.config import ProjectConfig
-
-    config, _register, work = project
+def test_ortho_paths_resolve_from_project_base(project):
+    config, _register, _work = project
     config.paths.phase05_ortho_preview_sources = {"L": Path("imagery/overview.tif")}
     assert config.phase05_ortho_preview_sources == {"L": config.base_dir / "imagery/overview.tif"}
-    data = config.model_dump(context={"config_serialization_version": "v2"})
-    data["phase05_survey"]["ortho_preview_sources"] = data["paths"].pop(
-        "phase05_ortho_preview_sources"
+
+
+def test_current_schema_documents_are_not_rewritten_on_load(project):
+    from mining_pipeline.config import migrate_config_document
+
+    _config, _register, work = project
+    source = work / "config" / "areas" / "buduunkhad.json"
+    document = json.loads(source.read_text(encoding="utf-8"))
+    assert migrate_config_document(document) == document
+    document["licence_view"] = {"areas": {"a": {"name": "A", "gaps": ["Unsampled."]}}}
+    source.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(ValueError, match="licence_view is retired"):
+        load_config(source)
+    document.pop("licence_view")
+    document["paths"]["phase99_drone_results_source"] = "retired"
+    source.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(ValidationError, match="phase99_drone_results_source"):
+        load_config(source)
+
+
+def test_legacy_licence_view_gaps_migrate_into_known_gaps(project):
+    from mining_pipeline.config import migrate_config_document
+
+    _config, _register, work = project
+    document = json.loads(
+        (work / "config" / "areas" / "buduunkhad.json").read_text(encoding="utf-8")
     )
-    migrated = ProjectConfig.model_validate(data)
-    assert migrated.phase05_ortho_preview_sources == config.phase05_ortho_preview_sources
-    serialized = migrated.model_dump(context={"config_serialization_version": "v2"})
-    assert "ortho_preview_sources" not in serialized["phase05_survey"]
-    assert serialized["paths"]["phase05_ortho_preview_sources"]
+    document.pop("schema_version")
+    document["licence_view"] = {
+        "areas": {"zuun": {"name": "Zuun", "gaps": ["No geochemical sampling."]}},
+        "notes": ["Context layers resolve only from the working archive."],
+    }
+    migrated = migrate_config_document(document)
+    assert "licence_view" not in migrated
+    assert migrated["known_gaps"] == [
+        "Zuun: No geochemical sampling.",
+        "Context layers resolve only from the working archive.",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("area", "fragment", "count"),
+    [
+        ("nergui_undur", "context layers resolve only from the working archive", 4),
+        ("nergui_undur-sant", "No chain-of-custody record exists", 5),
+        ("nergui_undur-urtiin_gol", "NU26-UT grid series", 2),
+        ("nergui_undur-kheseg_uul", "155 soil samples were submitted to SGS", 3),
+        (
+            "nergui_undur-zuun",
+            "returned laboratory assays matching the 269-sample Zuun submission",
+            4,
+        ),
+    ],
+)
+def test_nergui_undur_known_gaps_are_declared_per_area(area, fragment, count):
+    config = load_config(Path(f"config/areas/{area}.json"))
+    assert len(config.known_gaps) == count
+    assert any(fragment in gap for gap in config.known_gaps)

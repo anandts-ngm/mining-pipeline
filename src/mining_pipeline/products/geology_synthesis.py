@@ -1,13 +1,9 @@
-"""Phase 03 map and QGIS presentation products."""
+"""Shared Phase 03 QGIS styles and scientific context selections."""
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Iterable
 from pathlib import Path
-
-from mining_pipeline.core.datasets import naming
-from mining_pipeline.core.spatial import vector_io
-from mining_pipeline.products import pdf_map
 
 SYNTHESIS_GROUPS: dict[str, str] = {
     "license_boundary": "00_PROJECT_CONTROL",
@@ -50,129 +46,52 @@ SYNTHESIS_SYMBOLS: dict[str, tuple[str, float]] = {
 }
 
 PHASE02_SUPPORT: tuple[tuple[str, str, str | None], ...] = (
-    ("ALOS-PALSAR_DEM_12p5m_UTM47N_Clip5km", "Terrain (ALOS-PALSAR DEM)", "terrain"),
-    ("ALOS-PALSAR_DEM_12p5m_UTM47N_Hillshade_Az315", "Hillshade 315 deg", None),
-    ("ASTER_Alteration_Support_Class", "ASTER alteration support class", "spectral"),
-    ("ASTER_Porphyry_Target_Score", "ASTER alteration score", "spectral"),
     ("Sentinel2_Geology_RGB_B12_B08_B03", "Sentinel-2 geological composite", "rgb"),
-    ("KOMPSAT2_Pansharpened_Orthobasemap", "KOMPSAT-2 pansharpened basemap", "rgb"),
 )
 
+
+def phase02_raster_support(paths: Iterable[Path]):
+    """Select one declared terrain family and its source-bound display derivatives."""
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
+    from mining_pipeline.core.terrain.global_dem import (
+        is_retired_terrain,
+        read_terrain_contract,
+        select_terrain,
+    )
+
+    candidates = tuple(sorted(path for path in paths if not is_retired_terrain(path)))
+    selected = select_terrain(candidates, purpose="surface")
+    support = []
+    if selected is not None:
+        parent = read_terrain_contract(selected)
+        if parent is None:
+            raise ValueError("Selected terrain has no scientific contract")
+        product = parent.provenance.parameters["terrain_product"]
+        parent_hash = sha256_file(selected)
+        support.append((selected, f"Terrain ({product['product_id']})", "terrain", "elevation"))
+        for quantity, display, ramp in (
+            ("hillshade_intensity", "Hillshade", None),
+            ("slope_angle", "Slope (degrees)", "spectral"),
+        ):
+            for path in candidates:
+                contract = read_terrain_contract(path)
+                if contract is None or quantity not in {q.name for q in contract.quantities}:
+                    continue
+                if (
+                    contract.provenance.source_id == parent.provenance.source_id
+                    and contract.provenance.parameters.get("terrain_product") == product
+                    and contract.provenance.parameters.get("parent_elevation_sha256") == parent_hash
+                ):
+                    support.append((path, f"{display} ({product['product_id']})", ramp, quantity))
+                    break
+    for marker, display, ramp in PHASE02_SUPPORT:
+        source = next((path for path in candidates if marker in path.name), None)
+        if source is not None:
+            support.append((source, display, ramp, "spectral_composite"))
+    return tuple(support)
+
+
 PHASE02_SUPPORT_VECTORS: tuple[tuple[str, str, float], ...] = (
-    ("KOMPSAT2_Lineament_Outcrop_Interpretation", "180,20,180,255", 0.4),
     ("DEM_Lineament_Draft", "150,60,150,255", 0.3),
     ("DEM_Drainage_Network", "30,120,220,255", 0.3),
 )
-
-
-def write_context_maps(
-    output_root: Path,
-    evidence_path: Path,
-    evidence_layers: Collection[str],
-    boundary: tuple,
-    *,
-    target_epsg: int,
-    data_prefix: str,
-    project_code: str,
-    project_name: str,
-    crs_label: str,
-    run_id: str,
-    dry_run: bool,
-) -> tuple[Path, Path]:
-    def geometries(layer_name: str) -> tuple:
-        if dry_run or layer_name not in evidence_layers:
-            return ()
-        frame = vector_io.read_layer(evidence_path, layer_name)
-        if frame.crs is None or frame.crs.to_epsg() != target_epsg:
-            raise ValueError(f"Phase 03 map layer {layer_name} is not in the target CRS")
-        return tuple(geometry for geometry in frame.geometry if not geometry.is_empty)
-
-    rings = geometries("buffer_5km_10km_20km_25km")
-    metallogenic = geometries("metallogenic_zones_polygon")
-    ore_context = geometries("ore_district_node_context_polygon")
-    occurrences = (
-        *geometries("cmcs_nearest_occurrences_point"),
-        *geometries("mineralized_points_point"),
-    )
-    regional_path = (
-        output_root
-        / "03_Regional_Metallogenic_1M500K"
-        / naming.data_name(data_prefix, "RegionalMetallogenic_Context_Map", version=1, ext="pdf")
-    )
-    pdf_map.write_map_pdf(
-        regional_path,
-        title="Phase 3 Regional Metallogenic Context Map",
-        subtitle=f"{project_code} / {project_name} - regional context only",
-        crs_label=crs_label,
-        run_id=run_id,
-        layers=(
-            pdf_map.MapLayer(
-                "25 km context rings", rings, stroke=(0.35, 0.35, 0.35), line_width=0.9, dashed=True
-            ),
-            pdf_map.MapLayer(
-                "Metallogenic context", metallogenic, stroke=(0.55, 0.0, 0.75), line_width=1.4
-            ),
-            pdf_map.MapLayer(
-                "Ore district/node context", ore_context, stroke=(0.9, 0.28, 0.0), line_width=1.4
-            ),
-            pdf_map.MapLayer("Licence boundary", boundary, stroke=(0.0, 0.2, 0.75), line_width=2.0),
-        ),
-        notes=(
-            "Only exact manifest-authorized metallogenic geometry is drawn.",
-            (
-                "No reviewed metallogenic zone geometry is present; the map records that gap."
-                if not metallogenic and not ore_context
-                else "Regional geometry remains historical/contextual support evidence."
-            ),
-        ),
-        footer="Historical/contextual support only - not mineralization proof.",
-        empty_message=(
-            "Dry-run layout only; no source geometry was opened."
-            if dry_run
-            else "No usable regional context geometry was available."
-        ),
-    )
-    cmcs_path = (
-        output_root
-        / "08_CMCS_MRPAM_Buffer_Check_5km_10km_20km_25km"
-        / naming.data_name(data_prefix, "CMCS_Context_Map", version=1, ext="pdf")
-    )
-    pdf_map.write_map_pdf(
-        cmcs_path,
-        title="Phase 3 CMCS/MRPAM Context Map",
-        subtitle=f"{project_code} / {project_name} - 5/10/20/25 km context",
-        crs_label=crs_label,
-        run_id=run_id,
-        layers=(
-            pdf_map.MapLayer(
-                "CMCS 5/10/20/25 km rings",
-                rings,
-                stroke=(0.35, 0.35, 0.35),
-                line_width=0.9,
-                dashed=True,
-            ),
-            pdf_map.MapLayer(
-                "Context occurrences",
-                occurrences,
-                stroke=(0.65, 0.0, 0.0),
-                fill=(0.92, 0.08, 0.08),
-                line_width=1.2,
-            ),
-            pdf_map.MapLayer("Licence boundary", boundary, stroke=(0.0, 0.2, 0.75), line_width=2.0),
-        ),
-        notes=(
-            "The 25 km ring is an occurrence-coverage tool, not a mineralization boundary.",
-            (
-                "No external CMCS occurrence geometry is present; available registered points only."
-                if not occurrences
-                else "Displayed occurrences remain historical/contextual support evidence."
-            ),
-        ),
-        footer="Context only - not proof of mineralization inside the licence.",
-        empty_message=(
-            "Dry-run layout only; no source geometry was opened."
-            if dry_run
-            else "No usable CMCS context geometry was available."
-        ),
-    )
-    return regional_path, cmcs_path

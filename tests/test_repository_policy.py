@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
-from mining_pipeline.repository_policy import (
+from tests.repository_policy import (
     APPROVED_SYNTHETIC_FIXTURES,
     artifact_violations,
     repository_policy_violations,
@@ -133,13 +133,6 @@ def test_windows_ci_preserves_capabilities_and_exact_wheel_validation() -> None:
     assert "export MINING_PIPELINE_TEST_WHEEL" not in workflow
 
 
-def test_authority_contract_matches_the_windows_validation_scope() -> None:
-    authority = (REPOSITORY_ROOT / "AGENTS.md").read_text(encoding="utf8")
-    assert "run numerical tests on Windows" in authority
-    assert "Windows and Linux" not in authority
-    assert "OS-level subprocess network isolation" in authority
-
-
 @pytest.mark.parametrize(
     "path",
     [
@@ -209,7 +202,7 @@ def test_fixture_exceptions_are_exact_not_directory_wide() -> None:
 def test_fixture_hash_exceptions_reject_changed_bytes_and_symlinks(tmp_path, monkeypatch):
     import hashlib
 
-    from mining_pipeline import repository_policy
+    from tests import repository_policy
 
     relative = PurePosixPath("tests/fixtures/example.csv")
     candidate = tmp_path / relative

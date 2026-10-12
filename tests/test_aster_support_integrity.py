@@ -14,16 +14,15 @@ from shapely.geometry import box
 
 from mining_pipeline.core.datasets.fingerprints import sha256_value
 from mining_pipeline.core.remote_sensing import aster_spectral, aster_support
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 @pytest.fixture
 def scene(tmp_path, monkeypatch):
     def process(source, output, geometry, **kwargs):
         raster = output / "Index.tif"
-        with rasterio.open(
+        _write_test_raster(
             raster,
-            "w",
-            driver="GTiff",
             height=2,
             width=2,
             count=1,
@@ -31,16 +30,18 @@ def scene(tmp_path, monkeypatch):
             crs="EPSG:32649",
             transform=from_origin(600000, 5100000, 90, 90),
             nodata=-9999,
-        ) as dataset:
-            dataset.write(np.ones((2, 2), dtype="float32"), 1)
+            values=np.ones((2, 2), dtype="float32"),
+            indexes=1,
+        )
         frame = gpd.GeoDataFrame({"area_ha": [3.24]}, geometry=[geometry], crs="EPSG:32649")  # ty: ignore[no-matching-overload]
         return (
             [{"path": str(raster), "pixel_m": 90, "units": "ratio"}],
             frame,
-            {"statistics": [], "calibration": {}},
+            {"statistics": [], "calibration": {}, "canonical_source_manifest": "fixture-only"},
         )
 
     monkeypatch.setattr(aster_spectral, "process_scene", process)
+    monkeypatch.setattr(aster_spectral, "verify_scientific_contracts", lambda *args: None)
     source = tmp_path / "source.hdf"
     source.write_bytes(b"observation")
     aoi = gpd.GeoDataFrame(geometry=[box(600000, 5099820, 600180, 5100000)], crs="EPSG:32649")  # ty: ignore[no-matching-overload]

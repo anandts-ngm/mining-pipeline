@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import zipfile
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -30,6 +31,145 @@ from mining_pipeline.products.qgis_project import (
     rgb_style,
     write_layered_qgz,
 )
+from tests.helpers.rasters import write_raster as _write_test_raster
+
+
+def _qgis_delivery_case(tmp_path, mode):
+    from mining_pipeline.products.qgis_merge import add_group
+    from mining_pipeline.products.qgis_profile import ProjectProfile, write_project_profile
+
+    (tmp_path / "evidence.gpkg").touch()
+    source = write_layered_qgz(
+        tmp_path / "source.qgz",
+        epsg=32649,
+        title="Source evidence",
+        layers=[QgzLayer("Evidence", "evidence.gpkg|layername=evidence", "Point")],
+    )
+    target = write_layered_qgz(
+        tmp_path / "delivery" / "target.qgz", epsg=32649, title="Existing", layers=[]
+    )
+    if mode == "copy":
+        operation = partial(copy_qgz_rebased, source, target)
+    elif mode == "merge":
+        operation = partial(add_group, target, source)
+    else:
+        profile = ProjectProfile.model_validate(
+            {
+                "title": "Selected evidence",
+                "layers": [
+                    {
+                        "source": "evidence.gpkg|layername=evidence",
+                        "name": "Evidence",
+                        "group": "Data",
+                    }
+                ],
+            }
+        )
+        operation = partial(write_project_profile, source, target, profile)
+    return source, target, operation
+
+
+@pytest.mark.parametrize("mode", ["copy", "merge", "profile"])
+@pytest.mark.parametrize("invalid", ["duplicate", "unsafe"])
+def test_qgis_delivery_rejects_invalid_archive_without_replacing_previous_output(
+    tmp_path, mode, invalid
+):
+    source, target, operation = _qgis_delivery_case(tmp_path, mode)
+    previous = target.read_bytes()
+    with zipfile.ZipFile(source, "a") as archive:
+        if invalid == "duplicate":
+            archive.writestr("source.qgd", b"first auxiliary database")
+            with pytest.warns(UserWarning, match="Duplicate name"):
+                archive.writestr("source.qgd", b"different auxiliary database")
+        else:
+            archive.writestr("../outside.txt", b"unsafe archive member")
+    with pytest.raises(ValueError, match="duplicate members|unsafe member path"):
+        operation()
+    assert target.read_bytes() == previous
+
+
+@pytest.mark.parametrize("mode", ["copy", "merge", "profile"])
+def test_qgis_delivery_retains_auxiliary_members_and_writes_deterministic_archive(tmp_path, mode):
+    source, target, operation = _qgis_delivery_case(tmp_path, mode)
+    auxiliary = b"QGIS auxiliary data remains bound to its original bytes"
+    with zipfile.ZipFile(target if mode == "merge" else source, "a") as archive:
+        archive.writestr("source.qgd", auxiliary)
+    operation()
+    with zipfile.ZipFile(target) as archive:
+        assert archive.read("source.qgd") == auxiliary
+        assert all(member.date_time == (1980, 1, 1, 0, 0, 0) for member in archive.infolist())
+    rows = read_qgz_layers(target)
+    assert len(rows) == 1
+    source_file, suffix = rows[0]["datasource"].split("|", 1)
+    assert (target.parent / source_file).resolve() == (tmp_path / "evidence.gpkg").resolve()
+    assert suffix == "layername=evidence"
+
+
+@pytest.mark.parametrize("mode", ["merge", "profile"])
+def test_qgis_delivery_retires_only_references_to_explicitly_removed_layers(tmp_path, mode):
+    from mining_pipeline.products.qgis_merge import add_group
+    from mining_pipeline.products.qgis_profile import ProjectProfile, write_project_profile
+
+    (tmp_path / "evidence.gpkg").touch()
+    source = write_layered_qgz(
+        tmp_path / "source.qgz",
+        epsg=32649,
+        title="Qualified evidence",
+        layers=[
+            QgzLayer("Retained", "evidence.gpkg|layername=retained", "Point", group="Evidence"),
+            QgzLayer("Removed", "evidence.gpkg|layername=removed", "Point", group="Replace"),
+        ],
+    )
+    rows = {row["name"]: row for row in read_qgz_layers(source)}
+    retained, removed = rows["Retained"]["id"], rows["Removed"]["id"]
+    with zipfile.ZipFile(source) as archive:
+        member = archive.namelist()[0]
+        root = ET.fromstring(archive.read(member))
+    references = ET.SubElement(root, "references")
+    for attribute in ("id", "layerid", "layerId", "layer", "referencingLayer", "referencedLayer"):
+        for layer_id in (removed, retained):
+            ET.SubElement(references, "reference", {attribute: layer_id})
+    for layer_id in (removed, retained):
+        ET.SubElement(references, "item").text = layer_id
+    basis = ET.SubElement(root, "scientific_basis", {"interpretation": removed})
+    basis.text = "Unvalidated interpretation: " + removed
+    with zipfile.ZipFile(source, "w") as archive:
+        archive.writestr(member, ET.tostring(root))
+    if mode == "merge":
+        addition = write_layered_qgz(
+            tmp_path / "addition.qgz",
+            epsg=32649,
+            title="Replacement",
+            layers=[QgzLayer("New", "evidence.gpkg|layername=new", "Point", group="Replace")],
+        )
+        add_group(source, addition, replace_groups=("Replace",))
+        target = source
+    else:
+        target = tmp_path / "selected.qgz"
+        profile = ProjectProfile.model_validate(
+            {
+                "title": "Selected evidence",
+                "layers": [
+                    {
+                        "source": rows["Retained"]["datasource"],
+                        "name": "Retained",
+                        "group": "Evidence",
+                        "visible": True,
+                    }
+                ],
+            }
+        )
+        write_project_profile(source, target, profile)
+    with zipfile.ZipFile(target) as archive:
+        updated = ET.fromstring(archive.read(member))
+    remaining = updated.find("references")
+    assert remaining is not None
+    assert len(remaining) == 7
+    assert all(retained in [*node.attrib.values(), node.text] for node in remaining)
+    updated_basis = updated.find("scientific_basis")
+    assert updated_basis is not None
+    assert ET.tostring(updated_basis) == ET.tostring(basis)
+    assert rows["Retained"] == next(row for row in read_qgz_layers(target) if row["id"] == retained)
 
 
 @pytest.mark.parametrize("geometry", ["LineString", "MultiLineString"])
@@ -53,6 +193,11 @@ def test_drill_trace_3d_renderer_uses_vertex_elevations_and_simple_lines(tmp_pat
     assert data is not None and data.get("simple-lines") == "1"
     assert data.get("alt-clamping") == "absolute" and data.get("alt-binding") == "vertex"
     assert data.get("extrusion-height") == "0" and data.get("width") == "1.5"
+    symbol = layer.find("renderer-3d/symbol")
+    assert symbol is not None and symbol.get("material_type") == "simpleline"
+    material = symbol.find("material")
+    assert material is not None
+    assert (material.get("ambient") or "").split(",rgb:")[0] == "215,35,45,255"
     for value in (0, -1, float("nan"), float("inf")):
         with pytest.raises(ValueError, match="width"):
             Line3DStyle(width_px=value)
@@ -202,6 +347,41 @@ def test_qgz_tree_projectlayers_and_order_consistent(tmp_path):
     renderers = [ml.find("renderer-v2") for ml in root.iter("maplayer")]
     assert renderers[0] is not None and renderers[1] is not None
     assert renderers[2] is None
+
+
+@pytest.mark.parametrize("qgis_version", ["3.34.0", "4.0.3"])
+@pytest.mark.parametrize("extent_epsg", [32649, 4326])
+def test_initial_extent_sets_native_project_default_view_in_project_crs(
+    tmp_path, qgis_version, extent_epsg
+):
+    from pyproj import CRS
+
+    extent = (
+        QgzExtent(682049, 5454341, 682938, 5455354, crs_wkt=CRS.from_epsg(32649).to_wkt())
+        if extent_epsg == 32649
+        else QgzExtent(113.4, 49.2, 113.5, 49.3, crs_wkt=CRS.from_epsg(4326).to_wkt())
+    )
+    project = write_layered_qgz(
+        tmp_path / "local-view.qgz",
+        epsg=32649,
+        title="Local drill view with regional context",
+        layers=_layers(),
+        initial_extent=extent,
+        qgis_version=qgis_version,
+    )
+    root = _project_xml(project)
+    view_settings = root.find("ProjectViewSettings")
+    assert view_settings is not None
+    default = view_settings.find("DefaultViewExtent")
+    assert default is not None
+    assert {key: float(default.attrib[key]) for key in ("xmin", "ymin", "xmax", "ymax")} == {
+        key: float(root.findtext(f"./mapcanvas/extent/{key}") or "nan")
+        for key in ("xmin", "ymin", "xmax", "ymax")
+    }
+    assert default.findtext("spatialrefsys/authid") == "EPSG:32649"
+    assert view_settings.get("LoadProjectExtent", "0") == "0"
+    assert view_settings.find("PresetFullExtent") is None
+    assert len(root.findall("./projectlayers/maplayer")) == len(_layers())
 
 
 def test_qgz_extent_rejects_non_finite_or_inverted_values():
@@ -380,7 +560,6 @@ def test_raster_layers_carry_an_explicit_stretch(tmp_path):
 
 def test_float_rgb_style_uses_the_raster_values_instead_of_byte_defaults(tmp_path):
     import numpy as np
-    import rasterio
     from rasterio.transform import from_origin
 
     path = tmp_path / "Sentinel2_Geology_RGB.tif"
@@ -391,10 +570,8 @@ def test_float_rgb_style_uses_the_raster_values_instead_of_byte_defaults(tmp_pat
             np.linspace(0.04, 0.32, 400, dtype="float32").reshape(20, 20),
         ]
     )
-    with rasterio.open(
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
         width=20,
         height=20,
         count=3,
@@ -402,8 +579,8 @@ def test_float_rgb_style_uses_the_raster_values_instead_of_byte_defaults(tmp_pat
         crs="EPSG:32647",
         transform=from_origin(300000, 5100000, 10, 10),
         nodata=-9999.0,
-    ) as target:
-        target.write(data)
+        values=data,
+    )
 
     style = remote_sensing_project.raster_style(path, 3)
     assert style.kind == "rgb"
@@ -440,10 +617,9 @@ def test_raster_style_rejects_a_degenerate_stretch():
 
 def test_prospect_heatmap_keeps_underlying_context_visible(tmp_path):
     style = pseudocolor_style(0.0, 100.0, ramp="spectral", opacity=0.58)
-    # The standard spectral ramp: indigo lows, magenta peaks, eight equally spaced stops.
-    assert style.ramp[0][1] == "#210d70"
-    assert style.ramp[-1][1] == "#b826a1"
-    assert len(style.ramp) == 8
+    assert style.ramp[0][1] == "#00224e"
+    assert style.ramp[-1][1] == "#fee838"
+    assert len(style.ramp) == 257
 
     project = write_layered_qgz(
         tmp_path / "heatmap.qgz",
@@ -527,6 +703,71 @@ def test_point_z_layer_carries_an_absolute_cube_renderer_for_qgis_3d(tmp_path):
     assert layer.findtext("subsetString") == (
         '"mvi_amplitude_percentile" >= 95 OR "susceptibility_percentile" >= 95'
     )
+
+
+@pytest.mark.parametrize("shape", ["cube", "sphere"])
+@pytest.mark.parametrize("rule_based", [False, True])
+def test_point_3d_primitive_bounds_equal_declared_physical_dimensions(tmp_path, shape, rule_based):
+    style = Point3DStyle(
+        shape=shape,
+        size_x_m=24,
+        size_y_m=25,
+        size_z_m=26,
+        color_rules=(Point3DColorRule("Supported cells", '"supported" = 1', "215,35,45,255"),)
+        if rule_based
+        else (),
+    )
+    project = write_layered_qgz(
+        tmp_path / "primitive-bounds.qgz",
+        epsg=32649,
+        title="Primitive dimensions",
+        layers=[
+            QgzLayer(
+                name="Model cell dimensions",
+                source="cells.gpkg|layername=cell_centres",
+                geometry="Point",
+                point_3d_style=style,
+            )
+        ],
+    )
+    root = _project_xml(project)
+    symbols = root.findall("./projectlayers/maplayer/renderer-3d//symbol[@type='point']")
+    assert symbols
+    for symbol in symbols:
+        options = {
+            node.get("name"): float(node.get("value") or "nan")
+            for node in symbol.findall("./shape-properties/Option/Option")
+            if node.get("name") in {"size", "radius"}
+        }
+        # QGIS gives an undeclared cube a side of 10 and an undeclared sphere a radius of 10.
+        # Their geometry is scaled by the symbol matrix, so checking that matrix alone cannot
+        # establish the dimensions a user sees. Measure independently transformed bounds.
+        half_extent = options.get("size", 10) / 2 if shape == "cube" else options.get("radius", 10)
+        matrix = symbol.find("transform")
+        assert matrix is not None
+        values = [float(value) for value in (matrix.get("matrix") or "").split()]
+        vertices = [
+            tuple(half_extent * direction if axis == index else 0.0 for axis in range(3))
+            for index in range(3)
+            for direction in (-1, 1)
+        ]
+        transformed = [
+            tuple(
+                sum(values[row + 4 * column] * vertex[column] for column in range(3))
+                + values[row + 12]
+                for row in range(3)
+            )
+            for vertex in vertices
+        ]
+        bounds = [
+            max(vertex[axis] for vertex in transformed)
+            - min(vertex[axis] for vertex in transformed)
+            for axis in range(3)
+        ]
+        assert bounds == pytest.approx([24, 25, 26])
+        data = symbol.find("data")
+        assert data is not None and data.get("alt-clamping") == "absolute"
+        assert values[12:15] == [0, 0, 0]
 
 
 def test_point_z_layer_supports_rule_based_3d_colours(tmp_path):
@@ -638,6 +879,42 @@ def test_multipolygon_z_layer_carries_a_polygon_surface_renderer_for_qgis_3d(tmp
         )
 
 
+@pytest.mark.parametrize("observer_side", [-1, 1])
+def test_transparent_surface_contributes_once_from_either_side(tmp_path, observer_side):
+    project = write_layered_qgz(
+        tmp_path / "transparent-surface.qgz",
+        epsg=32649,
+        title="Transparent body surface",
+        layers=[
+            QgzLayer(
+                name="Body surface",
+                source="body.gpkg|layername=surface",
+                geometry="MultiPolygon",
+                polygon_3d_style=Polygon3DStyle(opacity=0.6),
+            )
+        ],
+    )
+    symbol = _project_xml(project).find("./projectlayers/maplayer/renderer-3d/symbol")
+    assert symbol is not None
+    data = symbol.find("data")
+    material = symbol.find("material")
+    assert data is not None and material is not None
+    # QGIS tessellates each added back face with opposite winding and normal. Count the
+    # copies facing each observer, independently of the serializer, before alpha blending.
+    normals = [1, -1] if data.get("add-back-faces") == "1" else [1]
+    visible = [
+        normal
+        for normal in normals
+        if data.get("culling-mode") == "no-culling"
+        or (data.get("culling-mode") == "back" and normal * observer_side > 0)
+    ]
+    assert len(visible) == 1
+    opacity = float(material.get("opacity") or "nan")
+    assert 1 - (1 - opacity) ** len(visible) == pytest.approx(0.6)
+    assert data.get("alt-clamping") == "absolute" and data.get("alt-binding") == "vertex"
+    assert data.get("offset") == data.get("height") == data.get("extrusion-height") == "0"
+
+
 def test_qgis_3d_point_style_rejects_invalid_layer_or_dimensions(tmp_path):
     with pytest.raises(ValueError, match="positive finite"):
         Point3DStyle(size_z_m=0.0)
@@ -718,6 +995,7 @@ def test_terrain_is_declared_as_a_project_property(tmp_path):
 
     pose = root.find("./mapViewDocks3D/view/camera-pose")
     assert pose is not None
+    assert pose.get("z") == "0"
     assert float(pose.get("pitch") or "nan") > 0.0
     assert float(pose.get("dist") or "nan") > 0.0
 
@@ -801,6 +1079,176 @@ def test_terrain_layer_must_exist_in_the_project(tmp_path):
         )
 
 
+def test_saved_3d_composition_can_show_scenarios_without_showing_them_in_2d(tmp_path):
+    project = write_layered_qgz(
+        tmp_path / "conditional-scouts.qgz",
+        epsg=32649,
+        title="Conditional scouts | scenario only; HOLD",
+        layers=[
+            QgzLayer(
+                name="Scenario collar | actual RL unknown",
+                source="scouts.gpkg|layername=display_collar",
+                geometry="Point",
+                visible=False,
+                visible_in_3d=True,
+                point_3d_style=Point3DStyle(),
+            ),
+            QgzLayer(
+                name="Scenario path | design assumption",
+                source="scouts.gpkg|layername=display_trace",
+                geometry="LineString",
+                visible=False,
+                visible_in_3d=True,
+                line_3d_style=Line3DStyle(),
+            ),
+            QgzLayer(
+                name="Native context body",
+                source="context.gpkg|layername=body",
+                geometry="MultiPolygon",
+                visible=False,
+                polygon_3d_style=Polygon3DStyle(),
+            ),
+            QgzLayer(
+                name="Terrain",
+                source="terrain.tif",
+                geometry="Raster",
+                provider="gdal",
+                visible=False,
+            ),
+        ],
+        terrain_layer_name="Terrain",
+        terrain_exaggeration=1,
+        terrain_view_name="Conditional scouts | scenario only; HOLD",
+    )
+    root = _project_xml(project)
+    assert all(
+        node.get("checked") == "Qt::Unchecked"
+        for node in root.findall("./layer-tree-group/layer-tree-group/layer-tree-layer")
+    )
+    scene = root.find("./mapViewDocks3D/view/qgis3d/terrain")
+    assert scene is not None
+    assert scene.get("layer") == "Terrain_mining_pipeline"
+    assert scene.get("elevation-offset") == "0"
+    assert scene.get("exaggeration") == "1"
+    assert [node.get("id") for node in scene.findall("./layers/layer")] == [
+        "Scenario collar | actual RL unknown_mining_pipeline",
+        "Scenario path | design assumption_mining_pipeline",
+    ]
+    rendered = root.findall("./projectlayers/maplayer/renderer-3d")
+    assert [node.get("type") for node in rendered] == ["vector", "vector", "vector"]
+    assert all(
+        node.get("alt-clamping") == "absolute"
+        for node in root.findall("./projectlayers/maplayer/renderer-3d/symbol/data")
+    )
+
+
+def test_saved_3d_composition_honours_independent_hiding_and_unknown_crs(tmp_path):
+    project = write_layered_qgz(
+        tmp_path / "native-context.qgz",
+        epsg=32649,
+        title="Native context",
+        layers=[
+            QgzLayer(
+                name="2D raster only",
+                source="context.tif",
+                geometry="Raster",
+                provider="gdal",
+                visible_in_3d=False,
+            ),
+            QgzLayer(
+                name="Unknown CRS body",
+                source="context.gpkg|layername=unlocated",
+                geometry="MultiPolygon",
+                visible_in_3d=True,
+                crs_unknown=True,
+                polygon_3d_style=Polygon3DStyle(),
+            ),
+            QgzLayer(
+                name="Terrain",
+                source="terrain.tif",
+                geometry="Raster",
+                provider="gdal",
+                visible=False,
+            ),
+        ],
+        terrain_layer_name="Terrain",
+    )
+    root = _project_xml(project)
+    assert not root.findall("./mapViewDocks3D/view/qgis3d/terrain/layers/layer")
+    unknown = root.find('./projectlayers/maplayer[layername="Unknown CRS body"]/srs')
+    assert unknown is not None and unknown.find("./spatialrefsys/authid") is None
+
+
+def test_saved_3d_terrain_requires_declared_source_coordinates(tmp_path):
+    with pytest.raises(ValueError, match="terrain.*declared CRS"):
+        write_layered_qgz(
+            tmp_path / "unknown-terrain.qgz",
+            epsg=32649,
+            title="Unlocated terrain",
+            layers=[
+                QgzLayer(
+                    name="Terrain",
+                    source="unlocated.tif",
+                    geometry="Raster",
+                    provider="gdal",
+                    crs_unknown=True,
+                    visible=False,
+                )
+            ],
+            terrain_layer_name="Terrain",
+        )
+    assert not (tmp_path / "unknown-terrain.qgz").exists()
+
+
+@pytest.mark.parametrize("display_elevation", [942.25, -250.0])
+def test_saved_3d_camera_can_frame_display_elevation_without_shifting_data(
+    tmp_path, display_elevation
+):
+    project = write_layered_qgz(
+        tmp_path / "framed-terrain.qgz",
+        epsg=32649,
+        title="Terrain display",
+        layers=[
+            QgzLayer(
+                name="Terrain",
+                source="terrain.tif",
+                geometry="Raster",
+                provider="gdal",
+                visible=False,
+            )
+        ],
+        initial_extent=QgzExtent(682000, 5454000, 683000, 5455000),
+        terrain_layer_name="Terrain",
+        terrain_exaggeration=1,
+        terrain_view_center_z_m=display_elevation,
+    )
+    root = _project_xml(project)
+    origin = root.find("./mapViewDocks3D/view/qgis3d/origin")
+    assert origin is not None and origin.get("z") == "0"
+    pose = root.find("./mapViewDocks3D/view/camera-pose")
+    assert pose is not None and float(pose.get("z") or "nan") == display_elevation
+    terrain = root.find("./mapViewDocks3D/view/qgis3d/terrain")
+    assert terrain is not None and terrain.get("elevation-offset") == "0"
+    assert terrain.get("exaggeration") == "1"
+    provider = root.find("./ElevationProperties/terrainProvider/TerrainProvider")
+    assert provider is not None and provider.get("offset") == "0"
+    assert provider.get("scale") == "1"
+    assert root.findtext("./projectlayers/maplayer/datasource") == "terrain.tif"
+
+
+@pytest.mark.parametrize("display_elevation", [float("nan"), float("inf"), -float("inf")])
+def test_saved_3d_camera_rejects_nonfinite_display_elevation(tmp_path, display_elevation):
+    with pytest.raises(ValueError, match="camera.*finite"):
+        write_layered_qgz(
+            tmp_path / "invalid-camera.qgz",
+            epsg=32649,
+            title="Invalid camera",
+            layers=[],
+            terrain_view_center_z_m=display_elevation,
+        )
+    assert not (tmp_path / "invalid-camera.qgz").exists()
+
+
 def test_rgb_style_writes_a_stretch_per_band_for_float_composites(tmp_path):
     """A shared 0-255 stretch renders a reflectance composite black; each band gets its own."""
 
@@ -870,12 +1318,12 @@ def test_pseudocolor_style_can_read_one_band_of_a_multiband_file_with_a_continuo
     source_ramp = shader.find("colorramp")
     assert source_ramp is not None and source_ramp.get("type") == "gradient"
     options = {option.get("name"): option.get("value") for option in source_ramp.iter("Option")}
-    assert options["color1"] == "33,13,112,255"
-    assert options["color2"] == "184,38,161,255"
-    assert (options["stops"] or "").startswith("0.142857;28,92,194,255:0.285714;41,173,184,255:")
+    assert options["color1"] == "0,34,78,255"
+    assert options["color2"] == "254,232,56,255"
+    assert (options["stops"] or "").startswith("0.00390625;0,35,79,255:0.0078125;0,36,81,255:")
     legend = shader.find("rampLegendSettings")
     assert legend is not None and legend.get("useContinuousLegend") == "1"
-    assert len(shader.findall("item")) == 8
+    assert len(shader.findall("item")) == 257
 
     plain = pseudocolor_style(0.0, 100.0, ramp="spectral")
     assert plain.band == 1 and not plain.continuous_legend

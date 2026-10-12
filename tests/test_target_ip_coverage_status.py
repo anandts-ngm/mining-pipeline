@@ -15,6 +15,24 @@ from pypdf import PdfReader
 from mining_pipeline.engine.workflows import target_reports
 
 
+def _render(path, **facts):
+    from types import SimpleNamespace
+
+    from mining_pipeline.products.scientific_report import write_run_report
+
+    return SimpleNamespace(
+        path=write_run_report(
+            path,
+            project_name="Coverage fixture",
+            run_id="coverage-test",
+            epsg=32649,
+            phases=[],
+            artifacts=[],
+            facts=[facts],
+        )
+    )
+
+
 def _text(path):
     return " ".join(" ".join(page.extract_text().split()) for page in PdfReader(path).pages)
 
@@ -59,7 +77,7 @@ def _write(tmp_path, monkeypatch, processing, *, line_area=None):
         block_area={"B01": "north"},
         line_area=line_area if line_area is not None else {"L1": "north", "L2": "south"},
     )
-    result = target_reports.write_target_reports(
+    result = target_reports.write_target_facts(
         geometry,
         tmp_path / "sealed-inputs",
         tmp_path / "reports",
@@ -68,9 +86,12 @@ def _write(tmp_path, monkeypatch, processing, *, line_area=None):
         project_title="Literal licence",
         licence_name="TEST",
     )
+    records = json.loads(result.read_text(encoding="utf8"))["areas"]
     return {
-        "whole_licence": _text(result.licence),
-        **{slug: _text(path) for slug, path in result.per_area.items()},
+        "whole_licence" if index == 0 else str(record["area"]).lower(): _text(
+            _render(tmp_path / f"area-{index}.pdf", **record).path
+        )
+        for index, record in enumerate(records)
     }
 
 
@@ -127,10 +148,9 @@ def test_public_workflow_missing_or_legacy_inversion_does_not_invent_no_survey(
 
 
 def test_public_unassessed_body_alignment_does_not_render_unknown_cell_counts_as_zero(tmp_path):
-    from mining_pipeline.products.target_report import write_target_report
 
     line = _line()
-    report = write_target_report(
+    report = _render(
         tmp_path / "unknown.pdf",
         title="Unknown alignment",
         subtitle="No inferred counts",
@@ -338,7 +358,6 @@ def test_public_legacy_model_preserves_finite_section_values_without_complete_wo
 ):
     from mining_pipeline.core.interpretation import target_table
     from mining_pipeline.core.ip.workflow import load_ip_inversion
-    from mining_pipeline.products.target_report import write_target_report
 
     inputs = tmp_path / "inputs"
     prefix = _canonical_inputs(inputs)
@@ -380,7 +399,7 @@ def test_public_legacy_model_preserves_finite_section_values_without_complete_wo
     assert coverage["spatial_assessment"] == "unassessed"
     assert coverage["model_cells_inside_body"] is None
     assert coverage["supported_cells_inside_body"] is None
-    report = write_target_report(
+    report = _render(
         tmp_path / "legacy.pdf",
         title="Legacy finite section values",
         subtitle="World geometry is incomplete",
@@ -425,7 +444,6 @@ def test_public_nonfinite_stored_threshold_keeps_positive_assessment_unknown(tmp
 
     from mining_pipeline.core.interpretation import target_table
     from mining_pipeline.core.ip.workflow import load_ip_inversion
-    from mining_pipeline.products.target_report import write_target_report
 
     inputs = tmp_path / "inputs"
     prefix = _canonical_inputs(inputs)
@@ -458,7 +476,7 @@ def test_public_nonfinite_stored_threshold_keeps_positive_assessment_unknown(tmp
     assert body["supported_above_threshold_cells_inside_body"] is None
     assert body["qualifying_overlap_count"] is None
     assert any(item["line_id"] == "L2" for item in document["ip_zones"])
-    report = write_target_report(
+    report = _render(
         tmp_path / "unknown-threshold.pdf",
         title="Unknown positive threshold",
         subtitle="Coverage still known",
@@ -478,7 +496,6 @@ def test_public_duplicate_legacy_exports_abstain_without_mixing_models_or_source
 ):
     from mining_pipeline.core.interpretation import target_table
     from mining_pipeline.core.ip.workflow import load_ip_inversion
-    from mining_pipeline.products.target_report import write_target_report
 
     inputs = tmp_path / "inputs"
     prefix = _canonical_inputs(inputs)
@@ -532,7 +549,7 @@ def test_public_duplicate_legacy_exports_abstain_without_mixing_models_or_source
     assert body["qualifying_overlap_count"] is None
     assert not any(item["line_id"] == "L1" for item in document["ip_zones"] + document["overlaps"])
     assert any(item["line_id"] == "L2" for item in document["ip_zones"])
-    report = write_target_report(
+    report = _render(
         tmp_path / "ambiguous.pdf",
         title="Ambiguous exports",
         subtitle="Independent valid lines retained",

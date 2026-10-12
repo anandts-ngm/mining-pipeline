@@ -22,7 +22,6 @@ dependencies = [
     "pandas>=2.1",
     "pyarrow==25.0.1",
     "openpyxl>=3.1",
-    "python-docx>=1.1",
     "pypdf>=6.19,<7",
     "matplotlib>=3.8,<4",
     "reportlab>=4.2,<6",
@@ -52,9 +51,14 @@ visualization = ["pyvista==0.48.4", "vtk==9.6.2"]
 dem = ["whitebox>=2.3", "scikit-image>=0.22"]
 documents = ["pypdfium2>=4.30,<6", "Pillow>=10,<13"]
 core-photos = ["Pillow>=10,<13"]
-core-vision = ["Pillow>=10,<13", "torch==2.14.0", "transformers==5.17.0"]
 # LAS/LAZ header and CRS inspection is core; decoding compressed points needs lazrs.
 pointcloud = ["lazrs>=0.8,<0.9"]
+gpu = [
+    "cupy-cuda13x==14.2.0; (platform_system == 'Windows' or platform_system == 'Linux') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+    "cuda-pathfinder==1.8.3; (platform_system == 'Windows' or platform_system == 'Linux') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+    "nvidia-cuda-runtime==13.2.86; (platform_system == 'Windows' or platform_system == 'Linux') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+    "nvidia-cuda-nvrtc==13.2.86; (platform_system == 'Windows' or platform_system == 'Linux') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+]
 magnetics = [
     "simpeg==0.25.2",
     "discretize==0.12.0",
@@ -95,14 +99,6 @@ dev = [
 
 [project.scripts]
 mining-pipeline = "mining_pipeline.cli:app"
-
-[[tool.uv.index]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
-explicit = true
-
-[tool.uv.sources]
-torch = { index = "pytorch-cpu" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mining_pipeline"]

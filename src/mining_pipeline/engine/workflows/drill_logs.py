@@ -10,11 +10,15 @@ from pyproj import CRS
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.fingerprints import sha256_file, sha256_value
+from mining_pipeline.core.datasets.scene_transport import (
+    read_scene_payload,
+    scene_asset_dependencies,
+)
 from mining_pipeline.core.drilling import interval_logs, trajectories
 from mining_pipeline.core.drilling.interval_logs import LogChannel, PointChannel, build_scene_logs
 from mining_pipeline.core.magnetics import bodies
-from mining_pipeline.core.magnetics.bodies import render_scene_html
-from mining_pipeline.products.scene_update import SceneDocument
+from mining_pipeline.products.scene_assets import write_scene_document
+from mining_pipeline.products.scene_update import rebase_scene_links
 
 
 class SurveyStation(BaseModel):
@@ -213,11 +217,13 @@ def execute(
     specification: Path | None = None,
     core_photos: list[Path] | None = None,
 ):
-    text = scene_path.read_text(encoding="utf8")
-    document = SceneDocument(text)
-    scene = json.loads(text[document.start : document.end])
+    scene = read_scene_payload(scene_path)
+    assets = scene_asset_dependencies(
+        read_scene_payload(scene_path, hydrate=False), scene_path.parent
+    )
     original_scene = sha256_value(scene)
     input_hash = sha256_file(scene_path)
+    scene = rebase_scene_links(scene, scene_path.parent, output.parent)
     if specification:
         _apply_spec(
             scene, LogSpecification.model_validate_json(specification.read_text(encoding="utf8"))
@@ -250,6 +256,7 @@ def execute(
     logs = build_scene_logs(scene)
     report = {
         "input_sha256": input_hash,
+        "input_assets_sha256": {str(path): sha256_file(path) for path in assets},
         "original_scene_sha256": original_scene,
         "scene_sha256": sha256_value(scene),
         "holes": len(scene.get("drillholes", [])),
@@ -276,14 +283,16 @@ def execute(
                 Path(trajectories.__file__),
                 Path(bodies.__file__),
                 Path(__file__).parents[2] / "products" / "scene_browser.py",
+                Path(__file__).parents[2] / "products" / "scene_assets.py",
+                Path(__file__).parents[2] / "core" / "datasets" / "scene_transport.py",
+                Path(__file__).parents[2] / "products" / "scene_asset_loader.js",
                 Path(__file__).parents[2] / "products" / "scene_drill_logs.js",
                 Path(__file__).parents[2] / "products" / "scene_inspection.js",
             ]
         },
         "overlap_spans": sum(s["status"] == "conflict" for t in logs["tracks"] for s in t["spans"]),
     }
-    page = render_scene_html(scene)
-    atomic_bytes(output, page.encode("utf8"))
+    write_scene_document(output, scene)
     report["output_sha256"] = sha256_file(output)
     atomic_bytes(
         output.with_suffix(".drill_logs.json"),

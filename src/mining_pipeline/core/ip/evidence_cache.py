@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import shutil
 from pathlib import Path
@@ -11,6 +10,7 @@ from typing import Any, TypedDict
 import geopandas as gpd
 
 from mining_pipeline.core.datasets.environment_identity import computation_identity
+from mining_pipeline.core.datasets.run_artifacts import sha256_file
 
 
 def numerical_identity():
@@ -62,11 +62,6 @@ def input_selection(spec, resolve):
     return sorted(paths)
 
 
-def digest(path):
-    with Path(path).open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
-
-
 def save(output, result, spec, sources, *, resolve):
     output = Path(output).resolve()
     folder = output / "evidence"
@@ -103,7 +98,9 @@ def save(output, result, spec, sources, *, resolve):
         "frames": list(result["frames"]),
         "package": package.relative_to(output).as_posix(),
         "metadata": result["metadata"],
-        "files": [{"path": p.relative_to(output).as_posix(), "sha256": digest(p)} for p in files],
+        "files": [
+            {"path": p.relative_to(output).as_posix(), "sha256": sha256_file(p)} for p in files
+        ],
     }
     path = folder / "Static_Evidence.json"
     path.write_text(json.dumps(record, indent=2, allow_nan=False), encoding="utf8")
@@ -121,7 +118,7 @@ def load(path, output, spec, fingerprint, *, resolve) -> StaticEvidence:
         raise ValueError("static evidence input selection changed; rebuild the geological products")
     root = path.parent.parent
     for source in record["sources"]:
-        if digest(source["path"]) != source["sha256"]:
+        if sha256_file(Path(source["path"])) != source["sha256"]:
             raise ValueError(f"static evidence input changed: {source['path']}")
         fingerprint(Path(source["path"]), source["role"])
     for file in record["files"]:
@@ -129,7 +126,7 @@ def load(path, output, spec, fingerprint, *, resolve) -> StaticEvidence:
         destination = (output / file["path"]).resolve()
         if not source.is_relative_to(root) or not destination.is_relative_to(output):
             raise ValueError("static evidence artifact lies outside its delivery")
-        if digest(source) != file["sha256"]:
+        if sha256_file(source) != file["sha256"]:
             raise ValueError(f"static evidence artifact changed: {source}")
         if source != destination:
             destination.parent.mkdir(parents=True, exist_ok=True)

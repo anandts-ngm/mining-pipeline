@@ -544,67 +544,6 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def reclaim_verified_legacy_exports(
-    exports: tuple[ExportSet, ...], legacy_roots: tuple[Path, ...]
-) -> dict[str, int]:
-    """Remove only regenerable CSV exports proven equal to the new cache."""
-
-    reclaimed = 0
-    removed = 0
-    for export in exports:
-        for root in legacy_roots:
-            root = Path(root)
-            if not root.is_dir() or root.resolve() == export.cache_dir.resolve():
-                continue
-            for candidate in root.rglob(f"{export.source.stem}_10Hz.csv"):
-                if candidate.resolve() == export.csv_10hz.resolve():
-                    continue
-                if sha256(candidate) == sha256(export.csv_10hz):
-                    reclaimed += candidate.stat().st_size
-                    candidate.unlink()
-                    removed += 1
-            for candidate in root.rglob(f"{export.source.stem}_100Hz.csv"):
-                if _csv_equals_parquet(candidate, export.parquet_100hz):
-                    reclaimed += candidate.stat().st_size
-                    candidate.unlink()
-                    removed += 1
-    return {"files_removed": removed, "bytes_reclaimed": reclaimed}
-
-
-def _csv_equals_parquet(csv_path: Path, parquet_path: Path) -> bool:
-    try:
-        import pyarrow as pa
-        import pyarrow.parquet as parquet
-
-        parquet_file = parquet.ParquetFile(parquet_path)
-        with csv_path.open("r", encoding="utf-8-sig", errors="replace", newline="") as stream:
-            reader = csv.reader(stream)
-            raw_header = next(reader, None)
-            if not raw_header:
-                return False
-            header = _unique_headers(raw_header)
-            if parquet_file.schema_arrow.names != header:
-                return False
-            for batch in parquet_file.iter_batches(batch_size=20_000):
-                columns = pa.Table.from_batches([batch]).to_pydict()
-                for index in range(batch.num_rows):
-                    row = next(reader, None)
-                    if row is None:
-                        return False
-                    if len(row) > len(header):
-                        row = [*row[: len(header) - 1], ",".join(row[len(header) - 1 :])]
-                    elif len(row) < len(header):
-                        row = [*row, *("" for _ in range(len(header) - len(row)))]
-                    if any(
-                        row[position] != columns[name][index]
-                        for position, name in enumerate(header)
-                    ):
-                        return False
-            return next(reader, None) is None
-    except (ImportError, OSError, ValueError):
-        return False
-
-
 def _atomic_json(path: Path, payload: Mapping[str, object]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(

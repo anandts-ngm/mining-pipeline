@@ -1,10 +1,11 @@
 """Execute the embedded map controls, including feature drags and multipart paths."""
 
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
+
+from tests.helpers.browser import run_node
 
 
 def test_geometry_pan_click_and_unified_layer_interactions(tmp_path):
@@ -41,7 +42,10 @@ MapInteraction.setUnified(layers,false,setVisible);assert.equal(layers.filter(l=
 MapInteraction.setUnified(layers,true,setVisible);assert.deepEqual(MapInteraction.unifiedState(layers,isVisible),{checked:true,indeterminate:false});
 visible.set('structure',false);assert.deepEqual(MapInteraction.unifiedState(layers,isVisible),{checked:false,indeterminate:true});
 """
-    script = tmp_path / "map_checks.cjs"
-    script.write_text(source.read_text(encoding="utf-8") + "\n" + checks, encoding="utf-8")
-    result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=20)
-    assert result.returncode == 0, result.stdout + result.stderr
+    run_node(
+        node,
+        tmp_path,
+        source.read_text(encoding="utf-8") + "\n" + checks,
+        name="map_checks.cjs",
+        timeout=20,
+    )

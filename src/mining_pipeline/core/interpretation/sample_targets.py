@@ -1,6 +1,6 @@
 """Where to put the next rock chip, from the evidence lines that agree on the same ground.
 
-Three independent things were measured over Khetsuu Khutul, and each is blind in a way the others
+Three different things were measured over Khetsuu Khutul, and each is blind in a way the others
 are not. Magnetic vector inversion sees magnetite at depth but cannot say what metal is with it.
 Laboratory assays say exactly which elements are present but only at the points somebody already
 hammered. Drone imagery sees iron-oxide staining across the whole surface but cannot see a metre
@@ -8,10 +8,12 @@ down, nor tell a gossan from red rock. A target that only one of them likes is a
 target all three like, on ground nobody has sampled, is where the next chip belongs.
 
 **Coincidence is ranked before strength.** A cell where three lines agree outranks a cell where
-one line screams, because the lines fail independently: imagery is fooled by red sediment,
-magnetics by a barren dyke, a single assay by a lucky grain. Agreement between independent
-methods is worth more than intensity within one, and ranking by a weighted sum would hide that
-behind a number whose units mean nothing.
+one line screams, because the lines tend to fail in different ways: imagery is fooled by red
+sediment, magnetics by a barren dyke, a single assay by a lucky grain. Agreement between methods is
+worth more than intensity within one, and ranking by a weighted sum would hide that behind a number
+whose units mean nothing. The agreement is still heuristic. The lines are not independent: shared
+geology and acquisition conditions can correlate them, so a count of agreeing lines is neither a
+probability nor a calibrated confidence.
 
 **Absence is not evidence.** A line that could not see a place says nothing about it, and that is
 different from a line that looked and found background. Every candidate therefore carries how
@@ -61,6 +63,19 @@ MAGNETIC_BODY_REACH_M = 100.0
 #: Minimum body fraction inside the scalar reference-model DOI. This screens spatial support;
 #: it is not an independent estimate of vector-model depth resolution.
 MIN_DOI_CONSTRAINED_FRACTION = 0.5
+
+#: Carried on every marker, so the caveat stays with a site when it is copied out of the table.
+MARKER_QUALIFICATION = (
+    "Interpreted evidence, not measured geology - a place to sample, not a result; "
+    "line agreement is heuristic"
+)
+
+QUALIFICATIONS = (
+    "Evidence agreement is heuristic; shared geology and acquisition conditions can correlate "
+    "the lines, so a count of agreeing lines is neither a probability nor a calibrated "
+    "confidence.",
+    "Interpreted evidence, not measured geology - every marker is a place to sample, not a result.",
+)
 
 
 @dataclass(frozen=True)
@@ -220,7 +235,7 @@ def rank_targets(
     ferric_fence: float,
     geochemical_fence: float,
 ):
-    """Cluster the cells where independent lines agree and rank the clusters.
+    """Cluster the cells where two or more evidence lines agree and rank the clusters.
 
     Each line contributes a boolean "this is anomalous here" and, separately, whether it could
     speak here at all. The rank is the number agreeing, then the summed normalised strength, so
@@ -609,6 +624,7 @@ def write_sample_targets(
         index=table.index,
         dtype="string",
     )
+    table["qualification"] = pd.Series(MARKER_QUALIFICATION, index=table.index, dtype="string")
     frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         table,
         geometry=gpd.points_from_xy(table["easting"], table["northing"]),
@@ -629,9 +645,10 @@ def write_sample_targets(
         ),
         "sample_influence_m": SAMPLE_INFLUENCE_M,
         "ranking": (
-            "agreement between independent lines first, summed normalised strength second; "
+            "agreement between evidence lines first, summed normalised strength second; "
             "a weighted single score is deliberately not produced"
         ),
+        "qualifications": list(QUALIFICATIONS),
         "absence_note": (
             "lines_available counts the lines that could have spoken at a site; a line that did "
             "not reach it is silent, not negative"

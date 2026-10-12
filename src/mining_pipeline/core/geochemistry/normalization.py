@@ -17,19 +17,11 @@ from mining_pipeline.core.datasets.scientific_contract import (
 )
 
 from ..datasets.fields import spreadsheet_fields
+from .units import canonical_unit
 
 
 def _source_unit(values: pd.Series) -> str | None:
-    units = {
-        "ppm": "ppm",
-        "mg/kg": "ppm",
-        "ppb": "ppb",
-        "%": "%",
-        "wt.%": "%",
-        "wt%": "%",
-        "pct": "%",
-    }
-    declared = {units.get(str(value).strip().casefold()) for value in values.dropna()}
+    declared = {canonical_unit(value) for value in values.dropna()}
     return next(iter(declared)) if len(declared) == 1 else None
 
 

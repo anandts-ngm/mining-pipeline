@@ -14,12 +14,18 @@ from pathlib import Path
 
 from mining_pipeline.core import lineaments
 from mining_pipeline.core.datasets import registers
-from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
-from mining_pipeline.core.remote_sensing import ortho_previews
+from mining_pipeline.core.qaqc import Decision, QAQCReport
 from mining_pipeline.core.spatial import raster_writers, vector_io, vrt_mosaic
 from mining_pipeline.core.terrain import drone_survey, lidar_grid
-from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
-from mining_pipeline.products import pdf_map, qgis_project
+from mining_pipeline.phases.base import (
+    DRONE_DTM_LAYER,
+    Phase,
+    PhaseResult,
+    RequiredProduct,
+    RunContext,
+    drone_dtm_layer,
+)
+from mining_pipeline.products import ortho_previews, qgis_project
 
 _BLOCK_COLUMNS = [
     "block_id",
@@ -52,16 +58,6 @@ class Phase05DroneLidar(Phase):
     mode = "orchestrate"
     input_numbers = [*range(9, 23), *range(75, 79)]
     consumes_raw_archive = False
-    custom_subfolders = [
-        "01_Source_Inventory",
-        "02_Flight_and_Control_Records",
-        "03_Raster_Products",
-        "04_Point_Cloud_Products",
-        "05_GIS_and_3D",
-        "06_Field_Planning",
-        "07_Final_Deliverables",
-        "08_QAQC_and_Confidence",
-    ]
     gate_condition = (
         "Acquired survey products inventoried, spatial products verified in the project target "
         "CRS, and usable terrain/GIS handoff produced."
@@ -84,24 +80,11 @@ class Phase05DroneLidar(Phase):
             "interpretation package",
             "05_GIS_and_3D/*_Drone_Structure_Outcrop_Interpretation_EPSG*_v*.gpkg",
         ),
-        RequiredProduct("coverage map", "07_Final_Deliverables/*_Drone_Flight_Plan.pdf"),
         RequiredProduct("field QGIS project", "07_Final_Deliverables/*_Drone_3D_Field_Project.qgz"),
-        RequiredProduct(
-            "survey handoff report", "07_Final_Deliverables/*_Drone_Survey_Handoff_Report.docx"
-        ),
-    )
-    non_overridable_qaqc_items = frozenset(
-        {
-            "Full terrain product stack",
-            "Terrain interpretations",
-            "Field observation targets",
-            "Sample planning targets",
-            "DSM and orthomosaic products",
-            "PDAL point-cloud verification",
-        }
     )
 
     def __init__(self) -> None:
+        super().__init__()
         self._survey: drone_survey.DroneSurvey | None = None
         self._block_rows: list[dict[str, object]] = []
         self._terrain_outputs: tuple[Path, ...] = ()
@@ -112,7 +95,6 @@ class Phase05DroneLidar(Phase):
         self._survey_spec = drone_survey.DEFAULT_SURVEY_LAYOUT
         self._final_dem: drone_survey.RasterMetadata | None = None
         self._built_mosaic: Path | None = None
-        self._notes: list[str] = []
         self._terrain_stack: tuple[Path, ...] = ()
         self._surface_outputs: tuple[Path, ...] = ()
         self._mosaics: dict[str, drone_survey.MosaicResult] = {}
@@ -130,36 +112,14 @@ class Phase05DroneLidar(Phase):
         self._pdal_audit: dict[str, tuple[str, str, str]] = {}
         self._preview_products: dict[str, drone_survey.MosaicResult] = {}
 
-    def run(self, ctx: RunContext) -> PhaseResult:
+    def execute(self, ctx: RunContext, result: PhaseResult) -> None:
         self.__init__()
-        result = PhaseResult(self.id, status="dry-run" if ctx.dry_run else "ok")
         root = ctx.phase_dir(self.id)
         register_path = (
             root
             / "01_Source_Inventory"
             / f"{ctx.config.register_prefix}_Drone_Block_Asset_Register.xlsx"
         )
-        if ctx.dry_run:
-            registers.write_table_xlsx(
-                [], _BLOCK_COLUMNS, register_path, sheet_title="Drone blocks"
-            )
-            plan = (
-                root
-                / "07_Final_Deliverables"
-                / (f"{ctx.config.register_prefix}_Drone_Flight_Plan.pdf")
-            )
-            pdf_map.write_text_pdf(
-                plan,
-                [
-                    "Phase 05 acquired drone/LiDAR campaign - dry run",
-                    "No survey source was opened.",
-                    f"Target CRS: {ctx.config.crs.target_authority}",
-                ],
-            )
-            report = self._write_handoff_report(ctx, root, dry_run=True)
-            result.outputs.extend((register_path, plan, report))
-            result.log("dry-run Phase 05 paths and register schema created")
-            return result
 
         source_root = ctx.config.phase05_source_root
         if source_root is None:
@@ -252,6 +212,7 @@ class Phase05DroneLidar(Phase):
             / "01_Source_Inventory"
             / (f"{ctx.config.register_prefix}_Drone_Source_Inventory.json")
         )
+        source_record.parent.mkdir(parents=True, exist_ok=True)
         source_record.write_text(
             json.dumps(
                 {
@@ -387,7 +348,6 @@ class Phase05DroneLidar(Phase):
             )
 
         self._interpretation_path = self._write_interpretation_package(ctx, root, coverage)
-        flight_plan = self._write_coverage_map(ctx, root, coverage)
 
         preview_inventory = None
         if ctx.config.phase05_ortho_preview_sources:
@@ -483,7 +443,6 @@ class Phase05DroneLidar(Phase):
             extent=final_dem.bounds,
             drainage_path=self._drainage_path,
         )
-        handoff = self._write_handoff_report(ctx, root, dry_run=False)
 
         result.outputs.extend(
             (
@@ -497,9 +456,7 @@ class Phase05DroneLidar(Phase):
                 *self._surface_outputs,
                 *((self._drainage_path,) if self._drainage_path is not None else ()),
                 self._interpretation_path,
-                flight_plan,
                 self._project_path,
-                handoff,
             )
         )
         for note in self._notes:
@@ -509,17 +466,22 @@ class Phase05DroneLidar(Phase):
             f"inventoried {len(survey.blocks)} blocks; {missing_clouds} missing point cloud(s); "
             f"{len(survey.daily_report_files)} daily report file(s)"
         )
-        return result
+        result.facts.update(
+            {
+                "acquired_blocks": len(survey.blocks),
+                "structure_candidates": self._structure_line_count,
+                "outcrop_candidates": self._outcrop_count,
+                "field_observation_targets": self._field_point_count,
+                "sample_planning_targets": self._sample_point_count,
+                "prospect_count": self._prospect_count,
+                "notes": list(self._notes),
+                "limitations": [
+                    "Interpretations and field-planning candidates are derived from survey products; they are not surveyed mineralization or operational approvals."
+                ],
+            }
+        )
 
-    def qaqc(self, ctx: RunContext) -> QAQCReport:
-        report = new_report(self.id, self.name)
-        if ctx.dry_run:
-            report.add(
-                "Phase 05 output layout",
-                "Dry-run register, coverage-plan path and handoff path created.",
-                decision=Decision.PASS,
-            )
-            return report
+    def assess(self, ctx: RunContext, report: QAQCReport) -> None:
         assert self._survey is not None
         expected = self._survey_spec.expected_block_count
         found = len(self._survey.blocks)
@@ -584,7 +546,7 @@ class Phase05DroneLidar(Phase):
         )
         report.add(
             "GIS and 3D handoff",
-            "Coverage, interpretation package, PDF map and QGIS terrain project were produced.",
+            "Coverage, interpretation package and QGIS terrain project were produced.",
             decision=(
                 Decision.PASS
                 if all(
@@ -676,7 +638,7 @@ class Phase05DroneLidar(Phase):
                 f"{self._ortho_vrt.source_count if self._ortho_vrt else 0}."
             ),
         )
-        return self.apply_product_contract(report, ctx)
+        self.apply_product_contract(report, ctx)
 
     def _regrid_terrain_from_point_clouds(self, ctx: RunContext, survey, root: Path):
         """Grid DTM and DSM on one lattice; retain delivered rasters where clouds are absent."""
@@ -1006,7 +968,7 @@ class Phase05DroneLidar(Phase):
         return drafted
 
     def _phase04_prospects(self, ctx: RunContext) -> Path | None:
-        from mining_pipeline.engine.storage.run_storage import RunStorageError
+        from mining_pipeline.core.datasets.run_records import RunStorageError
 
         try:
             phase04 = ctx.phase_dir("04")
@@ -1086,36 +1048,6 @@ class Phase05DroneLidar(Phase):
         }
         return path if path.is_file() else None
 
-    def _write_coverage_map(self, ctx: RunContext, root: Path, coverage) -> Path:
-        path = (
-            root / "07_Final_Deliverables" / (f"{ctx.config.register_prefix}_Drone_Flight_Plan.pdf")
-        )
-        labels = []
-        for row in coverage.itertuples():
-            point = row.geometry.representative_point()
-            labels.append(pdf_map.MapLabel(float(point.x), float(point.y), str(row.block_id)))
-        return pdf_map.write_map_pdf(
-            path,
-            title="Phase 5 Acquired Drone Coverage and Flight Record",
-            subtitle=f"{ctx.config.project.project_code} / {ctx.config.project.name}",
-            crs_label=ctx.config.crs.target_authority,
-            run_id=ctx.run_id,
-            layers=(
-                pdf_map.MapLayer(
-                    name="Acquired drone blocks",
-                    geometries=tuple(coverage.geometry),
-                    stroke=(0.0, 0.25, 0.85),
-                    line_width=1.4,
-                ),
-            ),
-            labels=tuple(labels),
-            notes=(
-                "Retrospective coverage derived from the acquired orthomosaic footprints.",
-                "This map records completed coverage; it does not authorize a future flight.",
-            ),
-            footer="Acquired campaign record and field-planning support product.",
-        )
-
     def _write_qgis_project(
         self,
         ctx: RunContext,
@@ -1174,7 +1106,7 @@ class Phase05DroneLidar(Phase):
             )
 
         layers = [
-            raster_layer("Drone DTM", dtm, group="Terrain", visible=False),
+            drone_dtm_layer(path, dtm, group="Terrain", visible=False),
             raster_layer("Drone hillshade", hillshade, group="Terrain", visible=True),
             raster_layer("Drone slope", slope, group="Terrain", visible=False),
             *(
@@ -1255,30 +1187,8 @@ class Phase05DroneLidar(Phase):
             title=f"{ctx.config.project.name} Phase 05 Drone 3D and Field Planning",
             layers=layers,
             initial_extent=qgis_project.QgzExtent(*extent),
-            terrain_layer_name="Drone DTM",
+            terrain_layer_name=DRONE_DTM_LAYER,
             qgis_version="4.0.3",
-        )
-
-    def _write_handoff_report(self, ctx: RunContext, root: Path, *, dry_run: bool) -> Path:
-        from mining_pipeline.products.drone_handoff import write_handoff
-
-        return write_handoff(
-            root
-            / "07_Final_Deliverables"
-            / f"{ctx.config.register_prefix}_Drone_Survey_Handoff_Report.docx",
-            subtitle=(
-                f"Project: {ctx.config.project.name} ({ctx.config.project.project_code})",
-                f"Run: {ctx.run_id}",
-                f"Target CRS: {ctx.config.crs.target_authority}",
-            ),
-            survey=None if dry_run else self._survey,
-            counts={
-                "Structure candidates": self._structure_line_count,
-                "Outcrop candidates": self._outcrop_count,
-                "Field observation targets": self._field_point_count,
-                "Sample planning targets": self._sample_point_count,
-            },
-            prospect_count=self._prospect_count,
         )
 
 

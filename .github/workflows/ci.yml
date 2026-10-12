@@ -52,10 +52,23 @@ jobs:
         run: uv lock --upgrade
       - name: Install all tested capabilities
         run: uv sync --locked --all-extras
-      - name: Verify the optional local vision runtime
-        run: uv run --no-sync python -c "import torch, transformers; assert torch.version.cuda is None; print(torch.__version__, transformers.__version__)"
       - name: Verify the native visualization entry point
         run: uv run --no-sync python -m mining_pipeline.products.scene_viewer --help
+      - name: Record the optional CUDA runtime and exercise available hardware
+        run: |
+          @'
+          import json, os
+          from pathlib import Path
+          from mining_pipeline.core.remote_sensing.gpu import execution_identity
+
+          identity = execution_identity('auto')
+          Path('artifacts').mkdir(exist_ok=True)
+          Path('artifacts/cuda-runtime.json').write_text(json.dumps(identity, indent=2))
+          if identity['selected_backend'] == 'cuda_optical_cpu_thermal':
+              with open(os.environ['GITHUB_ENV'], 'a', encoding='utf8') as stream:
+                  stream.write('MINING_PIPELINE_REQUIRE_GPU=1\n')
+          print(json.dumps(identity, indent=2))
+          '@ | uv run --no-sync python -
       - name: Audit the resolved environment for known vulnerabilities
         run: |
           New-Item -ItemType Directory -Force artifacts | Out-Null
@@ -150,6 +163,7 @@ jobs:
             artifacts/dependency-audit.json
             artifacts/audit-requirements.txt
             artifacts/whitebox-toolchain.json
+            artifacts/cuda-runtime.json
             uv.lock
           retention-days: 30
 
@@ -193,11 +207,11 @@ jobs:
       - name: Test base runtime contracts and the exact installed floor wheel
         run: |
           uv run --no-sync python -m pytest -q -ra `
-            tests/test_config.py tests/test_methodology.py tests/test_cli_compat.py `
+            tests/test_config.py tests/test_methodology.py tests/test_local_delivery.py `
             tests/test_repository_policy.py tests/test_network_policy.py `
             tests/test_domain_normalization.py tests/test_architecture.py `
             tests/test_scientific_contract.py tests/test_dem_profile_contract.py `
-            tests/test_satellite_catalog.py tests/test_geochemistry_scientific_contract.py `
+            tests/test_geochemistry_scientific_contract.py `
             tests/test_ip_scientific_contract.py `
             tests/test_core_photos.py tests/test_drill_interval_logs.py `
             tests/test_drill_point_logs.py tests/test_drill_log_workflow_points.py `

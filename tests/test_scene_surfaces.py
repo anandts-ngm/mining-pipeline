@@ -3,20 +3,18 @@ import io
 
 import numpy as np
 import pytest
-import rasterio
 from affine import Affine
 from PIL import Image
 
 from mining_pipeline.products import color_ramps
 from mining_pipeline.products.scene_surfaces import raster_surface
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def test_raster_scene_surface_preserves_mask_extent_units_and_colour_scale(tmp_path):
     source = tmp_path / "rtp.tif"
-    with rasterio.open(
+    _write_test_raster(
         source,
-        "w",
-        driver="GTiff",
         width=3,
         height=1,
         count=1,
@@ -24,8 +22,8 @@ def test_raster_scene_surface_preserves_mask_extent_units_and_colour_scale(tmp_p
         crs="EPSG:32646",
         transform=Affine(10, 0, 450000, 0, -10, 5100000),
         nodata=-9999,
-    ) as dataset:
-        dataset.write(np.array([[[-100, 100, -9999]]], dtype="float32"))
+        values=np.array([[[-100, 100, -9999]]], dtype="float32"),
+    )
     surface = raster_surface(
         source, name="RTP", epsg=32646, minimum=-100, maximum=100, units="nT", ramp="diverging"
     )

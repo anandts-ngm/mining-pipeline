@@ -4,10 +4,10 @@ import math
 import numpy as np
 import pytest
 
+from mining_pipeline.core.datasets.scene_transport import SceneDocument
 from mining_pipeline.core.drilling.interval_logs import build_scene_logs, historical_logs
 from mining_pipeline.core.drilling.trajectories import minimum_curvature
 from mining_pipeline.engine.workflows.drill_logs import execute
-from mining_pipeline.products.scene_update import SceneDocument
 
 
 def station(depth, azimuth=0, dip=90):
@@ -276,8 +276,9 @@ def test_core_catalogue_is_portable_and_does_not_attach_to_proposed_hole(tmp_pat
     assert reference["depth_referenced_rows"] == 0
     copied = output.parent / reference["url"]
     assert copied.exists()
-    assert (copied.parent / "Drilling_Run_Log_Template.csv").is_file()
-    assert (copied.parent / "Core_Rows.csv").is_file()
+    assert not list(copied.parent.glob("*_Template.csv"))
+    for name in ("Core_Photos.csv", "Core_Rows.csv", "Core_Sources.csv", "Core_Interval_Logs.json"):
+        assert (copied.parent / name).read_bytes() == (catalogue / name).read_bytes()
     # Edits to a published source require renewed validation, rather than a stale seal.
     (catalogue / "Core_Interval_Logs.json").write_text("{}")
     with pytest.raises(ValueError, match="republish"):

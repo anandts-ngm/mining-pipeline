@@ -7,11 +7,11 @@ than the elements that happen to have been measured.
 
 Three decisions carry the geology:
 
-**Which value, when the lab reports an element twice.** A screening method and an ore-grade
-re-assay are both real: copper by ICP reads 0.5 to 10,000 ppm, and the sample that saturates it
-goes back out for AAS at per-cent scale. The screening value is the better measurement wherever
-it is in range, and the re-assay is the only measurement where it is not, so the rule is to take
-the in-range measurement and fall back to a saturated one only as a bound.
+**Which value, when the lab reports an element twice.** The repository's one assay-selection
+rule (:func:`core.geochemistry.assay_lab.assay_selection`) decides. Two methods are different
+digestions or measurements, not interchangeable readings of one concentration, so without a
+declared method preference the element stays unresolved for that sample; the laboratory's own
+replicates are QA/QC evidence and never become the value.
 
 **Which threshold.** Background comes from :func:`core.geochem.element_thresholds`, a Tukey fence
 on logs, because a percentile promotes a fixed share of any population and would find anomalies
@@ -76,33 +76,19 @@ class ElementPoints:
     unassayed: tuple[str, ...]
 
 
-def resolve_methods(results: pd.DataFrame) -> pd.DataFrame:
-    """One value per sample per element, choosing between a screening method and a re-assay.
+def resolve_methods(results: pd.DataFrame, *, method_by_element=None) -> pd.DataFrame:
+    """One value per sample per element, by the repository's single assay-selection rule.
 
-    Preference order is in-range measurement, then a saturated reading, then a censored one, then
-    nothing analysed. Within a tier the larger reading wins, because two methods that both read
-    in range are measuring the same rock and the disagreement is analytical, not geological -
-    taking the larger keeps a re-assay from being hidden by a screen that under-reports it.
+    See :func:`core.geochemistry.assay_lab.assay_selection`: several methods without a declared
+    preference leave the element unresolved for that sample, and replicates never become the
+    value.
     """
 
-    import numpy as np
+    from mining_pipeline.core.geochemistry import assay_lab
 
-    frame = results[results["element"].notna()].copy()
-    for column in ("censored", "over_limit", "not_analysed"):
-        if column not in frame.columns:
-            frame[column] = False
-        frame[column] = frame[column].fillna(False).astype(bool)
-    frame["value_ppm"] = frame["value_ppm"].astype(float)
-
-    missing = frame["not_analysed"] | frame["value_ppm"].isna()
-    # 0 measured in range, 1 saturated (a lower bound), 2 censored (an upper bound), 3 absent.
-    tier = np.where(missing, 3, np.where(frame["censored"], 2, np.where(frame["over_limit"], 1, 0)))
-    frame["_tier"] = tier
-    frame = frame.sort_values(
-        ["sample_id", "element", "_tier", "value_ppm"], ascending=[True, True, True, False]
-    )
-    chosen = frame.groupby(["sample_id", "element"], as_index=False).first()
-    return chosen.drop(columns="_tier")
+    chosen = assay_lab.selected_assays(results, method_by_element=method_by_element)
+    chosen["value_ppm"] = chosen["value_ppm"].astype(float)
+    return chosen
 
 
 def read_sample_locations(paths, *, target_epsg: int) -> pd.DataFrame:

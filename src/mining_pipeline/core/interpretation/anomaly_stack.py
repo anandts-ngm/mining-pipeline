@@ -6,7 +6,7 @@ by footprint, which evidence lines actually agree on the same ground. That recon
 mechanical and it should not be done by hand in QGIS.
 
 What this module does *not* do is combine those lines into a single number. A composite score
-across ASTER, Sentinel, lineaments and exposure would carry authority none of the inputs have, and
+across ASTER, Sentinel and lineaments would carry authority none of the inputs have, and
 it would pre-empt Phase 04, which owns prospect scoring and is accountable for it. So each anomaly
 records what was measured on it and which lines are present, and the weighting stays downstream.
 """
@@ -18,16 +18,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from mining_pipeline.core.geology import geological_campaign
 from mining_pipeline.core.remote_sensing import aster_support, sentinel
 
-#: A polygon smaller than this is below the coarsest contributing sensor's ability to place it.
-#: ASTER is 15-30 m; a sub-hectare "anomaly" is a threshold artefact, not a footprint.
+#: Configured footprint screening; sensor support supplies a separate lower bound.
 MIN_ANOMALY_AREA_M2 = 10_000.0
-
-#: Fraction of an anomaly that must read as unvegetated before exposure counts as an evidence
-#: line. Below this the anomaly is mostly under cover, which is a statement about what the imagery
-#: could see rather than about the ground.
-MIN_EXPOSURE_FRACTION = 0.10
 
 ANOMALY_LAYER = "remote_sensing_anomaly_polygon"
 
@@ -58,7 +53,6 @@ class EvidenceLines:
     """The vector evidence tested against each anomaly footprint."""
 
     lineaments: Any = None
-    exposure: Any = None
 
 
 def spectral_contrast_candidates(
@@ -71,6 +65,7 @@ def spectral_contrast_candidates(
     min_area_m2: float = MIN_ANOMALY_AREA_M2,
     usable_mask: Path | None = None,
     require_usable_support: bool = False,
+    effective_support_m: float | None = None,
 ):
     """Polygonise coherent high-tail contrast in a received spectral-index stack.
 
@@ -104,6 +99,14 @@ def spectral_contrast_candidates(
         raise ValueError("percentile must be between 0 and 100")
     if not 1 <= minimum_indices <= len(band_names):
         raise ValueError("minimum_indices must be between one and the number of bands")
+    if not np.isfinite(min_area_m2) or min_area_m2 < 0:
+        raise ValueError("minimum candidate area must be finite and nonnegative")
+    if effective_support_m is not None and (
+        not np.isfinite(effective_support_m) or effective_support_m <= 0
+    ):
+        raise ValueError("effective spectral support must be finite and positive")
+    requested_area = float(min_area_m2)
+    min_area_m2 = max(requested_area, effective_support_m**2 if effective_support_m else 0)
 
     method = {
         "method": "multi-index-high-tail-spectral-contrast-v1",
@@ -114,6 +117,9 @@ def spectral_contrast_candidates(
             "percentile_method": "linear",
             "minimum_indices": minimum_indices,
             "min_area_m2": float(min_area_m2),
+            "requested_min_area_m2": requested_area,
+            "effective_support_m": effective_support_m,
+            "effective_pixel_area_m2": effective_support_m**2 if effective_support_m else None,
             "require_usable_support": require_usable_support,
             "usable_mask_supplied": usable_mask is not None,
         },
@@ -276,32 +282,9 @@ def _mean_within(
     return values
 
 
-def _max_within(path: Path, geometries: list) -> list[int | None]:
-    """Largest integer class present inside each geometry."""
-
-    import numpy as np
-    import rasterio
-    from rasterio.mask import mask as rio_mask
-
-    values: list[int | None] = []
-    with rasterio.open(path) as reader:
-        for geometry in geometries:
-            try:
-                window, _transform = rio_mask(reader, [geometry], crop=True, filled=False)
-            except ValueError:
-                values.append(None)
-                continue
-            valid = np.ma.compressed(window[0])
-            if reader.nodata is not None:
-                valid = valid[valid != reader.nodata]
-            values.append(int(valid.max()) if valid.size else None)
-    return values
-
-
 def stack_remote_sensing_anomalies(
     anomalies,
     *,
-    support_class_raster: Path | None = None,
     evidence_rasters: tuple[EvidenceRaster, ...] = (),
     vectors: EvidenceLines | None = None,
     target_epsg: int,
@@ -360,15 +343,8 @@ def stack_remote_sensing_anomalies(
     for column in preserved:
         out[column] = frame[column].to_numpy()
 
-    if support_class_raster is not None:
-        classes = _max_within(support_class_raster, geometries)
-        out["aster_support_class_code"] = pd.array(classes, dtype="Int64")
-        out["aster_support_class"] = [_class_label(value) for value in classes]
-    else:
-        out["aster_support_class_code"] = pd.array([None] * len(geometries), dtype="Int64")
-        out["aster_support_class"] = ["Unknown"] * len(geometries)
-    # Retain the old field for readers of earlier packages, but do not invent an index count
-    # from an ordinal class. The class raster cannot recover how many indices agreed.
+    # Retain the old field for readers of earlier packages. No current product records how many
+    # indices agreed on a footprint, so it stays empty rather than being invented.
     out["aster_indices_agreeing"] = pd.array([None] * len(geometries), dtype="Int64")
 
     for raster in evidence_rasters:
@@ -385,11 +361,6 @@ def stack_remote_sensing_anomalies(
         if count:
             lines_present[index].add("structure")
 
-    out["exposure_fraction"] = _overlap_fraction(vectors.exposure, geometries, target_epsg)
-    for index, fraction in enumerate(out["exposure_fraction"]):
-        if fraction >= MIN_EXPOSURE_FRACTION:
-            lines_present[index].add("exposure")
-
     out["evidence_lines"] = [";".join(sorted(entry)) for entry in lines_present]
     out["evidence_line_count"] = [len(entry) for entry in lines_present]
     out["validation_status"] = VALIDATION_STATUS
@@ -405,24 +376,13 @@ _COLUMNS = (
     "anomaly_id",
     "area_m2",
     "aster_indices_agreeing",
-    "aster_support_class_code",
-    "aster_support_class",
     "lineaments_crossing",
-    "exposure_fraction",
     "evidence_lines",
     "evidence_line_count",
     "geometry",
 )
 
 _TRAILING = ("validation_status", "limitation", "reviewer", "review_date")
-
-
-def _class_label(code: int | None) -> str:
-    """Decode the ordinal class raster using its producer's contract."""
-
-    from mining_pipeline.core.remote_sensing.aster import SUPPORT_CLASS_LABELS
-
-    return SUPPORT_CLASS_LABELS.get(code, "Unknown") if code is not None else "Unknown"
 
 
 def _count_crossing(lines, geometries: list, target_epsg: int) -> list[int]:
@@ -464,6 +424,7 @@ class RemoteSensingAnomalyAssembly:
     frame: Any
     acquisitions: list[dict[str, object]]
     failures: list[str]
+    failed_sources: tuple[Path, ...] = ()
 
 
 def assemble_remote_sensing_anomalies(
@@ -472,6 +433,7 @@ def assemble_remote_sensing_anomalies(
     target_epsg: int,
     aster_polygons: tuple[Path, ...] = (),
     aster_bindings: Mapping[Path, aster_support.AsterSupportResult] | None = None,
+    campaign_bindings: Mapping[Path, geological_campaign.GeologicalCampaignResult] | None = None,
     received_polygons: tuple[Path, ...] = (),
     outputs: tuple[Path, ...] = (),
     sentinel_masks: Mapping[Path, Path] | None = None,
@@ -486,32 +448,34 @@ def assemble_remote_sensing_anomalies(
     import pandas as pd
     import rasterio
 
-    from mining_pipeline.core.datasets import raw_guard
+    from mining_pipeline.core.datasets.run_artifacts import sha256_file
     from mining_pipeline.core.spatial import vector_io
 
     frames = []
     acquisitions: list[dict[str, object]] = []
     failures: list[str] = []
+    failed_sources: list[Path] = []
     shared_rasters = evidence_rasters
     sentinel_masks = sentinel_masks or {}
     sentinel_scenes = sentinel_scenes or {}
     aster_bindings = aster_bindings or {}
+    campaign_bindings = campaign_bindings or {}
 
     def stack_source(
         anomalies,
         source,
         spine_line,
         *,
-        support_class=None,
         scene=None,
         scene_record=None,
         aster_result=None,
+        campaign_result=None,
     ):
         anomalies = anomalies.copy()
         relative = source.relative_to(root).as_posix() if source is not None else ""
         identity: dict[str, object] = {"source_product": relative}
         if source is not None and source.is_file():
-            identity["source_product_sha256"] = raw_guard.compute_sha256(source)
+            identity["source_product_sha256"] = sha256_file(source)
         anomalies["source_product"] = relative
         anomalies["evidence_family"] = "remote_sensing"
         anomalies["spectral_acquisition_qualification"] = (
@@ -548,7 +512,7 @@ def assemble_remote_sensing_anomalies(
                 mask.relative_to(root).as_posix() if mask is not None else None
             )
             if mask is not None and mask.is_file():
-                identity["source_usable_mask_sha256"] = raw_guard.compute_sha256(mask)
+                identity["source_usable_mask_sha256"] = sha256_file(mask)
             if scene is not None:
                 anomalies["source_identity_status"] = "verified_native_processing_record"
                 anomalies["source_sha256"] = scene.source_sha256
@@ -568,6 +532,15 @@ def assemble_remote_sensing_anomalies(
                     source_processing_record_sha256=scene.record_sha256,
                 )
                 if scene_record is not None:
+                    spectral_product = next(
+                        output
+                        for output in scene_record.outputs
+                        if output.product == "LithologyIndex_B11B12_B08B11_B04B03"
+                    )
+                    effective_support = max(
+                        spectral_product.scientific_contract.spatial.native_resolution[:2]
+                    )
+                    anomalies["source_effective_support_resolution_m"] = effective_support
                     anomalies["source_acquisition_time"] = scene_record.acquisition_time
                     anomalies["source_product_id"] = scene_record.source_product_id
                     identity.update(
@@ -575,6 +548,7 @@ def assemble_remote_sensing_anomalies(
                         source_product_id=scene_record.source_product_id,
                         spacecraft_name=scene_record.spacecraft_name,
                         processing_baseline=scene_record.processing_baseline,
+                        effective_support_resolution_m=effective_support,
                     )
                 for column, product in (
                     ("sentinel_clay_index_mean", "ClaySWIRIndex_B11B12"),
@@ -583,9 +557,6 @@ def assemble_remote_sensing_anomalies(
                     if (path := scene.products.get(product)) is not None:
                         # Ratios from the same observation belong to the spine's single family.
                         rasters.append(EvidenceRaster(column, path))
-            else:
-                anomalies["source_identity_status"] = "unattributed_received_context"
-                identity["source_identity_status"] = "unattributed_received_context"
         elif aster_result is not None:
             metadata = aster_result.metadata
             record = aster_result.record_path
@@ -600,9 +571,20 @@ def assemble_remote_sensing_anomalies(
                 source_identity_status="verified_native_processing_record",
                 source_processing_generation_sha256=metadata["generation_sha256"],
             )
+        elif campaign_result is not None:
+            anomalies["source_identity_status"] = "verified_spectral_campaign"
+            anomalies["source_acquisition_ids_json"] = json.dumps(campaign_result.acquisition_ids)
+            anomalies["source_processing_record"] = campaign_result.record_path.relative_to(
+                root
+            ).as_posix()
+            identity.update(
+                source_identity_status="verified_spectral_campaign",
+                acquisition_ids=list(campaign_result.acquisition_ids),
+                source_manifest_sha256=campaign_result.source_manifest_sha256,
+                source_processing_record=campaign_result.record_path.relative_to(root).as_posix(),
+            )
         stacked = stack_remote_sensing_anomalies(
             anomalies,
-            support_class_raster=support_class,
             evidence_rasters=tuple(rasters),
             vectors=vectors,
             target_epsg=target_epsg,
@@ -612,6 +594,8 @@ def assemble_remote_sensing_anomalies(
             scene.verify(source, sentinel_masks.get(source), root)
         if aster_result is not None:
             aster_support.verify_result(aster_result)
+        if campaign_result is not None:
+            geological_campaign.verify_result(campaign_result)
         processing = anomalies.attrs.get("candidate_processing")
         thresholds = processing.get("threshold_values") if processing is not None else None
         threshold_values = (
@@ -634,32 +618,32 @@ def assemble_remote_sensing_anomalies(
     for source in dict.fromkeys(aster_polygons):
         try:
             aster_result = aster_bindings.get(source)
+            campaign_result = campaign_bindings.get(source)
+            if aster_result is None and campaign_result is None:
+                raise ValueError(
+                    "ASTER analytical evidence requires a current source-bound spectral contract; regenerate the legacy product"
+                )
+            if aster_result is not None and campaign_result is not None:
+                raise ValueError("ASTER polygon has competing source contracts")
             if aster_result is not None:
                 aster_support.verify_result(aster_result)
                 if aster_result.polygon_file != source:
                     raise ValueError("ASTER polygon differs from its captured native source")
+            if campaign_result is not None:
+                geological_campaign.verify_result(campaign_result)
+                if campaign_result.polygon_file != source:
+                    raise ValueError("ASTER polygon differs from its captured spectral campaign")
             anomalies = vector_io.read_layer(source, "aster_high_alteration_support")
-            classes = [
-                path
-                for path in outputs
-                if "ASTER_Alteration_Support_Class" in path.name and path.parent == source.parent
-            ]
-            support_class = classes[0] if len(classes) == 1 else None
-            if (
-                support_class is not None
-                and aster_result is not None
-                and support_class not in aster_result.raster_outputs
-            ):
-                raise ValueError("ASTER support class is not bound to its native processing record")
             stack_source(
                 anomalies,
                 source,
                 "aster-alteration",
-                support_class=support_class,
                 aster_result=aster_result,
+                campaign_result=campaign_result,
             )
         except Exception as exc:  # noqa: BLE001 - continue independently resolved acquisitions
             failures.append(f"{source.name}: {type(exc).__name__}: {str(exc)[:120]}")
+            failed_sources.append(source)
     if received_polygons:
         anomalies = received_alteration_candidates(received_polygons, target_epsg=target_epsg)
         anomalies["source_products_json"] = json.dumps(
@@ -676,10 +660,18 @@ def assemble_remote_sensing_anomalies(
     for source in sources:
         try:
             scene = sentinel_scenes.get(source)
-            scene_record = (
-                scene.verify(source, sentinel_masks.get(source), root)
-                if scene is not None
-                else None
+            if scene is None:
+                raise ValueError(
+                    "Sentinel analytical evidence requires a current source-bound spectral contract; received rasters remain context"
+                )
+            scene_record = scene.verify(source, sentinel_masks.get(source), root)
+            spectral_product = next(
+                output
+                for output in scene_record.outputs
+                if output.product == "LithologyIndex_B11B12_B08B11_B04B03"
+            )
+            effective_support = max(
+                spectral_product.scientific_contract.spatial.native_resolution[:2]
             )
             anomalies = spectral_contrast_candidates(
                 source,
@@ -687,6 +679,7 @@ def assemble_remote_sensing_anomalies(
                 band_names=("B11/B12", "B08/B11", "B04/B03"),
                 usable_mask=sentinel_masks.get(source),
                 require_usable_support=True,
+                effective_support_m=effective_support,
             )
             stack_source(
                 anomalies,
@@ -697,8 +690,9 @@ def assemble_remote_sensing_anomalies(
             )
         except Exception as exc:  # noqa: BLE001 - unsupported context cannot hide another scene
             failures.append(f"{source.name}: {type(exc).__name__}: {str(exc)[:120]}")
+            failed_sources.append(source)
     if not frames:
-        return RemoteSensingAnomalyAssembly(None, acquisitions, failures)
+        return RemoteSensingAnomalyAssembly(None, acquisitions, failures, tuple(failed_sources))
     nonempty = [frame for frame in frames if len(frame)]
     stacked = (
         gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
@@ -710,7 +704,7 @@ def assemble_remote_sensing_anomalies(
         else frames[0]
     )
     stacked["anomaly_id"] = [f"RS-ANOM-{i:05d}" for i in range(1, len(stacked) + 1)]
-    return RemoteSensingAnomalyAssembly(stacked, acquisitions, failures)
+    return RemoteSensingAnomalyAssembly(stacked, acquisitions, failures, tuple(failed_sources))
 
 
 def received_alteration_candidates(paths: tuple[Path, ...], *, target_epsg: int):

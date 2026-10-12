@@ -18,7 +18,9 @@ from shapely.geometry import box
 
 from mining_pipeline.core.geology.geological_model import grow_by_one_cell
 from mining_pipeline.core.interpretation import anomaly_stack, target_geometry
-from mining_pipeline.core.remote_sensing import aster, sentinel
+from mining_pipeline.core.remote_sensing import sentinel
+from tests.helpers.rasters import write_raster as _write_test_raster
+from tests.helpers.sentinel import declared_product
 
 EPSG = 32647
 TRANSFORM = from_origin(300_000, 5_100_000, 10, 10)
@@ -28,10 +30,8 @@ def _raster(path, values, *, transform=TRANSFORM):
     data = np.asarray(values, dtype="float32")
     if data.ndim == 2:
         data = data[np.newaxis]
-    with rasterio.open(
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
         width=data.shape[2],
         height=data.shape[1],
         count=data.shape[0],
@@ -39,32 +39,42 @@ def _raster(path, values, *, transform=TRANSFORM):
         crs=f"EPSG:{EPSG}",
         transform=transform,
         nodata=-9999.0,
-    ) as writer:
-        writer.write(np.where(np.isfinite(data), data, -9999.0))
+        values=np.where(np.isfinite(data), data, -9999.0),
+    )
     return path
 
 
 def _bind_sentinel_fixture(phase, index, mask):
+    source = index.parent / "synthetic_source.zip"
+    source.write_bytes(b"synthetic source identity; not a real SAFE archive")
+    acquisition = sentinel.SentinelSafeSource(
+        archive=source,
+        metadata_member="synthetic/MTD_MSIL2A.xml",
+        band_members={band: f"synthetic/{band}.jp2" for band in sentinel.REQUIRED_BANDS},
+        quantification_value=10000,
+        additive_offsets=dict.fromkeys(sentinel.SPECTRAL_BANDS, 0.0),
+    )
+    with rasterio.open(index) as reader:
+        grids = {
+            band: {"crs_wkt": reader.crs.to_wkt(), "delivered_resolution": list(reader.res)}
+            for band in sentinel.REQUIRED_BANDS
+        }
     identities = []
     for product, path in (
         ("LithologyIndex_B11B12_B08B11_B04B03", index),
         ("UsablePixelMask", mask),
     ):
-        with rasterio.open(path) as reader:
-            data = reader.read(masked=True)
-            identities.append(
-                sentinel.SentinelOutputIdentity(
-                    product=product,
-                    path=path.name,
-                    sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
-                    size_bytes=path.stat().st_size,
-                    band_count=reader.count,
-                    dtype=reader.dtypes[0],
-                    finite_pixels=int(np.count_nonzero(~np.any(np.ma.getmaskarray(data), axis=0))),
-                )
+        identities.append(
+            declared_product(
+                product,
+                path,
+                acquisition,
+                hashlib.sha256(source.read_bytes()).hexdigest(),
+                epsg=EPSG,
+                resolution=10,
+                grids=grids,
             )
-    source = index.parent / "synthetic_source.zip"
-    source.write_bytes(b"synthetic source identity; not a real SAFE archive")
+        )
     with rasterio.open(mask) as mask_reader:
         valid_pixel_count = int(np.count_nonzero(mask_reader.read(1) == 1))
     record = sentinel.SentinelProcessingRecord(
@@ -81,6 +91,7 @@ def _bind_sentinel_fixture(phase, index, mask):
         target_resolution_m=10,
         clip_buffer_m=0,
         valid_pixel_count=valid_pixel_count,
+        source_grid_metadata=grids,
         outputs=tuple(identities),
     )
     record_path = index.with_suffix(".json")
@@ -253,7 +264,7 @@ def test_phase02_requires_declared_sentinel_quality_support(tmp_path):
     phase._do_anomaly_stack(context, tmp_path)  # ty: ignore[invalid-argument-type]
 
     assert phase._vector_outputs == []
-    assert "quality support" in phase._anomaly_note
+    assert "source-bound spectral contract" in phase._anomaly_note
     assert source.is_file()
 
 
@@ -338,22 +349,3 @@ def test_phase02_prefers_quality_screened_generated_indices(tmp_path):
     assert result.geometry.iloc[0].equals(box(300_400, 5_099_400, 300_600, 5_099_500))
     assert result["source_file"].iloc[0] == index.name
     assert result["area_m2"].iloc[0] == pytest.approx(20_000)
-
-
-def test_aster_classes_keep_the_producer_meaning_in_anomaly_outputs(tmp_path):
-    classes = aster.classify_support(
-        np.array([[0, 1, 3, 5]], dtype="uint8"), params=aster.AsterParams()
-    )
-    path = _raster(tmp_path / "classes.tif", classes)
-    geometries = [
-        box(300_000 + index * 10, 5_099_990, 300_010 + index * 10, 5_100_000) for index in range(4)
-    ]
-    anomalies = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        geometry=geometries, crs=f"EPSG:{EPSG}"
-    )
-    result = anomaly_stack.stack_remote_sensing_anomalies(
-        anomalies, support_class_raster=path, target_epsg=EPSG, min_area_m2=0
-    )
-    assert list(result["aster_support_class"]) == ["None", "Low", "Moderate", "High"]
-    assert list(result["aster_support_class_code"]) == [0, 1, 2, 3]
-    assert result["aster_indices_agreeing"].isna().all()

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection
 from dataclasses import dataclass
 from enum import StrEnum
 from importlib import import_module
-from typing import TYPE_CHECKING, Any, cast, overload
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from mining_pipeline.phases.base import Phase
@@ -16,7 +16,6 @@ class PhaseImplementation(StrEnum):
     """Whether a phase can perform a real execution."""
 
     AUTOMATED = "automated"
-    STUB = "stub"
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,8 +193,10 @@ PHASE_SPECS: tuple[PhaseSpec, ...] = (
         "mining_pipeline.phases.phase99_deliverables",
         "Phase99Deliverables",
         PhaseImplementation.AUTOMATED,
-        required_predecessors=frozenset({"10", "11"}),
-        optional_predecessors=frozenset({"01", "02", "03", "04", "05", "06", "07", "08", "09"}),
+        required_predecessors=frozenset(),
+        optional_predecessors=frozenset(
+            {"01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11"}
+        ),
         results_dir="99_final_deliverables",
     ),
 )
@@ -221,25 +222,315 @@ def build_registry(phase_ids: Collection[str] | None = None) -> list[Phase]:
     return [spec.instantiate() for spec in PHASE_SPECS if spec.id in wanted]
 
 
-class _LazyPhaseClasses(Sequence[type[Any]]):
-    """Compatibility view that loads classes only when legacy callers iterate it."""
+@dataclass(frozen=True, slots=True)
+class ScientificOperation:
+    """A scientific execution that uses the same sealed lifecycle as its owning phase."""
 
-    @overload
-    def __getitem__(self, index: int) -> type[Any]: ...
+    id: str
+    phase_id: str
+    module: str
+    function: str
+    input_keys: tuple[str, ...]
+    native_spec: bool = False
+    #: Glob patterns, relative to the operation's scientific output folder, that must match at
+    #: least one file the operation itself wrote. A copied input never satisfies them.
+    required_outputs: tuple[str, ...] = ()
 
-    @overload
-    def __getitem__(self, index: slice) -> Sequence[type[Any]]: ...
-
-    def __getitem__(self, index: int | slice) -> type[Any] | Sequence[type[Any]]:
-        if isinstance(index, slice):
-            return tuple(spec.load_class() for spec in PHASE_SPECS[index])
-        return PHASE_SPECS[index].load_class()
-
-    def __len__(self) -> int:
-        return len(PHASE_SPECS)
-
-    def __iter__(self) -> Iterator[type[Any]]:
-        return cast(Iterator[type[Any]], (spec.load_class() for spec in PHASE_SPECS))
+    @property
+    def name(self) -> str:
+        return self.id.replace(".", ": ").replace("-", " ")
 
 
-PHASE_CLASSES: Sequence[type[Any]] = _LazyPhaseClasses()
+SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
+    ScientificOperation(
+        "evidence.import-local-layer",
+        "03",
+        "engine.workflows.local_evidence_intake",
+        "register_local_evidence",
+        ("source",),
+        required_outputs=("Evidence_Registration.json",),
+    ),
+    ScientificOperation(
+        "evidence.register-run-layer",
+        "03",
+        "engine.storage.evidence_manifest",
+        "register_pipeline_evidence",
+        (),
+        required_outputs=("Evidence_Registration.json",),
+    ),
+    ScientificOperation(
+        "spatial.georeference-record",
+        "01",
+        "core.spatial.georeference",
+        "create_georeference_record",
+        ("source", "derivative"),
+        required_outputs=("*_Georeference_Record.json",),
+    ),
+    ScientificOperation(
+        "magnetics.normalize",
+        "11",
+        "core.magnetics.normalization",
+        "normalize_campaign",
+        ("source_roots", "converter"),
+        required_outputs=("Normalized_Magnetics.json",),
+    ),
+    ScientificOperation(
+        "magnetics.process",
+        "11",
+        "engine.workflows.magnetics",
+        "process_campaign",
+        (
+            "source_roots",
+            "boundary",
+            "dem",
+            "converter",
+            "targets",
+            "historical_source_root",
+            "ip_delivery",
+        ),
+    ),
+    ScientificOperation(
+        "magnetics.diagnostic",
+        "10",
+        "engine.workflows.magnetics",
+        "run_magnetic_trial",
+        ("source_roots", "boundary", "dem", "converter"),
+    ),
+    ScientificOperation(
+        "magnetics.inversions",
+        "11",
+        "engine.workflows.magnetic_refresh",
+        "refresh",
+        ("campaign", "previous", "dem"),
+    ),
+    ScientificOperation(
+        "magnetics.coverage",
+        "11",
+        "engine.workflows.magnetic_coverage",
+        "execute",
+        ("campaign", "source_root"),
+    ),
+    ScientificOperation(
+        "magnetics.bodies",
+        "11",
+        "engine.workflows.magnetics",
+        "rebuild_campaign_bodies",
+        ("campaign", "boundary", "dem", "source_roots", "historical_source_root"),
+    ),
+    ScientificOperation(
+        "magnetics.followup",
+        "11",
+        "engine.workflows.magnetic_followup",
+        "run_followup",
+        (
+            "campaign",
+            "boundary",
+            "dem",
+            "source_roots",
+            "historical_source_root",
+            "ip_delivery",
+        ),
+    ),
+    ScientificOperation(
+        "ip.process", "11", "core.ip.campaign", "process", ("source_roots", "previous_delivery")
+    ),
+    ScientificOperation(
+        "ip.report",
+        "11",
+        "products.ip",
+        "write_delivery",
+        ("previous_delivery",),
+        required_outputs=("*_IP_Run.json",),
+    ),
+    ScientificOperation(
+        "ip.plan", "11", "engine.workflows.ip_plan", "execute", ("input_root", "work_root"), True
+    ),
+    ScientificOperation(
+        "pxrf.process",
+        "06",
+        "core.geochemistry.pxrf_campaign",
+        "process_campaign",
+        ("input_root",),
+        True,
+        required_outputs=("pXRF_Field_Screening_Register.xlsx",),
+    ),
+    ScientificOperation(
+        "pxrf.refresh",
+        "06",
+        "core.geochemistry.pxrf_campaign",
+        "process_campaign",
+        ("previous_delivery", "delivery_spec", "input_root"),
+        True,
+        required_outputs=("**/pXRF_Field_Screening_Register.xlsx",),
+    ),
+    ScientificOperation(
+        "drilling.plan",
+        "11",
+        "engine.workflows.drill_programme",
+        "execute",
+        ("previous_delivery",),
+        True,
+    ),
+    ScientificOperation(
+        "drilling.depth",
+        "11",
+        "engine.workflows.drill_depth",
+        "execute",
+        ("scene_path", "dem", "model_profile", "intersections"),
+    ),
+    ScientificOperation(
+        "drilling.core-photos",
+        "11",
+        "engine.workflows.core_logging",
+        "execute",
+        ("photo_root", "annotations", "source_manifest"),
+    ),
+    ScientificOperation(
+        "drilling.log-scene",
+        "11",
+        "engine.workflows.drill_logs",
+        "execute",
+        ("scene_path", "core_photos"),
+    ),
+    ScientificOperation(
+        "interpretation.target-table",
+        "10",
+        "core.interpretation.target_table",
+        "write_target_table",
+        ("campaign",),
+    ),
+    ScientificOperation(
+        "interpretation.scene",
+        "10",
+        "products.target_scene",
+        "write_target_scene",
+        (
+            "inversion",
+            "targets",
+            "samples",
+            "ferric",
+            "magnetic_bodies",
+            "dtm",
+            "dsm",
+            "terrain",
+            "previews",
+            "masters",
+            "boundary",
+        ),
+        required_outputs=("*.html",),
+    ),
+    ScientificOperation(
+        "interpretation.qgis",
+        "10",
+        "products.target_project",
+        "write_combined_project",
+        (
+            "targets",
+            "samples",
+            "ferric",
+            "magnetic_bodies",
+            "magnetic_bodies_3d",
+            "magnetic_voxels_3d",
+            "magnetic_amplitude",
+            "residual_tmi",
+            "euler",
+            "terrain",
+            "hillshade",
+            "ortho",
+            "ortho_detail",
+            "coverage",
+            "boundary",
+        ),
+        required_outputs=("*.qgz",),
+    ),
+    ScientificOperation(
+        "interpretation.target-facts",
+        "10",
+        "engine.workflows.target_reports",
+        "write_target_facts",
+        ("campaign", "geometry_document", "own_campaigns"),
+    ),
+    ScientificOperation(
+        "interpretation.fractionation",
+        "07",
+        "core.interpretation.fractionation",
+        "write_fractionation_screen",
+        ("lab_root", "samples"),
+    ),
+    ScientificOperation(
+        "interpretation.sample-elements",
+        "07",
+        "core.interpretation.sample_elements",
+        "write_element_points",
+        ("lab_root", "location_sources"),
+    ),
+    ScientificOperation(
+        "interpretation.ferric-oxide",
+        "02",
+        "core.interpretation.ferric_oxide",
+        "write_ferric_layer",
+        ("ortho_paths",),
+    ),
+    ScientificOperation(
+        "interpretation.sample-targets",
+        "10",
+        "core.interpretation.sample_targets",
+        "write_sample_targets",
+        (
+            "magnetic_raster",
+            "magnetic_bodies",
+            "ferric_polygons",
+            "sample_points",
+            "boundary",
+            "ferric_support",
+            "magnetic_support",
+        ),
+    ),
+    ScientificOperation(
+        "interpretation.merged-field",
+        "10",
+        "engine.workflows.merged_field",
+        "write_merged_field_derivatives",
+        ("campaign",),
+    ),
+    ScientificOperation(
+        "interpretation.evidence-stack",
+        "10",
+        "engine.workflows.evidence_stack",
+        "write_evidence_stack",
+        ("campaign", "soil"),
+    ),
+    ScientificOperation(
+        "interpretation.drilling-3d",
+        "11",
+        "engine.workflows.drilling_3d",
+        "write_drilling_3d",
+        ("campaign", "halos"),
+    ),
+    ScientificOperation(
+        "interpretation.geological-mapping",
+        "02",
+        "engine.workflows.geological_mapping",
+        "execute",
+        (),
+        True,
+    ),
+    ScientificOperation(
+        "interpretation.prospect-ranking",
+        "04",
+        "core.interpretation.prospect_scoring",
+        "measure_and_rank_prospects",
+        ("prospect_path", "scorecard_path", "supporting_records"),
+        required_outputs=("ranked_prospects.gpkg", "prospect_measurements.csv"),
+    ),
+    ScientificOperation(
+        "terrain.previews", "05", "products.ortho_previews", "write_package", ("sources",)
+    ),
+)
+
+
+def operation_spec(operation_id: str) -> ScientificOperation:
+    for specification in SCIENTIFIC_OPERATIONS:
+        if specification.id == operation_id:
+            return specification
+    raise ValueError(f"unknown scientific workflow: {operation_id}")

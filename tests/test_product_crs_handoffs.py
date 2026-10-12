@@ -10,13 +10,13 @@ from xml.etree import ElementTree as ET
 import fiona
 import numpy as np
 import pytest
-import rasterio
 from PIL import Image
 from pyproj import CRS
 from pyproj.exceptions import ProjError
 from rasterio.transform import Affine, from_origin
 
 from mining_pipeline.products import qgis_project, target_scene
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def _polygon_package(path, *, crs="EPSG:4326", coordinates=None):
@@ -287,18 +287,16 @@ def _preview_pair(root, block="block", *, crs="EPSG:32646", transform=None):
     masters, previews = root / "masters", root / "previews"
     masters.mkdir(exist_ok=True)
     previews.mkdir(exist_ok=True)
-    with rasterio.open(
+    _write_test_raster(
         masters / f"{block}_ORTHO_MASTER.tif",
-        "w",
-        driver="GTiff",
         width=32,
         height=32,
         count=3,
         dtype="uint8",
         crs=crs,
         transform=transform or from_origin(500000, 5094000, 4, 4),
-    ) as sink:
-        sink.write(np.full((3, 32, 32), 128, dtype="uint8"))
+        values=np.full((3, 32, 32), 128, dtype="uint8"),
+    )
     tile = np.full((32, 32, 3), (190, 130, 70), dtype="uint8")
     tile[:2] = 255
     Image.fromarray(tile).save(previews / f"{block}_preview.jpg", quality=95)
@@ -364,7 +362,7 @@ def test_public_scene_rejects_degree_drape_before_html_output(tmp_path, monkeypa
     previews, masters = _preview_pair(
         tmp_path, crs="EPSG:4326", transform=from_origin(92.99, 46.01, 0.000625, 0.000625)
     )
-    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.products import magnetic_scene
 
     written = []
 
@@ -374,7 +372,7 @@ def test_public_scene_rejects_degree_drape_before_html_output(tmp_path, monkeypa
         path.write_text("scene", encoding="utf-8")
         return path
 
-    monkeypatch.setattr(bodies, "write_scene_html", write_html)
+    monkeypatch.setattr(magnetic_scene, "write_scene_html", write_html)
     with pytest.raises(ValueError, match="CRS"):
         target_scene.write_target_scene(
             tmp_path / "scene",

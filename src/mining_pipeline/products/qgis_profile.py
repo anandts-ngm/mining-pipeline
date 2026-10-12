@@ -4,16 +4,12 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import io
-import os
 import xml.etree.ElementTree as ET
-import zipfile
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from mining_pipeline.core.datasets.atomic import atomic_bytes
-from mining_pipeline.products.qgis_merge import _read
+from mining_pipeline.products import qgis_project
 
 
 class LayerSelection(BaseModel):
@@ -52,7 +48,7 @@ def write_project_profile(source: Path, target: Path, profile: ProjectProfile) -
     target = Path(target).resolve()
     if source == target:
         raise ValueError("profile output must differ from the full project")
-    member, members, root = _read(source)
+    member, members, root = qgis_project._read_qgz(source)
     registry = root.find("projectlayers")
     tree = root.find("layer-tree-group")
     if registry is None or tree is None:
@@ -113,13 +109,7 @@ def write_project_profile(source: Path, target: Path, profile: ProjectProfile) -
             if spec.subset:
                 datasource += "|subset=" + spec.subset
         if layer.findtext("provider") in {"ogr", "gdal"}:
-            file, separator, options = datasource.partition("|")
-            path = (source.parent / file).resolve(strict=True)
-            if not path.is_file():
-                raise ValueError(f"datasource is not a file: {path}")
-            datasource = (
-                os.path.relpath(path, target.parent).replace("\\", "/") + separator + options
-            )
+            datasource = qgis_project._rebase_source(datasource, source, target)
         layer.find("datasource").text = datasource
         registry.append(layer)
         if spec.group not in groups:
@@ -148,24 +138,7 @@ def write_project_profile(source: Path, target: Path, profile: ProjectProfile) -
                 if "layerName" in node.attrib:
                     node.set("layerName", spec.name)
 
-    removed = all_ids - selected_ids
-    for parent in list(root.iter()):
-        for child in list(parent):
-            references = [
-                child.get(k)
-                for k in (
-                    "id",
-                    "layerid",
-                    "layerId",
-                    "layer",
-                    "referencingLayer",
-                    "referencedLayer",
-                )
-            ]
-            if any(ref in removed for ref in references) or (
-                child.tag in {"item", "layer"} and child.text in removed
-            ):
-                parent.remove(child)
+    qgis_project._remove_layer_references(root, all_ids - selected_ids)
     for tag in ("layerorder", "legend", "visibility-presets"):
         for node in root.findall(tag):
             root.remove(node)
@@ -185,14 +158,10 @@ def write_project_profile(source: Path, target: Path, profile: ProjectProfile) -
     title.text = profile.title
     root.set("projectname", profile.title)
     members[member] = ET.tostring(root, encoding="utf-8", xml_declaration=True)
-    stream = io.BytesIO()
-    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name, payload in members.items():
-            archive.writestr(name, payload)
-    atomic_bytes(target, stream.getvalue())
+    payload = qgis_project._write_qgz(target, members)
     return {
         "source_project_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
-        "profile_project_sha256": hashlib.sha256(stream.getvalue()).hexdigest(),
+        "profile_project_sha256": hashlib.sha256(payload).hexdigest(),
         "specification": profile.model_dump(mode="json"),
         "source_layers": len(originals),
         "profile_layers": len(selections),

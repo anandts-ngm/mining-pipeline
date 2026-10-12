@@ -113,56 +113,6 @@ def test_the_summary_names_the_missing_second_method():
     assert "do not establish absence of a field survey" in lines[2]
 
 
-def test_licence_view_resolves_area_paths_against_that_areas_own_raw_root(tmp_path):
-    """The section says where a package sits inside the archive, not where the archive is."""
-
-    from mining_pipeline.engine.workflows import licence
-
-    raw = tmp_path / "raw"
-    (raw / "05_Geophysics" / "02_IP").mkdir(parents=True)
-    geochem = tmp_path / "current"
-    geochem.mkdir()
-    absolute = tmp_path / "elsewhere"
-    absolute.mkdir()
-    interpretation = tmp_path / "interpretation"
-    (interpretation / "target_reports").mkdir(parents=True)
-
-    plan = licence.plan_licence_view(
-        areas={
-            "sant": (
-                "Sant",
-                raw,
-                geochem,
-                None,
-                Path("05_Geophysics/02_IP"),
-                {"previous": absolute, "missing": Path("07_Previous_Exploration")},
-                ["one gap"],
-            ),
-            "zuun": ("Zuun", None, None, None, None, {}, []),
-        },
-        own_campaigns={"sant": tmp_path / "sant_campaign"},
-        licence_magnetics=None,
-        interpretation_root=interpretation,
-        interpretation_products=[("reports", "target_reports"), ("stack", "evidence_stack")],
-    )
-
-    sant, zuun = plan.areas
-    assert sant.delivered_geophysics == raw / "05_Geophysics" / "02_IP"
-    assert dict(sant.supporting) == {
-        "previous": absolute,  # absolute paths are taken as they are
-        "missing": raw / "07_Previous_Exploration",
-    }
-    # Declared but absent folders are named, not silently skipped by the writer later.
-    assert dict(sant.missing()) == {
-        "magnetics": tmp_path / "sant_campaign",
-        "missing": raw / "07_Previous_Exploration",
-    }
-    assert zuun.geochemistry is None and zuun.missing() == ()
-    assert plan.interpretation == (("reports", interpretation / "target_reports"),)
-    assert plan.skipped_interpretation == (("stack", interpretation / "evidence_stack"),)
-    assert sant.contribution().gaps == ("one gap",)
-
-
 def test_a_walked_block_gets_its_own_target_prefix():
     from mining_pipeline.core.interpretation.target_table import block_prefix
 

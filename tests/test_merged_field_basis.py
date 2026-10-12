@@ -9,6 +9,7 @@ import rasterio
 from rasterio.transform import from_origin
 
 from mining_pipeline.engine.workflows.merged_field import write_merged_field_derivatives
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 @pytest.mark.parametrize("location", ["metrics", "inversion"])
@@ -32,10 +33,8 @@ def test_merged_rtp_requires_an_explicit_matching_grid_north_basis(
     yy, xx = np.mgrid[:16, :16]
     values = (xx**2 + yy).astype("float32")
     values[:3, :5] = -9999.0
-    with rasterio.open(
+    _write_test_raster(
         raster,
-        "w",
-        driver="GTiff",
         width=16,
         height=16,
         count=1,
@@ -43,8 +42,9 @@ def test_merged_rtp_requires_an_explicit_matching_grid_north_basis(
         crs="EPSG:32649",
         transform=from_origin(685_500, 5_452_400, 10, 10),
         nodata=-9999,
-    ) as writer:
-        writer.write(values, 1)
+        values=values,
+        indexes=1,
+    )
     before = hashlib.sha256(raster.read_bytes()).hexdigest()
     metrics = {"rtp_inclination_deg": 69.0, "rtp_assumption_supported": False}
     if location == "metrics":
@@ -132,10 +132,8 @@ def test_merged_invalid_inclination_preserves_nondirectional_products(tmp_path, 
 
 def _merged_source(directory, *, inclination=69.0, reference="projected grid north"):
     values = np.arange(256, dtype="float32").reshape(16, 16)
-    with rasterio.open(
+    _write_test_raster(
         directory / "Test_Phase11_Magnetic_Merged_residual_tmi_v01.tif",
-        "w",
-        driver="GTiff",
         width=16,
         height=16,
         count=1,
@@ -143,8 +141,9 @@ def _merged_source(directory, *, inclination=69.0, reference="projected grid nor
         crs=32649,
         transform=from_origin(685_500, 5_452_400, 10, 10),
         nodata=-9999.0,
-    ) as writer:
-        writer.write(values, 1)
+        values=values,
+        indexes=1,
+    )
     manifest = directory / "Test_Phase11_Magnetic_Campaign_Manifest_v01.json"
     manifest.write_text(
         json.dumps(

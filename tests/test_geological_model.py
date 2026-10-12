@@ -606,7 +606,7 @@ def test_the_model_map_sheet_keeps_long_ages_and_notes_on_the_page(built, tmp_pa
     import pypdfium2
     from shapely.geometry import Point
 
-    from mining_pipeline.products import magnetic_atlas_qc as qc
+    from mining_pipeline.products import inversion_figures as qc
     from mining_pipeline.products import pdf_map
 
     model, _out = built
@@ -664,9 +664,10 @@ def test_products_read_the_model(built):
     import geopandas as gpd
     from shapely.geometry import Point
 
-    from mining_pipeline.products import magnetic_atlas_qc as qc
-    from mining_pipeline.products import magnetic_followup, pdf_map
+    from mining_pipeline.core.interpretation import magnetic_followup
+    from mining_pipeline.products import inversion_figures as qc
     from mining_pipeline.products import magnetics as magnetic_products
+    from mining_pipeline.products import pdf_map
 
     model, out = built
     boundary = gpd.GeoDataFrame(

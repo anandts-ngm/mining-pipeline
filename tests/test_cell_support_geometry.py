@@ -172,7 +172,7 @@ def test_geological_section_preserves_native_unit_colours_and_vertical_extent(tm
     import pyvista as pv
 
     from mining_pipeline.core.geology.geological_model import GeologicalModel, UnitSpec
-    from mining_pipeline.products.magnetic_atlas_qc import _geomodel_section_page
+    from mining_pipeline.products.inversion_figures import _geomodel_section_page
 
     native = pv.ImageData(dimensions=(4, 3, 3), spacing=(10, 10, 10), origin=(500000, 5500000, 900))
     native.cell_data["unit_index"] = np.tile([0, 1, 2], 4)

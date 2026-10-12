@@ -1,4 +1,4 @@
-"""The Phase 10 hundred-point matrix: rescaling, assay standing, decisions, risks."""
+"""The Phase 10 hundred-point matrix: assay standing, decisions, risks."""
 
 from __future__ import annotations
 
@@ -24,14 +24,6 @@ def test_weights_sum_to_one_hundred():
         "remote_sensing": 5,
         "regional_context": 5,
     }
-
-
-def test_rescaled_clamps_and_handles_gaps():
-    assert ti.rescaled(20, 20, 15) == pytest.approx(15.0)
-    assert ti.rescaled(10, 20, 15) == pytest.approx(7.5)
-    assert ti.rescaled(25, 20, 15) == pytest.approx(15.0)
-    assert ti.rescaled(None, 20, 15) == 0.0
-    assert ti.rescaled(-3, 20, 15) == 0.0
 
 
 def test_assay_thresholds_exclude_bounds_and_floors():
@@ -83,20 +75,6 @@ def test_soil_geochem_score_uses_best_class_and_reports_no_coverage():
     assert score == pytest.approx(ti.WEIGHTS["geochemistry"])
     score, best = ti.soil_geochem_score(points.iloc[:0], ("Cu_class",))
     assert best is None and score == 0.0
-
-
-def test_remote_sensing_support_earns_limited_merit_only():
-    support = gpd.GeoDataFrame(
-        {
-            "aster_support_class": ["Low", "Moderate"],
-            "geometry": [Point(0, 0), Point(1, 1)],
-        }
-    )
-
-    score, best = ti.remote_support_score(support)
-
-    assert best == "Moderate"
-    assert score == pytest.approx(ti.WEIGHTS["remote_sensing"] * 0.7)
 
 
 def test_decisions_follow_the_methodology_conjuncts():

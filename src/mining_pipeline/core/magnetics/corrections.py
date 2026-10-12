@@ -9,36 +9,6 @@ from pathlib import Path
 
 import numpy as np
 
-from mining_pipeline.core.magnetics.base_readers import (
-    _GSM_HEADER_DATE as _GSM_HEADER_DATE,
-)
-from mining_pipeline.core.magnetics.base_readers import (
-    _PATH_DATE as _PATH_DATE,
-)
-from mining_pipeline.core.magnetics.base_readers import (
-    _PATH_MONTH_DAY as _PATH_MONTH_DAY,
-)
-from mining_pipeline.core.magnetics.base_readers import (
-    _ROMAN_MONTHS as _ROMAN_MONTHS,
-)
-from mining_pipeline.core.magnetics.base_readers import (
-    _gsm_timestamp as _gsm_timestamp,
-)
-from mining_pipeline.core.magnetics.base_readers import (
-    _is_gsm19w as _is_gsm19w,
-)
-from mining_pipeline.core.magnetics.base_readers import (
-    _parse_gsm19w as _parse_gsm19w,
-)
-from mining_pipeline.core.magnetics.base_readers import (
-    _read_base_file_raw as _read_base_file_raw,
-)
-from mining_pipeline.core.magnetics.base_readers import (
-    gsm_date_from_path as gsm_date_from_path,
-)
-from mining_pipeline.core.magnetics.base_readers import (
-    gsm_header_date as gsm_header_date,
-)
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
 
 ELLIPSOIDAL_DECLARED = "declared ellipsoidal altitude"

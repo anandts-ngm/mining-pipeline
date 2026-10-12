@@ -32,7 +32,71 @@ from mining_pipeline.core.magnetics.bodies import terrain_sampler
 from mining_pipeline.core.spatial.vector_io import read_boundary, to_target_crs
 
 
-def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
+def resolve_context_descriptor(item, *, resolve):
+    resolved = dict(item, path=resolve(item["path"]))
+    for key in (
+        "dataset_manifest",
+        "scientific_manifest",
+        "metadata_path",
+        "canonical_dataset",
+    ):
+        reference = item.get(key)
+        if isinstance(reference, str):
+            resolved[key] = resolve(reference)
+        elif isinstance(reference, dict) and reference.get("path"):
+            resolved[key] = dict(reference, path=resolve(reference["path"]))
+    return resolved
+
+
+def resolve_context_inputs(spec, *, resolve):
+    """Resolve the context declarations used by both execution and input snapshots."""
+
+    def descriptor(item):
+        return resolve_context_descriptor(item, resolve=resolve)
+
+    model_scenes = [descriptor(item) for item in spec.get("model_scenes", [])]
+    context_tables = [descriptor(item) for item in spec.get("context_tables", [])]
+    native_models = [descriptor(item) for item in spec.get("native_models", [])]
+    context_vectors = {}
+    for item in (*spec.get("surface_context", []), *spec.get("context_vectors", [])):
+        resolved = descriptor(item)
+        context_vectors[(resolved["path"], resolved["layer"])] = resolved
+    assets = [resolve(value) for value in spec.get("context_asset_sources", [])]
+    if model_scenes or context_vectors:
+        from mining_pipeline.products.scene_surfaces import (
+            context_vector_dependencies,
+            model_scene_dependencies,
+        )
+
+        assets.extend(model_scene_dependencies(model_scenes))
+        assets.extend(context_vector_dependencies(context_vectors.values()))
+    if context_tables or native_models:
+        from mining_pipeline.products.context_tables import context_table_dependencies
+
+        assets.extend(context_table_dependencies([*context_tables, *native_models]))
+    return model_scenes, context_tables, native_models, context_vectors, assets
+
+
+def programme_qualifications(*, volumes, integrated) -> list[str]:
+    """Caveats that apply to this programme's rendered models and historical evidence."""
+
+    qualifications = []
+    if volumes:
+        qualifications.append(
+            "Supported model contours are display surfaces of the native model cells; refining a "
+            "display mesh does not improve the underlying measurement resolution, and planning "
+            "uses the original cells."
+        )
+    if integrated is not None and (len(integrated.historical) or len(integrated.collars)):
+        qualifications.append(
+            "Nearby historical holes are analogues: their collar positions and missing downhole "
+            "surveys limit spatial transfer, and their recorded values are measured historical "
+            "values, not predicted grades in a proposed hole."
+        )
+    return qualifications
+
+
+def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False, input_base=None):
     from mining_pipeline.products.drill_programme import write_delivery
 
     spec_path, output = Path(spec_path).resolve(), Path(output).resolve()
@@ -45,10 +109,33 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
     if not crs.is_projected or any(axis.unit_conversion_factor != 1 for axis in crs.axis_info):
         raise ValueError("drill planning requires a projected CRS with metre units")
     settings = Settings(**spec.get("settings", {}))
+    planning_mode = spec.get("planning_mode", "model_supported")
+    if planning_mode not in ("model_supported", "conceptual_surface"):
+        raise ValueError("planning_mode must be model_supported or conceptual_surface")
+    conceptual_surface = planning_mode == "conceptual_surface"
+    if conceptual_surface and spec.get("comparison_designs"):
+        raise ValueError("model-intersection design comparisons require model_supported planning")
+    readiness_records = spec.get("readiness_gates", [])
+    if not isinstance(readiness_records, list):
+        raise ValueError("readiness_gates must be a list of recorded prerequisites")
+    readiness_notes = []
+    for gate in readiness_records:
+        if isinstance(gate, str):
+            readiness_notes.append(gate)
+        elif isinstance(gate, dict) and all(
+            isinstance(gate.get(key), str) for key in ("gate", "state", "basis")
+        ):
+            readiness_notes.append(
+                f"{gate['gate'].replace('_', ' ')}: {gate['state']}. {gate['basis']}"
+            )
+        else:
+            raise ValueError("each readiness gate requires text or recorded gate/state/basis")
 
     def path(value):
         return resolve_input(
-            value, base=spec_path.parent, replacements=spec.get("input_path_replacements", {})
+            value,
+            base=Path(input_base) if input_base is not None else spec_path.parent,
+            replacements=spec.get("input_path_replacements", {}),
         )
 
     def frame(item):
@@ -58,7 +145,10 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
             )
         return to_target_crs(gpd.read_file(path(item["path"]), layer=item["layer"]), epsg)
 
-    sources = source_records(spec, resolve=path)
+    model_scenes, context_tables, native_models, context_vectors, context_asset_sources = (
+        resolve_context_inputs(spec, resolve=path)
+    )
+    sources = source_records(dict(spec, context_asset_sources=context_asset_sources), resolve=path)
     committed = []
     if spec.get("committed_programme"):
         item = spec["committed_programme"]
@@ -160,7 +250,7 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
             )
         except UnsupportedVolumeError as exc:
             excluded_models.append({"model": item["name"], "reason": str(exc)})
-    if not volumes:
+    if not volumes and not conceptual_surface:
         raise ValueError("none of the model volumes meets the requested evidence support")
     from mining_pipeline.core.drilling.validation import validate_observations
 
@@ -176,8 +266,10 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
     )
     if len(validation_table):
         validation_table.to_csv(output / "Independent_Model_Validation.csv", index=False)
+    sample_description = "field-screening" if conceptual_surface else "analytical"
     print(
-        f"Loaded {len(volumes)} model volumes, {chemistry.sample_id.nunique()} located analytical samples",
+        f"Loaded {len(volumes)} model volumes, "
+        f"{chemistry.sample_id.nunique()} located {sample_description} samples",
         flush=True,
     )
     if reuse_search:
@@ -190,17 +282,64 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
         }
         rejected = previous["rejected_candidates"]
     else:
-        holes, candidates, profiles, rejected = plan_holes(
-            volumes,
-            chemistry,
-            terrain=terrain,
-            boundary=search_area,
-            epsg=epsg,
-            rigs=rigs,
-            settings=settings,
-            integrated=integrated,
-            committed_holes=committed,
-        )
+        if conceptual_surface:
+            from mining_pipeline.core.drilling.surface_scout import plan_surface_scout_holes
+
+            holes, candidates, profiles, rejected = plan_surface_scout_holes(
+                chemistry,
+                assumptions=spec.get("surface_scout_assumptions", {}),
+                terrain=terrain,
+                boundary=search_area,
+                epsg=epsg,
+                rigs=rigs,
+                settings=settings,
+                integrated=integrated,
+                committed_holes=committed,
+            )
+        else:
+            holes, candidates, profiles, rejected = plan_holes(
+                volumes,
+                chemistry,
+                terrain=terrain,
+                boundary=search_area,
+                epsg=epsg,
+                rigs=rigs,
+                settings=settings,
+                integrated=integrated,
+                committed_holes=committed,
+            )
+    screening_thresholds = (
+        previous.get("screening_thresholds", [])
+        if reuse_search and previous is not None
+        else holes.attrs.get("screening_thresholds", [])
+    )
+    if conceptual_surface:
+        thresholds = pd.DataFrame(screening_thresholds)
+        if holes.empty:
+            abstention = output / "Conceptual_Planning_Abstention.json"
+            abstention.write_text(
+                json.dumps(
+                    {
+                        "processing_completed": True,
+                        "planning_mode": planning_mode,
+                        "readiness": "HOLD",
+                        "qualified_proposals": 0,
+                        "located_screening_samples": int(chemistry.sample_id.nunique()),
+                        "screening_thresholds": screening_thresholds,
+                        "rejected_candidates": rejected,
+                        "sources": sources,
+                        "computation_identity": planner_identity(),
+                    },
+                    indent=2,
+                    allow_nan=False,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            raise ValueError(
+                f"No conceptual collar meets the recorded support and feasibility rules; "
+                f"completed processing and abstention evidence: {abstention}"
+            )
     if integrated is not None:
         from mining_pipeline.core.drilling.prognosis import describe_intersections
 
@@ -208,8 +347,9 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
             for index, row in table.iterrows():
                 for key, value in integrated.describe_hole(row).items():
                     table.loc[index, key] = value
-        forecast = describe_intersections(holes, volumes, profiles)
-        forecast.to_csv(output / "Model_Prognosis.csv", index=False)
+        if not conceptual_surface:
+            forecast = describe_intersections(holes, volumes, profiles)
+            forecast.to_csv(output / "Model_Prognosis.csv", index=False)
     holes.to_csv(output / "Drill_Collars.csv", index=False)
     if committed:
         pd.DataFrame(committed).to_csv(output / "Committed_Drill_Collars.csv", index=False)
@@ -230,6 +370,21 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
     metadata = {
         "project": spec["project"],
         "epsg": epsg,
+        "planning_mode": planning_mode,
+        "readiness": "HOLD" if conceptual_surface else "SUBJECT_TO_RECORDED_PREREQUISITES",
+        "surface_scout_assumptions": spec.get("surface_scout_assumptions", {}),
+        "screening_thresholds": screening_thresholds,
+        "readiness_gate_records": readiness_records,
+        "readiness_gates": readiness_notes
+        or (
+            [
+                "Returned laboratory confirmation and field validation remain unavailable.",
+                "Geological structure, continuity and subsurface target depth remain unverified.",
+                "Collar survey, vertical datum, access, pad, water, permits and mobilisation require verification.",
+            ]
+            if conceptual_surface
+            else []
+        ),
         "settings": asdict(settings),
         "committed_hole_ids": [r["drill_hole_id"] for r in committed],
         "programme_scope": "Remaining proposals; committed holes retain their recorded design"
@@ -237,7 +392,12 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
         else "New drill programme",
         "equipment": equipment,
         "coordinate_convention": "Easting/northing in project CRS; azimuth clockwise from grid north, dip negative below horizontal; length measured downhole",
-        "elevation_convention": "common input DEM reference; magnetic meshes shifted explicitly as specified",
+        "elevation_convention": (
+            "Actual collar elevation remains unrecorded. Separate display elevations use the explicitly declared terrain scenario."
+            if conceptual_surface
+            else "Input terrain and model coordinate references as declared; any configured elevation shifts are assumptions unless independently validated."
+        ),
+        "terrain_metadata": spec.get("terrain_metadata", {}),
         "sources": sources,
         "geochemistry_contracts": chemistry.attrs.get("scientific_contracts", []),
         "design_assumptions": {
@@ -278,6 +438,7 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
         "reserve_metres": float(holes.loc[holes.stage == "RESERVE", "planned_depth_m"].sum()),
         "score": "drill-search-v1; relative utility only; not Phase 10 merit, ore probability or economic value",
         "limits": spec.get("limits", []),
+        "qualifications": programme_qualifications(volumes=volumes, integrated=integrated),
         "live_ai_provider_used": False,
         "external_delivery_used": False,
         "verified_magnetic_sources": verified_magnetic_sources,
@@ -293,7 +454,7 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
             "calibration_state": "heuristic_relative_utility; not a probability",
         },
     }
-    if integrated is not None:
+    if integrated is not None and not conceptual_surface:
         from mining_pipeline.core.drilling.integrated_evidence import ranking_sensitivity
         from mining_pipeline.core.drilling.surfaces import intersection_sensitivity
 
@@ -310,6 +471,23 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
         ).to_csv(output / "Intersection_Scenarios.csv", index=False)
         metadata["score"] = (
             "drill-search-v2; IP 40, magnetics 25, surface chemistry max(laboratory 20, pXRF 10), nearby historical 15 quality/distance weighted, mapped context max configured weight. Relative utility, not discovery probability."
+        )
+    if conceptual_surface:
+        metadata["score"] = (
+            "Relative field-screening site priority within declared populations; "
+            "not a GO decision, mineralisation probability, assay grade or subsurface prediction."
+        )
+        metadata["scoring_policy"] = {
+            "purpose": "conceptual_surface",
+            "decision_use": "diagnostic_only",
+            "readiness": "HOLD",
+            "subsurface_model_contribution": False,
+            "independent_assay_confirmation": False,
+            "calibration_state": "relative_field_screening; not a probability",
+        }
+        metadata["design_assumptions"]["subsurface"] = (
+            "Target depth, orientation and length are explicit design assumptions. "
+            "No supported model intersection or mineralisation interval is predicted."
         )
     (output / "Drill_Programme.json").write_text(
         json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
@@ -329,11 +507,16 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
             ip_lines=ip_lines,
             magnetic_lines=magnetic_lines,
             context_rasters=[
-                (item["name"], path(item["path"])) for item in spec.get("context_rasters", [])
+                resolve_context_descriptor(item, resolve=path)
+                for item in spec.get("context_rasters", [])
             ],
+            context_vectors=list(context_vectors.values()),
+            model_scenes=model_scenes,
+            context_tables=context_tables,
+            native_models=native_models,
             previous_profile_artifacts=previous_profile_artifacts,
         )
-    if integrated is not None and spec.get("trenching") is not None:
+    if integrated is not None and not conceptual_surface and spec.get("trenching") is not None:
         from mining_pipeline.core.trenching.planning import TrenchSettings, plan_trenches
         from mining_pipeline.products.exploration_programme import write_programme
 
@@ -455,3 +638,65 @@ def execute(spec_path: Path, output: Path, *, render=True, reuse_search=False):
             render=render,
         )
     return holes
+
+
+def planning_spec(base: Path, options: dict) -> dict:
+    previous = json.loads((base / options["previous_programme"]).read_text(encoding="utf8"))
+    spec = previous["input_spec"]
+    old_root = Path(spec["terrain"]).parent.parent
+
+    def rebase(value):
+        if isinstance(value, dict):
+            return {k: rebase(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [rebase(v) for v in value]
+        if isinstance(value, str):
+            p = Path(value)
+            if p.is_absolute() and p.is_relative_to(old_root):
+                return str(base / p.relative_to(old_root))
+        return value
+
+    spec = rebase(spec)
+    for key in (
+        "planning_boundary",
+        "planning_magnetic_blocks",
+        "input_path_replacements",
+        "magnetic_source_files",
+        "source_roots",
+        "volumes",
+        "magnetic_lines",
+        "magnetic_footprints",
+        "magnetic_campaign_manifests",
+        "ip_lines",
+        "ip_campaign_manifest",
+        "ip_source_roots",
+        "processing_summary",
+        "limits",
+        "comparison_designs",
+        "comparison_sources",
+        "comparison_budgets_m",
+        "comparison_notes",
+        "comparison_maximum_target_depth_m",
+        "committed_programme",
+    ):
+        if key in options:
+            spec[key] = rebase(options[key])
+    if options.get("planning_boundary"):
+        spec["planning_boundary"] = str(base / options["planning_boundary"])
+    for key in ("project", "integrated_evidence", "trenching"):
+        spec[key] = options[key]
+    spec["settings"].update(options.get("settings", {}))
+    spec["historical"] = dict(options["historical"])
+    for key in ("collars", "samples"):
+        spec["historical"][key] = str(base / options["historical"][key])
+    specs_path = base / options["pxrf_specs"]
+    new_specs = json.loads(specs_path.read_text(encoding="utf8"))
+    for item in new_specs:
+        item["path"] = str((specs_path.parent / item["path"]).resolve())
+    names = {s["name"] for s in new_specs}
+    spec["geochemistry"] = [s for s in spec["geochemistry"] if s["name"] not in names] + new_specs
+    for item in spec.get("surface_context", []):
+        item["target_weight"] = options.get("surface_weights", {}).get(item["layer"], 0)
+        if item["layer"] in {"aster_alteration", "aster_mineralization"}:
+            item["positive_class_column"] = "class_id"
+    return spec

@@ -4,6 +4,7 @@ import rasterio
 from rasterio.transform import from_origin
 
 from mining_pipeline.core.terrain.terrain_sampling import RasterTerrain
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 @pytest.mark.parametrize("cache_bytes", [1, 1024 * 1024])
@@ -49,17 +50,16 @@ def test_terrain_transforms_input_coordinates(tmp_path):
     from pyproj import Transformer
 
     path = tmp_path / "terrain.tif"
-    with rasterio.open(
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
         count=1,
         height=3,
         width=3,
         dtype="float32",
         crs="EPSG:32649",
         transform=from_origin(500000, 5100000, 10, 10),
-    ) as ds:
-        ds.write(np.arange(9, dtype="float32").reshape(3, 3), 1)
+        values=np.arange(9, dtype="float32").reshape(3, 3),
+        indexes=1,
+    )
     x, y = Transformer.from_crs(32649, 32648, always_xy=True).transform(500015, 5099985)
     assert RasterTerrain(path, epsg=32648, fallback=np.nan)([x], [y])[0] == 4

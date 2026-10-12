@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import numpy as np
 
+from mining_pipeline.core.datasets.run_artifacts import sha256_file
 from mining_pipeline.core.ip.consolidation import consolidated_lines
 from mining_pipeline.core.ip.planning import dipole_schedule, electrode_stations, true_flags
 from mining_pipeline.core.magnetics.tilt import tilt_grid
@@ -28,9 +30,7 @@ def prepare(
 
     def static_fingerprint(path, role):
         fingerprint(path, role)
-        static_sources.append(
-            {"path": str(path), "role": role, "sha256": evidence_cache.digest(path)}
-        )
+        static_sources.append({"path": str(path), "role": role, "sha256": sha256_file(Path(path))})
 
     if evidence.get("reuse_static_evidence"):
         result = evidence_cache.load(

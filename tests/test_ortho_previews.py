@@ -13,10 +13,11 @@ from rasterio.enums import ColorInterp
 from rasterio.transform import from_origin
 
 from mining_pipeline.config import PathsConfig
-from mining_pipeline.core.remote_sensing import ortho_previews
 from mining_pipeline.core.terrain import drone_survey
 from mining_pipeline.engine.input_discovery import phase_input_candidates
 from mining_pipeline.phases.phase05_drone_lidar import Phase05DroneLidar
+from mining_pipeline.products import ortho_previews
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def _preview(path: Path, *, resolution: float = 0.5, epsg: int = 32647) -> Path:
@@ -24,10 +25,8 @@ def _preview(path: Path, *, resolution: float = 0.5, epsg: int = 32647) -> Path:
     data = np.full((4, 64, 64), 255, dtype="uint8")
     data[:3, 32:] = 0  # Valid black and white must both survive mask conversion.
     data[3, :16, :16] = 0
-    with rasterio.open(
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
         width=64,
         height=64,
         count=4,
@@ -36,10 +35,10 @@ def _preview(path: Path, *, resolution: float = 0.5, epsg: int = 32647) -> Path:
         transform=from_origin(314000, 5096000, resolution, resolution),
         photometric="RGB",
         alpha="YES",
-    ) as dst:
-        dst.write(data)
-        dst.colorinterp = (ColorInterp.red, ColorInterp.green, ColorInterp.blue, ColorInterp.alpha)
-        dst.update_tags(destriped="True", note="derived viewing overview")
+        values=data,
+        colorinterp=(ColorInterp.red, ColorInterp.green, ColorInterp.blue, ColorInterp.alpha),
+        tags={"destriped": "True", "note": "derived viewing overview"},
+    )
     return path
 
 

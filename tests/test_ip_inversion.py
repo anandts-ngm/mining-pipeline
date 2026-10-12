@@ -4,61 +4,20 @@ from __future__ import annotations
 
 import json
 import math
-import struct
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.core import ip_inversion
+from mining_pipeline.core.ip import workflow
+from mining_pipeline.core.ip.contracts import InversionSettings
+from mining_pipeline.core.ip.geometry import classify_array, geometric_factor, pseudo_positions
+from mining_pipeline.core.ip.inversion_2d import chargeable_zones
+from mining_pipeline.core.ip.quality import decay_diagnostics
+from mining_pipeline.core.ip.readers import read_elrec_bin
+from tests.helpers.ip import REMOTE, _write_bin
 
 EPSG = 32649
-REMOTE = 99999.9921875
-
-
-def _write_bin(path, readings):
-    """An IRIS binary with the layout the reader expects (version 2, moretmeasure 3)."""
-
-    header = struct.pack(
-        "<I c 1024s", 2147483650, b"\x08", b" Elrec Pro \x00at 9/6/2026 8:49:51 PM\x00"
-    )
-    body = bytearray()
-    for r in readings:
-        body += struct.pack(
-            "<h h f f h h 4f 4f 4f f f f f f f 20f 20f",
-            1,
-            3,
-            2000.0,
-            240.0,
-            1,
-            0,
-            r["x_a"],
-            r["x_b"],
-            r["x_m"],
-            r["x_n"],
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            r["z_a"],
-            0.0,
-            r["z_m"],
-            0.0,
-            5.0,
-            r["vp_mv"],
-            r["iab_ma"],
-            r["rho"],
-            r["m"],
-            0.1,
-            *([80.0] * 20),
-            *([r["m"] / 4.0] * 20),
-        )
-        body += struct.pack(
-            "<B B H 12s f f f f", 1, 0, 7, b"ZN-L1.bin\x00\x00\x00", 49.2, 113.5, 4.0, 0.0
-        )
-        body += struct.pack("<f f f f", 400.0, 12.6, 12.4, 21.0)
-        body += struct.pack("<2f", 0.0, 0.0)
-    path.write_bytes(header + bytes(body))
 
 
 def test_receiver_file_is_read_as_the_instrument_stored_it(tmp_path):
@@ -102,21 +61,21 @@ def test_receiver_file_is_read_as_the_instrument_stored_it(tmp_path):
     ]
     path = tmp_path / "ZN-L1.bin"
     _write_bin(path, readings)
-    metadata, frame = ip_inversion.read_elrec_bin(path)
+    metadata, frame = read_elrec_bin(path)
     assert metadata["instrument"] == "Elrec Pro" and metadata["acquired"] == "9/6/2026 8:49:51 PM"
     assert len(frame) == 3 and frame["remote_b"].all() and frame["remote_n"].all()
     assert frame["r_ohm"].tolist() == pytest.approx([0.4, 0.2, 0.45])
     assert frame["m_mv_v"].tolist() == [4.5, 5.5, 6.0] and frame["stacks"].tolist() == [4.0] * 3
     assert json.loads(frame["window_m_mv_v"].iloc[0]) == [1.125] * 20
     assert frame["vab_v"].tolist() == [400.0] * 3 and frame["measurement_num"].tolist() == [7] * 3
-    assert ip_inversion.classify_array(frame) == "pole-pole"
+    assert classify_array(frame) == "pole-pole"
     # Pole-pole geometric factor is 2 pi a (a slight elevation difference makes it a little larger).
-    k = ip_inversion.geometric_factor(frame)
+    k = geometric_factor(frame)
     assert k[0] == pytest.approx(2 * math.pi * math.hypot(50.0, 1.0), rel=1e-6)
-    x, depth = ip_inversion.pseudo_positions(frame)
+    x, depth = pseudo_positions(frame)
     assert x.tolist() == [-25.0, 0.0, 25.0] and depth.tolist() == pytest.approx([17.5, 35.0, 17.5])
     with pytest.raises(ValueError):
-        ip_inversion.read_elrec_bin(tmp_path / "short.bin") if (tmp_path / "short.bin").write_bytes(
+        read_elrec_bin(tmp_path / "short.bin") if (tmp_path / "short.bin").write_bytes(
             b"xx"
         ) else None
 
@@ -227,8 +186,8 @@ def inverted(tmp_path_factory):
     support = type("Support", (), {"lines": lines, "stations": stations})()
     out = tmp_path / "deliverables"
     out.mkdir()
-    settings = ip_inversion.InversionSettings(padding_m=400.0, max_iterations=10, min_depth_m=120.0)
-    result = ip_inversion.invert_delivered_lines(
+    settings = InversionSettings(padding_m=400.0, max_iterations=10, min_depth_m=120.0)
+    result = workflow.invert_delivered_lines(
         support, out, data_prefix="XV_Test", target_epsg=EPSG, settings=settings
     )
     return result, out, stations
@@ -293,7 +252,7 @@ def test_inversion_recovers_the_chargeable_block_and_writes_its_products(inverte
         "ip_chargeable_zone",
         "ip_model_cell",
     }
-    loaded = ip_inversion.load_ip_inversion(out, "XV_Test")
+    loaded = workflow.load_ip_inversion(out, "XV_Test")
     assert (
         loaded is not None
         and loaded.lines[0].line_id == "T1"
@@ -302,7 +261,7 @@ def test_inversion_recovers_the_chargeable_block_and_writes_its_products(inverte
     assert len(loaded.lines[0].zones) == len(line.zones)
     assert set(loaded.outputs) == set(result.outputs)
     assert len(loaded.lines[0].qc_readings) == len(line.qc_readings)
-    assert ip_inversion.load_ip_inversion(out, "nobody") is None
+    assert workflow.load_ip_inversion(out, "nobody") is None
     history = line.metadata["dc"]["history"]
     assert len(history["phi_d"]) == line.metadata["dc"]["iterations"] >= 1
 
@@ -311,10 +270,11 @@ def test_sheets_project_layers_and_proposal_columns_read_the_inversion(inverted)
     import geopandas as gpd
     from shapely.geometry import Point
 
+    from mining_pipeline.core.interpretation import magnetic_followup
     from mining_pipeline.core.ip.model_support import electrical_model_support
-    from mining_pipeline.products import magnetic_atlas_qc as qc
-    from mining_pipeline.products import magnetic_followup, pdf_map
+    from mining_pipeline.products import inversion_figures as qc
     from mining_pipeline.products import magnetics as magnetic_products
+    from mining_pipeline.products import pdf_map
 
     result, out, stations = inverted
     pages = qc.ip_inversion_pages(result, "test | run", 5, stations=stations)
@@ -388,15 +348,13 @@ def test_chargeable_zones_group_contiguous_columns_inside_the_doi():
             "doi_index": doi,
         }
     )
-    zones, threshold = ip_inversion.chargeable_zones(
-        cells, ip_inversion.InversionSettings(chargeable_min_mv_v=8.0)
-    )
+    zones, threshold = chargeable_zones(cells, InversionSettings(chargeable_min_mv_v=8.0))
     assert threshold == 8.0  # the P90 of a mostly quiet line sits below the floor
     assert len(zones) == 1  # the 20 mV/V cell outside the DOI does not count
     zone = zones.iloc[0]
     assert (zone["along_from_m"], zone["along_to_m"]) == (15.0, 45.0)
     assert zone["chargeability_max_mv_v"] == 15.0 and zone["cells"] == 3
-    empty, _t = ip_inversion.chargeable_zones(cells.iloc[:0])
+    empty, _t = chargeable_zones(cells.iloc[:0])
     assert empty.empty
 
 
@@ -413,7 +371,7 @@ def test_the_chargeability_error_model_is_per_datum_and_never_below_its_floor():
     import numpy as np
     import pandas as pd
 
-    from mining_pipeline.core.ip_inversion import InversionSettings, _ip_standard_deviation
+    from mining_pipeline.core.ip.quality import _ip_standard_deviation
 
     settings = InversionSettings()
     assert settings.ip_relative_error == 0.03 and settings.ip_noise_floor_mv_v == 0.2
@@ -451,8 +409,6 @@ def test_decay_diagnostics_separate_a_real_decay_from_coupling():
 
     import pandas as pd
 
-    from mining_pipeline.core import ip_inversion
-
     falling = [10.0 - 0.4 * i for i in range(20)]
     rising = [2.0 + 0.4 * i for i in range(20)]
     negative = [5.0] * 19 + [-1.0]
@@ -463,7 +419,7 @@ def test_decay_diagnostics_separate_a_real_decay_from_coupling():
         }
     )
 
-    q = ip_inversion.decay_diagnostics(frame).set_index("reading")
+    q = decay_diagnostics(frame).set_index("reading")
 
     assert bool(q.loc[1, "physical"])
     assert q.loc[1, "monotone_fraction"] == 1.0
@@ -482,14 +438,12 @@ def test_decay_diagnostics_read_windows_after_a_parquet_round_trip():
 
     import pandas as pd
 
-    from mining_pipeline.core import ip_inversion
-
     curve = [8.0, 6.0, 5.0, 4.0, 3.0, 2.0]
     as_text = pd.DataFrame({"reading": [1], "window_m_mv_v": ["[8.0,6.0,5.0,4.0,3.0,2.0]"]})
     as_list = pd.DataFrame({"reading": [1], "window_m_mv_v": [curve]})
 
-    text = ip_inversion.decay_diagnostics(as_text)
-    native = ip_inversion.decay_diagnostics(as_list)
+    text = decay_diagnostics(as_text)
+    native = decay_diagnostics(as_list)
 
     assert text["windows"].tolist() == native["windows"].tolist() == [6]
     assert bool(text.loc[0, "physical"]) and bool(native.loc[0, "physical"])
@@ -499,9 +453,7 @@ def test_decay_diagnostics_read_windows_after_a_parquet_round_trip():
 def test_decay_diagnostics_on_a_frame_without_windows_is_empty_not_an_error():
     import pandas as pd
 
-    from mining_pipeline.core import ip_inversion
-
-    assert ip_inversion.decay_diagnostics(pd.DataFrame({"reading": [1]})).empty
+    assert decay_diagnostics(pd.DataFrame({"reading": [1]})).empty
 
 
 def test_one_blank_window_cell_does_not_cost_the_whole_file_its_qc():
@@ -510,8 +462,6 @@ def test_one_blank_window_cell_does_not_cost_the_whole_file_its_qc():
     import json
 
     import pandas as pd
-
-    from mining_pipeline.core import ip_inversion
 
     frame = pd.DataFrame(
         {
@@ -524,7 +474,7 @@ def test_one_blank_window_cell_does_not_cost_the_whole_file_its_qc():
         }
     )
 
-    q = ip_inversion.decay_diagnostics(frame).set_index("reading")
+    q = decay_diagnostics(frame).set_index("reading")
 
     assert len(q) == 3
     assert bool(q.loc[1, "physical"]) and bool(q.loc[3, "physical"])
@@ -540,14 +490,12 @@ def test_a_short_curve_does_not_truncate_the_readings_beside_it():
 
     import pandas as pd
 
-    from mining_pipeline.core import ip_inversion
-
     full = [10.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0]
     frame = pd.DataFrame(
         {"reading": [1, 2], "window_m_mv_v": [json.dumps(full), json.dumps([5.0, 4.9])]}
     )
 
-    q = ip_inversion.decay_diagnostics(frame).set_index("reading")
+    q = decay_diagnostics(frame).set_index("reading")
 
     assert q.loc[1, "windows"] == 10 and q.loc[2, "windows"] == 2
     # The long curve keeps its real decay instead of being cut to two windows.

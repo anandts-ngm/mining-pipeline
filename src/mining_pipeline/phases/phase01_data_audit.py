@@ -7,12 +7,12 @@ from pathlib import Path
 from mining_pipeline.config import InputRecord
 from mining_pipeline.core.datasets import naming, raw_guard, registers
 from mining_pipeline.core.datasets.ingest import load_manifest
-from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport, new_report
+from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport
 from mining_pipeline.core.spatial import coverage, vector_io
 from mining_pipeline.core.spatial import crs as crs_mod
 from mining_pipeline.engine.workflows import boundary_validation
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
-from mining_pipeline.products import pdf_map, qgis_project
+from mining_pipeline.products import qgis_project
 
 
 def _polygonal_boundary(gdf):
@@ -54,6 +54,69 @@ def _polygonal_boundary(gdf):
     return normalized, converted
 
 
+_PHASE01_LIMITATIONS = (
+    "An empty Master GeoPackage layer is a reserved schema, not evidence that a feature is absent.",
+    "A georeferenced map without a measured ground-control record or an assessed positional "
+    "uncertainty is unqualified in position; its source scale alone does not bound its error.",
+    "Remote sensing, DEM, drone/LiDAR and pXRF products are support evidence only.",
+    "Final target confidence requires field geology, sampling, laboratory assay and structural "
+    "control.",
+)
+
+#: Georeference qualification columns added to the georeferenced map index.
+_GEOREFERENCE_COLUMNS = (
+    ("georeference_status", "georeference_status"),
+    ("georeference_record_id", "georeference_record_id"),
+    ("georeference_gcp_count", "gcp_count"),
+    ("georeference_rmse_m", "rmse_m"),
+    ("georeference_max_residual_m", "max_residual_m"),
+    ("georeference_recorded_by", "recorded_by"),
+    ("positional_uncertainty_m", "positional_uncertainty_m"),
+)
+
+
+def georeference_qualification(source, path: Path, *, resolve) -> dict[str, object]:
+    """The measured georeference of one configured map, if a record binds its exact bytes."""
+
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
+    from mining_pipeline.core.spatial.georeference import (
+        GeoreferenceError,
+        load_georeference_record,
+    )
+
+    row: dict[str, object] = {
+        "source_id": source.source_id,
+        "positional_uncertainty_m": source.positional_uncertainty_m,
+        "georeference_status": "no measured record",
+        "georeference_record_id": None,
+        "gcp_count": None,
+        "rmse_m": None,
+        "max_residual_m": None,
+        "recorded_by": None,
+    }
+    if source.georeference_record is None:
+        return row
+    try:
+        record = load_georeference_record(resolve(Path(source.georeference_record)))
+    except GeoreferenceError as exc:
+        row["georeference_status"] = f"record unreadable: {exc}"
+        return row
+    row["georeference_record_id"] = record.record_id
+    if record.derivative.sha256 != sha256_file(path):
+        # A record measured on other bytes says nothing about this map's placement.
+        row["georeference_status"] = "record does not bind this map's bytes"
+        return row
+    summary = record.residual_summary
+    row.update(
+        georeference_status=record.status.value,
+        recorded_by=record.recorded_by,
+        gcp_count=summary.gcp_count if summary else 0,
+        rmse_m=summary.rmse_metres if summary else None,
+        max_residual_m=summary.maximum_residual_metres if summary else None,
+    )
+    return row
+
+
 class Phase01DataAudit(Phase):
     id = "01"
     name = "Data Audit and Master GIS Setup"
@@ -65,8 +128,6 @@ class Phase01DataAudit(Phase):
         RequiredProduct("Portable master QGIS project", "08_Master_QGIS_Project_Setup/*.qgz"),
         RequiredProduct("CRS and georeference QA/QC log", "03_CRS_Check/*.xlsx"),
         RequiredProduct("Data confidence ranking", "07_Data_Confidence_Ranking/*.xlsx"),
-        RequiredProduct("Master GIS index map", "09_Handover_Package/*.pdf"),
-        RequiredProduct("Desktop-study handover", "09_Handover_Package/*.docx"),
     )
     gate_condition = (
         "Master GIS project opens without missing layers; critical data confidence recorded."
@@ -86,6 +147,7 @@ class Phase01DataAudit(Phase):
     _handoff_paths: list[Path]
 
     def __init__(self) -> None:
+        super().__init__()
         self._boundary_ok = False
         self._boundary_epsg = None
         self._boundary_path = None
@@ -102,15 +164,14 @@ class Phase01DataAudit(Phase):
         self._georeferenced_maps: list[tuple[str, Path]] = []
         self._georeference_crs_conflicts: list[str] = []
         self._missing_georeferenced: list[str] = []
+        self._georeference_rows: list[dict[str, object]] = []
 
     # ------------------------------------------------------------------ #
 
-    def run(self, ctx: RunContext) -> PhaseResult:
+    def execute(self, ctx: RunContext, result: PhaseResult) -> None:
         pdir = ctx.phase_dir(self.id)
         cfg = ctx.config
         epsg = cfg.target_epsg
-        result = PhaseResult(self.id, status="dry-run" if ctx.dry_run else "ok")
-
         gpkg_dir = pdir / "05_KMZ_KML_to_GPKG"
         master_dir = pdir / "06_Master_GeoPackage_Schema"
         inventory_dir = pdir / "01_File_Inventory"
@@ -119,47 +180,21 @@ class Phase01DataAudit(Phase):
         qgis_dir = pdir / "08_Master_QGIS_Project_Setup"
         handoff_dir = pdir / "09_Handover_Package"
 
-        # ---- 4. Master GeoPackage schema (created in both dry-run and real) ----
+        # ---- 4. Master GeoPackage schema ----
         master_path = master_dir / f"{cfg.register_prefix}_Master_GIS_Database.gpkg"
         vector_io.create_master_gpkg(master_path, cfg.master_gpkg_layers, epsg)
         self._master_layers = vector_io.list_gpkg_layers(master_path)
         result.add_output(master_path)
 
-        # The layered master QGIS project is written at the end of run() (real runs add
-        # the boundary/buffer layers on top of the master schema; dry-run gets schema only).
+        # The layered master QGIS project is written last, with the boundary and buffer layers
+        # on top of the master schema.
         qgz_path = qgis_dir / f"{cfg.register_prefix}_Master_QGIS_Project.qgz"
 
         crs_log = crs_dir / f"{cfg.register_prefix}_CRS_Georeference_QAQC_Log.xlsx"
         conf_path = conf_dir / f"{cfg.register_prefix}_Data_Confidence_Ranking.xlsx"
         inventory_path = inventory_dir / f"{cfg.register_prefix}_Phase1_File_Inventory.xlsx"
         gap_path = conf_dir / f"{cfg.register_prefix}_Data_Gap_Register.xlsx"
-        index_map_path = handoff_dir / f"{cfg.register_prefix}_Phase1_Master_GIS_Index_Map.pdf"
-        summary_path = handoff_dir / f"{cfg.register_prefix}_Phase1_Desktop_Study_Summary.docx"
         phase2_ready_path = handoff_dir / f"{cfg.register_prefix}_Phase2_Ready_Dataset_List.xlsx"
-
-        if ctx.dry_run:
-            registers.write_table_xlsx([], _CRS_LOG_COLUMNS, crs_log, sheet_title="CRS Georef QAQC")
-            registers.write_confidence_ranking_xlsx([], conf_path)
-            n_qgz_layers = self._write_master_project(ctx, qgz_path, master_path)
-            self._write_handoff_outputs(
-                ctx,
-                inventory_path=inventory_path,
-                gap_path=gap_path,
-                index_map_path=index_map_path,
-                summary_path=summary_path,
-                phase2_ready_path=phase2_ready_path,
-                qgis_layer_count=n_qgz_layers,
-            )
-            result.add_output(qgz_path)
-            result.add_output(crs_log)
-            result.add_output(conf_path)
-            for path in self._handoff_paths:
-                result.add_output(path)
-            result.log(
-                "dry-run: master GPKG schema + layered QGIS project + empty CRS/confidence "
-                "logs + Phase 1 handoff scaffold"
-            )
-            return result
 
         # ---- 1. boundary import + 2. buffers (real run) ----
         boundary_rec = ctx.record_by_no(cfg.boundary.input_no)
@@ -195,10 +230,7 @@ class Phase01DataAudit(Phase):
             ctx,
             inventory_path=inventory_path,
             gap_path=gap_path,
-            index_map_path=index_map_path,
-            summary_path=summary_path,
             phase2_ready_path=phase2_ready_path,
-            qgis_layer_count=n_qgz_layers,
         )
         for path in self._handoff_paths:
             result.add_output(path)
@@ -212,7 +244,17 @@ class Phase01DataAudit(Phase):
             f"qgz layers={n_qgz_layers}, handoff outputs={len(self._handoff_paths)}, "
             f"coverage={self._coverage_counts}"
         )
-        return result
+        result.facts.update(
+            {
+                "boundary_usable": self._boundary_ok,
+                "buffer_count": self._n_buffers,
+                "audited_rasters": len(self._raster_audits),
+                "master_layers": list(self._master_layers),
+                "gaps": self._data_gap_rows(ctx),
+                "georeferenced_maps": list(self._georeference_rows),
+                "limitations": list(_PHASE01_LIMITATIONS),
+            }
+        )
 
     # ------------------------------------------------------------------ #
 
@@ -648,6 +690,16 @@ class Phase01DataAudit(Phase):
         epsg = ctx.config.target_epsg
         entries = self._georeferenced_source_entries(ctx)
         frame = coverage.coverage_index(entries, target_epsg=epsg)
+        declared = {source.source_id: source for source in ctx.config.georeferenced_maps}
+        self._georeference_rows = [
+            georeference_qualification(
+                declared[entry.dataset_id], entry.path, resolve=ctx.config._resolve
+            )
+            for entry in entries
+        ]
+        by_source = {row["source_id"]: row for row in self._georeference_rows}
+        for column, key in _GEOREFERENCE_COLUMNS:
+            frame[column] = [by_source.get(item, {}).get(key) for item in frame["dataset_id"]]
         self._coverage_counts["georeferenced_map_index"] = len(frame)
         readable = {str(row["filename"]) for row in frame.to_dict("records")}
         self._georeferenced_maps = [
@@ -869,10 +921,7 @@ class Phase01DataAudit(Phase):
         *,
         inventory_path: Path,
         gap_path: Path,
-        index_map_path: Path,
-        summary_path: Path,
         phase2_ready_path: Path,
-        qgis_layer_count: int,
     ) -> None:
         """Write the methodology-required Phase 1 inventory and handoff artifacts."""
         gap_rows = self._data_gap_rows(ctx)
@@ -891,31 +940,9 @@ class Phase01DataAudit(Phase):
             sheet_title="Phase 2 Ready",
             widths=[5, 28, 44, 12, 40, 18, 18, 44],
         )
-        _write_index_map(
-            index_map_path,
-            ctx,
-            boundary_path=self._boundary_path,
-            buffer_path=self._buffer_path,
-        )
-        _write_desktop_summary(
-            summary_path,
-            ctx,
-            data_gaps=len(gap_rows),
-            working_copies=sum(
-                raw_guard.is_registered_dataset(self._working_copy_path(ctx, rec))
-                for rec in ctx.register
-            ),
-            raster_audits=len(self._raster_audits),
-            master_layers=len(self._master_layers),
-            qgis_layers=qgis_layer_count,
-            boundary_ready=self._boundary_ok,
-            buffer_count=self._n_buffers,
-        )
         self._handoff_paths = [
             inventory_path,
             gap_path,
-            index_map_path,
-            summary_path,
             phase2_ready_path,
         ]
 
@@ -940,13 +967,9 @@ class Phase01DataAudit(Phase):
                     if exists and raw_guard.is_registered_dataset(wc)
                     else "",
                     "checksum_sha256": "",
-                    "read_status": "dry-run not checked" if ctx.dry_run else "working copy checked",
-                    "open_status": "Not checked (dry-run)"
-                    if ctx.dry_run
-                    else ("Present" if exists else "Missing"),
-                    "processing_copy_status": "Not materialized (dry-run)"
-                    if ctx.dry_run
-                    else ("Available" if exists else "Missing"),
+                    "read_status": "working copy checked",
+                    "open_status": "Present" if exists else "Missing",
+                    "processing_copy_status": "Available" if exists else "Missing",
                     "scan_quality": "",
                     "has_coordinate_grid": "",
                     "georef_required": _georef_required(rec),
@@ -967,7 +990,7 @@ class Phase01DataAudit(Phase):
         gap_no = 1
         for rec in sorted(ctx.register, key=lambda r: r.no):
             wc = self._working_copy_path(ctx, rec)
-            if not ctx.dry_run and not wc.exists():
+            if not wc.exists():
                 rows.append(
                     _gap_row(
                         gap_no,
@@ -975,18 +998,6 @@ class Phase01DataAudit(Phase):
                         "Missing working copy",
                         "High",
                         "Run Phase 00 and reconcile raw archive/register before Phase 1 closeout.",
-                    )
-                )
-                gap_no += 1
-                continue
-            if ctx.dry_run:
-                rows.append(
-                    _gap_row(
-                        gap_no,
-                        rec,
-                        "Dry-run placeholder",
-                        "Medium",
-                        "Populate raw archive, run Phase 00, then run Phase 01 for real QA/QC.",
                     )
                 )
                 gap_no += 1
@@ -1038,12 +1049,8 @@ class Phase01DataAudit(Phase):
                     "filename": rec.filename,
                     "file_type": rec.file_type,
                     "working_copy_path": str(wc),
-                    "phase1_status": "Dry-run placeholder"
-                    if ctx.dry_run
-                    else ("Available" if exists else "Missing"),
-                    "ready_for_phase2": "Pending raw sync"
-                    if ctx.dry_run
-                    else ("Yes" if exists else "No"),
+                    "phase1_status": "Available" if exists else "Missing",
+                    "ready_for_phase2": "Yes" if exists else "No",
                     "limitation_note": _limitation_note(rec),
                 }
             )
@@ -1051,33 +1058,7 @@ class Phase01DataAudit(Phase):
 
     # ------------------------------------------------------------------ #
 
-    def qaqc(self, ctx: RunContext) -> QAQCReport:
-        report = new_report(self.id, self.name)
-        if ctx.dry_run:
-            report.add(
-                "Master GPKG schema created",
-                RECORDED_ACCEPTANCE,
-                decision=Decision.PASS if self._master_layers else Decision.FAIL,
-                note=f"{len(self._master_layers)} layers created (dry-run).",
-            )
-            report.add(
-                "EPSG:32647 project CRS",
-                RECORDED_ACCEPTANCE,
-                decision=Decision.PASS,
-                note="QGIS project written with project CRS EPSG:32647.",
-            )
-            report.add(
-                "Phase 1 handoff scaffold emitted",
-                RECORDED_ACCEPTANCE,
-                decision=Decision.PASS if len(self._handoff_paths) == 5 else Decision.FAIL,
-                note=(
-                    f"{len(self._handoff_paths)} dry-run handoff artifact(s) written; "
-                    "the index-map layout is explicitly marked as dry-run and contains no "
-                    "source geometry."
-                ),
-            )
-            return report
-
+    def assess(self, ctx: RunContext, report: QAQCReport) -> None:
         expected = {layer.name for layer in ctx.config.master_gpkg_layers}
         layers_ok = expected.issubset(set(self._master_layers))
         validation = self._boundary_validation
@@ -1148,8 +1129,14 @@ class Phase01DataAudit(Phase):
             RECORDED_ACCEPTANCE,
             decision=Decision.PENDING,
             note=(
-                "Phase 1 emits the QA/QC scaffold; final geology-scan georeferencing is a "
-                "Phase 3 human sub-workflow and requires operator GCP/residual evidence."
+                "Geology-scan georeferencing requires supplied source/target CRS, operator GCP "
+                "and residual evidence. "
+                f"{sum(row['georeference_status'] == 'measured' for row in self._georeference_rows)}"
+                f" of {len(self._georeference_rows)} indexed map(s) have a measured GCP record "
+                "binding their bytes; "
+                f"{sum(row['positional_uncertainty_m'] is not None for row in self._georeference_rows)}"
+                " have an assessed positional uncertainty. Unknown accuracy remains explicit; "
+                "a measured record is not a review."
             ),
         )
         report.add(
@@ -1159,15 +1146,14 @@ class Phase01DataAudit(Phase):
             note=f"{len(self._master_layers)}/{len(expected)} expected layers present.",
         )
         report.add(
-            "Phase 1 handoff scaffold emitted",
+            "Phase 1 scientific handoff tables recorded",
             RECORDED_ACCEPTANCE,
-            decision=Decision.PASS if len(self._handoff_paths) == 5 else Decision.FAIL,
+            decision=Decision.PASS if len(self._handoff_paths) == 3 else Decision.FAIL,
             note=(
-                f"{len(self._handoff_paths)} handoff artifact(s) written; the index map was "
-                f"rendered from the exact Phase 01 boundary and {self._n_buffers} project buffers."
+                f"{len(self._handoff_paths)} scientific handoff tables recorded; boundary and "
+                f"{self._n_buffers} buffers remain in their verified spatial products."
             ),
         )
-        return report
 
 
 # --------------------------------------------------------------------------- #
@@ -1326,168 +1312,6 @@ def _gap_row(
         "owner": "",
         "status": "Open",
     }
-
-
-def _write_desktop_summary(
-    path: Path,
-    ctx: RunContext,
-    *,
-    data_gaps: int,
-    working_copies: int,
-    raster_audits: int,
-    master_layers: int,
-    qgis_layers: int,
-    boundary_ready: bool,
-    buffer_count: int,
-) -> Path:
-    from docx import Document
-
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    doc = Document()
-    doc.core_properties.title = "Buduunkhad Phase 1 Desktop Study Summary"
-    doc.core_properties.subject = "Run-derived Phase 1 deterministic setup and limitations"
-    doc.add_heading("Buduunkhad Phase 1 Desktop Study Summary", level=1)
-    doc.add_paragraph(f"Project: {ctx.config.project.project_code} / {ctx.config.project.name}")
-    doc.add_paragraph(f"License: {ctx.config.project.license_code}")
-    doc.add_paragraph(
-        f"Target CRS: {ctx.config.crs.target_name}, {ctx.config.crs.target_authority}"
-    )
-    doc.add_paragraph(f"Run ID: {ctx.run_id}")
-    if ctx.dry_run:
-        doc.add_paragraph(
-            "Dry-run planning summary: no raw or Phase 00 working-copy bytes were opened."
-        )
-    else:
-        doc.add_paragraph(
-            "This summary reports deterministic measurements from the exact Phase 00 working "
-            "copies used by this run. It does not make a geological or mineralization decision."
-        )
-
-    doc.add_heading("Measured Phase 1 Status", level=2)
-    status_rows = [
-        ("Execution", "Dry run" if ctx.dry_run else "Real run"),
-        ("Registered inputs", str(len(ctx.register))),
-        ("Working copies available", f"{working_copies}/{len(ctx.register)}"),
-        ("Rasters audited", str(raster_audits)),
-        (
-            "Licence boundary",
-            "Deterministically validated; qualified acceptance remains separate"
-            if boundary_ready
-            else ("Not opened in dry run" if ctx.dry_run else "Unavailable or invalid"),
-        ),
-        ("Project buffers produced", str(buffer_count)),
-        ("Master GeoPackage layers", str(master_layers)),
-        ("Portable QGIS project layers", str(qgis_layers)),
-        ("Open data-gap records", str(data_gaps)),
-    ]
-    table = doc.add_table(rows=1, cols=2)
-    table.style = "Table Grid"
-    table.rows[0].cells[0].text = "Measurement"
-    table.rows[0].cells[1].text = "Result"
-    for label, value in status_rows:
-        cells = table.add_row().cells
-        cells[0].text = label
-        cells[1].text = value
-
-    doc.add_heading("Produced Handoff", level=2)
-    checks = (
-        "Master GIS database created with the adopted 13-layer schema; only exact available "
-        "evidence is populated.",
-        "Portable Master QGIS project created with relative data sources.",
-        "Index map rendered from the exact licence boundary and configured project buffers."
-        if boundary_ready
-        else "Dry-run index-map layout created without source geometry.",
-        "CRS/georeference QA/QC, data confidence and data-gap registers created.",
-        "Phase 2-ready dataset list created from the registered remote-sensing inputs.",
-    )
-    for check in checks:
-        doc.add_paragraph(check, style="List Bullet")
-
-    doc.add_heading("Limitations", level=2)
-    for note in [
-        "An empty Master GeoPackage layer is a reserved schema, not evidence that a feature is absent.",
-        "Scanned maps require operator georeference review, GCP residual logging and confidence flags.",
-        "Remote sensing, DEM, drone/LiDAR and pXRF products are support evidence only.",
-        "Final target confidence requires field geology, sampling, laboratory assay and structural control.",
-    ]:
-        doc.add_paragraph(note, style="List Bullet")
-    doc.save(str(path))
-    return path
-
-
-def _write_index_map(
-    path: Path,
-    ctx: RunContext,
-    *,
-    boundary_path: Path | None,
-    buffer_path: Path | None,
-) -> Path:
-    if ctx.dry_run:
-        return pdf_map.write_map_pdf(
-            path,
-            title="Phase 1 Master GIS Index Map - Dry Run",
-            subtitle=(
-                f"{ctx.config.project.project_code} / {ctx.config.project.name} - "
-                f"{ctx.config.project.license_code}"
-            ),
-            crs_label=ctx.config.crs.target_authority,
-            run_id=ctx.run_id,
-            layers=(),
-            notes=(),
-            footer="Dry-run planning output only.",
-            empty_message=(
-                "No source geometry was opened; this file verifies the planned output path only."
-            ),
-        )
-    if boundary_path is None or buffer_path is None:
-        raise ValueError("a real Phase 1 index map requires the boundary and buffer derivatives")
-
-    boundary = vector_io.read_layer(boundary_path, "license_boundary")
-    buffers = vector_io.read_layer(buffer_path, "project_buffers")
-    if boundary.empty or buffers.empty or boundary.crs is None or buffers.crs is None:
-        raise ValueError("Phase 1 index-map geometry is empty or lacks a CRS")
-    if (
-        boundary.crs.to_epsg() != ctx.config.target_epsg
-        or buffers.crs.to_epsg() != ctx.config.target_epsg
-    ):
-        raise ValueError("Phase 1 index-map geometry is not in the configured target CRS")
-
-    boundary_source = ctx.record_by_no(ctx.config.boundary.input_no).filename
-    buffer_labels = ", ".join(
-        f"{value / 1000:g} km" if value >= 1000 else f"{value:g} m"
-        for value in ctx.config.boundary.buffers_m
-    )
-    return pdf_map.write_map_pdf(
-        path,
-        title="Phase 1 Master GIS Index Map",
-        subtitle=(
-            f"{ctx.config.project.project_code} / {ctx.config.project.name} - "
-            f"{ctx.config.project.license_code}"
-        ),
-        crs_label=ctx.config.crs.target_authority,
-        run_id=ctx.run_id,
-        layers=(
-            pdf_map.MapLayer(
-                name="Project buffers",
-                geometries=tuple(buffers.geometry),
-                stroke=(0.45, 0.45, 0.45),
-                line_width=0.7,
-                dashed=True,
-            ),
-            pdf_map.MapLayer(
-                name="Licence boundary",
-                geometries=tuple(boundary.geometry),
-                stroke=(0.75, 0.05, 0.05),
-                line_width=1.6,
-            ),
-        ),
-        notes=(
-            f"Buffers: {buffer_labels}.",
-            f"Source: input #{ctx.config.boundary.input_no}, {boundary_source}.",
-        ),
-        footer="Deterministic project index - administrative context only; not geological evidence.",
-    )
 
 
 PHASE = Phase01DataAudit

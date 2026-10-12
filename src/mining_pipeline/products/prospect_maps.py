@@ -1,10 +1,10 @@
-"""Phase 04 prospect map products: score surfaces, PDF maps and QGIS surface layers.
+"""Phase 04 score surfaces, colour scales and QGIS layers.
 
 Everything here takes plain data - a scored-cell frame, prospect records, geometries and a few
 labels - and either writes a product or describes one for the QGIS project. The score colour
 is the one rule every product shares: the standard spectral ramp (see
-:mod:`mining_pipeline.core.color_ramps`) over a fixed 0-100 domain, so a 72 on one licence's PDF is
-the same colour as a 72 hovered in another licence's QGIS project, and the same hue a 72nd-percentile
+:mod:`mining_pipeline.products.color_ramps`) over a fixed 0-100 domain, so a 72 in one licence's
+QGIS project is the same colour as a 72 hovered in another's, and the same hue a 72nd-percentile
 magnetic anomaly takes on the Phase 11 sheets.
 """
 
@@ -19,12 +19,10 @@ from pathlib import Path
 from shapely.geometry.base import BaseGeometry
 
 from mining_pipeline.core.spatial import raster_writers
-from mining_pipeline.products import color_ramps, pdf_map, qgis_project
+from mining_pipeline.products import color_ramps, qgis_project
 
 SCORE_RAMP = color_ramps.ROLES["magnitude"]
 SCORE_RANGE = (0.0, 100.0)
-#: Frozen A/B/C class floors (Phase-4 guide §6), drawn as ticks on the 0-100 bar.
-CLASS_FLOORS: tuple[tuple[int, str], ...] = ((35, "C"), (55, "B"), (75, "A"))
 HEATMAP_NODATA = -9999.0
 #: Translucency of the score surfaces over the greyscale hillshade they are meant to sit on. A
 #: colour surface over colour imagery shifts every hue, so the imagery stays off by default.
@@ -35,329 +33,6 @@ SCORE_LAYER_NAME = "Prospectivity score heatmap (0-100)"
 RELATIVE_LAYER_NAME = "Score, relative stretch (this licence p2-p98; not comparable across areas)"
 BREADTH_LAYER_NAME = "Local evidence breadth (0-6 criteria; alternative view)"
 GRID_LAYER_NAME = "Scored-cell grid (query only)"
-
-
-@dataclass(frozen=True)
-class MapIdentity:
-    """Who the map is for and which run drew it."""
-
-    project_code: str
-    project_name: str
-    crs_label: str
-    run_id: str
-
-
-# --------------------------------------------------------------------------- colour
-
-
-def score_colour(score: float) -> color_ramps.RGB:
-    low, high = SCORE_RANGE
-    return color_ramps.sample(SCORE_RAMP, (float(score) - low) / (high - low))
-
-
-def score_ramp_legend(scores: Sequence[float] = ()) -> pdf_map.MapColorRamp:
-    """The fixed 0-100 bar, the class floors, and where this licence's cells actually fall.
-
-    The marks are what stop a reader asking why a sheet has no blue: they show that the licence
-    simply never scored low, rather than that the ramp is broken.
-    """
-
-    finite = sorted(float(value) for value in scores if math.isfinite(float(value)))
-    marks: tuple[tuple[float, str], ...] = ()
-    if finite:
-        low, high = finite[0], finite[-1]
-        if high - low < 4.0:
-            marks = ((high / 100.0, f"cells {low:.0f}-{high:.0f}"),)
-        else:
-            marks = ((low / 100.0, f"min {low:.0f}"), (high / 100.0, f"max {high:.0f}"))
-    return pdf_map.MapColorRamp(
-        name="Score 0-100 (blue low, magenta peak)",
-        colours=color_ramps.sample_colours(SCORE_RAMP, 29),
-        ticks=(
-            (0.0, "0"),
-            *((floor / 100.0, f"{floor} {code}") for floor, code in CLASS_FLOORS),
-            (1.0, "100"),
-        ),
-        marks=marks,
-    )
-
-
-# --------------------------------------------------------------------------- PDF layers
-
-
-def score_heatmap_layers(grid) -> list[pdf_map.MapLayer]:
-    """One fill per distinct integer score, so the PDF carries the same continuum as QGIS.
-
-    The cells are drawn exactly, not smoothed: a 250 m cell scored 72 is a 250 m square of the
-    72 colour, and nothing is implied between cells.
-    """
-
-    if grid is None or grid.empty or "score" not in grid:
-        return []
-    rounded = grid["score"].astype(float).round().astype(int)
-    layers: list[pdf_map.MapLayer] = []
-    for value in sorted(int(item) for item in rounded.unique()):
-        selected = grid[rounded == value]
-        geometries = tuple(
-            geometry
-            for geometry in selected.geometry
-            if isinstance(geometry, BaseGeometry) and not geometry.is_empty
-        )
-        if not geometries:
-            continue
-        colour = score_colour(value)
-        layers.append(
-            pdf_map.MapLayer(
-                name=f"Score {value}",
-                geometries=geometries,
-                stroke=colour,
-                fill=colour,
-                line_width=0.1,
-                show_in_legend=False,
-            )
-        )
-    return layers
-
-
-def context_layers(
-    *,
-    structures: Sequence[BaseGeometry] = (),
-    occurrences: Sequence[BaseGeometry] = (),
-    routes: Sequence[BaseGeometry] = (),
-) -> list[pdf_map.MapLayer]:
-    """High-contrast context drawn above the heatmap, with white casings for dark cells."""
-
-    layers: list[pdf_map.MapLayer] = []
-    if routes:
-        layers.extend(
-            (
-                pdf_map.MapLayer(
-                    name="Mapped routes casing",
-                    geometries=tuple(routes),
-                    stroke=(1.0, 1.0, 1.0),
-                    line_width=2.0,
-                    dashed=True,
-                    show_in_legend=False,
-                ),
-                pdf_map.MapLayer(
-                    name="Mapped routes/tracks",
-                    geometries=tuple(routes),
-                    stroke=(0.05, 0.22, 0.62),
-                    line_width=0.9,
-                    dashed=True,
-                ),
-            )
-        )
-    if structures:
-        layers.extend(
-            (
-                pdf_map.MapLayer(
-                    name="Structures casing",
-                    geometries=tuple(structures),
-                    stroke=(1.0, 1.0, 1.0),
-                    line_width=1.35,
-                    show_in_legend=False,
-                ),
-                pdf_map.MapLayer(
-                    name="Faults, dykes and veins",
-                    geometries=tuple(structures),
-                    stroke=(0.04, 0.04, 0.04),
-                    line_width=0.55,
-                ),
-            )
-        )
-    if occurrences:
-        layers.append(
-            pdf_map.MapLayer(
-                name="Known occurrences",
-                geometries=tuple(occurrences),
-                stroke=(0.78, 0.0, 0.68),
-                fill=(1.0, 1.0, 1.0),
-                line_width=1.4,
-            )
-        )
-    return layers
-
-
-def prospect_boundary_layers(prospects: Sequence[dict]) -> list[pdf_map.MapLayer]:
-    """Outline-only class boundaries: the heatmap carries colour, the outline carries the decision."""
-
-    layers: list[pdf_map.MapLayer] = []
-    for prospect_class, stroke, width, dashed in (
-        ("C", (0.30, 0.30, 0.30), 0.65, True),
-        ("B", (0.08, 0.08, 0.08), 0.95, True),
-        ("A", (0.03, 0.03, 0.03), 1.45, False),
-    ):
-        geometries = tuple(
-            prospect["_geometry"]
-            for prospect in prospects
-            if prospect.get("prospect_class") == prospect_class
-            and isinstance(prospect.get("_geometry"), BaseGeometry)
-        )
-        if geometries:
-            layers.append(
-                pdf_map.MapLayer(
-                    name=f"Class {prospect_class} prospect boundary",
-                    geometries=geometries,
-                    stroke=stroke,
-                    line_width=width,
-                    dashed=dashed,
-                )
-            )
-    return layers
-
-
-def licence_boundary_layer(boundary: Sequence[BaseGeometry]) -> pdf_map.MapLayer:
-    return pdf_map.MapLayer(
-        name="Licence boundary",
-        geometries=tuple(boundary),
-        stroke=(0.05, 0.16, 0.55),
-        line_width=1.8,
-    )
-
-
-def prospect_labels(
-    prospects: Sequence[dict], *, classes: Sequence[str], limit: int = 50
-) -> list[pdf_map.MapLabel]:
-    """Candidate suffix and maximum score at each prospect's representative point."""
-
-    labels: list[pdf_map.MapLabel] = []
-    for prospect in prospects:
-        if len(labels) >= limit:
-            break
-        geometry = prospect.get("_geometry")
-        if prospect.get("prospect_class") not in classes:
-            continue
-        if not isinstance(geometry, BaseGeometry) or geometry.is_empty:
-            continue
-        point = geometry.representative_point()
-        labels.append(
-            pdf_map.MapLabel(
-                x=float(point.x),
-                y=float(point.y),
-                text=(
-                    f"{str(prospect.get('candidate_id', ''))[-4:]} "
-                    f"{int(prospect.get('max_score', 0))}"
-                ),
-            )
-        )
-    return labels
-
-
-def _grid_scores(grid) -> tuple[float, ...]:
-    if grid is None or grid.empty or "score" not in grid:
-        return ()
-    return tuple(float(value) for value in grid["score"].dropna())
-
-
-# --------------------------------------------------------------------------- PDF maps
-
-
-def write_ranking_map(
-    path: Path,
-    *,
-    identity: MapIdentity,
-    grid,
-    prospects: Sequence[dict],
-    structures: Sequence[BaseGeometry] = (),
-    occurrences: Sequence[BaseGeometry] = (),
-    boundary: Sequence[BaseGeometry] = (),
-    data_gaps: Sequence[str] = (),
-    dry_run: bool = False,
-) -> Path:
-    """The ranking sheet: every scored cell in the shared colour, A/B/C outlines on top."""
-
-    heat = score_heatmap_layers(grid)
-    layers = [*heat, *context_layers(structures=structures, occurrences=occurrences)]
-    layers.extend(prospect_boundary_layers(prospects))
-    if boundary:
-        layers.append(licence_boundary_layer(boundary))
-    notes = (
-        "Colour is the exact 0-100 cell score on the standard spectral ramp shared by every "
-        "licence and product: blue low, red high, magenta for the peaks beyond red. Candidate "
-        "outlines stay discrete and queryable.",
-        "No spatial smoothing or inferred score between cells. Legend marks show the lowest "
-        "and highest cell scored on this licence.",
-        (
-            "No A/B/C prospect polygons were produced; all cells remained class D."
-            if not prospects
-            else f"Automated prospect polygons produced: {len(prospects)}."
-        ),
-        f"Data gaps scored zero: {', '.join(data_gaps) or 'none'}.",
-        "A/B/C classes are automated priorities, not proof of mineralization.",
-    )
-    return pdf_map.write_map_pdf(
-        path,
-        title="Phase 4 Preliminary Prospect Ranking Map",
-        subtitle=f"{identity.project_code} / {identity.project_name} - automated ranking",
-        crs_label=identity.crs_label,
-        run_id=identity.run_id,
-        layers=tuple(layers),
-        labels=tuple(prospect_labels(prospects, classes=("A",))),
-        color_ramps=(score_ramp_legend(_grid_scores(grid)),) if heat else (),
-        notes=notes,
-        footer="Preliminary support evidence only - not ore proof or an operational decision.",
-        empty_message=(
-            "Dry-run layout only; no source geometry was opened."
-            if dry_run
-            else "No automated prospect geometry was produced; see the data-gap register."
-        ),
-        clip_boundary=tuple(boundary) or None,
-    )
-
-
-def write_field_priority_map(
-    path: Path,
-    *,
-    identity: MapIdentity,
-    grid,
-    prospects: Sequence[dict],
-    class_counts: dict[str, int],
-    label_classes: Sequence[str] = ("A", "B"),
-    structures: Sequence[BaseGeometry] = (),
-    occurrences: Sequence[BaseGeometry] = (),
-    routes: Sequence[BaseGeometry] = (),
-    boundary: Sequence[BaseGeometry] = (),
-) -> Path:
-    """The practical bridge into Phase 05: where to go, past what, and in what order.
-
-    The ranking map answers which prospects scored highest. This one answers the question a
-    field lead actually asks - given a week and a vehicle, what is the route - so it carries the
-    mapped tracks, the known occurrences and the structures alongside the classes.
-    """
-
-    heat = score_heatmap_layers(grid)
-    layers = [
-        *heat,
-        *context_layers(structures=structures, occurrences=occurrences, routes=routes),
-    ]
-    layers.extend(prospect_boundary_layers(prospects))
-    if boundary:
-        layers.append(licence_boundary_layer(boundary))
-    counts = {code: int(class_counts.get(code, 0)) for code in ("A", "B", "C", "D")}
-    return pdf_map.write_map_pdf(
-        path,
-        title="Phase 4 Field Priority Map",
-        subtitle=(
-            f"{identity.project_code} / {identity.project_name} - "
-            f"A:{counts['A']} B:{counts['B']} C:{counts['C']} D:{counts['D']}"
-        ),
-        crs_label=identity.crs_label,
-        run_id=identity.run_id,
-        layers=tuple(layers),
-        labels=tuple(prospect_labels(prospects, classes=label_classes)),
-        color_ramps=(score_ramp_legend(_grid_scores(grid)),) if heat else (),
-        notes=(
-            "Labels show candidate ID suffix and maximum score; C is retained for context and "
-            "D is omitted.",
-            "Colour is the exact 0-100 cell score on the standard spectral ramp (blue low, red "
-            "high, magenta peaks); no spatial smoothing or inferred values.",
-            "Routes are historical source-material tracks, not a verified access assessment.",
-        ),
-        footer="Preliminary - not ore proof. Desktop prioritisation for field planning only.",
-        empty_message="No ranked prospects were delineated.",
-        clip_boundary=tuple(boundary) or None,
-    )
 
 
 # --------------------------------------------------------------------------- rasters
@@ -524,17 +199,14 @@ def write_criterion_surfaces(
 
 
 def relative_range(scores: Sequence[float]) -> tuple[float, float] | None:
-    """This licence's 2nd-98th percentile score span, or None when there is nothing to stretch."""
+    """This licence's own score stretch, or None when there is nothing to stretch."""
 
     import numpy as np
 
     finite = np.asarray([float(value) for value in scores if math.isfinite(float(value))])
-    if finite.size < 2:
+    if finite.size < 2 or finite.min() == finite.max():
         return None
-    low, high = (float(value) for value in np.percentile(finite, (2.0, 98.0)))
-    if not high > low:
-        return None
-    return low, high
+    return color_ramps.stretch_limits(finite)
 
 
 # --------------------------------------------------------------------------- QGIS layers

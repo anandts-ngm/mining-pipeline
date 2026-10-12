@@ -5,7 +5,9 @@ import pytest
 import rasterio
 from rasterio.transform import from_origin
 
+from mining_pipeline.core.datasets.fingerprints import sha256_value
 from mining_pipeline.core.remote_sensing import landsat
+from tests.helpers.landsat import _scene, _tif
 
 
 def test_surface_reflectance_obeys_provider_encoded_range_without_nominal_clipping():
@@ -70,100 +72,6 @@ def test_science_calibration_rejects_nonintegral_digital_numbers(values):
         landsat.surface_reflectance(np.asarray(values))
 
 
-def _tif(path, values, *, dtype="uint16", nodata=None, transform=None):
-    values = np.asarray(values, dtype=dtype)
-    with rasterio.open(
-        path,
-        "w",
-        driver="GTiff",
-        width=values.shape[1],
-        height=values.shape[0],
-        count=1,
-        dtype=dtype,
-        crs="EPSG:32649",
-        transform=transform or from_origin(600000, 5100000, 30, 30),
-        nodata=nodata,
-    ) as output:
-        output.write(values, 1)
-    return path
-
-
-def _scene(tmp_path, *, level="L2SP", spacecraft=8, cloud=False):
-    source = tmp_path / "input"
-    source.mkdir()
-    scene_id = f"LC0{spacecraft}_{level}_131027_20260101_20260105_02_T1"
-    contents = {"LANDSAT_PRODUCT_ID": scene_id, "PROCESSING_LEVEL": level, "COLLECTION_NUMBER": 2}
-    assets = {
-        "SR_B4": ("FILE_NAME_BAND_4", [[18639, 0], [1, 20000]], "uint16", 0),
-        "SR_B5": ("FILE_NAME_BAND_5", [[20000, 21000], [22000, 23000]], "uint16", 0),
-        "QA_PIXEL": (
-            "FILE_NAME_QUALITY_L1_PIXEL",
-            [[8 if cloud else 21824, 21824], [21824, 21824]],
-            "uint16",
-            None,
-        ),
-        "QA_RADSAT": ("FILE_NAME_QUALITY_L1_RADIOMETRIC_SATURATION", [[0, 0], [8, 0]], "uint16", 0),
-        "SR_QA_AEROSOL": ("FILE_NAME_QUALITY_L2_AEROSOL", [[66, 66], [66, 194]], "uint8", None),
-    }
-    if level == "L2SP":
-        assets.update(
-            {
-                "ST_B10": ("FILE_NAME_BAND_ST_B10", [[44947, 0], [44947, 44947]], "uint16", 0),
-                "ST_QA": (
-                    "FILE_NAME_QUALITY_L2_SURFACE_TEMPERATURE",
-                    [[220, -9999], [0, 350]],
-                    "int16",
-                    -9999,
-                ),
-                "ST_TRAD": (
-                    "FILE_NAME_THERMAL_RADIANCE",
-                    [[12000, -9999], [0, 13000]],
-                    "int16",
-                    -9999,
-                ),
-            }
-        )
-    for band, (key, values, dtype, nodata) in assets.items():
-        filename = f"{scene_id}_{band}.TIF"
-        contents[key] = filename
-        _tif(source / filename, values, dtype=dtype, nodata=nodata)
-    metadata = {
-        "LANDSAT_METADATA_FILE": {
-            "PRODUCT_CONTENTS": contents,
-            "IMAGE_ATTRIBUTES": {
-                "SPACECRAFT_ID": f"LANDSAT_{spacecraft}",
-                "SENSOR_ID": "OLI_TIRS",
-                "DATE_ACQUIRED": "2026-01-01",
-                "SCENE_CENTER_TIME": "03:10:00.0000000Z",
-            },
-            "PROJECTION_ATTRIBUTES": {
-                "MAP_PROJECTION": "UTM",
-                "DATUM": "WGS84",
-                "UTM_ZONE": 49,
-                "GRID_CELL_SIZE_REFLECTIVE": 30,
-                "GRID_CELL_SIZE_THERMAL": 30,
-                "REFLECTIVE_LINES": 2,
-                "REFLECTIVE_SAMPLES": 2,
-                "THERMAL_LINES": 2,
-                "THERMAL_SAMPLES": 2,
-            },
-            "LEVEL2_SURFACE_REFLECTANCE_PARAMETERS": {
-                "REFLECTANCE_MULT_BAND_4": 0.0000275,
-                "REFLECTANCE_ADD_BAND_4": -0.2,
-                "REFLECTANCE_MULT_BAND_5": 0.0000275,
-                "REFLECTANCE_ADD_BAND_5": -0.2,
-            },
-            "LEVEL2_SURFACE_TEMPERATURE_PARAMETERS": {
-                "TEMPERATURE_MULT_BAND_ST_B10": 0.00341802,
-                "TEMPERATURE_ADD_BAND_ST_B10": 149.0,
-            },
-        }
-    }
-    path = source / f"{scene_id}_MTL.json"
-    path.write_text(json.dumps(metadata), encoding="utf-8")
-    return path, metadata
-
-
 @pytest.mark.parametrize("spacecraft", [8, 9])
 def test_local_scene_preserves_physical_values_qa_grid_and_native_support(tmp_path, spacecraft):
     source, _ = _scene(tmp_path, spacecraft=spacecraft)
@@ -200,25 +108,6 @@ def test_local_scene_preserves_physical_values_qa_grid_and_native_support(tmp_pa
     assert (
         contract["provenance"]["normalization_dependency_sha256"] == result.manifest["fingerprint"]
     )
-
-
-def test_normalized_science_routes_bind_actual_acquisition_contract_and_channels(tmp_path):
-    source, _ = _scene(tmp_path)
-    result = landsat.normalize_scene(source, tmp_path / "normalized")
-    optical = result.manifest["products"]["SR_B4"]
-    thermal = result.manifest["products"]["ST_B10"]
-    assert optical["scientific_routing"]["status"] == "READY"
-    assert optical["scientific_routing"]["available_channels"] == ["SR_B4"]
-    assert optical["scientific_routing"]["available_regions"] == ["VNIR"]
-    assert optical["scientific_routing"]["rights_status"] == "UNRECORDED"
-    assert (
-        optical["satellite_source"]["acquisition_id"]
-        in optical["scientific_contract"]["acquisition_ids"]
-    )
-    assert thermal["scientific_routing"]["status"] == "READY"
-    assert thermal["scientific_routing"]["available_regions"] == []
-    assert thermal["satellite_source"]["channels"] == [{"channel": "ST_B10", "quantity": "ST_B10"}]
-    assert "QA_PIXEL" not in optical["scientific_routing"]["available_channels"]
 
 
 def test_scene_cache_binds_parameters_inputs_code_and_output_bytes(tmp_path):
@@ -385,3 +274,153 @@ def test_provider_qa_masks_remain_internal_when_operator_gdal_settings_differ(tm
         assert raster.read(1, masked=True)[0, 0] == 0
         assert raster.read_masks(1)[0, 1] == 0
     assert not list(result.directory.glob("*.msk"))
+
+
+def test_normalized_loader_rejects_undeclared_spectral_processing(tmp_path):
+    source, _ = _scene(tmp_path)
+    result = landsat.normalize_scene(source, tmp_path / "normalized")
+    contract = result.manifest["products"]["ST_B10"]["scientific_contract"]
+    parameters = json.loads(contract["provenance"]["parameters_json"])
+    parameters.pop("spectral_processing", None)
+    contract["provenance"]["parameters_json"] = json.dumps(parameters)
+    result.manifest["generation_sha256"] = sha256_value(
+        {key: value for key, value in result.manifest.items() if key != "generation_sha256"}
+    )
+    (result.directory / "Landsat_Scene.json").write_text(
+        json.dumps(result.manifest), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="spectral"):
+        landsat.load_scene(result.directory)
+
+
+@pytest.mark.parametrize("spacecraft", [8, 9])
+def test_shared_spectral_contract_separates_optical_thermal_and_auxiliary_products(
+    tmp_path, spacecraft
+):
+    source, metadata = _scene(tmp_path, spacecraft=spacecraft)
+    root = metadata["LANDSAT_METADATA_FILE"]
+    contents = root["PRODUCT_CONTENTS"]
+    supplied = {
+        "SR_B6": ("FILE_NAME_BAND_6", 20000, "uint16", 0),
+        "ST_URAD": ("FILE_NAME_UPWELL_RADIANCE", 1000, "int16", -9999),
+        "ST_DRAD": ("FILE_NAME_DOWNWELL_RADIANCE", 2000, "int16", -9999),
+        "ST_ATRAN": ("FILE_NAME_ATMOSPHERIC_TRANSMITTANCE", 9000, "int16", -9999),
+        "ST_EMIS": ("FILE_NAME_EMISSIVITY", 9700, "int16", -9999),
+        "ST_EMSD": ("FILE_NAME_EMISSIVITY_STDEV", 50, "int16", -9999),
+        "ST_CDIST": ("FILE_NAME_CLOUD_DISTANCE", 1000, "int16", -9999),
+    }
+    for band, (key, value, dtype, nodata) in supplied.items():
+        contents[key] = f"{contents['LANDSAT_PRODUCT_ID']}_{band}.TIF"
+        _tif(source.parent / contents[key], [[value] * 2] * 2, dtype=dtype, nodata=nodata)
+    root["LEVEL2_SURFACE_REFLECTANCE_PARAMETERS"].update(
+        REFLECTANCE_MULT_BAND_6=0.0000275, REFLECTANCE_ADD_BAND_6=-0.2
+    )
+    source.write_text(json.dumps(metadata), encoding="utf-8")
+    result = landsat.normalize_scene(source, tmp_path / "normalized")
+    assert "spectral_contract.py" in result.manifest["dependency"]["code"]
+    expected = {
+        "SR_B4": ("surface_reflectance", "VNIR", 30, "science", 0.3125725),
+        "SR_B6": ("surface_reflectance", "SWIR", 30, "science", 0.35),
+        "ST_B10": ("surface_temperature", "TIR", 100, "science", 302.62974494),
+        "ST_TRAD": ("at_sensor_radiance", "TIR", 100, "science", 12),
+        "ST_URAD": ("atmospheric_radiance", "TIR", None, "auxiliary", 1),
+        "ST_DRAD": ("atmospheric_radiance", "TIR", None, "auxiliary", 2),
+        "ST_ATRAN": ("atmospheric_transmittance", "TIR", None, "auxiliary", 0.9),
+        "ST_EMIS": ("surface_emissivity", "TIR", 100, "auxiliary", 0.97),
+        "ST_EMSD": ("emissivity_uncertainty", "TIR", 100, "auxiliary", 0.005),
+        "ST_QA": ("thermal_uncertainty", "TIR", None, "auxiliary", 2.2),
+        "ST_CDIST": ("cloud_distance", None, 30, "auxiliary", 10),
+        "QA_PIXEL": ("quality_flags", None, 30, "quality", 21824),
+    }
+    for band, (quantity, region, resolution, role, value) in expected.items():
+        record = result.manifest["products"][band]
+        contract = record["scientific_contract"]
+        processing = json.loads(contract["provenance"]["parameters_json"])["spectral_processing"]
+        assert processing["sensor"] == f"LANDSAT_{spacecraft} OLI_TIRS"
+        assert processing["source_product"] == contents["LANDSAT_PRODUCT_ID"]
+        assert processing["acquisition_time"] == "2026-01-01T03:10:00.0000000Z"
+        assert processing["output_quantity"] == quantity
+        declaration = processing["bands"][0]
+        assert declaration["band_id"] == band
+        assert declaration["radiometric_quantity"] == quantity
+        assert declaration["region"] == region
+        assert declaration["native_resolution_m"] == resolution
+        assert declaration["role"] == role
+        assert (
+            declaration["source_asset_sha256"] == result.manifest["source_hashes"][band]["sha256"]
+        )
+        assert declaration["source_record_locator"].endswith(f"band=1;product_band={band}")
+        stages = {stage["name"]: stage["status"] for stage in processing["stages"]}
+        assert stages["quality_mask"] == "applied"
+        assert stages["alignment"] == "provider_applied"
+        if role == "quality":
+            assert stages["calibration"] == "not_applicable"
+        else:
+            assert stages["calibration"] == "applied"
+        with rasterio.open(result.directory / record["file"]) as raster:
+            assert raster.res == (30, 30)
+            assert raster.read(1, masked=True)[0, 0] == pytest.approx(value)
+    assert landsat.load_scene(result.directory).manifest["version"] == 2
+
+
+@pytest.mark.parametrize(
+    "mutation", ["quantity", "region", "band", "source", "native_support", "calibration", "quality"]
+)
+def test_normalized_loader_rejects_conflicting_spectral_meaning(tmp_path, mutation):
+    source, _ = _scene(tmp_path)
+    result = landsat.normalize_scene(source, tmp_path / "normalized")
+    record = result.manifest["products"]["ST_B10"]
+    contract = record["scientific_contract"]
+    parameters = json.loads(contract["provenance"]["parameters_json"])
+    processing = parameters["spectral_processing"]
+    band = processing["bands"][0]
+    if mutation == "quantity":
+        processing["output_quantity"] = "surface_emissivity"
+        band["radiometric_quantity"] = "surface_emissivity"
+    elif mutation == "region":
+        band["region"] = "VNIR"
+    elif mutation == "band":
+        band["band_id"] = "ST_EMIS"
+    elif mutation == "source":
+        band["source_asset_sha256"] = result.manifest["source_hashes"]["SR_B4"]["sha256"]
+    elif mutation == "native_support":
+        band["native_resolution_m"] = 30.0
+        record["native_resolution_m"] = 30.0
+        contract["spatial"]["native_resolution"] = [30.0, 30.0]
+    else:
+        name = "calibration" if mutation == "calibration" else "quality_mask"
+        next(stage for stage in processing["stages"] if stage["name"] == name)["status"] = (
+            "not_applied"
+        )
+    contract["provenance"]["parameters_json"] = json.dumps(parameters)
+    result.manifest["generation_sha256"] = sha256_value(
+        {key: value for key, value in result.manifest.items() if key != "generation_sha256"}
+    )
+    (result.directory / "Landsat_Scene.json").write_text(
+        json.dumps(result.manifest), encoding="utf-8"
+    )
+    with pytest.raises(ValueError):
+        landsat.load_scene(result.directory)
+
+
+@pytest.mark.parametrize("mutation", ["calibration", "source_id", "payload", "dependency"])
+def test_loader_reconstructs_canonical_contract_after_manifest_reseal(tmp_path, mutation):
+    source, _ = _scene(tmp_path)
+    result = landsat.normalize_scene(source, tmp_path / "normalized")
+    contract = result.manifest["products"]["ST_B10"]["scientific_contract"]
+    if mutation == "calibration":
+        contract["quantities"][0]["calibration_scale"] = 3.0
+    elif mutation == "source_id":
+        contract["provenance"]["source_id"] = "0" * 64
+    elif mutation == "payload":
+        contract["provenance"]["payloads"][0]["sha256"] = "0" * 64
+    else:
+        result.manifest["dependency"]["parameters"]["mask_snow"] = False
+    result.manifest["generation_sha256"] = sha256_value(
+        {key: value for key, value in result.manifest.items() if key != "generation_sha256"}
+    )
+    (result.directory / "Landsat_Scene.json").write_text(
+        json.dumps(result.manifest), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="contract|dependencies"):
+        landsat.load_scene(result.directory)

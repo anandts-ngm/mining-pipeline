@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+from dataclasses import replace
 from zipfile import ZipFile
 
 import geopandas as gpd
@@ -10,10 +12,13 @@ import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
+from mining_pipeline.core.datasets.scientific_contract import ScientificDatasetContract
 from mining_pipeline.core.remote_sensing import sentinel
+from mining_pipeline.core.remote_sensing.spectral_contract import require_spectral_processing
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
-def _scene(tmp_path, *, offsets=True):
+def _scene(tmp_path, *, offsets=True, spectral_xml="", resolution_override=None, source_crs=32649):
     archive = tmp_path / "scene.SAFE.zip"
     offset_xml = (
         "".join(
@@ -30,10 +35,10 @@ def _scene(tmp_path, *, offsets=True):
             f"<PRODUCT_START_TIME>2026-07-04T03:00:00Z</PRODUCT_START_TIME>"
             f"<SPACECRAFT_NAME>Sentinel-2C</SPACECRAFT_NAME>"
             f"<PRODUCT_URI>EXPLICIT_SOURCE_PRODUCT.SAFE</PRODUCT_URI>"
-            f"{offset_xml}</Level2A_User_Product>",
+            f"{offset_xml}{spectral_xml}</Level2A_User_Product>",
         )
         for band in sentinel.REQUIRED_BANDS:
-            resolution = 10 if band in {"B02", "B03", "B04", "B08"} else 20
+            resolution = resolution_override or (10 if band in {"B02", "B03", "B04", "B08"} else 20)
             size = 80 // resolution
             values = np.full(
                 (size, size),
@@ -41,22 +46,22 @@ def _scene(tmp_path, *, offsets=True):
                 dtype="uint8" if band == "SCL" else "uint16",
             )
             path = tmp_path / f"{band}.tif"
-            with rasterio.open(
+            _write_test_raster(
                 path,
-                "w",
-                driver="GTiff",
                 count=1,
                 height=size,
                 width=size,
                 dtype=values.dtype,
-                crs=32649,
+                crs=source_crs,
                 transform=from_origin(600000, 5100000, resolution, resolution),
                 nodata=0,
-            ) as dataset:
-                dataset.write(values, 1)
-            bundle.write(
-                path, f"SCENE.SAFE/GRANULE/G/IMG_DATA/R{resolution}m/SCENE_{band}_{resolution}m.tif"
+                values=values,
+                indexes=1,
             )
+            filename = (
+                f"SCENE_{band}.tif" if resolution_override else f"SCENE_{band}_{resolution}m.tif"
+            )
+            bundle.write(path, f"SCENE.SAFE/GRANULE/G/IMG_DATA/R{resolution}m/{filename}")
     aoi = gpd.GeoDataFrame(geometry=[box(600000, 5099920, 600080, 5100000)], crs=32649)  # ty: ignore[no-matching-overload]
     outputs = {key: tmp_path / "out" / f"{key}.tif" for key in sentinel.PRODUCT_KEYS}
     return archive, aoi, outputs, tmp_path / "out" / "processing.json"
@@ -137,3 +142,162 @@ def test_actual_processing_exports_acquisition_calibration_and_support(tmp_path)
     assert result.record.processing_baseline == "05.11"
     assert result.record.software_versions["rasterio"] == rasterio.__version__
     assert result.record.processing_code_sha256
+
+
+def _bound_scene(result, outputs):
+    return sentinel.SentinelSceneProducts(
+        products=outputs,
+        record_path=result.record_path,
+        source_sha256=result.record.source_sha256,
+        metadata_member=result.record.metadata_member,
+        band_members=result.record.band_members,
+        record_sha256=hashlib.sha256(result.record_path.read_bytes()).hexdigest(),
+    )
+
+
+def test_public_safe_processing_binds_shared_scientific_meaning(tmp_path):
+    archive, aoi, outputs, record_path = _scene(
+        tmp_path,
+        spectral_xml=(
+            '<Spectral_Information bandId="11" physicalBand="B11"><Wavelength>'
+            '<MIN unit="nm">1560</MIN><MAX unit="nm">1660</MAX>'
+            "</Wavelength></Spectral_Information>"
+        ),
+    )
+    result = _process(archive, aoi, outputs, record_path)
+    scene = _bound_scene(result, outputs)
+    assert (
+        scene.verify(
+            outputs["LithologyIndex_B11B12_B08B11_B04B03"],
+            outputs["UsablePixelMask"],
+            record_path.parent,
+        )
+        == result.record
+    )
+    product = next(item for item in result.record.outputs if item.product == "ClaySWIRIndex_B11B12")
+    contract = product.scientific_contract
+    declaration = require_spectral_processing(
+        contract,
+        output_quantities=("spectral_index",),
+        regions=("VNIR", "SWIR"),
+        input_quantities=("surface_reflectance",),
+        screened=True,
+    )
+    assert contract.provenance.source_id == hashlib.sha256(archive.read_bytes()).hexdigest()
+    assert (
+        contract.provenance.payloads[0].sha256
+        == hashlib.sha256(outputs[product.product].read_bytes()).hexdigest()
+    )
+    assert contract.spatial.native_resolution == (20, 20)
+    assert contract.provenance.parameters["delivered_resolution_m"] == 10
+    assert contract.provenance.parameters["source_band_offsets"]["B11"] == -1000
+    assert declaration.acquisition_time == "2026-07-04T03:00:00Z"
+    assert declaration.processing_version == "05.11"
+    bands = {band.band_id: band for band in declaration.bands}
+    assert bands["B11"].wavelength_range_um == (1.56, 1.66)
+    assert bands["B11"].region == "SWIR"
+    assert bands["B02"].region == "VNIR"
+    assert bands["B02"].wavelength_range_um is None
+    assert bands["SCL"].role == "quality"
+    assert bands["SCL"].region is None
+    assert result.record.band_members["B11"] in bands["B11"].source_record_locator
+    assert "row,column" in bands["B11"].source_record_locator
+    stages = {stage.name: stage for stage in declaration.stages}
+    assert stages["atmospheric_correction"].status == "provider_applied"
+    assert stages["terrain_illumination_correction"].status == "unrecorded"
+    assert stages["emissivity_retrieval"].status == "not_applicable"
+    assert {asset.name for asset in contract.provenance.reader_code} >= {
+        "spectral_contract.py",
+        "scientific_contract.py",
+    }
+    with pytest.raises(ValueError, match="TIR|region"):
+        require_spectral_processing(contract, regions=("TIR",))
+    raw = next(item for item in result.record.outputs if item.product == "NaturalRGB")
+    with pytest.raises(ValueError, match="quality|screen"):
+        require_spectral_processing(raw.scientific_contract, screened=True)
+
+
+@pytest.mark.parametrize(
+    "corruption", ["missing", "legacy", "calibration", "source", "support", "offset"]
+)
+def test_resealed_processing_record_cannot_bypass_scientific_prerequisites(tmp_path, corruption):
+    archive, aoi, outputs, record_path = _scene(tmp_path)
+    result = _process(archive, aoi, outputs, record_path)
+    scene = _bound_scene(result, outputs)
+    document = json.loads(record_path.read_text(encoding="utf8"))
+    output = next(
+        item
+        for item in document["outputs"]
+        if item["product"] == "LithologyIndex_B11B12_B08B11_B04B03"
+    )
+    if corruption == "missing":
+        del output["scientific_contract"]
+    elif corruption == "legacy":
+        document["format_version"] = "1.0.0"
+    else:
+        contract = output["scientific_contract"]
+        parameters = json.loads(contract["provenance"]["parameters_json"])
+        declaration = parameters["spectral_processing"]
+        if corruption == "calibration":
+            declaration["stages"][0]["status"] = "not_applied"
+        elif corruption == "source":
+            declaration["bands"][0]["source_asset_sha256"] = "f" * 64
+        elif corruption == "support":
+            declaration["bands"][0]["native_resolution_m"] = None
+        else:
+            parameters["source_band_offsets"]["B11"] = 5000
+        contract["provenance"]["parameters_json"] = json.dumps(parameters)
+        output["scientific_contract_sha256"] = ScientificDatasetContract.model_validate_json(
+            json.dumps(contract)
+        ).fingerprint()
+    record_path.write_text(json.dumps(document), encoding="utf8")
+    scene = replace(scene, record_sha256=hashlib.sha256(record_path.read_bytes()).hexdigest())
+    with pytest.raises(ValueError):
+        scene.verify(
+            outputs["LithologyIndex_B11B12_B08B11_B04B03"],
+            outputs["UsablePixelMask"],
+            record_path.parent,
+        )
+
+
+def test_source_wavelength_units_are_not_guessed(tmp_path):
+    archive, _, _, _ = _scene(
+        tmp_path,
+        spectral_xml=(
+            '<Spectral_Information bandId="11"><Wavelength>'
+            "<MIN>1560</MIN><MAX>1660</MAX></Wavelength></Spectral_Information>"
+        ),
+    )
+    with pytest.raises(sentinel.SentinelProcessingError, match="explicit nm"):
+        sentinel.inspect_safe_archive(archive)
+
+
+def test_coarser_source_grid_retains_its_actual_support_after_10m_warp(tmp_path):
+    archive, aoi, outputs, record_path = _scene(tmp_path, resolution_override=60)
+    result = _process(archive, aoi, outputs, record_path)
+    product = next(item for item in result.record.outputs if item.product == "ClaySWIRIndex_B11B12")
+    contract = product.scientific_contract
+    assert contract.spatial.native_resolution == (60.0, 60.0)
+    processing = require_spectral_processing(contract, screened=True)
+    bands = {band.band_id: band for band in processing.bands}
+    assert bands["B11"].native_resolution_m == 20
+    assert bands["B11"].source_resolution_m == (60.0, 60.0)
+    assert bands["B02"].native_resolution_m == 10
+    assert bands["B02"].source_resolution_m == (60.0, 60.0)
+    assert "metre" in str(bands["B02"].source_resolution_basis)
+    with rasterio.open(outputs[product.product]) as dataset:
+        assert dataset.res == (10, 10)
+        assert dataset.tags()["native_sensor_resolution_m"] == "20"
+        assert dataset.tags()["effective_support_resolution_m"] == "60"
+    _bound_scene(result, outputs).verify(
+        outputs["LithologyIndex_B11B12_B08B11_B04B03"],
+        outputs["UsablePixelMask"],
+        record_path.parent,
+    )
+
+
+def test_source_grid_degrees_cannot_be_declared_as_metric_support(tmp_path):
+    archive, aoi, outputs, record_path = _scene(tmp_path, source_crs=4326)
+    with pytest.raises(sentinel.SentinelProcessingError, match="source grid.*projected metres"):
+        _process(archive, aoi, outputs, record_path)
+    assert not record_path.exists()

@@ -87,3 +87,7 @@ no,evidence_group,filename,file_type,is_sidecar,parent_file,drive_file_id,drive_
 86,07_Previous_Exploration,Old_well.dbf,sidecar,true,Old_well.shp,,5008,,local-only
 87,07_Previous_Exploration,Old_well.prj,sidecar,true,Old_well.shp,,402,,local-only
 88,07_Previous_Exploration,Old_well.shx,sidecar,true,Old_well.shp,,124,,local-only
+89,02_Topography,Copernicus_DSM_COG_10_N49_00_E113_00_DEM.tif,raster,false,,,,Public default terrain source intake 2026-10-12,local_public_provider_source; see terrain-source.json
+90,02_Topography,gedtm_rf_m_Nergui_licence_plus_5km_v1.1.tif,raster,false,,,,Public default terrain source intake 2026-10-12,local_public_provider_source; see terrain-source.json
+91,02_Topography,gedtm_rf_m_Nergui_licence_plus_5km_v1.2.tif,raster,false,,,,Public default terrain source intake 2026-10-12,local_public_provider_source; see terrain-source.json
+92,02_Topography,E113.00-N49.00-E114.00-N50.00-DSM.tiff,raster,false,,,,Public default terrain source intake 2026-10-12,local_public_provider_source; see terrain-source.json

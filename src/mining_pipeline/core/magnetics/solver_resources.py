@@ -12,6 +12,34 @@ import numpy as np
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 
 
+def admit_sensitivity_memory(storage, *, available=None):
+    if storage["sensitivity_storage"] == "forward_only":
+        return
+    from mining_pipeline.core.resource_budget import available_memory_bytes
+
+    available = available_memory_bytes() if available is None else available
+    allowance = int(0.6 * available)
+    kernel = storage["sensitivity_kernel_bytes"]
+    storage.update(
+        available_physical_memory_gib=available / 2**30,
+        sensitivity_kernel_exceeds_available_memory=kernel > available,
+        sensitivity_live_memory_budget_gib=allowance / 2**30,
+        sensitivity_live_memory_basis="60% of currently available physical memory; reserves 40% for other allocations, not a bound on total solver memory",
+    )
+    if storage["sensitivity_storage"] != "ram" or kernel <= allowance:
+        return
+    if storage["sensitivity_storage_requested"] != "auto":
+        raise MagneticCampaignError(
+            f"explicit RAM sensitivity kernel needs {kernel / 2**30:.2f} GiB; "
+            f"current available memory allowance is {allowance / 2**30:.2f} GiB. "
+            "Use disk sensitivities or free memory before retrying."
+        )
+    storage.update(
+        sensitivity_storage="disk",
+        sensitivity_storage_basis="Live RAM admission selected an owned float32 disk kernel; numerical precision is unchanged",
+    )
+
+
 class SolverResources:
     def __init__(self, storage, settings):
         self.storage = storage
@@ -24,6 +52,8 @@ class SolverResources:
     def open(self):
         import numba
 
+        admit_sensitivity_memory(self.storage)
+        self.parameters["store_sensitivities"] = self.storage["sensitivity_storage"]
         self.previous_threads = numba.get_num_threads()
         requested = getattr(self.settings, "inversion_numba_threads", None)
         if requested is not None:
@@ -39,8 +69,17 @@ class SolverResources:
         if self.storage["sensitivity_storage"] == "disk":
             root = getattr(self.settings, "inversion_sensitivity_directory", None)
             if root is None:
-                raise MagneticCampaignError(
-                    "disk sensitivities require an explicit owned directory"
+                if self.storage["sensitivity_storage_requested"] != "auto":
+                    raise MagneticCampaignError(
+                        "disk sensitivities require an explicit owned directory"
+                    )
+                root = tempfile.gettempdir()
+                self.storage["sensitivity_disk_directory_basis"] = (
+                    "Owned temporary child of the system temporary directory"
+                )
+            else:
+                self.storage["sensitivity_disk_directory_basis"] = (
+                    "Owned temporary child of the configured sensitivity directory"
                 )
             root = Path(root).resolve()
             root.mkdir(parents=True, exist_ok=True)

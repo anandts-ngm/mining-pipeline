@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import cast
+
 import pytest
 
 from mining_pipeline.core.datasets import paths
@@ -12,6 +14,7 @@ from mining_pipeline.core.spatial.crs import RasterAudit
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase00_archive import Phase00Archive
 from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def test_closed_licence_linework_is_polygonized_before_boundary_validation() -> None:
@@ -70,8 +73,6 @@ _PHASE1_REQUIRED_DELIVERABLES = {
     "XV-023222_Buduunkhad_CRS_Georeference_QAQC_Log.xlsx",
     "XV-023222_Buduunkhad_Data_Confidence_Ranking.xlsx",
     "XV-023222_Buduunkhad_Data_Gap_Register.xlsx",
-    "XV-023222_Buduunkhad_Phase1_Master_GIS_Index_Map.pdf",
-    "XV-023222_Buduunkhad_Phase1_Desktop_Study_Summary.docx",
     "XV-023222_Buduunkhad_Phase2_Ready_Dataset_List.xlsx",
 }
 
@@ -225,31 +226,10 @@ def test_phase01_real_run(raw_archive):
     assert float(extent.findtext("ymax", "0")) > float(extent.findtext("ymin", "0"))
     _assert_phase1_deliverables(pdir)
 
-    handoff_dir = pdir / "09_Handover_Package"
-    index_map = handoff_dir / f"{prefix}_Phase1_Master_GIS_Index_Map.pdf"
-    pdf_bytes = index_map.read_bytes()
-    assert pdf_bytes.startswith(b"%PDF-1.4")
-    assert b"Phase 1 Master GIS Index Map" in pdf_bytes
-    assert b"Licence boundary" in pdf_bytes
-    assert b"Project buffers" in pdf_bytes
-    assert b"Deterministic project index" in pdf_bytes
-    assert b"Placeholder" not in pdf_bytes
-    assert b" re W n" in pdf_bytes  # the real map frame clips drawn vector geometry
-
-    from docx import Document
-
-    summary = Document(str(handoff_dir / f"{prefix}_Phase1_Desktop_Study_Summary.docx"))
-    summary_text = "\n".join(
-        [paragraph.text for paragraph in summary.paragraphs]
-        + [cell.text for table in summary.tables for row in table.rows for cell in row.cells]
-    )
-    assert "This summary reports deterministic measurements" in summary_text
-    assert "Working copies available\n79/79" in summary_text
-    # Derived from the project that was actually written, not a fixed number: the summary's
-    # whole claim is that it reports measurements rather than expectations.
-    assert f"Portable QGIS project layers\n{len(entries)}" in summary_text
-    assert "placeholder" not in summary_text.casefold()
-    assert "does not interpret ore potential or process real raw data" not in summary_text
+    assert result.facts["boundary_usable"] is True
+    assert result.facts["buffer_count"] == len(config.boundary.buffers_m)
+    assert not list(pdir.rglob("*.pdf"))
+    assert not list(pdir.rglob("*.docx"))
 
     report = phase.qaqc(ctx)
     deterministic = next(item for item in report.items if "deterministic validation" in item.item)
@@ -258,62 +238,29 @@ def test_phase01_real_run(raw_archive):
     assert acceptance.decision is Decision.PENDING
     assert "No human acceptance is claimed" in deterministic.note
     georef = next(item for item in report.items if "Scan georeference" in item.item)
-    assert "Phase 3 human sub-workflow" in georef.note
+    assert "GCP" in georef.note
     assert "performed in QGIS (Phase 1 sub-workflow)" not in georef.note
-    handoff = next(item for item in report.items if "handoff scaffold emitted" in item.item)
+    handoff = next(
+        item for item in report.items if "scientific handoff tables recorded" in item.item
+    )
     assert handoff.decision is Decision.PASS
-    assert "rendered from the exact Phase 01 boundary" in handoff.note
+    assert "verified spatial products" in handoff.note
     assert not any(item.item == "Phase 1 handoff package complete" for item in report.items)
     assert 25000 in config.boundary.buffers_m
     decision = phase.gate(report, ctx)
     assert decision.status is GateStatus.GO, decision.reason
 
 
-def test_phase01_dry_run_creates_schema(project):
+def test_phase01_dry_run_does_not_create_empty_scientific_products(project):
     config, register, _tmp = project
     ctx = _ctx(config, register, dry_run=True)
     phase = Phase01DataAudit()
     phase.prepare(ctx)
     result = phase.run(ctx)
     assert result.status == "dry-run"
-
-    pdir = paths.phase_dir(config.output_root, "01")
-    master = (
-        pdir / "06_Master_GeoPackage_Schema" / f"{config.register_prefix}_Master_GIS_Database.gpkg"
-    )
-    assert master.exists()
-    layers = set(vector_io.list_gpkg_layers(master))
-    assert {layer.name for layer in config.master_gpkg_layers}.issubset(layers)
-
-    # dry-run project carries the schema layers only (no boundary/buffers yet)
-    from mining_pipeline.products.qgis_project import read_qgz_layers
-
-    qgz = (
-        pdir / "08_Master_QGIS_Project_Setup" / f"{config.register_prefix}_Master_QGIS_Project.qgz"
-    )
-    assert qgz.exists()
-    assert len(read_qgz_layers(qgz)) == len(config.master_gpkg_layers)
-    _assert_phase1_deliverables(pdir)
-
-    handoff_dir = pdir / "09_Handover_Package"
-    index_map = handoff_dir / f"{config.register_prefix}_Phase1_Master_GIS_Index_Map.pdf"
-    pdf_bytes = index_map.read_bytes()
-    assert b"Phase 1 Master GIS Index Map - Dry Run" in pdf_bytes
-    assert b"No source geometry was opened" in pdf_bytes
-    assert b"Licence boundary" not in pdf_bytes
-
-    from docx import Document
-
-    summary = Document(
-        str(handoff_dir / f"{config.register_prefix}_Phase1_Desktop_Study_Summary.docx")
-    )
-    summary_text = "\n".join(
-        [paragraph.text for paragraph in summary.paragraphs]
-        + [cell.text for table in summary.tables for row in table.rows for cell in row.cells]
-    )
-    assert "Dry-run planning summary" in summary_text
-    assert "Working copies available\n0/79" in summary_text
-    assert "placeholder" not in summary_text.casefold()
+    assert result.outputs == []
+    assert not any(path.is_file() for path in ctx.phase_dir("01").rglob("*"))
+    assert phase.qaqc(ctx).items[0].decision is Decision.NA
 
 
 def test_phase01_qaqc_fails_when_any_raster_is_unreadable(project):
@@ -357,3 +304,127 @@ def test_phase01_qaqc_fails_closed_on_crsless_or_rotated_raster(project, audit, 
 
     assert raster.decision is Decision.FAIL
     assert finding in raster.note
+
+
+def _georeferenced_map(path, epsg):
+    import numpy as np
+    from rasterio.transform import from_origin
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_test_raster(
+        path,
+        width=4,
+        height=4,
+        count=1,
+        dtype="uint8",
+        crs=f"EPSG:{epsg}",
+        transform=from_origin(314000, 5096000, 50, 50),
+        values=np.ones((1, 4, 4), dtype="uint8"),
+    )
+    return path
+
+
+def _measured_record(work, source, derivative):
+    from mining_pipeline.core.spatial.georeference import (
+        GcpMeasurement,
+        create_georeference_record,
+        write_georeference_record,
+    )
+
+    record = create_georeference_record(
+        processing_run_id="georeference-run",
+        source_run_id="not-produced-by-a-pipeline-run",
+        source_root=source.parent,
+        source_path=source,
+        derivative_root=derivative.parent,
+        derivative_path=derivative,
+        proposed_source_crs="EPSG:4284",
+        source_crs_evidence=("printed graticule",),
+        target_epsg=32647,
+        transformation="first-order polynomial",
+        resampling="nearest",
+        gcps=(
+            GcpMeasurement(
+                gcp_id="G1",
+                source_pixel_x=1.0,
+                source_pixel_y=1.0,
+                target_x=314000.0,
+                target_y=5096000.0,
+                residual_x_metres=3.0,
+                residual_y_metres=4.0,
+                residual_metres=5.0,
+                evidence_source="graticule intersection",
+            ),
+        ),
+        spatial_distribution_findings=("One GCP only.",),
+        limitations=("One GCP cannot constrain rotation.",),
+        recorded_by="Automated validation (no human review)",
+    )
+    return write_georeference_record(record, work / f"{derivative.stem}_record.json")
+
+
+def test_phase01_reports_measured_georeference_and_positional_uncertainty(raw_archive):
+    import geopandas as gpd
+
+    from mining_pipeline.config import GeoreferencedMapConfig
+
+    config, register, work = raw_archive
+    scan = work / "scans" / "scan.png"
+    scan.parent.mkdir()
+    scan.write_bytes(b"original scan")
+    measured = _georeferenced_map(work / "maps" / "measured.tif", config.target_epsg)
+    stale = _georeferenced_map(work / "maps" / "stale.tif", config.target_epsg)
+    measured_record = _measured_record(work, scan, measured)
+    stale_record = _measured_record(work, scan, stale)
+    stale.write_bytes(stale.read_bytes() + b"edited after measurement")
+    config = config.model_copy(
+        update={
+            "georeferenced_maps": (
+                GeoreferencedMapConfig(
+                    source_id="measured-map-50k",
+                    path=measured,
+                    source_scale=50000,
+                    positional_uncertainty_m=25.0,
+                    georeference_record=measured_record,
+                ),
+                GeoreferencedMapConfig(
+                    source_id="stale-map-50k", path=stale, georeference_record=stale_record
+                ),
+            )
+        }
+    )
+    _run_phase00(config, register)
+    ctx = _ctx(config, register)
+    phase = Phase01DataAudit()
+    phase.prepare(ctx)
+    result = phase.run(ctx)
+
+    from mining_pipeline.engine.input_discovery import phase_input_candidates
+
+    bound = {
+        candidate.source_key: candidate
+        for candidate in phase_input_candidates(
+            config, register, phase, raw_index={}, dry_run=False
+        )
+    }
+    for source_id, map_path, record_path in (
+        ("measured-map-50k", measured, measured_record),
+        ("stale-map-50k", stale, stale_record),
+    ):
+        assert bound[f"phase01_georeferenced_map:{source_id}"].path == map_path
+        assert bound[f"phase01_georeference_record:{source_id}"].path == record_path
+
+    rows = {row["source_id"]: row for row in cast(list, result.facts["georeferenced_maps"])}
+    assert rows["measured-map-50k"]["georeference_status"] == "measured"
+    assert rows["measured-map-50k"]["rmse_m"] == pytest.approx(5.0)
+    assert rows["measured-map-50k"]["positional_uncertainty_m"] == 25.0
+    assert rows["measured-map-50k"]["recorded_by"] == "Automated validation (no human review)"
+    assert "does not bind" in rows["stale-map-50k"]["georeference_status"]
+    assert rows["stale-map-50k"]["positional_uncertainty_m"] is None
+    index = next(
+        paths.phase_dir(config.output_root, "01").rglob("*Georeferenced_Source_Maps*.gpkg")
+    )
+    frame = gpd.read_file(index, layer="georeferenced_map_index").set_index("dataset_id")
+    assert frame.loc["measured-map-50k", "georeference_rmse_m"] == pytest.approx(5.0)
+    assert frame.loc["measured-map-50k", "positional_uncertainty_m"] == 25.0
+    assert any("reserved schema" in item for item in cast(list, result.facts["limitations"]))

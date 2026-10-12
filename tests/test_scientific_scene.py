@@ -7,14 +7,16 @@ import json
 import numpy as np
 import pytest
 
-from mining_pipeline.core.magnetics import bodies
-from mining_pipeline.products.scene_native import NativeScene
-from mining_pipeline.products.scene_update import SceneDocument
-from mining_pipeline.products.scientific_scene import (
+from mining_pipeline.core.datasets.scene_transport import SceneDocument
+from mining_pipeline.core.datasets.scientific_scene import (
     ScientificScene,
     decode_display_surface,
     encode_display_surface,
 )
+from mining_pipeline.core.magnetics import bodies
+from mining_pipeline.products import magnetic_scene
+from mining_pipeline.products.scene_native import NativeScene
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def _written_scene(tmp_path, monkeypatch, **fields):
@@ -26,8 +28,8 @@ def _written_scene(tmp_path, monkeypatch, **fields):
         ]
     )
     faces = np.array([[0, 1, 2]])
-    monkeypatch.setattr(bodies, "read_surface", lambda _: (points, faces))
-    path = bodies.write_scene_html(
+    monkeypatch.setattr(magnetic_scene, "read_surface", lambda _: (points, faces))
+    path = magnetic_scene.write_scene_html(
         tmp_path,
         "Analytical",
         project_name="Analytical",
@@ -297,7 +299,6 @@ def test_scene_rejects_declared_crs_and_qualification_disagreement():
 
 
 def test_display_terrain_retains_interpolation_and_outside_coverage(tmp_path):
-    import rasterio
     from rasterio.transform import from_origin
 
     from mining_pipeline.products.target_scene import terrain_sampler
@@ -305,10 +306,8 @@ def test_display_terrain_retains_interpolation_and_outside_coverage(tmp_path):
     path = tmp_path / "terrain.tif"
     values = np.full((10, 10), 150, dtype="float32")
     values[4:6, 4:6] = -9999
-    with rasterio.open(
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
         width=10,
         height=10,
         count=1,
@@ -316,8 +315,9 @@ def test_display_terrain_retains_interpolation_and_outside_coverage(tmp_path):
         crs="EPSG:32646",
         transform=from_origin(0, 100, 10, 10),
         nodata=-9999,
-    ) as dst:
-        dst.write(values, 1)
+        values=values,
+        indexes=1,
+    )
     sample, _ = terrain_sampler(
         [("test", path)], (0, 0, 100, 100), target_epsg=32646, max_side=10, fill_distance_m=30
     )
@@ -372,7 +372,7 @@ def test_persisted_body_scene_and_native_keep_exact_model_qualification(tmp_path
     }
     (scope / "block_test_Inversion_Bodies_v01.json").write_text(json.dumps(manifest))
     records = bodies.load_bodies(tmp_path)
-    page = bodies.write_scene_html(
+    page = magnetic_scene.write_scene_html(
         tmp_path,
         "Persisted",
         project_name="Test",

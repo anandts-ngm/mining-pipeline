@@ -117,7 +117,7 @@ def test_unknown_decision_use_is_not_promoted_by_valid_numeric_status():
 def test_public_magnetic_proposal_does_not_use_contradictory_fit_as_qualified_support():
     import pandas as pd
 
-    from mining_pipeline.products.magnetic_followup import propose_collars
+    from mining_pipeline.core.interpretation.magnetic_followup import propose_collars
 
     parts = pd.DataFrame(
         [

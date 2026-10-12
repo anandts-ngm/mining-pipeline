@@ -9,15 +9,13 @@ those points so cells there score (geology-contact 20 + structure 15 + geochem 1
 
 from __future__ import annotations
 
+from typing import Any, cast
+
 import openpyxl
 import pytest
 
 from mining_pipeline.core.datasets import paths
-from mining_pipeline.core.datasets.run_artifacts import sha256_file
-from mining_pipeline.core.gates import GateStatus
-from mining_pipeline.core.qaqc import Decision
-from mining_pipeline.core.spatial import vector_io
-from mining_pipeline.engine.storage.evidence_manifest import (
+from mining_pipeline.core.datasets.evidence import (
     EvidenceExecutionMode,
     EvidenceLifecycleState,
     EvidenceOrigin,
@@ -26,6 +24,10 @@ from mining_pipeline.engine.storage.evidence_manifest import (
     EvidenceSourceKind,
     ResolvedEvidence,
 )
+from mining_pipeline.core.datasets.run_artifacts import sha256_file
+from mining_pipeline.core.gates import GateStatus
+from mining_pipeline.core.qaqc import Decision
+from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase00_archive import Phase00Archive
 from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit
@@ -45,6 +47,7 @@ from mining_pipeline.phases.phase04_prospect_ranking import (
     classify,
 )
 from mining_pipeline.products import prospect_maps
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def _ctx(config, register, *, dry_run=False):
@@ -90,10 +93,8 @@ def test_phase04_display_copy_is_licence_clipped_rgb_cog(tmp_path):
     from shapely.geometry import box
 
     source = tmp_path / "Sentinel2_Geology_RGB.tif"
-    with rasterio.open(
+    _write_test_raster(
         source,
-        "w",
-        driver="GTiff",
         width=20,
         height=20,
         count=3,
@@ -101,8 +102,8 @@ def test_phase04_display_copy_is_licence_clipped_rgb_cog(tmp_path):
         crs="EPSG:32647",
         transform=from_origin(300000, 5100000, 10, 10),
         nodata=-9999.0,
-    ) as target:
-        target.write(np.ones((3, 20, 20), dtype="float32"))
+        values=np.ones((3, 20, 20), dtype="float32"),
+    )
 
     phase = Phase04ProspectRanking()
     phase._boundary_geometries = (box(300040, 5099860, 300140, 5099960),)
@@ -325,35 +326,25 @@ def test_phase04_fails_loudly_on_an_unreadable_evidence_layer(project, monkeypat
 # --------------------------------------------------------------------------- #
 
 
-def test_phase04_scaffolds_five_folders(project):
+def test_phase04_prepare_creates_no_empty_subfolders(project):
     config, register, _tmp = project
     ctx = _ctx(config, register, dry_run=True)
     phase = Phase04ProspectRanking()
     phase.prepare(ctx)
     pdir = _p04_dir(config)
-    subs = phase.custom_subfolders
-    assert subs is not None and len(subs) == 5
-    for sub in subs:
-        assert (pdir / sub).is_dir(), f"missing folder {sub}"
+    assert pdir.is_dir()
+    assert list(pdir.iterdir()) == []
 
 
-def test_phase04_dry_run_templates(project):
+def test_phase04_dry_run_does_not_fabricate_rankings_or_reports(project):
     config, register, _tmp = project
     ctx = _ctx(config, register, dry_run=True)
     phase = Phase04ProspectRanking()
     phase.prepare(ctx)
     result = phase.run(ctx)
     assert result.status == "dry-run"
-    pdir = _p04_dir(config)
-    assert list((pdir / "03_Scoring_Matrix").glob("*Prospect_Ranking_Table*.xlsx"))
-    assert list((pdir / "05_A_B_C_D_Field_Priority").glob("*Go_NoGo_Desktop_Decision_Matrix*.xlsx"))
-    assert list((pdir / "04_Confidence_DataGap_NextAction").glob("*DataGap_and_NextAction*.xlsx"))
-    assert list((pdir / "02_Prospect_Polygon_Delineation").glob("*Prospect_Polygons*.gpkg"))
-    assert list((pdir / "05_A_B_C_D_Field_Priority").glob("*Method_Note.md"))
-    ranking_map = next(
-        (pdir / "05_A_B_C_D_Field_Priority").glob("*Preliminary_Prospect_Ranking_Map.pdf")
-    )
-    assert ranking_map.read_bytes().startswith(b"%PDF-1.4")
+    assert result.outputs == []
+    assert not any(path.is_file() for path in _p04_dir(config).rglob("*"))
 
 
 # --------------------------------------------------------------------------- #
@@ -376,11 +367,11 @@ def test_phase04_real_run_grid_and_gate(raw_archive):
 
     pdir = _p04_dir(config)
     assert list((pdir / "03_Scoring_Matrix").glob("*Evidence_Score_Grid*.gpkg"))
-    ranking_map = next(
-        (pdir / "05_A_B_C_D_Field_Priority").glob("*Preliminary_Prospect_Ranking_Map.pdf")
-    )
-    assert b"automated ranking" in ranking_map.read_bytes()
-    assert b"No A/B/C prospect polygons" in ranking_map.read_bytes()
+    grid_cells = result.facts["grid_cells"]
+    assert isinstance(grid_cells, int)
+    assert grid_cells > 0
+    assert not list(pdir.rglob("*.pdf"))
+    assert not list(pdir.rglob("*.docx"))
 
     # the three desktop-unavailable criteria are recorded as data gaps
     gap = next((pdir / "04_Confidence_DataGap_NextAction").glob("*DataGap_and_NextAction*.xlsx"))
@@ -401,32 +392,27 @@ def test_phase04_real_run_grid_and_gate(raw_archive):
     assert decision.status is GateStatus.BLOCKED
     assert "Ranked prospect polygons" in decision.reason
 
-    method_note = next((pdir / "05_A_B_C_D_Field_Priority").glob("*Method_Note.md"))
-    method_text = method_note.read_text(encoding="utf-8")
-    qaqc_log = next(
-        (pdir / "05_A_B_C_D_Field_Priority").glob("*Phase4_Legacy_Comparator_Technical_Log*.xlsx")
-    )
-    qaqc_sheet = openpyxl.load_workbook(qaqc_log).active
-    assert qaqc_sheet is not None
-    qaqc_text = " ".join(
-        str(value) for row in qaqc_sheet.iter_rows(values_only=True) for value in row if value
-    )
-    assert PHASE04_DESKTOP_MATRIX_LABEL in method_text
-    assert PHASE04_DESKTOP_MATRIX_LABEL in qaqc_text
-    assert (
-        "fixed-grid binary/full-weight method is the default **automated candidate" in method_text
-    )
-    assert "reviewed ranged-judgment workflow remains optional" in method_text
-    assert "configured weights and class bands" in method_text
-    assert "unresolved geometry" not in method_text
-    assert "evidence-based automated rankings, not proof of mineralization" in method_text
-    assert "selected, immutable evidence manifests" in method_text
-    assert "directory proximity have no authority" in method_text
-    assert "dropped under the Phase 03/04 dirs" not in method_text
-    assert "exact-role adapter admits authoritative road evidence" in method_text
+    assert result.facts["score_method"] == PHASE04_DESKTOP_MATRIX_LABEL
+    assert result.facts["limitations"]
+    # The method that produced the ranking travels with it, from the same constants it used.
+    method = cast(dict[str, Any], result.facts["method_parameters"])
+    assert method["criterion_weights"] == {k: w for k, w, _a in PROSPECT_CRITERIA}
+    assert method["grid_cell_m"] == GRID_CELL_M
+    assert method["score_threshold"] == SCORE_THRESHOLD
+    assert method["occurrence_near_m"] == OCCURRENCE_NEAR_M
+    assert method["access_near_m"] == ACCESS_NEAR_M
+    assert method["context_buffer_m"] == 1000.0
+    assert [(band["class"], band["minimum_score"]) for band in method["class_bands"]] == [
+        ("A", 75),
+        ("B", 55),
+        ("C", 35),
+        ("D", 0),
+    ]
+    assert all(classify(band["minimum_score"]) == band["class"] for band in method["class_bands"])
+    assert method["class_decisions"]["C"] == "Retain with explicit data gaps"
+    assert "not calibrated" in method["weight_basis"]
+    assert not list(pdir.rglob("*.md"))
     assert "advance to targeted validation planning" in phase.gate_condition
-    assert "v9 §5 8-criterion matrix" not in method_text
-    assert "v9 §5 8-criterion matrix" not in qaqc_text
 
 
 def test_phase04_zero_candidates_fail_when_predecessor_scoring_evidence_loaded(
@@ -923,54 +909,31 @@ def test_phase04_ships_the_field_facing_package(raw_archive):
         / "04_Confidence_DataGap_NextAction"
         / (f"{config.register_prefix}_Prospect_Access_and_Safety_Assessment_v01.xlsx")
     )
-    for path in (field_map, sheets, handover, access):
+    for path in (handover, access):
         assert path.is_file(), f"missing Phase 04 deliverable: {path.name}"
-    assert field_map.read_bytes().startswith(b"%PDF-1.4")
+    assert not field_map.exists()
+    assert not sheets.exists()
 
 
-def test_evidence_sheets_cover_every_a_and_b_prospect_and_decompose_the_score(raw_archive):
-    """A ranking table sorts prospects; it does not explain them.
-
-    The sheet has to break the score back into the criteria that produced it, because that is what
-    a reviewer argues with. A sheet that only restates the total adds nothing to the table.
-    """
-
-    import docx
-
+def test_canonical_prospects_preserve_the_score_breakdown_and_qualification(raw_archive):
     config, register, _raw = raw_archive
-    ctx, phase, pdir = _run_to_04(config, register)
+    _ctx_value, _phase, pdir = _run_to_04(config, register)
     prospects = vector_io.read_layer(
         pdir
         / "02_Prospect_Polygon_Delineation"
-        / (f"{config.data_prefix}_Prospect_Polygons_EPSG{config.target_epsg}_v01.gpkg"),
+        / f"{config.data_prefix}_Prospect_Polygons_EPSG{config.target_epsg}_v01.gpkg",
         "prospect_candidate_areas",
     )
-    expected = {
-        str(row["candidate_id"])
-        for _, row in prospects.iterrows()
-        if row["prospect_class"] in ("A", "B")
-    }
-
-    document = docx.Document(
-        str(
-            pdir
-            / "05_A_B_C_D_Field_Priority"
-            / f"{config.data_prefix}_Phase4_Prospect_Evidence_Sheets_v01.docx"
-        )
+    assert len(prospects)
+    assert {f"score_{name}" for name, _weight, _available in PROSPECT_CRITERIA} <= set(
+        prospects.columns
     )
-    text = "\n".join(paragraph.text for paragraph in document.paragraphs)
-    headings = {
-        paragraph.text.split(" - ")[0]
-        for paragraph in document.paragraphs
-        if paragraph.style is not None and paragraph.style.name == "Heading 2"
-    }
-    assert expected <= headings, f"prospects with no evidence sheet: {sorted(expected - headings)}"
-
-    # Every criterion is accounted for on every sheet, scored or explicitly not.
-    for table in document.tables:
-        criteria = {row.cells[0].text for row in table.rows[1:]}
-        assert {name for name, _w, _a in PROSPECT_CRITERIA} <= criteria
-    assert PROSPECT_VALIDATION in text
+    assert set(prospects.validation_status) == {PROSPECT_VALIDATION}
+    assert (
+        prospects[[f"score_{name}" for name, _weight, _available in PROSPECT_CRITERIA]].sum(axis=1)
+        == prospects.max_score
+    ).all()
+    assert not list(pdir.rglob("*.docx"))
 
 
 def test_phase5_handover_gives_every_task_a_question_to_answer(raw_archive):

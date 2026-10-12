@@ -6,14 +6,13 @@ import json
 
 import numpy as np
 import pytest
-import rasterio
 from pydantic import ValidationError
 from rasterio.transform import from_origin
 
 from mining_pipeline.core.datasets.fingerprints import sha256_value
 from mining_pipeline.core.datasets.run_artifacts import sha256_file
+from mining_pipeline.core.datasets.sealed_records import FileIdentity
 from mining_pipeline.core.remote_sensing.aster_readiness import (
-    AsterFileIdentity,
     AsterRasterValidation,
     AsterReadinessError,
     AsterReadinessRecord,
@@ -24,10 +23,11 @@ from mining_pipeline.core.remote_sensing.aster_readiness import (
     verify_aster_readiness_files,
     write_aster_readiness_record,
 )
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 
-def _identity(root, path) -> AsterFileIdentity:
-    return AsterFileIdentity(
+def _identity(root, path) -> FileIdentity:
+    return FileIdentity(
         path=path.relative_to(root).as_posix(),
         sha256=sha256_file(path),
         size_bytes=path.stat().st_size,
@@ -73,10 +73,8 @@ def test_ready_record_requires_subdatasets_geolocation_and_valid_output(tmp_path
     source.parent.mkdir(parents=True)
     phase_root.mkdir()
     source.write_bytes(b"synthetic-hdf")
-    with rasterio.open(
+    _write_test_raster(
         output,
-        "w",
-        driver="GTiff",
         height=4,
         width=4,
         count=1,
@@ -84,8 +82,9 @@ def test_ready_record_requires_subdatasets_geolocation_and_valid_output(tmp_path
         crs="EPSG:32647",
         transform=from_origin(300000, 5100000, 30, 30),
         nodata=-9999.0,
-    ) as dataset:
-        dataset.write(np.ones((4, 4), dtype="float32"), 1)
+        values=np.ones((4, 4), dtype="float32"),
+        indexes=1,
+    )
 
     required = ("SWIR_Swath:ImageData4", "VNIR_Swath:ImageData1")
     inspections = tuple(

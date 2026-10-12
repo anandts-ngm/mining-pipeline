@@ -59,7 +59,6 @@ def solve(
     simulation, observed, mesh, active, reference, settings, *, kind, initial=None, sparse=False
 ):
     from simpeg import (
-        data_misfit,
         directives,
         inverse_problem,
         inversion,
@@ -69,10 +68,10 @@ def solve(
 
     from mining_pipeline.core.magnetics.regularization import TargetMisfitIRLS
 
-    from .misfit import HuberDataMisfit
+    from .misfit import HuberDataMisfit, L2DataMisfit
 
     reference = np.asarray(reference, dtype=float)
-    cls = HuberDataMisfit if settings.data_loss == "huber" else data_misfit.L2DataMisfit
+    cls = HuberDataMisfit if settings.data_loss == "huber" else L2DataMisfit
     kwargs = {"threshold": settings.huber_threshold} if settings.data_loss == "huber" else {}
     misfit = cls(data=observed, simulation=simulation, **kwargs)
     reg_kwargs = {

@@ -1,0 +1,583 @@
+"""One verified reader for immutable current and historical scientific runs."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, cast
+
+from mining_pipeline.core.datasets.evidence import EvidenceManifestBinding
+from mining_pipeline.core.datasets.fingerprints import sha256_json
+from mining_pipeline.core.datasets.paths import logical_path
+from mining_pipeline.core.datasets.run_artifacts import (
+    ArtifactSealError,
+    RunOutputArtifact,
+    reconcile_declared_output_artifacts,
+    require_regular_file_under,
+    sha256_file,
+)
+from mining_pipeline.core.datasets.run_records import RunStorageError, SourcePhaseBinding
+from mining_pipeline.core.execution_policy import (
+    ExecutionAuthorization,
+    ExecutionMode,
+    ExecutionPolicyBinding,
+    ExecutionPolicyError,
+    legacy_execution_mode,
+    validate_execution_policy_binding,
+)
+from mining_pipeline.engine.input_snapshot import InputHashCache, InputSnapshot
+from mining_pipeline.engine.phase_registry import PHASE_ORDER
+from mining_pipeline.engine.storage.run_storage import (
+    POLICY_BOUND_RUN_MANIFEST_FORMAT_VERSIONS,
+    RUN_LAYOUT_VERSION,
+    RUN_MANIFEST_FORMAT_VERSION,
+    SUPPORTED_RUN_MANIFEST_FORMAT_VERSIONS,
+    RunLayout,
+    validate_v3_phase_outcome_record,
+    verify_sealed_artifacts,
+)
+from mining_pipeline.strict_json import StrictJSONError, parse_json
+
+
+@dataclass
+class PhaseOutcome:
+    phase_id: str
+    name: str
+    mode: str
+    execution_mode: ExecutionMode
+    status: str
+    execution_status: str = "pending"
+    evidence_status: str = "data_gap"
+    advance_allowed: bool = False
+    ingest_failures: list[dict[str, str | None]] = field(default_factory=list)
+    outputs: list[str] = field(default_factory=list)
+    output_artifacts: list[RunOutputArtifact] = field(default_factory=list)
+    sealed_files: list[RunOutputArtifact] = field(default_factory=list)
+    #: ``qaqc_passed`` means "no QA/QC item failed" — it is True even when items are
+    #: still PENDING human completion. ``qaqc_pending`` is the companion signal: a
+    #: consumer that needs true completion must read both (passed AND not pending).
+    qaqc_passed: bool = False
+    qaqc_pending: bool = False
+    pending_human_review_or_qaqc_count: int = 0
+    gate_status: str = ""
+    gate_reason: str = ""
+    gate_overridden: bool = False
+    gate_provisional: bool = False
+    authorization_ids: list[str] = field(default_factory=list)
+    error: str = ""
+    facts: dict[str, object] = field(default_factory=dict)
+    source_record_sha256: str = ""
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "phase_id": self.phase_id,
+            "name": self.name,
+            "mode": self.mode,
+            "execution_mode": self.execution_mode.value,
+            "status": self.status,
+            "execution_status": self.execution_status,
+            "evidence_status": self.evidence_status,
+            "advance_allowed": self.advance_allowed,
+            "ingest_failures": self.ingest_failures,
+            "outputs": self.outputs,
+            "output_artifacts": [
+                artifact.model_dump(mode="json") for artifact in self.output_artifacts
+            ],
+            "sealed_files": [artifact.model_dump(mode="json") for artifact in self.sealed_files],
+            "qaqc_passed": self.qaqc_passed,
+            "qaqc_pending": self.qaqc_pending,
+            "pending_human_review_or_qaqc_count": self.pending_human_review_or_qaqc_count,
+            "gate": {
+                "status": self.gate_status,
+                "reason": self.gate_reason,
+                "overridden": self.gate_overridden,
+                "provisional": self.gate_provisional,
+            },
+            "authorization_ids": self.authorization_ids,
+            "error": self.error,
+            "facts": self.facts,
+        }
+
+
+@dataclass
+class RunManifest:
+    run_id: str
+    started_at: str
+    dry_run: bool
+    override: bool
+    selected_phases: list[str]
+    phases: list[PhaseOutcome] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    stopped_at: str = ""
+    finished_at: str = ""
+    #: Set when the run aborts during startup checks (before/at the phase loop) — records the
+    #: error so even a failed run leaves a machine-readable manifest.
+    error: str = ""
+    manifest_format_version: str = RUN_MANIFEST_FORMAT_VERSION
+    run_layout_version: str = RUN_LAYOUT_VERSION
+    execution_identity: dict[str, str] = field(default_factory=dict)
+    execution_environment: dict[str, str] = field(default_factory=dict)
+    evidence_manifests: list[EvidenceManifestBinding] = field(default_factory=list)
+    source_phases: list[SourcePhaseBinding] = field(default_factory=list)
+    input_snapshots: list[InputSnapshot] = field(default_factory=list)
+    execution_policy: ExecutionPolicyBinding | None = None
+    authorizations: list[ExecutionAuthorization] = field(default_factory=list)
+    used_authorization_ids: list[str] = field(default_factory=list)
+    workflow: dict[str, object] | None = None
+
+    def as_dict(self) -> dict[str, object]:
+        startup_failed = (
+            self.manifest_format_version == "4.0.0" and bool(self.error) and not self.phases
+        )
+        value: dict[str, object] = {
+            "manifest_format_version": self.manifest_format_version,
+            "run_layout_version": self.run_layout_version,
+            "run_id": self.run_id,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "dry_run": self.dry_run,
+            "override": self.override,
+            "selected_phases": self.selected_phases,
+            "stopped_at": self.stopped_at,
+            "error": self.error,
+            "warnings": self.warnings,
+            "execution_identity": self.execution_identity,
+            "phases": [p.as_dict() for p in self.phases],
+        }
+        if self.manifest_format_version in {"2.3.0", "3.0.0", "4.0.0"}:
+            if not self.execution_environment and not startup_failed:
+                raise ValueError("run manifest v2.3 requires an execution-environment record")
+            value["execution_environment"] = self.execution_environment
+        if self.manifest_format_version != "2.0.0":
+            value["evidence_manifests"] = [
+                item.model_dump(mode="json") for item in self.evidence_manifests
+            ]
+            value["source_phases"] = [item.model_dump(mode="json") for item in self.source_phases]
+        if self.manifest_format_version in POLICY_BOUND_RUN_MANIFEST_FORMAT_VERSIONS:
+            if self.execution_policy is None:
+                raise ValueError("policy-bound run manifest requires an execution-policy binding")
+            value["execution_policy"] = self.execution_policy.model_dump(mode="json")
+            value["authorizations"] = [item.model_dump(mode="json") for item in self.authorizations]
+            value["used_authorization_ids"] = self.used_authorization_ids
+        if self.manifest_format_version in {"3.0.0", "4.0.0"}:
+            snapshot_phases_match = tuple(item.phase_id for item in self.input_snapshots) == tuple(
+                self.selected_phases
+            )
+            if not snapshot_phases_match and not startup_failed:
+                raise ValueError("run manifest v3 requires one ordered input snapshot per phase")
+            value["input_snapshots"] = [
+                item.model_dump(mode="json") for item in self.input_snapshots
+            ]
+        if self.manifest_format_version == "4.0.0":
+            value["workflow"] = self.workflow
+        return value
+
+
+def _phase_outcome_from_dict(
+    value: dict[str, Any], *, format_version: str, dry_run: bool
+) -> PhaseOutcome:
+    if not isinstance(value.get("facts", {}), dict):
+        raise RunStorageError("phase scientific facts must be an object")
+    if format_version in {"3.0.0", "4.0.0"}:
+        try:
+            validate_v3_phase_outcome_record(value)
+        except ValueError as exc:
+            raise RunStorageError("run manifest v3 phase state is inconsistent") from exc
+    gate = value.get("gate")
+    if not isinstance(gate, dict):
+        raise RunStorageError("run manifest phase gate is malformed")
+    artifacts = value.get("output_artifacts")
+    sealed_files = value.get("sealed_files")
+    if not isinstance(artifacts, list) or not isinstance(sealed_files, list):
+        raise RunStorageError("run manifest phase artifact inventory is malformed")
+    outputs = value.get("outputs")
+    if not isinstance(outputs, list) or not all(isinstance(item, str) for item in outputs):
+        raise RunStorageError("run manifest phase output inventory is malformed")
+    raw_authorizations = value.get("authorization_ids", [])
+    if not isinstance(raw_authorizations, list) or not all(
+        isinstance(item, str) for item in raw_authorizations
+    ):
+        raise RunStorageError("run manifest phase authorization inventory is malformed")
+    raw_ingest_failures = value.get("ingest_failures", [])
+    if not isinstance(raw_ingest_failures, list) or not all(
+        isinstance(item, dict)
+        and all(isinstance(key, str) for key in item)
+        and all(field is None or isinstance(field, str) for field in item.values())
+        for item in raw_ingest_failures
+    ):
+        raise RunStorageError("run manifest phase input-failure inventory is malformed")
+    if format_version not in POLICY_BOUND_RUN_MANIFEST_FORMAT_VERSIONS and (
+        raw_authorizations or "execution_mode" in value or "authorization_ids" in value
+    ):
+        raise RunStorageError("legacy run phase cannot claim execution-policy authorization")
+    if format_version in POLICY_BOUND_RUN_MANIFEST_FORMAT_VERSIONS and tuple(
+        sorted(set(cast(list[str], raw_authorizations)))
+    ) != tuple(raw_authorizations):
+        raise RunStorageError("run manifest phase authorization inventory is inconsistent")
+    try:
+        phase_id = str(value["phase_id"])
+        execution_mode = (
+            ExecutionMode(value["execution_mode"])
+            if format_version in POLICY_BOUND_RUN_MANIFEST_FORMAT_VERSIONS
+            else legacy_execution_mode(phase_id, dry_run=dry_run)
+        )
+        return PhaseOutcome(
+            phase_id=phase_id,
+            name=str(value.get("name", f"Phase {phase_id}")),
+            mode=str(value.get("mode", "")),
+            execution_mode=execution_mode,
+            status=str(value["status"]),
+            execution_status=str(value.get("execution_status", "complete")),
+            evidence_status=str(
+                value.get(
+                    "evidence_status",
+                    "data_gap" if value.get("qaqc_pending") is True else "complete",
+                )
+            ),
+            advance_allowed=value.get("advance_allowed", gate.get("status") == "go") is True,
+            ingest_failures=cast(list[dict[str, str | None]], raw_ingest_failures),
+            outputs=cast(list[str], outputs),
+            output_artifacts=[RunOutputArtifact.model_validate(item) for item in artifacts],
+            sealed_files=[RunOutputArtifact.model_validate(item) for item in sealed_files],
+            qaqc_passed=value.get("qaqc_passed") is True,
+            qaqc_pending=value.get("qaqc_pending") is True,
+            pending_human_review_or_qaqc_count=int(
+                value.get("pending_human_review_or_qaqc_count", 0)
+            ),
+            gate_status=str(gate.get("status", "")),
+            gate_reason=str(gate.get("reason", "")),
+            gate_overridden=gate.get("overridden") is True,
+            gate_provisional=gate.get("provisional") is True,
+            authorization_ids=cast(list[str], raw_authorizations),
+            error=str(value.get("error", "")),
+            facts=dict(value.get("facts", {})),
+            source_record_sha256=sha256_json(value),
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RunStorageError("run manifest phase record is malformed") from exc
+
+
+def _parse_run_manifest(layout: RunLayout) -> RunManifest:
+    try:
+        data = parse_json(
+            require_regular_file_under(
+                layout.run_dir, layout.manifest_path, description="run manifest"
+            ).read_bytes(),
+            label="run manifest",
+        )
+    except (ArtifactSealError, OSError, UnicodeError, ValueError) as exc:
+        raise RunStorageError(f"run manifest is unreadable: {layout.manifest_path}") from exc
+    if not isinstance(data, dict):
+        raise RunStorageError("run manifest root must be an object")
+    data = cast(dict[str, Any], data)
+    format_version = data.get("manifest_format_version")
+    if format_version not in SUPPORTED_RUN_MANIFEST_FORMAT_VERSIONS:
+        raise RunStorageError("run manifest format is unsupported for resume")
+    if data.get("run_layout_version") != RUN_LAYOUT_VERSION:
+        raise RunStorageError("run manifest layout is unsupported for resume")
+    if data.get("run_id") != layout.run_id:
+        raise RunStorageError("run manifest identity does not match its directory")
+    phases = data.get("phases")
+    identity = data.get("execution_identity")
+    selected = data.get("selected_phases")
+    raw_evidence = data.get("evidence_manifests", [])
+    raw_source_phases = data.get("source_phases", [])
+    raw_policy = data.get("execution_policy")
+    raw_authorizations = data.get("authorizations", [])
+    raw_used_authorizations = data.get("used_authorization_ids", [])
+    raw_environment = data.get("execution_environment", {})
+    raw_input_snapshots = data.get("input_snapshots", [])
+    if (
+        not isinstance(phases, list)
+        or not all(isinstance(value, dict) for value in phases)
+        or not isinstance(identity, dict)
+        or not all(
+            isinstance(key, str) and isinstance(value, str) for key, value in identity.items()
+        )
+        or not isinstance(selected, list)
+        or not all(isinstance(value, str) for value in selected)
+        or not isinstance(raw_evidence, list)
+        or not isinstance(raw_source_phases, list)
+        or not isinstance(raw_authorizations, list)
+        or not isinstance(raw_used_authorizations, list)
+        or not all(isinstance(value, str) for value in raw_used_authorizations)
+        or not isinstance(raw_environment, dict)
+        or not isinstance(raw_input_snapshots, list)
+        or not all(
+            isinstance(key, str) and isinstance(value, str)
+            for key, value in raw_environment.items()
+        )
+    ):
+        raise RunStorageError("run manifest execution identity is malformed")
+    startup_failed = format_version == "4.0.0" and bool(data.get("error")) and not phases
+    if format_version in {"2.3.0", "3.0.0", "4.0.0"} and not raw_environment and not startup_failed:
+        raise RunStorageError("run manifest execution environment is missing")
+    if format_version not in {"2.3.0", "3.0.0", "4.0.0"} and raw_environment:
+        raise RunStorageError("legacy run manifest cannot claim an execution environment")
+    try:
+        manifest_evidence = [EvidenceManifestBinding.model_validate(item) for item in raw_evidence]
+        source_phases = [SourcePhaseBinding.model_validate(item) for item in raw_source_phases]
+        execution_policy = (
+            ExecutionPolicyBinding.model_validate(raw_policy)
+            if format_version in POLICY_BOUND_RUN_MANIFEST_FORMAT_VERSIONS
+            else None
+        )
+        authorizations = (
+            [ExecutionAuthorization.model_validate(item) for item in raw_authorizations]
+            if format_version in POLICY_BOUND_RUN_MANIFEST_FORMAT_VERSIONS
+            else []
+        )
+        input_snapshots = [InputSnapshot.model_validate(item) for item in raw_input_snapshots]
+    except ValueError as exc:
+        raise RunStorageError("run manifest source or evidence binding is malformed") from exc
+    source_ids = [item.phase_id for item in source_phases]
+    if source_ids != sorted(set(source_ids)):
+        raise RunStorageError("run manifest predecessor phase bindings are duplicated or unordered")
+    if format_version == "2.0.0" and (manifest_evidence or source_phases):
+        raise RunStorageError("run manifest v2.0 cannot claim source or accepted-evidence bindings")
+    if format_version not in POLICY_BOUND_RUN_MANIFEST_FORMAT_VERSIONS and (
+        raw_policy is not None or raw_authorizations or raw_used_authorizations
+    ):
+        raise RunStorageError("legacy run manifest cannot claim execution-policy authorization")
+    if format_version in {"3.0.0", "4.0.0"}:
+        if (
+            tuple(item.phase_id for item in input_snapshots) != tuple(selected)
+            and not startup_failed
+        ):
+            raise RunStorageError("run manifest input snapshots do not match phase selection")
+        expected_phase_inputs_identity = sha256_json(
+            {item.phase_id: item.snapshot_sha256 for item in input_snapshots}
+        )
+        if identity.get("phase_inputs_sha256") != expected_phase_inputs_identity and not (
+            startup_failed and "phase_inputs_sha256" not in identity
+        ):
+            raise RunStorageError("run manifest phase-input identity is inconsistent")
+    elif input_snapshots:
+        raise RunStorageError("legacy run manifest cannot claim phase input snapshots")
+    if execution_policy is not None and tuple(
+        item.phase_id for item in execution_policy.phase_modes
+    ) != tuple(selected):
+        raise RunStorageError("run manifest execution-policy phases do not match selection")
+    authorization_ids = {item.authorization_id for item in authorizations}
+    used_authorization_ids = set(raw_used_authorizations)
+    if (
+        len(authorization_ids) != len(authorizations)
+        or len(used_authorization_ids) != len(raw_used_authorizations)
+        or not used_authorization_ids <= authorization_ids
+    ):
+        raise RunStorageError(
+            "run manifest execution authorizations are duplicated or inconsistent"
+        )
+    dry_run = data.get("dry_run") is True
+    parsed_phases = [
+        _phase_outcome_from_dict(
+            value,
+            format_version=cast(str, format_version),
+            dry_run=dry_run,
+        )
+        for value in phases
+    ]
+    if execution_policy is not None:
+        policy_modes = {item.phase_id: item.execution_mode for item in execution_policy.phase_modes}
+        authorization_map = {item.authorization_id: item for item in authorizations}
+        for phase in parsed_phases:
+            if phase.execution_mode is not policy_modes.get(phase.phase_id):
+                raise RunStorageError("run phase execution mode contradicts execution policy")
+            if not set(phase.authorization_ids) <= used_authorization_ids or any(
+                phase.phase_id not in authorization_map[identity].scope_phase_ids
+                for identity in phase.authorization_ids
+            ):
+                raise RunStorageError("run phase authorization inventory is inconsistent")
+        if (
+            data.get("finished_at")
+            and not data.get("error")
+            and used_authorization_ids != authorization_ids
+        ):
+            raise RunStorageError("completed run contains an unused execution authorization")
+    return RunManifest(
+        run_id=layout.run_id,
+        started_at=str(data.get("started_at", "")),
+        dry_run=dry_run,
+        override=data.get("override") is True,
+        selected_phases=cast(list[str], selected),
+        phases=parsed_phases,
+        warnings=[str(value) for value in data.get("warnings", [])],
+        stopped_at=str(data.get("stopped_at", "")),
+        finished_at=str(data.get("finished_at", "")),
+        error=str(data.get("error", "")),
+        manifest_format_version=cast(str, format_version),
+        execution_identity=dict(identity),
+        execution_environment=cast(dict[str, str], raw_environment),
+        evidence_manifests=manifest_evidence,
+        source_phases=source_phases,
+        input_snapshots=input_snapshots,
+        execution_policy=execution_policy,
+        authorizations=authorizations,
+        used_authorization_ids=cast(list[str], raw_used_authorizations),
+        workflow=data.get("workflow"),
+    )
+
+
+def load_run_manifest(
+    layout: RunLayout,
+    *,
+    for_resume: bool = False,
+    verify: bool = True,
+    cache: InputHashCache | None = None,
+) -> RunManifest:
+    """Read one run; seals remain authoritative even if a later phase failed.
+
+    Historical runs are read-only. Their attributed decisions are preserved exactly; reading a
+    record cannot create an approval or promote a provisional result into validated evidence.
+
+    ``verify`` hashes this run's own seals. A bound predecessor is checked by the exact manifest
+    bytes and phase record it was bound to, not by re-hashing its files and its own lineage:
+    the predecessor's seal was verified when it was bound, and repeating that recursively made
+    every read cost the whole ancestry.
+    """
+    try:
+        manifest_path = require_regular_file_under(
+            layout.run_dir, layout.manifest_path, description="run manifest"
+        )
+        before = sha256_file(manifest_path)
+    except (ArtifactSealError, OSError) as exc:
+        raise RunStorageError(f"run manifest is unreadable: {layout.manifest_path}") from exc
+    manifest = _parse_run_manifest(layout)
+    if for_resume and manifest.manifest_format_version != RUN_MANIFEST_FORMAT_VERSION:
+        raise RunStorageError("historical manifests are read-only; start a new run to execute")
+    try:
+        started = datetime.fromisoformat(manifest.started_at)
+        finished = datetime.fromisoformat(manifest.finished_at) if manifest.finished_at else None
+        if started.tzinfo is None or (
+            finished is not None and (finished.tzinfo is None or finished < started)
+        ):
+            raise ValueError("timestamps must be ordered and timezone-aware")
+    except ValueError as exc:
+        raise RunStorageError("run manifest timestamps are invalid") from exc
+    selected = manifest.selected_phases
+    if any(item not in PHASE_ORDER for item in selected):
+        raise RunStorageError("run manifest contains an unknown phase")
+    if not selected or selected != sorted(set(selected), key=PHASE_ORDER.index):
+        raise RunStorageError("run manifest selection must be unique and in workflow order")
+    if [item.phase_id for item in manifest.phases] != selected[: len(manifest.phases)]:
+        raise RunStorageError("run manifest phases are not an ordered prefix of its selection")
+    startup_failed = (
+        manifest.manifest_format_version == "4.0.0" and bool(manifest.error) and not manifest.phases
+    )
+    if (
+        manifest.execution_environment
+        and manifest.execution_identity.get("environment_sha256")
+        != sha256_json(manifest.execution_environment)
+        and not (startup_failed and "environment_sha256" not in manifest.execution_identity)
+    ):
+        raise RunStorageError("run execution-environment identity is inconsistent")
+    if manifest.execution_policy is not None:
+        try:
+            validate_execution_policy_binding(
+                manifest.execution_policy, selected, dry_run=manifest.dry_run
+            )
+        except ExecutionPolicyError as exc:
+            raise RunStorageError(f"run execution-policy binding is unauthorized: {exc}") from exc
+    if (
+        manifest.manifest_format_version == "4.0.0"
+        and manifest.workflow is not None
+        and not startup_failed
+    ):
+        if not isinstance(manifest.workflow, dict) or set(manifest.workflow) != {
+            "id",
+            "spec",
+            "spec_sha256",
+        }:
+            raise RunStorageError("run workflow binding is malformed")
+        specification = manifest.workflow.get("spec")
+        if not isinstance(specification, str) or not any(
+            entry.sha256 == manifest.workflow["spec_sha256"]
+            and entry.resolved_path is not None
+            and logical_path(Path(entry.resolved_path)) == logical_path(Path(specification))
+            for snapshot in manifest.input_snapshots
+            for entry in snapshot.entries
+        ):
+            raise RunStorageError("run workflow spec identity is inconsistent")
+    for phase in manifest.phases:
+        if phase.status not in {"ok", "dry-run"}:
+            if phase.output_artifacts or phase.sealed_files or phase.outputs:
+                raise RunStorageError("failed execution cannot declare a completed seal")
+            continue
+        if phase.qaqc_pending != (phase.pending_human_review_or_qaqc_count > 0):
+            raise RunStorageError("phase QA/QC pending count is inconsistent")
+        if manifest.dry_run:
+            if phase.output_artifacts:
+                raise RunStorageError("dry runs cannot supply scientific products")
+        else:
+            try:
+                phase.output_artifacts = list(
+                    reconcile_declared_output_artifacts(
+                        phase.outputs, phase.output_artifacts, phase.sealed_files
+                    )
+                )
+            except (ArtifactSealError, ValueError) as exc:
+                raise RunStorageError("phase artifact inventory is inconsistent") from exc
+        if any(
+            tuple(Path(item.path).parts[:2]) != ("phases", phase.phase_id)
+            for item in phase.sealed_files
+        ):
+            raise RunStorageError("phase seal contains a foreign phase artifact")
+        if verify:
+            verify_sealed_artifacts(layout, phase.sealed_files, cache=cache)
+    if verify:
+        for binding in manifest.source_phases:
+            source_layout = RunLayout(layout.runs_root, binding.source_run_id)
+            try:
+                bound_manifest_sha256 = sha256_file(source_layout.manifest_path)
+            except OSError as exc:
+                raise RunStorageError("bound predecessor manifest is unreadable") from exc
+            if bound_manifest_sha256 != binding.source_manifest_sha256:
+                raise RunStorageError("bound predecessor identity changed")
+            source = load_run_manifest(source_layout, verify=False)
+            phase = next(
+                (item for item in source.phases if item.phase_id == binding.phase_id), None
+            )
+            if (
+                source.dry_run
+                or not source.finished_at
+                or phase is None
+                or phase.status != "ok"
+                or not phase.qaqc_passed
+            ):
+                raise RunStorageError("bound predecessor is not completed scientific evidence")
+            if (
+                sha256_file(source_layout.manifest_path) != binding.source_manifest_sha256
+                or phase.source_record_sha256 != binding.source_phase_sha256
+            ):
+                raise RunStorageError("bound predecessor identity changed")
+    if sha256_file(layout.manifest_path) != before:
+        raise RunStorageError("run manifest changed during verification")
+    return manifest
+
+
+def run_consumers(runs_root: Path, run_id: str) -> tuple[str, ...]:
+    """Runs whose recorded predecessor bindings name ``run_id``.
+
+    A binding pins the source manifest's exact bytes, so rewriting a bound run invalidates every
+    consumer. The scan reads the bindings directly rather than through the verifying reader: a
+    consumer whose own seal has drifted still names this run, and must still protect it.
+    """
+
+    root = Path(runs_root)
+    if not root.is_dir():
+        return ()
+    consumers: list[str] = []
+    for manifest_path in sorted(root.glob("*/run_manifest.json")):
+        if manifest_path.parent.name == run_id:
+            continue
+        try:
+            data = parse_json(manifest_path.read_bytes(), label="run manifest")
+        except (OSError, StrictJSONError):
+            continue
+        bindings = data.get("source_phases") if isinstance(data, dict) else None
+        if isinstance(bindings, list) and any(
+            isinstance(item, dict) and item.get("source_run_id") == run_id for item in bindings
+        ):
+            consumers.append(manifest_path.parent.name)
+    return tuple(consumers)

@@ -5,28 +5,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from mining_pipeline.core.ip.iris_binary import (
-    _EXTRA1 as _EXTRA1,
-)
-from mining_pipeline.core.ip.iris_binary import (
-    _EXTRA2 as _EXTRA2,
-)
-from mining_pipeline.core.ip.iris_binary import (
-    _EXTRA3 as _EXTRA3,
-)
-from mining_pipeline.core.ip.iris_binary import (
-    _HEADER as _HEADER,
-)
-from mining_pipeline.core.ip.iris_binary import (
-    _RECORD as _RECORD,
-)
-from mining_pipeline.core.ip.iris_binary import (
-    REMOTE_M as REMOTE_M,
-)
-from mining_pipeline.core.ip.iris_binary import (
-    _read_elrec_bin as _read_elrec_bin,
-)
-
 
 def read_elrec_bin(
     path: Path, *, cache_root: Path | None = None, preserve_provenance: bool = False

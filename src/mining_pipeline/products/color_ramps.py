@@ -1,82 +1,344 @@
-"""The pipeline's colour standard: one ramp per kind of quantity, shared by every product.
+"""Versioned NETGROUP quantitative colour policy shared by all delivery renderers.
 
-Rasters are coloured by what they mean, not by which phase drew them:
+Sequential cividis and cyclic twilight come from Matplotlib's published perceptual
+palettes. Signed fields use Moreland's coolwarm diverging palette, with a light neutral
+centre at physical zero. No numerical observations are transformed by these display rules.
 
-* ``spectral`` - any unsigned low-to-high quantity: total magnetic intensity and its
-  derivatives, analytic signal, prospectivity scores, evidence breadth, element concentrations,
-  alteration ratios, slope, canopy height. This is the classic geophysics rainbow - the default
-  magnetics colour table in Geosoft Oasis montaj, and the convention on Geoscience Australia and
-  USGS survey sheets: cold blues for the lows, green and yellow through the middle, red for the
-  highs, and magenta reserved for the peaks beyond red. A rainbow spends more distinguishable
-  hues across the range than a one- or two-hue ramp, so a weak anomaly and a strong one can both
-  be read from the same sheet, and blue-to-red matches how people already read low and high.
-* ``diverging`` - signed quantities with a meaningful zero: residuals, reduced-to-pole fields,
-  tilt and vertical derivatives. White at zero, so a hollow and a rise are told apart.
-* ``terrain`` - elevation, in hypsometric tints.
-* ``aspect`` - compass direction, on a hue wheel whose ends meet.
-* Shaded relief and single-band imagery stay greyscale (``qgis_project.gray_style``).
-
-A ramp is a tuple of ``(position, "#rrggbb")`` stops over 0-1. QGIS interpolates the same stops
-in its raster shader, the PDF renderers sample them through :func:`sample` and :func:`lut`, so a
-value printed on paper and a pixel hovered in QGIS agree, on every licence.
+The historical ``spectral`` identifier remains a compatibility alias for cividis; the
+former rainbow is retired. Categorical geological and age legends remain separate.
 """
 
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
+from functools import lru_cache
+from typing import Literal
+
+import matplotlib
+import numpy as np
 
 RGB = tuple[float, float, float]
 Stop = tuple[float, str]
 
-RAMPS: dict[str, tuple[Stop, ...]] = {
-    # The geophysics rainbow. Eight equally spaced stops: indigo, blue, teal, green, yellow,
-    # orange, red, magenta. Where a stretch is fixed (a 0-100 score) the top seventh is the
-    # magenta "beyond red" band; where it is data-driven (a 2-98 percentile TMI stretch) the
-    # peaks above the stretch clip into it.
-    "spectral": (
-        (0.0, "#210d70"),
-        (1 / 7, "#1c5cc2"),
-        (2 / 7, "#29adb8"),
-        (3 / 7, "#5ccc59"),
-        (4 / 7, "#d9e033"),
-        (5 / 7, "#f58c1c"),
-        (6 / 7, "#d92121"),
-        (1.0, "#b826a1"),
-    ),
-    # Signed values - white at zero, deep blue and deep red at the symmetric limits.
-    "diverging": (
-        (0.0, "#053061"),
-        (0.25, "#6ba1d9"),
-        (0.5, "#f5f5f5"),
-        (0.75, "#e6856b"),
-        (1.0, "#66001f"),
-    ),
-    # Low ground green through dry tan to bare rock and ridge.
-    "terrain": (
-        (0.0, "#1a4f2a"),
-        (0.3, "#7fa653"),
-        (0.55, "#d8c98a"),
-        (0.8, "#9c6b3f"),
-        (1.0, "#f2efe9"),
-    ),
-    # Compass direction: the ends must meet, or north reads as two different colours.
-    "aspect": (
-        (0.0, "#e41a1c"),
-        (0.25, "#a6d854"),
-        (0.5, "#1fbfc3"),
-        (0.75, "#3b6fd4"),
-        (1.0, "#e41a1c"),
-    ),
+STYLE_VERSION = "2.0.0"
+PALETTE_VERSION = f"matplotlib-{matplotlib.__version__}"
+PALETTE_NAMES = {
+    "sequential": "cividis",
+    "spectral": "cividis",
+    "diverging": "coolwarm",
+    "terrain": "cividis",
+    "aspect": "twilight",
+    "gray": "gray",
 }
+PALETTE_REFERENCE = "https://matplotlib.org/stable/users/explain/colors/colormaps.html"
+DIVERGING_REFERENCE = "https://www.kennethmoreland.com/color-maps/"
 
-#: Which ramp a kind of quantity takes. Callers that know their quantity's role can look the
-#: ramp name up here instead of naming it.
-ROLES: dict[str, str] = {
+
+def _published_ramp(name: str) -> tuple[Stop, ...]:
+    positions = np.linspace(0.0, 1.0, 257)
+    colours = matplotlib.colormaps[name].resampled(257)(positions)[:, :3]
+    encoded = ["#" + "".join(f"{round(channel * 255):02x}" for channel in row) for row in colours]
+    if name == "twilight":
+        encoded[-1] = encoded[0]
+    return tuple(
+        (float(position), colour) for position, colour in zip(positions, encoded, strict=True)
+    )
+
+
+RAMPS = {role: _published_ramp(name) for role, name in PALETTE_NAMES.items()}
+ROLES = {
     "magnitude": "spectral",
     "signed": "diverging",
     "elevation": "terrain",
     "direction": "aspect",
+    "intensity": "gray",
 }
+
+
+#: The percentiles every data-driven display stretch spans.
+STRETCH_PERCENTILES = (2.0, 98.0)
+
+
+@dataclass(frozen=True)
+class QuantityStyle:
+    quantity: str
+    ramp: str
+    normalization: Literal["linear", "symmetric", "log", "cyclic"]
+    unit: str = "unrecorded"
+
+    def __post_init__(self):
+        if not self.quantity or not self.unit or self.ramp not in RAMPS:
+            raise ValueError("quantity, unit and a registered palette are required")
+        if self.normalization not in {"linear", "symmetric", "log", "cyclic"}:
+            raise ValueError("unsupported colour normalization")
+        if self.normalization == "symmetric" and self.ramp != "diverging":
+            raise ValueError("signed zero-centred quantities require a diverging palette")
+
+
+_SIGNED = frozenset(
+    {
+        "signed",
+        "magnetic_residual",
+        "residual_magnetic_field",
+        "residual_magnetic_intensity",
+        "total_field_anomaly",
+        "residual",
+        "residual_nt",
+        "dc_normalised_residual",
+        "ip_normalised_residual",
+        "magnetic_anomaly",
+        "tmi_anomaly",
+        "rtp",
+        "rtp_anomaly",
+        "first_vertical_derivative",
+        "vertical_derivative",
+        "1vd",
+        "tilt",
+        "tilt_derivative",
+        "mvi_x",
+        "mvi_y",
+        "mvi_z",
+        "profile_curvature",
+        "plan_curvature",
+        "curvature",
+    }
+)
+_LOG = frozenset(
+    {
+        "resistivity",
+        "conductivity",
+        "electrical_resistivity",
+        "electrical_conductivity",
+        "resistivity_ohm_m",
+        "rho_a_ohm_m",
+        "rho_a_predicted_ohm_m",
+        "conductivity_s_m",
+    }
+)
+
+
+def quantity_style(
+    quantity: str, *, unit: str = "unrecorded", signed: bool | None = None
+) -> QuantityStyle:
+    key = quantity.strip().casefold().replace(" ", "_")
+    if signed is True or signed is None and key in _SIGNED:
+        return QuantityStyle(quantity, "diverging", "symmetric", unit)
+    if key in _LOG:
+        return QuantityStyle(quantity, "sequential", "log", unit)
+    if key in {"aspect", "aspect_angle", "direction"}:
+        return QuantityStyle(quantity, "aspect", "cyclic", unit)
+    if key in {"hillshade", "hillshade_intensity", "intensity"}:
+        return QuantityStyle(quantity, "gray", "linear", unit)
+    return QuantityStyle(
+        quantity,
+        "terrain" if key in {"elevation", "dem", "dsm", "dtm"} else "sequential",
+        "linear",
+        unit,
+    )
+
+
+@dataclass(frozen=True)
+class ColorScale:
+    style: QuantityStyle
+    minimum: float
+    maximum: float
+    source_minimum: float | None
+    source_maximum: float | None
+    limits_basis: str
+    finite_count: int
+    masked_count: int
+    nonpositive_count: int = 0
+
+    def __post_init__(self):
+        if (
+            not math.isfinite(self.minimum)
+            or not math.isfinite(self.maximum)
+            or self.maximum <= self.minimum
+        ):
+            raise ValueError("colour scale needs increasing finite limits")
+        if self.normalization == "log" and self.minimum <= 0:
+            raise ValueError("logarithmic colour limits must be positive")
+        if self.normalization == "symmetric" and self.minimum != -self.maximum:
+            raise ValueError("signed comparison limits must be symmetric about zero")
+        if min(self.finite_count, self.masked_count, self.nonpositive_count) < 0:
+            raise ValueError("colour scale counts cannot be negative")
+
+    @property
+    def normalization(self):
+        return self.style.normalization
+
+    @property
+    def palette(self):
+        return self.style.ramp
+
+    @property
+    def unit(self):
+        return self.style.unit
+
+    @property
+    def quantity(self):
+        return self.style.quantity
+
+    def as_dict(self) -> dict:
+        return {
+            "version": STYLE_VERSION,
+            "quantity": self.quantity,
+            "unit": self.unit,
+            "palette": self.palette,
+            "palette_name": PALETTE_NAMES[self.palette],
+            "palette_version": PALETTE_VERSION,
+            "palette_reference": DIVERGING_REFERENCE
+            if self.palette == "diverging"
+            else PALETTE_REFERENCE,
+            "normalization": self.normalization,
+            "minimum": self.minimum,
+            "maximum": self.maximum,
+            "center": 0.0 if self.normalization == "symmetric" else None,
+            "source_minimum": self.source_minimum,
+            "source_maximum": self.source_maximum,
+            "limits_basis": self.limits_basis,
+            "finite_count": self.finite_count,
+            "masked_count": self.masked_count,
+            "nonpositive_count": self.nonpositive_count,
+            "statistics_scope": "values supplied for this display scale; not total dataset population",
+            "nodata": "transparent; distinct from physical zero",
+            "nonpositive_policy": "transparent display exclusion; physical values retained"
+            if self.normalization == "log"
+            else "preserved",
+            "palette_stops": [[position, colour] for position, colour in stops(self.palette)],
+        }
+
+
+def color_scale_from_dict(record: dict) -> ColorScale:
+    if record.get("version") != STYLE_VERSION or record.get("palette_version") != PALETTE_VERSION:
+        raise ValueError(
+            "colour policy or palette version differs; regenerate delivery from unchanged scientific results"
+        )
+    style = QuantityStyle(
+        record["quantity"], record["palette"], record["normalization"], record["unit"]
+    )
+    result = ColorScale(
+        style,
+        record["minimum"],
+        record["maximum"],
+        record.get("source_minimum"),
+        record.get("source_maximum"),
+        record["limits_basis"],
+        record["finite_count"],
+        record["masked_count"],
+        record.get("nonpositive_count", 0),
+    )
+    if record != result.as_dict():
+        raise ValueError("colour scale metadata differs from its declared palette or normalization")
+    return result
+
+
+def resolve_scale(
+    style: QuantityStyle, values, *, comparison_values=(), limits: tuple[float, float] | None = None
+) -> ColorScale:
+    arrays = [
+        np.ma.masked_invalid(np.ma.asarray(item, dtype=float)).ravel()
+        for item in (values, *comparison_values)
+    ]
+    finite = np.concatenate([item.compressed() for item in arrays])
+    masked = sum(item.size - item.count() for item in arrays)
+    nonpositive = int(np.count_nonzero(finite <= 0)) if style.normalization == "log" else 0
+    valid = finite[finite > 0] if style.normalization == "log" else finite
+    if limits is not None:
+        low, high = map(float, limits)
+        basis = "explicit common physical limits; outside values saturate"
+    elif style.normalization == "cyclic":
+        low, high = (
+            (0.0, 2 * math.pi) if style.unit in {"rad", "radian", "radians"} else (0.0, 360.0)
+        )
+        basis = "one complete orientation cycle"
+    elif not valid.size:
+        low, high = (
+            (-1.0, 1.0)
+            if style.normalization == "symmetric"
+            else (1.0, 10.0)
+            if style.normalization == "log"
+            else (0.0, 1.0)
+        )
+        basis = "empty valid support; placeholder limits only"
+    else:
+        low, high = stretch_limits(
+            valid, "signed" if style.normalization == "symmetric" else "magnitude"
+        )
+        basis = (
+            "shared finite-data 2nd–98th percentiles; outside values saturate"
+            if comparison_values
+            else "finite-data 2nd–98th percentiles; outside values saturate"
+        )
+    return ColorScale(
+        style,
+        low,
+        high,
+        float(valid.min()) if valid.size else None,
+        float(valid.max()) if valid.size else None,
+        basis,
+        int(valid.size),
+        int(masked),
+        nonpositive,
+    )
+
+
+def normalize(values, scale: ColorScale):
+    array = np.ma.masked_invalid(np.ma.asarray(values, dtype=float))
+    if scale.normalization == "log":
+        array = np.ma.masked_less_equal(array, 0)
+        normalized = (np.ma.log10(array) - math.log10(scale.minimum)) / (
+            math.log10(scale.maximum) - math.log10(scale.minimum)
+        )
+    elif scale.normalization == "cyclic":
+        if scale.quantity.strip().casefold() in {"aspect", "aspect_angle"}:
+            array = np.ma.masked_equal(array, -1)
+        normalized = np.ma.mod(array - scale.minimum, scale.maximum - scale.minimum) / (
+            scale.maximum - scale.minimum
+        )
+    else:
+        normalized = (array - scale.minimum) / (scale.maximum - scale.minimum)
+    return np.ma.clip(normalized, 0.0, 1.0)
+
+
+def colourize(values, scale: ColorScale):
+    positions = normalize(values, scale)
+    indices = np.round(positions.filled(0) * 256).astype(int)
+    rgb = lut(scale.palette, 257)[indices]
+    alpha = np.where(np.ma.getmaskarray(positions), 0, 255).astype(np.uint8)
+    return np.concatenate((rgb, alpha[..., None]), axis=-1)
+
+
+def stretch_limits(values, role: str = "magnitude") -> tuple[float, float]:
+    """Display limits for ``values`` drawn with the ramp :data:`ROLES` gives ``role``.
+
+    Every role spans the 2nd-98th percentiles of the finite values, so a spike at a block seam or
+    an interpolation overshoot cannot squeeze the real range into a couple of colours. A
+    ``signed`` quantity then widens that span symmetrically about zero, out to the larger of the
+    two percentile magnitudes: zero lands on the diverging ramp's neutral centre, a rise and a
+    hollow of equal size get equally strong colours, and the limits always contain the span a
+    magnitude stretch of the same values would show.
+
+    With no finite value the limits are (0, 1), or (-1, 1) when signed. A span that collapses to
+    a point (a flat field) is widened by a millionth of its value, or of one at zero, because a
+    ramp needs a range to spread over.
+    """
+
+    import numpy as np
+
+    array = np.ma.masked_invalid(np.ma.asarray(values, dtype=float))
+    finite = array.compressed()
+    signed = role == "signed"
+    if not finite.size:
+        return (-1.0, 1.0) if signed else (0.0, 1.0)
+    low, high = (float(value) for value in np.percentile(finite, STRETCH_PERCENTILES))
+    if signed:
+        bound = max(abs(low), abs(high)) or 1.0
+        return -bound, bound
+    if high <= low:
+        high = low + (abs(low) or 1.0) * 1e-6
+    return low, high
 
 
 def hex_to_rgb(colour: str) -> RGB:
@@ -88,10 +350,6 @@ def hex_to_rgb(colour: str) -> RGB:
         int(value[2:4], 16) / 255.0,
         int(value[4:6], 16) / 255.0,
     )
-
-
-def rgb_to_hex(colour: RGB) -> str:
-    return "#" + "".join(f"{round(max(0.0, min(1.0, channel)) * 255):02x}" for channel in colour)
 
 
 def stops(ramp: str | tuple[Stop, ...]) -> tuple[Stop, ...]:
@@ -119,6 +377,7 @@ def sample(ramp: str | tuple[Stop, ...], position: float) -> RGB:
     return hex_to_rgb(table[-1][1])
 
 
+@lru_cache(maxsize=64)
 def sample_colours(ramp: str | tuple[Stop, ...], count: int) -> tuple[RGB, ...]:
     """``count`` evenly spaced samples, for legends that draw the ramp as a bar of segments."""
 

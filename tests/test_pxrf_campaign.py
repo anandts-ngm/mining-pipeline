@@ -12,9 +12,9 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pytest
-from pypdf import PdfReader
 from typer.testing import CliRunner
 
+from mining_pipeline.cli import app
 from mining_pipeline.core.geochemistry.pxrf_campaign import load_spec, process_campaign
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import (
     CampaignSpec,
@@ -24,48 +24,7 @@ from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import (
 )
 from mining_pipeline.phases.phase06_recon_pxrf import Phase06ReconPXRF
 from mining_pipeline.products.pxrf import scene_overlays, write_delivery
-from mining_pipeline.pxrf_cli import pxrf_app
-
-
-def export(path, *, values=(10, 30, 0, 200, 5), ids=("A", "A", "B", "502d", "21f")):
-    count = len(values)
-    frame = pd.DataFrame(
-        {
-            "Instrument Serial Num": [801119] * count,
-            "Reading #": range(1, count + 1),
-            "Date": ["2026-09-01"] * count,
-            "Time": ["11:00:00"] * count,
-            "Units": ["PPM"] * count,
-            "Sample ID": ids,
-            "Cu Concentration": values,
-            "Cu Error1s": [1.0] * count,
-            "Easting_UTM49N": [600000.0] * count,
-            "Northing_UTM49N": [5400000.0] * count,
-        }
-    )
-    frame.to_excel(path, index=False)
-    return frame
-
-
-def spec_for(tmp_path, *, sources=None, **population):
-    if sources is None:
-        export(tmp_path / "vanta.xlsx")
-        sources = (Source(id="main", path=Path("vanta.xlsx")),)
-    return CampaignSpec(
-        name="Test campaign",
-        epsg=32649,
-        input_root=tmp_path,
-        elements=("Cu",),
-        populations=(
-            Population(
-                id="area",
-                name="Area",
-                sources=sources,
-                control_codes={"21f": "blank", "502d": "crm"},
-                **population,
-            ),
-        ),
-    )
+from tests.helpers.pxrf_campaign import export, spec_for
 
 
 def test_sample_means_exclude_controls_and_nondetect_values(tmp_path):
@@ -193,26 +152,46 @@ def test_products_keep_nondetects_and_all_qa_rows(tmp_path):
     assert item["attributes"]["Au_raw"] == "<LOD"
     assert item["attributes"]["Au_ppm"] is None
     json.dumps(scene_overlays(data), allow_nan=False)
-    assert len(PdfReader(output / "pXRF_Report.pdf").pages) >= 3
+    assert not (output / "pXRF_Report.pdf").exists()
     chemistry = json.loads((output / "pXRF_Geochemistry_Specs.json").read_text())[0]
     assert chemistry["elements"]["Cu"]["pxrf_raw"] == "Cu_raw"
     assert not Path(chemistry["path"]).is_absolute()
 
 
-def test_cli_and_phase06_execute_the_same_campaign_without_qfield(tmp_path):
+def test_cli_and_phase06_execute_the_same_campaign_without_qfield(tmp_path, project):
     spec = spec_for(tmp_path)
     path = tmp_path / "campaign.json"
     path.write_text(spec.model_dump_json(), encoding="utf8")
+    config, _register, work = project
+    config_path = work / "config/areas/buduunkhad.json"
+    document = json.loads(config_path.read_text(encoding="utf8"))
+    document["crs"]["target_epsg"] = 32649
+    document["crs"]["target_name"] = "WGS 84 / UTM Zone 49N"
+    config_path.write_text(json.dumps(document), encoding="utf8")
+    invocation = tmp_path / "operation.json"
+    invocation.write_text(json.dumps({"source_spec": str(path)}), encoding="utf8")
     result = CliRunner().invoke(
-        pxrf_app, ["process", "--spec", str(path), "--output", str(tmp_path / "cli")]
+        app,
+        [
+            "run",
+            "--config",
+            str(config_path),
+            "--workflow",
+            "pxrf.process",
+            "--spec",
+            str(invocation),
+            "--run-id",
+            "pxrf-test",
+        ],
     )
+    cli_directory = config.runs_root / "pxrf-test/phases/06/scientific"
+
     assert result.exit_code == 0, result.output
     config = SimpleNamespace(
         paths=SimpleNamespace(phase06_pxrf_campaign=path, phase06_pxrf_input_root=tmp_path),
         _resolve=lambda value: value,
         target_epsg=32649,
         phase06_capture_root=None,
-        phase06_pxrf_roots=(),
         data_prefix="TEST",
         register_prefix="TEST",
         project=SimpleNamespace(name="Test", project_code="TEST", license_code="TEST"),
@@ -222,14 +201,12 @@ def test_cli_and_phase06_execute_the_same_campaign_without_qfield(tmp_path):
     ctx = SimpleNamespace(config=config, dry_run=False, phase_dir=lambda _: root, run_id="test")
     phase = Phase06ReconPXRF()
     phase.run(cast(Any, ctx))
-    direct = pd.read_csv(tmp_path / "cli/pXRF_samples.csv")
+    direct = pd.read_csv(cli_directory / "pXRF_samples.csv")
     routed = pd.read_csv(root / "03_pXRF_VantaM_Primary/pXRF_samples.csv")
     pd.testing.assert_frame_equal(direct, routed)
     assert phase._control_counts["blank"] == 1
-    from docx import Document
-
-    report = Document(root / "07_Recon_Report/TEST_Recon_Mapping_Report_v01.docx")
-    assert "No usable background threshold" in " ".join(p.text for p in report.paragraphs)
+    assert not list(root.rglob("*.docx"))
+    assert phase._control_counts["blank"] == 1
 
 
 def test_relative_input_root_resolves_from_campaign_location(tmp_path):
@@ -330,3 +307,29 @@ def test_native_scale_is_checked_against_configured_reference(tmp_path):
     reference.to_csv(tmp_path / "reference.csv", index=False)
     with pytest.raises(ValueError, match="reference concentrations disagree"):
         process_campaign(spec)
+
+
+def test_phase06_campaign_note_names_only_delivered_files(tmp_path):
+    import re
+
+    spec = spec_for(tmp_path)
+    path = tmp_path / "campaign.json"
+    path.write_text(spec.model_dump_json(), encoding="utf8")
+    config = SimpleNamespace(
+        paths=SimpleNamespace(phase06_pxrf_campaign=path, phase06_pxrf_input_root=tmp_path),
+        _resolve=lambda value: value,
+        target_epsg=32649,
+        phase06_capture_root=None,
+        data_prefix="TEST",
+        register_prefix="TEST",
+        project=SimpleNamespace(name="Test", project_code="TEST", license_code="TEST"),
+        crs=SimpleNamespace(target_authority="EPSG:32649"),
+    )
+    root = tmp_path / "phase06"
+    ctx = SimpleNamespace(config=config, dry_run=False, phase_dir=lambda _: root, run_id="test")
+    phase = Phase06ReconPXRF()
+    phase.run(cast(Any, ctx))
+    note = next(item for item in phase._notes if "Configured pXRF campaign" in item)
+    named = re.findall(r"[\w./-]+\.(?:pdf|docx|xlsx|json|csv)", note)
+    assert named
+    assert all((root / name).is_file() for name in named), named

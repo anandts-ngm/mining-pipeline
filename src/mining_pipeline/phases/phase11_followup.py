@@ -6,23 +6,30 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from mining_pipeline.core import ip_survey, magnetics
 from mining_pipeline.core.datasets.ingestion import IngestFailure
 from mining_pipeline.core.drilling import historical_workings
 from mining_pipeline.core.interpretation import followup_planning, processed_geophysics
+from mining_pipeline.core.interpretation.magnetic_followup import FollowupProposal
+from mining_pipeline.core.ip import survey as ip_survey
 from mining_pipeline.core.magnetics import processing as magnetic_processing
-from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
+from mining_pipeline.core.qaqc import Decision, QAQCReport
 from mining_pipeline.core.spatial import decision_boundary, vector_io
 from mining_pipeline.core.terrain import drone_survey
-from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
+from mining_pipeline.engine.workflows import magnetics
+from mining_pipeline.engine.workflows.magnetic_followup import run_followup
+from mining_pipeline.phases.base import (
+    DRONE_DTM_LAYER,
+    Phase,
+    PhaseResult,
+    RequiredProduct,
+    RunContext,
+    drone_dtm_layer,
+)
 from mining_pipeline.products import (
-    followup_report,
     followup_tables,
-    magnetic_atlas,
     magnetic_followup,
-    pdf_map,
+    magnetic_maps,
     qgis_project,
-    report_docx,
 )
 
 if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
@@ -40,28 +47,11 @@ class Phase11Followup(Phase):
     mode = "orchestrate"
     consumes_raw_archive = False
     input_numbers: list[int] = []
-    software = "QGIS, trench/geophysics/drilling planning templates"
-    output_summary = (
-        "Proposed trenches, IP/magnetic survey lines, infill soil grid, candidate scout "
-        "collars with rationale, readiness matrix, budget quantities and the follow-up work plan"
-    )
-    custom_subfolders = [
-        "00_QGIS_Master",
-        "01_Trench_Planning",
-        "02_Geophysics",
-        "03_Infill_Soil",
-        "04_Scout_Drilling",
-        "05_HSE_Environment",
-        "06_Budget_Permit_Schedule",
-        "07_Readiness_Decision",
-        "08_Work_Plan",
-    ]
     required_products = (
-        RequiredProduct("Follow-up work plan", "08_Work_Plan/*.pdf"),
         RequiredProduct("Proposed trench locations", "01_Trench_Planning/*.gpkg"),
         RequiredProduct("Proposed geophysics lines", "02_Geophysics/*.gpkg"),
-        RequiredProduct("Scout drilling proposal", "04_Scout_Drilling/*Proposal*.docx"),
         RequiredProduct("Drill collar table", "04_Scout_Drilling/*Collar_Table*.xlsx"),
+        RequiredProduct("Work quantities", "07_Readiness_Decision/Work_Quantities.csv"),
         RequiredProduct("Execution-planning QGIS project", "00_QGIS_Master/*.qgz"),
     )
     gate_condition = (
@@ -70,15 +60,9 @@ class Phase11Followup(Phase):
         "reserved; the readiness matrix leaves unexecuted prerequisites PENDING so no target "
         "reads DRILL_READY before trenching, geophysics, access, HSE, permits and budget close."
     )
-    non_overridable_qaqc_items = frozenset(
-        {"Licence boundary containment", "Decision area containment"}
-    )
 
     def __init__(self) -> None:
-        self._notes: list[str] = []
-        self._gaps: list[str] = []
-        self._ingest_failures: list[IngestFailure] = []
-        self._sources: list[dict[str, str]] = []
+        super().__init__()
         self._targets: gpd.GeoDataFrame | None = None
         self._trenches: gpd.GeoDataFrame | None = None
         self._ip_lines: gpd.GeoDataFrame | None = None
@@ -91,23 +75,14 @@ class Phase11Followup(Phase):
         self._decision_boundary: gpd.GeoDataFrame | None = None
         self._decision_union = None
         self._magnetic_campaign = None
-        self._magnetic_proposal: magnetic_followup.FollowupProposal | None = None
+        self._magnetic_proposal: FollowupProposal | None = None
         self._ddip_support: processed_geophysics.DdipSupportResult | None = None
         self._ip_support: ip_survey.IpLineSupport | None = None
 
-    def ingest_failures(self) -> tuple[IngestFailure, ...]:
-        return tuple(self._ingest_failures)
-
     # -- run ------------------------------------------------------------------------------
 
-    def run(self, ctx: RunContext) -> PhaseResult:
-        result = PhaseResult(self.id, status="dry-run" if ctx.dry_run else "ok")
+    def execute(self, ctx: RunContext, result: PhaseResult) -> None:
         root = ctx.phase_dir(self.id)
-        if ctx.dry_run:
-            self._notes.append("dry run: no predecessor product was opened.")
-            result.add_output(self._write_work_plan_report(ctx, root))
-            result.log("dry-run Phase 11 paths and report shape created")
-            return result
 
         targets = self._read_final_targets(ctx)
         corridors = self._read_layer(
@@ -309,14 +284,14 @@ class Phase11Followup(Phase):
                 self._gaps.extend(
                     gap for gap in historical_sources.diagnostics if gap not in self._gaps
                 )
-                self._magnetic_proposal, proposal_outputs = magnetic_followup.run_followup(
+                self._magnetic_proposal, proposal_outputs = run_followup(
                     self._magnetic_campaign.output_dir,
                     boundary=boundary,
                     decision_boundary=self._decision_boundary,
                     epsg=ctx.config.target_epsg,
                     project_name=ctx.config.project.name,
                     dem_path=dem_path,
-                    context=magnetic_atlas.resolve_atlas_context_for_config(
+                    context=magnetic_maps.resolve_atlas_context_for_config(
                         ctx.config, ctx.register
                     ),
                     link_external_context=False,
@@ -349,16 +324,11 @@ class Phase11Followup(Phase):
             result.add_output(path)
         for path in self._write_drilling_package(ctx, root):
             result.add_output(path)
-        result.add_output(self._write_hse_package(ctx, root))
         assert self._quantities is not None and self._readiness is not None
-        result.add_output(
-            followup_tables.write_budget_schedule(
-                root
-                / "06_Budget_Permit_Schedule"
-                / f"{ctx.config.register_prefix}_Budget_Permit_Schedule.xlsx",
-                self._quantities,
-            )
-        )
+        quantity_path = root / "07_Readiness_Decision" / "Work_Quantities.csv"
+        quantity_path.parent.mkdir(parents=True, exist_ok=True)
+        self._quantities.to_csv(quantity_path, index=False)
+        result.add_output(quantity_path)
         result.add_output(
             followup_tables.write_readiness(
                 root
@@ -367,10 +337,23 @@ class Phase11Followup(Phase):
                 self._readiness,
             )
         )
-        result.add_output(self._write_work_plan_map(ctx, root, targets, boundary))
         result.add_output(self._write_qgis_project(ctx, root))
-        result.add_output(self._write_work_plan_report(ctx, root))
-        return result
+        result.facts.update(
+            {
+                "work_quantities": self._quantities.to_dict(orient="records"),
+                "readiness_counts": {
+                    str(key): int(value)
+                    for key, value in self._readiness["drill_readiness"].value_counts().items()
+                },
+                "sources": list(self._sources),
+                "gaps": list(dict.fromkeys(self._gaps)),
+                "notes": list(self._notes),
+                "limitations": [
+                    "Every trench, survey and collar is proposed. Unverified calibration, geometry, field, access, environmental, permit and cost prerequisites remain explicit; no computational result is operational approval.",
+                    "Trench sampling assumes continuous logging, channel samples and structural measurements; these are design assumptions, not acquired observations.",
+                ],
+            }
+        )
 
     def _write_qgis_project(self, ctx: RunContext, root: Path) -> Path:
         path = (
@@ -422,19 +405,8 @@ class Phase11Followup(Phase):
         terrain = self._phase10_terrain(ctx)
         terrain_name = None
         if terrain is not None:
-            minimum, maximum = drone_survey.display_range(terrain)
-            terrain_name = "Drone DTM"
-            layers.insert(
-                0,
-                qgis_project.QgzLayer(
-                    terrain_name,
-                    os.path.relpath(terrain, path.parent).replace("\\", "/"),
-                    "Raster",
-                    provider="gdal",
-                    raster_style=qgis_project.pseudocolor_style(minimum, maximum, ramp="terrain"),
-                    group="Terrain and 3D",
-                ),
-            )
+            terrain_name = DRONE_DTM_LAYER
+            layers.insert(0, drone_dtm_layer(path, terrain))
         return qgis_project.write_layered_qgz(
             path,
             epsg=ctx.config.target_epsg,
@@ -452,7 +424,7 @@ class Phase11Followup(Phase):
         if project is None:
             return None
         for layer in qgis_project.read_qgz_layers(project):
-            if layer["name"] != "Drone DTM":
+            if layer["name"] != DRONE_DTM_LAYER:
                 continue
             source = layer["datasource"].partition("|")[0]
             candidate = Path(source)
@@ -516,7 +488,7 @@ class Phase11Followup(Phase):
         assert self._decision_boundary is not None
         path = (
             root
-            / "08_Work_Plan"
+            / "08_Planning_Boundaries"
             / ctx.data_name(
                 "Planning_Boundaries", crs_or_param=f"EPSG{ctx.config.target_epsg}", ext="gpkg"
             )
@@ -549,45 +521,6 @@ class Phase11Followup(Phase):
         outputs = [register]
         if len(trenches):
             outputs.append(path)
-            sheets = tuple(
-                report_docx.Section(
-                    f"{trench.trench_id} - {trench.target_id}",
-                    (
-                        report_docx.Table(
-                            header=("Field", "Value"),
-                            rows=(
-                                ("Purpose", str(trench.reason_for_trench)),
-                                (
-                                    "Length / azimuth",
-                                    f"{trench.length_m:.0f} m / "
-                                    f"{trench.azimuth_deg:.0f} deg (trend "
-                                    f"{trench.trend_azimuth_deg:.0f} deg, crossing 90 deg)",
-                                ),
-                                ("Expected mineralization", str(trench.expected_mineralization)),
-                                (
-                                    "Sampling plan",
-                                    "continuous logging; channel samples; structural measurements",
-                                ),
-                                ("Access / slope / HSE", followup_planning.UNVERIFIED),
-                                ("Rehabilitation", followup_planning.REHABILITATION),
-                                ("Approval", followup_planning.PENDING_APPROVAL),
-                            ),
-                        ),
-                    ),
-                )
-                for trench in trenches.itertuples()
-            )
-            report = report_docx.Report(
-                title="Phase 11 Trench Planning Sheets",
-                subtitle=(_subtitle(ctx),),
-                sections=sheets,
-            )
-            outputs.append(
-                report_docx.write_report(
-                    report,
-                    directory / (f"{ctx.config.data_prefix}_Trench_Planning_Sheets_v01.docx"),
-                )
-            )
         else:
             self._notes.append("No trench is proposable: no advancing target owns a corridor.")
         return tuple(outputs)
@@ -691,276 +624,11 @@ class Phase11Followup(Phase):
         with pd.ExcelWriter(table) as workbook:
             frame.to_excel(workbook, sheet_name="proposed_collars", index=False)
         outputs.append(table)
-        sections: tuple[report_docx.Section, ...]
-        if len(collars):
-            sections = tuple(
-                report_docx.Section(
-                    f"{collar.drill_hole_id} - {collar.target_id} (priority {collar.priority})",
-                    (
-                        report_docx.Table(
-                            header=("Field", "Value"),
-                            rows=(
-                                (
-                                    "Collar / azimuth / dip / depth",
-                                    f"{collar.easting:.0f}E {collar.northing:.0f}N / "
-                                    f"{collar.azimuth_deg:.0f} deg / {collar.dip_deg:.0f} deg / "
-                                    f"{collar.planned_depth_m:.0f} m",
-                                ),
-                                (
-                                    "Expected intercept",
-                                    followup_planning.intercept_description(collar),
-                                ),
-                                ("Target", str(collar.target_rationale)),
-                                (
-                                    "Why this azimuth",
-                                    "stands off the anomaly on the trench line and crosses "
-                                    "the interpreted trend near-perpendicular",
-                                ),
-                                (
-                                    "Pre-drill requirements",
-                                    "trench logged and assayed; IP line surveyed; pad and "
-                                    "access verified; permit approved",
-                                ),
-                                ("Status", str(collar.decision)),
-                            ),
-                        ),
-                    ),
-                )
-                for collar in collars.itertuples()
-            )
-        else:
-            sections = (
-                report_docx.Section(
-                    "No candidate collar",
-                    (
-                        report_docx.Paragraph(
-                            "No GO target owns a proposed trench, so no collar is defensible "
-                            "yet. This is the gate working, not a missing feature."
-                        ),
-                    ),
-                ),
-            )
-        proposal = report_docx.Report(
-            title="Phase 11 Scout Drilling Proposal",
-            subtitle=(_subtitle(ctx),),
-            sections=(
-                report_docx.Section(
-                    "Rule",
-                    (
-                        report_docx.Paragraph(
-                            "Scout drilling proceeds only when surface mineralization, assay "
-                            "support, structure, geometry, access, pad, HSE, permits and budget "
-                            "all close. Every collar below is a candidate for that review; the "
-                            "readiness matrix records what remains open."
-                        ),
-                    ),
-                ),
-                *sections,
-            ),
-        )
-        outputs.append(
-            report_docx.write_report(
-                proposal,
-                directory / (f"{ctx.config.data_prefix}_Scout_Drilling_Proposal_v01.docx"),
-            )
-        )
         return outputs
-
-    def _write_hse_package(self, ctx: RunContext, root: Path) -> Path:
-        import pandas as pd
-
-        directory = root / "05_HSE_Environment"
-        directory.mkdir(parents=True, exist_ok=True)
-        path = directory / (
-            f"{ctx.config.register_prefix}_HSE_Access_Rehabilitation_Checklist.xlsx"
-        )
-        checks = {
-            "access": (
-                "vehicle access",
-                "new-road requirement",
-                "steep slopes",
-                "rivers, marsh, cliffs",
-                "weather and season window",
-                "equipment access",
-            ),
-            "hse": (
-                "slopes and cliffs",
-                "water bodies",
-                "settlements and herders",
-                "old workings",
-                "communications coverage",
-                "emergency access and first aid",
-            ),
-            "environment": (
-                "vegetation",
-                "watercourses",
-                "cultural heritage",
-                "protected areas",
-                "pasture",
-                "soil disturbance and rehabilitation",
-            ),
-        }
-        trenches = self._trenches
-        collars = self._collars
-        items = [
-            *(
-                ("trench", str(trench.trench_id))
-                for trench in (trenches.itertuples() if trenches is not None else ())
-            ),
-            *(
-                ("drill_pad", str(collar.drill_hole_id))
-                for collar in (collars.itertuples() if collars is not None else ())
-            ),
-        ]
-        rows = [
-            {
-                "work_item": item_id,
-                "work_type": kind,
-                "check_category": category,
-                "check": check,
-                "status": followup_planning.UNVERIFIED,
-            }
-            for kind, item_id in items
-            for category, category_checks in checks.items()
-            for check in category_checks
-        ]
-        with pd.ExcelWriter(path) as workbook:
-            pd.DataFrame(
-                rows, columns=["work_item", "work_type", "check_category", "check", "status"]
-            ).to_excel(workbook, sheet_name="checklist", index=False)
-            pd.DataFrame(
-                [
-                    {
-                        "gap": "no environmental-constraint layer (protected areas, "
-                        "watercourses, heritage) is held; the constraints map cannot be drawn "
-                        "until one is acquired"
-                    }
-                ]
-            ).to_excel(workbook, sheet_name="data_gaps", index=False)
-        self._gaps.append("environmental-constraint layers are not held; HSE checks are field work")
-        return path
-
-    def _write_work_plan_map(
-        self, ctx: RunContext, root: Path, targets: gpd.GeoDataFrame, boundary
-    ) -> Path:
-        directory = root / "08_Work_Plan"
-        directory.mkdir(parents=True, exist_ok=True)
-        layers = []
-        if boundary is not None and len(boundary):
-            layers.append(
-                pdf_map.MapLayer(
-                    name="Licence boundary",
-                    geometries=tuple(boundary.geometry),
-                    stroke=(0.75, 0.05, 0.05),
-                    line_width=1.4,
-                    dashed=True,
-                )
-            )
-        if ctx.config.decision_boundary is not None and self._decision_boundary is not None:
-            layers.append(pdf_map.decision_area_layer(self._decision_boundary.geometry))
-        layers.append(
-            pdf_map.MapLayer(
-                name="Final targets",
-                geometries=tuple(targets.geometry),
-                stroke=(0.1, 0.25, 0.65),
-                line_width=1.2,
-            )
-        )
-        for frame, name, stroke, width in (
-            (self._magnetic_lines, "Proposed magnetic lines", (0.5, 0.5, 0.5), 0.5),
-            (self._ip_lines, "Proposed IP lines", (0.55, 0.1, 0.55), 0.9),
-            (self._trenches, "Proposed trenches", (0.85, 0.45, 0.05), 1.6),
-        ):
-            if frame is not None and len(frame):
-                layers.append(
-                    pdf_map.MapLayer(
-                        name=name,
-                        geometries=tuple(frame.geometry),
-                        stroke=stroke,
-                        line_width=width,
-                    )
-                )
-        collars = self._collars
-        if collars is not None and len(collars):
-            layers.append(
-                pdf_map.MapLayer(
-                    name="Candidate scout collars",
-                    geometries=tuple(collars.geometry.buffer(30)),
-                    stroke=(0.0, 0.3, 0.08),
-                    fill=(0.0, 0.68, 0.18),
-                    line_width=1.0,
-                )
-            )
-        layers.extend(magnetic_followup.map_layers(self._magnetic_proposal))
-        if self._ip_support is not None and len(self._ip_support.lines):
-            layers.append(
-                pdf_map.MapLayer(
-                    name="Acquired IP line",
-                    geometries=tuple(self._ip_support.lines.geometry),
-                    stroke=(0.45, 0.10, 0.55),
-                    line_width=1.4,
-                    dashed=True,
-                )
-            )
-        labels = tuple(
-            pdf_map.MapLabel(
-                x=float(target.geometry.centroid.x),
-                y=float(target.geometry.centroid.y),
-                text=f"{str(target['target_id'])[-4:]} {target['decision']}",
-            )
-            for _, target in targets[targets["decision"] != "NO_GO"].iterrows()
-        )
-        return pdf_map.write_map_pdf(
-            directory / (f"{ctx.config.data_prefix}_FollowUp_Work_Plan_Map_v01.pdf"),
-            title="Phase 11 Follow-Up Work Plan",
-            subtitle=_subtitle(ctx),
-            crs_label=f"EPSG:{ctx.config.target_epsg}",
-            run_id=ctx.run_id,
-            layers=tuple(layers),
-            labels=labels,
-            notes=(
-                "Every feature is a proposal pending field verification, HSE review, permits "
-                "and budget approval.",
-                "Trenches and survey lines cross their interpreted trends at right angles.",
-            ),
-            footer="Execution order: field verification -> trench/geophysics/infill -> "
-            "assays -> scout-drill decision.",
-            clip_boundary=self._boundary_union,
-        )
-
-    def _write_work_plan_report(self, ctx: RunContext, root: Path) -> Path:
-        counts = None
-        if self._targets is not None:
-            counts = {
-                "trenches": len(self._trenches) if self._trenches is not None else 0,
-                "ip_lines": len(self._ip_lines) if self._ip_lines is not None else 0,
-                "magnetic_lines": len(self._magnetic_lines)
-                if self._magnetic_lines is not None
-                else 0,
-                "infill": len(self._infill) if self._infill is not None else 0,
-                "collars": len(self._collars) if self._collars is not None else 0,
-            }
-        readiness = {
-            str(key): int(value)
-            for key, value in (
-                self._readiness["drill_readiness"].value_counts().items()
-                if self._readiness is not None and len(self._readiness)
-                else ()
-            )
-        }
-        return followup_report.write_work_plan(
-            root / "08_Work_Plan" / (f"{ctx.config.data_prefix}_FollowUp_Work_Plan_v01.docx"),
-            subtitle=_subtitle(ctx),
-            programme_counts=counts,
-            readiness_counts=readiness,
-            gaps=tuple(dict.fromkeys(self._gaps)),
-            notes=tuple(self._notes),
-        )
 
     # -- qaqc -----------------------------------------------------------------------------
 
-    def qaqc(self, ctx: RunContext) -> QAQCReport:
-        report = new_report(self.id, self.name)
+    def assess(self, ctx: RunContext, report: QAQCReport) -> None:
         targets = self._targets
         report.add(
             "Final targets bound",
@@ -1102,17 +770,9 @@ class Phase11Followup(Phase):
             "Field, HSE, permit and cost work stated as human work",
             "Access, slope, HSE, environment, permits and costs are pending people.",
             decision=Decision.PENDING,
-            note="DATA GAP: environmental-constraint layers are not held; every checklist row "
-            "is PENDING_FIELD_VERIFICATION; costs await the commercial contracts.",
+            note="Environmental constraints, field access, permits and costs remain unverified design "
+            "prerequisites; the computational proposal does not claim operational approval.",
         )
-        return report
-
-
-def _subtitle(ctx: RunContext) -> str:
-    return (
-        f"Project: {ctx.config.project.project_code} / {ctx.config.project.name}  |  "
-        f"Licence: {ctx.config.project.license_code}  |  run {ctx.run_id}"
-    )
 
 
 def _has_native_magnetic_campaign(root: Path) -> bool:

@@ -169,7 +169,7 @@ def test_readiness_never_reads_drill_ready_before_the_ground_work():
     assert not (matrix["drill_readiness"] == "DRILL_READY").any()
 
 
-def test_work_quantities_sequence_and_leave_costs_open():
+def test_work_quantities_preserve_measured_design_quantities_and_dependencies():
     targets = _targets()
     trenches = fp.propose_trenches(_corridors(), targets, _boundary())
     ip_lines = fp.propose_survey_lines(
@@ -194,7 +194,7 @@ def test_work_quantities_sequence_and_leave_costs_open():
     by_type = quantities.set_index("work_type")
     assert by_type.loc["trench_excavation", "quantity"] == pytest.approx(120.0)
     assert by_type.loc["scout_drilling", "sequence"] == 4
-    assert pd.isna(by_type["estimated_cost"]).all()
+    assert set(quantities.columns) == {"sequence", "work_type", "quantity", "unit", "dependency"}
     assert "trench_excavation" in str(by_type.loc["scout_drilling", "dependency"])
 
 
@@ -250,8 +250,8 @@ def test_phase11_product_contract_follows_available_proposal_evidence():
     labels = {requirement.label for requirement in phase.required_products}
     assert "Proposed trench locations" not in labels
     assert "Proposed geophysics lines" not in labels
-    assert "Follow-up work plan" in labels
-    assert "Scout drilling proposal" in labels
+    assert "Work quantities" in labels
+    assert "Drill collar table" in labels
     assert "Execution-planning QGIS project" in labels
 
     advancing = Phase11Followup()

@@ -142,6 +142,7 @@ def test_comparison_delivery_preserves_3d_trajectory_and_unknown_response(tmp_pa
     from pypdf import PdfReader
 
     from mining_pipeline.products.drill_comparison import write_comparison
+    from mining_pipeline.products.scientific_report import write_run_report
 
     rows, models, profiles = evaluate(
         Design(
@@ -175,10 +176,19 @@ def test_comparison_delivery_preserves_3d_trajectory_and_unknown_response(tmp_pa
     budget = pd.read_csv(tmp_path / "Drill_Programme_Budget_Comparison.csv")
     assert not budget.iloc[0]["within_300m_budget"]
     assert budget.iloc[0]["within_600m_budget"]
-    text = " ".join(
-        p.extract_text() for p in PdfReader(tmp_path / "Drill_Design_Comparison.pdf").pages
+    report = write_run_report(
+        tmp_path / "report.pdf",
+        project_name="Design comparison",
+        run_id="comparison",
+        epsg=32649,
+        phases=[],
+        artifacts=[],
+        facts=[{"designs": rows.to_dict("records"), "support": result.to_dict("records")}],
     )
-    assert "Low IP core hypothesis" in text and "Unknown" in text
+    text = " ".join(p.extract_text() for p in PdfReader(report).pages)
+    assert "Low IP core hypothesis" in text
+    assert "target_supported_mean" in text and "non-finite; unresolved" in text
+    assert not (tmp_path / "Drill_Design_Comparison.pdf").exists()
 
 
 @pytest.mark.parametrize("committed_ids", [[], ["old"], ["outside_this_scene"]])
@@ -202,7 +212,7 @@ def test_comparison_scene_preserves_model_and_history_and_covers_deep_toe(
             },
         ],
     }
-    monkeypatch.setattr(drill_comparison.bodies, "render_scene_html", lambda scene: scene)
+    monkeypatch.setattr(drill_comparison.scene_browser, "render_scene_html", lambda scene: scene)
     result = drill_comparison.render_comparison_scene(
         original,
         rows,
@@ -228,7 +238,7 @@ def test_comparison_scene_preserves_model_and_history_and_covers_deep_toe(
 def test_refresh_uses_updated_numerical_evidence_and_keeps_regional_context(tmp_path):
     import json
 
-    from mining_pipeline.phases.exploration_programme import planning_spec
+    from mining_pipeline.engine.workflows.drill_programme import planning_spec
 
     base = tmp_path / "delivery"
     base.mkdir()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -15,22 +16,7 @@ from mining_pipeline.core.ip.geometry import build_dc_survey, geometric_factor, 
 from mining_pipeline.core.ip.misfit import HuberDataMisfit
 from mining_pipeline.core.ip.quality import assess_readings, dc_standard_deviation
 from mining_pipeline.core.ip.solvers import FitResult, fit_metrics
-
-
-def mixed_readings():
-    # One A/B source has both pole and dipole receivers; observation order is intentionally mixed.
-    return pd.DataFrame(
-        {
-            "x_a": [0.0, 0.0, 0.0, 20.0],
-            "x_b": [100.0, 100.0, 100.0, 99999.0],
-            "x_m": [30.0, 40.0, 50.0, 60.0],
-            "x_n": [60.0, 99999.0, 70.0, 99999.0],
-            "remote_b": [False, False, False, True],
-            "remote_n": [False, True, False, True],
-            "r_ohm": [1.0, 2.0, 3.0, 4.0],
-            "m_mv_v": [5.0, 6.0, 7.0, 8.0],
-        }
-    )
+from tests.helpers.ip import mixed_readings
 
 
 def test_mixed_array_geometry_matches_analytic_halfspace_and_data_order():
@@ -218,7 +204,7 @@ def test_raw_only_line_and_mismatched_receiver_name_are_consumed(tmp_path):
         discover_ip_lines,
         load_ip_support,
     )
-    from tests.test_ip_survey import _write_line
+    from tests.helpers.ip import _write_line
 
     folder = _write_line(tmp_path / "raw", "ZN-L4")
     (folder / "ZN-L4_data.xlsx").unlink()
@@ -236,7 +222,7 @@ def test_raw_only_line_and_mismatched_receiver_name_are_consumed(tmp_path):
 
 def test_different_acquisitions_sharing_line_id_are_not_silently_dropped(tmp_path):
     from mining_pipeline.core.ip.survey import discover_ip_lines
-    from tests.test_ip_survey import _write_line
+    from tests.helpers.ip import _write_line
 
     _write_line(tmp_path / "one", "T1")
     second = _write_line(tmp_path / "two", "T1")
@@ -402,6 +388,7 @@ def test_missing_ip_preserves_the_dc_model_and_rendered_delivery(tmp_path):
     from mining_pipeline.core.ip.inversion_2d import invert_line
     from mining_pipeline.core.ip.survey import IpLineSupport
     from mining_pipeline.products.ip import write_delivery
+    from mining_pipeline.products.scientific_report import write_run_report
 
     frame = mixed_readings()
     frame["reading"] = np.arange(1, len(frame) + 1)
@@ -437,8 +424,23 @@ def test_missing_ip_preserves_the_dc_model_and_rendered_delivery(tmp_path):
         sections=IpInversionSupport((result,)),
     )
     assert all(path.is_file() for path in outputs)
-    text = " ".join(" ".join(page.extract_text() for page in PdfReader(outputs[0]).pages).split())
+    assert not any(path.suffix.lower() in {".pdf", ".docx"} for path in outputs)
+    facts = next(path for path in outputs if path.name.endswith("_IP_Interpretation_Facts.json"))
+    figures = next(path for path in outputs if path.name.endswith("_Scientific_Figures.json"))
+    report = write_run_report(
+        tmp_path / "report.pdf",
+        project_name="DC-only acquisition",
+        run_id="dc-only",
+        epsg=32649,
+        phases=[],
+        artifacts=[
+            {"path": figures.relative_to(tmp_path).as_posix(), "role": "scientific_figures"}
+        ],
+        facts=[json.loads(facts.read_text(encoding="utf-8"))],
+    )
+    text = " ".join(" ".join(page.extract_text() for page in PdfReader(report).pages).split())
     assert "IP: no usable observations; model unavailable" in text
+    assert "IP inversion QC: line DC_ONLY" in text
     assert "IP inversion models: line DC_ONLY" in text
 
 
@@ -448,7 +450,7 @@ def _shapefile_delivery(folder, line_id: str, chainage_step: float):
     import geopandas as gpd
     from shapely.geometry import Point
 
-    from tests.test_ip_survey import _write_line
+    from tests.helpers.ip import _write_line
 
     _write_line(folder, line_id, with_image=False)
     (folder / f"{line_id}_point.xlsx").unlink()

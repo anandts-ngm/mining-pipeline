@@ -22,26 +22,12 @@ from mining_pipeline.phases.phase08_orientation_geochem import (
 
 
 class _PXRFContext:
-    config = SimpleNamespace(target_epsg=32647, paths=SimpleNamespace(phase06_pxrf_campaign=None))
+    dry_run = False
+    config = SimpleNamespace(target_epsg=32647)
 
     @staticmethod
     def data_name(description, *, ext, **_kwargs):
         return f"{description}.{ext}"
-
-
-def _write_pxrf(path):
-    pd.DataFrame(
-        {
-            "Instrument Serial Num": [840502],
-            "Reading #": [1],
-            "Method Name": ["Geochem(3-Beam)"],
-            "Test Label": [1],
-            " Units": ["PPM"],
-            "Cu Concentration": [120.0],
-            "Cu Error1s": [5.0],
-        }
-    ).to_excel(path, index=False)
-    return path
 
 
 def _write_certificate(path, sample_ids):
@@ -74,18 +60,6 @@ def _item(report, name):
     return next(item for item in report.items if item.item == name)
 
 
-def test_phase06_refuses_an_existing_set_when_no_pxrf_candidate_parses(tmp_path):
-    invalid = tmp_path / "broken.xlsx"
-    invalid.write_bytes(b"not an Excel workbook")
-    phase = Phase06ReconPXRF()
-
-    with pytest.raises(Phase06DataError, match="none of 1 configured pXRF"):
-        phase._write_pxrf_products(cast(Any, _PXRFContext()), tmp_path, [invalid])
-
-    assert len(phase._ingest_failures) == 1
-    assert phase._ingest_failures[0].source == invalid
-
-
 def test_phase06_retains_corrupt_capture_failure_before_data_error(tmp_path):
     archive = tmp_path / "20260611_XX.zip"
     archive.write_bytes(b"not a zip at all")
@@ -98,46 +72,13 @@ def test_phase06_retains_corrupt_capture_failure_before_data_error(tmp_path):
     assert phase._ingest_failures[0].stage == "open_archive"
 
 
-def test_phase06_keeps_good_pxrf_output_but_fails_qaqc_for_bad_peer(tmp_path):
-    valid = _write_pxrf(tmp_path / "valid.xlsx")
-    invalid = tmp_path / "broken.xlsx"
-    invalid.write_bytes(b"not an Excel workbook")
-    phase = Phase06ReconPXRF()
-    ctx = cast(Any, _PXRFContext())
-
-    outputs = phase._write_pxrf_products(ctx, tmp_path, [invalid, valid])
-    report = phase.qaqc(ctx)
-
-    assert outputs
-    assert phase._readings == 1
-    item = _item(report, "Configured input failures accounted")
-    assert item.decision is Decision.PENDING
-    assert item.note.startswith("DATA GAP:")
-    assert "broken.xlsx" in item.note
-    assert _item(report, "pXRF control samples identifiable").decision is Decision.PENDING
-
-
-def test_phase06_distinguishes_support_workbooks_from_parsed_readings(tmp_path):
-    valid = _write_pxrf(tmp_path / "readings.xlsx")
-    support = tmp_path / "sampling_plan.xlsx"
-    pd.DataFrame({"Sample No": [1], "Sample Type": ["Soil"], "QA/QC Type": ["CRM"]}).to_excel(
-        support, index=False
-    )
-    phase = Phase06ReconPXRF()
-    ctx = cast(Any, _PXRFContext())
-    phase._write_pxrf_products(ctx, tmp_path, [valid, support])
-    item = _item(phase.qaqc(ctx), "Configured input failures accounted")
-    assert item.decision is Decision.PASS
-    assert "1 of 2 pXRF candidates parsed as readings" in item.note
-    assert "1 retained as supporting" in item.note
-
-
 def test_phase07_refuses_geochemistry_set_when_no_certificate_parses(tmp_path):
     (tmp_path / "UB000001.CSV").write_text("not a certificate", encoding="utf-8")
     ctx: Any = SimpleNamespace(
+        dry_run=False,
         config=SimpleNamespace(
             phase07_geochem_root=tmp_path, phase07_lab_roots=(), register_prefix="TEST"
-        )
+        ),
     )
     journal = pd.DataFrame({"sample_id": ["BK26-001"]})
     phase = Phase07RockChipSampling()
@@ -145,7 +86,7 @@ def test_phase07_refuses_geochemistry_set_when_no_certificate_parses(tmp_path):
     with pytest.raises(Phase07DataError, match="none of 1 configured SGS"):
         phase._read_certificates(ctx, journal)
 
-    assert len(phase._certificate_failures) == 1
+    assert len(phase.ingest_failures()) == 1
 
 
 def test_phase07_mixed_certificates_produce_results_and_failed_qaqc(tmp_path):
@@ -153,9 +94,10 @@ def test_phase07_mixed_certificates_produce_results_and_failed_qaqc(tmp_path):
     _write_certificate(tmp_path / "UB999999.CSV", samples)
     (tmp_path / "UB000001.CSV").write_text("not a certificate", encoding="utf-8")
     ctx: Any = SimpleNamespace(
+        dry_run=False,
         config=SimpleNamespace(
             phase07_geochem_root=tmp_path, phase07_lab_roots=(), register_prefix="TEST"
-        )
+        ),
     )
     journal = pd.DataFrame({"sample_id": samples})
     phase = Phase07RockChipSampling()
@@ -183,7 +125,7 @@ def test_phase07_consumes_every_selected_submission_workbook(tmp_path):
     _write_submission(tmp_path / "Lab_submission_first.xlsx", ["BK26-001"])
     _write_submission(tmp_path / "LAB_SUBMISSION_second.XLSX", ["BK26-002"])
     ctx: Any = SimpleNamespace(
-        config=SimpleNamespace(phase07_geochem_root=tmp_path, phase07_lab_roots=())
+        dry_run=False, config=SimpleNamespace(phase07_geochem_root=tmp_path, phase07_lab_roots=())
     )
     phase = Phase07RockChipSampling()
 
@@ -203,7 +145,14 @@ def test_phase07_missing_submission_is_an_acquisition_gap():
     phase._journal_rows = 2
     phase._summary = {"submitted": 0, "extra_in_submission": 0}
 
-    report = phase.qaqc(cast(Any, SimpleNamespace()))
+    report = phase.qaqc(
+        cast(
+            Any,
+            SimpleNamespace(
+                dry_run=False,
+            ),
+        )
+    )
 
     assert _item(report, "Submission reconciles with the register").decision is Decision.PENDING
 
@@ -215,7 +164,14 @@ def test_phase07_partial_submission_retains_the_remaining_acquisition_gap():
     phase._submissions_parsed = 1
     phase._summary = {"submitted": 1, "extra_in_submission": 0}
 
-    report = phase.qaqc(cast(Any, SimpleNamespace()))
+    report = phase.qaqc(
+        cast(
+            Any,
+            SimpleNamespace(
+                dry_run=False,
+            ),
+        )
+    )
 
     assert _item(report, "Submission reconciles with the register").decision is Decision.PENDING
 
@@ -227,7 +183,14 @@ def test_phase07_unmatched_submission_still_fails_reconciliation(submitted, extr
     phase._submission_candidates = phase._submissions_parsed = 1
     phase._summary = {"submitted": submitted, "extra_in_submission": extra}
     phase._certificates = ["UB123381 (39 sample(s))"]
-    report = phase.qaqc(cast(Any, SimpleNamespace()))
+    report = phase.qaqc(
+        cast(
+            Any,
+            SimpleNamespace(
+                dry_run=False,
+            ),
+        )
+    )
     assert _item(report, "Submission reconciles with the register").decision is Decision.FAIL
     assert "not delivered" not in _item(report, "Delivered certificates imported").note
 
@@ -236,9 +199,13 @@ def test_phase07_csv_journal_is_not_misread_as_a_crm_certificate(tmp_path):
     journal = tmp_path / "compiled.csv"
     journal.write_text("SAMPLE_ID,AU_PPM\nKH-001,0.1\n", encoding="utf-8")
     phase = Phase07RockChipSampling()
-    ctx = cast(Any, SimpleNamespace(config=SimpleNamespace(phase07_journal_root=journal)))
+    ctx = cast(
+        Any, SimpleNamespace(dry_run=False, config=SimpleNamespace(phase07_journal_root=journal))
+    )
 
-    assert phase._certified_values(ctx) == ()
+    controls = pd.DataFrame(columns=["sample_id", "control_kind", "qa_qc"])
+    assert phase._crm_assessment(ctx, controls, []) is None
+    assert phase._certified == ()
     assert "compiled CSV journal" in phase.pending_notes()[0]
 
 
@@ -255,7 +222,7 @@ def test_phase07_scopes_multistream_movement_register_without_rewriting_ids(tmp_
             writer, sheet_name="Archive copy", index=False
         )
     ctx: Any = SimpleNamespace(
-        config=SimpleNamespace(phase07_geochem_root=tmp_path, phase07_lab_roots=())
+        dry_run=False, config=SimpleNamespace(phase07_geochem_root=tmp_path, phase07_lab_roots=())
     )
     phase = Phase07RockChipSampling()
 
@@ -276,7 +243,7 @@ def test_phase07_keeps_declared_controls_outside_the_location_journal(tmp_path):
         ]
     ).to_excel(workbook, index=False)
     ctx: Any = SimpleNamespace(
-        config=SimpleNamespace(phase07_geochem_root=tmp_path, phase07_lab_roots=())
+        dry_run=False, config=SimpleNamespace(phase07_geochem_root=tmp_path, phase07_lab_roots=())
     )
     phase = Phase07RockChipSampling()
 
@@ -308,10 +275,11 @@ def test_phase07_collapses_byte_identical_submission_copies(tmp_path):
     first = _write_submission(geochemistry / "Lab_submission_batch.xlsx", ["BK26-001"])
     (laboratory / first.name).write_bytes(first.read_bytes())
     ctx: Any = SimpleNamespace(
+        dry_run=False,
         config=SimpleNamespace(
             phase07_geochem_root=geochemistry,
             phase07_lab_roots=(laboratory,),
-        )
+        ),
     )
     phase = Phase07RockChipSampling()
 
@@ -367,7 +335,9 @@ def test_phase07_photo_index_uses_journal_references_and_qfield_archives(tmp_pat
 def test_phase08_invalid_configured_pxrf_is_a_phase_data_error(tmp_path):
     source = tmp_path / "orientation.xlsx"
     source.write_bytes(b"not an Excel workbook")
-    ctx: Any = SimpleNamespace(config=SimpleNamespace(phase08_pxrf_root=source, target_epsg=32647))
+    ctx: Any = SimpleNamespace(
+        dry_run=False, config=SimpleNamespace(phase08_pxrf_root=source, target_epsg=32647)
+    )
     phase = Phase08OrientationGeochem()
 
     with pytest.raises(Phase08DataError, match="configured pXRF workbook could not be parsed"):
@@ -382,7 +352,7 @@ def test_phase08_mixed_certificates_selects_soil_result_and_fails_qaqc(tmp_path)
     _write_certificate(tmp_path / "UB999999.CSV", samples)
     (tmp_path / "UB000001.CSV").write_text("not a certificate", encoding="utf-8")
     ctx: Any = SimpleNamespace(
-        config=SimpleNamespace(phase08_geochem_root=tmp_path, register_prefix="TEST")
+        dry_run=False, config=SimpleNamespace(phase08_geochem_root=tmp_path, register_prefix="TEST")
     )
     soil = pd.DataFrame({"sample_id": samples})
     phase = Phase08OrientationGeochem()
@@ -415,7 +385,7 @@ def test_phase08_combines_every_soil_related_certificate(tmp_path):
     second = [f"BK26-{index:03d}SS" for index in range(11, 21)]
     _write_certificate(tmp_path / "UB100001.CSV", first)
     _write_certificate(tmp_path / "UB100002.CSV", second)
-    ctx: Any = SimpleNamespace(config=SimpleNamespace(phase08_geochem_root=tmp_path))
+    ctx: Any = SimpleNamespace(dry_run=False, config=SimpleNamespace(phase08_geochem_root=tmp_path))
     soil = pd.DataFrame({"sample_id": [*first, *second]})
 
     certificate = Phase08OrientationGeochem()._read_lab(ctx, soil)
@@ -431,7 +401,7 @@ def test_phase08_refuses_conflicting_duplicate_lab_results(tmp_path):
     _write_certificate(tmp_path / "UB100001.CSV", samples)
     second = _write_certificate(tmp_path / "UB100002.CSV", samples)
     second.write_bytes(second.read_bytes().replace(b",1.25", b",2.50"))
-    ctx: Any = SimpleNamespace(config=SimpleNamespace(phase08_geochem_root=tmp_path))
+    ctx: Any = SimpleNamespace(dry_run=False, config=SimpleNamespace(phase08_geochem_root=tmp_path))
     soil = pd.DataFrame({"sample_id": samples})
 
     with pytest.raises(Phase08DataError, match="conflicting results"):
@@ -445,7 +415,7 @@ def test_phase08_retains_incidental_reassays_as_qaqc_instead_of_primary_values(t
     repeat.write_bytes(
         repeat.read_bytes().replace(b"FAA505", b"FAA506").replace(b",1.25", b",2.50")
     )
-    ctx: Any = SimpleNamespace(config=SimpleNamespace(phase08_geochem_root=tmp_path))
+    ctx: Any = SimpleNamespace(dry_run=False, config=SimpleNamespace(phase08_geochem_root=tmp_path))
     phase = Phase08OrientationGeochem()
     certificate = phase._read_lab(ctx, pd.DataFrame({"sample_id": samples}))
     assert certificate.job == "UB100001"
@@ -508,10 +478,11 @@ def test_phase08_stream_keeps_job_level_results_when_method_names_change(tmp_pat
     ctx = cast(
         Any,
         SimpleNamespace(
+            dry_run=False,
             config=SimpleNamespace(
                 phase08_geochem_root=tmp_path,
                 phase08_journal_root=journal_path,
-            )
+            ),
         ),
     )
 
@@ -546,7 +517,14 @@ def test_phase08_anomaly_thresholds_are_explicitly_pxrf_derived():
 def test_phase08_qaqc_reports_pxrf_as_untested_without_a_comparison():
     phase = Phase08OrientationGeochem()
 
-    report = phase.qaqc(cast(Any, SimpleNamespace()))
+    report = phase.qaqc(
+        cast(
+            Any,
+            SimpleNamespace(
+                dry_run=False,
+            ),
+        )
+    )
 
     item = _item(report, "Method parameters resolved or declared untested")
     assert item.decision is Decision.PASS
@@ -558,7 +536,14 @@ def test_phase08_stream_only_acquisition_satisfies_the_nonempty_gate():
     phase = Phase08OrientationGeochem()
     phase._stream_rows = 12
 
-    report = phase.qaqc(cast(Any, SimpleNamespace()))
+    report = phase.qaqc(
+        cast(
+            Any,
+            SimpleNamespace(
+                dry_run=False,
+            ),
+        )
+    )
 
     assert _item(report, "Resolved orientation acquisition registered").decision is Decision.PASS
     assert _item(report, "Orientation soil register ingested").decision is Decision.PENDING

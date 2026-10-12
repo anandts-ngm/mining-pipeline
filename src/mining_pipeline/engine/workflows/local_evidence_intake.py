@@ -12,30 +12,14 @@ import shutil
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Literal
 
 import fiona
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    StringConstraints,
-    field_validator,
-    model_validator,
-)
+from pydantic import Field, field_validator, model_validator
 from pyproj import CRS
 from pyproj.exceptions import CRSError
 
-from mining_pipeline.core.datasets.fingerprints import sha256_value
-from mining_pipeline.core.datasets.run_artifacts import (
-    ArtifactSealError,
-    canonical_relative_path,
-    has_symlink_component,
-    require_regular_file_under,
-    sha256_file,
-)
-from mining_pipeline.engine.storage.evidence_manifest import (
-    EvidenceAuthorityResolver,
+from mining_pipeline.core.datasets.evidence import (
     EvidenceExecutionMode,
     EvidenceLifecycleState,
     EvidenceManifest,
@@ -46,6 +30,22 @@ from mining_pipeline.engine.storage.evidence_manifest import (
     EvidenceSourceKind,
     PhaseId,
 )
+from mining_pipeline.core.datasets.fingerprints import sha256_value
+from mining_pipeline.core.datasets.run_artifacts import (
+    ArtifactSealError,
+    canonical_relative_path,
+    has_symlink_component,
+    require_regular_file_under,
+    sha256_file,
+)
+from mining_pipeline.core.datasets.sealed_records import (
+    NonEmpty,
+    SealedRecord,
+    Sha256,
+    StrictRecord,
+    write_record,
+)
+from mining_pipeline.engine.storage.evidence_manifest import EvidenceAuthorityResolver
 from mining_pipeline.engine.storage.run_storage import generate_run_id
 
 LOCAL_INTAKE_FORMAT_VERSION = "1.0.0"
@@ -55,24 +55,8 @@ _SHAPEFILE_COMPONENTS = frozenset(
 )
 _REQUIRED_SHAPEFILE_COMPONENTS = frozenset({".shp", ".shx", ".dbf", ".prj"})
 
-Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
-NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
-
-class _StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, revalidate_instances="always")
-
-    @classmethod
-    def model_construct(
-        cls,
-        _fields_set: set[str] | None = None,
-        **values: object,
-    ) -> Self:
-        del _fields_set, values
-        raise TypeError("model_construct is unsupported; use validated construction")
-
-
-class LocalEvidenceSourceFile(_StrictModel):
+class LocalEvidenceSourceFile(StrictRecord):
     relative_path: str
     sha256: Sha256
     size_bytes: int = Field(ge=0)
@@ -80,7 +64,7 @@ class LocalEvidenceSourceFile(_StrictModel):
     _path_is_portable = field_validator("relative_path")(canonical_relative_path)
 
 
-class _LocalEvidenceIntakeIdentity(_StrictModel):
+class _LocalEvidenceIntakeIdentity(StrictRecord):
     format_version: Literal["1.0.0"] = "1.0.0"
     intake_id: NonEmpty
     created_at: datetime
@@ -129,22 +113,12 @@ class _LocalEvidenceIntakeIdentity(_StrictModel):
         return self
 
 
-class LocalEvidenceIntakeAuthority(_LocalEvidenceIntakeIdentity):
+class LocalEvidenceIntakeAuthority(SealedRecord, _LocalEvidenceIntakeIdentity):
+    identity_model = _LocalEvidenceIntakeIdentity
+    identity_field = "authority_id"
+    identity_error = "local evidence intake identity is invalid"
+
     authority_id: Sha256
-
-    @model_validator(mode="after")
-    def _sealed_identity(self) -> LocalEvidenceIntakeAuthority:
-        identity = _LocalEvidenceIntakeIdentity.model_validate(
-            self.model_dump(mode="python", exclude={"authority_id"})
-        )
-        if self.authority_id != sha256_value(identity):
-            raise ValueError("local evidence intake identity is invalid")
-        return self
-
-    @classmethod
-    def create(cls, **values: object) -> LocalEvidenceIntakeAuthority:
-        identity = _LocalEvidenceIntakeIdentity.model_validate(values)
-        return cls(**identity.model_dump(mode="python"), authority_id=sha256_value(identity))
 
 
 def register_local_evidence(
@@ -250,9 +224,7 @@ def register_local_evidence(
             conversion=conversion,
             limitations=limitations,
         )
-        (temporary / LOCAL_INTAKE_FILENAME).write_text(
-            authority.model_dump_json(indent=2) + "\n", encoding="utf-8", newline="\n"
-        )
+        write_record(authority, temporary / LOCAL_INTAKE_FILENAME)
         os.replace(temporary, destination)
     except Exception:
         if temporary.exists():

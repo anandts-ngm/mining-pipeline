@@ -330,11 +330,3 @@ class CampaignResult:
     ground_line_count: int = 0
     ground_observation_count: int = 0
     target_coverage_evidence: dict[str, dict[str, float | str | bool]] = field(default_factory=dict)
-
-    @property
-    def scoring_allowed(self) -> bool:
-        return self.status is CampaignStatus.PRODUCTION and self.stage in {
-            CampaignStage.INTERPRETATION_READY,
-            CampaignStage.INVERSION_READY,
-            CampaignStage.INTEGRATED,
-        }

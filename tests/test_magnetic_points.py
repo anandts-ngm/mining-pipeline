@@ -1,5 +1,6 @@
 """Vector additions retain new acquisition times without repeating native readings."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import geopandas as gpd
@@ -26,26 +27,6 @@ def test_point_clock_recovers_only_a_matching_gga_hour():
     assert result.iloc[1] == pd.Timestamp("2025-11-02T03:17:00Z")
     assert pd.isna(result.iloc[2])
     assert result.iloc[3] == pd.Timestamp("2025-11-02T00:00:00Z")
-
-
-def test_point_duplicates_require_the_acquisition_and_the_reading():
-    native = pd.DataFrame(
-        {
-            "Date": ["2025/11/02"],
-            "Counter": [1000],
-            "Mag": [58000.0],
-            "Latitude": [46.0],
-            "Longitude": [92.0],
-        }
-    )
-    added = pd.concat([native] * 4, ignore_index=True)
-    added.loc[0, "Latitude"] = 46.000004
-    added.loc[1, "Mag"] = 58005.0
-    added.loc[2, "Date"] = "2025/11/03"
-    added.loc[3, "Longitude"] = 92.01
-    retained, count = points.deduplicate(added, native)
-    assert count == 1
-    assert retained.index.tolist() == [1, 2, 3]
 
 
 def _point_file(tmp_path, *, missing_time=False):
@@ -87,8 +68,18 @@ def test_vector_discovery_keeps_additions_beside_native_and_rejects_unresolved_t
     inputs = acquisition.discover_campaign(tmp_path)
     assert inputs.point_survey == (path,) and inputs.survey == (native,)
     assert path in inputs.consumed
+    boundary = gpd.GeoDataFrame(
+        pd.DataFrame({"geometry": [box(449900, 5099900, 450100, 5101100)]}), crs=32646
+    )  # ty: ignore[no-matching-overload]
+    point_only = replace(inputs, survey=())
     with pytest.raises(MagneticCampaignError, match="timestamps cannot be resolved"):
-        points.load_frames([path], {}, {path: path.stem})
+        qaqc.prepare_survey(
+            point_only,
+            (),
+            boundary=boundary,
+            dem_path=None,
+            settings=CampaignSettings(target_epsg=32646),
+        )
 
 
 def test_point_only_campaign_detects_lines_at_the_actual_sampling_rate(tmp_path):

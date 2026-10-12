@@ -9,6 +9,8 @@ from hashlib import file_digest
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from mining_pipeline.core.geochemistry.units import PPM_PER_UNIT, ppm_per_unit
+
 if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
     import pandas as pd
 
@@ -75,14 +77,29 @@ def _cell_origin(frame, column: str):
 
 
 def csv_source_records(
-    path: Path, row_count: int, *, separator: str = ",", skiprows: int = 0
+    path: Path,
+    row_count: int,
+    *,
+    separator: str = ",",
+    skiprows: int = 0,
+    content: bytes | None = None,
 ) -> list[int | None]:
-    """Match pandas' retained rows to logical CSV records, including skipped blank records."""
+    """Match pandas' retained rows to logical CSV records, including skipped blank records.
+
+    ``content`` is the byte snapshot pandas parsed, when the caller read the file once; the
+    records are then located in those bytes rather than in whatever the path holds now.
+    """
     import csv
+    from io import BytesIO, TextIOWrapper
 
     records: list[int | None] = []
     header_seen = False
-    with path.open(encoding="utf-8-sig", newline="") as source:
+    opened = (
+        TextIOWrapper(BytesIO(content), encoding="utf-8-sig", newline="")
+        if content is not None
+        else path.open(encoding="utf-8-sig", newline="")
+    )
+    with opened as source:
         for number, row in enumerate(csv.reader(source, delimiter=separator), start=1):
             if number <= skiprows or not row or (len(row) == 1 and not row[0].strip()):
                 continue
@@ -375,7 +392,7 @@ def _tidy_from_pairs(frame, reading_keys, measured: dict[str, dict[str, str]], u
     import pandas as pd
 
     declared = units.astype("string").str.strip().str.casefold().replace("", "ppm").fillna("ppm")
-    factors = declared.map(_DECLARED_UNIT_TO_PPM)
+    factors = declared.map(PPM_PER_UNIT)
     if factors.isna().any():
         unsupported = sorted(declared[factors.isna()].unique())
         raise PXRFError(f"unsupported pXRF concentration unit(s): {', '.join(unsupported)}")
@@ -639,15 +656,7 @@ _UNIT_TABLE_ELEMENT = {"элемент", "element"}
 _UNIT_TABLE_UNIT = {"нэгж", "unit", "units"}
 
 
-_DECLARED_UNIT_TO_PPM: dict[str, float] = {
-    "ppm": 1.0,
-    "ppb": 0.001,
-    "mg/kg": 1.0,
-    "wt.%": 10_000.0,
-    "wt%": 10_000.0,
-    "%": 10_000.0,
-    "pct": 10_000.0,
-}
+# core.drilling.evidence still imports this name; it is the shared table, not a second one.
 
 
 def _declared_units(workbook) -> dict[str, str]:
@@ -775,7 +784,7 @@ def read_declared_unit_workbook(
             keyed = frame[numbered.notna()].set_index(numbered[numbered.notna()])
             keyed = keyed[~keyed.index.duplicated(keep="first")]
             values = pd.to_numeric(keyed[element].reindex(order), errors="coerce").to_numpy()
-            factor = _DECLARED_UNIT_TO_PPM.get(unit)
+            factor = ppm_per_unit(unit)
             tidy.append(
                 pd.DataFrame(
                     {
@@ -833,7 +842,7 @@ def _read_native_element_table(
     path = Path(path)
     factor = None
     if native_unit is not None:
-        factor = _DECLARED_UNIT_TO_PPM.get(native_unit.strip().casefold())
+        factor = ppm_per_unit(native_unit.strip())
         if factor is None:
             raise PXRFError(f"unsupported pXRF unit {native_unit!r} declared for {path.name}")
     try:

@@ -1,5 +1,5 @@
 {
-  "schema_version": "2.0.0",
+  "schema_version": "3.0.0",
   "project": {
     "name": "Artsat",
     "project_code": "XV-021395",
@@ -19,9 +19,6 @@
     "raw_archive": "C:/MINING_PIPELINE_INPUTS/artsat/raw",
     "phase06_capture_source": "C:/MINING_PIPELINE_INPUTS/artsat/raw/1. Mapping & Sampling/Daily_points_and_route/Return",
     "phase07_journal_source": "C:/MINING_PIPELINE_INPUTS/artsat/raw/1. Mapping & Sampling/Sampling/Artsat_all sampling.xlsx",
-    "phase06_pxrf_sources": [
-      "C:/MINING_PIPELINE_INPUTS/artsat/raw/1. Mapping & Sampling/RawData_AR26_vantaXRF"
-    ],
     "phase07_geochem_source": "C:/MINING_PIPELINE_INPUTS/artsat/raw/3. Geochemistry",
     "phase07_photo_source": "C:/MINING_PIPELINE_INPUTS/artsat/raw/1. Mapping & Sampling/Daily_points_and_route/Return",
     "phase07_lab_sources": [

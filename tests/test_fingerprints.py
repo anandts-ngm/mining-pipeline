@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
@@ -10,18 +11,17 @@ from mining_pipeline.core.datasets.fingerprints import (
     CanonicalizationError,
     NaiveDatetimeError,
     canonical_json_bytes,
-    canonical_json_text,
-    canonical_value_from_text,
+    sha256_file,
+    sha256_json,
 )
 
 
-def test_canonical_values_are_order_stable_and_round_trip() -> None:
+def test_canonical_values_are_order_stable() -> None:
     left = {"second": [2, 1], "first": Decimal("1.00")}
     right = {"first": Decimal("1.0"), "second": [2, 1]}
 
     assert canonical_json_bytes(left) == canonical_json_bytes(right)
-    text = canonical_json_text(left)
-    assert canonical_value_from_text(text) == left
+    assert canonical_json_bytes(left) != canonical_json_bytes({**left, "second": (2, 1)})
 
 
 def test_aware_datetimes_and_platform_paths_are_normalized() -> None:
@@ -34,10 +34,7 @@ def test_aware_datetimes_and_platform_paths_are_normalized() -> None:
     )
 
 
-def test_noncanonical_text_and_naive_datetime_fail_closed() -> None:
-    canonical = canonical_json_text({"a": 1, "b": 2})
-    with pytest.raises(CanonicalizationError, match="not in canonical form"):
-        canonical_value_from_text(canonical.replace(",", ", "))
+def test_naive_datetime_fails_closed() -> None:
     with pytest.raises(NaiveDatetimeError, match="timezone-aware"):
         canonical_json_bytes(datetime(2026, 1, 1))
 
@@ -49,3 +46,18 @@ def test_cycles_and_unsupported_values_fail_explicitly() -> None:
         canonical_json_bytes(cycle)
     with pytest.raises(CanonicalizationError, match="unsupported"):
         canonical_json_bytes(b"not canonical")
+
+
+def test_compact_json_hash_matches_the_recorded_manifest_form() -> None:
+    value = {"b": [1, 2.5], "a": "\u00e9"}
+    encoded = b'{"a":"\\u00e9","b":[1,2.5]}'
+
+    assert sha256_json(value) == hashlib.sha256(encoded).hexdigest()
+
+
+def test_file_hash_is_independent_of_chunking(tmp_path: Path) -> None:
+    path = tmp_path / "bytes.bin"
+    data = bytes(range(256)) * 9000
+    path.write_bytes(data)
+
+    assert sha256_file(path) == hashlib.sha256(data).hexdigest()

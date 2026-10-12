@@ -8,7 +8,6 @@ an external authentication or scientific-approval mechanism.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import uuid
@@ -16,22 +15,25 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Literal, Self, cast
 
 import fiona
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    StringConstraints,
-    field_validator,
-    model_validator,
-)
 from pyproj import CRS
 from pyproj.exceptions import CRSError
 
+from mining_pipeline.core.datasets.evidence import (
+    EvidenceCatalogEntry,
+    EvidenceExecutionMode,
+    EvidenceLifecycleState,
+    EvidenceManifest,
+    EvidenceManifestError,
+    EvidenceOrigin,
+    EvidenceRecord,
+    EvidenceRole,
+    EvidenceSourceKind,
+    PhaseId,
+    ResolvedEvidence,
+)
 from mining_pipeline.core.datasets.fingerprints import sha256_value
 from mining_pipeline.core.datasets.run_artifacts import (
     ArtifactSealError,
@@ -40,388 +42,43 @@ from mining_pipeline.core.datasets.run_artifacts import (
     require_regular_file_under,
     sha256_file,
 )
-from mining_pipeline.engine.storage.run_storage import (
-    RunLayout,
-    RunStorageError,
-    resolve_source_phase,
-    validate_run_id,
-)
+from mining_pipeline.core.datasets.run_records import RunStorageError, validate_run_id
+from mining_pipeline.core.datasets.sealed_records import file_bytes_match
+from mining_pipeline.engine.input_snapshot import InputHashCache
+from mining_pipeline.engine.phase_registry import SCIENTIFIC_OPERATIONS
+from mining_pipeline.engine.storage.run_storage import RunLayout, resolve_source_phase
+from mining_pipeline.strict_json import load_json, parse_json
 
 EVIDENCE_MANIFEST_FORMAT_VERSION = "1.0.0"
 EVIDENCE_MANIFEST_FILENAME = "evidence_manifest.json"
 EVIDENCE_CATALOG_FILENAME = "evidence_catalog.jsonl"
 EVIDENCE_CATALOG_FORMAT_VERSION = "1.0.0"
-_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-
-Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
-NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-PhaseId = Literal["03", "04"]
 
 
 @dataclass(frozen=True)
-class PhaseEvidenceProduct:
-    """An output a phase publishes as evidence for later phases.
+class EvidenceDiscovery:
+    """Catalogue entries admitted for a phase selection, and those that could not resolve."""
 
-    Declared by the producing phase with the path it actually wrote, because output filenames
-    carry the area's own prefix and cannot be hardcoded. Registering at seal time is what keeps a
-    downstream phase reading the current run's evidence instead of whichever run last had a human
-    register it by hand - the failure that left the remote-sensing criterion scoring zero against
-    alteration polygons the pipeline had produced three times over.
-    """
-
-    #: Path to the artifact, relative to the sealed phase directory.
-    relative_path: str
-    layer_name: str
-    evidence_role: EvidenceRole
-    eligible_phases: tuple[str, ...]
-    eligible_modes: tuple[EvidenceExecutionMode, ...]
-    target_layer_name: str | None = None
-    limitations: tuple[str, ...] = ()
-    registration_reason: str = "Machine registration of a sealed phase product as support evidence."
-
-
-class EvidenceManifestError(ValueError):
-    """Evidence authority cannot be resolved without ambiguity or mutation."""
-
-
-class EvidenceSourceKind(StrEnum):
-    PIPELINE_RUN = "pipeline-run-v2"
-    LOCAL_INTAKE = "local-intake-v1"
-
-
-class EvidenceOrigin(StrEnum):
-    DETERMINISTIC_PIPELINE = "deterministic-pipeline"
-    HUMAN_DIGITIZED = "human-digitized"
-
-
-class EvidenceLifecycleState(StrEnum):
-    SEALED_SUPPORT_EVIDENCE = "SEALED_SUPPORT_EVIDENCE"
-    ACCEPTED_EVIDENCE = "ACCEPTED_EVIDENCE"
-
-
-class EvidenceRole(StrEnum):
-    GEOLOGY = "geology"
-    STRUCTURE = "structure"
-    OCCURRENCE = "occurrence"
-    ALTERATION_SUPPORT = "alteration-support"
-    GEOCHEMICAL_ANOMALY = "geochemical-anomaly"
-    ACCESS = "access"
-    DEPOSIT_MODEL = "deposit-model"
-    PROSPECT_TARGET = "prospect-target"
-
-
-class EvidenceExecutionMode(StrEnum):
-    SUPPORT_EVIDENCE = "support-evidence"
-    LEGACY_COMPARATOR = "legacy-comparator"
-
-
-PHASE03_TARGET_ROLES: dict[str, frozenset[EvidenceRole]] = {
-    "tectonic_terrane_context_polygon": frozenset({EvidenceRole.GEOLOGY}),
-    "metallogenic_zones_polygon": frozenset({EvidenceRole.GEOLOGY}),
-    "ore_district_node_context_polygon": frozenset({EvidenceRole.GEOLOGY}),
-    "geology_units_200k_polygon": frozenset({EvidenceRole.GEOLOGY}),
-    "geology_units_50k_polygon": frozenset({EvidenceRole.GEOLOGY}),
-    "faults_structures_line": frozenset({EvidenceRole.STRUCTURE}),
-    "intrusive_contacts_line": frozenset({EvidenceRole.STRUCTURE}),
-    "dyke_vein_line": frozenset({EvidenceRole.STRUCTURE}),
-    "mineral_occurrences_point": frozenset({EvidenceRole.OCCURRENCE}),
-    "prospectivity_target_zones_polygon": frozenset({EvidenceRole.PROSPECT_TARGET}),
-    "source_material_observation_point": frozenset({EvidenceRole.OCCURRENCE}),
-    "source_material_route_line": frozenset({EvidenceRole.ACCESS}),
-    "source_material_trench_pit_point": frozenset({EvidenceRole.OCCURRENCE}),
-}
-
-# These roles inform Phase 03 synthesis and 03A scoring but do not own one of the adopted
-# seventeen consolidated layers. Their exact manifest record remains executable support evidence
-# without implying that it was merged into a geological target layer.
-PHASE03_STANDALONE_ROLES = frozenset(
-    {EvidenceRole.ALTERATION_SUPPORT, EvidenceRole.GEOCHEMICAL_ANOMALY}
-)
-
-
-def phase03_target_accepts(target_layer: str, role: EvidenceRole) -> bool:
-    """Return whether one exact role may populate one externally writable Phase 03 layer."""
-
-    return role in PHASE03_TARGET_ROLES.get(target_layer, frozenset())
-
-
-class _StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, revalidate_instances="always")
-
-    @classmethod
-    def model_construct(
-        cls,
-        _fields_set: set[str] | None = None,
-        **values: object,
-    ) -> Self:
-        del _fields_set, values
-        raise TypeError("model_construct is unsupported; use validated construction")
-
-    @classmethod
-    def construct(
-        cls,
-        _fields_set: set[str] | None = None,
-        **values: object,
-    ) -> Self:
-        del _fields_set, values
-        raise TypeError("construct is unsupported; use validated construction")
-
-
-class EvidenceRecord(_StrictModel):
-    """One exact source layer and its permitted pipeline use."""
-
-    evidence_id: NonEmpty
-    source_kind: EvidenceSourceKind
-    source_run_id: NonEmpty
-    source_authority_path: str
-    source_authority_sha256: Sha256
-    source_record_id: NonEmpty | None = None
-    artifact_path: str
-    artifact_sha256: Sha256
-    artifact_size_bytes: int = Field(ge=0)
-    layer_name: NonEmpty
-    target_layer_name: NonEmpty | None = None
-    evidence_role: EvidenceRole
-    origin: EvidenceOrigin
-    lifecycle_state: EvidenceLifecycleState
-    review_record_id: NonEmpty | None = None
-    reviewers: tuple[NonEmpty, ...] = ()
-    reviewed_at: datetime | None = None
-    eligible_phases: tuple[PhaseId, ...] = Field(min_length=1)
-    eligible_modes: tuple[EvidenceExecutionMode, ...] = Field(min_length=1)
-    authoritative_for_phase04: Literal[False] = False
-    limitations: tuple[NonEmpty, ...] = ()
-
-    _authority_path_is_portable = field_validator("source_authority_path")(canonical_relative_path)
-    _artifact_path_is_portable = field_validator("artifact_path")(canonical_relative_path)
-
-    @field_validator("evidence_id")
-    @classmethod
-    def _safe_evidence_id(cls, value: str) -> str:
-        if _IDENTIFIER.fullmatch(value) is None:
-            raise ValueError("evidence ID must be one safe portable identifier")
-        return value
-
-    @field_validator("source_run_id")
-    @classmethod
-    def _safe_run_id(cls, value: str) -> str:
-        try:
-            return validate_run_id(value)
-        except RunStorageError as exc:
-            raise ValueError(str(exc)) from exc
-
-    @field_validator("reviewed_at")
-    @classmethod
-    def _aware_review_time(cls, value: datetime | None) -> datetime | None:
-        if value is not None and value.utcoffset() is None:
-            raise ValueError("reviewed_at must be timezone-aware")
-        return value
-
-    @model_validator(mode="after")
-    def _consistent_authority(self) -> EvidenceRecord:
-        if len(set(self.eligible_phases)) != len(self.eligible_phases):
-            raise ValueError("eligible phases must be unique")
-        if len(set(self.eligible_modes)) != len(self.eligible_modes):
-            raise ValueError("eligible execution modes must be unique")
-        if tuple(sorted(self.eligible_phases)) != self.eligible_phases:
-            raise ValueError("eligible phases must use deterministic order")
-        if tuple(sorted(self.eligible_modes, key=lambda item: item.value)) != self.eligible_modes:
-            raise ValueError("eligible execution modes must use deterministic order")
-        if tuple(sorted(self.reviewers)) != self.reviewers or len(set(self.reviewers)) != len(
-            self.reviewers
-        ):
-            raise ValueError("reviewer identities must be unique and deterministically ordered")
-        if len(set(self.limitations)) != len(self.limitations):
-            raise ValueError("evidence limitations must be unique")
-        review_fields = (self.review_record_id, self.reviewed_at)
-        if self.lifecycle_state is EvidenceLifecycleState.ACCEPTED_EVIDENCE:
-            if any(value is None for value in review_fields) or not self.reviewers:
-                raise ValueError("accepted evidence requires its complete human-review binding")
-        elif any(value is not None for value in review_fields) or self.reviewers:
-            raise ValueError("sealed support evidence cannot claim human-review facts")
-        if self.lifecycle_state is not EvidenceLifecycleState.SEALED_SUPPORT_EVIDENCE:
-            raise ValueError(
-                "pipeline-run evidence is sealed support evidence, not a human-review claim"
-            )
-        if "04" in self.eligible_phases and EvidenceExecutionMode.LEGACY_COMPARATOR not in (
-            self.eligible_modes
-        ):
-            raise ValueError(
-                "Phase 04 evidence must be explicitly limited to legacy-comparator mode"
-            )
-        if "03" in self.eligible_phases and EvidenceExecutionMode.SUPPORT_EVIDENCE not in (
-            self.eligible_modes
-        ):
-            raise ValueError("Phase 03 evidence must be explicitly eligible as support evidence")
-        expected_modes: set[str] = set()
-        if "03" in self.eligible_phases:
-            expected_modes.add(EvidenceExecutionMode.SUPPORT_EVIDENCE.value)
-        if "04" in self.eligible_phases:
-            expected_modes.add(EvidenceExecutionMode.LEGACY_COMPARATOR.value)
-        if {item.value for item in self.eligible_modes} != expected_modes:
-            raise ValueError("evidence execution modes must exactly match eligible phases")
-        if "04" in self.eligible_phases and self.evidence_role not in {
-            EvidenceRole.ALTERATION_SUPPORT,
-            EvidenceRole.GEOCHEMICAL_ANOMALY,
-        }:
-            raise ValueError("the Phase 04 comparator accepts only implemented manifest roles")
-        if (
-            "03" in self.eligible_phases
-            and self.source_kind
-            in {EvidenceSourceKind.PIPELINE_RUN, EvidenceSourceKind.LOCAL_INTAKE}
-            and (
-                (
-                    self.target_layer_name is None
-                    and self.evidence_role not in PHASE03_STANDALONE_ROLES
-                )
-                or (
-                    self.target_layer_name is not None
-                    and not phase03_target_accepts(self.target_layer_name, self.evidence_role)
-                )
-            )
-        ):
-            raise ValueError(
-                "pipeline support evidence role does not own its exact Phase 03 target layer"
-            )
-        return self
-
-
-class _EvidenceManifestIdentity(_StrictModel):
-    format_version: Literal["1.0.0"] = "1.0.0"
-    records: tuple[EvidenceRecord, ...] = Field(min_length=1)
-
-    @model_validator(mode="after")
-    def _unique_claims(self) -> _EvidenceManifestIdentity:
-        ids = [record.evidence_id for record in self.records]
-        if len(ids) != len(set(ids)):
-            raise ValueError("evidence identities must be unique")
-        if tuple(sorted(ids)) != tuple(ids):
-            raise ValueError("evidence records must use deterministic identity order")
-        layer_claims = [
-            (record.source_run_id, record.artifact_path, record.layer_name)
-            for record in self.records
-        ]
-        if len(layer_claims) != len(set(layer_claims)):
-            raise ValueError("one physical source layer may have only one evidence claim")
-        return self
-
-
-class EvidenceManifest(_EvidenceManifestIdentity):
-    manifest_id: Sha256
-
-    @model_validator(mode="after")
-    def _sealed_identity(self) -> EvidenceManifest:
-        identity = _EvidenceManifestIdentity.model_validate(
-            self.model_dump(mode="python", exclude={"manifest_id"})
-        )
-        if self.manifest_id != sha256_value(identity):
-            raise ValueError("evidence manifest identity is invalid")
-        return self
-
-    @classmethod
-    def create(
-        cls,
-        *,
-        records: tuple[EvidenceRecord, ...],
-    ) -> EvidenceManifest:
-        identity = _EvidenceManifestIdentity(records=records)
-        return cls(**identity.model_dump(mode="python"), manifest_id=sha256_value(identity))
-
-
-class EvidenceManifestBinding(_StrictModel):
-    manifest_id: Sha256
-    manifest_sha256: Sha256
-    catalog_entry_id: Sha256
-
-
-class _EvidenceCatalogEntryIdentity(_StrictModel):
-    format_version: Literal["1.0.0"] = "1.0.0"
-    previous_entry_sha256: Sha256 | None = None
-    manifest_id: Sha256
-    manifest_sha256: Sha256
-    registered_at: datetime
-    registered_by: NonEmpty
-    registration_reason: NonEmpty
-    authorization_record_id: NonEmpty | None = None
-    registration_component: Literal["buduunkhad.evidence.register"] = "buduunkhad.evidence.register"
-
-    @field_validator("registered_at")
-    @classmethod
-    def _aware_registration_time(cls, value: datetime) -> datetime:
-        if value.utcoffset() is None:
-            raise ValueError("evidence registration timestamp must be timezone-aware")
-        return value
-
-
-class EvidenceCatalogEntry(_EvidenceCatalogEntryIdentity):
-    entry_id: Sha256
-
-    @model_validator(mode="after")
-    def _sealed_entry(self) -> EvidenceCatalogEntry:
-        identity = _EvidenceCatalogEntryIdentity.model_validate(
-            self.model_dump(mode="python", exclude={"entry_id"})
-        )
-        if self.entry_id != sha256_value(identity):
-            raise ValueError("evidence catalog entry identity is invalid")
-        return self
-
-    @classmethod
-    def create(
-        cls,
-        *,
-        previous_entry_sha256: str | None,
-        manifest_id: str,
-        manifest_sha256: str,
-        registered_at: datetime,
-        registered_by: str,
-        registration_reason: str,
-        authorization_record_id: str | None,
-    ) -> EvidenceCatalogEntry:
-        identity = _EvidenceCatalogEntryIdentity(
-            previous_entry_sha256=previous_entry_sha256,
-            manifest_id=manifest_id,
-            manifest_sha256=manifest_sha256,
-            registered_at=registered_at,
-            registered_by=registered_by,
-            registration_reason=registration_reason,
-            authorization_record_id=authorization_record_id,
-        )
-        return cls(**identity.model_dump(mode="python"), entry_id=sha256_value(identity))
-
-
-@dataclass(frozen=True)
-class ResolvedEvidence:
-    """One revalidated record and its current exact local artifact."""
-
-    manifest_id: str
-    manifest_sha256: str
-    catalog_entry_id: str
-    record: EvidenceRecord
-    artifact: Path
-
-    def verify_current_artifact(self) -> None:
-        """Fail if selected bytes are missing, linked, or changed since resolution."""
-
-        if has_symlink_component(self.artifact) or not self.artifact.is_file():
-            raise EvidenceManifestError(
-                f"resolved evidence artifact is missing or unsafe: {self.record.evidence_id}"
-            )
-        if (
-            self.artifact.stat().st_size != self.record.artifact_size_bytes
-            or sha256_file(self.artifact) != self.record.artifact_sha256
-        ):
-            raise EvidenceManifestError(
-                f"resolved evidence artifact changed while in use: {self.record.evidence_id}"
-            )
+    selected: tuple[str, ...]
+    #: ``(manifest_id, reason)`` for each eligible entry whose authority no longer resolves.
+    skipped: tuple[tuple[str, str], ...] = ()
 
 
 class EvidenceAuthorityResolver:
     """Resolve selected manifest IDs through their underlying immutable source records."""
 
-    def __init__(self, *, runs_root: Path, evidence_root: Path, target_epsg: int) -> None:
+    def __init__(
+        self,
+        *,
+        runs_root: Path,
+        evidence_root: Path,
+        target_epsg: int,
+        cache: InputHashCache | None = None,
+    ) -> None:
         self.runs_root = Path(runs_root).absolute()
         self.evidence_root = Path(evidence_root).absolute()
         self.target_epsg = target_epsg
+        self.cache = cache
         for name, root in (("runs root", self.runs_root), ("evidence root", self.evidence_root)):
             if has_symlink_component(root):
                 raise EvidenceManifestError(f"{name} must not use a symlink: {root}")
@@ -482,8 +139,7 @@ class EvidenceAuthorityResolver:
             safe = require_regular_file_under(
                 self.evidence_root, path, description="evidence manifest"
             )
-            value = _load_json_object(safe)
-            manifest = EvidenceManifest.model_validate(value)
+            manifest = EvidenceManifest.model_validate(load_json(safe, label="evidence manifest"))
         except (ArtifactSealError, OSError, UnicodeError, ValueError) as exc:
             raise EvidenceManifestError(f"evidence manifest is invalid: {manifest_id}") from exc
         if manifest.manifest_id != manifest_id or safe.parent.name != manifest_id:
@@ -549,7 +205,12 @@ class EvidenceAuthorityResolver:
         return destination / EVIDENCE_MANIFEST_FILENAME
 
     def discover_eligible(self, phase_ids: Iterable[str]) -> tuple[str, ...]:
-        """Every catalogued manifest that resolves cleanly and serves one of ``phase_ids``.
+        """Every catalogued manifest that resolves cleanly and serves one of ``phase_ids``."""
+
+        return self.discover(phase_ids).selected
+
+    def discover(self, phase_ids: Iterable[str]) -> EvidenceDiscovery:
+        """Select every catalogued manifest that resolves cleanly and serves one of ``phase_ids``.
 
         Selection used to default to nothing, so a phase read a complete evidence catalogue,
         ingested none of it and sealed empty layers behind a passing gate. Discovery makes the
@@ -558,8 +219,9 @@ class EvidenceAuthorityResolver:
 
         A manifest is admitted by being resolved, not by being inspected: the same call the run
         makes, so a record whose artifact has moved, whose bytes no longer match, or whose source
-        run was sealed under a superseded execution policy is skipped here rather than failing the
-        run later. Skipping is silent by design at this level; the caller reports the count it got.
+        run was sealed under a superseded execution policy is left out rather than failing the
+        run later. Every such omission is returned with its reason, because evidence that
+        silently drops out of a run changes its results without anyone being told.
         """
 
         # A project with no catalogue file has registered no evidence yet, which is an ordinary
@@ -567,10 +229,11 @@ class EvidenceAuthorityResolver:
         # a real fault and still raises, because silently treating corruption as emptiness is how
         # evidence goes missing without anyone noticing.
         if not (self.evidence_root / EVIDENCE_CATALOG_FILENAME).is_file():
-            return ()
+            return EvidenceDiscovery(selected=())
 
         wanted = {str(phase) for phase in phase_ids}
         eligible: list[str] = []
+        skipped: list[tuple[str, str]] = []
         # One source layer is often catalogued more than once - re-registered as its limitations
         # or eligibility were revised, each registration appending a new manifest. Selecting all
         # of them makes a consumer that concatenates its inputs count the same ground twice: on
@@ -581,11 +244,25 @@ class EvidenceAuthorityResolver:
         # Newest first: the catalogue is append-only, so a later entry is the current statement of
         # what that evidence is.
         for entry in reversed(self._load_catalog()):
+            # Eligibility is read from the package before any source bytes are hashed, so an
+            # entry that serves none of these phases neither costs verification nor is reported.
+            try:
+                package, _digest = self._load_package(entry.manifest_id)
+            except EvidenceManifestError as exc:
+                skipped.append((entry.manifest_id, str(exc)))
+                continue
+            if not any(set(record.eligible_phases) & wanted for record in package.records):
+                continue
             try:
                 resolved = self.resolve_selected((entry.manifest_id,))
-            except (EvidenceManifestError, ArtifactSealError, OSError, ValueError):
-                continue
-            if not any(set(item.record.eligible_phases) & wanted for item in resolved):
+            except (
+                EvidenceManifestError,
+                ArtifactSealError,
+                RunStorageError,
+                OSError,
+                ValueError,
+            ) as exc:
+                skipped.append((entry.manifest_id, f"{type(exc).__name__}: {exc}"))
                 continue
             signatures = {
                 (
@@ -602,7 +279,28 @@ class EvidenceAuthorityResolver:
             eligible.append(entry.manifest_id)
         # Deduplicated because one manifest may be catalogued more than once across amendments,
         # and sorted so a run's evidence selection is reproducible from the catalogue alone.
-        return tuple(sorted(set(eligible)))
+        return EvidenceDiscovery(selected=tuple(sorted(set(eligible))), skipped=tuple(skipped))
+
+    def consumers_of_run(self, run_id: str) -> tuple[str, ...]:
+        """Catalogued manifests whose records bind the exact manifest bytes of ``run_id``."""
+
+        if not (self.evidence_root / EVIDENCE_CATALOG_FILENAME).is_file():
+            return ()
+        bound: list[str] = []
+        for entry in self._load_catalog():
+            try:
+                package, _digest = self._load_package(entry.manifest_id)
+            except EvidenceManifestError:
+                # A package that cannot be read is already unusable; rewriting the run it
+                # names cannot invalidate it further.
+                continue
+            if any(
+                record.source_kind is EvidenceSourceKind.PIPELINE_RUN
+                and record.source_run_id == run_id
+                for record in package.records
+            ):
+                bound.append(entry.manifest_id)
+        return tuple(bound)
 
     def _load_catalog(self) -> tuple[EvidenceCatalogEntry, ...]:
         path = self.evidence_root / EVIDENCE_CATALOG_FILENAME
@@ -613,7 +311,7 @@ class EvidenceAuthorityResolver:
             lines = safe.read_text(encoding="utf-8").splitlines()
             entries = tuple(
                 EvidenceCatalogEntry.model_validate(
-                    json.loads(line, object_pairs_hook=_unique_object)
+                    parse_json(line, label="evidence catalog entry")
                 )
                 for line in lines
                 if line.strip()
@@ -697,10 +395,7 @@ class EvidenceAuthorityResolver:
             raise EvidenceManifestError(str(exc)) from exc
         if sha256_file(authority) != record.source_authority_sha256:
             raise EvidenceManifestError("evidence source authority bytes changed")
-        if (
-            artifact.stat().st_size != record.artifact_size_bytes
-            or sha256_file(artifact) != record.artifact_sha256
-        ):
+        if not file_bytes_match(artifact, record.artifact_sha256, record.artifact_size_bytes):
             raise EvidenceManifestError("evidence source artifact bytes changed")
         self._verify_pipeline_source(run, authority, artifact, record)
         self._verify_layer(artifact, record.layer_name)
@@ -728,13 +423,12 @@ class EvidenceAuthorityResolver:
             raise EvidenceManifestError(str(exc)) from exc
         if sha256_file(authority) != record.source_authority_sha256:
             raise EvidenceManifestError("local evidence intake authority bytes changed")
-        if (
-            artifact.stat().st_size != record.artifact_size_bytes
-            or sha256_file(artifact) != record.artifact_sha256
-        ):
+        if not file_bytes_match(artifact, record.artifact_sha256, record.artifact_size_bytes):
             raise EvidenceManifestError("local evidence intake artifact bytes changed")
         try:
-            intake = LocalEvidenceIntakeAuthority.model_validate(_load_json_object(authority))
+            intake = LocalEvidenceIntakeAuthority.model_validate(
+                load_json(authority, label="local evidence intake authority")
+            )
         except ValueError as exc:
             raise EvidenceManifestError("local evidence intake authority is invalid") from exc
         if (
@@ -755,10 +449,7 @@ class EvidenceAuthorityResolver:
                 )
             except ArtifactSealError as exc:
                 raise EvidenceManifestError(str(exc)) from exc
-            if (
-                source_path.stat().st_size != source.size_bytes
-                or sha256_file(source_path) != source.sha256
-            ):
+            if not file_bytes_match(source_path, source.sha256, source.size_bytes):
                 raise EvidenceManifestError("local evidence intake source bytes changed")
         self._verify_layer(artifact, record.layer_name)
         return artifact
@@ -780,12 +471,17 @@ class EvidenceAuthorityResolver:
             )
         phase_id = parts[1]
         try:
+            # A record names one exact artifact, layer and role, so an operation's sealed result
+            # cannot be mistaken for a numbered phase's product here; registration is the
+            # explicit declaration that this operation output is evidence.
             source = resolve_source_phase(
                 self.runs_root,
                 phase_id,
                 record.source_run_id,
                 require_advance=False,
                 require_qaqc_passed=True,
+                accepted_workflows=frozenset(item.id for item in SCIENTIFIC_OPERATIONS),
+                cache=self.cache,
             )
         except RunStorageError as exc:
             raise EvidenceManifestError(str(exc)) from exc
@@ -822,29 +518,6 @@ class EvidenceAuthorityResolver:
         # A declared, parseable source CRS is sufficient at this authority boundary. The phase
         # owns deterministic reprojection and records the target CRS; CRS-less layers fail above.
         del actual
-
-
-def evidence_bindings(
-    resolved: tuple[ResolvedEvidence, ...],
-) -> tuple[EvidenceManifestBinding, ...]:
-    """Return one deterministic binding for each selected manifest."""
-
-    by_id: dict[str, tuple[str, str]] = {}
-    for item in resolved:
-        identity = (item.manifest_sha256, item.catalog_entry_id)
-        previous = by_id.setdefault(item.manifest_id, identity)
-        if previous != identity:
-            raise EvidenceManifestError(
-                "one evidence manifest has conflicting byte or catalog identities"
-            )
-    return tuple(
-        EvidenceManifestBinding(
-            manifest_id=manifest_id,
-            manifest_sha256=identity[0],
-            catalog_entry_id=identity[1],
-        )
-        for manifest_id, identity in sorted(by_id.items())
-    )
 
 
 def register_pipeline_evidence(
@@ -911,25 +584,6 @@ def register_pipeline_evidence(
         registration_reason=registration_reason,
     )
     return manifest
-
-
-def _load_json_object(path: Path) -> dict[str, object]:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
-    except (OSError, UnicodeError, ValueError) as exc:
-        raise EvidenceManifestError(f"JSON authority is invalid: {path}") from exc
-    if not isinstance(value, dict):
-        raise EvidenceManifestError(f"JSON authority root must be an object: {path}")
-    return cast(dict[str, object], value)
-
-
-def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate JSON key: {key}")
-        result[key] = value
-    return result
 
 
 @contextmanager

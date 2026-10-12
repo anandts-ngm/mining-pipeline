@@ -7,8 +7,9 @@ signal, tilt and vertical derivative at the same cell, a footprint estimate, its
 geographic coordinates so it can be located in the field. The background level is estimated from
 the lower 80 percent of cells so a large anomaly cannot inflate its own threshold.
 
-A pick is a magnetisation contrast, not mineralisation: the atlas and the GeoPackage layer both
-carry that caveat verbatim.
+A pick is a magnetisation contrast in a 2-D grid, not mineralisation and not a body: every pick
+row carries that caveat verbatim in its ``qualification`` column, so the GeoPackage layer, the
+CSV and the pick summary all say it.
 """
 
 from __future__ import annotations
@@ -22,7 +23,8 @@ from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 
 INTERPRETATION_CAVEAT = (
     "Anomaly picks locate magnetisation contrasts in the provisional grids; they are not evidence "
-    "of grade or commodity and require geological, geochemical and petrophysical follow-up."
+    "of grade or commodity and require geological, geochemical and petrophysical follow-up. A 2-D "
+    "pick has no depth, thickness or volume."
 )
 
 PICK_COLUMNS = (
@@ -41,6 +43,7 @@ PICK_COLUMNS = (
     "strength",
     "block_id",
     "pick_basis",
+    "qualification",
 )
 
 
@@ -152,6 +155,7 @@ def pick_anomalies(
     frame["longitude"] = np.round(longitude, 6)
     frame["latitude"] = np.round(latitude, 6)
     frame["block_id"] = _block_ids(frame, coverage)
+    frame["qualification"] = INTERPRETATION_CAVEAT
     frame = frame.drop(columns="_amplitude")[list(PICK_COLUMNS)]
     return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         frame,
@@ -367,6 +371,7 @@ def pick_summary(picks, grids: dict[str, np.ndarray]) -> dict[str, float | int |
         "anomaly_pick_basis": basis,
         "anomaly_regional_removed": "first-order plane" if basis == "residual_tmi" else "none",
         "anomaly_picks_high": int((picks["strength"] == "high").sum()) if len(picks) else 0,
+        "anomaly_pick_qualification": INTERPRETATION_CAVEAT,
     }
     if len(picks) and "block_id" in picks:
         ground = int((picks["block_id"] == GROUND_BLOCK_ID).sum())

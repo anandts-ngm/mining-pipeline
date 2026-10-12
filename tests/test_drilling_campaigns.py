@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
+from mining_pipeline.core.datasets.run_artifacts import sha256_file as sha256_of
 from mining_pipeline.core.drilling.inputs import source_records, verify_magnetic_campaigns
-from mining_pipeline.engine.publication.deliverables import sha256_of
 
 
 def test_multiple_campaigns_keep_their_own_vertical_references(tmp_path):

@@ -12,7 +12,7 @@ import math
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from mining_pipeline.core.datasets import raw_guard
+from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.ingestion import IngestFailure
 from mining_pipeline.core.geochemistry import (
     assay_lab,
@@ -22,10 +22,10 @@ from mining_pipeline.core.geochemistry import (
     sample_ids,
     soil_grid,
 )
-from mining_pipeline.core.qaqc import Decision, QAQCReport, new_report
+from mining_pipeline.core.qaqc import Decision, QAQCReport
 from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
-from mining_pipeline.products import pdf_map, qgis_project, report_docx, soil_reporting
+from mining_pipeline.products import soil_reporting
 
 if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
     import geopandas as gpd
@@ -50,16 +50,13 @@ _DEPOSIT_SUITES: dict[str, tuple[str, ...]] = {
 }
 
 _BASE_REQUIRED_PRODUCTS = (
-    RequiredProduct("Systematic soil grid plan", "01_Grid_Design/*.docx"),
     RequiredProduct("Soil sample points GeoPackage", "02_Field_Collection/*.gpkg"),
     RequiredProduct("Soil sample register", "02_Field_Collection/*Register*.xlsx"),
-    RequiredProduct("Soil QA/QC report", "05_QAQC/*QAQC_Report*.docx"),
     RequiredProduct("Soil geochemistry QGIS project", "00_QGIS_Master/*.qgz"),
 )
 _LAB_REQUIRED_PRODUCTS = (RequiredProduct("Validated soil assay results", "04_Lab_Assay/*.xlsx"),)
 _ANOMALY_REQUIRED_PRODUCTS = (
     RequiredProduct("Soil anomaly database", "06_Anomaly_Interpretation/*.gpkg"),
-    RequiredProduct("Integrated soil anomaly map", "06_Anomaly_Interpretation/*.pdf"),
 )
 
 
@@ -69,22 +66,6 @@ class Phase09SoilGrid(Phase):
     mode = "build"
     consumes_raw_archive = False
     input_numbers = [55, 60, 63, 64]
-    software = "QGIS, Olympus Vanta M, SGS laboratory"
-    output_summary = (
-        "Executed grid reconstruction, validated soil assay database, laboratory QA/QC verdicts, "
-        "percentile anomaly classes, corridors and updated target ranking"
-    )
-    custom_subfolders = [
-        "00_QGIS_Master",
-        "01_Grid_Design",
-        "02_Field_Collection",
-        "03_pXRF_Screening",
-        "04_Lab_Assay",
-        "05_QAQC",
-        "06_Anomaly_Interpretation",
-        "07_Target_Update",
-        "08_Next_Actions",
-    ]
     required_products = (
         *_BASE_REQUIRED_PRODUCTS,
         *_LAB_REQUIRED_PRODUCTS,
@@ -99,8 +80,7 @@ class Phase09SoilGrid(Phase):
     )
 
     def __init__(self) -> None:
-        self._notes: list[str] = []
-        self._ingest_failures: list[IngestFailure] = []
+        super().__init__()
         self._grid_rows = 0
         self._primaries = 0
         self._georeferenced = 0
@@ -122,19 +102,10 @@ class Phase09SoilGrid(Phase):
         self._lab_state = "absent"
         self._gold_assays: dict[str, int] | None = None
 
-    def ingest_failures(self) -> tuple[IngestFailure, ...]:
-        return tuple(self._ingest_failures)
-
     # -- run ------------------------------------------------------------------------------
 
-    def run(self, ctx: RunContext) -> PhaseResult:
-        result = PhaseResult(self.id, status="dry-run" if ctx.dry_run else "ok")
+    def execute(self, ctx: RunContext, result: PhaseResult) -> None:
         root = ctx.phase_dir(self.id)
-        if ctx.dry_run:
-            self._notes.append("dry run: no journal or certificate was opened.")
-            result.add_output(self._write_grid_plan(ctx, root))
-            result.log("dry-run Phase 09 paths and report shape created")
-            return result
 
         grid = self._read_grid_register(ctx)
         lab = self._read_lab(ctx, grid)
@@ -168,7 +139,6 @@ class Phase09SoilGrid(Phase):
         self._corridors = soil_grid.open_directions(corridors, self._grid.extent, edge_m=buffer)
 
         result.add_output(self._write_grid_gpkg(ctx, root))
-        result.add_output(self._write_grid_plan(ctx, root))
         result.add_output(self._write_register(ctx, root, grid, qc_key, lab))
         result.add_output(self._write_points_gpkg(ctx, root, points))
         result.add_output(self._write_screening(ctx, root))
@@ -178,7 +148,6 @@ class Phase09SoilGrid(Phase):
             if assay_gpkg is not None:
                 result.add_output(assay_gpkg)
         result.add_output(self._write_qaqc_workbook(ctx, root, qc_key))
-        result.add_output(self._write_qaqc_report(ctx, root))
         has_usable_classes = bool(class_columns)
         if has_usable_classes:
             for path in self._write_anomaly_db(ctx, root, routine_points):
@@ -187,10 +156,19 @@ class Phase09SoilGrid(Phase):
                 result.add_output(path)
         for path in self._write_next_actions(ctx, root):
             result.add_output(path)
-        packages = sorted(root.rglob("*.gpkg"))
-        if has_usable_classes:
-            result.add_output(self._write_anomaly_map(ctx, root, packages))
-        result.add_output(self._write_qgis_project(ctx, root, packages))
+        result.add_output(
+            self.write_geopackage_project(
+                ctx,
+                root
+                / "00_QGIS_Master"
+                / f"{ctx.config.data_prefix}_Phase09_Soil_Geochemistry_Master.qgz",
+                "Phase 09 Soil Geochemistry",
+                (
+                    (package, package.parent.name.replace("_", " "))
+                    for package in sorted(root.rglob("*.gpkg"))
+                ),
+            )
+        )
         self.required_products = (  # ty: ignore[invalid-assignment]
             _BASE_REQUIRED_PRODUCTS
             + (_LAB_REQUIRED_PRODUCTS if lab is not None else ())
@@ -206,38 +184,35 @@ class Phase09SoilGrid(Phase):
                 "no analyte has enough valid routine results for percentile classes; anomaly "
                 "and target-update products were omitted as a laboratory data gap"
             )
-        return result
-
-    def _write_anomaly_map(self, ctx: RunContext, root: Path, packages: list[Path]) -> Path:
-        return pdf_map.write_map_pdf(
-            root
-            / "06_Anomaly_Interpretation"
-            / f"{ctx.config.data_prefix}_Integrated_Soil_Anomaly_Map.pdf",
-            title="Phase 09 Integrated Soil Anomalies",
-            subtitle=ctx.config.project.name,
-            crs_label=ctx.config.crs.target_authority,
-            run_id=ctx.run_id,
-            layers=pdf_map.layers_from_geopackages(packages),
-            notes=("Executed grid, validated assays, anomaly corridors and next-stage targets.",),
-            footer="Laboratory-validated systematic soil geochemistry.",
-        )
-
-    def _write_qgis_project(self, ctx: RunContext, root: Path, packages: list[Path]) -> Path:
-        path = (
-            root
-            / "00_QGIS_Master"
-            / f"{ctx.config.data_prefix}_Phase09_Soil_Geochemistry_Master.qgz"
-        )
-        layers, extent = qgis_project.layers_from_geopackages(
-            path,
-            ((package, package.parent.name.replace("_", " ")) for package in packages),
-        )
-        return qgis_project.write_layered_qgz(
-            path,
-            epsg=ctx.config.target_epsg,
-            title=f"{ctx.config.project.name} Phase 09 Soil Geochemistry",
-            layers=layers,
-            initial_extent=extent,
+        result.facts.update(
+            {
+                "grid_samples": self._grid_rows,
+                "routine_samples": self._primaries,
+                "georeferenced_samples": self._georeferenced,
+                "assayed_routine_samples": self._assayed_primaries,
+                "control_counts": dict(self._controls),
+                "untyped_inserts": list(self._untyped_inserts),
+                "lab_state": self._lab_state,
+                "gold_support": self._gold_assays,
+                "blank_support": self._blank_support(),
+                "executed_grid": {
+                    field: getattr(self._grid, field)
+                    for field in (
+                        "station_count",
+                        "line_count",
+                        "median_station_spacing_m",
+                        "median_line_separation_m",
+                        "median_line_azimuth_deg",
+                        "grid_type",
+                    )
+                }
+                if self._grid is not None
+                else None,
+                "notes": list(self._notes),
+                "limitations": [
+                    "Grid geometry is reconstructed from executed stations; planned offsets and geological alignment are not assessed. Percentile classes use uncensored routine laboratory results and remain screening evidence."
+                ],
+            }
         )
 
     # -- readers --------------------------------------------------------------------------
@@ -265,62 +240,38 @@ class Phase09SoilGrid(Phase):
             self._notes.append("No laboratory source configured; assays cannot be validated.")
             self._lab_state = "absent"
             return None
-        grid_ids = set(grid["sample_id"])
-        harvest = assay_lab.read_certificates_under(root)
+        survey = assay_lab.survey_certificates((root,), set(grid["sample_id"]))
+        harvest = survey.harvest
+        self._notes.extend(harvest.notes())
+        self._ingest_failures.extend(harvest.ingest_failures)
         self._certificate_candidates = len(harvest.candidates)
-        for path, reason in harvest.not_certificates:
-            self._notes.append(f"not a certificate, skipped: {path.name} ({reason})")
-        for path, error in harvest.unreadable:
-            failure = IngestFailure.from_exception(
-                path, input_kind="sgs_certificate", stage="parse", error=error
-            )
-            self._ingest_failures.append(failure)
-            self._notes.append(f"configured input failed: {failure.note()}")
-        matching = []
-        for certificate in harvest.certificates:
-            path = certificate.source
-            self._certificates_parsed += 1
-            matched = sum(1 for s in certificate.sample_ids if sample_ids.normalise(s) in grid_ids)
-            if matched:
-                matching.append((path.name.casefold(), certificate, matched))
-        if self._ingest_failures:
-            self._lab_state = "invalid"
-            raise Phase09DataError(
-                f"{len(self._ingest_failures)} configured SGS certificate candidate(s) failed "
-                "to parse: "
-                + "; ".join(
-                    failure.note()
-                    for failure in self._ingest_failures
-                    if failure.input_kind == "sgs_certificate"
-                )
-            )
-        if not matching:
-            self._notes.append("No laboratory certificate covers the systematic grid.")
+        self._certificates_parsed = len(harvest.certificates)
+        if not survey.matched:
             self._lab_state = "absent"
-            return None
-        matching.sort(key=lambda item: item[0])
-        primaries, repeats = soil_grid.split_primary_and_repeat_jobs(
-            [(certificate, matched) for _, certificate, matched in matching]
-        )
-        for certificate in primaries:
+        for certificate in survey.primaries:
             self._notes.append(f"primary laboratory batch: {certificate.job}.")
-        for certificate in repeats:
+        for certificate in survey.repeats:
             self._notes.append(
                 f"laboratory job {certificate.job} revisits grid sample(s) inside another "
                 "batch: held as inter-batch lab repeats, not merged into the assay database."
             )
-        self._repeat_certificates = tuple(repeats)
-        if not primaries:
-            self._notes.append("No primary laboratory batch covers the systematic grid.")
-            self._lab_state = "absent"
-            return None
+        self._repeat_certificates = survey.repeats
         try:
-            combined = assay_lab.combine_certificates(primaries)
-            self._lab_state = "valid"
-            return combined
+            survey.require_parsed()
+            combined = survey.combined()
         except assay_lab.AssayLabError as exc:
             self._lab_state = "invalid"
             raise Phase09DataError(str(exc)) from exc
+        if combined is None:
+            self._notes.append(
+                "No primary laboratory batch covers the systematic grid."
+                if survey.matched
+                else "No laboratory certificate covers the systematic grid."
+            )
+            self._lab_state = "absent"
+            return None
+        self._lab_state = "valid"
+        return combined
 
     def _qc_key(self, ctx: RunContext, grid: pd.DataFrame, lab) -> pd.DataFrame:
         """Reconcile configured control declarations without conflating role and identity."""
@@ -438,38 +389,14 @@ class Phase09SoilGrid(Phase):
         )
 
     def _crm_assessment(self, ctx: RunContext, qc_key: pd.DataFrame, lab):
-        source = ctx.config.phase09_journal_root
-        if lab is None or source is None:
+        if lab is None:
             return None
-        certified = qc_controls.read_certified_values(source)
-        if not certified:
-            self._notes.append("No certified-value sheet resolves; CRM verdicts cannot compute.")
-            return None
-        crm_rows = qc_key[qc_key["kind"] == "crm"]
-        if crm_rows.empty:
-            return None
-        tidy = lab.results[lab.results["element"].notna()].copy()
-        merged = crm_rows.merge(tidy, on="sample_id")
-        if merged.empty:
-            return None
-        # A journal cell that carries only the shorthand ("24d") must still find its
-        # certificate ("Oreos 24d"): resolve a bare code to the unique certified code that
-        # ends with it, and leave it alone when the match is absent or ambiguous.
-        certified_codes = sorted({item.code for item in certified})
-
-        def _canonical(code: str) -> str:
-            folded = str(code).casefold()
-            if any(folded == known.casefold() for known in certified_codes):
-                return code
-            suffix_matches = [
-                known for known in certified_codes if known.casefold().endswith(f" {folded}")
-            ]
-            return suffix_matches[0] if len(suffix_matches) == 1 else code
-
-        measured = merged.copy()
-        measured["code"] = measured["code"].map(_canonical)
-        assessment = qc_controls.crm_assessment(measured, certified)
-        return assessment
+        source = qc_controls.journal_certified_values(ctx.config.phase09_journal_root)
+        self._notes.extend(source.notes())
+        self._ingest_failures.extend(source.ingest_failures)
+        return qc_controls.laboratory_crm_assessment(
+            qc_key[qc_key["kind"] == "crm"], lab.results, source.values
+        )
 
     def _duplicate_assessment(self, qc_key: pd.DataFrame, lab):
         if lab is None:
@@ -503,49 +430,6 @@ class Phase09SoilGrid(Phase):
         if len(self._grid.lines):
             vector_io.write_layer(self._grid.lines, path, layer="grid_line", mode="a")
         return path
-
-    def _write_grid_plan(self, ctx: RunContext, root: Path) -> Path:
-        grid = self._grid
-        if grid is None:
-            body: tuple[report_docx.Block, ...] = (
-                report_docx.Paragraph("dry run: geometry not computed."),
-            )
-        else:
-            body = (
-                report_docx.Table(
-                    header=("Property", "Executed value"),
-                    rows=(
-                        ("Stations", str(grid.station_count)),
-                        ("Lines", str(grid.line_count)),
-                        (
-                            "Median station spacing",
-                            _metres(grid.median_station_spacing_m),
-                        ),
-                        ("Median line separation", _metres(grid.median_line_separation_m)),
-                        ("Axial mean line azimuth", _degrees(grid.median_line_azimuth_deg)),
-                        ("Nearest methodology design", grid.grid_type or "unclassifiable"),
-                    ),
-                ),
-                report_docx.Paragraph(
-                    "This plan is a reconstruction from registered executed stations. "
-                    "Planned-versus-actual offsets are not assessed by this product. "
-                    "The methodology's staged designs are recon 200 x 50 m, target 100 x 25 m, "
-                    "infill 50 x 25 m and vein detail 25 x 10 m; the executed grid classifies "
-                    "as the nearest of these in log-space. Alignment with geological "
-                    "structure is not assessed by this reconstruction."
-                ),
-            )
-        report = report_docx.Report(
-            title="Phase 9 Systematic Soil Grid Plan (executed reconstruction)",
-            subtitle=(_subtitle(ctx),),
-            sections=(report_docx.Section("Executed grid", body),),
-        )
-        return report_docx.write_report(
-            report,
-            root
-            / "01_Grid_Design"
-            / (f"{ctx.config.data_prefix}_Systematic_Soil_Grid_Plan_v01.docx"),
-        )
 
     def _write_register(
         self, ctx: RunContext, root: Path, grid: pd.DataFrame, qc_key: pd.DataFrame, lab
@@ -706,15 +590,13 @@ class Phase09SoilGrid(Phase):
                     "item": "team comparison workbook",
                     "status": comparison_status,
                     "source_file": str(comparison) if comparison is not None else None,
-                    "sha256": raw_guard.compute_sha256(comparison)
-                    if comparison is not None
-                    else None,
+                    "sha256": sha256_file(comparison) if comparison is not None else None,
                 },
                 {
                     "item": "gold follow-up dispatch workbook",
                     "status": dispatch_status,
                     "source_file": str(dispatch) if dispatch is not None else None,
-                    "sha256": raw_guard.compute_sha256(dispatch) if dispatch is not None else None,
+                    "sha256": sha256_file(dispatch) if dispatch is not None else None,
                 },
             ]
         )
@@ -833,20 +715,10 @@ class Phase09SoilGrid(Phase):
             failed.to_excel(workbook, sheet_name="flagged_results", index=False)
             untyped.to_excel(workbook, sheet_name="untyped_inserts", index=False)
             blanks.to_excel(workbook, sheet_name="blank_gap", index=False)
+            pd.DataFrame([{**(self._gold_assays or {}), "finding": self._gold_note()}]).to_excel(
+                workbook, sheet_name="gold_support", index=False
+            )
         return path
-
-    def _write_qaqc_report(self, ctx: RunContext, root: Path) -> Path:
-        return soil_reporting.write_qaqc_report(
-            root / "05_QAQC" / f"{ctx.config.data_prefix}_Soil_QAQC_Report_v01.docx",
-            subtitle=_subtitle(ctx),
-            crm=self._crm,
-            duplicates=self._duplicates,
-            lab_repeats=self._lab_repeats,
-            blank_note=str(self._blank_support()["finding"]),
-            gold_note=self._gold_note(),
-            untyped_inserts=self._untyped_inserts,
-            notes=self._notes,
-        )
 
     def _write_anomaly_db(
         self, ctx: RunContext, root: Path, routine_points: gpd.GeoDataFrame
@@ -991,47 +863,11 @@ class Phase09SoilGrid(Phase):
                     workbook, sheet_name="target_decisions", index=False
                 )
         outputs.append(table)
-        outputs.append(self._write_summary_report(ctx, directory))
         return outputs
-
-    def _write_summary_report(self, ctx: RunContext, directory: Path) -> Path:
-        grid = self._grid
-        corridors = self._corridors
-        summary = report_docx.Bullets(
-            (
-                f"{self._primaries} routine station(s), {sum(self._controls.values())} QC "
-                f"insert(s), {self._assayed_primaries} routine sample(s) laboratory-assayed.",
-                f"Executed grid: {grid.line_count if grid else 0} line(s), nearest design "
-                f"{grid.grid_type if grid else 'unknown'}.",
-                f"{len(corridors) if corridors is not None else 0} anomaly corridor(s) at "
-                "moderate class or better.",
-                self._gold_note(),
-                "The fixed multi-element indices use their declared member suites. Gold is "
-                "represented in individual Au classes only where their support criterion is met.",
-            )
-        )
-        decisions = report_docx.Paragraph(
-            "Decisions per prospect are in the updated target ranking; corridor-level "
-            "follow-up is in the infill, trench-candidate and geophysics-candidate layers. "
-            "Advancement is supported only where an anomaly is multi-sample, multi-element, "
-            "QA/QC-acceptable and consistent with the structural and rock-chip evidence."
-        )
-        report = report_docx.Report(
-            title="Phase 9 Soil Geochemistry Summary and Next Actions",
-            subtitle=(_subtitle(ctx),),
-            sections=(
-                report_docx.Section("Dataset", (summary,)),
-                report_docx.Section("Decisions", (decisions,)),
-            ),
-        )
-        return report_docx.write_report(
-            report, directory / (f"{ctx.config.data_prefix}_Phase9_Summary_v01.docx")
-        )
 
     # -- qaqc -----------------------------------------------------------------------------
 
-    def qaqc(self, ctx: RunContext) -> QAQCReport:
-        report = new_report(self.id, self.name)
+    def assess(self, ctx: RunContext, report: QAQCReport) -> None:
         report.add(
             "Systematic grid register ingested",
             "The single-S soil series parses with identifiers and coordinates.",
@@ -1063,22 +899,17 @@ class Phase09SoilGrid(Phase):
             f"certificates parsed {self._certificates_parsed} of "
             f"{self._certificate_candidates}; laboratory state {self._lab_state}.",
         )
-        # A computed table full of adverse verdicts is not a PASS: the decision follows the
-        # verdicts themselves, and adverse rows demand a person - PASS would treat laboratory
-        # QA/QC failures as passable, which the automation boundary prohibits.
-        crm_decision, crm_note = _verdict_decision(
+        _decision, crm_note = _verdict_decision(
             self._crm,
             "verdict",
             adverse=("WARNING", "FAIL", "UNASSESSABLE", "NOT_CERTIFIED"),
             absent="no verdict computed.",
         )
-        if self._crm is not None and len(self._crm) and self._crm["verdict"].eq("FAIL").any():
-            crm_decision = Decision.FAIL
         report.add(
             "CRM performance assessed",
-            "Blind standards judged against certificates on the 2SD/3SD ladder; adverse "
-            "verdicts await a person's review.",
-            decision=crm_decision,
+            "Blind standards judged using their source-declared certification and assessment "
+            "criteria; adverse verdicts and missing certification remain explicit.",
+            decision=qc_controls.crm_decision(self._crm),
             note=crm_note,
         )
         duplicate_decision, duplicate_note = _verdict_decision(
@@ -1173,7 +1004,6 @@ class Phase09SoilGrid(Phase):
             ),
             note=self._gold_note(),
         )
-        return report
 
 
 def _verdict_decision(frame, column: str, *, adverse: tuple[str, ...], absent: str):
@@ -1203,21 +1033,6 @@ def _points(grid: pd.DataFrame, epsg: int) -> gpd.GeoDataFrame:
         located,
         geometry=gpd.points_from_xy(located["easting"], located["northing"]),
         crs=f"EPSG:{epsg}",
-    )
-
-
-def _metres(value: float | None) -> str:
-    return f"{value:,.0f} m" if value is not None else "not derivable"
-
-
-def _degrees(value: float | None) -> str:
-    return f"{value:,.0f} deg" if value is not None else "not derivable"
-
-
-def _subtitle(ctx: RunContext) -> str:
-    return (
-        f"Project: {ctx.config.project.project_code} / {ctx.config.project.name}  |  "
-        f"Licence: {ctx.config.project.license_code}  |  run {ctx.run_id}"
     )
 
 

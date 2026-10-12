@@ -5,11 +5,11 @@ from __future__ import annotations
 import geopandas as gpd
 import numpy as np
 import pytest
-import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import LineString, Polygon, box
 
 from mining_pipeline.core.interpretation import anomaly_stack
+from tests.helpers.rasters import write_raster as _write_test_raster
 
 EPSG = 32647
 ORIGIN_X, ORIGIN_Y = 300_000.0, 5_100_000.0
@@ -29,56 +29,34 @@ def _anomalies(*boxes: Polygon) -> gpd.GeoDataFrame:
     return _frame(boxes)
 
 
-def _class_raster(tmp_path, values: np.ndarray, *, pixel: float = 10.0):
-    path = tmp_path / "support_class.tif"
-    with rasterio.open(
-        path,
-        "w",
-        driver="GTiff",
-        width=values.shape[1],
-        height=values.shape[0],
-        count=1,
-        dtype="int16",
-        crs=f"EPSG:{EPSG}",
-        transform=from_origin(ORIGIN_X, ORIGIN_Y, pixel, pixel),
-        nodata=-1,
-    ) as dataset:
-        dataset.write(values.astype("int16"), 1)
-    return path
-
-
 def test_anomaly_stack_reports_agreement_without_inventing_a_score(tmp_path):
     """Evidence lines are named and counted, never weighted into one number.
 
-    A composite across ASTER, Sentinel, structure and exposure would carry authority none of the
+    A composite across ASTER, Sentinel and structure would carry authority none of the
     inputs has and would pre-empt Phase 04, which owns prospect scoring. So the contract is that
     no column in the output is a weighted total.
     """
 
     anomaly = box(ORIGIN_X, ORIGIN_Y - 200, ORIGIN_X + 200, ORIGIN_Y)
-    classes = np.full((40, 40), 3, dtype="int16")
     lineaments = _frame(
         [LineString([(ORIGIN_X - 50, ORIGIN_Y - 100), (ORIGIN_X + 250, ORIGIN_Y - 100)])]
     )
-    exposure = _frame([box(ORIGIN_X, ORIGIN_Y - 100, ORIGIN_X + 200, ORIGIN_Y)])
 
     out = anomaly_stack.stack_remote_sensing_anomalies(
         _anomalies(anomaly),
-        support_class_raster=_class_raster(tmp_path, classes),
-        vectors=anomaly_stack.EvidenceLines(lineaments=lineaments, exposure=exposure),
+        vectors=anomaly_stack.EvidenceLines(lineaments=lineaments),
         target_epsg=EPSG,
     )
 
     assert len(out) == 1
     row = out.iloc[0]
     assert row["anomaly_id"] == "RS-ANOM-00001"
-    assert row["aster_support_class_code"] == 3
     assert out["aster_indices_agreeing"].isna().all()
-    assert row["aster_support_class"] == "High"
+    # No product supplies a support class any more, so the layer must not imply one.
+    assert not any("support_class" in column for column in out.columns)
     assert row["lineaments_crossing"] == 1
-    assert row["exposure_fraction"] == pytest.approx(0.5, abs=0.01)
-    assert set(row["evidence_lines"].split(";")) == {"aster-alteration", "structure", "exposure"}
-    assert row["evidence_line_count"] == 3
+    assert set(row["evidence_lines"].split(";")) == {"aster-alteration", "structure"}
+    assert row["evidence_line_count"] == 2
 
     # The contract: nothing here totals the lines into a rank.
     for column in out.columns:
@@ -141,33 +119,14 @@ def test_anomaly_stack_survives_an_empty_source(tmp_path):
     assert "evidence_lines" in out.columns
 
 
-def test_exposure_below_the_floor_is_not_an_evidence_line(tmp_path):
-    """A mostly-covered anomaly says something about the imagery, not about the ground."""
-
-    anomaly = box(ORIGIN_X, ORIGIN_Y - 200, ORIGIN_X + 200, ORIGIN_Y)
-    # 100 x 10 m of a 200 x 200 m anomaly = 1,000 of 40,000 m2.
-    sliver = _frame([box(ORIGIN_X, ORIGIN_Y - 10, ORIGIN_X + 100, ORIGIN_Y)])
-
-    out = anomaly_stack.stack_remote_sensing_anomalies(
-        _anomalies(anomaly),
-        vectors=anomaly_stack.EvidenceLines(exposure=sliver),
-        target_epsg=EPSG,
-    )
-
-    assert out.iloc[0]["exposure_fraction"] == pytest.approx(0.025, abs=0.001)
-    assert "exposure" not in out.iloc[0]["evidence_lines"]
-
-
 def test_sentinel_spectral_contrast_candidates_are_support_only(tmp_path):
     rng = np.random.default_rng(42)
     values = rng.normal(size=(3, 200, 200)).astype("float32")
     values[0, 60:120, 70:130] = 10.0
     values[1, 60:120, 70:130] = 10.0
     path = tmp_path / "sentinel_lithology_indices.tif"
-    with rasterio.open(
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
         width=200,
         height=200,
         count=3,
@@ -175,8 +134,8 @@ def test_sentinel_spectral_contrast_candidates_are_support_only(tmp_path):
         crs=f"EPSG:{EPSG}",
         transform=from_origin(ORIGIN_X, ORIGIN_Y, 10, 10),
         nodata=-9999.0,
-    ) as dataset:
-        dataset.write(values)
+        values=values,
+    )
 
     candidates = anomaly_stack.spectral_contrast_candidates(
         path,

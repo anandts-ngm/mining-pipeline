@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import textwrap
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -22,16 +21,9 @@ def _local_reference(root: Path, value: str) -> Path:
 def scene_plotter(source: Path, *, off_screen: bool = False):
     """Preserve projected scientific scenes and separate illustrative local drill exports."""
     source = Path(source).resolve()
-    text = source.read_text(encoding="utf-8-sig")
-    if source.suffix.casefold() == ".html":
-        from mining_pipeline.products.scene_update import SceneDocument
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
 
-        document = SceneDocument(text)
-        payload = json.loads(text[document.start : document.end])
-    else:
-        payload = json.loads(text)
-    if not isinstance(payload, dict):
-        raise ValueError("scene input must contain a JSON object")
+    payload = read_scene_payload(source)
     if (
         payload.get("status") == "EXPORTED"
         and "interval_cells" in payload
@@ -58,8 +50,8 @@ def scene_plotter(source: Path, *, off_screen: bool = False):
         raise ValueError(
             "projected scene requires its declared EPSG CRS; local holes must remain explicitly local"
         )
+    from mining_pipeline.core.datasets.scientific_scene import ScientificScene
     from mining_pipeline.products.scene_native import NativeScene
-    from mining_pipeline.products.scientific_scene import ScientificScene
 
     def selected(record):
         if record.get("kind") == "drill":
@@ -85,6 +77,7 @@ def scene_plotter(source: Path, *, off_screen: bool = False):
                 if hole.get(key):
                     lines.append(f"{label}: {hole[key]}")
         else:
+            metadata = record.get("scientific_metadata") or {}
             lines = [
                 f"{record.get('quantity') or 'Model cell'} · {record.get('unit') or 'Unit unknown'}",
                 str(
@@ -92,7 +85,14 @@ def scene_plotter(source: Path, *, off_screen: bool = False):
                     or "Model qualification unrecorded"
                 ),
                 "Model result; geological uniqueness is not established by this view.",
+                f"CRS: EPSG:{payload['epsg']}; source: {Path(record.get('authoritative_vtu') or '').name or 'unrecorded'}",
+                f"Method: {metadata.get('method') or payload.get('method') or 'unrecorded'}; version: {metadata.get('algorithm_version') or metadata.get('processing_version') or 'unrecorded'}",
             ]
+            scale = record.get("display_color_scale")
+            if scale:
+                lines.append(
+                    f"Display: {scale['minimum']:g} to {scale['maximum']:g} {scale['unit']}; {scale['normalization']}; {scale['palette']} {scale['palette_version']}"
+                )
         plotter.add_text(
             "\n".join(textwrap.fill(line, 70) for line in lines),
             position="upper_right",

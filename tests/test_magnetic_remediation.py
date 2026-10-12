@@ -14,6 +14,7 @@ from rasterio.transform import from_origin
 from shapely.geometry import Point
 
 from mining_pipeline.core.body_model_support import body_model_support
+from mining_pipeline.core.interpretation import magnetic_followup as followup
 from mining_pipeline.core.magnetics.contracts import (
     CampaignInputs,
     CampaignSettings,
@@ -21,7 +22,6 @@ from mining_pipeline.core.magnetics.contracts import (
 )
 from mining_pipeline.core.magnetics.corrections import parse_base_files
 from mining_pipeline.core.magnetics.normalization import normalize_campaign
-from mining_pipeline.products import magnetic_followup as followup
 from mining_pipeline.products.magnetics import write_ground_rasters
 
 
@@ -261,7 +261,7 @@ def test_planning_rejects_a_bare_eligible_flag_without_model_qualification(tmp_p
     assert any("unrecorded" in note.lower() for note in notes)
 
 
-def test_sensitivity_budget_records_available_memory_without_changing_storage(monkeypatch):
+def test_sensitivity_budget_spills_busy_ram_without_changing_precision(monkeypatch):
     from mining_pipeline.core import resource_budget
     from mining_pipeline.core.magnetics.solvers import sensitivity_storage
 
@@ -270,7 +270,9 @@ def test_sensitivity_budget_records_available_memory_without_changing_storage(mo
     busy = sensitivity_storage(10_000, 100_000)
     monkeypatch.setattr(resource_budget, "available_memory_bytes", lambda: 12 * 2**30)
     free = sensitivity_storage(10_000, 100_000)
-    assert busy["sensitivity_storage"] == free["sensitivity_storage"] == "ram"
+    assert busy["sensitivity_storage"] == "disk"
+    assert free["sensitivity_storage"] == "ram"
+    assert busy["sensitivity_dtype"] == free["sensitivity_dtype"] == "float32"
     assert busy["available_physical_memory_gib"] == 1.0
     assert free["available_physical_memory_gib"] == 12.0
     assert busy["sensitivity_kernel_exceeds_available_memory"]

@@ -15,6 +15,8 @@ are a machine draft — cartographic refinement stays with the geologist.
 
 from __future__ import annotations
 
+import io
+import json
 import math
 import os
 import uuid
@@ -25,6 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree as ET
 
+from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import color_ramps
 
 #: config geometry vocab -> QGIS maplayer ``geometry`` attribute
@@ -87,8 +90,15 @@ class RasterStyle:
     band: int = 1
     continuous_legend: bool = False
     resampling: str = "nearest"
+    color_scale: color_ramps.ColorScale | None = None
 
     def __post_init__(self) -> None:
+        if self.color_scale is not None and (
+            self.kind != "pseudocolor"
+            or (self.minimum, self.maximum) != (self.color_scale.minimum, self.color_scale.maximum)
+            or self.ramp != color_ramps.stops(self.color_scale.palette)
+        ):
+            raise ValueError("QGIS raster style differs from its shared physical colour scale")
         if self.resampling not in {"nearest", "bilinear"}:
             raise ValueError("raster resampling must be nearest or bilinear")
         if self.kind not in {"gray", "pseudocolor", "rgb"}:
@@ -209,6 +219,16 @@ def pseudocolor_style(
     resampling: str = "bilinear",
 ) -> RasterStyle:
     """Single band through a named ramp in :data:`RASTER_RAMPS`."""
+    policy = (
+        color_ramps.QuantityStyle(
+            "signed" if ramp == "diverging" else "elevation" if ramp == "terrain" else "magnitude",
+            ramp,
+            "symmetric" if ramp == "diverging" and minimum == -maximum else "linear",
+        )
+        if ramp in RASTER_RAMPS
+        else None
+    )
+    scale = color_ramps.resolve_scale(policy, [], limits=(minimum, maximum)) if policy else None
     return RasterStyle(
         kind="pseudocolor",
         minimum=minimum,
@@ -218,6 +238,7 @@ def pseudocolor_style(
         band=band,
         continuous_legend=continuous_legend,
         resampling=resampling,
+        color_scale=scale,
     )
 
 
@@ -230,6 +251,23 @@ def diverging_style(magnitude: float) -> RasterStyle:
     span = abs(magnitude) or 1.0
     return RasterStyle(
         kind="pseudocolor", minimum=-span, maximum=span, ramp=RASTER_RAMPS["diverging"]
+    )
+
+
+def style_from_scale(
+    scale: color_ramps.ColorScale, *, opacity: float = 1.0, band: int = 1
+) -> RasterStyle:
+    """Serialize the same physical limits and palette used by browser and native views."""
+    return RasterStyle(
+        kind="pseudocolor",
+        minimum=scale.minimum,
+        maximum=scale.maximum,
+        ramp=color_ramps.stops(scale.palette),
+        opacity=opacity,
+        band=band,
+        continuous_legend=True,
+        resampling="bilinear",
+        color_scale=scale,
     )
 
 
@@ -263,7 +301,10 @@ class QgzLayer:
     provides an ordinary QGIS layer filter, ``epsg`` may override the project CRS for a
     source layer such as a georeferenced review preview. ``crs_wkt`` retains custom source CRS
     definitions, while ``crs_unknown`` prevents an undeclared source from inheriting the
-    project CRS. ``read_only`` prevents ordinary
+    project CRS. ``visible_in_3d`` controls the saved 3D view independently of the 2D layer
+    tree; its default inherits ``visible``. This allows qualified scenario Z geometry to be
+    shown in a named 3D view while the ordinary map shows source observations.
+    ``read_only`` prevents ordinary
     edits through the generated project. Read-only project metadata remains defense in depth;
     callers must still validate source bytes before consuming them.
     """
@@ -301,6 +342,7 @@ class QgzLayer:
     label_field: str | None = None
     crs_wkt: str | None = None
     crs_unknown: bool = False
+    visible_in_3d: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -910,7 +952,9 @@ def _line_3d_renderer_element(layer_id: str, style: Line3DStyle) -> ET.Element:
         "vector-layer-3d-tiling",
         {"max-chunk-features": "1000", "show-bounding-boxes": "0", "zoom-levels-count": "3"},
     )
-    symbol = ET.SubElement(renderer, "symbol", {"material_type": "phong", "type": "line"})
+    # Simple lines use an unlit pixel-width material. Phong does not support that
+    # native rendering technique, and QGIS otherwise replaces it with a default colour.
+    symbol = ET.SubElement(renderer, "symbol", {"material_type": "simpleline", "type": "line"})
     ET.SubElement(
         symbol,
         "data",
@@ -929,13 +973,6 @@ def _line_3d_renderer_element(layer_id: str, style: Line3DStyle) -> ET.Element:
         "material",
         {
             "ambient": _color_with_rgb(style.color),
-            "diffuse": _color_with_rgb(style.color),
-            "ka": "1",
-            "kd": "1",
-            "ks": "1",
-            "opacity": "1",
-            "shininess": "0",
-            "specular": _color_with_rgb("255,255,255,255"),
         },
     )
     _empty_property_collection(material, "data-defined-properties")
@@ -961,6 +998,8 @@ def _polygon_3d_renderer_element(layer_id: str, style: Polygon3DStyle) -> ET.Ele
         },
     )
     symbol = ET.SubElement(renderer, "symbol", {"material_type": "phong", "type": "polygon"})
+    # Opposite-winding copies give each side its own outward normal. Cull the back-facing
+    # copy so a transparent source face contributes once instead of blending twice.
     ET.SubElement(
         symbol,
         "data",
@@ -968,7 +1007,7 @@ def _polygon_3d_renderer_element(layer_id: str, style: Polygon3DStyle) -> ET.Ele
             "add-back-faces": "1",
             "alt-binding": "vertex",
             "alt-clamping": "absolute",
-            "culling-mode": "no-culling",
+            "culling-mode": "back",
             "extrusion-height": "0",
             "height": "0",
             "invert-normals": "0",
@@ -1032,6 +1071,17 @@ def _point_3d_symbol_element(
         shape_options,
         "Option",
         {"name": "model", "type": "QString", "value": ""},
+    )
+    # QGIS defaults to a cube side of 10 or a sphere radius of 10. Normalize the
+    # primitive to unit full dimensions so the transform alone sets the declared metres.
+    ET.SubElement(
+        shape_options,
+        "Option",
+        {
+            "name": "size" if style.shape == "cube" else "radius",
+            "type": "double",
+            "value": "1" if style.shape == "cube" else "0.5",
+        },
     )
     ET.SubElement(
         symbol,
@@ -1220,19 +1270,67 @@ def _raster_pipe_element(style: RasterStyle) -> ET.Element:
                 "minimumValue": f"{style.minimum:.6f}",
             },
         )
+        log_scale = style.color_scale is not None and style.color_scale.normalization == "log"
+        if style.color_scale is not None:
+            renderer.set(
+                "netgroupColorScale", json.dumps(style.color_scale.as_dict(), separators=(",", ":"))
+            )
+        if log_scale:
+            transparent = ET.SubElement(renderer, "rasterTransparency")
+            excluded = ET.SubElement(transparent, "singleValuePixelList")
+            ET.SubElement(
+                excluded, "pixelListEntry", {"min": "-inf", "max": "0", "percentTransparent": "100"}
+            )
+        elif style.color_scale is not None and style.color_scale.quantity.casefold() in {
+            "aspect",
+            "aspect_angle",
+        }:
+            transparent = ET.SubElement(renderer, "rasterTransparency")
+            excluded = ET.SubElement(transparent, "singleValuePixelList")
+            ET.SubElement(
+                excluded, "pixelListEntry", {"min": "-1", "max": "-1", "percentTransparent": "100"}
+            )
         if style.continuous_legend:
-            ramp.append(_gradient_colorramp_element(style.ramp))
+            legend_stops = (
+                tuple(
+                    (
+                        (
+                            10
+                            ** (
+                                math.log10(style.minimum)
+                                + position * (math.log10(style.maximum) - math.log10(style.minimum))
+                            )
+                            - style.minimum
+                        )
+                        / (style.maximum - style.minimum),
+                        colour,
+                    )
+                    for position, colour in style.ramp
+                )
+                if log_scale
+                else style.ramp
+            )
+            ramp.append(_gradient_colorramp_element(legend_stops))
         span = style.maximum - style.minimum
         for position, colour in style.ramp:
-            value = style.minimum + position * span
+            value = (
+                10
+                ** (
+                    math.log10(style.minimum)
+                    + position * (math.log10(style.maximum) - math.log10(style.minimum))
+                )
+                if log_scale
+                else style.minimum + position * span
+            )
             ET.SubElement(
                 ramp,
                 "item",
                 {
                     "alpha": "255",
                     "color": colour,
-                    "label": f"{value:.2f}",
-                    "value": f"{value:.6f}",
+                    "label": f"{value:g}"
+                    + (f" {style.color_scale.unit}" if style.color_scale else ""),
+                    "value": f"{value:.12g}",
                 },
             )
         if style.continuous_legend:
@@ -1290,6 +1388,7 @@ def write_layered_qgz(
     terrain_view_name: str = "Drone terrain 3D",
     terrain_offset_m: float = 0.0,
     qgis_version: str = "3.34.0",
+    terrain_view_center_z_m: float = 0.0,
 ) -> Path:
     """Write a .qgz whose project contains ``layers`` top-to-bottom in tree order.
 
@@ -1299,9 +1398,13 @@ def write_layered_qgz(
     ``terrain_offset_m`` lifts the terrain by a constant, for a DEM whose datum sits below the
     survey's GNSS heights; ``terrain_exaggeration`` must stay 1 when vector Z layers (bodies,
     voxels) share the scene, because QGIS exaggerates terrain only.
+    ``terrain_view_center_z_m`` frames the display at an explicit elevation instead of zero;
+    it changes only the camera pose and does not shift geometry or establish a vertical datum.
     """
     if not math.isfinite(terrain_offset_m):
         raise ValueError("QGIS 3D terrain offset must be finite")
+    if not math.isfinite(terrain_view_center_z_m):
+        raise ValueError("QGIS 3D camera display elevation must be finite")
     from pyproj import CRS, Transformer
 
     target_crs = CRS.from_epsg(epsg)
@@ -1331,6 +1434,24 @@ def write_layered_qgz(
     spatial = ET.SubElement(properties, "SpatialRefSys")
     ET.SubElement(spatial, "ProjectionsEnabled", {"type": "int"}).text = "1"
     if initial_extent is not None:
+        # Native project view settings do not inherit the legacy canvas extent. Save the
+        # same local bounds in both places so API consumers keep the intended view even
+        # when the project also contains distant regional layers.
+        view_settings = ET.SubElement(
+            qgis, "ProjectViewSettings", {"UseProjectScales": "0", "rotation": "0"}
+        )
+        ET.SubElement(view_settings, "Scales")
+        default_view = ET.SubElement(
+            view_settings,
+            "DefaultViewExtent",
+            {
+                "xmin": str(initial_extent.xmin),
+                "ymin": str(initial_extent.ymin),
+                "xmax": str(initial_extent.xmax),
+                "ymax": str(initial_extent.ymax),
+            },
+        )
+        default_view.append(_srs_element(epsg))
         map_canvas = ET.SubElement(
             qgis,
             "mapcanvas",
@@ -1384,17 +1505,24 @@ def write_layered_qgz(
         if lyr.name == terrain_layer_name:
             if lyr.provider != "gdal":
                 raise ValueError("QGIS 3D terrain layer must be a GDAL raster")
+            if lyr.crs_unknown:
+                raise ValueError("QGIS 3D terrain layer requires a declared CRS")
             terrain_layer_id = lid
             terrain_layer_source = lyr.source
-        if lyr.visible and (
-            lyr.provider == "gdal"
-            or lyr.point_3d_style is not None
-            or lyr.polygon_3d_style is not None
-            or lyr.line_3d_style is not None
+        scene_visible = lyr.visible if lyr.visible_in_3d is None else lyr.visible_in_3d
+        if (
+            scene_visible
+            and not lyr.crs_unknown
+            and (
+                lyr.provider == "gdal"
+                or lyr.point_3d_style is not None
+                or lyr.polygon_3d_style is not None
+                or lyr.line_3d_style is not None
+            )
         ):
-            # Everything the saved 3D scene renders: the visible rasters, which texture the ground,
-            # and the vector layers that carry a 3D symbol. A layer left out here does not appear
-            # when the view is restored, however it is styled.
+            # A registered 3D renderer alone does not put a layer in a saved view. Compose only
+            # explicitly selected rasters and 3D vectors, and keep undeclared coordinates out of
+            # the spatial scene even when their native layer remains available for inspection.
             scene_layer_ids.append(lid)
         layer_group = groups.get(lyr.group)
         if layer_group is None:
@@ -1607,14 +1735,15 @@ def write_layered_qgz(
         ET.SubElement(terrain, "generator", {"type": "dem"})
         # Without a saved pose QGIS opens the scene looking straight down, which is the one view a
         # 3D panel adds nothing over the 2D canvas. Orbit the scene origin, raised and tilted, so
-        # relief is legible the moment the view opens.
+        # relief is legible the moment the view opens. The camera target is origin-relative;
+        # QGIS 4 retains map Z as world Z, and the scene origin's elevation remains zero.
         ET.SubElement(
             view,
             "camera-pose",
             {
                 "x": "0",
                 "y": "0",
-                "z": "0",
+                "z": f"{terrain_view_center_z_m:g}",
                 "dist": f"{span * 0.9:.3f}",
                 "pitch": "60",
                 "heading": "0",
@@ -1622,14 +1751,9 @@ def write_layered_qgz(
         )
 
     ET.indent(qgis)
-    qgs_xml = ET.tostring(qgis, encoding="unicode", xml_declaration=True)
-    if path.exists():
-        path.unlink()
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
-        member = zipfile.ZipInfo(f"{path.stem}.qgs", date_time=(1980, 1, 1, 0, 0, 0))
-        member.compress_type = zipfile.ZIP_DEFLATED
-        member.external_attr = 0o600 << 16
-        zf.writestr(member, qgs_xml.encode("utf-8"))
+    _write_qgz(
+        path, {f"{path.stem}.qgs": ET.tostring(qgis, encoding="utf-8", xml_declaration=True)}
+    )
     return path
 
 
@@ -1642,9 +1766,7 @@ def read_qgz_layers(path: Path) -> list[dict[str, str]]:
     without QGIS.
     """
     path = Path(path)
-    with zipfile.ZipFile(path) as zf:
-        qgs_name = next(n for n in zf.namelist() if n.endswith(".qgs"))
-        root = ET.fromstring(zf.read(qgs_name))
+    _, _, root = _read_qgz(path)
     placement: dict[str, tuple[str, str]] = {}
     for group in root.iter("layer-tree-group"):
         name = group.get("name") or ""
@@ -1666,6 +1788,71 @@ def read_qgz_layers(path: Path) -> list[dict[str, str]]:
             }
         )
     return out
+
+
+def _read_qgz(path):
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+            if len(names) != len(set(names)):
+                raise ValueError("QGIS project archive contains duplicate members")
+            if any(
+                PurePosixPath(name).is_absolute()
+                or ".." in PurePosixPath(name).parts
+                or "\\" in name
+                for name in names
+            ):
+                raise ValueError("QGIS project archive contains an unsafe member path")
+            projects = [name for name in names if name.casefold().endswith(".qgs")]
+            if len(projects) != 1:
+                raise ValueError("QGIS project archive must contain exactly one .qgs project")
+            members = {name: archive.read(name) for name in names if not name.endswith("/")}
+        return projects[0], members, ET.fromstring(members[projects[0]])
+    except (ET.ParseError, KeyError, zipfile.BadZipFile) as exc:
+        raise ValueError("QGIS project archive is invalid") from exc
+
+
+def _write_qgz(path, members):
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+        for name, payload in sorted(members.items()):
+            member = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            member.compress_type = zipfile.ZIP_DEFLATED
+            member.external_attr = 0o600 << 16
+            archive.writestr(member, payload)
+    payload = stream.getvalue()
+    atomic_bytes(path, payload)
+    return payload
+
+
+def _rebase_source(value, source, target, *, copied_sources=None, require_mapped_sources=False):
+    path_part, separator, layer_part = value.partition("|")
+    if not path_part:
+        raise ValueError("QGIS project contains an empty datasource")
+    resolved = (source.parent / path_part).resolve(strict=True)
+    if not resolved.is_file():
+        raise ValueError(f"QGIS datasource is not a regular file: {resolved}")
+    mappings = copied_sources or {}
+    if require_mapped_sources and resolved not in mappings:
+        raise ValueError(f"QGIS datasource has no curated copy: {resolved}")
+    destination = mappings.get(resolved, resolved)
+    relative = os.path.relpath(destination, target.parent.resolve()).replace("\\", "/")
+    return f"{relative}{separator}{layer_part}"
+
+
+def _remove_layer_references(root, removed):
+    # Only QGIS layer-reference fields are retired; scientific text may contain an identical ID.
+    attributes = ("id", "layerid", "layerId", "layer", "referencingLayer", "referencedLayer")
+    for parent in list(root.iter()):
+        for child in list(parent):
+            if (
+                child.tag == "maplayer"
+                and child.findtext("id") in removed
+                or any(child.get(key) in removed for key in attributes)
+                or child.tag in {"item", "layer"}
+                and child.text in removed
+            ):
+                parent.remove(child)
 
 
 def copy_qgz_rebased(
@@ -1691,56 +1878,89 @@ def copy_qgz_rebased(
         Path(original).resolve(strict=True): Path(copied).resolve(strict=False)
         for original, copied in (copied_sources or {}).items()
     }
-    try:
-        with zipfile.ZipFile(source) as archive:
-            names = archive.namelist()
-            if len(names) != len(set(names)):
-                raise ValueError("QGIS project archive contains duplicate members")
-            for name in names:
-                member_path = PurePosixPath(name)
-                if member_path.is_absolute() or ".." in member_path.parts or "\\" in name:
-                    raise ValueError("QGIS project archive contains an unsafe member path")
-            qgs_names = [name for name in names if name.casefold().endswith(".qgs")]
-            if len(qgs_names) != 1:
-                raise ValueError("QGIS project archive must contain exactly one .qgs project")
-            qgs_name = qgs_names[0]
-            members = {name: archive.read(name) for name in names if not name.endswith("/")}
-            root = ET.fromstring(members[qgs_name])
-    except (ET.ParseError, KeyError, zipfile.BadZipFile) as exc:
-        raise ValueError("QGIS project archive is invalid") from exc
-
-    def rebase(value: str) -> str:
-        path_part, separator, layer_part = value.partition("|")
-        if not path_part:
-            raise ValueError("QGIS project contains an empty datasource")
-        original = Path(path_part)
-        if not original.is_absolute():
-            original = source.parent / original
-        resolved = original.resolve(strict=True)
-        if not resolved.is_file():
-            raise ValueError(f"QGIS datasource is not a regular file: {resolved}")
-        if require_mapped_sources and resolved not in mappings:
-            raise ValueError(f"QGIS datasource has no curated copy: {resolved}")
-        destination = mappings.get(resolved, resolved)
-        relative = os.path.relpath(destination, target.parent.resolve()).replace("\\", "/")
-        return f"{relative}{separator}{layer_part}"
+    qgs_name, members, root = _read_qgz(source)
+    options = {"copied_sources": mappings, "require_mapped_sources": require_mapped_sources}
 
     for node in root.iter("layer-tree-layer"):
         value = node.get("source")
         if value:
-            node.set("source", rebase(value))
+            node.set("source", _rebase_source(value, source, target, **options))
     for datasource in root.iter("datasource"):
         if datasource.text:
-            datasource.text = rebase(datasource.text)
+            datasource.text = _rebase_source(datasource.text, source, target, **options)
 
     ET.indent(root)
     members[qgs_name] = ET.tostring(root, encoding="utf-8", xml_declaration=True)
-    if target.exists():
-        target.unlink()
-    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-        for name, payload in sorted(members.items()):
-            member = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
-            member.compress_type = zipfile.ZIP_DEFLATED
-            member.external_attr = 0o600 << 16
-            archive.writestr(member, payload)
+    _write_qgz(target, members)
     return target
+
+
+#: GeoPandas geometry names -> the ``layerGeometryType`` QGIS writes in a .qml.
+_QML_GEOMETRY = {
+    "Point": 0,
+    "MultiPoint": 0,
+    "LineString": 1,
+    "MultiLineString": 1,
+    "Polygon": 2,
+    "MultiPolygon": 2,
+}
+#: ...and -> the symbol kind a graduated renderer needs for it.
+_QML_SYMBOL = {0: "marker", 1: "line", 2: "fill"}
+
+
+def value_style(
+    gdf,
+    column: str,
+    *,
+    role: str = "magnitude",
+    minimum: float | None = None,
+    maximum: float | None = None,
+    classes: int = 14,
+    outline: bool = True,
+) -> str:
+    """A graduated ``.qml`` colouring ``column`` with the project ramp for ``role``.
+
+    ``minimum``/``maximum`` should be the display stretch this quantity is shown on elsewhere -
+    the raster's stretch, typically - so the vector and the raster agree. They default to the
+    column's own :func:`color_ramps.stretch_limits` for ``role``, which is right for a layer
+    standing on its own and wrong for one drawn over a raster of the same quantity.
+    """
+
+    import numpy as np
+
+    from mining_pipeline.products import color_ramps
+
+    if column not in gdf:
+        raise KeyError(f"{column!r} is not a column of this layer")
+    geometry_names = set(gdf.geom_type.dropna().unique())
+    kinds = {_QML_GEOMETRY[name] for name in geometry_names if name in _QML_GEOMETRY}
+    if len(kinds) != 1:
+        raise ValueError(f"cannot style a layer of mixed geometry: {sorted(geometry_names)}")
+    geometry_type = kinds.pop()
+    values = np.asarray(gdf[column], dtype=float)
+    finite = values[np.isfinite(values)]
+    if finite.size == 0:
+        raise ValueError(f"{column!r} holds no finite values to colour")
+    stretched = color_ramps.stretch_limits(finite, role)
+    low = stretched[0] if minimum is None else float(minimum)
+    high = stretched[1] if maximum is None else float(maximum)
+    if high <= low:
+        high = low + (abs(low) or 1.0) * 1e-6
+    edges, symbols = graduated_symbols(
+        color_ramps.ROLES.get(role, "spectral"),
+        low,
+        high,
+        geometry=_QML_SYMBOL[geometry_type],
+        classes=classes,
+        outline=outline,
+    )
+    return graduated_qml(column, edges, symbols, geometry_type=geometry_type)
+
+
+def write_styled_layer(gdf, path: Path, layer: str, mode: str = "w", *, style: str) -> Path:
+    """Publish scientific vector data with its explicit delivery style."""
+    from mining_pipeline.core.spatial.vector_io import write_layer
+
+    path = write_layer(gdf, path, layer, mode)
+    write_geopackage_styles(path, {layer: style})
+    return path
