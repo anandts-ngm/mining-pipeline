@@ -68,12 +68,9 @@ class Phase10Integration(Phase):
         self._boundary_union = None
         self._decision_boundary: gpd.GeoDataFrame | None = None
         self._decision_union = None
-        self._magnetic_trial: (
-            magnetic_processing.MagneticTrialResult
-            | processed_geophysics.TmiSupportResult
-            | CampaignSupport
-            | None
-        ) = None
+        self._magnetic_support: processed_geophysics.TmiSupportResult | CampaignSupport | None = (
+            None
+        )
         self._ddip_support: processed_geophysics.DdipSupportResult | None = None
 
     def execute(self, ctx: RunContext, result: PhaseResult) -> None:
@@ -97,13 +94,11 @@ class Phase10Integration(Phase):
             raise Phase10DataError(str(exc)) from exc
         boundary = cast("gpd.GeoDataFrame", boundary)
         try:
-            self._magnetic_trial = magnetic_workflow.attach_configured_phase10_trial(
+            self._magnetic_support = magnetic_workflow.attach_configured_phase10_magnetics(
                 ctx, root, boundary, result, self._sources, self._notes, self._gaps
             )
-            if isinstance(
-                self._magnetic_trial, (processed_geophysics.TmiSupportResult, CampaignSupport)
-            ):
-                evidence["tmi_support"] = self._magnetic_trial.display_points
+            if self._magnetic_support is not None:
+                evidence["tmi_support"] = self._magnetic_support.display_points
             source_root = ctx.config.phase10_magnetic_root
             if source_root is not None and source_root.is_dir():
                 self._ddip_support = processed_geophysics.build_ddip_support(
@@ -241,7 +236,7 @@ class Phase10Integration(Phase):
         if terrain is not None:
             terrain_name = DRONE_DTM_LAYER
             layers.insert(0, drone_dtm_layer(path, terrain))
-        layers[:0] = magnetic_products.qgis_trial_raster_layers(path, root / "09_Magnetics_Trial")
+        layers[:0] = magnetic_products.qgis_support_raster_layers(path, root / "09_Magnetics_Trial")
         return qgis_project.write_layered_qgz(
             path,
             epsg=ctx.config.target_epsg,
@@ -1145,7 +1140,7 @@ class Phase10Integration(Phase):
             ),
         )
         magnetic_processing.add_phase10_qaqc(
-            report, ctx.config.phase10_magnetic_root, self._magnetic_trial
+            report, ctx.config.phase10_magnetic_root, self._magnetic_support
         )
         if self._ddip_support is not None:
             report.add(

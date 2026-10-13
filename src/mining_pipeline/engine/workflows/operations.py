@@ -490,7 +490,6 @@ class OperationPhase(Phase):
         if identifier in {
             "magnetics.normalize",
             "magnetics.process",
-            "magnetics.diagnostic",
             "magnetics.bodies",
             "magnetics.followup",
             "ip.process",
@@ -500,12 +499,9 @@ class OperationPhase(Phase):
                 if identifier == "ip.process"
                 else config.phase11_magnetic_roots
             )
-            if identifier == "magnetics.diagnostic":
-                roots = (config.phase10_magnetic_root,) if config.phase10_magnetic_root else roots
             self.inputs.setdefault("source_roots", list(roots))
         if identifier in {
             "magnetics.process",
-            "magnetics.diagnostic",
             "magnetics.bodies",
             "magnetics.followup",
             "interpretation.sample-targets",
@@ -548,7 +544,7 @@ class OperationPhase(Phase):
             self.inputs.setdefault("soil", config.soil_geochemistry_root)
         if identifier == "interpretation.drilling-3d":
             self.inputs.setdefault("halos", config.historical_geochemistry_root)
-        if identifier in {"magnetics.normalize", "magnetics.process", "magnetics.diagnostic"}:
+        if identifier in {"magnetics.normalize", "magnetics.process"}:
             roots = tuple(self.paths("source_roots"))
             if roots and all(path.is_dir() for path in roots):
                 inputs = _module("core.magnetics.acquisition").discover_campaign(roots)
@@ -952,9 +948,8 @@ def _execute(operation, ctx, output):
             "manifest": manifest,
             "normalization": records,
         }
-    if identifier in {"magnetics.process", "magnetics.diagnostic"}:
+    if identifier == "magnetics.process":
         contracts = _module("core.magnetics.contracts")
-        processing = _module("core.magnetics.processing")
         settings = dict(params.pop("settings", {}))
         if (
             "inversion_sensitivity_directory" in settings
@@ -975,21 +970,9 @@ def _execute(operation, ctx, output):
             "run_id": ctx.run_id,
             "converter_path": operation.path("converter", optional=True),
         }
-        if identifier == "magnetics.diagnostic":
-            return function(
-                **common,
-                export_cache=cfg.runs_root.parent / "cache" / "magnetics",
-                settings=processing.MagneticTrialSettings(**settings),
-                **params,
-            )
         targets = operation.path("targets", optional=True)
         if targets:
             common["targets"] = import_module("geopandas").read_file(targets)
-        diagnostic = params.pop("diagnostic_settings", None)
-        if diagnostic is not None:
-            diagnostic = dict(diagnostic)
-            diagnostic.setdefault("target_epsg", cfg.target_epsg)
-            common["diagnostic_settings"] = processing.MagneticTrialSettings(**diagnostic)
         return function(
             **common,
             atlas_context=operation.magnetic_context(),

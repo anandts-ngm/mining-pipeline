@@ -12,7 +12,7 @@ from shapely.geometry import LineString, Point, box
 
 from mining_pipeline.core.magnetics import corrections, qaqc
 from mining_pipeline.core.magnetics.contracts import CampaignInputs, CampaignSettings
-from mining_pipeline.core.magnetics.processing import MagneticTrialSettings
+from mining_pipeline.core.magnetics.processing import LineDetectionSettings
 
 
 def _profiles(*, biases=(0.0, 0.0), tie_height=1000.0, missing_height=False):
@@ -80,7 +80,7 @@ def test_geometric_crossovers_preserve_affine_field_and_recover_relative_bias(na
             lines,
             observations,
             0,
-            MagneticTrialSettings(target_epsg=32649),
+            LineDetectionSettings(target_epsg=32649),
         )
     else:
         _, crossovers = qaqc._normalized_tie_crossovers(tie, lines, observations)

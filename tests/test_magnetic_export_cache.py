@@ -1,4 +1,4 @@
-"""Native trial inputs retain identity through the shared conversion cache."""
+"""Native inputs retain identity through the shared conversion cache."""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ def _exports(sources, cache, converter):
     return tuple(item.csv_10hz for item in exports), tuple(item.parquet_100hz for item in exports)
 
 
-def test_trial_repeated_native_names_keep_distinct_values(tmp_path, conversion_inputs):
+def test_repeated_native_names_keep_distinct_values(tmp_path, conversion_inputs):
     sources, converter, _calls = conversion_inputs
     ten, hundred = _exports(sources, tmp_path / "cache", converter)
     for exports in (ten, hundred):
@@ -63,7 +63,7 @@ def test_trial_repeated_native_names_keep_distinct_values(tmp_path, conversion_i
 
 
 @pytest.mark.parametrize("changed", ["source", "converter"])
-def test_trial_cache_depends_on_bytes_not_mtime(tmp_path, conversion_inputs, changed):
+def test_cache_depends_on_bytes_not_mtime(tmp_path, conversion_inputs, changed):
     sources, converter, calls = conversion_inputs
     cache = tmp_path / "cache"
     _exports(sources[:1], cache, converter)
@@ -81,7 +81,7 @@ def test_trial_cache_depends_on_bytes_not_mtime(tmp_path, conversion_inputs, cha
 
 
 @pytest.mark.parametrize("changed", ["source", "converter"])
-def test_configured_phases_share_native_conversion_cache(
+def test_configured_campaign_reuses_its_native_conversion_cache(
     tmp_path, monkeypatch, conversion_inputs, changed
 ):
     sources, converter, calls = conversion_inputs
@@ -92,9 +92,7 @@ def test_configured_phases_share_native_conversion_cache(
         project=SimpleNamespace(name="Cache test", storage_slug="cache-test"),
         data_prefix="Cache_Test",
         target_epsg=32646,
-        phase10_magnetic_root=tmp_path,
         phase11_magnetic_roots=tuple(source.parent for source in sources),
-        phase11_magnetic_deliverables_root=None,
         ip_survey=SimpleNamespace(station_options=lambda: {}),
     )
     ctx = SimpleNamespace(config=config, register=[], run_id="cache-test")
@@ -111,15 +109,11 @@ def test_configured_phases_share_native_conversion_cache(
         exports[:] = acquisition.build_export_cache(
             inputs, cache_root, converter_path=converter, refresh=refresh
         )
-        # Exercise both real configured entrypoints up to the native conversion boundary.
+        # Exercise the real configured entrypoint up to the native conversion boundary.
         # Subsequent survey processing does not decide whether cached exports are valid.
         raise CacheComplete
 
     monkeypatch.setattr(magnetics, "_normalize_campaign", normalize)
-
-    def phase10():
-        with pytest.raises(CacheComplete):
-            magnetics.run_configured_phase10_trial(ctx, tmp_path / "phase10", boundary)
 
     def phase11():
         with pytest.raises(CacheComplete):
@@ -127,15 +121,15 @@ def test_configured_phases_share_native_conversion_cache(
                 ctx, tmp_path / "phase11", boundary, None, SimpleNamespace(outputs=[]), [], [], []
             )
 
-    phase10()
+    phase11()
     assert len(calls) == 6
+    expected_root = config.project_root / "cache" / "magarrow_exports" / sources[0].parent.name
+    assert all(export.cache_dir.is_relative_to(expected_root) for export in exports)
     first_exports = tuple(export.cache_dir for export in exports)
     calls.clear()
     phase11()
     assert not calls
     assert tuple(export.cache_dir for export in exports) == first_exports
-    expected_root = config.project_root / "cache" / "magarrow_exports" / tmp_path.name
-    assert all(export.cache_dir.is_relative_to(expected_root) for export in exports)
 
     path = sources[0] if changed == "source" else converter
     stat = path.stat()
@@ -144,6 +138,3 @@ def test_configured_phases_share_native_conversion_cache(
     phase11()
     assert len(calls) == (3 if changed == "source" else 6)
     assert acquisition.read_export(exports[0].csv_10hz).mag_nt.iloc[0] == 59200
-    calls.clear()
-    phase10()
-    assert not calls

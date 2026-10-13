@@ -22,7 +22,6 @@
     "phase07_geochem_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/1. Geological Data Acquisition/4. Geochemistry/4.2 Laboratory Geochemistry/01. Inputs & Submissions/03. Original Laboratory Results & Certificates/SGS/2025",
     "phase08_journal_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/1. Geological Data Acquisition/4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/03. Analytical Data Processing/20260105_KH_GEOCHEM/KH_SS_20260105.csv",
     "phase08_geochem_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/1. Geological Data Acquisition/4. Geochemistry/4.2 Laboratory Geochemistry/01. Inputs & Submissions/03. Original Laboratory Results & Certificates/SGS/2025",
-    "phase10_magnetic_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II",
     "phase11_magnetic_source": [
       "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II"
     ],

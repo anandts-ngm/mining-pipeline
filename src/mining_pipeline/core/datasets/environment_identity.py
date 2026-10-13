@@ -45,7 +45,6 @@ _DISTRIBUTIONS = (
     "verde",
     "vtk",
     "whitebox",
-    "wmm-calculator",
     "xarray",
     "xrft",
 )

@@ -18,9 +18,7 @@ def _angular_summary(values):
     return median, [float(unwrapped.min()), float(unwrapped.max())]
 
 
-def grid_declination(
-    frame, target_epsg: int, *, true_declination=None, source_model: str = "IGRF-14"
-) -> dict:
+def grid_declination(frame, target_epsg: int) -> dict:
     """Rotate each geographic declination before forming the uniform median field.
 
     The projected geometry defines the forward kernel's x/y axes. A conformal projection
@@ -52,11 +50,7 @@ def grid_declination(
     x, y = frame.geometry.x.to_numpy(float), frame.geometry.y.to_numpy(float)
     if not len(frame) or not (np.isfinite(x).all() and np.isfinite(y).all()):
         raise MagneticCampaignError("every magnetic field reading needs a finite position")
-    true_declination = (
-        frame["igrf_declination_deg"].to_numpy(float)
-        if true_declination is None
-        else np.broadcast_to(np.asarray(true_declination, dtype=float), (len(frame),))
-    )
+    true_declination = frame["igrf_declination_deg"].to_numpy(float)
     if not np.isfinite(true_declination).all():
         raise MagneticCampaignError("every inducing-field declination must be finite")
     longitude, latitude = Transformer.from_crs(crs, 4326, always_xy=True).transform(
@@ -77,7 +71,7 @@ def grid_declination(
             "declination_reference": "projected grid north",
             "grid_declination_deg": grid_median,
             "true_declination_deg": true_median,
-            "true_declination_reference": f"geographic north ({source_model})",
+            "true_declination_reference": "geographic north (IGRF-14)",
             "meridian_convergence_deg": float(np.median(convergence)),
             "meridian_convergence_range_deg": [float(convergence.min()), float(convergence.max())],
             "true_declination_unwrapped_range_deg": true_range,

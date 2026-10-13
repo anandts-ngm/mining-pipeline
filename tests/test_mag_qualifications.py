@@ -54,7 +54,7 @@ def test_an_explicit_dem_offset_without_a_stated_basis_is_refused(tmp_path):
     assert "basis" not in str(raised.value)
 
 
-@pytest.mark.parametrize("workflow", ["airborne", "ground", "trial"])
+@pytest.mark.parametrize("workflow", ["airborne", "ground"])
 def test_every_grid_states_its_common_prediction_surface(tmp_path, workflow):
     from mining_pipeline.products import magnetics
 
@@ -68,40 +68,13 @@ def test_every_grid_states_its_common_prediction_surface(tmp_path, workflow):
             metrics={"prediction_height_m": 1950.0},
         )
         outputs = magnetics.write_rasters(tmp_path, "test", EPSG, grids, transform, state, settings)
-    elif workflow == "ground":
+    else:
         ground = SimpleNamespace(
             grids=grids,
             transform=transform,
             metrics={"stage": "QA_VALID", "base_coverage_fraction": 0.0},
         )
         outputs = magnetics.write_ground_rasters(tmp_path, "test", EPSG, ground, settings)
-    else:
-        trial_grids = dict.fromkeys(
-            ("tmi_residual", "reduced_to_pole", "total_gradient_amplitude", "tilt_angle"),
-            grids["residual_tmi"],
-        )
-        wmm = SimpleNamespace(
-            date="2026-10-05", total_nt=59200, inclination_deg=69, declination_deg=-8.8
-        )
-        outputs = magnetics.write_rasters(
-            tmp_path,
-            "test",
-            EPSG,
-            trial_grids,
-            transform,
-            SimpleNamespace(),
-            settings,
-            trial=magnetics.TrialProducts(
-                observations=None,
-                lines=None,
-                readiness=None,
-                grids=trial_grids,
-                wmm=wmm,
-                settings=settings,
-                gaps=None,
-                crossovers=None,
-            ),
-        )
     assert outputs
     for path in outputs:
         with rasterio.open(path) as dataset:

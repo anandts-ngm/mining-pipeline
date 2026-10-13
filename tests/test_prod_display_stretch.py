@@ -138,27 +138,24 @@ def _grid(path, values):
     return path
 
 
-def test_trial_grids_get_one_stretch_in_either_project(tmp_path):
-    """The trial project and the Phase 10 project list the same rasters in the same colours."""
+def test_phase10_support_grids_take_the_shared_stretch_for_their_quantity(tmp_path):
+    """Support grids in the Phase 10 project are coloured exactly as the campaign colours them."""
 
     from mining_pipeline.products import magnetics
 
     skewed = np.linspace(-40.0, 400.0, 400).reshape(20, 20)
-    residual = _grid(
-        tmp_path / "X_Phase10_Magnetic_Trial_TMI_Residual_WMM_Removed_10m_v01.tif", skewed
-    )
-    gradient = _grid(
-        tmp_path / "X_Phase10_Magnetic_Trial_TMI_Total_Gradient_Amplitude_10m_v01.tif", skewed
-    )
-    project = tmp_path / "trial.qgz"
+    residual = _grid(tmp_path / "X_Phase11_Magnetic_Merged_residual_tmi_v01.tif", skewed)
+    gradient = _grid(tmp_path / "X_Phase11_Magnetic_horizontal_gradient_v01.tif", skewed)
+    project = tmp_path / "phase10.qgz"
 
-    listed = {layer.name: layer for layer in magnetics.qgis_trial_raster_layers(project, tmp_path)}
+    listed = {
+        layer.name: layer for layer in magnetics.qgis_support_raster_layers(project, tmp_path)
+    }
     for raster, role in ((residual, "signed"), (gradient, "magnitude")):
-        own = magnetics._trial_raster_layer(project, raster, "Provisional magnetic rasters")
-        style = own.raster_style
-        assert style is not None
-        assert listed[own.name].raster_style == style
-        assert (style.minimum, style.maximum) == pytest.approx(
+        layer = listed[raster.stem.replace("_", " ")]
+        assert magnetics._grid_role(raster) == role
+        assert layer.raster_style is not None
+        assert (layer.raster_style.minimum, layer.raster_style.maximum) == pytest.approx(
             color_ramps.stretch_limits(skewed, role), rel=1e-6
         )
     signed = listed[residual.stem.replace("_", " ")].raster_style

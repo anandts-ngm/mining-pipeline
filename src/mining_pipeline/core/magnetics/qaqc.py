@@ -17,12 +17,10 @@ from mining_pipeline.core.magnetics.contracts import (
     MagneticCampaignError,
 )
 from mining_pipeline.core.magnetics.processing import (
-    MagneticTrialSettings,
+    LineDetectionSettings,
     _coverage_layers,
-    _crossover_qa,
     _detect_production_lines,
     _fourth_difference_noise,
-    _line_noise_metrics,
     _production_observations,
     _sample_raster,
     _survey_axis,
@@ -65,7 +63,6 @@ def prepare_survey(
     dem_path,
     settings: CampaignSettings,
     normalized=None,
-    diagnostic_settings: MagneticTrialSettings | None = None,
 ):
     point_records = []
     selection_metrics = {}
@@ -73,52 +70,6 @@ def prepare_survey(
         from mining_pipeline.core.magnetics.normalization import normalize_campaign
 
         normalized = normalize_campaign(inputs, exports)
-    if diagnostic_settings is not None:
-        # Diagnostic geometry retains the acquisition outside the licence as model support.
-        # It uses the recorded trial filters, without the campaign's relaxed line selection.
-        labels = source_labels([s.source for s in normalized.sources])
-        frames = {labels[source.source]: source.navigation_frame() for source in normalized.sources}
-        for label, frame in frames.items():
-            frame["source_stem"] = label
-        gps = {
-            label: frame.loc[frame.LocationSource.eq("G")].copy() for label, frame in frames.items()
-        }
-        axis = _survey_axis(gps, settings.target_epsg, diagnostic_settings)
-        lines = _detect_production_lines(gps, axis, settings.target_epsg, diagnostic_settings)
-        if lines.empty:
-            raise MagneticCampaignError("no production flight lines passed geometry and speed QA")
-        observations = _production_observations(
-            frames, gps, lines, settings.target_epsg, settings=diagnostic_settings
-        )
-        if observations.empty:
-            raise MagneticCampaignError("production lines were found but carried no valid readings")
-        if dem_path is not None and Path(dem_path).is_file():
-            observations["terrain_m"] = _sample_raster(Path(dem_path), observations)
-            observations["agl_m"] = observations.gps_altitude_m - observations.terrain_m
-        else:
-            observations["terrain_m"] = np.nan
-            observations["agl_m"] = np.nan
-        labels = source_labels([item.source for item in exports])
-        lines = _line_noise_metrics(
-            lines, observations, {labels[item.source]: item.parquet_100hz for item in exports}
-        )
-        ties, crossovers = _crossover_qa(
-            frames, gps, lines, observations, settings.target_epsg, diagnostic_settings
-        )
-        coverage, gaps = _coverage_layers(lines, boundary.geometry.union_all(), diagnostic_settings)
-        return (
-            observations,
-            lines,
-            coverage,
-            gaps,
-            ties,
-            crossovers,
-            {
-                "invalid_10hz_records": sum(
-                    int(frame.MagValid.ne(1).sum()) for frame in frames.values()
-                )
-            },
-        )
     has_acquisition = bool(normalized.acquisition_sources)
     if has_acquisition:
         observations, lines, source_frames, gps_frames, source_axes = _native_geometry(
@@ -234,9 +185,8 @@ def prepare_survey(
             )
             ties = pd.concat([native_ties, ties], ignore_index=True)
             crossovers = pd.concat([native_crossovers, crossovers], ignore_index=True)
-    legacy = MagneticTrialSettings(
+    legacy = LineDetectionSettings(
         target_epsg=settings.target_epsg,
-        grid_spacing_m=settings.grid_spacing_m,
         production_speed_min_knots=settings.production_speed_min_knots,
         production_speed_max_knots=settings.production_speed_max_knots,
         line_heading_tolerance_deg=settings.line_heading_tolerance_deg,
@@ -327,9 +277,8 @@ def _native_geometry(
         point_records.extend(r for r in normalized.records if Path(r["source"]) in point_paths)
     frames.update(extra)
     gps = {name: frame[frame["LocationSource"].eq("G")].copy() for name, frame in frames.items()}
-    legacy = MagneticTrialSettings(
+    legacy = LineDetectionSettings(
         target_epsg=settings.target_epsg,
-        grid_spacing_m=settings.grid_spacing_m,
         production_speed_min_knots=settings.production_speed_min_knots,
         production_speed_max_knots=settings.production_speed_max_knots,
         line_heading_tolerance_deg=settings.line_heading_tolerance_deg,
@@ -398,7 +347,7 @@ def _native_geometry(
     return observations, lines, frames, gps, source_axes
 
 
-def _detect_source_lines(source, gps, axis_deg: float, settings: MagneticTrialSettings):
+def _detect_source_lines(source, gps, axis_deg: float, settings: LineDetectionSettings):
     """Detect lines without allowing broad turn headings to merge clean traverses."""
 
     heading_tolerances = tuple(

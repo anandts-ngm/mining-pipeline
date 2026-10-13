@@ -12,7 +12,7 @@ from pyproj import Transformer
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
-from mining_pipeline.core.magnetics import CampaignSettings
+from mining_pipeline.core.magnetics.contracts import CampaignSettings
 from mining_pipeline.engine.workflows.magnetics import process_campaign
 from tests.helpers.rasters import write_raster as _write_test_raster
 

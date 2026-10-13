@@ -178,15 +178,17 @@ def phase_input_candidates(
                 "phase10_magnetics",
                 config.phase10_magnetic_root,
                 selected=lambda path: (
-                    path.suffix.casefold() == ".magdata"
-                    or processed_geophysics.is_tmi_export(path)
+                    processed_geophysics.is_tmi_export(path)
                     or processed_geophysics.is_ddip_inversion(path)
                     or processed_geophysics.is_ip_database(path)
                 ),
                 considered=lambda path: (
                     path.suffix.casefold() in {".magdata", ".csv", ".txt", ".gdb"}
                 ),
-                selection_reason="not a native magnetic or delivered TMI/DDIP support input",
+                selection_reason=(
+                    "not a delivered TMI/DDIP support input; native acquisitions reach Phase 10 "
+                    "only through a finished magnetics.process campaign"
+                ),
             )
         )
     elif phase.id == "11":

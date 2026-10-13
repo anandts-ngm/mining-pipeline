@@ -368,7 +368,7 @@ def test_native_magnetic_converter_tool_is_content_bound(project, monkeypatch):
     monkeypatch.setenv("MINING_PIPELINE_MAGARROW_CONVERTER", str(converter))
     operation = _operation(
         work,
-        "magnetics.diagnostic",
+        "magnetics.process",
         {"inputs": {"source_roots": [str(roots)], "boundary": str(boundary), "dem": None}},
         cfg,
         register,

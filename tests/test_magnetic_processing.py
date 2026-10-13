@@ -11,13 +11,13 @@ import pandas as pd
 import pytest
 from pyproj import Transformer
 
-from mining_pipeline.core.magnetics import (
+from mining_pipeline.core.magnetics.acquisition import build_export_cache, discover_campaign
+from mining_pipeline.core.magnetics.contracts import (
     CampaignResult,
+    CampaignSettings,
     CampaignStage,
     CampaignStatus,
 )
-from mining_pipeline.core.magnetics.acquisition import build_export_cache, discover_campaign
-from mining_pipeline.core.magnetics.contracts import CampaignSettings
 from mining_pipeline.core.magnetics.corrections import (
     _level_network_complete,
     apply_base_correction,
@@ -31,8 +31,8 @@ from mining_pipeline.core.magnetics.ground import (
 )
 from mining_pipeline.core.magnetics.interpretation import _cv_metrics
 from mining_pipeline.core.magnetics.processing import (
+    LineDetectionSettings,
     MagneticProcessingError,
-    MagneticTrialSettings,
     _detect_production_lines,
     _fourth_difference_noise,
     _production_observations,
@@ -109,7 +109,7 @@ def _synthetic_gps() -> dict[str, pd.DataFrame]:
 
 def test_flight_geometry_drives_line_and_block_detection():
     gps = _synthetic_gps()
-    settings = MagneticTrialSettings(target_epsg=32649)
+    settings = LineDetectionSettings(target_epsg=32649)
 
     axis = _survey_axis(gps, 32649, settings)
     lines = _detect_production_lines(gps, axis, 32649, settings)
@@ -141,7 +141,7 @@ def test_survey_axis_accepts_fast_flight_at_either_gps_cadence(cadence_s):
             "SpeedOverGround": 12 / 0.514444,
         }
     )
-    settings = MagneticTrialSettings(
+    settings = LineDetectionSettings(
         target_epsg=32649,
         production_speed_max_knots=34,
         line_min_length_m=500,
@@ -198,7 +198,7 @@ def test_source_line_detection_separates_turns_and_retains_short_trials(
         }
     )
 
-    lines = _detect_source_lines("ACQU01", gps, 0.0, MagneticTrialSettings(target_epsg=32649))
+    lines = _detect_source_lines("ACQU01", gps, 0.0, LineDetectionSettings(target_epsg=32649))
 
     assert len(lines) == 2
     assert set(lines["line_acceptance"]) == {acceptance}
@@ -289,20 +289,21 @@ def test_production_observations_exclude_samples_failing_line_motion_mask():
         gps,
         lines,
         32649,
-        settings=MagneticTrialSettings(target_epsg=32649),
+        settings=LineDetectionSettings(target_epsg=32649),
     )
 
     assert observations["mag_nt"].tolist() == [59_200.0, 59_201.0, 59_204.0]
 
 
-def test_phase10_discovers_every_native_magnetic_file(project):
+def test_phase10_lists_native_magnetic_files_without_consuming_them(project):
     config, register, tmp_path = project
     source = tmp_path / "magnetic"
     source.mkdir()
     first = source / "ACQU01.magdata"
     second = source / "ACQU02.magdata"
+    delivered = source / "Area_Magnetic_TMI.csv"
     ignored = source / "notes.pdf"
-    for path in (first, second, ignored):
+    for path in (first, second, delivered, ignored):
         path.write_bytes(path.name.encode())
     configured = config.model_copy(
         update={"paths": config.paths.model_copy(update={"phase10_magnetic_source": source})}
@@ -316,11 +317,14 @@ def test_phase10_discovers_every_native_magnetic_file(project):
         dry_run=False,
     )
 
-    assert {candidate.path.name for candidate in candidates if candidate.path} == {
-        first.name,
-        second.name,
+    statuses = {candidate.path.name: candidate.status for candidate in candidates if candidate.path}
+    assert statuses == {
+        first.name: InputStatus.EXCLUDED,
+        second.name: InputStatus.EXCLUDED,
+        delivered.name: InputStatus.CONSUMED,
     }
-    assert all(candidate.status is InputStatus.CONSUMED for candidate in candidates)
+    native = next(candidate for candidate in candidates if candidate.path == first)
+    assert "magnetics.process" in native.reason
 
 
 def test_converter_refresh_replaces_cache_only_after_validation(tmp_path, monkeypatch):
@@ -1733,7 +1737,7 @@ def test_walked_readings_are_inverted_from_the_terrain_at_the_carried_sensor_hei
 
 
 def test_an_inversion_with_no_qualifying_block_on_either_platform_says_so(tmp_path):
-    from mining_pipeline.core.magnetics import MagneticCampaignError
+    from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
     from mining_pipeline.engine.workflows.magnetics import run_inversions
 
     observations = _walked_observations((("GROUND-B01", 3, 5_500_000.0),))

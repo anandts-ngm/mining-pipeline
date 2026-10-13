@@ -1,9 +1,7 @@
-"""Reproducible processing for native Geometrics MagArrow trial acquisitions."""
+"""MagArrow conversion, flight-line geometry and coverage shared by the magnetic campaign."""
 
 from __future__ import annotations
 
-import hashlib
-import importlib.util
 import math
 import os
 import shutil
@@ -23,67 +21,20 @@ if TYPE_CHECKING:
 
 
 class MagneticProcessingError(RuntimeError):
-    """The configured magnetic acquisition cannot produce a defensible trial package."""
+    """Configured magnetic inputs or support cannot be resolved into a defensible product."""
 
 
 @dataclass(frozen=True)
-class MagneticTrialSettings:
+class LineDetectionSettings:
+    """Speed, heading and length limits that separate production traverses from turns."""
+
     target_epsg: int
-    grid_spacing_m: float = 10.0
-    block_reduce_m: float = 10.0
-    equivalent_source_depth_m: float = 50.0
-    equivalent_source_damping: float = 1.0
     production_speed_min_knots: float = 3.0
     production_speed_max_knots: float = 9.0
-    fast_tie_speed_min_knots: float = 12.0
     line_heading_tolerance_deg: float = 25.0
     line_min_duration_s: float = 240.0
     line_min_length_m: float = 900.0
     line_buffer_m: float = 35.0
-
-
-@dataclass(frozen=True)
-class MagneticTrialResult:
-    output_dir: Path
-    source_files: tuple[Path, ...]
-    exports_10hz: tuple[Path, ...]
-    exports_100hz: tuple[Path, ...]
-    geopackage: Path
-    rasters: tuple[Path, ...]
-    qaqc_workbook: Path
-    qgis_project: Path
-    manifest: Path
-    production_line_count: int
-    production_observation_count: int
-    crossover_count: int
-    invalid_record_count: int
-    wmm_total_nt: float
-    wmm_declination_deg: float
-    wmm_inclination_deg: float
-    inversion_ready: bool
-    normalization_manifest: Path | None = None
-
-    @property
-    def outputs(self) -> tuple[Path, ...]:
-        return (
-            self.geopackage,
-            *self.rasters,
-            self.qaqc_workbook,
-            self.qgis_project,
-            self.manifest,
-            *((self.normalization_manifest,) if self.normalization_manifest is not None else ()),
-        )
-
-
-@dataclass(frozen=True)
-class _WmmField:
-    total_nt: float
-    declination_deg: float
-    inclination_deg: float
-    latitude: float
-    longitude: float
-    altitude_m: float
-    date: str
 
 
 _CSV_COLUMNS = (
@@ -180,49 +131,47 @@ def resolve_registered_support(config, register) -> tuple[Any, Path | None]:
 def add_phase10_qaqc(
     report,
     configured_root: Path | None,
-    trial: MagneticTrialResult | processed_geophysics.TmiSupportResult | CampaignSupport | None,
+    support: processed_geophysics.TmiSupportResult | CampaignSupport | None,
 ) -> None:
     from mining_pipeline.core.magnetics.support import CampaignSupport
 
-    if configured_root is None and trial is None:
+    if configured_root is None and support is None:
         return
     from mining_pipeline.core.qaqc import Decision
 
-    if isinstance(trial, CampaignSupport):
+    if isinstance(support, CampaignSupport):
         report.add(
             "Completed magnetic campaign consumed",
             "Completed observations reconcile with the manifest and overlap the licence.",
             decision=Decision.PASS,
             note=(
-                f"{trial.production_line_count} lines, {trial.observation_count} observations; "
-                f"{trial.stage}, {trial.status}. Campaign limitations remain explicit."
+                f"{support.production_line_count} lines, {support.observation_count} "
+                f"observations; {support.stage}, {support.status}. Campaign limitations remain "
+                "explicit."
             ),
         )
-    elif isinstance(trial, processed_geophysics.TmiSupportResult):
+    elif isinstance(support, processed_geophysics.TmiSupportResult):
         report.add(
             "Delivered TMI consumed without scoring",
             "Every registered redundant export reconciles and physically valid values produce "
             "inspectable support while missing native lineage contributes no target points.",
             decision=Decision.PASS,
             note=(
-                f"{trial.observation_count} accepted unique observation(s), "
-                f"{trial.inside_licence_count} inside the licence, "
-                f"{trial.rejected_count} rejected row(s); production acceptance "
+                f"{support.observation_count} accepted unique observation(s), "
+                f"{support.inside_licence_count} inside the licence, "
+                f"{support.rejected_count} rejected row(s); production acceptance "
                 "PENDING native acquisition and correction lineage."
             ),
         )
     else:
         report.add(
-            "UAV magnetic trial consumed without scoring",
-            "Resolved native magnetic data produces inspectable qualitative products while "
-            "uncorrected evidence contributes no target points.",
-            decision=Decision.PASS if trial is not None else Decision.PENDING,
+            "Magnetic support unavailable",
+            "Magnetics enter integration only as a finished magnetics.process campaign or as "
+            "delivered processed TMI.",
+            decision=Decision.PENDING,
             note=(
-                f"{trial.production_line_count} production line(s), "
-                f"{trial.production_observation_count} valid 10 Hz observation(s), "
-                f"{trial.crossover_count} crossover(s); 3D inversion readiness: NOT READY."
-                if trial is not None
-                else "Configured source did not produce a native trial or delivered TMI package."
+                "DATA GAP: the configured magnetic source holds no delivered TMI export and no "
+                "finished campaign is configured (paths.phase11_magnetic_deliverables)."
             ),
         )
 
@@ -373,7 +322,7 @@ def _read_converter_csv(path: Path):
 
 
 def _survey_axis(
-    gps_frames: dict[str, Any], target_epsg: int, settings: MagneticTrialSettings
+    gps_frames: dict[str, Any], target_epsg: int, settings: LineDetectionSettings
 ) -> float:
     from pyproj import Transformer
 
@@ -428,7 +377,7 @@ def _detect_production_lines(
     gps_frames: dict[str, Any],
     axis_deg: float,
     target_epsg: int,
-    settings: MagneticTrialSettings,
+    settings: LineDetectionSettings,
 ):
     import geopandas as gpd
     from pyproj import Transformer
@@ -570,7 +519,7 @@ def _production_observations(
     lines,
     target_epsg: int,
     *,
-    settings: MagneticTrialSettings | None = None,
+    settings: LineDetectionSettings | None = None,
 ):
     import geopandas as gpd
     import pandas as pd
@@ -711,59 +660,6 @@ def _sample_raster(path: Path, points) -> np.ndarray:
     return terrain(points.geometry.x.to_numpy(float), points.geometry.y.to_numpy(float))
 
 
-def _wmm_field(observations) -> _WmmField:
-    from wmm import wmm_calc
-
-    first_date = min(observations["timestamp_utc"]).split("T", maxsplit=1)[0]
-    year, month, day = (int(value) for value in first_date.split("-"))
-    latitude = float(observations["latitude"].median())
-    longitude = float(observations["longitude"].median())
-    altitude = float(observations["gps_altitude_m"].median())
-    model = wmm_calc()
-    model.setup_time(year, month, day)
-    model.setup_env(latitude, longitude, altitude, unit="m", msl=True)
-    values = model.get_all()
-    return _WmmField(
-        total_nt=float(values["f"][0]),
-        declination_deg=float(values["dec"][0]),
-        inclination_deg=float(values["inc"][0]),
-        latitude=latitude,
-        longitude=longitude,
-        altitude_m=altitude,
-        date=first_date,
-    )
-
-
-def _line_noise_metrics(lines, observations, exports_by_source):
-    import pandas as pd
-
-    from mining_pipeline.core.magnetics.acquisition import read_export
-
-    hundred_hz = {source: read_export(path) for source, path in exports_by_source.items()}
-    lines = lines.copy()
-    noise_10: list[float] = []
-    noise_100: list[float] = []
-    counts_100: list[int] = []
-    for line in lines.itertuples():
-        ten = observations.loc[observations["line_id"].eq(line.line_id), "mag_nt"].to_numpy(float)
-        frame = hundred_hz[line.source_stem]
-        start = pd.Timestamp(line.start_utc)
-        end = pd.Timestamp(line.end_utc)
-        values = frame.loc[
-            frame["timestamp_utc"].between(start, end)
-            & frame["mag_valid"].eq(1)
-            & frame["mag_nt"].notna(),
-            "mag_nt",
-        ].to_numpy(float)
-        noise_10.append(_fourth_difference_noise(ten))
-        noise_100.append(_fourth_difference_noise(values))
-        counts_100.append(len(values))
-    lines["noise_10hz_nt"] = noise_10
-    lines["noise_100hz_nt"] = noise_100
-    lines["observations_100hz"] = counts_100
-    return lines
-
-
 def _fourth_difference_noise(values: np.ndarray) -> float:
     if values.size < 10:
         return float("nan")
@@ -771,107 +667,6 @@ def _fourth_difference_noise(values: np.ndarray) -> float:
     median = np.median(difference)
     mad = np.median(np.abs(difference - median))
     return float(1.4826 * mad / math.sqrt(70.0))
-
-
-def _detect_fast_tie(gps_frames, lines, target_epsg: int, settings: MagneticTrialSettings):
-    import geopandas as gpd
-    from pyproj import Transformer
-    from shapely.geometry import LineString
-
-    transformer = Transformer.from_crs(4326, target_epsg, always_xy=True)
-    candidates: list[dict[str, Any]] = []
-    for source_stem, gps in gps_frames.items():
-        gps = gps.dropna(subset=["timestamp", "Latitude", "Longitude", "SpeedOverGround"])
-        mask = gps["SpeedOverGround"].ge(settings.fast_tie_speed_min_knots).to_numpy()
-        for start_index, end_index in _true_groups(gps["timestamp"], mask, max_gap_s=6.0):
-            segment = gps.iloc[start_index : end_index + 1]
-            if len(segment) < 2:
-                continue
-            duration = (
-                segment["timestamp"].iloc[-1] - segment["timestamp"].iloc[0]
-            ).total_seconds()
-            x, y = transformer.transform(segment["Longitude"], segment["Latitude"])
-            geometry = LineString(zip(x, y, strict=True))
-            if duration >= 60 and geometry.length >= 500:
-                crossed_lines = int(sum(geometry.distance(line) <= 50 for line in lines.geometry))
-                candidates.append(
-                    {
-                        "tie_id": "MAG-QA-TIE-01",
-                        "source_stem": source_stem,
-                        "start_utc": segment["timestamp"].iloc[0],
-                        "end_utc": segment["timestamp"].iloc[-1],
-                        "duration_s": duration,
-                        "length_m": geometry.length,
-                        "median_speed_knots": float(segment["SpeedOverGround"].median()),
-                        "production_lines_crossed": crossed_lines,
-                        "status": "QA_ONLY_SPEED_EXCEEDS_PRODUCTION_LIMIT",
-                        "geometry": geometry,
-                    }
-                )
-    if not candidates:
-        return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            columns=["geometry"], geometry="geometry", crs=f"EPSG:{target_epsg}"
-        )
-    best = max(
-        candidates,
-        key=lambda item: (item["production_lines_crossed"], item["length_m"]),
-    )
-    best["start_utc"] = best["start_utc"].isoformat()
-    best["end_utc"] = best["end_utc"].isoformat()
-    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        [best], geometry="geometry", crs=f"EPSG:{target_epsg}"
-    )
-
-
-def _crossover_qa(frames, gps_frames, lines, observations, target_epsg, settings):
-    import geopandas as gpd
-    import pandas as pd
-
-    tie_line = _detect_fast_tie(gps_frames, lines, target_epsg, settings)
-    if tie_line.empty:
-        return tie_line, gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            columns=["geometry"], geometry="geometry", crs=lines.crs
-        )
-    tie = tie_line.iloc[0]
-    frame = frames[tie["source_stem"]]
-    tie_points = frame[
-        frame["timestamp"].between(pd.Timestamp(tie["start_utc"]), pd.Timestamp(tie["end_utc"]))
-        & frame["MagValid"].eq(1)
-        & frame["Mag"].notna()
-        & frame["Latitude"].notna()
-        & frame["Longitude"].notna()
-    ].copy()
-    tie_points = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        tie_points,
-        geometry=gpd.points_from_xy(tie_points["Longitude"], tie_points["Latitude"]),
-        crs="EPSG:4326",
-    ).to_crs(lines.crs)
-    rows: list[dict[str, Any]] = []
-    for line in lines.itertuples():
-        distances = tie_points.geometry.distance(line.geometry)
-        tie_point = tie_points.loc[distances.idxmin()]
-        distance = float(distances.min())
-        if distance > 50:
-            continue
-        production = observations[observations["line_id"].eq(line.line_id)]
-        nearest = production.loc[production.geometry.distance(tie_point.geometry).idxmin()]
-        rows.append(
-            {
-                "crossover_id": f"MAG-X{len(rows) + 1:03d}",
-                "line_id": line.line_id,
-                "tie_id": tie["tie_id"],
-                "separation_m": distance,
-                "line_mag_nt": float(nearest["mag_nt"]),
-                "tie_mag_nt": float(tie_point["Mag"]),
-                "residual_nt": float(tie_point["Mag"] - nearest["mag_nt"]),
-                "levelling_applied": False,
-                "qa_status": "REVIEW",
-                "geometry": tie_point.geometry,
-            }
-        )
-    return tie_line, gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        rows, geometry="geometry", crs=lines.crs
-    )
 
 
 def _buffer_survey_paths(geometries, distance_m):
@@ -954,234 +749,5 @@ def _coverage_layers(lines, boundary_union, settings):
     return coverage, gaps
 
 
-def _source_rows(native_files, exports_10hz, exports_100hz, converter):
-    from mining_pipeline.core.magnetics.qaqc import source_labels
-
-    rows: list[dict[str, Any]] = []
-    converter_sha = _sha256(converter)
-    labels = source_labels(native_files)
-    for native, ten, hundred in zip(native_files, exports_10hz, exports_100hz, strict=True):
-        metadata = _native_header_metadata(native)
-        rows.append(
-            {
-                "source_file": native.name,
-                "source_path": str(native.resolve()),
-                "source_label": labels[native],
-                "source_sha256": _sha256(native),
-                "source_bytes": native.stat().st_size,
-                "instrument": metadata["instrument"],
-                "serial_number": metadata["serial_number"],
-                "firmware": metadata["firmware"],
-                "export_10hz": ten.name,
-                "export_10hz_path": str(ten.resolve()),
-                "export_10hz_sha256": _sha256(ten),
-                "export_100hz": hundred.name,
-                "export_100hz_path": str(hundred.resolve()),
-                "export_100hz_sha256": _sha256(hundred),
-                "converter": converter.name,
-                "converter_sha256": converter_sha,
-            }
-        )
-    return rows
-
-
-def _native_header_metadata(path: Path) -> dict[str, str]:
-    import re
-
-    text = path.open("rb").read(256).decode("latin-1", errors="ignore")
-    serial = re.search(r"\d{4}[A-Z]\d{9}", text)
-    firmware = re.search(r"\d+\.\d+\.\d+", text)
-    instrument = "Geometrics MagArrow" if "Geometrics MagArrow" in text else "MagArrow"
-    return {
-        "instrument": instrument,
-        "serial_number": serial.group(0) if serial else "not decoded",
-        "firmware": firmware.group(0) if firmware else "not decoded",
-    }
-
-
-def _inversion_readiness(
-    dem_path: Path | None,
-    crossovers,
-    *,
-    available=None,
-    observations=None,
-    lines=None,
-    ties=None,
-    gaps=None,
-):
-    """What an inversion of this survey would still need, read from the data at hand.
-
-    ``available`` is the campaign's classified inputs (base, compensation and navigation files
-    found beside the survey), which the diagnostic mode lists but never applies. Requirements the
-    supplied data cannot speak to are ``NOT_ASSESSED`` rather than declared missing.
-    """
-
-    import pandas as pd
-
-    def names(paths) -> str:
-        listed = sorted(Path(path).name for path in paths)
-        return ", ".join(listed[:5]) + (f" and {len(listed) - 5} more" if len(listed) > 5 else "")
-
-    base = tuple(getattr(available, "base", ()) or ())
-    compensation = tuple(getattr(available, "vendor_compensation", ()) or ())
-    navigation = tuple(getattr(available, "navigation", ()) or ())
-    rows: list[tuple[str, str, str]] = [
-        (
-            "same_day_base_station",
-            "SUPPLIED_NOT_APPLIED" if base else "NOT_SUPPLIED",
-            f"{len(base)} base record(s) beside the survey ({names(base)}); the diagnostic mode "
-            "does not apply diurnal correction, and same-day coverage was not checked."
-            if base
-            else "No base magnetometer record was supplied; diurnal correction is unavailable.",
-        ),
-        (
-            "heading_compensation_calibration",
-            "SUPPLIED_NOT_APPLIED" if compensation else "NOT_SUPPLIED",
-            f"Compensation file(s) supplied ({names(compensation)}) but not applied in the "
-            "diagnostic mode."
-            if compensation
-            else "No vendor heading/platform compensation was supplied.",
-        ),
-        (
-            "sensor_position_and_lag",
-            "NOT_ASSESSED",
-            (
-                f"Precision navigation supplied ({names(navigation)}) but not substituted; "
-                if navigation
-                else "No precision navigation was supplied; "
-            )
-            + "sensor offsets and magnetic lag were not assessed.",
-        ),
-    ]
-    if gaps is None:
-        rows.append(("continuous_lateral_coverage", "NOT_ASSESSED", "Coverage was not assessed."))
-    elif len(gaps):
-        areas = (
-            gaps.groupby(gaps["gap_type"].astype(str))["area_m2"].sum()
-            if {"gap_type", "area_m2"} <= set(gaps.columns)
-            else pd.Series(dtype=float)
-        )
-        rows.append(
-            (
-                "continuous_lateral_coverage",
-                "GAPS_RECORDED",
-                f"{len(gaps)} coverage gap(s) inside the licence: "
-                + "; ".join(f"{kind} {float(area):,.0f} m2" for kind, area in areas.items())
-                + ". Inversion support is absent there.",
-            )
-        )
-    else:
-        rows.append(
-            (
-                "continuous_lateral_coverage",
-                "NO_GAP_RECORDED",
-                "No coverage gap was recorded inside the licence at the configured line buffer.",
-            )
-        )
-    crossing = 0
-    if ties is not None and len(ties) and "production_lines_crossed" in ties:
-        crossing = int(ties["production_lines_crossed"].max())
-    residuals = (
-        crossovers["residual_nt"].abs()
-        if crossovers is not None and len(crossovers) and "residual_nt" in crossovers
-        else pd.Series(dtype=float)
-    )
-    residual_text = (
-        f"{len(residuals)} crossover(s), largest |residual| {float(residuals.max()):.2f} nT"
-        if len(residuals)
-        else "0 crossover(s)"
-    )
-    tie_statuses = (
-        sorted(set(ties["status"].astype(str)))
-        if ties is not None and len(ties) and "status" in ties
-        else []
-    )
-    rows.append(
-        (
-            "orthogonal_tie_lines",
-            ("DETECTED_" + "_".join(tie_statuses)) if tie_statuses else "NOT_DETECTED",
-            (
-                f"{len(ties)} tie traverse(s) crossing up to {crossing} production line(s); "
-                if tie_statuses and ties is not None
-                else "No tie traverse was detected; "
-            )
-            + residual_text
-            + "; no levelling was applied.",
-        )
-    )
-    if dem_path and Path(dem_path).is_file():
-        sampled = (
-            int(observations["agl_m"].notna().sum())
-            if observations is not None and "agl_m" in observations
-            else None
-        )
-        rows.append(
-            (
-                "terrain_surface",
-                "SUPPLIED",
-                f"{Path(dem_path).name}"
-                + (
-                    f"; terrain sampled under {sampled} of {len(observations)} readings"
-                    if sampled is not None and observations is not None
-                    else ""
-                )
-                + "; vertical datum not validated.",
-            )
-        )
-    else:
-        rows.append(("terrain_surface", "NOT_SUPPLIED", "No terrain raster was supplied."))
-    rows.extend(
-        (requirement, "NOT_ASSESSED", f"{what} The diagnostic mode reads none.")
-        for requirement, what in (
-            (
-                "petrophysical_susceptibility",
-                "Susceptibility and density measurements by lithology/alteration constrain an "
-                "inversion's bounds.",
-            ),
-            (
-                "remanence_constraints",
-                "Remanence measurements decide whether induced-only magnetisation is justified.",
-            ),
-            (
-                "geological_voxel_model",
-                "Units, contacts, structures, bounds and active cells guide an inversion.",
-            ),
-        )
-    )
-    noise = (
-        lines["noise_10hz_nt"].to_numpy(float)
-        if lines is not None and len(lines) and "noise_10hz_nt" in lines
-        else np.array([])
-    )
-    noise = noise[np.isfinite(noise)]
-    rows.append(
-        (
-            "uncertainty_model",
-            "DIAGNOSTIC_ONLY" if noise.size else "NOT_ASSESSED",
-            f"Line noise (fourth difference, 10 Hz) on {noise.size} line(s), 95th percentile "
-            f"{float(np.percentile(noise, 95)):.3f} nT; corrected repeatability and tie residual "
-            "uncertainty are not modelled."
-            if noise.size
-            else "No line noise estimate; corrected repeatability is not modelled.",
-        )
-    )
-    rows.append(
-        (
-            "simpeg_runtime",
-            "AVAILABLE" if importlib.util.find_spec("simpeg") is not None else "NOT_INSTALLED",
-            "Software availability only; it does not make the survey inversion-ready.",
-        )
-    )
-    return pd.DataFrame(rows, columns=["requirement", "status", "required_action"])
-
-
 def _union_all(series):
     return series.union_all() if hasattr(series, "union_all") else series.unary_union
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with Path(path).open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
