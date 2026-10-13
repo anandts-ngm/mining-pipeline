@@ -7,9 +7,8 @@ import math
 import os
 import tempfile
 import warnings
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 
@@ -17,30 +16,6 @@ from mining_pipeline.core.magnetics.contracts import TARGET_COVERAGE_FIELDS
 from mining_pipeline.core.magnetics.interpretation import PREDICTION_SURFACE_CAVEAT
 from mining_pipeline.core.spatial import raster_writers, vector_io
 from mining_pipeline.products import color_ramps, magnetic_maps, qgis_project
-
-
-@dataclass(frozen=True)
-class TrialProducts:
-    """Diagnostic trial data retain their WMM basis and original delivery schemas."""
-
-    observations: Any
-    lines: Any
-    readiness: Any
-    grids: Any
-    wmm: Any
-    settings: Any
-    gaps: Any
-    crossovers: Any
-    dem_note: str = ""
-    rtp_field_basis: Any = ()
-
-
-_TRIAL_RASTER_NAMES = {
-    "tmi_residual": "TMI_Residual_WMM_Removed_10m",
-    "reduced_to_pole": "RTP_Induced_Magnetization_Assumption_10m",
-    "total_gradient_amplitude": "TMI_Total_Gradient_Amplitude_10m",
-    "tilt_angle": "TMI_Tilt_Angle_Degrees_10m",
-}
 
 
 def _write_grid(destination, epsg, values, transform, tags):
@@ -75,61 +50,36 @@ def _write_grid(destination, epsg, values, transform, tags):
     return destination
 
 
-def write_rasters(output_dir, prefix, epsg, grids, transform, state, settings, *, trial=None):
+def write_rasters(output_dir, prefix, epsg, grids, transform, state, settings):
     outputs = []
-    for name in _TRIAL_RASTER_NAMES if trial is not None else grids:
-        if trial is not None:
-            wmm = trial.wmm
-            tags = {
-                "status": "PROVISIONAL_NON_SCORING",
-                "target_scoring_allowed": "false",
-                "diurnal_corrected": "false",
-                "heading_compensated": "false",
-                "levelled": "false",
-                "grid_method": "Harmonica EquivalentSources",
-                "grid_spacing_m": str(trial.settings.grid_spacing_m),
-                "prediction_surface_caveat": PREDICTION_SURFACE_CAVEAT,
-                "wmm_date": wmm.date,
-                "wmm_total_nt": f"{wmm.total_nt:.6f}",
-                "wmm_declination_deg": f"{wmm.declination_deg:.8f}",
-                "wmm_declination_reference": "geographic north",
-                "wmm_inclination_deg": f"{wmm.inclination_deg:.8f}",
-            }
-            family, raster_name = "Phase10_Magnetic_Trial", _TRIAL_RASTER_NAMES[name]
-            if name == "reduced_to_pole" and trial.rtp_field_basis:
-                tags.update(
-                    declination_reference="projected grid north",
-                    rtp_field_basis=json.dumps(trial.rtp_field_basis, sort_keys=True),
-                )
-        else:
-            family, raster_name = "Phase11_Magnetic", name
-            tags = {
-                "campaign_status": state.status.value,
-                "processing_stage": state.stage.value,
-                "target_scoring_allowed": str(state.status.value == "PRODUCTION").lower(),
-                "grid_method": "Harmonica EquivalentSources",
-                "grid_spacing_m": str(settings.grid_spacing_m),
-                "igrf_model": "IGRF-14",
-                "units": _magnetic_grid_units(name),
-                "prediction_surface": "constant elevation",
-                "prediction_height_m": str(state.metrics.get("prediction_height_m", "")),
-                "prediction_surface_caveat": PREDICTION_SURFACE_CAVEAT,
-                "vertical_derivative_direction": "upward-positive"
-                if name == "first_vertical_derivative"
-                else "",
-                "dem_vertical_offset_m": str(state.metrics.get("dem_vertical_offset_m", 0.0)),
-            }
-            if name == "reduced_to_pole" and state.metrics.get("rtp_field_basis"):
-                tags.update(
-                    declination_reference="projected grid north",
-                    rtp_field_basis=state.metrics["rtp_field_basis"],
-                    induced_magnetization_supported=str(
-                        state.metrics.get("rtp_assumption_supported", False)
-                    ).lower(),
-                )
+    for name in grids:
+        tags = {
+            "campaign_status": state.status.value,
+            "processing_stage": state.stage.value,
+            "target_scoring_allowed": str(state.status.value == "PRODUCTION").lower(),
+            "grid_method": "Harmonica EquivalentSources",
+            "grid_spacing_m": str(settings.grid_spacing_m),
+            "igrf_model": "IGRF-14",
+            "units": _magnetic_grid_units(name),
+            "prediction_surface": "constant elevation",
+            "prediction_height_m": str(state.metrics.get("prediction_height_m", "")),
+            "prediction_surface_caveat": PREDICTION_SURFACE_CAVEAT,
+            "vertical_derivative_direction": "upward-positive"
+            if name == "first_vertical_derivative"
+            else "",
+            "dem_vertical_offset_m": str(state.metrics.get("dem_vertical_offset_m", 0.0)),
+        }
+        if name == "reduced_to_pole" and state.metrics.get("rtp_field_basis"):
+            tags.update(
+                declination_reference="projected grid north",
+                rtp_field_basis=state.metrics["rtp_field_basis"],
+                induced_magnetization_supported=str(
+                    state.metrics.get("rtp_assumption_supported", False)
+                ).lower(),
+            )
         outputs.append(
             _write_grid(
-                output_dir / f"{prefix}_{family}_{raster_name}_v01.tif",
+                output_dir / f"{prefix}_Phase11_Magnetic_{name}_v01.tif",
                 epsg,
                 grids[name],
                 transform,
@@ -202,13 +152,10 @@ def write_geopackage(
     ground=None,
     anomalies=None,
     target_coverage_evidence=None,
-    *,
-    trial=None,
 ):
     import pandas as pd
 
-    family = "Phase10_Magnetic_Trial" if trial is not None else "Phase11_Magnetic_Campaign"
-    path = output_dir / f"{prefix}_{family}_Data_v01.gpkg"
+    path = output_dir / f"{prefix}_Phase11_Magnetic_Campaign_Data_v01.gpkg"
     path.unlink(missing_ok=True)
     with warnings.catch_warnings():
         warnings.filterwarnings(
@@ -216,59 +163,39 @@ def write_geopackage(
             message="You will likely lose important projection information.*",
             category=UserWarning,
         )
-        names = (
-            (
-                "production_observations",
-                "production_lines",
-                "qualitative_coverage",
-                "qa_tie_flight",
-                "crossover_qa",
-            )
-            if trial is not None
-            else (
-                "magnetic_observations_10hz",
-                "flight_lines",
-                "survey_coverage",
-                "tie_lines",
-                "crossovers",
-            )
-        )
         vector_io.write_layer(
-            observations if trial is not None else _case_insensitive_unique(observations),
-            path,
-            names[0],
+            _case_insensitive_unique(observations), path, "magnetic_observations_10hz"
         )
-        vector_io.write_layer(lines, path, names[1])
-        vector_io.write_layer(coverage, path, names[2])
-        for frame, name in ((gaps, "coverage_gaps"), (ties, names[3]), (crossovers, names[4])):
+        vector_io.write_layer(lines, path, "flight_lines")
+        vector_io.write_layer(coverage, path, "survey_coverage")
+        for frame, name in (
+            (gaps, "coverage_gaps"),
+            (ties, "tie_lines"),
+            (crossovers, "crossovers"),
+        ):
             if not frame.empty:
                 vector_io.write_layer(frame, path, name)
         vector_io.write_attribute_table(pd.DataFrame(provenance), path, "source_provenance")
-        if trial is not None:
-            vector_io.write_attribute_table(trial.readiness, path, "inversion_readiness")
-        else:
-            vector_io.write_attribute_table(
-                pd.DataFrame(
-                    [{"check": key, "passed": value} for key, value in state.checks.items()]
-                ),
-                path,
-                "processing_checks",
-            )
-            vector_io.write_attribute_table(
-                pd.DataFrame(
-                    [
-                        {
-                            "target_id": target_id,
-                            **(target_coverage_evidence or {}).get(target_id, {}),
-                            "interpreted_coverage": covered,
-                        }
-                        for target_id, covered in target_coverage.items()
-                    ],
-                    columns=["target_id", *TARGET_COVERAGE_FIELDS],
-                ),
-                path,
-                "target_coverage",
-            )
+        vector_io.write_attribute_table(
+            pd.DataFrame([{"check": key, "passed": value} for key, value in state.checks.items()]),
+            path,
+            "processing_checks",
+        )
+        vector_io.write_attribute_table(
+            pd.DataFrame(
+                [
+                    {
+                        "target_id": target_id,
+                        **(target_coverage_evidence or {}).get(target_id, {}),
+                        "interpreted_coverage": covered,
+                    }
+                    for target_id, covered in target_coverage.items()
+                ],
+                columns=["target_id", *TARGET_COVERAGE_FIELDS],
+            ),
+            path,
+            "target_coverage",
+        )
         if ground is not None:
             vector_io.write_layer(
                 _case_insensitive_unique(ground.observations),
@@ -404,13 +331,10 @@ def _case_insensitive_unique(frame):
     return frame.drop(columns=dropped)
 
 
-def write_workbook(
-    output_dir, prefix, state, lines, crossovers, cv_rows, provenance, ground=None, *, trial=None
-):
+def write_workbook(output_dir, prefix, state, lines, crossovers, cv_rows, provenance, ground=None):
     import pandas as pd
 
-    family = "Phase10_Magnetic_Trial" if trial is not None else "Phase11_Magnetic"
-    path = output_dir / f"{prefix}_{family}_QAQC_v01.xlsx"
+    path = output_dir / f"{prefix}_Phase11_Magnetic_QAQC_v01.xlsx"
     summary = [
         {"metric": "campaign_status", "value": state.status.value},
         {"metric": "processing_stage", "value": state.stage.value},
@@ -427,8 +351,6 @@ def write_workbook(
         "source_provenance": pd.DataFrame(provenance),
         "data_gaps": pd.DataFrame({"data_gap": state.gaps}),
     }
-    if trial is not None:
-        tables = _trial_workbook_tables(trial, lines, provenance)
     for column in (
         name for name in tables["crossovers"] if isinstance(name, str) and name.endswith("_utc")
     ):
@@ -446,59 +368,8 @@ def write_workbook(
     with pd.ExcelWriter(path, engine="openpyxl") as workbook:
         for sheet_name, frame in tables.items():
             frame.to_excel(workbook, sheet_name=sheet_name, index=False)
-        if trial is None:
-            _style_qaqc_workbook(workbook, tables)
+        _style_qaqc_workbook(workbook, tables)
     return path
-
-
-def _trial_workbook_tables(trial, lines, provenance):
-    import pandas as pd
-
-    observations, crossovers = trial.observations, trial.crossovers
-    wmm, settings, grids = trial.wmm, trial.settings, trial.grids
-    residuals = crossovers["residual_nt"] if not crossovers.empty else pd.Series(dtype=float)
-    summary = pd.DataFrame(
-        [
-            ("status", "PROVISIONAL_NON_SCORING"),
-            ("target_scoring_allowed", False),
-            ("inversion_ready", False),
-            ("production_lines", len(lines)),
-            ("production_observations_10hz", len(observations)),
-            ("invalid_production_observations", 0),
-            ("crossover_count", len(crossovers)),
-            (
-                "crossover_rmse_nt",
-                float(np.sqrt(np.mean(np.square(residuals)))) if len(residuals) else np.nan,
-            ),
-            ("crossover_max_abs_nt", float(residuals.abs().max()) if len(residuals) else np.nan),
-            ("median_agl_m", float(observations["agl_m"].median())),
-            ("wmm_total_nt", wmm.total_nt),
-            ("wmm_declination_deg", wmm.declination_deg),
-            ("wmm_inclination_deg", wmm.inclination_deg),
-            ("grid_spacing_m", settings.grid_spacing_m),
-        ],
-        columns=["metric", "value"],
-    )
-    raster_rows = []
-    for name, array in grids.items():
-        finite = array[np.isfinite(array)]
-        raster_rows.append(
-            {
-                "product": name,
-                "valid_cells": finite.size,
-                "minimum": float(finite.min()),
-                "median": float(np.median(finite)),
-                "maximum": float(finite.max()),
-            }
-        )
-    return {
-        "summary": summary,
-        "production_lines": lines.drop(columns="geometry"),
-        "crossovers": crossovers.drop(columns="geometry"),
-        "source_provenance": pd.DataFrame(provenance),
-        "inversion_readiness": trial.readiness,
-        "raster_statistics": pd.DataFrame(raster_rows),
-    }
 
 
 def _style_qaqc_workbook(workbook, tables):
@@ -682,23 +553,19 @@ def _merged_support_qgis_layers(project_path: Path, output_dir, prefix: str) -> 
     return layers
 
 
-def qgis_trial_raster_layers(project_path: Path, directory: Path) -> list[qgis_project.QgzLayer]:
+def qgis_support_raster_layers(project_path: Path, directory: Path) -> list[qgis_project.QgzLayer]:
+    """The grids of the magnetic support Phase 10 bound, on the shared display stretch."""
+
     return [
-        _trial_raster_layer(Path(project_path), raster, "Provisional magnetic trial")
+        _qgis_raster_layer(
+            Path(project_path),
+            raster,
+            role=_grid_role(raster),
+            group="Magnetic support (non-scoring)",
+            visible=False,
+        )
         for raster in sorted(Path(directory).glob("*.tif"), reverse=True)
     ]
-
-
-def _trial_raster_layer(project_path: Path, raster: Path, group: str) -> qgis_project.QgzLayer:
-    """A trial grid, styled the same in the trial's own project and in the Phase 10 project."""
-
-    return _qgis_raster_layer(
-        project_path,
-        raster,
-        role="magnitude" if "Gradient" in raster.name else "signed",
-        group=group,
-        visible="TMI_Residual" in raster.name,
-    )
 
 
 def write_qgis(
@@ -714,8 +581,6 @@ def write_qgis(
     dem_path=None,
     dem_vertical_offset_m: float = 0.0,
     context=None,
-    *,
-    trial=None,
 ):
     """Write the layered QGIS project for a campaign folder.
 
@@ -725,19 +590,6 @@ def write_qgis(
     ``context`` is the registered imagery and geology the atlas already draws, added as layers
     beneath the magnetics so the anomalies can be read against satellite, alteration and mapping.
     """
-
-    if trial is not None:
-        path = output_dir / f"{prefix}_Phase10_Magnetic_Trial.qgz"
-        layers, extent = qgis_project.layers_from_geopackages(path, ((gpkg, "Magnetic QA"),))
-        for raster in reversed(rasters):
-            layers.insert(0, _trial_raster_layer(path, raster, "Provisional magnetic rasters"))
-        return qgis_project.write_layered_qgz(
-            path,
-            epsg=epsg,
-            title=f"{project_name} Phase 10 Magnetic Trial",
-            layers=layers,
-            initial_extent=extent,
-        )
 
     import rasterio
 

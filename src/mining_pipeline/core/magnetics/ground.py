@@ -15,7 +15,7 @@ from mining_pipeline.core.magnetics import corrections, interpretation
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
 from mining_pipeline.core.magnetics.ground_readers import _locate_measurement
 from mining_pipeline.core.magnetics.processing import (
-    MagneticTrialSettings,
+    LineDetectionSettings,
     _coverage_layers,
     _detect_production_lines,
     _fourth_difference_noise,
@@ -309,9 +309,8 @@ def process_ground_campaign(
     raw["longitude"] = longitude
     raw["latitude"] = latitude
     raw = _add_motion(raw)
-    ground_settings = MagneticTrialSettings(
+    ground_settings = LineDetectionSettings(
         target_epsg=settings.target_epsg,
-        grid_spacing_m=settings.grid_spacing_m,
         production_speed_min_knots=0.1,
         production_speed_max_knots=8.0,
         line_heading_tolerance_deg=35.0,

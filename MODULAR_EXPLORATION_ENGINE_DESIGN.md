@@ -299,7 +299,7 @@ Reduce the number of implementations and maintenance paths while retaining scien
 
 | Priority | Candidate | Proposed change and retirement condition |
 |---|---|---|
-| 1 | Separate magnetic trial and campaign workflows | Make the trial a diagnostic mode of the main campaign workflow. Retire the separate processing/delivery implementation after demonstrating equivalent corrections, qualification, provenance and essential outputs. |
+| 1 | Separate magnetic trial and campaign workflows | Done 2026-10-13: the Phase 10 trial/diagnostic mode is retired. `magnetics.process` is the only magnetic processing workflow; Phase 10 binds its finished campaign or delivered processed TMI and otherwise records magnetics as a data gap. |
 | 2 | Extensive report and atlas machinery | Consolidate shared layouts, legends, sections, tables and report assembly around canonical results. Make elaborate report packs optional while retaining numerical diagnostics and their scientific meaning. |
 | 3 | Scientific processing embedded in numbered phases and the CLI | Move reusable calculations into cohesive domain modules and keep phase/CLI adapters thin. Retain the phase identities and exploration sequence; remove superseded implementations after migrating their consumers. |
 | 4 | Area-specific scoring and completed migration machinery | Move geographic assumptions, mineral-system rules and scoring parameters into versioned profiles. Retire completed migration branches while preserving historical-result readers, provenance and the distinction between heuristic scores and calibrated probabilities. |
@@ -312,7 +312,7 @@ Essential retained capabilities are source normalization, units/CRS/vertical dat
 
 Keep analytical physics tests, independent numerical checks, synthetic recovery, coordinate invariants and real regressions. Retire tests belonging exclusively to removed interfaces and consolidate redundant checks. An initial import scan is insufficient evidence for deletion: modules load dynamically, some imports are relative, and rarely used adapters may serve supported inputs.
 
-Start with magnetic trial/campaign consolidation and shared report rendering. Establish reference outputs before each retirement and compare scientific values, support, lineage and geometry. Avoid a speculative reduction percentage until consumer migration and representative runs establish what can be removed.
+Magnetic trial/campaign consolidation is complete; continue with shared report rendering. Establish reference outputs before each retirement and compare scientific values, support, lineage and geometry. Avoid a speculative reduction percentage until consumer migration and representative runs establish what can be removed.
 
 ## Drill and trench decisions
 
@@ -346,7 +346,7 @@ Reuse [the existing chronostratigraphy module](src/mining_pipeline/core/geology/
 1. Define essential scientific outputs and capture representative reference runs for Nergui Undur and another configured area. Record input hashes, parameters, software versions, coverage, model support and output geometry.
 2. Establish shared operation, artifact and prospect-selection contracts, reusing current scientific contracts, snapshots and registry mechanisms. Retain the existing numbered phases and their historical result identities.
 3. Make the selected ranked prospect areas an explicit handoff from Phase 04 to Phase 05 and all subsequent focused consumers. Validate spatial scope, support footprints, per-prospect coverage and selection-driven cache invalidation.
-4. Consolidate magnetic trial/campaign processing and shared product rendering against the reference outputs, including the versioned visualization rules, comparison scales and scientific legend metadata. Move reusable calculations from phases/CLI into domain modules while keeping the retained phase adapters and sequence.
+4. Consolidate shared product rendering against the reference outputs (magnetic processing is already consolidated in `magnetics.process`), including the versioned visualization rules, comparison scales and scientific legend metadata. Move reusable calculations from phases/CLI into domain modules while keeping the retained phase adapters and sequence.
 5. Complete canonical adoption at critical boundaries, prioritizing observations to inversion to inference to drilling. Implement the Medusa adapter, calibration/geometry qualification and spectral footprint inversion through Geophysics, validating the public path against the Artsat reference dataset. Demonstrate public consumers, original-record lineage and physical invariants.
 6. Migrate configuration and active consumers, then retire superseded implementations, compatibility paths and completed migration branches. Update affected tests, dependency metadata, lockfile and CI; inspect representative real outputs and run the AGENTS.md verification checks.
 7. Introduce explicit geological hypotheses and shared body/intersection contracts. Preserve unresolved geometry and uncertainty; do not label apparent model extents as geological true thickness without support.

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -31,7 +31,6 @@ from mining_pipeline.core.magnetics import euler as euler_depths
 from mining_pipeline.core.magnetics import sections as model_sections
 from mining_pipeline.core.magnetics.contracts import (
     TARGET_COVERAGE_FIELDS,
-    CampaignInputs,
     CampaignResult,
     CampaignSettings,
     CampaignStage,
@@ -67,7 +66,6 @@ def process_campaign(
     previous_exploration_root: Path | None = None,
     historical_source_selection: historical_workings.ConfiguredHistoricalSources | None = None,
     ip_station_options: dict | None = None,
-    diagnostic_settings: processing.MagneticTrialSettings | None = None,
     ip_delivery: Path | None = None,
 ) -> CampaignResult:
     """Process a magnetic campaign into ``output_dir``.
@@ -100,36 +98,6 @@ def process_campaign(
     output_dir.mkdir(parents=True, exist_ok=True)
     boundary = boundary.to_crs(epsg=target_epsg)
     roots = acquisition.as_roots(source_root)
-    if diagnostic_settings is not None:
-        if diagnostic_settings.target_epsg != target_epsg:
-            raise processing.MagneticProcessingError(
-                "settings CRS does not match the requested target CRS"
-            )
-        native = tuple(sorted(path for root in roots for path in root.rglob("*.magdata")))
-        if not native:
-            raise processing.MagneticProcessingError(
-                "no .magdata files found under " + ", ".join(map(str, roots))
-            )
-        inputs = CampaignInputs(root=roots[0], roots=roots, survey=native)
-        exports, normalized, normalization_manifest = _normalize_campaign(
-            inputs, output_dir, cache_root, data_prefix, converter_path, refresh_exports
-        )
-        return _process_diagnostic_campaign(
-            inputs,
-            exports,
-            normalized,
-            normalization_manifest,
-            output_dir=output_dir,
-            project_name=project_name,
-            data_prefix=data_prefix,
-            target_epsg=target_epsg,
-            boundary=boundary,
-            dem_path=dem_path,
-            run_id=run_id,
-            settings=settings,
-            diagnostic_settings=diagnostic_settings,
-            converter_path=converter_path,
-        )
     inputs = acquisition.discover_campaign(roots)
     vertical_alignment_metrics: dict[str, float | int | str | bool] = {}
     if settings.dem_vertical_offset_m is None:
@@ -994,312 +962,14 @@ def _normalize_campaign(inputs, output_dir, cache_root, data_prefix, converter_p
     return exports, normalized, manifest
 
 
-def _process_diagnostic_campaign(
-    inputs,
-    exports,
-    normalized,
-    normalization_manifest,
-    *,
-    output_dir,
-    project_name,
-    data_prefix,
-    target_epsg,
-    boundary,
-    dem_path,
-    run_id,
-    settings,
-    diagnostic_settings,
-    converter_path,
-):
-    from importlib.metadata import version
-
-    from mining_pipeline.core.datasets.fingerprints import sha256_file, sha256_value
-    from mining_pipeline.core.magnetics.normalization import reader_identity
-
-    observations, lines, coverage, gaps, ties, crossovers, metrics = qaqc.prepare_survey(
-        inputs,
-        exports,
-        boundary=boundary,
-        dem_path=dem_path,
-        settings=settings,
-        normalized=normalized,
-        diagnostic_settings=diagnostic_settings,
-    )
-    wmm = processing._wmm_field(observations)
-    observations["wmm_total_nt"] = wmm.total_nt
-    observations["tmi_residual_nt"] = observations.mag_nt - wmm.total_nt
-    for column in ("diurnal_corrected", "heading_compensated", "levelled"):
-        observations[column] = False
-    observations["processing_status"] = CampaignStatus.PROVISIONAL_NON_SCORING.value
-    grids, transform, cv_rows, grid_metrics = interpretation.build_interpretation_grids(
-        observations,
-        lines,
-        coverage,
-        settings,
-        induced_magnetization_supported=False,
-        diagnostic_settings=diagnostic_settings,
-        wmm=wmm,
-    )
-    field_basis = json.loads(grid_metrics["rtp_field_basis"])
-    try:
-        # Only to report which correction records exist beside the survey; the diagnostic mode
-        # processes the native acquisitions alone and applies none of them.
-        available = acquisition.discover_campaign(inputs.roots or (inputs.root,))
-    except MagneticCampaignError:
-        available = None
-    readiness = processing._inversion_readiness(
-        dem_path,
-        crossovers,
-        available=available,
-        observations=observations,
-        lines=lines,
-        ties=ties,
-        gaps=gaps,
-    )
-    converter = processing.discover_magarrow_converter(converter_path)
-    provenance = processing._source_rows(
-        inputs.survey,
-        tuple(item.csv_10hz for item in exports),
-        tuple(item.parquet_100hz for item in exports),
-        converter,
-    )
-    state = ProcessingState(
-        stage=CampaignStage.QA_VALID,
-        metrics={**metrics, **grid_metrics},
-        checks={"inversion_ready": False},
-    )
-    trial = products.TrialProducts(
-        observations=observations,
-        lines=lines,
-        readiness=readiness,
-        grids=grids,
-        wmm=wmm,
-        settings=diagnostic_settings,
-        gaps=gaps,
-        crossovers=crossovers,
-        dem_note=(
-            f"AGL sampled against {Path(dem_path).name}."
-            if dem_path is not None and Path(dem_path).is_file()
-            else "No elevation raster resolved; AGL was not calculated."
-        ),
-        rtp_field_basis=field_basis,
-    )
-    rasters = products.write_rasters(
-        output_dir, data_prefix, target_epsg, grids, transform, state, settings, trial=trial
-    )
-    gpkg = products.write_geopackage(
-        output_dir,
-        data_prefix,
-        observations,
-        lines,
-        coverage,
-        gaps,
-        ties,
-        crossovers,
-        state,
-        provenance,
-        {},
-        trial=trial,
-    )
-    workbook = products.write_workbook(
-        output_dir, data_prefix, state, lines, crossovers, cv_rows, provenance, trial=trial
-    )
-    qgis = products.write_qgis(
-        output_dir,
-        project_name,
-        data_prefix,
-        target_epsg,
-        gpkg,
-        rasters,
-        (),
-        state.status,
-        trial=trial,
-    )
-    deliverables = (*rasters, gpkg, workbook, qgis, normalization_manifest)
-    manifest = output_dir / f"{data_prefix}_Phase10_Magnetic_Trial_Manifest_v01.json"
-    counts = {
-        "native_files": len(inputs.survey),
-        "production_lines": len(lines),
-        "production_observations_10hz": len(observations),
-        "crossovers": len(crossovers),
-        "invalid_10hz_records": metrics["invalid_10hz_records"],
-    }
-    products.write_manifest(
-        manifest,
-        {
-            "format_version": "1.0.0",
-            "generated_at": datetime.now(UTC).isoformat(),
-            "run_id": run_id,
-            "project": project_name,
-            "status": state.status.value,
-            "inversion_ready": False,
-            "source_files": provenance,
-            "parameters": asdict(diagnostic_settings),
-            "wmm": asdict(wmm),
-            "rtp_field_basis": field_basis,
-            "counts": counts,
-            "spatial_support": {
-                "observations": "Outside-licence acquisition remains in model support.",
-                "gridded_coverage": "Gridded coverage is clipped to the licence.",
-            },
-            "outputs": [path.name for path in deliverables],
-            "readiness": readiness.to_dict(orient="records"),
-            "normalization_manifest": normalization_manifest.name,
-            "normalization_sha256": sha256_file(normalization_manifest),
-            "producer_identity": {
-                "reader": reader_identity(),
-                "code": {
-                    Path(module.__file__).name: sha256_file(Path(module.__file__))
-                    for module in (qaqc, interpretation)
-                },
-                "workflow": sha256_file(Path(__file__)),
-                "boundary": sha256_value(
-                    {
-                        "crs": boundary.crs.to_wkt(),
-                        "geometry": [geometry.wkb_hex for geometry in boundary.geometry],
-                    }
-                ),
-                "terrain": (
-                    {"path": str(Path(dem_path).resolve()), "sha256": sha256_file(Path(dem_path))}
-                    if dem_path is not None and Path(dem_path).is_file()
-                    else None
-                ),
-                "software": {
-                    name: version(name)
-                    for name in ("harmonica", "xrft", "xarray", "wmm-calculator")
-                },
-            },
-            "delivery_identity": {"code": sha256_file(Path(products.__file__))},
-        },
-    )
-    return CampaignResult(
-        output_dir=output_dir,
-        status=state.status,
-        stage=state.stage,
-        source_files=inputs.survey,
-        outputs=(*deliverables, manifest),
-        geopackage=gpkg,
-        rasters=rasters,
-        qgis_project=qgis,
-        manifest=manifest,
-        cache_artifacts=exports,
-        production_line_count=len(lines),
-        observation_count_10hz=len(observations),
-        target_coverage={},
-        metrics={**counts, **asdict(wmm), "normalization_manifest": normalization_manifest},
-    )
-
-
-def run_magnetic_trial(
-    *,
-    source_root: Path,
-    output_dir: Path,
-    project_name: str,
-    data_prefix: str,
-    target_epsg: int,
-    boundary,
-    dem_path: Path | None,
-    run_id: str,
-    converter_path: Path | None = None,
-    export_cache: Path | None = None,
-    reuse_exports: bool = True,
-    settings: processing.MagneticTrialSettings | None = None,
-) -> processing.MagneticTrialResult:
-    """Run the campaign's non-scoring diagnostic mode with the recorded trial methods."""
-    try:
-        campaign = process_campaign(
-            source_root=source_root,
-            output_dir=output_dir,
-            cache_root=Path(export_cache or Path(output_dir).parent / "exports"),
-            project_name=project_name,
-            data_prefix=data_prefix,
-            target_epsg=target_epsg,
-            boundary=boundary,
-            dem_path=dem_path,
-            run_id=run_id,
-            converter_path=converter_path,
-            refresh_exports=not reuse_exports,
-            diagnostic_settings=settings
-            or processing.MagneticTrialSettings(target_epsg=target_epsg),
-        )
-    except MagneticCampaignError as exc:
-        raise processing.MagneticProcessingError(str(exc)) from exc
-    output = Path(output_dir)
-    return processing.MagneticTrialResult(
-        output_dir=output,
-        source_files=campaign.source_files,
-        exports_10hz=tuple(item.csv_10hz for item in campaign.cache_artifacts),
-        exports_100hz=tuple(item.parquet_100hz for item in campaign.cache_artifacts),
-        geopackage=campaign.geopackage,
-        rasters=campaign.rasters,
-        qaqc_workbook=output / f"{data_prefix}_Phase10_Magnetic_Trial_QAQC_v01.xlsx",
-        qgis_project=campaign.qgis_project,
-        manifest=campaign.manifest,
-        production_line_count=campaign.production_line_count,
-        production_observation_count=campaign.observation_count_10hz,
-        crossover_count=campaign.metrics["crossovers"],
-        invalid_record_count=campaign.metrics["invalid_10hz_records"],
-        wmm_total_nt=campaign.metrics["total_nt"],
-        wmm_declination_deg=campaign.metrics["declination_deg"],
-        wmm_inclination_deg=campaign.metrics["inclination_deg"],
-        inversion_ready=False,
-        normalization_manifest=campaign.metrics["normalization_manifest"],
-    )
-
-
 def _configured_export_cache(config, source_root: Path) -> Path:
-    # Both phases use the same exports; source and converter hashes identify their contents.
-    source_root = config.phase10_magnetic_root or source_root
+    # Source and converter hashes identify each cached export, so the folder only groups them.
     return (
         (config.project_root or config.runs_root) / "cache" / "magarrow_exports" / source_root.name
     )
 
 
-def run_configured_phase10_trial(
-    ctx, root: Path, boundary
-) -> (
-    processing.MagneticTrialResult | processed_geophysics.TmiSupportResult | CampaignSupport | None
-):
-    from mining_pipeline.core.magnetics.support import load_campaign_support
-
-    campaign = ctx.config.phase11_magnetic_deliverables_root
-    if campaign is not None:
-        return load_campaign_support(
-            campaign,
-            Path(root) / "09_Magnetics_Trial",
-            target_epsg=ctx.config.target_epsg,
-            boundary=boundary,
-        )
-    source_root = ctx.config.phase10_magnetic_root
-    if source_root is None or not source_root.is_dir():
-        return None
-    if boundary is None or boundary.empty:
-        raise processing.MagneticProcessingError("magnetic trial requires the licence boundary")
-    if not any(source_root.rglob("*.magdata")):
-        return processed_geophysics.build_tmi_support(
-            source_root,
-            Path(root) / "09_Magnetics_Trial",
-            data_prefix=ctx.config.data_prefix,
-            register_prefix=ctx.config.register_prefix,
-            target_epsg=ctx.config.target_epsg,
-            boundary=boundary,
-        )
-    _registered_boundary, dem_path = processing.resolve_registered_support(ctx.config, ctx.register)
-    cache_root = _configured_export_cache(ctx.config, source_root)
-    return run_magnetic_trial(
-        source_root=source_root,
-        output_dir=Path(root) / "09_Magnetics_Trial",
-        project_name=ctx.config.project.name,
-        data_prefix=ctx.config.data_prefix,
-        target_epsg=ctx.config.target_epsg,
-        boundary=boundary,
-        dem_path=dem_path,
-        run_id=ctx.run_id,
-        export_cache=cache_root,
-    )
-
-
-def attach_configured_phase10_trial(
+def attach_configured_phase10_magnetics(
     ctx,
     root: Path,
     boundary,
@@ -1307,23 +977,24 @@ def attach_configured_phase10_trial(
     sources: list[dict[str, str]],
     notes: list[str],
     gaps: list[str],
-) -> (
-    processing.MagneticTrialResult | processed_geophysics.TmiSupportResult | CampaignSupport | None
-):
-    from mining_pipeline.core.magnetics.support import CampaignSupport
+) -> processed_geophysics.TmiSupportResult | CampaignSupport | None:
+    """Bind a finished ``magnetics.process`` campaign or delivered processed TMI to Phase 10.
 
+    Phase 10 never processes native acquisitions itself. Native MagArrow files reach integration
+    only through the campaign that ``magnetics.process`` finished, named by
+    ``paths.phase11_magnetic_deliverables``; without one, a configured source must carry
+    delivered TMI exports, and otherwise magnetics are recorded as a data gap.
+    """
+
+    from mining_pipeline.core.magnetics.support import load_campaign_support
+
+    output = Path(root) / "09_Magnetics_Trial"
     campaign = ctx.config.phase11_magnetic_deliverables_root
-    source_root = ctx.config.phase10_magnetic_root
-    if campaign is None and source_root is None:
-        return None
-    if campaign is None and source_root is not None and not source_root.is_dir():
-        gaps.append(f"configured Phase 10 magnetic source is absent: {source_root}")
-        return None
-    trial = run_configured_phase10_trial(ctx, root, boundary)
-    if trial is None:
-        return None
-    phase_result.outputs.extend(trial.outputs)
-    if isinstance(trial, CampaignSupport):
+    if campaign is not None:
+        completed = load_campaign_support(
+            campaign, output, target_epsg=ctx.config.target_epsg, boundary=boundary
+        )
+        phase_result.outputs.extend(completed.outputs)
         sources.extend(
             {
                 "source_phase": "10-external",
@@ -1331,49 +1002,70 @@ def attach_configured_phase10_trial(
                 "role": "completed magnetic campaign with correction and inversion lineage",
                 "support_kind": "geophysics_non_scoring",
             }
-            for source in trial.source_files
+            for source in completed.source_files
         )
         notes.append(
-            f"Completed magnetic campaign reused: {trial.production_line_count} production "
-            f"lines, {trial.observation_count} observations; {trial.stage}, {trial.status}. "
-            "Magnetic support does not add independent geological or assay score points."
+            f"Completed magnetic campaign reused: {completed.production_line_count} production "
+            f"lines, {completed.observation_count} observations; {completed.stage}, "
+            f"{completed.status}. Magnetic support does not add independent geological or assay "
+            "score points."
         )
-        gaps.extend(trial.data_gaps)
-        return trial
-    processed_only = isinstance(trial, processed_geophysics.TmiSupportResult)
+        gaps.extend(completed.data_gaps)
+        return completed
+    source_root = ctx.config.phase10_magnetic_root
+    if source_root is None:
+        if ctx.config.phase11_magnetic_roots:
+            gaps.append(
+                "magnetics are not integrated: magnetic acquisitions are configured for "
+                "magnetics.process (paths.phase11_magnetic_source) but no finished campaign is "
+                "configured (paths.phase11_magnetic_deliverables)"
+            )
+        return None
+    if not source_root.is_dir():
+        gaps.append(f"configured Phase 10 magnetic source is absent: {source_root}")
+        return None
+    if boundary is None or boundary.empty:
+        raise processing.MagneticProcessingError(
+            "Phase 10 magnetic support requires the licence boundary"
+        )
+    delivered = processed_geophysics.build_tmi_support(
+        source_root,
+        output,
+        data_prefix=ctx.config.data_prefix,
+        register_prefix=ctx.config.register_prefix,
+        target_epsg=ctx.config.target_epsg,
+        boundary=boundary,
+    )
+    if delivered is None:
+        gaps.append(
+            f"magnetics are not integrated: {source_root} holds no delivered TMI export and no "
+            "finished magnetics.process campaign is configured "
+            "(paths.phase11_magnetic_deliverables)"
+        )
+        return None
+    phase_result.outputs.extend(delivered.outputs)
     sources.extend(
         {
             "source_phase": "10-external",
             "source_file": source.name,
-            "role": (
-                "delivered processed TMI; provisional qualitative support only"
-                if processed_only
-                else "provisional UAV magnetic trial; qualitative support only"
-            ),
+            "role": "delivered processed TMI; provisional qualitative support only",
             "support_kind": "geophysics_non_scoring",
         }
-        for source in trial.source_files
+        for source in delivered.source_files
     )
-    if processed_only:
-        notes.append(
-            f"delivered TMI support: {trial.observation_count} accepted unique observation(s), "
-            f"{trial.rejected_count} rejected row(s) "
-            f"({trial.numeric_rejected_count} non-numeric, "
-            f"{trial.physical_rejected_count} physically invalid), and "
-            f"{trial.exact_duplicate_count} exact duplicate row(s) excluded; scoring remains "
-            "disabled because native acquisition and correction lineage are absent."
-        )
-        gaps.append(
-            "delivered TMI is processed support only: native magnetic acquisition, timestamps, "
-            "base-station record, platform compensation and correction lineage are absent"
-        )
-    else:
-        notes.append(
-            f"magnetic trial: {trial.production_line_count} production lines and "
-            f"{trial.production_observation_count} valid 10 Hz observations; target scoring "
-            "remains disabled pending base, compensation, infill and tie acquisition."
-        )
-    return trial
+    notes.append(
+        f"delivered TMI support: {delivered.observation_count} accepted unique observation(s), "
+        f"{delivered.rejected_count} rejected row(s) "
+        f"({delivered.numeric_rejected_count} non-numeric, "
+        f"{delivered.physical_rejected_count} physically invalid), and "
+        f"{delivered.exact_duplicate_count} exact duplicate row(s) excluded; scoring remains "
+        "disabled because native acquisition and correction lineage are absent."
+    )
+    gaps.append(
+        "delivered TMI is processed support only: native magnetic acquisition, timestamps, "
+        "base-station record, platform compensation and correction lineage are absent"
+    )
+    return delivered
 
 
 def _process_ground_only_campaign(
@@ -1789,14 +1481,6 @@ def apply_readiness_coverage(readiness, campaign: CampaignResult | None):
         lambda target_id: campaign.target_coverage.get(str(target_id))
     )
     return result
-
-
-def _target_coverage(targets, coverage, production: bool) -> dict[str, bool]:
-    """Legacy flag: positive-area magnetic footprint overlap with production processing."""
-    return {
-        target_id: bool(evidence["interpreted_coverage"])
-        for target_id, evidence in _target_coverage_evidence(targets, coverage, production).items()
-    }
 
 
 def _target_coverage_evidence(

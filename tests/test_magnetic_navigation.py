@@ -7,7 +7,7 @@ from mining_pipeline.core.magnetics.contracts import CampaignInputs
 from mining_pipeline.core.magnetics.model_quality import doi_support_mask
 from mining_pipeline.core.magnetics.navigation import interpolate_navigation_speed
 from mining_pipeline.core.magnetics.processing import (
-    MagneticTrialSettings,
+    LineDetectionSettings,
     _production_observations,
 )
 from mining_pipeline.engine.workflows.magnetics import _provenance
@@ -63,7 +63,7 @@ def test_speed_interpolation_keeps_10hz_readings_without_bridging_navigation_out
         {"flight": gps},
         lines,
         32646,
-        settings=MagneticTrialSettings(target_epsg=32646),
+        settings=LineDetectionSettings(target_epsg=32646),
     )
     assert len(observations) == 22
     assert observations.speed_interpolated.sum() == 18

@@ -290,13 +290,6 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
         ),
     ),
     ScientificOperation(
-        "magnetics.diagnostic",
-        "10",
-        "engine.workflows.magnetics",
-        "run_magnetic_trial",
-        ("source_roots", "boundary", "dem", "converter"),
-    ),
-    ScientificOperation(
         "magnetics.coverage",
         "11",
         "engine.workflows.magnetic_coverage",

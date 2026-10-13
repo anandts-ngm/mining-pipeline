@@ -10,8 +10,8 @@ import pytest
 from pyproj import Transformer
 from shapely.geometry import LineString, Point, box
 
-from mining_pipeline.core.magnetics import CampaignSettings, qaqc
-from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+from mining_pipeline.core.magnetics import qaqc
+from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
 from mining_pipeline.core.magnetics.measurements import (
     _navigation_heights,
     observations_from_paths,

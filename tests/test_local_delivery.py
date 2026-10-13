@@ -55,7 +55,13 @@ def test_six_public_commands_and_registered_scientific_capabilities():
         "drilling.depth",
         "interpretation.prospect-ranking",
     } <= operations
-    retired = {"drilling.plan", "magnetics.inversions", "magnetics.bodies", "pxrf.refresh"}
+    retired = {
+        "drilling.plan",
+        "magnetics.inversions",
+        "magnetics.bodies",
+        "magnetics.diagnostic",
+        "pxrf.refresh",
+    }
     assert not retired & operations
 
 

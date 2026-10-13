@@ -772,7 +772,6 @@ dependencies = [
     { name = "scipy" },
     { name = "shapely" },
     { name = "typer" },
-    { name = "wmm-calculator" },
     { name = "xarray" },
     { name = "xlrd" },
     { name = "xrft" },
@@ -903,7 +902,6 @@ requires-dist = [
     { name = "vtk", marker = "extra == 'magnetics'", specifier = "==9.6.2" },
     { name = "vtk", marker = "extra == 'visualization'", specifier = "==9.6.2" },
     { name = "whitebox", marker = "extra == 'dem'", specifier = ">=2.3" },
-    { name = "wmm-calculator", specifier = "==1.4.4" },
     { name = "xarray", specifier = ">=2024.1" },
     { name = "xlrd", specifier = ">=2.0.2" },
     { name = "xrft", specifier = ">=1.0.1,<2" },
@@ -1885,19 +1883,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/ac/87/c628340efbf9f819a1e8b241967857b5cf69c197b998eae89a98c3c00dbd/whitebox-2.3.6.tar.gz", hash = "sha256:69571640a778253e27a05c63b08aed670457803798a0b8f233761eabcd39188b", size = 78177, upload-time = "2025-02-23T01:22:48.762Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/1c/44/9bd2ca55e07ee3d63a0d3b46c77ca75e3089e38cc7260e46fc597a632a5a/whitebox-2.3.6-py2.py3-none-any.whl", hash = "sha256:16b780134cabb9b9d067078f42265da692963d466747cbe655f573fab0f3f60e", size = 74005, upload-time = "2025-02-23T01:22:46.745Z" },
-]
-
-[[package]]
-name = "wmm-calculator"
-version = "1.4.4"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "geomaglib" },
-    { name = "numpy" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/8d/81/0c79f8c8b78eff7fd323feccd7d1688d512c8e7bf95ff4a4dbf874999133/wmm_calculator-1.4.4.tar.gz", hash = "sha256:de6b346255ab68d03d4cf88a0de4da5a3f93d555de400891af2f7b4177a3a475", size = 19342, upload-time = "2026-04-15T18:20:48.761Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/f9/44/80191123b4c1cbfc7983969359fef9b52103fe12d8c0bb25b5d7058e2d87/wmm_calculator-1.4.4-py3-none-any.whl", hash = "sha256:bb247c8c5203f16faa83209117b09825915dfc93016ba1bbb7bd95524ab0aaa6", size = 14514, upload-time = "2026-04-15T18:20:47.825Z" },
 ]
 
 [[package]]

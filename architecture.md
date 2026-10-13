@@ -53,6 +53,10 @@ PALSAR imagery, terrain and derivatives are retired from active processing and t
 
 Resource admission precedes large sensitivity allocations. Magnetic kernels can spill from RAM to an owned disk store at unchanged float32 precision when live memory is insufficient; the established stable numerical budget still determines whether the configured calculation uses float64 on-demand kernels. Three-dimensional DC/IP selects the existing float64 dense or bounded sensitivity implementation against available memory and storage, recording the resolved mode in dependencies. These limits cover the stated sensitivity workspaces, not sparse-factorisation fill-in or the entire process. Runtime measurements must name the data scope, mesh, stopping status and uncertainty assumptions; subset timings do not establish full-survey runtimes.
 
+## Magnetic processing
+
+`magnetics.process` ([engine/workflows/magnetics.py](src/mining_pipeline/engine/workflows/magnetics.py)) is the only magnetic processing workflow: conversion, normalization, corrections, QA/QC, gridding and inversion. Phase 10 integration never processes acquisitions. It binds the finished campaign named by `paths.phase11_magnetic_deliverables`, or delivered processed TMI found under `paths.phase10_magnetic_source`, and otherwise records magnetics as a data gap. Either kind of support is displayed but does not score.
+
 ## Inversion performance decisions
 
 These were measured on the Zuun (Nergui Undur) surveys in October 2026. They change how fast an inversion runs, not what it estimates; keep them unless a new measurement says otherwise.

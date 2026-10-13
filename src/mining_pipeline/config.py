@@ -280,8 +280,9 @@ class PathsConfig(BaseModel):
     phase09_lab_source: Path | None = None
     #: The geochemistry tree carrying the soil submission, dispatch and comparison workbooks.
     phase09_geochem_source: Path | None = None
-    #: Native MagArrow files and/or delivered processed magnetic/IP support available to final
-    #: integration. Processed-only exports remain non-scoring until production acceptance passes.
+    #: Delivered processed TMI/DDIP support available to final integration. Native MagArrow files
+    #: here are not read by Phase 10; they reach it only through the finished campaign named by
+    #: ``phase11_magnetic_deliverables``. Processed-only exports remain non-scoring.
     phase10_magnetic_source: Path | None = None
     #: Acquired MagArrow inputs and/or delivered processed geophysics consumed by Phase 11;
     #: one folder, or a list when the campaign is delivered in several.
