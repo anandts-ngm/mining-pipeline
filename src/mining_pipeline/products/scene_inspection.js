@@ -135,20 +135,6 @@ const SceneInspection = (() => {
     function featureDetails(overlay,feature,epsg) {
         if(feature.historical_hole)return drillDetails(feature.historical_hole,epsg);
         const rows=[], attributes=feature.attributes || {};
-        if(overlay.source_family==="trenching"){
-            return {title:attributes.trench_id||"Proposed trench",subtitle:"Exploration trench",rows:[
-                ["Length",number(attributes.length_m,1,"m")],["Grid bearing",number(attributes.azimuth_deg,1,"°")],
-                ["Elements",value(attributes.elements)],["Excavation depth",finite(attributes.excavation_depth_m)?number(attributes.excavation_depth_m,1,"m"):"Determine by pilot exposure"],
-                ["Purpose",value(attributes.expected_test)]],sections:[{title:"Set-out and sampling",rows:[
-                    ["Start E / N",`${number(attributes.start_easting,1)} / ${number(attributes.start_northing,1)}`],
-                    ["End E / N",`${number(attributes.end_easting,1)} / ${number(attributes.end_northing,1)}`],
-                    ["CRS",`EPSG:${epsg}`],["Channel interval",number(attributes.sampling_interval_m,1,"m")],
-                    ["Orientation",value(attributes.orientation_basis)],["Linked drill",value(attributes.linked_drill)],
-                    ["Surface slope",number(attributes.maximum_slope_deg,1,"°")],
-                    ["Shallow model range",number(attributes.shallow_model_depth_m,0,"m")],
-                    ["IP contribution",number(attributes.ip_contribution,2)],["Magnetic contribution",number(attributes.magnetic_contribution,2)],
-                    ["Supporting models",value(attributes.geophysical_models)]]}]};
-        }
         for(const [key,item] of Object.entries(attributes)){
             if(key.endsWith("_raw") && Object.hasOwn(attributes,key.slice(0,-4)+"_ppm"))continue;
             if(key.endsWith("_ppm") && /^\s*</.test(String(attributes[key.slice(0,-4)+"_raw"] || ""))){

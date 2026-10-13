@@ -8,7 +8,6 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pytest
-from shapely.geometry import Point
 
 from mining_pipeline.core.ip import inversion_3d, survey, workflow
 from mining_pipeline.core.ip.contracts import (
@@ -261,31 +260,6 @@ def test_qualified_2d_publication_preserves_all_local_numerical_values(tmp_path,
     assert loaded is not None
     assert not electrical_model_support(loaded.lines[0].metadata).eligible
     pd.testing.assert_frame_equal(loaded.lines[0].cells[cells.columns], cells)
-
-
-def test_followup_keeps_diagnostic_target_but_does_not_cite_it_as_drill_support():
-    from mining_pipeline.core.interpretation import magnetic_followup
-
-    metadata = _metadata(_stations())
-    zones = pd.DataFrame(
-        {
-            "zone_id": ["T1-IP01"],
-            "easting": [500_200.0],
-            "northing": [5_000_000.0],
-            "depth_from_m": [40.0],
-            "chargeability_max_mv_v": [20.0],
-        }
-    )
-    line = LineInversion("T1", "pole-pole", pd.DataFrame(), pd.DataFrame(), zones, metadata)
-    collars = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"drill_hole_id": ["D1"], "priority": [1]},
-        geometry=[Point(500_210.0, 5_000_000.0)],
-        crs=32649,
-    )
-    result = magnetic_followup._with_nearest_ip_zone(collars, IpInversionSupport((line,)))
-    assert result.loc[0, "nearest_ip_zone"] == ""
-    assert zones.loc[0, "zone_id"] == "T1-IP01"
-    assert "station" in magnetic_followup._ip_support_notes(IpInversionSupport((line,)))[0]
 
 
 @pytest.mark.parametrize("used,eligible", [(0, True), (1, False)])

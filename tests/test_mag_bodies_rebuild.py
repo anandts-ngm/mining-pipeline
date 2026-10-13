@@ -1,4 +1,4 @@
-"""Rebuilding bodies keeps a complete campaign that the follow-up can still consume."""
+"""Rebuilding bodies keeps a complete campaign and writes only into the operation's copy."""
 
 from __future__ import annotations
 
@@ -7,9 +7,7 @@ import json
 import numpy as np
 
 from mining_pipeline.engine.publication.delivery_refresh import clone_delivery
-from mining_pipeline.engine.workflows.magnetic_followup import _campaign_package, run_followup
-from mining_pipeline.engine.workflows.magnetics import rebuild_campaign_bodies
-from mining_pipeline.products import magnetic_followup
+from mining_pipeline.engine.workflows.magnetics import _campaign_package, rebuild_campaign_bodies
 from tests.helpers.magnetic_campaign import EPSG, GROUND, _campaign_folder
 
 
@@ -32,7 +30,7 @@ def _mvi_model(scope_dir, centre):
     )
 
 
-def test_rebuilt_bodies_leave_a_campaign_the_followup_can_consume(tmp_path):
+def test_rebuilt_bodies_leave_a_complete_campaign(tmp_path):
     import geopandas as gpd
 
     campaign = tmp_path / "campaign"
@@ -53,7 +51,7 @@ def test_rebuilt_bodies_leave_a_campaign_the_followup_can_consume(tmp_path):
         output, epsg=EPSG, project_name="Test", run_id="bodies-test", boundary=boundary
     )
 
-    assert facts["body_surfaces"] > 0 and facts["proposal_refreshed"] is False
+    assert facts["body_surfaces"] > 0
     assert all(
         row["decision_use"] in {"eligible", "diagnostic_only"} and row["fit_status"]
         for row in facts["bodies"]
@@ -62,20 +60,9 @@ def test_rebuilt_bodies_leave_a_campaign_the_followup_can_consume(tmp_path):
     assert f"{prefix}_Phase11_Magnetic_3D_Scene_v01.html" in facts["outputs"]
     assert f"{prefix}_Phase11_Magnetic_Interpretation.qgz" in facts["outputs"]
     json.dumps(facts, allow_nan=False, default=str)
-    # The rebuilt folder is still a whole campaign: the follow-up finds its manifest and package.
+    # The rebuilt folder is still a whole campaign: its manifest and package are found again.
     assert _campaign_package(output)[0] == prefix
-    proposal, _outputs = run_followup(output, boundary=boundary, epsg=EPSG, project_name="Test")
-    assert magnetic_followup.proposal_path(output, prefix).with_suffix(".json").is_file()
-
-    # With a proposal now resting on the bodies, a second rebuild re-derives it before the scene.
-    again = rebuild_campaign_bodies(
-        output, epsg=EPSG, project_name="Test", run_id="bodies-test-2", boundary=boundary
-    )
-    assert again["proposal_refreshed"] is True
-    assert f"{prefix}_Phase11_Magnetic_Followup_Proposal_v01.json" in again["outputs"]
     scene = (output / f"{prefix}_Phase11_Magnetic_3D_Scene_v01.html").read_text(encoding="utf-8")
     assert '"bodies": [' in scene
-    if len(proposal.collars):
-        assert "drillholes" in scene
     # The source campaign is untouched: bodies are written only into the operation's own copy.
     assert not (campaign / f"{prefix}_Phase11_Magnetic_3D_Scene_v01.html").exists()

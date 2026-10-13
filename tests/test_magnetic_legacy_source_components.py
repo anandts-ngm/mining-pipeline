@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
 
 import pandas as pd
 import pyarrow as pa
@@ -11,14 +10,11 @@ import pytest
 
 from mining_pipeline.core.magnetics import normalization
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
-from mining_pipeline.engine.input_discovery import phase_input_candidates
-from mining_pipeline.engine.input_snapshot import InputHashCache, InputStatus, build_input_snapshot
-from mining_pipeline.phases.phase11_followup import Phase11Followup
 
 
 @pytest.fixture
-def legacy_source(project):
-    config, register, temporary = project
+def legacy_source(tmp_path):
+    temporary = tmp_path
     independent = temporary / "independent.csv"
     pd.DataFrame(
         {
@@ -49,21 +45,7 @@ def legacy_source(project):
         },
     }
     contract.write_text(json.dumps(document), encoding="utf8")
-    configured = config.model_copy(
-        update={
-            "paths": config.paths.model_copy(
-                update={"phase11_magnetic_source": [campaign], "phase11_ip_source": []}
-            )
-        }
-    )
-    return configured, register, source, contract, temporary
-
-
-def _snapshot(config, register, cache):
-    candidates = phase_input_candidates(
-        config, register, Phase11Followup(), raw_index={}, dry_run=False
-    )
-    return build_input_snapshot("11", candidates, cache=cache)
+    return source, contract, temporary
 
 
 def _change_units(contract):
@@ -73,7 +55,7 @@ def _change_units(contract):
 
 
 def test_changed_legacy_unit_contract_rejects_warm_cache(legacy_source):
-    _config, _register, source, contract, temporary = legacy_source
+    source, contract, temporary = legacy_source
     cache = temporary / "legacy-cache"
     initial = normalization.normalize_source(source, cache_root=cache)
     assert initial.observations.mag_nt.tolist() == [58001.0, 58002.0, 58003.0]
@@ -86,40 +68,15 @@ def test_changed_legacy_unit_contract_rejects_warm_cache(legacy_source):
         normalization.normalize_source(source, cache_root=cache)
 
 
-def test_legacy_contract_snapshot_hash_changes_with_declared_units(legacy_source):
-    config, register, source, contract, temporary = legacy_source
-    with InputHashCache(temporary / "hashes.sqlite3") as cache:
-        before = _snapshot(config, register, cache)
-        entries = {
-            Path(item.resolved_path.removeprefix("\\\\?\\")): item
-            for item in before.entries
-            if item.resolved_path
-        }
-        assert entries[contract].status is InputStatus.CONSUMED
-        assert entries[contract].sha256 == hashlib.sha256(contract.read_bytes()).hexdigest()
-        parquet_hash = hashlib.sha256(source.read_bytes()).hexdigest()
-        _change_units(contract)
-        after = _snapshot(config, register, cache)
-    assert hashlib.sha256(source.read_bytes()).hexdigest() == parquet_hash
-    assert before.snapshot_sha256 != after.snapshot_sha256
-
-
-def test_missing_legacy_contract_has_explicit_snapshot_disposition(legacy_source):
-    config, register, _source, contract, _temporary = legacy_source
+def test_legacy_contract_is_a_source_component_even_when_absent(legacy_source):
+    source, contract, _temporary = legacy_source
+    assert contract in normalization.source_components(source)
     contract.unlink()
-    candidates = phase_input_candidates(
-        config, register, Phase11Followup(), raw_index={}, dry_run=False
-    )
-    assert any(
-        candidate.status is InputStatus.MISSING
-        and candidate.configured_path == str(contract)
-        and candidate.reason
-        for candidate in candidates
-    )
+    assert contract in normalization.source_components(source)
 
 
 def test_missing_legacy_contract_cannot_reuse_a_previously_valid_cache(legacy_source):
-    _config, _register, source, contract, temporary = legacy_source
+    source, contract, temporary = legacy_source
     cache = temporary / "legacy-cache"
     normalization.normalize_source(source, cache_root=cache)
     contract.unlink()
@@ -128,7 +85,7 @@ def test_missing_legacy_contract_cannot_reuse_a_previously_valid_cache(legacy_so
 
 
 def test_missing_legacy_contract_retains_public_domain_error_on_fresh_read(legacy_source):
-    _config, _register, source, contract, temporary = legacy_source
+    source, contract, temporary = legacy_source
     contract.unlink()
     with pytest.raises(MagneticCampaignError, match="schema contract"):
         normalization.normalize_source(source, cache_root=temporary / "fresh-cache")
@@ -136,7 +93,7 @@ def test_missing_legacy_contract_retains_public_domain_error_on_fresh_read(legac
 
 @pytest.mark.parametrize("kind", ["shared", "magnetic"])
 def test_embedded_contract_does_not_consume_irrelevant_adjacent_json(legacy_source, kind):
-    config, register, source, contract, temporary = legacy_source
+    source, contract, temporary = legacy_source
     document = json.loads(contract.read_text(encoding="utf8"))
     frame = pd.read_parquet(source)
     if kind == "shared":
@@ -155,21 +112,14 @@ def test_embedded_contract_does_not_consume_irrelevant_adjacent_json(legacy_sour
     cache_root = temporary / "embedded-cache"
     initial = normalization.normalize_source(source, cache_root=cache_root)
     assert initial.observations.mag_nt.tolist() == [58001.0, 58002.0, 58003.0]
-    with InputHashCache(temporary / "hashes.sqlite3") as cache:
-        before = _snapshot(config, register, cache)
-        assert not any(
-            item.resolved_path and Path(item.resolved_path.removeprefix("\\\\?\\")) == contract
-            for item in before.entries
-        )
-        contract.write_text("irrelevant adjacent JSON changed", encoding="utf8")
-        after = _snapshot(config, register, cache)
-    assert before.snapshot_sha256 == after.snapshot_sha256
+    assert contract not in normalization.source_components(source)
+    contract.write_text("irrelevant adjacent JSON changed", encoding="utf8")
     reused = normalization.normalize_source(source, cache_root=cache_root)
     assert reused.cache_reused and reused.artifact == initial.artifact
 
 
 def test_legacy_metadata_change_during_source_read_is_rejected(legacy_source, monkeypatch):
-    _config, _register, source, contract, temporary = legacy_source
+    source, contract, temporary = legacy_source
     read_source = normalization._read_source
 
     def read_and_change(path, export):
@@ -185,7 +135,7 @@ def test_legacy_metadata_change_during_source_read_is_rejected(legacy_source, mo
 def test_legacy_metadata_change_during_warm_cache_validation_is_rejected(
     legacy_source, monkeypatch
 ):
-    _config, _register, source, contract, temporary = legacy_source
+    source, contract, temporary = legacy_source
     cache = temporary / "legacy-cache"
     normalization.normalize_source(source, cache_root=cache)
     validate_canonical = normalization._read_canonical
@@ -203,7 +153,7 @@ def test_legacy_metadata_change_during_warm_cache_validation_is_rejected(
 def test_legacy_metadata_change_at_cache_return_is_rejected(legacy_source, monkeypatch):
     from mining_pipeline.core.datasets import normalized_data
 
-    _config, _register, source, contract, temporary = legacy_source
+    source, contract, temporary = legacy_source
     cache = temporary / "legacy-cache"
     normalization.normalize_source(source, cache_root=cache)
     normalize = normalized_data.normalize

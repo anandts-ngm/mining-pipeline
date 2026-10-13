@@ -798,7 +798,6 @@ def test_products_read_the_model(built):
     import geopandas as gpd
     from shapely.geometry import Point
 
-    from mining_pipeline.core.interpretation import magnetic_followup
     from mining_pipeline.products import inversion_figures as qc
     from mining_pipeline.products import magnetics as magnetic_products
     from mining_pipeline.products import pdf_map
@@ -853,35 +852,6 @@ def test_products_read_the_model(built):
     assert any(name.startswith("Modelled bedrock unit") for name in names)
     assert {layer.group for layer in layers} == {magnetic_products.GEOMODEL_GROUP}
     assert magnetic_products._geomodel_qgis_layers(out / "p.qgz", out / "none", "x") == ()
-
-    collars = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {
-            "drill_hole_id": ["MSC-01"],
-            "rl_m": [900.0],
-            "aim_depth_m": [100.0],
-            "priority": [1],
-            "aim_easting": [600_600.0],
-            "aim_northing": [5_000_600.0],
-            "aim_elevation_m": [800.0],
-        },
-        geometry=[Point(600_600.0, 5_000_600.0)],
-        crs=f"EPSG:{EPSG}",
-    )
-    tagged = magnetic_followup._with_modelled_units(collars, model)
-    assert (
-        tagged.iloc[0]["modelled_unit_collar"] == "γπJ"
-        and tagged.iloc[0]["modelled_unit_target"] == "γπJ"
-    )
-    scenarios = len(model.manifest["scenarios"])
-    agreeing = tagged.iloc[0]["modelled_unit_target_scenarios"]
-    assert agreeing.endswith(f" of {scenarios}") and 0 <= int(agreeing.split()[0]) <= scenarios
-    columns = list(tagged.columns)
-    assert columns.index("modelled_unit_target") == columns.index("priority") - 2
-    notes = magnetic_followup._geomodel_notes(tagged)
-    assert notes and notes[0].startswith(
-        "scout hole MSC-01: the geological model puts the collar in γπJ"
-    )
-    assert f"in {agreeing} alternative-assumption models" in notes[0]
 
 
 def test_geological_gis_and_scene_share_full_surface_geometry(tmp_path, monkeypatch):

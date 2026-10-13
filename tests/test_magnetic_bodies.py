@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -726,7 +727,7 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
     contouring floor is: a flat base is that cut, not geology."""
 
     import geopandas as gpd
-    from shapely.geometry import Point, box
+    from shapely.geometry import box
 
     centres, widths, amplitude = _voxel_model()
     scope_dir = tmp_path / "inversion" / "block_MAG_B01"
@@ -745,26 +746,27 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
     target = records[0]
     stem = target["path"].stem
     part_number = int(target["parts"][0]["part"])
-    collars = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+    # A planned hole at 60 degrees towards 330, 240 m long, aimed at the body's first part.
+    plan = 240.0 * math.cos(math.radians(60.0))
+    holes = [
         {
-            "drill_hole_id": ["MSC-01"],
-            "rl_m": [GROUND],
-            "planned_depth_m": [240.0],
-            "azimuth_deg": [330.0],
-            "dip_deg": [-60.0],
-            "aim_depth_m": [150.0],
-            "source_body": [stem],
-            "source_part": [f"MAG-B01-MVI-p97-{part_number}"],
-            "nearest_anomaly": ["AN-001"],
-        },
-        geometry=[Point(BODY_CENTRE[0], BODY_CENTRE[1])],
-        crs=f"EPSG:{EPSG}",
-    )
-
-    holes = bodies.scene_proposed_holes(collars)
-    # The part number comes from the part label, not from a column of its own.
-    assert holes[0]["kind"] == "proposed" and holes[0]["body"] == stem
-    assert holes[0]["part"] == part_number and holes[0]["z1"] < GROUND
+            "id": "DH-01",
+            "label": "DH-01 240 m (planned)",
+            "title": "DH-01: planned hole",
+            "e": BODY_CENTRE[0],
+            "n": BODY_CENTRE[1],
+            "z": GROUND,
+            "depth_m": 240.0,
+            "e1": BODY_CENTRE[0] + plan * math.sin(math.radians(330.0)),
+            "n1": BODY_CENTRE[1] + plan * math.cos(math.radians(330.0)),
+            "z1": GROUND - 240.0 * math.sin(math.radians(60.0)),
+            "kind": "proposed",
+            "azimuth_deg": 330.0,
+            "dip_deg": -60.0,
+            "body": stem,
+            "part": part_number,
+        }
+    ]
 
     scene = magnetic_scene.write_scene_html(
         tmp_path,

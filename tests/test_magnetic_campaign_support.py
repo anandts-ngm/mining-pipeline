@@ -91,10 +91,9 @@ def test_body_rendering_preserves_current_campaign_context(
     assert all(campaign_status in support.decision_basis for support in captured.values())
 
 
-def test_real_body_exports_and_public_followup_keep_campaign_exclusion(tmp_path, monkeypatch):
+def test_real_body_exports_and_loaded_parts_keep_campaign_exclusion(tmp_path, monkeypatch):
     from shapely.geometry import box
 
-    from mining_pipeline.core.interpretation import magnetic_followup
     from mining_pipeline.core.magnetics import bodies
     from mining_pipeline.products import magnetic_inversion
 
@@ -139,9 +138,7 @@ def test_real_body_exports_and_public_followup_keep_campaign_exclusion(tmp_path,
     scene_records = bodies.load_bodies(tmp_path / "inversion")
     assert scene_records
     assert all(body["decision_use"] == "diagnostic_only" for body in scene_records)
-    parts = magnetic_followup.load_parts(tmp_path)
+    parts = bodies.load_parts(tmp_path)
     assert not parts.empty
     assert set(parts.decision_use) == {"diagnostic_only"}
-    collars, notes = magnetic_followup.propose_collars(parts, None, crs=32649)
-    assert collars.empty and notes
-    assert all("PROVISIONAL_NON_SCORING" in note for note in notes)
+    assert all("PROVISIONAL_NON_SCORING" in basis for basis in parts.decision_basis)

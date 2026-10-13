@@ -11,7 +11,6 @@ from mining_pipeline.engine.input_discovery import phase_input_candidates
 from mining_pipeline.engine.input_snapshot import InputHashCache, build_input_snapshot
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase10_integration import Phase10Integration
-from mining_pipeline.phases.phase11_followup import Phase11DataError, Phase11Followup
 
 
 def _frame(data=None, *, geometry=None, crs=32647) -> gpd.GeoDataFrame:
@@ -115,7 +114,7 @@ def test_public_phase10_retains_qa_when_all_routine_assays_are_outside(project):
     assert target.assayed_samples_inside == 0
 
 
-def test_unscoped_public_phase10_to_phase11_preserves_existing_domain(project):
+def test_unscoped_public_phase10_binds_the_licence_as_its_decision_area(project):
     ctx, _ = _scope_context(project)
     ctx.config = ctx.config.model_copy(update={"decision_boundary": None})
     phase10 = Phase10Integration()
@@ -123,131 +122,20 @@ def test_unscoped_public_phase10_to_phase11_preserves_existing_domain(project):
     phase10.run(ctx)
     path = next(ctx.phase_dir("10").rglob("*Final_Integrated_Evidence*.gpkg"))
     assert gpd.read_file(path, layer="decision_boundary").iloc[0].scope_kind == "licence"
-    phase11 = Phase11Followup()
-    phase11.prepare(ctx)
-    phase11.run(ctx)
 
 
-def _followup_context(project):
+def test_decision_boundary_is_in_public_input_snapshot(project):
     config, register, root = project
-    official = _frame(geometry=[box(-500, -500, 2500, 1500)], crs=32647)
     scope_path = root / "decision.gpkg"
     geometry = box(0, 0, 2000, 1000).difference(box(650, 0, 900, 1000))
     _frame(geometry=[geometry], crs=32647).to_file(scope_path, layer="working_area")
-    _frame(geometry=[geometry], crs=32647).to_file(scope_path, layer="same_geometry")
     config = config.model_copy(
         update={"decision_boundary": DecisionBoundaryConfig(path=scope_path, layer="working_area")}
     )
-    ctx = RunContext(config=config, register=register, run_id="planning-scope")
-    phase10 = ctx.phase_dir("10")
-    phase10.mkdir(parents=True, exist_ok=True)
-    targets = _frame(
-        [
-            {
-                "target_id": "TGT-0001",
-                "final_rank": 1,
-                "decision": "GO",
-                "mineralized_observations": 5,
-                "samples_inside": 4,
-                "assayed_samples_inside": 4,
-                "geology_score": 15.0,
-                "structure_score": 10.0,
-                "trench_candidate_inside": True,
-                "geometry": box(100, 100, 600, 900),
-            }
-        ],
-        crs=32647,
-    )
-    targets.to_file(phase10 / "test_Final_Target_Polygons.gpkg", layer="final_target")
-    evidence_path = phase10 / "test_Final_Integrated_Evidence.gpkg"
-    official.to_file(evidence_path, layer="license_boundary")
-    resolved = decision_boundary.resolve_decision_boundary(
-        official, epsg=32647, path=scope_path, layer="working_area"
-    )
-    resolved.to_file(evidence_path, layer="decision_boundary")
-    phase09 = ctx.phase_dir("09")
-    phase09.mkdir(parents=True, exist_ok=True)
-    _frame(
-        [
-            {
-                "corridor_id": "COR-1",
-                "element_suite": "Cu, As",
-                "max_class": "very_strong",
-                "sample_count": 5,
-                "orientation_deg": 0.0,
-                "length_m": 500.0,
-                "width_m": 160.0,
-                "open_north": True,
-                "open_south": False,
-                "open_east": False,
-                "open_west": False,
-                "geometry": Point(470, 500).buffer(230),
-            }
-        ],
-        crs=32647,
-    ).to_file(phase09 / "test_Soil_Anomaly_Database.gpkg", layer="anomaly_corridor")
-    return ctx, geometry, official
-
-
-def test_public_phase11_contains_all_design_geometry_and_keeps_licence(project):
-    ctx, geometry, official = _followup_context(project)
-    phase = Phase11Followup()
-    phase.prepare(ctx)
-    result = phase.run(ctx)
-    proposed = []
-    for path in result.outputs:
-        if path.suffix == ".gpkg" and "Planning_Boundaries" not in path.name:
-            for layer in gpd.list_layers(path)["name"]:
-                frame = gpd.read_file(path, layer=layer)
-                if len(frame):
-                    assert frame.geometry.covered_by(geometry).all(), (path, layer)
-                    proposed.append(str(layer))
-    assert "proposed_trench" in proposed
-    assert "proposed_collar" in proposed
-    assert "proposed_trace" in proposed
-    boundaries = next(ctx.phase_dir("11").rglob("*Planning_Boundaries*.gpkg"))
-    assert (
-        gpd.read_file(boundaries, layer="license_boundary")
-        .geometry.union_all()
-        .equals(official.geometry.union_all())
-    )
-
-
-@pytest.mark.parametrize(
-    "changed", ["omitted", "changed_geometry", "changed_layer", "missing_predecessor"]
-)
-def test_public_phase11_rejects_decision_area_changes_or_bypass(project, changed):
-    ctx, _, _ = _followup_context(project)
-    if changed == "omitted":
-        ctx.config = ctx.config.model_copy(update={"decision_boundary": None})
-    elif changed == "changed_geometry":
-        _frame(geometry=[box(0, 0, 2000, 1000)], crs=32647).to_file(
-            ctx.config.decision_boundary_path, layer="working_area"
-        )
-    elif changed == "changed_layer":
-        path = ctx.config.decision_boundary_path
-        ctx.config = ctx.config.model_copy(
-            update={"decision_boundary": DecisionBoundaryConfig(path=path, layer="same_geometry")}
-        )
-    else:
-        path = next(ctx.phase_dir("10").rglob("*Final_Integrated_Evidence*.gpkg"))
-        frame = gpd.read_file(path, layer="license_boundary")
-        path.unlink()
-        frame.to_file(path, layer="license_boundary")
-    phase = Phase11Followup()
-    phase.prepare(ctx)
-    with pytest.raises(Phase11DataError, match="rerun Phase 10"):
-        phase.run(ctx)
-
-
-@pytest.mark.parametrize("phase", [Phase10Integration, Phase11Followup])
-def test_decision_boundary_is_in_public_input_snapshot(project, phase):
-    ctx, _, _ = _followup_context(project)
-    candidates = phase_input_candidates(
-        ctx.config, ctx.register, phase(), raw_index={}, dry_run=False
-    )
-    with InputHashCache(ctx.config.base_dir / "scope-hashes.sqlite3") as cache:
-        before = build_input_snapshot(phase().id, candidates, cache=cache)
+    phase = Phase10Integration()
+    candidates = phase_input_candidates(config, register, phase, raw_index={}, dry_run=False)
+    with InputHashCache(config.base_dir / "scope-hashes.sqlite3") as cache:
+        before = build_input_snapshot(phase.id, candidates, cache=cache)
     entry = next(
         record
         for record in before.entries
@@ -255,10 +143,9 @@ def test_decision_boundary_is_in_public_input_snapshot(project, phase):
     )
     assert "decision_boundary:working_area" in entry.source_keys
     assert entry.sha256
-    path = ctx.config.decision_boundary_path
-    _frame(geometry=[box(0, 0, 2000, 1000)], crs=32647).to_file(path, layer="working_area")
-    with InputHashCache(ctx.config.base_dir / "scope-hashes.sqlite3") as cache:
-        after = build_input_snapshot(phase().id, candidates, cache=cache)
+    _frame(geometry=[box(0, 0, 2000, 1000)], crs=32647).to_file(scope_path, layer="working_area")
+    with InputHashCache(config.base_dir / "scope-hashes.sqlite3") as cache:
+        after = build_input_snapshot(phase.id, candidates, cache=cache)
     assert after.snapshot_sha256 != before.snapshot_sha256
 
 

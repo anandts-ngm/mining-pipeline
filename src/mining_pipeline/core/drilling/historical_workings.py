@@ -5,8 +5,8 @@ was already tested: a borehole register (depths, lithology, assays, but position
 old survey grid), a factual-material map that was later georeferenced and digitised into
 collars, trenches and pits with modern coordinates, and the occasional GPS waypoint from a
 field visit that found the old casing. This module joins declared report and hole identities and writes one
-GeoPackage the 3-D scene, the QGIS project, the atlas sheets and the follow-up proposal can all
-read, so a reader sees what was drilled beside what the inversion says.
+GeoPackage the 3-D scene, the QGIS project and the atlas sheets can all read, so a reader sees
+what was drilled beside what the inversion says.
 
 Nothing here reinterprets the historical data: depths are the register's, positions are the
 digitiser's, and every row says which.

@@ -7,7 +7,6 @@ import json
 import numpy as np
 from affine import Affine
 
-from mining_pipeline.core.interpretation import magnetic_followup as proposal_domain
 from mining_pipeline.core.spatial import vector_io
 from tests.helpers.rasters import write_raster as _write_test_raster
 
@@ -63,11 +62,9 @@ def _parts(*rows):
         "fit_status": "MVI FIT_TARGET_REACHED",
         "doi_state": "not_estimated",
         "decision_use": "eligible",
-        "decision_basis": "Literal planning fixture with a fitted model; vector depth support unassessed.",
+        "decision_basis": "Literal fixture with a fitted model; vector depth support unassessed.",
     }
-    frame = pd.DataFrame([{**defaults, **row} for row in rows])
-    frame["part_id"] = [proposal_domain._part_id(r) for r in frame.to_dict("records")]
-    return frame
+    return pd.DataFrame([{**defaults, **row} for row in rows])
 
 
 def _synthetic_grids() -> tuple[dict[str, np.ndarray], Affine]:
@@ -147,7 +144,7 @@ def _campaign_folder(tmp_path):
     (tmp_path / f"{prefix}_Phase11_Magnetic_Campaign_Manifest_v01.json").write_text(
         json.dumps(
             {
-                "run_id": "followup-test",
+                "run_id": "campaign-test",
                 "status": "PROVISIONAL_NON_SCORING",
                 "stage": "INTERPRETATION_READY",
                 "settings": {"grid_spacing_m": SPACING},
@@ -180,7 +177,7 @@ def _campaign_folder(tmp_path):
             "centroid_northing_m": y + 60.0,
             "centroid_elevation_m": GROUND - 160.0,
         },
-    ).drop(columns=["ply_path", "part_id"])
+    ).drop(columns=["ply_path"])
     bodies_gpkg = scope_dir / "block_MAG_B01_Inversion_Bodies_v01.gpkg"
     surfaces = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {

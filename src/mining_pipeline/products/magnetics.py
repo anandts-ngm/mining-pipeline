@@ -842,7 +842,6 @@ def write_qgis(
                 )
             )
     layers = styled_layers
-    layers.extend(_followup_qgis_layers(path, output_dir, prefix))
     layers.extend(_ip_qgis_layers(path, output_dir, prefix, output_profile=profile))
     layers.extend(_delivered_qgis_layers(path, output_dir, prefix))
     layers.extend(_historical_qgis_layers(path, output_dir, prefix))
@@ -939,7 +938,6 @@ def _inversion_package_group(package: Path) -> str:
     return "3D inversion voxels"
 
 
-FOLLOWUP_GROUP = "Proposed follow-up (magnetics only)"
 IP_GROUP = "Acquired IP"
 DELIVERED_GROUP = "Delivered interpretation"
 EULER_GROUP = "Euler depth solutions (independent of the inversion)"
@@ -1451,40 +1449,6 @@ def _ip_qgis_layers(project_path: Path, output_dir, prefix: str, *, output_profi
         ),
     }
     return _by_line(_package_entries(project_path, package, IP_GROUP, styles), tuple(styles))
-
-
-def _followup_qgis_layers(project_path: Path, output_dir, prefix: str):
-    """The trench and scout-hole proposal layers, when ``magnetics followup`` has written one.
-
-    Styled to match the atlas sheet: trenches in the atlas's trench orange, holes in its drill
-    green, with the reasoning as the map tip so a reviewer reads why a line was drawn without
-    opening the attribute table.
-    """
-
-    from mining_pipeline.products import magnetic_followup
-
-    package = magnetic_followup.proposal_path(Path(output_dir), prefix)
-    if not package.is_file():
-        return ()
-    styles = {
-        magnetic_followup.TRENCH_LAYER: {
-            "name": "Proposed trench (MT-nn)",
-            "symbol": qgis_project.line_symbol("217,115,13,255", 0.9),
-            "map_tip": '[% "trench_id" %]: [% "reason_for_trench" %]',
-        },
-        magnetic_followup.TRACE_LAYER: {
-            "name": "Proposed scout hole trace",
-            "symbol": qgis_project.line_symbol("0,115,31,255", 0.6),
-            "map_tip": '[% "drill_hole_id" %]: [% "planned_depth_m" %] m at [% "dip_deg" %] deg',
-        },
-        magnetic_followup.COLLAR_LAYER: {
-            "name": "Proposed scout collar (MSC-nn)",
-            "symbol": qgis_project.point_symbol("0,115,31,255", 3.0),
-            "map_tip": '[% "drill_hole_id" %]: [% "target_rationale" %]',
-        },
-    }
-    pairs = _package_entries(project_path, package, FOLLOWUP_GROUP, styles)
-    return tuple(_entries(pairs))
 
 
 def _body_qgis_layers(layer, package: Path, *, output_profile="technical"):

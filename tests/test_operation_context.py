@@ -157,10 +157,7 @@ def test_public_normalization_runs_with_reciprocal_bundles_in_native_directory(p
     assert normalized["sources"][0]["new_rows"] == 4
 
 
-@pytest.mark.parametrize("identifier", ["magnetics.process", "magnetics.followup"])
-def test_registered_magnetic_context_is_consumed_and_content_bound(
-    project, monkeypatch, identifier
-):
+def test_registered_magnetic_context_is_consumed_and_content_bound(project, monkeypatch):
     cfg, _register, work = project
     raw = work / "raw-context"
     raw.mkdir()
@@ -182,9 +179,6 @@ def test_registered_magnetic_context_is_consumed_and_content_bound(
     cfg = cfg.model_copy(update={"paths": cfg.paths.model_copy(update={"raw_archive": raw})})
     boundary = work / "boundary.gpkg"
     expected.to_file(boundary, layer="licence", driver="GPKG")
-    campaign = work / "campaign"
-    campaign.mkdir()
-    (campaign / "source.json").write_text("{}")
     seen = []
     resolver = magnetic_maps.resolve_atlas_context_for_config
 
@@ -194,34 +188,19 @@ def test_registered_magnetic_context_is_consumed_and_content_bound(
         return context
 
     def consume(*args, **kwargs):
-        context = kwargs["atlas_context" if identifier.endswith("process") else "context"]
-        frame = magnetic_maps.geology_frame(context)
+        frame = magnetic_maps.geology_frame(kwargs["atlas_context"])
         assert frame is not None and frame.utga_code.tolist() == ["D2"]
-        output = kwargs.get("output_dir") or args[0]
+        output = kwargs["output_dir"]
         output.mkdir(parents=True, exist_ok=True)
         (output / "Geological_Model.json").write_text('{"unit":"D2"}')
-        if identifier.endswith("followup"):
-
-            class Proposal:
-                def summary(self):
-                    return {"geological_units": 1}
-
-            return Proposal(), ()
         return {"geological_units": 1}
 
     monkeypatch.setattr(magnetic_maps, "resolve_atlas_context_for_config", resolve)
-    module = (
-        "mining_pipeline.engine.workflows.magnetics.process_campaign"
-        if identifier.endswith("process")
-        else "mining_pipeline.engine.workflows.magnetic_followup.run_followup"
-    )
-    monkeypatch.setattr(module, consume)
+    monkeypatch.setattr("mining_pipeline.engine.workflows.magnetics.process_campaign", consume)
     operation = _operation(
         work / "requests",
-        identifier,
-        {"inputs": {"campaign": str(campaign), "boundary": str(boundary), "dem": None}}
-        if identifier.endswith("followup")
-        else {"inputs": {"source_roots": [], "boundary": str(boundary), "dem": None}},
+        "magnetics.process",
+        {"inputs": {"source_roots": [], "boundary": str(boundary), "dem": None}},
         cfg,
         [record],
     )
@@ -305,55 +284,6 @@ def test_configured_scientific_support_is_snapshotted_with_explicit_null_exclusi
     )
     assert excluded.path(key, optional=True) is None
     assert source not in {candidate.path for candidate in excluded.input_candidates()}
-
-
-@pytest.mark.parametrize("override", [None, 12.5])
-def test_followup_retains_configured_sources_and_mesh_resolution_default(
-    project, monkeypatch, override
-):
-    cfg, register, work = project
-    roots = work / "observations"
-    roots.mkdir()
-    observations = roots / "survey.csv"
-    observations.write_text("original observations")
-    cfg = cfg.model_copy(
-        update={"paths": cfg.paths.model_copy(update={"phase11_magnetic_source": roots})}
-    )
-    campaign = work / "campaign"
-    inversion = campaign / "inversion" / "block"
-    inversion.mkdir(parents=True)
-    (inversion / "B01_Inversion_Metadata_v01.json").write_text('{"base_cell_m":40.0}')
-    boundary = work / "boundary.gpkg"
-    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        geometry=[box(314000, 5096000, 314100, 5096100)], crs=cfg.target_epsg
-    ).to_file(boundary, layer="licence", driver="GPKG")
-    settings = {} if override is None else {"surface_tolerance_m": override}
-
-    def consume(_campaign, *, settings, source_root, **kwargs):
-        assert source_root == (roots,)
-        assert settings.surface_tolerance_m == (40.0 if override is None else override)
-
-        class Proposal:
-            def summary(self):
-                return {"surface_tolerance_m": settings.surface_tolerance_m}
-
-        return Proposal(), ()
-
-    monkeypatch.setattr("mining_pipeline.engine.workflows.magnetic_followup.run_followup", consume)
-    operation = _operation(
-        work,
-        "magnetics.followup",
-        {
-            "inputs": {"campaign": str(campaign), "boundary": str(boundary), "dem": None},
-            "parameters": {"settings": settings},
-        },
-        cfg,
-        register,
-    )
-    assert observations in {candidate.path for candidate in operation.input_candidates()}
-    operation.run(
-        RunContext(cfg, register, "followup-default", run_isolated=True, active_phase_id="11")
-    )
 
 
 def test_native_magnetic_converter_tool_is_content_bound(project, monkeypatch):

@@ -164,23 +164,3 @@ def test_a_new_ip_inversion_uses_the_campaign_terrain_and_says_so(tmp_path, monk
     )
     assert captured["terrain_of"] is None
     assert "station elevations" in captured["terrain_source"]
-
-
-def test_followup_reuses_an_existing_ip_inversion(tmp_path, monkeypatch):
-    from mining_pipeline.engine.workflows.magnetic_followup import run_followup
-    from tests.helpers.magnetic_campaign import _campaign_folder
-
-    def forbidden(*_args, **_kwargs):
-        pytest.fail("an existing IP inversion must not be inverted again")
-
-    monkeypatch.setattr(ip_workflow, "invert_delivered_lines", forbidden)
-    campaign = tmp_path / "campaign"
-    campaign.mkdir()
-    prefix, boundary = _campaign_folder(campaign)
-    delivery = _ip_delivery(tmp_path / "ip_run", prefix)
-    _proposal, outputs = run_followup(
-        campaign, boundary=boundary, epsg=EPSG, project_name="Test", ip_delivery=delivery
-    )
-    reused = ip_workflow.load_ip_inversion(campaign, prefix)
-    assert reused is not None
-    assert set(reused.outputs) <= set(outputs)

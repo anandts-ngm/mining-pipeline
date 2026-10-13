@@ -492,7 +492,6 @@ class OperationPhase(Phase):
             "magnetics.process",
             "magnetics.diagnostic",
             "magnetics.bodies",
-            "magnetics.followup",
             "ip.process",
         }:
             roots = (
@@ -507,7 +506,6 @@ class OperationPhase(Phase):
             "magnetics.process",
             "magnetics.diagnostic",
             "magnetics.bodies",
-            "magnetics.followup",
             "interpretation.sample-targets",
             "magnetics.inversions",
             "interpretation.scene",
@@ -532,7 +530,7 @@ class OperationPhase(Phase):
                 self.inputs.setdefault("dem", dem)
         if identifier == "terrain.previews":
             self.inputs.setdefault("sources", config.phase05_ortho_preview_sources)
-        if identifier in {"magnetics.process", "magnetics.bodies", "magnetics.followup"}:
+        if identifier in {"magnetics.process", "magnetics.bodies"}:
             self.historical_sources = _module(
                 "core.drilling.historical_workings"
             ).configured_historical_sources(config)
@@ -685,7 +683,7 @@ class OperationPhase(Phase):
                 )
                 if path is not None
             )
-        if self.operation.id in {"magnetics.process", "magnetics.followup"}:
+        if self.operation.id == "magnetics.process":
             selected.extend(
                 ("magnetic_context", path)
                 for path in _module("products.magnetic_maps").context_dependencies(
@@ -1012,8 +1010,8 @@ def _execute(operation, ctx, output):
     if identifier == "magnetics.coverage":
         return function(operation.path("campaign"), operation.path("source_root"), output, **params)
     if identifier == "magnetics.bodies":
-        # The whole campaign is copied so the rebuilt bodies stay a complete campaign that
-        # magnetics.followup can consume; only files the rebuild rewrites count as outputs.
+        # The whole campaign is copied so the rebuilt bodies stay a complete campaign that later
+        # operations can consume; only files the rebuild rewrites count as outputs.
         _clone(operation, operation.path("campaign"), output)
         return function(
             output,
@@ -1025,32 +1023,8 @@ def _execute(operation, ctx, output):
             context=operation.magnetic_context(),
             source_roots=tuple(operation.paths("source_roots")) or None,
             historical_source_selection=operation.historical_sources,
-            ip_station_options=params.pop("ip_station_options", cfg.ip_survey.station_options()),
             **params,
         )
-    if identifier == "magnetics.followup":
-        _clone(operation, operation.path("campaign"), output)
-        planning = _module("core.interpretation.magnetic_followup")
-        settings = dict(params.pop("settings", {}))
-        cell = planning.base_cell_m(output)
-        if cell:
-            settings.setdefault("surface_tolerance_m", cell)
-        proposal, _ = function(
-            output,
-            boundary=_boundary(operation),
-            epsg=cfg.target_epsg,
-            project_name=cfg.project.name,
-            dem_path=operation.path("dem", optional=True),
-            context=operation.magnetic_context(),
-            settings=planning.ProposalSettings(**settings),
-            source_root=tuple(operation.paths("source_roots")) or None,
-            previous_exploration_root=operation.path("historical_source_root", optional=True),
-            historical_source_selection=operation.historical_sources,
-            ip_station_options=params.pop("ip_station_options", cfg.ip_survey.station_options()),
-            ip_delivery=operation.path("ip_delivery", optional=True),
-            **params,
-        )
-        return proposal.summary()
     if identifier == "ip.process":
         previous = operation.path("previous_delivery", optional=True)
         if previous is not None:

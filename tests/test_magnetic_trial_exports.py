@@ -81,7 +81,7 @@ def test_trial_cache_depends_on_bytes_not_mtime(tmp_path, conversion_inputs, cha
 
 
 @pytest.mark.parametrize("changed", ["source", "converter"])
-def test_configured_phases_share_native_conversion_cache(
+def test_configured_trial_reuses_its_native_conversion_cache(
     tmp_path, monkeypatch, conversion_inputs, changed
 ):
     sources, converter, calls = conversion_inputs
@@ -93,9 +93,7 @@ def test_configured_phases_share_native_conversion_cache(
         data_prefix="Cache_Test",
         target_epsg=32646,
         phase10_magnetic_root=tmp_path,
-        phase11_magnetic_roots=tuple(source.parent for source in sources),
         phase11_magnetic_deliverables_root=None,
-        ip_survey=SimpleNamespace(station_options=lambda: {}),
     )
     ctx = SimpleNamespace(config=config, register=[], run_id="cache-test")
     monkeypatch.setattr(processing, "resolve_registered_support", lambda *args: (boundary, None))
@@ -117,21 +115,15 @@ def test_configured_phases_share_native_conversion_cache(
 
     monkeypatch.setattr(magnetics, "_normalize_campaign", normalize)
 
-    def phase10():
+    def trial():
         with pytest.raises(CacheComplete):
             magnetics.run_configured_phase10_trial(ctx, tmp_path / "phase10", boundary)
 
-    def phase11():
-        with pytest.raises(CacheComplete):
-            magnetics.attach_configured_phase11_campaign(
-                ctx, tmp_path / "phase11", boundary, None, SimpleNamespace(outputs=[]), [], [], []
-            )
-
-    phase10()
+    trial()
     assert len(calls) == 6
     first_exports = tuple(export.cache_dir for export in exports)
     calls.clear()
-    phase11()
+    trial()
     assert not calls
     assert tuple(export.cache_dir for export in exports) == first_exports
     expected_root = config.project_root / "cache" / "magarrow_exports" / tmp_path.name
@@ -141,9 +133,9 @@ def test_configured_phases_share_native_conversion_cache(
     stat = path.stat()
     path.write_text("59100" if changed == "source" else "200")
     os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-    phase11()
+    trial()
     assert len(calls) == (3 if changed == "source" else 6)
     assert acquisition.read_export(exports[0].csv_10hz).mag_nt.iloc[0] == 59200
     calls.clear()
-    phase10()
+    trial()
     assert not calls

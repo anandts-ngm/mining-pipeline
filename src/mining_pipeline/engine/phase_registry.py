@@ -13,9 +13,12 @@ if TYPE_CHECKING:
 
 
 class PhaseImplementation(StrEnum):
-    """Whether a phase can perform a real execution."""
+    """Whether a phase runs its own implementation or only owns registered operations."""
 
     AUTOMATED = "automated"
+    #: The phase id keeps its run storage, execution policy and delivery position for the
+    #: scientific operations registered under it, but there is no phase to run on its own.
+    OPERATIONS = "operations"
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,8 +28,8 @@ class PhaseSpec:
     id: str
     name: str
     mode: str
-    module: str
-    class_name: str
+    module: str | None
+    class_name: str | None
     implementation: PhaseImplementation
     required_predecessors: frozenset[str] = frozenset()
     optional_predecessors: frozenset[str] = frozenset()
@@ -34,11 +37,24 @@ class PhaseSpec:
     consumes_raw_archive: bool = False
     results_dir: str | None = None
 
+    def __post_init__(self) -> None:
+        implemented = self.module is not None and self.class_name is not None
+        if implemented != (self.implementation is PhaseImplementation.AUTOMATED):
+            raise ValueError(f"Phase {self.id} implementation metadata is inconsistent")
+
+    @property
+    def executable(self) -> bool:
+        return self.implementation is PhaseImplementation.AUTOMATED
+
     def load_class(self) -> type[Phase]:
         """Import and validate the phase class only when execution needs it."""
 
         from mining_pipeline.phases.base import Phase
 
+        if self.module is None or self.class_name is None:
+            raise ValueError(
+                f"Phase {self.id} runs only its registered operations; select one with --workflow"
+            )
         candidate = getattr(import_module(self.module), self.class_name)
         if not isinstance(candidate, type) or not issubclass(candidate, Phase):
             raise TypeError(f"{self.module}.{self.class_name} is not a Phase")
@@ -176,14 +192,11 @@ PHASE_SPECS: tuple[PhaseSpec, ...] = (
     ),
     PhaseSpec(
         "11",
-        "Follow-up Trench / Geophysics / Scout Drill Planning",
+        "Geophysics and Drilling Operations",
         "orchestrate",
-        "mining_pipeline.phases.phase11_followup",
-        "Phase11Followup",
-        PhaseImplementation.AUTOMATED,
-        required_predecessors=frozenset({"10"}),
-        optional_predecessors=frozenset({"03", "09"}),
-        external_sources=("phase11_magnetics",),
+        None,
+        None,
+        PhaseImplementation.OPERATIONS,
         results_dir="11_followup_planning",
     ),
     PhaseSpec(
@@ -201,7 +214,11 @@ PHASE_SPECS: tuple[PhaseSpec, ...] = (
     ),
 )
 
+#: Every phase id, including those that only own operations: run storage, input-run selectors
+#: and delivery accept them all.
 PHASE_ORDER: tuple[str, ...] = tuple(spec.id for spec in PHASE_SPECS)
+#: The phase ids a phase selection can run.
+EXECUTABLE_PHASES: tuple[str, ...] = tuple(spec.id for spec in PHASE_SPECS if spec.executable)
 _SPECS_BY_ID = {spec.id: spec for spec in PHASE_SPECS}
 
 
@@ -215,7 +232,7 @@ def phase_spec(phase_id: str) -> PhaseSpec:
 def build_registry(phase_ids: Collection[str] | None = None) -> list[Phase]:
     """Instantiate only requested implementations, preserving workflow order."""
 
-    wanted = set(PHASE_ORDER if phase_ids is None else phase_ids)
+    wanted = set(EXECUTABLE_PHASES if phase_ids is None else phase_ids)
     unknown = wanted - set(PHASE_ORDER)
     if unknown:
         raise ValueError(f"unknown phase id(s): {sorted(unknown)}")
@@ -316,20 +333,6 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
         "engine.workflows.magnetics",
         "rebuild_campaign_bodies",
         ("campaign", "boundary", "dem", "source_roots", "historical_source_root"),
-    ),
-    ScientificOperation(
-        "magnetics.followup",
-        "11",
-        "engine.workflows.magnetic_followup",
-        "run_followup",
-        (
-            "campaign",
-            "boundary",
-            "dem",
-            "source_roots",
-            "historical_source_root",
-            "ip_delivery",
-        ),
     ),
     ScientificOperation(
         "ip.process", "11", "core.ip.campaign", "process", ("source_roots", "previous_delivery")

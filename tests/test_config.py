@@ -460,7 +460,7 @@ def test_every_registered_input_is_claimed_by_the_phase_that_owns_it():
     register = load_register(config.register_path)
 
     declared: dict[str, set[int]] = {}
-    for spec in PHASE_SPECS:
+    for spec in (item for item in PHASE_SPECS if item.executable):
         phase = spec.instantiate()
         declared[phase.id] = set(phase.input_numbers)
 

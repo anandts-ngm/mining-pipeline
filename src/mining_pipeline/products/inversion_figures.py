@@ -3,7 +3,7 @@
 These are the pages a geophysical reviewer turns to before believing a body: does the model fit
 the data and where does it not (observed, predicted, misfit, normalised-residual histogram,
 convergence); what does the model look like in a vertical cut through each core and along the
-IP lines, with the depth of investigation hatched and the proposed holes projected; and are the
+IP lines, with the depth of investigation hatched and the historical holes projected; and are the
 inversion-free Euler depths consistent with the inverted core tops, remembering that each locates
 a different feature of a body and both come from the same observations.
 """
@@ -74,12 +74,10 @@ def write_campaign_figures(
     """Render already derived campaign results into assets for the common run report."""
     import pandas as pd
 
-    from mining_pipeline.core.interpretation.magnetic_followup import load_parts
-
     output_dir = Path(output_dir)
     subtitle = f"{prefix} | EPSG:{epsg} | qualified model inspection"
     pages = inversion_qc_pages(output_dir / "inversion", subtitle, 1)
-    parts = load_parts(output_dir)
+    parts = iso_bodies.load_parts(output_dir)
     historical_records = _historical_collar_records(historical)
     scopes, residuals = {}, {}
     for scope_dir in sorted((output_dir / "inversion").glob("*")):
@@ -108,7 +106,6 @@ def write_campaign_figures(
                 transform=transform,
                 residuals=residuals.get(scope),
                 terrain_of=terrain_of,
-                collars=None,
                 boundary=boundary,
                 field_nt=(metadata.get("inducing_field") or {}).get("amplitude_nt"),
                 cutoff_percentile=cutoff_percentile,
@@ -754,7 +751,6 @@ def _section_page(
     transform,
     residuals,
     terrain_of,
-    collars,
     boundary,
     field_nt,
     cutoff_percentile,
@@ -797,13 +793,6 @@ def _section_page(
     sy = (slots[0][1] - slots[0][0]) / (z_top - z_bottom)
     doi = loaded.get("doi_index")
     doi_threshold = float(doi.get("threshold", 0.2)) if doi is not None else 0.2
-    holes = []
-    if collars is not None and len(collars):
-        holes = [
-            h
-            for h in (section_module.project_hole(c, line) for c in collars.to_dict("records"))
-            if h
-        ]
     old_holes = [h for h in (section_module.project_hole(c, line) for c in historical_collars) if h]
     for slot_index, (bottom, top) in enumerate(slots):
         if slot_index >= len(quantities):
@@ -844,7 +833,7 @@ def _section_page(
                 content.extend(
                     _place(hatch_name, left, d_y, right - left, len(d_elev) * doi["cell"] * sy)
                 )
-        # Topography, then the proposed holes that lie in this plane.
+        # Topography, then the historical holes that lie in this plane.
         content.extend(("0 0 0 RG", "0.9 w"))
         started = False
         for d, g in zip(distance, ground, strict=True):
@@ -859,15 +848,6 @@ def _section_page(
             started = True
         if started:
             content.append("S")
-        content.extend(("0.85 0.1 0.1 RG", "1.4 w"))
-        for hole in holes:
-            x0 = left + hole["along_start_m"] * sx
-            y0 = bottom + (hole["elevation_start_m"] - z_bottom) * sy
-            x1 = left + hole["along_end_m"] * sx
-            y1 = bottom + (hole["elevation_end_m"] - z_bottom) * sy
-            content.append(f"{x0:.2f} {y0:.2f} m {x1:.2f} {y1:.2f} l S")
-            content.append("0.85 0.1 0.1 rg")
-            content.append(pdf_map.pdf_text(x0 + 3, y0 + 4, hole["hole_id"], 6))
         content.extend(("0.47 0.04 0.35 RG", "1.2 w"))
         for hole in old_holes:
             x0 = left + hole["along_start_m"] * sx
@@ -1044,7 +1024,7 @@ def _section_page(
             if doi is not None
             else "Scalar and vector DOI are not estimated for this section."
         ),
-        "Red: proposed scout holes within 150 m of the plane, projected; black: ground.",
+        "Black: ground.",
         *(
             (
                 f"Terrain unavailable at {int((~np.isfinite(ground)).sum())} section samples; gaps in the ground profile are unknown.",
@@ -1285,7 +1265,6 @@ def ip_inversion_pages(
     first_page: int,
     *,
     stations=None,
-    collars=None,
     historical_records=(),
 ) -> list[pdf_map.PdfPage]:
     """Two sheets per inverted IP line: the data fit, then the resistivity and chargeability models."""
@@ -1306,7 +1285,6 @@ def ip_inversion_pages(
                 subtitle,
                 first_page + len(pages),
                 stations=line_stations,
-                collars=collars,
                 historical_records=historical_records,
             )
         )
@@ -1446,7 +1424,7 @@ def _ip_fit_page(line, subtitle: str, page_number: int) -> pdf_map.PdfPage:
 
 
 def _ip_model_page(
-    line, subtitle: str, page_number: int, *, stations, collars, historical_records
+    line, subtitle: str, page_number: int, *, stations, historical_records
 ) -> pdf_map.PdfPage:
     atlas = _maps()
     cells = line.cells
@@ -1483,16 +1461,8 @@ def _ip_model_page(
     sy = (slots[0][1] - slots[0][0]) / (z_top - z_bottom)
     holes = []
     if section_line is not None:
-        if collars is not None and len(collars):
-            holes += [
-                (h, "0.85 0.1 0.1")
-                for h in (
-                    section_module.project_hole(c, section_line) for c in collars.to_dict("records")
-                )
-                if h
-            ]
-        holes += [
-            (h, "0.47 0.04 0.35")
+        holes = [
+            h
             for h in (section_module.project_hole(c, section_line) for c in historical_records)
             if h
         ]
@@ -1592,17 +1562,17 @@ def _ip_model_page(
                     content.append(
                         f"{left + (c - x_min) * sx - 1.2:.2f} {bottom + (g - z_bottom) * sy - 1.2:.2f} 2.4 2.4 re f"
                     )
-        for hole, colour in holes:
+        for hole in holes:
             hx0 = left + (chain0 + hole["along_start_m"] - x_min) * sx
             hy0 = bottom + (hole["elevation_start_m"] - z_bottom) * sy
             hx1 = left + (chain0 + hole["along_end_m"] - x_min) * sx
             hy1 = bottom + (hole["elevation_end_m"] - z_bottom) * sy
             content.extend(
                 (
-                    f"{colour} RG",
+                    "0.47 0.04 0.35 RG",
                     "1.3 w",
                     f"{hx0:.2f} {hy0:.2f} m {hx1:.2f} {hy1:.2f} l S",
-                    f"{colour} rg",
+                    "0.47 0.04 0.35 rg",
                 )
             )
             content.append(pdf_map.pdf_text(hx0 + 3, hy0 + 4, hole["hole_id"], 6))
@@ -1640,7 +1610,7 @@ def _ip_model_page(
         if has_ground
         else "Black modeled surface unavailable: saved cell depths are absent or nonfinite; "
         "zone depth envelopes are not plotted. Grey squares: survey station elevations.",
-        "Red: proposed scout holes within 150 m of the line; dark magenta: historical holes.",
+        "Dark magenta: historical holes within 150 m of the line.",
         f"Spatial decision support: {support.decision_use}. {support.decision_basis}",
         CAVEAT_IP,
     ]
@@ -1663,7 +1633,6 @@ def geomodel_pages(
     context,
     epsg: int,
     terrain_of,
-    collars=None,
     historical_records=(),
 ) -> list[pdf_map.PdfPage]:
     """Two sheets: the modelled bedrock under cover with the drill check, then two cross-sections."""
@@ -1690,7 +1659,6 @@ def geomodel_pages(
             first_page + 1,
             extent=extent,
             terrain_of=terrain_of,
-            collars=collars,
             historical_records=historical_records,
         )
     )
@@ -1869,9 +1837,7 @@ def rasterio_rowcol(transform, xs, ys):
     return rows, cols
 
 
-def _geomodel_section_page(
-    model, subtitle, page_number, *, extent, terrain_of, collars, historical_records
-):
+def _geomodel_section_page(model, subtitle, page_number, *, extent, terrain_of, historical_records):
     import rasterio
 
     from mining_pipeline.core.geology import geological_model
@@ -2056,34 +2022,24 @@ def _geomodel_section_page(
                 for i in range(run.start, run.stop)
             ]
             content.extend((*pts, "S"))
-        holes = []
-        if collars is not None and len(collars):
-            holes += [
-                (h, "0.85 0.1 0.1")
-                for h in (
-                    section_module.project_hole(c, line, max_offset_m=200.0)
-                    for c in collars.to_dict("records")
-                )
-                if h
-            ]
-        holes += [
-            (h, "0.47 0.04 0.35")
+        holes = [
+            h
             for h in (
                 section_module.project_hole(c, line, max_offset_m=200.0) for c in historical_records
             )
             if h
         ]
-        for hole, colour in holes:
+        for hole in holes:
             hx0 = left + hole["along_start_m"] * sx
             hy0 = bottom + (hole["elevation_start_m"] - z_bottom) * sy
             hx1 = left + hole["along_end_m"] * sx
             hy1 = bottom + (hole["elevation_end_m"] - z_bottom) * sy
             content.extend(
                 (
-                    f"{colour} RG",
+                    "0.47 0.04 0.35 RG",
                     "1.3 w",
                     f"{hx0:.2f} {hy0:.2f} m {hx1:.2f} {hy1:.2f} l S",
-                    f"{colour} rg",
+                    "0.47 0.04 0.35 rg",
                 )
             )
             content.append(pdf_map.pdf_text(hx0 + 3, hy0 + 4, hole["hole_id"], 6))
@@ -2118,7 +2074,7 @@ def _geomodel_section_page(
         (
             "Distance along the section (m) and elevation (m); "
             f"vertical datum: {(model.manifest.get('ground_support') or {}).get('vertical_datum', 'unknown')}. "
-            "Black: ground; red: proposed scout holes within 200 m; dark magenta: historical holes within 200 m.",
+            "Black: ground; dark magenta: historical holes within 200 m.",
             "Units below the ground only; columns without terrain support are blank. The cover is drawn as a band from the ground to its modelled thickness (a few metres, thinner than a voxel).",
             "Unit codes in ASCII: gamma written g, pi written p, subscript digits written plain.",
             model.manifest.get("caveat") or CAVEAT_GEO,

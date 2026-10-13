@@ -114,41 +114,6 @@ def test_unknown_decision_use_is_not_promoted_by_valid_numeric_status():
     assert "unknown" in result.decision_basis.lower()
 
 
-def test_public_magnetic_proposal_does_not_use_contradictory_fit_as_qualified_support():
-    import pandas as pd
-
-    from mining_pipeline.core.interpretation.magnetic_followup import propose_collars
-
-    parts = pd.DataFrame(
-        [
-            {
-                "part_id": "UNSUPPORTED-CORE",
-                "body": "literal_core",
-                "quantity": "mvi_amplitude",
-                "percentile": 97.0,
-                "face_count": 200,
-                "depth_to_top_m": 60.0,
-                "strike_length_m": 400.0,
-                "across_strike_width_m": 100.0,
-                "vertical_extent_m": 200.0,
-                "top_easting_m": 1000.0,
-                "top_northing_m": 1000.0,
-                "centroid_easting_m": 1000.0,
-                "centroid_northing_m": 1000.0,
-                "centroid_elevation_m": 1550.0,
-                "ground_elevation_m": 1700.0,
-                "strike_azimuth_deg": 0.0,
-                **_fields(fit_status="MVI MISFIT_ABOVE_TARGET"),
-            }
-        ]
-    )
-    collars, notes = propose_collars(parts, None, crs=32649)
-    assert collars.empty
-    assert len(notes) == 1
-    assert "MISFIT_ABOVE_TARGET" in notes[0]
-    assert "diagnostic-only" in notes[0]
-
-
 def test_real_domain_generated_support_survives_shared_round_trip():
     from mining_pipeline.core.ip.model_support import electrical_model_support
     from mining_pipeline.core.magnetics.model_quality import magnetic_model_support

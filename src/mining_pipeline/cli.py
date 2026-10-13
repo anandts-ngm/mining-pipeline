@@ -42,7 +42,7 @@ def _abort(exc: Exception) -> Never:
 
 @app.command("list")
 def list_workflows() -> None:
-    """List executable numbered phases and standalone scientific operations."""
+    """List numbered phases and the scientific operations registered under them."""
     from mining_pipeline.engine.phase_registry import SCIENTIFIC_OPERATIONS
 
     _echo(
@@ -51,6 +51,7 @@ def list_workflows() -> None:
                 {
                     "id": item.id,
                     "name": item.name,
+                    "implementation": item.implementation.value,
                     "required_predecessors": sorted(item.required_predecessors),
                     "external_sources": item.external_sources,
                 }

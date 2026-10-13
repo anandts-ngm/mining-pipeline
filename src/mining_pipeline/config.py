@@ -283,8 +283,8 @@ class PathsConfig(BaseModel):
     #: Native MagArrow files and/or delivered processed magnetic/IP support available to final
     #: integration. Processed-only exports remain non-scoring until production acceptance passes.
     phase10_magnetic_source: Path | None = None
-    #: Acquired MagArrow inputs and/or delivered processed geophysics consumed by Phase 11;
-    #: one folder, or a list when the campaign is delivered in several.
+    #: Acquired MagArrow inputs and/or delivered processed geophysics consumed by the magnetics and
+    #: IP operations; one folder, or a list when the campaign is delivered in several.
     phase11_magnetic_source: Path | list[Path] | None = None
     phase11_ip_source: Path | list[Path] | None = None
     #: The campaign folder `magnetics process` wrote (its ``deliverables``), read by the

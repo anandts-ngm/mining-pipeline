@@ -14,7 +14,7 @@ from rasterio.transform import from_origin
 from shapely.geometry import Point
 
 from mining_pipeline.core.body_model_support import body_model_support
-from mining_pipeline.core.interpretation import magnetic_followup as followup
+from mining_pipeline.core.magnetics import bodies
 from mining_pipeline.core.magnetics.contracts import (
     CampaignInputs,
     CampaignSettings,
@@ -212,27 +212,17 @@ def _body_package(tmp_path, status=None, quantity="susceptibility"):
     "status", [None, "ITERATION_LIMIT", "MISFIT_ABOVE_TARGET", "FIT_TARGET_REACHED"]
 )
 @pytest.mark.parametrize("quantity", ["susceptibility", "mvi_amplitude"])
-def test_legacy_body_metadata_controls_planning_and_preserves_diagnostics(
+def test_legacy_body_metadata_sets_part_decision_use_and_preserves_diagnostics(
     tmp_path, status, quantity
 ):
     _body_package(tmp_path, status, quantity)
-    parts = followup.load_parts(tmp_path)
+    parts = bodies.load_parts(tmp_path)
     assert len(parts) == 1
     expected = "eligible" if status == "FIT_TARGET_REACHED" else "diagnostic_only"
     assert parts.iloc[0].decision_use == expected
     assert parts.iloc[0].fit_status
-    collars, notes = followup.propose_collars(parts, None, crs=32649)
-    assert len(collars) == int(expected == "eligible")
-    if expected == "diagnostic_only":
-        assert any("diagnostic" in note for note in notes)
-    else:
-        assert collars.iloc[0].drill_readiness == "HOLD"
-    halo = parts.assign(percentile=90.0, depth_to_top_m=5.0)
-    picks = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"rank": [1], "anomaly_id": ["P1"]}, geometry=[Point(1000, 1000)], crs=32649
-    )
-    trenches, _ = followup.propose_trenches(picks, halo, None)
-    assert bool(len(trenches)) == (expected == "eligible")
+    assert parts.iloc[0].doi_constrained_fraction == 1.0
+    assert parts.iloc[0].part_id == f"B01-{'SUS' if quantity == 'susceptibility' else 'MVI'}-p97-1"
 
 
 @pytest.mark.parametrize("cap", [0, 1, 3, 39])
@@ -251,14 +241,6 @@ def test_api_observation_budget_requires_a_finite_integer(cap):
 def test_python_and_numpy_integer_observation_budgets_are_supported(cap):
     settings = CampaignSettings(target_epsg=32649, max_inversion_observations=cap)
     assert settings.max_inversion_observations == 40
-
-
-def test_planning_rejects_a_bare_eligible_flag_without_model_qualification(tmp_path):
-    _body_package(tmp_path, "FIT_TARGET_REACHED")
-    parts = followup.load_parts(tmp_path).drop(columns=["fit_status", "doi_state"])
-    collars, notes = followup.propose_collars(parts, None, crs=32649)
-    assert collars.empty
-    assert any("unrecorded" in note.lower() for note in notes)
 
 
 def test_sensitivity_budget_spills_busy_ram_without_changing_precision(monkeypatch):

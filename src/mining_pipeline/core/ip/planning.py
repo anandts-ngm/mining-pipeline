@@ -16,8 +16,6 @@ from shapely import force_2d, get_coordinates, get_parts, make_valid
 from shapely.geometry import LineString, Point
 from shapely.ops import substring
 
-from mining_pipeline.core.interpretation.followup_planning import crossing_azimuth, line_at
-
 
 @dataclass(frozen=True)
 class PlanSettings:
@@ -103,6 +101,18 @@ def target_orientation(geometry, explicit_trend=None, default_azimuth=0.0, trend
     return crossing_azimuth(
         trend
     ), "perpendicular to target long axis; geological strike unmeasured"
+
+
+def crossing_azimuth(trend_azimuth_deg: float) -> float:
+    """The undirected bearing that crosses a trend at right angles."""
+    return (trend_azimuth_deg + 90.0) % 180.0
+
+
+def line_at(x: float, y: float, azimuth_deg: float, length_m: float) -> LineString:
+    """A straight line of ``length_m`` centred on (x, y) along ``azimuth_deg``."""
+    theta = math.radians(azimuth_deg % 360.0)
+    half_x, half_y = math.sin(theta) * length_m / 2.0, math.cos(theta) * length_m / 2.0
+    return LineString([(x - half_x, y - half_y), (x + half_x, y + half_y)])
 
 
 def axial_difference(first_deg: float, second_deg: float) -> float:

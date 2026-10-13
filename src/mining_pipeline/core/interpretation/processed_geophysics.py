@@ -97,8 +97,8 @@ def is_ddip_inversion(path: str | Path) -> bool:
 def is_delivered_processing_table(path: str | Path) -> bool:
     """Any contractor-delivered processed or QA table: TMI export, DDIP inversion, repeat-line QA.
 
-    Campaign discovery and the Phase 11 native-acquisition gate both need the same answer, so
-    a processed table is never mistaken for a normalized acquisition file.
+    Campaign discovery uses it so a processed table is never mistaken for a normalized
+    acquisition file.
     """
 
     candidate = Path(path)

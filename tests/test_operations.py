@@ -42,7 +42,7 @@ def _context(cfg, register, operation, *, dry_run=False):
 
 @pytest.mark.parametrize("specification", SCIENTIFIC_OPERATIONS, ids=lambda item: item.id)
 def test_registered_scientific_entrypoints_exist(specification):
-    assert phase_spec(specification.phase_id).implementation == "automated"
+    assert phase_spec(specification.phase_id).id == specification.phase_id
     assert len(specification.input_keys) == len(set(specification.input_keys))
     module = import_module("mining_pipeline." + specification.module)
     assert callable(getattr(module, specification.function))

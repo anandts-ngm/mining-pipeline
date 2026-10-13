@@ -273,14 +273,13 @@ def test_magnetic_section_does_not_draw_model_top_as_observed_ground():
         transform=None,
         residuals=None,
         terrain_of=lambda x, y: np.full_like(x, np.nan),
-        collars=None,
         boundary=None,
         field_nt=None,
         cutoff_percentile=None,
         subtitle="test",
         page_number=1,
     )
-    profile = page.content.split("0 0 0 RG\n0.9 w\n", 1)[1].split("0.85 0.1 0.1 RG", 1)[0]
+    profile = page.content.split("0 0 0 RG\n0.9 w\n", 1)[1].split("0.47 0.04 0.35 RG", 1)[0]
     assert not profile.strip()
     assert "Terrain unavailable" in page.content
 
@@ -312,7 +311,6 @@ def test_geological_section_leaves_unknown_terrain_column_blank(tmp_path):
         1,
         extent=(0, 0, 40, 20),
         terrain_of=lambda x, y: np.where(np.asarray(x) == 10, np.nan, 920.0),
-        collars=None,
         historical_records=(),
     )
     image = page.images["Geo0"]

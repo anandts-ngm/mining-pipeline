@@ -68,6 +68,8 @@ This is the default exploration programme. The execution engine resolves the art
 
 Geophysics processing and interpretation must supply the evidence before final drilling/trenching geometry is issued. Keep existing geophysics workflows and phase identifiers while making that artifact dependency explicit; this table does not claim that current consumers already enforce the proposed sequence or prospect restriction.
 
+Design decision, 2026-10-13: Phase 11 currently calculates drill holes only, through the `drilling.calculate` operation. The earlier trench, collar and follow-up programme planning (the Phase 11 phase implementation and `magnetics.followup`) is retired; trench design will be rebuilt from the ground up on the drill calculation's evidence model. Phase 11 remains the owning phase id of the geophysics and drilling operations.
+
 ### Prospect areas define the downstream scope
 
 Phase 04 produces prospect zones from historical/georeferenced geology and satellite evidence, ranks them with explicit assumptions and support, and records which ranked areas advance. A ranked zone is an exploration priority; its polygon does not establish an ore-body boundary. Selection can follow recorded automated ranking, budget or coverage rules, or an explicitly recorded operator choice. Provisional labels do not require an invented human approval or prevent supported work.

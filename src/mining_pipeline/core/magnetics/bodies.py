@@ -16,10 +16,11 @@ import base64
 import hashlib
 import json
 import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -31,6 +32,9 @@ from mining_pipeline.core.spatial.model_surfaces import (
     read_surface,
     surface_geometry,
 )
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 BODY_LEVELS: tuple[float, ...] = (90.0, 97.0)
 MAX_TRIANGLES = 40_000
@@ -1205,6 +1209,81 @@ def load_bodies(inversion_dir: Path) -> list[dict]:
     return bodies
 
 
+def load_parts(directory: Path) -> pd.DataFrame:
+    """Every inversion body part under ``directory/inversion`` with its body's PLY path."""
+
+    import fiona
+    import geopandas as gpd
+    import pandas as pd
+
+    frames = []
+    for package in sorted(Path(directory).glob("inversion/**/*_Inversion_Bodies_v01.gpkg")):
+        layers = set(fiona.listlayers(package))
+        if PARTS_LAYER not in layers or BODIES_LAYER not in layers:
+            continue
+        parts = pd.DataFrame(gpd.read_file(package, layer=PARTS_LAYER))
+        surfaces = pd.DataFrame(gpd.read_file(package, layer=BODIES_LAYER))
+        if parts.empty:
+            continue
+        metadata = scope_metadata(package.parent)
+        body_records = {str(record["body"]): record for record in _records(surfaces)}
+        states = [
+            body_model_support(metadata, str(record.get("quantity", ""))).fields()
+            if metadata
+            else ModelSupport.from_fields(
+                {**body_records.get(str(record["body"]), {}), **record}
+            ).fields()
+            for record in _records(parts)
+        ]
+        for key in ("fit_status", "doi_state", "decision_use", "decision_basis"):
+            parts[key] = [state[key] for state in states]
+        ply_by_body = {
+            str(record["body"]): str(package.parent / str(record.get("ply", "")))
+            for record in _records(surfaces)
+        }
+        parts = parts.drop(columns=[c for c in ("geometry",) if c in parts.columns])
+        if "level_kind" in parts.columns:
+            # Absolute-susceptibility shells are display levels, not the percentile bodies
+            # the sections are defined on.
+            parts = parts[parts["level_kind"].fillna("percentile") == "percentile"]
+        if parts.empty:
+            continue
+        parts["ply_path"] = parts["body"].map(ply_by_body)
+        if "doi_constrained_fraction" in surfaces.columns:
+            # A part inherits its body's constrained share, so a reader of the part can see how
+            # much of it the data actually resolved.
+            parts["doi_constrained_fraction"] = parts["body"].map(
+                {
+                    str(record["body"]): record.get("doi_constrained_fraction")
+                    for record in _records(surfaces)
+                }
+            )
+        parts["part_id"] = [_part_id(record) for record in _records(parts)]
+        frames.append(parts)
+    if not frames:
+        return pd.DataFrame()
+    return pd.concat(frames, ignore_index=True)
+
+
+def _records(frame) -> list[dict[Any, Any]]:
+    return list(frame.to_dict("records")) if len(frame) else []
+
+
+def _part_id(record: Mapping[Any, Any]) -> str:
+    scope = str(record.get("scope", "")).removeprefix("block_").replace("_", "-")
+    quantity = {"mvi_amplitude": "MVI", "susceptibility": "SUS"}.get(
+        str(record.get("quantity")), str(record.get("quantity"))
+    )
+    percentile = record.get("percentile")
+    if percentile is not None and math.isfinite(float(percentile)):
+        level = f"p{int(float(percentile))}"
+    else:
+        # An absolute-susceptibility shell: its level is in the body stem (…_si0p020_…).
+        match = re.search(r"_(si\d+p\d+)_", str(record.get("body", "")))
+        level = match.group(1) if match else "abs"
+    return f"{scope}-{quantity}-{level}-{int(record['part'])}"
+
+
 def terrain_grid(
     terrain_of, extent, *, cells: int = 192, name: str = "the registered DEM"
 ) -> dict | None:
@@ -1638,78 +1717,3 @@ def campaign_block_summaries(campaign_dir: Path, prefix: str) -> tuple[dict[str,
             else ()
         ),
     )
-
-
-def scene_proposed_holes(collars) -> list[dict]:
-    """Proposed scout holes as scene drill-hole records: collar, planned toe, caption, facts.
-
-    ``collars`` is the proposal's collar layer (``rl_m``, ``azimuth_deg``, ``dip_deg``,
-    ``planned_depth_m``, ``end_*``); the toe comes from the planned end when recorded,
-    else from azimuth, dip and length.
-    """
-
-    if collars is None or not len(collars):
-        return []
-
-    def number(value):
-        try:
-            out = float(value)
-        except (TypeError, ValueError):
-            return None
-        return out if math.isfinite(out) else None
-
-    holes = []
-    for record in collars.to_dict("records"):
-        geometry = record.get("geometry")
-        if geometry is None or geometry.is_empty:
-            continue
-        e, n = float(geometry.x), float(geometry.y)
-        rl = number(record.get("rl_m"))
-        length = number(record.get("planned_depth_m"))
-        azimuth = number(record.get("azimuth_deg"))
-        dip = number(record.get("dip_deg"))
-        e1, n1, z1 = (
-            number(record.get(k)) for k in ("end_easting", "end_northing", "end_elevation_m")
-        )
-        if (e1 is None or n1 is None or z1 is None) and None not in (rl, length, azimuth, dip):
-            plan = length * math.cos(math.radians(abs(dip)))
-            e1 = e + plan * math.sin(math.radians(azimuth))
-            n1 = n + plan * math.cos(math.radians(azimuth))
-            z1 = rl - length * math.sin(math.radians(abs(dip)))
-        tail = str(record.get("source_part") or "").rsplit("-", 1)[-1]
-        part = int(tail) if tail.isdigit() else None
-        hole_id = str(record.get("drill_hole_id") or "")
-        facts = [
-            f"{hole_id}: proposed scout hole (magnetics only, for review)",
-            f"azimuth {azimuth:.0f}, dip {dip:.0f}, planned {length:.0f} m"
-            if None not in (azimuth, dip, length)
-            else "geometry incomplete",
-            f"on {record.get('source_body', '')} part {record.get('source_part', '')}, aim {number(record.get('aim_depth_m')) or 0:.0f} m down",
-        ]
-        if record.get("nearest_anomaly"):
-            facts.append(f"near pick {record['nearest_anomaly']}")
-        holes.append(
-            {
-                "id": hole_id,
-                "label": f"{hole_id} {length:.0f} m (proposed)"
-                if length
-                else f"{hole_id} (proposed)",
-                "title": " | ".join(facts),
-                "e": e,
-                "n": n,
-                "z": rl,
-                "depth_m": length,
-                "e1": e1,
-                "n1": n1,
-                "z1": z1,
-                "kind": "proposed",
-                "azimuth_deg": azimuth,
-                "dip_deg": dip,
-                "stage": record.get("stage"),
-                "rig": record.get("rig"),
-                "core_size": record.get("core_size"),
-                "body": str(record.get("source_body") or ""),
-                "part": part,
-            }
-        )
-    return holes
