@@ -153,12 +153,20 @@ _NATIVE_SPEC_KEYS: dict[str, frozenset[str]] = {
 #: completed sealed phase whose seal still verifies; elsewhere they are external deliveries.
 _RUN_FOLDER_INPUTS = frozenset({"campaign", "previous_delivery", "previous", "ip_delivery"})
 
-_IP_SECTION_SETTINGS_DECLARED = (
-    "IP inversion settings are declared once, in the project configuration's "
-    "ip_survey.inversion_settings, so ip.process and a magnetic campaign that inverts its IP "
-    "lines itself produce the same sections; move them there (values for the 3-D volume alone "
-    "belong in the ip.process volume_settings)"
-)
+
+def _ip_section_overrides(params: dict, *keys: str) -> dict:
+    """A run's own 2.5-D section settings, applied over the project's declared ones.
+
+    Both ip.process and a magnetic campaign that inverts its IP lines itself start from
+    ``ip_survey.inversion_settings``, so neither falls back to bare defaults; a run may still
+    refine them (a robust misfit for one noisy line, say), and the settings it used are
+    recorded with every section.
+    """
+
+    present = [key for key in keys if params.get(key) is not None]
+    if len(present) > 1:
+        raise ValueError(f"give the IP section settings once, not as both {' and '.join(present)}")
+    return dict(params.pop(present[0])) if present else {}
 
 
 def _module(name):
@@ -915,8 +923,7 @@ def _execute(operation, ctx, output):
         targets = operation.path("targets", optional=True)
         if targets:
             common["targets"] = import_module("geopandas").read_file(targets)
-        if "ip_section_settings" in params:
-            raise ValueError(_IP_SECTION_SETTINGS_DECLARED)
+        overrides = _ip_section_overrides(params, "ip_section_settings")
         return function(
             **common,
             atlas_context=operation.magnetic_context(),
@@ -924,7 +931,7 @@ def _execute(operation, ctx, output):
             settings=contracts.CampaignSettings(**settings),
             ip_station_options=params.pop("ip_station_options", cfg.ip_survey.station_options()),
             ip_section_settings=_module("core.ip.contracts").section_settings(
-                cfg.ip_survey.inversion_settings
+                {**cfg.ip_survey.inversion_settings, **overrides}
             ),
             previous_exploration_root=operation.path("historical_source_root", optional=True),
             historical_source_selection=operation.historical_sources,
@@ -940,12 +947,15 @@ def _execute(operation, ctx, output):
             # their original source/parameter identity in the previous sealed delivery.
             _clone(operation, previous / ".ip_cache", output / ".ip_cache")
         settings = _module("core.ip.contracts")
-        if "settings" in params or params.get("section_settings"):
-            raise ValueError(_IP_SECTION_SETTINGS_DECLARED)
         declared = dict(cfg.ip_survey.inversion_settings)
-        # An explicit null still disables that inversion. The volume starts from the declared
-        # common controls and may refine them, because no other workflow inverts the volume.
-        section = params.pop("section_settings", {})
+        # An explicit null still disables the sections or the volume. Both start from the
+        # declared common controls and may refine them.
+        section = (
+            None
+            if "section_settings" in params and params["section_settings"] is None
+            else {**declared, **_ip_section_overrides(params, "settings", "section_settings")}
+        )
+        params.pop("section_settings", None)
         volume = params.pop("volume_settings", {})
         volume = None if volume is None else {**declared, **volume}
         if volume is not None and volume.get("sensitivity_directory") is not None:
@@ -957,7 +967,7 @@ def _execute(operation, ctx, output):
             output,
             cfg=cfg,
             register=register,
-            section_settings=settings.section_settings(declared) if section is not None else None,
+            section_settings=settings.section_settings(section) if section is not None else None,
             volume_settings=settings.Settings3D(**volume) if volume is not None else None,
             **params,
         )

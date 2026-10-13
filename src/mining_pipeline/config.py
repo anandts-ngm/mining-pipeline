@@ -572,10 +572,10 @@ class VersioningConfig(BaseModel):
 class IpSurveyConfig(BaseModel):
     """Declared IP station references and the project's DC/IP inversion settings.
 
-    ``inversion_settings`` are the only source of 2.5-D section settings: ``ip.process`` and a
-    magnetic campaign that inverts its IP lines itself both read them, so one area's readings
-    cannot be inverted into two different section models. They are also the base of the
-    ``ip.process`` 3-D volume settings, which an invocation may refine.
+    ``inversion_settings`` are the base of every 2.5-D section and 3-D volume inversion:
+    ``ip.process`` and a magnetic campaign that inverts its IP lines itself both start from
+    them rather than from bare defaults. A run may refine them for its own lines (a robust
+    misfit for one noisy line), and the settings each section used are recorded with it.
     """
 
     model_config = ConfigDict(extra="forbid")

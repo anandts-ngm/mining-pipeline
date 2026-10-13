@@ -110,15 +110,16 @@ def test_ip_process_and_a_magnetic_campaign_invert_sections_with_one_declaration
     assert section.max_iterations == 9 and section.dc_relative_error == 0.04
     assert section.sparse_ip and section.sparse_norms == (0.0, 2.0, 2.0)
 
-    rejected = _run(
+    refined = _run(
         config,
         output,
         "magnetics.process",
         {"ip_section_settings": {"max_iterations": 3}},
-        run_id="redeclared",
+        run_id="refined",
     )
-    assert rejected.exit_code == 1
-    assert "ip_survey.inversion_settings" in rejected.output
+    assert refined.exit_code == 0, refined.output
+    section = received["magnetics.process"]
+    assert section.max_iterations == 3 and section.dc_relative_error == 0.04
 
 
 @pytest.mark.parametrize("sensitivity_directory", [".", "relative-scratch"])

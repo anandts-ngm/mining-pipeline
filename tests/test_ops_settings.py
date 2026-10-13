@@ -139,25 +139,54 @@ def test_declared_ip_settings_reach_sections_and_volume(project, monkeypatch):
     assert seen["volume"].cell_fraction == 0.4
 
 
-@pytest.mark.parametrize(
-    "parameters",
-    [{"settings": {"max_iterations": 7}}, {"section_settings": {"max_iterations": 7}}],
-)
-def test_an_ip_invocation_cannot_redeclare_the_section_settings(project, monkeypatch, parameters):
+@pytest.mark.parametrize("key", ["settings", "section_settings"])
+def test_an_ip_run_refines_the_declared_section_settings(project, monkeypatch, key):
     from mining_pipeline.core.ip import campaign
 
     cfg, register, work = project
-    monkeypatch.setattr(
-        campaign, "process", lambda *a, **k: pytest.fail("settings must be rejected first")
-    )
+    cfg = _declared_ip_settings(cfg, {"max_iterations": 7, "dc_relative_error": 0.04})
+    seen = {}
+
+    class Captured(Exception):
+        pass
+
+    def process(roots, output, *, cfg, register, section_settings, volume_settings):
+        seen.update(section=section_settings)
+        raise Captured
+
+    monkeypatch.setattr(campaign, "process", process)
     operation = _operation(
         work,
         "ip.process",
-        {"inputs": {"source_roots": []}, "parameters": parameters},
+        {
+            "inputs": {"source_roots": []},
+            "parameters": {key: {"data_loss": "huber"}, "volume_settings": None},
+        },
         cfg,
         register,
     )
-    with pytest.raises(ValueError, match=r"ip_survey\.inversion_settings"):
+    with pytest.raises(Captured):
+        operation.run(RunContext(cfg, register, "ip", run_isolated=True, active_phase_id="11"))
+    assert seen["section"].data_loss == "huber"
+    assert seen["section"].max_iterations == 7 and seen["section"].dc_relative_error == 0.04
+
+
+def test_ip_section_settings_given_twice_are_refused(project, monkeypatch):
+    from mining_pipeline.core.ip import campaign
+
+    cfg, register, work = project
+    monkeypatch.setattr(campaign, "process", lambda *a, **k: pytest.fail("must be refused first"))
+    operation = _operation(
+        work,
+        "ip.process",
+        {
+            "inputs": {"source_roots": []},
+            "parameters": {"settings": {"doi": True}, "section_settings": {"doi": False}},
+        },
+        cfg,
+        register,
+    )
+    with pytest.raises(ValueError, match="once"):
         operation.run(RunContext(cfg, register, "ip", run_isolated=True, active_phase_id="11"))
 
 
