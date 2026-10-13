@@ -30,7 +30,37 @@ def _length_scales(settings):
     return {"length_scale_" + axis: scale for axis in "xyz"}
 
 
-def sensitivity_storage(observations: int, parameters: int, settings=None) -> dict:
+def _forward_plan(mesh, active, prepared, settings, components: int):
+    """Tiles for this fit, when tiling is enabled, and the dense kernel entries they hold."""
+
+    size = getattr(settings, "inversion_tile_size_m", None)
+    if not size:
+        return None, len(prepared["observed"]) * int(active.sum()) * components
+    from mining_pipeline.core.magnetics.tiling import plan_tiles, tile_kernel_entries
+
+    tiles = plan_tiles(
+        mesh,
+        active,
+        prepared["locations"],
+        prepared["topography"],
+        size_m=float(size),
+        buffer_m=float(getattr(settings, "inversion_tile_buffer_m", 100.0)),
+        components=components,
+    )
+    return tiles, tile_kernel_entries(tiles, components)
+
+
+def _restore_order(values, order):
+    if order is None:
+        return values
+    restored = np.empty_like(values)
+    restored[order] = values
+    return restored
+
+
+def sensitivity_storage(
+    observations: int, parameters: int, settings=None, *, kernel_entries: int | None = None
+) -> dict:
     """Choose numerical precision from the stable cap, then admit live RAM or disk storage.
 
     SimPEG holds the dense kernel as float32, ``observations x parameters x 4`` bytes, which for
@@ -38,6 +68,7 @@ def sensitivity_storage(observations: int, parameters: int, settings=None) -> di
     same products and sensitivity diagonal from the kernel formulas on demand, in float64: each
     iteration costs more, but the dense kernel is not retained. Mesh, regularization, optimizer
     and temporary arrays still require memory and are not bounded by this kernel budget.
+    A tiled fit passes ``kernel_entries``, the sum over its tiles.
 
     The stable cap determines whether auto retains a float32 kernel or evaluates float64
     kernels on demand. Live pressure may move a retained kernel from RAM to disk without
@@ -46,7 +77,8 @@ def sensitivity_storage(observations: int, parameters: int, settings=None) -> di
     """
     from mining_pipeline.core.resource_budget import available_memory_bytes, total_memory_bytes
 
-    kernel = observations * parameters * np.dtype(np.float32).itemsize
+    entries = observations * parameters if kernel_entries is None else int(kernel_entries)
+    kernel = entries * np.dtype(np.float32).itemsize
     available = available_memory_bytes()
     configured = getattr(settings, "inversion_sensitivity_memory_gib", None)
     if configured is not None:
@@ -136,12 +168,17 @@ def _scalar_inversion(
     lower=0.0,
     upper=1.0,
 ):
-    storage = sensitivity_storage(len(prepared["observed"]), int(active.sum()), settings)
+    tiles, entries = _forward_plan(mesh, active, prepared, settings, 1)
+    storage = sensitivity_storage(
+        len(prepared["observed"]), int(active.sum()), settings, kernel_entries=entries
+    )
+    storage["tiles"] = len(tiles) if tiles else 0
     with solver_resources(storage, settings) as resources:
         result = _scalar_fit(
             mesh,
             active,
             prepared,
+            tiles=tiles,
             resources=resources,
             diagnostics=diagnostics,
             settings=settings,
@@ -163,6 +200,7 @@ def _scalar_fit(
     active,
     prepared,
     *,
+    tiles=None,
     resources,
     diagnostics,
     settings,
@@ -197,20 +235,30 @@ def _scalar_fit(
     from mining_pipeline.core.magnetics.regularization import TargetMisfitIRLS
 
     gc.collect()
-    survey, observed = _survey(prepared)
     count = int(active.sum())
     storage = resources.storage
     mapping = maps.IdentityMap(nP=count)
-    simulation = resources.track(
-        magnetics.simulation.Simulation3DIntegral(
-            survey=survey,
-            mesh=mesh,
-            chiMap=mapping,
-            active_cells=active,
-            engine="choclo",
-            **resources.parameters,
+    order = None
+    if tiles:
+        from mining_pipeline.core.magnetics.tiling import tiled_simulation
+
+        simulation, observed, order = tiled_simulation(
+            tiles, prepared, kind="scalar", parameters=resources.parameters, global_map=mapping
         )
-    )
+        for local in simulation.simulations:
+            resources.track(local)
+    else:
+        survey, observed = _survey(prepared)
+        simulation = resources.track(
+            magnetics.simulation.Simulation3DIntegral(
+                survey=survey,
+                mesh=mesh,
+                chiMap=mapping,
+                active_cells=active,
+                engine="choclo",
+                **resources.parameters,
+            )
+        )
     misfit = data_misfit.L2DataMisfit(simulation=simulation, data=observed)
     regularizer = regularization.Sparse(
         mesh,
@@ -249,7 +297,7 @@ def _scalar_fit(
     )
     start = np.full(count, 1e-4) if initial_model is None else np.asarray(initial_model, float)
     model = runner.run(start)
-    predicted = simulation.dpred(model)
+    predicted = _restore_order(simulation.dpred(model), order)
     sensitivity = np.sqrt(np.maximum(simulation.getJtJdiag(model), 0.0))
     if diagnostics is not None:
         diagnostics.update(_optimizer_diagnostics(optimizer, problem))
@@ -275,12 +323,17 @@ def _history(directive) -> dict[str, list[float]]:
 def _vector_inversion(
     mesh, active, prepared, *, diagnostics: dict | None = None, settings=None, amplitude_upper=None
 ):
-    storage = sensitivity_storage(len(prepared["observed"]), 3 * int(active.sum()), settings)
+    tiles, entries = _forward_plan(mesh, active, prepared, settings, 3)
+    storage = sensitivity_storage(
+        len(prepared["observed"]), 3 * int(active.sum()), settings, kernel_entries=entries
+    )
+    storage["tiles"] = len(tiles) if tiles else 0
     with solver_resources(storage, settings) as resources:
         result = _vector_fit(
             mesh,
             active,
             prepared,
+            tiles=tiles,
             resources=resources,
             diagnostics=diagnostics,
             settings=settings,
@@ -291,7 +344,9 @@ def _vector_inversion(
     return result
 
 
-def _vector_fit(mesh, active, prepared, *, resources, diagnostics, settings, amplitude_upper):
+def _vector_fit(
+    mesh, active, prepared, *, tiles=None, resources, diagnostics, settings, amplitude_upper
+):
     from simpeg import (
         data_misfit,
         directives,
@@ -307,21 +362,31 @@ def _vector_fit(mesh, active, prepared, *, resources, diagnostics, settings, amp
     from mining_pipeline.core.magnetics.sensitivity import TmiVectorSimulation
 
     gc.collect()
-    survey, observed = _survey(prepared)
     count = int(active.sum())
     storage = resources.storage
     identity = maps.IdentityMap(nP=3 * count)
-    simulation = resources.track(
-        TmiVectorSimulation(
-            survey=survey,
-            mesh=mesh,
-            chiMap=identity,
-            active_cells=active,
-            model_type="vector",
-            engine="choclo",
-            **resources.parameters,
+    order = None
+    if tiles:
+        from mining_pipeline.core.magnetics.tiling import tiled_simulation
+
+        simulation, observed, order = tiled_simulation(
+            tiles, prepared, kind="vector", parameters=resources.parameters, global_map=identity
         )
-    )
+        for local in simulation.simulations:
+            resources.track(local)
+    else:
+        survey, observed = _survey(prepared)
+        simulation = resources.track(
+            TmiVectorSimulation(
+                survey=survey,
+                mesh=mesh,
+                chiMap=identity,
+                active_cells=active,
+                model_type="vector",
+                engine="choclo",
+                **resources.parameters,
+            )
+        )
     misfit = data_misfit.L2DataMisfit(simulation=simulation, data=observed)
     wires = maps.Wires(("x", count), ("y", count), ("z", count))
     reg_x = regularization.WeightedLeastSquares(
@@ -372,7 +437,10 @@ def _vector_fit(mesh, active, prepared, *, resources, diagnostics, settings, amp
     start = utils.mat_utils.cartesian2spherical(cartesian.reshape((count, 3), order="F")).reshape(
         -1, order="F"
     )
-    simulation.chiMap = spherical_map
+    if tiles:
+        simulation.global_map = spherical_map
+    else:
+        simulation.chiMap = spherical_map
     simulation.model = start
     wires = maps.Wires(("amp", count), ("theta", count), ("phi", count))
     amplitude = regularization.Sparse(
@@ -444,7 +512,7 @@ def _vector_fit(mesh, active, prepared, *, resources, diagnostics, settings, amp
         ],
     )
     spherical = runner.run(start)
-    predicted = simulation.dpred(spherical)
+    predicted = _restore_order(simulation.dpred(spherical), order)
     vector = utils.mat_utils.spherical2cartesian(spherical.reshape((count, 3), order="F")).reshape(
         (count, 3), order="F"
     )

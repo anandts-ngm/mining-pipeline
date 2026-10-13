@@ -17,6 +17,32 @@ from simpeg.potential_fields.magnetics.simulation import (
 )
 
 
+def mapped_diagonal(gram, derivative, count: int):
+    """diag(J.T W.T W J) of a cell-wise vector mapping, from each cell's Cartesian Gram.
+
+    ``gram`` holds the six distinct entries (xx, yy, zz, xy, xz, yz) per cell; ``derivative``
+    is the mapping's sparse derivative, whose 3x3 block per cell sits on the diagonals offset by
+    whole multiples of ``count``.
+    """
+
+    result = np.empty((3, count), dtype=np.float64)
+    for parameter in range(3):
+        local = []
+        for component in range(3):
+            offset = (parameter - component) * count
+            first = min(parameter, component) * count
+            local.append(derivative.diagonal(offset)[first : first + count])
+        dx, dy, dz = local
+        result[parameter] = (
+            gram[0] * dx**2
+            + gram[1] * dy**2
+            + gram[2] * dz**2
+            + 2 * (gram[3] * dx * dy + gram[4] * dx * dz + gram[5] * dy * dz)
+        )
+    # Each quadratic form is nonnegative; cancellation can leave roundoff below zero.
+    return np.maximum(result.reshape(-1), 0.0)
+
+
 class TmiVectorSimulation(Simulation3DIntegral):
     """Preserve the prism forward operator and include its component cross terms.
 
@@ -261,23 +287,7 @@ class TmiVectorSimulation(Simulation3DIntegral):
             first_row += len(receivers)
 
     def _mapped_diagonal(self, gram):
-        derivative = self.chiDeriv
-        result = np.empty((3, self.nC), dtype=np.float64)
-        for parameter in range(3):
-            local = []
-            for component in range(3):
-                offset = (parameter - component) * self.nC
-                first = min(parameter, component) * self.nC
-                local.append(derivative.diagonal(offset)[first : first + self.nC])
-            dx, dy, dz = local
-            result[parameter] = (
-                gram[0] * dx**2
-                + gram[1] * dy**2
-                + gram[2] * dz**2
-                + 2 * (gram[3] * dx * dy + gram[4] * dx * dz + gram[5] * dy * dz)
-            )
-        # Each quadratic form is nonnegative; cancellation can leave roundoff below zero.
-        return np.maximum(result.reshape(-1), 0.0)
+        return mapped_diagonal(gram, self.chiDeriv, int(self.nC))
 
     @property
     def sensitivity_diagonal_metadata(self):

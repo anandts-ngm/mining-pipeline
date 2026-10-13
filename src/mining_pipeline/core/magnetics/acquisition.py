@@ -23,6 +23,8 @@ from mining_pipeline.core.magnetics.processing import (
     discover_magarrow_converter,
 )
 
+#: MagArrow flights converted at once (external converter processes, one per flight).
+CONVERTER_WORKERS = 4
 _DATA_SUFFIXES = frozenset({".magdata", ".bas", ".csv", ".txt", ".parquet"})
 _REPORT_SUFFIXES = frozenset({".docx", ".pdf"})
 _REGENERABLE_NAMES = ("_10hz", "_100hz", "_1000hz", "susceptib", "petrophys", "constraint")
@@ -284,10 +286,18 @@ def build_export_cache(
         return ()
     converter = discover_magarrow_converter(converter_path)
     converter_hash = sha256(converter)
-    return tuple(
-        _cache_native_file(path, Path(cache_root), converter, converter_hash, refresh=refresh)
-        for path in native
-    )
+
+    def cache(path: Path) -> ExportSet:
+        return _cache_native_file(
+            path, Path(cache_root), converter, converter_hash, refresh=refresh
+        )
+
+    # Each flight converts in its own external process into its own cache folder, so flights
+    # run side by side; a few at a time keeps the full-rate CSVs within memory and disk.
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=min(CONVERTER_WORKERS, len(native))) as pool:
+        return tuple(pool.map(cache, native))
 
 
 def _cache_native_file(

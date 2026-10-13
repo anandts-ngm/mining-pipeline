@@ -49,8 +49,16 @@ class MKLRealSolver(Base):
             self._solver = None
 
 
-def select_solver(name="auto"):
-    if name == "scipy":
+def select_solver(name="auto", *, dimension: int | None = None):
+    """The sparse solver for ``name``; ``auto`` prefers MKL Pardiso, except on 2-D meshes.
+
+    A 2.5-D line system has a few thousand nodes. There, Pardiso's thread start-up costs more
+    than the solve: one ZN-L7 DC/IP inversion took 41.8 s with Pardiso on all threads, 32.6 s
+    on four, and 25.5 s with single-threaded SuperLU, which also leaves the other cores to the
+    lines and ensemble members running beside it.
+    """
+
+    if name == "scipy" or (name == "auto" and dimension == 2):
         return SolverLU
     if AvailableSolvers.get("Pardiso", False):
         return Pardiso

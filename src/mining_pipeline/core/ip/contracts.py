@@ -45,6 +45,12 @@ def _validate(settings, dimension):
     if settings.max_iterations < 1 or settings.max_cg_iterations < 1:
         raise ValueError("iteration limits must be positive")
     if (
+        isinstance(settings.ensemble_workers, bool)
+        or not isinstance(settings.ensemble_workers, int)
+        or settings.ensemble_workers < 1
+    ):
+        raise ValueError("ensemble_workers must be a positive integer")
+    if (
         not math.isfinite(settings.decay_warning_error_factor)
         or settings.decay_warning_error_factor < 1
     ):
@@ -106,6 +112,9 @@ class InversionSettings:
     doi_threshold: float = DOI_DISPLAY_THRESHOLD
     #: A cell is "chargeable" above this many mV/V, or above the model's P90 if that is higher.
     chargeable_min_mv_v: float = 8.0
+    #: Sensitivity-ensemble members solved at once, each in its own single-threaded process.
+    #: Members are independent, so the result is the same whatever the count.
+    ensemble_workers: int = 1
 
     def __post_init__(self):
         _validate(self, self.dimension)

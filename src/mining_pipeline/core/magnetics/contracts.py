@@ -116,6 +116,12 @@ class CampaignSettings:
     inversion_validation_batch_size: int = 256
     inversion_regularization_scale: float = 1.0
     inversion_sensitivity_ensemble: bool = False
+    #: Invert in square tiles of readings, each against its own coarsened copy of the global
+    #: mesh, so the dense kernels fit in memory (see ``tiling.py``). ``None`` keeps one global
+    #: operator over every reading.
+    inversion_tile_size_m: float | None = None
+    #: Ground under readings within this distance of a tile also refines that tile's mesh.
+    inversion_tile_buffer_m: float = 100.0
     #: Invert the walking-magnetometer blocks beside the flown ones, each as its own scope. The
     #: sensor rides a staff, so its elevation is the terrain plus ``ground_sensor_height_m``
     #: rather than the handheld GPS altitude, whose metre-scale noise would put the sensor
@@ -213,6 +219,17 @@ class CampaignSettings:
                 raise MagneticCampaignError(f"{name} must be positive and finite")
         if self.inversion_sensitivity_storage not in {"auto", "ram", "disk", "forward_only"}:
             raise MagneticCampaignError("unsupported sensitivity storage mode")
+        for name, optional in (("inversion_tile_size_m", True), ("inversion_tile_buffer_m", False)):
+            value = getattr(self, name)
+            if value is None and optional:
+                continue
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, Real)
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise MagneticCampaignError(f"{name} must be positive and finite")
         if (
             self.inversion_sensitivity_storage == "disk"
             and not self.inversion_sensitivity_directory

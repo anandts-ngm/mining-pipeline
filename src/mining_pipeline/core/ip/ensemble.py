@@ -23,7 +23,79 @@ def summarize(models, records):
             values = np.stack([item[name] for item in models])
             for label, operation in (("min", np.min), ("max", np.max), ("median", np.median)):
                 fields[f"{name}_ensemble_{label}"] = operation(values, axis=0)
+    # Every accepted member is kept whole, so downstream uncertainty can be propagated through
+    # complete models instead of cell-wise extremes that no single model shares.
+    for number, (item, record) in enumerate(zip(models, records, strict=True), start=1):
+        record["member_field_suffix"] = f"member_{number:02d}" if record["accepted"] else None
+        if record["accepted"]:
+            for name in ("chargeability_mv_v", "resistivity_ohm_m"):
+                fields[f"{name}_member_{number:02d}"] = item[name]
     return fields, metadata
+
+
+_SINGLE_THREAD = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS")
+
+
+def _solve_member(arguments):
+    from .inversion import solve_models
+
+    (
+        mesh,
+        active,
+        survey,
+        ip_survey,
+        frame,
+        ip_frame,
+        scenario,
+        background_rho,
+        checkpoint_dir,
+        (number, noise, length),
+    ) = arguments
+    logging.getLogger(__name__).info(
+        "IP ensemble member %d/9: error factor %.2f, regularization factor %.2f",
+        number,
+        noise,
+        length,
+    )
+    start = perf_counter()
+    fit = solve_models(
+        mesh,
+        active,
+        survey,
+        ip_survey,
+        frame,
+        ip_frame,
+        scenario,
+        background_rho,
+        checkpoint_dir=checkpoint_dir,
+    )
+    return fit, perf_counter() - start
+
+
+def _solve_members(payloads, workers: int):
+    """Each member's fit and elapsed seconds, in payload order.
+
+    Members are independent fits, so solving them side by side changes nothing but the wall
+    time. Each worker process is held to one thread: several workers each starting a full
+    thread pool would oversubscribe the cores they share.
+    """
+
+    if workers <= 1 or len(payloads) <= 1:
+        return [_solve_member(payload) for payload in payloads]
+    import os
+    from concurrent.futures import ProcessPoolExecutor
+
+    saved = {name: os.environ.get(name) for name in _SINGLE_THREAD}
+    os.environ.update(dict.fromkeys(_SINGLE_THREAD, "1"))
+    try:
+        with ProcessPoolExecutor(max_workers=min(workers, len(payloads))) as pool:
+            return list(pool.map(_solve_member, payloads))
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 def run(
@@ -39,9 +111,7 @@ def run(
     baseline,
     checkpoint_dir,
 ):
-    from .inversion import solve_models
-
-    models, records = [], []
+    members = []
     for noise in (0.75, 1.0, 1.5):
         for length in (0.5, 1.0, 2.0):
             scenario = replace(
@@ -52,48 +122,47 @@ def run(
                 uncertainty_scale=settings.uncertainty_scale * noise,
                 regularization_lengths=tuple(v * length for v in settings.regularization_lengths),
             )
-            start = perf_counter()
-            logging.getLogger(__name__).info(
-                "IP ensemble member %d/9: error factor %.2f, regularization factor %.2f",
-                len(records) + 1,
-                noise,
-                length,
-            )
-            fit = (
-                baseline
-                if noise == 1 and length == 1
-                else solve_models(
-                    mesh,
-                    active,
-                    survey,
-                    ip_survey,
-                    frame,
-                    ip_frame,
-                    scenario,
-                    background_rho,
-                    checkpoint_dir=checkpoint_dir,
-                )
-            )
-            accepted = all(
-                result.metadata["status"] == "FIT_TARGET_REACHED" for result in (fit.dc, fit.ip)
-            )
-            accepted &= np.isfinite(fit.dc.model).all() and np.isfinite(fit.ip.model).all()
-            records.append(
-                {
-                    "error_scale_factor": noise,
-                    "regularization_length_factor": length,
-                    "accepted": bool(accepted),
-                    "settings": asdict(scenario),
-                    "dc_fit": fit.dc.metadata,
-                    "ip_fit": fit.ip.metadata,
-                    "computational_resources": fit.resources,
-                    "elapsed_seconds": perf_counter() - start,
-                }
-            )
-            models.append(
-                {
-                    "resistivity_ohm_m": np.exp(-fit.dc.model),
-                    "chargeability_mv_v": fit.ip.model * 1000,
-                }
-            )
+            members.append((noise, length, scenario))
+    payloads = [
+        (
+            mesh,
+            active,
+            survey,
+            ip_survey,
+            frame,
+            ip_frame,
+            scenario,
+            background_rho,
+            checkpoint_dir,
+            (number, noise, length),
+        )
+        for number, (noise, length, scenario) in enumerate(members, start=1)
+        if not (noise == 1 and length == 1)
+    ]
+    solved = iter(_solve_members(payloads, settings.ensemble_workers))
+    models, records = [], []
+    for noise, length, scenario in members:
+        fit, elapsed = (baseline, 0.0) if noise == 1 and length == 1 else next(solved)
+        accepted = all(
+            result.metadata["status"] == "FIT_TARGET_REACHED" for result in (fit.dc, fit.ip)
+        )
+        accepted &= np.isfinite(fit.dc.model).all() and np.isfinite(fit.ip.model).all()
+        records.append(
+            {
+                "error_scale_factor": noise,
+                "regularization_length_factor": length,
+                "accepted": bool(accepted),
+                "settings": asdict(scenario),
+                "dc_fit": fit.dc.metadata,
+                "ip_fit": fit.ip.metadata,
+                "computational_resources": fit.resources,
+                "elapsed_seconds": elapsed,
+            }
+        )
+        models.append(
+            {
+                "resistivity_ohm_m": np.exp(-fit.dc.model),
+                "chargeability_mv_v": fit.ip.model * 1000,
+            }
+        )
     return summarize(models, records)

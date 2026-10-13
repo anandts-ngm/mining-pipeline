@@ -53,11 +53,47 @@ PALSAR imagery, terrain and derivatives are retired from active processing and t
 
 Resource admission precedes large sensitivity allocations. Magnetic kernels can spill from RAM to an owned disk store at unchanged float32 precision when live memory is insufficient; the established stable numerical budget still determines whether the configured calculation uses float64 on-demand kernels. Three-dimensional DC/IP selects the existing float64 dense or bounded sensitivity implementation against available memory and storage, recording the resolved mode in dependencies. These limits cover the stated sensitivity workspaces, not sparse-factorisation fill-in or the entire process. Runtime measurements must name the data scope, mesh, stopping status and uncertainty assumptions; subset timings do not establish full-survey runtimes.
 
+## Inversion performance decisions
+
+These were measured on the Zuun (Nergui Undur) surveys in October 2026. They change how fast an inversion runs, not what it estimates; keep them unless a new measurement says otherwise.
+
+**Magnetic inversions are tiled when the dense kernel will not fit in memory** (`core/magnetics/tiling.py`, settings `inversion_tile_size_m` and `inversion_tile_buffer_m`). A prism sensitivity kernel is readings × cells (× 3 for MVI). Past the memory budget SimPEG recomputes it for every product (`forward_only`), and a vector inversion that needs about 800 products then takes hours. Tiling splits the readings into square tiles. Each tile gets a local octree with the global mesh's origin and base cell, refined like the global mesh under the tile and a buffer around it, and elsewhere following the ground with cells at most four base cells wide. Wide cells straddling the ground would otherwise average magnetisation with air and lift the source towards the readings.
+- Every local cell is a union of global cells, so the projection (SimPEG `TileMap`) is exact volume averaging, and each global cell lands in exactly one local cell per tile. That keeps the sensitivity diagonal exact: per-tile Cartesian Grams are summed on the global cells.
+- The global model map (identity, or spherical for MVI) is applied once before the projection, because only Cartesian magnetisation can be averaged between cells.
+- Zuun regional scope (10,179 block-averaged readings, 392,002 active cells, 1 km tiles, 250 m buffer, 21 tiles):
+  - MVI kernel: 44.6 → 6.6 GiB.
+  - One product: 36 → 0.41 s.
+  - Full MVI (Cartesian plus spherical with sparse IRLS): about 8 h → 7 min.
+  - The tiled prediction of the untiled model differed by 0.5 nT RMS (99th percentile 2.1 nT, one reading 11.5 nT) against a 2 nT noise floor.
+  - The tiled MVI's amplitude correlated 0.999 with the untiled model, and their strongest-decile cells overlapped 98%.
+- Not adopted:
+  - Reusing kernels across ensemble members: a tiled kernel builds in seconds.
+  - Warm-starting ensemble members from the base model: it would pull them towards it and understate the spread the ensemble exists to show.
+  - A GPU kernel: after tiling the CPU is no longer the limit, and single-precision prism kernels need their own accuracy proof.
+
+**MagArrow flights convert in parallel** (`acquisition.CONVERTER_WORKERS`, four at a time). Each flight runs the external converter into its own content-addressed cache folder, so concurrent conversions cannot collide.
+
+**2.5-D DC/IP lines solve with single-threaded SuperLU.** `linear_solver="auto"` selects SuperLU on 2-D meshes and MKL Pardiso on 3-D (`core/ip/linear_solver.py`). A line system has a few thousand nodes, and Pardiso's thread start-up then costs more than the solve. On ZN-L7 one DC/IP inversion took 41.8 s with Pardiso on all threads, 32.6 s on four threads, and 25.5 s with SuperLU. Several lines, each running a 32-thread Pardiso beside the magnetics, also oversubscribed the cores.
+
+**IP sensitivity-ensemble members run in parallel processes** (`ensemble_workers`). The members are independent fits: parallel and serial runs give identical models (tested). Each worker is held to one thread. A script that launches the pipeline must guard its entry point with `if __name__ == "__main__":`, because Windows starts worker processes by re-importing the launching script; the installed `mining-pipeline` command already does. ZN-L7 with depth of investigation and the full ensemble: about 15 min (Pardiso, nine lines at once), 3.8 min (SuperLU, serial members), 2.5 min (eight workers). The magnetics were running on the same machine throughout.
+
 ## Shared scientific colours
 
 [color_ramps.py](src/mining_pipeline/products/color_ramps.py) defines NETGROUP colour policy version 2.0.0. Quantitative renderers reuse its palettes, physical limits and normalization: cividis for sequential quantities and elevation, Moreland's coolwarm for signed quantities with light neutral at physical zero, twilight for directions, and gray for hillshade. The historical `spectral` palette identifier resolves to cividis; its former rainbow implementation is retired. Geological categories and chronostratigraphic colours remain separate categorical legends.
 
 `ColorScale` records the quantity, units, exact Matplotlib palette version, limits, centre, source range, saturation and masking rules. Comparable acquisitions/models use pooled or explicit common limits. Resistivity and conductivity may use logarithmic display normalization; nonpositive values are excluded from that display while the scientific values remain unchanged. NoData is transparent and distinct from physical zero. QGIS, browser textures/legends, native views and reports consume the same scale where that quantitative handoff is implemented; pre-coloured historical images retain their source qualification rather than acquiring invented numerical legends.
+
+## Evidence combination and drill calculation
+
+Drill designs are calculated (`drilling.calculate`) from an ensemble of plausible models rather than read from one weighted map. Each independent source contributes belief masses for target, against target and uncommitted (`core/interpretation/volume_stack.py`); ground a source cannot see is uncommitted, never scored as absent. Products of one survey (several inversions, several lines of one campaign) are pooled into one source before Dempster's rule combines independent sources, so a survey cannot corroborate itself.
+
+- A realisation (`core/interpretation/target_model.py`) draws one option per source: a geological model, one accepted member of each geophysical ensemble with each competing reading, one threshold bracket. Persistence across realisations defines target volumes. It is a frequency over the stated plausible models, not a probability of mineralisation.
+- Geological models are conditioned on the contacts logged in holes: each logged change between two modelled units is a point on the younger unit's surface (`geological_model.assign_logged_contacts`). Competing structural explanations, such as an intrusion built as a gently dipping sheet, are sampled jointly with the other assumptions. Weighting the models by drill-log likelihood (`core/geology/scenario_weighting.py`) is applied only when it predicts held-out holes better than equal weights. At Zuun it did not (held-out Brier score 0.88 weighted against 0.68 equal), so the models count equally there.
+- A source's reliability is a measured property where the data allow. At Zuun the logged host rock did not discriminate mineralisation (8-9% of composites at follow-up grade in either intrusive), so the host-rock source is neutral. Drilled intervals speak for the ground around them under competing continuity options rather than one assumed range.
+- Positions of logged and sampled intervals carry their collar and trajectory uncertainty (`core/drilling/positions.py`); digitised collars are corrected by field-located control points, never treated as surveyed.
+- Complete trajectories are searched jointly (`core/drilling/planning.py`) and ranked over a sweep of trade-offs between expected true-width target metres, expected information gain about the competing interpretations (`core/drilling/information.py`) and metres drilled. Interval forecasts include declared drilling deviation.
+- Laboratory assays, historical analyses and field screening enter as separate sources with their own reliabilities; unanalysed elements are absent from the evidence, not zero.
+- Predictions used for hold-out checks are written before the withheld observations are read.
 
 ## Module responsibilities
 

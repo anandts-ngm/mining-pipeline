@@ -170,6 +170,8 @@ def refresh(campaign: Path, *, previous: Path | None, dem: Path, maximum_observa
         "inversion_irls_iterations",
         "inversion_regularization_scale",
         "inversion_sensitivity_ensemble",
+        "inversion_tile_size_m",
+        "inversion_tile_buffer_m",
         "inversion_sensitivity_memory_gib",
         "inversion_sensitivity_storage",
         "inversion_sensitivity_directory",

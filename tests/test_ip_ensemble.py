@@ -19,11 +19,71 @@ def test_ensemble_range_requires_every_member_and_preserves_units():
     np.testing.assert_array_equal(fields["chargeability_mv_v_ensemble_min"], [0, 0])
     np.testing.assert_array_equal(fields["resistivity_ohm_m_ensemble_max"], [108, 208])
     assert metadata["complete"]
+    np.testing.assert_array_equal(fields["chargeability_mv_v_member_04"], [3, 6])
     records[3]["accepted"] = False
     fields, metadata = summarize(models, records)
-    assert not fields
+    assert not [key for key in fields if "_ensemble_" in key]
+    assert "chargeability_mv_v_member_04" not in fields
+    assert len([key for key in fields if key.startswith("resistivity_ohm_m_member_")]) == 8
+    assert records[3]["member_field_suffix"] is None
     assert not metadata["complete"]
     assert metadata["accepted_members"] == 8
+
+
+def test_parallel_ensemble_members_reproduce_the_serial_members(tmp_path):
+    import pandas as pd
+
+    from mining_pipeline.core.ip.contracts import InversionSettings
+    from mining_pipeline.core.ip.inversion_2d import invert_line
+
+    rows = [
+        {
+            "x_a": a,
+            "x_b": 1e9,
+            "x_m": a + separation,
+            "x_n": 1e9,
+            "remote_b": True,
+            "remote_n": True,
+            "z_a": 0.0,
+            "z_b": 0.0,
+            "z_m": 0.0,
+            "z_n": 0.0,
+            "r_ohm": 100 / (2 * np.pi * separation),
+            "m_mv_v": 20.0,
+            "q": 0.0,
+            "vp_mv": 1000.0,
+            "iab_ma": 1000.0,
+        }
+        for a in (0.0, 50.0, 100.0, 150.0)
+        for separation in (50.0, 100.0, 150.0)
+    ]
+    frame = pd.DataFrame(rows)
+    frame["reading"] = np.arange(1, len(frame) + 1)
+    topography = np.column_stack((np.arange(0.0, 301.0, 50.0), np.zeros(7)))
+    cells = {}
+    for workers in (1, 3):
+        settings = InversionSettings(
+            cell_fraction=0.25,
+            min_depth_m=100,
+            padding_m=400,
+            doi=False,
+            sensitivity_ensemble=True,
+            linear_solver="scipy",
+            ensemble_workers=workers,
+        )
+        result = invert_line(
+            frame,
+            topography,
+            line_id="SYN",
+            settings=settings,
+            checkpoint_dir=tmp_path / f"workers_{workers}",
+        )
+        cells[workers] = result.cells
+
+    members = [column for column in cells[1] if "_member_" in column]
+    assert len(members) == 2 * 9
+    for column in members:
+        assert np.allclose(cells[1][column], cells[3][column], rtol=1e-10, equal_nan=True)
 
 
 @pytest.mark.parametrize("failed_scenario", [False, True])

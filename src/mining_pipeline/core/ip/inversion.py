@@ -122,7 +122,7 @@ def _solve_models(
         if mode == "bounded"
         else {}
     )
-    solver = select_solver(settings.linear_solver)
+    solver = select_solver(settings.linear_solver, dimension=mesh.dim)
     sim = dc_cls(
         mesh,
         survey=survey,
